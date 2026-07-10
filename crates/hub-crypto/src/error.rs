@@ -52,6 +52,8 @@ pub enum CryptoError {
     PayloadDecryptionFailed,
     #[error("packet has no key slot for this device")]
     RecipientSlotNotFound,
+    #[error("manifest proof contains no signed governance evidence")]
+    MissingGovernanceEvidence,
 }
 
 impl From<EntropyError> for CryptoError {

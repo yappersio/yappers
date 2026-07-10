@@ -9,6 +9,7 @@ pub mod device;
 pub mod entropy;
 pub mod envelope;
 pub mod error;
+pub mod governance;
 pub mod root;
 pub mod seed;
 pub mod signing;
@@ -17,6 +18,7 @@ pub use device::{DeviceEncryptionKey, DeviceKeyBundle, DeviceSigningKey};
 pub use entropy::{EntropySource, OsEntropy};
 pub use envelope::{PacketMetadataV1, decrypt_packet, encrypt_packet};
 pub use error::{CryptoError, EntropyError};
+pub use governance::{CryptographicallyVerifiedManifestProof, verify_manifest_governance_proof};
 pub use root::RootSigningKey;
 pub use seed::AccountMnemonic;
 pub use signing::{

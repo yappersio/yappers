@@ -207,6 +207,16 @@ pub(crate) fn unwrap_content_key(
     Ok(Zeroizing::new(content_key))
 }
 
+pub(crate) fn validate_hpke_public_key(public_key: X25519PublicKeyV1) -> Result<(), CryptoError> {
+    let encapsulated_key =
+        <X25519HkdfSha256 as Kem>::EncappedKey::from_bytes(public_key.as_bytes())
+            .map_err(|_| CryptoError::InvalidPublicKey)?;
+    let (validation_secret, _) = X25519HkdfSha256::derive_keypair(&[0x42_u8; 32]);
+    X25519HkdfSha256::decap(&validation_secret, None, &encapsulated_key)
+        .map(|_| ())
+        .map_err(|_| CryptoError::InvalidPublicKey)
+}
+
 fn hpke_seal_with_rng(
     recipient_public_key: X25519PublicKeyV1,
     info: &[u8],
