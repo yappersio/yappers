@@ -1,0 +1,23 @@
+[package]
+name = "hub-core-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+rust-version = "1.91"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+hub-core = { path = "../crates/hub-core" }
+libfuzzer-sys = "=0.4.13"
+
+[[bin]]
+name = "wire_decode"
+path = "fuzz_targets/wire_decode.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
+members = ["."]

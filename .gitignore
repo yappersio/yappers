@@ -1,5 +1,8 @@
 # Rust build output
 /target/
+/fuzz/target/
+/fuzz/artifacts/
+/fuzz/coverage/
 
 # Local Hub state and secrets
 /.hub-data/
