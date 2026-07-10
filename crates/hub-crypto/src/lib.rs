@@ -22,7 +22,10 @@ pub use device::{DeviceEncryptionKey, DeviceKeyBundle, DeviceSigningKey};
 pub use entropy::{EntropySource, OsEntropy};
 pub use envelope::{PacketMetadataV1, decrypt_packet, encrypt_packet};
 pub use error::{CryptoError, EntropyError};
-pub use governance::{CryptographicallyVerifiedManifestProof, verify_manifest_governance_proof};
+pub use governance::{
+    CryptographicallyVerifiedManifestProof, verify_governance_operation_crypto,
+    verify_manifest_governance_proof,
+};
 pub use root::RootSigningKey;
 pub use seed::AccountMnemonic;
 pub use signing::{

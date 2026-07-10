@@ -158,8 +158,7 @@ pub fn verify_manifest_governance_proof(
 
     let account_id = proof.manifest.id_body.account_id;
     for operation in proof.governance_operations.as_slice() {
-        verify_root_governance(account_id, operation)?;
-        verify_governance_action_crypto(operation)?;
+        verify_governance_operation_crypto(account_id, operation)?;
     }
     for entry in proof.manifest.id_body.active_devices.as_slice() {
         verify_transport_binding(entry.signing_public_key, &entry.transport_binding)?;
@@ -170,6 +169,16 @@ pub fn verify_manifest_governance_proof(
     }
 
     Ok(CryptographicallyVerifiedManifestProof { proof })
+}
+
+/// Verifies one governance node's canonical id, root signature, and nested
+/// action cryptography without deciding whether the DAG node is accepted.
+pub fn verify_governance_operation_crypto(
+    account_id: hub_core::ids::AccountId,
+    operation: &RootGovernanceEnvelopeV1,
+) -> Result<(), CryptoError> {
+    verify_root_governance(account_id, operation)?;
+    verify_governance_action_crypto(operation)
 }
 
 fn verify_governance_action_crypto(

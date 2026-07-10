@@ -14,7 +14,7 @@ use hub_core::{
 };
 use hub_crypto::{
     AccountMnemonic, CryptoError, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey,
-    verify_manifest_governance_proof, verify_root_governance,
+    verify_governance_operation_crypto, verify_manifest_governance_proof, verify_root_governance,
 };
 
 struct PatternEntropy(u8);
@@ -67,6 +67,11 @@ fn manifest_proof_rejects_root_checkpoint_and_nested_binding_tamper() {
     payload.initial_transport_binding.device_signature =
         tampered_signature(payload.initial_transport_binding.device_signature);
     let malformed_authorize = sign_authorize_payload(&fixture.root, payload);
+    assert_eq!(
+        verify_governance_operation_crypto(fixture.root.account_id(), &malformed_authorize)
+            .unwrap_err(),
+        CryptoError::InvalidSignature
+    );
     let mut binding_tamper = fixture.proof.clone();
     binding_tamper.governance_operations =
         GovernanceProofOperationsV1::new(vec![malformed_authorize]).unwrap();
@@ -92,6 +97,19 @@ fn manifest_proof_rejects_low_order_active_encryption_key_and_missing_evidence()
     );
     assert_eq!(
         verify_manifest_governance_proof(&low_order).unwrap_err(),
+        CryptoError::InvalidPublicKey
+    );
+
+    let operation = &fixture.proof.governance_operations.as_slice()[0];
+    let mut payload = hub_core::codec::decode_canonical_body::<DeviceAuthorizedPayloadV1>(
+        operation.unsigned.id_body.action_payload.as_slice(),
+    )
+    .unwrap();
+    payload.encryption_public_key = X25519PublicKeyV1::from_bytes([0; 32]);
+    let low_order_authorize = sign_authorize_payload(&fixture.root, payload);
+    assert_eq!(
+        verify_governance_operation_crypto(fixture.root.account_id(), &low_order_authorize)
+            .unwrap_err(),
         CryptoError::InvalidPublicKey
     );
 
@@ -150,6 +168,7 @@ fn root_governance_constructors_reject_invalid_binding_and_freeze_points() {
         )
         .unwrap();
     verify_root_governance(fixture.root.account_id(), &revoke).unwrap();
+    verify_governance_operation_crypto(fixture.root.account_id(), &revoke).unwrap();
 }
 
 struct Fixture {
