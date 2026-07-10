@@ -6,4 +6,11 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+hub-core.workspace = true
+hub-crypto.workspace = true
 hub-net.workspace = true
+hub-store.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile = "=3.20.0"

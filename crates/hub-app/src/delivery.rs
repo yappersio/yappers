@@ -1,0 +1,112 @@
+use hub_core::{
+    ids::DeliveryId, manifest::DeviceManifestV1, packet::PacketEnvelopeV1, receipt::ReceiptV1,
+};
+use hub_crypto::{CryptoError, EntropySource, verify_receipt_for_manifest};
+use hub_store::{
+    OutboxAllocation, OutboxDelivery, OutboxStatus, OutboxStoreError, SenderSelector, Store,
+};
+
+pub struct DeliveryUseCases<'store> {
+    store: &'store Store,
+}
+
+impl<'store> DeliveryUseCases<'store> {
+    pub(crate) const fn new(store: &'store Store) -> Self {
+        Self { store }
+    }
+
+    pub fn enqueue<E, F>(
+        &self,
+        sender: SenderSelector,
+        to_account: hub_core::ids::AccountId,
+        entropy: &mut E,
+        build: F,
+    ) -> Result<OutboxDelivery, OutboxStoreError>
+    where
+        E: EntropySource,
+        F: FnOnce(OutboxAllocation, &mut E) -> Result<PacketEnvelopeV1, CryptoError>,
+    {
+        self.store
+            .outbox()
+            .enqueue_new(sender, to_account, entropy, build)
+    }
+
+    pub fn refresh<E, F>(
+        &self,
+        delivery_id: DeliveryId,
+        entropy: &mut E,
+        build: F,
+    ) -> Result<OutboxDelivery, OutboxStoreError>
+    where
+        E: EntropySource,
+        F: FnOnce(OutboxAllocation, &mut E) -> Result<PacketEnvelopeV1, CryptoError>,
+    {
+        self.store
+            .outbox()
+            .refresh_revision(delivery_id, entropy, build)
+    }
+
+    pub fn record_retry(
+        &self,
+        delivery_id: DeliveryId,
+        attempted_at_ms: u64,
+        next_retry_at_ms: u64,
+    ) -> Result<OutboxStatus, OutboxStoreError> {
+        self.store
+            .outbox()
+            .record_attempt(delivery_id, attempted_at_ms, next_retry_at_ms)
+    }
+
+    pub fn cancel(
+        &self,
+        delivery_id: DeliveryId,
+        cancelled_at_ms: u64,
+    ) -> Result<OutboxStatus, OutboxStoreError> {
+        self.store.outbox().cancel(delivery_id, cancelled_at_ms)
+    }
+
+    pub fn expire(
+        &self,
+        delivery_id: DeliveryId,
+        now_ms: u64,
+    ) -> Result<OutboxStatus, OutboxStoreError> {
+        self.store.outbox().expire(delivery_id, now_ms)
+    }
+
+    pub fn dead_letter(
+        &self,
+        delivery_id: DeliveryId,
+        now_ms: u64,
+    ) -> Result<OutboxStatus, OutboxStoreError> {
+        self.store.outbox().dead_letter(delivery_id, now_ms)
+    }
+
+    pub fn pending_due(
+        &self,
+        now_ms: u64,
+        limit: usize,
+    ) -> Result<Vec<OutboxDelivery>, OutboxStoreError> {
+        self.store.outbox().pending_due(now_ms, limit)
+    }
+
+    pub fn apply_receipt(
+        &self,
+        receipt: &ReceiptV1,
+        recipient_manifest: &DeviceManifestV1,
+        observed_at_ms: u64,
+    ) -> Result<OutboxStatus, ApplyReceiptError> {
+        let verified = verify_receipt_for_manifest(receipt, recipient_manifest)?;
+        Ok(self
+            .store
+            .outbox()
+            .apply_receipt(verified, observed_at_ms)?)
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ApplyReceiptError {
+    #[error(transparent)]
+    Verification(#[from] CryptoError),
+    #[error(transparent)]
+    Store(#[from] OutboxStoreError),
+}
