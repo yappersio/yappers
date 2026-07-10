@@ -5,6 +5,10 @@ pub(crate) const SOURCE_LOG: TableDefinition<&[u8], &[u8]> = TableDefinition::ne
 pub(crate) const SOURCE_HEADS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("source_heads_v1");
 pub(crate) const GOVERNANCE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("governance_v1");
+pub(crate) const GOVERNANCE_FRONTIER: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("governance_frontier_v1");
+pub(crate) const GOVERNANCE_REFERENCED: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("governance_referenced_v1");
 pub(crate) const MANIFESTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("manifests_v1");
 pub(crate) const OUTBOX: TableDefinition<&[u8], &[u8]> = TableDefinition::new("outbox_v1");
 pub(crate) const OUTBOX_REVISIONS: TableDefinition<&[u8], &[u8]> =

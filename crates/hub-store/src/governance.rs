@@ -1,0 +1,475 @@
+use hub_core::{
+    codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
+    governance::RootGovernanceEnvelopeV1,
+    ids::{AccountId, GovernanceOpId},
+    limits::GOVERNANCE_SIGNED_OP_BODY_BYTES,
+};
+use redb::{ReadableDatabase, ReadableTable};
+
+use crate::{Store, StoreError, schema};
+
+const VALUE_VERSION: u16 = 1;
+const VALUE_HEADER_BYTES: usize = 2 + 4;
+const FRONTIER_HEADER_BYTES: usize = 2 + 2;
+pub const MAX_GOVERNANCE_FRONTIER: usize = hub_core::limits::GOVERNANCE_HEADS_PARENTS;
+pub const MAX_GOVERNANCE_OPERATIONS: usize = 100_000;
+const REFERENCED_VALUE: &[u8] = &[0, 1];
+
+pub struct GovernanceRepository<'store> {
+    store: &'store Store,
+}
+
+impl<'store> GovernanceRepository<'store> {
+    pub(crate) const fn new(store: &'store Store) -> Self {
+        Self { store }
+    }
+
+    pub fn get(
+        &self,
+        account_id: AccountId,
+        operation_id: GovernanceOpId,
+    ) -> Result<Option<RootGovernanceEnvelopeV1>, GovernanceStoreError> {
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let table = read
+            .open_table(schema::GOVERNANCE)
+            .map_err(StoreError::from)?;
+        let key = operation_key(account_id, operation_id);
+        let encoded = table
+            .get(key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| value.value().to_vec());
+        encoded
+            .as_deref()
+            .map(|bytes| decode_operation(bytes, account_id, operation_id))
+            .transpose()
+    }
+
+    pub fn frontier(
+        &self,
+        account_id: AccountId,
+    ) -> Result<Vec<GovernanceOpId>, GovernanceStoreError> {
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let frontiers = read
+            .open_table(schema::GOVERNANCE_FRONTIER)
+            .map_err(StoreError::from)?;
+        let operations = read
+            .open_table(schema::GOVERNANCE)
+            .map_err(StoreError::from)?;
+        let referenced = read
+            .open_table(schema::GOVERNANCE_REFERENCED)
+            .map_err(StoreError::from)?;
+        let encoded = frontiers
+            .get(account_id.as_bytes().as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| value.value().to_vec());
+        let frontier = encoded
+            .as_deref()
+            .map(decode_frontier)
+            .transpose()
+            .map(|frontier| frontier.unwrap_or_default())?;
+        validate_frontier_graph(account_id, &frontier, &operations, &referenced)?;
+        Ok(frontier)
+    }
+
+    pub fn append(
+        &self,
+        envelope: &RootGovernanceEnvelopeV1,
+        expected_frontier: &[GovernanceOpId],
+    ) -> Result<Vec<GovernanceOpId>, GovernanceStoreError> {
+        validate_frontier(
+            expected_frontier,
+            "expected governance frontier is not sorted and unique",
+        )?;
+        envelope
+            .validate_integrity()
+            .map_err(|_| GovernanceStoreError::InvalidOperation)?;
+
+        let body = &envelope.unsigned.id_body;
+        let account_id = body.account_id;
+        let operation_id = envelope.unsigned.governance_op_id;
+        let canonical = encode_canonical_body(envelope)?;
+        let encoded_operation = encode_operation(&canonical)?;
+        let operation_storage_key = operation_key(account_id, operation_id);
+
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        write
+            .set_durability(redb::Durability::Immediate)
+            .map_err(StoreError::from)?;
+        write.set_two_phase_commit(true);
+        write.set_quick_repair(true);
+
+        let resulting_frontier;
+        {
+            let mut operations = write
+                .open_table(schema::GOVERNANCE)
+                .map_err(StoreError::from)?;
+            let mut frontiers = write
+                .open_table(schema::GOVERNANCE_FRONTIER)
+                .map_err(StoreError::from)?;
+            let mut referenced = write
+                .open_table(schema::GOVERNANCE_REFERENCED)
+                .map_err(StoreError::from)?;
+            let current_bytes = frontiers
+                .get(account_id.as_bytes().as_slice())
+                .map_err(StoreError::from)?
+                .map(|value| value.value().to_vec());
+            let current = current_bytes
+                .as_deref()
+                .map(decode_frontier)
+                .transpose()?
+                .unwrap_or_default();
+            let operation_count =
+                validate_frontier_graph(account_id, &current, &operations, &referenced)?;
+            if operation_count >= MAX_GOVERNANCE_OPERATIONS {
+                return Err(GovernanceStoreError::OperationQuotaExceeded);
+            }
+            if current != expected_frontier {
+                return Err(GovernanceStoreError::FrontierConflict {
+                    expected: expected_frontier.to_vec(),
+                    actual: current,
+                });
+            }
+            if operations
+                .get(operation_storage_key.as_slice())
+                .map_err(StoreError::from)?
+                .is_some()
+            {
+                return Err(GovernanceStoreError::DuplicateOperation);
+            }
+
+            let parents = body.parents.as_slice();
+            if parents.is_empty() {
+                if body.logical_height != 0 {
+                    return Err(GovernanceStoreError::LogicalHeightMismatch {
+                        expected: 0,
+                        actual: body.logical_height,
+                    });
+                }
+            } else {
+                let mut max_parent_height = 0;
+                for parent_id in parents {
+                    let parent_key = operation_key(account_id, *parent_id);
+                    let parent = operations
+                        .get(parent_key.as_slice())
+                        .map_err(StoreError::from)?
+                        .ok_or(GovernanceStoreError::MissingParent(*parent_id))?;
+                    let parent = decode_operation(parent.value(), account_id, *parent_id)?;
+                    max_parent_height =
+                        max_parent_height.max(parent.unsigned.id_body.logical_height);
+                }
+                let required_height = max_parent_height
+                    .checked_add(1)
+                    .ok_or(GovernanceStoreError::LogicalHeightOverflow)?;
+                if body.logical_height != required_height {
+                    return Err(GovernanceStoreError::LogicalHeightMismatch {
+                        expected: required_height,
+                        actual: body.logical_height,
+                    });
+                }
+            }
+
+            resulting_frontier = next_frontier(&current, body.parents.as_slice(), operation_id)?;
+            let encoded_frontier = encode_frontier(&resulting_frontier)?;
+            for parent_id in parents {
+                let parent_key = operation_key(account_id, *parent_id);
+                referenced
+                    .insert(parent_key.as_slice(), REFERENCED_VALUE)
+                    .map_err(StoreError::from)?;
+            }
+            operations
+                .insert(
+                    operation_storage_key.as_slice(),
+                    encoded_operation.as_slice(),
+                )
+                .map_err(StoreError::from)?;
+            frontiers
+                .insert(
+                    account_id.as_bytes().as_slice(),
+                    encoded_frontier.as_slice(),
+                )
+                .map_err(StoreError::from)?;
+        }
+        write.commit().map_err(StoreError::from)?;
+        Ok(resulting_frontier)
+    }
+}
+
+fn operation_key(account_id: AccountId, operation_id: GovernanceOpId) -> Vec<u8> {
+    let mut key = Vec::with_capacity(AccountId::BYTE_LEN + GovernanceOpId::BYTE_LEN);
+    key.extend_from_slice(account_id.as_bytes());
+    key.extend_from_slice(operation_id.as_bytes());
+    key
+}
+
+fn encode_operation(canonical: &[u8]) -> Result<Vec<u8>, GovernanceStoreError> {
+    if canonical.len() > GOVERNANCE_SIGNED_OP_BODY_BYTES {
+        return Err(GovernanceStoreError::Corrupt(
+            "governance value exceeds byte quota",
+        ));
+    }
+    let length = u32::try_from(canonical.len())
+        .map_err(|_| GovernanceStoreError::Corrupt("governance value length overflow"))?;
+    let mut encoded = Vec::with_capacity(VALUE_HEADER_BYTES + canonical.len());
+    encoded.extend_from_slice(&VALUE_VERSION.to_be_bytes());
+    encoded.extend_from_slice(&length.to_be_bytes());
+    encoded.extend_from_slice(canonical);
+    Ok(encoded)
+}
+
+fn decode_operation(
+    encoded: &[u8],
+    account_id: AccountId,
+    operation_id: GovernanceOpId,
+) -> Result<RootGovernanceEnvelopeV1, GovernanceStoreError> {
+    if encoded.len() < VALUE_HEADER_BYTES {
+        return Err(GovernanceStoreError::Corrupt(
+            "governance value header is truncated",
+        ));
+    }
+    if u16::from_be_bytes(encoded[..2].try_into().expect("fixed slice")) != VALUE_VERSION {
+        return Err(GovernanceStoreError::Corrupt(
+            "unsupported governance value version",
+        ));
+    }
+    let declared = u32::from_be_bytes(encoded[2..6].try_into().expect("fixed slice")) as usize;
+    if declared > GOVERNANCE_SIGNED_OP_BODY_BYTES {
+        return Err(GovernanceStoreError::Corrupt(
+            "governance value exceeds byte quota",
+        ));
+    }
+    if declared != encoded.len() - VALUE_HEADER_BYTES {
+        return Err(GovernanceStoreError::Corrupt(
+            "governance value length mismatch",
+        ));
+    }
+    let envelope =
+        decode_canonical_body::<RootGovernanceEnvelopeV1>(&encoded[VALUE_HEADER_BYTES..])
+            .map_err(|_| GovernanceStoreError::Corrupt("governance canonical value is invalid"))?;
+    if envelope.unsigned.id_body.account_id != account_id
+        || envelope.unsigned.governance_op_id != operation_id
+    {
+        return Err(GovernanceStoreError::Corrupt(
+            "governance storage key mismatch",
+        ));
+    }
+    Ok(envelope)
+}
+
+fn validate_frontier_graph<O, R>(
+    account_id: AccountId,
+    frontier: &[GovernanceOpId],
+    operations: &O,
+    referenced: &R,
+) -> Result<usize, GovernanceStoreError>
+where
+    O: ReadableTable<&'static [u8], &'static [u8]>,
+    R: ReadableTable<&'static [u8], &'static [u8]>,
+{
+    for operation_id in frontier {
+        let key = operation_key(account_id, *operation_id);
+        let operation = operations
+            .get(key.as_slice())
+            .map_err(StoreError::from)?
+            .ok_or(GovernanceStoreError::Corrupt(
+                "governance frontier references a missing operation",
+            ))?;
+        decode_operation(operation.value(), account_id, *operation_id)?;
+        if is_referenced(referenced, key.as_slice())? {
+            return Err(GovernanceStoreError::Corrupt(
+                "governance frontier contains a referenced non-head",
+            ));
+        }
+    }
+    let mut operation_count = 0_usize;
+    let mut range_start = Vec::with_capacity(AccountId::BYTE_LEN + GovernanceOpId::BYTE_LEN);
+    range_start.extend_from_slice(account_id.as_bytes());
+    range_start.extend_from_slice(&[0; GovernanceOpId::BYTE_LEN]);
+    let mut range_end = Vec::with_capacity(AccountId::BYTE_LEN + GovernanceOpId::BYTE_LEN);
+    range_end.extend_from_slice(account_id.as_bytes());
+    range_end.extend_from_slice(&[0xff; GovernanceOpId::BYTE_LEN]);
+    for entry in operations
+        .range(range_start.as_slice()..=range_end.as_slice())
+        .map_err(StoreError::from)?
+    {
+        let (key, value) = entry.map_err(StoreError::from)?;
+        let key = key.value();
+        if key.len() != AccountId::BYTE_LEN + GovernanceOpId::BYTE_LEN {
+            return Err(GovernanceStoreError::Corrupt(
+                "governance operation key length is invalid",
+            ));
+        }
+        operation_count = operation_count
+            .checked_add(1)
+            .ok_or(GovernanceStoreError::OperationQuotaExceeded)?;
+        if operation_count > MAX_GOVERNANCE_OPERATIONS {
+            return Err(GovernanceStoreError::OperationQuotaExceeded);
+        }
+        let operation_id = GovernanceOpId::from_bytes(
+            key[AccountId::BYTE_LEN..]
+                .try_into()
+                .expect("fixed governance key"),
+        );
+        let operation = decode_operation(value.value(), account_id, operation_id)?;
+        for parent_id in operation.unsigned.id_body.parents.as_slice() {
+            let parent_key = operation_key(account_id, *parent_id);
+            if operations
+                .get(parent_key.as_slice())
+                .map_err(StoreError::from)?
+                .is_none()
+            {
+                return Err(GovernanceStoreError::Corrupt(
+                    "governance operation references a missing parent",
+                ));
+            }
+        }
+        if !is_referenced(referenced, key)? && frontier.binary_search(&operation_id).is_err() {
+            return Err(GovernanceStoreError::Corrupt(
+                "governance frontier omits an unreferenced head",
+            ));
+        }
+    }
+    Ok(operation_count)
+}
+
+fn is_referenced<R>(referenced: &R, key: &[u8]) -> Result<bool, GovernanceStoreError>
+where
+    R: ReadableTable<&'static [u8], &'static [u8]>,
+{
+    match referenced.get(key).map_err(StoreError::from)? {
+        None => Ok(false),
+        Some(marker) if marker.value() == REFERENCED_VALUE => Ok(true),
+        Some(_) => Err(GovernanceStoreError::Corrupt(
+            "governance referenced marker is invalid",
+        )),
+    }
+}
+
+fn encode_frontier(frontier: &[GovernanceOpId]) -> Result<Vec<u8>, GovernanceStoreError> {
+    validate_frontier(frontier, "governance frontier is not sorted and unique")?;
+    let count =
+        u16::try_from(frontier.len()).map_err(|_| GovernanceStoreError::FrontierQuotaExceeded)?;
+    let mut encoded =
+        Vec::with_capacity(FRONTIER_HEADER_BYTES + frontier.len() * GovernanceOpId::BYTE_LEN);
+    encoded.extend_from_slice(&VALUE_VERSION.to_be_bytes());
+    encoded.extend_from_slice(&count.to_be_bytes());
+    for operation_id in frontier {
+        encoded.extend_from_slice(operation_id.as_bytes());
+    }
+    Ok(encoded)
+}
+
+fn decode_frontier(encoded: &[u8]) -> Result<Vec<GovernanceOpId>, GovernanceStoreError> {
+    if encoded.len() < FRONTIER_HEADER_BYTES {
+        return Err(GovernanceStoreError::Corrupt(
+            "governance frontier header is truncated",
+        ));
+    }
+    if u16::from_be_bytes(encoded[..2].try_into().expect("fixed slice")) != VALUE_VERSION {
+        return Err(GovernanceStoreError::Corrupt(
+            "unsupported governance frontier version",
+        ));
+    }
+    let count = usize::from(u16::from_be_bytes(
+        encoded[2..4].try_into().expect("fixed slice"),
+    ));
+    if count > MAX_GOVERNANCE_FRONTIER {
+        return Err(GovernanceStoreError::Corrupt(
+            "governance frontier exceeds item quota",
+        ));
+    }
+    let required = FRONTIER_HEADER_BYTES + count * GovernanceOpId::BYTE_LEN;
+    if encoded.len() != required {
+        return Err(GovernanceStoreError::Corrupt(
+            "governance frontier length mismatch",
+        ));
+    }
+    let frontier = encoded[FRONTIER_HEADER_BYTES..]
+        .chunks_exact(GovernanceOpId::BYTE_LEN)
+        .map(|bytes| GovernanceOpId::from_bytes(bytes.try_into().expect("fixed slice")))
+        .collect::<Vec<_>>();
+    if !is_sorted_unique(&frontier) {
+        return Err(GovernanceStoreError::Corrupt(
+            "persisted governance frontier is not sorted and unique",
+        ));
+    }
+    Ok(frontier)
+}
+
+fn validate_frontier(
+    frontier: &[GovernanceOpId],
+    reason: &'static str,
+) -> Result<(), GovernanceStoreError> {
+    if frontier.len() > MAX_GOVERNANCE_FRONTIER {
+        return Err(GovernanceStoreError::FrontierQuotaExceeded);
+    }
+    if !is_sorted_unique(frontier) {
+        return Err(GovernanceStoreError::InvalidExpectedFrontier(reason));
+    }
+    Ok(())
+}
+
+fn is_sorted_unique(frontier: &[GovernanceOpId]) -> bool {
+    frontier.windows(2).all(|pair| pair[0] < pair[1])
+}
+
+fn next_frontier(
+    current: &[GovernanceOpId],
+    parents: &[GovernanceOpId],
+    operation_id: GovernanceOpId,
+) -> Result<Vec<GovernanceOpId>, GovernanceStoreError> {
+    let mut next = current
+        .iter()
+        .copied()
+        .filter(|head| parents.binary_search(head).is_err())
+        .collect::<Vec<_>>();
+    next.push(operation_id);
+    next.sort_unstable();
+    next.dedup();
+    if next.len() > MAX_GOVERNANCE_FRONTIER {
+        return Err(GovernanceStoreError::FrontierQuotaExceeded);
+    }
+    Ok(next)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum GovernanceStoreError {
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error("governance operation is structurally invalid")]
+    InvalidOperation,
+    #[error("governance canonical value is invalid: {0}")]
+    Canonical(#[from] CanonicalWireError),
+    #[error("{0}")]
+    InvalidExpectedFrontier(&'static str),
+    #[error("governance frontier changed: expected {expected:?}, actual {actual:?}")]
+    FrontierConflict {
+        expected: Vec<GovernanceOpId>,
+        actual: Vec<GovernanceOpId>,
+    },
+    #[error("governance operation already exists")]
+    DuplicateOperation,
+    #[error("governance parent does not exist for this account: {0:?}")]
+    MissingParent(GovernanceOpId),
+    #[error("governance logical height mismatch: expected {expected}, actual {actual}")]
+    LogicalHeightMismatch { expected: u64, actual: u64 },
+    #[error("governance logical height overflows u64")]
+    LogicalHeightOverflow,
+    #[error("governance frontier exceeds {MAX_GOVERNANCE_FRONTIER} heads")]
+    FrontierQuotaExceeded,
+    #[error("governance operation count exceeds {MAX_GOVERNANCE_OPERATIONS}")]
+    OperationQuotaExceeded,
+    #[error("governance storage is corrupt: {0}")]
+    Corrupt(&'static str),
+}

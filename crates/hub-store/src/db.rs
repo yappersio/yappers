@@ -56,4 +56,18 @@ impl Store {
     pub fn vault(&self) -> crate::VaultRepository<'_> {
         crate::VaultRepository::new(self)
     }
+
+    #[must_use]
+    pub fn sources(&self) -> crate::SourceRepository<'_> {
+        crate::SourceRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn governance(&self) -> crate::GovernanceRepository<'_> {
+        crate::GovernanceRepository::new(self)
+    }
+
+    pub(crate) fn database(&self) -> &redb::Database {
+        &self.database
+    }
 }
