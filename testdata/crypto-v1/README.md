@@ -13,6 +13,9 @@ primitive work remains blocked until the HPKE foundation decision is explicit.
 - `rfc9180-base-x25519-sha256-chacha.txt`: a selected RFC 9180 appendix A.2.1
   base-mode vector for DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, and
   ChaCha20Poly1305.
+- `hub-account-zero-entropy.txt`: Hub account derivation from the standard
+  all-zero 128-bit BIP39 entropy vector, independently recomputed with Python
+  PBKDF2/HKDF and `cryptography` Ed25519.
 
 Sources:
 
@@ -39,6 +42,6 @@ provider interfaces:
 | RNG | Fallible OS RNG path and deterministic test injection | Provider failure propagates without key/nonce output or panic |
 | Secrets | Zeroization tests where observable and redacted `Debug`/error paths | Secret bytes absent from logs, panics, serialization, and ordinary clones |
 
-Hub-specific account-id, device-binding, envelope, vault, and governance
-vectors must be generated only after the provider decision, then reviewed and
-frozen here before their persisted or signed formats are considered stable.
+Hub-specific device-binding, envelope, vault, and governance vectors must be
+generated, independently reviewed, and frozen here before their persisted or
+signed formats are considered stable.

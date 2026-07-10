@@ -1,0 +1,157 @@
+//! Independent device identity, signing key, and HPKE recipient key.
+
+use std::fmt;
+
+use hub_core::{
+    governance::{SignedOpUnsignedV1, SignedOpV1},
+    ids::{DeviceId, EncryptionKeyId},
+    manifest::{TransportBindingUnsignedV1, TransportBindingV1},
+    wire::{Ed25519PublicKeyV1, X25519PublicKeyV1, derive_encryption_key_id},
+};
+use zeroize::Zeroizing;
+
+use crate::{
+    CryptoError, EntropySource,
+    provider::{HpkeRecipientSecret, SigningSecret},
+    signing::{sign_device_operation, sign_transport_binding},
+};
+
+pub struct DeviceSigningKey(SigningSecret);
+
+impl DeviceSigningKey {
+    #[must_use]
+    pub fn public_key(&self) -> Ed25519PublicKeyV1 {
+        self.0.public_key()
+    }
+}
+
+impl fmt::Debug for DeviceSigningKey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("DeviceSigningKey")
+            .field("public_key", &self.public_key())
+            .field("secret", &"[REDACTED]")
+            .finish()
+    }
+}
+
+pub struct DeviceEncryptionKey(HpkeRecipientSecret);
+
+impl DeviceEncryptionKey {
+    #[must_use]
+    pub fn public_key(&self) -> X25519PublicKeyV1 {
+        self.0.public_key()
+    }
+
+    #[must_use]
+    pub fn key_id(&self) -> EncryptionKeyId {
+        derive_encryption_key_id(&self.public_key())
+    }
+
+    pub fn validate(&self) -> Result<(), CryptoError> {
+        self.0.validate_keypair()
+    }
+}
+
+impl fmt::Debug for DeviceEncryptionKey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("DeviceEncryptionKey")
+            .field("public_key", &self.public_key())
+            .field("key_id", &self.key_id())
+            .field("secret", &"[REDACTED]")
+            .finish()
+    }
+}
+
+pub struct DeviceKeyBundle {
+    device_id: DeviceId,
+    generation: u32,
+    signing_key: DeviceSigningKey,
+    encryption_key: DeviceEncryptionKey,
+}
+
+impl DeviceKeyBundle {
+    pub fn generate(
+        generation: u32,
+        entropy: &mut impl EntropySource,
+    ) -> Result<Self, CryptoError> {
+        if generation == 0 {
+            return Err(CryptoError::InvalidDeviceGeneration);
+        }
+
+        let mut device_id = [0_u8; 32];
+        entropy.fill(&mut device_id)?;
+
+        let mut signing_seed = Zeroizing::new([0_u8; 32]);
+        entropy.fill(&mut signing_seed[..])?;
+
+        let mut encryption_ikm = Zeroizing::new([0_u8; 32]);
+        entropy.fill(&mut encryption_ikm[..])?;
+
+        Ok(Self {
+            device_id: DeviceId::from_bytes(device_id),
+            generation,
+            signing_key: DeviceSigningKey(SigningSecret::from_seed(signing_seed)),
+            encryption_key: DeviceEncryptionKey(HpkeRecipientSecret::from_ikm(encryption_ikm)),
+        })
+    }
+
+    #[must_use]
+    pub fn device_id(&self) -> DeviceId {
+        self.device_id
+    }
+
+    #[must_use]
+    pub fn generation(&self) -> u32 {
+        self.generation
+    }
+
+    #[must_use]
+    pub fn signing_key(&self) -> &DeviceSigningKey {
+        &self.signing_key
+    }
+
+    #[must_use]
+    pub fn encryption_key(&self) -> &DeviceEncryptionKey {
+        &self.encryption_key
+    }
+
+    pub fn sign_operation(&self, unsigned: SignedOpUnsignedV1) -> Result<SignedOpV1, CryptoError> {
+        unsigned
+            .validate_integrity()
+            .map_err(|_| CryptoError::InvalidProtocolBody)?;
+        if unsigned.id_body.author_device_id != self.device_id
+            || unsigned.id_body.author_device_generation != self.generation
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        sign_device_operation(&self.signing_key.0, unsigned)
+    }
+
+    pub fn sign_transport_binding(
+        &self,
+        unsigned: TransportBindingUnsignedV1,
+    ) -> Result<TransportBindingV1, CryptoError> {
+        unsigned
+            .validate_hint_order()
+            .map_err(|_| CryptoError::InvalidProtocolBody)?;
+        if unsigned.device_id != self.device_id || unsigned.device_generation != self.generation {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        sign_transport_binding(&self.signing_key.0, unsigned)
+    }
+}
+
+impl fmt::Debug for DeviceKeyBundle {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("DeviceKeyBundle")
+            .field("device_id", &self.device_id)
+            .field("generation", &self.generation)
+            .field("signing_public_key", &self.signing_key.public_key())
+            .field("encryption_public_key", &self.encryption_key.public_key())
+            .field("secrets", &"[REDACTED]")
+            .finish()
+    }
+}

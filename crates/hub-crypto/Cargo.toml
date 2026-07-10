@@ -28,3 +28,6 @@ windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Security_Cryptography",
 ] }
+
+[dev-dependencies]
+data-encoding.workspace = true
