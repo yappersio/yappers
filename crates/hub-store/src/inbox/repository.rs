@@ -1,0 +1,520 @@
+use hub_core::{
+    codec::{CanonicalWireError, encode_canonical_body},
+    ids::{AccountId, DeliveryId, DeviceId, PacketId},
+    packet::PacketEnvelopeV1,
+    receipt::ReceiptV1,
+};
+use hub_crypto::{CryptoError, VerifiedPacketV1, VerifiedReceiptV1};
+use redb::{ReadableDatabase, ReadableTable};
+
+use crate::{Store, StoreError, schema};
+
+use super::{codec::*, persistence::*};
+
+pub(super) const PACKET_KEY_PREFIX: u8 = b'p';
+pub(super) const DELIVERY_KEY_PREFIX: u8 = b'd';
+pub(super) const REPLAY_BINDING_KEY_BYTES: usize = 32 + 32 + 4 + 8;
+
+pub const MAX_INBOX_PACKETS: u64 = 10_000;
+pub const MAX_INBOX_BYTES: u64 = 512 * 1024 * 1024;
+pub const MAX_REPLAY_SENDERS: u64 = 10_000;
+pub const MAX_REPLAY_BINDINGS: u64 = 1_000_000;
+pub const MAX_REPLAY_BYTES: u64 = 128 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InboxReceiveKind {
+    NewDelivery,
+    DuplicateDelivery,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct InboxReceiverSelector {
+    pub(super) account_id: AccountId,
+    pub(super) device_id: DeviceId,
+    pub(super) device_generation: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct InboxReceiveContext<'a> {
+    pub envelope: &'a PacketEnvelopeV1,
+    pub receipt_seq: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InboxReceiveOutcome {
+    pub receipt: ReceiptV1,
+    pub kind: InboxReceiveKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InboxProcessingClaim {
+    pub envelope: PacketEnvelopeV1,
+    pub claim_generation: u64,
+    pub lease_until_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReplaySnapshot {
+    pub highest_seen: u64,
+    pub binding_count: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct SenderSelector {
+    pub(super) account_id: AccountId,
+    pub(super) device_id: DeviceId,
+    pub(super) device_generation: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct DeliveryBinding {
+    pub(super) sender: SenderSelector,
+    pub(super) recipient_account: AccountId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PacketBinding {
+    pub(super) packet_id: PacketId,
+    pub(super) delivery_id: DeliveryId,
+    pub(super) delivery_revision: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct ReplayState {
+    pub(super) highest_seen: u64,
+    pub(super) binding_count: u64,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct InboxRecord {
+    pub(super) envelope: PacketEnvelopeV1,
+    pub(super) receipt: ReceiptV1,
+    pub(super) processing: ProcessingState,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum ProcessingState {
+    #[default]
+    Pending,
+    Claimed {
+        generation: u64,
+        lease_until_ms: u64,
+    },
+    Processed,
+}
+
+pub struct InboxRepository<'store> {
+    store: &'store Store,
+}
+
+impl<'store> InboxRepository<'store> {
+    #[must_use]
+    pub const fn new(store: &'store Store) -> Self {
+        Self { store }
+    }
+
+    pub fn receive<F>(
+        &self,
+        verified: &VerifiedPacketV1,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceiptV1, InboxStoreError>,
+    {
+        let receiver = InboxReceiverSelector {
+            account_id: verified.receiver_account(),
+            device_id: verified.receiving_device(),
+            device_generation: verified.receiving_device_generation(),
+        };
+        let envelope = verified.envelope();
+        validate_receiver(envelope, receiver)?;
+        let canonical_envelope = encode_canonical_body(envelope)?;
+        let packet_key = packet_key(envelope.packet_id);
+        let write = durable_write(self.store.database())?;
+
+        let existing = {
+            let inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
+            inbox
+                .get(packet_key.as_slice())
+                .map_err(StoreError::from)?
+                .map(|value| decode_inbox_record(value.value()))
+                .transpose()?
+        };
+        if let Some(record) = existing {
+            if &record.envelope != envelope {
+                return Err(InboxStoreError::PacketConflict);
+            }
+            validate_receipt(envelope, receiver, None, &record.receipt)?;
+            repair_receipt_index(&write, envelope.packet_id, &record.receipt)?;
+            write.commit().map_err(StoreError::from)?;
+            return Ok(InboxReceiveOutcome {
+                receipt: record.receipt,
+                kind: InboxReceiveKind::DuplicateDelivery,
+            });
+        }
+
+        let sender = sender_selector(envelope);
+        let sequence_key = replay_binding_key(sender, envelope.packet_seq);
+        let existing_sequence = {
+            let bindings = write
+                .open_table(schema::REPLAY_BINDINGS)
+                .map_err(StoreError::from)?;
+            bindings
+                .get(sequence_key.as_slice())
+                .map_err(StoreError::from)?
+                .map(|value| decode_packet_binding(value.value()))
+                .transpose()?
+        };
+        let packet_binding = packet_binding(envelope);
+        if let Some(existing_binding) = existing_sequence {
+            if existing_binding != packet_binding {
+                return Err(InboxStoreError::ReplayConflict);
+            }
+            if let Some(receipt) = lookup_indexed_receipt(&write, envelope.packet_id)? {
+                validate_receipt(envelope, receiver, None, &receipt)?;
+                write.commit().map_err(StoreError::from)?;
+                return Ok(InboxReceiveOutcome {
+                    receipt,
+                    kind: InboxReceiveKind::DuplicateDelivery,
+                });
+            }
+            let receipt_seq = allocate_receipt_sequence(&write, receiver)?;
+            let verified_receipt = build_receipt(InboxReceiveContext {
+                envelope,
+                receipt_seq,
+            })?;
+            let receipt = verified_receipt.into_inner();
+            validate_receipt(envelope, receiver, Some(receipt_seq), &receipt)?;
+            persist_receipt(&write, envelope.packet_id, &receipt)?;
+            write.commit().map_err(StoreError::from)?;
+            return Ok(InboxReceiveOutcome {
+                receipt,
+                kind: InboxReceiveKind::DuplicateDelivery,
+            });
+        }
+
+        let delivery_key = delivery_key(envelope.delivery_id);
+        let prior_delivery = {
+            let inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
+            inbox
+                .get(delivery_key.as_slice())
+                .map_err(StoreError::from)?
+                .map(|value| decode_delivery_binding(value.value()))
+                .transpose()?
+        };
+        let expected_delivery = DeliveryBinding {
+            sender,
+            recipient_account: envelope.to_account,
+        };
+        if prior_delivery.is_some_and(|prior| prior != expected_delivery) {
+            return Err(InboxStoreError::DeliveryConflict);
+        }
+
+        let replay = prepare_replay_update(&write, envelope, packet_binding)?;
+        let kind = if prior_delivery.is_some() {
+            InboxReceiveKind::DuplicateDelivery
+        } else {
+            InboxReceiveKind::NewDelivery
+        };
+        let receipt_seq = allocate_receipt_sequence(&write, receiver)?;
+        let verified_receipt = build_receipt(InboxReceiveContext {
+            envelope,
+            receipt_seq,
+        })?;
+        let receipt = verified_receipt.into_inner();
+        validate_receipt(envelope, receiver, Some(receipt_seq), &receipt)?;
+
+        let canonical_receipt = encode_canonical_body(&receipt)?;
+        let complete = encode_inbox_record(
+            &canonical_envelope,
+            &canonical_receipt,
+            if kind == InboxReceiveKind::DuplicateDelivery {
+                ProcessingState::Processed
+            } else {
+                ProcessingState::Pending
+            },
+        )?;
+        let encoded_receipt = encode_receipt_bytes(&canonical_receipt)?;
+        let delivery_bytes = if prior_delivery.is_none() {
+            DELIVERY_BINDING_BYTES as u64
+        } else {
+            0
+        };
+        enforce_inbox_quota(
+            &write,
+            1,
+            complete.len() as u64 + encoded_receipt.len() as u64 + delivery_bytes,
+        )?;
+        enforce_replay_quota(
+            &write,
+            replay_key(sender).as_slice(),
+            encode_replay(&replay)?.len() as u64,
+            true,
+        )?;
+
+        {
+            let mut inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
+            inbox
+                .insert(packet_key.as_slice(), complete.as_slice())
+                .map_err(StoreError::from)?;
+            if prior_delivery.is_none() {
+                let encoded = encode_delivery_binding(expected_delivery);
+                inbox
+                    .insert(delivery_key.as_slice(), encoded.as_slice())
+                    .map_err(StoreError::from)?;
+            }
+        }
+        {
+            let encoded = encode_packet_binding(packet_binding);
+            let mut bindings = write
+                .open_table(schema::REPLAY_BINDINGS)
+                .map_err(StoreError::from)?;
+            bindings
+                .insert(sequence_key.as_slice(), encoded.as_slice())
+                .map_err(StoreError::from)?;
+        }
+        {
+            let encoded = encode_replay(&replay)?;
+            let key = replay_key(sender);
+            let mut states = write.open_table(schema::REPLAY).map_err(StoreError::from)?;
+            states
+                .insert(key.as_slice(), encoded.as_slice())
+                .map_err(StoreError::from)?;
+        }
+        persist_receipt_bytes(&write, envelope.packet_id, &encoded_receipt)?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(InboxReceiveOutcome { receipt, kind })
+    }
+
+    pub fn lookup_receipt(
+        &self,
+        packet_id: PacketId,
+    ) -> Result<Option<ReceiptV1>, InboxStoreError> {
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let receipts = read
+            .open_table(schema::INBOX_RECEIPTS)
+            .map_err(StoreError::from)?;
+        receipts
+            .get(packet_id.as_bytes().as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| decode_receipt(value.value()))
+            .transpose()
+    }
+
+    pub fn replay_snapshot(
+        &self,
+        account_id: AccountId,
+        device_id: DeviceId,
+        device_generation: u32,
+    ) -> Result<Option<ReplaySnapshot>, InboxStoreError> {
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let replay = read.open_table(schema::REPLAY).map_err(StoreError::from)?;
+        let key = replay_key(SenderSelector {
+            account_id,
+            device_id,
+            device_generation,
+        });
+        replay
+            .get(key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| {
+                let state = decode_replay(value.value())?;
+                Ok(ReplaySnapshot {
+                    highest_seen: state.highest_seen,
+                    binding_count: state.binding_count,
+                })
+            })
+            .transpose()
+    }
+
+    pub fn claim_pending_processing(
+        &self,
+        now_ms: u64,
+        lease_until_ms: u64,
+        limit: usize,
+    ) -> Result<Vec<InboxProcessingClaim>, InboxStoreError> {
+        if !(1..=100).contains(&limit) {
+            return Err(InboxStoreError::InvalidQueryLimit);
+        }
+        if lease_until_ms <= now_ms {
+            return Err(InboxStoreError::InvalidProcessingLease);
+        }
+        let write = durable_write(self.store.database())?;
+        let claims = {
+            let mut inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
+            let mut candidates = Vec::with_capacity(limit);
+            for entry in inbox.iter().map_err(StoreError::from)? {
+                let (key, value) = entry.map_err(StoreError::from)?;
+                if key.value().first() != Some(&PACKET_KEY_PREFIX) {
+                    continue;
+                }
+                let record = decode_inbox_record(value.value())?;
+                let prior_generation = match record.processing {
+                    ProcessingState::Pending => 0,
+                    ProcessingState::Claimed {
+                        generation,
+                        lease_until_ms,
+                    } if lease_until_ms <= now_ms => generation,
+                    ProcessingState::Claimed { .. } | ProcessingState::Processed => continue,
+                };
+                candidates.push((key.value().to_vec(), record, prior_generation));
+                if candidates.len() == limit {
+                    break;
+                }
+            }
+            let mut claims = Vec::with_capacity(candidates.len());
+            for (key, record, prior_generation) in candidates {
+                let generation = prior_generation
+                    .checked_add(1)
+                    .ok_or(InboxStoreError::ProcessingClaimExhausted)?;
+                let envelope = encode_canonical_body(&record.envelope)?;
+                let receipt = encode_canonical_body(&record.receipt)?;
+                let encoded = encode_inbox_record(
+                    &envelope,
+                    &receipt,
+                    ProcessingState::Claimed {
+                        generation,
+                        lease_until_ms,
+                    },
+                )?;
+                inbox
+                    .insert(key.as_slice(), encoded.as_slice())
+                    .map_err(StoreError::from)?;
+                claims.push(InboxProcessingClaim {
+                    envelope: record.envelope,
+                    claim_generation: generation,
+                    lease_until_ms,
+                });
+            }
+            claims
+        };
+        write.commit().map_err(StoreError::from)?;
+        Ok(claims)
+    }
+
+    pub fn mark_processed(
+        &self,
+        packet_id: PacketId,
+        claim_generation: u64,
+    ) -> Result<bool, InboxStoreError> {
+        let key = packet_key(packet_id);
+        let write = durable_write(self.store.database())?;
+        let updated = {
+            let mut inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
+            let Some(bytes) = inbox
+                .get(key.as_slice())
+                .map_err(StoreError::from)?
+                .map(|value| value.value().to_vec())
+            else {
+                return Ok(false);
+            };
+            let record = decode_inbox_record(&bytes)?;
+            if matches!(
+                record.processing,
+                ProcessingState::Claimed { generation, .. } if generation == claim_generation
+            ) {
+                let envelope = encode_canonical_body(&record.envelope)?;
+                let receipt = encode_canonical_body(&record.receipt)?;
+                let encoded = encode_inbox_record(&envelope, &receipt, ProcessingState::Processed)?;
+                inbox
+                    .insert(key.as_slice(), encoded.as_slice())
+                    .map_err(StoreError::from)?;
+                true
+            } else {
+                false
+            }
+        };
+        write.commit().map_err(StoreError::from)?;
+        Ok(updated)
+    }
+
+    pub fn compact_payloads_through(
+        &self,
+        account_id: AccountId,
+        device_id: DeviceId,
+        device_generation: u32,
+        packet_seq: u64,
+    ) -> Result<u64, InboxStoreError> {
+        let sender = SenderSelector {
+            account_id,
+            device_id,
+            device_generation,
+        };
+        let write = durable_write(self.store.database())?;
+        let keys = {
+            let inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
+            let mut keys = Vec::new();
+            for entry in inbox.iter().map_err(StoreError::from)? {
+                let (key, value) = entry.map_err(StoreError::from)?;
+                if key.value().first() != Some(&PACKET_KEY_PREFIX) {
+                    continue;
+                }
+                let record = decode_inbox_record(value.value())?;
+                if sender_selector(&record.envelope) == sender
+                    && record.envelope.packet_seq <= packet_seq
+                    && record.processing == ProcessingState::Processed
+                {
+                    keys.push(key.value().to_vec());
+                }
+            }
+            keys
+        };
+        let removed = u64::try_from(keys.len()).map_err(|_| InboxStoreError::CountQuotaExceeded)?;
+        {
+            let mut inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
+            for key in keys {
+                inbox.remove(key.as_slice()).map_err(StoreError::from)?;
+            }
+        }
+        write.commit().map_err(StoreError::from)?;
+        Ok(removed)
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum InboxStoreError {
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error("inbox canonical encoding failed: {0}")]
+    Canonical(#[from] CanonicalWireError),
+    #[error(transparent)]
+    Crypto(#[from] CryptoError),
+    #[error("packet id is already bound to different envelope bytes")]
+    PacketConflict,
+    #[error("delivery id is already bound to a different sender or recipient")]
+    DeliveryConflict,
+    #[error("sender sequence is already bound to a different packet/delivery/revision")]
+    ReplayConflict,
+    #[error("receiver selector does not match packet direction")]
+    ReceiverMismatch,
+    #[error("receipt does not match persisted packet, direction, receiver, or sequence")]
+    ReceiptMismatch,
+    #[error("receipt sequence allocator is exhausted")]
+    ReceiptSequenceExhausted,
+    #[error("inbox packet count quota exceeded")]
+    CountQuotaExceeded,
+    #[error("inbox byte quota exceeded")]
+    ByteQuotaExceeded,
+    #[error("replay sender count quota exceeded")]
+    ReplayCountQuotaExceeded,
+    #[error("replay binding count quota exceeded")]
+    ReplayBindingQuotaExceeded,
+    #[error("replay byte quota exceeded")]
+    ReplayByteQuotaExceeded,
+    #[error("inbox query limit is outside 1..=100")]
+    InvalidQueryLimit,
+    #[error("inbox processing lease must end after now")]
+    InvalidProcessingLease,
+    #[error("inbox processing claim generation is exhausted")]
+    ProcessingClaimExhausted,
+    #[error("inbox storage is corrupt: {0}")]
+    Corrupt(&'static str),
+}

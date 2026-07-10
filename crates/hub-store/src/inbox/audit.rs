@@ -1,0 +1,181 @@
+use hub_core::receipt::ReceiptV1;
+use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
+
+use crate::{StoreError, schema};
+
+use super::{
+    codec::{
+        decode_allocator, decode_delivery_binding, decode_inbox_record, decode_packet_binding,
+        decode_receipt, decode_replay,
+    },
+    persistence::{
+        packet_binding, packet_key, receiver_key, replay_binding_key, sender_selector,
+        validate_receipt,
+    },
+    repository::{
+        DELIVERY_KEY_PREFIX, InboxReceiverSelector, MAX_INBOX_BYTES, MAX_INBOX_PACKETS,
+        MAX_REPLAY_BINDINGS, MAX_REPLAY_SENDERS, PACKET_KEY_PREFIX, REPLAY_BINDING_KEY_BYTES,
+    },
+};
+
+pub(crate) fn audit_inbox(database: &redb::Database) -> Result<(), StoreError> {
+    let read = database.begin_read()?;
+    let states = read.open_table(schema::REPLAY)?;
+    if states.len()? > MAX_REPLAY_SENDERS {
+        return Err(StoreError::Corrupt("replay sender count exceeds quota"));
+    }
+    let bindings = read.open_table(schema::REPLAY_BINDINGS)?;
+    if bindings.len()? > MAX_REPLAY_BINDINGS {
+        return Err(StoreError::Corrupt("replay binding count exceeds quota"));
+    }
+    let mut observed = std::collections::BTreeMap::<Vec<u8>, (u64, u64)>::new();
+    for entry in bindings.iter()? {
+        let (key, value) = entry?;
+        if key.value().len() != REPLAY_BINDING_KEY_BYTES {
+            return Err(StoreError::Corrupt("replay binding key is invalid"));
+        }
+        let state_key = &key.value()[..68];
+        let sequence = u64::from_be_bytes(key.value()[68..].try_into().expect("fixed slice"));
+        let generation = u32::from_be_bytes(key.value()[64..68].try_into().expect("fixed slice"));
+        if generation == 0 || sequence == 0 {
+            return Err(StoreError::Corrupt("replay binding selector is invalid"));
+        }
+        decode_packet_binding(value.value())
+            .map_err(|_| StoreError::Corrupt("replay binding value is invalid"))?;
+        let entry = observed.entry(state_key.to_vec()).or_default();
+        entry.0 = entry
+            .0
+            .checked_add(1)
+            .ok_or(StoreError::Corrupt("replay binding count overflow"))?;
+        entry.1 = entry.1.max(sequence);
+    }
+    let mut state_count = 0_usize;
+    for entry in states.iter()? {
+        let (key, value) = entry?;
+        if key.value().len() != 68 {
+            return Err(StoreError::Corrupt("replay sender key is invalid"));
+        }
+        let state = decode_replay(value.value())
+            .map_err(|_| StoreError::Corrupt("replay sender state is invalid"))?;
+        let Some((binding_count, highest_seen)) = observed.get(key.value()) else {
+            return Err(StoreError::Corrupt("replay sender state has no bindings"));
+        };
+        if (*binding_count, *highest_seen) != (state.binding_count, state.highest_seen) {
+            return Err(StoreError::Corrupt(
+                "replay sender state disagrees with bindings",
+            ));
+        }
+        state_count += 1;
+    }
+    if state_count != observed.len() {
+        return Err(StoreError::Corrupt("replay binding has no sender state"));
+    }
+    let inbox = read.open_table(schema::INBOX)?;
+    let receipts = read.open_table(schema::INBOX_RECEIPTS)?;
+    let allocators = read.open_table(schema::RECEIPT_ALLOCATORS)?;
+    if allocators.len()? > MAX_REPLAY_SENDERS {
+        return Err(StoreError::Corrupt("receipt allocator count exceeds quota"));
+    }
+    for entry in allocators.iter()? {
+        let (key, value) = entry?;
+        let generation = if key.value().len() == 68 {
+            u32::from_be_bytes(key.value()[64..].try_into().expect("fixed slice"))
+        } else {
+            0
+        };
+        if generation == 0 || decode_allocator(value.value()).is_err() {
+            return Err(StoreError::Corrupt("receipt allocator is invalid"));
+        }
+    }
+    let mut packet_count = 0_u64;
+    let mut inbox_bytes = 0_u64;
+    for entry in inbox.iter()? {
+        let (key, value) = entry?;
+        inbox_bytes = inbox_bytes
+            .checked_add(value.value().len() as u64)
+            .ok_or(StoreError::Corrupt("inbox byte count overflow"))?;
+        match key.value().first() {
+            Some(&PACKET_KEY_PREFIX) => {
+                packet_count += 1;
+                let record = decode_inbox_record(value.value())
+                    .map_err(|_| StoreError::Corrupt("inbox packet record is invalid"))?;
+                if packet_key(record.envelope.packet_id).as_slice() != key.value() {
+                    return Err(StoreError::Corrupt("inbox packet key disagrees"));
+                }
+                let receiver = InboxReceiverSelector {
+                    account_id: record.receipt.unsigned.receiver_account,
+                    device_id: record.receipt.unsigned.receiving_device,
+                    device_generation: record.receipt.unsigned.receiving_device_generation,
+                };
+                validate_receipt(&record.envelope, receiver, None, &record.receipt)
+                    .map_err(|_| StoreError::Corrupt("inbox receipt direction is invalid"))?;
+                audit_receipt_allocator(&allocators, &record.receipt)?;
+                if let Some(indexed) =
+                    receipts.get(record.envelope.packet_id.as_bytes().as_slice())?
+                {
+                    let indexed = decode_receipt(indexed.value())
+                        .map_err(|_| StoreError::Corrupt("inbox receipt is invalid"))?;
+                    if indexed != record.receipt {
+                        return Err(StoreError::Corrupt("inbox receipt indexes disagree"));
+                    }
+                }
+                let sender = sender_selector(&record.envelope);
+                let evidence = bindings
+                    .get(replay_binding_key(sender, record.envelope.packet_seq).as_slice())?
+                    .ok_or(StoreError::Corrupt(
+                        "inbox packet replay evidence is missing",
+                    ))?;
+                let evidence = decode_packet_binding(evidence.value())
+                    .map_err(|_| StoreError::Corrupt("inbox replay evidence is invalid"))?;
+                if evidence != packet_binding(&record.envelope) {
+                    return Err(StoreError::Corrupt("inbox replay evidence disagrees"));
+                }
+            }
+            Some(&DELIVERY_KEY_PREFIX) => {
+                decode_delivery_binding(value.value())
+                    .map_err(|_| StoreError::Corrupt("inbox delivery binding is invalid"))?;
+            }
+            _ => return Err(StoreError::Corrupt("inbox key prefix is invalid")),
+        }
+    }
+    for entry in receipts.iter()? {
+        let (key, value) = entry?;
+        if key.value().len() != 32 {
+            return Err(StoreError::Corrupt("inbox receipt key is invalid"));
+        }
+        inbox_bytes = inbox_bytes
+            .checked_add(value.value().len() as u64)
+            .ok_or(StoreError::Corrupt("inbox byte count overflow"))?;
+        let receipt = decode_receipt(value.value())
+            .map_err(|_| StoreError::Corrupt("inbox receipt is invalid"))?;
+        if receipt.unsigned.packet_id.as_bytes() != key.value() {
+            return Err(StoreError::Corrupt("inbox receipt key disagrees"));
+        }
+        audit_receipt_allocator(&allocators, &receipt)?;
+    }
+    if packet_count > MAX_INBOX_PACKETS || inbox_bytes > MAX_INBOX_BYTES {
+        return Err(StoreError::Corrupt("inbox quota is exceeded"));
+    }
+    Ok(())
+}
+
+fn audit_receipt_allocator(
+    allocators: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    receipt: &ReceiptV1,
+) -> Result<(), StoreError> {
+    let unsigned = &receipt.unsigned;
+    let key = receiver_key(InboxReceiverSelector {
+        account_id: unsigned.receiver_account,
+        device_id: unsigned.receiving_device,
+        device_generation: unsigned.receiving_device_generation,
+    });
+    let allocated = allocators
+        .get(key.as_slice())?
+        .ok_or(StoreError::Corrupt("inbox receipt allocator is missing"))?;
+    let allocated = decode_allocator(allocated.value())
+        .map_err(|_| StoreError::Corrupt("receipt allocator is invalid"))?;
+    if allocated < unsigned.receipt_seq {
+        return Err(StoreError::Corrupt("inbox receipt exceeds allocator"));
+    }
+    Ok(())
+}
