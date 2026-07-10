@@ -231,6 +231,53 @@ pub fn decrypt_packet(
     sender_manifest: &DeviceManifestV1,
     envelope: &PacketEnvelopeV1,
 ) -> Result<Vec<u8>, CryptoError> {
+    decrypt_packet_inner(recipient, recipient_manifest, sender_manifest, envelope)
+}
+
+#[derive(Clone)]
+pub struct VerifiedPacketV1(PacketEnvelopeV1);
+
+impl VerifiedPacketV1 {
+    #[must_use]
+    pub fn envelope(&self) -> &PacketEnvelopeV1 {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for VerifiedPacketV1 {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("VerifiedPacketV1")
+            .field("delivery_id", &self.0.delivery_id)
+            .field("delivery_revision", &self.0.delivery_revision)
+            .field("packet_id", &self.0.packet_id)
+            .finish_non_exhaustive()
+    }
+}
+
+pub fn decrypt_verified_packet(
+    recipient: &DeviceKeyBundle,
+    recipient_manifest: &DeviceManifestV1,
+    sender_manifest: &DeviceManifestV1,
+    envelope: &PacketEnvelopeV1,
+    now_ms: u64,
+) -> Result<(VerifiedPacketV1, Vec<u8>), CryptoError> {
+    let plaintext = decrypt_packet_inner(recipient, recipient_manifest, sender_manifest, envelope)?;
+    if envelope
+        .expires_at_ms
+        .is_some_and(|expires_at_ms| expires_at_ms <= now_ms)
+    {
+        return Err(CryptoError::PacketExpired);
+    }
+    Ok((VerifiedPacketV1(envelope.clone()), plaintext))
+}
+
+fn decrypt_packet_inner(
+    recipient: &DeviceKeyBundle,
+    recipient_manifest: &DeviceManifestV1,
+    sender_manifest: &DeviceManifestV1,
+    envelope: &PacketEnvelopeV1,
+) -> Result<Vec<u8>, CryptoError> {
     validate_manifest(sender_manifest)?;
     validate_manifest(recipient_manifest)?;
     let sender_entry = require_envelope_context(sender_manifest, recipient_manifest, envelope)?;

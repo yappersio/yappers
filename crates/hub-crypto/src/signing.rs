@@ -8,10 +8,11 @@ use hub_core::{
     },
     ids::AccountId,
     manifest::{
-        DeviceManifestCheckpointUnsignedV1, DeviceManifestCheckpointV1, TransportBindingUnsignedV1,
-        TransportBindingV1,
+        DeviceManifestCheckpointUnsignedV1, DeviceManifestCheckpointV1, DeviceManifestV1,
+        TransportBindingUnsignedV1, TransportBindingV1,
     },
     packet::{PacketEnvelopeV1, PacketSignableV1},
+    receipt::{ReceiptUnsignedV1, ReceiptV1},
     wire::{Ed25519PublicKeyV1, Ed25519SignatureV1, WireVersionV1},
 };
 
@@ -172,6 +173,81 @@ pub fn verify_packet_signature(
         &envelope.packet_signable(),
         envelope.device_signature,
     )
+}
+
+pub(crate) fn sign_receipt(
+    signing_key: &SigningSecret,
+    unsigned: ReceiptUnsignedV1,
+) -> Result<ReceiptV1, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let device_signature = sign_canonical(signing_key, SignatureDomain::Receipt, &unsigned)?;
+    Ok(ReceiptV1 {
+        version: WireVersionV1::new(),
+        unsigned,
+        device_signature,
+    })
+}
+
+#[derive(Clone)]
+pub struct VerifiedReceiptV1(ReceiptV1);
+
+impl VerifiedReceiptV1 {
+    #[must_use]
+    pub fn receipt(&self) -> &ReceiptV1 {
+        &self.0
+    }
+
+    #[must_use]
+    pub fn into_inner(self) -> ReceiptV1 {
+        self.0
+    }
+}
+
+impl std::fmt::Debug for VerifiedReceiptV1 {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("VerifiedReceiptV1")
+            .field("delivery_id", &self.0.unsigned.delivery_id)
+            .field("packet_id", &self.0.unsigned.packet_id)
+            .field("receiving_device", &self.0.unsigned.receiving_device)
+            .finish_non_exhaustive()
+    }
+}
+
+pub fn verify_receipt_for_manifest(
+    receipt: &ReceiptV1,
+    recipient_manifest: &DeviceManifestV1,
+) -> Result<VerifiedReceiptV1, CryptoError> {
+    receipt
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    recipient_manifest
+        .validate_integrity()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    if receipt.unsigned.recipient_manifest_id != recipient_manifest.manifest_id
+        || receipt.unsigned.receiver_account != recipient_manifest.id_body.account_id
+    {
+        return Err(CryptoError::SelectorMismatch);
+    }
+    let device = recipient_manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|device| {
+            device.device_id == receipt.unsigned.receiving_device
+                && device.device_generation == receipt.unsigned.receiving_device_generation
+        })
+        .ok_or(CryptoError::SelectorMismatch)?;
+    verify_canonical(
+        device.signing_public_key,
+        SignatureDomain::Receipt,
+        &receipt.unsigned,
+        receipt.device_signature,
+    )?;
+    Ok(VerifiedReceiptV1(receipt.clone()))
 }
 
 fn sign_canonical<T: CanonicalBodyV1>(

@@ -20,7 +20,10 @@ pub mod vault;
 
 pub use device::{DeviceEncryptionKey, DeviceKeyBundle, DeviceSigningKey};
 pub use entropy::{EntropySource, OsEntropy};
-pub use envelope::{PacketMetadataV1, decrypt_packet, encrypt_packet, encrypt_packet_with_nonce};
+pub use envelope::{
+    PacketMetadataV1, VerifiedPacketV1, decrypt_packet, decrypt_verified_packet, encrypt_packet,
+    encrypt_packet_with_nonce,
+};
 pub use error::{CryptoError, EntropyError};
 pub use governance::{
     CryptographicallyVerifiedManifestProof, verify_governance_operation_crypto,
@@ -29,8 +32,9 @@ pub use governance::{
 pub use root::RootSigningKey;
 pub use seed::AccountMnemonic;
 pub use signing::{
-    verify_device_operation, verify_manifest_checkpoint, verify_packet_signature,
-    verify_root_governance, verify_transport_binding,
+    VerifiedReceiptV1, verify_device_operation, verify_manifest_checkpoint,
+    verify_packet_signature, verify_receipt_for_manifest, verify_root_governance,
+    verify_transport_binding,
 };
 pub use vault::{
     DeviceVaultSession, PasswordKdfParamsV1, RootVaultSession, UnlockThrottleV1, VaultCapabilities,

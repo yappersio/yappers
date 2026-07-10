@@ -4,13 +4,17 @@ use hub_core::{
         DeviceRevokedPayloadV1, GovernanceActionPayloadV1, GovernanceOpIdBodyV1, GovernanceRefsV1,
         RootGovernanceUnsignedV1, derive_governance_op_id,
     },
-    ids::{DeviceId, IrohEndpointId},
-    manifest::{DirectAddressesV1, RelayUrlsV1, TransportBindingUnsignedV1},
-    wire::{GovernanceActionKindV1, WireVersionV1},
+    ids::{AccountId, DeliveryId, DeviceId, IrohEndpointId, MailboxInboxId, PacketId},
+    manifest::{
+        ActiveDeviceEntryV1, ActiveDevicesV1, DeviceManifestV1, DirectAddressesV1,
+        ManifestIdBodyV1, RelayUrlsV1, TransportBindingUnsignedV1, derive_manifest_id,
+    },
+    receipt::ReceiptUnsignedV1,
+    wire::{GovernanceActionKindV1, ReceiptStatusV1, WireVersionV1},
 };
 use hub_crypto::{
     AccountMnemonic, CryptoError, DeviceKeyBundle, EntropyError, EntropySource,
-    verify_root_governance, verify_transport_binding,
+    verify_receipt_for_manifest, verify_root_governance, verify_transport_binding,
 };
 
 struct PatternEntropy(u8);
@@ -136,6 +140,78 @@ fn invalid_transport_binding_is_rejected_before_signing() {
         device.sign_transport_binding(mismatched).unwrap_err(),
         CryptoError::SigningIdentityMismatch
     );
+}
+
+#[test]
+fn receipt_signature_is_bound_to_the_referenced_manifest_device() {
+    let mut entropy = PatternEntropy(80);
+    let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
+    let receiver = AccountId::from_bytes([2; 32]);
+    let manifest = manifest(receiver, &device);
+    let unsigned = ReceiptUnsignedV1 {
+        version: WireVersionV1::new(),
+        delivery_id: DeliveryId::from_bytes([3; 16]),
+        delivery_revision: 0,
+        packet_id: PacketId::from_bytes([4; 32]),
+        sender_account: AccountId::from_bytes([1; 32]),
+        receiver_account: receiver,
+        receiving_device: device.device_id(),
+        receiving_device_generation: device.generation(),
+        recipient_manifest_id: manifest.manifest_id,
+        receipt_seq: 1,
+        status: ReceiptStatusV1::RECEIVED,
+        received_at_ms: 1_000,
+    };
+    let receipt = device.sign_receipt(unsigned).unwrap();
+    let verified = verify_receipt_for_manifest(&receipt, &manifest).unwrap();
+    assert_eq!(verified.receipt(), &receipt);
+
+    let mut wrong_manifest = manifest.clone();
+    wrong_manifest.id_body.generation += 1;
+    wrong_manifest.manifest_id = derive_manifest_id(&wrong_manifest.id_body).unwrap();
+    assert_eq!(
+        verify_receipt_for_manifest(&receipt, &wrong_manifest).unwrap_err(),
+        CryptoError::SelectorMismatch
+    );
+    let mut tampered = receipt.clone();
+    let mut signature = tampered.device_signature.into_bytes();
+    signature[0] ^= 1;
+    tampered.device_signature = hub_core::wire::Ed25519SignatureV1::from_bytes(signature);
+    assert_eq!(
+        verify_receipt_for_manifest(&tampered, &manifest).unwrap_err(),
+        CryptoError::InvalidSignature
+    );
+}
+
+fn manifest(account_id: AccountId, device: &DeviceKeyBundle) -> DeviceManifestV1 {
+    let binding = device
+        .sign_transport_binding(binding_unsigned(
+            account_id,
+            device.device_id(),
+            device.generation(),
+            IrohEndpointId::from_bytes(*device.device_id().as_bytes()),
+        ))
+        .unwrap();
+    let id_body = ManifestIdBodyV1 {
+        version: WireVersionV1::new(),
+        account_id,
+        generation: 1,
+        governance_heads: GovernanceRefsV1::new(Vec::new()).unwrap(),
+        active_devices: ActiveDevicesV1::new(vec![ActiveDeviceEntryV1 {
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+            signing_public_key: device.signing_key().public_key(),
+            encryption_public_key: device.encryption_key().public_key(),
+            transport_binding: binding,
+        }])
+        .unwrap(),
+        mailbox_inbox_id: MailboxInboxId::from_bytes([5; 32]),
+    };
+    DeviceManifestV1 {
+        version: WireVersionV1::new(),
+        manifest_id: derive_manifest_id(&id_body).unwrap(),
+        id_body,
+    }
 }
 
 fn governance_unsigned(account_id: hub_core::ids::AccountId) -> RootGovernanceUnsignedV1 {

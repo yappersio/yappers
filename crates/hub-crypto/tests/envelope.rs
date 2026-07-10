@@ -15,7 +15,7 @@ use hub_core::{
 };
 use hub_crypto::{
     CryptoError, DeviceKeyBundle, EntropyError, EntropySource, PacketMetadataV1, decrypt_packet,
-    encrypt_packet, encrypt_packet_with_nonce,
+    decrypt_verified_packet, encrypt_packet, encrypt_packet_with_nonce,
 };
 
 struct PatternEntropy {
@@ -115,6 +115,46 @@ fn manifest_slots_cover_active_devices() {
         )
         .unwrap(),
         plaintext
+    );
+}
+
+#[test]
+fn verified_packet_requires_decryption_and_unelapsed_expiry() {
+    let sender = device(1, 11);
+    let recipient = device(1, 31);
+    let sender_manifest = manifest(AccountId::from_bytes([1; 32]), 1, &[&sender]);
+    let recipient_manifest = manifest(AccountId::from_bytes([2; 32]), 1, &[&recipient]);
+    let mut entropy = PatternEntropy::new(71);
+    let envelope = encrypt_packet(
+        &sender,
+        &sender_manifest,
+        &recipient_manifest,
+        metadata(1),
+        b"verified payload",
+        &mut entropy,
+    )
+    .unwrap();
+
+    let (verified, plaintext) = decrypt_verified_packet(
+        &recipient,
+        &recipient_manifest,
+        &sender_manifest,
+        &envelope,
+        1_999,
+    )
+    .unwrap();
+    assert_eq!(verified.envelope(), &envelope);
+    assert_eq!(plaintext, b"verified payload");
+    assert_eq!(
+        decrypt_verified_packet(
+            &recipient,
+            &recipient_manifest,
+            &sender_manifest,
+            &envelope,
+            2_000,
+        )
+        .unwrap_err(),
+        CryptoError::PacketExpired
     );
 }
 

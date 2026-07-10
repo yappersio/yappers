@@ -50,6 +50,8 @@ pub enum CryptoError {
     PayloadEncryptionFailed,
     #[error("packet payload decryption failed")]
     PayloadDecryptionFailed,
+    #[error("packet signed expiry has elapsed")]
+    PacketExpired,
     #[error("packet has no key slot for this device")]
     RecipientSlotNotFound,
     #[error("manifest proof contains no signed governance evidence")]

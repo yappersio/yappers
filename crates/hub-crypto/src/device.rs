@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 use crate::{
     CryptoError, EntropySource,
     provider::{HpkeRecipientSecret, SigningSecret},
-    signing::{sign_device_operation, sign_packet, sign_transport_binding},
+    signing::{sign_device_operation, sign_packet, sign_receipt, sign_transport_binding},
 };
 
 pub struct DeviceSigningKey(SigningSecret);
@@ -184,6 +184,18 @@ impl DeviceKeyBundle {
             return Err(CryptoError::SelectorMismatch);
         }
         sign_packet(&self.signing_key.0, signable)
+    }
+
+    pub fn sign_receipt(
+        &self,
+        unsigned: hub_core::receipt::ReceiptUnsignedV1,
+    ) -> Result<hub_core::receipt::ReceiptV1, CryptoError> {
+        if unsigned.receiving_device != self.device_id
+            || unsigned.receiving_device_generation != self.generation
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        sign_receipt(&self.signing_key.0, unsigned)
     }
 }
 
