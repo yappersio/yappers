@@ -9,6 +9,7 @@ pub mod control;
 pub mod domains;
 pub mod frame;
 pub mod friend;
+pub mod friend_code;
 pub mod governance;
 pub mod hub_card;
 pub mod ids;

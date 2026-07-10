@@ -1226,6 +1226,7 @@ name = "hub-core"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "data-encoding",
  "postcard",
  "serde",
  "thiserror 2.0.18",
