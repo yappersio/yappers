@@ -1,0 +1,44 @@
+# Crypto v1 known-answer tests
+
+This directory holds backend-neutral known-answer test (KAT) inputs for the
+Phase 02 cryptographic boundary. The files copy selected values from published
+standards so every permitted provider must produce the same result.
+
+Their presence does not approve a dependency or relax ADR 0005. Executable
+primitive work remains blocked until the HPKE foundation decision is explicit.
+
+## Included vectors
+
+- `rfc8032-ed25519-test-1.txt`: RFC 8032 section 7.1, Ed25519 test 1.
+- `rfc9180-base-x25519-sha256-chacha.txt`: a selected RFC 9180 appendix A.2.1
+  base-mode vector for DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, and
+  ChaCha20Poly1305.
+
+Sources:
+
+- <https://www.rfc-editor.org/rfc/rfc8032.html#section-7.1>
+- <https://www.rfc-editor.org/rfc/rfc9180.html#appendix-A.2.1>
+
+All hexadecimal fields are lowercase and unprefixed. Empty values are written
+as an empty value after `=`. Length fields are decimal byte counts unless a
+field name says otherwise.
+
+## Provider acceptance matrix
+
+Before Phase 02 exits, tests must cover all of the following through Hub-owned
+provider interfaces:
+
+| Area | Required positive evidence | Required negative evidence |
+| --- | --- | --- |
+| BIP39 | Official 12-word and 24-word vectors; English import; Hub root derivation with empty BIP39 passphrase and exact domain labels | Invalid checksum, word count, language, and changed domain label |
+| Ed25519 | RFC 8032 KAT; deterministic signing; strict verification | Changed message/signature/key, malformed encodings, weak or non-canonical inputs |
+| X25519/HPKE | RFC 9180 setup, encapsulation, shared secret, key, nonce, seal/open, and export values | Wrong `info`, AAD, recipient key, encapsulated key, and tampered ciphertext |
+| XChaCha20-Poly1305 | Published provider/libsodium KAT; round trip at size limits | Nonce/key length errors, changed AAD/ciphertext/tag, oversize plaintext |
+| HKDF-SHA256 | RFC 5869 KAT plus every exact Hub domain label | Changed salt, context, output length, and domain label |
+| Argon2id | RFC 9106/provider KAT and the ADR 0005 vault parameters | Out-of-policy parameters, wrong password/salt, allocation bound, interrupted unlock |
+| RNG | Fallible OS RNG path and deterministic test injection | Provider failure propagates without key/nonce output or panic |
+| Secrets | Zeroization tests where observable and redacted `Debug`/error paths | Secret bytes absent from logs, panics, serialization, and ordinary clones |
+
+Hub-specific account-id, device-binding, envelope, vault, and governance
+vectors must be generated only after the provider decision, then reviewed and
+frozen here before their persisted or signed formats are considered stable.
