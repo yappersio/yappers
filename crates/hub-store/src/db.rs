@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
 
 use crate::{DataDir, StoreError, StoreResult, data_dir::InstanceLock, migration};
 
@@ -7,6 +10,7 @@ const DATABASE_FILE: &str = "hub.redb";
 pub struct Store {
     data_dir: DataDir,
     database: redb::Database,
+    pub(crate) vault_guard: Mutex<()>,
     _lock: InstanceLock,
 }
 
@@ -24,6 +28,7 @@ impl Store {
         Ok(Self {
             data_dir,
             database,
+            vault_guard: Mutex::new(()),
             _lock: instance_lock,
         })
     }
@@ -45,5 +50,10 @@ impl Store {
     #[must_use]
     pub const fn supported_schema_version() -> u64 {
         migration::CURRENT_SCHEMA_VERSION
+    }
+
+    #[must_use]
+    pub fn vault(&self) -> crate::VaultRepository<'_> {
+        crate::VaultRepository::new(self)
     }
 }

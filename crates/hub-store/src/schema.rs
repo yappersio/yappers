@@ -1,7 +1,6 @@
 use redb::TableDefinition;
 
 pub(crate) const META: TableDefinition<&str, u64> = TableDefinition::new("meta_v1");
-pub(crate) const VAULT: TableDefinition<&[u8], &[u8]> = TableDefinition::new("vault_v1");
 pub(crate) const SOURCE_LOG: TableDefinition<&[u8], &[u8]> = TableDefinition::new("source_log_v1");
 pub(crate) const SOURCE_HEADS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("source_heads_v1");

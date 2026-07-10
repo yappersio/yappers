@@ -1,0 +1,549 @@
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+};
+
+use hub_core::ids::AccountId;
+use hub_crypto::{
+    DeviceVaultSession, EntropySource, RootVaultSession, UnlockThrottleV1, VaultError,
+    VaultPassword, VaultProtectorKindV1, VaultRecordKindV1, VaultRecordV1,
+};
+
+use crate::{Store, StoreError, StoreResult};
+
+const VAULT_DIR: &str = "vault";
+const MAGIC: &[u8; 8] = b"HUBVST1\0";
+const FORMAT_VERSION: u16 = 1;
+const HEADER_BYTES: usize = 8 + 2 + 8 + 4 + 2;
+const MAX_VAULT_RECORD_BYTES: usize = 16 * 1024;
+const MAX_THROTTLE_BYTES: usize = 64;
+const MAX_BUNDLE_BYTES: usize = HEADER_BYTES + MAX_VAULT_RECORD_BYTES + MAX_THROTTLE_BYTES;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VaultKey {
+    pub account_id: AccountId,
+    pub kind: VaultRecordKindV1,
+}
+
+impl VaultKey {
+    #[must_use]
+    pub const fn new(account_id: AccountId, kind: VaultRecordKindV1) -> Self {
+        Self { account_id, kind }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct VaultSnapshot {
+    revision: u64,
+    record: VaultRecordV1,
+    throttle: UnlockThrottleV1,
+}
+
+impl VaultSnapshot {
+    #[must_use]
+    pub const fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    #[must_use]
+    pub fn account_id(&self) -> AccountId {
+        self.record.account_id()
+    }
+
+    #[must_use]
+    pub fn kind(&self) -> VaultRecordKindV1 {
+        self.record.kind()
+    }
+
+    #[must_use]
+    pub fn protector_kind(&self) -> VaultProtectorKindV1 {
+        self.record.protector_kind()
+    }
+
+    #[must_use]
+    pub const fn throttle(&self) -> UnlockThrottleV1 {
+        self.throttle
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum VaultAccessError {
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Vault(#[from] VaultError),
+}
+
+pub struct VaultRepository<'store> {
+    store: &'store Store,
+}
+
+impl<'store> VaultRepository<'store> {
+    pub(crate) const fn new(store: &'store Store) -> Self {
+        Self { store }
+    }
+
+    pub fn create(
+        &self,
+        record: &VaultRecordV1,
+        throttle: UnlockThrottleV1,
+    ) -> StoreResult<VaultSnapshot> {
+        let key = VaultKey::new(record.account_id(), record.kind());
+        let _guard = self
+            .store
+            .vault_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let path = self.path(key);
+        if path.exists() {
+            return Err(StoreError::VaultAlreadyExists);
+        }
+        let snapshot = VaultSnapshot {
+            revision: 1,
+            record: record.clone(),
+            throttle,
+        };
+        persist_bundle(&path, &encode_bundle(key, &snapshot)?)?;
+        Ok(snapshot)
+    }
+
+    pub fn load(&self, key: VaultKey) -> StoreResult<VaultSnapshot> {
+        let _guard = self
+            .store
+            .vault_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        load_bundle(&self.path(key), key)
+    }
+
+    pub fn unlock_root_password(
+        &self,
+        key: VaultKey,
+        password: &VaultPassword,
+        now_ms: u64,
+    ) -> Result<RootVaultSession, VaultAccessError> {
+        let _guard = self
+            .store
+            .vault_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let path = self.path(key);
+        let current = load_bundle(&path, key)?;
+        let mut throttle = current.throttle;
+        let result = current
+            .record
+            .unlock_root_password(password, &mut throttle, now_ms);
+        persist_throttle_transition(&path, key, &current, throttle)?;
+        result.map_err(VaultAccessError::Vault)
+    }
+
+    pub fn unlock_device_password(
+        &self,
+        key: VaultKey,
+        password: &VaultPassword,
+        now_ms: u64,
+    ) -> Result<DeviceVaultSession, VaultAccessError> {
+        let _guard = self
+            .store
+            .vault_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let path = self.path(key);
+        let current = load_bundle(&path, key)?;
+        let mut throttle = current.throttle;
+        let result = current
+            .record
+            .unlock_device_password(password, &mut throttle, now_ms);
+        persist_throttle_transition(&path, key, &current, throttle)?;
+        result.map_err(VaultAccessError::Vault)
+    }
+
+    pub fn unlock_root_windows(&self, key: VaultKey) -> Result<RootVaultSession, VaultAccessError> {
+        let _guard = self
+            .store
+            .vault_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        load_bundle(&self.path(key), key)?
+            .record
+            .unlock_root_windows()
+            .map_err(VaultAccessError::Vault)
+    }
+
+    pub fn unlock_device_windows(
+        &self,
+        key: VaultKey,
+    ) -> Result<DeviceVaultSession, VaultAccessError> {
+        let _guard = self
+            .store
+            .vault_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        load_bundle(&self.path(key), key)?
+            .record
+            .unlock_device_windows()
+            .map_err(VaultAccessError::Vault)
+    }
+
+    pub fn upgrade_password(
+        &self,
+        key: VaultKey,
+        password: &VaultPassword,
+        now_ms: u64,
+        entropy: &mut impl EntropySource,
+    ) -> Result<bool, VaultAccessError> {
+        let _guard = self
+            .store
+            .vault_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let path = self.path(key);
+        let current = load_bundle(&path, key)?;
+        let mut throttle = current.throttle;
+        let result = current
+            .record
+            .upgrade_password(password, &mut throttle, now_ms, entropy);
+        let replacement = match &result {
+            Ok(Some(record)) => record,
+            _ => &current.record,
+        };
+        persist_transition(&path, key, &current, replacement, throttle)?;
+        result
+            .map(|record| record.is_some())
+            .map_err(VaultAccessError::Vault)
+    }
+
+    fn path(&self, key: VaultKey) -> PathBuf {
+        let kind = match key.kind {
+            VaultRecordKindV1::Root => "root",
+            VaultRecordKindV1::Device => "device",
+        };
+        self.store.data_dir().join(VAULT_DIR).join(format!(
+            "{}.{}.vault",
+            encode_hex(key.account_id.as_bytes()),
+            kind
+        ))
+    }
+}
+
+fn persist_throttle_transition(
+    path: &Path,
+    key: VaultKey,
+    current: &VaultSnapshot,
+    throttle: UnlockThrottleV1,
+) -> StoreResult<()> {
+    persist_transition(path, key, current, &current.record, throttle)
+}
+
+fn persist_transition(
+    path: &Path,
+    key: VaultKey,
+    current: &VaultSnapshot,
+    record: &VaultRecordV1,
+    throttle: UnlockThrottleV1,
+) -> StoreResult<()> {
+    let current_record = current.record.encode().map_err(StoreError::VaultCodec)?;
+    let record_changed = record.encode().map_err(StoreError::VaultCodec)? != current_record;
+    if !record_changed && throttle == current.throttle {
+        return Ok(());
+    }
+    let observed = load_bundle(path, key)?;
+    let observed_record = observed.record.encode().map_err(StoreError::VaultCodec)?;
+    if observed.revision != current.revision
+        || observed_record != current_record
+        || observed.throttle != current.throttle
+    {
+        return Err(StoreError::VaultConflict {
+            expected: current.revision,
+            actual: observed.revision,
+        });
+    }
+    let revision = current
+        .revision
+        .checked_add(1)
+        .ok_or(StoreError::VaultCorrupt {
+            reason: "vault revision overflow",
+        })?;
+    let next = VaultSnapshot {
+        revision,
+        record: record.clone(),
+        throttle,
+    };
+    persist_bundle(path, &encode_bundle(key, &next)?)
+}
+
+fn validate_identity(key: VaultKey, record: &VaultRecordV1) -> StoreResult<()> {
+    if record.account_id() != key.account_id || record.kind() != key.kind {
+        return Err(StoreError::VaultIdentityMismatch);
+    }
+    Ok(())
+}
+
+fn encode_bundle(key: VaultKey, snapshot: &VaultSnapshot) -> StoreResult<Vec<u8>> {
+    validate_identity(key, &snapshot.record)?;
+    let record = snapshot.record.encode().map_err(StoreError::VaultCodec)?;
+    let throttle = snapshot.throttle.encode().map_err(StoreError::VaultCodec)?;
+    let record_len = u32::try_from(record.len()).map_err(|_| StoreError::VaultCorrupt {
+        reason: "vault record length overflow",
+    })?;
+    let throttle_len = u16::try_from(throttle.len()).map_err(|_| StoreError::VaultCorrupt {
+        reason: "throttle length overflow",
+    })?;
+    let mut encoded = Vec::with_capacity(HEADER_BYTES + record.len() + throttle.len());
+    encoded.extend_from_slice(MAGIC);
+    encoded.extend_from_slice(&FORMAT_VERSION.to_be_bytes());
+    encoded.extend_from_slice(&snapshot.revision.to_be_bytes());
+    encoded.extend_from_slice(&record_len.to_be_bytes());
+    encoded.extend_from_slice(&throttle_len.to_be_bytes());
+    encoded.extend_from_slice(&record);
+    encoded.extend_from_slice(&throttle);
+    Ok(encoded)
+}
+
+fn load_bundle(path: &Path, key: VaultKey) -> StoreResult<VaultSnapshot> {
+    let mut file = File::open(path).map_err(|source| {
+        if source.kind() == std::io::ErrorKind::NotFound {
+            StoreError::VaultNotFound
+        } else {
+            vault_io("open", path, source)
+        }
+    })?;
+    let length = file
+        .metadata()
+        .map_err(|source| vault_io("metadata", path, source))?
+        .len();
+    if length > MAX_BUNDLE_BYTES as u64 {
+        return Err(StoreError::VaultCorrupt {
+            reason: "bundle exceeds size limit",
+        });
+    }
+    let mut encoded = Vec::with_capacity(length as usize);
+    file.read_to_end(&mut encoded)
+        .map_err(|source| vault_io("read", path, source))?;
+    decode_bundle(key, &encoded)
+}
+
+fn decode_bundle(key: VaultKey, encoded: &[u8]) -> StoreResult<VaultSnapshot> {
+    if encoded.len() < HEADER_BYTES || encoded.len() > MAX_BUNDLE_BYTES || &encoded[..8] != MAGIC {
+        return Err(StoreError::VaultCorrupt {
+            reason: "invalid vault bundle header",
+        });
+    }
+    let version = u16::from_be_bytes(encoded[8..10].try_into().expect("fixed slice"));
+    if version != FORMAT_VERSION {
+        return Err(StoreError::VaultCorrupt {
+            reason: "unsupported vault bundle version",
+        });
+    }
+    let revision = u64::from_be_bytes(encoded[10..18].try_into().expect("fixed slice"));
+    if revision == 0 {
+        return Err(StoreError::VaultCorrupt {
+            reason: "zero vault revision",
+        });
+    }
+    let record_len = u32::from_be_bytes(encoded[18..22].try_into().expect("fixed slice")) as usize;
+    let throttle_len =
+        u16::from_be_bytes(encoded[22..24].try_into().expect("fixed slice")) as usize;
+    if record_len > MAX_VAULT_RECORD_BYTES || throttle_len > MAX_THROTTLE_BYTES {
+        return Err(StoreError::VaultCorrupt {
+            reason: "vault component exceeds size limit",
+        });
+    }
+    let record_end = HEADER_BYTES
+        .checked_add(record_len)
+        .ok_or(StoreError::VaultCorrupt {
+            reason: "vault component length overflow",
+        })?;
+    let expected_len = record_end
+        .checked_add(throttle_len)
+        .ok_or(StoreError::VaultCorrupt {
+            reason: "vault bundle length overflow",
+        })?;
+    if expected_len != encoded.len() {
+        return Err(StoreError::VaultCorrupt {
+            reason: "vault bundle length mismatch",
+        });
+    }
+    let record = VaultRecordV1::decode(&encoded[HEADER_BYTES..record_end])
+        .map_err(StoreError::VaultCodec)?;
+    validate_identity(key, &record)?;
+    let throttle =
+        UnlockThrottleV1::decode(&encoded[record_end..]).map_err(StoreError::VaultCodec)?;
+    Ok(VaultSnapshot {
+        revision,
+        record,
+        throttle,
+    })
+}
+
+fn persist_bundle(path: &Path, encoded: &[u8]) -> StoreResult<()> {
+    persist_bundle_with_hook(path, encoded, |_| Ok(()))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AtomicWriteStage {
+    TempSynced,
+    Replaced,
+}
+
+fn persist_bundle_with_hook(
+    path: &Path,
+    encoded: &[u8],
+    mut hook: impl FnMut(AtomicWriteStage) -> StoreResult<()>,
+) -> StoreResult<()> {
+    let parent = path.parent().expect("vault path has parent");
+    fs::create_dir_all(parent).map_err(|source| vault_io("create directory", parent, source))?;
+    let temp = path.with_extension("vault.tmp");
+    match fs::remove_file(&temp) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(source) => return Err(vault_io("remove stale temp", &temp, source)),
+    }
+    let result = (|| {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+            .map_err(|source| vault_io("create temp", &temp, source))?;
+        file.write_all(encoded)
+            .map_err(|source| vault_io("write temp", &temp, source))?;
+        file.sync_all()
+            .map_err(|source| vault_io("sync temp", &temp, source))?;
+        drop(file);
+        hook(AtomicWriteStage::TempSynced)?;
+        atomic_replace(&temp, path)?;
+        hook(AtomicWriteStage::Replaced)?;
+        sync_parent(parent)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
+
+#[cfg(windows)]
+fn atomic_replace(from: &Path, to: &Path) -> StoreResult<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Storage::FileSystem::{
+        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    };
+    use windows::core::PCWSTR;
+
+    let from_wide: Vec<u16> = from.as_os_str().encode_wide().chain(Some(0)).collect();
+    let to_wide: Vec<u16> = to.as_os_str().encode_wide().chain(Some(0)).collect();
+    unsafe {
+        MoveFileExW(
+            PCWSTR(from_wide.as_ptr()),
+            PCWSTR(to_wide.as_ptr()),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    }
+    .map_err(|error| {
+        let win32_code = (error.code().0 as u32 & 0xffff) as i32;
+        vault_io(
+            "atomic replace",
+            to,
+            std::io::Error::from_raw_os_error(win32_code),
+        )
+    })
+}
+
+#[cfg(not(windows))]
+fn atomic_replace(from: &Path, to: &Path) -> StoreResult<()> {
+    fs::rename(from, to).map_err(|source| vault_io("atomic replace", to, source))
+}
+
+#[cfg(windows)]
+fn sync_parent(_parent: &Path) -> StoreResult<()> {
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn sync_parent(parent: &Path) -> StoreResult<()> {
+    File::open(parent)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|source| vault_io("sync directory", parent, source))
+}
+
+fn vault_io(operation: &'static str, path: &Path, source: std::io::Error) -> StoreError {
+    StoreError::VaultIo {
+        operation,
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+fn encode_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut encoded = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        encoded.push(HEX[(byte >> 4) as usize] as char);
+        encoded.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    encoded
+}
+
+#[cfg(test)]
+mod tests {
+    use hub_crypto::{AccountMnemonic, OsEntropy, VaultPassword};
+
+    use super::*;
+
+    const PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+    #[test]
+    fn injected_atomic_write_windows_expose_complete_old_or_new_bundle() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mnemonic = AccountMnemonic::import(PHRASE).expect("mnemonic");
+        let password = VaultPassword::new("fault password");
+        let old = VaultRecordV1::seal_root_password(&mnemonic, &password, &mut OsEntropy)
+            .expect("old record");
+        let new = VaultRecordV1::seal_root_password(&mnemonic, &password, &mut OsEntropy)
+            .expect("new record");
+        let key = VaultKey::new(old.account_id(), old.kind());
+        let store = Store::open(Some(temp.path())).expect("store");
+        let current = store
+            .vault()
+            .create(&old, UnlockThrottleV1::default())
+            .expect("create");
+        let path = store.vault().path(key);
+        let replacement = VaultSnapshot {
+            revision: 2,
+            record: new.clone(),
+            throttle: UnlockThrottleV1::default(),
+        };
+        let encoded = encode_bundle(key, &replacement).expect("encode replacement");
+
+        let before_replace = persist_bundle_with_hook(&path, &encoded, |stage| {
+            if stage == AtomicWriteStage::TempSynced {
+                return Err(fault_error(&path));
+            }
+            Ok(())
+        });
+        assert!(before_replace.is_err());
+        let visible = store.vault().load(key).expect("old visible");
+        assert_eq!(visible.revision, current.revision);
+        assert_eq!(visible.record.encode().unwrap(), old.encode().unwrap());
+
+        let after_replace = persist_bundle_with_hook(&path, &encoded, |stage| {
+            if stage == AtomicWriteStage::Replaced {
+                return Err(fault_error(&path));
+            }
+            Ok(())
+        });
+        assert!(after_replace.is_err());
+        let visible = store.vault().load(key).expect("new visible");
+        assert_eq!(visible.revision, 2);
+        assert_eq!(visible.record.encode().unwrap(), new.encode().unwrap());
+    }
+
+    fn fault_error(path: &Path) -> StoreError {
+        StoreError::VaultIo {
+            operation: "injected fault",
+            path: path.to_path_buf(),
+            source: std::io::Error::other("injected fault"),
+        }
+    }
+}

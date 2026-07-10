@@ -40,4 +40,23 @@ pub enum StoreError {
     UnsupportedSchema { found: u64, supported: u64 },
     #[error("Hub database schema metadata is missing")]
     MissingSchema,
+    #[error("vault record does not exist")]
+    VaultNotFound,
+    #[error("vault record already exists")]
+    VaultAlreadyExists,
+    #[error("vault compare-and-replace conflict: expected revision {expected}, found {actual}")]
+    VaultConflict { expected: u64, actual: u64 },
+    #[error("vault record identity does not match its storage key")]
+    VaultIdentityMismatch,
+    #[error("vault record codec rejected persisted bytes")]
+    VaultCodec(#[source] hub_crypto::VaultError),
+    #[error("vault file is corrupt: {reason}")]
+    VaultCorrupt { reason: &'static str },
+    #[error("vault I/O operation {operation} failed for {path}: {source}")]
+    VaultIo {
+        operation: &'static str,
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
 }
