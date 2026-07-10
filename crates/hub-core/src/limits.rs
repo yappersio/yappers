@@ -14,6 +14,7 @@ pub const RECEIPT_BODY_BYTES: usize = 16_384;
 pub const QR_HUB_CARD_PAYLOAD_BYTES: usize = 2_048;
 pub const INLINE_PLAINTEXT_PAYLOAD_BYTES: usize = 262_144;
 pub const PAYLOAD_CIPHERTEXT_BYTES: usize = 262_160;
+pub const PAYLOAD_AEAD_TAG_BYTES: usize = 16;
 pub const SIGNED_OP_DOMAIN_PAYLOAD_BYTES: usize = 65_536;
 pub const CANONICAL_DECODER_STATIC_NESTING: usize = 8;
 pub const PEAK_FRAME_HEAP_BYTES: usize = 3_145_728;

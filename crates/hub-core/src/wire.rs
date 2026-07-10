@@ -454,8 +454,20 @@ closed_u16_registry!(
     }
 );
 closed_u16_registry!(
-    /// Versioned opaque control-carrier registry.
-    ControlCarrierKindV1 { PAYLOAD = 1 }
+    /// Device-sync outer-carrier registry.
+    DeviceSyncCarrierKindV1 { OPAQUE_PAYLOAD = 1 }
+);
+closed_u16_registry!(
+    /// Pairing outer-carrier registry.
+    PairingCarrierKindV1 { OPAQUE_PAYLOAD = 1 }
+);
+closed_u16_registry!(
+    /// Mailbox-command outer-carrier registry.
+    MailboxCommandCarrierKindV1 { OPAQUE_PAYLOAD = 1 }
+);
+closed_u16_registry!(
+    /// Versioned opaque payload-descriptor registry.
+    DescriptorCarrierKindV1 { OPAQUE_DESCRIPTOR = 1 }
 );
 
 /// Frozen HPKE KEM/KDF/AEAD identifiers for V1 recipient key slots.
