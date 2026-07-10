@@ -1,0 +1,32 @@
+# Rust build output
+/target/
+
+# Local Hub state and secrets
+/.hub-data/
+/data/
+*.db
+*.db-lock
+*.lock-wal
+
+# Local environment files
+.env
+.env.*
+!.env.example
+
+# JavaScript and Tauri build output
+node_modules/
+dist/
+src-tauri/target/
+
+# Editors and operating systems
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Local logs and coverage
+*.log
+coverage/
+lcov.info

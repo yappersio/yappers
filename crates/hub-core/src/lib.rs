@@ -1,0 +1,20 @@
+//! Shared protocol vocabulary that is already approved by the foundation.
+//!
+//! Signed and persisted wire types intentionally begin in Phase 01. Phase 00
+//! keeps only stable crate boundaries and protocol names.
+
+pub const CRATE_ROLE: &str = "protocol vocabulary and domain boundaries";
+
+pub const ALPN_FRIEND_REQUEST: &[u8] = b"/hub/friend-request/1";
+pub const ALPN_FRIEND_PACKET: &[u8] = b"/hub/friend-packet/1";
+pub const ALPN_DEVICE_SYNC: &[u8] = b"/hub/device-sync/1";
+pub const ALPN_PAIRING: &[u8] = b"/hub/pairing/1";
+pub const ALPN_MAILBOX: &[u8] = b"/hub/mailbox/1";
+
+pub const MVP_ALPNS: [&[u8]; 5] = [
+    ALPN_FRIEND_REQUEST,
+    ALPN_FRIEND_PACKET,
+    ALPN_DEVICE_SYNC,
+    ALPN_PAIRING,
+    ALPN_MAILBOX,
+];
