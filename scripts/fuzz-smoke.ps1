@@ -36,6 +36,32 @@ $env:PATH = "$($asanRuntime.Directory.FullName);$env:PATH"
 $tempRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath())
 $smokeCorpus = Join-Path $tempRoot ("hub-fuzz-" + [System.Guid]::NewGuid().ToString("N"))
 [System.IO.Directory]::CreateDirectory($smokeCorpus) | Out-Null
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+foreach ($line in Get-Content (Join-Path $repoRoot "testdata/wire-v1/golden-vectors.txt")) {
+    if (-not $line -or $line.StartsWith("#")) {
+        continue
+    }
+    $name, $hex = $line.Split("=", 2)
+    if ($name -notmatch "^[A-Z0-9_]+$") {
+        throw "invalid golden vector name: $name"
+    }
+    [System.IO.File]::WriteAllText((Join-Path $smokeCorpus $name), "hex:$hex`n", $utf8NoBom)
+}
+
+foreach ($line in Get-Content (Join-Path $repoRoot "testdata/wire-v1/error-vectors.txt")) {
+    if (-not $line -or $line.StartsWith("#")) {
+        continue
+    }
+    $name, $decoder, $expected, $input = $line.Split("|", 4)
+    if (-not $input.StartsWith("hex:")) {
+        continue
+    }
+    if ($name -notmatch "^[A-Z0-9_]+$") {
+        throw "invalid error vector name: $name"
+    }
+    [System.IO.File]::WriteAllText((Join-Path $smokeCorpus "ERROR_$name"), "$input`n", $utf8NoBom)
+}
 
 Push-Location $repoRoot
 try {
@@ -44,7 +70,7 @@ try {
         throw "cargo fuzz build failed"
     }
 
-    cargo "+$toolchain" fuzz run wire_decode $smokeCorpus fuzz/corpus/wire_decode --fuzz-dir fuzz -- -runs=256 -max_len=1048576 -timeout=5
+    cargo "+$toolchain" fuzz run wire_decode $smokeCorpus fuzz/corpus/wire_decode --fuzz-dir fuzz -- -runs=512 -max_len=1048576 -timeout=5
     if ($LASTEXITCODE -ne 0) {
         throw "cargo fuzz smoke run failed"
     }
