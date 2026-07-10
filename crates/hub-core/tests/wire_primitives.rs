@@ -1,12 +1,13 @@
 use hub_core::{
     limits::CONTENT_TYPE_ASCII_BYTES,
     wire::{
-        CapabilitySecretV1, ContentTypeError, ContentTypeV1, ControlCarrierKindV1,
-        DeviceOperationKindV1, DocumentKindV1, Ed25519PublicKeyV1, Ed25519SignatureV1,
-        FriendDecisionKindV1, FriendSubmissionSecretV1, GovernanceActionKindV1,
-        HpkeEncapsulationV1, KeyWrapSuiteV1, PacketKindV1, PacketNonceV1, PayloadClassV1,
-        ReceiptStatusV1, ScopeKindV1, WireVersionV1, WrappedKeyCiphertextV1, X25519PublicKeyV1,
-        derive_capability_id, derive_encryption_key_id,
+        CapabilitySecretV1, ContentTypeError, ContentTypeV1, DescriptorCarrierKindV1,
+        DeviceOperationKindV1, DeviceSyncCarrierKindV1, DocumentKindV1, Ed25519PublicKeyV1,
+        Ed25519SignatureV1, FriendDecisionKindV1, FriendSubmissionSecretV1, GovernanceActionKindV1,
+        HpkeEncapsulationV1, KeyWrapSuiteV1, MailboxCommandCarrierKindV1, PacketKindV1,
+        PacketNonceV1, PairingCarrierKindV1, PayloadClassV1, ReceiptStatusV1, ScopeKindV1,
+        WireVersionV1, WrappedKeyCiphertextV1, X25519PublicKeyV1, derive_capability_id,
+        derive_encryption_key_id,
     },
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -155,7 +156,10 @@ fn closed_u16_registries_accept_only_frozen_codes() {
         FriendDecisionKindV1::REMOVED => 3,
         FriendDecisionKindV1::UNBLOCKED => 4,
     ]);
-    assert_registry!(ControlCarrierKindV1, [ControlCarrierKindV1::PAYLOAD => 1]);
+    assert_registry!(DeviceSyncCarrierKindV1, [DeviceSyncCarrierKindV1::OPAQUE_PAYLOAD => 1]);
+    assert_registry!(PairingCarrierKindV1, [PairingCarrierKindV1::OPAQUE_PAYLOAD => 1]);
+    assert_registry!(MailboxCommandCarrierKindV1, [MailboxCommandCarrierKindV1::OPAQUE_PAYLOAD => 1]);
+    assert_registry!(DescriptorCarrierKindV1, [DescriptorCarrierKindV1::OPAQUE_DESCRIPTOR => 1]);
 }
 
 #[test]
