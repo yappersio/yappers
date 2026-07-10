@@ -1224,6 +1224,11 @@ dependencies = [
 [[package]]
 name = "hub-core"
 version = "0.1.0"
+dependencies = [
+ "postcard",
+ "serde",
+ "thiserror 2.0.18",
+]
 
 [[package]]
 name = "hub-crypto"

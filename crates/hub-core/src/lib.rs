@@ -3,6 +3,12 @@
 //! Signed and persisted wire types intentionally begin in Phase 01. Phase 00
 //! keeps only stable crate boundaries and protocol names.
 
+pub mod domains;
+pub mod frame;
+pub mod ids;
+pub mod limits;
+pub mod message;
+
 pub const CRATE_ROLE: &str = "protocol vocabulary and domain boundaries";
 
 pub const ALPN_FRIEND_REQUEST: &[u8] = b"/hub/friend-request/1";

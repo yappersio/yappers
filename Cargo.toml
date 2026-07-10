@@ -18,6 +18,9 @@ rust-version = "1.91"
 [workspace.dependencies]
 clap = { version = "4.5.41", features = ["derive"] }
 iroh = "=1.0.2"
+postcard = { version = "=1.1.3", default-features = false, features = ["alloc"] }
+serde = { version = "=1.0.228", default-features = false, features = ["alloc", "derive"] }
+thiserror = "=2.0.18"
 
 hub-app = { path = "crates/hub-app" }
 hub-core = { path = "crates/hub-core" }

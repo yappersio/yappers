@@ -1,0 +1,193 @@
+use hub_core::domains::{
+    AadDomain, SignatureDomain, TranscriptError, aad_transcript, signature_preimage,
+};
+use hub_core::ids::{AccountId, DeliveryId, DeviceId, PairingSessionId};
+use hub_core::limits;
+use hub_core::message::MessageType;
+
+#[test]
+fn fixed_ids_preserve_exact_bytes_and_postcard_shape() {
+    let account = AccountId::from_bytes([0x5a; 32]);
+    let encoded = postcard::to_allocvec(&account).expect("fixed id encodes");
+
+    assert_eq!(AccountId::BYTE_LEN, 32);
+    assert_eq!(encoded, vec![0x5a; 32]);
+    assert_eq!(account.as_bytes(), &[0x5a; 32]);
+    assert_eq!(account.into_bytes(), [0x5a; 32]);
+    assert_eq!(DeviceId::BYTE_LEN, 32);
+    assert_eq!(DeliveryId::BYTE_LEN, 16);
+    assert_eq!(PairingSessionId::BYTE_LEN, 16);
+
+    let delivery = DeliveryId::from_bytes([0xa5; 16]);
+    assert_eq!(
+        postcard::to_allocvec(&delivery).expect("short fixed id encodes"),
+        vec![0xa5; 16]
+    );
+}
+
+#[test]
+fn message_codes_are_explicit_and_closed() {
+    let registered = [
+        (MessageType::RootGovernance, 0x0001),
+        (MessageType::DeviceOperation, 0x0002),
+        (MessageType::TransportBinding, 0x0003),
+        (MessageType::DeviceManifest, 0x0004),
+        (MessageType::HubCard, 0x0005),
+        (MessageType::FriendRequest, 0x0006),
+        (MessageType::FriendDecision, 0x0007),
+        (MessageType::Packet, 0x0008),
+        (MessageType::Receipt, 0x0009),
+        (MessageType::DeviceSync, 0x000a),
+        (MessageType::Pairing, 0x000b),
+        (MessageType::MailboxCommand, 0x000c),
+    ];
+
+    for (message_type, code) in registered {
+        assert_eq!(message_type.code(), code);
+        assert_eq!(MessageType::from_code(code), Some(message_type));
+    }
+    assert_eq!(MessageType::from_code(0), None);
+    assert_eq!(MessageType::from_code(0x000d), None);
+    assert_eq!(MessageType::from_code(u16::MAX), None);
+
+    let invalid_postcard_code = [0x0d];
+    assert!(postcard::from_bytes::<MessageType>(&invalid_postcard_code).is_err());
+}
+
+#[test]
+fn signature_preimage_matches_exact_v1_transcript() {
+    let actual = signature_preimage(SignatureDomain::RootGovernance, &[0xaa, 0xbb])
+        .expect("small transcript fits");
+    let expected = [
+        b'H', b'U', b'B', b'S', b'I', b'G', 0x00, 0x00, 0x00, 0x16, b'h', b'u', b'b', b'.', b'r',
+        b'o', b'o', b't', b'-', b'g', b'o', b'v', b'e', b'r', b'n', b'a', b'n', b'c', b'e', b'.',
+        b'v', b'1', 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x02, 0xaa, 0xbb,
+    ];
+
+    assert_eq!(actual, expected);
+    assert_eq!(
+        SignatureDomain::RootGovernance.message_type(),
+        MessageType::RootGovernance
+    );
+    assert_eq!(
+        SignatureDomain::RootGovernance.as_bytes(),
+        b"hub.root-governance.v1"
+    );
+}
+
+#[test]
+fn signature_domain_registry_is_exact() {
+    let registry = [
+        (
+            SignatureDomain::RootGovernance,
+            b"hub.root-governance.v1".as_slice(),
+            MessageType::RootGovernance,
+        ),
+        (
+            SignatureDomain::DeviceOperation,
+            b"hub.device-operation.v1".as_slice(),
+            MessageType::DeviceOperation,
+        ),
+        (
+            SignatureDomain::TransportBinding,
+            b"hub.transport-binding.v1".as_slice(),
+            MessageType::TransportBinding,
+        ),
+        (
+            SignatureDomain::DeviceManifest,
+            b"hub.device-manifest.v1".as_slice(),
+            MessageType::DeviceManifest,
+        ),
+        (
+            SignatureDomain::HubCard,
+            b"hub.hub-card.v1".as_slice(),
+            MessageType::HubCard,
+        ),
+        (
+            SignatureDomain::Packet,
+            b"hub.packet.v1".as_slice(),
+            MessageType::Packet,
+        ),
+        (
+            SignatureDomain::Receipt,
+            b"hub.receipt.v1".as_slice(),
+            MessageType::Receipt,
+        ),
+        (
+            SignatureDomain::MailboxCommand,
+            b"hub.mailbox-command.v1".as_slice(),
+            MessageType::MailboxCommand,
+        ),
+        (
+            SignatureDomain::PairingControl,
+            b"hub.pairing-control.v1".as_slice(),
+            MessageType::Pairing,
+        ),
+        (
+            SignatureDomain::DeviceSync,
+            b"hub.device-sync.v1".as_slice(),
+            MessageType::DeviceSync,
+        ),
+    ];
+
+    for (domain, expected_bytes, expected_type) in registry {
+        assert_eq!(domain.as_bytes(), expected_bytes);
+        assert_eq!(domain.message_type(), expected_type);
+    }
+    assert_eq!(AadDomain::PacketPayload.as_bytes(), b"hub.packet-aad.v1");
+    assert_eq!(
+        AadDomain::HpkeKeySlot.as_bytes(),
+        b"hub.hpke-key-slot-aad.v1"
+    );
+}
+
+#[test]
+fn aad_domains_are_closed_packet_transcripts() {
+    let transcript = aad_transcript(AadDomain::PacketPayload, &[]).expect("empty body fits");
+
+    assert_eq!(AadDomain::PacketPayload.message_type(), MessageType::Packet);
+    assert_eq!(AadDomain::HpkeKeySlot.message_type(), MessageType::Packet);
+    assert!(
+        transcript
+            .windows(b"hub.packet-aad.v1".len())
+            .any(|window| { window == b"hub.packet-aad.v1" })
+    );
+}
+
+#[test]
+fn transcript_rejects_body_above_message_limit() {
+    let body = vec![0_u8; limits::RECEIPT_BODY_BYTES + 1];
+
+    assert_eq!(
+        signature_preimage(SignatureDomain::Receipt, &body),
+        Err(TranscriptError::BodyTooLarge {
+            message_type: MessageType::Receipt,
+            actual: limits::RECEIPT_BODY_BYTES + 1,
+            max: limits::RECEIPT_BODY_BYTES,
+        })
+    );
+}
+
+#[test]
+fn key_v1_limits_and_type_profiles_are_exact() {
+    assert_eq!(limits::HEADER_BYTES, 16);
+    assert_eq!(limits::ABSOLUTE_FRAME_BODY_BYTES, 1_048_576);
+    assert_eq!(limits::ACTIVE_DEVICES, 32);
+    assert_eq!(limits::RECIPIENT_SLOTS, 32);
+    assert_eq!(limits::INLINE_PLAINTEXT_PAYLOAD_BYTES, 262_144);
+    assert_eq!(limits::PAYLOAD_CIPHERTEXT_BYTES, 262_160);
+    assert_eq!(limits::SYNC_SESSION_TRANSFERRED_BYTES, 16_777_216);
+    assert_eq!(limits::FRIEND_CODE_BINARY_BYTES, 19);
+    assert_eq!(limits::FRIEND_CODE_ZBASE32_CHARS, 31);
+    assert_eq!(limits::FRIEND_CODE_VISIBLE_CHARS, 43);
+
+    assert_eq!(limits::max_body_bytes(MessageType::FriendRequest), 524_288);
+    assert_eq!(limits::max_body_bytes(MessageType::DeviceManifest), 262_144);
+    assert_eq!(
+        limits::max_body_bytes(MessageType::TransportBinding),
+        262_144
+    );
+    assert_eq!(limits::max_body_bytes(MessageType::FriendDecision), 262_144);
+    assert_eq!(limits::max_body_bytes(MessageType::Packet), 1_048_576);
+    assert_eq!(limits::max_body_bytes(MessageType::Receipt), 16_384);
+}

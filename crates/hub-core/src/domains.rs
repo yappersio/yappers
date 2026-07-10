@@ -1,0 +1,149 @@
+//! Closed transcript-domain registries from ADR 0001.
+
+use crate::{limits::max_body_bytes, message::MessageType};
+
+const TRANSCRIPT_MAGIC: &[u8; 8] = b"HUBSIG\0\0";
+const WIRE_VERSION_V1: u16 = 1;
+
+/// Error returned when a body cannot be represented by the V1 transcript.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum TranscriptError {
+    #[error("canonical body is too large for {message_type:?}: {actual} > {max}")]
+    BodyTooLarge {
+        message_type: MessageType,
+        actual: usize,
+        max: usize,
+    },
+    #[error("transcript capacity overflow")]
+    CapacityOverflow,
+}
+
+/// Domains for records authenticated by a root or device signature.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SignatureDomain {
+    RootGovernance,
+    DeviceOperation,
+    TransportBinding,
+    DeviceManifest,
+    HubCard,
+    Packet,
+    Receipt,
+    MailboxCommand,
+    PairingControl,
+    DeviceSync,
+}
+
+impl SignatureDomain {
+    /// Exact lowercase ASCII domain bytes, without a terminator.
+    #[must_use]
+    pub const fn as_bytes(self) -> &'static [u8] {
+        match self {
+            Self::RootGovernance => b"hub.root-governance.v1",
+            Self::DeviceOperation => b"hub.device-operation.v1",
+            Self::TransportBinding => b"hub.transport-binding.v1",
+            Self::DeviceManifest => b"hub.device-manifest.v1",
+            Self::HubCard => b"hub.hub-card.v1",
+            Self::Packet => b"hub.packet.v1",
+            Self::Receipt => b"hub.receipt.v1",
+            Self::MailboxCommand => b"hub.mailbox-command.v1",
+            Self::PairingControl => b"hub.pairing-control.v1",
+            Self::DeviceSync => b"hub.device-sync.v1",
+        }
+    }
+
+    /// Message type bound into this domain's transcript.
+    #[must_use]
+    pub const fn message_type(self) -> MessageType {
+        match self {
+            Self::RootGovernance => MessageType::RootGovernance,
+            Self::DeviceOperation => MessageType::DeviceOperation,
+            Self::TransportBinding => MessageType::TransportBinding,
+            Self::DeviceManifest => MessageType::DeviceManifest,
+            Self::HubCard => MessageType::HubCard,
+            Self::Packet => MessageType::Packet,
+            Self::Receipt => MessageType::Receipt,
+            Self::MailboxCommand => MessageType::MailboxCommand,
+            Self::PairingControl => MessageType::Pairing,
+            Self::DeviceSync => MessageType::DeviceSync,
+        }
+    }
+}
+
+/// Packet encryption domains that reuse the signed-transcript framing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AadDomain {
+    PacketPayload,
+    HpkeKeySlot,
+}
+
+impl AadDomain {
+    /// Exact lowercase ASCII domain bytes, without a terminator.
+    #[must_use]
+    pub const fn as_bytes(self) -> &'static [u8] {
+        match self {
+            Self::PacketPayload => b"hub.packet-aad.v1",
+            Self::HpkeKeySlot => b"hub.hpke-key-slot-aad.v1",
+        }
+    }
+
+    /// Both V1 AAD bodies are packet sub-transcripts.
+    #[must_use]
+    pub const fn message_type(self) -> MessageType {
+        MessageType::Packet
+    }
+}
+
+/// Builds exact V1 bytes signed by root and device keys.
+pub fn signature_preimage(
+    domain: SignatureDomain,
+    canonical_unsigned_body: &[u8],
+) -> Result<Vec<u8>, TranscriptError> {
+    transcript(
+        domain.as_bytes(),
+        domain.message_type(),
+        canonical_unsigned_body,
+    )
+}
+
+/// Builds exact V1 AAD transcript bytes for packet encryption.
+pub fn aad_transcript(
+    domain: AadDomain,
+    canonical_aad_body: &[u8],
+) -> Result<Vec<u8>, TranscriptError> {
+    transcript(domain.as_bytes(), domain.message_type(), canonical_aad_body)
+}
+
+fn transcript(
+    domain: &'static [u8],
+    message_type: MessageType,
+    body: &[u8],
+) -> Result<Vec<u8>, TranscriptError> {
+    let max = max_body_bytes(message_type);
+    if body.len() > max {
+        return Err(TranscriptError::BodyTooLarge {
+            message_type,
+            actual: body.len(),
+            max,
+        });
+    }
+
+    let domain_len = u16::try_from(domain.len()).expect("closed V1 domain fits u16");
+    let body_len = u32::try_from(body.len()).expect("V1 body limit fits u32");
+    let capacity = TRANSCRIPT_MAGIC
+        .len()
+        .checked_add(2)
+        .and_then(|value| value.checked_add(domain.len()))
+        .and_then(|value| value.checked_add(2 + 2 + 4))
+        .and_then(|value| value.checked_add(body.len()))
+        .ok_or(TranscriptError::CapacityOverflow)?;
+
+    let mut output = Vec::with_capacity(capacity);
+    output.extend_from_slice(TRANSCRIPT_MAGIC);
+    output.extend_from_slice(&domain_len.to_be_bytes());
+    output.extend_from_slice(domain);
+    output.extend_from_slice(&WIRE_VERSION_V1.to_be_bytes());
+    output.extend_from_slice(&message_type.code().to_be_bytes());
+    output.extend_from_slice(&body_len.to_be_bytes());
+    output.extend_from_slice(body);
+    Ok(output)
+}

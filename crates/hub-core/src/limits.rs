@@ -1,0 +1,74 @@
+//! Frozen numeric limits for the V1 protocol profile.
+
+use crate::message::MessageType;
+
+pub const HEADER_BYTES: usize = 16;
+pub const ABSOLUTE_FRAME_BODY_BYTES: usize = 1_048_576;
+pub const PACKET_BODY_BYTES: usize = 1_048_576;
+pub const FRIEND_REQUEST_BODY_BYTES: usize = 524_288;
+pub const DEVICE_MANIFEST_BODY_BYTES: usize = 262_144;
+pub const DEVICE_SYNC_CONTROL_BODY_BYTES: usize = 262_144;
+pub const GOVERNANCE_SIGNED_OP_BODY_BYTES: usize = 131_072;
+pub const HUB_CARD_NETWORK_BODY_BYTES: usize = 131_072;
+pub const RECEIPT_BODY_BYTES: usize = 16_384;
+pub const QR_HUB_CARD_PAYLOAD_BYTES: usize = 2_048;
+pub const INLINE_PLAINTEXT_PAYLOAD_BYTES: usize = 262_144;
+pub const PAYLOAD_CIPHERTEXT_BYTES: usize = 262_160;
+pub const SIGNED_OP_DOMAIN_PAYLOAD_BYTES: usize = 65_536;
+pub const CANONICAL_DECODER_STATIC_NESTING: usize = 8;
+pub const PEAK_FRAME_HEAP_BYTES: usize = 3_145_728;
+
+pub const ACTIVE_DEVICES: usize = 32;
+pub const RECIPIENT_SLOTS: usize = ACTIVE_DEVICES;
+pub const GOVERNANCE_HEADS_PARENTS: usize = 32;
+pub const ENDPOINT_DIRECT_ADDRESSES: usize = 8;
+pub const RELAY_URLS: usize = 4;
+pub const SYNC_OFFER_DOCUMENTS: usize = 256;
+pub const BATCH_OPERATIONS_CHANGES: usize = 512;
+pub const GENERIC_COLLECTION_ITEMS: usize = 512;
+pub const DISPLAY_NAME_BYTES: usize = 128;
+pub const ABOUT_STATUS_BYTES: usize = 4_096;
+pub const SMALL_AVATAR_BYTES: usize = 65_536;
+pub const CONTENT_TYPE_ASCII_BYTES: usize = 127;
+pub const DIRECT_ADDRESS_STRING_BYTES: usize = 256;
+pub const RELAY_URL_BYTES: usize = 512;
+pub const ERROR_DETAIL_BYTES: usize = 1_024;
+
+pub const ALLOWED_CLOCK_SKEW_MS: u64 = 300_000;
+pub const DEFAULT_MAILBOX_COPY_TTL_MS: u64 = 604_800_000;
+pub const PAIRING_SESSION_CONTROL_TTL_MS: u64 = 600_000;
+pub const RETRY_INITIAL_DELAY_MS: u64 = 1_000;
+pub const RETRY_MAXIMUM_DELAY_MS: u64 = 300_000;
+pub const RETRY_MULTIPLIER: u32 = 2;
+pub const RETRY_JITTER_PERCENT: u8 = 20;
+pub const MAILBOX_QUEUED_ITEMS_PER_ACCOUNT: usize = 256;
+pub const MAILBOX_QUEUED_CIPHERTEXT_BYTES_PER_ACCOUNT: u64 = 67_108_864;
+pub const SYNC_SESSION_TRANSFERRED_BYTES: u64 = 16_777_216;
+pub const SYNC_SESSION_OPERATIONS_CHANGES: usize = 10_000;
+pub const SYNC_SESSION_DURATION_MS: u64 = 60_000;
+
+pub const FRIEND_CODE_BINARY_BYTES: usize = 19;
+pub const FRIEND_CODE_SECRET_BYTES: usize = 16;
+pub const FRIEND_CODE_CHECKSUM_BYTES: usize = 2;
+pub const FRIEND_CODE_ZBASE32_CHARS: usize = 31;
+pub const FRIEND_CODE_VISIBLE_CHARS: usize = 43;
+
+/// Maximum canonical body size accepted for a registered V1 message type.
+#[must_use]
+pub const fn max_body_bytes(message_type: MessageType) -> usize {
+    match message_type {
+        MessageType::RootGovernance | MessageType::DeviceOperation => {
+            GOVERNANCE_SIGNED_OP_BODY_BYTES
+        }
+        MessageType::DeviceManifest => DEVICE_MANIFEST_BODY_BYTES,
+        MessageType::HubCard => HUB_CARD_NETWORK_BODY_BYTES,
+        MessageType::FriendRequest => FRIEND_REQUEST_BODY_BYTES,
+        MessageType::Packet => PACKET_BODY_BYTES,
+        MessageType::Receipt => RECEIPT_BODY_BYTES,
+        MessageType::TransportBinding
+        | MessageType::FriendDecision
+        | MessageType::DeviceSync
+        | MessageType::Pairing
+        | MessageType::MailboxCommand => DEVICE_SYNC_CONTROL_BODY_BYTES,
+    }
+}

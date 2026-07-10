@@ -1,0 +1,124 @@
+use hub_core::{
+    frame::{
+        FRAME_HEADER_LEN, FRAME_MAGIC, FrameError, FrameHeader, WIRE_VERSION_V1, decode_frame,
+        encode_frame,
+    },
+    limits::RECEIPT_BODY_BYTES,
+    message::MessageType,
+};
+
+#[test]
+fn frame_header_has_exact_big_endian_layout() {
+    let header = FrameHeader::new(MessageType::Packet, 0x0102).unwrap();
+    let encoded = header.encode();
+
+    assert_eq!(encoded.len(), FRAME_HEADER_LEN);
+    assert_eq!(&encoded[..4], &FRAME_MAGIC);
+    assert_eq!(&encoded[4..6], &WIRE_VERSION_V1.to_be_bytes());
+    assert_eq!(&encoded[6..8], &MessageType::Packet.code().to_be_bytes());
+    assert_eq!(&encoded[8..12], &[0, 0, 0, 0]);
+    assert_eq!(&encoded[12..16], &[0, 0, 1, 2]);
+    assert_eq!(FrameHeader::decode(&encoded).unwrap(), header);
+    assert_eq!(header.wire_version(), WIRE_VERSION_V1);
+    assert_eq!(header.message_type(), MessageType::Packet);
+    assert_eq!(header.flags(), 0);
+    assert_eq!(header.body_len(), 0x0102);
+}
+
+#[test]
+fn frame_round_trip_borrows_exact_body() {
+    let body = b"canonical-body";
+    let encoded = encode_frame(MessageType::Receipt, body).unwrap();
+    let decoded = decode_frame(&encoded).unwrap();
+
+    assert_eq!(decoded.header.message_type(), MessageType::Receipt);
+    assert_eq!(decoded.body, body);
+}
+
+#[test]
+fn frame_rejects_header_before_reading_body() {
+    assert_eq!(
+        FrameHeader::decode(&[0; FRAME_HEADER_LEN - 1]),
+        Err(FrameError::HeaderTooShort {
+            actual: FRAME_HEADER_LEN - 1
+        })
+    );
+
+    let mut invalid = FrameHeader::new(MessageType::Packet, 0).unwrap().encode();
+    invalid[0] ^= 0xff;
+    assert_eq!(FrameHeader::decode(&invalid), Err(FrameError::InvalidMagic));
+
+    let mut invalid = FrameHeader::new(MessageType::Packet, 0).unwrap().encode();
+    invalid[5] = 2;
+    assert_eq!(
+        FrameHeader::decode(&invalid),
+        Err(FrameError::UnsupportedVersion(2))
+    );
+
+    let mut invalid = FrameHeader::new(MessageType::Packet, 0).unwrap().encode();
+    invalid[11] = 1;
+    assert_eq!(
+        FrameHeader::decode(&invalid),
+        Err(FrameError::UnsupportedFlags(1))
+    );
+
+    let mut invalid = FrameHeader::new(MessageType::Packet, 0).unwrap().encode();
+    invalid[6..8].copy_from_slice(&0xffff_u16.to_be_bytes());
+    assert_eq!(
+        FrameHeader::decode(&invalid),
+        Err(FrameError::UnknownMessageType(0xffff))
+    );
+}
+
+#[test]
+fn frame_rejects_type_specific_oversize_before_body() {
+    for accepted in [RECEIPT_BODY_BYTES - 1, RECEIPT_BODY_BYTES] {
+        let header = FrameHeader::new(MessageType::Receipt, accepted).unwrap();
+        assert_eq!(header.body_len(), accepted as u32);
+        assert_eq!(FrameHeader::decode(&header.encode()).unwrap(), header);
+    }
+
+    assert_eq!(
+        FrameHeader::new(MessageType::Receipt, RECEIPT_BODY_BYTES + 1),
+        Err(FrameError::BodyTooLarge {
+            message_type: MessageType::Receipt,
+            actual: RECEIPT_BODY_BYTES + 1,
+            max: RECEIPT_BODY_BYTES,
+        })
+    );
+
+    let mut header = FrameHeader::new(MessageType::Receipt, 0).unwrap().encode();
+    header[12..16].copy_from_slice(&((RECEIPT_BODY_BYTES + 1) as u32).to_be_bytes());
+
+    assert_eq!(
+        FrameHeader::decode(&header),
+        Err(FrameError::BodyTooLarge {
+            message_type: MessageType::Receipt,
+            actual: RECEIPT_BODY_BYTES + 1,
+            max: RECEIPT_BODY_BYTES,
+        })
+    );
+}
+
+#[test]
+fn frame_rejects_trailing_or_missing_body_bytes() {
+    let mut encoded = encode_frame(MessageType::Receipt, b"abc").unwrap();
+    encoded.push(0);
+    assert_eq!(
+        decode_frame(&encoded),
+        Err(FrameError::BodyLengthMismatch {
+            declared: 3,
+            actual: 4,
+        })
+    );
+
+    encoded.pop();
+    encoded.pop();
+    assert_eq!(
+        decode_frame(&encoded),
+        Err(FrameError::BodyLengthMismatch {
+            declared: 3,
+            actual: 2,
+        })
+    );
+}
