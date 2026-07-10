@@ -8,6 +8,7 @@ members = [
     "crates/hub-store",
     "crates/hub-viewbase",
 ]
+exclude = ["vendor/x25519-dalek-compat"]
 resolver = "3"
 
 [workspace.package]
@@ -16,13 +17,26 @@ license = "AGPL-3.0-only"
 rust-version = "1.91"
 
 [workspace.dependencies]
+argon2 = { version = "=0.5.3", default-features = false, features = ["zeroize"] }
+bip39 = { version = "=2.2.2", default-features = false, features = ["alloc", "zeroize"] }
 blake3 = "=1.8.5"
+chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc", "zeroize"] }
 clap = { version = "=4.5.41", features = ["derive"] }
 data-encoding = "=2.11.0"
+ed25519-dalek = { version = "=3.0.0-rc.0", default-features = false, features = ["fast", "zeroize"] }
+getrandom = { version = "=0.4.3", default-features = false }
+hkdf = { version = "=0.13.0", default-features = false }
+hpke = { version = "=0.14.0", default-features = false, features = ["alloc", "chacha", "x25519"] }
 iroh = "=1.0.2"
 postcard = { version = "=1.1.3", default-features = false, features = ["alloc"] }
+rand_core = { version = "=0.10.1", default-features = false }
+rand_chacha = { version = "=0.10.0", default-features = false }
+secrecy = { version = "=0.10.3", default-features = false }
 serde = { version = "=1.0.228", default-features = false, features = ["alloc", "derive"] }
+sha2 = { version = "=0.11.0", default-features = false, features = ["zeroize"] }
 thiserror = "=2.0.18"
+windows = { version = "=0.62.2", default-features = false }
+zeroize = { version = "=1.9.0", default-features = false, features = ["alloc", "derive"] }
 
 hub-app = { path = "crates/hub-app" }
 hub-core = { path = "crates/hub-core" }
@@ -30,3 +44,9 @@ hub-crypto = { path = "crates/hub-crypto" }
 hub-net = { path = "crates/hub-net" }
 hub-store = { path = "crates/hub-store" }
 hub-viewbase = { path = "crates/hub-viewbase" }
+
+[patch.crates-io]
+# Iroh 1.0.2 pins curve25519-dalek 5.0.0-rc.0 while hpke 0.14.0 requires
+# x25519-dalek 3.0.0 and stable curve25519-dalek 5.0.0. The compatibility
+# package exposes the stable API over the source-identical RC crypto code.
+x25519-dalek = { path = "vendor/x25519-dalek-compat" }
