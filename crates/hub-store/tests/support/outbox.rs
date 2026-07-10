@@ -1,0 +1,129 @@
+use hub_core::{
+    bounded::{BoundedBytes, BoundedVec},
+    ids::{AccountId, DeviceId, EncryptionKeyId, ManifestId},
+    packet::{PacketAadV1, PacketEnvelopeV1, PacketIdBodyV1, RecipientKeySlotV1, derive_packet_id},
+    wire::{
+        ContentTypeV1, Ed25519SignatureV1, HpkeEncapsulationV1, KeyWrapSuiteV1, PacketKindV1,
+        PayloadClassV1, WireVersionV1, WrappedKeyCiphertextV1,
+    },
+};
+use hub_crypto::{CryptoError, EntropyError, EntropySource};
+use hub_store::{OutboxAllocation, SenderSelector};
+
+#[derive(Clone)]
+pub(crate) struct TwoFillEntropy {
+    delivery: u8,
+    nonce: u8,
+    calls: usize,
+}
+
+impl TwoFillEntropy {
+    pub(crate) fn new(delivery: u8, nonce: u8) -> Self {
+        Self {
+            delivery,
+            nonce,
+            calls: 0,
+        }
+    }
+}
+
+impl EntropySource for TwoFillEntropy {
+    fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+        let byte = if self.calls == 0 {
+            self.delivery
+        } else {
+            self.nonce
+        };
+        destination.fill(byte);
+        self.calls += 1;
+        Ok(())
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) struct ConstantEntropy(pub(crate) u8);
+
+impl EntropySource for ConstantEntropy {
+    fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+        destination.fill(self.0);
+        Ok(())
+    }
+}
+
+pub(crate) fn sender() -> SenderSelector {
+    SenderSelector {
+        account_id: AccountId::from_bytes([1; 32]),
+        device_id: DeviceId::from_bytes([2; 32]),
+        device_generation: 1,
+    }
+}
+
+pub(crate) fn recipient() -> AccountId {
+    AccountId::from_bytes([3; 32])
+}
+
+pub(crate) fn build_envelope(
+    allocation: OutboxAllocation,
+    _entropy: &mut impl EntropySource,
+) -> Result<PacketEnvelopeV1, CryptoError> {
+    let packet_aad = PacketAadV1 {
+        version: WireVersionV1::new(),
+        delivery_id: allocation.delivery_id,
+        delivery_revision: allocation.delivery_revision,
+        from_account: sender().account_id,
+        from_device: sender().device_id,
+        from_device_generation: sender().device_generation,
+        to_account: recipient(),
+        packet_seq: allocation.packet_seq,
+        nonce: allocation.nonce,
+        created_at_ms: 1_000 + allocation.packet_seq,
+        expires_at_ms: None,
+        sender_manifest_id: ManifestId::from_bytes([4; 32]),
+        recipient_manifest_id: ManifestId::from_bytes([5; 32]),
+        kind: PacketKindV1::GENERIC,
+        content_type: ContentTypeV1::new("application/octet-stream".to_owned()).unwrap(),
+        schema_version: 1,
+        payload_class: PayloadClassV1::INLINE,
+        key_wrap_suite: KeyWrapSuiteV1::new(),
+    };
+    let slots = BoundedVec::new(vec![RecipientKeySlotV1 {
+        target_device: DeviceId::from_bytes([6; 32]),
+        target_device_generation: 1,
+        encryption_key_id: EncryptionKeyId::from_bytes([7; 32]),
+        hpke_enc: HpkeEncapsulationV1::from_bytes([8; 32]),
+        wrapped_key_ciphertext: WrappedKeyCiphertextV1::from_bytes([9; 48]),
+    }])
+    .unwrap();
+    let ciphertext = BoundedBytes::new(vec![10; 16]).unwrap();
+    let packet_id = derive_packet_id(&PacketIdBodyV1 {
+        version: WireVersionV1::new(),
+        packet_aad: packet_aad.clone(),
+        recipient_key_slots: slots.clone(),
+        ciphertext: ciphertext.clone(),
+    })
+    .unwrap();
+    Ok(PacketEnvelopeV1 {
+        version: packet_aad.version,
+        delivery_id: packet_aad.delivery_id,
+        delivery_revision: packet_aad.delivery_revision,
+        from_account: packet_aad.from_account,
+        from_device: packet_aad.from_device,
+        from_device_generation: packet_aad.from_device_generation,
+        to_account: packet_aad.to_account,
+        packet_seq: packet_aad.packet_seq,
+        nonce: packet_aad.nonce,
+        created_at_ms: packet_aad.created_at_ms,
+        expires_at_ms: packet_aad.expires_at_ms,
+        sender_manifest_id: packet_aad.sender_manifest_id,
+        recipient_manifest_id: packet_aad.recipient_manifest_id,
+        kind: packet_aad.kind,
+        content_type: packet_aad.content_type,
+        schema_version: packet_aad.schema_version,
+        payload_class: packet_aad.payload_class,
+        key_wrap_suite: packet_aad.key_wrap_suite,
+        recipient_key_slots: slots,
+        ciphertext,
+        packet_id,
+        device_signature: Ed25519SignatureV1::from_bytes([11; 64]),
+    })
+}

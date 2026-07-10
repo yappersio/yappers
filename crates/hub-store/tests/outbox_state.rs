@@ -1,0 +1,508 @@
+mod support;
+
+use hub_core::{
+    governance::GovernanceRefsV1,
+    ids::{AccountId, IrohEndpointId, MailboxInboxId, PacketId},
+    manifest::{
+        ActiveDeviceEntryV1, ActiveDevicesV1, DeviceManifestV1, DirectAddressesV1,
+        ManifestIdBodyV1, RelayUrlsV1, TransportBindingUnsignedV1, derive_manifest_id,
+    },
+    packet::{PacketEnvelopeV1, derive_packet_id},
+    receipt::ReceiptUnsignedV1,
+    wire::{ReceiptStatusV1, WireVersionV1},
+};
+use hub_crypto::{DeviceKeyBundle, verify_receipt_for_manifest};
+use hub_store::{OutboxState, OutboxStoreError, Store};
+use support::outbox::{TwoFillEntropy, build_envelope, recipient, sender};
+
+#[test]
+fn retry_schedule_and_cancel_survive_restart() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let mut entropy = TwoFillEntropy::new(110, 111);
+    let queued = store
+        .outbox()
+        .enqueue_new(sender(), recipient(), &mut entropy, build_envelope)
+        .unwrap();
+    let delivery_id = queued.envelope.delivery_id;
+    let status = store
+        .outbox()
+        .record_attempt(delivery_id, 2_000, 3_000)
+        .unwrap();
+    assert_eq!(status.attempt_count, 1);
+    assert_eq!(status.last_attempt_at_ms, Some(2_000));
+    assert!(store.outbox().pending_due(2_999, 10).unwrap().is_empty());
+    assert_eq!(store.outbox().pending_due(3_000, 10).unwrap().len(), 1);
+    drop(store);
+
+    let reopened = Store::open(Some(temp.path())).unwrap();
+    assert_eq!(
+        reopened
+            .outbox()
+            .status(delivery_id)
+            .unwrap()
+            .unwrap()
+            .attempt_count,
+        1
+    );
+    let cancelled = reopened.outbox().cancel(delivery_id, 3_100).unwrap();
+    assert_eq!(cancelled.state, OutboxState::Cancelled);
+    assert_eq!(cancelled.terminal_at_ms, Some(3_100));
+    assert_eq!(reopened.outbox().get(delivery_id).unwrap(), None);
+    reopened.outbox().audit(sender()).unwrap();
+    drop(reopened);
+
+    let final_store = Store::open(Some(temp.path())).unwrap();
+    assert_eq!(
+        final_store
+            .outbox()
+            .status(delivery_id)
+            .unwrap()
+            .unwrap()
+            .state,
+        OutboxState::Cancelled
+    );
+}
+
+#[test]
+fn bounded_attempt_history_survives_restart() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let mut entropy = TwoFillEntropy::new(108, 109);
+    let queued = store
+        .outbox()
+        .enqueue_new(sender(), recipient(), &mut entropy, build_envelope)
+        .unwrap();
+    for attempt in 1..=70_u64 {
+        store
+            .outbox()
+            .record_attempt(
+                queued.envelope.delivery_id,
+                2_000 + attempt,
+                3_000 + attempt,
+            )
+            .unwrap();
+    }
+    let history = store
+        .outbox()
+        .attempt_history(queued.envelope.delivery_id, 50)
+        .unwrap();
+    assert_eq!(history.len(), 50);
+    assert_eq!(history[0].attempt_number, 70);
+    assert_eq!(history[49].attempt_number, 21);
+    drop(store);
+
+    let reopened = Store::open(Some(temp.path())).unwrap();
+    let status = reopened
+        .outbox()
+        .status(queued.envelope.delivery_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(status.attempt_count, 70);
+    assert_eq!(status.last_attempt_at_ms, Some(2_070));
+    assert_eq!(
+        reopened
+            .outbox()
+            .attempt_history(queued.envelope.delivery_id, 1)
+            .unwrap()[0]
+            .attempt_number,
+        70
+    );
+}
+
+#[test]
+fn generic_packets_cannot_expire_or_dead_letter_by_time() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let mut entropy = TwoFillEntropy::new(112, 113);
+    let queued = store
+        .outbox()
+        .enqueue_new(sender(), recipient(), &mut entropy, build_envelope)
+        .unwrap();
+    let delivery_id = queued.envelope.delivery_id;
+    assert!(matches!(
+        store.outbox().expire(delivery_id, u64::MAX),
+        Err(OutboxStoreError::NotExpired)
+    ));
+    assert!(matches!(
+        store.outbox().dead_letter(delivery_id, u64::MAX),
+        Err(OutboxStoreError::NotExpired)
+    ));
+    assert_eq!(
+        store.outbox().status(delivery_id).unwrap().unwrap().state,
+        OutboxState::Pending
+    );
+}
+
+#[test]
+fn explicitly_expiring_packet_transitions_only_at_expiry() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let mut entropy = TwoFillEntropy::new(114, 115);
+    let queued = store
+        .outbox()
+        .enqueue_new(
+            sender(),
+            recipient(),
+            &mut entropy,
+            |allocation, entropy| {
+                let mut envelope = build_envelope(allocation, entropy)?;
+                envelope.expires_at_ms = Some(5_000);
+                envelope.packet_id = derive_packet_id(&envelope.packet_id_body())
+                    .expect("derive expiring packet id");
+                Ok(envelope)
+            },
+        )
+        .unwrap();
+    let delivery_id = queued.envelope.delivery_id;
+    assert!(matches!(
+        store.outbox().expire(delivery_id, 4_999),
+        Err(OutboxStoreError::NotExpired)
+    ));
+    let expired = store.outbox().expire(delivery_id, 5_000).unwrap();
+    assert_eq!(expired.state, OutboxState::Expired);
+    assert_eq!(store.outbox().get(delivery_id).unwrap(), None);
+}
+
+#[test]
+fn receipt_state_binding() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let mut key_entropy = TwoFillEntropy::new(120, 121);
+    let device = DeviceKeyBundle::generate(1, &mut key_entropy).unwrap();
+    let recipient_manifest = manifest(recipient(), &device, 1);
+    let mut enqueue_entropy = TwoFillEntropy::new(122, 123);
+    let queued = store
+        .outbox()
+        .enqueue_new(
+            sender(),
+            recipient(),
+            &mut enqueue_entropy,
+            |allocation, entropy| {
+                let mut envelope = build_envelope(allocation, entropy)?;
+                envelope.recipient_manifest_id = recipient_manifest.manifest_id;
+                envelope.packet_id = derive_packet_id(&envelope.packet_id_body()).unwrap();
+                Ok(envelope)
+            },
+        )
+        .unwrap();
+
+    for invalid in [
+        InvalidReceipt::Direction,
+        InvalidReceipt::Revision,
+        InvalidReceipt::Packet,
+        InvalidReceipt::Manifest,
+    ] {
+        let receipt = signed_receipt(&device, &recipient_manifest, &queued.envelope, invalid);
+        let verification_manifest = if invalid == InvalidReceipt::Manifest {
+            manifest(recipient(), &device, 2)
+        } else {
+            recipient_manifest.clone()
+        };
+        let verified = verify_receipt_for_manifest(&receipt, &verification_manifest).unwrap();
+        assert!(matches!(
+            store.outbox().apply_receipt(verified, 4_000),
+            Err(OutboxStoreError::ReceiptMismatch)
+        ));
+        assert_eq!(
+            store
+                .outbox()
+                .status(queued.envelope.delivery_id)
+                .unwrap()
+                .unwrap()
+                .state,
+            OutboxState::Pending
+        );
+    }
+
+    let receipt = signed_receipt(
+        &device,
+        &recipient_manifest,
+        &queued.envelope,
+        InvalidReceipt::None,
+    );
+    let verified = verify_receipt_for_manifest(&receipt, &recipient_manifest).unwrap();
+    let delivered = store.outbox().apply_receipt(verified, 4_000).unwrap();
+    assert_eq!(delivered.state, OutboxState::Delivered);
+    assert_eq!(delivered.terminal_at_ms, Some(4_000));
+    assert_eq!(
+        store.outbox().get(queued.envelope.delivery_id).unwrap(),
+        None
+    );
+    drop(store);
+
+    let reopened = Store::open(Some(temp.path())).unwrap();
+    assert_eq!(
+        reopened
+            .outbox()
+            .status(queued.envelope.delivery_id)
+            .unwrap()
+            .unwrap()
+            .state,
+        OutboxState::Delivered
+    );
+    reopened.outbox().audit(sender()).unwrap();
+}
+
+#[test]
+fn stale_manifest_revision_receipt_completes_logical_delivery() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let mut key_entropy = TwoFillEntropy::new(124, 125);
+    let device = DeviceKeyBundle::generate(1, &mut key_entropy).unwrap();
+    let recipient_manifest = manifest(recipient(), &device, 1);
+    let refreshed_manifest = manifest(recipient(), &device, 2);
+    let mut first_entropy = TwoFillEntropy::new(126, 127);
+    let first = store
+        .outbox()
+        .enqueue_new(
+            sender(),
+            recipient(),
+            &mut first_entropy,
+            |allocation, entropy| packet_for_manifest(allocation, entropy, &recipient_manifest),
+        )
+        .unwrap();
+    let mut refresh_entropy = TwoFillEntropy::new(128, 129);
+    let refreshed = store
+        .outbox()
+        .refresh_revision(
+            first.envelope.delivery_id,
+            &mut refresh_entropy,
+            |allocation, entropy| packet_for_manifest(allocation, entropy, &refreshed_manifest),
+        )
+        .unwrap();
+    assert_eq!(refreshed.envelope.delivery_revision, 1);
+    assert_eq!(refreshed.envelope.packet_seq, first.envelope.packet_seq + 1);
+    assert_ne!(refreshed.envelope.nonce, first.envelope.nonce);
+    assert_ne!(
+        refreshed.envelope.recipient_manifest_id,
+        first.envelope.recipient_manifest_id
+    );
+    assert_eq!(
+        store
+            .outbox()
+            .get(first.envelope.delivery_id)
+            .unwrap()
+            .unwrap()
+            .envelope,
+        refreshed.envelope
+    );
+
+    let stale_receipt = signed_receipt(
+        &device,
+        &recipient_manifest,
+        &first.envelope,
+        InvalidReceipt::None,
+    );
+    let verified = verify_receipt_for_manifest(&stale_receipt, &recipient_manifest).unwrap();
+    assert_eq!(
+        store.outbox().apply_receipt(verified, 4_000).unwrap().state,
+        OutboxState::Delivered
+    );
+    assert_eq!(
+        store.outbox().get(first.envelope.delivery_id).unwrap(),
+        None
+    );
+    store.outbox().audit(sender()).unwrap();
+    drop(store);
+
+    let reopened = Store::open(Some(temp.path())).unwrap();
+    assert_eq!(
+        reopened
+            .outbox()
+            .status(first.envelope.delivery_id)
+            .unwrap()
+            .unwrap()
+            .state,
+        OutboxState::Delivered
+    );
+}
+
+#[test]
+fn failed_refresh_rolls_back_revision_identity_allocation() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let mut first_entropy = TwoFillEntropy::new(130, 131);
+    let first = store
+        .outbox()
+        .enqueue_new(sender(), recipient(), &mut first_entropy, build_envelope)
+        .unwrap();
+    let mut failed_entropy = TwoFillEntropy::new(132, 133);
+    assert!(matches!(
+        store.outbox().refresh_revision(
+            first.envelope.delivery_id,
+            &mut failed_entropy,
+            |_allocation, _entropy| Err(hub_crypto::CryptoError::PayloadEncryptionFailed),
+        ),
+        Err(OutboxStoreError::Crypto(
+            hub_crypto::CryptoError::PayloadEncryptionFailed
+        ))
+    ));
+    let mut successful_entropy = TwoFillEntropy::new(134, 135);
+    let refreshed = store
+        .outbox()
+        .refresh_revision(
+            first.envelope.delivery_id,
+            &mut successful_entropy,
+            build_envelope,
+        )
+        .unwrap();
+    assert_eq!(refreshed.envelope.delivery_revision, 1);
+    assert_eq!(refreshed.envelope.packet_seq, 2);
+    store.outbox().audit(sender()).unwrap();
+}
+
+#[test]
+fn revision_quota_and_multi_revision_cancel_are_bounded() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let mut first_entropy = TwoFillEntropy::new(136, 137);
+    let first = store
+        .outbox()
+        .enqueue_new(sender(), recipient(), &mut first_entropy, build_envelope)
+        .unwrap();
+    for revision in 1..8_u8 {
+        let mut entropy = TwoFillEntropy::new(170 + revision, 180 + revision);
+        let refreshed = store
+            .outbox()
+            .refresh_revision(first.envelope.delivery_id, &mut entropy, build_envelope)
+            .unwrap();
+        assert_eq!(refreshed.envelope.delivery_revision, u32::from(revision));
+    }
+    let mut over_quota = TwoFillEntropy::new(160, 161);
+    assert!(matches!(
+        store.outbox().refresh_revision(
+            first.envelope.delivery_id,
+            &mut over_quota,
+            build_envelope,
+        ),
+        Err(OutboxStoreError::RevisionQuotaExceeded)
+    ));
+    assert_eq!(
+        store
+            .outbox()
+            .get(first.envelope.delivery_id)
+            .unwrap()
+            .unwrap()
+            .envelope
+            .delivery_revision,
+        7
+    );
+    assert_eq!(
+        store
+            .outbox()
+            .cancel(first.envelope.delivery_id, 9_000)
+            .unwrap()
+            .state,
+        OutboxState::Cancelled
+    );
+    store.outbox().audit(sender()).unwrap();
+    drop(store);
+
+    let reopened = Store::open(Some(temp.path())).unwrap();
+    assert_eq!(
+        reopened
+            .outbox()
+            .status(first.envelope.delivery_id)
+            .unwrap()
+            .unwrap()
+            .state,
+        OutboxState::Cancelled
+    );
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InvalidReceipt {
+    None,
+    Direction,
+    Revision,
+    Packet,
+    Manifest,
+}
+
+fn signed_receipt(
+    device: &DeviceKeyBundle,
+    recipient_manifest: &DeviceManifestV1,
+    envelope: &PacketEnvelopeV1,
+    invalid: InvalidReceipt,
+) -> hub_core::receipt::ReceiptV1 {
+    let alternate_manifest = manifest(recipient(), device, 2);
+    device
+        .sign_receipt(ReceiptUnsignedV1 {
+            version: WireVersionV1::new(),
+            delivery_id: envelope.delivery_id,
+            delivery_revision: if invalid == InvalidReceipt::Revision {
+                envelope.delivery_revision + 1
+            } else {
+                envelope.delivery_revision
+            },
+            packet_id: if invalid == InvalidReceipt::Packet {
+                PacketId::from_bytes([99; 32])
+            } else {
+                envelope.packet_id
+            },
+            sender_account: if invalid == InvalidReceipt::Direction {
+                AccountId::from_bytes([98; 32])
+            } else {
+                envelope.from_account
+            },
+            receiver_account: envelope.to_account,
+            receiving_device: device.device_id(),
+            receiving_device_generation: device.generation(),
+            recipient_manifest_id: if invalid == InvalidReceipt::Manifest {
+                alternate_manifest.manifest_id
+            } else {
+                recipient_manifest.manifest_id
+            },
+            receipt_seq: 1,
+            status: ReceiptStatusV1::RECEIVED,
+            received_at_ms: 2_000,
+        })
+        .unwrap()
+}
+
+fn packet_for_manifest(
+    allocation: hub_store::OutboxAllocation,
+    entropy: &mut impl hub_crypto::EntropySource,
+    manifest: &DeviceManifestV1,
+) -> Result<PacketEnvelopeV1, hub_crypto::CryptoError> {
+    let mut envelope = build_envelope(allocation, entropy)?;
+    envelope.recipient_manifest_id = manifest.manifest_id;
+    envelope.packet_id = derive_packet_id(&envelope.packet_id_body()).unwrap();
+    Ok(envelope)
+}
+
+fn manifest(account_id: AccountId, device: &DeviceKeyBundle, generation: u32) -> DeviceManifestV1 {
+    let transport_binding = device
+        .sign_transport_binding(TransportBindingUnsignedV1 {
+            version: WireVersionV1::new(),
+            account_id,
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+            iroh_endpoint_id: IrohEndpointId::from_bytes(*device.device_id().as_bytes()),
+            addressing_generation: 1,
+            direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
+            relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+        })
+        .unwrap();
+    let id_body = ManifestIdBodyV1 {
+        version: WireVersionV1::new(),
+        account_id,
+        generation,
+        governance_heads: GovernanceRefsV1::new(Vec::new()).unwrap(),
+        active_devices: ActiveDevicesV1::new(vec![ActiveDeviceEntryV1 {
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+            signing_public_key: device.signing_key().public_key(),
+            encryption_public_key: device.encryption_key().public_key(),
+            transport_binding,
+        }])
+        .unwrap(),
+        mailbox_inbox_id: MailboxInboxId::from_bytes([5; 32]),
+    };
+    DeviceManifestV1 {
+        version: WireVersionV1::new(),
+        manifest_id: derive_manifest_id(&id_body).unwrap(),
+        id_body,
+    }
+}

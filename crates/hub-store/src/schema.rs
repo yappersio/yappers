@@ -15,6 +15,8 @@ pub(crate) const OUTBOX_REVISIONS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("outbox_revisions_v1");
 pub(crate) const OUTBOX_USAGE: TableDefinition<&str, &[u8]> =
     TableDefinition::new("outbox_usage_v1");
+pub(crate) const OUTBOX_ATTEMPTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("outbox_attempts_v1");
 pub(crate) const PACKET_ALLOCATORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("packet_allocators_v1");
 pub(crate) const PACKET_NONCES: TableDefinition<&[u8], &[u8]> =
@@ -25,10 +27,21 @@ pub(crate) const PACKET_EVIDENCE_USAGE: TableDefinition<&str, &[u8]> =
     TableDefinition::new("packet_evidence_usage_v1");
 pub(crate) const INBOX: TableDefinition<&[u8], &[u8]> = TableDefinition::new("inbox_v1");
 pub(crate) const REPLAY: TableDefinition<&[u8], &[u8]> = TableDefinition::new("replay_v1");
+pub(crate) const REPLAY_BINDINGS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("replay_bindings_v1");
+pub(crate) const RECEIPT_ALLOCATORS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("receipt_allocators_v1");
+pub(crate) const INBOX_RECEIPTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("inbox_receipts_v1");
+pub(crate) const OUTBOX_RECEIPTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("outbox_receipts_v1");
+// Retained through the V3 migration. New code must use a direction-specific table.
 pub(crate) const RECEIPTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("receipts_v1");
 pub(crate) const DOCUMENTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("documents_v1");
 pub(crate) const CHECKPOINTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("checkpoints_v1");
 pub(crate) const ACTIVITY: TableDefinition<&[u8], &[u8]> = TableDefinition::new("activity_v1");
+pub(crate) const ACTIVITY_ALLOCATORS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("activity_allocators_v1");
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";

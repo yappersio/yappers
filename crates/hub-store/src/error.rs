@@ -26,6 +26,21 @@ pub enum StoreError {
         #[source]
         source: redb::DatabaseError,
     },
+    #[error("Hub database integrity check failed for {path}: {source}")]
+    DatabaseIntegrity {
+        path: PathBuf,
+        #[source]
+        source: redb::DatabaseError,
+    },
+    #[error("Hub pre-migration backup is {bytes} bytes; maximum is {maximum}")]
+    BackupSize { bytes: u64, maximum: u64 },
+    #[error("Hub backup I/O operation {operation} failed for {path}: {source}")]
+    BackupIo {
+        operation: &'static str,
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
     #[error("Hub database transaction failed: {0}")]
     Transaction(#[from] redb::TransactionError),
     #[error("cannot configure Hub database durability: {0}")]
