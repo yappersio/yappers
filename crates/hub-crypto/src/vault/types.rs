@@ -1,0 +1,307 @@
+use std::fmt;
+
+use secrecy::SecretString;
+use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
+
+use crate::{AccountMnemonic, DeviceKeyBundle, EntropyError, RootSigningKey};
+
+pub(super) const CURRENT_MEMORY_KIB: u32 = 65_536;
+pub(super) const CURRENT_ITERATIONS: u32 = 3;
+pub(super) const CURRENT_PARALLELISM: u32 = 4;
+pub(super) const MAX_MEMORY_KIB: u32 = 262_144;
+const MAX_ITERATIONS: u32 = 10;
+const MAX_PARALLELISM: u32 = 16;
+const FIRST_FAILURE_DELAY_MS: u64 = 250;
+const MAX_FAILURE_DELAY_MS: u64 = 300_000;
+const THROTTLE_MAGIC: &[u8; 8] = b"HUBTHR1\0";
+const MAX_THROTTLE_BYTES: usize = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PasswordKdfParamsV1 {
+    pub(super) memory_kib: u32,
+    pub(super) iterations: u32,
+    pub(super) parallelism: u32,
+}
+
+impl PasswordKdfParamsV1 {
+    pub const CURRENT: Self = Self {
+        memory_kib: CURRENT_MEMORY_KIB,
+        iterations: CURRENT_ITERATIONS,
+        parallelism: CURRENT_PARALLELISM,
+    };
+
+    #[must_use]
+    pub fn memory_kib(self) -> u32 {
+        self.memory_kib
+    }
+
+    #[must_use]
+    pub fn iterations(self) -> u32 {
+        self.iterations
+    }
+
+    #[must_use]
+    pub fn parallelism(self) -> u32 {
+        self.parallelism
+    }
+
+    pub(super) fn validate_bounded(self) -> Result<(), VaultError> {
+        if self.memory_kib < 8
+            || self.iterations == 0
+            || self.parallelism == 0
+            || self.memory_kib < self.parallelism.saturating_mul(8)
+            || self.memory_kib > MAX_MEMORY_KIB
+            || self.iterations > MAX_ITERATIONS
+            || self.parallelism > MAX_PARALLELISM
+        {
+            return Err(VaultError::InvalidRecord);
+        }
+        Ok(())
+    }
+
+    pub(super) fn requires_upgrade(self) -> bool {
+        self.memory_kib < Self::CURRENT.memory_kib
+            || self.iterations < Self::CURRENT.iterations
+            || self.parallelism < Self::CURRENT.parallelism
+    }
+
+    pub(super) fn upgrade_target(self) -> Self {
+        Self {
+            memory_kib: self.memory_kib.max(Self::CURRENT.memory_kib),
+            iterations: self.iterations.max(Self::CURRENT.iterations),
+            parallelism: self.parallelism.max(Self::CURRENT.parallelism),
+        }
+    }
+}
+
+pub struct VaultPassword(pub(super) SecretString);
+
+impl VaultPassword {
+    #[must_use]
+    pub fn new(password: impl Into<String>) -> Self {
+        Self(SecretString::from(password.into()))
+    }
+}
+
+impl fmt::Debug for VaultPassword {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("VaultPassword([REDACTED])")
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnlockThrottleV1 {
+    version: u16,
+    consecutive_failures: u32,
+    retry_not_before_ms: u64,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct UnlockThrottleWireV1 {
+    version: u16,
+    consecutive_failures: u32,
+    retry_not_before_ms: u64,
+}
+
+impl Default for UnlockThrottleV1 {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            consecutive_failures: 0,
+            retry_not_before_ms: 0,
+        }
+    }
+}
+
+impl UnlockThrottleV1 {
+    #[must_use]
+    pub fn consecutive_failures(self) -> u32 {
+        self.consecutive_failures
+    }
+
+    #[must_use]
+    pub fn retry_not_before_ms(self) -> u64 {
+        self.retry_not_before_ms
+    }
+
+    pub fn ensure_allowed(self, now_ms: u64) -> Result<(), VaultError> {
+        if self.version != 1 {
+            return Err(VaultError::InvalidRecord);
+        }
+        if now_ms < self.retry_not_before_ms {
+            Err(VaultError::UnlockThrottled {
+                retry_at_ms: self.retry_not_before_ms,
+            })
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn encode(self) -> Result<Vec<u8>, VaultError> {
+        if self.version != 1 {
+            return Err(VaultError::InvalidRecord);
+        }
+        let wire = UnlockThrottleWireV1::from(self);
+        let body = postcard::to_allocvec(&wire).map_err(|_| VaultError::InvalidRecord)?;
+        let mut encoded = Vec::with_capacity(THROTTLE_MAGIC.len() + body.len());
+        encoded.extend_from_slice(THROTTLE_MAGIC);
+        encoded.extend_from_slice(&body);
+        Ok(encoded)
+    }
+
+    pub fn decode(encoded: &[u8]) -> Result<Self, VaultError> {
+        if encoded.len() > MAX_THROTTLE_BYTES || !encoded.starts_with(THROTTLE_MAGIC) {
+            return Err(VaultError::InvalidRecord);
+        }
+        let body = &encoded[THROTTLE_MAGIC.len()..];
+        let (wire, trailing) = postcard::take_from_bytes::<UnlockThrottleWireV1>(body)
+            .map_err(|_| VaultError::InvalidRecord)?;
+        if !trailing.is_empty() || wire.version != 1 {
+            return Err(VaultError::InvalidRecord);
+        }
+        let canonical = postcard::to_allocvec(&wire).map_err(|_| VaultError::InvalidRecord)?;
+        if canonical != body {
+            return Err(VaultError::InvalidRecord);
+        }
+        Ok(Self::from(wire))
+    }
+
+    pub(super) fn record_failure(&mut self, now_ms: u64) {
+        if self.version != 1 {
+            *self = Self::default();
+        }
+        self.consecutive_failures = self.consecutive_failures.saturating_add(1);
+        let shift = self.consecutive_failures.saturating_sub(1).min(31);
+        let delay = FIRST_FAILURE_DELAY_MS
+            .saturating_mul(1_u64 << shift)
+            .min(MAX_FAILURE_DELAY_MS);
+        self.retry_not_before_ms = now_ms.saturating_add(delay);
+    }
+
+    pub(super) fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+impl From<UnlockThrottleV1> for UnlockThrottleWireV1 {
+    fn from(state: UnlockThrottleV1) -> Self {
+        Self {
+            version: state.version,
+            consecutive_failures: state.consecutive_failures,
+            retry_not_before_ms: state.retry_not_before_ms,
+        }
+    }
+}
+
+impl From<UnlockThrottleWireV1> for UnlockThrottleV1 {
+    fn from(state: UnlockThrottleWireV1) -> Self {
+        Self {
+            version: state.version,
+            consecutive_failures: state.consecutive_failures,
+            retry_not_before_ms: state.retry_not_before_ms,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VaultCapabilities {
+    pub windows_user_dpapi: bool,
+    pub password_fallback: bool,
+    pub hardware_backed: bool,
+    pub biometric_bound: bool,
+}
+
+#[must_use]
+pub const fn vault_capabilities() -> VaultCapabilities {
+    VaultCapabilities {
+        windows_user_dpapi: cfg!(windows),
+        password_fallback: true,
+        hardware_backed: false,
+        biometric_bound: false,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum VaultError {
+    #[error("vault record is invalid")]
+    InvalidRecord,
+    #[error("vault record exceeds its size limit")]
+    RecordTooLarge,
+    #[error("vault record has the wrong secret role")]
+    WrongRecordKind,
+    #[error("vault record uses a different protector")]
+    ProtectorMismatch,
+    #[error("vault protector is unavailable")]
+    ProtectorUnavailable,
+    #[error("operating-system entropy is unavailable")]
+    EntropyUnavailable,
+    #[error("vault password derivation failed")]
+    KdfFailed,
+    #[error("vault protection operation failed")]
+    ProtectionFailed,
+    #[error("vault unlock failed")]
+    UnlockFailed,
+    #[error("vault unlock is throttled until {retry_at_ms}")]
+    UnlockThrottled { retry_at_ms: u64 },
+    #[error("vault plaintext is invalid")]
+    InvalidPayload,
+}
+
+impl From<EntropyError> for VaultError {
+    fn from(_: EntropyError) -> Self {
+        Self::EntropyUnavailable
+    }
+}
+
+pub struct RootVaultSession {
+    pub(super) mnemonic: AccountMnemonic,
+    pub(super) root: RootSigningKey,
+}
+
+impl RootVaultSession {
+    #[must_use]
+    pub fn root(&self) -> &RootSigningKey {
+        &self.root
+    }
+
+    #[must_use]
+    pub fn backup_words(&self) -> Zeroizing<String> {
+        self.mnemonic.expose_words()
+    }
+
+    pub fn lock(self) {}
+}
+
+impl fmt::Debug for RootVaultSession {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("RootVaultSession")
+            .field("account_id", &self.root.account_id())
+            .field("secrets", &"[REDACTED]")
+            .finish()
+    }
+}
+
+pub struct DeviceVaultSession {
+    pub(super) device: DeviceKeyBundle,
+}
+
+impl DeviceVaultSession {
+    #[must_use]
+    pub fn device(&self) -> &DeviceKeyBundle {
+        &self.device
+    }
+
+    pub fn lock(self) {}
+}
+
+impl fmt::Debug for DeviceVaultSession {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("DeviceVaultSession")
+            .field("device_id", &self.device.device_id())
+            .field("secrets", &"[REDACTED]")
+            .finish()
+    }
+}

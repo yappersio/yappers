@@ -1,0 +1,220 @@
+use hub_core::ids::{AccountId, DeviceId};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+
+use crate::{AccountMnemonic, DeviceKeyBundle};
+
+use super::{
+    record::{VaultProtectorKindV1, VaultRecordKindV1, VaultRecordV1},
+    types::{DeviceVaultSession, PasswordKdfParamsV1, RootVaultSession, VaultError},
+};
+
+const PAYLOAD_AAD_DOMAIN: &[u8] = b"hub.vault-payload-aad.v1";
+const PASSWORD_WRAP_AAD_DOMAIN: &[u8] = b"hub.vault-password-wrap-aad.v1";
+const DPAPI_ENTROPY_DOMAIN: &[u8] = b"hub.vault-dpapi-entropy.v1";
+
+#[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+struct RootPayloadV1 {
+    version: u16,
+    mnemonic: String,
+}
+
+#[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+struct DevicePayloadV1 {
+    version: u16,
+    device_id: [u8; 32],
+    device_generation: u32,
+    signing_seed: [u8; 32],
+    encryption_secret: [u8; 32],
+}
+
+#[derive(Serialize)]
+struct DevicePayloadRefV1<'a> {
+    version: u16,
+    device_id: [u8; 32],
+    device_generation: u32,
+    signing_seed: &'a [u8; 32],
+    encryption_secret: &'a [u8; 32],
+}
+
+#[derive(Serialize)]
+struct VaultContextV1 {
+    version: u16,
+    kind: VaultRecordKindV1,
+    account_id: AccountId,
+    protector_kind: VaultProtectorKindV1,
+}
+
+#[derive(Serialize)]
+struct PasswordWrapContextV1 {
+    context: VaultContextV1,
+    params: PasswordKdfParamsV1,
+    salt: [u8; 16],
+}
+
+pub(super) struct EncodedVaultPayload(Zeroizing<Vec<u8>>);
+
+impl AsRef<[u8]> for EncodedVaultPayload {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+#[cfg(test)]
+impl EncodedVaultPayload {
+    pub(super) fn push_for_test(&mut self, byte: u8) {
+        self.0.push(byte);
+    }
+}
+
+pub(super) fn encode_root_payload(
+    mnemonic: &AccountMnemonic,
+) -> Result<EncodedVaultPayload, VaultError> {
+    let mut exposed = mnemonic.expose_words();
+    encode_secret(&RootPayloadV1 {
+        version: 1,
+        mnemonic: std::mem::take(&mut *exposed),
+    })
+}
+
+pub(super) fn encode_device_payload(
+    device: &DeviceKeyBundle,
+) -> Result<EncodedVaultPayload, VaultError> {
+    let (signing_seed, encryption_secret) = device.secret_parts();
+    encode_secret(&DevicePayloadRefV1 {
+        version: 1,
+        device_id: device.device_id().into_bytes(),
+        device_generation: device.generation(),
+        signing_seed: &signing_seed,
+        encryption_secret: &encryption_secret,
+    })
+}
+
+fn encode_secret<T: Serialize>(value: &T) -> Result<EncodedVaultPayload, VaultError> {
+    postcard::to_allocvec(value)
+        .map(Zeroizing::new)
+        .map(EncodedVaultPayload)
+        .map_err(|_| VaultError::InvalidPayload)
+}
+
+pub(super) fn decode_root_session(
+    account_id: AccountId,
+    plaintext: &[u8],
+) -> Result<RootVaultSession, VaultError> {
+    let payload = decode_secret::<RootPayloadV1>(plaintext)?;
+    if payload.version != 1 {
+        return Err(VaultError::InvalidPayload);
+    }
+    let mnemonic =
+        AccountMnemonic::import(&payload.mnemonic).map_err(|_| VaultError::InvalidPayload)?;
+    let root = mnemonic
+        .derive_root_signing_key()
+        .map_err(|_| VaultError::InvalidPayload)?;
+    if root.account_id() != account_id {
+        return Err(VaultError::InvalidPayload);
+    }
+    Ok(RootVaultSession { mnemonic, root })
+}
+
+pub(super) fn decode_device_session(plaintext: &[u8]) -> Result<DeviceVaultSession, VaultError> {
+    let mut payload = decode_secret::<DevicePayloadV1>(plaintext)?;
+    if payload.version != 1 {
+        return Err(VaultError::InvalidPayload);
+    }
+    let device = DeviceKeyBundle::from_secret_parts(
+        DeviceId::from_bytes(payload.device_id),
+        payload.device_generation,
+        Zeroizing::new(std::mem::take(&mut payload.signing_seed)),
+        Zeroizing::new(std::mem::take(&mut payload.encryption_secret)),
+    )
+    .map_err(|_| VaultError::InvalidPayload)?;
+    Ok(DeviceVaultSession { device })
+}
+
+pub(super) fn validate_plaintext(
+    kind: VaultRecordKindV1,
+    account_id: AccountId,
+    plaintext: &[u8],
+) -> Result<(), VaultError> {
+    match kind {
+        VaultRecordKindV1::Root => decode_root_session(account_id, plaintext).map(|_| ()),
+        VaultRecordKindV1::Device => decode_device_session(plaintext).map(|_| ()),
+    }
+}
+
+fn decode_secret<T>(plaintext: &[u8]) -> Result<T, VaultError>
+where
+    T: DeserializeOwned + Serialize,
+{
+    let (payload, trailing) =
+        postcard::take_from_bytes::<T>(plaintext).map_err(|_| VaultError::InvalidPayload)?;
+    if !trailing.is_empty() {
+        return Err(VaultError::InvalidPayload);
+    }
+    let canonical =
+        Zeroizing::new(postcard::to_allocvec(&payload).map_err(|_| VaultError::InvalidPayload)?);
+    if canonical.as_slice() != plaintext {
+        return Err(VaultError::InvalidPayload);
+    }
+    Ok(payload)
+}
+
+pub(super) fn payload_aad(
+    kind: VaultRecordKindV1,
+    account_id: AccountId,
+    protector_kind: VaultProtectorKindV1,
+) -> Result<Vec<u8>, VaultError> {
+    encode_context(
+        PAYLOAD_AAD_DOMAIN,
+        &VaultContextV1 {
+            version: VaultRecordV1::VERSION,
+            kind,
+            account_id,
+            protector_kind,
+        },
+    )
+}
+
+pub(super) fn password_wrap_aad(
+    kind: VaultRecordKindV1,
+    account_id: AccountId,
+    params: PasswordKdfParamsV1,
+    salt: [u8; 16],
+) -> Result<Vec<u8>, VaultError> {
+    encode_context(
+        PASSWORD_WRAP_AAD_DOMAIN,
+        &PasswordWrapContextV1 {
+            context: VaultContextV1 {
+                version: VaultRecordV1::VERSION,
+                kind,
+                account_id,
+                protector_kind: VaultProtectorKindV1::PasswordArgon2id,
+            },
+            params,
+            salt,
+        },
+    )
+}
+
+pub(super) fn dpapi_entropy(
+    kind: VaultRecordKindV1,
+    account_id: AccountId,
+) -> Result<Vec<u8>, VaultError> {
+    encode_context(
+        DPAPI_ENTROPY_DOMAIN,
+        &VaultContextV1 {
+            version: VaultRecordV1::VERSION,
+            kind,
+            account_id,
+            protector_kind: VaultProtectorKindV1::WindowsUserDpapi,
+        },
+    )
+}
+
+fn encode_context<T: Serialize>(domain: &[u8], value: &T) -> Result<Vec<u8>, VaultError> {
+    let encoded = postcard::to_allocvec(value).map_err(|_| VaultError::InvalidRecord)?;
+    let mut context = Vec::with_capacity(domain.len() + encoded.len());
+    context.extend_from_slice(domain);
+    context.extend_from_slice(&encoded);
+    Ok(context)
+}

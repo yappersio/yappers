@@ -5,7 +5,11 @@ use hub_core::{
 };
 
 use super::*;
-use crate::EntropyError;
+use super::{
+    payload::encode_root_payload,
+    types::{CURRENT_ITERATIONS, CURRENT_MEMORY_KIB, CURRENT_PARALLELISM, MAX_MEMORY_KIB},
+};
+use crate::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
 
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -189,14 +193,9 @@ fn wrong_password_tamper_and_record_substitution_fail_closed_with_throttle() {
 
     let mnemonic = AccountMnemonic::import(MNEMONIC).unwrap();
     let account_id = mnemonic.derive_root_signing_key().unwrap().account_id();
-    let mut exposed = mnemonic.expose_words();
-    let mut malformed_plaintext = encode_secret(&RootPayloadV1 {
-        version: 1,
-        mnemonic: std::mem::take(&mut *exposed),
-    })
-    .unwrap();
-    malformed_plaintext.push(0);
-    let malformed = VaultRecordV1::seal_password_raw(
+    let mut malformed_plaintext = encode_root_payload(&mnemonic).unwrap();
+    malformed_plaintext.push_for_test(0);
+    let malformed = VaultRecordV1::seal_password_payload_for_test(
         VaultRecordKindV1::Root,
         account_id,
         &malformed_plaintext,
@@ -326,13 +325,8 @@ fn windows_user_dpapi_round_trips_without_hardware_or_biometric_claims() {
 fn legacy_root_record(password: &VaultPassword, entropy: &mut impl EntropySource) -> VaultRecordV1 {
     let mnemonic = AccountMnemonic::import(MNEMONIC).unwrap();
     let account_id = mnemonic.derive_root_signing_key().unwrap().account_id();
-    let mut exposed = mnemonic.expose_words();
-    let plaintext = encode_secret(&RootPayloadV1 {
-        version: 1,
-        mnemonic: std::mem::take(&mut *exposed),
-    })
-    .unwrap();
-    VaultRecordV1::seal_password_raw(
+    let plaintext = encode_root_payload(&mnemonic).unwrap();
+    VaultRecordV1::seal_password_payload_for_test(
         VaultRecordKindV1::Root,
         account_id,
         &plaintext,

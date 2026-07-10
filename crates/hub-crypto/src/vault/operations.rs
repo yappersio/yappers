@@ -1,0 +1,361 @@
+use hub_core::ids::AccountId;
+use zeroize::Zeroizing;
+
+use crate::{
+    AccountMnemonic, DeviceKeyBundle, EntropySource,
+    provider::{open_payload, seal_payload},
+};
+
+use super::{
+    dpapi, password,
+    payload::{
+        decode_device_session, decode_root_session, dpapi_entropy, encode_device_payload,
+        encode_root_payload, password_wrap_aad, payload_aad, validate_plaintext,
+    },
+    record::{ProtectorRecordV1, VaultProtectorKindV1, VaultRecordKindV1, VaultRecordV1},
+    types::{
+        DeviceVaultSession, PasswordKdfParamsV1, RootVaultSession, UnlockThrottleV1, VaultError,
+        VaultPassword,
+    },
+};
+
+#[cfg(test)]
+use super::payload::EncodedVaultPayload;
+
+impl VaultRecordV1 {
+    pub fn seal_root_password(
+        mnemonic: &AccountMnemonic,
+        password: &VaultPassword,
+        entropy: &mut impl EntropySource,
+    ) -> Result<Self, VaultError> {
+        let root = mnemonic
+            .derive_root_signing_key()
+            .map_err(|_| VaultError::InvalidPayload)?;
+        let plaintext = encode_root_payload(mnemonic)?;
+        Self::seal_password_raw(
+            VaultRecordKindV1::Root,
+            root.account_id(),
+            plaintext.as_ref(),
+            password,
+            PasswordKdfParamsV1::CURRENT,
+            entropy,
+        )
+    }
+
+    pub fn seal_device_password(
+        account_id: AccountId,
+        device: &DeviceKeyBundle,
+        password: &VaultPassword,
+        entropy: &mut impl EntropySource,
+    ) -> Result<Self, VaultError> {
+        let plaintext = encode_device_payload(device)?;
+        Self::seal_password_raw(
+            VaultRecordKindV1::Device,
+            account_id,
+            plaintext.as_ref(),
+            password,
+            PasswordKdfParamsV1::CURRENT,
+            entropy,
+        )
+    }
+
+    pub fn seal_root_windows(
+        mnemonic: &AccountMnemonic,
+        entropy: &mut impl EntropySource,
+    ) -> Result<Self, VaultError> {
+        let root = mnemonic
+            .derive_root_signing_key()
+            .map_err(|_| VaultError::InvalidPayload)?;
+        let plaintext = encode_root_payload(mnemonic)?;
+        Self::seal_windows_raw(
+            VaultRecordKindV1::Root,
+            root.account_id(),
+            plaintext.as_ref(),
+            entropy,
+        )
+    }
+
+    pub fn seal_device_windows(
+        account_id: AccountId,
+        device: &DeviceKeyBundle,
+        entropy: &mut impl EntropySource,
+    ) -> Result<Self, VaultError> {
+        let plaintext = encode_device_payload(device)?;
+        Self::seal_windows_raw(
+            VaultRecordKindV1::Device,
+            account_id,
+            plaintext.as_ref(),
+            entropy,
+        )
+    }
+
+    pub fn unlock_root_password(
+        &self,
+        password: &VaultPassword,
+        throttle: &mut UnlockThrottleV1,
+        now_ms: u64,
+    ) -> Result<RootVaultSession, VaultError> {
+        self.require_kind(VaultRecordKindV1::Root)?;
+        let plaintext = self.unlock_password_raw(password, throttle, now_ms)?;
+        match decode_root_session(self.account_id, &plaintext) {
+            Ok(session) => {
+                throttle.reset();
+                Ok(session)
+            }
+            Err(_) => {
+                throttle.record_failure(now_ms);
+                Err(VaultError::UnlockFailed)
+            }
+        }
+    }
+
+    pub fn unlock_device_password(
+        &self,
+        password: &VaultPassword,
+        throttle: &mut UnlockThrottleV1,
+        now_ms: u64,
+    ) -> Result<DeviceVaultSession, VaultError> {
+        self.require_kind(VaultRecordKindV1::Device)?;
+        let plaintext = self.unlock_password_raw(password, throttle, now_ms)?;
+        match decode_device_session(&plaintext) {
+            Ok(session) => {
+                throttle.reset();
+                Ok(session)
+            }
+            Err(_) => {
+                throttle.record_failure(now_ms);
+                Err(VaultError::UnlockFailed)
+            }
+        }
+    }
+
+    pub fn unlock_root_windows(&self) -> Result<RootVaultSession, VaultError> {
+        self.require_kind(VaultRecordKindV1::Root)?;
+        let plaintext = self.unlock_windows_raw()?;
+        decode_root_session(self.account_id, &plaintext).map_err(|_| VaultError::UnlockFailed)
+    }
+
+    pub fn unlock_device_windows(&self) -> Result<DeviceVaultSession, VaultError> {
+        self.require_kind(VaultRecordKindV1::Device)?;
+        let plaintext = self.unlock_windows_raw()?;
+        decode_device_session(&plaintext).map_err(|_| VaultError::UnlockFailed)
+    }
+
+    #[must_use]
+    pub fn password_upgrade_required(&self) -> bool {
+        match &self.protector {
+            ProtectorRecordV1::PasswordArgon2id { params, .. } => params.requires_upgrade(),
+            ProtectorRecordV1::WindowsUserDpapi { .. } => false,
+        }
+    }
+
+    pub fn upgrade_password(
+        &self,
+        password: &VaultPassword,
+        throttle: &mut UnlockThrottleV1,
+        now_ms: u64,
+        entropy: &mut impl EntropySource,
+    ) -> Result<Option<Self>, VaultError> {
+        if !self.password_upgrade_required() {
+            return Ok(None);
+        }
+        let ProtectorRecordV1::PasswordArgon2id { params, .. } = &self.protector else {
+            return Err(VaultError::ProtectorMismatch);
+        };
+        let plaintext = self.unlock_password_raw(password, throttle, now_ms)?;
+        if validate_plaintext(self.kind, self.account_id, &plaintext).is_err() {
+            throttle.record_failure(now_ms);
+            return Err(VaultError::UnlockFailed);
+        }
+        throttle.reset();
+        Self::seal_password_raw(
+            self.kind,
+            self.account_id,
+            &plaintext,
+            password,
+            params.upgrade_target(),
+            entropy,
+        )
+        .map(Some)
+    }
+
+    fn require_kind(&self, expected: VaultRecordKindV1) -> Result<(), VaultError> {
+        self.validate()?;
+        if self.kind == expected {
+            Ok(())
+        } else {
+            Err(VaultError::WrongRecordKind)
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn seal_password_payload_for_test(
+        kind: VaultRecordKindV1,
+        account_id: AccountId,
+        plaintext: &EncodedVaultPayload,
+        password: &VaultPassword,
+        params: PasswordKdfParamsV1,
+        entropy: &mut impl EntropySource,
+    ) -> Result<Self, VaultError> {
+        Self::seal_password_raw(
+            kind,
+            account_id,
+            plaintext.as_ref(),
+            password,
+            params,
+            entropy,
+        )
+    }
+
+    fn seal_password_raw(
+        kind: VaultRecordKindV1,
+        account_id: AccountId,
+        plaintext: &[u8],
+        password: &VaultPassword,
+        params: PasswordKdfParamsV1,
+        entropy: &mut impl EntropySource,
+    ) -> Result<Self, VaultError> {
+        params.validate_bounded()?;
+        let mut dek = Zeroizing::new([0_u8; 32]);
+        let mut payload_nonce = [0_u8; 24];
+        let mut salt = [0_u8; 16];
+        let mut wrap_nonce = [0_u8; 24];
+        entropy.fill(&mut dek[..])?;
+        entropy.fill(&mut payload_nonce)?;
+        entropy.fill(&mut salt)?;
+        entropy.fill(&mut wrap_nonce)?;
+
+        let protector_kind = VaultProtectorKindV1::PasswordArgon2id;
+        let payload_ciphertext = seal_payload(
+            &dek,
+            &payload_nonce,
+            plaintext,
+            &payload_aad(kind, account_id, protector_kind)?,
+        )
+        .map_err(|_| VaultError::ProtectionFailed)?;
+        let wrapping_key = password::derive_key(password, params, &salt)?;
+        let wrapped = seal_payload(
+            &wrapping_key,
+            &wrap_nonce,
+            &dek[..],
+            &password_wrap_aad(kind, account_id, params, salt)?,
+        )
+        .map_err(|_| VaultError::ProtectionFailed)?;
+        if wrapped.len() != 48 {
+            return Err(VaultError::ProtectionFailed);
+        }
+        let record = Self {
+            version: Self::VERSION,
+            kind,
+            account_id,
+            payload_nonce,
+            payload_ciphertext,
+            protector: ProtectorRecordV1::PasswordArgon2id {
+                params,
+                salt,
+                wrap_nonce,
+                wrapped_dek: wrapped,
+            },
+        };
+        record.validate()?;
+        Ok(record)
+    }
+
+    fn seal_windows_raw(
+        kind: VaultRecordKindV1,
+        account_id: AccountId,
+        plaintext: &[u8],
+        entropy: &mut impl EntropySource,
+    ) -> Result<Self, VaultError> {
+        let mut dek = Zeroizing::new([0_u8; 32]);
+        let mut payload_nonce = [0_u8; 24];
+        entropy.fill(&mut dek[..])?;
+        entropy.fill(&mut payload_nonce)?;
+        let protector_kind = VaultProtectorKindV1::WindowsUserDpapi;
+        let payload_ciphertext = seal_payload(
+            &dek,
+            &payload_nonce,
+            plaintext,
+            &payload_aad(kind, account_id, protector_kind)?,
+        )
+        .map_err(|_| VaultError::ProtectionFailed)?;
+        let protected_dek = dpapi::protect(&dek[..], &dpapi_entropy(kind, account_id)?)?;
+        let record = Self {
+            version: Self::VERSION,
+            kind,
+            account_id,
+            payload_nonce,
+            payload_ciphertext,
+            protector: ProtectorRecordV1::WindowsUserDpapi { protected_dek },
+        };
+        record.validate()?;
+        Ok(record)
+    }
+
+    fn unlock_password_raw(
+        &self,
+        password: &VaultPassword,
+        throttle: &mut UnlockThrottleV1,
+        now_ms: u64,
+    ) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+        self.validate()?;
+        throttle.ensure_allowed(now_ms)?;
+        let ProtectorRecordV1::PasswordArgon2id {
+            params,
+            salt,
+            wrap_nonce,
+            wrapped_dek,
+        } = &self.protector
+        else {
+            return Err(VaultError::ProtectorMismatch);
+        };
+        let wrapping_key = password::derive_key(password, *params, salt)?;
+        let dek = match open_payload(
+            &wrapping_key,
+            wrap_nonce,
+            wrapped_dek,
+            &password_wrap_aad(self.kind, self.account_id, *params, *salt)?,
+        ) {
+            Ok(value) if value.len() == 32 => Zeroizing::new(value),
+            _ => {
+                throttle.record_failure(now_ms);
+                return Err(VaultError::UnlockFailed);
+            }
+        };
+        let mut dek_bytes = Zeroizing::new([0_u8; 32]);
+        dek_bytes.copy_from_slice(&dek);
+        match open_payload(
+            &dek_bytes,
+            &self.payload_nonce,
+            &self.payload_ciphertext,
+            &payload_aad(self.kind, self.account_id, self.protector_kind())?,
+        ) {
+            Ok(value) => Ok(Zeroizing::new(value)),
+            Err(_) => {
+                throttle.record_failure(now_ms);
+                Err(VaultError::UnlockFailed)
+            }
+        }
+    }
+
+    fn unlock_windows_raw(&self) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+        self.validate()?;
+        let ProtectorRecordV1::WindowsUserDpapi { protected_dek } = &self.protector else {
+            return Err(VaultError::ProtectorMismatch);
+        };
+        let dek = dpapi::unprotect(protected_dek, &dpapi_entropy(self.kind, self.account_id)?)?;
+        if dek.len() != 32 {
+            return Err(VaultError::UnlockFailed);
+        }
+        let mut dek_bytes = Zeroizing::new([0_u8; 32]);
+        dek_bytes.copy_from_slice(&dek);
+        open_payload(
+            &dek_bytes,
+            &self.payload_nonce,
+            &self.payload_ciphertext,
+            &payload_aad(self.kind, self.account_id, self.protector_kind())?,
+        )
+        .map(Zeroizing::new)
+        .map_err(|_| VaultError::UnlockFailed)
+    }
+}
