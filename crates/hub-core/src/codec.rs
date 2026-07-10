@@ -1,0 +1,242 @@
+//! Canonical Postcard boundary for explicit V1 body structs.
+
+use serde::{Serialize, de::DeserializeOwned};
+
+use crate::{
+    frame::{FrameError, decode_frame, encode_frame},
+    limits::max_body_bytes,
+    message::MessageType,
+};
+
+mod private {
+    pub trait Sealed {}
+}
+
+/// Marker implemented only by explicit V1 wire body structs owned by `hub-core`.
+///
+/// ```compile_fail
+/// use hub_core::{codec::WireBodyV1, message::MessageType};
+/// use serde::{Deserialize, Serialize};
+///
+/// #[derive(Serialize, Deserialize)]
+/// struct ExternalBody;
+///
+/// impl WireBodyV1 for ExternalBody {
+///     const MESSAGE_TYPE: MessageType = MessageType::Receipt;
+/// }
+/// ```
+pub trait WireBodyV1: private::Sealed + Serialize + DeserializeOwned {
+    const MESSAGE_TYPE: MessageType;
+}
+
+pub fn encode_canonical_body<T: WireBodyV1>(value: &T) -> Result<Vec<u8>, CanonicalWireError> {
+    let encoded_len =
+        postcard::experimental::serialized_size(value).map_err(CanonicalWireError::Encode)?;
+    validate_body_len(T::MESSAGE_TYPE, encoded_len)?;
+
+    let mut encoded = vec![0_u8; encoded_len];
+    let written = postcard::to_slice(value, &mut encoded)
+        .map_err(CanonicalWireError::Encode)?
+        .len();
+    if written != encoded_len {
+        return Err(CanonicalWireError::InconsistentEncodedLength {
+            measured: encoded_len,
+            written,
+        });
+    }
+    Ok(encoded)
+}
+
+pub fn decode_canonical_body<T: WireBodyV1>(bytes: &[u8]) -> Result<T, CanonicalWireError> {
+    validate_body_len(T::MESSAGE_TYPE, bytes.len())?;
+
+    let (value, remainder) =
+        postcard::take_from_bytes(bytes).map_err(CanonicalWireError::Decode)?;
+    if !remainder.is_empty() {
+        return Err(CanonicalWireError::TrailingBytes {
+            actual: remainder.len(),
+        });
+    }
+
+    let canonical = encode_canonical_body(&value)?;
+    if canonical != bytes {
+        return Err(CanonicalWireError::NonCanonical);
+    }
+
+    Ok(value)
+}
+
+pub fn encode_v1_frame<T: WireBodyV1>(value: &T) -> Result<Vec<u8>, CanonicalWireError> {
+    let body = encode_canonical_body(value)?;
+    encode_frame(T::MESSAGE_TYPE, &body).map_err(CanonicalWireError::Frame)
+}
+
+pub fn decode_v1_frame<T: WireBodyV1>(bytes: &[u8]) -> Result<T, CanonicalWireError> {
+    let frame = decode_frame(bytes).map_err(CanonicalWireError::Frame)?;
+    if frame.header.message_type() != T::MESSAGE_TYPE {
+        return Err(CanonicalWireError::UnexpectedMessageType {
+            expected: T::MESSAGE_TYPE,
+            actual: frame.header.message_type(),
+        });
+    }
+    decode_canonical_body(frame.body)
+}
+
+fn validate_body_len(message_type: MessageType, actual: usize) -> Result<(), CanonicalWireError> {
+    let max = max_body_bytes(message_type);
+    if actual > max {
+        return Err(CanonicalWireError::BodyTooLarge {
+            message_type,
+            actual,
+            max,
+        });
+    }
+    Ok(())
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CanonicalWireError {
+    #[error("canonical body is too large for {message_type:?}: {actual} > {max}")]
+    BodyTooLarge {
+        message_type: MessageType,
+        actual: usize,
+        max: usize,
+    },
+    #[error("failed to encode canonical V1 body: {0}")]
+    Encode(postcard::Error),
+    #[error("failed to decode V1 body: {0}")]
+    Decode(postcard::Error),
+    #[error(
+        "V1 body encoded length changed between measurement and write: {measured} != {written}"
+    )]
+    InconsistentEncodedLength { measured: usize, written: usize },
+    #[error("V1 body has trailing bytes: {actual}")]
+    TrailingBytes { actual: usize },
+    #[error("V1 body uses a non-canonical encoding")]
+    NonCanonical,
+    #[error("unexpected V1 message type: expected {expected:?}, got {actual:?}")]
+    UnexpectedMessageType {
+        expected: MessageType,
+        actual: MessageType,
+    },
+    #[error(transparent)]
+    Frame(FrameError),
+}
+
+#[cfg(test)]
+mod tests {
+    use serde::{Deserialize, Serialize};
+
+    use super::*;
+    use crate::{bounded::BoundedBytes, limits::RECEIPT_BODY_BYTES, message::MessageType};
+
+    #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+    struct TestReceiptBody {
+        sequence: u16,
+        payload: BoundedBytes<4>,
+    }
+
+    impl private::Sealed for TestReceiptBody {}
+
+    impl WireBodyV1 for TestReceiptBody {
+        const MESSAGE_TYPE: MessageType = MessageType::Receipt;
+    }
+
+    #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+    struct TestReceiptBytes(BoundedBytes<RECEIPT_BODY_BYTES>);
+
+    impl private::Sealed for TestReceiptBytes {}
+
+    impl WireBodyV1 for TestReceiptBytes {
+        const MESSAGE_TYPE: MessageType = MessageType::Receipt;
+    }
+
+    #[test]
+    fn canonical_body_and_frame_round_trip() {
+        let value = TestReceiptBody {
+            sequence: 7,
+            payload: BoundedBytes::new(vec![1, 2, 3, 4]).unwrap(),
+        };
+
+        let body = encode_canonical_body(&value).unwrap();
+        assert_eq!(
+            decode_canonical_body::<TestReceiptBody>(&body).unwrap(),
+            value
+        );
+
+        let frame = encode_v1_frame(&value).unwrap();
+        assert_eq!(decode_v1_frame::<TestReceiptBody>(&frame).unwrap(), value);
+    }
+
+    #[test]
+    fn canonical_body_rejects_trailing_and_truncated_bytes() {
+        let value = TestReceiptBody {
+            sequence: 1,
+            payload: BoundedBytes::new(vec![7]).unwrap(),
+        };
+        let mut trailing = encode_canonical_body(&value).unwrap();
+        trailing.push(0);
+
+        assert!(matches!(
+            decode_canonical_body::<TestReceiptBody>(&trailing),
+            Err(CanonicalWireError::TrailingBytes { actual: 1 })
+        ));
+
+        let mut truncated = encode_canonical_body(&value).unwrap();
+        truncated.pop();
+        assert!(matches!(
+            decode_canonical_body::<TestReceiptBody>(&truncated),
+            Err(CanonicalWireError::Decode(_))
+        ));
+    }
+
+    #[test]
+    fn canonical_body_rejects_overlong_varint() {
+        // sequence=1 encoded as an overlong two-byte varint, followed by empty bytes.
+        let non_canonical = [0x81, 0x00, 0x00];
+
+        assert!(matches!(
+            decode_canonical_body::<TestReceiptBody>(&non_canonical),
+            Err(CanonicalWireError::NonCanonical)
+        ));
+    }
+
+    #[test]
+    fn canonical_frame_rejects_wrong_registered_body_type() {
+        let value = TestReceiptBody {
+            sequence: 1,
+            payload: BoundedBytes::new(vec![]).unwrap(),
+        };
+        let mut frame = encode_v1_frame(&value).unwrap();
+        frame[6..8].copy_from_slice(&MessageType::Packet.code().to_be_bytes());
+
+        assert!(matches!(
+            decode_v1_frame::<TestReceiptBody>(&frame),
+            Err(CanonicalWireError::UnexpectedMessageType {
+                expected: MessageType::Receipt,
+                actual: MessageType::Packet,
+            })
+        ));
+    }
+
+    #[test]
+    fn canonical_encoding_accepts_exact_limit_and_rejects_plus_one() {
+        let exact_payload = vec![0_u8; RECEIPT_BODY_BYTES - 2];
+        let exact = TestReceiptBytes(BoundedBytes::new(exact_payload).unwrap());
+        assert_eq!(
+            encode_canonical_body(&exact).unwrap().len(),
+            RECEIPT_BODY_BYTES
+        );
+
+        let oversized_payload = vec![0_u8; RECEIPT_BODY_BYTES - 1];
+        let oversized = TestReceiptBytes(BoundedBytes::new(oversized_payload).unwrap());
+        assert!(matches!(
+            encode_canonical_body(&oversized),
+            Err(CanonicalWireError::BodyTooLarge {
+                message_type: MessageType::Receipt,
+                actual,
+                max: RECEIPT_BODY_BYTES,
+            }) if actual == RECEIPT_BODY_BYTES + 1
+        ));
+    }
+}

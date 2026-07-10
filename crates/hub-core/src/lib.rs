@@ -3,6 +3,8 @@
 //! Signed and persisted wire types intentionally begin in Phase 01. Phase 00
 //! keeps only stable crate boundaries and protocol names.
 
+pub mod bounded;
+pub mod codec;
 pub mod domains;
 pub mod frame;
 pub mod ids;
