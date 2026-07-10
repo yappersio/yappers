@@ -13,6 +13,7 @@ pub mod governance;
 pub mod root;
 pub mod seed;
 pub mod signing;
+pub mod vault;
 
 pub use device::{DeviceEncryptionKey, DeviceKeyBundle, DeviceSigningKey};
 pub use entropy::{EntropySource, OsEntropy};
@@ -24,6 +25,11 @@ pub use seed::AccountMnemonic;
 pub use signing::{
     verify_device_operation, verify_manifest_checkpoint, verify_packet_signature,
     verify_root_governance, verify_transport_binding,
+};
+pub use vault::{
+    DeviceVaultSession, PasswordKdfParamsV1, RootVaultSession, UnlockThrottleV1, VaultCapabilities,
+    VaultError, VaultPassword, VaultProtectorKindV1, VaultRecordKindV1, VaultRecordV1,
+    vault_capabilities,
 };
 
 pub const CRATE_ROLE: &str = "keys, signatures, encryption, and vault boundary";

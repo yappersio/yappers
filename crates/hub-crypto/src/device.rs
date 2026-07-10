@@ -102,6 +102,32 @@ impl DeviceKeyBundle {
         })
     }
 
+    pub(crate) fn from_secret_parts(
+        device_id: DeviceId,
+        generation: u32,
+        signing_seed: Zeroizing<[u8; 32]>,
+        encryption_secret: Zeroizing<[u8; 32]>,
+    ) -> Result<Self, CryptoError> {
+        if generation == 0 {
+            return Err(CryptoError::InvalidDeviceGeneration);
+        }
+        Ok(Self {
+            device_id,
+            generation,
+            signing_key: DeviceSigningKey(SigningSecret::from_seed(signing_seed)),
+            encryption_key: DeviceEncryptionKey(HpkeRecipientSecret::from_secret_bytes(
+                encryption_secret,
+            )?),
+        })
+    }
+
+    pub(crate) fn secret_parts(&self) -> (Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>) {
+        (
+            self.signing_key.0.seed_bytes(),
+            self.encryption_key.0.secret_bytes(),
+        )
+    }
+
     #[must_use]
     pub fn device_id(&self) -> DeviceId {
         self.device_id

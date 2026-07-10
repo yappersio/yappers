@@ -33,6 +33,12 @@ impl SigningSecret {
     pub(crate) fn sign(&self, message: &[u8]) -> Ed25519SignatureV1 {
         Ed25519SignatureV1::from_bytes(self.0.sign(message).to_bytes())
     }
+
+    pub(crate) fn seed_bytes(&self) -> Zeroizing<[u8; 32]> {
+        let mut output = Zeroizing::new([0_u8; 32]);
+        output.copy_from_slice(self.0.as_bytes());
+        output
+    }
 }
 
 impl fmt::Debug for SigningSecret {
@@ -77,6 +83,26 @@ impl HpkeRecipientSecret {
 
     pub(crate) fn public_key(&self) -> X25519PublicKeyV1 {
         self.public_key
+    }
+
+    pub(crate) fn from_secret_bytes(secret_key: Zeroizing<[u8; 32]>) -> Result<Self, CryptoError> {
+        let secret = <X25519HkdfSha256 as Kem>::PrivateKey::from_bytes(&secret_key[..])
+            .map_err(|_| CryptoError::EncryptionKeyConstructionFailed)?;
+        let public = X25519HkdfSha256::sk_to_pk(&secret);
+        let mut public_bytes = [0_u8; 32];
+        public.write_exact(&mut public_bytes);
+        let value = Self {
+            secret_key,
+            public_key: X25519PublicKeyV1::from_bytes(public_bytes),
+        };
+        value.validate_keypair()?;
+        Ok(value)
+    }
+
+    pub(crate) fn secret_bytes(&self) -> Zeroizing<[u8; 32]> {
+        let mut output = Zeroizing::new([0_u8; 32]);
+        output.copy_from_slice(&self.secret_key[..]);
+        output
     }
 
     pub(crate) fn deserialize_secret(

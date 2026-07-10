@@ -1,0 +1,348 @@
+use hub_core::{
+    ids::{AccountId, IrohEndpointId},
+    manifest::{DirectAddressesV1, RelayUrlsV1, TransportBindingUnsignedV1},
+    wire::WireVersionV1,
+};
+
+use super::*;
+use crate::EntropyError;
+
+const MNEMONIC: &str =
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+const LEGACY_VAULT_FIXTURE: &str =
+    include_str!("../../../../testdata/crypto-v1/vault-password-legacy-v1.hex");
+
+struct PatternEntropy(u8);
+
+impl EntropySource for PatternEntropy {
+    fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+        destination.fill(self.0);
+        self.0 = self.0.wrapping_add(1);
+        Ok(())
+    }
+}
+
+struct FailAtEntropy {
+    fail_at: usize,
+    calls: usize,
+}
+
+impl EntropySource for FailAtEntropy {
+    fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+        if self.calls == self.fail_at {
+            return Err(EntropyError::Unavailable);
+        }
+        self.calls += 1;
+        destination.fill(self.calls as u8);
+        Ok(())
+    }
+}
+
+#[test]
+fn password_root_and_device_records_round_trip_with_explicit_lock_sessions() {
+    let mnemonic = AccountMnemonic::import(MNEMONIC).unwrap();
+    let account_id = mnemonic.derive_root_signing_key().unwrap().account_id();
+    let password = VaultPassword::new("correct horse battery staple");
+    let mut entropy = PatternEntropy(1);
+    let root_record =
+        VaultRecordV1::seal_root_password(&mnemonic, &password, &mut entropy).unwrap();
+    assert_eq!(root_record.kind(), VaultRecordKindV1::Root);
+    assert_eq!(root_record.account_id(), account_id);
+    assert_eq!(
+        root_record.protector_kind(),
+        VaultProtectorKindV1::PasswordArgon2id
+    );
+    assert!(!root_record.password_upgrade_required());
+    let encoded = root_record.encode().unwrap();
+    assert!(
+        !encoded
+            .windows(MNEMONIC.len())
+            .any(|window| window == MNEMONIC.as_bytes())
+    );
+    assert!(
+        !encoded
+            .windows("correct horse battery staple".len())
+            .any(|window| window == b"correct horse battery staple")
+    );
+    let decoded = VaultRecordV1::decode(&encoded).unwrap();
+    assert_eq!(decoded.encode().unwrap(), encoded);
+    assert!(!format!("{decoded:?}").contains("correct horse"));
+    assert!(!format!("{decoded:?}").contains("abandon abandon"));
+
+    let mut throttle = UnlockThrottleV1::default();
+    let root_session = decoded
+        .unlock_root_password(&password, &mut throttle, 1_000)
+        .unwrap();
+    assert_eq!(root_session.root().account_id(), account_id);
+    assert_eq!(&*root_session.backup_words(), MNEMONIC);
+    assert!(!format!("{root_session:?}").contains("abandon"));
+    root_session.lock();
+
+    let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
+    let device_record =
+        VaultRecordV1::seal_device_password(account_id, &device, &password, &mut entropy).unwrap();
+    let device_session = device_record
+        .unlock_device_password(&password, &mut throttle, 2_000)
+        .unwrap();
+    assert_eq!(device_session.device().device_id(), device.device_id());
+    assert_eq!(
+        device_session.device().signing_key().public_key(),
+        device.signing_key().public_key()
+    );
+    assert_eq!(
+        device_session.device().encryption_key().public_key(),
+        device.encryption_key().public_key()
+    );
+    let binding = device_session
+        .device()
+        .sign_transport_binding(TransportBindingUnsignedV1 {
+            version: WireVersionV1::new(),
+            account_id,
+            device_id: device_session.device().device_id(),
+            device_generation: device_session.device().generation(),
+            iroh_endpoint_id: IrohEndpointId::from_bytes([7; 32]),
+            addressing_generation: 1,
+            direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
+            relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+        })
+        .unwrap();
+    crate::verify_transport_binding(device_session.device().signing_key().public_key(), &binding)
+        .unwrap();
+    assert_eq!(
+        device_record
+            .unlock_root_password(&password, &mut throttle, 3_000)
+            .unwrap_err(),
+        VaultError::WrongRecordKind
+    );
+    device_session.lock();
+}
+
+#[test]
+fn wrong_password_tamper_and_record_substitution_fail_closed_with_throttle() {
+    let password = VaultPassword::new("right password");
+    let wrong = VaultPassword::new("wrong password");
+    let mut entropy = PatternEntropy(20);
+    let record = legacy_root_record(&password, &mut entropy);
+    let mut throttle = UnlockThrottleV1::default();
+
+    assert_eq!(
+        record
+            .unlock_root_password(&wrong, &mut throttle, 1_000)
+            .unwrap_err(),
+        VaultError::UnlockFailed
+    );
+    assert_eq!(throttle.consecutive_failures(), 1);
+    assert_eq!(throttle.retry_not_before_ms(), 1_250);
+    let persisted_throttle = throttle.encode().unwrap();
+    throttle = UnlockThrottleV1::decode(&persisted_throttle).unwrap();
+    assert_eq!(
+        record
+            .unlock_root_password(&password, &mut throttle, 1_249)
+            .unwrap_err(),
+        VaultError::UnlockThrottled { retry_at_ms: 1_250 }
+    );
+    record
+        .unlock_root_password(&password, &mut throttle, 1_250)
+        .unwrap()
+        .lock();
+    assert_eq!(throttle, UnlockThrottleV1::default());
+
+    let mut tampered = record.clone();
+    tampered.payload_ciphertext[0] ^= 1;
+    assert_eq!(
+        tampered
+            .unlock_root_password(&password, &mut throttle, 2_000)
+            .unwrap_err(),
+        VaultError::UnlockFailed
+    );
+
+    let mut substituted = record.clone();
+    substituted.account_id = AccountId::from_bytes([99; 32]);
+    let mut fresh_throttle = UnlockThrottleV1::default();
+    assert_eq!(
+        substituted
+            .unlock_root_password(&password, &mut fresh_throttle, 3_000)
+            .unwrap_err(),
+        VaultError::UnlockFailed
+    );
+
+    let mut trailing = record.encode().unwrap();
+    trailing.push(0);
+    assert_eq!(
+        VaultRecordV1::decode(&trailing).unwrap_err(),
+        VaultError::InvalidRecord
+    );
+
+    let mut wrong_version = record.clone();
+    wrong_version.version = 2;
+    assert_eq!(
+        wrong_version.encode().unwrap_err(),
+        VaultError::InvalidRecord
+    );
+    let mut oversized = record.clone();
+    oversized.payload_ciphertext.resize(4 * 1024 + 1, 0);
+    assert_eq!(oversized.encode().unwrap_err(), VaultError::InvalidRecord);
+    assert_eq!(
+        VaultRecordV1::decode(&vec![0; 16 * 1024 + 1]).unwrap_err(),
+        VaultError::InvalidRecord
+    );
+
+    let mnemonic = AccountMnemonic::import(MNEMONIC).unwrap();
+    let account_id = mnemonic.derive_root_signing_key().unwrap().account_id();
+    let mut exposed = mnemonic.expose_words();
+    let mut malformed_plaintext = encode_secret(&RootPayloadV1 {
+        version: 1,
+        mnemonic: std::mem::take(&mut *exposed),
+    })
+    .unwrap();
+    malformed_plaintext.push(0);
+    let malformed = VaultRecordV1::seal_password_raw(
+        VaultRecordKindV1::Root,
+        account_id,
+        &malformed_plaintext,
+        &password,
+        PasswordKdfParamsV1 {
+            memory_kib: 8 * 1024,
+            iterations: 1,
+            parallelism: 1,
+        },
+        &mut PatternEntropy(35),
+    )
+    .unwrap();
+    let mut malformed_throttle = UnlockThrottleV1::default();
+    assert_eq!(
+        malformed
+            .unlock_root_password(&password, &mut malformed_throttle, 4_000)
+            .unwrap_err(),
+        VaultError::UnlockFailed
+    );
+    assert_eq!(malformed_throttle.consecutive_failures(), 1);
+}
+
+#[test]
+fn legacy_password_params_upgrade_without_downgrading_stronger_dimensions() {
+    let password = VaultPassword::new("fixture password");
+    let mut entropy = PatternEntropy(50);
+    let fixture_bytes = data_encoding::HEXLOWER
+        .decode(LEGACY_VAULT_FIXTURE.trim().as_bytes())
+        .unwrap();
+    let legacy = VaultRecordV1::decode(&fixture_bytes).unwrap();
+    let regenerated = legacy_root_record(&password, &mut PatternEntropy(0xa0));
+    assert_eq!(regenerated.encode().unwrap(), fixture_bytes);
+    assert!(legacy.password_upgrade_required());
+    let mut throttle = UnlockThrottleV1::default();
+    let upgraded = legacy
+        .upgrade_password(&password, &mut throttle, 10_000, &mut entropy)
+        .unwrap()
+        .unwrap();
+    assert!(!upgraded.password_upgrade_required());
+    legacy
+        .unlock_root_password(&password, &mut UnlockThrottleV1::default(), 10_500)
+        .unwrap()
+        .lock();
+    upgraded
+        .unlock_root_password(&password, &mut throttle, 11_000)
+        .unwrap()
+        .lock();
+
+    let stronger = PasswordKdfParamsV1 {
+        memory_kib: CURRENT_MEMORY_KIB + 1,
+        iterations: CURRENT_ITERATIONS + 1,
+        parallelism: CURRENT_PARALLELISM + 1,
+    };
+    assert!(!stronger.requires_upgrade());
+    assert_eq!(stronger.upgrade_target(), stronger);
+
+    let invalid = PasswordKdfParamsV1 {
+        memory_kib: MAX_MEMORY_KIB + 1,
+        iterations: 1,
+        parallelism: 1,
+    };
+    assert_eq!(
+        password::derive_key(&password, invalid, &[0; 16]).unwrap_err(),
+        VaultError::InvalidRecord
+    );
+}
+
+#[test]
+fn throttle_is_exponential_capped_and_entropy_failures_propagate() {
+    let mut throttle = UnlockThrottleV1::default();
+    for failure in 1..=40 {
+        throttle.record_failure(1_000);
+        assert_eq!(throttle.consecutive_failures(), failure);
+    }
+    assert_eq!(throttle.retry_not_before_ms(), 301_000);
+
+    let mnemonic = AccountMnemonic::import(MNEMONIC).unwrap();
+    let password = VaultPassword::new("entropy password");
+    for fail_at in 0..4 {
+        let mut entropy = FailAtEntropy { fail_at, calls: 0 };
+        assert_eq!(
+            VaultRecordV1::seal_root_password(&mnemonic, &password, &mut entropy).unwrap_err(),
+            VaultError::EntropyUnavailable
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_user_dpapi_round_trips_without_hardware_or_biometric_claims() {
+    let capabilities = vault_capabilities();
+    assert!(capabilities.windows_user_dpapi);
+    assert!(capabilities.password_fallback);
+    assert!(!capabilities.hardware_backed);
+    assert!(!capabilities.biometric_bound);
+
+    let mnemonic = AccountMnemonic::import(MNEMONIC).unwrap();
+    let account_id = mnemonic.derive_root_signing_key().unwrap().account_id();
+    let mut entropy = PatternEntropy(80);
+    let root_record = VaultRecordV1::seal_root_windows(&mnemonic, &mut entropy).unwrap();
+    assert_eq!(
+        root_record.protector_kind(),
+        VaultProtectorKindV1::WindowsUserDpapi
+    );
+    root_record.unlock_root_windows().unwrap().lock();
+
+    let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
+    let device_record =
+        VaultRecordV1::seal_device_windows(account_id, &device, &mut entropy).unwrap();
+    let unlocked = device_record.unlock_device_windows().unwrap();
+    assert_eq!(unlocked.device().device_id(), device.device_id());
+    unlocked.lock();
+
+    let mut throttle = UnlockThrottleV1::default();
+    assert_eq!(
+        root_record
+            .unlock_root_password(
+                &VaultPassword::new("not a dpapi credential"),
+                &mut throttle,
+                0,
+            )
+            .unwrap_err(),
+        VaultError::ProtectorMismatch
+    );
+}
+
+fn legacy_root_record(password: &VaultPassword, entropy: &mut impl EntropySource) -> VaultRecordV1 {
+    let mnemonic = AccountMnemonic::import(MNEMONIC).unwrap();
+    let account_id = mnemonic.derive_root_signing_key().unwrap().account_id();
+    let mut exposed = mnemonic.expose_words();
+    let plaintext = encode_secret(&RootPayloadV1 {
+        version: 1,
+        mnemonic: std::mem::take(&mut *exposed),
+    })
+    .unwrap();
+    VaultRecordV1::seal_password_raw(
+        VaultRecordKindV1::Root,
+        account_id,
+        &plaintext,
+        password,
+        PasswordKdfParamsV1 {
+            memory_kib: 8 * 1024,
+            iterations: 1,
+            parallelism: 1,
+        },
+        entropy,
+    )
+    .unwrap()
+}
