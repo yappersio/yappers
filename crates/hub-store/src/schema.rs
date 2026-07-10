@@ -13,6 +13,16 @@ pub(crate) const MANIFESTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new
 pub(crate) const OUTBOX: TableDefinition<&[u8], &[u8]> = TableDefinition::new("outbox_v1");
 pub(crate) const OUTBOX_REVISIONS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("outbox_revisions_v1");
+pub(crate) const OUTBOX_USAGE: TableDefinition<&str, &[u8]> =
+    TableDefinition::new("outbox_usage_v1");
+pub(crate) const PACKET_ALLOCATORS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("packet_allocators_v1");
+pub(crate) const PACKET_NONCES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("packet_nonces_v1");
+pub(crate) const PACKET_SEQUENCES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("packet_sequences_v1");
+pub(crate) const PACKET_EVIDENCE_USAGE: TableDefinition<&str, &[u8]> =
+    TableDefinition::new("packet_evidence_usage_v1");
 pub(crate) const INBOX: TableDefinition<&[u8], &[u8]> = TableDefinition::new("inbox_v1");
 pub(crate) const REPLAY: TableDefinition<&[u8], &[u8]> = TableDefinition::new("replay_v1");
 pub(crate) const RECEIPTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("receipts_v1");

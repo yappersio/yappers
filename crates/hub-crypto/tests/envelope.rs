@@ -9,13 +9,13 @@ use hub_core::{
     },
     packet::PacketCiphertextV1,
     wire::{
-        ContentTypeV1, Ed25519SignatureV1, HpkeEncapsulationV1, PacketKindV1, PayloadClassV1,
-        WireVersionV1, WrappedKeyCiphertextV1, X25519PublicKeyV1,
+        ContentTypeV1, Ed25519SignatureV1, HpkeEncapsulationV1, PacketKindV1, PacketNonceV1,
+        PayloadClassV1, WireVersionV1, WrappedKeyCiphertextV1, X25519PublicKeyV1,
     },
 };
 use hub_crypto::{
     CryptoError, DeviceKeyBundle, EntropyError, EntropySource, PacketMetadataV1, decrypt_packet,
-    encrypt_packet,
+    encrypt_packet, encrypt_packet_with_nonce,
 };
 
 struct PatternEntropy {
@@ -269,6 +269,30 @@ fn encryption_allocates_fresh_nonce_for_each_envelope() {
 
     assert_ne!(first.nonce, second.nonce);
     assert_ne!(first.packet_id, second.packet_id);
+}
+
+#[test]
+fn store_allocated_nonce_is_used_exactly() {
+    let sender = device(1, 1);
+    let recipient = device(1, 20);
+    let sender_manifest = manifest(AccountId::from_bytes([1; 32]), 1, &[&sender]);
+    let recipient_manifest = manifest(AccountId::from_bytes([2; 32]), 1, &[&recipient]);
+    let nonce = PacketNonceV1::from_bytes([0x5a; 24]);
+    let mut entropy = PatternEntropy::new(70);
+
+    let envelope = encrypt_packet_with_nonce(
+        &sender,
+        &sender_manifest,
+        &recipient_manifest,
+        metadata(1),
+        nonce,
+        b"payload",
+        &mut entropy,
+    )
+    .unwrap();
+
+    assert_eq!(envelope.nonce, nonce);
+    assert_eq!(entropy.calls, 2, "content key plus one recipient HPKE seed");
 }
 
 #[test]

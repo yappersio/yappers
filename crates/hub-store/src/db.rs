@@ -25,6 +25,7 @@ impl Store {
                 source,
             })?;
         migration::initialize(&database)?;
+        crate::outbox::audit_packet_evidence(&database)?;
         Ok(Self {
             data_dir,
             database,
@@ -65,6 +66,11 @@ impl Store {
     #[must_use]
     pub fn governance(&self) -> crate::GovernanceRepository<'_> {
         crate::GovernanceRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn outbox(&self) -> crate::OutboxRepository<'_> {
+        crate::OutboxRepository::new(self)
     }
 
     pub(crate) fn database(&self) -> &redb::Database {

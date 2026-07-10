@@ -5,6 +5,7 @@ mod db;
 mod error;
 mod governance;
 mod migration;
+mod outbox;
 mod schema;
 mod source_log;
 mod vault;
@@ -16,6 +17,10 @@ pub use governance::{
     GovernanceRepository, GovernanceStoreError, MAX_GOVERNANCE_FRONTIER, MAX_GOVERNANCE_OPERATIONS,
 };
 pub use migration::CURRENT_SCHEMA_VERSION;
+pub use outbox::{
+    OutboxAllocation, OutboxDelivery, OutboxRepository, OutboxState, OutboxStoreError,
+    SenderSelector,
+};
 pub use source_log::{SourceHead, SourcePage, SourceRepository, SourceSelector, SourceStoreError};
 pub use vault::{VaultAccessError, VaultKey, VaultRepository, VaultSnapshot};
 

@@ -20,7 +20,7 @@ pub mod vault;
 
 pub use device::{DeviceEncryptionKey, DeviceKeyBundle, DeviceSigningKey};
 pub use entropy::{EntropySource, OsEntropy};
-pub use envelope::{PacketMetadataV1, decrypt_packet, encrypt_packet};
+pub use envelope::{PacketMetadataV1, decrypt_packet, encrypt_packet, encrypt_packet_with_nonce};
 pub use error::{CryptoError, EntropyError};
 pub use governance::{
     CryptographicallyVerifiedManifestProof, verify_governance_operation_crypto,

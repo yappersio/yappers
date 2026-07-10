@@ -54,19 +54,82 @@ pub fn encrypt_packet(
     plaintext: &[u8],
     entropy: &mut impl EntropySource,
 ) -> Result<PacketEnvelopeV1, CryptoError> {
+    validate_encrypt_inputs(
+        sender,
+        sender_manifest,
+        recipient_manifest,
+        &metadata,
+        plaintext,
+    )?;
+    let mut nonce = [0_u8; 24];
+    entropy.fill(&mut nonce)?;
+    encrypt_packet_prevalidated(
+        sender,
+        sender_manifest,
+        recipient_manifest,
+        metadata,
+        PacketNonceV1::from_bytes(nonce),
+        plaintext,
+        entropy,
+    )
+}
+
+pub fn encrypt_packet_with_nonce(
+    sender: &DeviceKeyBundle,
+    sender_manifest: &DeviceManifestV1,
+    recipient_manifest: &DeviceManifestV1,
+    metadata: PacketMetadataV1,
+    nonce: PacketNonceV1,
+    plaintext: &[u8],
+    entropy: &mut impl EntropySource,
+) -> Result<PacketEnvelopeV1, CryptoError> {
+    validate_encrypt_inputs(
+        sender,
+        sender_manifest,
+        recipient_manifest,
+        &metadata,
+        plaintext,
+    )?;
+    encrypt_packet_prevalidated(
+        sender,
+        sender_manifest,
+        recipient_manifest,
+        metadata,
+        nonce,
+        plaintext,
+        entropy,
+    )
+}
+
+fn validate_encrypt_inputs(
+    sender: &DeviceKeyBundle,
+    sender_manifest: &DeviceManifestV1,
+    recipient_manifest: &DeviceManifestV1,
+    metadata: &PacketMetadataV1,
+    plaintext: &[u8],
+) -> Result<(), CryptoError> {
     validate_manifest(sender_manifest)?;
     validate_manifest(recipient_manifest)?;
     require_bundle_entry(sender, sender_manifest)?;
-    validate_metadata(&metadata)?;
+    validate_metadata(metadata)?;
     if plaintext.len() > hub_core::limits::INLINE_PLAINTEXT_PAYLOAD_BYTES {
         return Err(CryptoError::PayloadTooLarge);
     }
     if recipient_manifest.id_body.active_devices.is_empty() {
         return Err(CryptoError::EmptyRecipients);
     }
+    Ok(())
+}
 
-    let mut nonce = [0_u8; 24];
-    entropy.fill(&mut nonce)?;
+fn encrypt_packet_prevalidated(
+    sender: &DeviceKeyBundle,
+    sender_manifest: &DeviceManifestV1,
+    recipient_manifest: &DeviceManifestV1,
+    metadata: PacketMetadataV1,
+    nonce: PacketNonceV1,
+    plaintext: &[u8],
+    entropy: &mut impl EntropySource,
+) -> Result<PacketEnvelopeV1, CryptoError> {
     let packet_aad = PacketAadV1 {
         version: WireVersionV1::new(),
         delivery_id: metadata.delivery_id,
@@ -76,7 +139,7 @@ pub fn encrypt_packet(
         from_device_generation: sender.generation(),
         to_account: recipient_manifest.id_body.account_id,
         packet_seq: metadata.packet_seq,
-        nonce: PacketNonceV1::from_bytes(nonce),
+        nonce,
         created_at_ms: metadata.created_at_ms,
         expires_at_ms: metadata.expires_at_ms,
         sender_manifest_id: sender_manifest.manifest_id,

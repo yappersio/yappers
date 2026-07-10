@@ -40,6 +40,8 @@ pub enum StoreError {
     UnsupportedSchema { found: u64, supported: u64 },
     #[error("Hub database schema metadata is missing")]
     MissingSchema,
+    #[error("Hub durable index is corrupt: {0}")]
+    Corrupt(&'static str),
     #[error("vault record does not exist")]
     VaultNotFound,
     #[error("vault record already exists")]

@@ -1,0 +1,501 @@
+use std::sync::{Arc, Barrier};
+
+use hub_core::{
+    bounded::{BoundedBytes, BoundedVec},
+    ids::{AccountId, DeliveryId, DeviceId, EncryptionKeyId, ManifestId},
+    packet::{PacketAadV1, PacketEnvelopeV1, PacketIdBodyV1, RecipientKeySlotV1, derive_packet_id},
+    wire::{
+        ContentTypeV1, Ed25519SignatureV1, HpkeEncapsulationV1, KeyWrapSuiteV1, PacketKindV1,
+        PayloadClassV1, WireVersionV1, WrappedKeyCiphertextV1,
+    },
+};
+use hub_crypto::{CryptoError, EntropyError, EntropySource};
+use hub_store::{OutboxAllocation, OutboxStoreError, SenderSelector, Store, StoreError};
+use redb::TableDefinition;
+
+#[derive(Clone)]
+struct TwoFillEntropy {
+    delivery: u8,
+    nonce: u8,
+    calls: usize,
+}
+
+impl TwoFillEntropy {
+    fn new(delivery: u8, nonce: u8) -> Self {
+        Self {
+            delivery,
+            nonce,
+            calls: 0,
+        }
+    }
+}
+
+impl EntropySource for TwoFillEntropy {
+    fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+        let byte = if self.calls == 0 {
+            self.delivery
+        } else {
+            self.nonce
+        };
+        destination.fill(byte);
+        self.calls += 1;
+        Ok(())
+    }
+}
+
+struct ConstantEntropy(u8);
+
+impl EntropySource for ConstantEntropy {
+    fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+        destination.fill(self.0);
+        Ok(())
+    }
+}
+
+fn sender() -> SenderSelector {
+    SenderSelector {
+        account_id: AccountId::from_bytes([1; 32]),
+        device_id: DeviceId::from_bytes([2; 32]),
+        device_generation: 1,
+    }
+}
+
+fn recipient() -> AccountId {
+    AccountId::from_bytes([3; 32])
+}
+
+fn build_envelope(
+    allocation: OutboxAllocation,
+    _entropy: &mut impl EntropySource,
+) -> Result<PacketEnvelopeV1, CryptoError> {
+    let packet_aad = PacketAadV1 {
+        version: WireVersionV1::new(),
+        delivery_id: allocation.delivery_id,
+        delivery_revision: allocation.delivery_revision,
+        from_account: sender().account_id,
+        from_device: sender().device_id,
+        from_device_generation: sender().device_generation,
+        to_account: recipient(),
+        packet_seq: allocation.packet_seq,
+        nonce: allocation.nonce,
+        created_at_ms: 1_000 + allocation.packet_seq,
+        expires_at_ms: None,
+        sender_manifest_id: ManifestId::from_bytes([4; 32]),
+        recipient_manifest_id: ManifestId::from_bytes([5; 32]),
+        kind: PacketKindV1::GENERIC,
+        content_type: ContentTypeV1::new("application/octet-stream".to_owned()).unwrap(),
+        schema_version: 1,
+        payload_class: PayloadClassV1::INLINE,
+        key_wrap_suite: KeyWrapSuiteV1::new(),
+    };
+    let slots = BoundedVec::new(vec![RecipientKeySlotV1 {
+        target_device: DeviceId::from_bytes([6; 32]),
+        target_device_generation: 1,
+        encryption_key_id: EncryptionKeyId::from_bytes([7; 32]),
+        hpke_enc: HpkeEncapsulationV1::from_bytes([8; 32]),
+        wrapped_key_ciphertext: WrappedKeyCiphertextV1::from_bytes([9; 48]),
+    }])
+    .unwrap();
+    let ciphertext = BoundedBytes::new(vec![10; 16]).unwrap();
+    let packet_id = derive_packet_id(&PacketIdBodyV1 {
+        version: WireVersionV1::new(),
+        packet_aad: packet_aad.clone(),
+        recipient_key_slots: slots.clone(),
+        ciphertext: ciphertext.clone(),
+    })
+    .unwrap();
+    Ok(PacketEnvelopeV1 {
+        version: packet_aad.version,
+        delivery_id: packet_aad.delivery_id,
+        delivery_revision: packet_aad.delivery_revision,
+        from_account: packet_aad.from_account,
+        from_device: packet_aad.from_device,
+        from_device_generation: packet_aad.from_device_generation,
+        to_account: packet_aad.to_account,
+        packet_seq: packet_aad.packet_seq,
+        nonce: packet_aad.nonce,
+        created_at_ms: packet_aad.created_at_ms,
+        expires_at_ms: packet_aad.expires_at_ms,
+        sender_manifest_id: packet_aad.sender_manifest_id,
+        recipient_manifest_id: packet_aad.recipient_manifest_id,
+        kind: packet_aad.kind,
+        content_type: packet_aad.content_type,
+        schema_version: packet_aad.schema_version,
+        payload_class: packet_aad.payload_class,
+        key_wrap_suite: packet_aad.key_wrap_suite,
+        recipient_key_slots: slots,
+        ciphertext,
+        packet_id,
+        device_signature: Ed25519SignatureV1::from_bytes([11; 64]),
+    })
+}
+
+#[test]
+fn outbox_enqueue_restart_preserves_exact_envelope() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let mut entropy = TwoFillEntropy::new(20, 21);
+    let queued = store
+        .outbox()
+        .enqueue_new(sender(), recipient(), &mut entropy, build_envelope)
+        .unwrap();
+    assert_eq!(queued.envelope.packet_seq, 1);
+    let delivery_id = queued.envelope.delivery_id;
+    drop(store);
+
+    let reopened = Store::open(Some(temp.path())).unwrap();
+    assert_eq!(reopened.outbox().get(delivery_id).unwrap(), Some(queued));
+}
+
+#[test]
+fn failed_build_does_not_advance_sequence_or_leave_delivery() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let mut bad_entropy = TwoFillEntropy::new(30, 31);
+    let error = store
+        .outbox()
+        .enqueue_new(
+            sender(),
+            recipient(),
+            &mut bad_entropy,
+            |allocation, entropy| {
+                let mut envelope = build_envelope(allocation, entropy)?;
+                envelope.packet_seq += 1;
+                Ok(envelope)
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(error, OutboxStoreError::EnvelopeMismatch));
+    drop(store);
+
+    let store = Store::open(Some(temp.path())).unwrap();
+    let mut good_entropy = TwoFillEntropy::new(32, 33);
+    let queued = store
+        .outbox()
+        .enqueue_new(sender(), recipient(), &mut good_entropy, build_envelope)
+        .unwrap();
+    assert_eq!(queued.envelope.packet_seq, 1);
+}
+
+#[test]
+fn missing_allocator_usage_or_nonce_index_fails_closed() {
+    const ALLOCATORS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("packet_allocators_v1");
+    const USAGE: TableDefinition<&str, &[u8]> = TableDefinition::new("outbox_usage_v1");
+    const NONCES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("packet_nonces_v1");
+
+    for missing in ["allocator", "usage", "nonce"] {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let mut entropy = TwoFillEntropy::new(70, 71);
+        let queued = store
+            .outbox()
+            .enqueue_new(sender(), recipient(), &mut entropy, build_envelope)
+            .unwrap();
+        let database_path = store.database_path();
+        drop(store);
+
+        let database = redb::Database::open(database_path).unwrap();
+        let write = database.begin_write().unwrap();
+        match missing {
+            "allocator" => {
+                let mut table = write.open_table(ALLOCATORS).unwrap();
+                table.remove(sender_storage_key().as_slice()).unwrap();
+            }
+            "usage" => {
+                let mut table = write.open_table(USAGE).unwrap();
+                table.remove("pending").unwrap();
+            }
+            "nonce" => {
+                let mut table = write.open_table(NONCES).unwrap();
+                let mut key = sender_storage_key();
+                key.extend_from_slice(queued.envelope.nonce.as_bytes());
+                table.remove(key.as_slice()).unwrap();
+            }
+            _ => unreachable!(),
+        }
+        write.commit().unwrap();
+        drop(database);
+
+        if missing != "usage" {
+            assert!(matches!(
+                Store::open(Some(temp.path())),
+                Err(StoreError::Corrupt(_))
+            ));
+            continue;
+        }
+        let reopened = Store::open(Some(temp.path())).unwrap();
+        let mut next_entropy = TwoFillEntropy::new(72, 73);
+        assert!(matches!(
+            reopened
+                .outbox()
+                .enqueue_new(sender(), recipient(), &mut next_entropy, build_envelope,),
+            Err(OutboxStoreError::Corrupt(_))
+        ));
+    }
+}
+
+#[test]
+fn sequence_gap_blocks_store_open() {
+    const ALLOCATORS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("packet_allocators_v1");
+    const SEQUENCES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("packet_sequences_v1");
+    const NONCES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("packet_nonces_v1");
+
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let mut entropy = TwoFillEntropy::new(80, 81);
+    let first = store
+        .outbox()
+        .enqueue_new(sender(), recipient(), &mut entropy, build_envelope)
+        .unwrap();
+    let database_path = store.database_path();
+    drop(store);
+
+    let database = redb::Database::open(database_path).unwrap();
+    let write = database.begin_write().unwrap();
+    {
+        let mut table = write.open_table(ALLOCATORS).unwrap();
+        let mut exhausted = [0_u8; 10];
+        exhausted[..2].copy_from_slice(&1_u16.to_be_bytes());
+        exhausted[2..].copy_from_slice(&1_000_000_u64.to_be_bytes());
+        table
+            .insert(sender_storage_key().as_slice(), exhausted.as_slice())
+            .unwrap();
+    }
+    {
+        let mut table = write.open_table(SEQUENCES).unwrap();
+        let mut key = sender_storage_key();
+        key.extend_from_slice(&1_000_000_u64.to_be_bytes());
+        let mut evidence = [0_u8; 58];
+        evidence[..2].copy_from_slice(&1_u16.to_be_bytes());
+        evidence[2..26].copy_from_slice(&[200; 24]);
+        evidence[26..].copy_from_slice(&[201; 32]);
+        table.insert(key.as_slice(), evidence.as_slice()).unwrap();
+    }
+    {
+        let mut table = write.open_table(NONCES).unwrap();
+        let mut key = sender_storage_key();
+        key.extend_from_slice(&[200; 24]);
+        let mut evidence = [0_u8; 42];
+        evidence[..2].copy_from_slice(&1_u16.to_be_bytes());
+        evidence[2..10].copy_from_slice(&1_000_000_u64.to_be_bytes());
+        evidence[10..].copy_from_slice(&[201; 32]);
+        table.insert(key.as_slice(), evidence.as_slice()).unwrap();
+    }
+    write.commit().unwrap();
+    drop(database);
+
+    assert!(matches!(
+        Store::open(Some(temp.path())),
+        Err(StoreError::Corrupt("packet sequence evidence has a gap"))
+    ));
+    let _ = first;
+}
+
+fn sender_storage_key() -> Vec<u8> {
+    let sender = sender();
+    let mut key = Vec::with_capacity(68);
+    key.extend_from_slice(sender.account_id.as_bytes());
+    key.extend_from_slice(sender.device_id.as_bytes());
+    key.extend_from_slice(&sender.device_generation.to_be_bytes());
+    key
+}
+
+#[test]
+fn v2_to_v3_migration_rebuilds_existing_evidence_usage() {
+    const META: TableDefinition<&str, u64> = TableDefinition::new("meta_v1");
+    const EVIDENCE_USAGE: TableDefinition<&str, &[u8]> =
+        TableDefinition::new("packet_evidence_usage_v1");
+
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let mut entropy = TwoFillEntropy::new(84, 85);
+    let queued = store
+        .outbox()
+        .enqueue_new(sender(), recipient(), &mut entropy, build_envelope)
+        .unwrap();
+    let database_path = store.database_path();
+    drop(store);
+
+    let database = redb::Database::open(database_path).unwrap();
+    let write = database.begin_write().unwrap();
+    {
+        let mut meta = write.open_table(META).unwrap();
+        meta.insert("schema_version", 2).unwrap();
+        let mut usage = write.open_table(EVIDENCE_USAGE).unwrap();
+        usage.remove("count").unwrap();
+    }
+    write.commit().unwrap();
+    drop(database);
+
+    let migrated = Store::open(Some(temp.path())).unwrap();
+    assert_eq!(
+        migrated.outbox().get(queued.envelope.delivery_id).unwrap(),
+        Some(queued)
+    );
+}
+
+#[test]
+fn orphan_nonce_and_zero_allocator_block_store_open() {
+    const ALLOCATORS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("packet_allocators_v1");
+    const NONCES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("packet_nonces_v1");
+
+    for corruption in ["orphan_nonce", "zero_allocator"] {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let database_path = store.database_path();
+        drop(store);
+        let database = redb::Database::open(database_path).unwrap();
+        let write = database.begin_write().unwrap();
+        if corruption == "orphan_nonce" {
+            let mut table = write.open_table(NONCES).unwrap();
+            let mut key = sender_storage_key();
+            key.extend_from_slice(&[86; 24]);
+            let mut evidence = [0_u8; 42];
+            evidence[..2].copy_from_slice(&1_u16.to_be_bytes());
+            evidence[2..10].copy_from_slice(&1_u64.to_be_bytes());
+            evidence[10..].copy_from_slice(&[87; 32]);
+            table.insert(key.as_slice(), evidence.as_slice()).unwrap();
+        } else {
+            let mut table = write.open_table(ALLOCATORS).unwrap();
+            let mut zero = [0_u8; 10];
+            zero[..2].copy_from_slice(&1_u16.to_be_bytes());
+            table
+                .insert(sender_storage_key().as_slice(), zero.as_slice())
+                .unwrap();
+        }
+        write.commit().unwrap();
+        drop(database);
+        assert!(matches!(
+            Store::open(Some(temp.path())),
+            Err(StoreError::Corrupt(_))
+        ));
+    }
+}
+
+#[test]
+fn concurrent_enqueues_allocate_unique_contiguous_sequences() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(Some(temp.path())).unwrap());
+    let barrier = Arc::new(Barrier::new(3));
+    let handles: Vec<_> = [(40, 41), (42, 43)]
+        .into_iter()
+        .map(|(delivery, nonce)| {
+            let store = Arc::clone(&store);
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                let mut entropy = TwoFillEntropy::new(delivery, nonce);
+                barrier.wait();
+                store
+                    .outbox()
+                    .enqueue_new(sender(), recipient(), &mut entropy, build_envelope)
+                    .unwrap()
+                    .envelope
+                    .packet_seq
+            })
+        })
+        .collect();
+    barrier.wait();
+    let mut sequences: Vec<_> = handles
+        .into_iter()
+        .map(|handle| handle.join().unwrap())
+        .collect();
+    sequences.sort_unstable();
+    assert_eq!(sequences, vec![1, 2]);
+}
+
+#[test]
+fn wrong_allocated_nonce_is_rejected_without_advancing_sequence() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let mut first_entropy = TwoFillEntropy::new(50, 99);
+    let first = store
+        .outbox()
+        .enqueue_new(sender(), recipient(), &mut first_entropy, build_envelope)
+        .unwrap();
+    let first_nonce = first.envelope.nonce;
+    let mut duplicate_nonce = TwoFillEntropy::new(51, 98);
+    assert!(matches!(
+        store.outbox().enqueue_new(
+            sender(),
+            recipient(),
+            &mut duplicate_nonce,
+            |mut allocation, entropy| {
+                allocation.nonce = first_nonce;
+                build_envelope(allocation, entropy)
+            },
+        ),
+        Err(OutboxStoreError::EnvelopeMismatch)
+    ));
+    let mut third_entropy = TwoFillEntropy::new(52, 100);
+    let third = store
+        .outbox()
+        .enqueue_new(sender(), recipient(), &mut third_entropy, build_envelope)
+        .unwrap();
+    assert_eq!(third.envelope.packet_seq, 2);
+}
+
+#[test]
+fn concurrent_allocations_have_unique_nonces_and_contiguous_sequences() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(Some(temp.path())).unwrap());
+    let barrier = Arc::new(Barrier::new(3));
+    let handles: Vec<_> = [90_u8, 91_u8]
+        .into_iter()
+        .map(|delivery| {
+            let store = Arc::clone(&store);
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                let mut entropy = TwoFillEntropy::new(delivery, delivery.wrapping_add(10));
+                barrier.wait();
+                store
+                    .outbox()
+                    .enqueue_new(sender(), recipient(), &mut entropy, build_envelope)
+            })
+        })
+        .collect();
+    barrier.wait();
+    let results: Vec<_> = handles
+        .into_iter()
+        .map(|handle| handle.join().unwrap())
+        .collect();
+    assert!(results.iter().all(Result::is_ok));
+    let mut sequences: Vec<_> = results
+        .iter()
+        .map(|result| result.as_ref().unwrap().envelope.packet_seq)
+        .collect();
+    sequences.sort_unstable();
+    assert_eq!(sequences, vec![1, 2]);
+    assert_ne!(
+        results[0].as_ref().unwrap().envelope.nonce,
+        results[1].as_ref().unwrap().envelope.nonce
+    );
+    let mut third_entropy = TwoFillEntropy::new(93, 94);
+    let third = store
+        .outbox()
+        .enqueue_new(sender(), recipient(), &mut third_entropy, build_envelope)
+        .unwrap();
+    assert_eq!(third.envelope.packet_seq, 3);
+}
+
+#[test]
+fn delivery_id_collision_aborts_before_build() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let mut first = TwoFillEntropy::new(60, 61);
+    let queued = store
+        .outbox()
+        .enqueue_new(sender(), recipient(), &mut first, build_envelope)
+        .unwrap();
+    assert_eq!(
+        queued.envelope.delivery_id,
+        DeliveryId::from_bytes([60; 16])
+    );
+
+    let mut collision = ConstantEntropy(60);
+    assert!(matches!(
+        store
+            .outbox()
+            .enqueue_new(sender(), recipient(), &mut collision, build_envelope),
+        Err(OutboxStoreError::DeliveryIdCollision)
+    ));
+}
