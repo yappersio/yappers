@@ -76,6 +76,36 @@ pub enum AadDomain {
     HpkeKeySlot,
 }
 
+/// BLAKE3 derive-key contexts for V1 protocol identifiers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum IdentifierDomain {
+    Manifest,
+    EncryptionKey,
+    Scope,
+    Document,
+    Operation,
+    GovernanceOperation,
+    Packet,
+    Capability,
+}
+
+impl IdentifierDomain {
+    /// Exact lowercase ASCII context string used by BLAKE3 derive-key mode.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Manifest => "hub.manifest-id.v1",
+            Self::EncryptionKey => "hub.encryption-key-id.v1",
+            Self::Scope => "hub.scope-id.v1",
+            Self::Document => "hub.document-id.v1",
+            Self::Operation => "hub.operation-id.v1",
+            Self::GovernanceOperation => "hub.governance-operation-id.v1",
+            Self::Packet => "hub.packet-id.v1",
+            Self::Capability => "hub.capability-id.v1",
+        }
+    }
+}
+
 impl AadDomain {
     /// Exact lowercase ASCII domain bytes, without a terminator.
     #[must_use]

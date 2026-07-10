@@ -1,5 +1,6 @@
 use hub_core::domains::{
-    AadDomain, SignatureDomain, TranscriptError, aad_transcript, signature_preimage,
+    AadDomain, IdentifierDomain, SignatureDomain, TranscriptError, aad_transcript,
+    signature_preimage,
 };
 use hub_core::ids::{AccountId, DeliveryId, DeviceId, PairingSessionId};
 use hub_core::limits;
@@ -152,6 +153,27 @@ fn aad_domains_are_closed_packet_transcripts() {
             .windows(b"hub.packet-aad.v1".len())
             .any(|window| { window == b"hub.packet-aad.v1" })
     );
+}
+
+#[test]
+fn identifier_domain_registry_is_exact() {
+    let registry = [
+        (IdentifierDomain::Manifest, "hub.manifest-id.v1"),
+        (IdentifierDomain::EncryptionKey, "hub.encryption-key-id.v1"),
+        (IdentifierDomain::Scope, "hub.scope-id.v1"),
+        (IdentifierDomain::Document, "hub.document-id.v1"),
+        (IdentifierDomain::Operation, "hub.operation-id.v1"),
+        (
+            IdentifierDomain::GovernanceOperation,
+            "hub.governance-operation-id.v1",
+        ),
+        (IdentifierDomain::Packet, "hub.packet-id.v1"),
+        (IdentifierDomain::Capability, "hub.capability-id.v1"),
+    ];
+
+    for (domain, expected) in registry {
+        assert_eq!(domain.as_str(), expected);
+    }
 }
 
 #[test]

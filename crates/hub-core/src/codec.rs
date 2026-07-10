@@ -4,15 +4,14 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
     frame::{FrameError, decode_frame, encode_frame},
-    limits::max_body_bytes,
     message::MessageType,
 };
 
-mod private {
+pub(crate) mod private {
     pub trait Sealed {}
 }
 
-/// Marker implemented only by explicit V1 wire body structs owned by `hub-core`.
+/// Marker implemented only by explicit V1 canonical bodies owned by `hub-core`.
 ///
 /// ```compile_fail
 /// use hub_core::{codec::WireBodyV1, message::MessageType};
@@ -25,14 +24,32 @@ mod private {
 ///     const MESSAGE_TYPE: MessageType = MessageType::Receipt;
 /// }
 /// ```
-pub trait WireBodyV1: private::Sealed + Serialize + DeserializeOwned {
+#[allow(private_bounds)]
+pub trait CanonicalBodyV1: private::Sealed + Serialize + DeserializeOwned {
+    const BODY_NAME: &'static str;
+    const MAX_BODY_BYTES: usize;
+
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        Ok(())
+    }
+}
+
+/// Canonical body that may appear directly after a V1 frame header.
+#[allow(private_bounds)]
+pub trait WireBodyV1: CanonicalBodyV1 {
     const MESSAGE_TYPE: MessageType;
 }
 
-pub fn encode_canonical_body<T: WireBodyV1>(value: &T) -> Result<Vec<u8>, CanonicalWireError> {
+pub fn encode_canonical_body<T: CanonicalBodyV1>(value: &T) -> Result<Vec<u8>, CanonicalWireError> {
+    value
+        .validate_shape()
+        .map_err(|error| CanonicalWireError::InvalidShape {
+            body_name: T::BODY_NAME,
+            error,
+        })?;
     let encoded_len =
         postcard::experimental::serialized_size(value).map_err(CanonicalWireError::Encode)?;
-    validate_body_len(T::MESSAGE_TYPE, encoded_len)?;
+    validate_body_len::<T>(encoded_len)?;
 
     let mut encoded = vec![0_u8; encoded_len];
     let written = postcard::to_slice(value, &mut encoded)
@@ -47,16 +64,23 @@ pub fn encode_canonical_body<T: WireBodyV1>(value: &T) -> Result<Vec<u8>, Canoni
     Ok(encoded)
 }
 
-pub fn decode_canonical_body<T: WireBodyV1>(bytes: &[u8]) -> Result<T, CanonicalWireError> {
-    validate_body_len(T::MESSAGE_TYPE, bytes.len())?;
+pub fn decode_canonical_body<T: CanonicalBodyV1>(bytes: &[u8]) -> Result<T, CanonicalWireError> {
+    validate_body_len::<T>(bytes.len())?;
 
     let (value, remainder) =
-        postcard::take_from_bytes(bytes).map_err(CanonicalWireError::Decode)?;
+        postcard::take_from_bytes::<T>(bytes).map_err(CanonicalWireError::Decode)?;
     if !remainder.is_empty() {
         return Err(CanonicalWireError::TrailingBytes {
             actual: remainder.len(),
         });
     }
+
+    value
+        .validate_shape()
+        .map_err(|error| CanonicalWireError::InvalidShape {
+            body_name: T::BODY_NAME,
+            error,
+        })?;
 
     let canonical = encode_canonical_body(&value)?;
     if canonical != bytes {
@@ -82,13 +106,12 @@ pub fn decode_v1_frame<T: WireBodyV1>(bytes: &[u8]) -> Result<T, CanonicalWireEr
     decode_canonical_body(frame.body)
 }
 
-fn validate_body_len(message_type: MessageType, actual: usize) -> Result<(), CanonicalWireError> {
-    let max = max_body_bytes(message_type);
-    if actual > max {
+fn validate_body_len<T: CanonicalBodyV1>(actual: usize) -> Result<(), CanonicalWireError> {
+    if actual > T::MAX_BODY_BYTES {
         return Err(CanonicalWireError::BodyTooLarge {
-            message_type,
+            body_name: T::BODY_NAME,
             actual,
-            max,
+            max: T::MAX_BODY_BYTES,
         });
     }
     Ok(())
@@ -96,9 +119,9 @@ fn validate_body_len(message_type: MessageType, actual: usize) -> Result<(), Can
 
 #[derive(Debug, thiserror::Error)]
 pub enum CanonicalWireError {
-    #[error("canonical body is too large for {message_type:?}: {actual} > {max}")]
+    #[error("canonical body is too large for {body_name}: {actual} > {max}")]
     BodyTooLarge {
-        message_type: MessageType,
+        body_name: &'static str,
         actual: usize,
         max: usize,
     },
@@ -106,6 +129,11 @@ pub enum CanonicalWireError {
     Encode(postcard::Error),
     #[error("failed to decode V1 body: {0}")]
     Decode(postcard::Error),
+    #[error("canonical {body_name} shape is invalid: {error}")]
+    InvalidShape {
+        body_name: &'static str,
+        error: CanonicalShapeError,
+    },
     #[error(
         "V1 body encoded length changed between measurement and write: {measured} != {written}"
     )]
@@ -123,6 +151,24 @@ pub enum CanonicalWireError {
     Frame(FrameError),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{reason}")]
+pub struct CanonicalShapeError {
+    reason: &'static str,
+}
+
+impl CanonicalShapeError {
+    #[must_use]
+    pub const fn new(reason: &'static str) -> Self {
+        Self { reason }
+    }
+
+    #[must_use]
+    pub const fn reason(self) -> &'static str {
+        self.reason
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde::{Deserialize, Serialize};
@@ -138,6 +184,11 @@ mod tests {
 
     impl private::Sealed for TestReceiptBody {}
 
+    impl CanonicalBodyV1 for TestReceiptBody {
+        const BODY_NAME: &'static str = "test-receipt";
+        const MAX_BODY_BYTES: usize = RECEIPT_BODY_BYTES;
+    }
+
     impl WireBodyV1 for TestReceiptBody {
         const MESSAGE_TYPE: MessageType = MessageType::Receipt;
     }
@@ -146,6 +197,11 @@ mod tests {
     struct TestReceiptBytes(BoundedBytes<RECEIPT_BODY_BYTES>);
 
     impl private::Sealed for TestReceiptBytes {}
+
+    impl CanonicalBodyV1 for TestReceiptBytes {
+        const BODY_NAME: &'static str = "test-receipt-bytes";
+        const MAX_BODY_BYTES: usize = RECEIPT_BODY_BYTES;
+    }
 
     impl WireBodyV1 for TestReceiptBytes {
         const MESSAGE_TYPE: MessageType = MessageType::Receipt;
@@ -233,7 +289,7 @@ mod tests {
         assert!(matches!(
             encode_canonical_body(&oversized),
             Err(CanonicalWireError::BodyTooLarge {
-                message_type: MessageType::Receipt,
+                body_name: "test-receipt-bytes",
                 actual,
                 max: RECEIPT_BODY_BYTES,
             }) if actual == RECEIPT_BODY_BYTES + 1

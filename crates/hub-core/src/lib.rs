@@ -7,9 +7,12 @@ pub mod bounded;
 pub mod codec;
 pub mod domains;
 pub mod frame;
+pub mod governance;
 pub mod ids;
 pub mod limits;
+pub mod manifest;
 pub mod message;
+pub mod wire;
 
 pub const CRATE_ROLE: &str = "protocol vocabulary and domain boundaries";
 
