@@ -49,18 +49,45 @@ foreach ($line in Get-Content (Join-Path $repoRoot "testdata/wire-v1/golden-vect
     [System.IO.File]::WriteAllText((Join-Path $smokeCorpus $name), "hex:$hex`n", $utf8NoBom)
 }
 
+$errorSeedCount = 0
 foreach ($line in Get-Content (Join-Path $repoRoot "testdata/wire-v1/error-vectors.txt")) {
     if (-not $line -or $line.StartsWith("#")) {
         continue
     }
     $name, $decoder, $expected, $input = $line.Split("|", 4)
-    if (-not $input.StartsWith("hex:")) {
-        continue
-    }
     if ($name -notmatch "^[A-Z0-9_]+$") {
         throw "invalid error vector name: $name"
     }
-    [System.IO.File]::WriteAllText((Join-Path $smokeCorpus "ERROR_$name"), "$input`n", $utf8NoBom)
+    $target = Join-Path $smokeCorpus "ERROR_$name"
+    if ($input.StartsWith("hex:")) {
+        [System.IO.File]::WriteAllText($target, "$input`n", $utf8NoBom)
+    }
+    elseif ($input.StartsWith("repeat:")) {
+        $parts = $input.Split(":")
+        if ($parts.Count -ne 3) {
+            throw "invalid repeat fixture: $input"
+        }
+        $byte = [System.Convert]::ToByte($parts[1], 16)
+        $length = [int]$parts[2]
+        if ($length -lt 1) {
+            throw "repeat fixture length must be positive"
+        }
+        $bytes = New-Object byte[] $length
+        if ($byte -ne 0) {
+            for ($index = 0; $index -lt $length; $index++) {
+                $bytes[$index] = $byte
+            }
+        }
+        [System.IO.File]::WriteAllBytes($target, $bytes)
+    }
+    else {
+        throw "unknown error vector input: $input"
+    }
+    $errorSeedCount++
+}
+
+if ($errorSeedCount -ne 16) {
+    throw "expected 16 error seeds, got $errorSeedCount"
 }
 
 Push-Location $repoRoot

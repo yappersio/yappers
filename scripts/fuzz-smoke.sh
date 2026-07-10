@@ -15,11 +15,31 @@ while IFS='=' read -r name hex; do
     printf 'hex:%s\n' "$hex" > "$smoke_corpus/$name"
 done < testdata/wire-v1/golden-vectors.txt
 
+error_seed_count=0
 while IFS='|' read -r name _decoder _expected input; do
-    [[ -z "$name" || "$name" == \#* || "$input" != hex:* ]] && continue
+    [[ -z "$name" || "$name" == \#* ]] && continue
     [[ "$name" =~ ^[A-Z0-9_]+$ ]] || { echo "invalid error vector name: $name" >&2; exit 1; }
-    printf '%s\n' "$input" > "$smoke_corpus/ERROR_$name"
+    case "$input" in
+        hex:*)
+            printf '%s\n' "$input" > "$smoke_corpus/ERROR_$name"
+            ;;
+        repeat:*)
+            IFS=':' read -r _kind byte length <<< "$input"
+            [[ "$byte" == "00" && "$length" =~ ^[1-9][0-9]*$ ]] || {
+                echo "unsupported repeat fixture: $input" >&2
+                exit 1
+            }
+            dd if=/dev/zero of="$smoke_corpus/ERROR_$name" bs="$length" count=1 status=none
+            ;;
+        *)
+            echo "unknown error vector input: $input" >&2
+            exit 1
+            ;;
+    esac
+    ((error_seed_count += 1))
 done < testdata/wire-v1/error-vectors.txt
+
+[[ "$error_seed_count" -eq 16 ]] || { echo "expected 16 error seeds, got $error_seed_count" >&2; exit 1; }
 
 cargo "+$toolchain" fuzz build wire_decode --fuzz-dir fuzz
 cargo "+$toolchain" fuzz run wire_decode "$smoke_corpus" fuzz/corpus/wire_decode --fuzz-dir fuzz -- \

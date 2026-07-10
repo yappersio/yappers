@@ -15,7 +15,7 @@ use hub_core::{
     hub_card::{HubCardUnsignedV1, HubCardV1},
     ids::{
         AccountId, DeliveryId, DeviceId, FriendRequestId, IrohEndpointId, MailboxInboxId,
-        PairingSessionId,
+        ManifestId, PairingSessionId,
     },
     manifest::{
         ActiveDeviceEntryV1, DeviceManifestCheckpointUnsignedV1, DeviceManifestCheckpointV1,
@@ -85,6 +85,10 @@ impl FixtureGraph {
         let encryption_public_key = X25519PublicKeyV1::from_bytes(bytes32(4));
         let mailbox_inbox_id = MailboxInboxId::from_bytes(bytes32(5));
         let capability_secret = CapabilitySecretV1::from_bytes(bytes32(6));
+        let recipient_account_id = AccountId::from_bytes(bytes32(22));
+        let recipient_device_id = DeviceId::from_bytes(bytes32(23));
+        let recipient_manifest_id = ManifestId::from_bytes(bytes32(24));
+        let recipient_encryption_public_key = X25519PublicKeyV1::from_bytes(bytes32(25));
 
         let transport_binding_unsigned = TransportBindingUnsignedV1 {
             version,
@@ -254,19 +258,24 @@ impl FixtureGraph {
         };
 
         let recipient_slot = RecipientKeySlotV1 {
-            target_device: device_id,
-            target_device_generation: 1,
-            encryption_key_id: derive_encryption_key_id(&encryption_public_key),
-            hpke_enc: HpkeEncapsulationV1::from_bytes(bytes32(15)),
-            wrapped_key_ciphertext: WrappedKeyCiphertextV1::from_bytes([16; 48]),
+            target_device: recipient_device_id,
+            target_device_generation: 2,
+            encryption_key_id: derive_encryption_key_id(&recipient_encryption_public_key),
+            hpke_enc: HpkeEncapsulationV1::from_bytes(bytes32(26)),
+            wrapped_key_ciphertext: WrappedKeyCiphertextV1::from_bytes([27; 48]),
+        };
+        let packet_route = PacketRoute {
+            from_account: account_id,
+            from_device: device_id,
+            sender_manifest_id: manifest.manifest_id,
+            to_account: recipient_account_id,
+            recipient_manifest_id,
         };
         let packet = build_packet(
             PacketKindV1::FRIEND_REQUEST,
             FRIEND_REQUEST_CONTENT_TYPE,
             17,
-            account_id,
-            device_id,
-            manifest.manifest_id,
+            &packet_route,
             &recipient_slot,
         );
         let packet_aad = packet.packet_aad();
@@ -284,9 +293,7 @@ impl FixtureGraph {
             PacketKindV1::FRIEND_DECISION,
             FRIEND_DECISION_CONTENT_TYPE,
             18,
-            account_id,
-            device_id,
-            manifest.manifest_id,
+            &packet_route,
             &recipient_slot,
         );
 
@@ -303,10 +310,10 @@ impl FixtureGraph {
             delivery_revision: packet.delivery_revision,
             packet_id: packet.packet_id,
             sender_account: account_id,
-            receiver_account: account_id,
-            receiving_device: device_id,
-            receiving_device_generation: 1,
-            recipient_manifest_id: manifest.manifest_id,
+            receiver_account: recipient_account_id,
+            receiving_device: recipient_device_id,
+            receiving_device_generation: 2,
+            recipient_manifest_id,
             receipt_seq: 1,
             status: ReceiptStatusV1::RECEIVED,
             received_at_ms: 2,
@@ -405,29 +412,35 @@ impl FixtureGraph {
     }
 }
 
+struct PacketRoute {
+    from_account: AccountId,
+    from_device: DeviceId,
+    sender_manifest_id: ManifestId,
+    to_account: AccountId,
+    recipient_manifest_id: ManifestId,
+}
+
 fn build_packet(
     kind: PacketKindV1,
     content_type: &str,
     marker: u8,
-    account_id: AccountId,
-    device_id: DeviceId,
-    manifest_id: hub_core::ids::ManifestId,
+    route: &PacketRoute,
     recipient_slot: &RecipientKeySlotV1,
 ) -> PacketEnvelopeV1 {
     let packet_aad = PacketAadV1 {
         version: WireVersionV1::new(),
         delivery_id: DeliveryId::from_bytes([marker; 16]),
         delivery_revision: 1,
-        from_account: account_id,
-        from_device: device_id,
+        from_account: route.from_account,
+        from_device: route.from_device,
         from_device_generation: 1,
-        to_account: account_id,
+        to_account: route.to_account,
         packet_seq: u64::from(marker),
         nonce: PacketNonceV1::from_bytes([marker; 24]),
         created_at_ms: 1,
         expires_at_ms: None,
-        sender_manifest_id: manifest_id,
-        recipient_manifest_id: manifest_id,
+        sender_manifest_id: route.sender_manifest_id,
+        recipient_manifest_id: route.recipient_manifest_id,
         kind,
         content_type: ContentTypeV1::new(content_type.to_owned())
             .expect("fixture content type must fit"),
