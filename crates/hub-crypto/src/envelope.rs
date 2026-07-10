@@ -235,12 +235,32 @@ pub fn decrypt_packet(
 }
 
 #[derive(Clone)]
-pub struct VerifiedPacketV1(PacketEnvelopeV1);
+pub struct VerifiedPacketV1 {
+    envelope: PacketEnvelopeV1,
+    receiver_account: hub_core::ids::AccountId,
+    receiving_device: hub_core::ids::DeviceId,
+    receiving_device_generation: u32,
+}
 
 impl VerifiedPacketV1 {
     #[must_use]
     pub fn envelope(&self) -> &PacketEnvelopeV1 {
-        &self.0
+        &self.envelope
+    }
+
+    #[must_use]
+    pub const fn receiver_account(&self) -> hub_core::ids::AccountId {
+        self.receiver_account
+    }
+
+    #[must_use]
+    pub const fn receiving_device(&self) -> hub_core::ids::DeviceId {
+        self.receiving_device
+    }
+
+    #[must_use]
+    pub const fn receiving_device_generation(&self) -> u32 {
+        self.receiving_device_generation
     }
 }
 
@@ -248,9 +268,10 @@ impl std::fmt::Debug for VerifiedPacketV1 {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("VerifiedPacketV1")
-            .field("delivery_id", &self.0.delivery_id)
-            .field("delivery_revision", &self.0.delivery_revision)
-            .field("packet_id", &self.0.packet_id)
+            .field("delivery_id", &self.envelope.delivery_id)
+            .field("delivery_revision", &self.envelope.delivery_revision)
+            .field("packet_id", &self.envelope.packet_id)
+            .field("receiving_device", &self.receiving_device)
             .finish_non_exhaustive()
     }
 }
@@ -269,7 +290,15 @@ pub fn decrypt_verified_packet(
     {
         return Err(CryptoError::PacketExpired);
     }
-    Ok((VerifiedPacketV1(envelope.clone()), plaintext))
+    Ok((
+        VerifiedPacketV1 {
+            envelope: envelope.clone(),
+            receiver_account: recipient_manifest.id_body.account_id,
+            receiving_device: recipient.device_id(),
+            receiving_device_generation: recipient.generation(),
+        },
+        plaintext,
+    ))
 }
 
 fn decrypt_packet_inner(

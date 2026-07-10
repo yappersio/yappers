@@ -144,6 +144,15 @@ fn verified_packet_requires_decryption_and_unelapsed_expiry() {
     )
     .unwrap();
     assert_eq!(verified.envelope(), &envelope);
+    assert_eq!(
+        verified.receiver_account(),
+        recipient_manifest.id_body.account_id
+    );
+    assert_eq!(verified.receiving_device(), recipient.device_id());
+    assert_eq!(
+        verified.receiving_device_generation(),
+        recipient.generation()
+    );
     assert_eq!(plaintext, b"verified payload");
     assert_eq!(
         decrypt_verified_packet(
