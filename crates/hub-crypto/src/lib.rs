@@ -5,6 +5,9 @@
 
 mod provider;
 
+#[cfg(test)]
+mod provider_tests;
+
 pub mod device;
 pub mod entropy;
 pub mod envelope;

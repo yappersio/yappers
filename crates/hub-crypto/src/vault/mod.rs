@@ -12,6 +12,9 @@ mod types;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod password_tests;
+
 #[cfg(windows)]
 mod dpapi;
 

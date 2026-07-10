@@ -69,3 +69,45 @@ fn validate_word_count(word_count: usize) -> Result<(), CryptoError> {
         _ => Err(CryptoError::UnsupportedMnemonicWordCount { word_count }),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use hkdf::Hkdf;
+    use sha2::Sha256;
+    use zeroize::{Zeroize, Zeroizing};
+
+    use super::{AccountMnemonic, ROOT_HKDF_INFO, ROOT_HKDF_SALT};
+    use crate::RootSigningKey;
+
+    #[test]
+    fn account_root_domain_labels_are_exact_and_purpose_separated() {
+        assert_eq!(ROOT_HKDF_SALT, b"hub.account-root.v1");
+        assert_eq!(ROOT_HKDF_INFO, b"m/hub/1/account-root");
+        let mnemonic = AccountMnemonic::import(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+        )
+        .unwrap();
+        let expected = mnemonic.derive_root_signing_key().unwrap().account_id();
+        assert_ne!(
+            derive_with(&mnemonic, b"hub.wrong-root.v1", ROOT_HKDF_INFO),
+            expected
+        );
+        assert_ne!(
+            derive_with(&mnemonic, ROOT_HKDF_SALT, b"m/hub/1/wrong-purpose"),
+            expected
+        );
+    }
+
+    fn derive_with(
+        mnemonic: &AccountMnemonic,
+        salt: &[u8],
+        info: &[u8],
+    ) -> hub_core::ids::AccountId {
+        let seed = Zeroizing::new(mnemonic.0.to_seed_normalized(""));
+        let (mut prk, hkdf) = Hkdf::<Sha256>::extract(Some(salt), &seed[..]);
+        prk.as_mut_slice().zeroize();
+        let mut root_seed = Zeroizing::new([0_u8; 32]);
+        hkdf.expand(info, &mut root_seed[..]).unwrap();
+        RootSigningKey::from_seed(root_seed).account_id()
+    }
+}
