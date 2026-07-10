@@ -6,6 +6,7 @@ use hub_core::{
     governance::{SignedOpUnsignedV1, SignedOpV1},
     ids::{DeviceId, EncryptionKeyId},
     manifest::{TransportBindingUnsignedV1, TransportBindingV1},
+    packet::PacketSignableV1,
     wire::{Ed25519PublicKeyV1, X25519PublicKeyV1, derive_encryption_key_id},
 };
 use zeroize::Zeroizing;
@@ -13,7 +14,7 @@ use zeroize::Zeroizing;
 use crate::{
     CryptoError, EntropySource,
     provider::{HpkeRecipientSecret, SigningSecret},
-    signing::{sign_device_operation, sign_transport_binding},
+    signing::{sign_device_operation, sign_packet, sign_transport_binding},
 };
 
 pub struct DeviceSigningKey(SigningSecret);
@@ -50,6 +51,10 @@ impl DeviceEncryptionKey {
 
     pub fn validate(&self) -> Result<(), CryptoError> {
         self.0.validate_keypair()
+    }
+
+    pub(crate) fn recipient_secret(&self) -> &HpkeRecipientSecret {
+        &self.0
     }
 }
 
@@ -140,6 +145,19 @@ impl DeviceKeyBundle {
             return Err(CryptoError::SigningIdentityMismatch);
         }
         sign_transport_binding(&self.signing_key.0, unsigned)
+    }
+
+    pub(crate) fn sign_packet(
+        &self,
+        signable: &PacketSignableV1,
+    ) -> Result<hub_core::wire::Ed25519SignatureV1, CryptoError> {
+        let packet_aad = &signable.packet_id_body.packet_aad;
+        if packet_aad.from_device != self.device_id
+            || packet_aad.from_device_generation != self.generation
+        {
+            return Err(CryptoError::SelectorMismatch);
+        }
+        sign_packet(&self.signing_key.0, signable)
     }
 }
 

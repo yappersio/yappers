@@ -30,6 +30,28 @@ pub enum CryptoError {
     SigningIdentityMismatch,
     #[error("canonical protocol transcript could not be encoded")]
     CanonicalTranscriptFailed,
+    #[error("packet payload exceeds the inline V1 limit")]
+    PayloadTooLarge,
+    #[error("packet has no recipient encryption target")]
+    EmptyRecipients,
+    #[error("packet has too many recipient encryption targets")]
+    TooManyRecipients,
+    #[error("packet recipient encryption targets are duplicated")]
+    DuplicateRecipient,
+    #[error("packet or recipient selector does not match the supplied key")]
+    SelectorMismatch,
+    #[error("packet key-wrap suite is unsupported")]
+    UnsupportedKeyWrapSuite,
+    #[error("content-key wrapping failed")]
+    KeyWrapFailed,
+    #[error("content-key unwrapping failed")]
+    KeyUnwrapFailed,
+    #[error("packet payload encryption failed")]
+    PayloadEncryptionFailed,
+    #[error("packet payload decryption failed")]
+    PayloadDecryptionFailed,
+    #[error("packet has no key slot for this device")]
+    RecipientSlotNotFound,
 }
 
 impl From<EntropyError> for CryptoError {

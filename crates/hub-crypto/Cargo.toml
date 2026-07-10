@@ -16,7 +16,6 @@ hpke.workspace = true
 hub-core.workspace = true
 postcard.workspace = true
 rand_core.workspace = true
-rand_chacha.workspace = true
 secrecy.workspace = true
 serde.workspace = true
 sha2.workspace = true

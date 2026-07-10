@@ -1,13 +1,23 @@
 //! Private bindings to selected cryptographic implementations.
 
-use std::fmt;
+use std::{convert::Infallible, fmt};
 
+use chacha20poly1305::{
+    XChaCha20Poly1305, XNonce,
+    aead::{Aead, KeyInit, Payload},
+};
 use ed25519_dalek::{Signer, SigningKey, VerifyingKey, ed25519::Signature};
-use hpke::{Deserializable, Kem, Serializable, kem::X25519HkdfSha256};
+use hpke::{
+    Deserializable, Kem, OpModeR, OpModeS, Serializable,
+    aead::ChaCha20Poly1305 as HpkeChaCha20Poly1305, kdf::HkdfSha256, kem::X25519HkdfSha256,
+};
 use hub_core::wire::{Ed25519PublicKeyV1, Ed25519SignatureV1, X25519PublicKeyV1};
-use zeroize::Zeroizing;
+use rand_core::{CryptoRng, TryCryptoRng, TryRng};
+use zeroize::{Zeroize, Zeroizing};
 
-use crate::CryptoError;
+use crate::{CryptoError, EntropySource};
+
+const HPKE_KEY_SLOT_INFO: &[u8] = b"hub.hpke-key-slot.v1";
 
 pub(crate) struct SigningSecret(SigningKey);
 
@@ -87,6 +97,10 @@ impl HpkeRecipientSecret {
             Err(CryptoError::EncryptionKeyConstructionFailed)
         }
     }
+
+    pub(crate) fn secret_key(&self) -> Result<<X25519HkdfSha256 as Kem>::PrivateKey, CryptoError> {
+        self.deserialize_secret()
+    }
 }
 
 impl fmt::Debug for HpkeRecipientSecret {
@@ -95,11 +109,183 @@ impl fmt::Debug for HpkeRecipientSecret {
     }
 }
 
+pub(crate) fn wrap_content_key(
+    recipient_public_key: X25519PublicKeyV1,
+    content_key: &[u8; 32],
+    aad: &[u8],
+    entropy: &mut impl EntropySource,
+) -> Result<([u8; 32], [u8; 48]), CryptoError> {
+    let mut rng_seed = Zeroizing::new([0_u8; 32]);
+    entropy.fill(&mut rng_seed[..])?;
+    let mut rng = PreseededHpkeRng::new(rng_seed);
+    let result = hpke_seal_with_rng(
+        recipient_public_key,
+        HPKE_KEY_SLOT_INFO,
+        content_key,
+        aad,
+        &mut rng,
+    );
+    if rng.cursor != rng.bytes.len() {
+        return Err(CryptoError::KeyWrapFailed);
+    }
+    let (encapsulated_key, ciphertext) = result?;
+    let ciphertext = ciphertext
+        .try_into()
+        .map_err(|_| CryptoError::KeyWrapFailed)?;
+    Ok((encapsulated_key, ciphertext))
+}
+
+struct PreseededHpkeRng {
+    bytes: Zeroizing<[u8; 32]>,
+    cursor: usize,
+}
+
+impl PreseededHpkeRng {
+    fn new(bytes: Zeroizing<[u8; 32]>) -> Self {
+        Self { bytes, cursor: 0 }
+    }
+}
+
+impl TryRng for PreseededHpkeRng {
+    type Error = Infallible;
+
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+        let mut bytes = [0_u8; 4];
+        self.try_fill_bytes(&mut bytes)?;
+        Ok(u32::from_le_bytes(bytes))
+    }
+
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+        let mut bytes = [0_u8; 8];
+        self.try_fill_bytes(&mut bytes)?;
+        Ok(u64::from_le_bytes(bytes))
+    }
+
+    fn try_fill_bytes(&mut self, destination: &mut [u8]) -> Result<(), Self::Error> {
+        let end = self
+            .cursor
+            .checked_add(destination.len())
+            .expect("fixed HPKE RNG request length cannot overflow");
+        assert!(
+            end <= self.bytes.len(),
+            "hpke 0.14 X25519 requested more than its pinned 32-byte Nsk"
+        );
+        destination.copy_from_slice(&self.bytes[self.cursor..end]);
+        self.bytes[self.cursor..end].zeroize();
+        self.cursor = end;
+        Ok(())
+    }
+}
+
+impl TryCryptoRng for PreseededHpkeRng {}
+
+pub(crate) fn unwrap_content_key(
+    recipient_secret: &HpkeRecipientSecret,
+    encapsulated_key: &[u8; 32],
+    wrapped_key: &[u8; 48],
+    aad: &[u8],
+) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
+    let secret_key = recipient_secret.secret_key()?;
+    let encapsulated_key = <X25519HkdfSha256 as Kem>::EncappedKey::from_bytes(encapsulated_key)
+        .map_err(|_| CryptoError::KeyUnwrapFailed)?;
+    let plaintext = Zeroizing::new(
+        hpke::single_shot_open::<HpkeChaCha20Poly1305, HkdfSha256, X25519HkdfSha256>(
+            &OpModeR::Base,
+            &secret_key,
+            &encapsulated_key,
+            HPKE_KEY_SLOT_INFO,
+            wrapped_key,
+            aad,
+        )
+        .map_err(|_| CryptoError::KeyUnwrapFailed)?,
+    );
+    if plaintext.len() != 32 {
+        return Err(CryptoError::KeyUnwrapFailed);
+    }
+    let mut content_key = [0_u8; 32];
+    content_key.copy_from_slice(&plaintext);
+    Ok(Zeroizing::new(content_key))
+}
+
+fn hpke_seal_with_rng(
+    recipient_public_key: X25519PublicKeyV1,
+    info: &[u8],
+    plaintext: &[u8],
+    aad: &[u8],
+    rng: &mut impl CryptoRng,
+) -> Result<([u8; 32], Vec<u8>), CryptoError> {
+    let public_key =
+        <X25519HkdfSha256 as Kem>::PublicKey::from_bytes(recipient_public_key.as_bytes())
+            .map_err(|_| CryptoError::KeyWrapFailed)?;
+    let (encapsulated_key, ciphertext) = hpke::single_shot_seal_with_rng::<
+        HpkeChaCha20Poly1305,
+        HkdfSha256,
+        X25519HkdfSha256,
+    >(
+        &OpModeS::Base, &public_key, info, plaintext, aad, rng
+    )
+    .map_err(|_| CryptoError::KeyWrapFailed)?;
+
+    let mut encapsulated_bytes = [0_u8; 32];
+    encapsulated_key.write_exact(&mut encapsulated_bytes);
+    Ok((encapsulated_bytes, ciphertext))
+}
+
+pub(crate) fn seal_payload(
+    content_key: &[u8; 32],
+    nonce: &[u8; 24],
+    plaintext: &[u8],
+    aad: &[u8],
+) -> Result<Vec<u8>, CryptoError> {
+    let cipher = XChaCha20Poly1305::new_from_slice(content_key)
+        .map_err(|_| CryptoError::PayloadEncryptionFailed)?;
+    cipher
+        .encrypt(
+            &XNonce::from(*nonce),
+            Payload {
+                msg: plaintext,
+                aad,
+            },
+        )
+        .map_err(|_| CryptoError::PayloadEncryptionFailed)
+}
+
+pub(crate) fn open_payload(
+    content_key: &[u8; 32],
+    nonce: &[u8; 24],
+    ciphertext: &[u8],
+    aad: &[u8],
+) -> Result<Vec<u8>, CryptoError> {
+    let cipher = XChaCha20Poly1305::new_from_slice(content_key)
+        .map_err(|_| CryptoError::PayloadDecryptionFailed)?;
+    cipher
+        .decrypt(
+            &XNonce::from(*nonce),
+            Payload {
+                msg: ciphertext,
+                aad,
+            },
+        )
+        .map_err(|_| CryptoError::PayloadDecryptionFailed)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{SigningSecret, verify_strict};
+    use std::convert::Infallible;
+
+    use super::{
+        HkdfSha256, HpkeChaCha20Poly1305, HpkeRecipientSecret, SigningSecret, X25519HkdfSha256,
+        open_payload, seal_payload, unwrap_content_key, verify_strict, wrap_content_key,
+    };
+    use hpke::{Kem, OpModeR, OpModeS, Serializable, setup_receiver, setup_sender_with_rng};
     use hub_core::wire::{Ed25519PublicKeyV1, Ed25519SignatureV1};
+    use rand_core::{TryCryptoRng, TryRng};
     use zeroize::Zeroizing;
+
+    use crate::{EntropyError, EntropySource};
+
+    const HPKE_VECTOR: &str =
+        include_str!("../../../testdata/crypto-v1/rfc9180-base-x25519-sha256-chacha.txt");
 
     #[test]
     fn rfc8032_test_one_and_strict_tamper_rejection() {
@@ -153,5 +339,156 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn rfc9180_base_mode_vector_matches_setup_seal_open_and_export() {
+        let ikm_r = decode_hex_field("ikm_r");
+        let ikm_e = decode_hex_field("ikm_e");
+        let info = decode_hex_field("info");
+        let aad = decode_hex_field("aad");
+        let plaintext = decode_hex_field("plaintext");
+        let (secret_key, public_key) = X25519HkdfSha256::derive_keypair(&ikm_r);
+        assert_eq!(public_key.to_bytes().as_slice(), decode_hex_field("pk_r"));
+
+        let mut rng = ExactRng::new(ikm_e);
+        let (encapsulated_key, mut sender) = setup_sender_with_rng::<
+            HpkeChaCha20Poly1305,
+            HkdfSha256,
+            X25519HkdfSha256,
+        >(&OpModeS::Base, &public_key, &info, &mut rng)
+        .unwrap();
+        assert_eq!(
+            encapsulated_key.to_bytes().as_slice(),
+            decode_hex_field("enc")
+        );
+
+        let ciphertext = sender.seal(&plaintext, &aad).unwrap();
+        assert_eq!(ciphertext, decode_hex_field("ciphertext"));
+        let mut sender_export = [0_u8; 32];
+        sender.export(&[], &mut sender_export).unwrap();
+        assert_eq!(sender_export.as_slice(), decode_hex_field("exported_value"));
+
+        let mut receiver = setup_receiver::<HpkeChaCha20Poly1305, HkdfSha256, X25519HkdfSha256>(
+            &OpModeR::Base,
+            &secret_key,
+            &encapsulated_key,
+            &info,
+        )
+        .unwrap();
+        assert_eq!(receiver.open(&ciphertext, &aad).unwrap(), plaintext);
+        let mut receiver_export = [0_u8; 32];
+        receiver.export(&[], &mut receiver_export).unwrap();
+        assert_eq!(receiver_export, sender_export);
+
+        let mut wrong_info_receiver =
+            setup_receiver::<HpkeChaCha20Poly1305, HkdfSha256, X25519HkdfSha256>(
+                &OpModeR::Base,
+                &secret_key,
+                &encapsulated_key,
+                b"wrong info",
+            )
+            .unwrap();
+        assert!(wrong_info_receiver.open(&ciphertext, &aad).is_err());
+        assert_eq!(rng.remaining(), 0);
+    }
+
+    #[test]
+    fn hub_hpke_and_xchacha_boundaries_reject_wrong_keys_aad_and_tamper() {
+        let recipient = HpkeRecipientSecret::from_ikm(Zeroizing::new([1_u8; 32]));
+        let other = HpkeRecipientSecret::from_ikm(Zeroizing::new([2_u8; 32]));
+        let content_key = [3_u8; 32];
+        let mut entropy = FillEntropy(4);
+        let (encapsulated_key, wrapped_key) = wrap_content_key(
+            recipient.public_key(),
+            &content_key,
+            b"slot aad",
+            &mut entropy,
+        )
+        .unwrap();
+        assert_eq!(
+            &*unwrap_content_key(&recipient, &encapsulated_key, &wrapped_key, b"slot aad").unwrap(),
+            &content_key
+        );
+        assert!(
+            unwrap_content_key(&recipient, &encapsulated_key, &wrapped_key, b"wrong aad").is_err()
+        );
+        assert!(unwrap_content_key(&other, &encapsulated_key, &wrapped_key, b"slot aad").is_err());
+
+        let nonce = [5_u8; 24];
+        let ciphertext = seal_payload(&content_key, &nonce, b"payload", b"payload aad").unwrap();
+        assert_eq!(
+            open_payload(&content_key, &nonce, &ciphertext, b"payload aad").unwrap(),
+            b"payload"
+        );
+        assert!(open_payload(&content_key, &nonce, &ciphertext, b"wrong aad").is_err());
+        let mut tampered = ciphertext;
+        tampered[0] ^= 1;
+        assert!(open_payload(&content_key, &nonce, &tampered, b"payload aad").is_err());
+    }
+
+    struct ExactRng {
+        bytes: Vec<u8>,
+        cursor: usize,
+    }
+
+    impl ExactRng {
+        fn new(bytes: Vec<u8>) -> Self {
+            Self { bytes, cursor: 0 }
+        }
+
+        fn remaining(&self) -> usize {
+            self.bytes.len() - self.cursor
+        }
+    }
+
+    impl TryRng for ExactRng {
+        type Error = Infallible;
+
+        fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+            let mut bytes = [0_u8; 4];
+            self.try_fill_bytes(&mut bytes)?;
+            Ok(u32::from_le_bytes(bytes))
+        }
+
+        fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+            let mut bytes = [0_u8; 8];
+            self.try_fill_bytes(&mut bytes)?;
+            Ok(u64::from_le_bytes(bytes))
+        }
+
+        fn try_fill_bytes(&mut self, destination: &mut [u8]) -> Result<(), Self::Error> {
+            let end = self.cursor + destination.len();
+            assert!(end <= self.bytes.len());
+            destination.copy_from_slice(&self.bytes[self.cursor..end]);
+            self.cursor = end;
+            Ok(())
+        }
+    }
+
+    impl TryCryptoRng for ExactRng {}
+
+    struct FillEntropy(u8);
+
+    impl EntropySource for FillEntropy {
+        fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+            destination.fill(self.0);
+            self.0 = self.0.wrapping_add(1);
+            Ok(())
+        }
+    }
+
+    fn field(name: &str) -> &str {
+        HPKE_VECTOR
+            .lines()
+            .find_map(|line| line.split_once('=').filter(|(key, _)| *key == name))
+            .map(|(_, value)| value)
+            .unwrap()
+    }
+
+    fn decode_hex_field(name: &str) -> Vec<u8> {
+        data_encoding::HEXLOWER
+            .decode(field(name).as_bytes())
+            .unwrap()
     }
 }

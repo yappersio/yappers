@@ -11,6 +11,7 @@ use hub_core::{
         DeviceManifestCheckpointUnsignedV1, DeviceManifestCheckpointV1, TransportBindingUnsignedV1,
         TransportBindingV1,
     },
+    packet::{PacketEnvelopeV1, PacketSignableV1},
     wire::{Ed25519PublicKeyV1, Ed25519SignatureV1, WireVersionV1},
 };
 
@@ -145,6 +146,31 @@ pub fn verify_transport_binding(
         SignatureDomain::TransportBinding,
         &binding.unsigned,
         binding.device_signature,
+    )
+}
+
+pub(crate) fn sign_packet(
+    signing_key: &SigningSecret,
+    signable: &PacketSignableV1,
+) -> Result<Ed25519SignatureV1, CryptoError> {
+    signable
+        .validate_integrity()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    sign_canonical(signing_key, SignatureDomain::Packet, signable)
+}
+
+pub fn verify_packet_signature(
+    signing_public_key: Ed25519PublicKeyV1,
+    envelope: &PacketEnvelopeV1,
+) -> Result<(), CryptoError> {
+    envelope
+        .validate_integrity()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    verify_canonical(
+        signing_public_key,
+        SignatureDomain::Packet,
+        &envelope.packet_signable(),
+        envelope.device_signature,
     )
 }
 
