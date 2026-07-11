@@ -9,6 +9,7 @@ pub mod governance;
 pub mod manifest_catalog;
 pub mod profile;
 pub mod reducer;
+pub mod relationship_lane;
 pub mod source;
 
 pub use activity::{
@@ -49,6 +50,12 @@ pub use profile::{
 pub use reducer::{
     AccountReduceError, AccountReducerInput, AccountReduction, MAX_ACCOUNT_SOURCE_OPERATIONS,
     reduce_account,
+};
+pub use relationship_lane::{
+    BufferedRelationshipEvent, EffectiveRelationshipFreeze, RejectedRelationshipEvent,
+    RelationshipFreezeProvenance, RelationshipLaneBufferReason, RelationshipLaneInput,
+    RelationshipLaneQuarantine, RelationshipLaneReduceError, RelationshipLaneReduction,
+    RelationshipLaneRejectionReason, RelationshipLaneSelector, reduce_relationship_lane,
 };
 pub use source::{
     AcceptedSourceOperation, BufferedSourceOperation, MAX_SOURCE_CANONICAL_BYTES,
