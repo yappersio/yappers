@@ -1,16 +1,17 @@
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{decode_canonical_body, encode_canonical_body},
-    ids::{AccountId, DeviceId, FriendRequestId, ManifestId, RelationshipEventId},
+    ids::{AccountId, DeviceId, FriendRequestId, GovernanceOpId, ManifestId, RelationshipEventId},
     limits::{RELATIONSHIP_LANE_MAP_HEADS, SPARSE_MERKLE_OPENING_BYTES},
     relationship::{
         RelationshipContactRequestedV1, RelationshipEventBodyV1, RelationshipEventIdBodyV1,
         RelationshipEventUnsignedV1, SignedRelationshipEventV1, derive_relationship_event_id,
     },
     relationship_smt::{
-        RelationshipLaneHeadV1, RelationshipLaneMapKeyBodyV1, RelationshipLaneMapKeyV1,
-        RelationshipLaneMapV1, RelationshipLaneMapValueV1, RelationshipSmtError,
-        SparseMerkleBitmapV1, SparseMerkleHashV1, SparseMerkleOpeningProofV1,
+        FrozenRelationshipLaneProofV1, RelationshipLaneFreezeOpeningV1,
+        RelationshipLaneFreezeOpeningsV1, RelationshipLaneHeadV1, RelationshipLaneMapKeyBodyV1,
+        RelationshipLaneMapKeyV1, RelationshipLaneMapV1, RelationshipLaneMapValueV1,
+        RelationshipSmtError, SparseMerkleBitmapV1, SparseMerkleHashV1, SparseMerkleOpeningProofV1,
         SparseMerkleSiblingV1, SparseMerkleSiblingsV1, derive_relationship_lane_map_key,
         derive_relationship_lane_map_value, verify_relationship_lane_opening,
     },
@@ -45,6 +46,42 @@ fn head(index: u32) -> RelationshipLaneHeadV1 {
         peer_account: account(2),
         lane_seq: u16::try_from(index % 64 + 1).unwrap(),
         event_id: event_id(index),
+    }
+}
+
+fn relationship_event(
+    lane_seq: u16,
+    previous_event_id: Option<RelationshipEventId>,
+    created_at_ms: u64,
+) -> SignedRelationshipEventV1 {
+    let selected = RelationshipContactRequestedV1 {
+        version: WireVersionV1::new(),
+        request_id: FriendRequestId::from_bytes([7; 16]),
+        peer_account: account(2),
+    };
+    let id_body = RelationshipEventIdBodyV1 {
+        version: WireVersionV1::new(),
+        account_id: account(1),
+        peer_account: account(2),
+        author_device_id: device(500),
+        author_device_generation: 3,
+        author_manifest_id: ManifestId::from_bytes([8; 32]),
+        lane_seq,
+        previous_event_id,
+        causal_parents: BoundedVec::new(Vec::new()).unwrap(),
+        created_at_ms,
+        event_kind: RelationshipEventKindV1::CONTACT_REQUESTED,
+        event_body: BoundedBytes::new(encode_canonical_body(&selected).unwrap()).unwrap(),
+    };
+    let derived = derive_relationship_event_id(&id_body).unwrap();
+    SignedRelationshipEventV1 {
+        version: WireVersionV1::new(),
+        unsigned: RelationshipEventUnsignedV1 {
+            version: WireVersionV1::new(),
+            event_id: derived,
+            id_body,
+        },
+        device_signature: Ed25519SignatureV1::from_bytes([9; 64]),
     }
 }
 
@@ -336,6 +373,111 @@ fn opening_is_canonical_and_within_wire_limit() {
         decode_canonical_body::<SparseMerkleOpeningProofV1>(&encoded).unwrap(),
         proof
     );
+}
+
+#[test]
+fn frozen_proof_binds_openings_and_common_prefix() {
+    let first = relationship_event(1, None, 10);
+    let second = relationship_event(2, Some(first.unsigned.event_id), 11);
+    let fork = relationship_event(2, Some(first.unsigned.event_id), 12);
+    let lane_head = RelationshipLaneHeadV1 {
+        version: WireVersionV1::new(),
+        account_id: account(1),
+        device_id: device(500),
+        device_generation: 3,
+        peer_account: account(2),
+        lane_seq: 2,
+        event_id: second.unsigned.event_id,
+    };
+    let map = RelationshipLaneMapV1::from_heads(std::slice::from_ref(&lane_head)).unwrap();
+    let opening = RelationshipLaneFreezeOpeningV1 {
+        version: WireVersionV1::new(),
+        revoke_governance_op_id: GovernanceOpId::from_bytes([1; 32]),
+        map_key: key(&lane_head),
+        lane_head,
+        proof: map.opening(key(&head_for_event(&second))).unwrap(),
+    };
+    assert_eq!(opening.verify_membership_for_root(map.root()), Ok(true));
+    assert_eq!(
+        opening.verify_membership_for_root(SparseMerkleRootV1::from_bytes([99; 32])),
+        Ok(false)
+    );
+
+    let frozen = FrozenRelationshipLaneProofV1 {
+        version: WireVersionV1::new(),
+        target_event_id: first.unsigned.event_id,
+        events: hub_core::relationship::RelationshipLaneEventsV1::new(vec![
+            first.clone(),
+            second.clone(),
+        ])
+        .unwrap(),
+        freeze_openings: RelationshipLaneFreezeOpeningsV1::new(vec![opening.clone()]).unwrap(),
+    };
+    assert_eq!(frozen.validate_shape(), Ok(()));
+    assert!(encode_canonical_body(&frozen).unwrap().len() <= 196_608);
+    assert!(RelationshipLaneFreezeOpeningsV1::new(vec![opening.clone(); 3]).is_ok());
+    assert!(RelationshipLaneFreezeOpeningsV1::new(vec![opening.clone(); 4]).is_err());
+
+    let fork_head = head_for_event(&fork);
+    let fork_map = RelationshipLaneMapV1::from_heads(std::slice::from_ref(&fork_head)).unwrap();
+    let fork_key = key(&fork_head);
+    let fork_opening = RelationshipLaneFreezeOpeningV1 {
+        version: WireVersionV1::new(),
+        revoke_governance_op_id: GovernanceOpId::from_bytes([2; 32]),
+        map_key: fork_key,
+        lane_head: fork_head,
+        proof: fork_map.opening(fork_key).unwrap(),
+    };
+    let mut forked_events = vec![first.clone(), second.clone(), fork.clone()];
+    forked_events.sort_by_key(|event| (event.unsigned.id_body.lane_seq, event.unsigned.event_id));
+    let mut divergent = frozen.clone();
+    divergent.events =
+        hub_core::relationship::RelationshipLaneEventsV1::new(forked_events.clone()).unwrap();
+    divergent.freeze_openings =
+        RelationshipLaneFreezeOpeningsV1::new(vec![opening.clone(), fork_opening]).unwrap();
+    assert_eq!(divergent.validate_shape(), Ok(()));
+    divergent.target_event_id = second.unsigned.event_id;
+    assert_eq!(
+        divergent.validate_shape(),
+        Err(RelationshipSmtError::TargetOutsideFrozenPrefix)
+    );
+
+    let mut no_opening = frozen.clone();
+    no_opening.freeze_openings = RelationshipLaneFreezeOpeningsV1::new(Vec::new()).unwrap();
+    assert_eq!(
+        no_opening.validate_shape(),
+        Err(RelationshipSmtError::MissingFreezeOpening)
+    );
+
+    let mut outside = frozen;
+    outside.target_event_id = fork.unsigned.event_id;
+    outside.events = hub_core::relationship::RelationshipLaneEventsV1::new(forked_events).unwrap();
+    assert_eq!(
+        outside.validate_shape(),
+        Err(RelationshipSmtError::TargetOutsideFrozenPrefix)
+    );
+
+    let mut duplicate = outside;
+    duplicate.target_event_id = duplicate.events.as_slice()[0].unsigned.event_id;
+    duplicate.freeze_openings =
+        RelationshipLaneFreezeOpeningsV1::new(vec![opening.clone(), opening]).unwrap();
+    assert_eq!(
+        duplicate.validate_shape(),
+        Err(RelationshipSmtError::FreezeOpeningsNotSortedUnique)
+    );
+}
+
+fn head_for_event(event: &SignedRelationshipEventV1) -> RelationshipLaneHeadV1 {
+    let body = &event.unsigned.id_body;
+    RelationshipLaneHeadV1 {
+        version: WireVersionV1::new(),
+        account_id: body.account_id,
+        device_id: body.author_device_id,
+        device_generation: body.author_device_generation,
+        peer_account: body.peer_account,
+        lane_seq: body.lane_seq,
+        event_id: event.unsigned.event_id,
+    }
 }
 
 #[test]

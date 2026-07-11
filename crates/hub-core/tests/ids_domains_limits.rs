@@ -235,8 +235,11 @@ fn key_v1_limits_and_type_profiles_are_exact() {
     assert_eq!(limits::RELATIONSHIP_LANE_EVENTS, 64);
     assert_eq!(limits::RELATIONSHIP_LANE_PROOF_BYTES, 98_304);
     assert_eq!(limits::SPARSE_MERKLE_OPENING_BYTES, 20_480);
+    assert_eq!(limits::RELATIONSHIP_FREEZE_OPENING_BYTES, 21_504);
+    assert_eq!(limits::FROZEN_RELATIONSHIP_LANE_PROOF_BYTES, 196_608);
     assert_eq!(limits::RELATIONSHIP_LANE_MAP_HEADS, 10_000);
     assert_eq!(limits::SPARSE_MERKLE_SIBLINGS, 256);
+    assert_eq!(limits::RELATIONSHIP_FREEZE_OPENINGS, 3);
 
     assert_eq!(limits::max_body_bytes(MessageType::FriendRequest), 524_288);
     assert_eq!(limits::max_body_bytes(MessageType::DeviceManifest), 262_144);

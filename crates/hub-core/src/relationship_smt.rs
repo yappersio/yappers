@@ -14,9 +14,13 @@ use crate::{
     bounded::BoundedVec,
     codec::{CanonicalBodyV1, CanonicalShapeError, private},
     domains::IdentifierDomain,
-    ids::{AccountId, DeviceId, RelationshipEventId},
-    limits::{RELATIONSHIP_LANE_MAP_HEADS, SPARSE_MERKLE_OPENING_BYTES, SPARSE_MERKLE_SIBLINGS},
-    relationship::SignedRelationshipEventV1,
+    ids::{AccountId, DeviceId, GovernanceOpId, RelationshipEventId},
+    limits::{
+        FROZEN_RELATIONSHIP_LANE_PROOF_BYTES, RELATIONSHIP_FREEZE_OPENING_BYTES,
+        RELATIONSHIP_FREEZE_OPENINGS, RELATIONSHIP_LANE_MAP_HEADS, SPARSE_MERKLE_OPENING_BYTES,
+        SPARSE_MERKLE_SIBLINGS,
+    },
+    relationship::{RelationshipLaneEventsV1, RelationshipLaneProofV1, SignedRelationshipEventV1},
     wire::{SparseMerkleRootV1, SparseMerkleSiblingKindV1, WireVersionV1},
 };
 
@@ -71,6 +75,8 @@ fixed_hash!(
 );
 
 pub type SparseMerkleSiblingsV1 = BoundedVec<SparseMerkleSiblingV1, SPARSE_MERKLE_SIBLINGS>;
+pub type RelationshipLaneFreezeOpeningsV1 =
+    BoundedVec<RelationshipLaneFreezeOpeningV1, RELATIONSHIP_FREEZE_OPENINGS>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SparseMerkleSiblingV1 {
@@ -106,6 +112,23 @@ pub struct SparseMerkleOpeningProofV1 {
     pub version: WireVersionV1,
     pub leaf_bitmap: SparseMerkleBitmapV1,
     pub siblings: SparseMerkleSiblingsV1,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelationshipLaneFreezeOpeningV1 {
+    pub version: WireVersionV1,
+    pub revoke_governance_op_id: GovernanceOpId,
+    pub map_key: RelationshipLaneMapKeyV1,
+    pub lane_head: RelationshipLaneHeadV1,
+    pub proof: SparseMerkleOpeningProofV1,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FrozenRelationshipLaneProofV1 {
+    pub version: WireVersionV1,
+    pub target_event_id: RelationshipEventId,
+    pub events: RelationshipLaneEventsV1,
+    pub freeze_openings: RelationshipLaneFreezeOpeningsV1,
 }
 
 impl RelationshipLaneMapKeyBodyV1 {
@@ -172,6 +195,92 @@ impl SparseMerkleOpeningProofV1 {
             if bitmap_bit(self.leaf_bitmap.as_bytes(), height) {
                 self.siblings.as_slice()[path_index].validate_at_height(height)?;
                 path_index += 1;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl RelationshipLaneFreezeOpeningV1 {
+    /// Validates canonical opening shape without accepting governance authority.
+    pub fn validate_shape(&self) -> Result<(), RelationshipSmtError> {
+        self.lane_head.validate_shape()?;
+        if self.map_key != derive_relationship_lane_map_key(&self.lane_head.key_body())? {
+            return Err(RelationshipSmtError::OpeningKeyMismatch);
+        }
+        self.proof.validate_shape()
+    }
+
+    /// Verifies membership against one supplied root only.
+    ///
+    /// The relationship reducer must separately bind the governance id to an
+    /// accepted effective code-three revoke, its exact root, and the complete
+    /// freeze set before this membership result may grant authority.
+    pub fn verify_membership_for_root(
+        &self,
+        root: SparseMerkleRootV1,
+    ) -> Result<bool, RelationshipSmtError> {
+        self.validate_shape()?;
+        verify_relationship_lane_opening(
+            root,
+            self.map_key,
+            Some(derive_relationship_lane_map_value(&self.lane_head)?),
+            &self.proof,
+        )
+    }
+}
+
+impl FrozenRelationshipLaneProofV1 {
+    /// Validates carrier shape and predecessor containment only.
+    ///
+    /// Signature, manifest, governance, fork reduction, and complete effective
+    /// freeze-set checks remain mandatory reducer authority gates.
+    pub fn validate_shape(&self) -> Result<(), RelationshipSmtError> {
+        RelationshipLaneProofV1 {
+            version: WireVersionV1::new(),
+            target_event_id: self.target_event_id,
+            events: self.events.clone(),
+        }
+        .validate_shape()
+        .map_err(|_| RelationshipSmtError::InvalidLaneEvidence)?;
+        if self.freeze_openings.is_empty() {
+            return Err(RelationshipSmtError::MissingFreezeOpening);
+        }
+        if !self
+            .freeze_openings
+            .as_slice()
+            .windows(2)
+            .all(|pair| pair[0].revoke_governance_op_id < pair[1].revoke_governance_op_id)
+        {
+            return Err(RelationshipSmtError::FreezeOpeningsNotSortedUnique);
+        }
+
+        let target = self
+            .events
+            .as_slice()
+            .iter()
+            .find(|event| event.unsigned.event_id == self.target_event_id)
+            .ok_or(RelationshipSmtError::InvalidLaneEvidence)?;
+        let target_body = &target.unsigned.id_body;
+        for opening in self.freeze_openings.as_slice() {
+            opening.validate_shape()?;
+            let head = &opening.lane_head;
+            if head.account_id != target_body.account_id
+                || head.peer_account != target_body.peer_account
+                || head.device_id != target_body.author_device_id
+                || head.device_generation != target_body.author_device_generation
+            {
+                return Err(RelationshipSmtError::OpeningSelectorMismatch);
+            }
+            let head_event = self
+                .events
+                .as_slice()
+                .iter()
+                .find(|event| event.unsigned.event_id == head.event_id)
+                .ok_or(RelationshipSmtError::OpeningHeadMissing)?;
+            head.validate_event(head_event)?;
+            if !event_is_ancestor(self.target_event_id, head.event_id, self.events.as_slice()) {
+                return Err(RelationshipSmtError::TargetOutsideFrozenPrefix);
             }
         }
         Ok(())
@@ -417,6 +526,28 @@ pub fn derive_relationship_lane_map_value(
     Ok(value)
 }
 
+fn event_is_ancestor(
+    target: RelationshipEventId,
+    head: RelationshipEventId,
+    events: &[SignedRelationshipEventV1],
+) -> bool {
+    let mut current = head;
+    for _ in 0..=events.len() {
+        if current == target {
+            return true;
+        }
+        let Some(previous) = events
+            .iter()
+            .find(|event| event.unsigned.event_id == current)
+            .and_then(|event| event.unsigned.id_body.previous_event_id)
+        else {
+            return false;
+        };
+        current = previous;
+    }
+    false
+}
+
 fn validate_selector(
     account_id: AccountId,
     peer_account: AccountId,
@@ -465,6 +596,20 @@ pub enum RelationshipSmtError {
     TreeOperation,
     #[error("relationship lane-map canonical encoding failed")]
     CanonicalEncoding,
+    #[error("relationship freeze opening map key does not match its lane head")]
+    OpeningKeyMismatch,
+    #[error("frozen relationship proof has invalid lane evidence")]
+    InvalidLaneEvidence,
+    #[error("frozen relationship proof requires at least one opening")]
+    MissingFreezeOpening,
+    #[error("relationship freeze openings must be governance-id sorted and unique")]
+    FreezeOpeningsNotSortedUnique,
+    #[error("relationship freeze opening selector does not match target lane")]
+    OpeningSelectorMismatch,
+    #[error("relationship freeze opening head event is missing")]
+    OpeningHeadMissing,
+    #[error("relationship target event is outside a frozen head prefix")]
+    TargetOutsideFrozenPrefix,
 }
 
 macro_rules! canonical_body {
@@ -498,4 +643,16 @@ canonical_body!(
     "sparse-merkle-opening-proof-v1",
     SPARSE_MERKLE_OPENING_BYTES,
     SparseMerkleOpeningProofV1::validate_shape
+);
+canonical_body!(
+    RelationshipLaneFreezeOpeningV1,
+    "relationship-lane-freeze-opening-v1",
+    RELATIONSHIP_FREEZE_OPENING_BYTES,
+    RelationshipLaneFreezeOpeningV1::validate_shape
+);
+canonical_body!(
+    FrozenRelationshipLaneProofV1,
+    "frozen-relationship-lane-proof-v1",
+    FROZEN_RELATIONSHIP_LANE_PROOF_BYTES,
+    FrozenRelationshipLaneProofV1::validate_shape
 );
