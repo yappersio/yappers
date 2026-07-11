@@ -43,7 +43,7 @@ fn update(key: PeerSyncKey, expected_revision: Option<u64>, bytes: &[u8]) -> Pee
 }
 
 #[test]
-fn peer_state_survives_restart_and_generation_changes_key() {
+fn peer_state_survives_restart_and_new_device_generation_uses_new_key() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     let descriptor = descriptor(20);

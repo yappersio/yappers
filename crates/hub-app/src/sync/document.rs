@@ -12,6 +12,7 @@ use hub_core::{
         DocumentIdBodyV1, ScopeIdBodyV1, SignedOpV1, derive_document_id, derive_scope_id,
     },
     ids::{AccountId, DeviceId, DocumentId, OperationId},
+    wire::{DocumentKindV1, WireVersionV1},
 };
 
 const OPERATION_KEY_PREFIX: &str = "v1/op/";
@@ -30,6 +31,50 @@ pub struct AccountDocumentDescriptor {
 }
 
 impl AccountDocumentDescriptor {
+    pub fn account_core(account_id: AccountId) -> Result<Self, DocumentError> {
+        Self::for_partition(account_id, DocumentKindV1::ACCOUNT_CORE, 0, 1)
+    }
+
+    pub fn note(
+        account_id: AccountId,
+        partition: u32,
+        generation: u32,
+    ) -> Result<Self, DocumentError> {
+        Self::for_partition(account_id, DocumentKindV1::NOTE, partition, generation)
+    }
+
+    pub fn activity(account_id: AccountId, year: u16, month: u8) -> Result<Self, DocumentError> {
+        if !(2000..=9999).contains(&year) || !(1..=12).contains(&month) {
+            return Err(DocumentError::InvalidActivityPartition);
+        }
+        Self::for_partition(
+            account_id,
+            DocumentKindV1::ACTIVITY,
+            u32::from(year) * 100 + u32::from(month),
+            1,
+        )
+    }
+
+    fn for_partition(
+        account_id: AccountId,
+        document_kind: DocumentKindV1,
+        partition: u32,
+        generation: u32,
+    ) -> Result<Self, DocumentError> {
+        let scope_id = derive_scope_id(&ScopeIdBodyV1::account(account_id))
+            .map_err(|_| DocumentError::InvalidDescriptor)?;
+        Self::new(
+            account_id,
+            DocumentIdBodyV1 {
+                version: WireVersionV1::new(),
+                scope_id,
+                document_kind,
+                partition,
+                generation,
+            },
+        )
+    }
+
     pub fn new(account_id: AccountId, body: DocumentIdBodyV1) -> Result<Self, DocumentError> {
         let document_id =
             derive_document_id(&body).map_err(|_| DocumentError::InvalidDescriptor)?;
@@ -43,6 +88,25 @@ impl AccountDocumentDescriptor {
     }
 
     pub fn validate(&self) -> Result<(), DocumentError> {
+        encode_canonical_body(&self.body).map_err(|_| DocumentError::InvalidDescriptor)?;
+        if self.body.version != WireVersionV1::new() || self.body.generation == 0 {
+            return Err(DocumentError::InvalidDescriptor);
+        }
+        if self.body.document_kind == DocumentKindV1::ACCOUNT_CORE
+            && (self.body.partition != 0 || self.body.generation != 1)
+        {
+            return Err(DocumentError::InvalidDescriptor);
+        }
+        if self.body.document_kind == DocumentKindV1::ACTIVITY {
+            let year = self.body.partition / 100;
+            let month = self.body.partition % 100;
+            if self.body.generation != 1
+                || !(2000..=9999).contains(&year)
+                || !(1..=12).contains(&month)
+            {
+                return Err(DocumentError::InvalidActivityPartition);
+            }
+        }
         let derived =
             derive_document_id(&self.body).map_err(|_| DocumentError::InvalidDescriptor)?;
         if derived != self.document_id {
@@ -174,6 +238,7 @@ pub struct SignedOpDocument {
     actor: DocumentActor,
     limits: DocumentLimits,
     document: AutoCommit,
+    metrics: DocumentMetrics,
 }
 
 impl SignedOpDocument {
@@ -211,11 +276,13 @@ impl SignedOpDocument {
         limits.validate_hard_caps()?;
         let mut document = AutoCommit::new();
         document.set_actor(actor.automerge_id(&descriptor));
+        let document_bytes = document.save_nocompress().len();
         Ok(Self {
             descriptor,
             actor,
             limits,
             document,
+            metrics: DocumentMetrics::empty(document_bytes),
         })
     }
 
@@ -240,9 +307,11 @@ impl SignedOpDocument {
             actor,
             limits,
             document,
+            metrics: DocumentMetrics::empty(bytes.len()),
         };
         let extracted = loaded.extract()?;
         ensure_no_schema_rejections(&extracted)?;
+        loaded.metrics = DocumentMetrics::from_extracted(bytes.len(), &extracted);
         Ok(loaded)
     }
 
@@ -268,6 +337,7 @@ impl SignedOpDocument {
                 limit: self.limits.max_document_bytes,
             });
         }
+        self.metrics.document_bytes = bytes.len();
         Ok(bytes)
     }
 
@@ -333,11 +403,16 @@ impl SignedOpDocument {
         candidate
             .merge(&mut incoming)
             .map_err(DocumentError::Automerge)?;
-        self.validate_candidate(candidate)
+        self.validate_candidate(candidate).map(drop)
     }
 
     pub fn extract(&mut self) -> Result<ExtractedDocument, DocumentError> {
         extract_history(&mut self.document, &self.descriptor, self.limits)
+    }
+
+    #[must_use]
+    pub const fn metrics(&self) -> DocumentMetrics {
+        self.metrics
     }
 
     pub(super) fn fork_candidate(&mut self) -> Self {
@@ -346,6 +421,7 @@ impl SignedOpDocument {
             actor: self.actor.clone(),
             limits: self.limits,
             document: self.document.fork(),
+            metrics: self.metrics,
         }
     }
 
@@ -357,7 +433,7 @@ impl SignedOpDocument {
         &mut self,
         state: &mut State,
         message: Message,
-    ) -> Result<usize, CandidateReceiveError> {
+    ) -> Result<CandidateReceive, CandidateReceiveError> {
         let mut candidate = self.document.fork();
         let before = candidate.get_changes_meta(&[]).len();
         let received = candidate.sync().receive_sync_message(state, message);
@@ -369,15 +445,22 @@ impl SignedOpDocument {
                 error: Box::new(DocumentError::Automerge(error)),
             });
         }
-        self.validate_candidate(candidate)
-            .map_err(|error| CandidateReceiveError {
-                processed_changes,
-                error: Box::new(error),
-            })?;
-        Ok(processed_changes)
+        let metrics =
+            self.validate_candidate(candidate)
+                .map_err(|error| CandidateReceiveError {
+                    processed_changes,
+                    error: Box::new(error),
+                })?;
+        Ok(CandidateReceive {
+            processed_changes,
+            metrics,
+        })
     }
 
-    fn validate_candidate(&mut self, mut candidate: AutoCommit) -> Result<(), DocumentError> {
+    fn validate_candidate(
+        &mut self,
+        mut candidate: AutoCommit,
+    ) -> Result<DocumentMetrics, DocumentError> {
         let extracted = extract_history(&mut candidate, &self.descriptor, self.limits)?;
         ensure_no_schema_rejections(&extracted)?;
         let bytes = candidate.save_nocompress();
@@ -387,8 +470,10 @@ impl SignedOpDocument {
                 limit: self.limits.max_document_bytes,
             });
         }
+        let metrics = DocumentMetrics::from_extracted(bytes.len(), &extracted);
         self.document = candidate;
-        Ok(())
+        self.metrics = metrics;
+        Ok(metrics)
     }
 
     fn validate_operation_descriptor(&self, operation: &SignedOpV1) -> Result<(), DocumentError> {
@@ -406,6 +491,11 @@ impl SignedOpDocument {
 pub(super) struct CandidateReceiveError {
     pub(super) processed_changes: usize,
     pub(super) error: Box<DocumentError>,
+}
+
+pub(super) struct CandidateReceive {
+    pub(super) processed_changes: usize,
+    pub(super) metrics: DocumentMetrics,
 }
 
 fn initial_key_dependencies(
@@ -666,6 +756,37 @@ pub struct ExtractedDocument {
     pub canonical_bytes: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DocumentMetrics {
+    pub document_bytes: usize,
+    pub change_count: usize,
+    pub automerge_operation_count: usize,
+    pub signed_operation_count: usize,
+    pub canonical_bytes: usize,
+}
+
+impl DocumentMetrics {
+    const fn empty(document_bytes: usize) -> Self {
+        Self {
+            document_bytes,
+            change_count: 0,
+            automerge_operation_count: 0,
+            signed_operation_count: 0,
+            canonical_bytes: 0,
+        }
+    }
+
+    fn from_extracted(document_bytes: usize, extracted: &ExtractedDocument) -> Self {
+        Self {
+            document_bytes,
+            change_count: extracted.change_count,
+            automerge_operation_count: extracted.operation_count,
+            signed_operation_count: extracted.operations.len(),
+            canonical_bytes: extracted.canonical_bytes,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct RejectedDocumentOperation {
     pub change_index: usize,
@@ -694,6 +815,8 @@ pub enum RejectedDocumentOperationReason {
 pub enum DocumentError {
     #[error("document descriptor cannot be canonically derived")]
     InvalidDescriptor,
+    #[error("activity document partition must be YYYYMM with year 2000..9999 and month 01..12")]
+    InvalidActivityPartition,
     #[error("document id does not match descriptor")]
     DocumentIdMismatch,
     #[error("document descriptor scope does not match account")]
@@ -1007,6 +1130,42 @@ mod tests {
     }
 
     #[test]
+    fn typed_account_partitions_are_canonical_and_bounded() {
+        let account_id = AccountId::from_bytes([1; 32]);
+        let core = AccountDocumentDescriptor::account_core(account_id).unwrap();
+        assert_eq!(core.body.document_kind, DocumentKindV1::ACCOUNT_CORE);
+        assert_eq!((core.body.partition, core.body.generation), (0, 1));
+
+        let note = AccountDocumentDescriptor::note(account_id, u32::MAX, 7).unwrap();
+        assert_eq!(note.body.document_kind, DocumentKindV1::NOTE);
+        assert_eq!((note.body.partition, note.body.generation), (u32::MAX, 7));
+
+        let activity = AccountDocumentDescriptor::activity(account_id, 2026, 7).unwrap();
+        assert_eq!(activity.body.document_kind, DocumentKindV1::ACTIVITY);
+        assert_eq!(
+            (activity.body.partition, activity.body.generation),
+            (202607, 1)
+        );
+        for (year, month) in [(1999, 12), (2026, 0), (2026, 13), (10000, 1)] {
+            assert!(matches!(
+                AccountDocumentDescriptor::activity(account_id, year, month),
+                Err(DocumentError::InvalidActivityPartition)
+            ));
+        }
+        assert!(matches!(
+            AccountDocumentDescriptor::note(account_id, 1, 0),
+            Err(DocumentError::InvalidDescriptor)
+        ));
+
+        let mut invalid_core = core.body;
+        invalid_core.partition = 1;
+        assert!(matches!(
+            AccountDocumentDescriptor::new(account_id, invalid_core),
+            Err(DocumentError::InvalidDescriptor)
+        ));
+    }
+
+    #[test]
     fn causal_overwrite_and_delete_keep_original_put_trusted() {
         let mut owner = document(11);
         let signed = operation(owner.descriptor(), 11);
@@ -1059,6 +1218,23 @@ mod tests {
             Err(DocumentError::ChangesLimit { .. })
         ));
         assert!(document.heads().is_empty());
+    }
+
+    #[test]
+    fn cached_metrics_report_limit_gated_document_growth() {
+        let mut document = document(20);
+        let operation = operation(document.descriptor(), 20);
+        document.append(&operation).unwrap();
+
+        let metrics = document.metrics();
+        assert!(metrics.document_bytes > 0);
+        assert_eq!(metrics.change_count, 1);
+        assert_eq!(metrics.automerge_operation_count, 1);
+        assert_eq!(metrics.signed_operation_count, 1);
+        assert_eq!(
+            metrics.canonical_bytes,
+            encode_canonical_body(&operation).unwrap().len()
+        );
     }
 
     #[test]

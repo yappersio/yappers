@@ -14,17 +14,28 @@ use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::encode_canonical_body,
     device_sync::{AutomergeMessageBytesV1, AutomergeSyncMessageV1, SyncBudgetV1, SyncOpenV1},
+    domain::{
+        AccountOperationBodyV1, AccountOperationPayloadV1, OperationCausalParentsV1,
+        PacketActivityV1,
+    },
     governance::{
         DocumentIdBodyV1, GovernanceRefsV1, OperationIdBodyV1, ScopeIdBodyV1, SignedOpUnsignedV1,
         SignedOpV1, derive_operation_id, derive_scope_id,
     },
-    ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId, OperationId},
+    ids::{
+        AccountId, DeliveryId, IrohEndpointId, MailboxInboxId, ManifestId, OperationId, PacketId,
+    },
     manifest::{DirectAddressesV1, RelayUrlsV1, TransportBindingUnsignedV1},
-    wire::{DeviceOperationKindV1, DocumentKindV1, Ed25519SignatureV1, WireVersionV1},
+    wire::{
+        AccountOperationKindV1, ActivityDirectionV1, DeviceOperationKindV1, DocumentKindV1,
+        Ed25519SignatureV1, PacketKindV1, WireVersionV1,
+    },
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
 use hub_store::PeerSyncKey;
-use hub_viewbase::{ExternalContactEvidenceCatalog, validate_complete_governance};
+use hub_viewbase::{
+    DomainOperationRejectionReason, ExternalContactEvidenceCatalog, validate_complete_governance,
+};
 
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -351,6 +362,104 @@ fn automerge_unsigned_op_has_no_effect() {
         trusted_restarted.account.snapshot(),
         trusted_before.account.snapshot()
     );
+}
+
+#[test]
+fn note_partition_evidence_and_activity_rebuild_one_cross_document_source_chain() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let fixture = fixture(dir_a.path(), dir_b.path());
+    let note = AccountDocumentDescriptor::note(fixture.descriptor.account_id, 7, 1).unwrap();
+    let activity =
+        AccountDocumentDescriptor::activity(fixture.descriptor.account_id, 2026, 7).unwrap();
+    let note_operation = opaque_operation(&fixture.device_b, &note, fixture.manifest_id, 1, None);
+    let note_outcome = fixture
+        .app_b
+        .local_documents()
+        .publish(
+            &fixture
+                .device_b
+                .prove_locally_authored(&note_operation)
+                .unwrap(),
+            None,
+            note.clone(),
+            actor(&fixture.device_b),
+            DocumentLimits::production(),
+        )
+        .unwrap();
+    let activity_operation = activity_operation(
+        &fixture.device_b,
+        &activity,
+        fixture.manifest_id,
+        2,
+        note_operation.unsigned.operation_id,
+    );
+    fixture
+        .app_b
+        .local_documents()
+        .publish(
+            &fixture
+                .device_b
+                .prove_locally_authored(&activity_operation)
+                .unwrap(),
+            Some(note_outcome.source_head),
+            activity.clone(),
+            actor(&fixture.device_b),
+            DocumentLimits::production(),
+        )
+        .unwrap();
+
+    exchange_document(&fixture, &activity);
+    exchange_document(&fixture, &note);
+    for (descriptor, expected) in [
+        (&note, note_operation.unsigned.operation_id),
+        (&activity, activity_operation.unsigned.operation_id),
+    ] {
+        let mut persisted = DocumentRegistry::new(fixture.app_a.store())
+            .load_or_create(
+                descriptor.clone(),
+                actor(&fixture.device_a),
+                DocumentLimits::production(),
+            )
+            .unwrap();
+        assert_eq!(
+            persisted.document_mut().extract().unwrap().operations[0]
+                .unsigned
+                .operation_id,
+            expected
+        );
+    }
+
+    let rebuilt = fixture
+        .app_a
+        .rebuild_account(
+            fixture.descriptor.account_id,
+            &[
+                fixture.descriptor.body.clone(),
+                note.body.clone(),
+                activity.body.clone(),
+            ],
+            &ExternalContactEvidenceCatalog::empty(),
+        )
+        .unwrap();
+    let source_b = rebuilt
+        .sources
+        .iter()
+        .find(|source| source.device_id() == fixture.device_b.device_id())
+        .unwrap();
+    assert_eq!(source_b.accepted().len(), 2);
+    assert_eq!(rebuilt.account.snapshot().id_body.activity.len(), 1);
+    assert_eq!(
+        rebuilt.account.snapshot().id_body.activity.as_slice()[0]
+            .activity
+            .byte_count,
+        42
+    );
+    assert!(rebuilt.account.snapshot().id_body.profile.is_none());
+    assert!(rebuilt.account.domain().rejected.iter().any(|rejected| {
+        rejected.operation_id == note_operation.unsigned.operation_id
+            && rejected.reason == DomainOperationRejectionReason::InvalidPayload
+    }));
 }
 
 #[test]
@@ -740,6 +849,7 @@ fn rejected_change_consumes_change_budget() {
         Err(DocumentSyncSessionError::Document(_))
     ));
     assert_eq!(session.progress().processed_changes, 1);
+    assert_eq!(session.progress().schema_rejected_messages, 1);
     assert!(matches!(
         session.receive_message(&rejected),
         Err(DocumentSyncSessionError::SessionChangesExceeded)
@@ -797,6 +907,66 @@ fn exchange_until_idle(
         }
     }
     panic!("document sync did not converge within the bounded test loop");
+}
+
+fn exchange_document(fixture: &Fixture, descriptor: &AccountDocumentDescriptor) {
+    let context_a = fixture
+        .app_a
+        .authorize_sync_peer(
+            descriptor.account_id,
+            fixture.device_b.device_id(),
+            fixture.device_b.generation(),
+            IrohEndpointId::from_bytes([12; 32]),
+        )
+        .unwrap();
+    let open_b = fixture
+        .app_b
+        .build_document_sync_open(
+            descriptor,
+            &fixture.device_b,
+            SyncBudgetV1::profile_maximum(),
+        )
+        .unwrap();
+    let context_b = fixture
+        .app_b
+        .authorize_sync_peer(
+            descriptor.account_id,
+            fixture.device_a.device_id(),
+            fixture.device_a.generation(),
+            IrohEndpointId::from_bytes([11; 32]),
+        )
+        .unwrap();
+    let open_a = fixture
+        .app_a
+        .build_document_sync_open(
+            descriptor,
+            &fixture.device_a,
+            SyncBudgetV1::profile_maximum(),
+        )
+        .unwrap();
+    let mut session_a = fixture
+        .app_a
+        .open_document_sync_session(
+            context_a,
+            &open_b,
+            descriptor.clone(),
+            actor(&fixture.device_a),
+            DocumentLimits::production(),
+            SyncBudgetV1::profile_maximum(),
+        )
+        .unwrap();
+    let mut session_b = fixture
+        .app_b
+        .open_document_sync_session(
+            context_b,
+            &open_a,
+            descriptor.clone(),
+            actor(&fixture.device_b),
+            DocumentLimits::production(),
+            SyncBudgetV1::profile_maximum(),
+        )
+        .unwrap();
+    exchange_until_idle(&mut session_a, &mut session_b);
 }
 
 fn open_session_a(
@@ -899,6 +1069,85 @@ fn signed_operation(
         carrier_kind: DeviceOperationKindV1::DOMAIN_OPERATION,
         schema_version: 1,
         payload: BoundedBytes::new(vec![1]).unwrap(),
+    };
+    device
+        .sign_operation(SignedOpUnsignedV1 {
+            version: WireVersionV1::new(),
+            operation_id: derive_operation_id(&id_body).unwrap(),
+            id_body,
+        })
+        .unwrap()
+}
+
+fn opaque_operation(
+    device: &DeviceKeyBundle,
+    descriptor: &AccountDocumentDescriptor,
+    manifest_id: ManifestId,
+    source_seq: u64,
+    previous_operation_id: Option<OperationId>,
+) -> SignedOpV1 {
+    let id_body = OperationIdBodyV1 {
+        version: WireVersionV1::new(),
+        account_id: descriptor.account_id,
+        scope_id: descriptor.body.scope_id,
+        document_id: descriptor.document_id,
+        author_device_id: device.device_id(),
+        author_device_generation: device.generation(),
+        author_manifest_id: manifest_id,
+        source_seq,
+        previous_operation_id,
+        created_at_ms: source_seq,
+        carrier_kind: DeviceOperationKindV1::DOMAIN_OPERATION,
+        schema_version: 1,
+        payload: BoundedBytes::new(vec![1]).unwrap(),
+    };
+    device
+        .sign_operation(SignedOpUnsignedV1 {
+            version: WireVersionV1::new(),
+            operation_id: derive_operation_id(&id_body).unwrap(),
+            id_body,
+        })
+        .unwrap()
+}
+
+fn activity_operation(
+    device: &DeviceKeyBundle,
+    descriptor: &AccountDocumentDescriptor,
+    manifest_id: ManifestId,
+    source_seq: u64,
+    previous_operation_id: OperationId,
+) -> SignedOpV1 {
+    let activity = PacketActivityV1 {
+        version: WireVersionV1::new(),
+        direction: ActivityDirectionV1::SENT,
+        peer_account: AccountId::from_bytes([44; 32]),
+        delivery_id: DeliveryId::from_bytes([45; 16]),
+        packet_id: PacketId::from_bytes([46; 32]),
+        delivery_revision: 1,
+        packet_kind: PacketKindV1::GENERIC,
+        byte_count: 42,
+    };
+    let payload = AccountOperationPayloadV1 {
+        version: WireVersionV1::new(),
+        operation_kind: AccountOperationKindV1::ACTIVITY_PACKET,
+        causal_parents: OperationCausalParentsV1::new(Vec::new()).unwrap(),
+        operation_body: AccountOperationBodyV1::new(encode_canonical_body(&activity).unwrap())
+            .unwrap(),
+    };
+    let id_body = OperationIdBodyV1 {
+        version: WireVersionV1::new(),
+        account_id: descriptor.account_id,
+        scope_id: descriptor.body.scope_id,
+        document_id: descriptor.document_id,
+        author_device_id: device.device_id(),
+        author_device_generation: device.generation(),
+        author_manifest_id: manifest_id,
+        source_seq,
+        previous_operation_id: Some(previous_operation_id),
+        created_at_ms: 1_782_864_000_000 + source_seq,
+        carrier_kind: DeviceOperationKindV1::DOMAIN_OPERATION,
+        schema_version: 1,
+        payload: BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap(),
     };
     device
         .sign_operation(SignedOpUnsignedV1 {

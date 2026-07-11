@@ -36,6 +36,7 @@ pub struct DocumentSyncSession<'app> {
     started_at: Instant,
     transferred_bytes: u64,
     processed_changes: u32,
+    schema_rejected_messages: u32,
     terminal: bool,
 }
 
@@ -86,6 +87,7 @@ impl<'app> DocumentSyncSession<'app> {
             started_at: Instant::now(),
             transferred_bytes: 0,
             processed_changes: 0,
+            schema_rejected_messages: 0,
             terminal: false,
         })
     }
@@ -95,6 +97,7 @@ impl<'app> DocumentSyncSession<'app> {
         DocumentSyncProgress {
             transferred_bytes: self.transferred_bytes,
             processed_changes: self.processed_changes,
+            schema_rejected_messages: self.schema_rejected_messages,
         }
     }
 
@@ -175,13 +178,15 @@ impl<'app> DocumentSyncSession<'app> {
         self.ensure_peer_revision(stored_state.as_ref())?;
         let mut candidate = persisted.document_mut().fork_candidate();
         let mut candidate_state = self.peer_state.clone();
-        let applied_changes = match candidate.receive_sync_message(&mut candidate_state, message) {
-            Ok(applied_changes) => applied_changes,
+        let received = match candidate.receive_sync_message(&mut candidate_state, message) {
+            Ok(received) => received,
             Err(error) => {
+                self.schema_rejected_messages = self.schema_rejected_messages.saturating_add(1);
                 self.charge_incoming_changes(wire_changes.max(error.processed_changes))?;
                 return Err(DocumentSyncSessionError::Document(*error.error));
             }
         };
+        let applied_changes = received.processed_changes;
         self.charge_incoming_changes(wire_changes.max(applied_changes))?;
         candidate_state.their_capabilities = Some(vec![Capability::MessageV1]);
         let state_bytes = encode_state_checked(&candidate_state)?;
@@ -213,6 +218,7 @@ impl<'app> DocumentSyncSession<'app> {
                 .revision()
                 .expect("successful peer commit installs a revision"),
             heads,
+            metrics: received.metrics,
         })
     }
 
@@ -397,6 +403,7 @@ fn validate_hashes(hashes: &[ChangeHash], limit: usize) -> Result<(), DocumentSy
 pub struct DocumentSyncProgress {
     pub transferred_bytes: u64,
     pub processed_changes: u32,
+    pub schema_rejected_messages: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -404,6 +411,7 @@ pub struct DocumentSyncReceive {
     pub applied_changes: u32,
     pub document_revision: u64,
     pub heads: Vec<[u8; 32]>,
+    pub metrics: super::DocumentMetrics,
 }
 
 #[derive(Debug, thiserror::Error)]

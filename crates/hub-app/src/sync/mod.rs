@@ -12,7 +12,7 @@ pub use authorization::{AuthorizedPeerContext, AuthorizedPeerError, NegotiatedSy
 pub use catch_up::{AuthorizedDocumentSyncOffer, DocumentCatchUpError, DocumentCatchUpPlan};
 pub use document::{
     AccountDocumentDescriptor, AppendOutcome, DocumentActor, DocumentError, DocumentLimits,
-    ExtractedDocument, RejectedDocumentOperation, RejectedDocumentOperationReason,
+    DocumentMetrics, ExtractedDocument, RejectedDocumentOperation, RejectedDocumentOperationReason,
     SignedOpDocument,
 };
 pub use publication::{
