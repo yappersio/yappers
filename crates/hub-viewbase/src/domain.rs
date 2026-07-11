@@ -27,12 +27,7 @@ impl DocumentCatalog {
         account_id: AccountId,
         descriptors: &[DocumentIdBodyV1],
     ) -> Result<Self, DocumentCatalogError> {
-        if descriptors.len() > MAX_DOCUMENT_DESCRIPTORS {
-            return Err(DocumentCatalogError::QuotaExceeded {
-                actual: descriptors.len(),
-                limit: MAX_DOCUMENT_DESCRIPTORS,
-            });
-        }
+        enforce_descriptor_limit(descriptors.len())?;
         let expected_scope = derive_scope_id(&ScopeIdBodyV1::account(account_id))
             .map_err(|_| DocumentCatalogError::Encoding)?;
         let mut catalog = BTreeMap::new();
@@ -63,6 +58,16 @@ impl DocumentCatalog {
     pub fn descriptor(&self, document_id: DocumentId) -> Option<&DocumentIdBodyV1> {
         self.descriptors.get(&document_id)
     }
+}
+
+fn enforce_descriptor_limit(actual: usize) -> Result<(), DocumentCatalogError> {
+    if actual > MAX_DOCUMENT_DESCRIPTORS {
+        return Err(DocumentCatalogError::QuotaExceeded {
+            actual,
+            limit: MAX_DOCUMENT_DESCRIPTORS,
+        });
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -328,6 +333,18 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn document_descriptor_limit_accepts_boundary_and_rejects_plus_one() {
+        assert_eq!(enforce_descriptor_limit(MAX_DOCUMENT_DESCRIPTORS), Ok(()));
+        assert_eq!(
+            enforce_descriptor_limit(MAX_DOCUMENT_DESCRIPTORS + 1),
+            Err(DocumentCatalogError::QuotaExceeded {
+                actual: MAX_DOCUMENT_DESCRIPTORS + 1,
+                limit: MAX_DOCUMENT_DESCRIPTORS,
+            })
+        );
+    }
 
     fn account() -> AccountId {
         AccountId::from_bytes([1; 32])

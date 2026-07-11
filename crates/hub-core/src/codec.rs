@@ -49,7 +49,7 @@ pub fn encode_canonical_body<T: CanonicalBodyV1>(value: &T) -> Result<Vec<u8>, C
         })?;
     let encoded_len =
         postcard::experimental::serialized_size(value).map_err(CanonicalWireError::Encode)?;
-    validate_body_len::<T>(encoded_len)?;
+    validate_canonical_body_len::<T>(encoded_len)?;
 
     let mut encoded = vec![0_u8; encoded_len];
     let written = postcard::to_slice(value, &mut encoded)
@@ -65,7 +65,7 @@ pub fn encode_canonical_body<T: CanonicalBodyV1>(value: &T) -> Result<Vec<u8>, C
 }
 
 pub fn decode_canonical_body<T: CanonicalBodyV1>(bytes: &[u8]) -> Result<T, CanonicalWireError> {
-    validate_body_len::<T>(bytes.len())?;
+    validate_canonical_body_len::<T>(bytes.len())?;
 
     let (value, remainder) =
         postcard::take_from_bytes::<T>(bytes).map_err(CanonicalWireError::Decode)?;
@@ -106,7 +106,9 @@ pub fn decode_v1_frame<T: WireBodyV1>(bytes: &[u8]) -> Result<T, CanonicalWireEr
     decode_canonical_body(frame.body)
 }
 
-fn validate_body_len<T: CanonicalBodyV1>(actual: usize) -> Result<(), CanonicalWireError> {
+fn validate_canonical_body_len<T: CanonicalBodyV1>(
+    actual: usize,
+) -> Result<(), CanonicalWireError> {
     if actual > T::MAX_BODY_BYTES {
         return Err(CanonicalWireError::BodyTooLarge {
             body_name: T::BODY_NAME,
@@ -174,7 +176,12 @@ mod tests {
     use serde::{Deserialize, Serialize};
 
     use super::*;
-    use crate::{bounded::BoundedBytes, limits::RECEIPT_BODY_BYTES, message::MessageType};
+    use crate::{
+        bounded::BoundedBytes,
+        limits::{ACCOUNT_VIEW_SNAPSHOT_BYTES, RECEIPT_BODY_BYTES},
+        message::MessageType,
+        view::AccountViewSnapshotV1,
+    };
 
     #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
     struct TestReceiptBody {
@@ -293,6 +300,25 @@ mod tests {
                 actual,
                 max: RECEIPT_BODY_BYTES,
             }) if actual == RECEIPT_BODY_BYTES + 1
+        ));
+    }
+
+    #[test]
+    fn account_view_snapshot_limit_accepts_boundary_and_rejects_plus_one() {
+        assert!(
+            validate_canonical_body_len::<AccountViewSnapshotV1>(ACCOUNT_VIEW_SNAPSHOT_BYTES)
+                .is_ok()
+        );
+        assert!(matches!(
+            validate_canonical_body_len::<AccountViewSnapshotV1>(
+                ACCOUNT_VIEW_SNAPSHOT_BYTES + 1
+            ),
+            Err(CanonicalWireError::BodyTooLarge {
+                body_name: "account-view-snapshot-v1",
+                actual,
+                max,
+            }) if actual == ACCOUNT_VIEW_SNAPSHOT_BYTES + 1
+                && max == ACCOUNT_VIEW_SNAPSHOT_BYTES
         ));
     }
 }

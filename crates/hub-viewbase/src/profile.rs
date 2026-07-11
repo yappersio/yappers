@@ -158,12 +158,7 @@ fn reduce_profile_iter<'a>(
     operations: impl IntoIterator<Item = &'a DecodedDomainOperation>,
     operation_count: usize,
 ) -> Result<ProfileReduction, ProfileReduceError> {
-    if operation_count > MAX_PROFILE_INPUT_OPERATIONS {
-        return Err(ProfileReduceError::InputTooLarge {
-            actual: operation_count,
-            limit: MAX_PROFILE_INPUT_OPERATIONS,
-        });
-    }
+    enforce_profile_input_limit(operation_count)?;
 
     let (indexed, profile_ids) = index_operations(operations);
     let (nodes, children, mut indegrees) = build_graph(account_id, &indexed)?;
@@ -328,12 +323,7 @@ fn build_graph(
         let mut parents = Vec::new();
         let mut issue = None;
         for parent in profile_relevant_edges(operation, account_id, indexed) {
-            edge_count += 1;
-            if edge_count > MAX_PROFILE_GRAPH_EDGES {
-                return Err(ProfileReduceError::GraphWorkExceeded {
-                    limit: MAX_PROFILE_GRAPH_EDGES,
-                });
-            }
+            consume_profile_graph_edge(&mut edge_count)?;
             match indexed.get(&parent) {
                 None => merge_issue(
                     &mut issue,
@@ -525,12 +515,7 @@ fn is_profile_ancestor(
     let mut pending = vec![descendant];
     let mut visited = BTreeSet::new();
     while let Some(operation_id) = pending.pop() {
-        *traversal_steps += 1;
-        if *traversal_steps > MAX_PROFILE_TRAVERSAL_STEPS {
-            return Err(ProfileReduceError::TraversalWorkExceeded {
-                limit: MAX_PROFILE_TRAVERSAL_STEPS,
-            });
-        }
+        consume_profile_traversal_step(traversal_steps)?;
         if !visited.insert(operation_id) {
             continue;
         }
@@ -545,6 +530,36 @@ fn is_profile_ancestor(
         }
     }
     Ok(false)
+}
+
+fn enforce_profile_input_limit(actual: usize) -> Result<(), ProfileReduceError> {
+    if actual > MAX_PROFILE_INPUT_OPERATIONS {
+        return Err(ProfileReduceError::InputTooLarge {
+            actual,
+            limit: MAX_PROFILE_INPUT_OPERATIONS,
+        });
+    }
+    Ok(())
+}
+
+fn consume_profile_graph_edge(edge_count: &mut usize) -> Result<(), ProfileReduceError> {
+    *edge_count = edge_count.saturating_add(1);
+    if *edge_count > MAX_PROFILE_GRAPH_EDGES {
+        return Err(ProfileReduceError::GraphWorkExceeded {
+            limit: MAX_PROFILE_GRAPH_EDGES,
+        });
+    }
+    Ok(())
+}
+
+fn consume_profile_traversal_step(traversal_steps: &mut usize) -> Result<(), ProfileReduceError> {
+    *traversal_steps = traversal_steps.saturating_add(1);
+    if *traversal_steps > MAX_PROFILE_TRAVERSAL_STEPS {
+        return Err(ProfileReduceError::TraversalWorkExceeded {
+            limit: MAX_PROFILE_TRAVERSAL_STEPS,
+        });
+    }
+    Ok(())
 }
 
 enum ProfileFailure {
@@ -687,4 +702,57 @@ fn select_profile(
         status: profile.status.clone(),
         small_avatar: profile.small_avatar.clone(),
     })
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+
+    #[test]
+    fn profile_input_limit_accepts_boundary_and_rejects_plus_one() {
+        assert_eq!(
+            enforce_profile_input_limit(MAX_PROFILE_INPUT_OPERATIONS),
+            Ok(())
+        );
+        assert_eq!(
+            enforce_profile_input_limit(MAX_PROFILE_INPUT_OPERATIONS + 1),
+            Err(ProfileReduceError::InputTooLarge {
+                actual: MAX_PROFILE_INPUT_OPERATIONS + 1,
+                limit: MAX_PROFILE_INPUT_OPERATIONS,
+            })
+        );
+    }
+
+    #[test]
+    fn profile_graph_limit_accepts_boundary_and_rejects_plus_one() {
+        let mut boundary_minus_one = MAX_PROFILE_GRAPH_EDGES - 1;
+        assert_eq!(consume_profile_graph_edge(&mut boundary_minus_one), Ok(()));
+        assert_eq!(boundary_minus_one, MAX_PROFILE_GRAPH_EDGES);
+
+        let mut boundary = MAX_PROFILE_GRAPH_EDGES;
+        assert_eq!(
+            consume_profile_graph_edge(&mut boundary),
+            Err(ProfileReduceError::GraphWorkExceeded {
+                limit: MAX_PROFILE_GRAPH_EDGES,
+            })
+        );
+    }
+
+    #[test]
+    fn profile_traversal_limit_accepts_boundary_and_rejects_plus_one() {
+        let mut boundary_minus_one = MAX_PROFILE_TRAVERSAL_STEPS - 1;
+        assert_eq!(
+            consume_profile_traversal_step(&mut boundary_minus_one),
+            Ok(())
+        );
+        assert_eq!(boundary_minus_one, MAX_PROFILE_TRAVERSAL_STEPS);
+
+        let mut boundary = MAX_PROFILE_TRAVERSAL_STEPS;
+        assert_eq!(
+            consume_profile_traversal_step(&mut boundary),
+            Err(ProfileReduceError::TraversalWorkExceeded {
+                limit: MAX_PROFILE_TRAVERSAL_STEPS,
+            })
+        );
+    }
 }
