@@ -13,10 +13,13 @@ pub mod relationship_direction;
 pub mod relationship_lane;
 pub mod relationship_pair;
 pub mod relationship_private;
+pub mod relationship_projection;
 pub mod source;
 
 #[cfg(test)]
 mod relationship_private_tests;
+#[cfg(test)]
+mod relationship_projection_tests;
 
 pub use activity::{
     ActivityProjection, ActivityRejectionReason, MAX_ACTIVITY_PER_DEVICE, MAX_ACTIVITY_VIEWS,
@@ -83,6 +86,12 @@ pub use relationship_private::{
     PrivateRelationshipPolicyReduceError, PrivateRelationshipPolicyReduction,
     PrivateRelationshipPolicyRejectionReason, RejectedPrivateRelationshipPolicy,
     reduce_private_relationship_policies,
+};
+pub use relationship_projection::{
+    DeniedRelationshipDirection, DeniedRelationshipLane,
+    MAX_RELATIONSHIP_CONTACT_PROJECTION_TRAVERSAL_STEPS, RelationshipContactProjection,
+    RelationshipContactProjectionError, RelationshipContactProjectionInput,
+    project_relationship_contact,
 };
 pub use source::{
     AcceptedSourceOperation, BufferedSourceOperation, MAX_SOURCE_CANONICAL_BYTES,

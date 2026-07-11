@@ -2,12 +2,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
     codec::decode_canonical_body,
-    ids::{AccountId, FriendRequestId, RelationshipEventId},
+    ids::{AccountId, DeviceId, FriendRequestId, RelationshipEventId},
     relationship::{
         RelationshipContactAcceptedV1, RelationshipContactRemovedV1,
         RelationshipContactRequestedV1, RelationshipRequestWithdrawnV1,
     },
-    view::{ContactViewV2, TrustedRelationshipLaneHeadV1},
+    view::{ContactViewV2, RelationshipEventProvenanceV2, TrustedRelationshipLaneHeadV1},
     wire::{ContactStateV2, RelationshipEventKindV1, WireVersionV2},
 };
 
@@ -37,9 +37,14 @@ pub enum PublicRelationshipEventKind {
 pub struct AcceptedPairRelationshipEvent {
     pub event_id: RelationshipEventId,
     pub event_account: AccountId,
+    pub peer_account: AccountId,
+    pub author_device_id: DeviceId,
+    pub author_device_generation: u32,
     pub kind: PublicRelationshipEventKind,
     pub request_id: FriendRequestId,
     pub referenced_event_id: Option<RelationshipEventId>,
+    pub causal_parents: Vec<RelationshipEventId>,
+    pub provenance: RelationshipEventProvenanceV2,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -307,9 +312,29 @@ pub fn reduce_relationship_pair(
                 .unsigned
                 .id_body
                 .account_id,
+            peer_account: events[event_id]
+                .accepted
+                .event()
+                .unsigned
+                .id_body
+                .peer_account,
+            author_device_id: events[event_id]
+                .accepted
+                .event()
+                .unsigned
+                .id_body
+                .author_device_id,
+            author_device_generation: events[event_id]
+                .accepted
+                .event()
+                .unsigned
+                .id_body
+                .author_device_generation,
             kind: events[event_id].body.kind(),
             request_id: events[event_id].body.request_id(),
             referenced_event_id: events[event_id].body.selected_reference(),
+            causal_parents: events[event_id].edges.clone(),
+            provenance: events[event_id].accepted.provenance().clone(),
         })
         .collect();
     let buffered = statuses

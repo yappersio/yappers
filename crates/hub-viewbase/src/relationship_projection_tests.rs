@@ -1,0 +1,675 @@
+use hub_core::{
+    bounded::{BoundedBytes, BoundedVec},
+    codec::{encode_canonical_body, encode_canonical_body_v2},
+    governance::{
+        DomainOperationPayloadV1, OperationIdBodyV1, SignedOpUnsignedV1, SignedOpV1,
+        derive_operation_id,
+    },
+    ids::{
+        AccountId, DeviceId, DocumentId, FriendRequestId, ManifestId, OperationId,
+        RelationshipEventId, ScopeId,
+    },
+    relationship::{
+        RelationshipCausalParentsV1, RelationshipContactAcceptedV1, RelationshipContactRequestedV1,
+        RelationshipEventIdBodyV1, RelationshipEventUnsignedV1, SignedRelationshipEventV1,
+        derive_relationship_event_id,
+    },
+    relationship_policy::{
+        ContactBlockedV2, ContactUnblockedV2, PrivateOperationParentsV2,
+        PrivateRelationshipParentsV2, PrivateRelationshipPolicyBodyV2,
+        PrivateRelationshipPolicyPayloadV2, RelationshipLaneOverflowWitnessHashV1,
+        RelationshipLaneOverflowedV2, RelationshipSelectorOverflowWitnessHashV1,
+        RelationshipSelectorOverflowedV2, RequestExpiredV2, RequestIgnoredV2,
+    },
+    view::RelationshipEventProvenanceV2,
+    wire::{
+        ContactStateV2, DeviceOperationKindV1, Ed25519SignatureV1, PrivateRelationshipPolicyKindV2,
+        RelationshipEventKindV1, WireVersionV1, WireVersionV2,
+    },
+};
+
+use crate::{
+    relationship_direction::{AcceptedRelationshipEventV2, RelationshipDirectionReduction},
+    relationship_pair::{
+        RelationshipPairInput, RelationshipPairReduction, reduce_relationship_pair,
+    },
+    relationship_private::{
+        PrivateRelationshipPolicyInput, PrivateRelationshipPolicyReduction,
+        reduce_private_relationship_policies,
+    },
+    relationship_projection::{
+        DeniedRelationshipLane, RelationshipContactProjection, RelationshipContactProjectionInput,
+        project_relationship_contact,
+    },
+    source::AcceptedSourceOperation,
+};
+
+#[test]
+fn active_block_overrides_friendship_and_exact_unblock_restores_it() {
+    let local = account(1);
+    let peer = account(2);
+    let request = requested(peer, local, 1);
+    let acceptance = accepted(local, peer, &request, 2);
+    let pair = pair(local, peer, vec![acceptance], vec![request]);
+    let block = block(local, peer, 3, vec![]);
+
+    let blocked = project(&pair, policies(local, peer, &[&block], &pair));
+    let blocked_contact = blocked.contact().unwrap();
+    assert_eq!(blocked_contact.state, ContactStateV2::BLOCKED);
+    assert_eq!(
+        blocked_contact.private_policy_operation_id,
+        Some(operation_id(&block))
+    );
+
+    let unblock = unblock(local, peer, 4, operation_id(&block));
+    let restored = project(&pair, policies(local, peer, &[&unblock, &block], &pair));
+    assert_eq!(restored.contact().unwrap().state, ContactStateV2::ACCEPTED);
+}
+
+#[test]
+fn unblocking_one_of_two_concurrent_blocks_leaves_other_active() {
+    let local = account(1);
+    let peer = account(2);
+    let pair = pair(local, peer, vec![], vec![]);
+    let first = block(local, peer, 1, vec![]);
+    let second = block(local, peer, 2, vec![]);
+    let unblock_first = unblock(local, peer, 3, operation_id(&first));
+
+    let result = project(
+        &pair,
+        policies(local, peer, &[&unblock_first, &second, &first], &pair),
+    );
+
+    let contact = result.contact().unwrap();
+    assert_eq!(contact.state, ContactStateV2::BLOCKED);
+    assert_eq!(
+        contact.private_policy_operation_id,
+        Some(operation_id(&second))
+    );
+}
+
+#[test]
+fn descendant_block_through_non_policy_source_op_does_not_revive_ancestor() {
+    let local = account(1);
+    let peer = account(2);
+    let request = requested(peer, local, 1);
+    let acceptance = accepted(local, peer, &request, 2);
+    let pair = pair(local, peer, vec![acceptance], vec![request]);
+    let first = policy_on_source(
+        local,
+        10,
+        1,
+        None,
+        10,
+        PrivateRelationshipPolicyKindV2::BLOCK,
+        encode_canonical_body_v2(&ContactBlockedV2 {
+            version: WireVersionV2::new(),
+            peer_account: peer,
+            request_id: None,
+        })
+        .unwrap(),
+        vec![],
+        vec![],
+    );
+    let middle =
+        source_operation_on_source(local, 10, 2, Some(operation_id(&first)), 11, vec![0xff]);
+    let second = policy_on_source(
+        local,
+        10,
+        3,
+        Some(operation_id(&middle)),
+        12,
+        PrivateRelationshipPolicyKindV2::BLOCK,
+        encode_canonical_body_v2(&ContactBlockedV2 {
+            version: WireVersionV2::new(),
+            peer_account: peer,
+            request_id: None,
+        })
+        .unwrap(),
+        vec![],
+        vec![],
+    );
+    let unblock_second = unblock(local, peer, 20, operation_id(&second));
+
+    let result = project(
+        &pair,
+        policies(
+            local,
+            peer,
+            &[&unblock_second, &middle, &second, &first],
+            &pair,
+        ),
+    );
+
+    assert_eq!(result.contact().unwrap().state, ContactStateV2::ACCEPTED);
+}
+
+#[test]
+fn ignore_projects_ignored_but_concurrent_public_accept_wins() {
+    let local = account(1);
+    let peer = account(2);
+    let request = requested(peer, local, 1);
+    let request_event_id = event_id(&request);
+    let pending_pair = pair(local, peer, vec![], vec![request.clone()]);
+    let ignore = ignore(local, peer, &request, 2);
+
+    let ignored = project(
+        &pending_pair,
+        policies(local, peer, &[&ignore], &pending_pair),
+    );
+    let ignored_contact = ignored.contact().unwrap();
+    assert_eq!(ignored_contact.state, ContactStateV2::IGNORED);
+    assert_eq!(
+        ignored_contact.requested.as_ref().unwrap().event_id,
+        request_event_id
+    );
+    assert_eq!(
+        ignored_contact.private_policy_operation_id,
+        Some(operation_id(&ignore))
+    );
+
+    let acceptance = accepted(local, peer, &request, 3);
+    let accepted_pair = pair(local, peer, vec![acceptance.clone()], vec![request]);
+    let accepted = project(
+        &accepted_pair,
+        policies(local, peer, &[&ignore], &accepted_pair),
+    );
+    let accepted_contact = accepted.contact().unwrap();
+    assert_eq!(accepted_contact.state, ContactStateV2::ACCEPTED);
+    assert_eq!(
+        accepted_contact.accepted.as_ref().unwrap().event_id,
+        event_id(&acceptance)
+    );
+}
+
+#[test]
+fn expire_closes_pending_request() {
+    let local = account(1);
+    let peer = account(2);
+    let request = requested(peer, local, 1);
+    let pair = pair(local, peer, vec![], vec![request.clone()]);
+    let expire = expire(local, peer, &request, 2);
+
+    let result = project(&pair, policies(local, peer, &[&expire], &pair));
+
+    assert!(result.contact().is_none());
+}
+
+#[test]
+fn lane_overflow_removes_only_exact_lane_evidence_without_blocking() {
+    let local = account(1);
+    let peer = account(2);
+    let denied_request = requested(peer, local, 1);
+    let reverse_request = requested(local, peer, 2);
+    let reverse_acceptance = accepted(peer, local, &reverse_request, 3);
+    let pair = pair(
+        local,
+        peer,
+        vec![reverse_request.clone()],
+        vec![denied_request, reverse_acceptance.clone()],
+    );
+    let overflow = lane_overflow(local, peer, local, DeviceId::from_bytes([1; 32]), 4);
+
+    let result = project(&pair, policies(local, peer, &[&overflow], &pair));
+
+    assert_eq!(
+        result.denied_lanes(),
+        &[DeniedRelationshipLane {
+            event_account: peer,
+            peer_account: local,
+            device_id: DeviceId::from_bytes([1; 32]),
+            device_generation: 1,
+        }]
+    );
+    let contact = result.contact().unwrap();
+    assert_eq!(contact.state, ContactStateV2::ACCEPTED);
+    assert_eq!(
+        contact.requested.as_ref().unwrap().event_id,
+        event_id(&reverse_request)
+    );
+    assert_eq!(
+        contact.accepted.as_ref().unwrap().event_id,
+        event_id(&reverse_acceptance)
+    );
+    assert_ne!(contact.state, ContactStateV2::BLOCKED);
+}
+
+#[test]
+fn selector_overflow_removes_only_exact_direction() {
+    let local = account(1);
+    let peer = account(2);
+    let denied_request = requested(peer, local, 1);
+    let surviving_request = requested(local, peer, 2);
+    let pair = pair(
+        local,
+        peer,
+        vec![surviving_request.clone()],
+        vec![denied_request],
+    );
+    let overflow = selector_overflow(local, peer, local, 3);
+
+    let result = project(&pair, policies(local, peer, &[&overflow], &pair));
+
+    let contact = result.contact().unwrap();
+    assert_eq!(contact.state, ContactStateV2::PENDING);
+    assert_eq!(
+        contact.requested.as_ref().unwrap().event_id,
+        event_id(&surviving_request)
+    );
+    assert_eq!(result.denied_directions().len(), 1);
+    assert_eq!(result.denied_directions()[0].event_account, peer);
+    assert_eq!(result.denied_directions()[0].peer_account, local);
+}
+
+#[test]
+fn projection_input_permutations_converge() {
+    let local = account(1);
+    let peer = account(2);
+    let request = requested(peer, local, 1);
+    let acceptance = accepted(local, peer, &request, 2);
+    let block = block(local, peer, 3, vec![]);
+    let unblock = unblock(local, peer, 4, operation_id(&block));
+    let ignore = ignore(local, peer, &request, 5);
+
+    let first_pair = pair(local, peer, vec![acceptance.clone()], vec![request.clone()]);
+    let first = project(
+        &first_pair,
+        policies(local, peer, &[&block, &ignore, &unblock], &first_pair),
+    );
+    let second_pair = pair(
+        local,
+        peer,
+        vec![acceptance.clone(), acceptance],
+        vec![request.clone(), request],
+    );
+    let second = project(
+        &second_pair,
+        policies(local, peer, &[&unblock, &ignore, &block], &second_pair),
+    );
+
+    assert_eq!(first, second);
+    assert_eq!(first.contact().unwrap().state, ContactStateV2::ACCEPTED);
+}
+
+fn project(
+    public_pair: &RelationshipPairReduction,
+    private_policies: PrivateRelationshipPolicyReduction,
+) -> RelationshipContactProjection {
+    project_relationship_contact(RelationshipContactProjectionInput {
+        public_pair,
+        private_policies: &private_policies,
+    })
+    .unwrap()
+}
+
+fn policies(
+    local: AccountId,
+    peer: AccountId,
+    operations: &[&AcceptedSourceOperation],
+    public_pair: &RelationshipPairReduction,
+) -> PrivateRelationshipPolicyReduction {
+    reduce_private_relationship_policies(PrivateRelationshipPolicyInput {
+        local_account: local,
+        peer_account: peer,
+        source_operations: operations,
+        public_pair,
+    })
+    .unwrap()
+}
+
+fn block(
+    local: AccountId,
+    peer: AccountId,
+    marker: u8,
+    operation_parents: Vec<OperationId>,
+) -> AcceptedSourceOperation {
+    policy(
+        local,
+        marker,
+        PrivateRelationshipPolicyKindV2::BLOCK,
+        encode_canonical_body_v2(&ContactBlockedV2 {
+            version: WireVersionV2::new(),
+            peer_account: peer,
+            request_id: None,
+        })
+        .unwrap(),
+        operation_parents,
+        vec![],
+    )
+}
+
+fn unblock(
+    local: AccountId,
+    peer: AccountId,
+    marker: u8,
+    blocked_operation_id: OperationId,
+) -> AcceptedSourceOperation {
+    policy(
+        local,
+        marker,
+        PrivateRelationshipPolicyKindV2::UNBLOCK,
+        encode_canonical_body_v2(&ContactUnblockedV2 {
+            version: WireVersionV2::new(),
+            peer_account: peer,
+            blocked_operation_id,
+        })
+        .unwrap(),
+        vec![blocked_operation_id],
+        vec![],
+    )
+}
+
+fn ignore(
+    local: AccountId,
+    peer: AccountId,
+    request: &SignedRelationshipEventV1,
+    marker: u8,
+) -> AcceptedSourceOperation {
+    policy(
+        local,
+        marker,
+        PrivateRelationshipPolicyKindV2::IGNORE,
+        encode_canonical_body_v2(&RequestIgnoredV2 {
+            version: WireVersionV2::new(),
+            request_id: request_id(request),
+            peer_account: peer,
+            requested_event_id: event_id(request),
+        })
+        .unwrap(),
+        vec![],
+        vec![event_id(request)],
+    )
+}
+
+fn expire(
+    local: AccountId,
+    peer: AccountId,
+    request: &SignedRelationshipEventV1,
+    marker: u8,
+) -> AcceptedSourceOperation {
+    policy(
+        local,
+        marker,
+        PrivateRelationshipPolicyKindV2::EXPIRE,
+        encode_canonical_body_v2(&RequestExpiredV2 {
+            version: WireVersionV2::new(),
+            request_id: request_id(request),
+            peer_account: peer,
+            requested_event_id: event_id(request),
+            ignored_operation_id: None,
+        })
+        .unwrap(),
+        vec![],
+        vec![event_id(request)],
+    )
+}
+
+fn lane_overflow(
+    local: AccountId,
+    event_account: AccountId,
+    event_peer: AccountId,
+    device_id: DeviceId,
+    marker: u8,
+) -> AcceptedSourceOperation {
+    policy(
+        local,
+        marker,
+        PrivateRelationshipPolicyKindV2::LANE_OVERFLOW,
+        encode_canonical_body_v2(&RelationshipLaneOverflowedV2 {
+            version: WireVersionV2::new(),
+            event_account,
+            peer_account: event_peer,
+            device_id,
+            device_generation: 1,
+            witness_hash: RelationshipLaneOverflowWitnessHashV1::from_bytes([marker; 32]),
+        })
+        .unwrap(),
+        vec![],
+        vec![],
+    )
+}
+
+fn selector_overflow(
+    local: AccountId,
+    event_account: AccountId,
+    event_peer: AccountId,
+    marker: u8,
+) -> AcceptedSourceOperation {
+    policy(
+        local,
+        marker,
+        PrivateRelationshipPolicyKindV2::SELECTOR_OVERFLOW,
+        encode_canonical_body_v2(&RelationshipSelectorOverflowedV2 {
+            version: WireVersionV2::new(),
+            event_account,
+            peer_account: event_peer,
+            witness_hash: RelationshipSelectorOverflowWitnessHashV1::from_bytes([marker; 32]),
+        })
+        .unwrap(),
+        vec![],
+        vec![],
+    )
+}
+
+fn policy(
+    local: AccountId,
+    marker: u8,
+    policy_kind: PrivateRelationshipPolicyKindV2,
+    body: Vec<u8>,
+    operation_parents: Vec<OperationId>,
+    relationship_parents: Vec<RelationshipEventId>,
+) -> AcceptedSourceOperation {
+    policy_on_source(
+        local,
+        marker,
+        1,
+        None,
+        marker,
+        policy_kind,
+        body,
+        operation_parents,
+        relationship_parents,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn policy_on_source(
+    local: AccountId,
+    device_marker: u8,
+    source_seq: u64,
+    previous_operation_id: Option<OperationId>,
+    marker: u8,
+    policy_kind: PrivateRelationshipPolicyKindV2,
+    body: Vec<u8>,
+    mut operation_parents: Vec<OperationId>,
+    mut relationship_parents: Vec<RelationshipEventId>,
+) -> AcceptedSourceOperation {
+    operation_parents.sort_unstable();
+    relationship_parents.sort_unstable();
+    let payload = PrivateRelationshipPolicyPayloadV2 {
+        version: WireVersionV2::new(),
+        policy_kind,
+        operation_parents: PrivateOperationParentsV2::new(operation_parents).unwrap(),
+        relationship_parents: PrivateRelationshipParentsV2::new(relationship_parents).unwrap(),
+        body: PrivateRelationshipPolicyBodyV2::new(body).unwrap(),
+    };
+    source_operation_on_source(
+        local,
+        device_marker,
+        source_seq,
+        previous_operation_id,
+        marker,
+        encode_canonical_body_v2(&payload).unwrap(),
+    )
+}
+
+fn source_operation_on_source(
+    account_id: AccountId,
+    device_marker: u8,
+    source_seq: u64,
+    previous_operation_id: Option<OperationId>,
+    marker: u8,
+    payload: Vec<u8>,
+) -> AcceptedSourceOperation {
+    let id_body = OperationIdBodyV1 {
+        version: WireVersionV1::new(),
+        account_id,
+        scope_id: ScopeId::from_bytes([10; 32]),
+        document_id: DocumentId::from_bytes([11; 32]),
+        author_device_id: DeviceId::from_bytes([device_marker; 32]),
+        author_device_generation: 1,
+        author_manifest_id: ManifestId::from_bytes([13; 32]),
+        source_seq,
+        previous_operation_id,
+        created_at_ms: u64::from(marker),
+        carrier_kind: DeviceOperationKindV1::DOMAIN_OPERATION,
+        schema_version: 2,
+        payload: DomainOperationPayloadV1::new(payload).unwrap(),
+    };
+    let operation_id = derive_operation_id(&id_body).unwrap();
+    AcceptedSourceOperation::new(SignedOpV1 {
+        version: WireVersionV1::new(),
+        unsigned: SignedOpUnsignedV1 {
+            version: WireVersionV1::new(),
+            operation_id,
+            id_body,
+        },
+        device_signature: Ed25519SignatureV1::from_bytes([marker; 64]),
+    })
+}
+
+fn operation_id(operation: &AcceptedSourceOperation) -> OperationId {
+    operation.operation().unsigned.operation_id
+}
+
+fn pair(
+    local: AccountId,
+    peer: AccountId,
+    local_events: Vec<SignedRelationshipEventV1>,
+    peer_events: Vec<SignedRelationshipEventV1>,
+) -> RelationshipPairReduction {
+    let local_direction = direction(local, peer, local_events);
+    let peer_direction = direction(peer, local, peer_events);
+    reduce_relationship_pair(RelationshipPairInput {
+        local_account: local,
+        peer_account: peer,
+        local_direction: &local_direction,
+        peer_direction: &peer_direction,
+    })
+    .unwrap()
+}
+
+fn direction(
+    event_account: AccountId,
+    peer_account: AccountId,
+    events: Vec<SignedRelationshipEventV1>,
+) -> RelationshipDirectionReduction {
+    let accepted = events
+        .into_iter()
+        .map(|event| {
+            let provenance = RelationshipEventProvenanceV2 {
+                version: WireVersionV2::new(),
+                event_id: event.unsigned.event_id,
+                event_account,
+                author_manifest_id: event.unsigned.id_body.author_manifest_id,
+                governance_heads: BoundedVec::new(vec![]).unwrap(),
+                freeze_governance_ids: BoundedVec::new(vec![]).unwrap(),
+            };
+            AcceptedRelationshipEventV2::from_test(event, provenance)
+        })
+        .collect();
+    RelationshipDirectionReduction::from_test(event_account, peer_account, accepted)
+}
+
+fn requested(author: AccountId, peer: AccountId, marker: u8) -> SignedRelationshipEventV1 {
+    let body = RelationshipContactRequestedV1 {
+        version: WireVersionV1::new(),
+        request_id: FriendRequestId::from_bytes([marker; 16]),
+        peer_account: peer,
+    };
+    event(
+        author,
+        peer,
+        marker,
+        RelationshipEventKindV1::CONTACT_REQUESTED,
+        encode_canonical_body(&body).unwrap(),
+        vec![],
+    )
+}
+
+fn accepted(
+    author: AccountId,
+    peer: AccountId,
+    request: &SignedRelationshipEventV1,
+    marker: u8,
+) -> SignedRelationshipEventV1 {
+    let body = RelationshipContactAcceptedV1 {
+        version: WireVersionV1::new(),
+        request_id: request_id(request),
+        peer_account: peer,
+        requested_event_id: event_id(request),
+    };
+    event(
+        author,
+        peer,
+        marker,
+        RelationshipEventKindV1::CONTACT_ACCEPTED,
+        encode_canonical_body(&body).unwrap(),
+        vec![event_id(request)],
+    )
+}
+
+fn event(
+    author: AccountId,
+    peer: AccountId,
+    marker: u8,
+    kind: RelationshipEventKindV1,
+    body: Vec<u8>,
+    parents: Vec<RelationshipEventId>,
+) -> SignedRelationshipEventV1 {
+    let id_body = RelationshipEventIdBodyV1 {
+        version: WireVersionV1::new(),
+        account_id: author,
+        peer_account: peer,
+        author_device_id: DeviceId::from_bytes([marker; 32]),
+        author_device_generation: 1,
+        author_manifest_id: ManifestId::from_bytes([marker.wrapping_add(10); 32]),
+        lane_seq: 1,
+        previous_event_id: None,
+        causal_parents: RelationshipCausalParentsV1::new(parents).unwrap(),
+        created_at_ms: u64::from(marker),
+        event_kind: kind,
+        event_body: BoundedBytes::new(body).unwrap(),
+    };
+    let event_id = derive_relationship_event_id(&id_body).unwrap();
+    SignedRelationshipEventV1 {
+        version: WireVersionV1::new(),
+        unsigned: RelationshipEventUnsignedV1 {
+            version: WireVersionV1::new(),
+            event_id,
+            id_body,
+        },
+        device_signature: Ed25519SignatureV1::from_bytes([marker; 64]),
+    }
+}
+
+fn request_id(event: &SignedRelationshipEventV1) -> FriendRequestId {
+    let bytes = event.unsigned.id_body.event_body.as_slice();
+    if event.unsigned.id_body.event_kind == RelationshipEventKindV1::CONTACT_REQUESTED {
+        hub_core::codec::decode_canonical_body::<RelationshipContactRequestedV1>(bytes)
+            .unwrap()
+            .request_id
+    } else {
+        hub_core::codec::decode_canonical_body::<RelationshipContactAcceptedV1>(bytes)
+            .unwrap()
+            .request_id
+    }
+}
+
+fn event_id(event: &SignedRelationshipEventV1) -> RelationshipEventId {
+    event.unsigned.event_id
+}
+
+fn account(marker: u8) -> AccountId {
+    AccountId::from_bytes([marker; 32])
+}

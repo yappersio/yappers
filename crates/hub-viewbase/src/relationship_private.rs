@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use hub_core::{
     codec::{decode_canonical_body, decode_canonical_body_v2},
     domain::{AccountOperationPayloadV1, ContactBlockedV1},
-    ids::{AccountId, FriendRequestId, OperationId, RelationshipEventId},
+    ids::{AccountId, DeviceId, FriendRequestId, OperationId, RelationshipEventId},
     relationship_policy::{
         ContactBlockedV2, ContactUnblockedV2, PrivateRelationshipPolicyPayloadV2,
         RelationshipLaneOverflowedV2, RelationshipSelectorOverflowedV2, RequestExpiredV2,
@@ -55,6 +55,9 @@ pub struct AcceptedPrivateRelationshipPolicy {
     pub relationship_reference: Option<RelationshipEventId>,
     pub operation_reference: Option<OperationId>,
     pub overflow: Option<PrivateRelationshipOverflowPolicy>,
+    pub operation_parents: Vec<OperationId>,
+    pub relationship_parents: Vec<RelationshipEventId>,
+    pub source_policy_parent_id: Option<OperationId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -186,7 +189,13 @@ impl PolicyBody {
         }
     }
 
-    fn summary(&self, operation_id: OperationId) -> AcceptedPrivateRelationshipPolicy {
+    fn summary(
+        &self,
+        operation_id: OperationId,
+        operation_parents: &[OperationId],
+        relationship_parents: &[RelationshipEventId],
+        source_policy_parent_id: Option<OperationId>,
+    ) -> AcceptedPrivateRelationshipPolicy {
         let (kind, request_id, relationship_reference, operation_reference, overflow) = match self {
             Self::Ignore(body) => (
                 PrivateRelationshipPolicyKind::Ignore,
@@ -245,6 +254,9 @@ impl PolicyBody {
             relationship_reference,
             operation_reference,
             overflow,
+            operation_parents: operation_parents.to_vec(),
+            relationship_parents: relationship_parents.to_vec(),
+            source_policy_parent_id,
         }
     }
 }
@@ -255,6 +267,9 @@ struct Candidate {
     operation_parents: Vec<OperationId>,
     relationship_parents: Vec<RelationshipEventId>,
     body: PolicyBody,
+    source_device_id: DeviceId,
+    source_device_generation: u32,
+    source_seq: u64,
     initial_rejection: Option<PrivateRelationshipPolicyRejectionReason>,
 }
 
@@ -303,12 +318,21 @@ pub fn reduce_private_relationship_policies(
         )?;
     }
 
+    let source_policy_parents = source_policy_parents(&candidates, &statuses);
     let accepted = statuses
         .iter()
         .filter(|(operation_id, status)| {
             target_operations.contains(operation_id) && **status == Status::Accepted
         })
-        .map(|(operation_id, _)| candidates[operation_id].body.summary(*operation_id))
+        .map(|(operation_id, _)| {
+            let candidate = &candidates[operation_id];
+            candidate.body.summary(
+                *operation_id,
+                &candidate.operation_parents,
+                &candidate.relationship_parents,
+                source_policy_parents.get(operation_id).copied(),
+            )
+        })
         .collect();
     let buffered = statuses
         .iter()
@@ -352,6 +376,35 @@ pub fn reduce_private_relationship_policies(
         unscoped_rejected: collection.unscoped_rejections,
         unscoped_rejection_overflowed: collection.unscoped_rejection_overflowed,
     })
+}
+
+fn source_policy_parents(
+    candidates: &BTreeMap<OperationId, Candidate>,
+    statuses: &BTreeMap<OperationId, Status>,
+) -> BTreeMap<OperationId, OperationId> {
+    let mut ordered = statuses
+        .iter()
+        .filter(|(_, status)| **status == Status::Accepted)
+        .map(|(operation_id, _)| {
+            let candidate = &candidates[operation_id];
+            (
+                candidate.source_device_id,
+                candidate.source_device_generation,
+                candidate.source_seq,
+                *operation_id,
+            )
+        })
+        .collect::<Vec<_>>();
+    ordered.sort_unstable();
+
+    let mut last_by_source = BTreeMap::<(DeviceId, u32), OperationId>::new();
+    let mut parents = BTreeMap::new();
+    for (device_id, generation, _seq, operation_id) in ordered {
+        if let Some(parent) = last_by_source.insert((device_id, generation), operation_id) {
+            parents.insert(operation_id, parent);
+        }
+    }
+    parents
 }
 
 fn validate_input(
@@ -506,6 +559,9 @@ fn decode_candidate(
             operation_parents: payload.operation_parents.into_inner(),
             relationship_parents: payload.relationship_parents.into_inner(),
             body,
+            source_device_id: id_body.author_device_id,
+            source_device_generation: id_body.author_device_generation,
+            source_seq: id_body.source_seq,
             initial_rejection,
         }));
     }
@@ -524,6 +580,9 @@ fn decode_candidate(
                 operation_parents: Vec::new(),
                 relationship_parents: Vec::new(),
                 body: PolicyBody::LegacyBlock(body),
+                source_device_id: id_body.author_device_id,
+                source_device_generation: id_body.author_device_generation,
+                source_seq: id_body.source_seq,
                 initial_rejection: None,
             })
             .map_err(|_| PrivateRelationshipPolicyRejectionReason::InvalidPayload),
