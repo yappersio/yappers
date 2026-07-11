@@ -7,7 +7,8 @@ use hub_app::{
     HubApp,
     sync::{
         AccountDocumentDescriptor, AuthorizedDocumentSyncOffer, DocumentActor,
-        DocumentCatchUpError, DocumentLimits, DocumentRegistry, DocumentSyncSessionError,
+        DocumentCatchUpError, DocumentError, DocumentLimits, DocumentRegistry,
+        DocumentSyncSessionError,
     },
 };
 use hub_core::{
@@ -362,6 +363,111 @@ fn automerge_unsigned_op_has_no_effect() {
         trusted_restarted.account.snapshot(),
         trusted_before.account.snapshot()
     );
+}
+
+#[test]
+fn automerge_sync_limits_history_growth() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let fixture = fixture(dir_a.path(), dir_b.path());
+    let limits = DocumentLimits::bounded(16 * 1024 * 1024, 3, 32, 16 * 1024 * 1024, 32).unwrap();
+    let mut previous = None;
+    for source_seq in 1..=2 {
+        let operation = opaque_operation(
+            &fixture.device_b,
+            &fixture.descriptor,
+            fixture.manifest_id,
+            source_seq,
+            previous,
+        );
+        previous = Some(operation.unsigned.operation_id);
+        append_remote_history(&fixture, &operation);
+        sync_history_with_limits(&fixture, limits).unwrap();
+    }
+
+    let Fixture {
+        app_a,
+        app_b,
+        device_a,
+        device_b,
+        descriptor,
+        manifest_id,
+    } = fixture;
+    drop(app_a);
+    drop(app_b);
+    let fixture = Fixture {
+        app_a: HubApp::open(Some(dir_a.path())).unwrap(),
+        app_b: HubApp::open(Some(dir_b.path())).unwrap(),
+        device_a,
+        device_b,
+        descriptor,
+        manifest_id,
+    };
+    for app in [&fixture.app_a, &fixture.app_b] {
+        app.rebuild_account(
+            fixture.descriptor.account_id,
+            std::slice::from_ref(&fixture.descriptor.body),
+            &ExternalContactEvidenceCatalog::empty(),
+        )
+        .unwrap();
+    }
+
+    let third = opaque_operation(
+        &fixture.device_b,
+        &fixture.descriptor,
+        fixture.manifest_id,
+        3,
+        previous,
+    );
+    previous = Some(third.unsigned.operation_id);
+    append_remote_history(&fixture, &third);
+    sync_history_with_limits(&fixture, limits).unwrap();
+    let baseline = fixture
+        .app_a
+        .store()
+        .documents()
+        .get(
+            fixture.descriptor.account_id,
+            fixture.descriptor.document_id,
+        )
+        .unwrap()
+        .unwrap();
+
+    let fourth = opaque_operation(
+        &fixture.device_b,
+        &fixture.descriptor,
+        fixture.manifest_id,
+        4,
+        previous,
+    );
+    append_remote_history(&fixture, &fourth);
+    for _ in 0..2 {
+        let error = sync_history_with_limits(&fixture, limits).unwrap_err();
+        assert!(matches!(
+            *error,
+            DocumentSyncSessionError::Document(DocumentError::ChangesLimit {
+                actual: 4,
+                limit: 3
+            })
+        ));
+        let after = fixture
+            .app_a
+            .store()
+            .documents()
+            .get(
+                fixture.descriptor.account_id,
+                fixture.descriptor.document_id,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(after.descriptor, baseline.descriptor);
+        assert_eq!(after.heads, baseline.heads);
+        assert_eq!(after.bytes, baseline.bytes);
+        let mut persisted = DocumentRegistry::new(fixture.app_a.store())
+            .load_or_create(fixture.descriptor.clone(), actor(&fixture.device_a), limits)
+            .unwrap();
+        assert_eq!(persisted.document_mut().metrics().change_count, 3);
+    }
 }
 
 #[test]
@@ -967,6 +1073,92 @@ fn exchange_document(fixture: &Fixture, descriptor: &AccountDocumentDescriptor) 
         )
         .unwrap();
     exchange_until_idle(&mut session_a, &mut session_b);
+}
+
+fn append_remote_history(fixture: &Fixture, operation: &SignedOpV1) {
+    let mut persisted = DocumentRegistry::new(fixture.app_b.store())
+        .load_or_create(
+            fixture.descriptor.clone(),
+            actor(&fixture.device_b),
+            DocumentLimits::production(),
+        )
+        .unwrap();
+    persisted.document_mut().append(operation).unwrap();
+    fixture
+        .app_b
+        .local_documents()
+        .persist_candidate(&mut persisted)
+        .unwrap();
+}
+
+fn sync_history_with_limits(
+    fixture: &Fixture,
+    limits: DocumentLimits,
+) -> Result<(), Box<DocumentSyncSessionError>> {
+    let context_a = fixture
+        .app_a
+        .authorize_sync_peer(
+            fixture.descriptor.account_id,
+            fixture.device_b.device_id(),
+            fixture.device_b.generation(),
+            IrohEndpointId::from_bytes([12; 32]),
+        )
+        .unwrap();
+    let context_b = fixture
+        .app_b
+        .authorize_sync_peer(
+            fixture.descriptor.account_id,
+            fixture.device_a.device_id(),
+            fixture.device_a.generation(),
+            IrohEndpointId::from_bytes([11; 32]),
+        )
+        .unwrap();
+    let open_a = fixture
+        .app_a
+        .build_document_sync_open(
+            &fixture.descriptor,
+            &fixture.device_a,
+            SyncBudgetV1::profile_maximum(),
+        )
+        .unwrap();
+    let open_b = fixture
+        .app_b
+        .build_document_sync_open(
+            &fixture.descriptor,
+            &fixture.device_b,
+            SyncBudgetV1::profile_maximum(),
+        )
+        .unwrap();
+    let mut session_a = fixture.app_a.open_document_sync_session(
+        context_a,
+        &open_b,
+        fixture.descriptor.clone(),
+        actor(&fixture.device_a),
+        limits,
+        SyncBudgetV1::profile_maximum(),
+    )?;
+    let mut session_b = fixture.app_b.open_document_sync_session(
+        context_b,
+        &open_a,
+        fixture.descriptor.clone(),
+        actor(&fixture.device_b),
+        DocumentLimits::production(),
+        SyncBudgetV1::profile_maximum(),
+    )?;
+    for _ in 0..16 {
+        let b_to_a = session_b.next_message()?;
+        if let Some(message) = &b_to_a {
+            session_a.receive_message(message)?;
+        }
+        let a_to_b = session_a.next_message()?;
+        if let Some(message) = &a_to_b {
+            session_b.receive_message(message)?;
+        }
+        if b_to_a.is_none() && a_to_b.is_none() {
+            return Ok(());
+        }
+    }
+    panic!("history sync did not converge within bounded rounds");
 }
 
 fn open_session_a(
