@@ -53,6 +53,7 @@ impl Store {
         crate::outbox::audit_delivery_history(&database)
             .map_err(|_| StoreError::Corrupt("outbox delivery history audit failed"))?;
         crate::inbox::audit_inbox(&database)?;
+        crate::hub_card::audit_hub_cards(&database)?;
         crate::transport_binding::audit_transport_bindings(&database)?;
         Ok(Self {
             data_dir,
@@ -99,6 +100,11 @@ impl Store {
     #[must_use]
     pub fn manifests(&self) -> crate::ManifestRepository<'_> {
         crate::ManifestRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn hub_cards(&self) -> crate::HubCardRepository<'_> {
+        crate::HubCardRepository::new(self)
     }
 
     #[must_use]

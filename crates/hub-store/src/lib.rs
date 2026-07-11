@@ -7,6 +7,7 @@ mod db;
 mod documents;
 mod error;
 mod governance;
+mod hub_card;
 mod inbox;
 mod manifest;
 mod migration;
@@ -30,6 +31,11 @@ pub use error::{SourceMigrationQuota, StoreError, StoreResult};
 pub use governance::{
     GovernancePage, GovernanceRepository, GovernanceStoreError, MAX_GOVERNANCE_BYTES_PER_ACCOUNT,
     MAX_GOVERNANCE_FRONTIER, MAX_GOVERNANCE_OPERATIONS, MAX_GOVERNANCE_PAGE_BYTES,
+};
+pub use hub_card::{
+    HubCardPutOutcome, HubCardRepository, HubCardSnapshot, HubCardStoreError,
+    MAX_HUB_CARD_BYTES_PER_ACCOUNT, MAX_HUB_CARD_BYTES_TOTAL, MAX_HUB_CARDS_PER_ACCOUNT,
+    MAX_HUB_CARDS_TOTAL,
 };
 pub use inbox::{
     InboxProcessingClaim, InboxReceiveContext, InboxReceiveKind, InboxReceiveOutcome,

@@ -62,5 +62,6 @@ pub(crate) const ACTIVITY_ALLOCATORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("activity_allocators_v1");
 pub(crate) const TRANSPORT_BINDINGS_V1: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("transport_bindings_v1");
+pub(crate) const HUB_CARDS_V1: TableDefinition<&[u8], &[u8]> = TableDefinition::new("hub_cards_v1");
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";

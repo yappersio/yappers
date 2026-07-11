@@ -94,6 +94,19 @@ impl HubCardUnsignedV1 {
             {
                 return Err(HubCardShapeError::TransportBindingConflict);
             }
+            if manifest
+                .id_body
+                .active_devices
+                .as_slice()
+                .iter()
+                .any(|entry| {
+                    entry.device_id != self.signer_device_id
+                        && entry.transport_binding.unsigned.iroh_endpoint_id
+                            == self.transport_binding.unsigned.iroh_endpoint_id
+                })
+            {
+                return Err(HubCardShapeError::TransportEndpointAlias);
+            }
         }
 
         Ok(())
@@ -143,6 +156,8 @@ pub enum HubCardShapeError {
     TransportBindingRollback,
     #[error("HubCard transport binding conflicts with the manifest at the same generation")]
     TransportBindingConflict,
+    #[error("HubCard transport binding aliases another active device endpoint")]
+    TransportEndpointAlias,
 }
 
 impl private::Sealed for HubCardUnsignedV1 {}

@@ -1,12 +1,14 @@
 //! Product use-case and application-state orchestration boundary.
 
 mod delivery;
+mod friends;
 mod rebuild;
 pub mod sync;
 
 use std::{collections::BTreeMap, path::Path, sync::Mutex};
 
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};
+pub use friends::{ImportHubCardError, ImportedHubCard};
 use hub_store::{
     GovernanceStoreError, ManifestPutOutcome, ManifestStoreError, Store, StoreResult,
     TransportBindingInstallOutcome, TransportBindingStoreError,

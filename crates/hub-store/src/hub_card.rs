@@ -1,0 +1,454 @@
+//! Durable monotonic route evidence for imported HubCards.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use hub_core::{
+    codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
+    hub_card::HubCardV1,
+    ids::{AccountId, DeviceId, ManifestId},
+    limits::HUB_CARD_NETWORK_BODY_BYTES,
+    manifest::{DeviceManifestV1, ManifestGovernanceProofV1, TransportBindingV1},
+};
+use hub_crypto::{CryptoError, CryptographicallyVerifiedHubCardV1, verify_hub_card};
+use hub_viewbase::{ManifestCatalog, ValidatedManifest};
+use redb::{ReadableDatabase, ReadableTable};
+
+use crate::{Store, StoreError, schema};
+
+mod state;
+
+use state::{
+    ProposedEvaluation, current_snapshot, evaluate_proposed, reachable_governance, stale_route_keys,
+};
+
+const VALUE_VERSION: u16 = 1;
+const VALUE_HEADER_BYTES: usize = 2 + 4;
+const KEY_BYTES: usize = AccountId::BYTE_LEN + DeviceId::BYTE_LEN + 4 + 32;
+const CARD_KEY_DOMAIN: &str = "hub.hub-card-cache-key.v1";
+
+pub const MAX_HUB_CARDS_PER_ACCOUNT: usize = 128;
+pub const MAX_HUB_CARDS_TOTAL: usize = 4_096;
+pub const MAX_HUB_CARD_BYTES_PER_ACCOUNT: usize = 16 * 1024 * 1024;
+pub const MAX_HUB_CARD_BYTES_TOTAL: usize = 64 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HubCardPutOutcome {
+    Inserted,
+    Updated,
+    AlreadyPresent,
+}
+
+#[derive(Clone)]
+pub struct HubCardSnapshot {
+    account_id: AccountId,
+    manifest_id: ManifestId,
+    manifest_generation: u32,
+    manifest: DeviceManifestV1,
+    rotation_epoch: u32,
+    cards: Vec<HubCardV1>,
+    transport_bindings: Vec<TransportBindingV1>,
+}
+
+impl HubCardSnapshot {
+    #[must_use]
+    pub const fn account_id(&self) -> AccountId {
+        self.account_id
+    }
+
+    #[must_use]
+    pub const fn manifest_id(&self) -> ManifestId {
+        self.manifest_id
+    }
+
+    #[must_use]
+    pub const fn manifest_generation(&self) -> u32 {
+        self.manifest_generation
+    }
+
+    #[must_use]
+    pub fn manifest(&self) -> &DeviceManifestV1 {
+        &self.manifest
+    }
+
+    #[must_use]
+    pub const fn rotation_epoch(&self) -> u32 {
+        self.rotation_epoch
+    }
+
+    #[must_use]
+    pub fn cards(&self) -> &[HubCardV1] {
+        &self.cards
+    }
+
+    #[must_use]
+    pub fn transport_bindings(&self) -> &[TransportBindingV1] {
+        &self.transport_bindings
+    }
+}
+
+impl std::fmt::Debug for HubCardSnapshot {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("HubCardSnapshot")
+            .field("account_id", &self.account_id)
+            .field("manifest_id", &self.manifest_id)
+            .field("manifest_generation", &self.manifest_generation)
+            .field("rotation_epoch", &self.rotation_epoch)
+            .field("card_count", &self.cards.len())
+            .field("transport_binding_count", &self.transport_bindings.len())
+            .finish()
+    }
+}
+
+pub struct HubCardRepository<'store> {
+    store: &'store Store,
+}
+
+impl<'store> HubCardRepository<'store> {
+    #[must_use]
+    pub const fn new(store: &'store Store) -> Self {
+        Self { store }
+    }
+
+    pub fn put(
+        &self,
+        validated_manifest: &ValidatedManifest,
+        verified_card: &CryptographicallyVerifiedHubCardV1,
+    ) -> Result<HubCardPutOutcome, HubCardStoreError> {
+        let card = verified_card.card();
+        let proposed_authority =
+            card_authority(card).ok_or(HubCardStoreError::AuthorityMismatch)?;
+        if validated_manifest.manifest() != verified_card.resolved_manifest()
+            || &proposed_authority.proof.manifest != validated_manifest.manifest()
+        {
+            return Err(HubCardStoreError::AuthorityMismatch);
+        }
+        let canonical = encode_canonical_body(card)?;
+        let encoded = encode_value(&canonical)?;
+        let key = card_key(card, &canonical);
+        let account_id = card.unsigned.account_id;
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        write
+            .set_durability(redb::Durability::Immediate)
+            .map_err(StoreError::from)?;
+        write.set_two_phase_commit(true);
+        write.set_quick_repair(true);
+
+        let mut committed_error = None;
+        let outcome;
+        {
+            let mut table = write
+                .open_table(schema::HUB_CARDS_V1)
+                .map_err(StoreError::from)?;
+            let audit = audit_table(&table)?;
+            let existing = audit.accounts.get(&account_id).cloned().unwrap_or_default();
+            let evaluation = evaluate_proposed(&existing, card, &proposed_authority);
+            match evaluation {
+                ProposedEvaluation::Reject(error) => return Err(error),
+                ProposedEvaluation::RecordConflict(error) => committed_error = Some(error),
+                ProposedEvaluation::Accept => {}
+            }
+
+            if table
+                .get(key.as_slice())
+                .map_err(StoreError::from)?
+                .is_some()
+                && committed_error.is_none()
+            {
+                return Ok(HubCardPutOutcome::AlreadyPresent);
+            }
+
+            if committed_error.is_none() {
+                let stale_keys = stale_route_keys(&existing, card, &proposed_authority);
+                for stale_key in stale_keys {
+                    table
+                        .remove(stale_key.as_slice())
+                        .map_err(StoreError::from)?;
+                }
+            }
+            table
+                .insert(key.as_slice(), encoded.as_slice())
+                .map_err(StoreError::from)?;
+            audit_table(&table)?;
+            outcome = if existing.is_empty() {
+                HubCardPutOutcome::Inserted
+            } else {
+                HubCardPutOutcome::Updated
+            };
+        }
+        write.commit().map_err(StoreError::from)?;
+        if let Some(error) = committed_error {
+            return Err(error);
+        }
+        Ok(outcome)
+    }
+
+    pub fn current(
+        &self,
+        account_id: AccountId,
+    ) -> Result<Option<HubCardSnapshot>, HubCardStoreError> {
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let table = read
+            .open_table(schema::HUB_CARDS_V1)
+            .map_err(StoreError::from)?;
+        let audit = audit_table(&table)?;
+        let Some(cards) = audit.accounts.get(&account_id) else {
+            return Ok(None);
+        };
+        let snapshot = current_snapshot(account_id, cards)?;
+        Ok(Some(snapshot))
+    }
+
+    pub fn remove_account(&self, account_id: AccountId) -> Result<usize, HubCardStoreError> {
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        write
+            .set_durability(redb::Durability::Immediate)
+            .map_err(StoreError::from)?;
+        write.set_two_phase_commit(true);
+        write.set_quick_repair(true);
+        let removed = {
+            let mut table = write
+                .open_table(schema::HUB_CARDS_V1)
+                .map_err(StoreError::from)?;
+            let audit = audit_table(&table)?;
+            let keys = audit
+                .accounts
+                .get(&account_id)
+                .map(|cards| {
+                    cards
+                        .iter()
+                        .map(|card| card.key.clone())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            for key in &keys {
+                table.remove(key.as_slice()).map_err(StoreError::from)?;
+            }
+            keys.len()
+        };
+        write.commit().map_err(StoreError::from)?;
+        Ok(removed)
+    }
+}
+
+#[derive(Clone)]
+struct StoredCard {
+    pub(super) key: Vec<u8>,
+    pub(super) card: HubCardV1,
+    pub(super) authority: CardAuthority,
+}
+
+#[derive(Clone)]
+struct CardAuthority {
+    pub(super) proof: ManifestGovernanceProofV1,
+    pub(super) reachable: BTreeSet<hub_core::ids::GovernanceOpId>,
+}
+
+#[derive(Default)]
+struct TableAudit {
+    cards: usize,
+    bytes: usize,
+    accounts: BTreeMap<AccountId, Vec<StoredCard>>,
+}
+
+fn audit_table<T>(table: &T) -> Result<TableAudit, HubCardStoreError>
+where
+    T: ReadableTable<&'static [u8], &'static [u8]>,
+{
+    let mut audit = TableAudit::default();
+    let mut account_bytes = BTreeMap::<AccountId, usize>::new();
+    for entry in table.iter().map_err(StoreError::from)? {
+        let (key, value) = entry.map_err(StoreError::from)?;
+        audit.cards = audit
+            .cards
+            .checked_add(1)
+            .ok_or(HubCardStoreError::GlobalCardQuotaExceeded)?;
+        if audit.cards > MAX_HUB_CARDS_TOTAL {
+            return Err(HubCardStoreError::GlobalCardQuotaExceeded);
+        }
+        audit.bytes = audit
+            .bytes
+            .checked_add(value.value().len())
+            .ok_or(HubCardStoreError::GlobalByteQuotaExceeded)?;
+        if audit.bytes > MAX_HUB_CARD_BYTES_TOTAL {
+            return Err(HubCardStoreError::GlobalByteQuotaExceeded);
+        }
+        let (card, authority) = decode_entry(key.value(), value.value())?;
+        let account_id = card.unsigned.account_id;
+        let cards = audit.accounts.entry(account_id).or_default();
+        if cards.len() >= MAX_HUB_CARDS_PER_ACCOUNT {
+            return Err(HubCardStoreError::AccountCardQuotaExceeded);
+        }
+        let bytes = account_bytes.entry(account_id).or_default();
+        *bytes = bytes
+            .checked_add(value.value().len())
+            .ok_or(HubCardStoreError::AccountByteQuotaExceeded)?;
+        if *bytes > MAX_HUB_CARD_BYTES_PER_ACCOUNT {
+            return Err(HubCardStoreError::AccountByteQuotaExceeded);
+        }
+        cards.push(StoredCard {
+            key: key.value().to_vec(),
+            card,
+            authority,
+        });
+    }
+    Ok(audit)
+}
+
+fn decode_entry(
+    key: &[u8],
+    encoded: &[u8],
+) -> Result<(HubCardV1, CardAuthority), HubCardStoreError> {
+    if key.len() != KEY_BYTES {
+        return Err(HubCardStoreError::Corrupt("HubCard key length is invalid"));
+    }
+    let card = decode_value(encoded)?;
+    let canonical = encode_canonical_body(&card)?;
+    if card_key(&card, &canonical) != key {
+        return Err(HubCardStoreError::Corrupt(
+            "HubCard key does not match value",
+        ));
+    }
+    let proof_bytes =
+        card.unsigned
+            .inline_manifest_proof
+            .as_ref()
+            .ok_or(HubCardStoreError::Corrupt(
+                "stored HubCard has no inline authority proof",
+            ))?;
+    let proof = decode_canonical_body::<ManifestGovernanceProofV1>(proof_bytes.as_slice())
+        .map_err(|_| HubCardStoreError::Corrupt("stored HubCard proof is invalid"))?;
+    verify_hub_card(&card, &proof.manifest)
+        .map_err(|_| HubCardStoreError::Corrupt("stored HubCard crypto is invalid"))?;
+    let authority = card_authority(&card).ok_or(HubCardStoreError::Corrupt(
+        "stored HubCard authority is invalid",
+    ))?;
+    Ok((card, authority))
+}
+
+fn card_authority(card: &HubCardV1) -> Option<CardAuthority> {
+    let Some(proof_bytes) = &card.unsigned.inline_manifest_proof else {
+        return None;
+    };
+    let Ok(proof) = decode_canonical_body::<ManifestGovernanceProofV1>(proof_bytes.as_slice())
+    else {
+        return None;
+    };
+    let mut catalog = ManifestCatalog::new();
+    if catalog
+        .validate_and_insert(&proof.manifest, proof.governance_operations.as_slice())
+        .is_err()
+        || catalog
+            .validated_manifest(proof.manifest.manifest_id)
+            .is_none()
+    {
+        return None;
+    }
+    let reachable = reachable_governance(&proof)?;
+    Some(CardAuthority { proof, reachable })
+}
+
+fn card_key(card: &HubCardV1, canonical: &[u8]) -> Vec<u8> {
+    let mut key = Vec::with_capacity(KEY_BYTES);
+    key.extend_from_slice(card.unsigned.account_id.as_bytes());
+    key.extend_from_slice(card.unsigned.signer_device_id.as_bytes());
+    key.extend_from_slice(&card.unsigned.signer_device_generation.to_be_bytes());
+    key.extend_from_slice(&blake3::derive_key(CARD_KEY_DOMAIN, canonical));
+    key
+}
+
+fn encode_value(canonical: &[u8]) -> Result<Vec<u8>, HubCardStoreError> {
+    if canonical.len() > HUB_CARD_NETWORK_BODY_BYTES {
+        return Err(HubCardStoreError::InvalidCard);
+    }
+    let length = u32::try_from(canonical.len()).map_err(|_| HubCardStoreError::InvalidCard)?;
+    let mut encoded = Vec::with_capacity(VALUE_HEADER_BYTES + canonical.len());
+    encoded.extend_from_slice(&VALUE_VERSION.to_be_bytes());
+    encoded.extend_from_slice(&length.to_be_bytes());
+    encoded.extend_from_slice(canonical);
+    Ok(encoded)
+}
+
+fn decode_value(encoded: &[u8]) -> Result<HubCardV1, HubCardStoreError> {
+    if encoded.len() < VALUE_HEADER_BYTES {
+        return Err(HubCardStoreError::Corrupt("HubCard value is truncated"));
+    }
+    if u16::from_be_bytes(encoded[..2].try_into().expect("fixed version")) != VALUE_VERSION {
+        return Err(HubCardStoreError::Corrupt(
+            "HubCard value version is unsupported",
+        ));
+    }
+    let declared = u32::from_be_bytes(encoded[2..6].try_into().expect("fixed length")) as usize;
+    if declared > HUB_CARD_NETWORK_BODY_BYTES || declared != encoded.len() - VALUE_HEADER_BYTES {
+        return Err(HubCardStoreError::Corrupt(
+            "HubCard value length is invalid",
+        ));
+    }
+    decode_canonical_body(&encoded[VALUE_HEADER_BYTES..])
+        .map_err(|_| HubCardStoreError::Corrupt("HubCard canonical value is invalid"))
+}
+
+pub(crate) fn audit_hub_cards(database: &redb::Database) -> Result<(), StoreError> {
+    let read = database.begin_read().map_err(StoreError::from)?;
+    let table = read
+        .open_table(schema::HUB_CARDS_V1)
+        .map_err(StoreError::from)?;
+    audit_table(&table)
+        .map(|_| ())
+        .map_err(|error| match error {
+            HubCardStoreError::Store(error) => error,
+            _ => StoreError::Corrupt("HubCard startup audit failed"),
+        })
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum HubCardStoreError {
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Crypto(#[from] CryptoError),
+    #[error("HubCard canonical encoding failed: {0}")]
+    Canonical(#[from] CanonicalWireError),
+    #[error("HubCard authority tokens do not describe the same card manifest")]
+    AuthorityMismatch,
+    #[error("HubCard is structurally invalid")]
+    InvalidCard,
+    #[error("HubCard manifest is an ancestor of the installed governance lineage")]
+    ManifestLineageRollback,
+    #[error("HubCard governance lineages are incomparable")]
+    ManifestLineageConflicted,
+    #[error("HubCard rotation epoch rollback: installed {installed}, proposed {proposed}")]
+    RotationEpochRollback { installed: u32, proposed: u32 },
+    #[error("HubCard rotation epoch {epoch} has conflicting account routes")]
+    RotationEpochConflicted { epoch: u32 },
+    #[error("addressing generation rollback: installed {installed}, proposed {proposed}")]
+    AddressingGenerationRollback { installed: u32, proposed: u32 },
+    #[error("addressing generation {generation} has conflicting signed bindings")]
+    AddressingGenerationConflicted { generation: u32 },
+    #[error("active HubCard routes reuse an Iroh EndpointId across device identities")]
+    EndpointIdConflicted,
+    #[error("manifest and rotation high-water marks have no joint HubCard")]
+    DivergentHighWater,
+    #[error("account exceeds the HubCard record quota")]
+    AccountCardQuotaExceeded,
+    #[error("HubCard table exceeds the global record quota")]
+    GlobalCardQuotaExceeded,
+    #[error("account exceeds the HubCard byte quota")]
+    AccountByteQuotaExceeded,
+    #[error("HubCard table exceeds the global byte quota")]
+    GlobalByteQuotaExceeded,
+    #[error("HubCard storage is corrupt: {0}")]
+    Corrupt(&'static str),
+}

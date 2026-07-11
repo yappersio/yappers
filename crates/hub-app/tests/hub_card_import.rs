@@ -1,0 +1,241 @@
+use hub_app::{HubApp, ImportHubCardError};
+use hub_core::{
+    codec::encode_canonical_body,
+    governance::GovernanceRefsV1,
+    hub_card::{HubCardUnsignedV1, HubCardV1},
+    ids::{IrohEndpointId, MailboxInboxId},
+    manifest::{
+        ActiveDeviceEntryV1, ActiveDevicesV1, DeviceManifestV1, DirectAddressesV1,
+        GovernanceProofOperationsV1, ManifestGovernanceProofV1, ManifestIdBodyV1,
+        ManifestProofBytesV1, RelayUrlsV1, TransportBindingUnsignedV1, TransportBindingV1,
+        derive_manifest_id,
+    },
+    wire::{Ed25519SignatureV1, FriendSubmissionSecretV1, WireVersionV1},
+};
+use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
+use hub_store::{HubCardPutOutcome, HubCardStoreError};
+use hub_viewbase::ManifestCatalogError;
+
+const MNEMONIC: &str =
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+struct PatternEntropy(u8);
+
+impl EntropySource for PatternEntropy {
+    fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+        self.0 = self.0.wrapping_add(1);
+        destination.fill(self.0);
+        Ok(())
+    }
+}
+
+struct Fixture {
+    root: RootSigningKey,
+    device: DeviceKeyBundle,
+    binding: TransportBindingV1,
+    authorize: hub_core::governance::RootGovernanceEnvelopeV1,
+    mailbox: MailboxInboxId,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let root = AccountMnemonic::import(MNEMONIC)
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap();
+        let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(70)).unwrap();
+        let binding = device
+            .sign_transport_binding(TransportBindingUnsignedV1 {
+                version: WireVersionV1::new(),
+                account_id: root.account_id(),
+                device_id: device.device_id(),
+                device_generation: device.generation(),
+                iroh_endpoint_id: IrohEndpointId::from_bytes([7; 32]),
+                addressing_generation: 1,
+                direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
+                relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+            })
+            .unwrap();
+        let mailbox = MailboxInboxId::from_bytes([8; 32]);
+        let authorize = root
+            .authorize_device(
+                &device,
+                binding.clone(),
+                mailbox,
+                GovernanceRefsV1::new(Vec::new()).unwrap(),
+                0,
+            )
+            .unwrap();
+        Self {
+            root,
+            device,
+            binding,
+            authorize,
+            mailbox,
+        }
+    }
+
+    fn proof(&self, mailbox: MailboxInboxId) -> ManifestGovernanceProofV1 {
+        let id_body = ManifestIdBodyV1 {
+            version: WireVersionV1::new(),
+            account_id: self.root.account_id(),
+            generation: 1,
+            governance_heads: GovernanceRefsV1::new(vec![self.authorize.unsigned.governance_op_id])
+                .unwrap(),
+            active_devices: ActiveDevicesV1::new(vec![ActiveDeviceEntryV1 {
+                device_id: self.device.device_id(),
+                device_generation: self.device.generation(),
+                signing_public_key: self.device.signing_key().public_key(),
+                encryption_public_key: self.device.encryption_key().public_key(),
+                transport_binding: self.binding.clone(),
+            }])
+            .unwrap(),
+            mailbox_inbox_id: mailbox,
+        };
+        ManifestGovernanceProofV1 {
+            version: WireVersionV1::new(),
+            manifest: DeviceManifestV1 {
+                version: WireVersionV1::new(),
+                manifest_id: derive_manifest_id(&id_body).unwrap(),
+                id_body,
+            },
+            governance_operations: GovernanceProofOperationsV1::new(vec![self.authorize.clone()])
+                .unwrap(),
+            checkpoint: None,
+        }
+    }
+
+    fn card(
+        &self,
+        proof: &ManifestGovernanceProofV1,
+        inline: bool,
+        rotation_epoch: u32,
+        secret_marker: u8,
+    ) -> HubCardV1 {
+        self.device
+            .sign_hub_card(HubCardUnsignedV1 {
+                version: WireVersionV1::new(),
+                account_id: self.root.account_id(),
+                rotation_epoch,
+                signer_device_id: self.device.device_id(),
+                signer_device_generation: self.device.generation(),
+                signer_public_key: self.device.signing_key().public_key(),
+                transport_binding: self.binding.clone(),
+                manifest_id: proof.manifest.manifest_id,
+                manifest_generation: proof.manifest.id_body.generation,
+                inline_manifest_proof: inline.then(|| {
+                    ManifestProofBytesV1::new(encode_canonical_body(proof).unwrap()).unwrap()
+                }),
+                mailbox_service_endpoint_id: IrohEndpointId::from_bytes([9; 32]),
+                mailbox_service_direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
+                mailbox_service_relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+                mailbox_inbox_id: proof.manifest.id_body.mailbox_inbox_id,
+                friend_submission_secret: FriendSubmissionSecretV1::from_bytes([secret_marker; 16]),
+            })
+            .unwrap()
+    }
+}
+
+#[test]
+fn imports_semantic_card_into_durable_route_cache() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let proof = fixture.proof(fixture.mailbox);
+    let card = fixture.card(&proof, true, 1, 10);
+    {
+        let app = HubApp::open(Some(temp.path())).unwrap();
+        let imported = app.import_hub_card(&card).unwrap();
+        assert_eq!(imported.card(), &card);
+        assert_eq!(imported.manifest(), &proof.manifest);
+        assert_eq!(imported.put_outcome(), HubCardPutOutcome::Inserted);
+    }
+
+    let reopened = HubApp::open(Some(temp.path())).unwrap();
+    let current = reopened
+        .store()
+        .hub_cards()
+        .current(fixture.root.account_id())
+        .unwrap()
+        .unwrap();
+    assert_eq!(current.cards(), std::slice::from_ref(&card));
+}
+
+#[test]
+fn rejects_crypto_valid_semantic_forgery_before_persistence() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(temp.path())).unwrap();
+    let fixture = Fixture::new();
+    let proof = fixture.proof(MailboxInboxId::from_bytes([99; 32]));
+    let card = fixture.card(&proof, true, 1, 10);
+
+    assert!(matches!(
+        app.import_hub_card(&card),
+        Err(ImportHubCardError::Manifest(
+            ManifestCatalogError::ManifestMismatch
+        ))
+    ));
+    assert!(
+        app.store()
+            .hub_cards()
+            .current(fixture.root.account_id())
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn import_exposes_durable_rotation_conflict_instead_of_last_writer() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(temp.path())).unwrap();
+    let fixture = Fixture::new();
+    let proof = fixture.proof(fixture.mailbox);
+    let first = fixture.card(&proof, true, 1, 10);
+    let conflict = fixture.card(&proof, true, 1, 11);
+    app.import_hub_card(&first).unwrap();
+
+    assert!(matches!(
+        app.import_hub_card(&conflict),
+        Err(ImportHubCardError::Store(
+            HubCardStoreError::RotationEpochConflicted { epoch: 1 }
+        ))
+    ));
+    assert!(matches!(
+        app.store().hub_cards().current(fixture.root.account_id()),
+        Err(HubCardStoreError::RotationEpochConflicted { epoch: 1 })
+    ));
+}
+
+#[test]
+fn signature_tamper_and_unresolved_card_never_enter_cache() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(temp.path())).unwrap();
+    let fixture = Fixture::new();
+    let proof = fixture.proof(fixture.mailbox);
+    let mut tampered = fixture.card(&proof, true, 1, 10);
+    tampered.device_signature = flip(tampered.device_signature);
+    assert!(matches!(
+        app.import_hub_card(&tampered),
+        Err(ImportHubCardError::Crypto(
+            hub_crypto::CryptoError::InvalidSignature
+        ))
+    ));
+
+    let unresolved = fixture.card(&proof, false, 1, 10);
+    assert!(matches!(
+        app.import_hub_card(&unresolved),
+        Err(ImportHubCardError::ManifestResolutionRequired)
+    ));
+    assert!(
+        app.store()
+            .hub_cards()
+            .current(fixture.root.account_id())
+            .unwrap()
+            .is_none()
+    );
+}
+
+fn flip(signature: Ed25519SignatureV1) -> Ed25519SignatureV1 {
+    let mut bytes = signature.into_bytes();
+    bytes[0] ^= 1;
+    Ed25519SignatureV1::from_bytes(bytes)
+}
