@@ -7,8 +7,13 @@ use crate::{
     message::MessageType,
 };
 
+mod v2;
+
+pub use v2::*;
+
 pub(crate) mod private {
     pub trait Sealed {}
+    pub trait SealedV2 {}
 }
 
 /// Marker implemented only by explicit V1 canonical bodies owned by `hub-core`.

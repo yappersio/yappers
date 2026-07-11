@@ -1,6 +1,6 @@
-//! Frozen numeric limits for the V1 protocol profile.
+//! Frozen numeric limits for explicit wire protocol profiles.
 
-use crate::message::MessageType;
+use crate::message::{MessageType, MessageTypeV2};
 
 pub const HEADER_BYTES: usize = 16;
 pub const ABSOLUTE_FRAME_BODY_BYTES: usize = 1_048_576;
@@ -21,6 +21,15 @@ pub const PROFILE_SMALL_AVATAR_BYTES: usize = 55_138;
 pub const ACCOUNT_VIEW_SNAPSHOT_BYTES: usize = 16_777_216;
 pub const CANONICAL_DECODER_STATIC_NESTING: usize = 8;
 pub const PEAK_FRAME_HEAP_BYTES: usize = 3_145_728;
+
+pub const V2_HEADER_BYTES: usize = 16;
+pub const V2_ABSOLUTE_FRAME_BODY_BYTES: usize = 1_048_576;
+pub const V2_FRIEND_REQUEST_BODY_BYTES: usize = 524_288;
+pub const V2_PACKET_BODY_BYTES: usize = 1_048_576;
+pub const V2_RECEIPT_BODY_BYTES: usize = 131_072;
+pub const V2_DEVICE_SYNC_BODY_BYTES: usize = 262_144;
+pub const V2_DEVICE_CATALOG_BODY_BYTES: usize = 262_144;
+pub const V2_PEER_GOVERNANCE_BODY_BYTES: usize = 262_144;
 
 pub const ACTIVE_DEVICES: usize = 32;
 pub const RECIPIENT_SLOTS: usize = ACTIVE_DEVICES;
@@ -84,5 +93,32 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         | MessageType::DeviceSync
         | MessageType::Pairing
         | MessageType::MailboxCommand => DEVICE_SYNC_CONTROL_BODY_BYTES,
+    }
+}
+
+/// Maximum canonical body size accepted for a registered V2 message type.
+#[must_use]
+pub const fn max_body_bytes_v2(message_type: MessageTypeV2) -> usize {
+    let type_max = match message_type {
+        MessageTypeV2::RootGovernance | MessageTypeV2::DeviceOperation => {
+            GOVERNANCE_SIGNED_OP_BODY_BYTES
+        }
+        MessageTypeV2::DeviceManifest => DEVICE_MANIFEST_BODY_BYTES,
+        MessageTypeV2::HubCard => HUB_CARD_NETWORK_BODY_BYTES,
+        MessageTypeV2::FriendRequest => V2_FRIEND_REQUEST_BODY_BYTES,
+        MessageTypeV2::Packet => V2_PACKET_BODY_BYTES,
+        MessageTypeV2::Receipt => V2_RECEIPT_BODY_BYTES,
+        MessageTypeV2::DeviceCatalog => V2_DEVICE_CATALOG_BODY_BYTES,
+        MessageTypeV2::PeerGovernance => V2_PEER_GOVERNANCE_BODY_BYTES,
+        MessageTypeV2::TransportBinding
+        | MessageTypeV2::FriendDecision
+        | MessageTypeV2::DeviceSync
+        | MessageTypeV2::Pairing
+        | MessageTypeV2::MailboxCommand => V2_DEVICE_SYNC_BODY_BYTES,
+    };
+    if type_max < V2_ABSOLUTE_FRAME_BODY_BYTES {
+        type_max
+    } else {
+        V2_ABSOLUTE_FRAME_BODY_BYTES
     }
 }

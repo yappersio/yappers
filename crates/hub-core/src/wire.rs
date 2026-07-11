@@ -200,6 +200,55 @@ impl<'de> Deserialize<'de> for WireVersionV1 {
     }
 }
 
+/// Exact V2 protocol version field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct WireVersionV2(u16);
+
+impl WireVersionV2 {
+    pub const CODE: u16 = 2;
+
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(Self::CODE)
+    }
+
+    #[must_use]
+    pub const fn code(self) -> u16 {
+        self.0
+    }
+}
+
+impl Default for WireVersionV2 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Serialize for WireVersionV2 {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_u16(self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for WireVersionV2 {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let code = u16::deserialize(deserializer)?;
+        if code != Self::CODE {
+            return Err(de::Error::custom(UnknownWireCode::new(
+                "WireVersionV2",
+                code,
+            )));
+        }
+        Ok(Self::new())
+    }
+}
+
 /// Validation failure for an ASCII content type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ContentTypeError {

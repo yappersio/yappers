@@ -38,3 +38,17 @@ pub const MVP_ALPNS: [&[u8]; 5] = [
     ALPN_PAIRING,
     ALPN_MAILBOX,
 ];
+
+pub const ALPN_FRIEND_REQUEST_V2: &[u8] = b"/hub/friend-request/2";
+pub const ALPN_FRIEND_PACKET_V2: &[u8] = b"/hub/friend-packet/2";
+pub const ALPN_DEVICE_SYNC_V2: &[u8] = b"/hub/device-sync/2";
+pub const ALPN_DEVICE_CATALOG_V2: &[u8] = b"/hub/device-catalog/2";
+pub const ALPN_PEER_GOVERNANCE_V2: &[u8] = b"/hub/peer-governance/2";
+
+pub const MVP_ALPNS_V2: [&[u8]; 5] = [
+    ALPN_FRIEND_REQUEST_V2,
+    ALPN_FRIEND_PACKET_V2,
+    ALPN_DEVICE_SYNC_V2,
+    ALPN_DEVICE_CATALOG_V2,
+    ALPN_PEER_GOVERNANCE_V2,
+];

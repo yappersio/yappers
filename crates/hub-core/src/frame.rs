@@ -1,5 +1,9 @@
 use crate::{limits::max_body_bytes, message::MessageType};
 
+mod v2;
+
+pub use v2::*;
+
 pub use crate::limits::HEADER_BYTES as FRAME_HEADER_LEN;
 
 pub const FRAME_MAGIC: [u8; 4] = *b"HUB\0";
