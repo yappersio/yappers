@@ -1,7 +1,9 @@
 use hub_core::{
+    bounded::BoundedVec,
     device_sync::{SyncBudgetV1, SyncOpenShapeError, SyncOpenV1},
     ids::{AccountId, DeviceId, GovernanceOpId, IrohEndpointId, ManifestId},
     manifest::DeviceManifestV1,
+    wire::WireVersionV1,
 };
 
 use super::AccountDocumentDescriptor;
@@ -97,6 +99,43 @@ impl AccountAuthorityOwner {
             peer_device_generation,
             authenticated_endpoint_id,
         })
+    }
+
+    pub(crate) fn build_open(
+        &self,
+        local_device_id: DeviceId,
+        local_device_generation: u32,
+        descriptor: &AccountDocumentDescriptor,
+        advertised_heads: Vec<[u8; 32]>,
+        budget: SyncBudgetV1,
+    ) -> Result<SyncOpenV1, AuthorizedPeerError> {
+        find_active_peer(
+            &self.current_manifest,
+            local_device_id,
+            local_device_generation,
+        )?;
+        descriptor
+            .validate()
+            .map_err(|_| AuthorizedPeerError::DocumentMismatch)?;
+        budget
+            .validate()
+            .map_err(AuthorizedPeerError::InvalidLocalBudget)?;
+        let advertised_heads = BoundedVec::new(advertised_heads)
+            .map_err(|_| AuthorizedPeerError::InvalidAdvertisedHeads)?;
+        let open = SyncOpenV1 {
+            version: WireVersionV1::new(),
+            account_id: self.account_id,
+            document_id: descriptor.document_id,
+            document: descriptor.body.clone(),
+            manifest_id: self.current_manifest.manifest_id,
+            device_id: local_device_id,
+            device_generation: local_device_generation,
+            advertised_heads,
+            budget,
+        };
+        open.validate_shape()
+            .map_err(AuthorizedPeerError::InvalidOpen)?;
+        Ok(open)
     }
 
     pub(crate) fn validate_open(
@@ -242,6 +281,8 @@ pub enum AuthorizedPeerError {
     InvalidOpen(SyncOpenShapeError),
     #[error("local sync budget is invalid: {0}")]
     InvalidLocalBudget(SyncOpenShapeError),
+    #[error("local persisted document heads exceed the V1 sync-open limit")]
+    InvalidAdvertisedHeads,
 }
 
 #[cfg(test)]

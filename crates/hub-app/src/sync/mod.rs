@@ -1,5 +1,6 @@
 mod account;
 mod authorization;
+mod catch_up;
 mod document;
 mod publication;
 mod registry;
@@ -8,6 +9,7 @@ mod session;
 pub(crate) use account::{DocumentOwnerError, DocumentOwners};
 pub(crate) use authorization::AccountAuthorityOwner;
 pub use authorization::{AuthorizedPeerContext, AuthorizedPeerError, NegotiatedSyncBudget};
+pub use catch_up::{AuthorizedDocumentSyncOffer, DocumentCatchUpError, DocumentCatchUpPlan};
 pub use document::{
     AccountDocumentDescriptor, AppendOutcome, DocumentActor, DocumentError, DocumentLimits,
     ExtractedDocument, RejectedDocumentOperation, RejectedDocumentOperationReason,

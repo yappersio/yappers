@@ -6,8 +6,8 @@ use automerge::{
 use hub_app::{
     HubApp,
     sync::{
-        AccountDocumentDescriptor, DocumentActor, DocumentLimits, DocumentRegistry,
-        DocumentSyncSessionError,
+        AccountDocumentDescriptor, AuthorizedDocumentSyncOffer, DocumentActor,
+        DocumentCatchUpError, DocumentLimits, DocumentRegistry, DocumentSyncSessionError,
     },
 };
 use hub_core::{
@@ -354,6 +354,150 @@ fn automerge_unsigned_op_has_no_effect() {
 }
 
 #[test]
+fn catch_up_plan_uses_real_heads_and_bounds_peer_offers() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let fixture = fixture(dir_a.path(), dir_b.path());
+    let operation = signed_operation(&fixture.device_b, &fixture.descriptor, fixture.manifest_id);
+    fixture
+        .app_b
+        .local_documents()
+        .publish(
+            &fixture.device_b.prove_locally_authored(&operation).unwrap(),
+            None,
+            fixture.descriptor.clone(),
+            actor(&fixture.device_b),
+            DocumentLimits::production(),
+        )
+        .unwrap();
+    let remote_open = fixture
+        .app_b
+        .build_document_sync_open(
+            &fixture.descriptor,
+            &fixture.device_b,
+            SyncBudgetV1::profile_maximum(),
+        )
+        .unwrap();
+    assert!(!remote_open.advertised_heads.is_empty());
+    let offer = AuthorizedDocumentSyncOffer::new(
+        fixture
+            .app_a
+            .authorize_sync_peer(
+                fixture.descriptor.account_id,
+                fixture.device_b.device_id(),
+                fixture.device_b.generation(),
+                IrohEndpointId::from_bytes([12; 32]),
+            )
+            .unwrap(),
+        remote_open.clone(),
+    );
+    let plan = fixture
+        .app_a
+        .plan_document_catch_up(
+            &fixture.descriptor,
+            vec![offer],
+            SyncBudgetV1::profile_maximum(),
+        )
+        .unwrap();
+    assert!(plan.local_heads().is_empty());
+    assert_eq!(plan.targets().len(), 1);
+    assert_eq!(
+        plan.targets()[0].authenticated_endpoint_id(),
+        IrohEndpointId::from_bytes([12; 32])
+    );
+
+    let duplicate = (0..2)
+        .map(|_| {
+            AuthorizedDocumentSyncOffer::new(
+                fixture
+                    .app_a
+                    .authorize_sync_peer(
+                        fixture.descriptor.account_id,
+                        fixture.device_b.device_id(),
+                        fixture.device_b.generation(),
+                        IrohEndpointId::from_bytes([12; 32]),
+                    )
+                    .unwrap(),
+                remote_open.clone(),
+            )
+        })
+        .collect();
+    assert!(matches!(
+        fixture.app_a.plan_document_catch_up(
+            &fixture.descriptor,
+            duplicate,
+            SyncBudgetV1::profile_maximum()
+        ),
+        Err(DocumentCatchUpError::DuplicatePeerOffer {
+            device_id,
+            device_generation: 1
+        }) if device_id == fixture.device_b.device_id()
+    ));
+
+    let too_many = (0..=hub_core::limits::ACTIVE_DEVICES)
+        .map(|_| {
+            AuthorizedDocumentSyncOffer::new(
+                fixture
+                    .app_a
+                    .authorize_sync_peer(
+                        fixture.descriptor.account_id,
+                        fixture.device_b.device_id(),
+                        fixture.device_b.generation(),
+                        IrohEndpointId::from_bytes([12; 32]),
+                    )
+                    .unwrap(),
+                remote_open.clone(),
+            )
+        })
+        .collect();
+    assert!(matches!(
+        fixture.app_a.plan_document_catch_up(
+            &fixture.descriptor,
+            too_many,
+            SyncBudgetV1::profile_maximum()
+        ),
+        Err(DocumentCatchUpError::OfferLimit { actual, limit })
+            if actual == hub_core::limits::ACTIVE_DEVICES + 1
+                && limit == hub_core::limits::ACTIVE_DEVICES
+    ));
+
+    let mut session_a = open_session_a(&fixture, SyncBudgetV1::profile_maximum());
+    let mut session_b = open_session_b(&fixture, SyncBudgetV1::profile_maximum());
+    exchange_until_idle(&mut session_a, &mut session_b);
+    drop(session_a);
+    drop(session_b);
+    let equal_offer = AuthorizedDocumentSyncOffer::new(
+        fixture
+            .app_a
+            .authorize_sync_peer(
+                fixture.descriptor.account_id,
+                fixture.device_b.device_id(),
+                fixture.device_b.generation(),
+                IrohEndpointId::from_bytes([12; 32]),
+            )
+            .unwrap(),
+        fixture
+            .app_b
+            .build_document_sync_open(
+                &fixture.descriptor,
+                &fixture.device_b,
+                SyncBudgetV1::profile_maximum(),
+            )
+            .unwrap(),
+    );
+    let equal = fixture
+        .app_a
+        .plan_document_catch_up(
+            &fixture.descriptor,
+            vec![equal_offer],
+            SyncBudgetV1::profile_maximum(),
+        )
+        .unwrap();
+    assert!(!equal.local_heads().is_empty());
+    assert!(equal.targets().is_empty());
+}
+
+#[test]
 fn causal_overwrite_sync_rolls_back_document_and_peer_state() {
     let dir_a = tempfile::tempdir().unwrap();
     let dir_b = tempfile::tempdir().unwrap();
@@ -631,6 +775,28 @@ fn concurrent_same_peer_session_rejects_stale_peer_revision() {
             actual: Some(1)
         })
     ));
+}
+
+fn exchange_until_idle(
+    left: &mut hub_app::sync::DocumentSyncSession<'_>,
+    right: &mut hub_app::sync::DocumentSyncSession<'_>,
+) {
+    for _ in 0..16 {
+        let right_to_left = right.next_message().unwrap();
+        if let Some(message) = &right_to_left {
+            left.receive_message(message).unwrap();
+        }
+        let left_to_right = left.next_message().unwrap();
+        if let Some(message) = &left_to_right {
+            right.receive_message(message).unwrap();
+        }
+        if right_to_left.is_none() && left_to_right.is_none() {
+            assert!(left.next_message().unwrap().is_none());
+            assert!(right.next_message().unwrap().is_none());
+            return;
+        }
+    }
+    panic!("document sync did not converge within the bounded test loop");
 }
 
 fn open_session_a(
