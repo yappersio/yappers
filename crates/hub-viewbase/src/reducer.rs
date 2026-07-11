@@ -12,12 +12,12 @@ use hub_core::{
 
 use crate::{
     activity::{ActivityProjection, project_activity},
-    contacts::{ContactProjection, ContactProjectionError, project_contacts},
+    contacts::{ContactProjection, ContactProjectionError, project_contacts_with_causal},
     domain::{DocumentCatalog, DomainDecodeResult, decode_domain_operation_iter},
     error::ManifestError,
     external_evidence::ExternalContactEvidenceCatalog,
     governance::CompleteGovernance,
-    profile::{ProfileReduceError, ProfileReduction, reduce_profile_with_external},
+    profile::{ProfileReduceError, ProfileReduction, reduce_profile_with_external_causal},
     source::SourceReduction,
 };
 
@@ -131,7 +131,7 @@ pub fn reduce_account(
     let accepted_count = input.sources.iter().fold(0usize, |total, source| {
         total.saturating_add(source.accepted().len())
     });
-    enforce_domain_evidence_limit(accepted_count, input.external_contacts.operations().len())?;
+    enforce_domain_evidence_limit(accepted_count, input.external_contacts.causal_nodes().len())?;
     let domain = decode_domain_operation_iter(
         input.account_id,
         input
@@ -148,15 +148,19 @@ pub fn reduce_account(
     {
         return Err(AccountReduceError::SelfExternalEvidence);
     }
-    let profile = reduce_profile_with_external(
+    let profile = reduce_profile_with_external_causal(
         input.account_id,
         &domain.decoded,
         input.external_contacts.operations(),
+        &domain.causal_nodes,
+        input.external_contacts.causal_nodes(),
     )?;
-    let contacts = project_contacts(
+    let contacts = project_contacts_with_causal(
         input.account_id,
         &domain.decoded,
         input.external_contacts.operations(),
+        &domain.causal_nodes,
+        input.external_contacts.causal_nodes(),
     )?;
     let activity = project_activity(input.account_id, &domain.decoded);
     let id_body = AccountViewIdBodyV1 {

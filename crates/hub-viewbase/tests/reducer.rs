@@ -3,7 +3,8 @@ use hub_core::{
     codec::encode_canonical_body,
     domain::{
         AccountOperationBodyV1, AccountOperationPayloadV1, ContactAcceptedV1, ContactBlockedV1,
-        ContactRequestedV1, OperationCausalParentsV1, PacketActivityV1, ProfileSetV1,
+        ContactRequestedV1, ContactUnblockedV1, OperationCausalParentsV1, PacketActivityV1,
+        ProfileSetV1,
     },
     governance::{
         DocumentIdBodyV1, DomainOperationPayloadV1, GovernanceRefsV1, OperationIdBodyV1,
@@ -526,6 +527,54 @@ fn external_contact_closure_preserves_non_contact_causal_intermediaries() {
     assert!(canonical.snapshot().id_body.activity.as_slice().is_empty());
 }
 
+#[test]
+fn domain_invalid_intermediary_preserves_external_contact_causality() {
+    let local = Fixture::new();
+    let peer = Fixture::with_mnemonic(PEER_MNEMONIC, 21);
+    let old_block = peer.contact_blocked_operation(&peer.device_a, 1, None, local.account_id, None);
+    let invalid = peer.invalid_domain_operation(&peer.device_a, 2, Some(operation_id(&old_block)));
+    let new_block = (0_u8..=u8::MAX)
+        .map(|marker| {
+            peer.contact_blocked_operation(
+                &peer.device_a,
+                3,
+                Some(operation_id(&invalid)),
+                local.account_id,
+                Some(FriendRequestId::from_bytes([marker; 16])),
+            )
+        })
+        .find(|candidate| operation_id(candidate) < operation_id(&old_block))
+        .expect("deterministic lower descendant block id");
+    let unblocked = peer.contact_unblocked_operation(
+        &peer.device_a,
+        4,
+        Some(operation_id(&new_block)),
+        local.account_id,
+        operation_id(&new_block),
+    );
+    let operations = [old_block, invalid.clone(), new_block, unblocked];
+    let peer_reduction = peer
+        .reduce(&[peer.source(&peer.device_a, &operations)], &peer.documents)
+        .unwrap();
+    assert!(
+        peer_reduction
+            .domain()
+            .rejected
+            .iter()
+            .any(|item| item.operation_id == operation_id(&invalid))
+    );
+
+    let external =
+        ExternalContactEvidenceCatalog::from_account_reductions(&[&peer_reduction]).unwrap();
+    assert_eq!(external.causal_nodes().len(), 4);
+    assert_eq!(external.operations().len(), 3);
+    let local_reduction = local
+        .reduce_with_external(&[], &local.documents, &external)
+        .unwrap();
+
+    assert!(local_reduction.snapshot().id_body.contacts.is_empty());
+}
+
 struct Fixture {
     root: RootSigningKey,
     account_id: AccountId,
@@ -718,6 +767,64 @@ impl Fixture {
             DocumentKindV1::ACCOUNT_CORE,
             0,
         )
+    }
+
+    fn contact_unblocked_operation(
+        &self,
+        device: &DeviceKeyBundle,
+        source_seq: u64,
+        previous_operation_id: Option<OperationId>,
+        peer_account: AccountId,
+        blocked_operation_id: OperationId,
+    ) -> SignedOpV1 {
+        let body = ContactUnblockedV1 {
+            version: WireVersionV1::new(),
+            peer_account,
+            blocked_operation_id,
+        };
+        self.domain_operation(
+            device,
+            source_seq,
+            previous_operation_id,
+            AccountOperationKindV1::CONTACT_UNBLOCKED,
+            &[blocked_operation_id],
+            encode_canonical_body(&body).unwrap(),
+            DocumentKindV1::ACCOUNT_CORE,
+            0,
+        )
+    }
+
+    fn invalid_domain_operation(
+        &self,
+        device: &DeviceKeyBundle,
+        source_seq: u64,
+        previous_operation_id: Option<OperationId>,
+    ) -> SignedOpV1 {
+        let scope_id = derive_scope_id(&ScopeIdBodyV1::account(self.account_id)).unwrap();
+        let document_id =
+            derive_document_id(&self.document_descriptor(DocumentKindV1::ACCOUNT_CORE, 0)).unwrap();
+        let id_body = OperationIdBodyV1 {
+            version: WireVersionV1::new(),
+            account_id: self.account_id,
+            scope_id,
+            document_id,
+            author_device_id: device.device_id(),
+            author_device_generation: device.generation(),
+            author_manifest_id: self.manifest_id,
+            source_seq,
+            previous_operation_id,
+            created_at_ms: source_seq * 1_000,
+            carrier_kind: DeviceOperationKindV1::DOMAIN_OPERATION,
+            schema_version: 1,
+            payload: DomainOperationPayloadV1::new(vec![0xff]).unwrap(),
+        };
+        device
+            .sign_operation(SignedOpUnsignedV1 {
+                version: WireVersionV1::new(),
+                operation_id: derive_operation_id(&id_body).unwrap(),
+                id_body,
+            })
+            .unwrap()
     }
 
     fn packet_activity_operation(

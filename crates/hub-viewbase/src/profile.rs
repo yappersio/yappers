@@ -5,7 +5,7 @@ use hub_core::{
     view::ProfileViewV1,
 };
 
-use crate::domain::{DecodedDomainBody, DecodedDomainOperation};
+use crate::domain::{CausalDomainNode, DecodedDomainBody, DecodedDomainOperation};
 
 pub const MAX_PROFILE_INPUT_OPERATIONS: usize = 1_000_000;
 pub const MAX_PROFILE_GRAPH_EDGES: usize = 10_000_000;
@@ -88,7 +88,10 @@ pub enum ProfileReduceError {
 
 #[derive(Clone)]
 enum IndexedOperation<'a> {
-    Unique(&'a DecodedDomainOperation),
+    Unique {
+        node: &'a CausalDomainNode,
+        decoded: Option<&'a DecodedDomainOperation>,
+    },
     Conflicting,
 }
 
@@ -133,7 +136,11 @@ pub fn reduce_profile(
     account_id: AccountId,
     operations: &[DecodedDomainOperation],
 ) -> Result<ProfileReduction, ProfileReduceError> {
-    reduce_profile_iter(account_id, operations.iter(), operations.len())
+    let nodes: Vec<_> = operations
+        .iter()
+        .map(CausalDomainNode::from_decoded)
+        .collect();
+    reduce_profile_iter(account_id, operations.iter(), nodes.iter(), nodes.len())
 }
 
 // Path-local integration fixtures compile this module without the account reducer.
@@ -143,12 +150,38 @@ pub(crate) fn reduce_profile_with_external(
     owner_operations: &[DecodedDomainOperation],
     external_operations: &[DecodedDomainOperation],
 ) -> Result<ProfileReduction, ProfileReduceError> {
+    let owner_nodes: Vec<_> = owner_operations
+        .iter()
+        .map(CausalDomainNode::from_decoded)
+        .collect();
+    let external_nodes: Vec<_> = external_operations
+        .iter()
+        .map(CausalDomainNode::from_decoded)
+        .collect();
+    reduce_profile_with_external_causal(
+        account_id,
+        owner_operations,
+        external_operations,
+        &owner_nodes,
+        &external_nodes,
+    )
+}
+
+pub(crate) fn reduce_profile_with_external_causal(
+    account_id: AccountId,
+    owner_operations: &[DecodedDomainOperation],
+    external_operations: &[DecodedDomainOperation],
+    owner_nodes: &[CausalDomainNode],
+    external_nodes: &[CausalDomainNode],
+) -> Result<ProfileReduction, ProfileReduceError> {
     let operation_count = owner_operations
         .len()
-        .saturating_add(external_operations.len());
+        .max(owner_nodes.len())
+        .saturating_add(external_operations.len().max(external_nodes.len()));
     reduce_profile_iter(
         account_id,
         owner_operations.iter().chain(external_operations),
+        owner_nodes.iter().chain(external_nodes),
         operation_count,
     )
 }
@@ -156,11 +189,12 @@ pub(crate) fn reduce_profile_with_external(
 fn reduce_profile_iter<'a>(
     account_id: AccountId,
     operations: impl IntoIterator<Item = &'a DecodedDomainOperation>,
+    causal_nodes: impl IntoIterator<Item = &'a CausalDomainNode>,
     operation_count: usize,
 ) -> Result<ProfileReduction, ProfileReduceError> {
     enforce_profile_input_limit(operation_count)?;
 
-    let (indexed, profile_ids) = index_operations(operations);
+    let (indexed, profile_ids) = index_operations(operations, causal_nodes);
     let (nodes, children, mut indegrees) = build_graph(account_id, &indexed)?;
     let mut ready: BTreeSet<_> = indegrees
         .iter()
@@ -174,8 +208,8 @@ fn reduce_profile_iter<'a>(
     let mut traversal_steps = 0;
 
     while let Some(operation_id) = ready.pop_first() {
-        let operation = match indexed[&operation_id] {
-            IndexedOperation::Unique(operation) => operation,
+        let (causal_node, decoded) = match indexed[&operation_id] {
+            IndexedOperation::Unique { node, decoded } => (node, decoded),
             IndexedOperation::Conflicting => unreachable!("conflicts are not graph nodes"),
         };
         let node = &nodes[&operation_id];
@@ -186,8 +220,12 @@ fn reduce_profile_iter<'a>(
             ProfileFrontier::Ids(Vec::new())
         };
 
-        let frontier = if let DecodedDomainBody::ProfileSet(profile) = operation.body() {
-            let outcome = if operation.operation().unsigned.id_body.account_id != account_id {
+        let decoded_profile = decoded.and_then(|operation| match operation.body() {
+            DecodedDomainBody::ProfileSet(profile) => Some((operation, profile)),
+            _ => None,
+        });
+        let frontier = if let Some((operation, profile)) = decoded_profile {
+            let outcome = if causal_node.account_id() != account_id {
                 Err(ProfileFailure::Rejected(
                     ProfileRejectionReason::WrongAccount,
                 ))
@@ -246,12 +284,10 @@ fn reduce_profile_iter<'a>(
         }
         let reason = match indexed[&operation_id] {
             IndexedOperation::Conflicting => ProfileRejectionReason::ConflictingOperationId,
-            IndexedOperation::Unique(operation)
-                if operation.operation().unsigned.id_body.account_id != account_id =>
-            {
+            IndexedOperation::Unique { node, .. } if node.account_id() != account_id => {
                 ProfileRejectionReason::WrongAccount
             }
-            IndexedOperation::Unique(_) => ProfileRejectionReason::CausalCycle,
+            IndexedOperation::Unique { .. } => ProfileRejectionReason::CausalCycle,
         };
         rejected.push(RejectedProfileOperation {
             operation_id,
@@ -275,27 +311,52 @@ fn reduce_profile_iter<'a>(
 
 fn index_operations<'a>(
     operations: impl IntoIterator<Item = &'a DecodedDomainOperation>,
+    causal_nodes: impl IntoIterator<Item = &'a CausalDomainNode>,
 ) -> (
     BTreeMap<OperationId, IndexedOperation<'a>>,
     BTreeSet<OperationId>,
 ) {
     let mut indexed = BTreeMap::new();
     let mut profile_ids = BTreeSet::new();
+    for node in causal_nodes {
+        let operation_id = node.operation_id();
+        match indexed.entry(operation_id) {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(IndexedOperation::Unique {
+                    node,
+                    decoded: None,
+                });
+            }
+            std::collections::btree_map::Entry::Occupied(mut entry) => {
+                if !matches!(entry.get(), IndexedOperation::Unique { node: existing, .. } if *existing == node)
+                {
+                    entry.insert(IndexedOperation::Conflicting);
+                }
+            }
+        }
+    }
     for operation in operations {
         let operation_id = operation.operation().unsigned.operation_id;
         if matches!(operation.body(), DecodedDomainBody::ProfileSet(_)) {
             profile_ids.insert(operation_id);
         }
-        match indexed.entry(operation_id) {
-            std::collections::btree_map::Entry::Vacant(entry) => {
-                entry.insert(IndexedOperation::Unique(operation));
-            }
-            std::collections::btree_map::Entry::Occupied(mut entry) => {
-                if !matches!(entry.get(), IndexedOperation::Unique(existing) if *existing == operation)
-                {
-                    entry.insert(IndexedOperation::Conflicting);
-                }
-            }
+        let expected_node = CausalDomainNode::from_decoded(operation);
+        let matches_node = matches!(
+            indexed.get(&operation_id),
+            Some(IndexedOperation::Unique { node, decoded })
+                if **node == expected_node
+                    && decoded.is_none_or(|existing| existing == operation)
+        );
+        if matches_node {
+            let Some(IndexedOperation::Unique { decoded, .. }) = indexed.get_mut(&operation_id)
+            else {
+                unreachable!("matching causal node stays unique");
+            };
+            *decoded = Some(operation);
+        } else if let Some(entry) = indexed.get_mut(&operation_id) {
+            *entry = IndexedOperation::Conflicting;
+        } else {
+            unreachable!("every decoded operation has a causal node");
         }
     }
     (indexed, profile_ids)
@@ -317,12 +378,12 @@ fn build_graph(
     let mut edge_count = 0;
 
     for (&operation_id, indexed_operation) in indexed {
-        let IndexedOperation::Unique(operation) = indexed_operation else {
+        let IndexedOperation::Unique { node, decoded } = indexed_operation else {
             continue;
         };
         let mut parents = Vec::new();
         let mut issue = None;
-        for parent in profile_relevant_edges(operation, account_id, indexed) {
+        for parent in profile_relevant_edges(node, *decoded, account_id, indexed) {
             consume_profile_graph_edge(&mut edge_count)?;
             match indexed.get(&parent) {
                 None => merge_issue(
@@ -332,13 +393,13 @@ fn build_graph(
                 Some(IndexedOperation::Conflicting) => {
                     merge_issue(&mut issue, CausalIssue::Conflict);
                 }
-                Some(IndexedOperation::Unique(_)) => {
+                Some(IndexedOperation::Unique { .. }) => {
                     parents.push(parent);
                     children.entry(parent).or_default().push(operation_id);
                 }
             }
         }
-        if operation.operation().unsigned.id_body.account_id != account_id {
+        if node.account_id() != account_id {
             merge_issue(&mut issue, CausalIssue::InvalidOwner(operation_id));
         }
         indegrees.insert(operation_id, parents.len());
@@ -354,25 +415,25 @@ fn build_graph(
 }
 
 fn profile_relevant_edges(
-    operation: &DecodedDomainOperation,
+    node: &CausalDomainNode,
+    decoded: Option<&DecodedDomainOperation>,
     account_id: AccountId,
     indexed: &BTreeMap<OperationId, IndexedOperation<'_>>,
 ) -> BTreeSet<OperationId> {
     let mut edges = BTreeSet::new();
-    if let Some(previous) = operation.operation().unsigned.id_body.previous_operation_id {
+    if let Some(previous) = node.previous_operation_id() {
         edges.insert(previous);
     }
-    for parent in operation.payload().causal_parents.as_slice() {
+    for parent in node.causal_parents() {
         let explicit_profile_parent = matches!(
-            operation.body(),
-            DecodedDomainBody::ProfileSet(profile)
+            decoded.map(DecodedDomainOperation::body),
+            Some(DecodedDomainBody::ProfileSet(profile))
                 if profile.profile_parents.as_slice().contains(parent)
         );
         let relevant = match indexed.get(parent) {
             None | Some(IndexedOperation::Conflicting) => true,
-            Some(IndexedOperation::Unique(parent_operation)) => {
-                explicit_profile_parent
-                    || parent_operation.operation().unsigned.id_body.account_id == account_id
+            Some(IndexedOperation::Unique { node: parent, .. }) => {
+                explicit_profile_parent || parent.account_id() == account_id
             }
         };
         if relevant {
@@ -677,7 +738,11 @@ fn profile_body<'a>(
     operation_id: OperationId,
     indexed: &'a BTreeMap<OperationId, IndexedOperation<'a>>,
 ) -> &'a hub_core::domain::ProfileSetV1 {
-    let IndexedOperation::Unique(operation) = indexed[&operation_id] else {
+    let IndexedOperation::Unique {
+        decoded: Some(operation),
+        ..
+    } = indexed[&operation_id]
+    else {
         unreachable!("frontiers contain only accepted unique profiles");
     };
     let DecodedDomainBody::ProfileSet(profile) = operation.body() else {

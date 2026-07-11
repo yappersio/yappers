@@ -2,6 +2,7 @@ mod domain {
     use hub_core::{
         domain::{AccountOperationPayloadV1, ProfileSetV1},
         governance::SignedOpV1,
+        ids::{AccountId, OperationId},
     };
 
     #[allow(dead_code)]
@@ -16,6 +17,38 @@ mod domain {
         operation: SignedOpV1,
         payload: AccountOperationPayloadV1,
         body: DecodedDomainBody,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct CausalDomainNode {
+        operation_id: OperationId,
+        account_id: AccountId,
+        previous_operation_id: Option<OperationId>,
+        causal_parents: Box<[OperationId]>,
+    }
+
+    impl CausalDomainNode {
+        pub fn from_decoded(operation: &DecodedDomainOperation) -> Self {
+            Self {
+                operation_id: operation.operation.unsigned.operation_id,
+                account_id: operation.operation.unsigned.id_body.account_id,
+                previous_operation_id: operation.operation.unsigned.id_body.previous_operation_id,
+                causal_parents: operation.payload.causal_parents.as_slice().into(),
+            }
+        }
+
+        pub fn operation_id(&self) -> OperationId {
+            self.operation_id
+        }
+        pub fn account_id(&self) -> AccountId {
+            self.account_id
+        }
+        pub fn previous_operation_id(&self) -> Option<OperationId> {
+            self.previous_operation_id
+        }
+        pub fn causal_parents(&self) -> &[OperationId] {
+            &self.causal_parents
+        }
     }
 
     impl DecodedDomainOperation {

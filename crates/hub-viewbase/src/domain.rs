@@ -103,6 +103,57 @@ pub struct DecodedDomainOperation {
     body: DecodedDomainBody,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CausalDomainNode {
+    operation_id: OperationId,
+    account_id: AccountId,
+    previous_operation_id: Option<OperationId>,
+    causal_parents: Box<[OperationId]>,
+}
+
+impl CausalDomainNode {
+    pub(crate) fn from_decoded(operation: &DecodedDomainOperation) -> Self {
+        let signed = operation.operation();
+        Self {
+            operation_id: signed.unsigned.operation_id,
+            account_id: signed.unsigned.id_body.account_id,
+            previous_operation_id: signed.unsigned.id_body.previous_operation_id,
+            causal_parents: operation
+                .payload()
+                .causal_parents
+                .as_slice()
+                .to_vec()
+                .into_boxed_slice(),
+        }
+    }
+
+    #[must_use]
+    pub fn operation_id(&self) -> OperationId {
+        self.operation_id
+    }
+
+    #[must_use]
+    pub fn account_id(&self) -> AccountId {
+        self.account_id
+    }
+
+    #[must_use]
+    pub fn previous_operation_id(&self) -> Option<OperationId> {
+        self.previous_operation_id
+    }
+
+    #[must_use]
+    pub fn causal_parents(&self) -> &[OperationId] {
+        &self.causal_parents
+    }
+
+    pub fn edges(&self) -> impl Iterator<Item = OperationId> + '_ {
+        self.previous_operation_id
+            .into_iter()
+            .chain(self.causal_parents.iter().copied())
+    }
+}
+
 impl DecodedDomainOperation {
     #[must_use]
     pub fn operation(&self) -> &hub_core::governance::SignedOpV1 {
@@ -135,6 +186,7 @@ pub struct RejectedDomainOperation {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DomainDecodeResult {
     pub account_id: AccountId,
+    pub causal_nodes: Vec<CausalDomainNode>,
     pub decoded: Vec<DecodedDomainOperation>,
     pub buffered: Vec<BufferedDomainOperation>,
     pub rejected: Vec<RejectedDomainOperation>,
@@ -167,11 +219,13 @@ pub(crate) fn decode_domain_operation_iter<'a>(
     accepted: impl IntoIterator<Item = &'a AcceptedSourceOperation>,
     documents: &DocumentCatalog,
 ) -> DomainDecodeResult {
+    let mut causal_nodes = Vec::new();
     let mut decoded = Vec::new();
     let mut buffered = Vec::new();
     let mut rejected = Vec::new();
     for accepted in accepted {
         let operation = accepted.operation();
+        causal_nodes.push(causal_node(operation));
         let operation_id = operation.unsigned.operation_id;
         let id_body = &operation.unsigned.id_body;
         let outcome = if id_body.account_id != account_id || documents.account_id != account_id {
@@ -199,14 +253,42 @@ pub(crate) fn decode_domain_operation_iter<'a>(
             }),
         }
     }
+    causal_nodes.sort_by_key(CausalDomainNode::operation_id);
     decoded.sort_by_key(|operation| operation.operation.unsigned.operation_id);
     buffered.sort_by_key(|operation| operation.operation_id);
     rejected.sort_by_key(|operation| operation.operation_id);
     DomainDecodeResult {
         account_id,
+        causal_nodes,
         decoded,
         buffered,
         rejected,
+    }
+}
+
+fn causal_node(operation: &hub_core::governance::SignedOpV1) -> CausalDomainNode {
+    let id_body = &operation.unsigned.id_body;
+    let causal_parents = if id_body.carrier_kind == DeviceOperationKindV1::DOMAIN_OPERATION
+        && id_body.schema_version == 1
+    {
+        decode_canonical_body::<AccountOperationPayloadV1>(id_body.payload.as_slice())
+            .ok()
+            .filter(|payload| {
+                !payload
+                    .causal_parents
+                    .as_slice()
+                    .contains(&operation.unsigned.operation_id)
+            })
+            .map(|payload| payload.causal_parents.into_inner().into_boxed_slice())
+            .unwrap_or_default()
+    } else {
+        Box::default()
+    };
+    CausalDomainNode {
+        operation_id: operation.unsigned.operation_id,
+        account_id: id_body.account_id,
+        previous_operation_id: id_body.previous_operation_id,
+        causal_parents,
     }
 }
 

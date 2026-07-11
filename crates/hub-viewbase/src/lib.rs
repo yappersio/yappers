@@ -21,8 +21,8 @@ pub use contacts::{
     MAX_CONTACT_VIEWS, RejectedContactEvidence, project_contacts,
 };
 pub use domain::{
-    BufferedDomainOperation, DecodedDomainBody, DecodedDomainOperation, DocumentCatalog,
-    DocumentCatalogError, DomainDecodeResult, DomainOperationBufferReason,
+    BufferedDomainOperation, CausalDomainNode, DecodedDomainBody, DecodedDomainOperation,
+    DocumentCatalog, DocumentCatalogError, DomainDecodeResult, DomainOperationBufferReason,
     DomainOperationRejectionReason, MAX_DOCUMENT_DESCRIPTORS, RejectedDomainOperation,
     decode_domain_operations,
 };
