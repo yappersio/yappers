@@ -3,6 +3,7 @@
 mod audit;
 mod codec;
 mod keys;
+mod publication;
 mod quarantine;
 mod reduction;
 mod repository;
@@ -53,6 +54,20 @@ pub enum RelationshipStoreError {
     SelectorQuarantineQuotaExceeded,
     #[error("relationship quarantine frontier revision exhausted")]
     QuarantineFrontierRevisionExhausted,
+    #[error("relationship publication gate count exhausted")]
+    PublicationGateOverflow,
+    #[error("relationship staging does not match verified lane authority")]
+    InvalidStagingAuthority,
+    #[error("relationship staging selectors do not match the received packet")]
+    StagingPacketMismatch,
+    #[error("relationship publication marker conflicts with persisted packet evidence")]
+    PublicationConflict,
+    #[error("relationship active publication quota exceeded")]
+    PublicationQuotaExceeded,
+    #[error("relationship staging quota exceeded")]
+    StagingQuotaExceeded,
+    #[error("relationship event publication quota exceeded")]
+    EventPublicationQuotaExceeded,
     #[error("published relationship quarantine needs policy-publication validation")]
     PublishedQuarantineUnavailable,
     #[error("relationship lane reduction omits or changes persisted evidence")]

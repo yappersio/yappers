@@ -1,4 +1,7 @@
-use hub_core::receipt::ReceiptV1;
+use hub_core::{
+    ids::{AccountId, DeliveryId, PacketId},
+    receipt::ReceiptV1,
+};
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 
 use crate::{StoreError, schema};
@@ -176,6 +179,59 @@ fn audit_receipt_allocator(
         .map_err(|_| StoreError::Corrupt("receipt allocator is invalid"))?;
     if allocated < unsigned.receipt_seq {
         return Err(StoreError::Corrupt("inbox receipt exceeds allocator"));
+    }
+    Ok(())
+}
+
+pub(crate) fn audit_relationship_receipt_reference(
+    read: &redb::ReadTransaction,
+    packet_id: PacketId,
+    delivery_id: DeliveryId,
+    delivery_revision: u32,
+    sender_account: AccountId,
+    receiver_account: AccountId,
+) -> Result<(), StoreError> {
+    let table = read.open_table(schema::INBOX_RECEIPTS)?;
+    let value = table
+        .get(packet_id.as_bytes().as_slice())?
+        .ok_or(StoreError::Corrupt(
+            "relationship publication receipt evidence is missing",
+        ))?;
+    let receipt = decode_receipt(value.value())
+        .map_err(|_| StoreError::Corrupt("relationship publication receipt is invalid"))?;
+    let unsigned = &receipt.unsigned;
+    if unsigned.packet_id != packet_id
+        || unsigned.delivery_id != delivery_id
+        || unsigned.delivery_revision != delivery_revision
+        || unsigned.sender_account != sender_account
+        || unsigned.receiver_account != receiver_account
+    {
+        return Err(StoreError::Corrupt(
+            "relationship publication receipt evidence disagrees",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn audit_first_packet_receipt(
+    read: &redb::ReadTransaction,
+    packet_id: PacketId,
+    receiver_account: AccountId,
+) -> Result<(), StoreError> {
+    let table = read.open_table(schema::INBOX_RECEIPTS)?;
+    let value = table
+        .get(packet_id.as_bytes().as_slice())?
+        .ok_or(StoreError::Corrupt(
+            "relationship first-publication receipt is missing",
+        ))?;
+    let receipt = decode_receipt(value.value())
+        .map_err(|_| StoreError::Corrupt("relationship first-publication receipt is invalid"))?;
+    if receipt.unsigned.packet_id != packet_id
+        || receipt.unsigned.receiver_account != receiver_account
+    {
+        return Err(StoreError::Corrupt(
+            "relationship first-publication receipt disagrees",
+        ));
     }
     Ok(())
 }

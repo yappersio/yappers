@@ -50,6 +50,9 @@ pub struct RelationshipUsageSnapshot {
     pub peer_reservation_count: u32,
     pub lane_quarantine_count: u32,
     pub selector_quarantine_count: u32,
+    pub active_publication_count: u32,
+    pub event_publication_count: u64,
+    pub staging_count: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -310,6 +313,9 @@ impl<'store> RelationshipRepository<'store> {
             peer_reservation_count: usage.peer_reservation_count,
             lane_quarantine_count: usage.lane_quarantine_count,
             selector_quarantine_count: usage.selector_quarantine_count,
+            active_publication_count: usage.active_publication_count,
+            event_publication_count: usage.event_publication_count,
+            staging_count: usage.staging_count,
         })
     }
 }
@@ -627,7 +633,7 @@ pub(super) fn read_directory_usage(
     )?)
 }
 
-fn apply_usage_delta(
+pub(super) fn apply_usage_delta(
     account: &mut v12_usage::RelationshipUsageV1,
     directory: &mut v12_usage::RelationshipDirectoryUsageV1,
     event_count: u64,

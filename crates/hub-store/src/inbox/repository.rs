@@ -5,7 +5,7 @@ use hub_core::{
     receipt::ReceiptV1,
 };
 use hub_crypto::{CryptoError, VerifiedPacketV1, VerifiedReceiptV1};
-use redb::{ReadableDatabase, ReadableTable};
+use redb::{ReadableDatabase, ReadableTable, WriteTransaction};
 
 use crate::{Store, StoreError, schema};
 
@@ -120,6 +120,19 @@ impl<'store> InboxRepository<'store> {
     ) -> Result<InboxReceiveOutcome, InboxStoreError>
     where
         F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceiptV1, InboxStoreError>,
+    {
+        self.receive_with_hook(verified, build_receipt, |_| Ok(()))
+    }
+
+    pub(crate) fn receive_with_hook<F, H>(
+        &self,
+        verified: &VerifiedPacketV1,
+        build_receipt: F,
+        hook: H,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceiptV1, InboxStoreError>,
+        H: FnOnce(&WriteTransaction) -> Result<(), InboxStoreError>,
     {
         let receiver = InboxReceiverSelector {
             account_id: verified.receiver_account(),
@@ -282,6 +295,7 @@ impl<'store> InboxRepository<'store> {
                 .map_err(StoreError::from)?;
         }
         persist_receipt_bytes(&write, envelope.packet_id, &encoded_receipt)?;
+        hook(&write)?;
         write.commit().map_err(StoreError::from)?;
         Ok(InboxReceiveOutcome { receipt, kind })
     }
@@ -487,6 +501,8 @@ pub enum InboxStoreError {
     Canonical(#[from] CanonicalWireError),
     #[error(transparent)]
     Crypto(#[from] CryptoError),
+    #[error(transparent)]
+    Relationship(#[from] crate::RelationshipStoreError),
     #[error("packet id is already bound to different envelope bytes")]
     PacketConflict,
     #[error("delivery id is already bound to a different sender or recipient")]

@@ -1,6 +1,7 @@
 use hub_core::{
     document_v2::RelationshipDocumentIdBodyV1,
     ids::{AccountId, DocumentId},
+    relationship_store::{RelationshipPeerHoldV1, RelationshipPeerSafetyGateV1},
     wire::WireVersionV1,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
@@ -52,41 +53,6 @@ pub(super) struct RelationshipPeerReservationV1 {
     pub(super) hold: Option<RelationshipPeerHoldV1>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct RelationshipPeerHoldV1 {
-    version: WireVersionV1,
-    local_account: AccountId,
-    document_id: DocumentId,
-    peer_account: AccountId,
-    reason: RelationshipPeerHoldReasonV1,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct RelationshipPeerHoldReasonV1(u16);
-
-impl Serialize for RelationshipPeerHoldReasonV1 {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_u16(self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for RelationshipPeerHoldReasonV1 {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        match u16::deserialize(deserializer)? {
-            value @ 1..=4 => Ok(Self(value)),
-            value => Err(de::Error::custom(format_args!(
-                "unknown relationship peer hold reason {value}"
-            ))),
-        }
-    }
-}
-
 impl RelationshipPeerReservationV1 {
     pub(super) fn reserved(
         local_account: AccountId,
@@ -114,16 +80,8 @@ impl RelationshipPeerReservationV1 {
                 "relationship peer reservation descriptor is invalid",
             ));
         }
-        if self.state != RelationshipPeerReservationStateV1::RESERVED
-            || self.publication_gate_count != 0
-            || self.hold.is_some()
-        {
-            return Err(RelationshipStoreError::Corrupt(
-                "relationship peer reservation uses unavailable publication state",
-            ));
-        }
         if let Some(hold) = &self.hold
-            && (hold.version != WireVersionV1::new()
+            && (hold.validate_shape().is_err()
                 || hold.local_account != self.local_account
                 || hold.document_id != self.document_id
                 || hold.peer_account != self.descriptor.peer_account)
@@ -133,6 +91,52 @@ impl RelationshipPeerReservationV1 {
             ));
         }
         Ok(())
+    }
+
+    pub(super) fn increment_publication_gate(&mut self) -> Result<(), RelationshipStoreError> {
+        self.publication_gate_count = self
+            .publication_gate_count
+            .checked_add(1)
+            .ok_or(RelationshipStoreError::PublicationGateOverflow)?;
+        self.validate()
+    }
+
+    pub(super) fn safety_gate(
+        &self,
+    ) -> Result<Option<RelationshipPeerSafetyGateV1>, RelationshipStoreError> {
+        if self.publication_gate_count == 0 && self.hold.is_none() {
+            return Ok(None);
+        }
+        RelationshipPeerSafetyGateV1::new(
+            self.local_account,
+            self.document_id,
+            self.descriptor.peer_account,
+            self.publication_gate_count,
+            self.hold.clone(),
+        )
+        .map(Some)
+        .map_err(|_| RelationshipStoreError::Corrupt("relationship peer safety gate is invalid"))
+    }
+
+    pub(super) fn install_relationship_capacity_hold(
+        &mut self,
+    ) -> Result<bool, RelationshipStoreError> {
+        if self.hold.is_some() {
+            return Ok(false);
+        }
+        self.hold = Some(
+            RelationshipPeerHoldV1::new(
+                self.local_account,
+                self.document_id,
+                self.descriptor.peer_account,
+                hub_core::relationship_store::RelationshipPeerHoldReasonV1::RELATIONSHIP_CAPACITY,
+            )
+            .map_err(|_| {
+                RelationshipStoreError::Corrupt("relationship capacity hold is invalid")
+            })?,
+        );
+        self.validate()?;
+        Ok(true)
     }
 }
 

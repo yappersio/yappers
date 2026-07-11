@@ -237,7 +237,7 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
         ));
     }
 
-    let mut reservations = BTreeSet::new();
+    let mut reservations = BTreeMap::new();
     for entry in reservation_table.iter().map_err(StoreError::from)? {
         let (key, value) = entry.map_err(StoreError::from)?;
         let (local_account, document_id) = keys::decode_reservation_key(key.value())?;
@@ -247,21 +247,24 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
                 "relationship reservation key mismatches value",
             ));
         }
-        reservations.insert((local_account, document_id));
+        if reservations
+            .insert((local_account, document_id), reservation)
+            .is_some()
+        {
+            return Err(RelationshipStoreError::Corrupt(
+                "duplicate relationship reservation",
+            ));
+        }
         let usage = account_usage
             .entry(local_account)
             .or_insert_with(|| v12_usage::RelationshipUsageV1::zero(local_account));
         add_expected_reservation_usage(usage)?;
     }
-    if reservations != event_documents {
-        return Err(RelationshipStoreError::Corrupt(
-            "relationship reservation set mismatches event documents",
-        ));
-    }
+    let reservation_keys = reservations.keys().copied().collect::<BTreeSet<_>>();
     if account_usage
         .values()
         .any(|usage| u64::from(usage.peer_reservation_count) > MAX_RELATIONSHIP_PEERS_PER_ACCOUNT)
-        || u64::try_from(reservations.len()).expect("reservation bound fits u64")
+        || u64::try_from(reservation_keys.len()).expect("reservation bound fits u64")
             > MAX_RELATIONSHIP_PEERS_PER_DIRECTORY
     {
         return Err(RelationshipStoreError::Corrupt(
@@ -271,7 +274,7 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
     let documents = read
         .open_table(schema::DOCUMENTS_V2)
         .map_err(StoreError::from)?;
-    for local_account in reservations
+    for local_account in reservation_keys
         .iter()
         .map(|(account, _)| *account)
         .collect::<BTreeSet<_>>()
@@ -289,7 +292,7 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
     expected_directory.event_count = directory_event_count;
     expected_directory.event_bytes = directory_event_bytes;
     expected_directory.peer_reservation_count =
-        u32::try_from(reservations.len()).expect("reservation directory bound fits u32");
+        u32::try_from(reservation_keys.len()).expect("reservation directory bound fits u32");
     expected_directory.peer_reservation_bytes =
         u64::from(expected_directory.peer_reservation_count)
             .checked_mul(RESERVATION_QUOTA_BYTES)
@@ -302,9 +305,24 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
         .peer_reservation_count
         .checked_mul(2)
         .ok_or(RelationshipStoreError::PeerQuotaExceeded)?;
-    super::quarantine::audit_quarantine(
+    let publication_documents = super::publication::audit_publications(
         &read,
         &reservations,
+        &mut account_usage,
+        &mut expected_directory,
+    )?;
+    let expected_reservations = event_documents
+        .union(&publication_documents)
+        .copied()
+        .collect::<BTreeSet<_>>();
+    if reservation_keys != expected_reservations {
+        return Err(RelationshipStoreError::Corrupt(
+            "relationship reservation set mismatches event/publication documents",
+        ));
+    }
+    super::quarantine::audit_quarantine(
+        &read,
+        &reservation_keys,
         &mut account_usage,
         &mut expected_directory,
     )?;

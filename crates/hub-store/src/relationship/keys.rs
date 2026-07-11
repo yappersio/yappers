@@ -1,4 +1,4 @@
-use hub_core::ids::{AccountId, DeviceId, DocumentId, RelationshipEventId};
+use hub_core::ids::{AccountId, DeviceId, DocumentId, PacketId, RelationshipEventId};
 use hub_viewbase::RelationshipLaneSelector;
 
 use super::RelationshipStoreError;
@@ -19,6 +19,30 @@ pub(super) fn event_key(
     key
 }
 
+pub(super) fn publication_key(
+    local_account: AccountId,
+    packet_id: PacketId,
+) -> [u8; EVENT_KEY_BYTES] {
+    let mut key = [0_u8; EVENT_KEY_BYTES];
+    key[..32].copy_from_slice(local_account.as_bytes());
+    key[32..].copy_from_slice(packet_id.as_bytes());
+    key
+}
+
+pub(super) fn decode_publication_key(
+    key: &[u8],
+) -> Result<(AccountId, PacketId), RelationshipStoreError> {
+    if key.len() != EVENT_KEY_BYTES {
+        return Err(RelationshipStoreError::Corrupt(
+            "relationship publication key length is invalid",
+        ));
+    }
+    Ok((
+        AccountId::from_bytes(key[..32].try_into().expect("publication account")),
+        PacketId::from_bytes(key[32..].try_into().expect("publication packet")),
+    ))
+}
+
 pub(super) fn reservation_key(
     local_account: AccountId,
     document_id: DocumentId,
@@ -27,6 +51,16 @@ pub(super) fn reservation_key(
     key[..32].copy_from_slice(local_account.as_bytes());
     key[32..].copy_from_slice(document_id.as_bytes());
     key
+}
+
+pub(super) fn reservation_account_range(
+    local_account: AccountId,
+) -> ([u8; EVENT_KEY_BYTES], [u8; EVENT_KEY_BYTES]) {
+    let mut start = [0_u8; EVENT_KEY_BYTES];
+    let mut end = [0xff_u8; EVENT_KEY_BYTES];
+    start[..32].copy_from_slice(local_account.as_bytes());
+    end[..32].copy_from_slice(local_account.as_bytes());
+    (start, end)
 }
 
 pub(super) fn decode_reservation_key(

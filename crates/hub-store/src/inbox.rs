@@ -8,4 +8,6 @@ pub use repository::{
     InboxRepository, InboxStoreError, ReplaySnapshot,
 };
 
-pub(crate) use audit::audit_inbox;
+pub(crate) use audit::{
+    audit_first_packet_receipt, audit_inbox, audit_relationship_receipt_reference,
+};
