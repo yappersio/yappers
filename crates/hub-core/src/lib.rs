@@ -13,6 +13,7 @@ pub mod domains;
 pub mod frame;
 pub mod friend;
 pub mod friend_code;
+pub mod friend_v2;
 pub mod governance;
 pub mod hub_card;
 pub mod ids;

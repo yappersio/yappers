@@ -187,6 +187,7 @@ pub struct RelationshipLaneReduction {
     rejected: Vec<RejectedRelationshipEvent>,
     governance_heads: Vec<GovernanceOpId>,
     effective_freezes: Vec<EffectiveRelationshipFreeze>,
+    verified_freeze_openings: Vec<RelationshipLaneFreezeOpeningV1>,
     overflow_witness: Option<RelationshipLaneOverflowWitnessBodyV1>,
     verified_event_count: usize,
     selector_evidence_present: bool,
@@ -212,6 +213,7 @@ impl RelationshipLaneReduction {
             rejected: Vec::new(),
             governance_heads,
             effective_freezes: Vec::new(),
+            verified_freeze_openings: Vec::new(),
             overflow_witness: None,
             verified_event_count,
             selector_evidence_present,
@@ -261,6 +263,11 @@ impl RelationshipLaneReduction {
     #[must_use]
     pub fn effective_freezes(&self) -> &[EffectiveRelationshipFreeze] {
         &self.effective_freezes
+    }
+
+    #[must_use]
+    pub fn verified_freeze_openings(&self) -> &[RelationshipLaneFreezeOpeningV1] {
+        &self.verified_freeze_openings
     }
 
     #[must_use]
@@ -542,6 +549,7 @@ fn empty_output(
         rejected: Vec::new(),
         governance_heads,
         effective_freezes: Vec::new(),
+        verified_freeze_openings: Vec::new(),
         overflow_witness: None,
         verified_event_count: 0,
         selector_evidence_present: false,
@@ -955,6 +963,7 @@ fn reduce_frozen(
         output,
         RelationshipLaneRejectionReason::FreezeExcluded,
     );
+    output.verified_freeze_openings = openings.to_vec();
 }
 
 fn path_to_root(

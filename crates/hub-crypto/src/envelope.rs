@@ -237,6 +237,7 @@ pub fn decrypt_packet(
 #[derive(Clone)]
 pub struct VerifiedPacketV1 {
     envelope: PacketEnvelopeV1,
+    plaintext_hash: [u8; 32],
     receiver_account: hub_core::ids::AccountId,
     receiving_device: hub_core::ids::DeviceId,
     receiving_device_generation: u32,
@@ -261,6 +262,11 @@ impl VerifiedPacketV1 {
     #[must_use]
     pub const fn receiving_device_generation(&self) -> u32 {
         self.receiving_device_generation
+    }
+
+    #[must_use]
+    pub fn matches_plaintext(&self, plaintext: &[u8]) -> bool {
+        self.plaintext_hash == blake3::derive_key("hub.verified-packet-plaintext.v1", plaintext)
     }
 }
 
@@ -293,6 +299,7 @@ pub fn decrypt_verified_packet(
     Ok((
         VerifiedPacketV1 {
             envelope: envelope.clone(),
+            plaintext_hash: blake3::derive_key("hub.verified-packet-plaintext.v1", &plaintext),
             receiver_account: recipient_manifest.id_body.account_id,
             receiving_device: recipient.device_id(),
             receiving_device_generation: recipient.generation(),

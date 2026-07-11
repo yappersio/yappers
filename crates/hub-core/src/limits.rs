@@ -44,6 +44,8 @@ pub const V2_RECEIPT_BODY_BYTES: usize = 131_072;
 pub const V2_DEVICE_SYNC_BODY_BYTES: usize = 262_144;
 pub const V2_DEVICE_CATALOG_BODY_BYTES: usize = 262_144;
 pub const V2_PEER_GOVERNANCE_BODY_BYTES: usize = 262_144;
+pub const V2_INLINE_HUB_CARD_BYTES: usize = 65_536;
+pub const V2_SMALL_AVATAR_BYTES: usize = 32_768;
 
 pub const ACTIVE_DEVICES: usize = 32;
 pub const RECIPIENT_SLOTS: usize = ACTIVE_DEVICES;

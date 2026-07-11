@@ -154,6 +154,8 @@ fn verified_packet_requires_decryption_and_unelapsed_expiry() {
         recipient.generation()
     );
     assert_eq!(plaintext, b"verified payload");
+    assert!(verified.matches_plaintext(&plaintext));
+    assert!(!verified.matches_plaintext(b"different payload"));
     assert_eq!(
         decrypt_verified_packet(
             &recipient,

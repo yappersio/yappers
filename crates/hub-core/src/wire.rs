@@ -590,6 +590,14 @@ closed_u16_registry!(
     }
 );
 closed_u16_registry!(
+    /// V2 friendship decisions disclosed to the peer.
+    FriendDecisionKindV2 {
+        ACCEPTED = 1,
+        WITHDRAWN = 2,
+        REMOVED = 3,
+    }
+);
+closed_u16_registry!(
     /// Device-sync outer-carrier registry.
     DeviceSyncCarrierKindV1 { OPAQUE_PAYLOAD = 1 }
 );
