@@ -11,6 +11,7 @@ use hub_core::{
     relationship::SignedRelationshipEventV1,
     relationship_policy::{RelationshipLaneOverflowWitnessBodyV1, RelationshipPolicyError},
     relationship_smt::RelationshipLaneFreezeOpeningV1,
+    relationship_store::RelationshipLaneQuarantineV1,
 };
 use hub_crypto::verify_relationship_event_signature;
 
@@ -37,6 +38,7 @@ impl RelationshipLaneSelector {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RelationshipLaneQuarantine {
     lane_overflow_witness: Option<RelationshipLaneOverflowWitnessBodyV1>,
+    persisted_denial: Option<RelationshipLaneSelector>,
 }
 
 impl RelationshipLaneQuarantine {
@@ -44,17 +46,45 @@ impl RelationshipLaneQuarantine {
     pub fn from_overflow_reduction(reduction: &RelationshipLaneReduction) -> Option<Self> {
         reduction.overflow_witness().cloned().map(|witness| Self {
             lane_overflow_witness: Some(witness),
+            persisted_denial: None,
         })
     }
 
-    /// Restores a denial-only token from a row already authenticated by the
-    /// durable store transaction. Network inputs must not use this path.
-    pub fn restore_trusted_persisted(
+    /// Restores a denial-only token from authenticated durable evidence.
+    ///
+    /// # Safety
+    /// Caller must prove the witness came from the exclusive local store and
+    /// passed its complete startup/transaction audit. Network or
+    /// caller-constructed values violate the authority boundary.
+    pub unsafe fn restore_trusted_persisted(
         witness: RelationshipLaneOverflowWitnessBodyV1,
     ) -> Result<Self, RelationshipPolicyError> {
         witness.validate_shape()?;
         Ok(Self {
             lane_overflow_witness: Some(witness),
+            persisted_denial: None,
+        })
+    }
+
+    /// Restores denial from a canonical durable-store row.
+    ///
+    /// # Safety
+    /// Caller must prove the row was loaded through the exclusive relationship
+    /// repository after key/value, reservation, usage, and frontier audit.
+    pub unsafe fn restore_trusted_store_record(
+        record: &RelationshipLaneQuarantineV1,
+    ) -> Result<Self, RelationshipPolicyError> {
+        record
+            .validate_shape()
+            .map_err(|_| RelationshipPolicyError::InvalidLaneWitnessSet)?;
+        Ok(Self {
+            lane_overflow_witness: None,
+            persisted_denial: Some(RelationshipLaneSelector {
+                event_account: record.event_account,
+                peer_account: record.peer_account,
+                device_id: record.device_id,
+                device_generation: record.device_generation,
+            }),
         })
     }
 
@@ -67,9 +97,11 @@ impl RelationshipLaneQuarantine {
         &self,
         selector: RelationshipLaneSelector,
     ) -> Result<bool, RelationshipLaneReduceError> {
-        match self.lane_overflow_witness.as_ref() {
-            None => Ok(false),
-            Some(witness)
+        match (self.lane_overflow_witness.as_ref(), self.persisted_denial) {
+            (None, None) => Ok(false),
+            (None, Some(persisted)) if persisted == selector => Ok(true),
+            (None, Some(_)) => Err(RelationshipLaneReduceError::QuarantineSelectorMismatch),
+            (Some(witness), _)
                 if witness.event_account == selector.event_account
                     && witness.peer_account == selector.peer_account
                     && witness.device_id == selector.device_id
@@ -77,7 +109,7 @@ impl RelationshipLaneQuarantine {
             {
                 Ok(true)
             }
-            Some(_) => Err(RelationshipLaneReduceError::QuarantineSelectorMismatch),
+            (Some(_), _) => Err(RelationshipLaneReduceError::QuarantineSelectorMismatch),
         }
     }
 }

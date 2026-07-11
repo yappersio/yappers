@@ -48,6 +48,8 @@ pub struct RelationshipUsageSnapshot {
     pub event_count: u64,
     pub event_bytes: u64,
     pub peer_reservation_count: u32,
+    pub lane_quarantine_count: u32,
+    pub selector_quarantine_count: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,7 +59,7 @@ pub struct RelationshipAppendOutcome {
 }
 
 pub struct RelationshipRepository<'store> {
-    store: &'store Store,
+    pub(super) store: &'store Store,
 }
 
 impl<'store> RelationshipRepository<'store> {
@@ -242,6 +244,7 @@ impl<'store> RelationshipRepository<'store> {
                     reservation::encode(&reservation)?.as_slice(),
                 )
                 .map_err(StoreError::from)?;
+            super::quarantine::ensure_empty_frontier(&write, local_account)?;
         }
         persist_usage(&write, &account_usage, &directory_usage)?;
         write.commit().map_err(StoreError::from)?;
@@ -305,6 +308,8 @@ impl<'store> RelationshipRepository<'store> {
             event_count: usage.event_count,
             event_bytes: usage.event_bytes,
             peer_reservation_count: usage.peer_reservation_count,
+            lane_quarantine_count: usage.lane_quarantine_count,
+            selector_quarantine_count: usage.selector_quarantine_count,
         })
     }
 }
@@ -429,10 +434,18 @@ pub(super) fn relationship_document(
     local_account: AccountId,
     selector: RelationshipLaneSelector,
 ) -> Result<(RelationshipDocumentIdBodyV1, DocumentId), RelationshipStoreError> {
-    let peer_account = if local_account == selector.event_account {
-        selector.peer_account
-    } else if local_account == selector.peer_account {
-        selector.event_account
+    relationship_document_for_pair(local_account, selector.event_account, selector.peer_account)
+}
+
+pub(super) fn relationship_document_for_pair(
+    local_account: AccountId,
+    event_account: AccountId,
+    peer_account: AccountId,
+) -> Result<(RelationshipDocumentIdBodyV1, DocumentId), RelationshipStoreError> {
+    let peer_account = if local_account == event_account {
+        peer_account
+    } else if local_account == peer_account {
+        event_account
     } else {
         return Err(RelationshipStoreError::LocalAccountOutsideSelector);
     };
@@ -577,7 +590,7 @@ fn enforce_document_quota(
     Ok(())
 }
 
-fn read_account_usage(
+pub(super) fn read_account_usage(
     write: &redb::WriteTransaction,
     local_account: AccountId,
 ) -> Result<v12_usage::RelationshipUsageV1, RelationshipStoreError> {
@@ -597,7 +610,7 @@ fn read_account_usage(
     Ok(usage)
 }
 
-fn read_directory_usage(
+pub(super) fn read_directory_usage(
     write: &redb::WriteTransaction,
 ) -> Result<v12_usage::RelationshipDirectoryUsageV1, RelationshipStoreError> {
     let table = write
@@ -680,7 +693,7 @@ fn apply_usage_delta(
     Ok(())
 }
 
-fn persist_usage(
+pub(super) fn persist_usage(
     write: &redb::WriteTransaction,
     account: &v12_usage::RelationshipUsageV1,
     directory: &v12_usage::RelationshipDirectoryUsageV1,
@@ -704,7 +717,9 @@ fn persist_usage(
     Ok(())
 }
 
-fn durable_write(write: &mut redb::WriteTransaction) -> Result<(), RelationshipStoreError> {
+pub(super) fn durable_write(
+    write: &mut redb::WriteTransaction,
+) -> Result<(), RelationshipStoreError> {
     write
         .set_durability(redb::Durability::Immediate)
         .map_err(StoreError::from)?;

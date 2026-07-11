@@ -12,11 +12,11 @@ use hub_core::{
         RelationshipCausalParentsV1, RelationshipContactRequestedV1, RelationshipEventIdBodyV1,
         RelationshipEventUnsignedV1, SignedRelationshipEventV1, derive_relationship_event_id,
     },
-    relationship_store::RelationshipLaneReductionOutcomeV1,
+    relationship_store::{RelationshipLaneQuarantineStateV1, RelationshipLaneReductionOutcomeV1},
     wire::{DocumentKindV1, RelationshipEventKindV1, WireVersionV1},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
-use hub_store::{DocumentDescriptor, RelationshipStoreError, Store};
+use hub_store::{CURRENT_SCHEMA_VERSION, DocumentDescriptor, RelationshipStoreError, Store};
 use hub_viewbase::{
     CompleteGovernance, ManifestCatalog, RelationshipLaneInput, RelationshipLaneQuarantine,
     RelationshipLaneReduction, RelationshipLaneSelector, reduce_relationship_lane,
@@ -205,6 +205,142 @@ fn changed_manifest_anchor_is_persisted_as_gapped_not_linear() {
 }
 
 #[test]
+fn lane_overflow_quarantine_is_idempotent_durable_and_denial_only() {
+    let fixture = Fixture::new();
+    let events = overflow_events(&fixture);
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    store
+        .relationships()
+        .append_verified_lane(fixture.account(), &fixture.reduce(&events[..64]))
+        .unwrap();
+    let overflow = fixture.reduce(&events);
+    assert!(overflow.overflow_witness().is_some());
+
+    let inserted = store
+        .relationships()
+        .quarantine_lane_overflow(fixture.account(), &overflow)
+        .unwrap();
+    assert!(inserted.inserted);
+    assert_eq!(inserted.frontier.revision, 1);
+    assert_eq!(inserted.frontier.lane_count, 1);
+    let duplicate = store
+        .relationships()
+        .quarantine_lane_overflow(fixture.account(), &overflow)
+        .unwrap();
+    assert!(!duplicate.inserted);
+    assert_eq!(duplicate.frontier, inserted.frontier);
+    let usage = store.relationships().usage(fixture.account()).unwrap();
+    assert_eq!(usage.event_count, 64);
+    assert_eq!(usage.lane_quarantine_count, 1);
+
+    let snapshot = store
+        .relationships()
+        .load_lane_quarantine(fixture.account(), fixture.selector())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        snapshot.record.state,
+        RelationshipLaneQuarantineStateV1::UNPUBLISHED
+    );
+    let denied = reduce_relationship_lane(RelationshipLaneInput {
+        selector: fixture.selector(),
+        governance: &fixture.governance,
+        events: &events[..64],
+        freeze_openings: &[],
+        manifests: &fixture.catalog,
+        quarantine: snapshot.denial,
+    })
+    .unwrap();
+    assert!(denied.accepted().is_empty());
+    drop(store);
+
+    let reopened = Store::open(Some(temp.path())).unwrap();
+    assert_eq!(
+        reopened
+            .relationships()
+            .quarantine_frontier(fixture.account())
+            .unwrap(),
+        inserted.frontier
+    );
+    assert!(
+        reopened
+            .relationships()
+            .load_lane_quarantine(fixture.account(), fixture.selector())
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn stale_lane_overflow_cannot_quarantine_or_advance_frontier() {
+    let fixture = Fixture::new();
+    let persisted = fixture.event(1, None, 200);
+    let candidates = (1..=65_u8)
+        .map(|marker| fixture.event(1, None, marker))
+        .collect::<Vec<_>>();
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    store
+        .relationships()
+        .append_verified_lane(fixture.account(), &fixture.reduce(&[persisted]))
+        .unwrap();
+    let overflow = fixture.reduce(&candidates);
+    assert!(matches!(
+        store
+            .relationships()
+            .quarantine_lane_overflow(fixture.account(), &overflow),
+        Err(RelationshipStoreError::StaleOverflowReduction)
+    ));
+    let usage = store.relationships().usage(fixture.account()).unwrap();
+    assert_eq!(usage.lane_quarantine_count, 0);
+    assert_eq!(
+        store
+            .relationships()
+            .quarantine_frontier(fixture.account())
+            .unwrap()
+            .revision,
+        0
+    );
+}
+
+#[test]
+fn restart_audit_rejects_quarantine_row_or_frontier_loss() {
+    for table_name in [
+        "relationship_lane_quarantine",
+        "relationship_quarantine_frontier",
+    ] {
+        let fixture = Fixture::new();
+        let events = overflow_events(&fixture);
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        store
+            .relationships()
+            .append_verified_lane(fixture.account(), &fixture.reduce(&events[..64]))
+            .unwrap();
+        store
+            .relationships()
+            .quarantine_lane_overflow(fixture.account(), &fixture.reduce(&events))
+            .unwrap();
+        let path = store.database_path();
+        drop(store);
+        let database = redb::Database::open(path).unwrap();
+        let write = database.begin_write().unwrap();
+        write
+            .open_table(TableDefinition::<&[u8], &[u8]>::new(table_name))
+            .unwrap()
+            .retain(|_, _| false)
+            .unwrap();
+        write.commit().unwrap();
+        drop(database);
+        assert!(
+            Store::open(Some(temp.path())).is_err(),
+            "accepted loss of {table_name}"
+        );
+    }
+}
+
+#[test]
 fn restart_audit_rejects_each_cross_index_and_usage_loss() {
     for table_name in [
         "relationship_events",
@@ -213,6 +349,7 @@ fn restart_audit_rejects_each_cross_index_and_usage_loss() {
         "relationship_peer_reservations",
         "relationship_usage",
         "relationship_directory_usage",
+        "relationship_quarantine_frontier",
     ] {
         let fixture = Fixture::new();
         let temp = tempfile::tempdir().unwrap();
@@ -274,6 +411,47 @@ fn relationship_reservation_requires_the_published_account_document_reserve() {
         store.relationships().usage(fixture.account()).unwrap(),
         Default::default()
     );
+}
+
+#[test]
+fn schema_v12_reservations_backfill_empty_quarantine_frontier() {
+    let fixture = Fixture::new();
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let first = fixture.event(1, None, 90);
+    store
+        .relationships()
+        .append_verified_lane(fixture.account(), &fixture.reduce(&[first]))
+        .unwrap();
+    let path = store.database_path();
+    drop(store);
+
+    let database = redb::Database::open(path).unwrap();
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(TableDefinition::<&[u8], &[u8]>::new(
+            "relationship_quarantine_frontier",
+        ))
+        .unwrap()
+        .retain(|_, _| false)
+        .unwrap();
+    write
+        .open_table(redb::TableDefinition::<&str, u64>::new("meta_v1"))
+        .unwrap()
+        .insert("schema_version", 12)
+        .unwrap();
+    write.commit().unwrap();
+    drop(database);
+
+    let migrated = Store::open(Some(temp.path())).unwrap();
+    assert_eq!(migrated.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    let frontier = migrated
+        .relationships()
+        .quarantine_frontier(fixture.account())
+        .unwrap();
+    assert_eq!(frontier.revision, 0);
+    assert_eq!(frontier.lane_count, 0);
+    assert_eq!(frontier.selector_count, 0);
 }
 
 struct Fixture {
@@ -469,4 +647,16 @@ fn refs<const N: usize>(ids: [GovernanceOpId; N]) -> GovernanceRefsV1 {
 
 fn id(event: &SignedRelationshipEventV1) -> RelationshipEventId {
     event.unsigned.event_id
+}
+
+fn overflow_events(fixture: &Fixture) -> Vec<SignedRelationshipEventV1> {
+    let mut events = Vec::new();
+    for sequence in 1..=63_u16 {
+        let previous = events.last().map(id);
+        events.push(fixture.event(sequence, previous, sequence as u8));
+    }
+    let previous = events.last().map(id);
+    events.push(fixture.event(64, previous, 64));
+    events.push(fixture.event(64, previous, 65));
+    events
 }

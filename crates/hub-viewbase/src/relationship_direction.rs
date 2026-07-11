@@ -9,6 +9,7 @@ use hub_core::{
         RelationshipLaneAuthorSelectorV1, RelationshipPolicyError,
         RelationshipSelectorOverflowWitnessBodyV1,
     },
+    relationship_store::RelationshipSelectorQuarantineV1,
     view::{RelationshipEventProvenanceV2, TrustedRelationshipLaneHeadV1},
     wire::{WireVersionV1, WireVersionV2},
 };
@@ -30,6 +31,7 @@ pub struct RelationshipDirectionInput<'a> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RelationshipDirectionQuarantine {
     witness: Option<RelationshipSelectorOverflowWitnessBodyV1>,
+    persisted_denial: Option<(AccountId, AccountId)>,
 }
 
 impl RelationshipDirectionQuarantine {
@@ -40,17 +42,40 @@ impl RelationshipDirectionQuarantine {
             .cloned()
             .map(|witness| Self {
                 witness: Some(witness),
+                persisted_denial: None,
             })
     }
 
-    /// Restores a denial-only token from a row already authenticated by the
-    /// durable store transaction. Network inputs must not use this path.
-    pub fn restore_trusted_persisted(
+    /// Restores a denial-only token from authenticated durable evidence.
+    ///
+    /// # Safety
+    /// Caller must prove the witness came from the exclusive local store and
+    /// passed its complete startup/transaction audit. Network or
+    /// caller-constructed values violate the authority boundary.
+    pub unsafe fn restore_trusted_persisted(
         witness: RelationshipSelectorOverflowWitnessBodyV1,
     ) -> Result<Self, RelationshipPolicyError> {
         witness.validate_shape()?;
         Ok(Self {
             witness: Some(witness),
+            persisted_denial: None,
+        })
+    }
+
+    /// Restores denial from a canonical durable-store row.
+    ///
+    /// # Safety
+    /// Caller must prove the row was loaded through the exclusive relationship
+    /// repository after key/value, reservation, usage, and frontier audit.
+    pub unsafe fn restore_trusted_store_record(
+        record: &RelationshipSelectorQuarantineV1,
+    ) -> Result<Self, RelationshipPolicyError> {
+        record
+            .validate_shape()
+            .map_err(|_| RelationshipPolicyError::InvalidSelectorWitnessSet)?;
+        Ok(Self {
+            witness: None,
+            persisted_denial: Some((record.event_account, record.peer_account)),
         })
     }
 
@@ -64,15 +89,17 @@ impl RelationshipDirectionQuarantine {
         event_account: AccountId,
         peer_account: AccountId,
     ) -> Result<bool, RelationshipDirectionReduceError> {
-        match self.witness.as_ref() {
-            None => Ok(false),
-            Some(witness)
+        match (self.witness.as_ref(), self.persisted_denial) {
+            (None, None) => Ok(false),
+            (None, Some(pair)) if pair == (event_account, peer_account) => Ok(true),
+            (None, Some(_)) => Err(RelationshipDirectionReduceError::QuarantineDirectionMismatch),
+            (Some(witness), _)
                 if (witness.event_account, witness.peer_account)
                     == (event_account, peer_account) =>
             {
                 Ok(true)
             }
-            Some(_) => Err(RelationshipDirectionReduceError::QuarantineDirectionMismatch),
+            (Some(_), _) => Err(RelationshipDirectionReduceError::QuarantineDirectionMismatch),
         }
     }
 }
@@ -367,9 +394,12 @@ mod tests {
 
         let quarantine = RelationshipDirectionQuarantine::from_overflow_reduction(&forward)
             .expect("overflow reduction creates quarantine token");
-        let restored = RelationshipDirectionQuarantine::restore_trusted_persisted(
-            quarantine.witness().unwrap().clone(),
-        )
+        // SAFETY: test models a row authenticated by the durable store.
+        let restored = unsafe {
+            RelationshipDirectionQuarantine::restore_trusted_persisted(
+                quarantine.witness().unwrap().clone(),
+            )
+        }
         .unwrap();
         assert_eq!(restored, quarantine);
         let allowed = vec![lane(account, peer, 1, true)];

@@ -3,12 +3,19 @@
 mod audit;
 mod codec;
 mod keys;
+mod quarantine;
 mod reduction;
 mod repository;
 mod reservation;
 
 pub(crate) use audit::audit;
 
+pub use quarantine::{
+    MAX_LANE_QUARANTINE_PER_ACCOUNT, MAX_LANE_QUARANTINE_PER_DIRECTORY,
+    MAX_SELECTOR_QUARANTINE_PER_ACCOUNT, MAX_SELECTOR_QUARANTINE_PER_DIRECTORY,
+    RelationshipLaneQuarantineSnapshot, RelationshipQuarantineOutcome,
+    RelationshipSelectorQuarantineSnapshot,
+};
 pub use repository::{
     MAX_RELATIONSHIP_EVENT_BYTES_PER_ACCOUNT, MAX_RELATIONSHIP_EVENT_BYTES_PER_DIRECTORY,
     MAX_RELATIONSHIP_EVENT_BYTES_PER_DOCUMENT, MAX_RELATIONSHIP_EVENTS_PER_ACCOUNT,
@@ -32,6 +39,22 @@ pub enum RelationshipStoreError {
     LaneOverflowRequiresQuarantine,
     #[error("relationship selector overflow must enter quarantine")]
     SelectorOverflowRequiresQuarantine,
+    #[error("relationship lane reduction has no overflow witness")]
+    MissingLaneOverflowWitness,
+    #[error("relationship direction reduction has no overflow witness")]
+    MissingSelectorOverflowWitness,
+    #[error("relationship overflow capability omits persisted evidence")]
+    StaleOverflowReduction,
+    #[error("relationship quarantine requires an existing peer reservation")]
+    MissingPeerReservation,
+    #[error("relationship lane quarantine quota exceeded")]
+    LaneQuarantineQuotaExceeded,
+    #[error("relationship selector quarantine quota exceeded")]
+    SelectorQuarantineQuotaExceeded,
+    #[error("relationship quarantine frontier revision exhausted")]
+    QuarantineFrontierRevisionExhausted,
+    #[error("published relationship quarantine needs policy-publication validation")]
+    PublishedQuarantineUnavailable,
     #[error("relationship lane reduction omits or changes persisted evidence")]
     StaleLaneReduction,
     #[error("relationship document event quota exceeded")]

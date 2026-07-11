@@ -285,6 +285,30 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
         }
     }
 
+    let mut expected_directory = v12_usage::RelationshipDirectoryUsageV1::default();
+    expected_directory.event_count = directory_event_count;
+    expected_directory.event_bytes = directory_event_bytes;
+    expected_directory.peer_reservation_count =
+        u32::try_from(reservations.len()).expect("reservation directory bound fits u32");
+    expected_directory.peer_reservation_bytes =
+        u64::from(expected_directory.peer_reservation_count)
+            .checked_mul(RESERVATION_QUOTA_BYTES)
+            .ok_or(RelationshipStoreError::PeerQuotaExceeded)?;
+    expected_directory.reserved_lane_quarantine_slots = expected_directory
+        .peer_reservation_count
+        .checked_mul(64)
+        .ok_or(RelationshipStoreError::PeerQuotaExceeded)?;
+    expected_directory.reserved_selector_quarantine_slots = expected_directory
+        .peer_reservation_count
+        .checked_mul(2)
+        .ok_or(RelationshipStoreError::PeerQuotaExceeded)?;
+    super::quarantine::audit_quarantine(
+        &read,
+        &reservations,
+        &mut account_usage,
+        &mut expected_directory,
+    )?;
+
     let mut observed_usage = BTreeMap::new();
     for entry in usage_table.iter().map_err(StoreError::from)? {
         let (key, value) = entry.map_err(StoreError::from)?;
@@ -325,23 +349,6 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
         ))?;
     let persisted_directory =
         v12_usage::decode_relationship_directory_usage(persisted_directory.value())?;
-    let mut expected_directory = v12_usage::RelationshipDirectoryUsageV1::default();
-    expected_directory.event_count = directory_event_count;
-    expected_directory.event_bytes = directory_event_bytes;
-    expected_directory.peer_reservation_count =
-        u32::try_from(reservations.len()).expect("reservation directory bound fits u32");
-    expected_directory.peer_reservation_bytes =
-        u64::from(expected_directory.peer_reservation_count)
-            .checked_mul(RESERVATION_QUOTA_BYTES)
-            .ok_or(RelationshipStoreError::PeerQuotaExceeded)?;
-    expected_directory.reserved_lane_quarantine_slots = expected_directory
-        .peer_reservation_count
-        .checked_mul(64)
-        .ok_or(RelationshipStoreError::PeerQuotaExceeded)?;
-    expected_directory.reserved_selector_quarantine_slots = expected_directory
-        .peer_reservation_count
-        .checked_mul(2)
-        .ok_or(RelationshipStoreError::PeerQuotaExceeded)?;
     if persisted_directory != expected_directory {
         return Err(RelationshipStoreError::Corrupt(
             "relationship directory usage mismatches rows",

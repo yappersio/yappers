@@ -119,9 +119,10 @@ fn active_fork_quarantine_permutations_and_count_limit() {
         RelationshipLaneQuarantine::default(),
     );
     let quarantine = RelationshipLaneQuarantine::from_overflow_reduction(&overflow).unwrap();
-    let restored = RelationshipLaneQuarantine::restore_trusted_persisted(
-        quarantine.witness().unwrap().clone(),
-    )
+    // SAFETY: test models a row authenticated by the durable store.
+    let restored = unsafe {
+        RelationshipLaneQuarantine::restore_trusted_persisted(quarantine.witness().unwrap().clone())
+    }
     .unwrap();
     assert_eq!(restored, quarantine);
     let quarantined = fixture.reduce(&events, &[], &fixture.governance, restored);

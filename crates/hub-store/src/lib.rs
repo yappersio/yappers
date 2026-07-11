@@ -55,12 +55,16 @@ pub use outbox::{
     OutboxStoreError, SenderSelector,
 };
 pub use relationship::{
+    MAX_LANE_QUARANTINE_PER_ACCOUNT, MAX_LANE_QUARANTINE_PER_DIRECTORY,
     MAX_RELATIONSHIP_EVENT_BYTES_PER_ACCOUNT, MAX_RELATIONSHIP_EVENT_BYTES_PER_DIRECTORY,
     MAX_RELATIONSHIP_EVENT_BYTES_PER_DOCUMENT, MAX_RELATIONSHIP_EVENTS_PER_ACCOUNT,
     MAX_RELATIONSHIP_EVENTS_PER_DIRECTORY, MAX_RELATIONSHIP_EVENTS_PER_DOCUMENT,
     MAX_RELATIONSHIP_LANE_SELECTORS_PER_DIRECTION, MAX_RELATIONSHIP_PEERS_PER_ACCOUNT,
-    MAX_RELATIONSHIP_PEERS_PER_DIRECTORY, RelationshipAppendOutcome, RelationshipLaneSnapshot,
-    RelationshipRepository, RelationshipStoreError, RelationshipUsageSnapshot,
+    MAX_RELATIONSHIP_PEERS_PER_DIRECTORY, MAX_SELECTOR_QUARANTINE_PER_ACCOUNT,
+    MAX_SELECTOR_QUARANTINE_PER_DIRECTORY, RelationshipAppendOutcome,
+    RelationshipLaneQuarantineSnapshot, RelationshipLaneSnapshot, RelationshipQuarantineOutcome,
+    RelationshipRepository, RelationshipSelectorQuarantineSnapshot, RelationshipStoreError,
+    RelationshipUsageSnapshot,
 };
 pub use source_log::{
     LocalSourceRepository, MAX_SOURCE_BYTES_PER_ACCOUNT, MAX_SOURCE_OPERATIONS_PER_ACCOUNT,
