@@ -24,6 +24,7 @@ pub mod receipt;
 pub mod relationship;
 pub mod relationship_policy;
 pub mod relationship_smt;
+pub mod relationship_store;
 pub mod view;
 pub mod wire;
 
