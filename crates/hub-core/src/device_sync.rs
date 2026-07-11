@@ -1,8 +1,11 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    bounded::{BoundedBytes, BoundedString, BoundedVec},
-    codec::{CanonicalBodyV1, CanonicalShapeError, decode_canonical_body, private},
+    bounded::{BoundedBytes, BoundedString, BoundedVec, LimitError},
+    codec::{
+        CanonicalBodyV1, CanonicalShapeError, CanonicalWireError, decode_canonical_body,
+        encode_canonical_body, private,
+    },
     governance::{DocumentIdBodyV1, ScopeIdBodyV1, derive_document_id, derive_scope_id},
     ids::{AccountId, DeviceId, DocumentId, ManifestId},
     limits::{
@@ -45,6 +48,71 @@ pub struct SyncSessionErrorV1 {
 }
 
 impl DeviceSyncRecordV1 {
+    pub fn from_sync_open(open: &SyncOpenV1) -> Result<Self, DeviceSyncRecordError> {
+        Self::from_body(DeviceSyncRecordKindV1::SYNC_OPEN, open)
+    }
+
+    pub fn from_automerge_message(
+        message: &AutomergeSyncMessageV1,
+    ) -> Result<Self, DeviceSyncRecordError> {
+        Self::from_body(DeviceSyncRecordKindV1::AUTOMERGE_MESSAGE, message)
+    }
+
+    pub fn from_session_close(close: &SyncSessionCloseV1) -> Result<Self, DeviceSyncRecordError> {
+        Self::from_body(DeviceSyncRecordKindV1::SESSION_CLOSE, close)
+    }
+
+    pub fn from_session_error(error: &SyncSessionErrorV1) -> Result<Self, DeviceSyncRecordError> {
+        Self::from_body(DeviceSyncRecordKindV1::SESSION_ERROR, error)
+    }
+
+    pub fn decode_sync_open(&self) -> Result<SyncOpenV1, DeviceSyncRecordError> {
+        self.decode_body(DeviceSyncRecordKindV1::SYNC_OPEN)
+    }
+
+    pub fn decode_automerge_message(
+        &self,
+    ) -> Result<AutomergeSyncMessageV1, DeviceSyncRecordError> {
+        self.decode_body(DeviceSyncRecordKindV1::AUTOMERGE_MESSAGE)
+    }
+
+    pub fn decode_session_close(&self) -> Result<SyncSessionCloseV1, DeviceSyncRecordError> {
+        self.decode_body(DeviceSyncRecordKindV1::SESSION_CLOSE)
+    }
+
+    pub fn decode_session_error(&self) -> Result<SyncSessionErrorV1, DeviceSyncRecordError> {
+        self.decode_body(DeviceSyncRecordKindV1::SESSION_ERROR)
+    }
+
+    fn from_body<T: CanonicalBodyV1>(
+        record_kind: DeviceSyncRecordKindV1,
+        body: &T,
+    ) -> Result<Self, DeviceSyncRecordError> {
+        let payload = DeviceSyncRecordPayloadV1::new(encode_canonical_body(body)?)?;
+        Ok(Self {
+            version: WireVersionV1::new(),
+            record_kind,
+            schema_version: 1,
+            payload,
+        })
+    }
+
+    fn decode_body<T: CanonicalBodyV1>(
+        &self,
+        expected: DeviceSyncRecordKindV1,
+    ) -> Result<T, DeviceSyncRecordError> {
+        if self.version != WireVersionV1::new() || self.schema_version != 1 {
+            return Err(DeviceSyncRecordError::UnsupportedVersion);
+        }
+        if self.record_kind != expected {
+            return Err(DeviceSyncRecordError::UnexpectedRecordKind {
+                expected,
+                actual: self.record_kind,
+            });
+        }
+        Ok(decode_canonical_body(self.payload.as_slice())?)
+    }
+
     pub fn validate_shape(&self) -> Result<(), DeviceSyncRecordShapeError> {
         if self.version != WireVersionV1::new() || self.schema_version != 1 {
             return Err(DeviceSyncRecordShapeError::UnsupportedVersion);
@@ -242,10 +310,24 @@ pub enum DeviceSyncRecordShapeError {
     InvalidSelectedPayload,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum DeviceSyncRecordError {
+    #[error("device-sync record version is unsupported")]
+    UnsupportedVersion,
+    #[error("unexpected device-sync record kind: expected {expected:?}, got {actual:?}")]
+    UnexpectedRecordKind {
+        expected: DeviceSyncRecordKindV1,
+        actual: DeviceSyncRecordKindV1,
+    },
+    #[error(transparent)]
+    Canonical(#[from] CanonicalWireError),
+    #[error(transparent)]
+    PayloadLimit(#[from] LimitError),
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::codec::{decode_canonical_body, encode_canonical_body};
 
     fn sync_open() -> SyncOpenV1 {
         let account_id = AccountId::from_bytes([1; 32]);
@@ -270,12 +352,27 @@ mod tests {
     }
 
     fn sync_open_record() -> DeviceSyncRecordV1 {
-        DeviceSyncRecordV1 {
+        DeviceSyncRecordV1::from_sync_open(&sync_open()).unwrap()
+    }
+
+    fn automerge_message() -> AutomergeSyncMessageV1 {
+        AutomergeSyncMessageV1 {
             version: WireVersionV1::new(),
-            record_kind: DeviceSyncRecordKindV1::SYNC_OPEN,
-            schema_version: 1,
-            payload: DeviceSyncRecordPayloadV1::new(encode_canonical_body(&sync_open()).unwrap())
-                .unwrap(),
+            message: AutomergeMessageBytesV1::new(vec![6, 7, 8]).unwrap(),
+        }
+    }
+
+    fn session_close() -> SyncSessionCloseV1 {
+        SyncSessionCloseV1 {
+            version: WireVersionV1::new(),
+        }
+    }
+
+    fn session_error() -> SyncSessionErrorV1 {
+        SyncSessionErrorV1 {
+            version: WireVersionV1::new(),
+            error_code: DeviceSyncErrorCodeV1::PROTOCOL,
+            detail: SyncErrorDetailV1::new("invalid sync state".to_owned()).unwrap(),
         }
     }
 
@@ -302,6 +399,95 @@ mod tests {
         let mut wrong_schema = sync_open_record();
         wrong_schema.schema_version = 2;
         assert!(encode_canonical_body(&wrong_schema).is_err());
+    }
+
+    #[test]
+    fn typed_records_round_trip_exactly() {
+        let open = sync_open();
+        let automerge = automerge_message();
+        let close = session_close();
+        let error = session_error();
+
+        let records = [
+            DeviceSyncRecordV1::from_sync_open(&open).unwrap(),
+            DeviceSyncRecordV1::from_automerge_message(&automerge).unwrap(),
+            DeviceSyncRecordV1::from_session_close(&close).unwrap(),
+            DeviceSyncRecordV1::from_session_error(&error).unwrap(),
+        ];
+
+        assert_eq!(
+            records[0].payload.as_slice(),
+            encode_canonical_body(&open).unwrap()
+        );
+        assert_eq!(
+            records[1].payload.as_slice(),
+            encode_canonical_body(&automerge).unwrap()
+        );
+        assert_eq!(
+            records[2].payload.as_slice(),
+            encode_canonical_body(&close).unwrap()
+        );
+        assert_eq!(
+            records[3].payload.as_slice(),
+            encode_canonical_body(&error).unwrap()
+        );
+
+        let decoded: Vec<_> = records
+            .iter()
+            .map(|record| {
+                decode_canonical_body::<DeviceSyncRecordV1>(&encode_canonical_body(record).unwrap())
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(decoded, records);
+        assert_eq!(decoded[0].decode_sync_open().unwrap(), open);
+        assert_eq!(decoded[1].decode_automerge_message().unwrap(), automerge);
+        assert_eq!(decoded[2].decode_session_close().unwrap(), close);
+        assert_eq!(decoded[3].decode_session_error().unwrap(), error);
+        assert!(
+            decoded
+                .iter()
+                .all(|record| { record.payload.len() <= DEVICE_SYNC_RECORD_PAYLOAD_BYTES })
+        );
+    }
+
+    #[test]
+    fn typed_decoders_reject_wrong_record_kind() {
+        let records = [
+            DeviceSyncRecordV1::from_sync_open(&sync_open()).unwrap(),
+            DeviceSyncRecordV1::from_automerge_message(&automerge_message()).unwrap(),
+            DeviceSyncRecordV1::from_session_close(&session_close()).unwrap(),
+            DeviceSyncRecordV1::from_session_error(&session_error()).unwrap(),
+        ];
+
+        assert!(matches!(
+            records[0].decode_automerge_message(),
+            Err(DeviceSyncRecordError::UnexpectedRecordKind {
+                expected: DeviceSyncRecordKindV1::AUTOMERGE_MESSAGE,
+                actual: DeviceSyncRecordKindV1::SYNC_OPEN,
+            })
+        ));
+        assert!(matches!(
+            records[1].decode_session_close(),
+            Err(DeviceSyncRecordError::UnexpectedRecordKind {
+                expected: DeviceSyncRecordKindV1::SESSION_CLOSE,
+                actual: DeviceSyncRecordKindV1::AUTOMERGE_MESSAGE,
+            })
+        ));
+        assert!(matches!(
+            records[2].decode_session_error(),
+            Err(DeviceSyncRecordError::UnexpectedRecordKind {
+                expected: DeviceSyncRecordKindV1::SESSION_ERROR,
+                actual: DeviceSyncRecordKindV1::SESSION_CLOSE,
+            })
+        ));
+        assert!(matches!(
+            records[3].decode_sync_open(),
+            Err(DeviceSyncRecordError::UnexpectedRecordKind {
+                expected: DeviceSyncRecordKindV1::SYNC_OPEN,
+                actual: DeviceSyncRecordKindV1::SESSION_ERROR,
+            })
+        ));
     }
 
     #[test]
