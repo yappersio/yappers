@@ -1,6 +1,9 @@
-use hub_app::sync::{
-    AccountDocumentDescriptor, DocumentActor, DocumentLimits, DocumentRegistry,
-    DocumentRegistryError,
+use hub_app::{
+    HubApp,
+    sync::{
+        AccountDocumentDescriptor, DocumentActor, DocumentLimits, DocumentRegistry,
+        DocumentRegistryError, PublicationError,
+    },
 };
 use hub_core::{
     bounded::BoundedBytes,
@@ -11,7 +14,7 @@ use hub_core::{
     ids::{AccountId, DeviceId, ManifestId},
     wire::{DeviceOperationKindV1, DocumentKindV1, Ed25519SignatureV1, WireVersionV1},
 };
-use hub_store::{DocumentDescriptor, DocumentStoreError, PeerSyncKey, PeerSyncStateUpdate, Store};
+use hub_store::{DocumentDescriptor, DocumentStoreError, PeerSyncKey, PeerSyncStateUpdate};
 
 fn descriptor() -> AccountDocumentDescriptor {
     let account_id = AccountId::from_bytes([1; 32]);
@@ -65,23 +68,23 @@ fn persisted_document_reloads_with_exact_heads_and_new_actor() {
     let descriptor = descriptor();
     let signed = operation(&descriptor, 7);
     {
-        let store = Store::open(Some(temp.path())).unwrap();
-        let registry = DocumentRegistry::new(&store);
+        let app = HubApp::open(Some(temp.path())).unwrap();
+        let registry = DocumentRegistry::new(app.store());
         let mut persisted = registry
             .load_or_create(descriptor.clone(), actor(7), DocumentLimits::production())
             .unwrap();
         persisted.document_mut().append(&signed).unwrap();
         assert_eq!(
-            registry
-                .persist_and_clear_peer_states(&mut persisted)
+            app.local_documents()
+                .persist_candidate(&mut persisted)
                 .unwrap(),
             1
         );
         assert_eq!(persisted.revision(), Some(1));
     }
 
-    let store = Store::open(Some(temp.path())).unwrap();
-    let registry = DocumentRegistry::new(&store);
+    let app = HubApp::open(Some(temp.path())).unwrap();
+    let registry = DocumentRegistry::new(app.store());
     let mut reloaded = registry
         .load_or_create(descriptor, actor(8), DocumentLimits::production())
         .unwrap();
@@ -95,14 +98,14 @@ fn persisted_document_reloads_with_exact_heads_and_new_actor() {
 #[test]
 fn stale_registry_writer_fails_without_advancing_its_revision() {
     let temp = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(temp.path())).unwrap();
-    let registry = DocumentRegistry::new(&store);
+    let app = HubApp::open(Some(temp.path())).unwrap();
+    let registry = DocumentRegistry::new(app.store());
     let descriptor = descriptor();
     let mut initial = registry
         .load_or_create(descriptor.clone(), actor(1), DocumentLimits::production())
         .unwrap();
-    registry
-        .persist_and_clear_peer_states(&mut initial)
+    app.local_documents()
+        .persist_candidate(&mut initial)
         .unwrap();
 
     let mut first = registry
@@ -119,16 +122,16 @@ fn stale_registry_writer_fails_without_advancing_its_revision() {
         .document_mut()
         .append(&operation(&descriptor, 3))
         .unwrap();
-    registry.persist_and_clear_peer_states(&mut first).unwrap();
+    app.local_documents().persist_candidate(&mut first).unwrap();
 
     assert!(matches!(
-        registry.persist_and_clear_peer_states(&mut stale),
-        Err(DocumentRegistryError::Store(
+        app.local_documents().persist_candidate(&mut stale),
+        Err(PublicationError::Registry(DocumentRegistryError::Store(
             DocumentStoreError::DocumentConflict {
                 expected: Some(1),
                 actual: Some(2)
             }
-        ))
+        )))
     ));
     assert_eq!(stale.revision(), Some(1));
 }
@@ -136,9 +139,10 @@ fn stale_registry_writer_fails_without_advancing_its_revision() {
 #[test]
 fn stored_heads_must_match_saved_automerge_document() {
     let temp = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(temp.path())).unwrap();
+    let app = HubApp::open(Some(temp.path())).unwrap();
+    let store = app.store();
     let descriptor = descriptor();
-    let registry = DocumentRegistry::new(&store);
+    let registry = DocumentRegistry::new(store);
     let mut persisted = registry
         .load_or_create(descriptor.clone(), actor(4), DocumentLimits::production())
         .unwrap();
@@ -146,8 +150,8 @@ fn stored_heads_must_match_saved_automerge_document() {
         .document_mut()
         .append(&operation(&descriptor, 4))
         .unwrap();
-    registry
-        .persist_and_clear_peer_states(&mut persisted)
+    app.local_documents()
+        .persist_candidate(&mut persisted)
         .unwrap();
 
     let snapshot = store
@@ -176,7 +180,8 @@ fn stored_heads_must_match_saved_automerge_document() {
 #[test]
 fn malformed_saved_document_fails_closed_on_load() {
     let temp = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(temp.path())).unwrap();
+    let app = HubApp::open(Some(temp.path())).unwrap();
+    let store = app.store();
     let descriptor = descriptor();
     let stored_descriptor =
         DocumentDescriptor::new(descriptor.account_id, descriptor.body.clone()).unwrap();
@@ -185,7 +190,7 @@ fn malformed_saved_document_fails_closed_on_load() {
         .compare_and_replace(&stored_descriptor, None, &[], b"not-an-automerge-save")
         .unwrap();
 
-    let registry = DocumentRegistry::new(&store);
+    let registry = DocumentRegistry::new(store);
     assert!(matches!(
         registry.load_or_create(descriptor, actor(5), DocumentLimits::production()),
         Err(DocumentRegistryError::Document(_))
@@ -195,16 +200,17 @@ fn malformed_saved_document_fails_closed_on_load() {
 #[test]
 fn explicitly_named_local_persist_clears_peer_sync_state() {
     let temp = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(temp.path())).unwrap();
+    let app = HubApp::open(Some(temp.path())).unwrap();
+    let store = app.store();
     let descriptor = descriptor();
     let stored_descriptor =
         DocumentDescriptor::new(descriptor.account_id, descriptor.body.clone()).unwrap();
-    let registry = DocumentRegistry::new(&store);
+    let registry = DocumentRegistry::new(store);
     let mut persisted = registry
         .load_or_create(descriptor.clone(), actor(6), DocumentLimits::production())
         .unwrap();
-    registry
-        .persist_and_clear_peer_states(&mut persisted)
+    app.local_documents()
+        .persist_candidate(&mut persisted)
         .unwrap();
 
     let snapshot = store
@@ -244,8 +250,8 @@ fn explicitly_named_local_persist_clears_peer_sync_state() {
     let mut reloaded = registry
         .load_or_create(descriptor, actor(6), DocumentLimits::production())
         .unwrap();
-    registry
-        .persist_and_clear_peer_states(&mut reloaded)
+    app.local_documents()
+        .persist_candidate(&mut reloaded)
         .unwrap();
     assert!(
         store

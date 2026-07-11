@@ -1,6 +1,9 @@
-use hub_app::sync::{
-    AccountDocumentDescriptor, AppendOutcome, DocumentActor, DocumentError, DocumentLimits,
-    DocumentRegistry, LocalDocumentPublisher, PublicationError,
+use hub_app::{
+    HubApp,
+    sync::{
+        AccountDocumentDescriptor, AppendOutcome, DocumentActor, DocumentError, DocumentLimits,
+        DocumentRegistry, PublicationError,
+    },
 };
 use hub_core::{
     bounded::BoundedBytes,
@@ -99,12 +102,13 @@ fn selector(device: &DeviceKeyBundle, descriptor: &AccountDocumentDescriptor) ->
 #[test]
 fn local_publish_journals_before_exposing_document_record() {
     let temp = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(temp.path())).unwrap();
+    let app = HubApp::open(Some(temp.path())).unwrap();
+    let store = app.store();
     let device = device();
     let descriptor = descriptor();
     let signed = operation(&device, &descriptor, 1, None);
     let local = device.prove_locally_authored(&signed).unwrap();
-    let publisher = LocalDocumentPublisher::new(&store);
+    let publisher = app.local_documents();
 
     let outcome = publisher
         .publish(
@@ -125,7 +129,7 @@ fn local_publish_journals_before_exposing_document_record() {
         Some(outcome.source_head)
     );
 
-    let registry = DocumentRegistry::new(&store);
+    let registry = DocumentRegistry::new(store);
     let mut persisted = registry
         .load_or_create(
             descriptor.clone(),
@@ -164,8 +168,9 @@ fn restart_republishes_journaled_operation_exactly_once() {
         store.local_sources().append(&local, None).unwrap();
     }
 
-    let store = Store::open(Some(temp.path())).unwrap();
-    let publisher = LocalDocumentPublisher::new(&store);
+    let app = HubApp::open(Some(temp.path())).unwrap();
+    let store = app.store();
+    let publisher = app.local_documents();
     let first = publisher
         .recover_document_batch(
             selector(&device, &descriptor),
@@ -195,7 +200,7 @@ fn restart_republishes_journaled_operation_exactly_once() {
     assert_eq!(second.already_present_operations, 1);
     assert_eq!(second.document_revision, Some(1));
 
-    let registry = DocumentRegistry::new(&store);
+    let registry = DocumentRegistry::new(store);
     let mut persisted = registry
         .load_or_create(
             descriptor,
@@ -212,11 +217,12 @@ fn restart_republishes_journaled_operation_exactly_once() {
 #[test]
 fn preexisting_exact_record_still_gains_local_journal_proof_without_document_write() {
     let temp = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(temp.path())).unwrap();
+    let app = HubApp::open(Some(temp.path())).unwrap();
+    let store = app.store();
     let device = device();
     let descriptor = descriptor();
     let signed = operation(&device, &descriptor, 1, None);
-    let registry = DocumentRegistry::new(&store);
+    let registry = DocumentRegistry::new(store);
     let mut replicated = registry
         .load_or_create(
             descriptor.clone(),
@@ -226,14 +232,15 @@ fn preexisting_exact_record_still_gains_local_journal_proof_without_document_wri
         .unwrap();
     replicated.document_mut().append(&signed).unwrap();
     assert_eq!(
-        registry
-            .persist_and_clear_peer_states(&mut replicated)
+        app.local_documents()
+            .persist_candidate(&mut replicated)
             .unwrap(),
         1
     );
 
     let local = device.prove_locally_authored(&signed).unwrap();
-    let outcome = LocalDocumentPublisher::new(&store)
+    let outcome = app
+        .local_documents()
         .publish(
             &local,
             None,
@@ -256,7 +263,8 @@ fn preexisting_exact_record_still_gains_local_journal_proof_without_document_wri
 #[test]
 fn descriptor_mismatch_has_no_journal_or_document_side_effect() {
     let temp = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(temp.path())).unwrap();
+    let app = HubApp::open(Some(temp.path())).unwrap();
+    let store = app.store();
     let device = device();
     let descriptor = descriptor();
     let wrong_descriptor = other_descriptor();
@@ -264,7 +272,7 @@ fn descriptor_mismatch_has_no_journal_or_document_side_effect() {
     let local = device.prove_locally_authored(&signed).unwrap();
 
     assert!(matches!(
-        LocalDocumentPublisher::new(&store).publish(
+        app.local_documents().publish(
             &local,
             None,
             wrong_descriptor.clone(),
@@ -294,12 +302,13 @@ fn descriptor_mismatch_has_no_journal_or_document_side_effect() {
 #[test]
 fn failed_source_cas_does_not_leave_a_new_document() {
     let temp = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(temp.path())).unwrap();
+    let app = HubApp::open(Some(temp.path())).unwrap();
+    let store = app.store();
     let device = device();
     let first_descriptor = descriptor();
     let first = operation(&device, &first_descriptor, 1, None);
     let first_local = device.prove_locally_authored(&first).unwrap();
-    let publisher = LocalDocumentPublisher::new(&store);
+    let publisher = app.local_documents();
     let first_outcome = publisher
         .publish(
             &first_local,
@@ -349,7 +358,8 @@ fn failed_source_cas_does_not_leave_a_new_document() {
 #[test]
 fn recovery_makes_bounded_progress_while_source_head_advances() {
     let temp = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(temp.path())).unwrap();
+    let app = HubApp::open(Some(temp.path())).unwrap();
+    let store = app.store();
     let device = device();
     let descriptor = descriptor();
     let mut previous = None;
@@ -361,7 +371,7 @@ fn recovery_makes_bounded_progress_while_source_head_advances() {
         source_head = Some(store.local_sources().append(&local, source_head).unwrap());
     }
 
-    let publisher = LocalDocumentPublisher::new(&store);
+    let publisher = app.local_documents();
     let first = publisher
         .recover_document_batch(
             selector(&device, &descriptor),

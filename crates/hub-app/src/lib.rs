@@ -51,6 +51,7 @@ pub fn baseline_status() -> BaselineStatus {
 pub struct HubApp {
     store: Store,
     account_authority: Mutex<BTreeMap<hub_core::ids::AccountId, sync::AccountAuthorityOwner>>,
+    document_owners: sync::DocumentOwners,
 }
 
 impl HubApp {
@@ -58,7 +59,33 @@ impl HubApp {
         Store::open(data_dir).map(|store| Self {
             store,
             account_authority: Mutex::new(BTreeMap::new()),
+            document_owners: sync::DocumentOwners::default(),
         })
+    }
+
+    pub fn open_document_sync_session(
+        &self,
+        context: sync::AuthorizedPeerContext,
+        open: &hub_core::device_sync::SyncOpenV1,
+        descriptor: sync::AccountDocumentDescriptor,
+        actor: sync::DocumentActor,
+        limits: sync::DocumentLimits,
+        local_budget: hub_core::device_sync::SyncBudgetV1,
+    ) -> Result<sync::DocumentSyncSession<'_>, sync::DocumentSyncSessionError> {
+        sync::DocumentSyncSession::open(
+            self,
+            context,
+            open,
+            descriptor,
+            actor,
+            limits,
+            local_budget,
+        )
+    }
+
+    #[must_use]
+    pub const fn local_documents(&self) -> sync::LocalDocumentUseCases<'_> {
+        sync::LocalDocumentUseCases::new(self)
     }
 
     fn install_rebuilt_account(
@@ -145,6 +172,13 @@ impl HubApp {
         &self,
         context: &sync::AuthorizedPeerContext,
     ) -> Result<(), SyncAuthorityStateError> {
+        self.validated_sync_frontier(context).map(drop)
+    }
+
+    pub(crate) fn validated_sync_frontier(
+        &self,
+        context: &sync::AuthorizedPeerContext,
+    ) -> Result<Vec<hub_core::ids::GovernanceOpId>, SyncAuthorityStateError> {
         let account_id = context.account_id();
         let before = self
             .store
@@ -161,7 +195,8 @@ impl HubApp {
             owner.ensure_durable_frontier(&before)?;
             owner.revalidate(context)?;
         }
-        self.ensure_governance_stable(account_id, &before)
+        self.ensure_governance_stable(account_id, &before)?;
+        Ok(before)
     }
 
     #[must_use]

@@ -1,0 +1,711 @@
+use automerge::{
+    AutoCommit, ROOT, ScalarValue,
+    sync::{State, SyncDoc},
+    transaction::Transactable,
+};
+use hub_app::{
+    HubApp,
+    sync::{
+        AccountDocumentDescriptor, DocumentActor, DocumentLimits, DocumentRegistry,
+        DocumentSyncSessionError,
+    },
+};
+use hub_core::{
+    bounded::{BoundedBytes, BoundedVec},
+    codec::encode_canonical_body,
+    device_sync::{AutomergeMessageBytesV1, AutomergeSyncMessageV1, SyncBudgetV1, SyncOpenV1},
+    governance::{
+        DocumentIdBodyV1, GovernanceRefsV1, OperationIdBodyV1, ScopeIdBodyV1, SignedOpUnsignedV1,
+        SignedOpV1, derive_operation_id, derive_scope_id,
+    },
+    ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId, OperationId},
+    manifest::{DirectAddressesV1, RelayUrlsV1, TransportBindingUnsignedV1},
+    wire::{DeviceOperationKindV1, DocumentKindV1, Ed25519SignatureV1, WireVersionV1},
+};
+use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
+use hub_store::PeerSyncKey;
+use hub_viewbase::{ExternalContactEvidenceCatalog, validate_complete_governance};
+
+const MNEMONIC: &str =
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+struct Fixture {
+    app_a: HubApp,
+    app_b: HubApp,
+    device_a: DeviceKeyBundle,
+    device_b: DeviceKeyBundle,
+    descriptor: AccountDocumentDescriptor,
+    manifest_id: ManifestId,
+}
+
+fn fixture(path_a: &std::path::Path, path_b: &std::path::Path) -> Fixture {
+    let root = AccountMnemonic::import(MNEMONIC)
+        .unwrap()
+        .derive_root_signing_key()
+        .unwrap();
+    let account_id = root.account_id();
+    let device_a = device(1);
+    let device_b = device(2);
+    let mailbox = MailboxInboxId::from_bytes([9; 32]);
+    let authorize_a = root
+        .authorize_device(
+            &device_a,
+            transport_binding(account_id, &device_a, 11),
+            mailbox,
+            GovernanceRefsV1::new(Vec::new()).unwrap(),
+            0,
+        )
+        .unwrap();
+    let authorize_b = root
+        .authorize_device(
+            &device_b,
+            transport_binding(account_id, &device_b, 12),
+            mailbox,
+            GovernanceRefsV1::new(vec![authorize_a.unsigned.governance_op_id]).unwrap(),
+            1,
+        )
+        .unwrap();
+    let governance = vec![authorize_a.clone(), authorize_b.clone()];
+    let manifest_id = validate_complete_governance(account_id, &governance)
+        .unwrap()
+        .reduction()
+        .manifest
+        .clone()
+        .unwrap()
+        .manifest_id;
+    let descriptor = account_core_descriptor(account_id);
+    let app_a = HubApp::open(Some(path_a)).unwrap();
+    let app_b = HubApp::open(Some(path_b)).unwrap();
+    for app in [&app_a, &app_b] {
+        let first = app.store().governance().append(&authorize_a, &[]).unwrap();
+        app.store()
+            .governance()
+            .append(&authorize_b, &first)
+            .unwrap();
+        app.rebuild_account(
+            account_id,
+            std::slice::from_ref(&descriptor.body),
+            &ExternalContactEvidenceCatalog::empty(),
+        )
+        .unwrap();
+    }
+    Fixture {
+        app_a,
+        app_b,
+        device_a,
+        device_b,
+        descriptor,
+        manifest_id,
+    }
+}
+
+#[test]
+fn two_devices_sync_signed_operation_and_resume_after_restart() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let fixture = fixture(dir_a.path(), dir_b.path());
+    let operation = operation(&fixture.device_b, &fixture.descriptor, fixture.manifest_id);
+    let local = fixture.device_b.prove_locally_authored(&operation).unwrap();
+    fixture
+        .app_b
+        .local_documents()
+        .publish(
+            &local,
+            None,
+            fixture.descriptor.clone(),
+            actor(&fixture.device_b),
+            DocumentLimits::production(),
+        )
+        .unwrap();
+
+    let mut session_a = open_session_a(&fixture, SyncBudgetV1::profile_maximum());
+    let mut session_b = open_session_b(&fixture, SyncBudgetV1::profile_maximum());
+    for _ in 0..16 {
+        let b_to_a = session_b.next_message().unwrap();
+        if let Some(message) = &b_to_a {
+            session_a.receive_message(message).unwrap();
+        }
+        let a_to_b = session_a.next_message().unwrap();
+        if let Some(message) = &a_to_b {
+            session_b.receive_message(message).unwrap();
+        }
+        if b_to_a.is_none() && a_to_b.is_none() {
+            break;
+        }
+    }
+    assert!(session_a.next_message().unwrap().is_none());
+    assert!(session_b.next_message().unwrap().is_none());
+    drop(session_a);
+    drop(session_b);
+
+    let mut persisted = DocumentRegistry::new(fixture.app_a.store())
+        .load_or_create(
+            fixture.descriptor.clone(),
+            actor(&fixture.device_a),
+            DocumentLimits::production(),
+        )
+        .unwrap();
+    assert_eq!(
+        persisted.document_mut().extract().unwrap().operations,
+        vec![operation]
+    );
+    let peer_key = PeerSyncKey::new(
+        fixture.descriptor.account_id,
+        fixture.descriptor.document_id,
+        fixture.device_b.device_id(),
+        fixture.device_b.generation(),
+    )
+    .unwrap();
+    assert!(
+        fixture
+            .app_a
+            .store()
+            .documents()
+            .peer_sync_state(peer_key)
+            .unwrap()
+            .is_some()
+    );
+
+    let account_id = fixture.descriptor.account_id;
+    let descriptor = fixture.descriptor.clone();
+    let manifest_id = fixture.manifest_id;
+    let device_a_id = fixture.device_a.device_id();
+    let device_a_generation = fixture.device_a.generation();
+    let device_b_id = fixture.device_b.device_id();
+    let device_b_generation = fixture.device_b.generation();
+    drop(persisted);
+    drop(fixture);
+
+    let reopened_a = HubApp::open(Some(dir_a.path())).unwrap();
+    let reopened_b = HubApp::open(Some(dir_b.path())).unwrap();
+    for app in [&reopened_a, &reopened_b] {
+        app.rebuild_account(
+            account_id,
+            std::slice::from_ref(&descriptor.body),
+            &ExternalContactEvidenceCatalog::empty(),
+        )
+        .unwrap();
+    }
+    let context_a = reopened_a
+        .authorize_sync_peer(
+            account_id,
+            device_b_id,
+            device_b_generation,
+            IrohEndpointId::from_bytes([12; 32]),
+        )
+        .unwrap();
+    let context_b = reopened_b
+        .authorize_sync_peer(
+            account_id,
+            device_a_id,
+            device_a_generation,
+            IrohEndpointId::from_bytes([11; 32]),
+        )
+        .unwrap();
+    let mut resumed_a = reopened_a
+        .open_document_sync_session(
+            context_a,
+            &sync_open(&descriptor, manifest_id, device_b_id, device_b_generation),
+            descriptor.clone(),
+            DocumentActor::new(device_a_id, device_a_generation).unwrap(),
+            DocumentLimits::production(),
+            SyncBudgetV1::profile_maximum(),
+        )
+        .unwrap();
+    let mut resumed_b = reopened_b
+        .open_document_sync_session(
+            context_b,
+            &sync_open(&descriptor, manifest_id, device_a_id, device_a_generation),
+            descriptor.clone(),
+            DocumentActor::new(device_b_id, device_b_generation).unwrap(),
+            DocumentLimits::production(),
+            SyncBudgetV1::profile_maximum(),
+        )
+        .unwrap();
+    for _ in 0..8 {
+        let b_to_a = resumed_b.next_message().unwrap();
+        if let Some(message) = &b_to_a {
+            resumed_a.receive_message(message).unwrap();
+        }
+        let a_to_b = resumed_a.next_message().unwrap();
+        if let Some(message) = &a_to_b {
+            resumed_b.receive_message(message).unwrap();
+        }
+        if b_to_a.is_none() && a_to_b.is_none() {
+            break;
+        }
+    }
+    drop(resumed_a);
+    drop(resumed_b);
+    let mut reloaded = DocumentRegistry::new(reopened_a.store())
+        .load_or_create(
+            descriptor,
+            DocumentActor::new(device_a_id, device_a_generation).unwrap(),
+            DocumentLimits::production(),
+        )
+        .unwrap();
+    assert_eq!(
+        reloaded.document_mut().extract().unwrap().operations.len(),
+        1
+    );
+}
+
+#[test]
+fn causal_overwrite_sync_rolls_back_document_and_peer_state() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let fixture = fixture(dir_a.path(), dir_b.path());
+    let operation = operation(&fixture.device_b, &fixture.descriptor, fixture.manifest_id);
+    let mut remote = AutoCommit::new();
+    let key = operation_key(operation.unsigned.operation_id);
+    let bytes = encode_canonical_body(&operation).unwrap();
+    let mut overwrite = operation.clone();
+    overwrite.device_signature = Ed25519SignatureV1::from_bytes([99; 64]);
+    let overwrite_bytes = encode_canonical_body(&overwrite).unwrap();
+    remote
+        .put(ROOT, key.as_str(), ScalarValue::Bytes(bytes.clone()))
+        .unwrap();
+    remote.commit();
+    let mut remote_state = State::new();
+    let initial = remote
+        .sync()
+        .generate_sync_message(&mut remote_state)
+        .unwrap()
+        .encode();
+    let initial = AutomergeSyncMessageV1 {
+        version: WireVersionV1::new(),
+        message: AutomergeMessageBytesV1::new(initial).unwrap(),
+    };
+    let mut session = open_session_a(&fixture, SyncBudgetV1::profile_maximum());
+    session.receive_message(&initial).unwrap();
+    let response = session.next_message().unwrap().unwrap();
+    remote
+        .sync()
+        .receive_sync_message(
+            &mut remote_state,
+            automerge::sync::Message::decode(response.message.as_slice()).unwrap(),
+        )
+        .unwrap();
+    remote_state.their_capabilities = Some(vec![automerge::sync::Capability::MessageV1]);
+    let hostile = remote
+        .sync()
+        .generate_sync_message(&mut remote_state)
+        .unwrap()
+        .encode();
+    let hostile = AutomergeSyncMessageV1 {
+        version: WireVersionV1::new(),
+        message: AutomergeMessageBytesV1::new(hostile).unwrap(),
+    };
+    session.receive_message(&hostile).unwrap();
+    let response = session.next_message().unwrap().unwrap();
+    remote
+        .sync()
+        .receive_sync_message(
+            &mut remote_state,
+            automerge::sync::Message::decode(response.message.as_slice()).unwrap(),
+        )
+        .unwrap();
+    remote_state.their_capabilities = Some(vec![automerge::sync::Capability::MessageV1]);
+    remote
+        .put(ROOT, key.as_str(), ScalarValue::Bytes(overwrite_bytes))
+        .unwrap();
+    remote.commit();
+    let overwrite = remote
+        .sync()
+        .generate_sync_message(&mut remote_state)
+        .unwrap()
+        .encode();
+    let overwrite = AutomergeSyncMessageV1 {
+        version: WireVersionV1::new(),
+        message: AutomergeMessageBytesV1::new(overwrite).unwrap(),
+    };
+    let peer_key = PeerSyncKey::new(
+        fixture.descriptor.account_id,
+        fixture.descriptor.document_id,
+        fixture.device_b.device_id(),
+        fixture.device_b.generation(),
+    )
+    .unwrap();
+    let baseline_document = fixture
+        .app_a
+        .store()
+        .documents()
+        .get(
+            fixture.descriptor.account_id,
+            fixture.descriptor.document_id,
+        )
+        .unwrap();
+    let baseline_state = fixture
+        .app_a
+        .store()
+        .documents()
+        .peer_sync_state(peer_key)
+        .unwrap();
+    let before_rejection = session.progress();
+    let result = session.receive_message(&overwrite);
+    assert!(
+        matches!(result, Err(DocumentSyncSessionError::Document(_))),
+        "unexpected result: {result:?}"
+    );
+    let after_rejection = session.progress();
+    assert!(after_rejection.transferred_bytes > before_rejection.transferred_bytes);
+    assert!(after_rejection.processed_changes > before_rejection.processed_changes);
+    assert!(matches!(
+        session.receive_message(&overwrite),
+        Err(DocumentSyncSessionError::Document(_))
+    ));
+    assert!(session.progress().transferred_bytes > after_rejection.transferred_bytes);
+    assert_eq!(
+        fixture
+            .app_a
+            .store()
+            .documents()
+            .get(
+                fixture.descriptor.account_id,
+                fixture.descriptor.document_id
+            )
+            .unwrap(),
+        baseline_document
+    );
+    assert_eq!(
+        fixture
+            .app_a
+            .store()
+            .documents()
+            .peer_sync_state(peer_key)
+            .unwrap(),
+        baseline_state
+    );
+}
+
+#[test]
+fn message_and_duration_budgets_fail_without_durable_state() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let fixture = fixture(dir_a.path(), dir_b.path());
+    let mut remote = AutoCommit::new();
+    remote.put(ROOT, "untrusted", vec![1_u8; 64]).unwrap();
+    let encoded = remote
+        .sync()
+        .generate_sync_message(&mut State::new())
+        .unwrap()
+        .encode();
+    let incoming = AutomergeSyncMessageV1 {
+        version: WireVersionV1::new(),
+        message: AutomergeMessageBytesV1::new(encoded).unwrap(),
+    };
+    let mut tiny_message = SyncBudgetV1::profile_maximum();
+    tiny_message.max_message_bytes = 1;
+    let mut outbound_limited = open_session_a(&fixture, tiny_message);
+    assert!(matches!(
+        outbound_limited.next_message(),
+        Err(DocumentSyncSessionError::MessageBytesExceeded)
+    ));
+    assert!(matches!(
+        outbound_limited.next_message(),
+        Err(DocumentSyncSessionError::SessionTerminated)
+    ));
+    drop(outbound_limited);
+    let mut session = open_session_a(&fixture, tiny_message);
+    assert!(matches!(
+        session.receive_message(&incoming),
+        Err(DocumentSyncSessionError::MessageBytesExceeded)
+    ));
+    assert!(matches!(
+        session.receive_message(&incoming),
+        Err(DocumentSyncSessionError::SessionTerminated)
+    ));
+    assert!(
+        fixture
+            .app_a
+            .store()
+            .documents()
+            .get(
+                fixture.descriptor.account_id,
+                fixture.descriptor.document_id
+            )
+            .unwrap()
+            .is_none()
+    );
+    drop(session);
+
+    let mut exact_session_bytes = SyncBudgetV1::profile_maximum();
+    exact_session_bytes.max_session_bytes = incoming.message.as_slice().len() as u64;
+    let mut byte_limited = open_session_a(&fixture, exact_session_bytes);
+    byte_limited.receive_message(&incoming).unwrap();
+    assert!(matches!(
+        byte_limited.receive_message(&incoming),
+        Err(DocumentSyncSessionError::SessionBytesExceeded)
+    ));
+    drop(byte_limited);
+
+    let mut tiny_duration = SyncBudgetV1::profile_maximum();
+    tiny_duration.max_session_duration_ms = 1;
+    let mut expired = open_session_a(&fixture, tiny_duration);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    assert!(matches!(
+        expired.next_message(),
+        Err(DocumentSyncSessionError::SessionExpired)
+    ));
+}
+
+#[test]
+fn rejected_change_consumes_change_budget() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let fixture = fixture(dir_a.path(), dir_b.path());
+    let mut remote = AutoCommit::new();
+    remote.put(ROOT, "untrusted", "value").unwrap();
+    let mut remote_state = State::new();
+    let initial = remote
+        .sync()
+        .generate_sync_message(&mut remote_state)
+        .unwrap()
+        .encode();
+    let initial = AutomergeSyncMessageV1 {
+        version: WireVersionV1::new(),
+        message: AutomergeMessageBytesV1::new(initial).unwrap(),
+    };
+    let mut budget = SyncBudgetV1::profile_maximum();
+    budget.max_session_changes = 1;
+    let mut session = open_session_a(&fixture, budget);
+    session.receive_message(&initial).unwrap();
+    let response = session.next_message().unwrap().unwrap();
+    remote
+        .sync()
+        .receive_sync_message(
+            &mut remote_state,
+            automerge::sync::Message::decode(response.message.as_slice()).unwrap(),
+        )
+        .unwrap();
+    remote_state.their_capabilities = Some(vec![automerge::sync::Capability::MessageV1]);
+    let rejected = remote
+        .sync()
+        .generate_sync_message(&mut remote_state)
+        .unwrap()
+        .encode();
+    let rejected = AutomergeSyncMessageV1 {
+        version: WireVersionV1::new(),
+        message: AutomergeMessageBytesV1::new(rejected).unwrap(),
+    };
+    assert!(matches!(
+        session.receive_message(&rejected),
+        Err(DocumentSyncSessionError::Document(_))
+    ));
+    assert_eq!(session.progress().processed_changes, 1);
+    assert!(matches!(
+        session.receive_message(&rejected),
+        Err(DocumentSyncSessionError::SessionChangesExceeded)
+    ));
+    assert!(matches!(
+        session.receive_message(&rejected),
+        Err(DocumentSyncSessionError::SessionTerminated)
+    ));
+}
+
+#[test]
+fn concurrent_same_peer_session_rejects_stale_peer_revision() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let fixture = fixture(dir_a.path(), dir_b.path());
+    let mut first = open_session_a(&fixture, SyncBudgetV1::profile_maximum());
+    let mut stale = open_session_a(&fixture, SyncBudgetV1::profile_maximum());
+    let mut remote = AutoCommit::new();
+    let initial = remote
+        .sync()
+        .generate_sync_message(&mut State::new())
+        .unwrap()
+        .encode();
+    let incoming = AutomergeSyncMessageV1 {
+        version: WireVersionV1::new(),
+        message: AutomergeMessageBytesV1::new(initial).unwrap(),
+    };
+    first.receive_message(&incoming).unwrap();
+    assert!(matches!(
+        stale.receive_message(&incoming),
+        Err(DocumentSyncSessionError::PeerStateChanged {
+            expected: None,
+            actual: Some(1)
+        })
+    ));
+}
+
+fn open_session_a(
+    fixture: &Fixture,
+    budget: SyncBudgetV1,
+) -> hub_app::sync::DocumentSyncSession<'_> {
+    let context = fixture
+        .app_a
+        .authorize_sync_peer(
+            fixture.descriptor.account_id,
+            fixture.device_b.device_id(),
+            fixture.device_b.generation(),
+            IrohEndpointId::from_bytes([12; 32]),
+        )
+        .unwrap();
+    fixture
+        .app_a
+        .open_document_sync_session(
+            context,
+            &sync_open(
+                &fixture.descriptor,
+                fixture.manifest_id,
+                fixture.device_b.device_id(),
+                fixture.device_b.generation(),
+            ),
+            fixture.descriptor.clone(),
+            actor(&fixture.device_a),
+            DocumentLimits::production(),
+            budget,
+        )
+        .unwrap()
+}
+
+fn open_session_b(
+    fixture: &Fixture,
+    budget: SyncBudgetV1,
+) -> hub_app::sync::DocumentSyncSession<'_> {
+    let context = fixture
+        .app_b
+        .authorize_sync_peer(
+            fixture.descriptor.account_id,
+            fixture.device_a.device_id(),
+            fixture.device_a.generation(),
+            IrohEndpointId::from_bytes([11; 32]),
+        )
+        .unwrap();
+    fixture
+        .app_b
+        .open_document_sync_session(
+            context,
+            &sync_open(
+                &fixture.descriptor,
+                fixture.manifest_id,
+                fixture.device_a.device_id(),
+                fixture.device_a.generation(),
+            ),
+            fixture.descriptor.clone(),
+            actor(&fixture.device_b),
+            DocumentLimits::production(),
+            budget,
+        )
+        .unwrap()
+}
+
+fn sync_open(
+    descriptor: &AccountDocumentDescriptor,
+    manifest_id: ManifestId,
+    device_id: hub_core::ids::DeviceId,
+    device_generation: u32,
+) -> SyncOpenV1 {
+    SyncOpenV1 {
+        version: WireVersionV1::new(),
+        account_id: descriptor.account_id,
+        document_id: descriptor.document_id,
+        document: descriptor.body.clone(),
+        manifest_id,
+        device_id,
+        device_generation,
+        advertised_heads: BoundedVec::new(Vec::new()).unwrap(),
+        budget: SyncBudgetV1::profile_maximum(),
+    }
+}
+
+fn operation(
+    device: &DeviceKeyBundle,
+    descriptor: &AccountDocumentDescriptor,
+    manifest_id: ManifestId,
+) -> SignedOpV1 {
+    let id_body = OperationIdBodyV1 {
+        version: WireVersionV1::new(),
+        account_id: descriptor.account_id,
+        scope_id: descriptor.body.scope_id,
+        document_id: descriptor.document_id,
+        author_device_id: device.device_id(),
+        author_device_generation: device.generation(),
+        author_manifest_id: manifest_id,
+        source_seq: 1,
+        previous_operation_id: None,
+        created_at_ms: 1,
+        carrier_kind: DeviceOperationKindV1::DOMAIN_OPERATION,
+        schema_version: 1,
+        payload: BoundedBytes::new(vec![1]).unwrap(),
+    };
+    device
+        .sign_operation(SignedOpUnsignedV1 {
+            version: WireVersionV1::new(),
+            operation_id: derive_operation_id(&id_body).unwrap(),
+            id_body,
+        })
+        .unwrap()
+}
+
+fn operation_key(operation_id: OperationId) -> String {
+    let mut key = String::from("v1/op/");
+    for byte in operation_id.as_bytes() {
+        use std::fmt::Write as _;
+        write!(&mut key, "{byte:02x}").unwrap();
+    }
+    key
+}
+
+fn account_core_descriptor(account_id: AccountId) -> AccountDocumentDescriptor {
+    AccountDocumentDescriptor::new(
+        account_id,
+        DocumentIdBodyV1 {
+            version: WireVersionV1::new(),
+            scope_id: derive_scope_id(&ScopeIdBodyV1::account(account_id)).unwrap(),
+            document_kind: DocumentKindV1::ACCOUNT_CORE,
+            partition: 0,
+            generation: 1,
+        },
+    )
+    .unwrap()
+}
+
+fn actor(device: &DeviceKeyBundle) -> DocumentActor {
+    DocumentActor::new(device.device_id(), device.generation()).unwrap()
+}
+
+fn transport_binding(
+    account_id: AccountId,
+    device: &DeviceKeyBundle,
+    endpoint_byte: u8,
+) -> hub_core::manifest::TransportBindingV1 {
+    device
+        .sign_transport_binding(TransportBindingUnsignedV1 {
+            version: WireVersionV1::new(),
+            account_id,
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+            iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint_byte; 32]),
+            addressing_generation: 1,
+            direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
+            relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+        })
+        .unwrap()
+}
+
+fn device(seed: u8) -> DeviceKeyBundle {
+    DeviceKeyBundle::generate(
+        1,
+        &mut ScriptEntropy {
+            values: [[seed; 32], [seed + 50; 32], [seed + 100; 32]],
+            index: 0,
+        },
+    )
+    .unwrap()
+}
+
+struct ScriptEntropy {
+    values: [[u8; 32]; 3],
+    index: usize,
+}
+
+impl EntropySource for ScriptEntropy {
+    fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+        destination.copy_from_slice(&self.values[self.index]);
+        self.index += 1;
+        Ok(())
+    }
+}

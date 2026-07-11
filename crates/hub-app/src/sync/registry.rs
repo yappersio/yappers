@@ -1,5 +1,9 @@
 use automerge::ChangeHash;
-use hub_store::{DocumentDescriptor, DocumentHead, DocumentRepository, DocumentStoreError, Store};
+use hub_core::ids::GovernanceOpId;
+use hub_store::{
+    DocumentDescriptor, DocumentHead, DocumentRepository, DocumentStoreError, PeerSyncKey,
+    PeerSyncStateSnapshot, PeerSyncStateUpdate, Store,
+};
 
 use super::{
     AccountDocumentDescriptor, DocumentActor, DocumentError, DocumentLimits, SignedOpDocument,
@@ -47,8 +51,48 @@ impl<'store> DocumentRegistry<'store> {
         })
     }
 
+    pub fn load_for_peer(
+        &self,
+        descriptor: AccountDocumentDescriptor,
+        actor: DocumentActor,
+        limits: DocumentLimits,
+        peer_key: PeerSyncKey,
+    ) -> Result<(PersistedSignedOpDocument, Option<PeerSyncStateSnapshot>), DocumentRegistryError>
+    {
+        let stored_descriptor = to_store_descriptor(&descriptor)?;
+        let loaded = self.repository.get_with_peer_sync_state(
+            descriptor.account_id,
+            descriptor.document_id,
+            peer_key,
+        )?;
+        if loaded.document.is_none() && loaded.peer_state.is_some() {
+            return Err(DocumentRegistryError::PeerStateWithoutDocument);
+        }
+        let persisted = match loaded.document {
+            Some(snapshot) => {
+                if snapshot.descriptor != stored_descriptor {
+                    return Err(DocumentRegistryError::DescriptorMismatch);
+                }
+                let mut document =
+                    SignedOpDocument::load(descriptor, actor, &snapshot.bytes, limits)?;
+                if canonical_heads(document.heads()) != snapshot.heads {
+                    return Err(DocumentRegistryError::PersistedHeadsMismatch);
+                }
+                PersistedSignedOpDocument {
+                    document,
+                    revision: Some(snapshot.revision),
+                }
+            }
+            None => PersistedSignedOpDocument {
+                document: SignedOpDocument::create(descriptor, actor, limits)?,
+                revision: None,
+            },
+        };
+        Ok((persisted, loaded.peer_state))
+    }
+
     /// Persists local state and atomically clears reusable peer sync state.
-    pub fn persist_and_clear_peer_states(
+    pub(super) fn persist_and_clear_peer_states(
         &self,
         persisted: &mut PersistedSignedOpDocument,
     ) -> Result<u64, DocumentRegistryError> {
@@ -60,6 +104,37 @@ impl<'store> DocumentRegistry<'store> {
                 .compare_and_replace(&descriptor, persisted.revision, &heads, &bytes)?;
         persisted.revision = Some(snapshot.revision);
         Ok(snapshot.revision)
+    }
+
+    pub(super) fn commit_peer_candidate(
+        &self,
+        persisted: &mut PersistedSignedOpDocument,
+        mut candidate: SignedOpDocument,
+        expected_governance_frontier: &[GovernanceOpId],
+        peer_update: PeerSyncStateUpdate,
+    ) -> Result<PeerSyncStateSnapshot, DocumentRegistryError> {
+        if candidate.descriptor() != persisted.document.descriptor() {
+            return Err(DocumentRegistryError::DescriptorMismatch);
+        }
+        let descriptor = to_store_descriptor(candidate.descriptor())?;
+        let heads = canonical_heads(candidate.heads());
+        let bytes = candidate.save()?;
+        let commit = self.repository.compare_and_replace_with_peer_state(
+            &descriptor,
+            persisted.revision,
+            expected_governance_frontier,
+            &heads,
+            &bytes,
+            &peer_update,
+        )?;
+        let peer_state = commit
+            .peer_states
+            .into_iter()
+            .find(|state| state.key == peer_update.key)
+            .ok_or(DocumentRegistryError::CommittedPeerStateMissing)?;
+        persisted.document = candidate;
+        persisted.set_revision(commit.document.revision);
+        Ok(peer_state)
     }
 }
 
@@ -111,6 +186,10 @@ pub enum DocumentRegistryError {
     DescriptorMismatch,
     #[error("persisted document heads do not match saved Automerge bytes")]
     PersistedHeadsMismatch,
+    #[error("peer sync state exists without its document")]
+    PeerStateWithoutDocument,
+    #[error("atomic document commit omitted the updated peer sync state")]
+    CommittedPeerStateMissing,
     #[error(transparent)]
     Document(#[from] DocumentError),
     #[error(transparent)]

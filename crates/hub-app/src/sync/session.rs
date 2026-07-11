@@ -1,0 +1,505 @@
+use std::{
+    sync::{Arc, Mutex},
+    time::Instant,
+};
+
+use automerge::{
+    ChangeHash,
+    sync::{Capability, Message, MessageVersion, State},
+};
+use hub_core::{
+    device_sync::{AutomergeMessageBytesV1, AutomergeSyncMessageV1, SyncBudgetV1, SyncOpenV1},
+    limits::DOCUMENT_SYNC_HEADS,
+    wire::WireVersionV1,
+};
+use hub_store::{
+    MAX_PEER_SYNC_STATE_BYTES, PeerSyncKey, PeerSyncStateSnapshot, PeerSyncStateUpdate,
+};
+
+use super::{
+    AccountDocumentDescriptor, AuthorizedPeerContext, DocumentActor, DocumentLimits,
+    DocumentOwnerError, DocumentRegistry, DocumentRegistryError,
+};
+use crate::{HubApp, SyncAuthorityStateError};
+
+pub struct DocumentSyncSession<'app> {
+    app: &'app HubApp,
+    context: AuthorizedPeerContext,
+    descriptor: AccountDocumentDescriptor,
+    actor: DocumentActor,
+    limits: DocumentLimits,
+    owner: Arc<Mutex<()>>,
+    peer_key: PeerSyncKey,
+    peer_state: State,
+    peer_state_revision: Option<u64>,
+    budget: SyncBudgetV1,
+    started_at: Instant,
+    transferred_bytes: u64,
+    processed_changes: u32,
+    terminal: bool,
+}
+
+impl<'app> DocumentSyncSession<'app> {
+    pub(crate) fn open(
+        app: &'app HubApp,
+        context: AuthorizedPeerContext,
+        open: &SyncOpenV1,
+        descriptor: AccountDocumentDescriptor,
+        actor: DocumentActor,
+        limits: DocumentLimits,
+        local_budget: SyncBudgetV1,
+    ) -> Result<Self, DocumentSyncSessionError> {
+        let budget = app
+            .validate_sync_open(&context, open, &descriptor, local_budget)?
+            .get();
+        let peer_key = PeerSyncKey::new(
+            context.account_id(),
+            descriptor.document_id,
+            context.peer_device_id(),
+            context.peer_device_generation(),
+        )?;
+        let owner = app
+            .document_owners
+            .owner(descriptor.account_id, descriptor.document_id)
+            .map_err(DocumentSyncSessionError::from)?;
+        let (peer_state, peer_state_revision) = {
+            let _guard = owner
+                .lock()
+                .map_err(|_| DocumentSyncSessionError::DocumentOwnerUnavailable)?;
+            app.revalidate_sync_peer(&context)?;
+            let registry = DocumentRegistry::new(app.store());
+            let (_, stored_state) =
+                registry.load_for_peer(descriptor.clone(), actor.clone(), limits, peer_key)?;
+            load_peer_state(stored_state)?
+        };
+        Ok(Self {
+            app,
+            context,
+            descriptor,
+            actor,
+            limits,
+            owner,
+            peer_key,
+            peer_state,
+            peer_state_revision,
+            budget,
+            started_at: Instant::now(),
+            transferred_bytes: 0,
+            processed_changes: 0,
+            terminal: false,
+        })
+    }
+
+    #[must_use]
+    pub const fn progress(&self) -> DocumentSyncProgress {
+        DocumentSyncProgress {
+            transferred_bytes: self.transferred_bytes,
+            processed_changes: self.processed_changes,
+        }
+    }
+
+    pub fn next_message(
+        &mut self,
+    ) -> Result<Option<AutomergeSyncMessageV1>, DocumentSyncSessionError> {
+        self.ensure_active()?;
+        self.ensure_time_budget()?;
+        let owner = Arc::clone(&self.owner);
+        let _guard = owner
+            .lock()
+            .map_err(|_| DocumentSyncSessionError::DocumentOwnerUnavailable)?;
+        self.app.revalidate_sync_peer(&self.context)?;
+        let registry = DocumentRegistry::new(self.app.store());
+        let (mut persisted, stored_state) = registry.load_for_peer(
+            self.descriptor.clone(),
+            self.actor.clone(),
+            self.limits,
+            self.peer_key,
+        )?;
+        self.ensure_peer_revision(stored_state.as_ref())?;
+
+        let mut candidate_state = self.peer_state.clone();
+        let sent_before = candidate_state.sent_hashes.clone();
+        let Some(message) = persisted
+            .document_mut()
+            .generate_sync_message(&mut candidate_state)
+        else {
+            self.peer_state = candidate_state;
+            return Ok(None);
+        };
+        if message.version != MessageVersion::V1 {
+            return Err(DocumentSyncSessionError::UnsupportedAutomergeMessageVersion);
+        }
+        let sent_changes = candidate_state.sent_hashes.difference(&sent_before).count();
+        let encoded = message.encode();
+        let (next_bytes, next_changes) = self.next_accounting(encoded.len(), sent_changes)?;
+        self.ensure_time_budget()?;
+        let message = AutomergeMessageBytesV1::new(encoded)
+            .map_err(|_| DocumentSyncSessionError::MessageBytesExceeded)?;
+        self.peer_state = candidate_state;
+        self.transferred_bytes = next_bytes;
+        self.processed_changes = next_changes;
+        Ok(Some(AutomergeSyncMessageV1 {
+            version: WireVersionV1::new(),
+            message,
+        }))
+    }
+
+    pub fn receive_message(
+        &mut self,
+        incoming: &AutomergeSyncMessageV1,
+    ) -> Result<DocumentSyncReceive, DocumentSyncSessionError> {
+        self.ensure_active()?;
+        self.ensure_time_budget()?;
+        self.app.revalidate_sync_peer(&self.context)?;
+        if incoming.version != WireVersionV1::new() {
+            return Err(DocumentSyncSessionError::InvalidAutomergeMessage);
+        }
+        let encoded = incoming.message.as_slice();
+        self.charge_incoming_bytes(encoded.len())?;
+        let message = decode_message_exact(encoded, self.budget.max_session_changes as usize)?;
+        let wire_changes = message.changes.len();
+        self.ensure_incoming_change_capacity(wire_changes)?;
+
+        let owner = Arc::clone(&self.owner);
+        let _guard = owner
+            .lock()
+            .map_err(|_| DocumentSyncSessionError::DocumentOwnerUnavailable)?;
+        self.app.revalidate_sync_peer(&self.context)?;
+        let registry = DocumentRegistry::new(self.app.store());
+        let (mut persisted, stored_state) = registry.load_for_peer(
+            self.descriptor.clone(),
+            self.actor.clone(),
+            self.limits,
+            self.peer_key,
+        )?;
+        self.ensure_peer_revision(stored_state.as_ref())?;
+        let mut candidate = persisted.document_mut().fork_candidate();
+        let mut candidate_state = self.peer_state.clone();
+        let applied_changes = match candidate.receive_sync_message(&mut candidate_state, message) {
+            Ok(applied_changes) => applied_changes,
+            Err(error) => {
+                self.charge_incoming_changes(wire_changes.max(error.processed_changes))?;
+                return Err(DocumentSyncSessionError::Document(*error.error));
+            }
+        };
+        self.charge_incoming_changes(wire_changes.max(applied_changes))?;
+        candidate_state.their_capabilities = Some(vec![Capability::MessageV1]);
+        let state_bytes = encode_state_checked(&candidate_state)?;
+        self.ensure_time_budget()?;
+        let expected_frontier = self.app.validated_sync_frontier(&self.context)?;
+        let peer_update = PeerSyncStateUpdate {
+            key: self.peer_key,
+            expected_revision: self.peer_state_revision,
+            bytes: state_bytes,
+        };
+        let committed_state = registry.commit_peer_candidate(
+            &mut persisted,
+            candidate,
+            &expected_frontier,
+            peer_update,
+        )?;
+        self.peer_state = candidate_state;
+        self.peer_state_revision = Some(committed_state.revision);
+        let heads = persisted
+            .document_mut()
+            .heads()
+            .into_iter()
+            .map(|head| head.0)
+            .collect();
+        Ok(DocumentSyncReceive {
+            applied_changes: u32::try_from(applied_changes)
+                .map_err(|_| DocumentSyncSessionError::SessionChangesExceeded)?,
+            document_revision: persisted
+                .revision()
+                .expect("successful peer commit installs a revision"),
+            heads,
+        })
+    }
+
+    fn ensure_peer_revision(
+        &self,
+        stored: Option<&PeerSyncStateSnapshot>,
+    ) -> Result<(), DocumentSyncSessionError> {
+        let actual = stored.map(|state| state.revision);
+        if actual != self.peer_state_revision {
+            return Err(DocumentSyncSessionError::PeerStateChanged {
+                expected: self.peer_state_revision,
+                actual,
+            });
+        }
+        Ok(())
+    }
+
+    fn next_accounting(
+        &mut self,
+        bytes: usize,
+        changes: usize,
+    ) -> Result<(u64, u32), DocumentSyncSessionError> {
+        let result = (|| {
+            if bytes > self.budget.max_message_bytes as usize {
+                return Err(DocumentSyncSessionError::MessageBytesExceeded);
+            }
+            let bytes =
+                u64::try_from(bytes).map_err(|_| DocumentSyncSessionError::SessionBytesExceeded)?;
+            let next_bytes = self
+                .transferred_bytes
+                .checked_add(bytes)
+                .filter(|total| *total <= self.budget.max_session_bytes)
+                .ok_or(DocumentSyncSessionError::SessionBytesExceeded)?;
+            let changes = u32::try_from(changes)
+                .map_err(|_| DocumentSyncSessionError::SessionChangesExceeded)?;
+            let next_changes = self
+                .processed_changes
+                .checked_add(changes)
+                .filter(|total| *total <= self.budget.max_session_changes)
+                .ok_or(DocumentSyncSessionError::SessionChangesExceeded)?;
+            Ok((next_bytes, next_changes))
+        })();
+        if result.is_err() {
+            self.terminal = true;
+        }
+        result
+    }
+
+    fn charge_incoming_bytes(&mut self, bytes: usize) -> Result<(), DocumentSyncSessionError> {
+        if bytes > self.budget.max_message_bytes as usize {
+            self.terminal = true;
+            self.transferred_bytes = self.budget.max_session_bytes;
+            return Err(DocumentSyncSessionError::MessageBytesExceeded);
+        }
+        let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+        let Some(next) = self.transferred_bytes.checked_add(bytes) else {
+            self.terminal = true;
+            self.transferred_bytes = self.budget.max_session_bytes;
+            return Err(DocumentSyncSessionError::SessionBytesExceeded);
+        };
+        if next > self.budget.max_session_bytes {
+            self.terminal = true;
+            self.transferred_bytes = self.budget.max_session_bytes;
+            return Err(DocumentSyncSessionError::SessionBytesExceeded);
+        }
+        self.transferred_bytes = next;
+        Ok(())
+    }
+
+    fn charge_incoming_changes(&mut self, changes: usize) -> Result<(), DocumentSyncSessionError> {
+        let changes = u32::try_from(changes).unwrap_or(u32::MAX);
+        let Some(next) = self.processed_changes.checked_add(changes) else {
+            self.terminal = true;
+            self.processed_changes = self.budget.max_session_changes;
+            return Err(DocumentSyncSessionError::SessionChangesExceeded);
+        };
+        if next > self.budget.max_session_changes {
+            self.terminal = true;
+            self.processed_changes = self.budget.max_session_changes;
+            return Err(DocumentSyncSessionError::SessionChangesExceeded);
+        }
+        self.processed_changes = next;
+        Ok(())
+    }
+
+    fn ensure_incoming_change_capacity(
+        &mut self,
+        minimum_changes: usize,
+    ) -> Result<(), DocumentSyncSessionError> {
+        let remaining = self
+            .budget
+            .max_session_changes
+            .saturating_sub(self.processed_changes) as usize;
+        if minimum_changes > remaining {
+            self.terminal = true;
+            self.processed_changes = self.budget.max_session_changes;
+            return Err(DocumentSyncSessionError::SessionChangesExceeded);
+        }
+        Ok(())
+    }
+
+    fn ensure_active(&self) -> Result<(), DocumentSyncSessionError> {
+        if self.terminal {
+            return Err(DocumentSyncSessionError::SessionTerminated);
+        }
+        Ok(())
+    }
+
+    fn ensure_time_budget(&self) -> Result<(), DocumentSyncSessionError> {
+        let elapsed_ms = u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+        if elapsed_ms > self.budget.max_session_duration_ms {
+            return Err(DocumentSyncSessionError::SessionExpired);
+        }
+        Ok(())
+    }
+}
+
+fn load_peer_state(
+    stored: Option<PeerSyncStateSnapshot>,
+) -> Result<(State, Option<u64>), DocumentSyncSessionError> {
+    match stored {
+        Some(stored) => Ok((decode_state_exact(&stored.bytes)?, Some(stored.revision))),
+        None => Ok((State::new(), None)),
+    }
+}
+
+fn decode_state_exact(bytes: &[u8]) -> Result<State, DocumentSyncSessionError> {
+    if bytes.len() > MAX_PEER_SYNC_STATE_BYTES {
+        return Err(DocumentSyncSessionError::InvalidPersistedPeerState);
+    }
+    let state =
+        State::decode(bytes).map_err(|_| DocumentSyncSessionError::InvalidPersistedPeerState)?;
+    validate_hashes(&state.shared_heads, DOCUMENT_SYNC_HEADS)
+        .map_err(|_| DocumentSyncSessionError::InvalidPersistedPeerState)?;
+    if state.encode() != bytes {
+        return Err(DocumentSyncSessionError::InvalidPersistedPeerState);
+    }
+    Ok(state)
+}
+
+fn encode_state_checked(state: &State) -> Result<Vec<u8>, DocumentSyncSessionError> {
+    validate_hashes(&state.shared_heads, DOCUMENT_SYNC_HEADS)
+        .map_err(|_| DocumentSyncSessionError::InvalidPersistedPeerState)?;
+    let encoded = state.encode();
+    if encoded.len() > MAX_PEER_SYNC_STATE_BYTES {
+        return Err(DocumentSyncSessionError::InvalidPersistedPeerState);
+    }
+    Ok(encoded)
+}
+
+fn decode_message_exact(
+    bytes: &[u8],
+    hash_limit: usize,
+) -> Result<Message, DocumentSyncSessionError> {
+    let message =
+        Message::decode(bytes).map_err(|_| DocumentSyncSessionError::InvalidAutomergeMessage)?;
+    if message.version != MessageVersion::V1 {
+        return Err(DocumentSyncSessionError::UnsupportedAutomergeMessageVersion);
+    }
+    validate_hashes(&message.heads, hash_limit)?;
+    validate_hashes(&message.need, hash_limit)?;
+    if message.have.len() > hash_limit {
+        return Err(DocumentSyncSessionError::MessageMetadataExceeded);
+    }
+    for have in &message.have {
+        validate_hashes(&have.last_sync, hash_limit)?;
+    }
+    if message.clone().encode() != bytes {
+        return Err(DocumentSyncSessionError::InvalidAutomergeMessage);
+    }
+    Ok(message)
+}
+
+fn validate_hashes(hashes: &[ChangeHash], limit: usize) -> Result<(), DocumentSyncSessionError> {
+    if hashes.len() > limit || hashes.windows(2).any(|pair| pair[0] >= pair[1]) {
+        return Err(DocumentSyncSessionError::MessageMetadataExceeded);
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DocumentSyncProgress {
+    pub transferred_bytes: u64,
+    pub processed_changes: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentSyncReceive {
+    pub applied_changes: u32,
+    pub document_revision: u64,
+    pub heads: Vec<[u8; 32]>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum DocumentSyncSessionError {
+    #[error("document owner is unavailable")]
+    DocumentOwnerUnavailable,
+    #[error("persisted peer sync state is invalid or noncanonical")]
+    InvalidPersistedPeerState,
+    #[error("Automerge sync message is invalid or noncanonical")]
+    InvalidAutomergeMessage,
+    #[error("Automerge V2 compressed-document sync messages are not accepted")]
+    UnsupportedAutomergeMessageVersion,
+    #[error("Automerge sync message metadata exceeds the session change budget")]
+    MessageMetadataExceeded,
+    #[error("Automerge sync message exceeds the negotiated message-byte budget")]
+    MessageBytesExceeded,
+    #[error("sync session exceeds the negotiated transferred-byte budget")]
+    SessionBytesExceeded,
+    #[error("sync session exceeds the negotiated change budget")]
+    SessionChangesExceeded,
+    #[error("sync session exceeds the negotiated duration budget")]
+    SessionExpired,
+    #[error("sync session is terminal after a budget violation")]
+    SessionTerminated,
+    #[error("peer sync state changed concurrently: expected {expected:?}, actual {actual:?}")]
+    PeerStateChanged {
+        expected: Option<u64>,
+        actual: Option<u64>,
+    },
+    #[error(transparent)]
+    Authority(#[from] SyncAuthorityStateError),
+    #[error(transparent)]
+    Registry(#[from] DocumentRegistryError),
+    #[error(transparent)]
+    Document(#[from] super::DocumentError),
+    #[error(transparent)]
+    Store(#[from] hub_store::DocumentStoreError),
+}
+
+impl From<DocumentOwnerError> for DocumentSyncSessionError {
+    fn from(_: DocumentOwnerError) -> Self {
+        Self::DocumentOwnerUnavailable
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use automerge::{AutoCommit, ROOT, sync::SyncDoc, transaction::Transactable};
+
+    use super::*;
+
+    fn message() -> Vec<u8> {
+        let mut document = AutoCommit::new();
+        document.put(ROOT, "key", "value").unwrap();
+        document
+            .sync()
+            .generate_sync_message(&mut State::new())
+            .unwrap()
+            .encode()
+    }
+
+    #[test]
+    fn state_decode_rejects_trailing_and_unsorted_heads() {
+        let mut trailing = State::new().encode();
+        trailing.push(0);
+        assert!(matches!(
+            decode_state_exact(&trailing),
+            Err(DocumentSyncSessionError::InvalidPersistedPeerState)
+        ));
+
+        let mut encoded = vec![0x43, 2];
+        encoded.extend_from_slice(&[2; 32]);
+        encoded.extend_from_slice(&[1; 32]);
+        assert!(matches!(
+            decode_state_exact(&encoded),
+            Err(DocumentSyncSessionError::InvalidPersistedPeerState)
+        ));
+    }
+
+    #[test]
+    fn message_decode_is_exact_and_v1_only() {
+        let encoded = message();
+        decode_message_exact(&encoded, 64).unwrap();
+
+        let mut trailing = encoded.clone();
+        trailing.push(0);
+        assert!(matches!(
+            decode_message_exact(&trailing, 64),
+            Err(DocumentSyncSessionError::InvalidAutomergeMessage)
+        ));
+
+        let mut v2 = Message::decode(&encoded).unwrap();
+        v2.version = MessageVersion::V2;
+        assert!(matches!(
+            decode_message_exact(&v2.encode(), 64),
+            Err(DocumentSyncSessionError::UnsupportedAutomergeMessageVersion)
+        ));
+    }
+}

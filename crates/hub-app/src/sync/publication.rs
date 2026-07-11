@@ -1,6 +1,8 @@
 use hub_crypto::LocallyAuthoredSourceOperation;
 use hub_store::{SourceHead, SourceSelector, SourceStoreError, Store};
 
+use crate::HubApp;
+
 use super::{
     AccountDocumentDescriptor, AppendOutcome, DocumentActor, DocumentError, DocumentLimits,
     DocumentRegistry, DocumentRegistryError,
@@ -9,17 +11,17 @@ use super::{
 
 pub const MAX_RECOVERY_BATCH_RECORDS: usize = 64;
 
-pub struct LocalDocumentPublisher<'store> {
+pub(crate) struct LocalDocumentPublisher<'store> {
     store: &'store Store,
 }
 
 impl<'store> LocalDocumentPublisher<'store> {
     #[must_use]
-    pub const fn new(store: &'store Store) -> Self {
+    pub(crate) const fn new(store: &'store Store) -> Self {
         Self { store }
     }
 
-    pub fn publish(
+    pub(crate) fn publish(
         &self,
         local_operation: &LocallyAuthoredSourceOperation,
         expected_source_head: Option<SourceHead>,
@@ -73,7 +75,7 @@ impl<'store> LocalDocumentPublisher<'store> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn recover_document_batch(
+    pub(crate) fn recover_document_batch(
         &self,
         selector: SourceSelector,
         from_source_seq: u64,
@@ -131,6 +133,88 @@ impl<'store> LocalDocumentPublisher<'store> {
     }
 }
 
+pub struct LocalDocumentUseCases<'app> {
+    app: &'app HubApp,
+}
+
+impl<'app> LocalDocumentUseCases<'app> {
+    pub(crate) const fn new(app: &'app HubApp) -> Self {
+        Self { app }
+    }
+
+    pub fn publish(
+        &self,
+        local_operation: &LocallyAuthoredSourceOperation,
+        expected_source_head: Option<SourceHead>,
+        descriptor: AccountDocumentDescriptor,
+        actor: DocumentActor,
+        limits: DocumentLimits,
+    ) -> Result<LocalPublishOutcome, PublicationError> {
+        let owner = self
+            .app
+            .document_owners
+            .owner(descriptor.account_id, descriptor.document_id)
+            .map_err(|_| PublicationError::DocumentOwnerUnavailable)?;
+        let _guard = owner
+            .lock()
+            .map_err(|_| PublicationError::DocumentOwnerUnavailable)?;
+        LocalDocumentPublisher::new(self.app.store()).publish(
+            local_operation,
+            expected_source_head,
+            descriptor,
+            actor,
+            limits,
+        )
+    }
+
+    /// Persists a locally validated candidate without granting source-journal proof.
+    pub fn persist_candidate(
+        &self,
+        persisted: &mut super::PersistedSignedOpDocument,
+    ) -> Result<u64, PublicationError> {
+        let descriptor = persisted.document().descriptor();
+        let owner = self
+            .app
+            .document_owners
+            .owner(descriptor.account_id, descriptor.document_id)
+            .map_err(|_| PublicationError::DocumentOwnerUnavailable)?;
+        let _guard = owner
+            .lock()
+            .map_err(|_| PublicationError::DocumentOwnerUnavailable)?;
+        DocumentRegistry::new(self.app.store())
+            .persist_and_clear_peer_states(persisted)
+            .map_err(Into::into)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn recover_document_batch(
+        &self,
+        selector: SourceSelector,
+        from_source_seq: u64,
+        max_records: usize,
+        descriptor: AccountDocumentDescriptor,
+        actor: DocumentActor,
+        limits: DocumentLimits,
+    ) -> Result<RecoveryReport, PublicationError> {
+        let owner = self
+            .app
+            .document_owners
+            .owner(descriptor.account_id, descriptor.document_id)
+            .map_err(|_| PublicationError::DocumentOwnerUnavailable)?;
+        let _guard = owner
+            .lock()
+            .map_err(|_| PublicationError::DocumentOwnerUnavailable)?;
+        LocalDocumentPublisher::new(self.app.store()).recover_document_batch(
+            selector,
+            from_source_seq,
+            max_records,
+            descriptor,
+            actor,
+            limits,
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LocalPublishOutcome {
     pub source_head: SourceHead,
@@ -152,6 +236,8 @@ pub struct RecoveryReport {
 
 #[derive(Debug, thiserror::Error)]
 pub enum PublicationError {
+    #[error("document owner is unavailable")]
+    DocumentOwnerUnavailable,
     #[error("source selector account does not match document account")]
     SelectorAccountMismatch,
     #[error("source journal recovery batch is outside its bounded limits")]

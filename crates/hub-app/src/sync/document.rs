@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use automerge::{
     ActorId, AutoCommit, ChangeHash, ROOT, ReadDoc, ScalarValue,
     legacy::{Key, ObjectId, OpType},
+    sync::{Message, State, SyncDoc},
     transaction::Transactable,
 };
 use hub_core::{
@@ -314,6 +315,43 @@ impl SignedOpDocument {
         extract_history(&mut self.document, &self.descriptor, self.limits)
     }
 
+    pub(super) fn fork_candidate(&mut self) -> Self {
+        Self {
+            descriptor: self.descriptor.clone(),
+            actor: self.actor.clone(),
+            limits: self.limits,
+            document: self.document.fork(),
+        }
+    }
+
+    pub(super) fn generate_sync_message(&mut self, state: &mut State) -> Option<Message> {
+        self.document.sync().generate_sync_message(state)
+    }
+
+    pub(super) fn receive_sync_message(
+        &mut self,
+        state: &mut State,
+        message: Message,
+    ) -> Result<usize, CandidateReceiveError> {
+        let mut candidate = self.document.fork();
+        let before = candidate.get_changes_meta(&[]).len();
+        let received = candidate.sync().receive_sync_message(state, message);
+        let after = candidate.get_changes_meta(&[]).len();
+        let processed_changes = after.saturating_sub(before);
+        if let Err(error) = received {
+            return Err(CandidateReceiveError {
+                processed_changes,
+                error: Box::new(DocumentError::Automerge(error)),
+            });
+        }
+        self.validate_candidate(candidate)
+            .map_err(|error| CandidateReceiveError {
+                processed_changes,
+                error: Box::new(error),
+            })?;
+        Ok(processed_changes)
+    }
+
     fn validate_candidate(&mut self, mut candidate: AutoCommit) -> Result<(), DocumentError> {
         let extracted = extract_history(&mut candidate, &self.descriptor, self.limits)?;
         ensure_no_schema_rejections(&extracted)?;
@@ -338,6 +376,11 @@ impl SignedOpDocument {
         }
         Ok(())
     }
+}
+
+pub(super) struct CandidateReceiveError {
+    pub(super) processed_changes: usize,
+    pub(super) error: Box<DocumentError>,
 }
 
 fn initial_key_dependencies(

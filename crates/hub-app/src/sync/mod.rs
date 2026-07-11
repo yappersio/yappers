@@ -1,8 +1,11 @@
+mod account;
 mod authorization;
 mod document;
 mod publication;
 mod registry;
+mod session;
 
+pub(crate) use account::{DocumentOwnerError, DocumentOwners};
 pub(crate) use authorization::AccountAuthorityOwner;
 pub use authorization::{AuthorizedPeerContext, AuthorizedPeerError, NegotiatedSyncBudget};
 pub use document::{
@@ -11,7 +14,10 @@ pub use document::{
     SignedOpDocument,
 };
 pub use publication::{
-    LocalDocumentPublisher, LocalPublishOutcome, MAX_RECOVERY_BATCH_RECORDS, PublicationError,
+    LocalDocumentUseCases, LocalPublishOutcome, MAX_RECOVERY_BATCH_RECORDS, PublicationError,
     RecoveryReport,
 };
 pub use registry::{DocumentRegistry, DocumentRegistryError, PersistedSignedOpDocument};
+pub use session::{
+    DocumentSyncProgress, DocumentSyncReceive, DocumentSyncSession, DocumentSyncSessionError,
+};
