@@ -1,0 +1,1008 @@
+use std::collections::BTreeMap;
+
+use automerge::{
+    ActorId, AutoCommit, ChangeHash, ROOT, ReadDoc, ScalarValue,
+    legacy::{Key, ObjectId, OpType},
+    transaction::Transactable,
+};
+use hub_core::{
+    codec::{decode_canonical_body, encode_canonical_body},
+    governance::{
+        DocumentIdBodyV1, ScopeIdBodyV1, SignedOpV1, derive_document_id, derive_scope_id,
+    },
+    ids::{AccountId, DeviceId, DocumentId, OperationId},
+};
+
+const OPERATION_KEY_PREFIX: &str = "v1/op/";
+const OPERATION_KEY_HEX_BYTES: usize = 64;
+const MAX_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_CHANGES: usize = 131_072;
+const MAX_OPERATIONS: usize = 262_144;
+const MAX_CANONICAL_BYTES: usize = MAX_DOCUMENT_BYTES;
+const MAX_REJECTED_OPERATIONS: usize = 65_536;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountDocumentDescriptor {
+    pub account_id: AccountId,
+    pub document_id: DocumentId,
+    pub body: DocumentIdBodyV1,
+}
+
+impl AccountDocumentDescriptor {
+    pub fn new(account_id: AccountId, body: DocumentIdBodyV1) -> Result<Self, DocumentError> {
+        let document_id =
+            derive_document_id(&body).map_err(|_| DocumentError::InvalidDescriptor)?;
+        let descriptor = Self {
+            account_id,
+            document_id,
+            body,
+        };
+        descriptor.validate()?;
+        Ok(descriptor)
+    }
+
+    pub fn validate(&self) -> Result<(), DocumentError> {
+        let derived =
+            derive_document_id(&self.body).map_err(|_| DocumentError::InvalidDescriptor)?;
+        if derived != self.document_id {
+            return Err(DocumentError::DocumentIdMismatch);
+        }
+        let account_scope = derive_scope_id(&ScopeIdBodyV1::account(self.account_id))
+            .map_err(|_| DocumentError::InvalidDescriptor)?;
+        if self.body.scope_id != account_scope {
+            return Err(DocumentError::DescriptorScopeMismatch);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentActor {
+    device_id: DeviceId,
+    device_generation: u32,
+}
+
+impl DocumentActor {
+    pub fn new(device_id: DeviceId, device_generation: u32) -> Result<Self, DocumentError> {
+        if device_generation == 0 {
+            return Err(DocumentError::InvalidActorGeneration);
+        }
+        Ok(Self {
+            device_id,
+            device_generation,
+        })
+    }
+
+    fn automerge_id(&self, descriptor: &AccountDocumentDescriptor) -> ActorId {
+        const DOMAIN: &[u8] = b"hub.automerge-actor.v1";
+        let mut bytes = Vec::with_capacity(
+            DOMAIN.len()
+                + AccountId::BYTE_LEN
+                + DocumentId::BYTE_LEN
+                + DeviceId::BYTE_LEN
+                + size_of::<u32>(),
+        );
+        bytes.extend_from_slice(DOMAIN);
+        bytes.extend_from_slice(descriptor.account_id.as_bytes());
+        bytes.extend_from_slice(descriptor.document_id.as_bytes());
+        bytes.extend_from_slice(self.device_id.as_bytes());
+        bytes.extend_from_slice(&self.device_generation.to_be_bytes());
+        ActorId::from(bytes)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DocumentLimits {
+    max_document_bytes: usize,
+    max_changes: usize,
+    max_operations: usize,
+    max_canonical_bytes: usize,
+    max_rejected_operations: usize,
+}
+
+impl DocumentLimits {
+    #[must_use]
+    pub const fn production() -> Self {
+        Self {
+            max_document_bytes: MAX_DOCUMENT_BYTES,
+            max_changes: MAX_CHANGES,
+            max_operations: MAX_OPERATIONS,
+            max_canonical_bytes: MAX_CANONICAL_BYTES,
+            max_rejected_operations: MAX_REJECTED_OPERATIONS,
+        }
+    }
+
+    pub fn bounded(
+        max_document_bytes: usize,
+        max_changes: usize,
+        max_operations: usize,
+        max_canonical_bytes: usize,
+        max_rejected_operations: usize,
+    ) -> Result<Self, DocumentError> {
+        let limits = Self {
+            max_document_bytes,
+            max_changes,
+            max_operations,
+            max_canonical_bytes,
+            max_rejected_operations,
+        };
+        limits.validate_hard_caps()?;
+        Ok(limits)
+    }
+
+    fn validate_hard_caps(self) -> Result<(), DocumentError> {
+        for (name, actual, maximum) in [
+            (
+                "document bytes",
+                self.max_document_bytes,
+                MAX_DOCUMENT_BYTES,
+            ),
+            ("changes", self.max_changes, MAX_CHANGES),
+            ("operations", self.max_operations, MAX_OPERATIONS),
+            (
+                "canonical bytes",
+                self.max_canonical_bytes,
+                MAX_CANONICAL_BYTES,
+            ),
+            (
+                "rejected operations",
+                self.max_rejected_operations,
+                MAX_REJECTED_OPERATIONS,
+            ),
+        ] {
+            if actual > maximum {
+                return Err(DocumentError::LimitExceedsHardCap {
+                    name,
+                    actual,
+                    maximum,
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Default for DocumentLimits {
+    fn default() -> Self {
+        Self::production()
+    }
+}
+
+pub struct SignedOpDocument {
+    descriptor: AccountDocumentDescriptor,
+    actor: DocumentActor,
+    limits: DocumentLimits,
+    document: AutoCommit,
+}
+
+impl SignedOpDocument {
+    pub fn create(
+        descriptor: AccountDocumentDescriptor,
+        actor: DocumentActor,
+        limits: DocumentLimits,
+    ) -> Result<Self, DocumentError> {
+        descriptor.validate()?;
+        limits.validate_hard_caps()?;
+        let mut document = AutoCommit::new();
+        document.set_actor(actor.automerge_id(&descriptor));
+        Ok(Self {
+            descriptor,
+            actor,
+            limits,
+            document,
+        })
+    }
+
+    pub fn load(
+        descriptor: AccountDocumentDescriptor,
+        actor: DocumentActor,
+        bytes: &[u8],
+        limits: DocumentLimits,
+    ) -> Result<Self, DocumentError> {
+        descriptor.validate()?;
+        limits.validate_hard_caps()?;
+        if bytes.len() > limits.max_document_bytes {
+            return Err(DocumentError::DocumentBytesLimit {
+                actual: bytes.len(),
+                limit: limits.max_document_bytes,
+            });
+        }
+        let mut document = AutoCommit::load(bytes).map_err(DocumentError::Automerge)?;
+        document.set_actor(actor.automerge_id(&descriptor));
+        let mut loaded = Self {
+            descriptor,
+            actor,
+            limits,
+            document,
+        };
+        let extracted = loaded.extract()?;
+        ensure_no_schema_rejections(&extracted)?;
+        Ok(loaded)
+    }
+
+    #[must_use]
+    pub fn descriptor(&self) -> &AccountDocumentDescriptor {
+        &self.descriptor
+    }
+
+    #[must_use]
+    pub fn actor(&self) -> &DocumentActor {
+        &self.actor
+    }
+
+    pub fn heads(&mut self) -> Vec<ChangeHash> {
+        self.document.get_heads()
+    }
+
+    pub fn save(&mut self) -> Result<Vec<u8>, DocumentError> {
+        let bytes = self.document.save_nocompress();
+        if bytes.len() > self.limits.max_document_bytes {
+            return Err(DocumentError::DocumentBytesLimit {
+                actual: bytes.len(),
+                limit: self.limits.max_document_bytes,
+            });
+        }
+        Ok(bytes)
+    }
+
+    pub fn append(&mut self, operation: &SignedOpV1) -> Result<AppendOutcome, DocumentError> {
+        let bytes =
+            encode_canonical_body(operation).map_err(|_| DocumentError::InvalidOperation)?;
+        self.validate_operation_descriptor(operation)?;
+        let key = operation_key(operation.unsigned.operation_id);
+
+        let (visible_is_empty, exact_present) = {
+            let visible = self
+                .document
+                .get_all(ROOT, key.as_str())
+                .map_err(DocumentError::Automerge)?;
+            (
+                visible.is_empty(),
+                visible
+                    .iter()
+                    .any(|(value, _)| value.to_bytes() == Some(bytes.as_slice())),
+            )
+        };
+        if exact_present {
+            return Ok(AppendOutcome::AlreadyPresent);
+        }
+
+        let mut candidate = self.document.fork();
+        if visible_is_empty {
+            candidate
+                .put(ROOT, key, ScalarValue::Bytes(bytes))
+                .map_err(DocumentError::Automerge)?;
+            candidate.commit();
+        } else {
+            let dependencies = initial_key_dependencies(&mut self.document, key.as_str())?
+                .ok_or_else(|| DocumentError::MissingInitialKeyEvidence { key: key.clone() })?;
+            let mut branch = self
+                .document
+                .fork_at(&dependencies)
+                .map_err(DocumentError::Automerge)?;
+            branch.set_actor(self.actor.automerge_id(&self.descriptor));
+            branch
+                .put(ROOT, key, ScalarValue::Bytes(bytes))
+                .map_err(DocumentError::Automerge)?;
+            branch.commit();
+            candidate
+                .merge(&mut branch)
+                .map_err(DocumentError::Automerge)?;
+        }
+        self.validate_candidate(candidate)?;
+        Ok(AppendOutcome::Inserted)
+    }
+
+    pub fn merge(&mut self, other: &mut Self) -> Result<(), DocumentError> {
+        if self.descriptor != other.descriptor {
+            return Err(DocumentError::DescriptorMismatch);
+        }
+        let mut candidate = self.document.fork();
+        let mut incoming = other.document.fork();
+        candidate
+            .merge(&mut incoming)
+            .map_err(DocumentError::Automerge)?;
+        self.validate_candidate(candidate)
+    }
+
+    pub fn extract(&mut self) -> Result<ExtractedDocument, DocumentError> {
+        extract_history(&mut self.document, &self.descriptor, self.limits)
+    }
+
+    fn validate_candidate(&mut self, mut candidate: AutoCommit) -> Result<(), DocumentError> {
+        let extracted = extract_history(&mut candidate, &self.descriptor, self.limits)?;
+        ensure_no_schema_rejections(&extracted)?;
+        let bytes = candidate.save_nocompress();
+        if bytes.len() > self.limits.max_document_bytes {
+            return Err(DocumentError::DocumentBytesLimit {
+                actual: bytes.len(),
+                limit: self.limits.max_document_bytes,
+            });
+        }
+        self.document = candidate;
+        Ok(())
+    }
+
+    fn validate_operation_descriptor(&self, operation: &SignedOpV1) -> Result<(), DocumentError> {
+        let body = &operation.unsigned.id_body;
+        if body.account_id != self.descriptor.account_id
+            || body.document_id != self.descriptor.document_id
+            || body.scope_id != self.descriptor.body.scope_id
+        {
+            return Err(DocumentError::OperationDescriptorMismatch);
+        }
+        Ok(())
+    }
+}
+
+fn initial_key_dependencies(
+    document: &mut AutoCommit,
+    expected_key: &str,
+) -> Result<Option<Vec<ChangeHash>>, DocumentError> {
+    for change in document.get_changes(&[]) {
+        let expanded = change.decode();
+        if expanded.operations.iter().any(|operation| {
+            operation.obj == ObjectId::Root
+                && !operation.insert
+                && operation.pred.is_empty()
+                && matches!(&operation.key, Key::Map(key) if key.as_str() == expected_key)
+                && matches!(operation.action, OpType::Put(_))
+        }) {
+            return Ok(Some(change.deps().to_vec()));
+        }
+    }
+    Ok(None)
+}
+
+fn extract_history(
+    document: &mut AutoCommit,
+    descriptor: &AccountDocumentDescriptor,
+    limits: DocumentLimits,
+) -> Result<ExtractedDocument, DocumentError> {
+    let change_count = document.get_changes_meta(&[]).len();
+    if change_count > limits.max_changes {
+        return Err(DocumentError::ChangesLimit {
+            actual: change_count,
+            limit: limits.max_changes,
+        });
+    }
+    let changes = document.get_changes(&[]);
+
+    let operation_count = changes.iter().try_fold(0_usize, |total, change| {
+        total
+            .checked_add(change.len())
+            .ok_or(DocumentError::OperationsLimit {
+                actual: usize::MAX,
+                limit: limits.max_operations,
+            })
+    })?;
+    if operation_count > limits.max_operations {
+        return Err(DocumentError::OperationsLimit {
+            actual: operation_count,
+            limit: limits.max_operations,
+        });
+    }
+
+    let mut canonical_bytes = 0_usize;
+    let mut candidates: BTreeMap<String, Vec<Candidate>> = BTreeMap::new();
+    let mut rejected = Vec::new();
+
+    for (change_index, change) in changes.iter().enumerate() {
+        let expanded = change.decode();
+        for (operation_index, operation) in expanded.operations.into_iter().enumerate() {
+            if let OpType::Put(ScalarValue::Bytes(bytes)) = &operation.action {
+                canonical_bytes = canonical_bytes.checked_add(bytes.len()).ok_or(
+                    DocumentError::CanonicalBytesLimit {
+                        actual: usize::MAX,
+                        limit: limits.max_canonical_bytes,
+                    },
+                )?;
+                if canonical_bytes > limits.max_canonical_bytes {
+                    return Err(DocumentError::CanonicalBytesLimit {
+                        actual: canonical_bytes,
+                        limit: limits.max_canonical_bytes,
+                    });
+                }
+            }
+
+            let location = OperationLocation {
+                change_index,
+                operation_index,
+            };
+            match classify_operation(operation, descriptor, location) {
+                ClassifiedOperation::Candidate(candidate) => {
+                    candidates
+                        .entry(candidate.key.clone())
+                        .or_default()
+                        .push(*candidate);
+                }
+                ClassifiedOperation::Rejected(record) => {
+                    push_rejected(&mut rejected, record, limits.max_rejected_operations)?
+                }
+            }
+        }
+    }
+
+    let mut operations = Vec::new();
+    for (_key, mut grouped) in candidates {
+        grouped.sort_by(|left, right| left.canonical_bytes.cmp(&right.canonical_bytes));
+        grouped.dedup_by(|left, right| left.canonical_bytes == right.canonical_bytes);
+        for candidate in grouped {
+            operations.push(candidate.operation);
+        }
+    }
+    operations.sort_by(|left, right| {
+        left.unsigned
+            .operation_id
+            .cmp(&right.unsigned.operation_id)
+            .then_with(|| {
+                encode_canonical_body(left)
+                    .expect("extracted operation is canonical")
+                    .cmp(&encode_canonical_body(right).expect("extracted operation is canonical"))
+            })
+    });
+    rejected.sort_by_key(|record| (record.change_index, record.operation_index));
+
+    Ok(ExtractedDocument {
+        operations,
+        rejected,
+        change_count,
+        operation_count,
+        canonical_bytes,
+    })
+}
+
+fn classify_operation(
+    operation: automerge::legacy::Op,
+    descriptor: &AccountDocumentDescriptor,
+    location: OperationLocation,
+) -> ClassifiedOperation {
+    let key = match &operation.key {
+        Key::Map(key) => Some(key.to_string()),
+        Key::Seq(_) => None,
+    };
+    let reject = |reason| {
+        ClassifiedOperation::Rejected(RejectedDocumentOperation {
+            change_index: location.change_index,
+            operation_index: location.operation_index,
+            key: key.clone(),
+            reason,
+        })
+    };
+
+    if operation.obj != ObjectId::Root {
+        return reject(RejectedDocumentOperationReason::NonRootObject);
+    }
+    let Some(map_key) = key.as_deref() else {
+        return reject(RejectedDocumentOperationReason::NonMapKey);
+    };
+    let expected_id = match parse_operation_key(map_key) {
+        Ok(id) => id,
+        Err(reason) => return reject(reason),
+    };
+    if operation.insert {
+        return reject(RejectedDocumentOperationReason::InsertOperation);
+    }
+
+    let bytes = match operation.action {
+        OpType::Delete => return reject(RejectedDocumentOperationReason::Delete),
+        OpType::Put(ScalarValue::Bytes(bytes)) => bytes,
+        OpType::Put(_) => return reject(RejectedDocumentOperationReason::NonBytesValue),
+        _ => return reject(RejectedDocumentOperationReason::UnsupportedAction),
+    };
+    if !operation.pred.is_empty() {
+        return reject(RejectedDocumentOperationReason::CausalOverwrite);
+    }
+
+    let signed = match decode_canonical_body::<SignedOpV1>(&bytes) {
+        Ok(signed) => signed,
+        Err(_) => return reject(RejectedDocumentOperationReason::InvalidCanonicalSignedOp),
+    };
+    if signed.unsigned.operation_id != expected_id {
+        return reject(RejectedDocumentOperationReason::KeyOperationIdMismatch);
+    }
+    let id_body = &signed.unsigned.id_body;
+    if id_body.account_id != descriptor.account_id
+        || id_body.document_id != descriptor.document_id
+        || id_body.scope_id != descriptor.body.scope_id
+    {
+        return reject(RejectedDocumentOperationReason::OperationDescriptorMismatch);
+    }
+
+    ClassifiedOperation::Candidate(Box::new(Candidate {
+        key: map_key.to_owned(),
+        operation: signed,
+        canonical_bytes: bytes,
+    }))
+}
+
+fn push_rejected(
+    rejected: &mut Vec<RejectedDocumentOperation>,
+    record: RejectedDocumentOperation,
+    limit: usize,
+) -> Result<(), DocumentError> {
+    if rejected.len() >= limit {
+        return Err(DocumentError::RejectedOperationsLimit {
+            actual: rejected.len().saturating_add(1),
+            limit,
+        });
+    }
+    rejected.push(record);
+    Ok(())
+}
+
+fn ensure_no_schema_rejections(extracted: &ExtractedDocument) -> Result<(), DocumentError> {
+    if extracted.rejected.is_empty() {
+        Ok(())
+    } else {
+        Err(DocumentError::SchemaViolations {
+            count: extracted.rejected.len(),
+        })
+    }
+}
+
+fn operation_key(operation_id: OperationId) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut key = String::with_capacity(OPERATION_KEY_PREFIX.len() + OPERATION_KEY_HEX_BYTES);
+    key.push_str(OPERATION_KEY_PREFIX);
+    for byte in operation_id.as_bytes() {
+        key.push(HEX[(byte >> 4) as usize] as char);
+        key.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    key
+}
+
+fn parse_operation_key(key: &str) -> Result<OperationId, RejectedDocumentOperationReason> {
+    let Some(hex) = key.strip_prefix(OPERATION_KEY_PREFIX) else {
+        return Err(RejectedDocumentOperationReason::UnknownRootKey);
+    };
+    if hex.len() != OPERATION_KEY_HEX_BYTES
+        || !hex
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(RejectedDocumentOperationReason::MalformedOperationKey);
+    }
+    let mut bytes = [0_u8; OperationId::BYTE_LEN];
+    for (index, pair) in hex.as_bytes().chunks_exact(2).enumerate() {
+        bytes[index] = (hex_nibble(pair[0]) << 4) | hex_nibble(pair[1]);
+    }
+    Ok(OperationId::from_bytes(bytes))
+}
+
+fn hex_nibble(byte: u8) -> u8 {
+    match byte {
+        b'0'..=b'9' => byte - b'0',
+        b'a'..=b'f' => byte - b'a' + 10,
+        _ => unreachable!("operation key was validated"),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppendOutcome {
+    Inserted,
+    AlreadyPresent,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct ExtractedDocument {
+    pub operations: Vec<SignedOpV1>,
+    pub rejected: Vec<RejectedDocumentOperation>,
+    pub change_count: usize,
+    pub operation_count: usize,
+    pub canonical_bytes: usize,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct RejectedDocumentOperation {
+    pub change_index: usize,
+    pub operation_index: usize,
+    pub key: Option<String>,
+    pub reason: RejectedDocumentOperationReason,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RejectedDocumentOperationReason {
+    NonRootObject,
+    NonMapKey,
+    UnknownRootKey,
+    MalformedOperationKey,
+    InsertOperation,
+    Delete,
+    NonBytesValue,
+    UnsupportedAction,
+    CausalOverwrite,
+    InvalidCanonicalSignedOp,
+    KeyOperationIdMismatch,
+    OperationDescriptorMismatch,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum DocumentError {
+    #[error("document descriptor cannot be canonically derived")]
+    InvalidDescriptor,
+    #[error("document id does not match descriptor")]
+    DocumentIdMismatch,
+    #[error("document descriptor scope does not match account")]
+    DescriptorScopeMismatch,
+    #[error("document descriptors do not match")]
+    DescriptorMismatch,
+    #[error("document actor generation must be at least one")]
+    InvalidActorGeneration,
+    #[error("signed operation is not canonical or structurally valid")]
+    InvalidOperation,
+    #[error("signed operation scope/document does not match document descriptor")]
+    OperationDescriptorMismatch,
+    #[error("operation key has no initial append evidence: {key}")]
+    MissingInitialKeyEvidence { key: String },
+    #[error("saved document exceeds byte limit: {actual} > {limit}")]
+    DocumentBytesLimit { actual: usize, limit: usize },
+    #[error("document exceeds change limit: {actual} > {limit}")]
+    ChangesLimit { actual: usize, limit: usize },
+    #[error("document exceeds operation limit: {actual} > {limit}")]
+    OperationsLimit { actual: usize, limit: usize },
+    #[error("document exceeds canonical byte limit: {actual} > {limit}")]
+    CanonicalBytesLimit { actual: usize, limit: usize },
+    #[error("document exceeds rejected-operation limit: {actual} > {limit}")]
+    RejectedOperationsLimit { actual: usize, limit: usize },
+    #[error("document limit {name} exceeds hard cap: {actual} > {maximum}")]
+    LimitExceedsHardCap {
+        name: &'static str,
+        actual: usize,
+        maximum: usize,
+    },
+    #[error("document contains {count} schema violations")]
+    SchemaViolations { count: usize },
+    #[error("Automerge document error: {0}")]
+    Automerge(automerge::AutomergeError),
+}
+
+#[derive(Clone, Copy)]
+struct OperationLocation {
+    change_index: usize,
+    operation_index: usize,
+}
+
+struct Candidate {
+    key: String,
+    operation: SignedOpV1,
+    canonical_bytes: Vec<u8>,
+}
+
+enum ClassifiedOperation {
+    Candidate(Box<Candidate>),
+    Rejected(RejectedDocumentOperation),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hub_core::{
+        bounded::BoundedBytes,
+        governance::{
+            OperationIdBodyV1, ScopeIdBodyV1, SignedOpUnsignedV1, derive_operation_id,
+            derive_scope_id,
+        },
+        ids::{AccountId, ManifestId},
+        wire::{DeviceOperationKindV1, DocumentKindV1, Ed25519SignatureV1, WireVersionV1},
+    };
+
+    fn descriptor() -> AccountDocumentDescriptor {
+        let account_id = AccountId::from_bytes([1; 32]);
+        AccountDocumentDescriptor::new(
+            account_id,
+            DocumentIdBodyV1 {
+                version: WireVersionV1::new(),
+                scope_id: derive_scope_id(&ScopeIdBodyV1::account(account_id)).unwrap(),
+                document_kind: DocumentKindV1::ACCOUNT_CORE,
+                partition: 0,
+                generation: 1,
+            },
+        )
+        .unwrap()
+    }
+
+    fn actor(byte: u8) -> DocumentActor {
+        DocumentActor::new(DeviceId::from_bytes([byte; 32]), 1).unwrap()
+    }
+
+    fn operation(descriptor: &AccountDocumentDescriptor, byte: u8) -> SignedOpV1 {
+        let id_body = OperationIdBodyV1 {
+            version: WireVersionV1::new(),
+            account_id: AccountId::from_bytes([1; 32]),
+            scope_id: descriptor.body.scope_id,
+            document_id: descriptor.document_id,
+            author_device_id: DeviceId::from_bytes([byte; 32]),
+            author_device_generation: 1,
+            author_manifest_id: ManifestId::from_bytes([2; 32]),
+            source_seq: 1,
+            previous_operation_id: None,
+            created_at_ms: u64::from(byte),
+            carrier_kind: DeviceOperationKindV1::DOMAIN_OPERATION,
+            schema_version: 1,
+            payload: BoundedBytes::new(vec![byte]).unwrap(),
+        };
+        let operation_id = derive_operation_id(&id_body).unwrap();
+        SignedOpV1 {
+            version: WireVersionV1::new(),
+            unsigned: SignedOpUnsignedV1 {
+                version: WireVersionV1::new(),
+                operation_id,
+                id_body,
+            },
+            device_signature: Ed25519SignatureV1::from_bytes([byte; 64]),
+        }
+    }
+
+    fn document(actor_byte: u8) -> SignedOpDocument {
+        SignedOpDocument::create(
+            descriptor(),
+            actor(actor_byte),
+            DocumentLimits::production(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn save_load_preserves_heads_and_operations() {
+        let mut original = document(3);
+        let operation = operation(original.descriptor(), 3);
+        original.append(&operation).unwrap();
+        let heads = original.heads();
+        let bytes = original.save().unwrap();
+
+        let mut loaded =
+            SignedOpDocument::load(descriptor(), actor(3), &bytes, Default::default()).unwrap();
+        assert_eq!(loaded.heads(), heads);
+        assert_eq!(loaded.extract().unwrap().operations, vec![operation]);
+    }
+
+    #[test]
+    fn concurrent_merge_converges() {
+        let mut left = document(4);
+        let mut right = document(5);
+        left.append(&operation(left.descriptor(), 4)).unwrap();
+        right.append(&operation(right.descriptor(), 5)).unwrap();
+
+        let left_before = left.save().unwrap();
+        let right_before = right.save().unwrap();
+        let mut left_peer =
+            SignedOpDocument::load(descriptor(), actor(4), &left_before, Default::default())
+                .unwrap();
+        let mut right_peer =
+            SignedOpDocument::load(descriptor(), actor(5), &right_before, Default::default())
+                .unwrap();
+        left.merge(&mut right_peer).unwrap();
+        right.merge(&mut left_peer).unwrap();
+
+        assert_eq!(left.heads(), right.heads());
+        assert_eq!(left.extract().unwrap(), right.extract().unwrap());
+    }
+
+    #[test]
+    fn duplicate_append_is_idempotent() {
+        let mut document = document(6);
+        let operation = operation(document.descriptor(), 6);
+        assert_eq!(
+            document.append(&operation).unwrap(),
+            AppendOutcome::Inserted
+        );
+        let heads = document.heads();
+        assert_eq!(
+            document.append(&operation).unwrap(),
+            AppendOutcome::AlreadyPresent
+        );
+        assert_eq!(document.heads(), heads);
+    }
+
+    #[test]
+    fn malformed_unknown_and_non_bytes_changes_do_not_hide_valid_put() {
+        let mut valid = document(7);
+        let signed = operation(valid.descriptor(), 7);
+        valid.append(&signed).unwrap();
+
+        let mut hostile = document(8);
+        hostile
+            .document
+            .put(ROOT, "future/key", ScalarValue::Bytes(vec![1]))
+            .unwrap();
+        hostile
+            .document
+            .put(ROOT, "v1/op/not-hex", ScalarValue::Bytes(vec![2]))
+            .unwrap();
+        hostile
+            .document
+            .put(ROOT, operation_key(signed.unsigned.operation_id), "text")
+            .unwrap();
+        hostile.document.commit();
+        let hostile_evidence = hostile.extract().unwrap();
+        assert!(
+            hostile_evidence
+                .rejected
+                .iter()
+                .any(|record| record.reason == RejectedDocumentOperationReason::UnknownRootKey)
+        );
+        assert!(
+            hostile_evidence
+                .rejected
+                .iter()
+                .any(|record| record.reason
+                    == RejectedDocumentOperationReason::MalformedOperationKey)
+        );
+        assert!(
+            hostile_evidence
+                .rejected
+                .iter()
+                .any(|record| record.reason == RejectedDocumentOperationReason::NonBytesValue)
+        );
+
+        let heads = valid.heads();
+        assert!(matches!(
+            valid.merge(&mut hostile),
+            Err(DocumentError::SchemaViolations { count: 3 })
+        ));
+        assert_eq!(valid.heads(), heads);
+        let extracted = valid.extract().unwrap();
+        assert_eq!(extracted.operations, vec![signed]);
+        assert!(extracted.rejected.is_empty());
+    }
+
+    #[test]
+    fn concurrent_identical_puts_deduplicate_to_one_operation() {
+        let mut left = document(13);
+        let mut right = document(14);
+        let signed = operation(left.descriptor(), 13);
+        left.append(&signed).unwrap();
+        right.append(&signed).unwrap();
+
+        left.merge(&mut right).unwrap();
+
+        let extracted = left.extract().unwrap();
+        assert_eq!(extracted.operations, vec![signed]);
+        assert!(extracted.rejected.is_empty());
+    }
+
+    #[test]
+    fn signature_variant_does_not_suppress_original_evidence() {
+        let mut left = document(16);
+        let mut right = document(17);
+        let signed = operation(left.descriptor(), 16);
+        let mut signature_variant = signed.clone();
+        signature_variant.device_signature = Ed25519SignatureV1::from_bytes([0xff; 64]);
+        left.append(&signed).unwrap();
+        right.append(&signature_variant).unwrap();
+
+        left.merge(&mut right).unwrap();
+
+        let extracted = left.extract().unwrap();
+        assert_eq!(extracted.operations.len(), 2);
+        assert!(extracted.operations.contains(&signed));
+        assert!(extracted.operations.contains(&signature_variant));
+        assert!(extracted.rejected.is_empty());
+    }
+
+    #[test]
+    fn earlier_signature_variant_cannot_block_journal_republication() {
+        let mut document = document(19);
+        let signed = operation(document.descriptor(), 19);
+        let mut signature_variant = signed.clone();
+        signature_variant.device_signature = Ed25519SignatureV1::from_bytes([0xee; 64]);
+        document.append(&signature_variant).unwrap();
+
+        assert_eq!(document.append(&signed).unwrap(), AppendOutcome::Inserted);
+
+        let extracted = document.extract().unwrap();
+        assert_eq!(extracted.operations.len(), 2);
+        assert!(extracted.operations.contains(&signed));
+        assert!(extracted.operations.contains(&signature_variant));
+        assert!(extracted.rejected.is_empty());
+    }
+
+    #[test]
+    fn actor_is_independent_from_persisted_evidence() {
+        let mut first = document(9);
+        let operation = operation(first.descriptor(), 9);
+        first.append(&operation).unwrap();
+        let bytes = first.save().unwrap();
+
+        let mut second =
+            SignedOpDocument::load(descriptor(), actor(10), &bytes, Default::default()).unwrap();
+        assert_ne!(first.actor(), second.actor());
+        assert_eq!(first.heads(), second.heads());
+        assert_eq!(first.extract().unwrap(), second.extract().unwrap());
+    }
+
+    #[test]
+    fn actor_id_binds_account_document_device_and_generation() {
+        let document = document(15);
+        let expected = document.actor.automerge_id(document.descriptor());
+        assert_eq!(document.document.get_actor(), &expected);
+
+        let other_descriptor = AccountDocumentDescriptor::new(
+            AccountId::from_bytes([2; 32]),
+            DocumentIdBodyV1 {
+                version: WireVersionV1::new(),
+                scope_id: derive_scope_id(&ScopeIdBodyV1::account(AccountId::from_bytes([2; 32])))
+                    .unwrap(),
+                document_kind: DocumentKindV1::ACCOUNT_CORE,
+                partition: 0,
+                generation: 1,
+            },
+        )
+        .unwrap();
+        assert_ne!(expected, document.actor.automerge_id(&other_descriptor));
+    }
+
+    #[test]
+    fn causal_overwrite_and_delete_keep_original_put_trusted() {
+        let mut owner = document(11);
+        let signed = operation(owner.descriptor(), 11);
+        let key = operation_key(signed.unsigned.operation_id);
+        owner.append(&signed).unwrap();
+        let bytes = owner.save().unwrap();
+        let owner_heads = owner.heads();
+        let mut hostile =
+            SignedOpDocument::load(descriptor(), actor(18), &bytes, Default::default()).unwrap();
+        hostile
+            .document
+            .put(ROOT, key.as_str(), ScalarValue::Bytes(vec![0xff]))
+            .unwrap();
+        hostile.document.commit();
+        hostile.document.delete(ROOT, key.as_str()).unwrap();
+        hostile.document.commit();
+
+        let extracted = hostile.extract().unwrap();
+        assert_eq!(extracted.operations, vec![signed]);
+        assert!(
+            extracted
+                .rejected
+                .iter()
+                .any(|record| record.reason == RejectedDocumentOperationReason::CausalOverwrite)
+        );
+        assert!(
+            extracted
+                .rejected
+                .iter()
+                .any(|record| record.reason == RejectedDocumentOperationReason::Delete)
+        );
+        assert!(matches!(
+            owner.merge(&mut hostile),
+            Err(DocumentError::SchemaViolations { count: 2 })
+        ));
+        assert_eq!(owner.heads(), owner_heads);
+        assert!(owner.extract().unwrap().rejected.is_empty());
+    }
+
+    #[test]
+    fn small_limits_fail_before_append_growth() {
+        let limits = DocumentLimits {
+            max_changes: 0,
+            ..DocumentLimits::production()
+        };
+        let mut document = SignedOpDocument::create(descriptor(), actor(12), limits).unwrap();
+        let signed = operation(document.descriptor(), 12);
+        assert!(matches!(
+            document.append(&signed),
+            Err(DocumentError::ChangesLimit { .. })
+        ));
+        assert!(document.heads().is_empty());
+    }
+
+    #[test]
+    fn callers_cannot_raise_document_hard_caps() {
+        assert!(matches!(
+            DocumentLimits::bounded(
+                MAX_DOCUMENT_BYTES + 1,
+                MAX_CHANGES,
+                MAX_OPERATIONS,
+                MAX_CANONICAL_BYTES,
+                MAX_REJECTED_OPERATIONS,
+            ),
+            Err(DocumentError::LimitExceedsHardCap {
+                name: "document bytes",
+                actual,
+                maximum: MAX_DOCUMENT_BYTES,
+            }) if actual == MAX_DOCUMENT_BYTES + 1
+        ));
+    }
+}

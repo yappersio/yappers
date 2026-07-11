@@ -2,6 +2,7 @@
 
 mod delivery;
 mod rebuild;
+pub mod sync;
 
 use std::path::Path;
 
