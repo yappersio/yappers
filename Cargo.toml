@@ -17,6 +17,7 @@ license = "AGPL-3.0-only"
 rust-version = "1.91"
 
 [workspace.dependencies]
+automerge = { version = "=0.10.0", default-features = false }
 argon2 = { version = "=0.5.3", default-features = false, features = ["zeroize"] }
 bip39 = { version = "=2.2.2", default-features = false, features = ["alloc", "zeroize"] }
 blake3 = "=1.8.5"

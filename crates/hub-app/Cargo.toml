@@ -6,6 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+automerge.workspace = true
 hub-core.workspace = true
 hub-crypto.workspace = true
 hub-net.workspace = true
