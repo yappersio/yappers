@@ -3,8 +3,8 @@ use hub_core::{
     governance::{GovernanceRefsV1, RootGovernanceEnvelopeV1},
     ids::{GovernanceOpId, IrohEndpointId, MailboxInboxId},
     manifest::{
-        ActiveDevicesV1, DeviceManifestV1, DirectAddressesV1, RelayUrlsV1,
-        TransportBindingUnsignedV1, derive_manifest_id,
+        ActiveDevicesV1, DeviceManifestCheckpointUnsignedV1, DeviceManifestV1, DirectAddressesV1,
+        RelayUrlsV1, TransportBindingUnsignedV1, derive_manifest_id,
     },
     wire::WireVersionV1,
 };
@@ -38,6 +38,7 @@ fn catalogs_valid_historical_and_current_manifests() {
     assert!(
         catalog
             .active_device(
+                fixture.root.account_id(),
                 historical.manifest_id,
                 fixture.device_a.device_id(),
                 fixture.device_a.generation(),
@@ -46,14 +47,61 @@ fn catalogs_valid_historical_and_current_manifests() {
     );
     assert!(
         catalog
-            .active_device(historical.manifest_id, device_b.device_id(), 1)
+            .active_device(
+                fixture.root.account_id(),
+                historical.manifest_id,
+                device_b.device_id(),
+                1
+            )
             .is_none()
     );
     assert!(
         catalog
-            .active_device(current.manifest_id, device_b.device_id(), 1)
+            .active_device(
+                fixture.root.account_id(),
+                current.manifest_id,
+                device_b.device_id(),
+                1
+            )
             .is_some()
     );
+}
+
+#[test]
+fn previously_trusted_checkpoint_supplies_missing_prefix() {
+    let fixture = Fixture::new(MNEMONIC_A);
+    let historical_op = fixture.authorize(&fixture.device_a, refs([]), 0, 10);
+    let historical = manifest(&fixture, std::slice::from_ref(&historical_op));
+    let device_b = fixture.device(2, 1);
+    let current_op = fixture.authorize(&device_b, refs([id(&historical_op)]), 1, 11);
+    let current = manifest(&fixture, &[historical_op.clone(), current_op.clone()]);
+    let checkpoint = fixture
+        .root
+        .sign_manifest_checkpoint(DeviceManifestCheckpointUnsignedV1 {
+            version: WireVersionV1::new(),
+            account_id: fixture.root.account_id(),
+            manifest_id: historical.manifest_id,
+            manifest_generation: historical.id_body.generation,
+            governance_heads: historical.id_body.governance_heads.clone(),
+        })
+        .unwrap();
+
+    let mut catalog = ManifestCatalog::new();
+    assert_eq!(
+        catalog.validate_and_insert_with_checkpoint(
+            &current,
+            std::slice::from_ref(&current_op),
+            &checkpoint,
+        ),
+        Err(ManifestCatalogError::UnknownCheckpoint)
+    );
+    catalog
+        .validate_and_insert(&historical, std::slice::from_ref(&historical_op))
+        .unwrap();
+    catalog
+        .validate_and_insert_with_checkpoint(&current, &[current_op], &checkpoint)
+        .unwrap();
+    assert_eq!(catalog.manifest(current.manifest_id), Some(&current));
 }
 
 #[test]
@@ -160,6 +208,42 @@ fn input_permutations_and_duplicates_produce_same_catalog() {
             expected = Some(catalog);
         }
     }
+}
+
+#[test]
+fn reachable_mixed_valid_and_invalid_duplicates_are_order_independent() {
+    let fixture = Fixture::new(MNEMONIC_A);
+    let valid = fixture.authorize(&fixture.device_a, refs([]), 0, 10);
+    let advertised = manifest(&fixture, std::slice::from_ref(&valid));
+    let mut invalid = valid.clone();
+    let mut signature = invalid.root_signature.into_bytes();
+    signature[0] ^= 1;
+    invalid.root_signature = hub_core::wire::Ed25519SignatureV1::from_bytes(signature);
+
+    let mut first = ManifestCatalog::new();
+    first
+        .validate_and_insert(&advertised, &[invalid.clone(), valid.clone()])
+        .unwrap();
+    let mut second = ManifestCatalog::new();
+    second
+        .validate_and_insert(&advertised, &[valid, invalid])
+        .unwrap();
+    assert_eq!(first, second);
+}
+
+#[test]
+fn concurrent_multi_head_closure_derives_exact_manifest() {
+    let fixture = Fixture::new(MNEMONIC_A);
+    let left = fixture.authorize(&fixture.device_a, refs([]), 0, 10);
+    let right = fixture.authorize(&fixture.device(2, 1), refs([]), 0, 11);
+    let advertised = manifest(&fixture, &[left.clone(), right.clone()]);
+    assert_eq!(advertised.id_body.governance_heads.len(), 2);
+
+    let mut catalog = ManifestCatalog::new();
+    catalog
+        .validate_and_insert(&advertised, &[right, left])
+        .unwrap();
+    assert_eq!(catalog.manifest(advertised.manifest_id), Some(&advertised));
 }
 
 fn manifest(fixture: &Fixture, operations: &[RootGovernanceEnvelopeV1]) -> DeviceManifestV1 {

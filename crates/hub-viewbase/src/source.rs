@@ -1,0 +1,516 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use hub_core::{
+    governance::SignedOpV1,
+    ids::{AccountId, DeviceId, ManifestId, OperationId},
+    manifest::DeviceManifestV1,
+};
+use hub_crypto::verify_device_operation;
+
+use crate::{governance::DeviceGenerationState, manifest_catalog::ManifestCatalog};
+
+pub const MAX_SOURCE_OPERATIONS: usize = 1_000_000;
+pub const MAX_SOURCE_TRAVERSAL_STEPS: usize = 10_000_000;
+
+/// Read-only access to semantically verified historical manifests.
+pub(crate) trait ManifestLookup {
+    fn manifest(&self, manifest_id: ManifestId) -> Option<&DeviceManifestV1>;
+}
+
+impl ManifestLookup for ManifestCatalog {
+    fn manifest(&self, manifest_id: ManifestId) -> Option<&DeviceManifestV1> {
+        ManifestCatalog::manifest(self, manifest_id)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AcceptedSourceOperation {
+    pub operation: SignedOpV1,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BufferedSourceOperation {
+    pub operation_id: OperationId,
+    pub reason: SourceBufferReason,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RejectedSourceOperation {
+    pub operation_id: OperationId,
+    pub reason: SourceRejectionReason,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceReduction {
+    pub account_id: AccountId,
+    pub device_id: DeviceId,
+    pub device_generation: u32,
+    pub accepted: Vec<AcceptedSourceOperation>,
+    pub buffered: Vec<BufferedSourceOperation>,
+    pub rejected: Vec<RejectedSourceOperation>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SourceBufferReason {
+    MissingManifest { manifest_id: ManifestId },
+    MissingPredecessor { predecessor: OperationId },
+    PredecessorBuffered { predecessor: OperationId },
+    MissingFrozenHead { frozen_head: OperationId },
+    FrozenHeadBuffered { frozen_head: OperationId },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SourceRejectionReason {
+    WrongAccount,
+    WrongDeviceSelector,
+    InvalidOperation,
+    InvalidManifest,
+    DeviceNotActiveInManifest,
+    InvalidSignature,
+    InvalidPredecessor {
+        predecessor: OperationId,
+    },
+    PreviousSequenceMismatch {
+        predecessor: OperationId,
+        expected: u64,
+        actual: u64,
+    },
+    Fork {
+        divergence_seq: u64,
+    },
+    InvalidFreeze,
+    InvalidFrozenHead {
+        frozen_head: OperationId,
+    },
+    FreezeExcluded,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SourceReduceError {
+    #[error("source input exceeds limit: {actual} > {limit}")]
+    InputLimit { actual: usize, limit: usize },
+    #[error("source traversal work exceeds deterministic limit: {limit}")]
+    TraversalWorkLimit { limit: usize },
+    #[error("governance reduction belongs to another account")]
+    GovernanceAccountMismatch,
+    #[error("governance reduction has no matching device generation")]
+    UnknownDeviceGeneration,
+}
+
+#[derive(Clone)]
+enum Status {
+    Valid(Box<SignedOpV1>),
+    Buffered(SourceBufferReason),
+    Rejected(SourceRejectionReason),
+}
+
+pub fn reduce_source_generation(
+    account_id: AccountId,
+    device_id: DeviceId,
+    device_generation: u32,
+    governance: &crate::governance::CompleteGovernance,
+    operations: &[SignedOpV1],
+    manifests: &ManifestCatalog,
+) -> Result<SourceReduction, SourceReduceError> {
+    let governance = governance.reduction();
+    if governance.account_id != account_id {
+        return Err(SourceReduceError::GovernanceAccountMismatch);
+    }
+    let generation = governance
+        .devices
+        .iter()
+        .find(|device| device.device_id == device_id)
+        .and_then(|device| {
+            device
+                .generations
+                .iter()
+                .find(|generation| generation.device_generation == device_generation)
+        })
+        .ok_or(SourceReduceError::UnknownDeviceGeneration)?;
+    reduce_source_generation_with_lookup(account_id, device_id, generation, operations, manifests)
+}
+
+pub(crate) fn reduce_source_generation_with_lookup(
+    account_id: AccountId,
+    device_id: DeviceId,
+    generation: &DeviceGenerationState,
+    operations: &[SignedOpV1],
+    manifests: &impl ManifestLookup,
+) -> Result<SourceReduction, SourceReduceError> {
+    if operations.len() > MAX_SOURCE_OPERATIONS {
+        return Err(SourceReduceError::InputLimit {
+            actual: operations.len(),
+            limit: MAX_SOURCE_OPERATIONS,
+        });
+    }
+
+    let mut statuses = validate_and_dedupe(
+        account_id,
+        device_id,
+        generation.device_generation,
+        operations,
+        manifests,
+    );
+    validate_links(&mut statuses);
+
+    if generation.freezes.is_empty() {
+        apply_unfrozen_fork_rule(&mut statuses);
+    } else {
+        apply_freezes(&mut statuses, generation)?;
+    }
+
+    Ok(collect_reduction(
+        account_id,
+        device_id,
+        generation.device_generation,
+        statuses,
+    ))
+}
+
+fn validate_and_dedupe(
+    account_id: AccountId,
+    device_id: DeviceId,
+    device_generation: u32,
+    operations: &[SignedOpV1],
+    manifests: &impl ManifestLookup,
+) -> BTreeMap<OperationId, Status> {
+    let mut grouped: BTreeMap<OperationId, Vec<&SignedOpV1>> = BTreeMap::new();
+    for operation in operations {
+        grouped
+            .entry(operation.unsigned.operation_id)
+            .or_default()
+            .push(operation);
+    }
+
+    grouped
+        .into_iter()
+        .map(|(operation_id, copies)| {
+            let mut best_failure = None;
+            for operation in copies {
+                match validate_operation(
+                    account_id,
+                    device_id,
+                    device_generation,
+                    operation,
+                    manifests,
+                ) {
+                    Ok(()) => return (operation_id, Status::Valid(Box::new(operation.clone()))),
+                    Err(status) => {
+                        if failure_rank(&status) < failure_rank_opt(best_failure.as_ref()) {
+                            best_failure = Some(status);
+                        }
+                    }
+                }
+            }
+            (
+                operation_id,
+                best_failure.expect("each operation id has at least one copy"),
+            )
+        })
+        .collect()
+}
+
+fn failure_rank(status: &Status) -> u8 {
+    match status {
+        Status::Buffered(_) => 0,
+        Status::Rejected(SourceRejectionReason::WrongAccount) => 1,
+        Status::Rejected(SourceRejectionReason::WrongDeviceSelector) => 2,
+        Status::Rejected(SourceRejectionReason::InvalidOperation) => 3,
+        Status::Rejected(SourceRejectionReason::InvalidManifest) => 4,
+        Status::Rejected(SourceRejectionReason::DeviceNotActiveInManifest) => 5,
+        Status::Rejected(_) => 6,
+        Status::Valid(_) => 7,
+    }
+}
+
+fn failure_rank_opt(status: Option<&Status>) -> u8 {
+    status.map_or(u8::MAX, failure_rank)
+}
+
+fn validate_operation(
+    account_id: AccountId,
+    device_id: DeviceId,
+    device_generation: u32,
+    operation: &SignedOpV1,
+    manifests: &impl ManifestLookup,
+) -> Result<(), Status> {
+    let body = &operation.unsigned.id_body;
+    if body.account_id != account_id {
+        return Err(Status::Rejected(SourceRejectionReason::WrongAccount));
+    }
+    if body.author_device_id != device_id
+        || body.author_device_generation != device_generation
+        || device_generation == 0
+    {
+        return Err(Status::Rejected(SourceRejectionReason::WrongDeviceSelector));
+    }
+    if operation.validate_integrity().is_err() {
+        return Err(Status::Rejected(SourceRejectionReason::InvalidOperation));
+    }
+
+    let Some(manifest) = manifests.manifest(body.author_manifest_id) else {
+        return Err(Status::Buffered(SourceBufferReason::MissingManifest {
+            manifest_id: body.author_manifest_id,
+        }));
+    };
+    if manifest.manifest_id != body.author_manifest_id
+        || manifest.id_body.account_id != account_id
+        || manifest.validate_integrity().is_err()
+    {
+        return Err(Status::Rejected(SourceRejectionReason::InvalidManifest));
+    }
+    let Some(device) = manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| entry.device_id == device_id && entry.device_generation == device_generation)
+    else {
+        return Err(Status::Rejected(
+            SourceRejectionReason::DeviceNotActiveInManifest,
+        ));
+    };
+    verify_device_operation(device.signing_public_key, operation)
+        .map_err(|_| Status::Rejected(SourceRejectionReason::InvalidSignature))
+}
+
+fn validate_links(statuses: &mut BTreeMap<OperationId, Status>) {
+    let mut ordered: Vec<_> = statuses
+        .iter()
+        .filter_map(|(id, status)| match status {
+            Status::Valid(operation) => Some((operation.unsigned.id_body.source_seq, *id)),
+            _ => None,
+        })
+        .collect();
+    ordered.sort_unstable();
+
+    for (_, operation_id) in ordered {
+        let Status::Valid(operation) = &statuses[&operation_id] else {
+            continue;
+        };
+        let body = &operation.unsigned.id_body;
+        let Some(predecessor) = body.previous_operation_id else {
+            continue;
+        };
+        let expected = body.source_seq - 1;
+        let status = match statuses.get(&predecessor) {
+            None => Some(Status::Buffered(SourceBufferReason::MissingPredecessor {
+                predecessor,
+            })),
+            Some(Status::Buffered(_)) => {
+                Some(Status::Buffered(SourceBufferReason::PredecessorBuffered {
+                    predecessor,
+                }))
+            }
+            Some(Status::Rejected(_)) => Some(Status::Rejected(
+                SourceRejectionReason::InvalidPredecessor { predecessor },
+            )),
+            Some(Status::Valid(previous)) if previous.unsigned.id_body.source_seq != expected => {
+                Some(Status::Rejected(
+                    SourceRejectionReason::PreviousSequenceMismatch {
+                        predecessor,
+                        expected,
+                        actual: previous.unsigned.id_body.source_seq,
+                    },
+                ))
+            }
+            Some(Status::Valid(_)) => None,
+        };
+        if let Some(status) = status {
+            statuses.insert(operation_id, status);
+        }
+    }
+}
+
+fn apply_unfrozen_fork_rule(statuses: &mut BTreeMap<OperationId, Status>) {
+    let mut counts = BTreeMap::<u64, usize>::new();
+    for status in statuses.values() {
+        if let Status::Valid(operation) = status {
+            *counts
+                .entry(operation.unsigned.id_body.source_seq)
+                .or_default() += 1;
+        }
+    }
+    let divergence = counts
+        .into_iter()
+        .find_map(|(sequence, count)| (count > 1).then_some(sequence));
+    if let Some(divergence_seq) = divergence {
+        for status in statuses.values_mut() {
+            if matches!(status, Status::Valid(operation) if operation.unsigned.id_body.source_seq >= divergence_seq)
+            {
+                *status = Status::Rejected(SourceRejectionReason::Fork { divergence_seq });
+            }
+        }
+    }
+}
+
+fn apply_freezes(
+    statuses: &mut BTreeMap<OperationId, Status>,
+    generation: &DeviceGenerationState,
+) -> Result<(), SourceReduceError> {
+    let mut paths = Vec::new();
+    let mut steps = 0_usize;
+    let mut pending = None;
+    let mut freezes: Vec<_> = generation.freezes.iter().collect();
+    freezes.sort_by_key(|freeze| {
+        (
+            freeze.frozen_seq,
+            freeze.frozen_head,
+            freeze.governance_op_id,
+        )
+    });
+    for freeze in freezes {
+        match (freeze.frozen_seq, freeze.frozen_head) {
+            (0, None) => paths.push(Vec::new()),
+            (0, Some(_)) | (1.., None) => {
+                reject_generation(statuses, SourceRejectionReason::InvalidFreeze);
+                return Ok(());
+            }
+            (frozen_seq, Some(frozen_head)) => match statuses.get(&frozen_head) {
+                None => {
+                    pending.get_or_insert(SourceBufferReason::MissingFrozenHead { frozen_head });
+                }
+                Some(Status::Buffered(_)) => {
+                    pending.get_or_insert(SourceBufferReason::FrozenHeadBuffered { frozen_head });
+                }
+                Some(Status::Rejected(_)) => {
+                    reject_generation(
+                        statuses,
+                        SourceRejectionReason::InvalidFrozenHead { frozen_head },
+                    );
+                    return Ok(());
+                }
+                Some(Status::Valid(operation))
+                    if operation.unsigned.id_body.source_seq != frozen_seq =>
+                {
+                    reject_generation(
+                        statuses,
+                        SourceRejectionReason::InvalidFrozenHead { frozen_head },
+                    );
+                    return Ok(());
+                }
+                Some(Status::Valid(_)) => {
+                    paths.push(path_to_genesis(statuses, frozen_head, &mut steps)?);
+                }
+            },
+        }
+    }
+
+    if let Some(reason) = pending {
+        buffer_valid_generation(statuses, reason);
+        return Ok(());
+    }
+
+    let common = common_prefix(&paths);
+    for (operation_id, status) in statuses.iter_mut() {
+        if matches!(status, Status::Valid(_)) && !common.contains(operation_id) {
+            *status = Status::Rejected(SourceRejectionReason::FreezeExcluded);
+        }
+    }
+    Ok(())
+}
+
+fn path_to_genesis(
+    statuses: &BTreeMap<OperationId, Status>,
+    frozen_head: OperationId,
+    steps: &mut usize,
+) -> Result<Vec<OperationId>, SourceReduceError> {
+    let mut reversed = Vec::new();
+    let mut current = frozen_head;
+    loop {
+        *steps = steps
+            .checked_add(1)
+            .ok_or(SourceReduceError::TraversalWorkLimit {
+                limit: MAX_SOURCE_TRAVERSAL_STEPS,
+            })?;
+        if *steps > MAX_SOURCE_TRAVERSAL_STEPS {
+            return Err(SourceReduceError::TraversalWorkLimit {
+                limit: MAX_SOURCE_TRAVERSAL_STEPS,
+            });
+        }
+        let Status::Valid(operation) = &statuses[&current] else {
+            unreachable!("freeze path starts from a chain-valid operation");
+        };
+        reversed.push(current);
+        match operation.unsigned.id_body.previous_operation_id {
+            Some(previous) => current = previous,
+            None => break,
+        }
+    }
+    reversed.reverse();
+    Ok(reversed)
+}
+
+fn common_prefix(paths: &[Vec<OperationId>]) -> BTreeSet<OperationId> {
+    let common_len = (0..paths.iter().map(Vec::len).min().unwrap_or(0))
+        .take_while(|index| {
+            paths
+                .windows(2)
+                .all(|pair| pair[0][*index] == pair[1][*index])
+        })
+        .count();
+    paths
+        .first()
+        .into_iter()
+        .flat_map(|path| path[..common_len].iter().copied())
+        .collect()
+}
+
+fn buffer_valid_generation(
+    statuses: &mut BTreeMap<OperationId, Status>,
+    reason: SourceBufferReason,
+) {
+    for status in statuses.values_mut() {
+        if matches!(status, Status::Valid(_)) {
+            *status = Status::Buffered(reason.clone());
+        }
+    }
+}
+
+fn reject_generation(statuses: &mut BTreeMap<OperationId, Status>, reason: SourceRejectionReason) {
+    for status in statuses.values_mut() {
+        if matches!(status, Status::Valid(_) | Status::Buffered(_)) {
+            *status = Status::Rejected(reason.clone());
+        }
+    }
+}
+
+fn collect_reduction(
+    account_id: AccountId,
+    device_id: DeviceId,
+    device_generation: u32,
+    statuses: BTreeMap<OperationId, Status>,
+) -> SourceReduction {
+    let mut accepted = Vec::new();
+    let mut buffered = Vec::new();
+    let mut rejected = Vec::new();
+    for (operation_id, status) in statuses {
+        match status {
+            Status::Valid(operation) => accepted.push(AcceptedSourceOperation {
+                operation: *operation,
+            }),
+            Status::Buffered(reason) => buffered.push(BufferedSourceOperation {
+                operation_id,
+                reason,
+            }),
+            Status::Rejected(reason) => rejected.push(RejectedSourceOperation {
+                operation_id,
+                reason,
+            }),
+        }
+    }
+    accepted.sort_by_key(|accepted| {
+        (
+            accepted.operation.unsigned.id_body.source_seq,
+            accepted.operation.unsigned.operation_id,
+        )
+    });
+    SourceReduction {
+        account_id,
+        device_id,
+        device_generation,
+        accepted,
+        buffered,
+        rejected,
+    }
+}

@@ -1,19 +1,24 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
+    codec::encode_canonical_body,
     governance::RootGovernanceEnvelopeV1,
-    ids::{DeviceId, GovernanceOpId, ManifestId},
-    manifest::{ActiveDeviceEntryV1, DeviceManifestV1},
+    ids::{AccountId, DeviceId, GovernanceOpId, ManifestId},
+    manifest::{ActiveDeviceEntryV1, DeviceManifestCheckpointV1, DeviceManifestV1},
 };
-use hub_crypto::verify_governance_operation_crypto;
+use hub_crypto::{verify_governance_operation_crypto, verify_manifest_checkpoint};
 
 use crate::{GovernanceReduceError, ManifestError, reduce_governance};
 
 pub const MAX_MANIFEST_GOVERNANCE_OPERATIONS: usize = 100_000;
+pub const MAX_MANIFEST_GOVERNANCE_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_TRUSTED_MANIFESTS: usize = 4_096;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ManifestCatalog {
     manifests: BTreeMap<ManifestId, DeviceManifestV1>,
+    governance: BTreeMap<GovernanceOpId, RootGovernanceEnvelopeV1>,
+    governance_bytes: usize,
 }
 
 impl ManifestCatalog {
@@ -27,10 +32,16 @@ impl ManifestCatalog {
         advertised: &DeviceManifestV1,
         governance: &[RootGovernanceEnvelopeV1],
     ) -> Result<(), ManifestCatalogError> {
-        validate_advertised_manifest(advertised, governance)?;
-        self.manifests
-            .insert(advertised.manifest_id, advertised.clone());
-        Ok(())
+        self.validate_and_insert_inner(advertised, governance, None)
+    }
+
+    pub fn validate_and_insert_with_checkpoint(
+        &mut self,
+        advertised: &DeviceManifestV1,
+        governance: &[RootGovernanceEnvelopeV1],
+        trusted_checkpoint: &DeviceManifestCheckpointV1,
+    ) -> Result<(), ManifestCatalogError> {
+        self.validate_and_insert_inner(advertised, governance, Some(trusted_checkpoint))
     }
 
     #[must_use]
@@ -41,11 +52,16 @@ impl ManifestCatalog {
     #[must_use]
     pub fn active_device(
         &self,
+        account_id: AccountId,
         manifest_id: ManifestId,
         device_id: DeviceId,
         device_generation: u32,
     ) -> Option<&ActiveDeviceEntryV1> {
-        self.manifest(manifest_id)?
+        let manifest = self.manifest(manifest_id)?;
+        if manifest.id_body.account_id != account_id {
+            return None;
+        }
+        manifest
             .id_body
             .active_devices
             .as_slice()
@@ -54,12 +70,101 @@ impl ManifestCatalog {
                 entry.device_id == device_id && entry.device_generation == device_generation
             })
     }
+
+    fn validate_and_insert_inner(
+        &mut self,
+        advertised: &DeviceManifestV1,
+        governance: &[RootGovernanceEnvelopeV1],
+        trusted_checkpoint: Option<&DeviceManifestCheckpointV1>,
+    ) -> Result<(), ManifestCatalogError> {
+        let anchor_evidence = trusted_checkpoint
+            .map(|checkpoint| self.checkpoint_evidence(advertised.id_body.account_id, checkpoint))
+            .transpose()?
+            .unwrap_or_default();
+        let closure = validate_advertised_manifest(advertised, governance, &anchor_evidence)?;
+
+        let is_new_manifest = !self.manifests.contains_key(&advertised.manifest_id);
+        if is_new_manifest && self.manifests.len() >= MAX_TRUSTED_MANIFESTS {
+            return Err(ManifestCatalogError::ManifestQuotaExceeded {
+                limit: MAX_TRUSTED_MANIFESTS,
+            });
+        }
+        let new_operations: Vec<_> = closure
+            .iter()
+            .filter(|operation| {
+                !self
+                    .governance
+                    .contains_key(&operation.unsigned.governance_op_id)
+            })
+            .collect();
+        if self.governance.len() + new_operations.len() > MAX_MANIFEST_GOVERNANCE_OPERATIONS {
+            return Err(ManifestCatalogError::GovernanceQuotaExceeded {
+                limit: MAX_MANIFEST_GOVERNANCE_OPERATIONS,
+            });
+        }
+        let added_bytes = new_operations
+            .iter()
+            .try_fold(0_usize, |total, operation| {
+                let encoded = encode_canonical_body(*operation)
+                    .map_err(|_| ManifestCatalogError::InvalidAdvertisedManifest)?;
+                total.checked_add(encoded.len()).ok_or(
+                    ManifestCatalogError::EvidenceBytesExceeded {
+                        limit: MAX_MANIFEST_GOVERNANCE_BYTES,
+                    },
+                )
+            })?;
+        let governance_bytes = self.governance_bytes.checked_add(added_bytes).ok_or(
+            ManifestCatalogError::EvidenceBytesExceeded {
+                limit: MAX_MANIFEST_GOVERNANCE_BYTES,
+            },
+        )?;
+        if governance_bytes > MAX_MANIFEST_GOVERNANCE_BYTES {
+            return Err(ManifestCatalogError::EvidenceBytesExceeded {
+                limit: MAX_MANIFEST_GOVERNANCE_BYTES,
+            });
+        }
+
+        for operation in closure {
+            self.governance
+                .entry(operation.unsigned.governance_op_id)
+                .or_insert(operation);
+        }
+        self.governance_bytes = governance_bytes;
+        self.manifests
+            .insert(advertised.manifest_id, advertised.clone());
+        Ok(())
+    }
+
+    fn checkpoint_evidence(
+        &self,
+        account_id: AccountId,
+        checkpoint: &DeviceManifestCheckpointV1,
+    ) -> Result<Vec<RootGovernanceEnvelopeV1>, ManifestCatalogError> {
+        verify_manifest_checkpoint(account_id, checkpoint)
+            .map_err(|_| ManifestCatalogError::InvalidCheckpoint)?;
+        let anchor = self
+            .manifest(checkpoint.unsigned.manifest_id)
+            .ok_or(ManifestCatalogError::UnknownCheckpoint)?;
+        if anchor.id_body.account_id != account_id
+            || checkpoint.unsigned.manifest_generation != anchor.id_body.generation
+            || checkpoint.unsigned.governance_heads != anchor.id_body.governance_heads
+        {
+            return Err(ManifestCatalogError::CheckpointMismatch);
+        }
+        trusted_closure(&anchor.id_body.governance_heads, &self.governance)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ManifestCatalogError {
     #[error("governance input exceeds manifest catalog limit: {actual} > {limit}")]
     InputLimit { actual: usize, limit: usize },
+    #[error("trusted manifest catalog exceeds {limit} entries")]
+    ManifestQuotaExceeded { limit: usize },
+    #[error("trusted governance catalog exceeds {limit} operations")]
+    GovernanceQuotaExceeded { limit: usize },
+    #[error("trusted governance catalog exceeds {limit} canonical bytes")]
+    EvidenceBytesExceeded { limit: usize },
     #[error("advertised manifest has invalid canonical integrity")]
     InvalidAdvertisedManifest,
     #[error("governance evidence is missing for {governance_op_id:?}")]
@@ -74,15 +179,28 @@ pub enum ManifestCatalogError {
     Manifest(#[from] ManifestError),
     #[error("advertised manifest differs from manifest derived from its governance closure")]
     ManifestMismatch,
+    #[error("manifest checkpoint signature or account is invalid")]
+    InvalidCheckpoint,
+    #[error("manifest checkpoint is not already trusted by this catalog")]
+    UnknownCheckpoint,
+    #[error("manifest checkpoint does not match its trusted manifest")]
+    CheckpointMismatch,
 }
 
 fn validate_advertised_manifest(
     advertised: &DeviceManifestV1,
     governance: &[RootGovernanceEnvelopeV1],
-) -> Result<(), ManifestCatalogError> {
-    if governance.len() > MAX_MANIFEST_GOVERNANCE_OPERATIONS {
+    anchor_evidence: &[RootGovernanceEnvelopeV1],
+) -> Result<Vec<RootGovernanceEnvelopeV1>, ManifestCatalogError> {
+    let evidence_count = governance.len().checked_add(anchor_evidence.len()).ok_or(
+        ManifestCatalogError::InputLimit {
+            actual: usize::MAX,
+            limit: MAX_MANIFEST_GOVERNANCE_OPERATIONS,
+        },
+    )?;
+    if evidence_count > MAX_MANIFEST_GOVERNANCE_OPERATIONS {
         return Err(ManifestCatalogError::InputLimit {
-            actual: governance.len(),
+            actual: evidence_count,
             limit: MAX_MANIFEST_GOVERNANCE_OPERATIONS,
         });
     }
@@ -92,30 +210,27 @@ fn validate_advertised_manifest(
 
     let account_id = advertised.id_body.account_id;
     let mut grouped: BTreeMap<GovernanceOpId, Vec<&RootGovernanceEnvelopeV1>> = BTreeMap::new();
-    for envelope in governance {
+    for envelope in governance.iter().chain(anchor_evidence) {
         grouped
             .entry(envelope.unsigned.governance_op_id)
             .or_default()
             .push(envelope);
     }
 
-    let mut valid = BTreeMap::new();
-    for (governance_op_id, candidates) in &grouped {
-        if let Some(envelope) = candidates.iter().copied().find(|envelope| {
-            envelope.unsigned.id_body.account_id == account_id
-                && verify_governance_operation_crypto(account_id, envelope).is_ok()
-        }) {
-            valid.insert(*governance_op_id, envelope);
-        }
-    }
-
     let mut closure = BTreeSet::new();
+    let mut valid = BTreeMap::new();
     let mut pending = advertised.id_body.governance_heads.as_slice().to_vec();
     while let Some(governance_op_id) = pending.pop() {
         if !closure.insert(governance_op_id) {
             continue;
         }
-        let Some(envelope) = valid.get(&governance_op_id) else {
+        let Some(candidates) = grouped.get(&governance_op_id) else {
+            return Err(ManifestCatalogError::MissingEvidence { governance_op_id });
+        };
+        let Some(envelope) = candidates.iter().copied().find(|envelope| {
+            envelope.unsigned.id_body.account_id == account_id
+                && verify_governance_operation_crypto(account_id, envelope).is_ok()
+        }) else {
             let error = if grouped.contains_key(&governance_op_id) {
                 ManifestCatalogError::InvalidEvidence { governance_op_id }
             } else {
@@ -123,6 +238,7 @@ fn validate_advertised_manifest(
             };
             return Err(error);
         };
+        valid.insert(governance_op_id, envelope);
         pending.extend(envelope.unsigned.id_body.parents.as_slice().iter().copied());
     }
 
@@ -145,5 +261,34 @@ fn validate_advertised_manifest(
     if derived != *advertised {
         return Err(ManifestCatalogError::ManifestMismatch);
     }
-    Ok(())
+    Ok(closure_operations)
+}
+
+fn trusted_closure(
+    heads: &hub_core::governance::GovernanceRefsV1,
+    governance: &BTreeMap<GovernanceOpId, RootGovernanceEnvelopeV1>,
+) -> Result<Vec<RootGovernanceEnvelopeV1>, ManifestCatalogError> {
+    let mut closure = BTreeSet::new();
+    let mut pending = heads.as_slice().to_vec();
+    while let Some(governance_op_id) = pending.pop() {
+        if !closure.insert(governance_op_id) {
+            continue;
+        }
+        let operation = governance
+            .get(&governance_op_id)
+            .ok_or(ManifestCatalogError::UnknownCheckpoint)?;
+        pending.extend(
+            operation
+                .unsigned
+                .id_body
+                .parents
+                .as_slice()
+                .iter()
+                .copied(),
+        );
+    }
+    Ok(closure
+        .into_iter()
+        .map(|governance_op_id| governance[&governance_op_id].clone())
+        .collect())
 }

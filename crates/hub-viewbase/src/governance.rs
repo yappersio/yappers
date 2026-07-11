@@ -75,6 +75,26 @@ pub struct GovernanceReduction {
     pub manifest: Result<DeviceManifestV1, ManifestError>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompleteGovernance {
+    reduction: GovernanceReduction,
+}
+
+impl CompleteGovernance {
+    #[must_use]
+    pub fn reduction(&self) -> &GovernanceReduction {
+        &self.reduction
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum CompleteGovernanceError {
+    #[error(transparent)]
+    Reduction(#[from] GovernanceReduceError),
+    #[error("governance evidence is incomplete or contains rejected nodes")]
+    Incomplete,
+}
+
 #[derive(Clone)]
 enum Action {
     Authorize(Box<DeviceAuthorizedPayloadV1>),
@@ -144,6 +164,17 @@ pub fn reduce_governance(
         devices,
         manifest,
     })
+}
+
+pub fn validate_complete_governance(
+    account_id: AccountId,
+    operations: &[RootGovernanceEnvelopeV1],
+) -> Result<CompleteGovernance, CompleteGovernanceError> {
+    let reduction = reduce_governance(account_id, operations)?;
+    if !reduction.buffered.is_empty() || !reduction.rejected.is_empty() {
+        return Err(CompleteGovernanceError::Incomplete);
+    }
+    Ok(CompleteGovernance { reduction })
 }
 
 fn validate_and_dedupe(
