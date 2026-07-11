@@ -526,6 +526,15 @@ closed_u16_registry!(
     }
 );
 closed_u16_registry!(
+    /// V2 relationship-lane contact-state registry.
+    ContactStateV2 {
+        PENDING = 1,
+        IGNORED = 2,
+        ACCEPTED = 3,
+        BLOCKED = 4,
+    }
+);
+closed_u16_registry!(
     /// Authorization and synchronization scope registry.
     ScopeKindV1 { ACCOUNT = 1 }
 );

@@ -1,11 +1,20 @@
 use hub_core::{
     bounded::BoundedVec,
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::{
+        decode_canonical_body, decode_canonical_body_v2, encode_canonical_body,
+        encode_canonical_body_v2,
+    },
     governance::GovernanceRefsV1,
-    ids::{AccountId, AccountViewId, MailboxInboxId},
+    ids::{
+        AccountId, AccountViewId, DeviceId, FriendRequestId, GovernanceOpId, MailboxInboxId,
+        ManifestId, OperationId, RelationshipEventId,
+    },
     manifest::{ActiveDevicesV1, DeviceManifestV1, ManifestIdBodyV1, derive_manifest_id},
-    view::{AccountViewIdBodyV1, AccountViewSnapshotV1, ContactViewV1, derive_account_view_id},
-    wire::{ContactStateV1, WireVersionV1},
+    view::{
+        AccountViewIdBodyV1, AccountViewSnapshotV1, ContactViewV1, ContactViewV2,
+        RelationshipEventProvenanceV2, TrustedRelationshipLaneHeadV1, derive_account_view_id,
+    },
+    wire::{ContactStateV1, ContactStateV2, WireVersionV1, WireVersionV2},
 };
 
 fn empty_manifest(account_id: AccountId) -> DeviceManifestV1 {
@@ -84,4 +93,104 @@ fn contact_state_codes_are_exact_and_closed() {
     }
     assert!(ContactStateV1::from_code(0).is_err());
     assert!(ContactStateV1::from_code(5).is_err());
+}
+
+fn provenance(marker: u8, event_account: AccountId) -> RelationshipEventProvenanceV2 {
+    RelationshipEventProvenanceV2 {
+        version: WireVersionV2::new(),
+        event_id: RelationshipEventId::from_bytes([marker; 32]),
+        event_account,
+        author_manifest_id: ManifestId::from_bytes([marker.wrapping_add(1); 32]),
+        governance_heads: BoundedVec::new(vec![GovernanceOpId::from_bytes([marker; 32])]).unwrap(),
+        freeze_governance_ids: BoundedVec::new(Vec::new()).unwrap(),
+    }
+}
+
+#[test]
+fn v2_relationship_view_bodies_round_trip() {
+    let local = AccountId::from_bytes([1; 32]);
+    let peer = AccountId::from_bytes([2; 32]);
+    let head = TrustedRelationshipLaneHeadV1 {
+        version: WireVersionV1::new(),
+        event_account: local,
+        peer_account: peer,
+        device_id: DeviceId::from_bytes([3; 32]),
+        device_generation: 1,
+        lane_seq: 4,
+        event_id: RelationshipEventId::from_bytes([4; 32]),
+    };
+    let head_bytes = encode_canonical_body(&head).unwrap();
+    assert_eq!(
+        decode_canonical_body::<TrustedRelationshipLaneHeadV1>(&head_bytes).unwrap(),
+        head
+    );
+
+    let contact = ContactViewV2 {
+        version: WireVersionV2::new(),
+        peer_account: peer,
+        state: ContactStateV2::ACCEPTED,
+        request_id: Some(FriendRequestId::from_bytes([5; 16])),
+        requested: Some(provenance(6, peer)),
+        accepted: Some(provenance(7, local)),
+        private_policy_operation_id: None,
+    };
+    let bytes = encode_canonical_body_v2(&contact).unwrap();
+    assert_eq!(
+        decode_canonical_body_v2::<ContactViewV2>(&bytes).unwrap(),
+        contact
+    );
+}
+
+#[test]
+fn v2_relationship_view_shapes_fail_closed() {
+    let local = AccountId::from_bytes([1; 32]);
+    let peer = AccountId::from_bytes([2; 32]);
+    let policy = OperationId::from_bytes([9; 32]);
+    for contact in [
+        ContactViewV2 {
+            version: WireVersionV2::new(),
+            peer_account: peer,
+            state: ContactStateV2::PENDING,
+            request_id: Some(FriendRequestId::from_bytes([3; 16])),
+            requested: Some(provenance(4, peer)),
+            accepted: None,
+            private_policy_operation_id: None,
+        },
+        ContactViewV2 {
+            version: WireVersionV2::new(),
+            peer_account: peer,
+            state: ContactStateV2::IGNORED,
+            request_id: Some(FriendRequestId::from_bytes([3; 16])),
+            requested: Some(provenance(4, peer)),
+            accepted: None,
+            private_policy_operation_id: Some(policy),
+        },
+        ContactViewV2 {
+            version: WireVersionV2::new(),
+            peer_account: peer,
+            state: ContactStateV2::BLOCKED,
+            request_id: None,
+            requested: None,
+            accepted: None,
+            private_policy_operation_id: Some(policy),
+        },
+    ] {
+        assert!(encode_canonical_body_v2(&contact).is_ok());
+    }
+
+    let mut invalid = provenance(5, local);
+    let duplicate = GovernanceOpId::from_bytes([5; 32]);
+    invalid.governance_heads = BoundedVec::new(vec![duplicate, duplicate]).unwrap();
+    assert!(encode_canonical_body_v2(&invalid).is_err());
+
+    let invalid_contact = ContactViewV2 {
+        version: WireVersionV2::new(),
+        peer_account: peer,
+        state: ContactStateV2::BLOCKED,
+        request_id: Some(FriendRequestId::from_bytes([3; 16])),
+        requested: None,
+        accepted: None,
+        private_policy_operation_id: Some(policy),
+    };
+    assert!(encode_canonical_body_v2(&invalid_contact).is_err());
 }

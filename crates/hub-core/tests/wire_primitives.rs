@@ -1,10 +1,10 @@
 use hub_core::{
     limits::CONTENT_TYPE_ASCII_BYTES,
     wire::{
-        CapabilitySecretV1, ContentTypeError, ContentTypeV1, DescriptorCarrierKindV1,
-        DeviceOperationKindV1, DeviceSyncCarrierKindV1, DeviceSyncErrorCodeV1,
-        DeviceSyncRecordKindV1, DocumentKindV1, Ed25519PublicKeyV1, Ed25519SignatureV1,
-        FriendDecisionKindV1, FriendSubmissionSecretV1, GovernanceActionKindV1,
+        CapabilitySecretV1, ContactStateV2, ContentTypeError, ContentTypeV1,
+        DescriptorCarrierKindV1, DeviceOperationKindV1, DeviceSyncCarrierKindV1,
+        DeviceSyncErrorCodeV1, DeviceSyncRecordKindV1, DocumentKindV1, Ed25519PublicKeyV1,
+        Ed25519SignatureV1, FriendDecisionKindV1, FriendSubmissionSecretV1, GovernanceActionKindV1,
         HpkeEncapsulationV1, KeyWrapSuiteV1, MailboxCommandCarrierKindV1, PacketKindV1,
         PacketNonceV1, PairingCarrierKindV1, PayloadClassV1, PrivateRelationshipPolicyKindV2,
         ReceiptStatusV1, RelationshipEventKindV1, ScopeKindV1, SparseMerkleRootV1,
@@ -151,6 +151,12 @@ fn closed_u16_registries_accept_only_frozen_codes() {
         PrivateRelationshipPolicyKindV2::EXPIRE => 4,
         PrivateRelationshipPolicyKindV2::LANE_OVERFLOW => 5,
         PrivateRelationshipPolicyKindV2::SELECTOR_OVERFLOW => 6,
+    ]);
+    assert_registry!(ContactStateV2, [
+        ContactStateV2::PENDING => 1,
+        ContactStateV2::IGNORED => 2,
+        ContactStateV2::ACCEPTED => 3,
+        ContactStateV2::BLOCKED => 4,
     ]);
     assert_registry!(DeviceOperationKindV1, [
         DeviceOperationKindV1::DOMAIN_OPERATION => 1,

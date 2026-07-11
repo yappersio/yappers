@@ -6,21 +6,29 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
-    codec::{CanonicalBodyV1, CanonicalShapeError, CanonicalWireError, private},
+    codec::{CanonicalBodyV1, CanonicalBodyV2, CanonicalShapeError, CanonicalWireError, private},
     domain::PacketActivityV1,
     domains::IdentifierDomain,
-    ids::{AccountId, AccountViewId, DeviceId, FriendRequestId, OperationId},
+    ids::{
+        AccountId, AccountViewId, DeviceId, FriendRequestId, GovernanceOpId, ManifestId,
+        OperationId, RelationshipEventId,
+    },
     limits::{
-        ABOUT_STATUS_BYTES, ACCOUNT_VIEW_SNAPSHOT_BYTES, ACTIVITY_VIEWS, CONTACT_VIEWS,
-        DISPLAY_NAME_BYTES, PROFILE_SMALL_AVATAR_BYTES, TRUSTED_SOURCE_HEADS,
+        ABOUT_STATUS_BYTES, ACCOUNT_VIEW_SNAPSHOT_BYTES, ACTIVITY_VIEWS, CONTACT_VIEW_V2_BYTES,
+        CONTACT_VIEWS, DISPLAY_NAME_BYTES, GOVERNANCE_HEADS_PARENTS, PROFILE_SMALL_AVATAR_BYTES,
+        RELATIONSHIP_EVENT_PROVENANCE_BYTES, RELATIONSHIP_FREEZE_OPENINGS,
+        TRUSTED_RELATIONSHIP_LANE_HEAD_BYTES, TRUSTED_SOURCE_HEADS,
     },
     manifest::DeviceManifestV1,
-    wire::{ContactStateV1, WireVersionV1},
+    wire::{ContactStateV1, ContactStateV2, WireVersionV1, WireVersionV2},
 };
 
 pub type TrustedSourceHeadsV1 = BoundedVec<TrustedSourceHeadV1, TRUSTED_SOURCE_HEADS>;
 pub type ContactViewsV1 = BoundedVec<ContactViewV1, CONTACT_VIEWS>;
 pub type ActivityViewsV1 = BoundedVec<ActivityViewV1, ACTIVITY_VIEWS>;
+pub type RelationshipGovernanceHeadsV2 = BoundedVec<GovernanceOpId, GOVERNANCE_HEADS_PARENTS>;
+pub type RelationshipFreezeGovernanceIdsV2 =
+    BoundedVec<GovernanceOpId, RELATIONSHIP_FREEZE_OPENINGS>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrustedSourceHeadV1 {
@@ -58,6 +66,38 @@ pub struct ActivityViewV1 {
     pub source_seq: u64,
     pub created_at_ms: u64,
     pub activity: PacketActivityV1,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrustedRelationshipLaneHeadV1 {
+    pub version: WireVersionV1,
+    pub event_account: AccountId,
+    pub peer_account: AccountId,
+    pub device_id: DeviceId,
+    pub device_generation: u32,
+    pub lane_seq: u16,
+    pub event_id: RelationshipEventId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelationshipEventProvenanceV2 {
+    pub version: WireVersionV2,
+    pub event_id: RelationshipEventId,
+    pub event_account: AccountId,
+    pub author_manifest_id: ManifestId,
+    pub governance_heads: RelationshipGovernanceHeadsV2,
+    pub freeze_governance_ids: RelationshipFreezeGovernanceIdsV2,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContactViewV2 {
+    pub version: WireVersionV2,
+    pub peer_account: AccountId,
+    pub state: ContactStateV2,
+    pub request_id: Option<FriendRequestId>,
+    pub requested: Option<RelationshipEventProvenanceV2>,
+    pub accepted: Option<RelationshipEventProvenanceV2>,
+    pub private_policy_operation_id: Option<OperationId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,6 +170,65 @@ impl ActivityViewV1 {
         self.activity
             .validate_shape()
             .map_err(|_| ViewShapeError::InvalidActivity)
+    }
+}
+
+impl TrustedRelationshipLaneHeadV1 {
+    pub fn validate_shape(&self) -> Result<(), ViewShapeError> {
+        if self.event_account == self.peer_account
+            || self.device_generation == 0
+            || !(1..=64).contains(&self.lane_seq)
+        {
+            return Err(ViewShapeError::InvalidRelationshipLaneHead);
+        }
+        Ok(())
+    }
+}
+
+impl RelationshipEventProvenanceV2 {
+    pub fn validate_shape(&self) -> Result<(), ViewShapeError> {
+        if !is_strictly_sorted(self.governance_heads.as_slice())
+            || !is_strictly_sorted(self.freeze_governance_ids.as_slice())
+        {
+            return Err(ViewShapeError::InvalidRelationshipProvenance);
+        }
+        Ok(())
+    }
+}
+
+impl ContactViewV2 {
+    pub fn validate_shape(&self) -> Result<(), ViewShapeError> {
+        let valid = if self.state == ContactStateV2::PENDING {
+            self.request_id.is_some()
+                && self.requested.is_some()
+                && self.accepted.is_none()
+                && self.private_policy_operation_id.is_none()
+        } else if self.state == ContactStateV2::IGNORED {
+            self.request_id.is_some()
+                && self.requested.is_some()
+                && self.accepted.is_none()
+                && self.private_policy_operation_id.is_some()
+        } else if self.state == ContactStateV2::ACCEPTED {
+            self.request_id.is_some()
+                && self.requested.is_some()
+                && self.accepted.is_some()
+                && self.private_policy_operation_id.is_none()
+        } else {
+            self.request_id.is_none()
+                && self.requested.is_none()
+                && self.accepted.is_none()
+                && self.private_policy_operation_id.is_some()
+        };
+        if !valid {
+            return Err(ViewShapeError::InvalidV2Contact);
+        }
+        if let Some(requested) = &self.requested {
+            requested.validate_shape()?;
+        }
+        if let Some(accepted) = &self.accepted {
+            accepted.validate_shape()?;
+        }
+        Ok(())
     }
 }
 
@@ -233,6 +332,16 @@ pub enum ViewShapeError {
     IdentifierMismatch,
     #[error("canonical account view id body could not be encoded")]
     IdentifierEncodingFailed,
+    #[error("relationship lane head selector or sequence is invalid")]
+    InvalidRelationshipLaneHead,
+    #[error("relationship provenance governance ids are not sorted and unique")]
+    InvalidRelationshipProvenance,
+    #[error("V2 contact evidence does not match its state")]
+    InvalidV2Contact,
+}
+
+fn is_strictly_sorted<T: Ord>(values: &[T]) -> bool {
+    values.windows(2).all(|pair| pair[0] < pair[1])
 }
 
 pub fn derive_account_view_id(
@@ -266,5 +375,41 @@ impl CanonicalBodyV1 for AccountViewSnapshotV1 {
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_integrity()
             .map_err(|_| CanonicalShapeError::new("invalid account-view-snapshot-v1"))
+    }
+}
+
+impl private::Sealed for TrustedRelationshipLaneHeadV1 {}
+
+impl CanonicalBodyV1 for TrustedRelationshipLaneHeadV1 {
+    const BODY_NAME: &'static str = "trusted-relationship-lane-head-v1";
+    const MAX_BODY_BYTES: usize = TRUSTED_RELATIONSHIP_LANE_HEAD_BYTES;
+
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        TrustedRelationshipLaneHeadV1::validate_shape(self)
+            .map_err(|_| CanonicalShapeError::new("invalid trusted-relationship-lane-head-v1"))
+    }
+}
+
+impl private::SealedV2 for RelationshipEventProvenanceV2 {}
+
+impl CanonicalBodyV2 for RelationshipEventProvenanceV2 {
+    const BODY_NAME: &'static str = "relationship-event-provenance-v2";
+    const MAX_BODY_BYTES: usize = RELATIONSHIP_EVENT_PROVENANCE_BYTES;
+
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        RelationshipEventProvenanceV2::validate_shape(self)
+            .map_err(|_| CanonicalShapeError::new("invalid relationship-event-provenance-v2"))
+    }
+}
+
+impl private::SealedV2 for ContactViewV2 {}
+
+impl CanonicalBodyV2 for ContactViewV2 {
+    const BODY_NAME: &'static str = "contact-view-v2";
+    const MAX_BODY_BYTES: usize = CONTACT_VIEW_V2_BYTES;
+
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        ContactViewV2::validate_shape(self)
+            .map_err(|_| CanonicalShapeError::new("invalid contact-view-v2"))
     }
 }
