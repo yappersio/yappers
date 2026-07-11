@@ -17,7 +17,7 @@ use crate::{
     message::MessageType,
     wire::{
         DeviceOperationKindV1, Ed25519PublicKeyV1, Ed25519SignatureV1, GovernanceActionKindV1,
-        ScopeKindV1, WireVersionV1, X25519PublicKeyV1,
+        ScopeKindV1, SparseMerkleRootV1, WireVersionV1, X25519PublicKeyV1,
     },
 };
 
@@ -43,6 +43,16 @@ pub struct DeviceRevokedPayloadV1 {
     pub device_generation: u32,
     pub frozen_seq: u64,
     pub frozen_head: Option<OperationId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceRevokedWithLanesPayloadV1 {
+    pub version: WireVersionV1,
+    pub device_id: DeviceId,
+    pub device_generation: u32,
+    pub frozen_seq: u64,
+    pub frozen_head: Option<OperationId>,
+    pub lane_map_root: SparseMerkleRootV1,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,6 +140,18 @@ impl DeviceRevokedPayloadV1 {
     }
 }
 
+impl DeviceRevokedWithLanesPayloadV1 {
+    pub fn validate_freeze_point(&self) -> Result<(), GovernanceShapeError> {
+        if self.device_generation == 0 {
+            return Err(GovernanceShapeError::InvalidDeviceGeneration);
+        }
+        match (self.frozen_seq, self.frozen_head) {
+            (0, None) | (1.., Some(_)) => Ok(()),
+            _ => Err(GovernanceShapeError::InvalidFreezePoint),
+        }
+    }
+}
+
 impl DeviceAuthorizedPayloadV1 {
     pub fn validate_shape_without_account(&self) -> Result<(), GovernanceShapeError> {
         let binding = &self.initial_transport_binding.unsigned;
@@ -175,8 +197,13 @@ impl GovernanceOpIdBodyV1 {
             )
             .map_err(|_| GovernanceShapeError::InvalidActionPayload)?;
             payload.validate_for_account(self.account_id)?;
-        } else {
+        } else if self.action_kind == GovernanceActionKindV1::REVOKE {
             crate::codec::decode_canonical_body::<DeviceRevokedPayloadV1>(
+                self.action_payload.as_slice(),
+            )
+            .map_err(|_| GovernanceShapeError::InvalidActionPayload)?;
+        } else {
+            crate::codec::decode_canonical_body::<DeviceRevokedWithLanesPayloadV1>(
                 self.action_payload.as_slice(),
             )
             .map_err(|_| GovernanceShapeError::InvalidActionPayload)?;
@@ -354,6 +381,12 @@ canonical_body!(
     "device-revoked-v1",
     SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
     DeviceRevokedPayloadV1::validate_freeze_point
+);
+canonical_body!(
+    DeviceRevokedWithLanesPayloadV1,
+    "device-revoked-with-lanes-v1",
+    SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
+    DeviceRevokedWithLanesPayloadV1::validate_freeze_point
 );
 canonical_body!(
     GovernanceOpIdBodyV1,

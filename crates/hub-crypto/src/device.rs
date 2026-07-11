@@ -9,6 +9,7 @@ use hub_core::{
     ids::{DeviceId, EncryptionKeyId},
     manifest::{ManifestGovernanceProofV1, TransportBindingUnsignedV1, TransportBindingV1},
     packet::PacketSignableV1,
+    relationship::{RelationshipEventUnsignedV1, SignedRelationshipEventV1},
     wire::{Ed25519PublicKeyV1, X25519PublicKeyV1, derive_encryption_key_id},
 };
 use zeroize::Zeroizing;
@@ -17,8 +18,8 @@ use crate::{
     CryptoError, EntropySource,
     provider::{HpkeRecipientSecret, SigningSecret},
     signing::{
-        sign_device_operation, sign_hub_card, sign_packet, sign_receipt, sign_transport_binding,
-        verify_device_operation, verify_transport_binding,
+        sign_device_operation, sign_hub_card, sign_packet, sign_receipt, sign_relationship_event,
+        sign_transport_binding, verify_device_operation, verify_transport_binding,
     },
 };
 
@@ -191,6 +192,21 @@ impl DeviceKeyBundle {
             return Err(CryptoError::SigningIdentityMismatch);
         }
         sign_device_operation(&self.signing_key.0, unsigned)
+    }
+
+    pub fn sign_relationship_event(
+        &self,
+        unsigned: RelationshipEventUnsignedV1,
+    ) -> Result<SignedRelationshipEventV1, CryptoError> {
+        unsigned
+            .validate_integrity()
+            .map_err(|_| CryptoError::InvalidProtocolBody)?;
+        if unsigned.id_body.author_device_id != self.device_id
+            || unsigned.id_body.author_device_generation != self.generation
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        sign_relationship_event(&self.signing_key.0, unsigned)
     }
 
     /// Proves that `operation` was signed by this exact local device key bundle.

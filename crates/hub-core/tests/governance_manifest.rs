@@ -6,10 +6,10 @@ use hub_core::{
     },
     frame::encode_frame,
     governance::{
-        DeviceAuthorizedPayloadV1, DeviceRevokedPayloadV1, GovernanceOpIdBodyV1, OperationIdBodyV1,
-        RootGovernanceEnvelopeV1, RootGovernanceUnsignedV1, ScopeIdBodyV1, SignedOpUnsignedV1,
-        SignedOpV1, derive_document_id, derive_governance_op_id, derive_operation_id,
-        derive_scope_id,
+        DeviceAuthorizedPayloadV1, DeviceRevokedPayloadV1, DeviceRevokedWithLanesPayloadV1,
+        GovernanceOpIdBodyV1, OperationIdBodyV1, RootGovernanceEnvelopeV1,
+        RootGovernanceUnsignedV1, ScopeIdBodyV1, SignedOpUnsignedV1, SignedOpV1,
+        derive_document_id, derive_governance_op_id, derive_operation_id, derive_scope_id,
     },
     ids::{
         AccountId, DeviceId, DocumentId, GovernanceOpId, IrohEndpointId, MailboxInboxId,
@@ -22,7 +22,7 @@ use hub_core::{
     message::MessageType,
     wire::{
         DeviceOperationKindV1, DocumentKindV1, Ed25519PublicKeyV1, Ed25519SignatureV1,
-        GovernanceActionKindV1, WireVersionV1, X25519PublicKeyV1,
+        GovernanceActionKindV1, SparseMerkleRootV1, WireVersionV1, X25519PublicKeyV1,
     },
 };
 
@@ -192,6 +192,41 @@ fn strict_freeze_rejects_mixed_empty_state_and_zero_generation() {
     revoked.validate_freeze_point().unwrap();
     revoked.device_generation = 0;
     assert!(revoked.validate_freeze_point().is_err());
+}
+
+#[test]
+fn code_three_freezes_source_and_commits_lane_map() {
+    let payload = DeviceRevokedWithLanesPayloadV1 {
+        version: WireVersionV1::new(),
+        device_id: DeviceId::from_bytes(bytes32(1)),
+        device_generation: 2,
+        frozen_seq: 7,
+        frozen_head: Some(OperationId::from_bytes(bytes32(2))),
+        lane_map_root: SparseMerkleRootV1::from_bytes(bytes32(3)),
+    };
+    payload.validate_freeze_point().unwrap();
+
+    let mut root = root_envelope(
+        AccountId::from_bytes(bytes32(4)),
+        DeviceId::from_bytes(bytes32(5)),
+    );
+    root.unsigned.id_body.action_kind = GovernanceActionKindV1::REVOKE_WITH_LANES;
+    root.unsigned.id_body.action_payload =
+        BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap();
+    root.unsigned.id_body.validate_shape().unwrap();
+
+    root.unsigned.id_body.action_payload = BoundedBytes::new(
+        encode_canonical_body(&DeviceRevokedPayloadV1 {
+            version: WireVersionV1::new(),
+            device_id: payload.device_id,
+            device_generation: payload.device_generation,
+            frozen_seq: payload.frozen_seq,
+            frozen_head: payload.frozen_head,
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(root.unsigned.id_body.validate_shape().is_err());
 }
 
 #[test]

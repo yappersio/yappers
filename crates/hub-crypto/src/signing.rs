@@ -14,6 +14,7 @@ use hub_core::{
     },
     packet::{PacketEnvelopeV1, PacketSignableV1},
     receipt::{ReceiptUnsignedV1, ReceiptV1},
+    relationship::{RelationshipEventUnsignedV1, SignedRelationshipEventV1},
     wire::{Ed25519PublicKeyV1, Ed25519SignatureV1, WireVersionV1},
 };
 
@@ -116,6 +117,41 @@ pub fn verify_device_operation(
         SignatureDomain::DeviceOperation,
         &operation.unsigned,
         operation.device_signature,
+    )
+}
+
+pub(crate) fn sign_relationship_event(
+    signing_key: &SigningSecret,
+    unsigned: RelationshipEventUnsignedV1,
+) -> Result<SignedRelationshipEventV1, CryptoError> {
+    unsigned
+        .validate_integrity()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let device_signature =
+        sign_canonical(signing_key, SignatureDomain::RelationshipEvent, &unsigned)?;
+    Ok(SignedRelationshipEventV1 {
+        version: WireVersionV1::new(),
+        unsigned,
+        device_signature,
+    })
+}
+
+/// Verifies event integrity and signature against the supplied key only.
+///
+/// Account, manifest, generation, governance, and lane authority must be
+/// checked by the relationship reducer before this result grants authority.
+pub fn verify_relationship_event_signature(
+    signing_public_key: Ed25519PublicKeyV1,
+    event: &SignedRelationshipEventV1,
+) -> Result<(), CryptoError> {
+    event
+        .validate_integrity()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    verify_canonical(
+        signing_public_key,
+        SignatureDomain::RelationshipEvent,
+        &event.unsigned,
+        event.device_signature,
     )
 }
 

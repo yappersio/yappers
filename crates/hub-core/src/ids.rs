@@ -95,6 +95,11 @@ fixed_id!(
     32
 );
 fixed_id!(
+    /// Domain-separated identity of one peer-scoped relationship event.
+    RelationshipEventId,
+    32
+);
+fixed_id!(
     /// Domain-separated identity of one deterministic account view.
     AccountViewId,
     32

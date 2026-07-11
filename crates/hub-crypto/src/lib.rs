@@ -38,7 +38,7 @@ pub use seed::AccountMnemonic;
 pub use signing::{
     VerifiedReceiptV1, VerifiedTransportBindingV1, verify_device_operation,
     verify_manifest_checkpoint, verify_packet_signature, verify_receipt_for_manifest,
-    verify_root_governance, verify_transport_binding,
+    verify_relationship_event_signature, verify_root_governance, verify_transport_binding,
 };
 pub use vault::{
     DeviceVaultSession, PasswordKdfParamsV1, RootVaultSession, UnlockThrottleV1, VaultCapabilities,

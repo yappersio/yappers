@@ -134,6 +134,11 @@ fixed_wire_bytes!(
     CapabilitySecretV1,
     32
 );
+fixed_wire_bytes!(
+    /// Root commitment to one device generation's relationship lane map.
+    SparseMerkleRootV1,
+    32
+);
 
 #[must_use]
 pub fn derive_encryption_key_id(public_key: &X25519PublicKeyV1) -> EncryptionKeyId {
@@ -453,6 +458,16 @@ closed_u16_registry!(
     GovernanceActionKindV1 {
         AUTHORIZE = 1,
         REVOKE = 2,
+        REVOKE_WITH_LANES = 3,
+    }
+);
+closed_u16_registry!(
+    /// Public peer-scoped relationship event registry.
+    RelationshipEventKindV1 {
+        CONTACT_REQUESTED = 1,
+        CONTACT_ACCEPTED = 2,
+        REQUEST_WITHDRAWN = 3,
+        CONTACT_REMOVED = 4,
     }
 );
 closed_u16_registry!(

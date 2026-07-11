@@ -10,13 +10,13 @@ use std::fmt;
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     governance::{
-        DeviceAuthorizedPayloadV1, DeviceRevokedPayloadV1, GovernanceActionPayloadV1,
-        GovernanceOpIdBodyV1, GovernanceRefsV1, RootGovernanceEnvelopeV1, RootGovernanceUnsignedV1,
-        derive_governance_op_id,
+        DeviceAuthorizedPayloadV1, DeviceRevokedPayloadV1, DeviceRevokedWithLanesPayloadV1,
+        GovernanceActionPayloadV1, GovernanceOpIdBodyV1, GovernanceRefsV1,
+        RootGovernanceEnvelopeV1, RootGovernanceUnsignedV1, derive_governance_op_id,
     },
     ids::{DeviceId, MailboxInboxId, OperationId},
     manifest::{ManifestGovernanceProofV1, TransportBindingV1},
-    wire::{GovernanceActionKindV1, WireVersionV1},
+    wire::{GovernanceActionKindV1, SparseMerkleRootV1, WireVersionV1},
 };
 
 use crate::{
@@ -80,6 +80,36 @@ impl RootSigningKey {
             .map_err(|_| CryptoError::InvalidProtocolBody)?;
         self.sign_action(
             GovernanceActionKindV1::REVOKE,
+            &payload,
+            parents,
+            logical_height,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn revoke_device_with_lanes(
+        &self,
+        device_id: DeviceId,
+        device_generation: u32,
+        frozen_seq: u64,
+        frozen_head: Option<OperationId>,
+        lane_map_root: SparseMerkleRootV1,
+        parents: GovernanceRefsV1,
+        logical_height: u64,
+    ) -> Result<RootGovernanceEnvelopeV1, CryptoError> {
+        let payload = DeviceRevokedWithLanesPayloadV1 {
+            version: WireVersionV1::new(),
+            device_id,
+            device_generation,
+            frozen_seq,
+            frozen_head,
+            lane_map_root,
+        };
+        payload
+            .validate_freeze_point()
+            .map_err(|_| CryptoError::InvalidProtocolBody)?;
+        self.sign_action(
+            GovernanceActionKindV1::REVOKE_WITH_LANES,
             &payload,
             parents,
             logical_height,
@@ -194,8 +224,14 @@ fn verify_governance_action_crypto(
             &payload.initial_transport_binding,
         )?;
         validate_hpke_public_key(payload.encryption_public_key)
-    } else {
+    } else if operation.unsigned.id_body.action_kind == GovernanceActionKindV1::REVOKE {
         decode_canonical_body::<DeviceRevokedPayloadV1>(
+            operation.unsigned.id_body.action_payload.as_slice(),
+        )
+        .map(|_| ())
+        .map_err(|_| CryptoError::InvalidProtocolBody)
+    } else {
+        decode_canonical_body::<DeviceRevokedWithLanesPayloadV1>(
             operation.unsigned.id_body.action_payload.as_slice(),
         )
         .map(|_| ())

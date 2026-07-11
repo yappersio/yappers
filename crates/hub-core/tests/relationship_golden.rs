@@ -1,0 +1,292 @@
+use std::{collections::BTreeMap, fmt::Write as _};
+
+use hub_core::{
+    bounded::{BoundedBytes, BoundedVec},
+    codec::{CanonicalBodyV1, encode_canonical_body},
+    domains::{SignatureDomain, signature_preimage},
+    governance::{
+        DeviceRevokedPayloadV1, DeviceRevokedWithLanesPayloadV1, GovernanceOpIdBodyV1,
+        RootGovernanceEnvelopeV1, RootGovernanceUnsignedV1, derive_governance_op_id,
+    },
+    ids::{
+        AccountId, DeviceId, FriendRequestId, GovernanceOpId, ManifestId, OperationId,
+        RelationshipEventId,
+    },
+    relationship::{
+        RelationshipContactAcceptedV1, RelationshipContactRemovedV1,
+        RelationshipContactRequestedV1, RelationshipEventIdBodyV1, RelationshipEventUnsignedV1,
+        RelationshipLaneEventsV1, RelationshipLaneProofV1, RelationshipRequestWithdrawnV1,
+        SignedRelationshipEventV1, derive_relationship_event_id,
+    },
+    wire::{
+        Ed25519SignatureV1, GovernanceActionKindV1, RelationshipEventKindV1, SparseMerkleRootV1,
+        WireVersionV1,
+    },
+};
+
+const GOLDEN: &str = include_str!("../../../testdata/wire-v1/relationship-vectors.txt");
+
+#[test]
+fn checked_in_relationship_vectors_are_exact() {
+    let expected = parse_vectors(GOLDEN);
+    let actual = vectors();
+    assert_eq!(expected.len(), actual.len());
+    for (name, bytes) in actual {
+        assert_eq!(
+            expected.get(name).unwrap(),
+            &bytes,
+            "vector changed: {name}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "manual relationship fixture regeneration"]
+fn print_relationship_vectors() {
+    let mut output = String::new();
+    output.push_str("# Hub relationship event V1 canonical vectors.\n");
+    for (name, bytes) in vectors() {
+        write!(output, "{name}=").unwrap();
+        for byte in bytes {
+            write!(output, "{byte:02x}").unwrap();
+        }
+        output.push('\n');
+    }
+    if let Some(path) = std::env::var_os("HUB_GOLDEN_OUTPUT") {
+        std::fs::write(path, output).unwrap();
+    } else {
+        print!("{output}");
+    }
+}
+
+fn vectors() -> Vec<(&'static str, Vec<u8>)> {
+    let request = event(
+        1,
+        None,
+        Vec::new(),
+        RelationshipEventKindV1::CONTACT_REQUESTED,
+        &RelationshipContactRequestedV1 {
+            version: WireVersionV1::new(),
+            request_id: FriendRequestId::from_bytes([6; 16]),
+            peer_account: AccountId::from_bytes([2; 32]),
+        },
+    );
+    let accepted = event(
+        2,
+        Some(request.unsigned.event_id),
+        vec![request.unsigned.event_id],
+        RelationshipEventKindV1::CONTACT_ACCEPTED,
+        &RelationshipContactAcceptedV1 {
+            version: WireVersionV1::new(),
+            request_id: FriendRequestId::from_bytes([6; 16]),
+            peer_account: AccountId::from_bytes([2; 32]),
+            requested_event_id: request.unsigned.event_id,
+        },
+    );
+    let withdrawn = event(
+        3,
+        Some(accepted.unsigned.event_id),
+        vec![request.unsigned.event_id],
+        RelationshipEventKindV1::REQUEST_WITHDRAWN,
+        &RelationshipRequestWithdrawnV1 {
+            version: WireVersionV1::new(),
+            request_id: FriendRequestId::from_bytes([6; 16]),
+            peer_account: AccountId::from_bytes([2; 32]),
+            requested_event_id: request.unsigned.event_id,
+        },
+    );
+    let removed = event(
+        4,
+        Some(withdrawn.unsigned.event_id),
+        vec![accepted.unsigned.event_id],
+        RelationshipEventKindV1::CONTACT_REMOVED,
+        &RelationshipContactRemovedV1 {
+            version: WireVersionV1::new(),
+            request_id: FriendRequestId::from_bytes([6; 16]),
+            peer_account: AccountId::from_bytes([2; 32]),
+            accepted_event_id: accepted.unsigned.event_id,
+        },
+    );
+    let mut output = Vec::new();
+    append("requested", &request, &mut output);
+    append("accepted", &accepted, &mut output);
+    append("withdrawn", &withdrawn, &mut output);
+    append("removed", &removed, &mut output);
+    output.push((
+        "active-lane-proof",
+        encode_canonical_body(&RelationshipLaneProofV1 {
+            version: WireVersionV1::new(),
+            target_event_id: accepted.unsigned.event_id,
+            events: RelationshipLaneEventsV1::new(vec![request, accepted]).unwrap(),
+        })
+        .unwrap(),
+    ));
+    append_governance_vectors(&mut output);
+    output
+}
+
+fn append_governance_vectors(output: &mut Vec<(&'static str, Vec<u8>)>) {
+    let legacy = DeviceRevokedPayloadV1 {
+        version: WireVersionV1::new(),
+        device_id: DeviceId::from_bytes([3; 32]),
+        device_generation: 4,
+        frozen_seq: 5,
+        frozen_head: Some(OperationId::from_bytes([6; 32])),
+    };
+    let payload = DeviceRevokedWithLanesPayloadV1 {
+        version: WireVersionV1::new(),
+        device_id: legacy.device_id,
+        device_generation: legacy.device_generation,
+        frozen_seq: legacy.frozen_seq,
+        frozen_head: legacy.frozen_head,
+        lane_map_root: SparseMerkleRootV1::from_bytes([7; 32]),
+    };
+    let id_body = GovernanceOpIdBodyV1 {
+        version: WireVersionV1::new(),
+        account_id: AccountId::from_bytes([1; 32]),
+        parents: BoundedVec::new(vec![GovernanceOpId::from_bytes([8; 32])]).unwrap(),
+        logical_height: 1,
+        action_kind: GovernanceActionKindV1::REVOKE_WITH_LANES,
+        action_schema_version: 1,
+        action_payload: BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap(),
+    };
+    let unsigned = RootGovernanceUnsignedV1 {
+        version: WireVersionV1::new(),
+        governance_op_id: derive_governance_op_id(&id_body).unwrap(),
+        id_body,
+    };
+    let envelope = RootGovernanceEnvelopeV1 {
+        version: WireVersionV1::new(),
+        unsigned: unsigned.clone(),
+        root_signature: Ed25519SignatureV1::from_bytes([0xa5; 64]),
+    };
+    output.extend([
+        (
+            "legacy-code-two-payload",
+            encode_canonical_body(&legacy).unwrap(),
+        ),
+        (
+            "code-three-payload",
+            encode_canonical_body(&payload).unwrap(),
+        ),
+        (
+            "code-three-id-body",
+            encode_canonical_body(&unsigned.id_body).unwrap(),
+        ),
+        (
+            "code-three-unsigned",
+            encode_canonical_body(&unsigned).unwrap(),
+        ),
+        (
+            "code-three-envelope",
+            encode_canonical_body(&envelope).unwrap(),
+        ),
+    ]);
+}
+
+fn event<T: CanonicalBodyV1>(
+    lane_seq: u16,
+    previous_event_id: Option<RelationshipEventId>,
+    causal_parents: Vec<RelationshipEventId>,
+    event_kind: RelationshipEventKindV1,
+    selected: &T,
+) -> SignedRelationshipEventV1 {
+    let id_body = RelationshipEventIdBodyV1 {
+        version: WireVersionV1::new(),
+        account_id: AccountId::from_bytes([1; 32]),
+        peer_account: AccountId::from_bytes([2; 32]),
+        author_device_id: DeviceId::from_bytes([3; 32]),
+        author_device_generation: 4,
+        author_manifest_id: ManifestId::from_bytes([5; 32]),
+        lane_seq,
+        previous_event_id,
+        causal_parents: BoundedVec::new(causal_parents).unwrap(),
+        created_at_ms: 1_700_000_000_000 + u64::from(lane_seq),
+        event_kind,
+        event_body: BoundedBytes::new(encode_canonical_body(selected).unwrap()).unwrap(),
+    };
+    let event_id = derive_relationship_event_id(&id_body).unwrap();
+    SignedRelationshipEventV1 {
+        version: WireVersionV1::new(),
+        unsigned: RelationshipEventUnsignedV1 {
+            version: WireVersionV1::new(),
+            event_id,
+            id_body,
+        },
+        device_signature: Ed25519SignatureV1::from_bytes([0x5a; 64]),
+    }
+}
+
+fn append(
+    prefix: &'static str,
+    event: &SignedRelationshipEventV1,
+    output: &mut Vec<(&'static str, Vec<u8>)>,
+) {
+    let names = match prefix {
+        "requested" => [
+            "requested-body",
+            "requested-id-body",
+            "requested-id",
+            "requested-unsigned",
+            "requested-signed",
+            "requested-signature-preimage",
+        ],
+        "accepted" => [
+            "accepted-body",
+            "accepted-id-body",
+            "accepted-id",
+            "accepted-unsigned",
+            "accepted-signed",
+            "accepted-signature-preimage",
+        ],
+        "withdrawn" => [
+            "withdrawn-body",
+            "withdrawn-id-body",
+            "withdrawn-id",
+            "withdrawn-unsigned",
+            "withdrawn-signed",
+            "withdrawn-signature-preimage",
+        ],
+        _ => [
+            "removed-body",
+            "removed-id-body",
+            "removed-id",
+            "removed-unsigned",
+            "removed-signed",
+            "removed-signature-preimage",
+        ],
+    };
+    let unsigned = encode_canonical_body(&event.unsigned).unwrap();
+    output.extend([
+        (
+            names[0],
+            event.unsigned.id_body.event_body.as_slice().to_vec(),
+        ),
+        (
+            names[1],
+            encode_canonical_body(&event.unsigned.id_body).unwrap(),
+        ),
+        (names[2], event.unsigned.event_id.as_bytes().to_vec()),
+        (names[3], unsigned.clone()),
+        (names[4], encode_canonical_body(event).unwrap()),
+        (
+            names[5],
+            signature_preimage(SignatureDomain::RelationshipEvent, &unsigned).unwrap(),
+        ),
+    ]);
+}
+
+fn parse_vectors(input: &str) -> BTreeMap<&str, Vec<u8>> {
+    input
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(|line| {
+            let (name, hex) = line.split_once('=').expect("NAME=HEX");
+            let bytes = (0..hex.len())
+                .step_by(2)
+                .map(|index| u8::from_str_radix(&hex[index..index + 2], 16).unwrap())
+                .collect();
+            (name, bytes)
+        })
+        .collect()
+}

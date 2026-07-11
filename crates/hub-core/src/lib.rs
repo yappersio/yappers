@@ -20,6 +20,7 @@ pub mod manifest;
 pub mod message;
 pub mod packet;
 pub mod receipt;
+pub mod relationship;
 pub mod view;
 pub mod wire;
 

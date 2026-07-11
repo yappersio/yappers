@@ -6,9 +6,9 @@ use hub_core::{
         DeviceSyncRecordKindV1, DocumentKindV1, Ed25519PublicKeyV1, Ed25519SignatureV1,
         FriendDecisionKindV1, FriendSubmissionSecretV1, GovernanceActionKindV1,
         HpkeEncapsulationV1, KeyWrapSuiteV1, MailboxCommandCarrierKindV1, PacketKindV1,
-        PacketNonceV1, PairingCarrierKindV1, PayloadClassV1, ReceiptStatusV1, ScopeKindV1,
-        WireVersionV1, WrappedKeyCiphertextV1, X25519PublicKeyV1, derive_capability_id,
-        derive_encryption_key_id,
+        PacketNonceV1, PairingCarrierKindV1, PayloadClassV1, ReceiptStatusV1,
+        RelationshipEventKindV1, ScopeKindV1, SparseMerkleRootV1, WireVersionV1,
+        WrappedKeyCiphertextV1, X25519PublicKeyV1, derive_capability_id, derive_encryption_key_id,
     },
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -32,6 +32,7 @@ fn fixed_byte_newtypes_have_exact_postcard_shape() {
     assert_fixed_shape(HpkeEncapsulationV1::from_bytes([5; 32]), &[5; 32]);
     assert_fixed_shape(WrappedKeyCiphertextV1::from_bytes([6; 48]), &[6; 48]);
     assert_fixed_shape(FriendSubmissionSecretV1::from_bytes([7; 16]), &[7; 16]);
+    assert_fixed_shape(SparseMerkleRootV1::from_bytes([8; 32]), &[8; 32]);
 }
 
 #[test]
@@ -130,6 +131,13 @@ fn closed_u16_registries_accept_only_frozen_codes() {
     assert_registry!(GovernanceActionKindV1, [
         GovernanceActionKindV1::AUTHORIZE => 1,
         GovernanceActionKindV1::REVOKE => 2,
+        GovernanceActionKindV1::REVOKE_WITH_LANES => 3,
+    ]);
+    assert_registry!(RelationshipEventKindV1, [
+        RelationshipEventKindV1::CONTACT_REQUESTED => 1,
+        RelationshipEventKindV1::CONTACT_ACCEPTED => 2,
+        RelationshipEventKindV1::REQUEST_WITHDRAWN => 3,
+        RelationshipEventKindV1::CONTACT_REMOVED => 4,
     ]);
     assert_registry!(DeviceOperationKindV1, [
         DeviceOperationKindV1::DOMAIN_OPERATION => 1,

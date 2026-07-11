@@ -1,0 +1,426 @@
+use hub_core::{
+    bounded::{BoundedBytes, BoundedVec},
+    codec::{decode_canonical_body, encode_canonical_body},
+    domains::IdentifierDomain,
+    ids::{AccountId, DeviceId, FriendRequestId, ManifestId, RelationshipEventId},
+    relationship::{
+        RelationshipContactAcceptedV1, RelationshipContactRemovedV1,
+        RelationshipContactRequestedV1, RelationshipEventBodyV1, RelationshipEventIdBodyV1,
+        RelationshipEventUnsignedV1, RelationshipLaneEventsV1, RelationshipLaneProofV1,
+        RelationshipRequestWithdrawnV1, RelationshipShapeError, SignedRelationshipEventV1,
+        derive_relationship_event_id,
+    },
+    wire::{Ed25519SignatureV1, RelationshipEventKindV1, WireVersionV1},
+};
+
+fn account(marker: u8) -> AccountId {
+    AccountId::from_bytes([marker; 32])
+}
+
+fn device(marker: u8) -> DeviceId {
+    DeviceId::from_bytes([marker; 32])
+}
+
+fn manifest(marker: u8) -> ManifestId {
+    ManifestId::from_bytes([marker; 32])
+}
+
+fn request(marker: u8) -> FriendRequestId {
+    FriendRequestId::from_bytes([marker; 16])
+}
+
+fn event_id(marker: u8) -> RelationshipEventId {
+    RelationshipEventId::from_bytes([marker; 32])
+}
+
+#[test]
+fn thirty_two_causal_parents_fit_signed_event_cap() {
+    let parents = (1..=32).map(event_id).collect::<Vec<_>>();
+    let event = signed_event(
+        account(1),
+        account(2),
+        device(3),
+        1,
+        manifest(4),
+        1,
+        None,
+        parents,
+        RelationshipEventKindV1::CONTACT_REQUESTED,
+        selected_body(&RelationshipContactRequestedV1 {
+            version: WireVersionV1::new(),
+            request_id: request(1),
+            peer_account: account(2),
+        }),
+    );
+    let encoded = encode_canonical_body(&event).unwrap();
+    assert!(encoded.len() > 1_024);
+    assert!(encoded.len() <= 2_048);
+}
+
+fn selected_body<T: hub_core::codec::CanonicalBodyV1>(body: &T) -> RelationshipEventBodyV1 {
+    BoundedBytes::new(encode_canonical_body(body).unwrap()).unwrap()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn signed_event(
+    owner: AccountId,
+    peer: AccountId,
+    author: DeviceId,
+    generation: u32,
+    author_manifest: ManifestId,
+    lane_seq: u16,
+    previous_event_id: Option<RelationshipEventId>,
+    causal_parents: Vec<RelationshipEventId>,
+    event_kind: RelationshipEventKindV1,
+    event_body: RelationshipEventBodyV1,
+) -> SignedRelationshipEventV1 {
+    let id_body = RelationshipEventIdBodyV1 {
+        version: WireVersionV1::new(),
+        account_id: owner,
+        peer_account: peer,
+        author_device_id: author,
+        author_device_generation: generation,
+        author_manifest_id: author_manifest,
+        lane_seq,
+        previous_event_id,
+        causal_parents: BoundedVec::new(causal_parents).unwrap(),
+        created_at_ms: 1_700_000_000_000 + u64::from(lane_seq),
+        event_kind,
+        event_body,
+    };
+    let id = derive_relationship_event_id(&id_body).unwrap();
+    SignedRelationshipEventV1 {
+        version: WireVersionV1::new(),
+        unsigned: RelationshipEventUnsignedV1 {
+            version: WireVersionV1::new(),
+            event_id: id,
+            id_body,
+        },
+        device_signature: Ed25519SignatureV1::from_bytes([0x5a; 64]),
+    }
+}
+
+fn requested_event(
+    owner: AccountId,
+    peer: AccountId,
+    author: DeviceId,
+    author_manifest: ManifestId,
+) -> SignedRelationshipEventV1 {
+    signed_event(
+        owner,
+        peer,
+        author,
+        1,
+        author_manifest,
+        1,
+        None,
+        Vec::new(),
+        RelationshipEventKindV1::CONTACT_REQUESTED,
+        selected_body(&RelationshipContactRequestedV1 {
+            version: WireVersionV1::new(),
+            request_id: request(1),
+            peer_account: peer,
+        }),
+    )
+}
+
+fn accepted_event(
+    first: &SignedRelationshipEventV1,
+    author_manifest: ManifestId,
+) -> SignedRelationshipEventV1 {
+    let first_id = first.unsigned.event_id;
+    let selector = &first.unsigned.id_body;
+    signed_event(
+        selector.account_id,
+        selector.peer_account,
+        selector.author_device_id,
+        selector.author_device_generation,
+        author_manifest,
+        2,
+        Some(first_id),
+        vec![first_id],
+        RelationshipEventKindV1::CONTACT_ACCEPTED,
+        selected_body(&RelationshipContactAcceptedV1 {
+            version: WireVersionV1::new(),
+            request_id: request(1),
+            peer_account: selector.peer_account,
+            requested_event_id: first_id,
+        }),
+    )
+}
+
+fn proof(
+    target_event_id: RelationshipEventId,
+    events: Vec<SignedRelationshipEventV1>,
+) -> RelationshipLaneProofV1 {
+    RelationshipLaneProofV1 {
+        version: WireVersionV1::new(),
+        target_event_id,
+        events: RelationshipLaneEventsV1::new(events).unwrap(),
+    }
+}
+
+#[test]
+fn all_four_selected_bodies_are_canonical_and_wire_ordered() {
+    let peer = account(2);
+    let reference = event_id(3);
+    let requested = RelationshipContactRequestedV1 {
+        version: WireVersionV1::new(),
+        request_id: request(4),
+        peer_account: peer,
+    };
+    let accepted = RelationshipContactAcceptedV1 {
+        version: WireVersionV1::new(),
+        request_id: request(4),
+        peer_account: peer,
+        requested_event_id: reference,
+    };
+    let withdrawn = RelationshipRequestWithdrawnV1 {
+        version: WireVersionV1::new(),
+        request_id: request(4),
+        peer_account: peer,
+        requested_event_id: reference,
+    };
+    let removed = RelationshipContactRemovedV1 {
+        version: WireVersionV1::new(),
+        request_id: request(4),
+        peer_account: peer,
+        accepted_event_id: reference,
+    };
+
+    let requested_bytes = encode_canonical_body(&requested).unwrap();
+    assert_eq!(requested_bytes[0], 1);
+    assert_eq!(&requested_bytes[1..17], &[4; 16]);
+    assert_eq!(&requested_bytes[17..], &[2; 32]);
+    assert_eq!(
+        decode_canonical_body::<RelationshipContactRequestedV1>(&requested_bytes).unwrap(),
+        requested
+    );
+    assert_eq!(
+        decode_canonical_body::<RelationshipContactAcceptedV1>(
+            &encode_canonical_body(&accepted).unwrap()
+        )
+        .unwrap(),
+        accepted
+    );
+    assert_eq!(
+        decode_canonical_body::<RelationshipRequestWithdrawnV1>(
+            &encode_canonical_body(&withdrawn).unwrap()
+        )
+        .unwrap(),
+        withdrawn
+    );
+    assert_eq!(
+        decode_canonical_body::<RelationshipContactRemovedV1>(
+            &encode_canonical_body(&removed).unwrap()
+        )
+        .unwrap(),
+        removed
+    );
+}
+
+#[test]
+fn event_id_uses_exact_canonical_body_and_domain() {
+    let event = requested_event(account(1), account(2), device(3), manifest(4));
+    let canonical = encode_canonical_body(&event.unsigned.id_body).unwrap();
+    let expected = blake3::derive_key(IdentifierDomain::RelationshipEvent.as_str(), &canonical);
+    assert_eq!(event.unsigned.event_id.into_bytes(), expected);
+    assert_eq!(event.validate_integrity(), Ok(()));
+    assert_eq!(
+        decode_canonical_body::<SignedRelationshipEventV1>(&encode_canonical_body(&event).unwrap())
+            .unwrap(),
+        event
+    );
+}
+
+#[test]
+fn event_shape_rejects_invalid_selector_sequence_and_parent_order() {
+    let mut event = requested_event(account(1), account(2), device(3), manifest(4));
+    event.unsigned.id_body.peer_account = account(1);
+    assert_eq!(
+        event.unsigned.id_body.validate_shape(),
+        Err(RelationshipShapeError::OwnerEqualsPeer)
+    );
+
+    event = requested_event(account(1), account(2), device(3), manifest(4));
+    event.unsigned.id_body.author_device_generation = 0;
+    assert_eq!(
+        event.unsigned.id_body.validate_shape(),
+        Err(RelationshipShapeError::InvalidDeviceGeneration)
+    );
+
+    event.unsigned.id_body.author_device_generation = 1;
+    event.unsigned.id_body.lane_seq = 0;
+    assert_eq!(
+        event.unsigned.id_body.validate_shape(),
+        Err(RelationshipShapeError::InvalidLaneSequence)
+    );
+    event.unsigned.id_body.lane_seq = 1;
+    event.unsigned.id_body.previous_event_id = Some(event_id(9));
+    assert_eq!(
+        event.unsigned.id_body.validate_shape(),
+        Err(RelationshipShapeError::InvalidPreviousEvent)
+    );
+    event.unsigned.id_body.lane_seq = 65;
+    assert_eq!(
+        event.unsigned.id_body.validate_shape(),
+        Err(RelationshipShapeError::InvalidLaneSequence)
+    );
+
+    event.unsigned.id_body.lane_seq = 2;
+    event.unsigned.id_body.causal_parents =
+        BoundedVec::new(vec![event_id(2), event_id(1)]).unwrap();
+    assert_eq!(
+        event.unsigned.id_body.validate_shape(),
+        Err(RelationshipShapeError::CausalParentsNotSortedUnique)
+    );
+}
+
+#[test]
+fn selected_body_must_match_kind_peer_and_typed_parent() {
+    let owner = account(1);
+    let peer = account(2);
+    let author = device(3);
+    let author_manifest = manifest(4);
+    let first = requested_event(owner, peer, author, author_manifest);
+    let first_id = first.unsigned.event_id;
+
+    let mut wrong_kind = accepted_event(&first, author_manifest);
+    wrong_kind.unsigned.id_body.event_body = selected_body(&RelationshipContactRequestedV1 {
+        version: WireVersionV1::new(),
+        request_id: request(1),
+        peer_account: peer,
+    });
+    assert_eq!(
+        wrong_kind.unsigned.id_body.validate_shape(),
+        Err(RelationshipShapeError::InvalidEventBody)
+    );
+
+    let wrong_peer_body = RelationshipContactAcceptedV1 {
+        version: WireVersionV1::new(),
+        request_id: request(1),
+        peer_account: account(9),
+        requested_event_id: first_id,
+    };
+    let mut wrong_peer = accepted_event(&first, author_manifest);
+    wrong_peer.unsigned.id_body.event_body = selected_body(&wrong_peer_body);
+    assert_eq!(
+        wrong_peer.unsigned.id_body.validate_shape(),
+        Err(RelationshipShapeError::SelectedBodyPeerMismatch)
+    );
+
+    let mut missing_parent = accepted_event(&first, author_manifest);
+    missing_parent.unsigned.id_body.causal_parents = BoundedVec::new(Vec::new()).unwrap();
+    assert_eq!(
+        missing_parent.unsigned.id_body.validate_shape(),
+        Err(RelationshipShapeError::ReferencedEventNotCausalParent)
+    );
+}
+
+#[test]
+fn unsigned_and_signed_wrappers_reject_identifier_mismatch() {
+    let mut event = requested_event(account(1), account(2), device(3), manifest(4));
+    event.unsigned.event_id = event_id(99);
+    assert_eq!(
+        event.unsigned.validate_integrity(),
+        Err(RelationshipShapeError::IdentifierMismatch)
+    );
+    assert_eq!(
+        event.validate_integrity(),
+        Err(RelationshipShapeError::IdentifierMismatch)
+    );
+    assert!(encode_canonical_body(&event).is_err());
+}
+
+#[test]
+fn active_proof_accepts_sorted_predecessor_complete_lane() {
+    let author_manifest = manifest(4);
+    let first = requested_event(account(1), account(2), device(3), author_manifest);
+    let second = accepted_event(&first, author_manifest);
+    let target = second.unsigned.event_id;
+    let value = proof(target, vec![first, second]);
+
+    assert_eq!(value.validate_shape(), Ok(()));
+    assert_eq!(
+        decode_canonical_body::<RelationshipLaneProofV1>(&encode_canonical_body(&value).unwrap())
+            .unwrap(),
+        value
+    );
+}
+
+#[test]
+fn active_proof_rejects_sort_target_selector_and_anchor_violations() {
+    let author_manifest = manifest(4);
+    let first = requested_event(account(1), account(2), device(3), author_manifest);
+    let second = accepted_event(&first, author_manifest);
+
+    let unsorted = proof(
+        second.unsigned.event_id,
+        vec![second.clone(), first.clone()],
+    );
+    assert_eq!(
+        unsorted.validate_shape(),
+        Err(RelationshipShapeError::ProofEventsNotSortedUnique)
+    );
+
+    let missing_target = proof(event_id(99), vec![first.clone(), second.clone()]);
+    assert_eq!(
+        missing_target.validate_shape(),
+        Err(RelationshipShapeError::TargetEventMissing)
+    );
+
+    let other_lane = requested_event(account(1), account(9), device(3), author_manifest);
+    let mut mixed = vec![first.clone(), other_lane];
+    mixed.sort_by_key(|event| (event.unsigned.id_body.lane_seq, event.unsigned.event_id));
+    let mixed = proof(first.unsigned.event_id, mixed);
+    assert_eq!(
+        mixed.validate_shape(),
+        Err(RelationshipShapeError::MixedLaneSelector)
+    );
+
+    let changed_anchor = accepted_event(&first, manifest(8));
+    let changed = proof(
+        changed_anchor.unsigned.event_id,
+        vec![first.clone(), changed_anchor],
+    );
+    assert_eq!(
+        changed.validate_shape(),
+        Err(RelationshipShapeError::ChangedAuthorizationAnchor)
+    );
+}
+
+#[test]
+fn active_proof_requires_every_named_predecessor_at_adjacent_sequence() {
+    let author_manifest = manifest(4);
+    let first = requested_event(account(1), account(2), device(3), author_manifest);
+    let second = accepted_event(&first, author_manifest);
+    let only_second = proof(second.unsigned.event_id, vec![second]);
+    assert_eq!(
+        only_second.validate_shape(),
+        Err(RelationshipShapeError::MissingPredecessor)
+    );
+
+    let first_id = first.unsigned.event_id;
+    let bad_third = signed_event(
+        account(1),
+        account(2),
+        device(3),
+        1,
+        author_manifest,
+        3,
+        Some(first_id),
+        vec![first_id],
+        RelationshipEventKindV1::REQUEST_WITHDRAWN,
+        selected_body(&RelationshipRequestWithdrawnV1 {
+            version: WireVersionV1::new(),
+            request_id: request(1),
+            peer_account: account(2),
+            requested_event_id: first_id,
+        }),
+    );
+    let bad_sequence = proof(bad_third.unsigned.event_id, vec![first, bad_third]);
+    assert_eq!(
+        bad_sequence.validate_shape(),
+        Err(RelationshipShapeError::InvalidPredecessorSequence)
+    );
+}

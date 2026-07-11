@@ -3,7 +3,7 @@ use hub_core::{
     governance::{GovernanceRefsV1, RootGovernanceEnvelopeV1},
     ids::{AccountId, DeviceId, GovernanceOpId, IrohEndpointId, MailboxInboxId, OperationId},
     manifest::{DirectAddressesV1, RelayUrlsV1, TransportBindingUnsignedV1},
-    wire::{Ed25519SignatureV1, WireVersionV1},
+    wire::{Ed25519SignatureV1, SparseMerkleRootV1, WireVersionV1},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
 #[path = "../src/error.rs"]
@@ -19,6 +19,27 @@ use governance::{GovernanceLimits, reduce_governance, reduce_governance_with_lim
 
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+#[test]
+fn code_three_revoke_preserves_lane_map_commitment() {
+    let fixture = Fixture::new();
+    let authorize = fixture.authorize(&fixture.device_a, fixture.mailbox, refs([]), 0, 10);
+    let root = SparseMerkleRootV1::from_bytes([77; 32]);
+    let revoke = fixture.revoke_with_lanes(
+        fixture.device_a.device_id(),
+        1,
+        4,
+        Some(OperationId::from_bytes([9; 32])),
+        root,
+        refs([id(&authorize)]),
+        1,
+    );
+    let reduction = reduce_governance(fixture.account(), &[authorize, revoke]).unwrap();
+    let generation = &reduction.devices[0].generations[0];
+    assert!(!generation.active);
+    assert_eq!(generation.freezes.len(), 1);
+    assert_eq!(generation.freezes[0].lane_map_root, Some(root));
+}
 
 #[test]
 fn full_governance_reducer_enforces_injected_count_and_ancestry_limits() {
@@ -741,6 +762,30 @@ impl Fixture {
                 generation,
                 frozen_seq,
                 frozen_head,
+                parents,
+                height,
+            )
+            .unwrap()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn revoke_with_lanes(
+        &self,
+        device_id: DeviceId,
+        generation: u32,
+        frozen_seq: u64,
+        frozen_head: Option<OperationId>,
+        lane_map_root: SparseMerkleRootV1,
+        parents: GovernanceRefsV1,
+        height: u64,
+    ) -> RootGovernanceEnvelopeV1 {
+        self.root
+            .revoke_device_with_lanes(
+                device_id,
+                generation,
+                frozen_seq,
+                frozen_head,
+                lane_map_root,
                 parents,
                 height,
             )

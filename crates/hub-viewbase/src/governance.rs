@@ -2,14 +2,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
     codec::decode_canonical_body,
-    governance::{DeviceAuthorizedPayloadV1, DeviceRevokedPayloadV1, RootGovernanceEnvelopeV1},
+    governance::{
+        DeviceAuthorizedPayloadV1, DeviceRevokedPayloadV1, DeviceRevokedWithLanesPayloadV1,
+        RootGovernanceEnvelopeV1,
+    },
     ids::{AccountId, DeviceId, GovernanceOpId, MailboxInboxId, OperationId},
     limits::{ACTIVE_DEVICES, GOVERNANCE_HEADS_PARENTS},
     manifest::{
         ActiveDeviceEntryV1, ActiveDevicesV1, DeviceManifestV1, ManifestIdBodyV1,
         derive_manifest_id,
     },
-    wire::{GovernanceActionKindV1, WireVersionV1},
+    wire::{GovernanceActionKindV1, SparseMerkleRootV1, WireVersionV1},
 };
 use hub_crypto::verify_governance_operation_crypto;
 
@@ -56,6 +59,7 @@ pub struct FreezeConstraint {
     pub governance_op_id: GovernanceOpId,
     pub frozen_seq: u64,
     pub frozen_head: Option<OperationId>,
+    pub lane_map_root: Option<SparseMerkleRootV1>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -158,12 +162,21 @@ pub enum CompleteGovernanceError {
 enum Action {
     Authorize(Box<DeviceAuthorizedPayloadV1>),
     Revoke(DeviceRevokedPayloadV1),
+    RevokeWithLanes(DeviceRevokedWithLanesPayloadV1),
 }
 
 #[derive(Clone)]
 struct Node {
     envelope: RootGovernanceEnvelopeV1,
     action: Action,
+}
+
+#[derive(Clone, Copy)]
+struct Revocation {
+    governance_op_id: GovernanceOpId,
+    frozen_seq: u64,
+    frozen_head: Option<OperationId>,
+    lane_map_root: Option<SparseMerkleRootV1>,
 }
 
 #[derive(Clone)]
@@ -331,10 +344,14 @@ fn decode_action(operation: &RootGovernanceEnvelopeV1) -> Option<Action> {
             .ok()
             .map(Box::new)
             .map(Action::Authorize)
-    } else {
+    } else if body.action_kind == GovernanceActionKindV1::REVOKE {
         decode_canonical_body(body.action_payload.as_slice())
             .ok()
             .map(Action::Revoke)
+    } else {
+        decode_canonical_body(body.action_payload.as_slice())
+            .ok()
+            .map(Action::RevokeWithLanes)
     }
 }
 
@@ -493,8 +510,7 @@ fn reduce_devices(
         (DeviceId, u32),
         Vec<(GovernanceOpId, DeviceAuthorizedPayloadV1)>,
     > = BTreeMap::new();
-    let mut revocations: BTreeMap<(DeviceId, u32), Vec<(GovernanceOpId, DeviceRevokedPayloadV1)>> =
-        BTreeMap::new();
+    let mut revocations: BTreeMap<(DeviceId, u32), Vec<Revocation>> = BTreeMap::new();
     for id in accepted_ids {
         match &nodes[id].action {
             Action::Authorize(payload) if payload.mailbox_inbox_id == mailbox => {
@@ -507,7 +523,23 @@ fn reduce_devices(
                 revocations
                     .entry((payload.device_id, payload.device_generation))
                     .or_default()
-                    .push((*id, payload.clone()));
+                    .push(Revocation {
+                        governance_op_id: *id,
+                        frozen_seq: payload.frozen_seq,
+                        frozen_head: payload.frozen_head,
+                        lane_map_root: None,
+                    });
+            }
+            Action::RevokeWithLanes(payload) => {
+                revocations
+                    .entry((payload.device_id, payload.device_generation))
+                    .or_default()
+                    .push(Revocation {
+                        governance_op_id: *id,
+                        frozen_seq: payload.frozen_seq,
+                        frozen_head: payload.frozen_head,
+                        lane_map_root: Some(payload.lane_map_root),
+                    });
             }
             Action::Authorize(_) => {}
         }
@@ -546,23 +578,24 @@ fn reduce_devices(
                 };
 
             let mut freezes = Vec::new();
-            for (revoke_id, payload) in revocations
+            for revocation in revocations
                 .get(&(device_id, expected_generation))
                 .into_iter()
                 .flatten()
             {
                 let mut stateful = false;
                 for (authorize_id, _) in &effectful {
-                    if !reachability.is_ancestor(*revoke_id, *authorize_id)? {
+                    if !reachability.is_ancestor(revocation.governance_op_id, *authorize_id)? {
                         stateful = true;
                         break;
                     }
                 }
                 if stateful {
                     freezes.push(FreezeConstraint {
-                        governance_op_id: *revoke_id,
-                        frozen_seq: payload.frozen_seq,
-                        frozen_head: payload.frozen_head,
+                        governance_op_id: revocation.governance_op_id,
+                        frozen_seq: revocation.frozen_seq,
+                        frozen_head: revocation.frozen_head,
+                        lane_map_root: revocation.lane_map_root,
                     });
                 }
             }

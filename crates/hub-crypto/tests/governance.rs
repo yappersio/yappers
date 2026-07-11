@@ -10,7 +10,10 @@ use hub_core::{
         DirectAddressesV1, GovernanceProofOperationsV1, ManifestGovernanceProofV1,
         ManifestIdBodyV1, RelayUrlsV1, TransportBindingUnsignedV1, derive_manifest_id,
     },
-    wire::{Ed25519SignatureV1, GovernanceActionKindV1, WireVersionV1, X25519PublicKeyV1},
+    wire::{
+        Ed25519SignatureV1, GovernanceActionKindV1, SparseMerkleRootV1, WireVersionV1,
+        X25519PublicKeyV1,
+    },
 };
 use hub_crypto::{
     AccountMnemonic, CryptoError, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey,
@@ -169,6 +172,24 @@ fn root_governance_constructors_reject_invalid_binding_and_freeze_points() {
         .unwrap();
     verify_root_governance(fixture.root.account_id(), &revoke).unwrap();
     verify_governance_operation_crypto(fixture.root.account_id(), &revoke).unwrap();
+
+    let revoke_with_lanes = fixture
+        .root
+        .revoke_device_with_lanes(
+            fixture.device.device_id(),
+            fixture.device.generation(),
+            1,
+            Some(OperationId::from_bytes([8; 32])),
+            SparseMerkleRootV1::from_bytes([9; 32]),
+            GovernanceRefsV1::new(vec![fixture.authorize_id]).unwrap(),
+            1,
+        )
+        .unwrap();
+    assert_eq!(
+        revoke_with_lanes.unsigned.id_body.action_kind,
+        GovernanceActionKindV1::REVOKE_WITH_LANES
+    );
+    verify_governance_operation_crypto(fixture.root.account_id(), &revoke_with_lanes).unwrap();
 }
 
 struct Fixture {

@@ -31,6 +31,7 @@ pub enum SignatureDomain {
     MailboxCommand,
     PairingControl,
     DeviceSync,
+    RelationshipEvent,
 }
 
 impl SignatureDomain {
@@ -48,6 +49,7 @@ impl SignatureDomain {
             Self::MailboxCommand => b"hub.mailbox-command.v1",
             Self::PairingControl => b"hub.pairing-control.v1",
             Self::DeviceSync => b"hub.device-sync.v1",
+            Self::RelationshipEvent => b"hub.relationship-event-signature.v1",
         }
     }
 
@@ -65,6 +67,7 @@ impl SignatureDomain {
             Self::MailboxCommand => MessageType::MailboxCommand,
             Self::PairingControl => MessageType::Pairing,
             Self::DeviceSync => MessageType::DeviceSync,
+            Self::RelationshipEvent => MessageType::DeviceOperation,
         }
     }
 }
@@ -88,6 +91,7 @@ pub enum IdentifierDomain {
     AccountView,
     Packet,
     Capability,
+    RelationshipEvent,
 }
 
 impl IdentifierDomain {
@@ -104,6 +108,7 @@ impl IdentifierDomain {
             Self::AccountView => "hub.account-view-id.v1",
             Self::Packet => "hub.packet-id.v1",
             Self::Capability => "hub.capability-id.v1",
+            Self::RelationshipEvent => "hub.relationship-event-id.v1",
         }
     }
 }

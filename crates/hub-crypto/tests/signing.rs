@@ -1,20 +1,29 @@
 use hub_core::{
+    bounded::{BoundedBytes, BoundedVec},
     codec::encode_canonical_body,
     governance::{
         DeviceRevokedPayloadV1, GovernanceActionPayloadV1, GovernanceOpIdBodyV1, GovernanceRefsV1,
         RootGovernanceUnsignedV1, derive_governance_op_id,
     },
-    ids::{AccountId, DeliveryId, DeviceId, IrohEndpointId, MailboxInboxId, PacketId},
+    ids::{
+        AccountId, DeliveryId, DeviceId, FriendRequestId, IrohEndpointId, MailboxInboxId,
+        ManifestId, PacketId,
+    },
     manifest::{
         ActiveDeviceEntryV1, ActiveDevicesV1, DeviceManifestV1, DirectAddressesV1,
         ManifestIdBodyV1, RelayUrlsV1, TransportBindingUnsignedV1, derive_manifest_id,
     },
     receipt::ReceiptUnsignedV1,
-    wire::{GovernanceActionKindV1, ReceiptStatusV1, WireVersionV1},
+    relationship::{
+        RelationshipContactRequestedV1, RelationshipEventIdBodyV1, RelationshipEventUnsignedV1,
+        derive_relationship_event_id,
+    },
+    wire::{GovernanceActionKindV1, ReceiptStatusV1, RelationshipEventKindV1, WireVersionV1},
 };
 use hub_crypto::{
     AccountMnemonic, CryptoError, DeviceKeyBundle, EntropyError, EntropySource,
-    verify_receipt_for_manifest, verify_root_governance, verify_transport_binding,
+    verify_receipt_for_manifest, verify_relationship_event_signature, verify_root_governance,
+    verify_transport_binding,
 };
 
 struct PatternEntropy(u8);
@@ -25,6 +34,52 @@ impl EntropySource for PatternEntropy {
         destination.fill(self.0);
         Ok(())
     }
+}
+
+#[test]
+fn relationship_event_signature_is_device_and_domain_bound() {
+    let mut entropy = PatternEntropy(70);
+    let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
+    let account_id = AccountId::from_bytes([1; 32]);
+    let peer_account = AccountId::from_bytes([2; 32]);
+    let selected = RelationshipContactRequestedV1 {
+        version: WireVersionV1::new(),
+        request_id: FriendRequestId::from_bytes([3; 16]),
+        peer_account,
+    };
+    let id_body = RelationshipEventIdBodyV1 {
+        version: WireVersionV1::new(),
+        account_id,
+        peer_account,
+        author_device_id: device.device_id(),
+        author_device_generation: device.generation(),
+        author_manifest_id: ManifestId::from_bytes([4; 32]),
+        lane_seq: 1,
+        previous_event_id: None,
+        causal_parents: BoundedVec::new(Vec::new()).unwrap(),
+        created_at_ms: 5,
+        event_kind: RelationshipEventKindV1::CONTACT_REQUESTED,
+        event_body: BoundedBytes::new(encode_canonical_body(&selected).unwrap()).unwrap(),
+    };
+    let event_id = derive_relationship_event_id(&id_body).unwrap();
+    let event = device
+        .sign_relationship_event(RelationshipEventUnsignedV1 {
+            version: WireVersionV1::new(),
+            event_id,
+            id_body,
+        })
+        .unwrap();
+
+    verify_relationship_event_signature(device.signing_key().public_key(), &event).unwrap();
+    let mut tampered = event;
+    let mut signature = tampered.device_signature.into_bytes();
+    signature[0] ^= 1;
+    tampered.device_signature = hub_core::wire::Ed25519SignatureV1::from_bytes(signature);
+    assert_eq!(
+        verify_relationship_event_signature(device.signing_key().public_key(), &tampered)
+            .unwrap_err(),
+        CryptoError::InvalidSignature
+    );
 }
 
 #[test]

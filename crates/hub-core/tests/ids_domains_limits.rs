@@ -2,7 +2,7 @@ use hub_core::domains::{
     AadDomain, IdentifierDomain, SignatureDomain, TranscriptError, aad_transcript,
     signature_preimage,
 };
-use hub_core::ids::{AccountId, DeliveryId, DeviceId, PairingSessionId};
+use hub_core::ids::{AccountId, DeliveryId, DeviceId, PairingSessionId, RelationshipEventId};
 use hub_core::limits;
 use hub_core::message::MessageType;
 
@@ -18,6 +18,7 @@ fn fixed_ids_preserve_exact_bytes_and_postcard_shape() {
     assert_eq!(DeviceId::BYTE_LEN, 32);
     assert_eq!(DeliveryId::BYTE_LEN, 16);
     assert_eq!(PairingSessionId::BYTE_LEN, 16);
+    assert_eq!(RelationshipEventId::BYTE_LEN, 32);
 
     let delivery = DeliveryId::from_bytes([0xa5; 16]);
     assert_eq!(
@@ -129,6 +130,11 @@ fn signature_domain_registry_is_exact() {
             b"hub.device-sync.v1".as_slice(),
             MessageType::DeviceSync,
         ),
+        (
+            SignatureDomain::RelationshipEvent,
+            b"hub.relationship-event-signature.v1".as_slice(),
+            MessageType::DeviceOperation,
+        ),
     ];
 
     for (domain, expected_bytes, expected_type) in registry {
@@ -140,6 +146,14 @@ fn signature_domain_registry_is_exact() {
         AadDomain::HpkeKeySlot.as_bytes(),
         b"hub.hpke-key-slot-aad.v1"
     );
+}
+
+#[test]
+fn relationship_signature_domain_cannot_replay_as_device_operation() {
+    let body = b"same-canonical-body";
+    let relationship = signature_preimage(SignatureDomain::RelationshipEvent, body).unwrap();
+    let source = signature_preimage(SignatureDomain::DeviceOperation, body).unwrap();
+    assert_ne!(relationship, source);
 }
 
 #[test]
@@ -170,6 +184,10 @@ fn identifier_domain_registry_is_exact() {
         (IdentifierDomain::AccountView, "hub.account-view-id.v1"),
         (IdentifierDomain::Packet, "hub.packet-id.v1"),
         (IdentifierDomain::Capability, "hub.capability-id.v1"),
+        (
+            IdentifierDomain::RelationshipEvent,
+            "hub.relationship-event-id.v1",
+        ),
     ];
 
     for (domain, expected) in registry {
@@ -203,6 +221,11 @@ fn key_v1_limits_and_type_profiles_are_exact() {
     assert_eq!(limits::FRIEND_CODE_BINARY_BYTES, 19);
     assert_eq!(limits::FRIEND_CODE_ZBASE32_CHARS, 31);
     assert_eq!(limits::FRIEND_CODE_VISIBLE_CHARS, 43);
+    assert_eq!(limits::RELATIONSHIP_EVENT_BODY_BYTES, 512);
+    assert_eq!(limits::SIGNED_RELATIONSHIP_EVENT_BYTES, 2_048);
+    assert_eq!(limits::RELATIONSHIP_CAUSAL_PARENTS, 32);
+    assert_eq!(limits::RELATIONSHIP_LANE_EVENTS, 64);
+    assert_eq!(limits::RELATIONSHIP_LANE_PROOF_BYTES, 98_304);
 
     assert_eq!(limits::max_body_bytes(MessageType::FriendRequest), 524_288);
     assert_eq!(limits::max_body_bytes(MessageType::DeviceManifest), 262_144);
