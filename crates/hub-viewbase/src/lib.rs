@@ -9,6 +9,7 @@ pub mod governance;
 pub mod manifest_catalog;
 pub mod profile;
 pub mod reducer;
+pub mod relationship_direction;
 pub mod relationship_lane;
 pub mod source;
 
@@ -50,6 +51,11 @@ pub use profile::{
 pub use reducer::{
     AccountReduceError, AccountReducerInput, AccountReduction, MAX_ACCOUNT_SOURCE_OPERATIONS,
     reduce_account,
+};
+pub use relationship_direction::{
+    AcceptedRelationshipEventV2, RelationshipDirectionInput, RelationshipDirectionQuarantine,
+    RelationshipDirectionReduceError, RelationshipDirectionReduction,
+    reduce_relationship_direction,
 };
 pub use relationship_lane::{
     BufferedRelationshipEvent, EffectiveRelationshipFreeze, RejectedRelationshipEvent,
