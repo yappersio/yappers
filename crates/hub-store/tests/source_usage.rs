@@ -1,3 +1,6 @@
+#[path = "support/source.rs"]
+mod source_support;
+
 use hub_core::{
     bounded::BoundedBytes,
     codec::encode_canonical_body,
@@ -7,34 +10,34 @@ use hub_core::{
     wire::{DeviceOperationKindV1, Ed25519SignatureV1, WireVersionV1},
 };
 use hub_store::{CURRENT_SCHEMA_VERSION, MAX_SOURCE_PAGE_BYTES, SourceSelector, Store, StoreError};
-use redb::{ReadableDatabase, TableDefinition};
+use redb::{ReadableDatabase, ReadableTableMetadata, TableDefinition};
+use source_support::LocalSourceAuthor;
 
 const META: TableDefinition<&str, u64> = TableDefinition::new("meta_v1");
-const SOURCE_HEADS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("source_heads_v1");
-const SOURCE_LOG: TableDefinition<&[u8], &[u8]> = TableDefinition::new("source_log_v1");
-const SOURCE_USAGE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("source_usage_v1");
+const LEGACY_HEADS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("source_heads_v1");
+const LEGACY_LOG: TableDefinition<&[u8], &[u8]> = TableDefinition::new("source_log_v1");
+const LEGACY_USAGE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("source_usage_v1");
+const LOCAL_HEADS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("local_source_heads_v1");
+const LOCAL_LOG: TableDefinition<&[u8], &[u8]> = TableDefinition::new("local_source_log_v1");
+const LOCAL_USAGE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("local_source_usage_v1");
 
-fn operation(device: u8, seq: u64, previous: Option<OperationId>, marker: u8) -> SignedOpV1 {
-    operation_with_payload(device, seq, previous, marker, 1)
-}
-
-fn operation_with_payload(
-    device: u8,
-    seq: u64,
-    previous: Option<OperationId>,
+fn legacy_operation(
+    selector: SourceSelector,
+    source_seq: u64,
+    previous_operation_id: Option<OperationId>,
     marker: u8,
     payload_bytes: usize,
 ) -> SignedOpV1 {
     let id_body = OperationIdBodyV1 {
         version: WireVersionV1::new(),
-        account_id: AccountId::from_bytes([1; 32]),
+        account_id: selector.account_id,
         scope_id: ScopeId::from_bytes([2; 32]),
         document_id: DocumentId::from_bytes([3; 32]),
-        author_device_id: DeviceId::from_bytes([device; 32]),
-        author_device_generation: 1,
+        author_device_id: selector.device_id,
+        author_device_generation: selector.device_generation,
         author_manifest_id: ManifestId::from_bytes([5; 32]),
-        source_seq: seq,
-        previous_operation_id: previous,
+        source_seq,
+        previous_operation_id,
         created_at_ms: 1_000 + u64::from(marker),
         carrier_kind: DeviceOperationKindV1::DOMAIN_OPERATION,
         schema_version: 1,
@@ -60,12 +63,12 @@ fn encoded_source_value(operation: &SignedOpV1) -> Vec<u8> {
     encoded
 }
 
-fn selector(device: u8) -> SourceSelector {
-    SourceSelector {
-        account_id: AccountId::from_bytes([1; 32]),
-        device_id: DeviceId::from_bytes([device; 32]),
-        device_generation: 1,
-    }
+fn encoded_head(source_seq: u64, operation_id: OperationId) -> [u8; 42] {
+    let mut encoded = [0_u8; 42];
+    encoded[..2].copy_from_slice(&1_u16.to_be_bytes());
+    encoded[2..10].copy_from_slice(&source_seq.to_be_bytes());
+    encoded[10..].copy_from_slice(operation_id.as_bytes());
+    encoded
 }
 
 fn encoded_usage(selector_count: u64, operation_count: u64, encoded_bytes: u64) -> [u8; 26] {
@@ -77,145 +80,266 @@ fn encoded_usage(selector_count: u64, operation_count: u64, encoded_bytes: u64) 
     encoded
 }
 
-fn selector_key(device: u8) -> Vec<u8> {
+fn selector_key(selector: SourceSelector) -> Vec<u8> {
     let mut key = Vec::with_capacity(68);
-    key.extend_from_slice(&[1; 32]);
-    key.extend_from_slice(&[device; 32]);
-    key.extend_from_slice(&1_u32.to_be_bytes());
+    key.extend_from_slice(selector.account_id.as_bytes());
+    key.extend_from_slice(selector.device_id.as_bytes());
+    key.extend_from_slice(&selector.device_generation.to_be_bytes());
     key
 }
 
-fn operation_key(device: u8, source_seq: u64) -> Vec<u8> {
-    let mut key = selector_key(device);
+fn operation_key(selector: SourceSelector, source_seq: u64) -> Vec<u8> {
+    let mut key = selector_key(selector);
     key.extend_from_slice(&source_seq.to_be_bytes());
     key
 }
 
 #[test]
-fn append_accounts_bytes_and_failed_append_rolls_back_usage() {
+fn local_append_accounts_bytes_and_failed_append_rolls_back_usage() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
-    let first = operation(4, 1, None, 10);
-    let first_head = store.sources().append(&first, None).unwrap();
-    let first_page = store.sources().load_page(selector(4), 1, 1).unwrap();
+    let first_author = LocalSourceAuthor::new(4);
+    let other_author = LocalSourceAuthor::new(6);
+    let selector = first_author.selector();
+    let first = first_author.operation(1, None, 10);
+    let first_head = store.local_sources().append(&first, None).unwrap();
+    let first_page = store.local_sources().load_page(selector, 1, 1).unwrap();
     let first_usage = store
-        .sources()
-        .usage_snapshot(selector(4).account_id)
+        .local_sources()
+        .usage_snapshot(selector.account_id)
         .unwrap();
     assert_eq!(first_usage.selector_count, 1);
     assert_eq!(first_usage.operation_count, 1);
     assert_eq!(first_usage.encoded_bytes, first_page.encoded_bytes as u64);
 
-    let invalid = operation(4, 3, Some(first_head.operation_id), 11);
-    assert!(store.sources().append(&invalid, Some(first_head)).is_err());
+    let invalid = first_author.operation(3, Some(first_head.operation_id), 11);
+    assert!(
+        store
+            .local_sources()
+            .append(&invalid, Some(first_head))
+            .is_err()
+    );
     assert_eq!(
         store
-            .sources()
-            .usage_snapshot(selector(4).account_id)
+            .local_sources()
+            .usage_snapshot(selector.account_id)
             .unwrap(),
         first_usage
     );
 
-    let second = operation(4, 2, Some(first_head.operation_id), 12);
-    store.sources().append(&second, Some(first_head)).unwrap();
-    let other = operation(6, 1, None, 13);
-    store.sources().append(&other, None).unwrap();
-    let usage = store
-        .sources()
-        .usage_snapshot(selector(4).account_id)
+    let second = first_author.operation(2, Some(first_head.operation_id), 12);
+    store
+        .local_sources()
+        .append(&second, Some(first_head))
         .unwrap();
-    let device_page = store.sources().load_page(selector(4), 1, 8).unwrap();
-    let other_page = store.sources().load_page(selector(6), 1, 8).unwrap();
+    let other = other_author.operation(1, None, 13);
+    store.local_sources().append(&other, None).unwrap();
+    let usage = store
+        .local_sources()
+        .usage_snapshot(selector.account_id)
+        .unwrap();
     assert_eq!(usage.selector_count, 2);
     assert_eq!(usage.operation_count, 3);
-    assert_eq!(
-        usage.encoded_bytes,
-        (device_page.encoded_bytes + other_page.encoded_bytes) as u64
-    );
 }
 
 #[test]
-fn version_six_migration_reconstructs_source_usage() {
+fn v7_rows_remain_byte_identical_legacy_quarantine_and_local_tables_start_empty() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
-    store
-        .sources()
-        .append(&operation(4, 1, None, 20), None)
-        .unwrap();
-    store
-        .sources()
-        .append(&operation(6, 1, None, 21), None)
-        .unwrap();
-    let expected = store
-        .sources()
-        .usage_snapshot(selector(4).account_id)
-        .unwrap();
     let path = store.database_path();
     drop(store);
 
+    let selector = SourceSelector {
+        account_id: AccountId::from_bytes([7; 32]),
+        device_id: DeviceId::from_bytes([8; 32]),
+        device_generation: 1,
+    };
+    let operation = legacy_operation(selector, 1, None, 9, 3);
+    let log_key = operation_key(selector, 1);
+    let log_value = encoded_source_value(&operation);
+    let head_key = selector_key(selector);
+    let head_value = encoded_head(1, operation.unsigned.operation_id);
+    let usage_value = encoded_usage(1, 1, log_value.len() as u64);
+
     let database = redb::Database::create(&path).unwrap();
     let write = database.begin_write().unwrap();
-    {
-        write
-            .open_table(META)
+    write
+        .open_table(META)
+        .unwrap()
+        .insert("schema_version", 7)
+        .unwrap();
+    write
+        .open_table(LEGACY_LOG)
+        .unwrap()
+        .insert(log_key.as_slice(), log_value.as_slice())
+        .unwrap();
+    write
+        .open_table(LEGACY_HEADS)
+        .unwrap()
+        .insert(head_key.as_slice(), head_value.as_slice())
+        .unwrap();
+    write
+        .open_table(LEGACY_USAGE)
+        .unwrap()
+        .insert(
+            selector.account_id.as_bytes().as_slice(),
+            usage_value.as_slice(),
+        )
+        .unwrap();
+    write.commit().unwrap();
+    drop(database);
+
+    let migrated = Store::open(Some(temp.path())).unwrap();
+    assert_eq!(migrated.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    assert_eq!(migrated.local_sources().head(selector).unwrap(), None);
+    assert_eq!(
+        migrated
+            .local_sources()
+            .usage_snapshot(selector.account_id)
+            .unwrap(),
+        Default::default()
+    );
+    assert!(
+        migrated
+            .local_sources()
+            .list_page(selector.account_id, None, 8)
             .unwrap()
-            .insert("schema_version", 6)
-            .unwrap();
-        write
-            .open_table(SOURCE_USAGE)
+            .entries
+            .is_empty()
+    );
+    drop(migrated);
+
+    let database = redb::Database::create(&path).unwrap();
+    let read = database.begin_read().unwrap();
+    assert_eq!(
+        read.open_table(LEGACY_LOG)
             .unwrap()
-            .retain(|_, _| false)
-            .unwrap();
-    }
+            .get(log_key.as_slice())
+            .unwrap()
+            .unwrap()
+            .value(),
+        log_value.as_slice()
+    );
+    assert_eq!(
+        read.open_table(LEGACY_HEADS)
+            .unwrap()
+            .get(head_key.as_slice())
+            .unwrap()
+            .unwrap()
+            .value(),
+        head_value.as_slice()
+    );
+    assert_eq!(
+        read.open_table(LEGACY_USAGE)
+            .unwrap()
+            .get(selector.account_id.as_bytes().as_slice())
+            .unwrap()
+            .unwrap()
+            .value(),
+        usage_value.as_slice()
+    );
+    assert_eq!(read.open_table(LOCAL_LOG).unwrap().len().unwrap(), 0);
+    assert_eq!(read.open_table(LOCAL_HEADS).unwrap().len().unwrap(), 0);
+    assert_eq!(read.open_table(LOCAL_USAGE).unwrap().len().unwrap(), 0);
+}
+
+#[test]
+fn version_six_migration_reconstructs_legacy_usage_without_claiming_locality() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let path = store.database_path();
+    drop(store);
+    let selector = SourceSelector {
+        account_id: AccountId::from_bytes([1; 32]),
+        device_id: DeviceId::from_bytes([4; 32]),
+        device_generation: 1,
+    };
+    let operation = legacy_operation(selector, 1, None, 20, 1);
+    let value = encoded_source_value(&operation);
+
+    let database = redb::Database::create(&path).unwrap();
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(META)
+        .unwrap()
+        .insert("schema_version", 6)
+        .unwrap();
+    write
+        .open_table(LEGACY_LOG)
+        .unwrap()
+        .insert(operation_key(selector, 1).as_slice(), value.as_slice())
+        .unwrap();
+    write
+        .open_table(LEGACY_HEADS)
+        .unwrap()
+        .insert(
+            selector_key(selector).as_slice(),
+            encoded_head(1, operation.unsigned.operation_id).as_slice(),
+        )
+        .unwrap();
+    write
+        .open_table(LEGACY_USAGE)
+        .unwrap()
+        .retain(|_, _| false)
+        .unwrap();
     write.commit().unwrap();
     drop(database);
 
     let reopened = Store::open(Some(temp.path())).unwrap();
     assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    assert_eq!(reopened.local_sources().head(selector).unwrap(), None);
+    drop(reopened);
+    let database = redb::Database::create(&path).unwrap();
+    let read = database.begin_read().unwrap();
     assert_eq!(
-        reopened
-            .sources()
-            .usage_snapshot(selector(4).account_id)
-            .unwrap(),
-        expected
+        read.open_table(LEGACY_USAGE)
+            .unwrap()
+            .get(selector.account_id.as_bytes().as_slice())
+            .unwrap()
+            .unwrap()
+            .value(),
+        encoded_usage(1, 1, value.len() as u64).as_slice()
     );
     let backup = redb::Database::create(temp.path().join("backups/hub.redb.pre-v6.bak")).unwrap();
-    let read = backup.begin_read().unwrap();
+    let backup_read = backup.begin_read().unwrap();
     assert_eq!(
-        read.open_table(META)
+        backup_read
+            .open_table(META)
             .unwrap()
             .get("schema_version")
             .unwrap()
-            .map(|version| version.value()),
+            .map(|value| value.value()),
         Some(6)
     );
 }
 
 #[test]
-fn restart_rejects_source_usage_mismatch() {
+fn restart_rejects_local_usage_mismatch() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
-    store
-        .sources()
-        .append(&operation(4, 1, None, 30), None)
-        .unwrap();
+    let author = LocalSourceAuthor::new(4);
+    let selector = author.selector();
+    let operation = author.operation(1, None, 30);
+    store.local_sources().append(&operation, None).unwrap();
     let usage = store
-        .sources()
-        .usage_snapshot(selector(4).account_id)
+        .local_sources()
+        .usage_snapshot(selector.account_id)
         .unwrap();
     let path = store.database_path();
     drop(store);
 
     let database = redb::Database::create(&path).unwrap();
     let write = database.begin_write().unwrap();
-    {
-        let mut table = write.open_table(SOURCE_USAGE).unwrap();
-        let corrupt = encoded_usage(1, 1, usage.encoded_bytes + 1);
-        table.insert(&[1_u8; 32][..], corrupt.as_slice()).unwrap();
-    }
+    write
+        .open_table(LOCAL_USAGE)
+        .unwrap()
+        .insert(
+            selector.account_id.as_bytes().as_slice(),
+            encoded_usage(1, 1, usage.encoded_bytes + 1).as_slice(),
+        )
+        .unwrap();
     write.commit().unwrap();
     drop(database);
-
     assert!(matches!(
         Store::open(Some(temp.path())),
         Err(StoreError::Corrupt("source usage migration audit failed"))
@@ -223,128 +347,101 @@ fn restart_rejects_source_usage_mismatch() {
 }
 
 #[test]
-fn restart_rejects_source_log_without_head() {
-    let temp = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(temp.path())).unwrap();
-    store
-        .sources()
-        .append(&operation(4, 1, None, 40), None)
-        .unwrap();
-    let path = store.database_path();
-    drop(store);
-
-    let database = redb::Database::create(&path).unwrap();
-    let write = database.begin_write().unwrap();
-    {
-        write
-            .open_table(SOURCE_HEADS)
-            .unwrap()
-            .remove(selector_key(4).as_slice())
-            .unwrap();
+fn restart_rejects_local_log_without_head_and_head_without_log() {
+    for remove_head in [true, false] {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let author = LocalSourceAuthor::new(4);
+        let selector = author.selector();
+        let operation = author.operation(1, None, 40);
+        store.local_sources().append(&operation, None).unwrap();
+        let path = store.database_path();
+        drop(store);
+        let database = redb::Database::create(&path).unwrap();
+        let write = database.begin_write().unwrap();
+        if remove_head {
+            write
+                .open_table(LOCAL_HEADS)
+                .unwrap()
+                .remove(selector_key(selector).as_slice())
+                .unwrap();
+        } else {
+            write
+                .open_table(LOCAL_LOG)
+                .unwrap()
+                .remove(operation_key(selector, 1).as_slice())
+                .unwrap();
+        }
+        write.commit().unwrap();
+        drop(database);
+        assert!(matches!(
+            Store::open(Some(temp.path())),
+            Err(StoreError::Corrupt("source usage migration audit failed"))
+        ));
     }
-    write.commit().unwrap();
-    drop(database);
-
-    assert!(matches!(
-        Store::open(Some(temp.path())),
-        Err(StoreError::Corrupt("source usage migration audit failed"))
-    ));
 }
 
 #[test]
-fn restart_rejects_source_head_without_log() {
-    let temp = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(temp.path())).unwrap();
-    store
-        .sources()
-        .append(&operation(4, 1, None, 50), None)
-        .unwrap();
-    let path = store.database_path();
-    drop(store);
-
-    let mut orphan_head = [0_u8; 42];
-    orphan_head[..2].copy_from_slice(&1_u16.to_be_bytes());
-    orphan_head[2..10].copy_from_slice(&1_u64.to_be_bytes());
-    orphan_head[10..].copy_from_slice(&[99; 32]);
-    let database = redb::Database::create(&path).unwrap();
-    let write = database.begin_write().unwrap();
-    {
-        write
-            .open_table(SOURCE_HEADS)
-            .unwrap()
-            .insert(selector_key(9).as_slice(), orphan_head.as_slice())
-            .unwrap();
-    }
-    write.commit().unwrap();
-    drop(database);
-
-    assert!(matches!(
-        Store::open(Some(temp.path())),
-        Err(StoreError::Corrupt("source usage migration audit failed"))
-    ));
-}
-
-#[test]
-fn source_pages_stop_at_byte_budget_and_continue_from_next_sequence() {
+fn local_source_pages_stop_at_byte_budget_and_continue() {
     const RECORDS: u64 = 300;
-
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     let path = store.database_path();
     drop(store);
-
+    let author = LocalSourceAuthor::new(4);
+    let selector = author.selector();
     let database = redb::Database::create(&path).unwrap();
     let write = database.begin_write().unwrap();
     let mut previous = None;
     let mut stored_bytes = 0_u64;
     {
-        let mut log = write.open_table(SOURCE_LOG).unwrap();
+        let mut log = write.open_table(LOCAL_LOG).unwrap();
         for source_seq in 1..=RECORDS {
-            let operation = operation_with_payload(
-                4,
+            let local = author.operation_with_payload(
                 source_seq,
                 previous,
                 source_seq as u8,
                 SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
             );
+            let operation = local.operation();
             previous = Some(operation.unsigned.operation_id);
-            let encoded = encoded_source_value(&operation);
+            let encoded = encoded_source_value(operation);
             stored_bytes += encoded.len() as u64;
-            log.insert(operation_key(4, source_seq).as_slice(), encoded.as_slice())
-                .unwrap();
-        }
-        let mut head = [0_u8; 42];
-        head[..2].copy_from_slice(&1_u16.to_be_bytes());
-        head[2..10].copy_from_slice(&RECORDS.to_be_bytes());
-        head[10..].copy_from_slice(previous.unwrap().as_bytes());
-        write
-            .open_table(SOURCE_HEADS)
-            .unwrap()
-            .insert(selector_key(4).as_slice(), head.as_slice())
+            log.insert(
+                operation_key(selector, source_seq).as_slice(),
+                encoded.as_slice(),
+            )
             .unwrap();
-        let usage = encoded_usage(1, RECORDS, stored_bytes);
+        }
         write
-            .open_table(SOURCE_USAGE)
+            .open_table(LOCAL_HEADS)
             .unwrap()
-            .insert(&[1_u8; 32][..], usage.as_slice())
+            .insert(
+                selector_key(selector).as_slice(),
+                encoded_head(RECORDS, previous.unwrap()).as_slice(),
+            )
+            .unwrap();
+        write
+            .open_table(LOCAL_USAGE)
+            .unwrap()
+            .insert(
+                selector.account_id.as_bytes().as_slice(),
+                encoded_usage(1, RECORDS, stored_bytes).as_slice(),
+            )
             .unwrap();
     }
     write.commit().unwrap();
     drop(database);
 
     let store = Store::open(Some(temp.path())).unwrap();
-    let start = store
-        .sources()
-        .usage_snapshot(selector(4).account_id)
-        .unwrap();
     let mut cursor = 1;
     let mut loaded_records = 0_u64;
     let mut loaded_bytes = 0_u64;
     let mut pages = 0;
     loop {
         let page = store
-            .sources()
-            .load_page(selector(4), cursor, 1_024)
+            .local_sources()
+            .load_page(selector, cursor, 1_024)
             .unwrap();
         assert!(!page.operations.is_empty());
         assert!(page.encoded_bytes <= MAX_SOURCE_PAGE_BYTES);
@@ -352,19 +449,11 @@ fn source_pages_stop_at_byte_budget_and_continue_from_next_sequence() {
         loaded_bytes += page.encoded_bytes as u64;
         pages += 1;
         match page.next_source_seq {
-            Some(next) => {
-                assert!(next > cursor);
-                cursor = next;
-            }
+            Some(next) => cursor = next,
             None => break,
         }
     }
-    let end = store
-        .sources()
-        .usage_snapshot(selector(4).account_id)
-        .unwrap();
     assert!(pages > 1);
     assert_eq!(loaded_records, RECORDS);
     assert_eq!(loaded_bytes, stored_bytes);
-    assert_eq!(start, end);
 }

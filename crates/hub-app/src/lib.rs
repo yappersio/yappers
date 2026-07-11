@@ -10,6 +10,7 @@ use hub_store::{ManifestPutOutcome, ManifestStoreError, Store, StoreResult};
 pub use rebuild::{
     AccountRebuildError, DeferredPersistedSource, DeferredPersistedSourceReason,
     PersistedAccountRebuild, RejectedPersistedManifest, rebuild_account_from_store,
+    rebuild_account_from_store_with_evidence,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

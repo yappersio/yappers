@@ -12,7 +12,9 @@ use hub_core::{
     manifest::{DirectAddressesV1, RelayUrlsV1, TransportBindingUnsignedV1},
     wire::{AccountOperationKindV1, DeviceOperationKindV1, DocumentKindV1, WireVersionV1},
 };
-use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
+use hub_crypto::{
+    AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, LocallyAuthoredSourceOperation,
+};
 use hub_viewbase::{ManifestCatalog, ValidatedManifest, validate_complete_governance};
 
 use super::*;
@@ -48,7 +50,7 @@ fn source_head_mutation_after_catalog_load_fails_closed() {
         if checkpoint == RebuildCheckpoint::SourceCatalogPinned {
             fixture
                 .store
-                .sources()
+                .local_sources()
                 .append(&fixture.next_source, Some(fixture.source_head))
                 .expect("append concurrent source operation");
         }
@@ -69,7 +71,7 @@ fn source_usage_mutation_after_chain_load_fails_closed() {
         if checkpoint == RebuildCheckpoint::SourceChainsComplete {
             fixture
                 .store
-                .sources()
+                .local_sources()
                 .append(&fixture.next_source, Some(fixture.source_head))
                 .expect("append concurrent source operation");
         }
@@ -112,7 +114,7 @@ struct RebuildFixture {
     governance_head: hub_core::ids::GovernanceOpId,
     next_governance: RootGovernanceEnvelopeV1,
     source_head: SourceHead,
-    next_source: SignedOpV1,
+    next_source: LocallyAuthoredSourceOperation,
     extra_manifest: ValidatedManifest,
 }
 
@@ -126,6 +128,7 @@ impl RebuildFixture {
             self.account_id,
             std::slice::from_ref(&self.document),
             &ExternalContactEvidenceCatalog::empty(),
+            &[],
             checkpoint,
         )
     }
@@ -231,9 +234,12 @@ fn fixture() -> RebuildFixture {
         None,
         "profile-1",
     );
+    let first_local = device_a
+        .prove_locally_authored(&first_source)
+        .expect("prove first local source operation");
     let source_head = store
-        .sources()
-        .append(&first_source, None)
+        .local_sources()
+        .append(&first_local, None)
         .expect("persist first source operation");
     let next_source = profile_operation(
         account_id,
@@ -244,6 +250,9 @@ fn fixture() -> RebuildFixture {
         Some(first_source.unsigned.operation_id),
         "profile-2",
     );
+    let next_source = device_a
+        .prove_locally_authored(&next_source)
+        .expect("prove next local source operation");
 
     RebuildFixture {
         _temp: temp,

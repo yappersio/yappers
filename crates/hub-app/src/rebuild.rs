@@ -1,4 +1,5 @@
 use hub_core::{
+    codec::encode_canonical_body,
     governance::{DocumentIdBodyV1, RootGovernanceEnvelopeV1, SignedOpV1},
     ids::{AccountId, ManifestId},
 };
@@ -51,11 +52,33 @@ pub fn rebuild_account_from_store(
     document_descriptors: &[DocumentIdBodyV1],
     external_contacts: &ExternalContactEvidenceCatalog,
 ) -> Result<PersistedAccountRebuild, AccountRebuildError> {
+    rebuild_account_from_store_with_evidence(
+        store,
+        account_id,
+        document_descriptors,
+        external_contacts,
+        &[],
+    )
+}
+
+/// Rebuilds from proof-gated local journals plus untrusted replicated evidence.
+///
+/// Replicated operations never enter the local journal. They are grouped and
+/// passed through the same manifest, signature, source-chain, and freeze
+/// validation as local operations.
+pub fn rebuild_account_from_store_with_evidence(
+    store: &Store,
+    account_id: AccountId,
+    document_descriptors: &[DocumentIdBodyV1],
+    external_contacts: &ExternalContactEvidenceCatalog,
+    replicated_operations: &[SignedOpV1],
+) -> Result<PersistedAccountRebuild, AccountRebuildError> {
     rebuild_account_from_store_with_checkpoint(
         store,
         account_id,
         document_descriptors,
         external_contacts,
+        replicated_operations,
         |_| {},
     )
 }
@@ -73,9 +96,10 @@ fn rebuild_account_from_store_with_checkpoint(
     account_id: AccountId,
     document_descriptors: &[DocumentIdBodyV1],
     external_contacts: &ExternalContactEvidenceCatalog,
+    replicated_operations: &[SignedOpV1],
     mut checkpoint: impl FnMut(RebuildCheckpoint),
 ) -> Result<PersistedAccountRebuild, AccountRebuildError> {
-    let source_usage_before = store.sources().usage_snapshot(account_id)?;
+    let source_usage_before = store.local_sources().usage_snapshot(account_id)?;
     let manifest_usage_before = store.manifests().trusted_usage(account_id)?;
     let loaded_governance = load_governance(store, account_id)?;
     checkpoint(RebuildCheckpoint::GovernanceSnapshot);
@@ -94,7 +118,7 @@ fn rebuild_account_from_store_with_checkpoint(
 
     let source_entries = load_source_catalog(store, account_id)?;
     checkpoint(RebuildCheckpoint::SourceCatalogPinned);
-    let mut loaded_chains = Vec::with_capacity(source_entries.len());
+    let mut loaded_chains = std::collections::BTreeMap::new();
     let mut deferred_sources = Vec::new();
     let mut loaded_source_operations = 0usize;
     let mut loaded_source_bytes = 0u64;
@@ -121,13 +145,50 @@ fn rebuild_account_from_store_with_checkpoint(
             &mut loaded_source_operations,
             &mut loaded_source_bytes,
         )?;
-        loaded_chains.push((selector, operations));
+        loaded_chains.insert(selector, operations);
     }
     checkpoint(RebuildCheckpoint::SourceChainsComplete);
 
+    for operation in replicated_operations {
+        loaded_source_operations = loaded_source_operations.saturating_add(1);
+        if u64::try_from(loaded_source_operations).unwrap_or(u64::MAX)
+            > MAX_SOURCE_OPERATIONS_PER_ACCOUNT
+        {
+            return Err(AccountRebuildError::SourceOperationLimit {
+                actual: loaded_source_operations,
+                limit: MAX_SOURCE_OPERATIONS_PER_ACCOUNT as usize,
+            });
+        }
+        let encoded = encode_canonical_body(operation).map_err(|_| {
+            AccountRebuildError::SourceReduction(SourceReduceError::InvalidCanonicalInput)
+        })?;
+        loaded_source_bytes = loaded_source_bytes.saturating_add(encoded.len() as u64);
+        if loaded_source_bytes > MAX_SOURCE_BYTES_PER_ACCOUNT {
+            return Err(AccountRebuildError::SourceByteLimit {
+                limit: MAX_SOURCE_BYTES_PER_ACCOUNT,
+            });
+        }
+        let body = &operation.unsigned.id_body;
+        let selector = SourceSelector {
+            account_id,
+            device_id: body.author_device_id,
+            device_generation: body.author_device_generation,
+        };
+        loaded_chains
+            .entry(selector)
+            .or_insert_with(Vec::new)
+            .push(operation.clone());
+    }
+    if loaded_chains.len() > hub_core::limits::TRUSTED_SOURCE_HEADS {
+        return Err(AccountRebuildError::SourceSelectorLimit {
+            actual: loaded_chains.len(),
+            limit: hub_core::limits::TRUSTED_SOURCE_HEADS,
+        });
+    }
+
     let needed_manifest_ids: std::collections::BTreeSet<_> = loaded_chains
-        .iter()
-        .flat_map(|(_, operations)| {
+        .values()
+        .flat_map(|operations| {
             operations
                 .iter()
                 .map(|operation| operation.unsigned.id_body.author_manifest_id)
@@ -184,7 +245,7 @@ fn rebuild_account_from_store_with_checkpoint(
         documents: &documents,
         external_contacts,
     })?;
-    if store.sources().usage_snapshot(account_id)? != source_usage_before {
+    if store.local_sources().usage_snapshot(account_id)? != source_usage_before {
         return Err(AccountRebuildError::ConcurrentMutation(
             "source usage changed during rebuild",
         ));
@@ -291,9 +352,10 @@ fn load_source_catalog(
     let mut entries = Vec::new();
     let mut cursor = None;
     loop {
-        let page = store
-            .sources()
-            .list_page(account_id, cursor, SOURCE_CATALOG_PAGE_RECORDS)?;
+        let page =
+            store
+                .local_sources()
+                .list_page(account_id, cursor, SOURCE_CATALOG_PAGE_RECORDS)?;
         validate_cursor_progress(cursor, page.next_selector, page.entries.is_empty())?;
         entries.extend(page.entries);
         if entries.len() > hub_core::limits::TRUSTED_SOURCE_HEADS {
@@ -320,7 +382,7 @@ fn load_source_chain(
     let mut source_seq = 1;
     loop {
         let page = store
-            .sources()
+            .local_sources()
             .load_page(selector, source_seq, SOURCE_PAGE_RECORDS)?;
         if page.chain_head != Some(expected_head) {
             return Err(AccountRebuildError::ConcurrentMutation(

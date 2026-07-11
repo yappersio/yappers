@@ -1,11 +1,18 @@
 use redb::TableDefinition;
 
 pub(crate) const META: TableDefinition<&str, u64> = TableDefinition::new("meta_v1");
-pub(crate) const SOURCE_LOG: TableDefinition<&[u8], &[u8]> = TableDefinition::new("source_log_v1");
-pub(crate) const SOURCE_HEADS: TableDefinition<&[u8], &[u8]> =
+pub(crate) const LEGACY_SOURCE_LOG: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("source_log_v1");
+pub(crate) const LEGACY_SOURCE_HEADS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("source_heads_v1");
-pub(crate) const SOURCE_USAGE: TableDefinition<&[u8], &[u8]> =
+pub(crate) const LEGACY_SOURCE_USAGE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("source_usage_v1");
+pub(crate) const LOCAL_SOURCE_LOG: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("local_source_log_v1");
+pub(crate) const LOCAL_SOURCE_HEADS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("local_source_heads_v1");
+pub(crate) const LOCAL_SOURCE_USAGE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("local_source_usage_v1");
 pub(crate) const GOVERNANCE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("governance_v1");
 pub(crate) const GOVERNANCE_FRONTIER: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("governance_frontier_v1");

@@ -85,8 +85,8 @@ impl Store {
     }
 
     #[must_use]
-    pub fn sources(&self) -> crate::SourceRepository<'_> {
-        crate::SourceRepository::new(self)
+    pub fn local_sources(&self) -> crate::LocalSourceRepository<'_> {
+        crate::LocalSourceRepository::new(self)
     }
 
     #[must_use]

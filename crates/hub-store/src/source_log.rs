@@ -3,6 +3,7 @@ use hub_core::{
     governance::SignedOpV1,
     ids::{AccountId, DeviceId, OperationId},
 };
+use hub_crypto::LocallyAuthoredSourceOperation;
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 
 use crate::{SourceMigrationQuota, Store, StoreError, schema};
@@ -59,11 +60,12 @@ pub struct SourceCatalogPage {
     pub next_selector: Option<SourceSelector>,
 }
 
-pub struct SourceRepository<'store> {
+/// Durable journal containing only operations proven to be authored by this process's device key.
+pub struct LocalSourceRepository<'store> {
     store: &'store Store,
 }
 
-impl<'store> SourceRepository<'store> {
+impl<'store> LocalSourceRepository<'store> {
     pub(crate) const fn new(store: &'store Store) -> Self {
         Self { store }
     }
@@ -75,7 +77,7 @@ impl<'store> SourceRepository<'store> {
             .begin_read()
             .map_err(StoreError::from)?;
         let table = read
-            .open_table(schema::SOURCE_HEADS)
+            .open_table(schema::LOCAL_SOURCE_HEADS)
             .map_err(StoreError::from)?;
         let key = selector_key(selector);
         let encoded = table
@@ -95,13 +97,13 @@ impl<'store> SourceRepository<'store> {
             .begin_read()
             .map_err(StoreError::from)?;
         let usage = read
-            .open_table(schema::SOURCE_USAGE)
+            .open_table(schema::LOCAL_SOURCE_USAGE)
             .map_err(StoreError::from)?;
         let heads = read
-            .open_table(schema::SOURCE_HEADS)
+            .open_table(schema::LOCAL_SOURCE_HEADS)
             .map_err(StoreError::from)?;
         let log = read
-            .open_table(schema::SOURCE_LOG)
+            .open_table(schema::LOCAL_SOURCE_LOG)
             .map_err(StoreError::from)?;
         let encoded = usage
             .get(account_id.as_bytes().as_slice())
@@ -125,7 +127,7 @@ impl<'store> SourceRepository<'store> {
     fn remove_usage_for_test(&self, account_id: AccountId) {
         let write = self.store.database().begin_write().unwrap();
         write
-            .open_table(schema::SOURCE_USAGE)
+            .open_table(schema::LOCAL_SOURCE_USAGE)
             .unwrap()
             .remove(account_id.as_bytes().as_slice())
             .unwrap();
@@ -151,7 +153,7 @@ impl<'store> SourceRepository<'store> {
             .begin_read()
             .map_err(StoreError::from)?;
         let heads = read
-            .open_table(schema::SOURCE_HEADS)
+            .open_table(schema::LOCAL_SOURCE_HEADS)
             .map_err(StoreError::from)?;
         let range_start = after_selector
             .map_or_else(|| selector_prefix_key(account_id, [0; 32], 0), selector_key);
@@ -189,7 +191,31 @@ impl<'store> SourceRepository<'store> {
         })
     }
 
+    /// Appends one cryptographically proven locally-authored operation.
+    ///
+    /// Raw synchronized or network operations cannot cross this API boundary:
+    ///
+    /// ```compile_fail
+    /// use hub_core::governance::SignedOpV1;
+    /// use hub_store::{LocalSourceRepository, SourceHead};
+    ///
+    /// fn ingest_remote(
+    ///     journal: &LocalSourceRepository<'_>,
+    ///     remote: &SignedOpV1,
+    ///     expected: Option<SourceHead>,
+    /// ) {
+    ///     let _ = journal.append(remote, expected);
+    /// }
+    /// ```
     pub fn append(
+        &self,
+        local_operation: &LocallyAuthoredSourceOperation,
+        expected_head: Option<SourceHead>,
+    ) -> Result<SourceHead, SourceStoreError> {
+        self.append_local_operation(local_operation.operation(), expected_head)
+    }
+
+    fn append_local_operation(
         &self,
         operation: &SignedOpV1,
         expected_head: Option<SourceHead>,
@@ -223,13 +249,13 @@ impl<'store> SourceRepository<'store> {
         write.set_quick_repair(true);
         {
             let mut heads = write
-                .open_table(schema::SOURCE_HEADS)
+                .open_table(schema::LOCAL_SOURCE_HEADS)
                 .map_err(StoreError::from)?;
             let mut log = write
-                .open_table(schema::SOURCE_LOG)
+                .open_table(schema::LOCAL_SOURCE_LOG)
                 .map_err(StoreError::from)?;
             let mut usage_table = write
-                .open_table(schema::SOURCE_USAGE)
+                .open_table(schema::LOCAL_SOURCE_USAGE)
                 .map_err(StoreError::from)?;
             let current_bytes = heads
                 .get(selector_key.as_slice())
@@ -307,10 +333,10 @@ impl<'store> SourceRepository<'store> {
             .begin_read()
             .map_err(StoreError::from)?;
         let heads = read
-            .open_table(schema::SOURCE_HEADS)
+            .open_table(schema::LOCAL_SOURCE_HEADS)
             .map_err(StoreError::from)?;
         let log = read
-            .open_table(schema::SOURCE_LOG)
+            .open_table(schema::LOCAL_SOURCE_LOG)
             .map_err(StoreError::from)?;
         let selector_key = selector_key(selector);
         let head_bytes = heads
@@ -380,10 +406,10 @@ impl<'store> SourceRepository<'store> {
             .begin_read()
             .map_err(StoreError::from)?;
         let heads = read
-            .open_table(schema::SOURCE_HEADS)
+            .open_table(schema::LOCAL_SOURCE_HEADS)
             .map_err(StoreError::from)?;
         let log = read
-            .open_table(schema::SOURCE_LOG)
+            .open_table(schema::LOCAL_SOURCE_LOG)
             .map_err(StoreError::from)?;
         let selector_key = selector_key(selector);
         let head_bytes = heads
@@ -582,18 +608,45 @@ fn migration_quota_value(
     Ok(observed)
 }
 
-pub(crate) fn audit_or_rebuild_usage(
+pub(crate) fn audit_or_rebuild_local_usage(
     write: &redb::WriteTransaction,
     rebuild: bool,
 ) -> Result<(), SourceStoreError> {
+    audit_or_rebuild_usage(
+        write,
+        rebuild,
+        schema::LOCAL_SOURCE_HEADS,
+        schema::LOCAL_SOURCE_LOG,
+        schema::LOCAL_SOURCE_USAGE,
+    )
+}
+
+pub(crate) fn audit_or_rebuild_legacy_usage(
+    write: &redb::WriteTransaction,
+    rebuild: bool,
+) -> Result<(), SourceStoreError> {
+    audit_or_rebuild_usage(
+        write,
+        rebuild,
+        schema::LEGACY_SOURCE_HEADS,
+        schema::LEGACY_SOURCE_LOG,
+        schema::LEGACY_SOURCE_USAGE,
+    )
+}
+
+fn audit_or_rebuild_usage(
+    write: &redb::WriteTransaction,
+    rebuild: bool,
+    heads_definition: redb::TableDefinition<&'static [u8], &'static [u8]>,
+    log_definition: redb::TableDefinition<&'static [u8], &'static [u8]>,
+    usage_definition: redb::TableDefinition<&'static [u8], &'static [u8]>,
+) -> Result<(), SourceStoreError> {
     let heads = write
-        .open_table(schema::SOURCE_HEADS)
+        .open_table(heads_definition)
         .map_err(StoreError::from)?;
-    let log = write
-        .open_table(schema::SOURCE_LOG)
-        .map_err(StoreError::from)?;
+    let log = write.open_table(log_definition).map_err(StoreError::from)?;
     let mut usage_table = write
-        .open_table(schema::SOURCE_USAGE)
+        .open_table(usage_definition)
         .map_err(StoreError::from)?;
     if rebuild {
         usage_table.retain(|_, _| false).map_err(StoreError::from)?;
@@ -1162,29 +1215,34 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(Some(temp.path())).unwrap();
         let first = operation(1, None);
-        let head = store.sources().append(&first, None).unwrap();
+        let head = store
+            .local_sources()
+            .append_local_operation(&first, None)
+            .unwrap();
         store
-            .sources()
+            .local_sources()
             .remove_usage_for_test(first.unsigned.id_body.account_id);
 
         let second = operation(2, Some(head.operation_id));
         assert!(matches!(
-            store.sources().append(&second, Some(head)),
+            store
+                .local_sources()
+                .append_local_operation(&second, Some(head)),
             Err(SourceStoreError::Corrupt(
                 "source usage row is missing for non-empty account"
             ))
         ));
         assert!(matches!(
             store
-                .sources()
-                .append(&operation_for_device(6, 1, None), None),
+                .local_sources()
+                .append_local_operation(&operation_for_device(6, 1, None), None),
             Err(SourceStoreError::Corrupt(
                 "source usage row is missing for non-empty account"
             ))
         ));
         assert!(matches!(
             store
-                .sources()
+                .local_sources()
                 .usage_snapshot(first.unsigned.id_body.account_id),
             Err(SourceStoreError::Corrupt(
                 "source usage row is missing for non-empty account"
@@ -1192,7 +1250,7 @@ mod tests {
         ));
         assert_eq!(
             store
-                .sources()
+                .local_sources()
                 .head(SourceSelector {
                     account_id: first.unsigned.id_body.account_id,
                     device_id: first.unsigned.id_body.author_device_id,

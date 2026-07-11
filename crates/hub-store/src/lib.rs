@@ -42,9 +42,9 @@ pub use outbox::{
     OutboxStoreError, SenderSelector,
 };
 pub use source_log::{
-    MAX_SOURCE_BYTES_PER_ACCOUNT, MAX_SOURCE_OPERATIONS_PER_ACCOUNT, MAX_SOURCE_PAGE_BYTES,
-    MAX_SOURCE_SELECTORS_PER_ACCOUNT, SourceCatalogEntry, SourceCatalogPage, SourceHead,
-    SourcePage, SourceRepository, SourceSelector, SourceStoreError, SourceUsageSnapshot,
+    LocalSourceRepository, MAX_SOURCE_BYTES_PER_ACCOUNT, MAX_SOURCE_OPERATIONS_PER_ACCOUNT,
+    MAX_SOURCE_PAGE_BYTES, MAX_SOURCE_SELECTORS_PER_ACCOUNT, SourceCatalogEntry, SourceCatalogPage,
+    SourceHead, SourcePage, SourceSelector, SourceStoreError, SourceUsageSnapshot,
 };
 pub use vault::{VaultAccessError, VaultKey, VaultRepository, VaultSnapshot};
 

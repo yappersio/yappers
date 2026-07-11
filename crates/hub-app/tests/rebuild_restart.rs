@@ -19,8 +19,9 @@ use hub_core::{
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
 use hub_store::{SourceSelector, Store};
 use hub_viewbase::{
-    AccountReducerInput, DocumentCatalog, ExternalContactEvidenceCatalog, ManifestCatalog,
-    reduce_account, reduce_source_generation, validate_complete_governance,
+    AccountReduceError, AccountReducerInput, DocumentCatalog, ExternalContactEvidenceCatalog,
+    ManifestCatalog, ManifestError, reduce_account, reduce_source_generation,
+    validate_complete_governance,
 };
 
 const MNEMONIC: &str =
@@ -36,9 +37,13 @@ fn restart_without_governance_evidence_fails_closed() {
 
     for _ in 0..2 {
         let store = Store::open(Some(temp.path())).expect("reopen empty store");
+        let error = rebuild_account_from_store(&store, account_id, &[], &external_contacts)
+            .expect_err("empty governance must fail closed");
         assert!(matches!(
-            rebuild_account_from_store(&store, account_id, &[], &external_contacts),
-            Err(AccountRebuildError::Account(_))
+            error,
+            AccountRebuildError::Account(AccountReduceError::Manifest(
+                ManifestError::MissingMailbox
+            ))
         ));
     }
 }
@@ -169,16 +174,22 @@ fn restart_rebuilds_canonical_account_view_from_persisted_dtos() {
 
         let mut expected_head = None;
         for operation in &operations {
+            let local = device_a
+                .prove_locally_authored(operation)
+                .expect("prove locally authored source operation");
             expected_head = Some(
                 store
-                    .sources()
-                    .append(operation, expected_head)
+                    .local_sources()
+                    .append(&local, expected_head)
                     .expect("persist source operation"),
             );
         }
+        let unknown_local = unknown_device
+            .prove_locally_authored(&unknown_operation)
+            .expect("prove unknown local selector operation");
         store
-            .sources()
-            .append(&unknown_operation, None)
+            .local_sources()
+            .append(&unknown_local, None)
             .expect("persist unknown selector");
     }
 

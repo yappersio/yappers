@@ -1,14 +1,14 @@
+#[path = "support/source.rs"]
+mod source_support;
+
 use hub_core::{
-    bounded::BoundedBytes,
     codec::encode_canonical_body,
-    governance::{
-        GovernanceRefsV1, OperationIdBodyV1, SignedOpUnsignedV1, SignedOpV1, derive_operation_id,
-    },
-    ids::{AccountId, DeviceId, DocumentId, ManifestId, OperationId, ScopeId},
-    wire::{DeviceOperationKindV1, Ed25519SignatureV1, WireVersionV1},
+    governance::GovernanceRefsV1,
+    ids::{AccountId, DeviceId},
 };
 use hub_crypto::{AccountMnemonic, RootSigningKey};
-use hub_store::{GovernanceStoreError, SourceSelector, SourceStoreError, Store};
+use hub_store::{GovernanceStoreError, SourceStoreError, Store};
+use source_support::LocalSourceAuthor;
 
 const PHRASE_A: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -20,38 +20,6 @@ fn root(phrase: &str) -> RootSigningKey {
         .expect("mnemonic")
         .derive_root_signing_key()
         .expect("root")
-}
-
-fn source_operation(
-    selector: SourceSelector,
-    sequence: u64,
-    previous: Option<OperationId>,
-    marker: u8,
-) -> SignedOpV1 {
-    let id_body = OperationIdBodyV1 {
-        version: WireVersionV1::new(),
-        account_id: selector.account_id,
-        scope_id: ScopeId::from_bytes([2; 32]),
-        document_id: DocumentId::from_bytes([3; 32]),
-        author_device_id: selector.device_id,
-        author_device_generation: selector.device_generation,
-        author_manifest_id: ManifestId::from_bytes([5; 32]),
-        source_seq: sequence,
-        previous_operation_id: previous,
-        created_at_ms: u64::from(marker),
-        carrier_kind: DeviceOperationKindV1::DOMAIN_OPERATION,
-        schema_version: 1,
-        payload: BoundedBytes::new(vec![marker]).expect("payload"),
-    };
-    SignedOpV1 {
-        version: WireVersionV1::new(),
-        unsigned: SignedOpUnsignedV1 {
-            version: WireVersionV1::new(),
-            operation_id: derive_operation_id(&id_body).expect("operation id"),
-            id_body,
-        },
-        device_signature: Ed25519SignatureV1::from_bytes([marker; 64]),
-    }
 }
 
 #[test]
@@ -150,39 +118,32 @@ fn governance_pages_cover_one_account_in_stable_id_order_after_restart() {
 fn source_catalog_pages_cover_all_account_selectors_after_restart() {
     let temp = tempfile::tempdir().expect("tempdir");
     let account = AccountId::from_bytes([7; 32]);
-    let selectors = [
-        SourceSelector {
-            account_id: account,
-            device_id: DeviceId::from_bytes([2; 32]),
-            device_generation: 1,
-        },
-        SourceSelector {
-            account_id: account,
-            device_id: DeviceId::from_bytes([1; 32]),
-            device_generation: 2,
-        },
+    let authors = [
+        LocalSourceAuthor::with_account(2, account),
+        LocalSourceAuthor::with_account(1, account),
     ];
-    let foreign = SourceSelector {
-        account_id: AccountId::from_bytes([8; 32]),
-        device_id: DeviceId::from_bytes([0; 32]),
-        device_generation: 1,
-    };
+    let foreign_author = LocalSourceAuthor::with_account(9, AccountId::from_bytes([8; 32]));
+    let selectors = [authors[0].selector(), authors[1].selector()];
+    let foreign = foreign_author.selector();
     let store = Store::open(Some(temp.path())).expect("store");
-    for (index, selector) in selectors.into_iter().chain([foreign]).enumerate() {
-        let operation = source_operation(selector, 1, None, (index + 1) as u8);
-        store.sources().append(&operation, None).expect("append");
+    for (index, author) in authors.iter().chain([&foreign_author]).enumerate() {
+        let operation = author.operation(1, None, (index + 1) as u8);
+        store
+            .local_sources()
+            .append(&operation, None)
+            .expect("append");
     }
     drop(store);
 
     let reopened = Store::open(Some(temp.path())).expect("reopen");
     let first = reopened
-        .sources()
+        .local_sources()
         .list_page(account, None, 1)
         .expect("first page");
     assert_eq!(first.entries.len(), 1);
     let cursor = first.next_selector.expect("continuation");
     let second = reopened
-        .sources()
+        .local_sources()
         .list_page(account, Some(cursor), 1)
         .expect("second page");
     assert_eq!(second.entries.len(), 1);
@@ -194,7 +155,9 @@ fn source_catalog_pages_cover_all_account_selectors_after_restart() {
         expected
     );
     assert!(matches!(
-        reopened.sources().list_page(account, Some(foreign), 1),
+        reopened
+            .local_sources()
+            .list_page(account, Some(foreign), 1),
         Err(SourceStoreError::InvalidPageRequest)
     ));
 }
