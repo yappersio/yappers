@@ -6,14 +6,14 @@ use std::{
 };
 
 use hub_net::{
-    EndpointConfig, EndpointMode, HubConnection, HubProtocol, HubProtocolHandler,
-    HubRouterBuildError, HubRouterBuilder,
+    AuthenticatedTransportPeer, EndpointConfig, EndpointMode, HubConnection, HubProtocol,
+    HubProtocolHandler, HubRouterBuildError, HubRouterBuilder,
 };
 use iroh::{SecretKey, protocol::AcceptError};
 use tokio::{sync::oneshot, time::timeout};
 
 struct ObserveRemote {
-    sender: Arc<Mutex<Option<oneshot::Sender<iroh::EndpointId>>>>,
+    sender: Arc<Mutex<Option<oneshot::Sender<hub_core::ids::IrohEndpointId>>>>,
 }
 
 struct BlockUntilShutdown {
@@ -51,7 +51,8 @@ impl fmt::Debug for ObserveRemote {
 impl HubProtocolHandler for ObserveRemote {
     async fn accept(&self, connection: HubConnection) -> Result<(), AcceptError> {
         if let Some(sender) = self.sender.lock().expect("observer lock poisoned").take() {
-            let _ = sender.send(connection.remote_id());
+            let _ =
+                sender.send(AuthenticatedTransportPeer::from_connection(&connection).endpoint_id());
         }
         Ok(())
     }
@@ -109,7 +110,7 @@ async fn local_router_authenticates_remote_and_shuts_down() {
             .await
             .expect("handler timeout")
             .expect("handler exited"),
-        expected_client
+        hub_core::ids::IrohEndpointId::from_bytes(*expected_client.as_bytes())
     );
 
     connection.close(0u8.into(), b"test complete");

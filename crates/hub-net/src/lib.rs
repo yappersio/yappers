@@ -3,6 +3,7 @@
 //! Endpoint construction and ALPN handlers live behind typed Hub protocol
 //! registration. Product authorization and state remain outside this crate.
 
+mod authenticated_peer;
 pub mod endpoint;
 pub mod frame_io;
 pub mod resources;
@@ -15,6 +16,7 @@ use hub_core::{
 
 pub type IrohEndpoint = iroh::Endpoint;
 
+pub use authenticated_peer::AuthenticatedTransportPeer;
 pub use endpoint::{EndpointConfig, EndpointMode};
 pub use frame_io::{
     FrameIoError, OwnedFrame, read_frame, read_v1_frame, write_frame, write_v1_frame,
