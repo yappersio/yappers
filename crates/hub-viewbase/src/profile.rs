@@ -382,8 +382,7 @@ fn profile_relevant_edges(
             None | Some(IndexedOperation::Conflicting) => true,
             Some(IndexedOperation::Unique(parent_operation)) => {
                 explicit_profile_parent
-                    || (parent_operation.operation().unsigned.id_body.account_id == account_id
-                        && matches!(parent_operation.body(), DecodedDomainBody::ProfileSet(_)))
+                    || parent_operation.operation().unsigned.id_body.account_id == account_id
             }
         };
         if relevant {

@@ -160,6 +160,33 @@ fn later_local_profile_evidence_resolves_without_speculative_accept() {
 }
 
 #[test]
+fn local_neutral_causal_chain_preserves_complete_profile_frontier() {
+    let genesis = operation(1, account(), 1, None, &[], 1, &[], "genesis");
+    let first_neutral = other_operation(2, account(), 1, None, &[1]);
+    let second_neutral = other_operation(3, account(), 1, None, &[2]);
+    let incomplete = operation(4, account(), 1, None, &[3], 1, &[], "false genesis");
+    let complete = operation(5, account(), 1, None, &[1, 3], 2, &[1], "updated");
+    let operations = [genesis, first_neutral, second_neutral, incomplete, complete];
+
+    let baseline = reduce_profile(account(), &operations).unwrap();
+    assert_eq!(accepted_ids(&baseline), vec![id(1), id(5)]);
+    assert!(baseline.buffered.is_empty());
+    assert_eq!(
+        baseline.rejected[0].reason,
+        ProfileRejectionReason::IncompleteFrontier {
+            expected: vec![id(1)],
+            actual: vec![],
+        }
+    );
+    assert_eq!(baseline.profile.as_ref().unwrap().operation_id, id(5));
+
+    for order in permutations5() {
+        let input = order.map(|index| operations[index].clone());
+        assert_eq!(reduce_profile(account(), &input).unwrap(), baseline);
+    }
+}
+
+#[test]
 fn incomplete_concurrent_frontier_rejects_merge() {
     let genesis = operation(1, account(), 1, None, &[], 1, &[], "genesis");
     let left = operation(2, account(), 1, None, &[1], 2, &[1], "left");
@@ -447,4 +474,24 @@ fn permutations4() -> [[usize; 4]; 8] {
         [3, 0, 1, 2],
         [3, 2, 1, 0],
     ]
+}
+
+fn permutations5() -> Vec<[usize; 5]> {
+    let mut permutations = Vec::with_capacity(120);
+    for first in 0..5 {
+        for second in 0..5 {
+            for third in 0..5 {
+                for fourth in 0..5 {
+                    for fifth in 0..5 {
+                        let candidate = [first, second, third, fourth, fifth];
+                        let unique: std::collections::BTreeSet<_> = candidate.into_iter().collect();
+                        if unique.len() == candidate.len() {
+                            permutations.push(candidate);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    permutations
 }

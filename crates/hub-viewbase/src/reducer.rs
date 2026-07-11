@@ -38,7 +38,6 @@ pub struct AccountReduction {
     profile: ProfileReduction,
     contacts: ContactProjection,
     activity: ActivityProjection,
-    contact_operation_indices: Vec<usize>,
 }
 
 impl AccountReduction {
@@ -65,18 +64,6 @@ impl AccountReduction {
     #[must_use]
     pub fn activity(&self) -> &ActivityProjection {
         &self.activity
-    }
-
-    pub(crate) fn contact_evidence(
-        &self,
-    ) -> impl Iterator<Item = &crate::domain::DecodedDomainOperation> {
-        self.contact_operation_indices
-            .iter()
-            .map(|index| &self.domain.decoded[*index])
-    }
-
-    pub(crate) fn contact_evidence_len(&self) -> usize {
-        self.contact_operation_indices.len()
     }
 }
 
@@ -172,20 +159,6 @@ pub fn reduce_account(
         input.external_contacts.operations(),
     )?;
     let activity = project_activity(input.account_id, &domain.decoded);
-    let contact_operation_indices = domain
-        .decoded
-        .iter()
-        .enumerate()
-        .filter_map(|(index, operation)| {
-            (!matches!(
-                operation.body(),
-                crate::domain::DecodedDomainBody::ProfileSet(_)
-                    | crate::domain::DecodedDomainBody::PacketActivity(_)
-            ))
-            .then_some(index)
-        })
-        .collect();
-
     let id_body = AccountViewIdBodyV1 {
         version: WireVersionV1::new(),
         account_id: input.account_id,
@@ -214,7 +187,6 @@ pub fn reduce_account(
         profile,
         contacts,
         activity,
-        contact_operation_indices,
     })
 }
 

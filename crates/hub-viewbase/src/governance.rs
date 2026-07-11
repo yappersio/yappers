@@ -494,6 +494,12 @@ fn reduce_devices(
                 freezes,
                 active: false,
             });
+            if generations
+                .last()
+                .is_some_and(|generation| generation.freezes.is_empty())
+            {
+                break;
+            }
             let Some(next) = expected_generation.checked_add(1) else {
                 break;
             };

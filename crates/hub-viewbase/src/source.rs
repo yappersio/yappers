@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
+    codec::encode_canonical_body,
     governance::SignedOpV1,
-    ids::{AccountId, DeviceId, ManifestId, OperationId},
+    ids::{AccountId, DeviceId, GovernanceOpId, ManifestId, OperationId},
     manifest::DeviceManifestV1,
 };
 use hub_crypto::verify_device_operation;
@@ -10,6 +11,7 @@ use hub_crypto::verify_device_operation;
 use crate::{governance::DeviceGenerationState, manifest_catalog::ManifestCatalog};
 
 pub const MAX_SOURCE_OPERATIONS: usize = 1_000_000;
+pub const MAX_SOURCE_CANONICAL_BYTES: usize = 256 * 1024 * 1024;
 pub const MAX_SOURCE_TRAVERSAL_STEPS: usize = 10_000_000;
 
 /// Read-only access to semantically verified historical manifests.
@@ -114,6 +116,7 @@ pub enum SourceRejectionReason {
     WrongDeviceSelector,
     InvalidOperation,
     InvalidManifest,
+    ManifestOutsideGovernance,
     DeviceNotActiveInManifest,
     InvalidSignature,
     InvalidPredecessor {
@@ -138,6 +141,10 @@ pub enum SourceRejectionReason {
 pub enum SourceReduceError {
     #[error("source input exceeds limit: {actual} > {limit}")]
     InputLimit { actual: usize, limit: usize },
+    #[error("source input exceeds canonical byte limit: {actual} > {limit}")]
+    InputBytesLimit { actual: usize, limit: usize },
+    #[error("source input contains a body that cannot be canonically encoded")]
+    InvalidCanonicalInput,
     #[error("source traversal work exceeds deterministic limit: {limit}")]
     TraversalWorkLimit { limit: usize },
     #[error("governance reduction belongs to another account")]
@@ -183,8 +190,18 @@ pub fn reduce_source_generation(
                 .find(|generation| generation.device_generation == device_generation)
         })
         .ok_or(SourceReduceError::UnknownDeviceGeneration)?;
+    let accepted_governance: BTreeSet<_> = governance
+        .accepted
+        .iter()
+        .map(|node| node.governance_op_id)
+        .collect();
     let mut reduction = reduce_source_generation_with_lookup(
-        account_id, device_id, generation, operations, manifests,
+        account_id,
+        device_id,
+        generation,
+        operations,
+        manifests,
+        Some(&accepted_governance),
     )?;
     reduction.governance_manifest_id = Some(governance_manifest_id);
     Ok(reduction)
@@ -196,13 +213,9 @@ pub(crate) fn reduce_source_generation_with_lookup(
     generation: &DeviceGenerationState,
     operations: &[SignedOpV1],
     manifests: &impl ManifestLookup,
+    accepted_governance: Option<&BTreeSet<GovernanceOpId>>,
 ) -> Result<SourceReduction, SourceReduceError> {
-    if operations.len() > MAX_SOURCE_OPERATIONS {
-        return Err(SourceReduceError::InputLimit {
-            actual: operations.len(),
-            limit: MAX_SOURCE_OPERATIONS,
-        });
-    }
+    enforce_input_limits(operations)?;
 
     let mut statuses = validate_and_dedupe(
         account_id,
@@ -210,6 +223,7 @@ pub(crate) fn reduce_source_generation_with_lookup(
         generation.device_generation,
         operations,
         manifests,
+        accepted_governance,
     );
     validate_links(&mut statuses);
 
@@ -227,12 +241,52 @@ pub(crate) fn reduce_source_generation_with_lookup(
     ))
 }
 
+fn enforce_input_limits(operations: &[SignedOpV1]) -> Result<(), SourceReduceError> {
+    enforce_input_limits_with_limits(
+        operations,
+        MAX_SOURCE_OPERATIONS,
+        MAX_SOURCE_CANONICAL_BYTES,
+    )
+}
+
+pub(crate) fn enforce_input_limits_with_limits(
+    operations: &[SignedOpV1],
+    max_operations: usize,
+    max_canonical_bytes: usize,
+) -> Result<(), SourceReduceError> {
+    if operations.len() > max_operations {
+        return Err(SourceReduceError::InputLimit {
+            actual: operations.len(),
+            limit: max_operations,
+        });
+    }
+    let mut canonical_bytes = 0_usize;
+    for operation in operations {
+        let encoded = encode_canonical_body(operation)
+            .map_err(|_| SourceReduceError::InvalidCanonicalInput)?;
+        canonical_bytes = canonical_bytes.checked_add(encoded.len()).ok_or(
+            SourceReduceError::InputBytesLimit {
+                actual: usize::MAX,
+                limit: max_canonical_bytes,
+            },
+        )?;
+        if canonical_bytes > max_canonical_bytes {
+            return Err(SourceReduceError::InputBytesLimit {
+                actual: canonical_bytes,
+                limit: max_canonical_bytes,
+            });
+        }
+    }
+    Ok(())
+}
+
 fn validate_and_dedupe(
     account_id: AccountId,
     device_id: DeviceId,
     device_generation: u32,
     operations: &[SignedOpV1],
     manifests: &impl ManifestLookup,
+    accepted_governance: Option<&BTreeSet<GovernanceOpId>>,
 ) -> BTreeMap<OperationId, Status> {
     let mut grouped: BTreeMap<OperationId, Vec<&SignedOpV1>> = BTreeMap::new();
     for operation in operations {
@@ -253,6 +307,7 @@ fn validate_and_dedupe(
                     device_generation,
                     operation,
                     manifests,
+                    accepted_governance,
                 ) {
                     Ok(()) => return (operation_id, Status::Valid(Box::new(operation.clone()))),
                     Err(status) => {
@@ -277,9 +332,10 @@ fn failure_rank(status: &Status) -> u8 {
         Status::Rejected(SourceRejectionReason::WrongDeviceSelector) => 2,
         Status::Rejected(SourceRejectionReason::InvalidOperation) => 3,
         Status::Rejected(SourceRejectionReason::InvalidManifest) => 4,
-        Status::Rejected(SourceRejectionReason::DeviceNotActiveInManifest) => 5,
-        Status::Rejected(_) => 6,
-        Status::Valid(_) => 7,
+        Status::Rejected(SourceRejectionReason::ManifestOutsideGovernance) => 5,
+        Status::Rejected(SourceRejectionReason::DeviceNotActiveInManifest) => 6,
+        Status::Rejected(_) => 7,
+        Status::Valid(_) => 8,
     }
 }
 
@@ -293,6 +349,7 @@ fn validate_operation(
     device_generation: u32,
     operation: &SignedOpV1,
     manifests: &impl ManifestLookup,
+    accepted_governance: Option<&BTreeSet<GovernanceOpId>>,
 ) -> Result<(), Status> {
     let body = &operation.unsigned.id_body;
     if body.account_id != account_id {
@@ -318,6 +375,18 @@ fn validate_operation(
         || manifest.validate_integrity().is_err()
     {
         return Err(Status::Rejected(SourceRejectionReason::InvalidManifest));
+    }
+    if accepted_governance.is_some_and(|accepted| {
+        manifest
+            .id_body
+            .governance_heads
+            .as_slice()
+            .iter()
+            .any(|head| !accepted.contains(head))
+    }) {
+        return Err(Status::Rejected(
+            SourceRejectionReason::ManifestOutsideGovernance,
+        ));
     }
     let Some(device) = manifest
         .id_body

@@ -183,6 +183,32 @@ fn same_generation_successor_cannot_rotate_authorization_material() {
 }
 
 #[test]
+fn next_generation_without_prior_revoke_is_semantic_noop() {
+    let fixture = Fixture::new();
+    let stable_id = fixture.device_a.device_id();
+    let generation_one = device_with_id(stable_id, 1, 31);
+    let generation_two = device_with_id(stable_id, 2, 32);
+    let authorize_one = fixture.authorize(&generation_one, fixture.mailbox, refs([]), 0, 10);
+    let authorize_two = fixture.authorize(
+        &generation_two,
+        fixture.mailbox,
+        refs([id(&authorize_one)]),
+        1,
+        11,
+    );
+
+    let result = reduce_governance(fixture.account(), &[authorize_two, authorize_one]).unwrap();
+    let state = &result.devices[0];
+    assert_eq!(result.accepted.len(), 2);
+    assert_eq!(state.generations.len(), 1);
+    assert!(state.generations[0].active);
+    assert_eq!(
+        result.manifest.unwrap().id_body.active_devices.as_slice()[0].device_generation,
+        1
+    );
+}
+
+#[test]
 fn next_generation_must_descend_same_generation_audit_successors() {
     let fixture = Fixture::new();
     let stable_id = fixture.device_a.device_id();
@@ -197,33 +223,29 @@ fn next_generation_must_descend_same_generation_audit_successors() {
         1,
         11,
     );
-    let incomplete = fixture.authorize(&generation_two, fixture.mailbox, refs([id(&first)]), 1, 12);
+    let revoke = fixture.revoke(stable_id, 1, refs([id(&first)]), 1);
+    let incomplete =
+        fixture.authorize(&generation_two, fixture.mailbox, refs([id(&revoke)]), 2, 12);
     let incomplete_result = reduce_governance(
         fixture.account(),
-        &[incomplete, successor.clone(), first.clone()],
+        &[incomplete, revoke.clone(), successor.clone(), first.clone()],
     )
     .unwrap();
     assert_eq!(incomplete_result.devices[0].generations.len(), 1);
     assert_eq!(
-        incomplete_result
-            .manifest
-            .unwrap()
-            .id_body
-            .active_devices
-            .as_slice()[0]
-            .device_generation,
-        1
+        incomplete_result.manifest,
+        Err(ManifestError::ZeroActiveDevices)
     );
 
     let complete = fixture.authorize(
         &generation_two,
         fixture.mailbox,
-        refs([id(&successor)]),
+        refs([id(&revoke), id(&successor)]),
         2,
         13,
     );
     let complete_result =
-        reduce_governance(fixture.account(), &[complete, successor, first]).unwrap();
+        reduce_governance(fixture.account(), &[complete, revoke, successor, first]).unwrap();
     assert_eq!(complete_result.devices[0].generations.len(), 2);
     assert_eq!(
         complete_result
@@ -531,6 +553,32 @@ fn causally_complete_next_generation_replaces_revoked_generation() {
         2
     );
     assert_eq!(manifest.id_body.generation, 3);
+}
+
+#[test]
+fn revoked_generation_rotation_permutations_converge() {
+    let fixture = Fixture::new();
+    let stable_id = DeviceId::from_bytes([43; 32]);
+    let generation_one = device_with_id(stable_id, 1, 10);
+    let generation_two = device_with_id(stable_id, 2, 20);
+    let authorize_one = fixture.authorize(&generation_one, fixture.mailbox, refs([]), 0, 10);
+    let revoke = fixture.revoke(stable_id, 1, refs([id(&authorize_one)]), 1);
+    let authorize_two =
+        fixture.authorize(&generation_two, fixture.mailbox, refs([id(&revoke)]), 2, 11);
+    let operations = [authorize_one, revoke, authorize_two];
+    let baseline = reduce_governance(fixture.account(), &operations).unwrap();
+
+    for order in permutations3() {
+        let input: Vec<_> = order
+            .into_iter()
+            .map(|index| operations[index].clone())
+            .collect();
+        assert_eq!(
+            reduce_governance(fixture.account(), &input).unwrap(),
+            baseline
+        );
+    }
+    assert!(baseline.devices[0].generations[1].active);
 }
 
 struct Fixture {

@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 
 use governance::DeviceGenerationState;
 use hub_core::{
+    codec::encode_canonical_body,
     governance::{
         DomainOperationPayloadV1, GovernanceRefsV1, OperationIdBodyV1, SignedOpUnsignedV1,
         SignedOpV1, derive_operation_id,
@@ -34,7 +35,8 @@ use hub_viewbase::{
     reduce_source_generation as reduce_trusted_source, validate_complete_governance,
 };
 use source::{
-    ManifestLookup, SourceBufferReason, SourceReduction, SourceRejectionReason,
+    ManifestLookup, SourceBufferReason, SourceReduceError as InternalSourceReduceError,
+    SourceReduction, SourceRejectionReason, enforce_input_limits_with_limits,
     reduce_source_generation_with_lookup,
 };
 
@@ -224,6 +226,32 @@ fn permutations_converge_with_replay_gap_and_fork() {
 }
 
 #[test]
+fn source_input_count_and_canonical_bytes_accept_boundary_and_reject_plus_one() {
+    let fixture = Fixture::new();
+    let operation = fixture.operation(1, None, 10);
+    let encoded_bytes = encode_canonical_body(&operation).unwrap().len();
+
+    assert_eq!(
+        enforce_input_limits_with_limits(std::slice::from_ref(&operation), 1, encoded_bytes,),
+        Ok(())
+    );
+    assert_eq!(
+        enforce_input_limits_with_limits(&[operation.clone(), operation.clone()], 1, usize::MAX),
+        Err(InternalSourceReduceError::InputLimit {
+            actual: 2,
+            limit: 1,
+        })
+    );
+    assert_eq!(
+        enforce_input_limits_with_limits(&[operation], 1, encoded_bytes - 1),
+        Err(InternalSourceReduceError::InputBytesLimit {
+            actual: encoded_bytes,
+            limit: encoded_bytes - 1,
+        })
+    );
+}
+
+#[test]
 fn public_source_api_requires_trusted_catalog_and_matching_governance() {
     let fixture = TrustedFixture::new();
     let operation = fixture.operation(1, None, 10);
@@ -267,6 +295,64 @@ fn public_source_api_requires_trusted_catalog_and_matching_governance() {
             &fixture.catalog,
         ),
         Err(SourceReduceError::UnknownDeviceGeneration)
+    );
+}
+
+#[test]
+fn public_source_api_rejects_manifest_from_an_unaccepted_governance_branch() {
+    let fixture = TrustedFixture::new();
+    let mut peer_entropy = ScriptEntropy {
+        values: [[4; 32], [5; 32], [6; 32]],
+        index: 0,
+    };
+    let peer = DeviceKeyBundle::generate(1, &mut peer_entropy).unwrap();
+    let peer_binding = peer
+        .sign_transport_binding(TransportBindingUnsignedV1 {
+            version: WireVersionV1::new(),
+            account_id: fixture.root.account_id(),
+            device_id: peer.device_id(),
+            device_generation: 1,
+            iroh_endpoint_id: IrohEndpointId::from_bytes([18; 32]),
+            addressing_generation: 1,
+            direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
+            relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+        })
+        .unwrap();
+    let alternate = fixture
+        .root
+        .authorize_device(
+            &peer,
+            peer_binding,
+            MailboxInboxId::from_bytes([9; 32]),
+            GovernanceRefsV1::new(Vec::new()).unwrap(),
+            0,
+        )
+        .unwrap();
+    let alternate_operations = [fixture.authorize.clone(), alternate];
+    let alternate_governance =
+        validate_complete_governance(fixture.root.account_id(), &alternate_operations).unwrap();
+    let alternate_manifest = alternate_governance.reduction().manifest.clone().unwrap();
+    let mut catalog = fixture.catalog.clone();
+    catalog
+        .validate_and_insert(&alternate_manifest, &alternate_operations)
+        .unwrap();
+    let operation = fixture.operation_with_manifest(alternate_manifest.manifest_id, 1, None, 10);
+
+    let result = reduce_trusted_source(
+        fixture.root.account_id(),
+        fixture.device.device_id(),
+        1,
+        &fixture.governance,
+        &[operation],
+        &catalog,
+    )
+    .unwrap();
+
+    assert!(result.accepted().is_empty());
+    assert_eq!(result.rejected().len(), 1);
+    assert_eq!(
+        result.rejected()[0].reason,
+        hub_viewbase::SourceRejectionReason::ManifestOutsideGovernance
     );
 }
 
@@ -455,6 +541,21 @@ impl Fixture {
         previous_operation_id: Option<OperationId>,
         marker: u8,
     ) -> SignedOpV1 {
+        self.operation_with_manifest(
+            self.manifest.manifest_id,
+            source_seq,
+            previous_operation_id,
+            marker,
+        )
+    }
+
+    fn operation_with_manifest(
+        &self,
+        manifest_id: ManifestId,
+        source_seq: u64,
+        previous_operation_id: Option<OperationId>,
+        marker: u8,
+    ) -> SignedOpV1 {
         let id_body = OperationIdBodyV1 {
             version: WireVersionV1::new(),
             account_id: self.account_id,
@@ -462,7 +563,7 @@ impl Fixture {
             document_id: DocumentId::from_bytes([21; 32]),
             author_device_id: self.device.device_id(),
             author_device_generation: self.device.generation(),
-            author_manifest_id: self.manifest.manifest_id,
+            author_manifest_id: manifest_id,
             source_seq,
             previous_operation_id,
             created_at_ms: u64::from(marker),
@@ -485,6 +586,7 @@ impl Fixture {
             &state,
             operations,
             self,
+            None,
         )
         .unwrap()
     }
@@ -609,6 +711,21 @@ impl TrustedFixture {
         previous_operation_id: Option<OperationId>,
         marker: u8,
     ) -> SignedOpV1 {
+        self.operation_with_manifest(
+            self.manifest.manifest_id,
+            source_seq,
+            previous_operation_id,
+            marker,
+        )
+    }
+
+    fn operation_with_manifest(
+        &self,
+        manifest_id: ManifestId,
+        source_seq: u64,
+        previous_operation_id: Option<OperationId>,
+        marker: u8,
+    ) -> SignedOpV1 {
         let id_body = OperationIdBodyV1 {
             version: WireVersionV1::new(),
             account_id: self.root.account_id(),
@@ -616,7 +733,7 @@ impl TrustedFixture {
             document_id: DocumentId::from_bytes([21; 32]),
             author_device_id: self.device.device_id(),
             author_device_generation: 1,
-            author_manifest_id: self.manifest.manifest_id,
+            author_manifest_id: manifest_id,
             source_seq,
             previous_operation_id,
             created_at_ms: u64::from(marker),
