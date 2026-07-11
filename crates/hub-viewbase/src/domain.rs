@@ -154,6 +154,14 @@ pub fn decode_domain_operations(
     accepted: &[AcceptedSourceOperation],
     documents: &DocumentCatalog,
 ) -> DomainDecodeResult {
+    decode_domain_operation_iter(account_id, accepted.iter(), documents)
+}
+
+pub(crate) fn decode_domain_operation_iter<'a>(
+    account_id: AccountId,
+    accepted: impl IntoIterator<Item = &'a AcceptedSourceOperation>,
+    documents: &DocumentCatalog,
+) -> DomainDecodeResult {
     let mut decoded = Vec::new();
     let mut buffered = Vec::new();
     let mut rejected = Vec::new();

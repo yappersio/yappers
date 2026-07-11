@@ -4,9 +4,11 @@ pub mod activity;
 pub mod contacts;
 pub mod domain;
 pub mod error;
+pub mod external_evidence;
 pub mod governance;
 pub mod manifest_catalog;
 pub mod profile;
+pub mod reducer;
 pub mod source;
 
 pub use activity::{
@@ -27,6 +29,10 @@ pub use domain::{
 pub use error::{
     GovernanceBufferReason, GovernanceReduceError, GovernanceRejectionReason, ManifestError,
 };
+pub use external_evidence::{
+    ExternalContactEvidenceCatalog, ExternalEvidenceCatalogError, ExternalEvidenceProvenance,
+    MAX_EXTERNAL_CONTACT_OPERATIONS, MAX_EXTERNAL_EVIDENCE_ACCOUNTS,
+};
 pub use governance::{
     AcceptedGovernanceNode, BufferedGovernanceNode, CompleteGovernance, CompleteGovernanceError,
     DeviceGenerationState, DeviceGovernanceState, FreezeConstraint, GovernanceReduction,
@@ -39,6 +45,10 @@ pub use manifest_catalog::{
 pub use profile::{
     AcceptedProfileOperation, BufferedProfileOperation, ProfileBufferReason, ProfileReduction,
     ProfileRejectionReason, RejectedProfileOperation, reduce_profile,
+};
+pub use reducer::{
+    AccountReduceError, AccountReducerInput, AccountReduction, MAX_ACCOUNT_SOURCE_OPERATIONS,
+    reduce_account,
 };
 pub use source::{
     AcceptedSourceOperation, BufferedSourceOperation, MAX_SOURCE_OPERATIONS,

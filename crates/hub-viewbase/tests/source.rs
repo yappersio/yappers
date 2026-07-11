@@ -46,10 +46,11 @@ fn exact_replay_is_deduped_and_gap_is_buffered() {
     let third = fixture.operation(3, Some(missing), 12);
     let result = fixture.reduce(&[third.clone(), first.clone(), first.clone()], no_freeze());
 
+    assert_eq!(result.governance_manifest_id(), None);
     assert_eq!(accepted_ids(&result), vec![id(&first)]);
-    assert_eq!(result.buffered.len(), 1);
+    assert_eq!(result.buffered().len(), 1);
     assert_eq!(
-        result.buffered[0].reason,
+        result.buffered()[0].reason,
         SourceBufferReason::MissingPredecessor {
             predecessor: missing
         }
@@ -66,10 +67,10 @@ fn unfrozen_fork_rejects_divergence_and_descendants() {
     let result = fixture.reduce(&[descendant, right, first.clone(), left], no_freeze());
 
     assert_eq!(accepted_ids(&result), vec![id(&first)]);
-    assert_eq!(result.rejected.len(), 3);
+    assert_eq!(result.rejected().len(), 3);
     assert!(
         result
-            .rejected
+            .rejected()
             .iter()
             .all(|item| { item.reason == SourceRejectionReason::Fork { divergence_seq: 2 } })
     );
@@ -89,10 +90,10 @@ fn single_freeze_selects_exact_fork_prefix_and_rejects_future() {
     );
 
     assert_eq!(accepted_ids(&result), vec![id(&first), id(&selected)]);
-    assert_eq!(result.rejected.len(), 2);
+    assert_eq!(result.rejected().len(), 2);
     assert!(
         result
-            .rejected
+            .rejected()
             .iter()
             .all(|item| { item.reason == SourceRejectionReason::FreezeExcluded })
     );
@@ -106,10 +107,10 @@ fn missing_frozen_head_buffers_generation() {
     let frozen_head = OperationId::from_bytes([77; 32]);
     let result = fixture.reduce(&[first], frozen(2, Some(frozen_head)));
 
-    assert!(result.accepted.is_empty());
-    assert_eq!(result.buffered.len(), 1);
+    assert!(result.accepted().is_empty());
+    assert_eq!(result.buffered().len(), 1);
     assert_eq!(
-        result.buffered[0].reason,
+        result.buffered()[0].reason,
         SourceBufferReason::MissingFrozenHead { frozen_head }
     );
 }
@@ -125,14 +126,14 @@ fn invalid_frozen_head_rejects_generation() {
     second.device_signature = Ed25519SignatureV1::from_bytes(signature);
     let result = fixture.reduce(&[first.clone(), second], frozen(2, Some(frozen_head)));
 
-    assert!(result.accepted.is_empty());
-    assert!(result.buffered.is_empty());
-    assert_eq!(result.rejected.len(), 2);
-    assert!(result.rejected.iter().any(|item| {
+    assert!(result.accepted().is_empty());
+    assert!(result.buffered().is_empty());
+    assert_eq!(result.rejected().len(), 2);
+    assert!(result.rejected().iter().any(|item| {
         item.operation_id == id(&first)
             && item.reason == SourceRejectionReason::InvalidFrozenHead { frozen_head }
     }));
-    assert!(result.rejected.iter().any(|item| {
+    assert!(result.rejected().iter().any(|item| {
         item.operation_id == frozen_head && item.reason == SourceRejectionReason::InvalidSignature
     }));
 }
@@ -154,15 +155,15 @@ fn invalid_freeze_outranks_an_earlier_missing_freeze() {
     });
     let result = fixture.reduce(&[first.clone(), invalid], state);
 
-    assert!(result.buffered.is_empty());
-    assert!(result.rejected.iter().any(|item| {
+    assert!(result.buffered().is_empty());
+    assert!(result.rejected().iter().any(|item| {
         item.operation_id == id(&first)
             && item.reason
                 == SourceRejectionReason::InvalidFrozenHead {
                     frozen_head: invalid_head,
                 }
     }));
-    assert!(result.rejected.iter().any(|item| {
+    assert!(result.rejected().iter().any(|item| {
         item.operation_id == invalid_head && item.reason == SourceRejectionReason::InvalidSignature
     }));
 }
@@ -182,7 +183,7 @@ fn divergent_freezes_preserve_only_common_verified_prefix() {
     let result = fixture.reduce(&[right, left, first.clone()], state);
 
     assert_eq!(accepted_ids(&result), vec![id(&first)]);
-    assert_eq!(result.rejected.len(), 2);
+    assert_eq!(result.rejected().len(), 2);
 }
 
 #[test]
@@ -191,10 +192,10 @@ fn zero_freeze_accepts_no_source_operations() {
     let first = fixture.operation(1, None, 10);
     let result = fixture.reduce(&[first], frozen(0, None));
 
-    assert!(result.accepted.is_empty());
-    assert_eq!(result.rejected.len(), 1);
+    assert!(result.accepted().is_empty());
+    assert_eq!(result.rejected().len(), 1);
     assert_eq!(
-        result.rejected[0].reason,
+        result.rejected()[0].reason,
         SourceRejectionReason::FreezeExcluded
     );
 }
@@ -235,9 +236,13 @@ fn public_source_api_requires_trusted_catalog_and_matching_governance() {
         &fixture.catalog,
     )
     .unwrap();
-    assert_eq!(accepted.accepted.len(), 1);
     assert_eq!(
-        accepted.accepted[0].operation().unsigned.operation_id,
+        accepted.governance_manifest_id(),
+        Some(fixture.manifest.manifest_id)
+    );
+    assert_eq!(accepted.accepted().len(), 1);
+    assert_eq!(
+        accepted.accepted()[0].operation().unsigned.operation_id,
         id(&operation)
     );
 
@@ -282,17 +287,25 @@ fn public_source_api_applies_root_signed_freeze_boundary() {
         &fixture.catalog,
     )
     .unwrap();
+    let current_manifest_id = governance
+        .reduction()
+        .manifest
+        .as_ref()
+        .unwrap()
+        .manifest_id;
 
-    assert_eq!(result.accepted.len(), 2);
+    assert_eq!(result.governance_manifest_id(), Some(current_manifest_id));
+    assert_ne!(current_manifest_id, fixture.manifest.manifest_id);
+    assert_eq!(result.accepted().len(), 2);
     assert_eq!(
-        result.accepted[0].operation().unsigned.operation_id,
+        result.accepted()[0].operation().unsigned.operation_id,
         id(&first)
     );
     assert_eq!(
-        result.accepted[1].operation().unsigned.operation_id,
+        result.accepted()[1].operation().unsigned.operation_id,
         id(&selected)
     );
-    assert!(result.rejected.iter().any(|item| {
+    assert!(result.rejected().iter().any(|item| {
         item.operation_id == id(&sibling)
             && item.reason == hub_viewbase::SourceRejectionReason::FreezeExcluded
     }));
@@ -327,13 +340,13 @@ fn public_source_api_rejects_wrong_account_and_invalid_signature() {
     .unwrap();
     assert!(
         result
-            .rejected
+            .rejected()
             .iter()
             .any(|item| { item.reason == hub_viewbase::SourceRejectionReason::WrongAccount })
     );
     assert!(
         result
-            .rejected
+            .rejected()
             .iter()
             .any(|item| { item.reason == hub_viewbase::SourceRejectionReason::InvalidSignature })
     );
@@ -341,7 +354,7 @@ fn public_source_api_rejects_wrong_account_and_invalid_signature() {
 
 fn accepted_ids(result: &SourceReduction) -> Vec<OperationId> {
     result
-        .accepted
+        .accepted()
         .iter()
         .map(|item| item.operation().unsigned.operation_id)
         .collect()
@@ -349,7 +362,7 @@ fn accepted_ids(result: &SourceReduction) -> Vec<OperationId> {
 
 fn rejected_ids(result: &SourceReduction) -> Vec<OperationId> {
     result
-        .rejected
+        .rejected()
         .iter()
         .map(|item| item.operation_id)
         .collect()
@@ -544,7 +557,34 @@ impl TrustedFixture {
         &self,
         freezes: &[(u64, Option<OperationId>)],
     ) -> CompleteGovernance {
-        let mut operations = vec![self.authorize.clone()];
+        let mut peer_entropy = ScriptEntropy {
+            values: [[4; 32], [5; 32], [6; 32]],
+            index: 0,
+        };
+        let peer = DeviceKeyBundle::generate(1, &mut peer_entropy).unwrap();
+        let peer_binding = peer
+            .sign_transport_binding(TransportBindingUnsignedV1 {
+                version: WireVersionV1::new(),
+                account_id: self.root.account_id(),
+                device_id: peer.device_id(),
+                device_generation: 1,
+                iroh_endpoint_id: IrohEndpointId::from_bytes([18; 32]),
+                addressing_generation: 1,
+                direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
+                relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+            })
+            .unwrap();
+        let authorize_peer = self
+            .root
+            .authorize_device(
+                &peer,
+                peer_binding,
+                MailboxInboxId::from_bytes([9; 32]),
+                GovernanceRefsV1::new(vec![self.authorize.unsigned.governance_op_id]).unwrap(),
+                1,
+            )
+            .unwrap();
+        let mut operations = vec![self.authorize.clone(), authorize_peer.clone()];
         for (frozen_seq, frozen_head) in freezes {
             operations.push(
                 self.root
@@ -553,9 +593,9 @@ impl TrustedFixture {
                         1,
                         *frozen_seq,
                         *frozen_head,
-                        GovernanceRefsV1::new(vec![self.authorize.unsigned.governance_op_id])
+                        GovernanceRefsV1::new(vec![authorize_peer.unsigned.governance_op_id])
                             .unwrap(),
-                        1,
+                        2,
                     )
                     .unwrap(),
             );

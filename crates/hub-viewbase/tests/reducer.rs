@@ -1,0 +1,746 @@
+use hub_core::{
+    bounded::BoundedString,
+    codec::encode_canonical_body,
+    domain::{
+        AccountOperationBodyV1, AccountOperationPayloadV1, ContactAcceptedV1, ContactRequestedV1,
+        OperationCausalParentsV1, PacketActivityV1, ProfileSetV1,
+    },
+    governance::{
+        DocumentIdBodyV1, DomainOperationPayloadV1, GovernanceRefsV1, OperationIdBodyV1,
+        RootGovernanceEnvelopeV1, ScopeIdBodyV1, SignedOpUnsignedV1, SignedOpV1,
+        derive_document_id, derive_operation_id, derive_scope_id,
+    },
+    ids::{
+        AccountId, DeliveryId, FriendRequestId, IrohEndpointId, MailboxInboxId, OperationId,
+        PacketId,
+    },
+    manifest::{DirectAddressesV1, RelayUrlsV1, TransportBindingUnsignedV1},
+    view::derive_account_view_id,
+    wire::{
+        AccountOperationKindV1, ActivityDirectionV1, ContactStateV1, DeviceOperationKindV1,
+        DocumentKindV1, PacketKindV1, WireVersionV1,
+    },
+};
+use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
+use hub_viewbase::{
+    AccountReduceError, AccountReducerInput, AccountReduction, CompleteGovernance, DocumentCatalog,
+    ExternalContactEvidenceCatalog, ManifestCatalog, SourceReduction, reduce_account,
+    reduce_source_generation, validate_complete_governance,
+};
+
+const MNEMONIC: &str =
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+const PEER_MNEMONIC: &str =
+    "legal winner thank year wave sausage worth useful legal winner thank yellow";
+const OBSERVER_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art";
+
+#[test]
+fn real_signed_inputs_produce_canonical_snapshot() {
+    let fixture = Fixture::new();
+    let operations = fixture.profile_operations();
+    let sources = fixture.sources(&operations, false);
+
+    let result = fixture.reduce(&sources, &fixture.documents).unwrap();
+    let snapshot = result.snapshot();
+    let profile = snapshot.id_body.profile.as_ref().expect("profile view");
+    let heads = snapshot.id_body.source_heads.as_slice();
+
+    assert_eq!(result.domain().decoded.len(), 3);
+    assert!(result.domain().buffered.is_empty());
+    assert!(result.domain().rejected.is_empty());
+    assert_eq!(profile.operation_id, operation_id(&operations.device_b));
+    assert_eq!(profile.revision, 3);
+    assert_eq!(profile.display_name.as_str(), "alice-v3");
+    assert_eq!(heads.len(), 2);
+    assert_eq!(heads[0].device_id, fixture.device_a.device_id());
+    assert_eq!(heads[0].source_seq, 2);
+    assert_eq!(
+        heads[0].operation_id,
+        operation_id(&operations.device_a_second)
+    );
+    assert_eq!(heads[1].device_id, fixture.device_b.device_id());
+    assert_eq!(heads[1].source_seq, 1);
+    assert_eq!(heads[1].operation_id, operation_id(&operations.device_b));
+    assert_eq!(
+        snapshot.view_id,
+        derive_account_view_id(&snapshot.id_body).unwrap()
+    );
+    snapshot.validate_integrity().unwrap();
+}
+
+#[test]
+fn source_and_operation_input_permutations_produce_identical_snapshot() {
+    let fixture = Fixture::new();
+    let operations = fixture.profile_operations();
+    let canonical_sources = fixture.sources(&operations, false);
+    let mut permuted_sources = fixture.sources(&operations, true);
+    permuted_sources.reverse();
+
+    let canonical = fixture
+        .reduce(&canonical_sources, &fixture.documents)
+        .unwrap();
+    let permuted = fixture
+        .reduce(&permuted_sources, &fixture.documents)
+        .unwrap();
+
+    assert_eq!(permuted.snapshot(), canonical.snapshot());
+    assert_eq!(permuted, canonical);
+}
+
+#[test]
+fn duplicate_source_selector_is_typed_failure() {
+    let fixture = Fixture::new();
+    let operations = fixture.profile_operations();
+    let sources = fixture.sources(&operations, false);
+    let duplicates = [sources[0].clone(), sources[0].clone()];
+
+    assert_eq!(
+        fixture.reduce(&duplicates, &fixture.documents),
+        Err(AccountReduceError::DuplicateSourceSelector)
+    );
+}
+
+#[test]
+fn account_and_document_boundaries_fail_closed() {
+    let fixture = Fixture::new();
+    let operations = fixture.profile_operations();
+    let sources = fixture.sources(&operations, false);
+    let other_account = AccountId::from_bytes([99; 32]);
+    let other_documents = DocumentCatalog::new(other_account, &[]).unwrap();
+
+    assert_eq!(
+        fixture.reduce(&sources, &other_documents),
+        Err(AccountReduceError::DocumentAccountMismatch)
+    );
+    assert_eq!(
+        reduce_account(AccountReducerInput {
+            account_id: other_account,
+            governance: &fixture.governance,
+            sources: &sources,
+            documents: &other_documents,
+            external_contacts: &ExternalContactEvidenceCatalog::empty(),
+        }),
+        Err(AccountReduceError::GovernanceAccountMismatch)
+    );
+}
+
+#[test]
+fn stale_pre_revoke_source_reduction_is_rejected() {
+    let fixture = Fixture::new();
+    let operations = fixture.profile_operations();
+    let stale_sources = fixture.sources(&operations, false);
+    let authorization_head = fixture
+        .governance_operations
+        .iter()
+        .max_by_key(|operation| operation.unsigned.id_body.logical_height)
+        .unwrap();
+    let revoke = fixture
+        .root
+        .revoke_device(
+            fixture.device_b.device_id(),
+            fixture.device_b.generation(),
+            1,
+            Some(operation_id(&operations.device_b)),
+            GovernanceRefsV1::new(vec![authorization_head.unsigned.governance_op_id]).unwrap(),
+            2,
+        )
+        .unwrap();
+    let mut post_revoke_operations = fixture.governance_operations.clone();
+    post_revoke_operations.push(revoke);
+    let post_revoke =
+        validate_complete_governance(fixture.account_id, &post_revoke_operations).unwrap();
+    let external_contacts = ExternalContactEvidenceCatalog::empty();
+
+    assert_eq!(
+        reduce_account(AccountReducerInput {
+            account_id: fixture.account_id,
+            governance: &post_revoke,
+            sources: &stale_sources,
+            documents: &fixture.documents,
+            external_contacts: &external_contacts,
+        }),
+        Err(AccountReduceError::StaleSourceReduction)
+    );
+}
+
+#[test]
+fn external_evidence_catalog_requires_one_validated_view_per_account() {
+    let fixture = Fixture::new();
+    let operations = fixture.profile_operations();
+    let sources = fixture.sources(&operations, false);
+    let reduction = fixture.reduce(&sources, &fixture.documents).unwrap();
+
+    assert!(ExternalContactEvidenceCatalog::from_account_reductions(&[&reduction]).is_ok());
+    assert!(
+        ExternalContactEvidenceCatalog::from_account_reductions(&[&reduction, &reduction]).is_err()
+    );
+}
+
+#[test]
+fn rejected_and_buffered_source_evidence_do_not_change_snapshot_hash() {
+    let fixture = Fixture::new();
+    let operations = fixture.profile_operations();
+    let baseline_sources = fixture.sources(&operations, false);
+    let baseline = fixture
+        .reduce(&baseline_sources, &fixture.documents)
+        .unwrap();
+
+    let second_id = operation_id(&operations.device_a_second);
+    let mut bad_signature = fixture.profile_operation(
+        &fixture.device_a,
+        3,
+        Some(second_id),
+        3,
+        &[second_id],
+        "invalid-signature",
+    );
+    let mut signature_bytes = bad_signature.device_signature.into_bytes();
+    signature_bytes[0] ^= 1;
+    bad_signature.device_signature =
+        hub_core::wire::Ed25519SignatureV1::from_bytes(signature_bytes);
+    let missing = OperationId::from_bytes([77; 32]);
+    let gap =
+        fixture.profile_operation(&fixture.device_a, 4, Some(missing), 4, &[second_id], "gap");
+    let noisy_a = reduce_source_generation(
+        fixture.account_id,
+        fixture.device_a.device_id(),
+        fixture.device_a.generation(),
+        &fixture.governance,
+        &[
+            operations.device_a_first.clone(),
+            operations.device_a_second.clone(),
+            bad_signature,
+            gap,
+        ],
+        &fixture.manifests,
+    )
+    .unwrap();
+    assert_eq!(noisy_a.rejected().len(), 1);
+    assert_eq!(noisy_a.buffered().len(), 1);
+    let noisy_sources = [noisy_a, baseline_sources[1].clone()];
+    let noisy = fixture.reduce(&noisy_sources, &fixture.documents).unwrap();
+
+    assert_eq!(noisy.snapshot(), baseline.snapshot());
+    assert_eq!(noisy.snapshot().view_id, baseline.snapshot().view_id);
+}
+
+#[test]
+fn signed_contacts_activity_and_external_provenance_converge() {
+    let local = Fixture::new();
+    let peer = Fixture::with_mnemonic(PEER_MNEMONIC, 21);
+    let observer = Fixture::with_mnemonic(OBSERVER_MNEMONIC, 41);
+    let request_id = FriendRequestId::from_bytes([7; 16]);
+    let observer_request_id = FriendRequestId::from_bytes([8; 16]);
+    let profiles = local.profile_operations();
+    let requested = local.contact_requested_operation(
+        &local.device_a,
+        3,
+        Some(operation_id(&profiles.device_a_second)),
+        request_id,
+        peer.account_id,
+    );
+    let activity = local.packet_activity_operation(
+        &local.device_a,
+        4,
+        Some(operation_id(&requested)),
+        peer.account_id,
+    );
+    let activity_descriptor = local.document_descriptor(DocumentKindV1::ACTIVITY, 202_607);
+    let local_documents = DocumentCatalog::new(local.account_id, &[activity_descriptor]).unwrap();
+
+    let local_a_operations = [
+        profiles.device_a_first.clone(),
+        profiles.device_a_second.clone(),
+        requested.clone(),
+        activity.clone(),
+    ];
+    let canonical_sources = vec![
+        local.source(&local.device_a, &local_a_operations),
+        local.source(&local.device_b, std::slice::from_ref(&profiles.device_b)),
+    ];
+    let mut permuted_sources = vec![
+        local.source(
+            &local.device_a,
+            &[
+                activity.clone(),
+                requested.clone(),
+                profiles.device_a_second.clone(),
+                profiles.device_a_first.clone(),
+            ],
+        ),
+        local.source(&local.device_b, std::slice::from_ref(&profiles.device_b)),
+    ];
+    permuted_sources.reverse();
+
+    let accepted = peer.contact_accepted_operation(
+        &peer.device_a,
+        1,
+        None,
+        request_id,
+        local.account_id,
+        operation_id(&requested),
+    );
+    let peer_sources = [peer.source(&peer.device_a, std::slice::from_ref(&accepted))];
+    let peer_reduction = peer.reduce(&peer_sources, &peer.documents).unwrap();
+
+    let observer_requested = observer.contact_requested_operation(
+        &observer.device_a,
+        1,
+        None,
+        observer_request_id,
+        local.account_id,
+    );
+    let observer_sources = [observer.source(
+        &observer.device_a,
+        std::slice::from_ref(&observer_requested),
+    )];
+    let observer_reduction = observer
+        .reduce(&observer_sources, &observer.documents)
+        .unwrap();
+
+    let external_forward = ExternalContactEvidenceCatalog::from_account_reductions(&[
+        &peer_reduction,
+        &observer_reduction,
+    ])
+    .unwrap();
+    let external_reverse = ExternalContactEvidenceCatalog::from_account_reductions(&[
+        &observer_reduction,
+        &peer_reduction,
+    ])
+    .unwrap();
+    assert_eq!(external_reverse, external_forward);
+    assert!(
+        external_forward
+            .provenance()
+            .windows(2)
+            .all(|pair| pair[0].account_id < pair[1].account_id)
+    );
+    for (fixture, reduction) in [(&peer, &peer_reduction), (&observer, &observer_reduction)] {
+        let provenance = external_forward
+            .provenance()
+            .iter()
+            .find(|entry| entry.account_id == fixture.account_id)
+            .unwrap();
+        assert_eq!(provenance.account_view_id, reduction.snapshot().view_id);
+        assert_eq!(
+            provenance.manifest_id,
+            reduction.snapshot().id_body.manifest.manifest_id
+        );
+        assert_eq!(provenance.operation_count, 1);
+    }
+
+    let canonical = local
+        .reduce_with_external(&canonical_sources, &local_documents, &external_forward)
+        .unwrap();
+    let permuted = local
+        .reduce_with_external(&permuted_sources, &local_documents, &external_reverse)
+        .unwrap();
+
+    assert_eq!(permuted, canonical);
+    assert_eq!(permuted.snapshot(), canonical.snapshot());
+    assert_eq!(permuted.snapshot().view_id, canonical.snapshot().view_id);
+    assert_eq!(
+        canonical.snapshot().view_id,
+        derive_account_view_id(&canonical.snapshot().id_body).unwrap()
+    );
+
+    let contacts = &canonical.snapshot().id_body.contacts;
+    let peer_contact = contacts
+        .as_slice()
+        .iter()
+        .find(|contact| contact.peer_account == peer.account_id)
+        .unwrap();
+    assert_eq!(peer_contact.state, ContactStateV1::ACCEPTED);
+    assert_eq!(peer_contact.request_id, Some(request_id));
+    assert_eq!(
+        peer_contact.requested_operation_id,
+        Some(operation_id(&requested))
+    );
+    assert_eq!(
+        peer_contact.accepted_operation_id,
+        Some(operation_id(&accepted))
+    );
+    let observer_contact = contacts
+        .as_slice()
+        .iter()
+        .find(|contact| contact.peer_account == observer.account_id)
+        .unwrap();
+    assert_eq!(observer_contact.state, ContactStateV1::PENDING);
+    assert_eq!(observer_contact.request_id, Some(observer_request_id));
+    assert_eq!(
+        observer_contact.requested_operation_id,
+        Some(operation_id(&observer_requested))
+    );
+
+    let activity_views = canonical.snapshot().id_body.activity.as_slice();
+    assert_eq!(activity_views.len(), 1);
+    assert_eq!(activity_views[0].operation_id, operation_id(&activity));
+    assert_eq!(activity_views[0].activity.peer_account, peer.account_id);
+    assert_eq!(activity_views[0].activity.byte_count, 512);
+    assert!(canonical.activity().rejected.is_empty());
+    canonical.snapshot().validate_integrity().unwrap();
+}
+
+struct Fixture {
+    root: RootSigningKey,
+    account_id: AccountId,
+    device_a: DeviceKeyBundle,
+    device_b: DeviceKeyBundle,
+    governance: CompleteGovernance,
+    manifests: ManifestCatalog,
+    documents: DocumentCatalog,
+    manifest_id: hub_core::ids::ManifestId,
+    governance_operations: Vec<RootGovernanceEnvelopeV1>,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        Self::with_mnemonic(MNEMONIC, 1)
+    }
+
+    fn with_mnemonic(mnemonic: &str, first_device_byte: u8) -> Self {
+        let root = AccountMnemonic::import(mnemonic)
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap();
+        let account_id = root.account_id();
+        let device_a = device(first_device_byte);
+        let device_b = device(first_device_byte + 1);
+        let mailbox = MailboxInboxId::from_bytes([9; 32]);
+        let authorize_a = root
+            .authorize_device(
+                &device_a,
+                transport_binding(account_id, &device_a, 11),
+                mailbox,
+                GovernanceRefsV1::new(Vec::new()).unwrap(),
+                0,
+            )
+            .unwrap();
+        let authorize_b = root
+            .authorize_device(
+                &device_b,
+                transport_binding(account_id, &device_b, 12),
+                mailbox,
+                GovernanceRefsV1::new(vec![authorize_a.unsigned.governance_op_id]).unwrap(),
+                1,
+            )
+            .unwrap();
+        let governance_operations = vec![authorize_b, authorize_a];
+        let governance = validate_complete_governance(account_id, &governance_operations).unwrap();
+        let manifest = governance.reduction().manifest.clone().unwrap();
+        let mut manifests = ManifestCatalog::new();
+        manifests
+            .validate_and_insert(&manifest, &governance_operations)
+            .unwrap();
+        let documents = DocumentCatalog::new(account_id, &[]).unwrap();
+
+        Self {
+            root,
+            account_id,
+            device_a,
+            device_b,
+            governance,
+            manifests,
+            documents,
+            manifest_id: manifest.manifest_id,
+            governance_operations,
+        }
+    }
+
+    fn profile_operations(&self) -> ProfileOperations {
+        let device_a_first = self.profile_operation(&self.device_a, 1, None, 1, &[], "alice-v1");
+        let first_id = operation_id(&device_a_first);
+        let device_a_second = self.profile_operation(
+            &self.device_a,
+            2,
+            Some(first_id),
+            2,
+            &[first_id],
+            "alice-v2",
+        );
+        let second_id = operation_id(&device_a_second);
+        let device_b = self.profile_operation(&self.device_b, 1, None, 3, &[second_id], "alice-v3");
+        ProfileOperations {
+            device_a_first,
+            device_a_second,
+            device_b,
+        }
+    }
+
+    fn profile_operation(
+        &self,
+        device: &DeviceKeyBundle,
+        source_seq: u64,
+        previous_operation_id: Option<OperationId>,
+        revision: u64,
+        profile_parents: &[OperationId],
+        display_name: &str,
+    ) -> SignedOpV1 {
+        let profile = ProfileSetV1 {
+            version: WireVersionV1::new(),
+            revision,
+            profile_parents: OperationCausalParentsV1::new(profile_parents.to_vec()).unwrap(),
+            display_name: BoundedString::new(display_name.to_owned()).unwrap(),
+            about: None,
+            status: None,
+            small_avatar: None,
+        };
+        self.domain_operation(
+            device,
+            source_seq,
+            previous_operation_id,
+            AccountOperationKindV1::PROFILE_SET,
+            profile_parents,
+            encode_canonical_body(&profile).unwrap(),
+            DocumentKindV1::ACCOUNT_CORE,
+            0,
+        )
+    }
+
+    fn contact_requested_operation(
+        &self,
+        device: &DeviceKeyBundle,
+        source_seq: u64,
+        previous_operation_id: Option<OperationId>,
+        request_id: FriendRequestId,
+        peer_account: AccountId,
+    ) -> SignedOpV1 {
+        let body = ContactRequestedV1 {
+            version: WireVersionV1::new(),
+            request_id,
+            peer_account,
+        };
+        self.domain_operation(
+            device,
+            source_seq,
+            previous_operation_id,
+            AccountOperationKindV1::CONTACT_REQUESTED,
+            &[],
+            encode_canonical_body(&body).unwrap(),
+            DocumentKindV1::ACCOUNT_CORE,
+            0,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn contact_accepted_operation(
+        &self,
+        device: &DeviceKeyBundle,
+        source_seq: u64,
+        previous_operation_id: Option<OperationId>,
+        request_id: FriendRequestId,
+        peer_account: AccountId,
+        requested_operation_id: OperationId,
+    ) -> SignedOpV1 {
+        let body = ContactAcceptedV1 {
+            version: WireVersionV1::new(),
+            request_id,
+            peer_account,
+            requested_operation_id,
+        };
+        self.domain_operation(
+            device,
+            source_seq,
+            previous_operation_id,
+            AccountOperationKindV1::CONTACT_ACCEPTED,
+            &[requested_operation_id],
+            encode_canonical_body(&body).unwrap(),
+            DocumentKindV1::ACCOUNT_CORE,
+            0,
+        )
+    }
+
+    fn packet_activity_operation(
+        &self,
+        device: &DeviceKeyBundle,
+        source_seq: u64,
+        previous_operation_id: Option<OperationId>,
+        peer_account: AccountId,
+    ) -> SignedOpV1 {
+        let body = PacketActivityV1 {
+            version: WireVersionV1::new(),
+            direction: ActivityDirectionV1::SENT,
+            peer_account,
+            delivery_id: DeliveryId::from_bytes([4; 16]),
+            packet_id: PacketId::from_bytes([5; 32]),
+            delivery_revision: 0,
+            packet_kind: PacketKindV1::GENERIC,
+            byte_count: 512,
+        };
+        self.domain_operation(
+            device,
+            source_seq,
+            previous_operation_id,
+            AccountOperationKindV1::ACTIVITY_PACKET,
+            &[],
+            encode_canonical_body(&body).unwrap(),
+            DocumentKindV1::ACTIVITY,
+            202_607,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn domain_operation(
+        &self,
+        device: &DeviceKeyBundle,
+        source_seq: u64,
+        previous_operation_id: Option<OperationId>,
+        operation_kind: AccountOperationKindV1,
+        causal_parents: &[OperationId],
+        operation_body: Vec<u8>,
+        document_kind: DocumentKindV1,
+        partition: u32,
+    ) -> SignedOpV1 {
+        let payload = AccountOperationPayloadV1 {
+            version: WireVersionV1::new(),
+            operation_kind,
+            causal_parents: OperationCausalParentsV1::new(causal_parents.to_vec()).unwrap(),
+            operation_body: AccountOperationBodyV1::new(operation_body).unwrap(),
+        };
+        let scope_id = derive_scope_id(&ScopeIdBodyV1::account(self.account_id)).unwrap();
+        let document_id =
+            derive_document_id(&self.document_descriptor(document_kind, partition)).unwrap();
+        let id_body = OperationIdBodyV1 {
+            version: WireVersionV1::new(),
+            account_id: self.account_id,
+            scope_id,
+            document_id,
+            author_device_id: device.device_id(),
+            author_device_generation: device.generation(),
+            author_manifest_id: self.manifest_id,
+            source_seq,
+            previous_operation_id,
+            created_at_ms: source_seq * 1_000,
+            carrier_kind: DeviceOperationKindV1::DOMAIN_OPERATION,
+            schema_version: 1,
+            payload: DomainOperationPayloadV1::new(encode_canonical_body(&payload).unwrap())
+                .unwrap(),
+        };
+        let unsigned = SignedOpUnsignedV1 {
+            version: WireVersionV1::new(),
+            operation_id: derive_operation_id(&id_body).unwrap(),
+            id_body,
+        };
+        device.sign_operation(unsigned).unwrap()
+    }
+
+    fn document_descriptor(
+        &self,
+        document_kind: DocumentKindV1,
+        partition: u32,
+    ) -> DocumentIdBodyV1 {
+        DocumentIdBodyV1 {
+            version: WireVersionV1::new(),
+            scope_id: derive_scope_id(&ScopeIdBodyV1::account(self.account_id)).unwrap(),
+            document_kind,
+            partition,
+            generation: 1,
+        }
+    }
+
+    fn source(&self, device: &DeviceKeyBundle, operations: &[SignedOpV1]) -> SourceReduction {
+        reduce_source_generation(
+            self.account_id,
+            device.device_id(),
+            device.generation(),
+            &self.governance,
+            operations,
+            &self.manifests,
+        )
+        .unwrap()
+    }
+
+    fn sources(&self, operations: &ProfileOperations, permuted: bool) -> Vec<SourceReduction> {
+        let device_a_operations = if permuted {
+            vec![
+                operations.device_a_second.clone(),
+                operations.device_a_first.clone(),
+            ]
+        } else {
+            vec![
+                operations.device_a_first.clone(),
+                operations.device_a_second.clone(),
+            ]
+        };
+        let device_a = self.source(&self.device_a, &device_a_operations);
+        let device_b = self.source(&self.device_b, std::slice::from_ref(&operations.device_b));
+        vec![device_a, device_b]
+    }
+
+    fn reduce(
+        &self,
+        sources: &[SourceReduction],
+        documents: &DocumentCatalog,
+    ) -> Result<AccountReduction, AccountReduceError> {
+        let external_contacts = ExternalContactEvidenceCatalog::empty();
+        self.reduce_with_external(sources, documents, &external_contacts)
+    }
+
+    fn reduce_with_external(
+        &self,
+        sources: &[SourceReduction],
+        documents: &DocumentCatalog,
+        external_contacts: &ExternalContactEvidenceCatalog,
+    ) -> Result<AccountReduction, AccountReduceError> {
+        reduce_account(AccountReducerInput {
+            account_id: self.account_id,
+            governance: &self.governance,
+            sources,
+            documents,
+            external_contacts,
+        })
+    }
+}
+
+struct ProfileOperations {
+    device_a_first: SignedOpV1,
+    device_a_second: SignedOpV1,
+    device_b: SignedOpV1,
+}
+
+fn transport_binding(
+    account_id: AccountId,
+    device: &DeviceKeyBundle,
+    endpoint_byte: u8,
+) -> hub_core::manifest::TransportBindingV1 {
+    device
+        .sign_transport_binding(TransportBindingUnsignedV1 {
+            version: WireVersionV1::new(),
+            account_id,
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+            iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint_byte; 32]),
+            addressing_generation: 1,
+            direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
+            relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+        })
+        .unwrap()
+}
+
+fn device(id_byte: u8) -> DeviceKeyBundle {
+    DeviceKeyBundle::generate(
+        1,
+        &mut ScriptEntropy {
+            values: [[id_byte; 32], [id_byte + 50; 32], [id_byte + 100; 32]],
+            index: 0,
+        },
+    )
+    .unwrap()
+}
+
+fn operation_id(operation: &SignedOpV1) -> OperationId {
+    operation.unsigned.operation_id
+}
+
+struct ScriptEntropy {
+    values: [[u8; 32]; 3],
+    index: usize,
+}
+
+impl EntropySource for ScriptEntropy {
+    fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+        destination.copy_from_slice(&self.values[self.index]);
+        self.index += 1;
+        Ok(())
+    }
+}

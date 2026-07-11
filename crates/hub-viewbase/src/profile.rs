@@ -133,9 +133,34 @@ pub fn reduce_profile(
     account_id: AccountId,
     operations: &[DecodedDomainOperation],
 ) -> Result<ProfileReduction, ProfileReduceError> {
-    if operations.len() > MAX_PROFILE_INPUT_OPERATIONS {
+    reduce_profile_iter(account_id, operations.iter(), operations.len())
+}
+
+// Path-local integration fixtures compile this module without the account reducer.
+#[allow(dead_code)]
+pub(crate) fn reduce_profile_with_external(
+    account_id: AccountId,
+    owner_operations: &[DecodedDomainOperation],
+    external_operations: &[DecodedDomainOperation],
+) -> Result<ProfileReduction, ProfileReduceError> {
+    let operation_count = owner_operations
+        .len()
+        .saturating_add(external_operations.len());
+    reduce_profile_iter(
+        account_id,
+        owner_operations.iter().chain(external_operations),
+        operation_count,
+    )
+}
+
+fn reduce_profile_iter<'a>(
+    account_id: AccountId,
+    operations: impl IntoIterator<Item = &'a DecodedDomainOperation>,
+    operation_count: usize,
+) -> Result<ProfileReduction, ProfileReduceError> {
+    if operation_count > MAX_PROFILE_INPUT_OPERATIONS {
         return Err(ProfileReduceError::InputTooLarge {
-            actual: operations.len(),
+            actual: operation_count,
             limit: MAX_PROFILE_INPUT_OPERATIONS,
         });
     }
@@ -253,10 +278,10 @@ pub fn reduce_profile(
     })
 }
 
-fn index_operations(
-    operations: &[DecodedDomainOperation],
+fn index_operations<'a>(
+    operations: impl IntoIterator<Item = &'a DecodedDomainOperation>,
 ) -> (
-    BTreeMap<OperationId, IndexedOperation<'_>>,
+    BTreeMap<OperationId, IndexedOperation<'a>>,
     BTreeSet<OperationId>,
 ) {
     let mut indexed = BTreeMap::new();

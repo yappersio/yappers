@@ -53,12 +53,50 @@ pub struct RejectedSourceOperation {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceReduction {
-    pub account_id: AccountId,
-    pub device_id: DeviceId,
-    pub device_generation: u32,
-    pub accepted: Vec<AcceptedSourceOperation>,
-    pub buffered: Vec<BufferedSourceOperation>,
-    pub rejected: Vec<RejectedSourceOperation>,
+    account_id: AccountId,
+    device_id: DeviceId,
+    device_generation: u32,
+    governance_manifest_id: Option<ManifestId>,
+    accepted: Vec<AcceptedSourceOperation>,
+    buffered: Vec<BufferedSourceOperation>,
+    rejected: Vec<RejectedSourceOperation>,
+}
+
+impl SourceReduction {
+    #[must_use]
+    pub fn account_id(&self) -> AccountId {
+        self.account_id
+    }
+
+    #[must_use]
+    pub fn device_id(&self) -> DeviceId {
+        self.device_id
+    }
+
+    #[must_use]
+    pub fn device_generation(&self) -> u32 {
+        self.device_generation
+    }
+
+    #[must_use]
+    pub fn governance_manifest_id(&self) -> Option<ManifestId> {
+        self.governance_manifest_id
+    }
+
+    #[must_use]
+    pub fn accepted(&self) -> &[AcceptedSourceOperation] {
+        &self.accepted
+    }
+
+    #[must_use]
+    pub fn buffered(&self) -> &[BufferedSourceOperation] {
+        &self.buffered
+    }
+
+    #[must_use]
+    pub fn rejected(&self) -> &[RejectedSourceOperation] {
+        &self.rejected
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,6 +144,8 @@ pub enum SourceReduceError {
     GovernanceAccountMismatch,
     #[error("governance reduction has no matching device generation")]
     UnknownDeviceGeneration,
+    #[error("complete governance has no current device manifest")]
+    GovernanceManifestUnavailable,
 }
 
 #[derive(Clone)]
@@ -127,6 +167,11 @@ pub fn reduce_source_generation(
     if governance.account_id != account_id {
         return Err(SourceReduceError::GovernanceAccountMismatch);
     }
+    let governance_manifest_id = governance
+        .manifest
+        .as_ref()
+        .map(|manifest| manifest.manifest_id)
+        .map_err(|_| SourceReduceError::GovernanceManifestUnavailable)?;
     let generation = governance
         .devices
         .iter()
@@ -138,7 +183,11 @@ pub fn reduce_source_generation(
                 .find(|generation| generation.device_generation == device_generation)
         })
         .ok_or(SourceReduceError::UnknownDeviceGeneration)?;
-    reduce_source_generation_with_lookup(account_id, device_id, generation, operations, manifests)
+    let mut reduction = reduce_source_generation_with_lookup(
+        account_id, device_id, generation, operations, manifests,
+    )?;
+    reduction.governance_manifest_id = Some(governance_manifest_id);
+    Ok(reduction)
 }
 
 pub(crate) fn reduce_source_generation_with_lookup(
@@ -518,6 +567,7 @@ fn collect_reduction(
         account_id,
         device_id,
         device_generation,
+        governance_manifest_id: None,
         accepted,
         buffered,
         rejected,
