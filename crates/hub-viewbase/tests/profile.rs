@@ -75,6 +75,10 @@ mod domain {
         pub fn body(&self) -> &DecodedDomainBody {
             &self.body
         }
+
+        pub fn body_mut(&mut self) -> &mut DecodedDomainBody {
+            &mut self.body
+        }
     }
 }
 
@@ -83,7 +87,7 @@ mod profile;
 
 use domain::{DecodedDomainBody, DecodedDomainOperation};
 use hub_core::{
-    bounded::BoundedString,
+    bounded::{BoundedBytes, BoundedString},
     domain::{
         AccountOperationBodyV1, AccountOperationPayloadV1, OperationCausalParentsV1, ProfileSetV1,
     },
@@ -158,6 +162,26 @@ fn genesis_profile_is_presented() {
     assert!(result.buffered.is_empty());
     assert!(result.rejected.is_empty());
     assert_eq!(result.profile.unwrap().display_name.as_str(), "alice");
+}
+
+#[test]
+fn optional_profile_fields_are_preserved_in_snapshot() {
+    let mut genesis = operation(1, account(), 1, None, &[], 1, &[], "alice");
+    let DecodedDomainBody::ProfileSet(profile) = genesis.body_mut() else {
+        unreachable!("profile fixture")
+    };
+    profile.about = Some(BoundedString::new("about alice".to_owned()).unwrap());
+    profile.status = Some(BoundedString::new("online".to_owned()).unwrap());
+    profile.small_avatar = Some(BoundedBytes::new(vec![1, 2, 3]).unwrap());
+
+    let snapshot = reduce_profile(account(), &[genesis])
+        .unwrap()
+        .profile
+        .expect("profile snapshot");
+
+    assert_eq!(snapshot.about.unwrap().as_str(), "about alice");
+    assert_eq!(snapshot.status.unwrap().as_str(), "online");
+    assert_eq!(snapshot.small_avatar.unwrap().as_slice(), &[1, 2, 3]);
 }
 
 #[test]

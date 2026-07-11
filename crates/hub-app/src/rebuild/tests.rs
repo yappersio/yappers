@@ -106,6 +106,63 @@ fn trusted_manifest_mutation_after_load_fails_closed() {
     ));
 }
 
+#[test]
+fn replicated_evidence_full_path_enforces_count_byte_and_selector_limits() {
+    let fixture = fixture();
+    let usage = fixture
+        .store
+        .local_sources()
+        .usage(fixture.account_id)
+        .expect("local source usage");
+    let evidence = std::slice::from_ref(&fixture.replicated_source);
+
+    let count = fixture.rebuild_with_evidence(
+        evidence,
+        RebuildLimits {
+            max_source_operations: usage.operation_count,
+            max_source_bytes: u64::MAX,
+            max_source_selectors: usize::MAX,
+        },
+    );
+    assert!(matches!(
+        count,
+        Err(AccountRebuildError::SourceOperationLimit {
+            actual: 2,
+            limit: 1
+        })
+    ));
+
+    let bytes = fixture.rebuild_with_evidence(
+        evidence,
+        RebuildLimits {
+            max_source_operations: 2,
+            max_source_bytes: usage.encoded_bytes,
+            max_source_selectors: usize::MAX,
+        },
+    );
+    assert!(matches!(
+        bytes,
+        Err(AccountRebuildError::SourceByteLimit { limit })
+            if limit == usage.encoded_bytes
+    ));
+
+    let selectors = fixture.rebuild_with_evidence(
+        evidence,
+        RebuildLimits {
+            max_source_operations: 2,
+            max_source_bytes: u64::MAX,
+            max_source_selectors: 1,
+        },
+    );
+    assert!(matches!(
+        selectors,
+        Err(AccountRebuildError::SourceSelectorLimit {
+            actual: 2,
+            limit: 1
+        })
+    ));
+}
+
 struct RebuildFixture {
     _temp: tempfile::TempDir,
     store: Store,
@@ -115,6 +172,7 @@ struct RebuildFixture {
     next_governance: RootGovernanceEnvelopeV1,
     source_head: SourceHead,
     next_source: LocallyAuthoredSourceOperation,
+    replicated_source: SignedOpV1,
     extra_manifest: ValidatedManifest,
 }
 
@@ -129,7 +187,24 @@ impl RebuildFixture {
             std::slice::from_ref(&self.document),
             &ExternalContactEvidenceCatalog::empty(),
             &[],
+            RebuildLimits::PRODUCTION,
             checkpoint,
+        )
+    }
+
+    fn rebuild_with_evidence(
+        &self,
+        evidence: &[SignedOpV1],
+        limits: RebuildLimits,
+    ) -> Result<PersistedAccountRebuild, AccountRebuildError> {
+        rebuild_account_from_store_with_checkpoint(
+            &self.store,
+            self.account_id,
+            std::slice::from_ref(&self.document),
+            &ExternalContactEvidenceCatalog::empty(),
+            evidence,
+            limits,
+            |_| {},
         )
     }
 }
@@ -253,6 +328,15 @@ fn fixture() -> RebuildFixture {
     let next_source = device_a
         .prove_locally_authored(&next_source)
         .expect("prove next local source operation");
+    let replicated_source = profile_operation(
+        account_id,
+        &device_b,
+        manifest_ab.manifest_id,
+        &document,
+        1,
+        None,
+        "profile-b",
+    );
 
     RebuildFixture {
         _temp: temp,
@@ -263,6 +347,7 @@ fn fixture() -> RebuildFixture {
         next_governance: authorize_c,
         source_head,
         next_source,
+        replicated_source,
         extra_manifest,
     }
 }

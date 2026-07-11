@@ -20,6 +20,21 @@ const MANIFEST_PAGE_RECORDS: usize = 256;
 const SOURCE_CATALOG_PAGE_RECORDS: usize = 1_024;
 const SOURCE_PAGE_RECORDS: usize = 1_024;
 
+#[derive(Clone, Copy)]
+struct RebuildLimits {
+    max_source_operations: u64,
+    max_source_bytes: u64,
+    max_source_selectors: usize,
+}
+
+impl RebuildLimits {
+    const PRODUCTION: Self = Self {
+        max_source_operations: MAX_SOURCE_OPERATIONS_PER_ACCOUNT,
+        max_source_bytes: MAX_SOURCE_BYTES_PER_ACCOUNT,
+        max_source_selectors: hub_core::limits::TRUSTED_SOURCE_HEADS,
+    };
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RejectedPersistedManifest {
     pub manifest_id: ManifestId,
@@ -79,6 +94,7 @@ pub fn rebuild_account_from_store_with_evidence(
         document_descriptors,
         external_contacts,
         replicated_operations,
+        RebuildLimits::PRODUCTION,
         |_| {},
     )
 }
@@ -97,6 +113,7 @@ fn rebuild_account_from_store_with_checkpoint(
     document_descriptors: &[DocumentIdBodyV1],
     external_contacts: &ExternalContactEvidenceCatalog,
     replicated_operations: &[SignedOpV1],
+    limits: RebuildLimits,
     mut checkpoint: impl FnMut(RebuildCheckpoint),
 ) -> Result<PersistedAccountRebuild, AccountRebuildError> {
     let source_usage_before = store.local_sources().usage_snapshot(account_id)?;
@@ -116,7 +133,7 @@ fn rebuild_account_from_store_with_checkpoint(
         .clone()
         .map_err(AccountReduceError::from)?;
 
-    let source_entries = load_source_catalog(store, account_id)?;
+    let source_entries = load_source_catalog(store, account_id, limits.max_source_selectors)?;
     checkpoint(RebuildCheckpoint::SourceCatalogPinned);
     let mut loaded_chains = std::collections::BTreeMap::new();
     let mut deferred_sources = Vec::new();
@@ -144,6 +161,7 @@ fn rebuild_account_from_store_with_checkpoint(
             entry.head,
             &mut loaded_source_operations,
             &mut loaded_source_bytes,
+            limits,
         )?;
         loaded_chains.insert(selector, operations);
     }
@@ -152,20 +170,20 @@ fn rebuild_account_from_store_with_checkpoint(
     for operation in replicated_operations {
         loaded_source_operations = loaded_source_operations.saturating_add(1);
         if u64::try_from(loaded_source_operations).unwrap_or(u64::MAX)
-            > MAX_SOURCE_OPERATIONS_PER_ACCOUNT
+            > limits.max_source_operations
         {
             return Err(AccountRebuildError::SourceOperationLimit {
                 actual: loaded_source_operations,
-                limit: MAX_SOURCE_OPERATIONS_PER_ACCOUNT as usize,
+                limit: limits.max_source_operations as usize,
             });
         }
         let encoded = encode_canonical_body(operation).map_err(|_| {
             AccountRebuildError::SourceReduction(SourceReduceError::InvalidCanonicalInput)
         })?;
         loaded_source_bytes = loaded_source_bytes.saturating_add(encoded.len() as u64);
-        if loaded_source_bytes > MAX_SOURCE_BYTES_PER_ACCOUNT {
+        if loaded_source_bytes > limits.max_source_bytes {
             return Err(AccountRebuildError::SourceByteLimit {
-                limit: MAX_SOURCE_BYTES_PER_ACCOUNT,
+                limit: limits.max_source_bytes,
             });
         }
         let body = &operation.unsigned.id_body;
@@ -179,10 +197,10 @@ fn rebuild_account_from_store_with_checkpoint(
             .or_insert_with(Vec::new)
             .push(operation.clone());
     }
-    if loaded_chains.len() > hub_core::limits::TRUSTED_SOURCE_HEADS {
+    if loaded_chains.len() > limits.max_source_selectors {
         return Err(AccountRebuildError::SourceSelectorLimit {
             actual: loaded_chains.len(),
-            limit: hub_core::limits::TRUSTED_SOURCE_HEADS,
+            limit: limits.max_source_selectors,
         });
     }
 
@@ -348,6 +366,7 @@ fn load_manifests(
 fn load_source_catalog(
     store: &Store,
     account_id: AccountId,
+    max_source_selectors: usize,
 ) -> Result<Vec<SourceCatalogEntry>, AccountRebuildError> {
     let mut entries = Vec::new();
     let mut cursor = None;
@@ -358,10 +377,10 @@ fn load_source_catalog(
                 .list_page(account_id, cursor, SOURCE_CATALOG_PAGE_RECORDS)?;
         validate_cursor_progress(cursor, page.next_selector, page.entries.is_empty())?;
         entries.extend(page.entries);
-        if entries.len() > hub_core::limits::TRUSTED_SOURCE_HEADS {
+        if entries.len() > max_source_selectors {
             return Err(AccountRebuildError::SourceSelectorLimit {
                 actual: entries.len(),
-                limit: hub_core::limits::TRUSTED_SOURCE_HEADS,
+                limit: max_source_selectors,
             });
         }
         match page.next_selector {
@@ -377,6 +396,7 @@ fn load_source_chain(
     expected_head: SourceHead,
     total_operations: &mut usize,
     total_bytes: &mut u64,
+    limits: RebuildLimits,
 ) -> Result<Vec<SignedOpV1>, AccountRebuildError> {
     let mut operations = Vec::new();
     let mut source_seq = 1;
@@ -395,18 +415,17 @@ fn load_source_chain(
             ));
         }
         *total_operations = total_operations.saturating_add(page.operations.len());
-        if u64::try_from(*total_operations).unwrap_or(u64::MAX) > MAX_SOURCE_OPERATIONS_PER_ACCOUNT
-        {
+        if u64::try_from(*total_operations).unwrap_or(u64::MAX) > limits.max_source_operations {
             return Err(AccountRebuildError::SourceOperationLimit {
                 actual: *total_operations,
-                limit: MAX_SOURCE_OPERATIONS_PER_ACCOUNT as usize,
+                limit: limits.max_source_operations as usize,
             });
         }
         *total_bytes = total_bytes
             .checked_add(u64::try_from(page.encoded_bytes).unwrap_or(u64::MAX))
-            .filter(|bytes| *bytes <= MAX_SOURCE_BYTES_PER_ACCOUNT)
+            .filter(|bytes| *bytes <= limits.max_source_bytes)
             .ok_or(AccountRebuildError::SourceByteLimit {
-                limit: MAX_SOURCE_BYTES_PER_ACCOUNT,
+                limit: limits.max_source_bytes,
             })?;
         operations.extend(page.operations);
         match page.next_source_seq {
