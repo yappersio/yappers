@@ -35,6 +35,18 @@ const PEER_MNEMONIC: &str =
     "legal winner thank year wave sausage worth useful legal winner thank yellow";
 const OBSERVER_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art";
 
+fn for_each_permutation<T>(values: &mut [T], index: usize, callback: &mut impl FnMut(&[T])) {
+    if index == values.len() {
+        callback(values);
+        return;
+    }
+    for swap_index in index..values.len() {
+        values.swap(index, swap_index);
+        for_each_permutation(values, index + 1, callback);
+        values.swap(index, swap_index);
+    }
+}
+
 #[test]
 fn real_signed_inputs_produce_canonical_snapshot() {
     let fixture = Fixture::new();
@@ -291,7 +303,7 @@ fn signed_contacts_activity_and_external_provenance_converge() {
     let activity_descriptor = local.document_descriptor(DocumentKindV1::ACTIVITY, 202_607);
     let local_documents = DocumentCatalog::new(local.account_id, &[activity_descriptor]).unwrap();
 
-    let local_a_operations = [
+    let mut local_a_operations = [
         profiles.device_a_first.clone(),
         profiles.device_a_second.clone(),
         requested.clone(),
@@ -301,19 +313,6 @@ fn signed_contacts_activity_and_external_provenance_converge() {
         local.source(&local.device_a, &local_a_operations),
         local.source(&local.device_b, std::slice::from_ref(&profiles.device_b)),
     ];
-    let mut permuted_sources = vec![
-        local.source(
-            &local.device_a,
-            &[
-                activity.clone(),
-                requested.clone(),
-                profiles.device_a_second.clone(),
-                profiles.device_a_first.clone(),
-            ],
-        ),
-        local.source(&local.device_b, std::slice::from_ref(&profiles.device_b)),
-    ];
-    permuted_sources.reverse();
 
     let accepted = peer.contact_accepted_operation(
         &peer.device_a,
@@ -375,13 +374,30 @@ fn signed_contacts_activity_and_external_provenance_converge() {
     let canonical = local
         .reduce_with_external(&canonical_sources, &local_documents, &external_forward)
         .unwrap();
-    let permuted = local
-        .reduce_with_external(&permuted_sources, &local_documents, &external_reverse)
-        .unwrap();
-
-    assert_eq!(permuted, canonical);
-    assert_eq!(permuted.snapshot(), canonical.snapshot());
-    assert_eq!(permuted.snapshot().view_id, canonical.snapshot().view_id);
+    let external_catalogs = [&external_forward, &external_reverse];
+    let mut permutation_count = 0;
+    for_each_permutation(&mut local_a_operations, 0, &mut |operation_order| {
+        let device_a_source = local.source(&local.device_a, operation_order);
+        let device_b_source =
+            local.source(&local.device_b, std::slice::from_ref(&profiles.device_b));
+        for reverse_sources in [false, true] {
+            let mut sources = vec![device_a_source.clone(), device_b_source.clone()];
+            if reverse_sources {
+                sources.reverse();
+            }
+            for external_contacts in external_catalogs {
+                let candidate = local
+                    .reduce_with_external(&sources, &local_documents, external_contacts)
+                    .unwrap();
+                assert_eq!(candidate.snapshot(), canonical.snapshot());
+                assert_eq!(candidate.snapshot().view_id, canonical.snapshot().view_id);
+                assert_eq!(candidate.domain(), canonical.domain());
+                assert_eq!(candidate, canonical);
+                permutation_count += 1;
+            }
+        }
+    });
+    assert_eq!(permutation_count, 96);
     assert_eq!(
         canonical.snapshot().view_id,
         derive_account_view_id(&canonical.snapshot().id_body).unwrap()
