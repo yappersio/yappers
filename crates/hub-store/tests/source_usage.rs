@@ -7,7 +7,7 @@ use hub_core::{
     wire::{DeviceOperationKindV1, Ed25519SignatureV1, WireVersionV1},
 };
 use hub_store::{CURRENT_SCHEMA_VERSION, MAX_SOURCE_PAGE_BYTES, SourceSelector, Store, StoreError};
-use redb::TableDefinition;
+use redb::{ReadableDatabase, TableDefinition};
 
 const META: TableDefinition<&str, u64> = TableDefinition::new("meta_v1");
 const SOURCE_HEADS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("source_heads_v1");
@@ -178,6 +178,16 @@ fn version_six_migration_reconstructs_source_usage() {
             .usage_snapshot(selector(4).account_id)
             .unwrap(),
         expected
+    );
+    let backup = redb::Database::create(temp.path().join("backups/hub.redb.pre-v6.bak")).unwrap();
+    let read = backup.begin_read().unwrap();
+    assert_eq!(
+        read.open_table(META)
+            .unwrap()
+            .get("schema_version")
+            .unwrap()
+            .map(|version| version.value()),
+        Some(6)
     );
 }
 

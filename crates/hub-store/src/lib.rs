@@ -21,7 +21,7 @@ pub use documents::{
     CheckpointSnapshot, DocumentRepository, DocumentSnapshot, DocumentStoreError, DocumentSummary,
     MAX_CHECKPOINT_BYTES, MAX_DOCUMENT_BYTES, MAX_DOCUMENTS,
 };
-pub use error::{StoreError, StoreResult};
+pub use error::{SourceMigrationQuota, StoreError, StoreResult};
 pub use governance::{
     GovernancePage, GovernanceRepository, GovernanceStoreError, MAX_GOVERNANCE_BYTES_PER_ACCOUNT,
     MAX_GOVERNANCE_FRONTIER, MAX_GOVERNANCE_OPERATIONS, MAX_GOVERNANCE_PAGE_BYTES,
