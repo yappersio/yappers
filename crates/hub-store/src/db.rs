@@ -27,8 +27,8 @@ impl Store {
                     source,
                 }
             })?;
-            let version = migration::read_version(&probe)?;
-            if version < migration::CURRENT_SCHEMA_VERSION {
+            let version = migration::read_initialized_version(&probe)?;
+            if version.is_some_and(|version| version < migration::CURRENT_SCHEMA_VERSION) {
                 probe
                     .check_integrity()
                     .map_err(|source| StoreError::DatabaseIntegrity {
@@ -36,7 +36,10 @@ impl Store {
                         source,
                     })?;
                 drop(probe);
-                crate::backup::create_pre_migration(&database_path, version)?;
+                crate::backup::create_pre_migration(
+                    &database_path,
+                    version.expect("checked as initialized"),
+                )?;
             }
         }
         let database =

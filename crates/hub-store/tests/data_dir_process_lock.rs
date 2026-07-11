@@ -1,4 +1,5 @@
 use hub_store::{CURRENT_SCHEMA_VERSION, Store, StoreError};
+use redb::TableDefinition;
 use std::{
     process::Command,
     thread,
@@ -47,6 +48,32 @@ fn distinct_directories_can_open_together() {
     assert_ne!(first.data_dir(), second.data_dir());
     assert_eq!(first.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
     assert_eq!(second.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+}
+
+#[test]
+fn empty_redb_file_from_interrupted_creation_is_initialized_on_reopen() {
+    let directory = tempfile::tempdir().expect("temporary data directory");
+    let database = redb::Database::create(directory.path().join("hub.redb")).expect("empty redb");
+    drop(database);
+
+    let store = Store::open(Some(directory.path())).expect("recover empty database");
+    assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+}
+
+#[test]
+fn nonempty_database_without_schema_metadata_still_fails_closed() {
+    const ORPHAN: TableDefinition<&str, &str> = TableDefinition::new("orphan_v1");
+    let directory = tempfile::tempdir().expect("temporary data directory");
+    let database = redb::Database::create(directory.path().join("hub.redb")).expect("redb");
+    let write = database.begin_write().expect("write transaction");
+    {
+        let mut table = write.open_table(ORPHAN).expect("orphan table");
+        table.insert("key", "value").expect("orphan row");
+    }
+    write.commit().expect("commit orphan database");
+    drop(database);
+
+    assert!(Store::open(Some(directory.path())).is_err());
 }
 
 #[test]
