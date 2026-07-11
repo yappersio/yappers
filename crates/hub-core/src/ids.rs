@@ -100,6 +100,11 @@ fixed_id!(
     32
 );
 fixed_id!(
+    /// Domain-separated identity of one relationship freeze-opening record.
+    RelationshipFreezeEvidenceId,
+    32
+);
+fixed_id!(
     /// Domain-separated identity of one deterministic account view.
     AccountViewId,
     32
