@@ -1,0 +1,372 @@
+use hub_core::{
+    governance::{DocumentIdBodyV1, ScopeIdBodyV1, derive_scope_id},
+    ids::{AccountId, DeviceId},
+    wire::{DocumentKindV1, WireVersionV1},
+};
+use hub_store::{
+    CheckpointKind, DocumentDescriptor, DocumentStoreError, MAX_PEER_SYNC_STATE_BYTES,
+    MAX_PEER_SYNC_STATES_PER_DOCUMENT, PeerSyncKey, PeerSyncStateUpdate, Store,
+};
+use redb::{ReadableTable, TableDefinition};
+
+fn descriptor(account: u8) -> DocumentDescriptor {
+    let account_id = AccountId::from_bytes([account; 32]);
+    DocumentDescriptor::new(
+        account_id,
+        DocumentIdBodyV1 {
+            version: WireVersionV1::new(),
+            scope_id: derive_scope_id(&ScopeIdBodyV1::account(account_id)).unwrap(),
+            document_kind: DocumentKindV1::NOTE,
+            partition: 1,
+            generation: 1,
+        },
+    )
+    .unwrap()
+}
+
+fn peer(descriptor: &DocumentDescriptor, device: u8, generation: u32) -> PeerSyncKey {
+    PeerSyncKey::new(
+        descriptor.account_id,
+        descriptor.document_id,
+        DeviceId::from_bytes([device; 32]),
+        generation,
+    )
+    .unwrap()
+}
+
+fn update(key: PeerSyncKey, expected_revision: Option<u64>, bytes: &[u8]) -> PeerSyncStateUpdate {
+    PeerSyncStateUpdate {
+        key,
+        expected_revision,
+        bytes: bytes.to_vec(),
+    }
+}
+
+#[test]
+fn peer_state_survives_restart_and_generation_changes_key() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let descriptor = descriptor(20);
+    let first = peer(&descriptor, 1, 1);
+    let next_generation = peer(&descriptor, 1, 2);
+    let commit = store
+        .documents()
+        .compare_and_replace_with_peer_states(
+            &descriptor,
+            None,
+            &[[1; 32]],
+            b"document",
+            &[
+                update(first, None, b"first"),
+                update(next_generation, None, b"next"),
+            ],
+        )
+        .unwrap();
+    assert_eq!(commit.peer_states.len(), 2);
+    drop(store);
+
+    let reopened = Store::open(Some(temp.path())).unwrap();
+    assert_eq!(
+        reopened
+            .documents()
+            .peer_sync_state(first)
+            .unwrap()
+            .unwrap()
+            .bytes,
+        b"first"
+    );
+    assert_eq!(
+        reopened
+            .documents()
+            .peer_sync_state(next_generation)
+            .unwrap()
+            .unwrap()
+            .bytes,
+        b"next"
+    );
+}
+
+#[test]
+fn stale_peer_cas_rolls_back_document_checkpoint_and_states() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let descriptor = descriptor(21);
+    let key = peer(&descriptor, 2, 1);
+    let first = store
+        .documents()
+        .compare_and_replace_with_peer_states(
+            &descriptor,
+            None,
+            &[[1; 32]],
+            b"first document",
+            &[update(key, None, b"first state")],
+        )
+        .unwrap();
+    let checkpoint = store
+        .documents()
+        .replace_checkpoint(
+            descriptor.account_id,
+            descriptor.document_id,
+            None,
+            first.document.revision,
+            &first.document.heads,
+            CheckpointKind::AutomergeSave,
+            b"checkpoint",
+        )
+        .unwrap();
+
+    assert!(matches!(
+        store.documents().compare_and_replace_with_peer_states(
+            &descriptor,
+            Some(first.document.revision),
+            &[[2; 32]],
+            b"mutated document",
+            &[update(key, None, b"mutated state")],
+        ),
+        Err(DocumentStoreError::PeerSyncStateConflict { .. })
+    ));
+    assert_eq!(
+        store
+            .documents()
+            .get(descriptor.account_id, descriptor.document_id)
+            .unwrap(),
+        Some(first.document)
+    );
+    assert_eq!(
+        store
+            .documents()
+            .checkpoint(descriptor.account_id, descriptor.document_id)
+            .unwrap(),
+        Some(checkpoint)
+    );
+    assert_eq!(
+        store
+            .documents()
+            .peer_sync_state(key)
+            .unwrap()
+            .unwrap()
+            .bytes,
+        b"first state"
+    );
+}
+
+#[test]
+fn replacement_clears_unmentioned_peer_states() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let descriptor = descriptor(26);
+    let first = peer(&descriptor, 1, 1);
+    let second = peer(&descriptor, 2, 1);
+    let initial = store
+        .documents()
+        .compare_and_replace_with_peer_states(
+            &descriptor,
+            None,
+            &[],
+            b"first",
+            &[update(first, None, b"one"), update(second, None, b"two")],
+        )
+        .unwrap();
+    let replacement = store
+        .documents()
+        .compare_and_replace_with_peer_states(
+            &descriptor,
+            Some(initial.document.revision),
+            &[],
+            b"second",
+            &[update(second, Some(1), b"two updated")],
+        )
+        .unwrap();
+    assert!(store.documents().peer_sync_state(first).unwrap().is_none());
+    assert_eq!(
+        store
+            .documents()
+            .peer_sync_state(second)
+            .unwrap()
+            .unwrap()
+            .revision,
+        2
+    );
+
+    store
+        .documents()
+        .compare_and_replace(
+            &descriptor,
+            Some(replacement.document.revision),
+            &[],
+            b"plain replacement",
+        )
+        .unwrap();
+    assert!(store.documents().peer_sync_state(second).unwrap().is_none());
+}
+
+#[test]
+fn peer_state_quota_size_and_update_order_are_enforced() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let descriptor = descriptor(22);
+    let document = store
+        .documents()
+        .compare_and_replace(&descriptor, None, &[], b"document")
+        .unwrap();
+    let updates = (0..MAX_PEER_SYNC_STATES_PER_DOCUMENT)
+        .map(|index| update(peer(&descriptor, index as u8, 1), None, b"state"))
+        .collect::<Vec<_>>();
+    let commit = store
+        .documents()
+        .compare_and_replace_with_peer_states(
+            &descriptor,
+            Some(document.revision),
+            &[],
+            b"document two",
+            &updates,
+        )
+        .unwrap();
+    let over = (0..=MAX_PEER_SYNC_STATES_PER_DOCUMENT)
+        .map(|index| {
+            update(
+                peer(&descriptor, index as u8, 1),
+                (index < MAX_PEER_SYNC_STATES_PER_DOCUMENT).then_some(1),
+                b"over",
+            )
+        })
+        .collect::<Vec<_>>();
+    assert!(matches!(
+        store.documents().compare_and_replace_with_peer_states(
+            &descriptor,
+            Some(commit.document.revision),
+            &[],
+            b"over quota",
+            &over,
+        ),
+        Err(DocumentStoreError::PeerSyncStateQuotaExceeded)
+    ));
+    assert!(matches!(
+        store.documents().compare_and_replace_with_peer_states(
+            &descriptor,
+            Some(commit.document.revision),
+            &[],
+            b"oversized",
+            &[update(
+                peer(&descriptor, 40, 1),
+                None,
+                &vec![0; MAX_PEER_SYNC_STATE_BYTES + 1],
+            )],
+        ),
+        Err(DocumentStoreError::PeerSyncStateTooLarge)
+    ));
+    let high = update(peer(&descriptor, 42, 1), None, b"high");
+    let low = update(peer(&descriptor, 41, 1), None, b"low");
+    assert!(matches!(
+        store.documents().compare_and_replace_with_peer_states(
+            &descriptor,
+            Some(commit.document.revision),
+            &[],
+            b"unsorted",
+            &[high, low],
+        ),
+        Err(DocumentStoreError::PeerSyncUpdatesNotSortedUnique)
+    ));
+}
+
+#[test]
+fn detach_removes_every_peer_state() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let descriptor = descriptor(23);
+    let keys = [peer(&descriptor, 1, 1), peer(&descriptor, 2, 1)];
+    let commit = store
+        .documents()
+        .compare_and_replace_with_peer_states(
+            &descriptor,
+            None,
+            &[],
+            b"document",
+            &[update(keys[0], None, b"one"), update(keys[1], None, b"two")],
+        )
+        .unwrap();
+    store
+        .documents()
+        .detach(
+            descriptor.account_id,
+            descriptor.document_id,
+            commit.document.revision,
+        )
+        .unwrap();
+    for key in keys {
+        assert!(store.documents().peer_sync_state(key).unwrap().is_none());
+    }
+}
+
+#[test]
+fn startup_audit_rejects_orphan_peer_state() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let descriptor = descriptor(24);
+    let key = peer(&descriptor, 1, 1);
+    store
+        .documents()
+        .compare_and_replace_with_peer_states(
+            &descriptor,
+            None,
+            &[],
+            b"document",
+            &[update(key, None, b"state")],
+        )
+        .unwrap();
+    drop(store);
+
+    let database = redb::Database::create(temp.path().join("hub.redb")).unwrap();
+    let write = database.begin_write().unwrap();
+    let mut document_key = [0_u8; 64];
+    document_key[..32].copy_from_slice(descriptor.account_id.as_bytes());
+    document_key[32..].copy_from_slice(descriptor.document_id.as_bytes());
+    write
+        .open_table(TableDefinition::<&[u8], &[u8]>::new("documents_v2"))
+        .unwrap()
+        .remove(document_key.as_slice())
+        .unwrap();
+    write.commit().unwrap();
+    drop(database);
+
+    assert!(Store::open(Some(temp.path())).is_err());
+}
+
+#[test]
+fn startup_audit_rejects_zero_generation_peer_key() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let descriptor = descriptor(25);
+    let key = peer(&descriptor, 1, 1);
+    store
+        .documents()
+        .compare_and_replace_with_peer_states(
+            &descriptor,
+            None,
+            &[],
+            b"document",
+            &[update(key, None, b"state")],
+        )
+        .unwrap();
+    drop(store);
+
+    let database = redb::Database::create(temp.path().join("hub.redb")).unwrap();
+    let write = database.begin_write().unwrap();
+    let definition = TableDefinition::<&[u8], &[u8]>::new("peer_sync_states_v1");
+    let mut states = write.open_table(definition).unwrap();
+    let (stored_key, value) = {
+        let (stored_key, value) = states.iter().unwrap().next().unwrap().unwrap();
+        (stored_key.value().to_vec(), value.value().to_vec())
+    };
+    let mut malformed = stored_key.clone();
+    states.remove(stored_key.as_slice()).unwrap();
+    malformed[96..].fill(0);
+    states
+        .insert(malformed.as_slice(), value.as_slice())
+        .unwrap();
+    drop(states);
+    write.commit().unwrap();
+    drop(database);
+
+    assert!(Store::open(Some(temp.path())).is_err());
+}

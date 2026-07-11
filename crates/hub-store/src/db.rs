@@ -48,6 +48,7 @@ impl Store {
                 source,
             })?;
         migration::initialize(&database)?;
+        crate::documents::audit_documents(&database)?;
         crate::outbox::audit_packet_evidence(&database)?;
         crate::outbox::audit_delivery_history(&database)
             .map_err(|_| StoreError::Corrupt("outbox delivery history audit failed"))?;

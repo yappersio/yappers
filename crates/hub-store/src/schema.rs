@@ -48,9 +48,15 @@ pub(crate) const OUTBOX_RECEIPTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("outbox_receipts_v1");
 // Retained through the V3 migration. New code must use a direction-specific table.
 pub(crate) const RECEIPTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("receipts_v1");
-pub(crate) const DOCUMENTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("documents_v1");
-pub(crate) const CHECKPOINTS: TableDefinition<&[u8], &[u8]> =
+pub(crate) const LEGACY_DOCUMENTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("documents_v1");
+pub(crate) const LEGACY_CHECKPOINTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("checkpoints_v1");
+pub(crate) const DOCUMENTS_V2: TableDefinition<&[u8], &[u8]> = TableDefinition::new("documents_v2");
+pub(crate) const CHECKPOINTS_V2: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("checkpoints_v2");
+pub(crate) const PEER_SYNC_STATES_V1: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("peer_sync_states_v1");
 pub(crate) const ACTIVITY: TableDefinition<&[u8], &[u8]> = TableDefinition::new("activity_v1");
 pub(crate) const ACTIVITY_ALLOCATORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("activity_allocators_v1");

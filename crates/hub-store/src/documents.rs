@@ -1,40 +1,124 @@
-//! Opaque document and rebuild-checkpoint persistence.
+//! Account-scoped opaque document persistence.
 //!
-//! Stored bytes carry no authority. Later phases must rebuild trusted state from
-//! validated source and governance repositories.
+//! This repository validates storage identity and CAS bindings only. Document
+//! bytes and checkpoints carry no authority, and Automerge stays above this
+//! crate.
 
-use hub_core::ids::DocumentId;
+use std::collections::BTreeMap;
+
+use hub_core::{
+    codec::{decode_canonical_body, encode_canonical_body},
+    governance::{DocumentIdBodyV1, ScopeIdBodyV1, derive_document_id, derive_scope_id},
+    ids::{AccountId, DocumentId},
+    wire::{DocumentKindV1, WireVersionV1},
+};
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 
 use crate::{Store, StoreError, schema};
 
+mod peer_state;
+
+pub use peer_state::{
+    MAX_PEER_SYNC_STATE_BYTES, MAX_PEER_SYNC_STATES_PER_DOCUMENT, PeerSyncKey,
+    PeerSyncStateSnapshot, PeerSyncStateUpdate,
+};
+
 const VALUE_VERSION: u16 = 1;
-const DOCUMENT_HEADER_BYTES: usize = 2 + 8 + 4;
-const CHECKPOINT_HEADER_BYTES: usize = 2 + 8 + 8 + 4;
-pub const MAX_DOCUMENTS: u64 = hub_core::limits::SYNC_OFFER_DOCUMENTS as u64;
+const DOCUMENT_KEY_BYTES: usize = AccountId::BYTE_LEN + DocumentId::BYTE_LEN;
+const DOCUMENT_HEADER_BYTES: usize = 2 + 32 + 32 + 8 + 2 + 2 + 4;
+const CHECKPOINT_HEADER_BYTES: usize = 2 + 32 + 32 + 8 + 8 + 2 + 2 + 4;
 pub const MAX_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_CHECKPOINT_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_DOCUMENT_HEADS: usize = 1_024;
+pub const MAX_DOCUMENTS_PER_ACCOUNT: usize = 1_024;
+pub const MAX_DOCUMENTS_TOTAL: usize = 4_096;
+pub const MAX_DOCUMENT_PAGE_RECORDS: usize = 256;
+
+pub type DocumentHead = [u8; 32];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentDescriptor {
+    pub account_id: AccountId,
+    pub id_body: DocumentIdBodyV1,
+    pub document_id: DocumentId,
+}
+
+impl DocumentDescriptor {
+    pub fn new(
+        account_id: AccountId,
+        id_body: DocumentIdBodyV1,
+    ) -> Result<Self, DocumentStoreError> {
+        validate_id_body(&id_body)?;
+        let document_id =
+            derive_document_id(&id_body).map_err(|_| DocumentStoreError::InvalidDescriptor)?;
+        let descriptor = Self {
+            account_id,
+            id_body,
+            document_id,
+        };
+        validate_descriptor(&descriptor)?;
+        Ok(descriptor)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocumentSnapshot {
-    pub document_id: DocumentId,
+    pub descriptor: DocumentDescriptor,
     pub revision: u64,
+    pub heads: Vec<DocumentHead>,
     pub bytes: Vec<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocumentSummary {
-    pub document_id: DocumentId,
+    pub descriptor: DocumentDescriptor,
     pub revision: u64,
+    pub heads: Vec<DocumentHead>,
     pub byte_len: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentPage {
+    pub documents: Vec<DocumentSummary>,
+    pub next_document_id: Option<DocumentId>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u16)]
+pub enum CheckpointKind {
+    AutomergeSave = 1,
+    TrustedView = 2,
+}
+
+impl TryFrom<u16> for CheckpointKind {
+    type Error = DocumentStoreError;
+
+    fn try_from(value: u16) -> Result<Self, Self::Error> {
+        match value {
+            1 => Ok(Self::AutomergeSave),
+            2 => Ok(Self::TrustedView),
+            _ => Err(DocumentStoreError::Corrupt(
+                "checkpoint kind is unsupported",
+            )),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CheckpointSnapshot {
+    pub account_id: AccountId,
     pub document_id: DocumentId,
     pub checkpoint_revision: u64,
     pub document_revision: u64,
+    pub heads: Vec<DocumentHead>,
+    pub kind: CheckpointKind,
     pub bytes: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentPeerCommit {
+    pub document: DocumentSnapshot,
+    pub peer_states: Vec<PeerSyncStateSnapshot>,
 }
 
 pub struct DocumentRepository<'store> {
@@ -48,6 +132,7 @@ impl<'store> DocumentRepository<'store> {
 
     pub fn get(
         &self,
+        account_id: AccountId,
         document_id: DocumentId,
     ) -> Result<Option<DocumentSnapshot>, DocumentStoreError> {
         let read = self
@@ -56,29 +141,47 @@ impl<'store> DocumentRepository<'store> {
             .begin_read()
             .map_err(StoreError::from)?;
         let table = read
-            .open_table(schema::DOCUMENTS)
+            .open_table(schema::DOCUMENTS_V2)
             .map_err(StoreError::from)?;
+        let key = document_key(account_id, document_id);
         let value = table
-            .get(document_id.as_bytes().as_slice())
+            .get(key.as_slice())
             .map_err(StoreError::from)?
             .map(|value| value.value().to_vec());
         value
             .as_deref()
-            .map(|value| decode_document(document_id, value))
+            .map(|value| decode_document(account_id, document_id, value))
             .transpose()
     }
 
     pub fn compare_and_replace(
         &self,
-        document_id: DocumentId,
+        descriptor: &DocumentDescriptor,
         expected_revision: Option<u64>,
+        heads: &[DocumentHead],
         bytes: &[u8],
     ) -> Result<DocumentSnapshot, DocumentStoreError> {
+        self.compare_and_replace_with_peer_states(descriptor, expected_revision, heads, bytes, &[])
+            .map(|commit| commit.document)
+    }
+
+    pub fn compare_and_replace_with_peer_states(
+        &self,
+        descriptor: &DocumentDescriptor,
+        expected_revision: Option<u64>,
+        heads: &[DocumentHead],
+        bytes: &[u8],
+        peer_updates: &[PeerSyncStateUpdate],
+    ) -> Result<DocumentPeerCommit, DocumentStoreError> {
+        validate_descriptor(descriptor)?;
+        validate_heads(heads)?;
+        validate_peer_updates(descriptor, peer_updates)?;
         validate_bytes(
             bytes,
             MAX_DOCUMENT_BYTES,
             DocumentStoreError::DocumentTooLarge,
         )?;
+        let key = document_key(descriptor.account_id, descriptor.document_id);
         let mut write = self
             .store
             .database()
@@ -87,72 +190,167 @@ impl<'store> DocumentRepository<'store> {
         durable_write(&mut write)?;
         let next_revision;
         {
-            let mut table = write
-                .open_table(schema::DOCUMENTS)
+            let documents = write
+                .open_table(schema::DOCUMENTS_V2)
                 .map_err(StoreError::from)?;
-            let current = table
-                .get(document_id.as_bytes().as_slice())
+            let current = documents
+                .get(key.as_slice())
                 .map_err(StoreError::from)?
                 .map(|value| value.value().to_vec());
-            let current_revision = current
+            let current = current
                 .as_deref()
-                .map(|value| decode_document(document_id, value).map(|snapshot| snapshot.revision))
+                .map(|value| decode_document(descriptor.account_id, descriptor.document_id, value))
                 .transpose()?;
+            let current_revision = current.as_ref().map(|snapshot| snapshot.revision);
             if current_revision != expected_revision {
                 return Err(DocumentStoreError::DocumentConflict {
                     expected: expected_revision,
                     actual: current_revision,
                 });
             }
-            if current_revision.is_none() && table.len().map_err(StoreError::from)? >= MAX_DOCUMENTS
+            if current
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.descriptor != *descriptor)
             {
-                return Err(DocumentStoreError::DocumentQuotaExceeded);
+                return Err(DocumentStoreError::DescriptorConflict);
+            }
+            if current.is_none() {
+                enforce_create_quotas(&documents, descriptor.account_id)?;
             }
             next_revision = current_revision
                 .unwrap_or(0)
                 .checked_add(1)
                 .ok_or(DocumentStoreError::RevisionExhausted)?;
-            let encoded = encode_document(next_revision, bytes)?;
-            table
-                .insert(document_id.as_bytes().as_slice(), encoded.as_slice())
+        }
+        let peer_states = prepare_peer_updates(&write, descriptor, peer_updates)?;
+        remove_peer_states(&write, descriptor.account_id, descriptor.document_id)?;
+        let encoded = encode_document(descriptor, next_revision, heads, bytes)?;
+        write
+            .open_table(schema::DOCUMENTS_V2)
+            .map_err(StoreError::from)?
+            .insert(key.as_slice(), encoded.as_slice())
+            .map_err(StoreError::from)?;
+        write
+            .open_table(schema::CHECKPOINTS_V2)
+            .map_err(StoreError::from)?
+            .remove(key.as_slice())
+            .map_err(StoreError::from)?;
+        {
+            let mut states = write
+                .open_table(schema::PEER_SYNC_STATES_V1)
                 .map_err(StoreError::from)?;
+            for state in &peer_states {
+                let state_key = peer_state::encode_key(state.key);
+                let encoded = peer_state::encode_value(state.revision, &state.bytes)?;
+                states
+                    .insert(state_key.as_slice(), encoded.as_slice())
+                    .map_err(StoreError::from)?;
+            }
         }
         write.commit().map_err(StoreError::from)?;
-        Ok(DocumentSnapshot {
-            document_id,
-            revision: next_revision,
-            bytes: bytes.to_vec(),
+        Ok(DocumentPeerCommit {
+            document: DocumentSnapshot {
+                descriptor: descriptor.clone(),
+                revision: next_revision,
+                heads: heads.to_vec(),
+                bytes: bytes.to_vec(),
+            },
+            peer_states,
         })
     }
 
-    pub fn list(&self) -> Result<Vec<DocumentSummary>, DocumentStoreError> {
+    pub fn peer_sync_state(
+        &self,
+        key: PeerSyncKey,
+    ) -> Result<Option<PeerSyncStateSnapshot>, DocumentStoreError> {
+        validate_peer_key(key)?;
         let read = self
             .store
             .database()
             .begin_read()
             .map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::DOCUMENTS)
+        let states = read
+            .open_table(schema::PEER_SYNC_STATES_V1)
             .map_err(StoreError::from)?;
-        if table.len().map_err(StoreError::from)? > MAX_DOCUMENTS {
-            return Err(DocumentStoreError::Corrupt("document count exceeds quota"));
+        let encoded_key = peer_state::encode_key(key);
+        let value = states
+            .get(encoded_key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| value.value().to_vec());
+        value
+            .as_deref()
+            .map(|value| peer_state::decode_value(key, value))
+            .transpose()
+    }
+
+    pub fn list_page(
+        &self,
+        account_id: AccountId,
+        after_document_id: Option<DocumentId>,
+        max_records: usize,
+    ) -> Result<DocumentPage, DocumentStoreError> {
+        if max_records == 0 || max_records > MAX_DOCUMENT_PAGE_RECORDS {
+            return Err(DocumentStoreError::InvalidPageRequest);
         }
-        let mut documents = Vec::new();
-        for entry in table.iter().map_err(StoreError::from)? {
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let documents = read
+            .open_table(schema::DOCUMENTS_V2)
+            .map_err(StoreError::from)?;
+        if let Some(cursor) = after_document_id {
+            let key = document_key(account_id, cursor);
+            let value = documents
+                .get(key.as_slice())
+                .map_err(StoreError::from)?
+                .ok_or(DocumentStoreError::InvalidPageCursor)?;
+            decode_document(account_id, cursor, value.value())?;
+        }
+        let start = document_key(
+            account_id,
+            after_document_id.unwrap_or_else(|| DocumentId::from_bytes([0; 32])),
+        );
+        let end = document_key(account_id, DocumentId::from_bytes([0xff; 32]));
+        let mut summaries = Vec::with_capacity(max_records);
+        let mut has_more = false;
+        for entry in documents
+            .range(start.as_slice()..=end.as_slice())
+            .map_err(StoreError::from)?
+        {
             let (key, value) = entry.map_err(StoreError::from)?;
-            let document_id = decode_document_key(key.value())?;
-            let snapshot = decode_document(document_id, value.value())?;
-            documents.push(DocumentSummary {
-                document_id,
+            let (_, document_id) = decode_document_key(key.value())?;
+            if after_document_id == Some(document_id) {
+                continue;
+            }
+            if summaries.len() == max_records {
+                has_more = true;
+                break;
+            }
+            let snapshot = decode_document(account_id, document_id, value.value())?;
+            summaries.push(DocumentSummary {
+                descriptor: snapshot.descriptor,
                 revision: snapshot.revision,
+                heads: snapshot.heads,
                 byte_len: snapshot.bytes.len(),
             });
         }
-        Ok(documents)
+        Ok(DocumentPage {
+            next_document_id: has_more.then(|| {
+                summaries
+                    .last()
+                    .expect("non-empty bounded document page")
+                    .descriptor
+                    .document_id
+            }),
+            documents: summaries,
+        })
     }
 
     pub fn checkpoint(
         &self,
+        account_id: AccountId,
         document_id: DocumentId,
     ) -> Result<Option<CheckpointSnapshot>, DocumentStoreError> {
         let read = self
@@ -161,30 +359,37 @@ impl<'store> DocumentRepository<'store> {
             .begin_read()
             .map_err(StoreError::from)?;
         let table = read
-            .open_table(schema::CHECKPOINTS)
+            .open_table(schema::CHECKPOINTS_V2)
             .map_err(StoreError::from)?;
+        let key = document_key(account_id, document_id);
         let value = table
-            .get(document_id.as_bytes().as_slice())
+            .get(key.as_slice())
             .map_err(StoreError::from)?
             .map(|value| value.value().to_vec());
         value
             .as_deref()
-            .map(|value| decode_checkpoint(document_id, value))
+            .map(|value| decode_checkpoint(account_id, document_id, value))
             .transpose()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn replace_checkpoint(
         &self,
+        account_id: AccountId,
         document_id: DocumentId,
         expected_checkpoint_revision: Option<u64>,
         document_revision: u64,
+        heads: &[DocumentHead],
+        kind: CheckpointKind,
         bytes: &[u8],
     ) -> Result<CheckpointSnapshot, DocumentStoreError> {
+        validate_heads(heads)?;
         validate_bytes(
             bytes,
             MAX_CHECKPOINT_BYTES,
             DocumentStoreError::CheckpointTooLarge,
         )?;
+        let key = document_key(account_id, document_id);
         let mut write = self
             .store
             .database()
@@ -194,31 +399,34 @@ impl<'store> DocumentRepository<'store> {
         let next_checkpoint_revision;
         {
             let documents = write
-                .open_table(schema::DOCUMENTS)
+                .open_table(schema::DOCUMENTS_V2)
                 .map_err(StoreError::from)?;
             let document = documents
-                .get(document_id.as_bytes().as_slice())
+                .get(key.as_slice())
                 .map_err(StoreError::from)?
                 .map(|value| value.value().to_vec())
                 .ok_or(DocumentStoreError::DocumentNotFound)?;
-            let actual_document_revision = decode_document(document_id, &document)?.revision;
-            if actual_document_revision != document_revision {
+            let document = decode_document(account_id, document_id, &document)?;
+            if document.revision != document_revision {
                 return Err(DocumentStoreError::DocumentRevisionConflict {
                     expected: document_revision,
-                    actual: actual_document_revision,
+                    actual: document.revision,
                 });
             }
+            if document.heads != heads {
+                return Err(DocumentStoreError::DocumentHeadsConflict);
+            }
             let mut checkpoints = write
-                .open_table(schema::CHECKPOINTS)
+                .open_table(schema::CHECKPOINTS_V2)
                 .map_err(StoreError::from)?;
             let current = checkpoints
-                .get(document_id.as_bytes().as_slice())
+                .get(key.as_slice())
                 .map_err(StoreError::from)?
                 .map(|value| value.value().to_vec());
             let current_revision = current
                 .as_deref()
                 .map(|value| {
-                    decode_checkpoint(document_id, value)
+                    decode_checkpoint(account_id, document_id, value)
                         .map(|checkpoint| checkpoint.checkpoint_revision)
                 })
                 .transpose()?;
@@ -232,25 +440,306 @@ impl<'store> DocumentRepository<'store> {
                 .unwrap_or(0)
                 .checked_add(1)
                 .ok_or(DocumentStoreError::RevisionExhausted)?;
-            let encoded = encode_checkpoint(next_checkpoint_revision, document_revision, bytes)?;
+            let encoded = encode_checkpoint(
+                account_id,
+                document_id,
+                next_checkpoint_revision,
+                document_revision,
+                heads,
+                kind,
+                bytes,
+            )?;
             checkpoints
-                .insert(document_id.as_bytes().as_slice(), encoded.as_slice())
+                .insert(key.as_slice(), encoded.as_slice())
                 .map_err(StoreError::from)?;
         }
         write.commit().map_err(StoreError::from)?;
         Ok(CheckpointSnapshot {
+            account_id,
             document_id,
             checkpoint_revision: next_checkpoint_revision,
             document_revision,
+            heads: heads.to_vec(),
+            kind,
             bytes: bytes.to_vec(),
         })
     }
+
+    pub fn detach(
+        &self,
+        account_id: AccountId,
+        document_id: DocumentId,
+        expected_revision: u64,
+    ) -> Result<DocumentSnapshot, DocumentStoreError> {
+        let key = document_key(account_id, document_id);
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        durable_write(&mut write)?;
+        let snapshot = {
+            let mut documents = write
+                .open_table(schema::DOCUMENTS_V2)
+                .map_err(StoreError::from)?;
+            let encoded = documents
+                .get(key.as_slice())
+                .map_err(StoreError::from)?
+                .map(|value| value.value().to_vec())
+                .ok_or(DocumentStoreError::DocumentNotFound)?;
+            let snapshot = decode_document(account_id, document_id, &encoded)?;
+            if snapshot.revision != expected_revision {
+                return Err(DocumentStoreError::DocumentRevisionConflict {
+                    expected: expected_revision,
+                    actual: snapshot.revision,
+                });
+            }
+            documents.remove(key.as_slice()).map_err(StoreError::from)?;
+            snapshot
+        };
+        write
+            .open_table(schema::CHECKPOINTS_V2)
+            .map_err(StoreError::from)?
+            .remove(key.as_slice())
+            .map_err(StoreError::from)?;
+        remove_peer_states(&write, account_id, document_id)?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(snapshot)
+    }
+}
+
+pub(crate) fn audit_documents(database: &redb::Database) -> Result<(), StoreError> {
+    let read = database.begin_read()?;
+    let documents = read.open_table(schema::DOCUMENTS_V2)?;
+    let checkpoints = read.open_table(schema::CHECKPOINTS_V2)?;
+    let peer_states = read.open_table(schema::PEER_SYNC_STATES_V1)?;
+    if documents.len()? > MAX_DOCUMENTS_TOTAL as u64 {
+        return Err(StoreError::Corrupt("document total quota exceeded"));
+    }
+    if checkpoints.len()? > MAX_DOCUMENTS_TOTAL as u64 {
+        return Err(StoreError::Corrupt("checkpoint total quota exceeded"));
+    }
+    let max_peer_rows = MAX_DOCUMENTS_TOTAL
+        .checked_mul(MAX_PEER_SYNC_STATES_PER_DOCUMENT)
+        .expect("fixed peer-state bound");
+    if peer_states.len()? > max_peer_rows as u64 {
+        return Err(StoreError::Corrupt("peer sync state total quota exceeded"));
+    }
+    let mut account_counts = BTreeMap::<AccountId, usize>::new();
+    for entry in documents.iter()? {
+        let (key, value) = entry?;
+        let (account_id, document_id) =
+            decode_document_key(key.value()).map_err(map_audit_error)?;
+        decode_document(account_id, document_id, value.value()).map_err(map_audit_error)?;
+        let count = account_counts.entry(account_id).or_default();
+        *count = count
+            .checked_add(1)
+            .ok_or(StoreError::Corrupt("document account quota overflow"))?;
+        if *count > MAX_DOCUMENTS_PER_ACCOUNT {
+            return Err(StoreError::Corrupt("document account quota exceeded"));
+        }
+    }
+    for entry in checkpoints.iter()? {
+        let (key, value) = entry?;
+        let (account_id, document_id) =
+            decode_document_key(key.value()).map_err(map_audit_error)?;
+        let checkpoint =
+            decode_checkpoint(account_id, document_id, value.value()).map_err(map_audit_error)?;
+        let document = documents
+            .get(key.value())?
+            .ok_or(StoreError::Corrupt("checkpoint has no document"))?;
+        let document =
+            decode_document(account_id, document_id, document.value()).map_err(map_audit_error)?;
+        if checkpoint.document_revision != document.revision || checkpoint.heads != document.heads {
+            return Err(StoreError::Corrupt("checkpoint binding is stale"));
+        }
+    }
+    let mut peer_counts = BTreeMap::<(AccountId, DocumentId), usize>::new();
+    for entry in peer_states.iter()? {
+        let (key, value) = entry?;
+        let key = peer_state::decode_key(key.value()).map_err(map_audit_error)?;
+        peer_state::decode_value(key, value.value()).map_err(map_audit_error)?;
+        let document_key = document_key(key.account_id, key.document_id);
+        if documents.get(document_key.as_slice())?.is_none() {
+            return Err(StoreError::Corrupt("peer sync state has no document"));
+        }
+        let count = peer_counts
+            .entry((key.account_id, key.document_id))
+            .or_default();
+        *count = count
+            .checked_add(1)
+            .ok_or(StoreError::Corrupt("peer sync state count overflow"))?;
+        if *count > MAX_PEER_SYNC_STATES_PER_DOCUMENT {
+            return Err(StoreError::Corrupt("peer sync state count exceeds quota"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_peer_key(key: PeerSyncKey) -> Result<(), DocumentStoreError> {
+    if key.peer_generation == 0 {
+        return Err(DocumentStoreError::InvalidPeerSyncKey);
+    }
+    Ok(())
+}
+
+fn validate_peer_updates(
+    descriptor: &DocumentDescriptor,
+    updates: &[PeerSyncStateUpdate],
+) -> Result<(), DocumentStoreError> {
+    if updates.len() > MAX_PEER_SYNC_STATES_PER_DOCUMENT {
+        return Err(DocumentStoreError::PeerSyncStateQuotaExceeded);
+    }
+    for update in updates {
+        validate_peer_key(update.key)?;
+        if update.key.account_id != descriptor.account_id
+            || update.key.document_id != descriptor.document_id
+        {
+            return Err(DocumentStoreError::PeerSyncScopeMismatch);
+        }
+        if update.bytes.len() > MAX_PEER_SYNC_STATE_BYTES {
+            return Err(DocumentStoreError::PeerSyncStateTooLarge);
+        }
+    }
+    if updates.windows(2).any(|pair| pair[0].key >= pair[1].key) {
+        return Err(DocumentStoreError::PeerSyncUpdatesNotSortedUnique);
+    }
+    Ok(())
+}
+
+fn prepare_peer_updates(
+    write: &redb::WriteTransaction,
+    descriptor: &DocumentDescriptor,
+    updates: &[PeerSyncStateUpdate],
+) -> Result<Vec<PeerSyncStateSnapshot>, DocumentStoreError> {
+    let states = write
+        .open_table(schema::PEER_SYNC_STATES_V1)
+        .map_err(StoreError::from)?;
+    let (start, end) = peer_state::document_range(descriptor.account_id, descriptor.document_id);
+    let mut existing_count = 0_usize;
+    for entry in states
+        .range(start.as_slice()..=end.as_slice())
+        .map_err(StoreError::from)?
+    {
+        entry.map_err(StoreError::from)?;
+        existing_count = existing_count
+            .checked_add(1)
+            .ok_or(DocumentStoreError::PeerSyncStateQuotaExceeded)?;
+    }
+    if existing_count > MAX_PEER_SYNC_STATES_PER_DOCUMENT {
+        return Err(DocumentStoreError::Corrupt(
+            "peer sync state count exceeds quota",
+        ));
+    }
+    let mut snapshots = Vec::with_capacity(updates.len());
+    for update in updates {
+        let encoded_key = peer_state::encode_key(update.key);
+        let current = states
+            .get(encoded_key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| value.value().to_vec());
+        let current_revision = current
+            .as_deref()
+            .map(|value| peer_state::decode_value(update.key, value).map(|state| state.revision))
+            .transpose()?;
+        if current_revision != update.expected_revision {
+            return Err(DocumentStoreError::PeerSyncStateConflict {
+                key: Box::new(update.key),
+                expected: update.expected_revision,
+                actual: current_revision,
+            });
+        }
+        let revision = current_revision
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or(DocumentStoreError::RevisionExhausted)?;
+        snapshots.push(PeerSyncStateSnapshot {
+            key: update.key,
+            revision,
+            bytes: update.bytes.clone(),
+        });
+    }
+    Ok(snapshots)
+}
+
+fn remove_peer_states(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    document_id: DocumentId,
+) -> Result<(), DocumentStoreError> {
+    let mut states = write
+        .open_table(schema::PEER_SYNC_STATES_V1)
+        .map_err(StoreError::from)?;
+    let (start, end) = peer_state::document_range(account_id, document_id);
+    let keys = states
+        .range(start.as_slice()..=end.as_slice())
+        .map_err(StoreError::from)?
+        .map(|entry| {
+            entry
+                .map(|(key, _)| key.value().to_vec())
+                .map_err(StoreError::from)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if keys.len() > MAX_PEER_SYNC_STATES_PER_DOCUMENT {
+        return Err(DocumentStoreError::Corrupt(
+            "peer sync state count exceeds quota",
+        ));
+    }
+    for key in keys {
+        states.remove(key.as_slice()).map_err(StoreError::from)?;
+    }
+    Ok(())
 }
 
 fn durable_write(write: &mut redb::WriteTransaction) -> Result<(), StoreError> {
     write.set_durability(redb::Durability::Immediate)?;
     write.set_two_phase_commit(true);
     write.set_quick_repair(true);
+    Ok(())
+}
+
+fn validate_descriptor(descriptor: &DocumentDescriptor) -> Result<(), DocumentStoreError> {
+    validate_id_body(&descriptor.id_body)?;
+    let account_scope = derive_scope_id(&ScopeIdBodyV1::account(descriptor.account_id))
+        .map_err(|_| DocumentStoreError::InvalidDescriptor)?;
+    if descriptor.id_body.scope_id != account_scope {
+        return Err(DocumentStoreError::InvalidDescriptor);
+    }
+    let derived = derive_document_id(&descriptor.id_body)
+        .map_err(|_| DocumentStoreError::InvalidDescriptor)?;
+    if derived != descriptor.document_id {
+        return Err(DocumentStoreError::InvalidDescriptor);
+    }
+    Ok(())
+}
+
+fn validate_id_body(id_body: &DocumentIdBodyV1) -> Result<(), DocumentStoreError> {
+    encode_canonical_body(id_body).map_err(|_| DocumentStoreError::InvalidDescriptor)?;
+    if id_body.version != WireVersionV1::new() || id_body.generation == 0 {
+        return Err(DocumentStoreError::InvalidDescriptor);
+    }
+    if id_body.document_kind == DocumentKindV1::ACCOUNT_CORE
+        && (id_body.partition != 0 || id_body.generation != 1)
+    {
+        return Err(DocumentStoreError::InvalidDescriptor);
+    }
+    if id_body.document_kind == DocumentKindV1::ACTIVITY {
+        let year = id_body.partition / 100;
+        let month = id_body.partition % 100;
+        if id_body.generation != 1 || !(2000..=9999).contains(&year) || !(1..=12).contains(&month) {
+            return Err(DocumentStoreError::InvalidDescriptor);
+        }
+    }
+    Ok(())
+}
+
+fn validate_heads(heads: &[DocumentHead]) -> Result<(), DocumentStoreError> {
+    if heads.len() > MAX_DOCUMENT_HEADS {
+        return Err(DocumentStoreError::TooManyHeads);
+    }
+    if heads.windows(2).any(|pair| pair[0] >= pair[1]) {
+        return Err(DocumentStoreError::HeadsNotSortedUnique);
+    }
     Ok(())
 }
 
@@ -265,115 +754,290 @@ fn validate_bytes(
     Ok(())
 }
 
-fn encode_document(revision: u64, bytes: &[u8]) -> Result<Vec<u8>, DocumentStoreError> {
-    let length = u32::try_from(bytes.len()).map_err(|_| DocumentStoreError::DocumentTooLarge)?;
-    let mut encoded = Vec::with_capacity(DOCUMENT_HEADER_BYTES + bytes.len());
+fn enforce_create_quotas(
+    documents: &redb::Table<&[u8], &[u8]>,
+    account_id: AccountId,
+) -> Result<(), DocumentStoreError> {
+    if documents.len().map_err(StoreError::from)? >= MAX_DOCUMENTS_TOTAL as u64 {
+        return Err(DocumentStoreError::TotalDocumentQuotaExceeded);
+    }
+    let start = document_key(account_id, DocumentId::from_bytes([0; 32]));
+    let end = document_key(account_id, DocumentId::from_bytes([0xff; 32]));
+    let mut count = 0_usize;
+    for entry in documents
+        .range(start.as_slice()..=end.as_slice())
+        .map_err(StoreError::from)?
+    {
+        entry.map_err(StoreError::from)?;
+        count += 1;
+        if count >= MAX_DOCUMENTS_PER_ACCOUNT {
+            return Err(DocumentStoreError::AccountDocumentQuotaExceeded);
+        }
+    }
+    Ok(())
+}
+
+fn encode_document(
+    descriptor: &DocumentDescriptor,
+    revision: u64,
+    heads: &[DocumentHead],
+    bytes: &[u8],
+) -> Result<Vec<u8>, DocumentStoreError> {
+    let descriptor_bytes = encode_canonical_body(&descriptor.id_body)
+        .map_err(|_| DocumentStoreError::InvalidDescriptor)?;
+    let descriptor_len =
+        u16::try_from(descriptor_bytes.len()).map_err(|_| DocumentStoreError::InvalidDescriptor)?;
+    let head_count = u16::try_from(heads.len()).map_err(|_| DocumentStoreError::TooManyHeads)?;
+    let byte_len = u32::try_from(bytes.len()).map_err(|_| DocumentStoreError::DocumentTooLarge)?;
+    let mut encoded = Vec::with_capacity(
+        DOCUMENT_HEADER_BYTES + descriptor_bytes.len() + heads.len() * 32 + bytes.len(),
+    );
     encoded.extend_from_slice(&VALUE_VERSION.to_be_bytes());
+    encoded.extend_from_slice(descriptor.account_id.as_bytes());
+    encoded.extend_from_slice(descriptor.document_id.as_bytes());
     encoded.extend_from_slice(&revision.to_be_bytes());
-    encoded.extend_from_slice(&length.to_be_bytes());
+    encoded.extend_from_slice(&descriptor_len.to_be_bytes());
+    encoded.extend_from_slice(&head_count.to_be_bytes());
+    encoded.extend_from_slice(&byte_len.to_be_bytes());
+    encoded.extend_from_slice(&descriptor_bytes);
+    for head in heads {
+        encoded.extend_from_slice(head);
+    }
     encoded.extend_from_slice(bytes);
     Ok(encoded)
 }
 
 fn decode_document(
-    document_id: DocumentId,
+    key_account_id: AccountId,
+    key_document_id: DocumentId,
     encoded: &[u8],
 ) -> Result<DocumentSnapshot, DocumentStoreError> {
     if encoded.len() < DOCUMENT_HEADER_BYTES {
         return Err(DocumentStoreError::Corrupt("document value is truncated"));
     }
-    let version = u16::from_be_bytes(encoded[..2].try_into().expect("document version"));
-    if version != VALUE_VERSION {
+    if u16::from_be_bytes(encoded[..2].try_into().expect("version")) != VALUE_VERSION {
         return Err(DocumentStoreError::Corrupt(
             "document value version is unsupported",
         ));
     }
-    let revision = u64::from_be_bytes(encoded[2..10].try_into().expect("document revision"));
-    if revision == 0 {
-        return Err(DocumentStoreError::Corrupt("document revision is zero"));
+    let account_id = AccountId::from_bytes(encoded[2..34].try_into().expect("account id"));
+    let document_id = DocumentId::from_bytes(encoded[34..66].try_into().expect("document id"));
+    let revision = u64::from_be_bytes(encoded[66..74].try_into().expect("revision"));
+    let descriptor_len =
+        u16::from_be_bytes(encoded[74..76].try_into().expect("descriptor len")) as usize;
+    let head_count = u16::from_be_bytes(encoded[76..78].try_into().expect("head count")) as usize;
+    let byte_len = u32::from_be_bytes(encoded[78..82].try_into().expect("byte len")) as usize;
+    if account_id != key_account_id || document_id != key_document_id {
+        return Err(DocumentStoreError::Corrupt(
+            "document value identity mismatches key",
+        ));
     }
-    let length = u32::from_be_bytes(encoded[10..14].try_into().expect("document length")) as usize;
-    if length > MAX_DOCUMENT_BYTES || encoded.len() != DOCUMENT_HEADER_BYTES + length {
+    if revision == 0 || head_count > MAX_DOCUMENT_HEADS || byte_len > MAX_DOCUMENT_BYTES {
+        return Err(DocumentStoreError::Corrupt(
+            "document value bounds are invalid",
+        ));
+    }
+    let heads_bytes = head_count
+        .checked_mul(32)
+        .ok_or(DocumentStoreError::Corrupt("document head length overflow"))?;
+    let expected = DOCUMENT_HEADER_BYTES
+        .checked_add(descriptor_len)
+        .and_then(|len| len.checked_add(heads_bytes))
+        .and_then(|len| len.checked_add(byte_len))
+        .ok_or(DocumentStoreError::Corrupt(
+            "document value length overflow",
+        ))?;
+    if encoded.len() != expected {
         return Err(DocumentStoreError::Corrupt(
             "document value length is invalid",
         ));
     }
-    Ok(DocumentSnapshot {
+    let descriptor_end = DOCUMENT_HEADER_BYTES + descriptor_len;
+    let id_body =
+        decode_canonical_body::<DocumentIdBodyV1>(&encoded[DOCUMENT_HEADER_BYTES..descriptor_end])
+            .map_err(|_| DocumentStoreError::Corrupt("document descriptor is invalid"))?;
+    let descriptor = DocumentDescriptor {
+        account_id,
+        id_body,
         document_id,
+    };
+    validate_descriptor(&descriptor)
+        .map_err(|_| DocumentStoreError::Corrupt("document descriptor binding is invalid"))?;
+    let heads_end = descriptor_end + heads_bytes;
+    let heads = decode_heads(&encoded[descriptor_end..heads_end])?;
+    Ok(DocumentSnapshot {
+        descriptor,
         revision,
-        bytes: encoded[DOCUMENT_HEADER_BYTES..].to_vec(),
+        heads,
+        bytes: encoded[heads_end..].to_vec(),
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn encode_checkpoint(
+    account_id: AccountId,
+    document_id: DocumentId,
     checkpoint_revision: u64,
     document_revision: u64,
+    heads: &[DocumentHead],
+    kind: CheckpointKind,
     bytes: &[u8],
 ) -> Result<Vec<u8>, DocumentStoreError> {
-    let length = u32::try_from(bytes.len()).map_err(|_| DocumentStoreError::CheckpointTooLarge)?;
-    let mut encoded = Vec::with_capacity(CHECKPOINT_HEADER_BYTES + bytes.len());
+    let head_count = u16::try_from(heads.len()).map_err(|_| DocumentStoreError::TooManyHeads)?;
+    let byte_len =
+        u32::try_from(bytes.len()).map_err(|_| DocumentStoreError::CheckpointTooLarge)?;
+    let mut encoded = Vec::with_capacity(CHECKPOINT_HEADER_BYTES + heads.len() * 32 + bytes.len());
     encoded.extend_from_slice(&VALUE_VERSION.to_be_bytes());
+    encoded.extend_from_slice(account_id.as_bytes());
+    encoded.extend_from_slice(document_id.as_bytes());
     encoded.extend_from_slice(&checkpoint_revision.to_be_bytes());
     encoded.extend_from_slice(&document_revision.to_be_bytes());
-    encoded.extend_from_slice(&length.to_be_bytes());
+    encoded.extend_from_slice(&(kind as u16).to_be_bytes());
+    encoded.extend_from_slice(&head_count.to_be_bytes());
+    encoded.extend_from_slice(&byte_len.to_be_bytes());
+    for head in heads {
+        encoded.extend_from_slice(head);
+    }
     encoded.extend_from_slice(bytes);
     Ok(encoded)
 }
 
 fn decode_checkpoint(
-    document_id: DocumentId,
+    key_account_id: AccountId,
+    key_document_id: DocumentId,
     encoded: &[u8],
 ) -> Result<CheckpointSnapshot, DocumentStoreError> {
     if encoded.len() < CHECKPOINT_HEADER_BYTES {
         return Err(DocumentStoreError::Corrupt("checkpoint value is truncated"));
     }
-    let version = u16::from_be_bytes(encoded[..2].try_into().expect("checkpoint version"));
-    let checkpoint_revision =
-        u64::from_be_bytes(encoded[2..10].try_into().expect("checkpoint revision"));
-    let document_revision =
-        u64::from_be_bytes(encoded[10..18].try_into().expect("document revision"));
-    let length =
-        u32::from_be_bytes(encoded[18..22].try_into().expect("checkpoint length")) as usize;
-    if version != VALUE_VERSION {
+    if u16::from_be_bytes(encoded[..2].try_into().expect("version")) != VALUE_VERSION {
         return Err(DocumentStoreError::Corrupt(
             "checkpoint value version is unsupported",
         ));
     }
-    if checkpoint_revision == 0 || document_revision == 0 {
-        return Err(DocumentStoreError::Corrupt("checkpoint revision is zero"));
+    let account_id = AccountId::from_bytes(encoded[2..34].try_into().expect("account id"));
+    let document_id = DocumentId::from_bytes(encoded[34..66].try_into().expect("document id"));
+    let checkpoint_revision =
+        u64::from_be_bytes(encoded[66..74].try_into().expect("checkpoint revision"));
+    let document_revision =
+        u64::from_be_bytes(encoded[74..82].try_into().expect("document revision"));
+    let kind = CheckpointKind::try_from(u16::from_be_bytes(
+        encoded[82..84].try_into().expect("kind"),
+    ))?;
+    let head_count = u16::from_be_bytes(encoded[84..86].try_into().expect("head count")) as usize;
+    let byte_len = u32::from_be_bytes(encoded[86..90].try_into().expect("byte len")) as usize;
+    if account_id != key_account_id || document_id != key_document_id {
+        return Err(DocumentStoreError::Corrupt(
+            "checkpoint value identity mismatches key",
+        ));
     }
-    if length > MAX_CHECKPOINT_BYTES || encoded.len() != CHECKPOINT_HEADER_BYTES + length {
+    if checkpoint_revision == 0
+        || document_revision == 0
+        || head_count > MAX_DOCUMENT_HEADS
+        || byte_len > MAX_CHECKPOINT_BYTES
+    {
+        return Err(DocumentStoreError::Corrupt(
+            "checkpoint value bounds are invalid",
+        ));
+    }
+    let heads_bytes = head_count
+        .checked_mul(32)
+        .ok_or(DocumentStoreError::Corrupt(
+            "checkpoint head length overflow",
+        ))?;
+    let expected = CHECKPOINT_HEADER_BYTES
+        .checked_add(heads_bytes)
+        .and_then(|len| len.checked_add(byte_len))
+        .ok_or(DocumentStoreError::Corrupt(
+            "checkpoint value length overflow",
+        ))?;
+    if encoded.len() != expected {
         return Err(DocumentStoreError::Corrupt(
             "checkpoint value length is invalid",
         ));
     }
+    let heads_end = CHECKPOINT_HEADER_BYTES + heads_bytes;
+    let heads = decode_heads(&encoded[CHECKPOINT_HEADER_BYTES..heads_end])?;
     Ok(CheckpointSnapshot {
+        account_id,
         document_id,
         checkpoint_revision,
         document_revision,
-        bytes: encoded[CHECKPOINT_HEADER_BYTES..].to_vec(),
+        heads,
+        kind,
+        bytes: encoded[heads_end..].to_vec(),
     })
 }
 
-fn decode_document_key(key: &[u8]) -> Result<DocumentId, DocumentStoreError> {
-    let bytes: [u8; DocumentId::BYTE_LEN] = key
-        .try_into()
-        .map_err(|_| DocumentStoreError::Corrupt("document key length is invalid"))?;
-    Ok(DocumentId::from_bytes(bytes))
+fn decode_heads(encoded: &[u8]) -> Result<Vec<DocumentHead>, DocumentStoreError> {
+    let heads = encoded
+        .chunks_exact(32)
+        .map(|head| head.try_into().expect("fixed head chunk"))
+        .collect::<Vec<_>>();
+    validate_heads(&heads)
+        .map_err(|_| DocumentStoreError::Corrupt("document heads are not sorted and unique"))?;
+    Ok(heads)
+}
+
+fn document_key(account_id: AccountId, document_id: DocumentId) -> [u8; DOCUMENT_KEY_BYTES] {
+    let mut key = [0_u8; DOCUMENT_KEY_BYTES];
+    key[..32].copy_from_slice(account_id.as_bytes());
+    key[32..].copy_from_slice(document_id.as_bytes());
+    key
+}
+
+fn decode_document_key(key: &[u8]) -> Result<(AccountId, DocumentId), DocumentStoreError> {
+    if key.len() != DOCUMENT_KEY_BYTES {
+        return Err(DocumentStoreError::Corrupt(
+            "document key length is invalid",
+        ));
+    }
+    Ok((
+        AccountId::from_bytes(key[..32].try_into().expect("account id")),
+        DocumentId::from_bytes(key[32..].try_into().expect("document id")),
+    ))
+}
+
+fn map_audit_error(_: DocumentStoreError) -> StoreError {
+    StoreError::Corrupt("document registry audit failed")
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum DocumentStoreError {
     #[error(transparent)]
     Store(#[from] StoreError),
+    #[error("document descriptor is invalid")]
+    InvalidDescriptor,
+    #[error("stored descriptor conflicts with requested descriptor")]
+    DescriptorConflict,
     #[error("document does not exist")]
     DocumentNotFound,
     #[error("document bytes exceed local limit")]
     DocumentTooLarge,
     #[error("checkpoint bytes exceed local limit")]
     CheckpointTooLarge,
-    #[error("document count exceeds local limit")]
-    DocumentQuotaExceeded,
+    #[error("peer sync state bytes exceed local limit")]
+    PeerSyncStateTooLarge,
+    #[error("peer sync key is invalid")]
+    InvalidPeerSyncKey,
+    #[error("peer sync state does not match document scope")]
+    PeerSyncScopeMismatch,
+    #[error("peer sync updates must be strictly sorted and unique")]
+    PeerSyncUpdatesNotSortedUnique,
+    #[error("peer sync state count exceeds document limit")]
+    PeerSyncStateQuotaExceeded,
+    #[error("document head count exceeds local limit")]
+    TooManyHeads,
+    #[error("document heads must be strictly sorted and unique")]
+    HeadsNotSortedUnique,
+    #[error("account document count exceeds local limit")]
+    AccountDocumentQuotaExceeded,
+    #[error("total document count exceeds local limit")]
+    TotalDocumentQuotaExceeded,
+    #[error("document page request is invalid")]
+    InvalidPageRequest,
+    #[error("document continuation cursor does not exist for this account")]
+    InvalidPageCursor,
     #[error("document revision exhausted")]
     RevisionExhausted,
     #[error("document CAS conflict: expected {expected:?}, found {actual:?}")]
@@ -383,8 +1047,16 @@ pub enum DocumentStoreError {
     },
     #[error("document revision conflict: expected {expected}, found {actual}")]
     DocumentRevisionConflict { expected: u64, actual: u64 },
+    #[error("document heads do not match checkpoint binding")]
+    DocumentHeadsConflict,
     #[error("checkpoint CAS conflict: expected {expected:?}, found {actual:?}")]
     CheckpointConflict {
+        expected: Option<u64>,
+        actual: Option<u64>,
+    },
+    #[error("peer sync state CAS conflict for {key:?}: expected {expected:?}, found {actual:?}")]
+    PeerSyncStateConflict {
+        key: Box<PeerSyncKey>,
         expected: Option<u64>,
         actual: Option<u64>,
     },

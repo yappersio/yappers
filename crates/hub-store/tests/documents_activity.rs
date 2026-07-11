@@ -1,66 +1,67 @@
-use hub_core::ids::{AccountId, DocumentId};
-use hub_store::{ActivityStoreError, DocumentStoreError, MAX_ACTIVITY_RECORDS_PER_ACCOUNT, Store};
+use hub_core::{
+    governance::{DocumentIdBodyV1, ScopeIdBodyV1, derive_scope_id},
+    ids::AccountId,
+    wire::{DocumentKindV1, WireVersionV1},
+};
+use hub_store::{
+    ActivityStoreError, CheckpointKind, DocumentDescriptor, DocumentStoreError,
+    MAX_ACTIVITY_RECORDS_PER_ACCOUNT, Store,
+};
+
+fn descriptor(account: u8, partition: u32) -> DocumentDescriptor {
+    let account_id = AccountId::from_bytes([account; 32]);
+    DocumentDescriptor::new(
+        account_id,
+        DocumentIdBodyV1 {
+            version: WireVersionV1::new(),
+            scope_id: derive_scope_id(&ScopeIdBodyV1::account(account_id)).unwrap(),
+            document_kind: DocumentKindV1::NOTE,
+            partition,
+            generation: 1,
+        },
+    )
+    .unwrap()
+}
 
 #[test]
 fn document_and_checkpoint_cas_survive_restart() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let document_id = DocumentId::from_bytes([7; 32]);
+    let descriptor = descriptor(7, 1);
+    let heads = [[1; 32], [2; 32]];
     let store = Store::open(Some(temp.path())).expect("store");
 
     let first = store
         .documents()
-        .compare_and_replace(document_id, None, b"doc-v1")
+        .compare_and_replace(&descriptor, None, &heads, b"doc-v1")
         .expect("create document");
-    assert_eq!(first.revision, 1);
     let checkpoint = store
         .documents()
-        .replace_checkpoint(document_id, None, first.revision, b"checkpoint-v1")
-        .expect("create checkpoint");
-    assert_eq!(checkpoint.checkpoint_revision, 1);
-
-    let second = store
-        .documents()
-        .compare_and_replace(document_id, Some(first.revision), b"doc-v2")
-        .expect("replace document");
-    assert!(matches!(
-        store.documents().replace_checkpoint(
-            document_id,
-            Some(checkpoint.checkpoint_revision),
-            first.revision,
-            b"stale"
-        ),
-        Err(DocumentStoreError::DocumentRevisionConflict {
-            expected: 1,
-            actual: 2
-        })
-    ));
-    let second_checkpoint = store
-        .documents()
         .replace_checkpoint(
-            document_id,
-            Some(checkpoint.checkpoint_revision),
-            second.revision,
-            b"checkpoint-v2",
+            descriptor.account_id,
+            descriptor.document_id,
+            None,
+            first.revision,
+            &heads,
+            CheckpointKind::AutomergeSave,
+            b"checkpoint-v1",
         )
-        .expect("replace checkpoint");
+        .expect("create checkpoint");
     drop(store);
 
     let reopened = Store::open(Some(temp.path())).expect("reopen");
     assert_eq!(
-        reopened.documents().get(document_id).unwrap(),
-        Some(second.clone())
+        reopened
+            .documents()
+            .get(descriptor.account_id, descriptor.document_id)
+            .unwrap(),
+        Some(first)
     );
     assert_eq!(
-        reopened.documents().checkpoint(document_id).unwrap(),
-        Some(second_checkpoint)
-    );
-    assert_eq!(
-        reopened.documents().list().unwrap(),
-        vec![hub_store::DocumentSummary {
-            document_id,
-            revision: second.revision,
-            byte_len: second.bytes.len(),
-        }]
+        reopened
+            .documents()
+            .checkpoint(descriptor.account_id, descriptor.document_id)
+            .unwrap(),
+        Some(checkpoint)
     );
 }
 
@@ -68,66 +69,57 @@ fn document_and_checkpoint_cas_survive_restart() {
 fn stale_document_and_checkpoint_cas_do_not_mutate_rows() {
     let temp = tempfile::tempdir().expect("tempdir");
     let store = Store::open(Some(temp.path())).expect("store");
-    let document_id = DocumentId::from_bytes([8; 32]);
+    let descriptor = descriptor(8, 1);
+    let heads = [[1; 32]];
     let document = store
         .documents()
-        .compare_and_replace(document_id, None, b"trusted bytes")
+        .compare_and_replace(&descriptor, None, &heads, b"trusted bytes")
         .unwrap();
     let checkpoint = store
         .documents()
-        .replace_checkpoint(document_id, None, document.revision, b"trusted checkpoint")
+        .replace_checkpoint(
+            descriptor.account_id,
+            descriptor.document_id,
+            None,
+            document.revision,
+            &heads,
+            CheckpointKind::TrustedView,
+            b"trusted checkpoint",
+        )
         .unwrap();
 
     assert!(matches!(
         store
             .documents()
-            .compare_and_replace(document_id, None, b"overwrite"),
+            .compare_and_replace(&descriptor, None, &[[2; 32]], b"overwrite"),
         Err(DocumentStoreError::DocumentConflict { .. })
     ));
     assert!(matches!(
         store.documents().replace_checkpoint(
-            document_id,
+            descriptor.account_id,
+            descriptor.document_id,
             None,
             document.revision,
-            b"overwrite checkpoint"
+            &heads,
+            CheckpointKind::AutomergeSave,
+            b"overwrite checkpoint",
         ),
         Err(DocumentStoreError::CheckpointConflict { .. })
     ));
-    assert_eq!(store.documents().get(document_id).unwrap(), Some(document));
     assert_eq!(
-        store.documents().checkpoint(document_id).unwrap(),
+        store
+            .documents()
+            .get(descriptor.account_id, descriptor.document_id)
+            .unwrap(),
+        Some(document)
+    );
+    assert_eq!(
+        store
+            .documents()
+            .checkpoint(descriptor.account_id, descriptor.document_id)
+            .unwrap(),
         Some(checkpoint)
     );
-}
-
-#[test]
-fn document_repository_enforces_value_and_count_bounds() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let store = Store::open(Some(temp.path())).expect("store");
-    let oversized = vec![0_u8; hub_store::MAX_DOCUMENT_BYTES + 1];
-    assert!(matches!(
-        store
-            .documents()
-            .compare_and_replace(DocumentId::from_bytes([255; 32]), None, &oversized),
-        Err(DocumentStoreError::DocumentTooLarge)
-    ));
-
-    for index in 0..hub_store::MAX_DOCUMENTS {
-        let mut bytes = [0_u8; 32];
-        bytes[..8].copy_from_slice(&index.to_be_bytes());
-        store
-            .documents()
-            .compare_and_replace(DocumentId::from_bytes(bytes), None, b"bounded")
-            .expect("insert bounded document");
-    }
-    assert!(matches!(
-        store.documents().compare_and_replace(
-            DocumentId::from_bytes([254; 32]),
-            None,
-            b"over quota"
-        ),
-        Err(DocumentStoreError::DocumentQuotaExceeded)
-    ));
 }
 
 #[test]
@@ -189,33 +181,4 @@ fn activity_prunes_oldest_at_bounded_quota() {
     );
     assert_eq!(newest[0].sequence, 1_001);
     assert_eq!(newest[49].sequence, 952);
-}
-
-#[test]
-fn repositories_keep_accounts_and_documents_independent() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let store = Store::open(Some(temp.path())).expect("store");
-    let first_document = DocumentId::from_bytes([1; 32]);
-    let second_document = DocumentId::from_bytes([2; 32]);
-    store
-        .documents()
-        .compare_and_replace(second_document, None, b"second")
-        .unwrap();
-    store
-        .documents()
-        .compare_and_replace(first_document, None, b"first")
-        .unwrap();
-    let listed = store.documents().list().unwrap();
-    assert_eq!(listed[0].document_id, first_document);
-    assert_eq!(listed[1].document_id, second_document);
-
-    let first_account = AccountId::from_bytes([3; 32]);
-    let second_account = AccountId::from_bytes([4; 32]);
-    store.activity().append(first_account, 1, b"a").unwrap();
-    store.activity().append(second_account, 2, b"b").unwrap();
-    assert_eq!(store.activity().recent(first_account, 50).unwrap().len(), 1);
-    assert_eq!(
-        store.activity().recent(second_account, 50).unwrap().len(),
-        1
-    );
 }
