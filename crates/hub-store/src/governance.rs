@@ -14,6 +14,13 @@ const FRONTIER_HEADER_BYTES: usize = 2 + 2;
 pub const MAX_GOVERNANCE_FRONTIER: usize = hub_core::limits::GOVERNANCE_HEADS_PARENTS;
 pub const MAX_GOVERNANCE_OPERATIONS: usize = 100_000;
 const REFERENCED_VALUE: &[u8] = &[0, 1];
+const MAX_PAGE_RECORDS: usize = 512;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GovernancePage {
+    pub operations: Vec<RootGovernanceEnvelopeV1>,
+    pub next_operation_id: Option<GovernanceOpId>,
+}
 
 pub struct GovernanceRepository<'store> {
     store: &'store Store,
@@ -46,6 +53,59 @@ impl<'store> GovernanceRepository<'store> {
             .as_deref()
             .map(|bytes| decode_operation(bytes, account_id, operation_id))
             .transpose()
+    }
+
+    pub fn load_page(
+        &self,
+        account_id: AccountId,
+        after_operation_id: Option<GovernanceOpId>,
+        max_records: usize,
+    ) -> Result<GovernancePage, GovernanceStoreError> {
+        if max_records == 0 || max_records > MAX_PAGE_RECORDS {
+            return Err(GovernanceStoreError::InvalidPageRequest);
+        }
+
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let operations = read
+            .open_table(schema::GOVERNANCE)
+            .map_err(StoreError::from)?;
+        let range_start = operation_key(
+            account_id,
+            after_operation_id.unwrap_or_else(|| GovernanceOpId::from_bytes([0; 32])),
+        );
+        let range_end = operation_key(account_id, GovernanceOpId::from_bytes([0xff; 32]));
+        let range = operations
+            .range(range_start.as_slice()..=range_end.as_slice())
+            .map_err(StoreError::from)?;
+        let mut page = Vec::with_capacity(max_records);
+        let mut has_more = false;
+
+        for entry in range {
+            let (key, value) = entry.map_err(StoreError::from)?;
+            let operation_id = operation_id_from_key(key.value(), account_id)?;
+            if after_operation_id == Some(operation_id) {
+                continue;
+            }
+            if page.len() == max_records {
+                has_more = true;
+                break;
+            }
+            page.push(decode_operation(value.value(), account_id, operation_id)?);
+        }
+
+        Ok(GovernancePage {
+            next_operation_id: has_more.then(|| {
+                page.last()
+                    .expect("non-empty bounded page")
+                    .unsigned
+                    .governance_op_id
+            }),
+            operations: page,
+        })
     }
 
     pub fn frontier(
@@ -211,6 +271,24 @@ fn operation_key(account_id: AccountId, operation_id: GovernanceOpId) -> Vec<u8>
     key.extend_from_slice(account_id.as_bytes());
     key.extend_from_slice(operation_id.as_bytes());
     key
+}
+
+fn operation_id_from_key(
+    key: &[u8],
+    account_id: AccountId,
+) -> Result<GovernanceOpId, GovernanceStoreError> {
+    if key.len() != AccountId::BYTE_LEN + GovernanceOpId::BYTE_LEN
+        || &key[..AccountId::BYTE_LEN] != account_id.as_bytes()
+    {
+        return Err(GovernanceStoreError::Corrupt(
+            "governance operation key length or account prefix is invalid",
+        ));
+    }
+    Ok(GovernanceOpId::from_bytes(
+        key[AccountId::BYTE_LEN..]
+            .try_into()
+            .expect("fixed governance operation id"),
+    ))
 }
 
 fn encode_operation(canonical: &[u8]) -> Result<Vec<u8>, GovernanceStoreError> {
@@ -470,6 +548,8 @@ pub enum GovernanceStoreError {
     FrontierQuotaExceeded,
     #[error("governance operation count exceeds {MAX_GOVERNANCE_OPERATIONS}")]
     OperationQuotaExceeded,
+    #[error("governance page request is outside its bounded limits")]
+    InvalidPageRequest,
     #[error("governance storage is corrupt: {0}")]
     Corrupt(&'static str),
 }

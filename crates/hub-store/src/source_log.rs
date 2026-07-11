@@ -15,7 +15,7 @@ const MAX_CHAIN_LOAD_BYTES: usize = 64 * 1024 * 1024;
 const MAX_PAGE_RECORDS: usize = 1_024;
 const MAX_PAGE_BYTES: usize = 16 * 1024 * 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SourceSelector {
     pub account_id: AccountId,
     pub device_id: DeviceId,
@@ -33,6 +33,18 @@ pub struct SourcePage {
     pub operations: Vec<SignedOpV1>,
     pub next_source_seq: Option<u64>,
     pub chain_head: Option<SourceHead>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SourceCatalogEntry {
+    pub selector: SourceSelector,
+    pub head: SourceHead,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceCatalogPage {
+    pub entries: Vec<SourceCatalogEntry>,
+    pub next_selector: Option<SourceSelector>,
 }
 
 pub struct SourceRepository<'store> {
@@ -59,6 +71,63 @@ impl<'store> SourceRepository<'store> {
             .map_err(StoreError::from)?
             .map(|value| value.value().to_vec());
         encoded.as_deref().map(decode_head).transpose()
+    }
+
+    pub fn list_page(
+        &self,
+        account_id: AccountId,
+        after_selector: Option<SourceSelector>,
+        max_records: usize,
+    ) -> Result<SourceCatalogPage, SourceStoreError> {
+        if max_records == 0
+            || max_records > MAX_PAGE_RECORDS
+            || after_selector.is_some_and(|selector| selector.account_id != account_id)
+        {
+            return Err(SourceStoreError::InvalidPageRequest);
+        }
+
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let heads = read
+            .open_table(schema::SOURCE_HEADS)
+            .map_err(StoreError::from)?;
+        let range_start = after_selector
+            .map_or_else(|| selector_prefix_key(account_id, [0; 32], 0), selector_key);
+        let range_end = selector_prefix_key(account_id, [0xff; 32], u32::MAX);
+        let range = heads
+            .range(range_start.as_slice()..=range_end.as_slice())
+            .map_err(StoreError::from)?;
+        let mut entries = Vec::with_capacity(max_records);
+        let mut has_more = false;
+
+        for entry in range {
+            let (key, value) = entry.map_err(StoreError::from)?;
+            let selector = decode_selector_key(key.value(), account_id)?;
+            if after_selector == Some(selector) {
+                continue;
+            }
+            if entries.len() == max_records {
+                has_more = true;
+                break;
+            }
+            entries.push(SourceCatalogEntry {
+                selector,
+                head: decode_head(value.value())?,
+            });
+        }
+
+        Ok(SourceCatalogPage {
+            next_selector: has_more.then(|| {
+                entries
+                    .last()
+                    .expect("non-empty bounded source catalog page")
+                    .selector
+            }),
+            entries,
+        })
     }
 
     pub fn append(
@@ -333,11 +402,59 @@ fn validate_stored_operation(
 }
 
 fn selector_key(selector: SourceSelector) -> Vec<u8> {
+    selector_prefix_key(
+        selector.account_id,
+        *selector.device_id.as_bytes(),
+        selector.device_generation,
+    )
+}
+
+fn selector_prefix_key(
+    account_id: AccountId,
+    device_id: [u8; DeviceId::BYTE_LEN],
+    device_generation: u32,
+) -> Vec<u8> {
     let mut key = Vec::with_capacity(AccountId::BYTE_LEN + DeviceId::BYTE_LEN + 4);
-    key.extend_from_slice(selector.account_id.as_bytes());
-    key.extend_from_slice(selector.device_id.as_bytes());
-    key.extend_from_slice(&selector.device_generation.to_be_bytes());
+    key.extend_from_slice(account_id.as_bytes());
+    key.extend_from_slice(&device_id);
+    key.extend_from_slice(&device_generation.to_be_bytes());
     key
+}
+
+fn decode_selector_key(
+    key: &[u8],
+    account_id: AccountId,
+) -> Result<SourceSelector, SourceStoreError> {
+    const GENERATION_BYTES: usize = 4;
+    if key.len() != AccountId::BYTE_LEN + DeviceId::BYTE_LEN + GENERATION_BYTES
+        || &key[..AccountId::BYTE_LEN] != account_id.as_bytes()
+    {
+        return Err(SourceStoreError::Corrupt(
+            "source selector key length or account prefix is invalid",
+        ));
+    }
+    let device_start = AccountId::BYTE_LEN;
+    let generation_start = device_start + DeviceId::BYTE_LEN;
+    let device_id = DeviceId::from_bytes(
+        key[device_start..generation_start]
+            .try_into()
+            .expect("fixed device id"),
+    );
+    let device_generation = u32::from_be_bytes(
+        key[generation_start..]
+            .try_into()
+            .expect("fixed device generation"),
+    );
+    if device_generation == 0 {
+        return Err(SourceStoreError::Corrupt(
+            "source selector has zero device generation",
+        ));
+    }
+    Ok(SourceSelector {
+        account_id,
+        device_id,
+        device_generation,
+    })
 }
 
 fn operation_key(selector: SourceSelector, source_seq: u64) -> Vec<u8> {

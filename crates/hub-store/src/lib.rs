@@ -22,7 +22,8 @@ pub use documents::{
 };
 pub use error::{StoreError, StoreResult};
 pub use governance::{
-    GovernanceRepository, GovernanceStoreError, MAX_GOVERNANCE_FRONTIER, MAX_GOVERNANCE_OPERATIONS,
+    GovernancePage, GovernanceRepository, GovernanceStoreError, MAX_GOVERNANCE_FRONTIER,
+    MAX_GOVERNANCE_OPERATIONS,
 };
 pub use inbox::{
     InboxProcessingClaim, InboxReceiveContext, InboxReceiveKind, InboxReceiveOutcome,
@@ -33,7 +34,10 @@ pub use outbox::{
     OutboxAllocation, OutboxAttempt, OutboxDelivery, OutboxRepository, OutboxState, OutboxStatus,
     OutboxStoreError, SenderSelector,
 };
-pub use source_log::{SourceHead, SourcePage, SourceRepository, SourceSelector, SourceStoreError};
+pub use source_log::{
+    SourceCatalogEntry, SourceCatalogPage, SourceHead, SourcePage, SourceRepository,
+    SourceSelector, SourceStoreError,
+};
 pub use vault::{VaultAccessError, VaultKey, VaultRepository, VaultSnapshot};
 
 pub const CRATE_ROLE: &str = "durable logs, documents, inbox, and outbox boundary";
