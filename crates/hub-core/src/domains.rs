@@ -94,6 +94,8 @@ pub enum IdentifierDomain {
     RelationshipEvent,
     RelationshipLaneMapKey,
     RelationshipLaneMapValue,
+    RelationshipLaneOverflowWitness,
+    RelationshipSelectorOverflowWitness,
 }
 
 impl IdentifierDomain {
@@ -113,6 +115,10 @@ impl IdentifierDomain {
             Self::RelationshipEvent => "hub.relationship-event-id.v1",
             Self::RelationshipLaneMapKey => "hub.relationship-lane-map-key.v1",
             Self::RelationshipLaneMapValue => "hub.relationship-lane-map-value.v1",
+            Self::RelationshipLaneOverflowWitness => "hub.relationship-lane-overflow-witness.v1",
+            Self::RelationshipSelectorOverflowWitness => {
+                "hub.relationship-selector-overflow-witness.v1"
+            }
         }
     }
 }

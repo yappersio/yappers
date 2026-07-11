@@ -478,6 +478,17 @@ closed_u16_registry!(
     }
 );
 closed_u16_registry!(
+    /// Private account policy and denial-only overflow registry.
+    PrivateRelationshipPolicyKindV2 {
+        IGNORE = 1,
+        BLOCK = 2,
+        UNBLOCK = 3,
+        EXPIRE = 4,
+        LANE_OVERFLOW = 5,
+        SELECTOR_OVERFLOW = 6,
+    }
+);
+closed_u16_registry!(
     /// Device source-chain operation registry.
     DeviceOperationKindV1 {
         DOMAIN_OPERATION = 1,

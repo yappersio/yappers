@@ -21,6 +21,7 @@ pub mod message;
 pub mod packet;
 pub mod receipt;
 pub mod relationship;
+pub mod relationship_policy;
 pub mod relationship_smt;
 pub mod view;
 pub mod wire;

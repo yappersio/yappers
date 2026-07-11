@@ -196,6 +196,14 @@ fn identifier_domain_registry_is_exact() {
             IdentifierDomain::RelationshipLaneMapValue,
             "hub.relationship-lane-map-value.v1",
         ),
+        (
+            IdentifierDomain::RelationshipLaneOverflowWitness,
+            "hub.relationship-lane-overflow-witness.v1",
+        ),
+        (
+            IdentifierDomain::RelationshipSelectorOverflowWitness,
+            "hub.relationship-selector-overflow-witness.v1",
+        ),
     ];
 
     for (domain, expected) in registry {
@@ -240,6 +248,9 @@ fn key_v1_limits_and_type_profiles_are_exact() {
     assert_eq!(limits::RELATIONSHIP_LANE_MAP_HEADS, 10_000);
     assert_eq!(limits::SPARSE_MERKLE_SIBLINGS, 256);
     assert_eq!(limits::RELATIONSHIP_FREEZE_OPENINGS, 3);
+    assert_eq!(limits::PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES, 512);
+    assert_eq!(limits::RELATIONSHIP_LANE_OVERFLOW_EVENTS, 65);
+    assert_eq!(limits::RELATIONSHIP_SELECTOR_OVERFLOW_SELECTORS, 33);
 
     assert_eq!(limits::max_body_bytes(MessageType::FriendRequest), 524_288);
     assert_eq!(limits::max_body_bytes(MessageType::DeviceManifest), 262_144);
