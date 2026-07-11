@@ -1,0 +1,114 @@
+use automerge::ChangeHash;
+use hub_store::{DocumentDescriptor, DocumentHead, DocumentRepository, DocumentStoreError, Store};
+
+use super::{
+    AccountDocumentDescriptor, DocumentActor, DocumentError, DocumentLimits, SignedOpDocument,
+};
+
+pub struct DocumentRegistry<'store> {
+    repository: DocumentRepository<'store>,
+}
+
+impl<'store> DocumentRegistry<'store> {
+    #[must_use]
+    pub fn new(store: &'store Store) -> Self {
+        Self {
+            repository: store.documents(),
+        }
+    }
+
+    pub fn load_or_create(
+        &self,
+        descriptor: AccountDocumentDescriptor,
+        actor: DocumentActor,
+        limits: DocumentLimits,
+    ) -> Result<PersistedSignedOpDocument, DocumentRegistryError> {
+        let stored_descriptor = to_store_descriptor(&descriptor)?;
+        let Some(snapshot) = self
+            .repository
+            .get(descriptor.account_id, descriptor.document_id)?
+        else {
+            return Ok(PersistedSignedOpDocument {
+                document: SignedOpDocument::create(descriptor, actor, limits)?,
+                revision: None,
+            });
+        };
+        if snapshot.descriptor != stored_descriptor {
+            return Err(DocumentRegistryError::DescriptorMismatch);
+        }
+
+        let mut document = SignedOpDocument::load(descriptor, actor, &snapshot.bytes, limits)?;
+        if canonical_heads(document.heads()) != snapshot.heads {
+            return Err(DocumentRegistryError::PersistedHeadsMismatch);
+        }
+        Ok(PersistedSignedOpDocument {
+            document,
+            revision: Some(snapshot.revision),
+        })
+    }
+
+    /// Persists local state and atomically clears reusable peer sync state.
+    pub fn persist_and_clear_peer_states(
+        &self,
+        persisted: &mut PersistedSignedOpDocument,
+    ) -> Result<u64, DocumentRegistryError> {
+        let descriptor = to_store_descriptor(persisted.document.descriptor())?;
+        let heads = canonical_heads(persisted.document.heads());
+        let bytes = persisted.document.save()?;
+        let snapshot =
+            self.repository
+                .compare_and_replace(&descriptor, persisted.revision, &heads, &bytes)?;
+        persisted.revision = Some(snapshot.revision);
+        Ok(snapshot.revision)
+    }
+}
+
+pub struct PersistedSignedOpDocument {
+    document: SignedOpDocument,
+    revision: Option<u64>,
+}
+
+impl PersistedSignedOpDocument {
+    #[must_use]
+    pub const fn revision(&self) -> Option<u64> {
+        self.revision
+    }
+
+    #[must_use]
+    pub const fn document(&self) -> &SignedOpDocument {
+        &self.document
+    }
+
+    pub const fn document_mut(&mut self) -> &mut SignedOpDocument {
+        &mut self.document
+    }
+}
+
+fn to_store_descriptor(
+    descriptor: &AccountDocumentDescriptor,
+) -> Result<DocumentDescriptor, DocumentRegistryError> {
+    descriptor.validate()?;
+    let stored = DocumentDescriptor::new(descriptor.account_id, descriptor.body.clone())?;
+    if stored.document_id != descriptor.document_id {
+        return Err(DocumentRegistryError::DescriptorMismatch);
+    }
+    Ok(stored)
+}
+
+fn canonical_heads(heads: Vec<ChangeHash>) -> Vec<DocumentHead> {
+    let mut heads = heads.into_iter().map(|head| head.0).collect::<Vec<_>>();
+    heads.sort_unstable();
+    heads
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum DocumentRegistryError {
+    #[error("application and stored document descriptors do not match")]
+    DescriptorMismatch,
+    #[error("persisted document heads do not match saved Automerge bytes")]
+    PersistedHeadsMismatch,
+    #[error(transparent)]
+    Document(#[from] DocumentError),
+    #[error(transparent)]
+    Store(#[from] DocumentStoreError),
+}
