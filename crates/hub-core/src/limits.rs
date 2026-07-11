@@ -18,6 +18,7 @@ pub const PAYLOAD_AEAD_TAG_BYTES: usize = 16;
 pub const SIGNED_OP_DOMAIN_PAYLOAD_BYTES: usize = 65_536;
 pub const ACCOUNT_OPERATION_BODY_BYTES: usize = 64_506;
 pub const PROFILE_SMALL_AVATAR_BYTES: usize = 55_138;
+pub const ACCOUNT_VIEW_SNAPSHOT_BYTES: usize = 16_777_216;
 pub const CANONICAL_DECODER_STATIC_NESTING: usize = 8;
 pub const PEAK_FRAME_HEAP_BYTES: usize = 3_145_728;
 
@@ -25,6 +26,9 @@ pub const ACTIVE_DEVICES: usize = 32;
 pub const RECIPIENT_SLOTS: usize = ACTIVE_DEVICES;
 pub const GOVERNANCE_HEADS_PARENTS: usize = 32;
 pub const ACCOUNT_OPERATION_CAUSAL_REFS: usize = 32;
+pub const TRUSTED_SOURCE_HEADS: usize = 100_000;
+pub const CONTACT_VIEWS: usize = 10_000;
+pub const ACTIVITY_VIEWS: usize = 1_000;
 pub const ENDPOINT_DIRECT_ADDRESSES: usize = 8;
 pub const RELAY_URLS: usize = 4;
 pub const SYNC_OFFER_DOCUMENTS: usize = 256;

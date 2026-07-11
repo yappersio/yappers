@@ -95,6 +95,11 @@ fixed_id!(
     32
 );
 fixed_id!(
+    /// Domain-separated identity of one deterministic account view.
+    AccountViewId,
+    32
+);
+fixed_id!(
     /// Domain-separated public identity of a capability secret.
     CapabilityId,
     32

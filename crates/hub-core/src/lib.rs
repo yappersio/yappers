@@ -19,6 +19,7 @@ pub mod manifest;
 pub mod message;
 pub mod packet;
 pub mod receipt;
+pub mod view;
 pub mod wire;
 
 pub const CRATE_ROLE: &str = "protocol vocabulary and domain boundaries";

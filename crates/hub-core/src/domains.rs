@@ -85,6 +85,7 @@ pub enum IdentifierDomain {
     Document,
     Operation,
     GovernanceOperation,
+    AccountView,
     Packet,
     Capability,
 }
@@ -100,6 +101,7 @@ impl IdentifierDomain {
             Self::Document => "hub.document-id.v1",
             Self::Operation => "hub.operation-id.v1",
             Self::GovernanceOperation => "hub.governance-operation-id.v1",
+            Self::AccountView => "hub.account-view-id.v1",
             Self::Packet => "hub.packet-id.v1",
             Self::Capability => "hub.capability-id.v1",
         }

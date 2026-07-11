@@ -167,6 +167,7 @@ fn identifier_domain_registry_is_exact() {
             IdentifierDomain::GovernanceOperation,
             "hub.governance-operation-id.v1",
         ),
+        (IdentifierDomain::AccountView, "hub.account-view-id.v1"),
         (IdentifierDomain::Packet, "hub.packet-id.v1"),
         (IdentifierDomain::Capability, "hub.capability-id.v1"),
     ];

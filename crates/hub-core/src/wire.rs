@@ -435,6 +435,15 @@ closed_u16_registry!(
     }
 );
 closed_u16_registry!(
+    /// Materialized contact-state registry.
+    ContactStateV1 {
+        PENDING = 1,
+        IGNORED = 2,
+        ACCEPTED = 3,
+        BLOCKED = 4,
+    }
+);
+closed_u16_registry!(
     /// Authorization and synchronization scope registry.
     ScopeKindV1 { ACCOUNT = 1 }
 );
