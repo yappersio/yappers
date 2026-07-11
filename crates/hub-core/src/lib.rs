@@ -6,6 +6,7 @@
 pub mod bounded;
 pub mod codec;
 pub mod control;
+pub mod domain;
 pub mod domains;
 pub mod frame;
 pub mod friend;

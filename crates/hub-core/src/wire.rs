@@ -413,6 +413,28 @@ closed_u16_registry!(
     }
 );
 closed_u16_registry!(
+    /// Account-domain operation registry.
+    AccountOperationKindV1 {
+        PROFILE_SET = 1,
+        CONTACT_REQUESTED = 2,
+        CONTACT_ACCEPTED = 3,
+        REQUEST_IGNORED = 4,
+        CONTACT_BLOCKED = 5,
+        CONTACT_UNBLOCKED = 6,
+        REQUEST_WITHDRAWN = 7,
+        REQUEST_EXPIRED = 8,
+        CONTACT_REMOVED = 9,
+        ACTIVITY_PACKET = 10,
+    }
+);
+closed_u16_registry!(
+    /// Account packet-activity direction registry.
+    ActivityDirectionV1 {
+        SENT = 1,
+        RECEIVED = 2,
+    }
+);
+closed_u16_registry!(
     /// Authorization and synchronization scope registry.
     ScopeKindV1 { ACCOUNT = 1 }
 );
