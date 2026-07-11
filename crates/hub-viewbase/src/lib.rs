@@ -11,6 +11,7 @@ pub mod profile;
 pub mod reducer;
 pub mod relationship_direction;
 pub mod relationship_lane;
+pub mod relationship_pair;
 pub mod source;
 
 pub use activity::{
@@ -62,6 +63,12 @@ pub use relationship_lane::{
     RelationshipFreezeProvenance, RelationshipLaneBufferReason, RelationshipLaneInput,
     RelationshipLaneQuarantine, RelationshipLaneReduceError, RelationshipLaneReduction,
     RelationshipLaneRejectionReason, RelationshipLaneSelector, reduce_relationship_lane,
+};
+pub use relationship_pair::{
+    AcceptedPairRelationshipEvent, BufferedPairRelationshipEvent, PublicRelationshipEventKind,
+    RejectedPairRelationshipEvent, RelationshipPairBufferReason, RelationshipPairInput,
+    RelationshipPairReduceError, RelationshipPairReduction, RelationshipPairRejectionReason,
+    reduce_relationship_pair,
 };
 pub use source::{
     AcceptedSourceOperation, BufferedSourceOperation, MAX_SOURCE_CANONICAL_BYTES,

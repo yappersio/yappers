@@ -147,16 +147,41 @@ pub struct RejectedRelationshipEvent {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RelationshipLaneReduction {
-    pub(crate) selector: RelationshipLaneSelector,
-    pub(crate) accepted: Vec<SignedRelationshipEventV1>,
-    pub(crate) accepted_head: Option<RelationshipEventId>,
-    pub(crate) buffered: Vec<BufferedRelationshipEvent>,
-    pub(crate) rejected: Vec<RejectedRelationshipEvent>,
-    pub(crate) governance_heads: Vec<GovernanceOpId>,
-    pub(crate) effective_freezes: Vec<EffectiveRelationshipFreeze>,
-    pub(crate) overflow_witness: Option<RelationshipLaneOverflowWitnessBodyV1>,
-    pub(crate) verified_event_count: usize,
-    pub(crate) selector_evidence_present: bool,
+    selector: RelationshipLaneSelector,
+    accepted: Vec<SignedRelationshipEventV1>,
+    accepted_head: Option<RelationshipEventId>,
+    buffered: Vec<BufferedRelationshipEvent>,
+    rejected: Vec<RejectedRelationshipEvent>,
+    governance_heads: Vec<GovernanceOpId>,
+    effective_freezes: Vec<EffectiveRelationshipFreeze>,
+    overflow_witness: Option<RelationshipLaneOverflowWitnessBodyV1>,
+    verified_event_count: usize,
+    selector_evidence_present: bool,
+}
+
+#[cfg(test)]
+impl RelationshipLaneReduction {
+    pub(crate) fn from_test(
+        selector: RelationshipLaneSelector,
+        accepted: Vec<SignedRelationshipEventV1>,
+        governance_heads: Vec<GovernanceOpId>,
+        verified_event_count: usize,
+        selector_evidence_present: bool,
+    ) -> Self {
+        let accepted_head = accepted.last().map(|event| event.unsigned.event_id);
+        Self {
+            selector,
+            accepted,
+            accepted_head,
+            buffered: Vec::new(),
+            rejected: Vec::new(),
+            governance_heads,
+            effective_freezes: Vec::new(),
+            overflow_witness: None,
+            verified_event_count,
+            selector_evidence_present,
+        }
+    }
 }
 
 impl RelationshipLaneReduction {

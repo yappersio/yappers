@@ -83,6 +83,16 @@ pub struct AcceptedRelationshipEventV2 {
     provenance: RelationshipEventProvenanceV2,
 }
 
+#[cfg(test)]
+impl AcceptedRelationshipEventV2 {
+    pub(crate) fn from_test(
+        event: SignedRelationshipEventV1,
+        provenance: RelationshipEventProvenanceV2,
+    ) -> Self {
+        Self { event, provenance }
+    }
+}
+
 impl AcceptedRelationshipEventV2 {
     #[must_use]
     pub fn event(&self) -> &SignedRelationshipEventV1 {
@@ -103,6 +113,24 @@ pub struct RelationshipDirectionReduction {
     heads: Vec<TrustedRelationshipLaneHeadV1>,
     selector_overflow_witness: Option<RelationshipSelectorOverflowWitnessBodyV1>,
     denied: bool,
+}
+
+#[cfg(test)]
+impl RelationshipDirectionReduction {
+    pub(crate) fn from_test(
+        event_account: AccountId,
+        peer_account: AccountId,
+        accepted: Vec<AcceptedRelationshipEventV2>,
+    ) -> Self {
+        Self {
+            event_account,
+            peer_account,
+            accepted,
+            heads: Vec::new(),
+            selector_overflow_witness: None,
+            denied: false,
+        }
+    }
 }
 
 impl RelationshipDirectionReduction {
@@ -407,8 +435,7 @@ mod tests {
         );
 
         let one = lane(account, peer, 1, true);
-        let mut changed = lane(account, peer, 1, false);
-        changed.verified_event_count = 1;
+        let changed = lane_with_state(account, peer, 1, false, true);
         assert_eq!(
             reduce_relationship_direction(RelationshipDirectionInput {
                 event_account: account,
@@ -442,26 +469,30 @@ mod tests {
         marker: u8,
         accepted: bool,
     ) -> RelationshipLaneReduction {
+        lane_with_state(account, peer, marker, accepted, accepted)
+    }
+
+    fn lane_with_state(
+        account: AccountId,
+        peer: AccountId,
+        marker: u8,
+        accepted: bool,
+        selector_evidence_present: bool,
+    ) -> RelationshipLaneReduction {
         let device_id = DeviceId::from_bytes([marker; 32]);
         let event = event(account, peer, device_id, marker);
-        let event_id = event.unsigned.event_id;
-        RelationshipLaneReduction {
-            selector: RelationshipLaneSelector {
+        RelationshipLaneReduction::from_test(
+            RelationshipLaneSelector {
                 event_account: account,
                 peer_account: peer,
                 device_id,
                 device_generation: 1,
             },
-            accepted: accepted.then_some(event).into_iter().collect(),
-            accepted_head: accepted.then_some(event_id),
-            buffered: Vec::new(),
-            rejected: Vec::new(),
-            governance_heads: vec![GovernanceOpId::from_bytes([9; 32])],
-            effective_freezes: Vec::new(),
-            overflow_witness: None,
-            verified_event_count: usize::from(accepted),
-            selector_evidence_present: accepted,
-        }
+            accepted.then_some(event).into_iter().collect(),
+            vec![GovernanceOpId::from_bytes([9; 32])],
+            usize::from(selector_evidence_present),
+            selector_evidence_present,
+        )
     }
 
     fn event(
