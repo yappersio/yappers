@@ -13,6 +13,21 @@ pub const MAX_PROFILE_TRAVERSAL_STEPS: usize = 10_000_000;
 const MAX_PROFILE_FRONTIER: usize = 32;
 const MAX_TRACKED_MISSING_EVIDENCE: usize = 33;
 
+#[derive(Clone, Copy)]
+pub(crate) struct ProfileLimits {
+    pub max_input_operations: usize,
+    pub max_graph_edges: usize,
+    pub max_traversal_steps: usize,
+}
+
+impl ProfileLimits {
+    const PRODUCTION: Self = Self {
+        max_input_operations: MAX_PROFILE_INPUT_OPERATIONS,
+        max_graph_edges: MAX_PROFILE_GRAPH_EDGES,
+        max_traversal_steps: MAX_PROFILE_TRAVERSAL_STEPS,
+    };
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AcceptedProfileOperation {
     pub operation_id: OperationId,
@@ -140,7 +155,13 @@ pub fn reduce_profile(
         .iter()
         .map(CausalDomainNode::from_decoded)
         .collect();
-    reduce_profile_iter(account_id, operations.iter(), nodes.iter(), nodes.len())
+    reduce_profile_iter(
+        account_id,
+        operations.iter(),
+        nodes.iter(),
+        nodes.len(),
+        ProfileLimits::PRODUCTION,
+    )
 }
 
 // Path-local integration fixtures compile this module without the account reducer.
@@ -174,6 +195,24 @@ pub(crate) fn reduce_profile_with_external_causal(
     owner_nodes: &[CausalDomainNode],
     external_nodes: &[CausalDomainNode],
 ) -> Result<ProfileReduction, ProfileReduceError> {
+    reduce_profile_with_external_causal_and_limits(
+        account_id,
+        owner_operations,
+        external_operations,
+        owner_nodes,
+        external_nodes,
+        ProfileLimits::PRODUCTION,
+    )
+}
+
+pub(crate) fn reduce_profile_with_external_causal_and_limits(
+    account_id: AccountId,
+    owner_operations: &[DecodedDomainOperation],
+    external_operations: &[DecodedDomainOperation],
+    owner_nodes: &[CausalDomainNode],
+    external_nodes: &[CausalDomainNode],
+    limits: ProfileLimits,
+) -> Result<ProfileReduction, ProfileReduceError> {
     let operation_count = owner_operations
         .len()
         .max(owner_nodes.len())
@@ -183,6 +222,7 @@ pub(crate) fn reduce_profile_with_external_causal(
         owner_operations.iter().chain(external_operations),
         owner_nodes.iter().chain(external_nodes),
         operation_count,
+        limits,
     )
 }
 
@@ -191,11 +231,13 @@ fn reduce_profile_iter<'a>(
     operations: impl IntoIterator<Item = &'a DecodedDomainOperation>,
     causal_nodes: impl IntoIterator<Item = &'a CausalDomainNode>,
     operation_count: usize,
+    limits: ProfileLimits,
 ) -> Result<ProfileReduction, ProfileReduceError> {
-    enforce_profile_input_limit(operation_count)?;
+    enforce_profile_input_limit(operation_count, limits.max_input_operations)?;
 
     let (indexed, profile_ids) = index_operations(operations, causal_nodes);
-    let (nodes, children, mut indegrees) = build_graph(account_id, &indexed)?;
+    let (nodes, children, mut indegrees) =
+        build_graph(account_id, &indexed, limits.max_graph_edges)?;
     let mut ready: BTreeSet<_> = indegrees
         .iter()
         .filter_map(|(operation_id, indegree)| (*indegree == 0).then_some(*operation_id))
@@ -215,7 +257,13 @@ fn reduce_profile_iter<'a>(
         let node = &nodes[&operation_id];
         let issue = combined_issue(node, &node_results);
         let inherited = if issue.is_none() {
-            merge_parent_frontiers(&node.parents, &node_results, &indexed, &mut traversal_steps)?
+            merge_parent_frontiers(
+                &node.parents,
+                &node_results,
+                &indexed,
+                &mut traversal_steps,
+                limits.max_traversal_steps,
+            )?
         } else {
             ProfileFrontier::Ids(Vec::new())
         };
@@ -371,6 +419,7 @@ type Graph = (
 fn build_graph(
     account_id: AccountId,
     indexed: &BTreeMap<OperationId, IndexedOperation<'_>>,
+    max_graph_edges: usize,
 ) -> Result<Graph, ProfileReduceError> {
     let mut nodes = BTreeMap::new();
     let mut children: BTreeMap<OperationId, Vec<OperationId>> = BTreeMap::new();
@@ -384,7 +433,7 @@ fn build_graph(
         let mut parents = Vec::new();
         let mut issue = None;
         for parent in profile_relevant_edges(node, *decoded, account_id, indexed) {
-            consume_profile_graph_edge(&mut edge_count)?;
+            consume_profile_graph_edge(&mut edge_count, max_graph_edges)?;
             match indexed.get(&parent) {
                 None => merge_issue(
                     &mut issue,
@@ -501,6 +550,7 @@ fn merge_parent_frontiers(
     results: &BTreeMap<OperationId, NodeResult>,
     indexed: &BTreeMap<OperationId, IndexedOperation<'_>>,
     traversal_steps: &mut usize,
+    max_traversal_steps: usize,
 ) -> Result<ProfileFrontier, ProfileReduceError> {
     let mut heap = BinaryHeap::new();
     for (parent_index, parent) in parents.iter().enumerate() {
@@ -538,7 +588,13 @@ fn merge_parent_frontiers(
         }
         let mut dominated = false;
         for descendant in &merged {
-            if is_profile_ancestor(candidate, *descendant, indexed, traversal_steps)? {
+            if is_profile_ancestor(
+                candidate,
+                *descendant,
+                indexed,
+                traversal_steps,
+                max_traversal_steps,
+            )? {
                 dominated = true;
                 break;
             }
@@ -565,6 +621,7 @@ fn is_profile_ancestor(
     descendant: OperationId,
     indexed: &BTreeMap<OperationId, IndexedOperation<'_>>,
     traversal_steps: &mut usize,
+    max_traversal_steps: usize,
 ) -> Result<bool, ProfileReduceError> {
     if ancestor == descendant {
         return Ok(true);
@@ -576,7 +633,7 @@ fn is_profile_ancestor(
     let mut pending = vec![descendant];
     let mut visited = BTreeSet::new();
     while let Some(operation_id) = pending.pop() {
-        consume_profile_traversal_step(traversal_steps)?;
+        consume_profile_traversal_step(traversal_steps, max_traversal_steps)?;
         if !visited.insert(operation_id) {
             continue;
         }
@@ -593,31 +650,40 @@ fn is_profile_ancestor(
     Ok(false)
 }
 
-fn enforce_profile_input_limit(actual: usize) -> Result<(), ProfileReduceError> {
-    if actual > MAX_PROFILE_INPUT_OPERATIONS {
+fn enforce_profile_input_limit(
+    actual: usize,
+    max_input_operations: usize,
+) -> Result<(), ProfileReduceError> {
+    if actual > max_input_operations {
         return Err(ProfileReduceError::InputTooLarge {
             actual,
-            limit: MAX_PROFILE_INPUT_OPERATIONS,
+            limit: max_input_operations,
         });
     }
     Ok(())
 }
 
-fn consume_profile_graph_edge(edge_count: &mut usize) -> Result<(), ProfileReduceError> {
+fn consume_profile_graph_edge(
+    edge_count: &mut usize,
+    max_graph_edges: usize,
+) -> Result<(), ProfileReduceError> {
     *edge_count = edge_count.saturating_add(1);
-    if *edge_count > MAX_PROFILE_GRAPH_EDGES {
+    if *edge_count > max_graph_edges {
         return Err(ProfileReduceError::GraphWorkExceeded {
-            limit: MAX_PROFILE_GRAPH_EDGES,
+            limit: max_graph_edges,
         });
     }
     Ok(())
 }
 
-fn consume_profile_traversal_step(traversal_steps: &mut usize) -> Result<(), ProfileReduceError> {
+fn consume_profile_traversal_step(
+    traversal_steps: &mut usize,
+    max_traversal_steps: usize,
+) -> Result<(), ProfileReduceError> {
     *traversal_steps = traversal_steps.saturating_add(1);
-    if *traversal_steps > MAX_PROFILE_TRAVERSAL_STEPS {
+    if *traversal_steps > max_traversal_steps {
         return Err(ProfileReduceError::TraversalWorkExceeded {
-            limit: MAX_PROFILE_TRAVERSAL_STEPS,
+            limit: max_traversal_steps,
         });
     }
     Ok(())
@@ -776,11 +842,14 @@ mod limit_tests {
     #[test]
     fn profile_input_limit_accepts_boundary_and_rejects_plus_one() {
         assert_eq!(
-            enforce_profile_input_limit(MAX_PROFILE_INPUT_OPERATIONS),
+            enforce_profile_input_limit(MAX_PROFILE_INPUT_OPERATIONS, MAX_PROFILE_INPUT_OPERATIONS,),
             Ok(())
         );
         assert_eq!(
-            enforce_profile_input_limit(MAX_PROFILE_INPUT_OPERATIONS + 1),
+            enforce_profile_input_limit(
+                MAX_PROFILE_INPUT_OPERATIONS + 1,
+                MAX_PROFILE_INPUT_OPERATIONS,
+            ),
             Err(ProfileReduceError::InputTooLarge {
                 actual: MAX_PROFILE_INPUT_OPERATIONS + 1,
                 limit: MAX_PROFILE_INPUT_OPERATIONS,
@@ -791,12 +860,15 @@ mod limit_tests {
     #[test]
     fn profile_graph_limit_accepts_boundary_and_rejects_plus_one() {
         let mut boundary_minus_one = MAX_PROFILE_GRAPH_EDGES - 1;
-        assert_eq!(consume_profile_graph_edge(&mut boundary_minus_one), Ok(()));
+        assert_eq!(
+            consume_profile_graph_edge(&mut boundary_minus_one, MAX_PROFILE_GRAPH_EDGES),
+            Ok(())
+        );
         assert_eq!(boundary_minus_one, MAX_PROFILE_GRAPH_EDGES);
 
         let mut boundary = MAX_PROFILE_GRAPH_EDGES;
         assert_eq!(
-            consume_profile_graph_edge(&mut boundary),
+            consume_profile_graph_edge(&mut boundary, MAX_PROFILE_GRAPH_EDGES),
             Err(ProfileReduceError::GraphWorkExceeded {
                 limit: MAX_PROFILE_GRAPH_EDGES,
             })
@@ -807,14 +879,14 @@ mod limit_tests {
     fn profile_traversal_limit_accepts_boundary_and_rejects_plus_one() {
         let mut boundary_minus_one = MAX_PROFILE_TRAVERSAL_STEPS - 1;
         assert_eq!(
-            consume_profile_traversal_step(&mut boundary_minus_one),
+            consume_profile_traversal_step(&mut boundary_minus_one, MAX_PROFILE_TRAVERSAL_STEPS,),
             Ok(())
         );
         assert_eq!(boundary_minus_one, MAX_PROFILE_TRAVERSAL_STEPS);
 
         let mut boundary = MAX_PROFILE_TRAVERSAL_STEPS;
         assert_eq!(
-            consume_profile_traversal_step(&mut boundary),
+            consume_profile_traversal_step(&mut boundary, MAX_PROFILE_TRAVERSAL_STEPS),
             Err(ProfileReduceError::TraversalWorkExceeded {
                 limit: MAX_PROFILE_TRAVERSAL_STEPS,
             })

@@ -35,9 +35,10 @@ use hub_viewbase::{
     reduce_source_generation as reduce_trusted_source, validate_complete_governance,
 };
 use source::{
-    ManifestLookup, SourceBufferReason, SourceReduceError as InternalSourceReduceError,
-    SourceReduction, SourceRejectionReason, enforce_input_limits_with_limits,
-    reduce_source_generation_with_lookup,
+    ManifestLookup, SourceBufferReason, SourceLimits,
+    SourceReduceError as InternalSourceReduceError, SourceReduction, SourceRejectionReason,
+    enforce_input_limits_with_limits, reduce_source_generation_with_lookup,
+    reduce_source_generation_with_lookup_and_limits,
 };
 
 #[test]
@@ -248,6 +249,70 @@ fn source_input_count_and_canonical_bytes_accept_boundary_and_reject_plus_one() 
             actual: encoded_bytes,
             limit: encoded_bytes - 1,
         })
+    );
+}
+
+#[test]
+fn source_full_reducer_enforces_injected_input_and_traversal_limits() {
+    let fixture = Fixture::new();
+    let first = fixture.operation(1, None, 10);
+    let second = fixture.operation(2, Some(id(&first)), 11);
+    let state = frozen(2, Some(id(&second)));
+    let encoded_bytes = encode_canonical_body(&first).unwrap().len()
+        + encode_canonical_body(&second).unwrap().len();
+    let exact = SourceLimits {
+        max_operations: 2,
+        max_canonical_bytes: encoded_bytes,
+        max_traversal_steps: 2,
+    };
+
+    let accepted =
+        fixture.reduce_with_limits(&[second.clone(), first.clone()], state.clone(), exact);
+    assert_eq!(accepted.unwrap().accepted().len(), 2);
+
+    let count_error = fixture.reduce_with_limits(
+        &[first.clone(), second.clone()],
+        state.clone(),
+        SourceLimits {
+            max_operations: 1,
+            ..exact
+        },
+    );
+    assert_eq!(
+        count_error,
+        Err(InternalSourceReduceError::InputLimit {
+            actual: 2,
+            limit: 1,
+        })
+    );
+
+    let byte_error = fixture.reduce_with_limits(
+        &[first.clone(), second.clone()],
+        state.clone(),
+        SourceLimits {
+            max_canonical_bytes: encoded_bytes - 1,
+            ..exact
+        },
+    );
+    assert_eq!(
+        byte_error,
+        Err(InternalSourceReduceError::InputBytesLimit {
+            actual: encoded_bytes,
+            limit: encoded_bytes - 1,
+        })
+    );
+
+    let traversal_error = fixture.reduce_with_limits(
+        &[second, first],
+        state,
+        SourceLimits {
+            max_traversal_steps: 1,
+            ..exact
+        },
+    );
+    assert_eq!(
+        traversal_error,
+        Err(InternalSourceReduceError::TraversalWorkLimit { limit: 1 })
     );
 }
 
@@ -589,6 +654,23 @@ impl Fixture {
             None,
         )
         .unwrap()
+    }
+
+    fn reduce_with_limits(
+        &self,
+        operations: &[SignedOpV1],
+        state: DeviceGenerationState,
+        limits: SourceLimits,
+    ) -> Result<SourceReduction, InternalSourceReduceError> {
+        reduce_source_generation_with_lookup_and_limits(
+            self.account_id,
+            self.device.device_id(),
+            &state,
+            operations,
+            self,
+            None,
+            limits,
+        )
     }
 }
 

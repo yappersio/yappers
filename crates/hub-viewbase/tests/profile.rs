@@ -91,7 +91,63 @@ use hub_core::{
     ids::{AccountId, DeviceId, DocumentId, ManifestId, OperationId, ScopeId},
     wire::{AccountOperationKindV1, DeviceOperationKindV1, Ed25519SignatureV1, WireVersionV1},
 };
-use profile::{ProfileBufferReason, ProfileReduction, ProfileRejectionReason, reduce_profile};
+use profile::{
+    ProfileBufferReason, ProfileLimits, ProfileReduceError, ProfileReduction,
+    ProfileRejectionReason, reduce_profile, reduce_profile_with_external_causal_and_limits,
+};
+
+#[test]
+fn full_profile_reducer_enforces_injected_input_graph_and_traversal_limits() {
+    let first = operation(1, account(), 1, None, &[], 1, &[], "first");
+    let second = operation(2, account(), 2, Some(id(1)), &[1], 2, &[1], "second");
+    let merge = operation(3, account(), 3, Some(id(2)), &[1, 2], 3, &[2], "merge");
+    let operations = [first, second, merge];
+    let nodes: Vec<_> = operations
+        .iter()
+        .map(domain::CausalDomainNode::from_decoded)
+        .collect();
+    let exact = ProfileLimits {
+        max_input_operations: 3,
+        max_graph_edges: 3,
+        max_traversal_steps: 1,
+    };
+    let reduce = |limits| {
+        reduce_profile_with_external_causal_and_limits(
+            account(),
+            &operations,
+            &[],
+            &nodes,
+            &[],
+            limits,
+        )
+    };
+
+    assert!(reduce(exact).is_ok());
+    assert_eq!(
+        reduce(ProfileLimits {
+            max_input_operations: 2,
+            ..exact
+        }),
+        Err(ProfileReduceError::InputTooLarge {
+            actual: 3,
+            limit: 2,
+        })
+    );
+    assert_eq!(
+        reduce(ProfileLimits {
+            max_graph_edges: 2,
+            ..exact
+        }),
+        Err(ProfileReduceError::GraphWorkExceeded { limit: 2 })
+    );
+    assert_eq!(
+        reduce(ProfileLimits {
+            max_traversal_steps: 0,
+            ..exact
+        }),
+        Err(ProfileReduceError::TraversalWorkExceeded { limit: 0 })
+    );
+}
 
 #[test]
 fn genesis_profile_is_presented() {
@@ -309,6 +365,59 @@ fn deep_source_chain_is_stack_safe() {
     let result = reduce_profile(account(), &operations).unwrap();
     assert_eq!(result.accepted.len(), DEPTH as usize);
     assert_eq!(result.profile.unwrap().operation_id, id(DEPTH));
+}
+
+#[test]
+fn missing_evidence_tracking_accepts_thirty_three_and_sentinels_thirty_four() {
+    let thirty_two: Vec<_> = (101..=132).collect();
+    let neutral = other_operation(1, account(), 1, Some(id(100)), &thirty_two);
+    let waiting = operation(2, account(), 2, Some(id(1)), &[1], 1, &[], "waiting");
+    let boundary = reduce_profile(account(), &[neutral.clone(), waiting]).unwrap();
+    assert!(matches!(
+        &boundary.buffered[0].reason,
+        ProfileBufferReason::MissingEvidence(ids) if ids.len() == 33
+    ));
+
+    let one_more = other_operation(2, account(), 1, Some(id(133)), &[]);
+    let overflow = operation(3, account(), 2, None, &[1, 2], 1, &[], "overflow");
+    let over_limit = reduce_profile(account(), &[neutral, one_more, overflow]).unwrap();
+    assert_eq!(
+        over_limit.buffered[0].reason,
+        ProfileBufferReason::MissingEvidenceLimitExceeded { limit: 33 }
+    );
+}
+
+#[test]
+fn thirty_two_profile_frontier_is_accepted() {
+    let mut operations = vec![operation(1, account(), 1, None, &[], 1, &[], "root")];
+    for operation_id in 2..=33 {
+        operations.push(operation(
+            operation_id,
+            account(),
+            2,
+            Some(id(1)),
+            &[1],
+            2,
+            &[1],
+            "branch",
+        ));
+    }
+    let causal_parents: Vec<_> = (2..=33).collect();
+    let profile_parents: Vec<_> = (2..=33).collect();
+    operations.push(operation(
+        34,
+        account(),
+        3,
+        None,
+        &causal_parents,
+        3,
+        &profile_parents,
+        "merged",
+    ));
+
+    let result = reduce_profile(account(), &operations).unwrap();
+    assert!(result.rejected.is_empty(), "{:?}", result.rejected);
+    assert_eq!(result.profile.unwrap().operation_id, id(34));
 }
 
 #[test]

@@ -14,6 +14,21 @@ pub const MAX_SOURCE_OPERATIONS: usize = 1_000_000;
 pub const MAX_SOURCE_CANONICAL_BYTES: usize = 256 * 1024 * 1024;
 pub const MAX_SOURCE_TRAVERSAL_STEPS: usize = 10_000_000;
 
+#[derive(Clone, Copy)]
+pub(crate) struct SourceLimits {
+    pub max_operations: usize,
+    pub max_canonical_bytes: usize,
+    pub max_traversal_steps: usize,
+}
+
+impl SourceLimits {
+    const PRODUCTION: Self = Self {
+        max_operations: MAX_SOURCE_OPERATIONS,
+        max_canonical_bytes: MAX_SOURCE_CANONICAL_BYTES,
+        max_traversal_steps: MAX_SOURCE_TRAVERSAL_STEPS,
+    };
+}
+
 /// Read-only access to semantically verified historical manifests.
 pub(crate) trait ManifestLookup {
     fn manifest(&self, manifest_id: ManifestId) -> Option<&DeviceManifestV1>;
@@ -98,6 +113,35 @@ impl SourceReduction {
     #[must_use]
     pub fn rejected(&self) -> &[RejectedSourceOperation] {
         &self.rejected
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_test_evidence(
+        account_id: AccountId,
+        device_id: DeviceId,
+        governance_manifest_id: ManifestId,
+        accepted: Vec<SignedOpV1>,
+        buffered: usize,
+    ) -> Self {
+        Self {
+            account_id,
+            device_id,
+            device_generation: 1,
+            governance_manifest_id: Some(governance_manifest_id),
+            accepted: accepted
+                .into_iter()
+                .map(AcceptedSourceOperation::new)
+                .collect(),
+            buffered: (0..buffered)
+                .map(|index| BufferedSourceOperation {
+                    operation_id: OperationId::from_bytes([index as u8; 32]),
+                    reason: SourceBufferReason::MissingPredecessor {
+                        predecessor: OperationId::from_bytes([0xff; 32]),
+                    },
+                })
+                .collect(),
+            rejected: Vec::new(),
+        }
     }
 }
 
@@ -215,7 +259,31 @@ pub(crate) fn reduce_source_generation_with_lookup(
     manifests: &impl ManifestLookup,
     accepted_governance: Option<&BTreeSet<GovernanceOpId>>,
 ) -> Result<SourceReduction, SourceReduceError> {
-    enforce_input_limits(operations)?;
+    reduce_source_generation_with_lookup_and_limits(
+        account_id,
+        device_id,
+        generation,
+        operations,
+        manifests,
+        accepted_governance,
+        SourceLimits::PRODUCTION,
+    )
+}
+
+pub(crate) fn reduce_source_generation_with_lookup_and_limits(
+    account_id: AccountId,
+    device_id: DeviceId,
+    generation: &DeviceGenerationState,
+    operations: &[SignedOpV1],
+    manifests: &impl ManifestLookup,
+    accepted_governance: Option<&BTreeSet<GovernanceOpId>>,
+    limits: SourceLimits,
+) -> Result<SourceReduction, SourceReduceError> {
+    enforce_input_limits_with_limits(
+        operations,
+        limits.max_operations,
+        limits.max_canonical_bytes,
+    )?;
 
     let mut statuses = validate_and_dedupe(
         account_id,
@@ -230,7 +298,7 @@ pub(crate) fn reduce_source_generation_with_lookup(
     if generation.freezes.is_empty() {
         apply_unfrozen_fork_rule(&mut statuses);
     } else {
-        apply_freezes(&mut statuses, generation)?;
+        apply_freezes(&mut statuses, generation, limits.max_traversal_steps)?;
     }
 
     Ok(collect_reduction(
@@ -239,14 +307,6 @@ pub(crate) fn reduce_source_generation_with_lookup(
         generation.device_generation,
         statuses,
     ))
-}
-
-fn enforce_input_limits(operations: &[SignedOpV1]) -> Result<(), SourceReduceError> {
-    enforce_input_limits_with_limits(
-        operations,
-        MAX_SOURCE_OPERATIONS,
-        MAX_SOURCE_CANONICAL_BYTES,
-    )
 }
 
 pub(crate) fn enforce_input_limits_with_limits(
@@ -476,6 +536,7 @@ fn apply_unfrozen_fork_rule(statuses: &mut BTreeMap<OperationId, Status>) {
 fn apply_freezes(
     statuses: &mut BTreeMap<OperationId, Status>,
     generation: &DeviceGenerationState,
+    max_traversal_steps: usize,
 ) -> Result<(), SourceReduceError> {
     let mut paths = Vec::new();
     let mut steps = 0_usize;
@@ -519,7 +580,12 @@ fn apply_freezes(
                     return Ok(());
                 }
                 Some(Status::Valid(_)) => {
-                    paths.push(path_to_genesis(statuses, frozen_head, &mut steps)?);
+                    paths.push(path_to_genesis(
+                        statuses,
+                        frozen_head,
+                        &mut steps,
+                        max_traversal_steps,
+                    )?);
                 }
             },
         }
@@ -543,6 +609,7 @@ fn path_to_genesis(
     statuses: &BTreeMap<OperationId, Status>,
     frozen_head: OperationId,
     steps: &mut usize,
+    max_traversal_steps: usize,
 ) -> Result<Vec<OperationId>, SourceReduceError> {
     let mut reversed = Vec::new();
     let mut current = frozen_head;
@@ -550,11 +617,11 @@ fn path_to_genesis(
         *steps = steps
             .checked_add(1)
             .ok_or(SourceReduceError::TraversalWorkLimit {
-                limit: MAX_SOURCE_TRAVERSAL_STEPS,
+                limit: max_traversal_steps,
             })?;
-        if *steps > MAX_SOURCE_TRAVERSAL_STEPS {
+        if *steps > max_traversal_steps {
             return Err(SourceReduceError::TraversalWorkLimit {
-                limit: MAX_SOURCE_TRAVERSAL_STEPS,
+                limit: max_traversal_steps,
             });
         }
         let Status::Valid(operation) = &statuses[&current] else {

@@ -20,6 +20,19 @@ use crate::error::{
 pub const MAX_GOVERNANCE_OPERATIONS: usize = 100_000;
 pub const MAX_ANCESTRY_STEPS: usize = 10_000_000;
 
+#[derive(Clone, Copy)]
+pub(crate) struct GovernanceLimits {
+    pub max_operations: usize,
+    pub max_ancestry_steps: usize,
+}
+
+impl GovernanceLimits {
+    const PRODUCTION: Self = Self {
+        max_operations: MAX_GOVERNANCE_OPERATIONS,
+        max_ancestry_steps: MAX_ANCESTRY_STEPS,
+    };
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AcceptedGovernanceNode {
     pub governance_op_id: GovernanceOpId,
@@ -85,6 +98,22 @@ impl CompleteGovernance {
     pub fn reduction(&self) -> &GovernanceReduction {
         &self.reduction
     }
+
+    #[cfg(test)]
+    pub(crate) fn from_test_manifest(account_id: AccountId, manifest: DeviceManifestV1) -> Self {
+        Self {
+            reduction: GovernanceReduction {
+                account_id,
+                accepted: Vec::new(),
+                buffered: Vec::new(),
+                rejected: Vec::new(),
+                governance_heads: Vec::new(),
+                mailbox_inbox_id: Some(manifest.id_body.mailbox_inbox_id),
+                devices: Vec::new(),
+                manifest: Ok(manifest),
+            },
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -118,7 +147,15 @@ pub fn reduce_governance(
     account_id: AccountId,
     operations: &[RootGovernanceEnvelopeV1],
 ) -> Result<GovernanceReduction, GovernanceReduceError> {
-    enforce_governance_operation_limit(operations.len())?;
+    reduce_governance_with_limits(account_id, operations, GovernanceLimits::PRODUCTION)
+}
+
+pub(crate) fn reduce_governance_with_limits(
+    account_id: AccountId,
+    operations: &[RootGovernanceEnvelopeV1],
+    limits: GovernanceLimits,
+) -> Result<GovernanceReduction, GovernanceReduceError> {
+    enforce_governance_operation_limit(operations.len(), limits.max_operations)?;
 
     let (nodes, mut statuses) = validate_and_dedupe(account_id, operations);
     reduce_dag(&nodes, &mut statuses);
@@ -140,7 +177,12 @@ pub fn reduce_governance(
     let rejected = collect_rejected(&statuses);
     let governance_heads = governance_heads(&accepted_ids, &nodes);
     let mailbox_inbox_id = establish_mailbox(&accepted_ids, &nodes);
-    let devices = reduce_devices(&accepted_ids, &nodes, mailbox_inbox_id)?;
+    let devices = reduce_devices(
+        &accepted_ids,
+        &nodes,
+        mailbox_inbox_id,
+        limits.max_ancestry_steps,
+    )?;
     let manifest = derive_manifest(
         account_id,
         accepted_ids.len(),
@@ -161,25 +203,31 @@ pub fn reduce_governance(
     })
 }
 
-fn enforce_governance_operation_limit(actual: usize) -> Result<(), GovernanceReduceError> {
-    if actual > MAX_GOVERNANCE_OPERATIONS {
+fn enforce_governance_operation_limit(
+    actual: usize,
+    max_operations: usize,
+) -> Result<(), GovernanceReduceError> {
+    if actual > max_operations {
         return Err(GovernanceReduceError::InputLimit {
             actual,
-            limit: MAX_GOVERNANCE_OPERATIONS,
+            limit: max_operations,
         });
     }
     Ok(())
 }
 
-fn consume_ancestry_step(steps: &mut usize) -> Result<(), GovernanceReduceError> {
+fn consume_ancestry_step(
+    steps: &mut usize,
+    max_ancestry_steps: usize,
+) -> Result<(), GovernanceReduceError> {
     *steps = steps
         .checked_add(1)
         .ok_or(GovernanceReduceError::AncestryWorkLimit {
-            limit: MAX_ANCESTRY_STEPS,
+            limit: max_ancestry_steps,
         })?;
-    if *steps > MAX_ANCESTRY_STEPS {
+    if *steps > max_ancestry_steps {
         return Err(GovernanceReduceError::AncestryWorkLimit {
-            limit: MAX_ANCESTRY_STEPS,
+            limit: max_ancestry_steps,
         });
     }
     Ok(())
@@ -404,12 +452,13 @@ fn reduce_devices(
     accepted_ids: &[GovernanceOpId],
     nodes: &BTreeMap<GovernanceOpId, Node>,
     mailbox: Option<MailboxInboxId>,
+    max_ancestry_steps: usize,
 ) -> Result<Vec<DeviceGovernanceState>, GovernanceReduceError> {
     let Some(mailbox) = mailbox else {
         return Ok(Vec::new());
     };
     let accepted: BTreeSet<_> = accepted_ids.iter().copied().collect();
-    let mut reachability = Reachability::new(nodes, &accepted);
+    let mut reachability = Reachability::new(nodes, &accepted, max_ancestry_steps);
     let mut authorizations: BTreeMap<
         (DeviceId, u32),
         Vec<(GovernanceOpId, DeviceAuthorizedPayloadV1)>,
@@ -558,17 +607,20 @@ struct Reachability<'a> {
     nodes: &'a BTreeMap<GovernanceOpId, Node>,
     accepted: &'a BTreeSet<GovernanceOpId>,
     steps: usize,
+    max_steps: usize,
 }
 
 impl<'a> Reachability<'a> {
     fn new(
         nodes: &'a BTreeMap<GovernanceOpId, Node>,
         accepted: &'a BTreeSet<GovernanceOpId>,
+        max_steps: usize,
     ) -> Self {
         Self {
             nodes,
             accepted,
             steps: 0,
+            max_steps,
         }
     }
 
@@ -621,7 +673,7 @@ impl<'a> Reachability<'a> {
             if !visited.insert(id) {
                 continue;
             }
-            consume_ancestry_step(&mut self.steps)?;
+            consume_ancestry_step(&mut self.steps, self.max_steps)?;
             for parent in self.nodes[&id].envelope.unsigned.id_body.parents.as_slice() {
                 if visit(*parent) {
                     return Ok(true);
@@ -719,11 +771,17 @@ mod limit_tests {
     #[test]
     fn governance_operation_limit_accepts_boundary_and_rejects_plus_one() {
         assert_eq!(
-            enforce_governance_operation_limit(MAX_GOVERNANCE_OPERATIONS),
+            enforce_governance_operation_limit(
+                MAX_GOVERNANCE_OPERATIONS,
+                MAX_GOVERNANCE_OPERATIONS,
+            ),
             Ok(())
         );
         assert_eq!(
-            enforce_governance_operation_limit(MAX_GOVERNANCE_OPERATIONS + 1),
+            enforce_governance_operation_limit(
+                MAX_GOVERNANCE_OPERATIONS + 1,
+                MAX_GOVERNANCE_OPERATIONS,
+            ),
             Err(GovernanceReduceError::InputLimit {
                 actual: MAX_GOVERNANCE_OPERATIONS + 1,
                 limit: MAX_GOVERNANCE_OPERATIONS,
@@ -734,12 +792,15 @@ mod limit_tests {
     #[test]
     fn governance_ancestry_limit_accepts_boundary_and_rejects_plus_one() {
         let mut boundary_minus_one = MAX_ANCESTRY_STEPS - 1;
-        assert_eq!(consume_ancestry_step(&mut boundary_minus_one), Ok(()));
+        assert_eq!(
+            consume_ancestry_step(&mut boundary_minus_one, MAX_ANCESTRY_STEPS),
+            Ok(())
+        );
         assert_eq!(boundary_minus_one, MAX_ANCESTRY_STEPS);
 
         let mut boundary = MAX_ANCESTRY_STEPS;
         assert_eq!(
-            consume_ancestry_step(&mut boundary),
+            consume_ancestry_step(&mut boundary, MAX_ANCESTRY_STEPS),
             Err(GovernanceReduceError::AncestryWorkLimit {
                 limit: MAX_ANCESTRY_STEPS,
             })

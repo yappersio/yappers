@@ -41,6 +41,13 @@ pub trait WireBodyV1: CanonicalBodyV1 {
 }
 
 pub fn encode_canonical_body<T: CanonicalBodyV1>(value: &T) -> Result<Vec<u8>, CanonicalWireError> {
+    encode_canonical_body_with_limit(value, T::MAX_BODY_BYTES)
+}
+
+fn encode_canonical_body_with_limit<T: CanonicalBodyV1>(
+    value: &T,
+    max_body_bytes: usize,
+) -> Result<Vec<u8>, CanonicalWireError> {
     value
         .validate_shape()
         .map_err(|error| CanonicalWireError::InvalidShape {
@@ -49,7 +56,7 @@ pub fn encode_canonical_body<T: CanonicalBodyV1>(value: &T) -> Result<Vec<u8>, C
         })?;
     let encoded_len =
         postcard::experimental::serialized_size(value).map_err(CanonicalWireError::Encode)?;
-    validate_canonical_body_len::<T>(encoded_len)?;
+    validate_canonical_body_len_with_limit::<T>(encoded_len, max_body_bytes)?;
 
     let mut encoded = vec![0_u8; encoded_len];
     let written = postcard::to_slice(value, &mut encoded)
@@ -109,11 +116,18 @@ pub fn decode_v1_frame<T: WireBodyV1>(bytes: &[u8]) -> Result<T, CanonicalWireEr
 fn validate_canonical_body_len<T: CanonicalBodyV1>(
     actual: usize,
 ) -> Result<(), CanonicalWireError> {
-    if actual > T::MAX_BODY_BYTES {
+    validate_canonical_body_len_with_limit::<T>(actual, T::MAX_BODY_BYTES)
+}
+
+fn validate_canonical_body_len_with_limit<T: CanonicalBodyV1>(
+    actual: usize,
+    max_body_bytes: usize,
+) -> Result<(), CanonicalWireError> {
+    if actual > max_body_bytes {
         return Err(CanonicalWireError::BodyTooLarge {
             body_name: T::BODY_NAME,
             actual,
-            max: T::MAX_BODY_BYTES,
+            max: max_body_bytes,
         });
     }
     Ok(())
@@ -177,10 +191,14 @@ mod tests {
 
     use super::*;
     use crate::{
-        bounded::BoundedBytes,
+        bounded::{BoundedBytes, BoundedVec},
+        governance::GovernanceRefsV1,
+        ids::{AccountId, MailboxInboxId},
         limits::{ACCOUNT_VIEW_SNAPSHOT_BYTES, RECEIPT_BODY_BYTES},
+        manifest::{ActiveDevicesV1, DeviceManifestV1, ManifestIdBodyV1, derive_manifest_id},
         message::MessageType,
-        view::AccountViewSnapshotV1,
+        view::{AccountViewIdBodyV1, AccountViewSnapshotV1, derive_account_view_id},
+        wire::WireVersionV1,
     };
 
     #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -320,5 +338,55 @@ mod tests {
             }) if actual == ACCOUNT_VIEW_SNAPSHOT_BYTES + 1
                 && max == ACCOUNT_VIEW_SNAPSHOT_BYTES
         ));
+    }
+
+    #[test]
+    fn account_view_snapshot_full_encoder_enforces_injected_limit_and_public_constant() {
+        let account_id = AccountId::from_bytes([1; 32]);
+        let manifest_body = ManifestIdBodyV1 {
+            version: WireVersionV1::new(),
+            account_id,
+            generation: 1,
+            governance_heads: GovernanceRefsV1::new(Vec::new()).unwrap(),
+            active_devices: ActiveDevicesV1::new(Vec::new()).unwrap(),
+            mailbox_inbox_id: MailboxInboxId::from_bytes([2; 32]),
+        };
+        let id_body = AccountViewIdBodyV1 {
+            version: WireVersionV1::new(),
+            account_id,
+            manifest: DeviceManifestV1 {
+                version: WireVersionV1::new(),
+                manifest_id: derive_manifest_id(&manifest_body).unwrap(),
+                id_body: manifest_body,
+            },
+            source_heads: BoundedVec::new(Vec::new()).unwrap(),
+            profile: None,
+            contacts: BoundedVec::new(Vec::new()).unwrap(),
+            activity: BoundedVec::new(Vec::new()).unwrap(),
+        };
+        let snapshot = AccountViewSnapshotV1 {
+            version: WireVersionV1::new(),
+            view_id: derive_account_view_id(&id_body).unwrap(),
+            id_body,
+        };
+        let encoded = encode_canonical_body(&snapshot).unwrap();
+        let exact_len = encoded.len();
+
+        assert_eq!(
+            encode_canonical_body_with_limit(&snapshot, exact_len).unwrap(),
+            encoded
+        );
+        assert!(matches!(
+            encode_canonical_body_with_limit(&snapshot, exact_len - 1),
+            Err(CanonicalWireError::BodyTooLarge {
+                body_name: "account-view-snapshot-v1",
+                actual,
+                max,
+            }) if actual == exact_len && max == exact_len - 1
+        ));
+        assert_eq!(
+            encode_canonical_body(&snapshot).unwrap(),
+            encode_canonical_body_with_limit(&snapshot, ACCOUNT_VIEW_SNAPSHOT_BYTES).unwrap()
+        );
     }
 }

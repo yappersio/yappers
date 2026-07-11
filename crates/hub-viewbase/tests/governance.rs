@@ -6,12 +6,72 @@ use hub_core::{
     wire::{Ed25519SignatureV1, WireVersionV1},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
-use hub_viewbase::{
-    GovernanceBufferReason, GovernanceRejectionReason, ManifestError, reduce_governance,
+#[path = "../src/error.rs"]
+mod error;
+#[allow(dead_code)]
+#[path = "../src/governance.rs"]
+mod governance;
+
+use error::{
+    GovernanceBufferReason, GovernanceReduceError, GovernanceRejectionReason, ManifestError,
 };
+use governance::{GovernanceLimits, reduce_governance, reduce_governance_with_limits};
 
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+#[test]
+fn full_governance_reducer_enforces_injected_count_and_ancestry_limits() {
+    let fixture = Fixture::new();
+    let authorization = fixture.authorize(&fixture.device_a, fixture.mailbox, refs([]), 0, 10);
+    let exact = GovernanceLimits {
+        max_operations: 1,
+        max_ancestry_steps: 1,
+    };
+
+    assert!(
+        reduce_governance_with_limits(
+            fixture.account(),
+            std::slice::from_ref(&authorization),
+            exact,
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        reduce_governance_with_limits(
+            fixture.account(),
+            &[authorization.clone(), authorization.clone()],
+            exact,
+        ),
+        Err(GovernanceReduceError::InputLimit {
+            actual: 2,
+            limit: 1,
+        })
+    );
+    assert_eq!(
+        reduce_governance_with_limits(
+            fixture.account(),
+            std::slice::from_ref(&authorization),
+            GovernanceLimits {
+                max_ancestry_steps: 0,
+                ..exact
+            },
+        ),
+        Err(GovernanceReduceError::AncestryWorkLimit { limit: 0 })
+    );
+
+    assert_eq!(
+        reduce_governance(fixture.account(), std::slice::from_ref(&authorization)),
+        reduce_governance_with_limits(
+            fixture.account(),
+            std::slice::from_ref(&authorization),
+            GovernanceLimits {
+                max_operations: governance::MAX_GOVERNANCE_OPERATIONS,
+                max_ancestry_steps: governance::MAX_ANCESTRY_STEPS,
+            },
+        )
+    );
+}
 
 #[test]
 fn arrival_permutations_and_duplicates_converge() {

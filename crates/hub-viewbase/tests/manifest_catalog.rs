@@ -9,12 +9,139 @@ use hub_core::{
     wire::WireVersionV1,
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
-use hub_viewbase::{ManifestCatalog, ManifestCatalogError, reduce_governance};
+#[path = "../src/error.rs"]
+mod error;
+#[allow(dead_code)]
+#[path = "../src/governance.rs"]
+mod governance;
+pub use error::{GovernanceReduceError, ManifestError};
+pub use governance::reduce_governance;
+#[path = "../src/manifest_catalog.rs"]
+#[allow(dead_code)]
+mod manifest_catalog;
+
+use manifest_catalog::{
+    MAX_MANIFEST_GOVERNANCE_BYTES, MAX_MANIFEST_GOVERNANCE_OPERATIONS, MAX_TRUSTED_MANIFESTS,
+    ManifestCatalog, ManifestCatalogError, ManifestCatalogLimits,
+};
 
 const MNEMONIC_A: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 const MNEMONIC_B: &str =
     "legal winner thank year wave sausage worth useful legal winner thank yellow";
+
+#[test]
+fn full_catalog_insert_enforces_injected_manifest_governance_and_byte_limits() {
+    let fixture = Fixture::new(MNEMONIC_A);
+    let operation = fixture.authorize(&fixture.device_a, refs([]), 0, 10);
+    let advertised = manifest(&fixture, std::slice::from_ref(&operation));
+    let encoded_bytes = hub_core::codec::encode_canonical_body(&operation)
+        .unwrap()
+        .len();
+    let exact = ManifestCatalogLimits {
+        max_governance_operations: 1,
+        max_governance_bytes: encoded_bytes,
+        max_trusted_manifests: 1,
+    };
+
+    let mut accepted = ManifestCatalog::new();
+    accepted
+        .validate_and_insert_inner(&advertised, std::slice::from_ref(&operation), None, exact)
+        .unwrap();
+
+    let foreign = Fixture::new(MNEMONIC_B);
+    let foreign_operation = foreign.authorize(&foreign.device_a, refs([]), 0, 11);
+    let foreign_manifest = manifest(&foreign, std::slice::from_ref(&foreign_operation));
+    let foreign_bytes = hub_core::codec::encode_canonical_body(&foreign_operation)
+        .unwrap()
+        .len();
+    let cumulative_exact = ManifestCatalogLimits {
+        max_governance_operations: 2,
+        max_governance_bytes: encoded_bytes + foreign_bytes,
+        max_trusted_manifests: 2,
+    };
+    let mut cumulative = accepted.clone();
+    cumulative
+        .validate_and_insert_inner(
+            &foreign_manifest,
+            std::slice::from_ref(&foreign_operation),
+            None,
+            cumulative_exact,
+        )
+        .unwrap();
+    assert_eq!(
+        accepted.validate_and_insert_inner(
+            &foreign_manifest,
+            std::slice::from_ref(&foreign_operation),
+            None,
+            ManifestCatalogLimits {
+                max_governance_operations: 1,
+                max_governance_bytes: encoded_bytes + foreign_bytes,
+                max_trusted_manifests: 2,
+            },
+        ),
+        Err(ManifestCatalogError::GovernanceQuotaExceeded { limit: 1 })
+    );
+
+    for (limits, expected) in [
+        (
+            ManifestCatalogLimits {
+                max_trusted_manifests: 0,
+                ..exact
+            },
+            ManifestCatalogError::ManifestQuotaExceeded { limit: 0 },
+        ),
+        (
+            ManifestCatalogLimits {
+                max_governance_operations: 0,
+                ..exact
+            },
+            ManifestCatalogError::InputLimit {
+                actual: 1,
+                limit: 0,
+            },
+        ),
+        (
+            ManifestCatalogLimits {
+                max_governance_bytes: encoded_bytes - 1,
+                ..exact
+            },
+            ManifestCatalogError::EvidenceBytesExceeded {
+                limit: encoded_bytes - 1,
+            },
+        ),
+    ] {
+        let mut catalog = ManifestCatalog::new();
+        assert_eq!(
+            catalog.validate_and_insert_inner(
+                &advertised,
+                std::slice::from_ref(&operation),
+                None,
+                limits,
+            ),
+            Err(expected)
+        );
+    }
+
+    let mut public_catalog = ManifestCatalog::new();
+    public_catalog
+        .validate_and_insert(&advertised, std::slice::from_ref(&operation))
+        .unwrap();
+    let mut production_catalog = ManifestCatalog::new();
+    production_catalog
+        .validate_and_insert_inner(
+            &advertised,
+            std::slice::from_ref(&operation),
+            None,
+            ManifestCatalogLimits {
+                max_governance_operations: MAX_MANIFEST_GOVERNANCE_OPERATIONS,
+                max_governance_bytes: MAX_MANIFEST_GOVERNANCE_BYTES,
+                max_trusted_manifests: MAX_TRUSTED_MANIFESTS,
+            },
+        )
+        .unwrap();
+    assert_eq!(public_catalog, production_catalog);
+}
 
 #[test]
 fn catalogs_valid_historical_and_current_manifests() {

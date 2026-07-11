@@ -14,6 +14,21 @@ pub const MAX_MANIFEST_GOVERNANCE_OPERATIONS: usize = 100_000;
 pub const MAX_MANIFEST_GOVERNANCE_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_TRUSTED_MANIFESTS: usize = 4_096;
 
+#[derive(Clone, Copy)]
+pub(crate) struct ManifestCatalogLimits {
+    pub max_governance_operations: usize,
+    pub max_governance_bytes: usize,
+    pub max_trusted_manifests: usize,
+}
+
+impl ManifestCatalogLimits {
+    const PRODUCTION: Self = Self {
+        max_governance_operations: MAX_MANIFEST_GOVERNANCE_OPERATIONS,
+        max_governance_bytes: MAX_MANIFEST_GOVERNANCE_BYTES,
+        max_trusted_manifests: MAX_TRUSTED_MANIFESTS,
+    };
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ManifestCatalog {
     manifests: BTreeMap<ManifestId, DeviceManifestV1>,
@@ -49,7 +64,12 @@ impl ManifestCatalog {
         advertised: &DeviceManifestV1,
         governance: &[RootGovernanceEnvelopeV1],
     ) -> Result<(), ManifestCatalogError> {
-        self.validate_and_insert_inner(advertised, governance, None)
+        self.validate_and_insert_inner(
+            advertised,
+            governance,
+            None,
+            ManifestCatalogLimits::PRODUCTION,
+        )
     }
 
     pub fn validate_and_insert_with_checkpoint(
@@ -58,7 +78,12 @@ impl ManifestCatalog {
         governance: &[RootGovernanceEnvelopeV1],
         trusted_checkpoint: &DeviceManifestCheckpointV1,
     ) -> Result<(), ManifestCatalogError> {
-        self.validate_and_insert_inner(advertised, governance, Some(trusted_checkpoint))
+        self.validate_and_insert_inner(
+            advertised,
+            governance,
+            Some(trusted_checkpoint),
+            ManifestCatalogLimits::PRODUCTION,
+        )
     }
 
     #[must_use]
@@ -96,13 +121,14 @@ impl ManifestCatalog {
             })
     }
 
-    fn validate_and_insert_inner(
+    pub(crate) fn validate_and_insert_inner(
         &mut self,
         advertised: &DeviceManifestV1,
         governance: &[RootGovernanceEnvelopeV1],
         trusted_checkpoint: Option<&DeviceManifestCheckpointV1>,
+        limits: ManifestCatalogLimits,
     ) -> Result<(), ManifestCatalogError> {
-        let input_bytes = preflight_evidence_bytes(governance, 0)?;
+        let input_bytes = preflight_evidence_bytes(governance, 0, limits.max_governance_bytes)?;
         let anchor_evidence = trusted_checkpoint
             .map(|checkpoint| {
                 self.checkpoint_evidence(
@@ -110,6 +136,7 @@ impl ManifestCatalog {
                     checkpoint,
                     governance.len(),
                     input_bytes,
+                    limits,
                 )
             })
             .transpose()?
@@ -120,12 +147,13 @@ impl ManifestCatalog {
             &anchor_evidence,
             &self.governance,
             self.governance_bytes,
+            limits,
         )?;
 
         let is_new_manifest = !self.manifests.contains_key(&advertised.manifest_id);
-        if is_new_manifest && self.manifests.len() >= MAX_TRUSTED_MANIFESTS {
+        if is_new_manifest && self.manifests.len() >= limits.max_trusted_manifests {
             return Err(ManifestCatalogError::ManifestQuotaExceeded {
-                limit: MAX_TRUSTED_MANIFESTS,
+                limit: limits.max_trusted_manifests,
             });
         }
         let new_operations: Vec<_> = closure
@@ -136,9 +164,9 @@ impl ManifestCatalog {
                     .contains_key(&operation.unsigned.governance_op_id)
             })
             .collect();
-        if self.governance.len() + new_operations.len() > MAX_MANIFEST_GOVERNANCE_OPERATIONS {
+        if self.governance.len() + new_operations.len() > limits.max_governance_operations {
             return Err(ManifestCatalogError::GovernanceQuotaExceeded {
-                limit: MAX_MANIFEST_GOVERNANCE_OPERATIONS,
+                limit: limits.max_governance_operations,
             });
         }
         let added_bytes = new_operations
@@ -148,11 +176,15 @@ impl ManifestCatalog {
                     .map_err(|_| ManifestCatalogError::InvalidAdvertisedManifest)?;
                 total.checked_add(encoded.len()).ok_or(
                     ManifestCatalogError::EvidenceBytesExceeded {
-                        limit: MAX_MANIFEST_GOVERNANCE_BYTES,
+                        limit: limits.max_governance_bytes,
                     },
                 )
             })?;
-        let governance_bytes = add_evidence_bytes(self.governance_bytes, added_bytes)?;
+        let governance_bytes = add_evidence_bytes(
+            self.governance_bytes,
+            added_bytes,
+            limits.max_governance_bytes,
+        )?;
 
         for operation in closure {
             self.governance
@@ -171,6 +203,7 @@ impl ManifestCatalog {
         checkpoint: &DeviceManifestCheckpointV1,
         input_count: usize,
         input_bytes: usize,
+        limits: ManifestCatalogLimits,
     ) -> Result<Vec<&'a RootGovernanceEnvelopeV1>, ManifestCatalogError> {
         verify_manifest_checkpoint(account_id, checkpoint)
             .map_err(|_| ManifestCatalogError::InvalidCheckpoint)?;
@@ -188,6 +221,7 @@ impl ManifestCatalog {
             &self.governance,
             input_count,
             input_bytes,
+            limits,
         )
     }
 }
@@ -230,17 +264,18 @@ fn validate_advertised_manifest(
     anchor_evidence: &[&RootGovernanceEnvelopeV1],
     trusted_governance: &BTreeMap<GovernanceOpId, RootGovernanceEnvelopeV1>,
     trusted_governance_bytes: usize,
+    limits: ManifestCatalogLimits,
 ) -> Result<Vec<RootGovernanceEnvelopeV1>, ManifestCatalogError> {
     let evidence_count = governance.len().checked_add(anchor_evidence.len()).ok_or(
         ManifestCatalogError::InputLimit {
             actual: usize::MAX,
-            limit: MAX_MANIFEST_GOVERNANCE_OPERATIONS,
+            limit: limits.max_governance_operations,
         },
     )?;
-    if evidence_count > MAX_MANIFEST_GOVERNANCE_OPERATIONS {
+    if evidence_count > limits.max_governance_operations {
         return Err(ManifestCatalogError::InputLimit {
             actual: evidence_count,
-            limit: MAX_MANIFEST_GOVERNANCE_OPERATIONS,
+            limit: limits.max_governance_operations,
         });
     }
     advertised
@@ -282,25 +317,26 @@ fn validate_advertised_manifest(
         if !trusted_governance.contains_key(&governance_op_id) {
             new_operation_count = new_operation_count.checked_add(1).ok_or(
                 ManifestCatalogError::GovernanceQuotaExceeded {
-                    limit: MAX_MANIFEST_GOVERNANCE_OPERATIONS,
+                    limit: limits.max_governance_operations,
                 },
             )?;
             if trusted_governance
                 .len()
                 .checked_add(new_operation_count)
                 .ok_or(ManifestCatalogError::GovernanceQuotaExceeded {
-                    limit: MAX_MANIFEST_GOVERNANCE_OPERATIONS,
+                    limit: limits.max_governance_operations,
                 })?
-                > MAX_MANIFEST_GOVERNANCE_OPERATIONS
+                > limits.max_governance_operations
             {
                 return Err(ManifestCatalogError::GovernanceQuotaExceeded {
-                    limit: MAX_MANIFEST_GOVERNANCE_OPERATIONS,
+                    limit: limits.max_governance_operations,
                 });
             }
             let encoded_len = encode_canonical_body(envelope)
                 .map_err(|_| ManifestCatalogError::InvalidAdvertisedManifest)?
                 .len();
-            catalog_bytes = add_evidence_bytes(catalog_bytes, encoded_len)?;
+            catalog_bytes =
+                add_evidence_bytes(catalog_bytes, encoded_len, limits.max_governance_bytes)?;
         }
         valid.insert(governance_op_id, envelope);
         pending.extend(envelope.unsigned.id_body.parents.as_slice().iter().copied());
@@ -333,6 +369,7 @@ fn trusted_closure<'a>(
     governance: &'a BTreeMap<GovernanceOpId, RootGovernanceEnvelopeV1>,
     input_count: usize,
     input_bytes: usize,
+    limits: ManifestCatalogLimits,
 ) -> Result<Vec<&'a RootGovernanceEnvelopeV1>, ManifestCatalogError> {
     let mut closure = BTreeSet::new();
     let mut evidence_count = input_count;
@@ -349,18 +386,19 @@ fn trusted_closure<'a>(
             .checked_add(1)
             .ok_or(ManifestCatalogError::InputLimit {
                 actual: usize::MAX,
-                limit: MAX_MANIFEST_GOVERNANCE_OPERATIONS,
+                limit: limits.max_governance_operations,
             })?;
-        if evidence_count > MAX_MANIFEST_GOVERNANCE_OPERATIONS {
+        if evidence_count > limits.max_governance_operations {
             return Err(ManifestCatalogError::InputLimit {
                 actual: evidence_count,
-                limit: MAX_MANIFEST_GOVERNANCE_OPERATIONS,
+                limit: limits.max_governance_operations,
             });
         }
         let encoded_len = encode_canonical_body(operation)
             .map_err(|_| ManifestCatalogError::InvalidAdvertisedManifest)?
             .len();
-        evidence_bytes = add_evidence_bytes(evidence_bytes, encoded_len)?;
+        evidence_bytes =
+            add_evidence_bytes(evidence_bytes, encoded_len, limits.max_governance_bytes)?;
         pending.extend(
             operation
                 .unsigned
@@ -380,6 +418,7 @@ fn trusted_closure<'a>(
 fn preflight_evidence_bytes(
     evidence: &[RootGovernanceEnvelopeV1],
     initial_bytes: usize,
+    max_governance_bytes: usize,
 ) -> Result<usize, ManifestCatalogError> {
     evidence.iter().try_fold(initial_bytes, |total, operation| {
         let Ok(encoded) = encode_canonical_body(operation) else {
@@ -387,19 +426,23 @@ fn preflight_evidence_bytes(
             // candidates keep their existing typed authority-validation error.
             return Ok(total);
         };
-        add_evidence_bytes(total, encoded.len())
+        add_evidence_bytes(total, encoded.len(), max_governance_bytes)
     })
 }
 
-fn add_evidence_bytes(current: usize, added: usize) -> Result<usize, ManifestCatalogError> {
+fn add_evidence_bytes(
+    current: usize,
+    added: usize,
+    max_governance_bytes: usize,
+) -> Result<usize, ManifestCatalogError> {
     let total = current
         .checked_add(added)
         .ok_or(ManifestCatalogError::EvidenceBytesExceeded {
-            limit: MAX_MANIFEST_GOVERNANCE_BYTES,
+            limit: max_governance_bytes,
         })?;
-    if total > MAX_MANIFEST_GOVERNANCE_BYTES {
+    if total > max_governance_bytes {
         return Err(ManifestCatalogError::EvidenceBytesExceeded {
-            limit: MAX_MANIFEST_GOVERNANCE_BYTES,
+            limit: max_governance_bytes,
         });
     }
     Ok(total)
@@ -412,11 +455,19 @@ mod tests {
     #[test]
     fn evidence_byte_limit_accepts_boundary_and_rejects_boundary_plus_one() {
         assert_eq!(
-            add_evidence_bytes(MAX_MANIFEST_GOVERNANCE_BYTES - 1, 1),
+            add_evidence_bytes(
+                MAX_MANIFEST_GOVERNANCE_BYTES - 1,
+                1,
+                MAX_MANIFEST_GOVERNANCE_BYTES,
+            ),
             Ok(MAX_MANIFEST_GOVERNANCE_BYTES)
         );
         assert_eq!(
-            add_evidence_bytes(MAX_MANIFEST_GOVERNANCE_BYTES, 1),
+            add_evidence_bytes(
+                MAX_MANIFEST_GOVERNANCE_BYTES,
+                1,
+                MAX_MANIFEST_GOVERNANCE_BYTES,
+            ),
             Err(ManifestCatalogError::EvidenceBytesExceeded {
                 limit: MAX_MANIFEST_GOVERNANCE_BYTES,
             })
