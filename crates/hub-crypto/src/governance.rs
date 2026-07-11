@@ -152,7 +152,7 @@ pub fn verify_manifest_governance_proof(
     proof
         .validate_shape()
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    if proof.governance_operations.is_empty() && proof.checkpoint.is_none() {
+    if proof.governance_operations.is_empty() {
         return Err(CryptoError::MissingGovernanceEvidence);
     }
 

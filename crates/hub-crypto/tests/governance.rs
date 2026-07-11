@@ -115,7 +115,7 @@ fn manifest_proof_rejects_low_order_active_encryption_key_and_missing_evidence()
 
     let mut missing = fixture.proof;
     missing.governance_operations = GovernanceProofOperationsV1::new(Vec::new()).unwrap();
-    missing.checkpoint = None;
+    assert!(missing.checkpoint.is_some());
     assert_eq!(
         verify_manifest_governance_proof(&missing).unwrap_err(),
         CryptoError::MissingGovernanceEvidence
