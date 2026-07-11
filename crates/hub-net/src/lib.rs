@@ -1,8 +1,10 @@
 //! Iroh transport boundary for Hub protocols.
 //!
-//! Endpoint construction and ALPN handlers begin in Phase 06. Keeping the
-//! endpoint type and approved protocol names here proves dependency and crate
-//! compatibility without pretending the transport is implemented.
+//! Endpoint construction and ALPN handlers live behind typed Hub protocol
+//! registration. Product authorization and state remain outside this crate.
+
+pub mod endpoint;
+pub mod router;
 
 use hub_core::{
     ALPN_DEVICE_SYNC, ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_MAILBOX, ALPN_PAIRING,
@@ -10,6 +12,9 @@ use hub_core::{
 };
 
 pub type IrohEndpoint = iroh::Endpoint;
+
+pub use endpoint::{EndpointConfig, EndpointMode};
+pub use router::{HubProtocol, HubRouterBuildError, HubRouterBuilder};
 
 #[must_use]
 pub fn hub_alpns() -> impl ExactSizeIterator<Item = &'static [u8]> {
