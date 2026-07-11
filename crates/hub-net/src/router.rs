@@ -1,12 +1,24 @@
-use std::collections::HashSet;
+use std::{
+    collections::HashSet,
+    future::Future,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 use hub_core::{
     ALPN_DEVICE_SYNC, ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_MAILBOX, ALPN_PAIRING,
 };
 use iroh::{
     Endpoint,
-    protocol::{DynProtocolHandler, ProtocolHandler, Router, RouterBuilder},
+    endpoint::{Accepting, Connection},
+    protocol::{DynProtocolHandler, IncomingFilterOutcome, ProtocolHandler, Router, RouterBuilder},
 };
+use tokio::time::timeout;
+
+use crate::{HubConnection, ProtocolResourceError, ProtocolRuntime};
+
+const HANDSHAKE_ADMISSION_WINDOW: Duration = Duration::from_secs(1);
+const VALIDATED_HANDSHAKES_PER_WINDOW: usize = 16;
 
 /// Versioned protocols owned by the Hub application.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -52,13 +64,28 @@ pub struct HubRouterBuilder {
 impl HubRouterBuilder {
     #[must_use]
     pub fn new(endpoint: Endpoint) -> Self {
+        let admission = Arc::new(Mutex::new(HandshakeAdmission::new(Instant::now())));
         Self {
-            inner: Router::builder(endpoint),
+            inner: Router::builder(endpoint).incoming_filter(Arc::new(move |incoming| {
+                if incoming.remote_addr_validated() {
+                    if admission
+                        .lock()
+                        .map(|mut admission| admission.allow_at(Instant::now()))
+                        .unwrap_or(false)
+                    {
+                        IncomingFilterOutcome::Accept
+                    } else {
+                        IncomingFilterOutcome::Ignore
+                    }
+                } else {
+                    IncomingFilterOutcome::Retry
+                }
+            })),
             protocols: HashSet::new(),
         }
     }
 
-    pub fn accept(
+    fn accept(
         mut self,
         protocol: HubProtocol,
         handler: impl Into<Box<dyn DynProtocolHandler>>,
@@ -73,9 +100,9 @@ impl HubRouterBuilder {
     pub fn accept_handler(
         self,
         protocol: HubProtocol,
-        handler: impl ProtocolHandler,
+        handler: impl HubProtocolHandler,
     ) -> Result<Self, HubRouterBuildError> {
-        self.accept(protocol, handler)
+        self.accept(protocol, BoundedProtocolHandler::new(protocol, handler))
     }
 
     pub fn spawn(self) -> Result<Router, HubRouterBuildError> {
@@ -83,6 +110,82 @@ impl HubRouterBuilder {
             return Err(HubRouterBuildError::EmptyRegistry);
         }
         Ok(self.inner.spawn())
+    }
+}
+
+#[derive(Debug)]
+struct BoundedProtocolHandler<H> {
+    inner: H,
+    runtime: ProtocolRuntime,
+}
+
+impl<H> BoundedProtocolHandler<H> {
+    fn new(protocol: HubProtocol, inner: H) -> Self {
+        Self {
+            inner,
+            runtime: ProtocolRuntime::new(crate::ProtocolLimits::for_protocol(protocol)),
+        }
+    }
+}
+
+impl<H: HubProtocolHandler> ProtocolHandler for BoundedProtocolHandler<H> {
+    async fn on_accepting(
+        &self,
+        accepting: Accepting,
+    ) -> Result<Connection, iroh::protocol::AcceptError> {
+        Ok(
+            timeout(self.runtime.limits().post_alpn_accept_timeout, accepting)
+                .await
+                .map_err(|_| {
+                    iroh::protocol::AcceptError::from_err(ProtocolResourceError::AcceptTimeout)
+                })??,
+        )
+    }
+
+    async fn accept(&self, connection: Connection) -> Result<(), iroh::protocol::AcceptError> {
+        let _permit = self
+            .runtime
+            .try_acquire_connection()
+            .map_err(iroh::protocol::AcceptError::from_err)?;
+        connection.set_max_concurrent_bi_streams(iroh::endpoint::VarInt::from_u32(
+            self.runtime.limits().max_streams as u32,
+        ));
+        connection.set_max_concurrent_uni_streams(iroh::endpoint::VarInt::from_u32(0));
+        timeout(
+            self.runtime.limits().connection_timeout,
+            self.inner
+                .accept(HubConnection::new(connection, self.runtime.clone())),
+        )
+        .await
+        .map_err(|_| {
+            iroh::protocol::AcceptError::from_err(ProtocolResourceError::ConnectionTimeout)
+        })?
+    }
+
+    async fn shutdown(&self) {
+        self.inner.shutdown().await;
+    }
+}
+
+/// Handler contract exposing only resource-bounded Hub connections.
+pub trait HubProtocolHandler: Send + Sync + std::fmt::Debug + 'static {
+    fn accept(
+        &self,
+        connection: HubConnection,
+    ) -> impl Future<Output = Result<(), iroh::protocol::AcceptError>> + Send;
+
+    fn shutdown(&self) -> impl Future<Output = ()> + Send {
+        async move {}
+    }
+}
+
+impl<T: HubProtocolHandler> HubProtocolHandler for Arc<T> {
+    async fn accept(&self, connection: HubConnection) -> Result<(), iroh::protocol::AcceptError> {
+        self.as_ref().accept(connection).await
+    }
+
+    async fn shutdown(&self) {
+        self.as_ref().shutdown().await;
     }
 }
 
@@ -104,3 +207,46 @@ impl std::fmt::Display for HubRouterBuildError {
 }
 
 impl std::error::Error for HubRouterBuildError {}
+
+#[derive(Debug)]
+struct HandshakeAdmission {
+    window_start: Instant,
+    accepted: usize,
+}
+
+impl HandshakeAdmission {
+    fn new(now: Instant) -> Self {
+        Self {
+            window_start: now,
+            accepted: 0,
+        }
+    }
+
+    fn allow_at(&mut self, now: Instant) -> bool {
+        if now.saturating_duration_since(self.window_start) >= HANDSHAKE_ADMISSION_WINDOW {
+            self.window_start = now;
+            self.accepted = 0;
+        }
+        if self.accepted >= VALIDATED_HANDSHAKES_PER_WINDOW {
+            return false;
+        }
+        self.accepted += 1;
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validated_handshake_admission_is_bounded_and_refills() {
+        let start = Instant::now();
+        let mut admission = HandshakeAdmission::new(start);
+        for _ in 0..VALIDATED_HANDSHAKES_PER_WINDOW {
+            assert!(admission.allow_at(start));
+        }
+        assert!(!admission.allow_at(start));
+        assert!(admission.allow_at(start + HANDSHAKE_ADMISSION_WINDOW));
+    }
+}

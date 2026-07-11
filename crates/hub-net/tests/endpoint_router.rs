@@ -1,19 +1,45 @@
 use std::{
     fmt,
+    future::pending,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
-use hub_net::{EndpointConfig, EndpointMode, HubProtocol, HubRouterBuildError, HubRouterBuilder};
-use iroh::{
-    SecretKey,
-    endpoint::Connection,
-    protocol::{AcceptError, ProtocolHandler},
+use hub_net::{
+    EndpointConfig, EndpointMode, HubConnection, HubProtocol, HubProtocolHandler,
+    HubRouterBuildError, HubRouterBuilder,
 };
+use iroh::{SecretKey, protocol::AcceptError};
 use tokio::{sync::oneshot, time::timeout};
 
 struct ObserveRemote {
     sender: Arc<Mutex<Option<oneshot::Sender<iroh::EndpointId>>>>,
+}
+
+struct BlockUntilShutdown {
+    accepted: Arc<Mutex<Option<oneshot::Sender<()>>>>,
+    shutdown: Arc<Mutex<Option<oneshot::Sender<()>>>>,
+}
+
+impl fmt::Debug for BlockUntilShutdown {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("BlockUntilShutdown").finish()
+    }
+}
+
+impl HubProtocolHandler for BlockUntilShutdown {
+    async fn accept(&self, _connection: HubConnection) -> Result<(), AcceptError> {
+        if let Some(sender) = self.accepted.lock().expect("accepted lock poisoned").take() {
+            let _ = sender.send(());
+        }
+        pending().await
+    }
+
+    async fn shutdown(&self) {
+        if let Some(sender) = self.shutdown.lock().expect("shutdown lock poisoned").take() {
+            let _ = sender.send(());
+        }
+    }
 }
 
 impl fmt::Debug for ObserveRemote {
@@ -22,8 +48,8 @@ impl fmt::Debug for ObserveRemote {
     }
 }
 
-impl ProtocolHandler for ObserveRemote {
-    async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+impl HubProtocolHandler for ObserveRemote {
+    async fn accept(&self, connection: HubConnection) -> Result<(), AcceptError> {
         if let Some(sender) = self.sender.lock().expect("observer lock poisoned").take() {
             let _ = sender.send(connection.remote_id());
         }
@@ -131,6 +157,50 @@ async fn router_registry_rejects_empty_and_duplicate_protocols() {
             HubProtocol::DeviceSync
         ))
     ));
+}
+
+#[tokio::test]
+async fn router_shutdown_notifies_then_cancels_in_flight_handler() {
+    let server = EndpointConfig::new(SecretKey::from_bytes(&[21; 32]), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .expect("bind server");
+    let (accepted_sender, accepted_receiver) = oneshot::channel();
+    let (shutdown_sender, shutdown_receiver) = oneshot::channel();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(
+            HubProtocol::DeviceSync,
+            BlockUntilShutdown {
+                accepted: Arc::new(Mutex::new(Some(accepted_sender))),
+                shutdown: Arc::new(Mutex::new(Some(shutdown_sender))),
+            },
+        )
+        .expect("register handler")
+        .spawn()
+        .expect("spawn router");
+    let client = EndpointConfig::new(SecretKey::from_bytes(&[22; 32]), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .expect("bind client");
+    let _connection = client
+        .connect(router.endpoint().addr(), HubProtocol::DeviceSync.alpn())
+        .await
+        .expect("connect");
+    timeout(Duration::from_secs(5), accepted_receiver)
+        .await
+        .expect("accept timeout")
+        .expect("handler exited");
+
+    timeout(Duration::from_secs(5), router.shutdown())
+        .await
+        .expect("router shutdown timeout")
+        .expect("router shutdown");
+    timeout(Duration::from_secs(1), shutdown_receiver)
+        .await
+        .expect("handler shutdown timeout")
+        .expect("handler shutdown sender dropped");
+    assert!(router.is_shutdown());
+    client.close().await;
 }
 
 #[test]

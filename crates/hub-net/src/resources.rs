@@ -1,0 +1,190 @@
+use std::{sync::Arc, time::Duration};
+
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+use crate::HubProtocol;
+use iroh::endpoint::{Connection, RecvStream, SendStream};
+
+/// Process-local limits for one registered protocol handler.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProtocolLimits {
+    pub max_connections: usize,
+    pub max_streams: usize,
+    pub post_alpn_accept_timeout: Duration,
+    pub connection_timeout: Duration,
+    pub frame_read_timeout: Duration,
+    pub frame_write_timeout: Duration,
+}
+
+impl ProtocolLimits {
+    #[must_use]
+    pub const fn for_protocol(protocol: HubProtocol) -> Self {
+        match protocol {
+            HubProtocol::FriendRequest => Self::new(8, 1, 5, 15, 5, 5),
+            HubProtocol::FriendPacket => Self::new(16, 4, 10, 60, 15, 15),
+            HubProtocol::DeviceSync => Self::new(8, 2, 10, 65, 15, 15),
+            HubProtocol::Pairing => Self::new(8, 2, 10, 60, 15, 15),
+            HubProtocol::Mailbox => Self::new(16, 4, 10, 60, 15, 15),
+        }
+    }
+
+    const fn new(
+        max_connections: usize,
+        max_streams: usize,
+        handshake_seconds: u64,
+        connection_seconds: u64,
+        read_seconds: u64,
+        write_seconds: u64,
+    ) -> Self {
+        Self {
+            max_connections,
+            max_streams,
+            post_alpn_accept_timeout: Duration::from_secs(handshake_seconds),
+            connection_timeout: Duration::from_secs(connection_seconds),
+            frame_read_timeout: Duration::from_secs(read_seconds),
+            frame_write_timeout: Duration::from_secs(write_seconds),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ProtocolRuntime {
+    limits: ProtocolLimits,
+    connections: Arc<Semaphore>,
+    streams: Arc<Semaphore>,
+}
+
+impl ProtocolRuntime {
+    #[must_use]
+    pub fn new(limits: ProtocolLimits) -> Self {
+        Self {
+            limits,
+            connections: Arc::new(Semaphore::new(limits.max_connections)),
+            streams: Arc::new(Semaphore::new(limits.max_streams)),
+        }
+    }
+
+    #[must_use]
+    pub const fn limits(&self) -> ProtocolLimits {
+        self.limits
+    }
+
+    pub fn try_acquire_connection(&self) -> Result<OwnedSemaphorePermit, ProtocolResourceError> {
+        self.connections
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| ProtocolResourceError::ConnectionLimit)
+    }
+
+    pub fn try_acquire_stream(&self) -> Result<OwnedSemaphorePermit, ProtocolResourceError> {
+        self.streams
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| ProtocolResourceError::StreamLimit)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ProtocolResourceError {
+    #[error("protocol connection limit reached")]
+    ConnectionLimit,
+    #[error("protocol stream limit reached")]
+    StreamLimit,
+    #[error("post-ALPN protocol accept deadline elapsed")]
+    AcceptTimeout,
+    #[error("protocol connection deadline elapsed")]
+    ConnectionTimeout,
+}
+
+/// Restricted connection surface given to Hub protocol handlers.
+#[derive(Debug)]
+pub struct HubConnection {
+    inner: Connection,
+    runtime: ProtocolRuntime,
+}
+
+impl HubConnection {
+    pub(crate) fn new(inner: Connection, runtime: ProtocolRuntime) -> Self {
+        Self { inner, runtime }
+    }
+
+    #[must_use]
+    pub fn remote_id(&self) -> iroh::EndpointId {
+        self.inner.remote_id()
+    }
+
+    pub async fn accept_bi(&self) -> Result<HubBiStream, HubStreamError> {
+        let (mut send, mut recv) = self
+            .inner
+            .accept_bi()
+            .await
+            .map_err(HubStreamError::Connection)?;
+        let permit = match self.runtime.try_acquire_stream() {
+            Ok(permit) => permit,
+            Err(error) => {
+                let _ = send.reset(stream_limit_code());
+                let _ = recv.stop(stream_limit_code());
+                return Err(error.into());
+            }
+        };
+        Ok(HubBiStream {
+            send,
+            recv,
+            _permit: permit,
+        })
+    }
+
+    pub async fn open_bi(&self) -> Result<HubBiStream, HubStreamError> {
+        let (mut send, mut recv) = self
+            .inner
+            .open_bi()
+            .await
+            .map_err(HubStreamError::Connection)?;
+        let permit = match self.runtime.try_acquire_stream() {
+            Ok(permit) => permit,
+            Err(error) => {
+                let _ = send.reset(stream_limit_code());
+                let _ = recv.stop(stream_limit_code());
+                return Err(error.into());
+            }
+        };
+        Ok(HubBiStream {
+            send,
+            recv,
+            _permit: permit,
+        })
+    }
+
+    pub fn close(&self, error_code: iroh::endpoint::VarInt, reason: &[u8]) {
+        self.inner.close(error_code, reason);
+    }
+}
+
+#[derive(Debug)]
+pub struct HubBiStream {
+    send: SendStream,
+    recv: RecvStream,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl HubBiStream {
+    pub fn send_mut(&mut self) -> &mut SendStream {
+        &mut self.send
+    }
+
+    pub fn recv_mut(&mut self) -> &mut RecvStream {
+        &mut self.recv
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum HubStreamError {
+    #[error(transparent)]
+    Resource(#[from] ProtocolResourceError),
+    #[error("Iroh stream operation failed: {0}")]
+    Connection(iroh::endpoint::ConnectionError),
+}
+
+fn stream_limit_code() -> iroh::endpoint::VarInt {
+    iroh::endpoint::VarInt::from_u32(0x101)
+}

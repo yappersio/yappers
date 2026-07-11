@@ -1,9 +1,12 @@
-use std::net::Ipv4Addr;
+use std::{net::Ipv4Addr, time::Duration};
 
 use iroh::{
     Endpoint, SecretKey,
-    endpoint::{BindError, presets},
+    endpoint::{BindError, QuicTransportConfig, VarInt, presets},
 };
+
+const TRANSPORT_MAX_BIDI_STREAMS: u32 = 8;
+const TRANSPORT_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Discovery and relay policy applied when binding a Hub endpoint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,12 +50,14 @@ impl EndpointConfig {
             EndpointMode::Public => {
                 Endpoint::builder(presets::N0)
                     .secret_key(self.secret_key)
+                    .transport_config(hub_transport_config())
                     .bind()
                     .await
             }
             EndpointMode::LocalOnly => {
                 let builder = Endpoint::builder(presets::Minimal)
                     .secret_key(self.secret_key)
+                    .transport_config(hub_transport_config())
                     .clear_ip_transports()
                     .bind_addr((Ipv4Addr::LOCALHOST, 0))
                     .expect("the static loopback bind address is valid");
@@ -60,4 +65,16 @@ impl EndpointConfig {
             }
         }
     }
+}
+
+fn hub_transport_config() -> QuicTransportConfig {
+    QuicTransportConfig::builder()
+        .max_concurrent_bidi_streams(VarInt::from_u32(TRANSPORT_MAX_BIDI_STREAMS))
+        .max_concurrent_uni_streams(VarInt::from_u32(0))
+        .max_idle_timeout(Some(
+            TRANSPORT_IDLE_TIMEOUT
+                .try_into()
+                .expect("the static Hub idle timeout fits QUIC VarInt milliseconds"),
+        ))
+        .build()
 }

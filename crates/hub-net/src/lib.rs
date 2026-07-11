@@ -4,6 +4,8 @@
 //! registration. Product authorization and state remain outside this crate.
 
 pub mod endpoint;
+pub mod frame_io;
+pub mod resources;
 pub mod router;
 
 use hub_core::{
@@ -14,7 +16,12 @@ use hub_core::{
 pub type IrohEndpoint = iroh::Endpoint;
 
 pub use endpoint::{EndpointConfig, EndpointMode};
-pub use router::{HubProtocol, HubRouterBuildError, HubRouterBuilder};
+pub use frame_io::{
+    FrameIoError, OwnedFrame, read_frame, read_v1_frame, write_frame, write_v1_frame,
+};
+pub use resources::{HubBiStream, HubConnection, HubStreamError};
+pub use resources::{ProtocolLimits, ProtocolResourceError, ProtocolRuntime};
+pub use router::{HubProtocol, HubProtocolHandler, HubRouterBuildError, HubRouterBuilder};
 
 #[must_use]
 pub fn hub_alpns() -> impl ExactSizeIterator<Item = &'static [u8]> {

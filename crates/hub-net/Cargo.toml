@@ -8,6 +8,5 @@ rust-version.workspace = true
 [dependencies]
 hub-core.workspace = true
 iroh.workspace = true
-
-[dev-dependencies]
+thiserror.workspace = true
 tokio.workspace = true
