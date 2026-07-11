@@ -167,6 +167,24 @@ impl<'store> GovernanceRepository<'store> {
         read_validated_frontier(account_id, &frontiers, &operations, &referenced)
     }
 
+    /// Reads only the bounded persisted frontier row for optimistic change detection.
+    ///
+    /// This token does not validate the governance graph and must never grant authority.
+    pub fn persisted_frontier_token(
+        &self,
+        account_id: AccountId,
+    ) -> Result<Vec<GovernanceOpId>, GovernanceStoreError> {
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let frontiers = read
+            .open_table(schema::GOVERNANCE_FRONTIER)
+            .map_err(StoreError::from)?;
+        read_persisted_frontier(account_id, &frontiers)
+    }
+
     pub fn append(
         &self,
         envelope: &RootGovernanceEnvelopeV1,

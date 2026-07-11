@@ -1,0 +1,412 @@
+use hub_core::{
+    device_sync::{SyncBudgetV1, SyncOpenShapeError, SyncOpenV1},
+    ids::{AccountId, DeviceId, GovernanceOpId, IrohEndpointId, ManifestId},
+    manifest::DeviceManifestV1,
+};
+
+use super::AccountDocumentDescriptor;
+use crate::PersistedAccountRebuild;
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct AuthorizedPeerContext {
+    account_id: AccountId,
+    manifest_id: ManifestId,
+    peer_device_id: DeviceId,
+    peer_device_generation: u32,
+    authenticated_endpoint_id: IrohEndpointId,
+}
+
+pub(crate) struct AccountAuthorityOwner {
+    account_id: AccountId,
+    current_manifest: DeviceManifestV1,
+    durable_governance_frontier: Vec<GovernanceOpId>,
+}
+
+impl AccountAuthorityOwner {
+    pub(crate) fn new(rebuilt: &PersistedAccountRebuild) -> Self {
+        let snapshot = rebuilt.account.snapshot();
+        Self {
+            account_id: snapshot.id_body.account_id,
+            current_manifest: snapshot.id_body.manifest.clone(),
+            durable_governance_frontier: rebuilt.durable_governance_frontier.clone(),
+        }
+    }
+
+    pub(crate) fn install_full_rebuild(
+        &mut self,
+        rebuilt: &PersistedAccountRebuild,
+    ) -> Result<(), AuthorizedPeerError> {
+        let snapshot = rebuilt.account.snapshot();
+        self.install_manifest(snapshot.id_body.account_id, &snapshot.id_body.manifest)?;
+        self.durable_governance_frontier = rebuilt.durable_governance_frontier.clone();
+        Ok(())
+    }
+
+    pub(crate) fn ensure_durable_frontier(
+        &self,
+        durable_frontier: &[GovernanceOpId],
+    ) -> Result<(), AuthorizedPeerError> {
+        if durable_frontier != self.durable_governance_frontier {
+            return Err(AuthorizedPeerError::DurableGovernanceChanged);
+        }
+        Ok(())
+    }
+
+    fn install_manifest(
+        &mut self,
+        account_id: AccountId,
+        manifest: &DeviceManifestV1,
+    ) -> Result<(), AuthorizedPeerError> {
+        if account_id != self.account_id || manifest.id_body.account_id != self.account_id {
+            return Err(AuthorizedPeerError::CurrentViewInvalid);
+        }
+        let current_generation = self.current_manifest.id_body.generation;
+        let next_generation = manifest.id_body.generation;
+        if next_generation < current_generation {
+            return Err(AuthorizedPeerError::ManifestRollback);
+        }
+        if next_generation == current_generation
+            && manifest.manifest_id != self.current_manifest.manifest_id
+        {
+            return Err(AuthorizedPeerError::ManifestEpochConflict);
+        }
+        if next_generation > current_generation {
+            self.current_manifest = manifest.clone();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn authorize_peer(
+        &self,
+        peer_device_id: DeviceId,
+        peer_device_generation: u32,
+        authenticated_endpoint_id: IrohEndpointId,
+    ) -> Result<AuthorizedPeerContext, AuthorizedPeerError> {
+        let peer = find_active_peer(
+            &self.current_manifest,
+            peer_device_id,
+            peer_device_generation,
+        )?;
+        if peer.transport_binding.unsigned.iroh_endpoint_id != authenticated_endpoint_id {
+            return Err(AuthorizedPeerError::EndpointMismatch);
+        }
+        Ok(AuthorizedPeerContext {
+            account_id: self.account_id,
+            manifest_id: self.current_manifest.manifest_id,
+            peer_device_id,
+            peer_device_generation,
+            authenticated_endpoint_id,
+        })
+    }
+
+    pub(crate) fn validate_open(
+        &self,
+        context: &AuthorizedPeerContext,
+        open: &SyncOpenV1,
+        descriptor: &AccountDocumentDescriptor,
+        local_budget: SyncBudgetV1,
+    ) -> Result<NegotiatedSyncBudget, AuthorizedPeerError> {
+        self.revalidate(context)?;
+        open.validate_shape()
+            .map_err(AuthorizedPeerError::InvalidOpen)?;
+        local_budget
+            .validate()
+            .map_err(AuthorizedPeerError::InvalidLocalBudget)?;
+        descriptor
+            .validate()
+            .map_err(|_| AuthorizedPeerError::DocumentMismatch)?;
+        if open.account_id != context.account_id
+            || open.manifest_id != context.manifest_id
+            || open.device_id != context.peer_device_id
+            || open.device_generation != context.peer_device_generation
+        {
+            return Err(AuthorizedPeerError::PeerSelectorMismatch);
+        }
+        if descriptor.account_id != context.account_id
+            || open.document_id != descriptor.document_id
+            || open.document != descriptor.body
+        {
+            return Err(AuthorizedPeerError::DocumentMismatch);
+        }
+        Ok(NegotiatedSyncBudget(SyncBudgetV1 {
+            max_message_bytes: local_budget
+                .max_message_bytes
+                .min(open.budget.max_message_bytes),
+            max_session_bytes: local_budget
+                .max_session_bytes
+                .min(open.budget.max_session_bytes),
+            max_session_changes: local_budget
+                .max_session_changes
+                .min(open.budget.max_session_changes),
+            max_session_duration_ms: local_budget
+                .max_session_duration_ms
+                .min(open.budget.max_session_duration_ms),
+        }))
+    }
+
+    pub(crate) fn revalidate(
+        &self,
+        context: &AuthorizedPeerContext,
+    ) -> Result<(), AuthorizedPeerError> {
+        if context.account_id != self.account_id
+            || context.manifest_id != self.current_manifest.manifest_id
+        {
+            return Err(AuthorizedPeerError::CurrentManifestChanged);
+        }
+        let peer = find_active_peer(
+            &self.current_manifest,
+            context.peer_device_id,
+            context.peer_device_generation,
+        )?;
+        if peer.transport_binding.unsigned.iroh_endpoint_id != context.authenticated_endpoint_id {
+            return Err(AuthorizedPeerError::EndpointMismatch);
+        }
+        Ok(())
+    }
+}
+
+fn find_active_peer(
+    manifest: &DeviceManifestV1,
+    peer_device_id: DeviceId,
+    peer_device_generation: u32,
+) -> Result<&hub_core::manifest::ActiveDeviceEntryV1, AuthorizedPeerError> {
+    manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| {
+            entry.device_id == peer_device_id && entry.device_generation == peer_device_generation
+        })
+        .ok_or(AuthorizedPeerError::PeerNotActive)
+}
+
+impl AuthorizedPeerContext {
+    #[must_use]
+    pub const fn account_id(&self) -> AccountId {
+        self.account_id
+    }
+
+    #[must_use]
+    pub const fn manifest_id(&self) -> ManifestId {
+        self.manifest_id
+    }
+
+    #[must_use]
+    pub const fn peer_device_id(&self) -> DeviceId {
+        self.peer_device_id
+    }
+
+    #[must_use]
+    pub const fn peer_device_generation(&self) -> u32 {
+        self.peer_device_generation
+    }
+
+    #[must_use]
+    pub const fn authenticated_endpoint_id(&self) -> IrohEndpointId {
+        self.authenticated_endpoint_id
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NegotiatedSyncBudget(SyncBudgetV1);
+
+impl NegotiatedSyncBudget {
+    #[must_use]
+    pub const fn get(self) -> SyncBudgetV1 {
+        self.0
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum AuthorizedPeerError {
+    #[error("current account view is internally inconsistent")]
+    CurrentViewInvalid,
+    #[error("account manifest generation cannot move backward")]
+    ManifestRollback,
+    #[error("account manifest changed without advancing its generation")]
+    ManifestEpochConflict,
+    #[error("current account manifest changed after peer authorization")]
+    CurrentManifestChanged,
+    #[error("durable governance changed after the account authority rebuild")]
+    DurableGovernanceChanged,
+    #[error("peer device generation is not active in the current manifest")]
+    PeerNotActive,
+    #[error("authenticated Iroh endpoint does not match the active device binding")]
+    EndpointMismatch,
+    #[error("sync-open peer selector does not match the authorized context")]
+    PeerSelectorMismatch,
+    #[error("sync-open document does not match the authorized local document")]
+    DocumentMismatch,
+    #[error("sync-open shape is invalid: {0}")]
+    InvalidOpen(SyncOpenShapeError),
+    #[error("local sync budget is invalid: {0}")]
+    InvalidLocalBudget(SyncOpenShapeError),
+}
+
+#[cfg(test)]
+mod tests {
+    use hub_core::{
+        bounded::BoundedVec,
+        governance::{DocumentIdBodyV1, ScopeIdBodyV1, derive_scope_id},
+        ids::MailboxInboxId,
+        manifest::{
+            ActiveDeviceEntryV1, ActiveDevicesV1, DirectAddressesV1, ManifestIdBodyV1, RelayUrlsV1,
+            TransportBindingUnsignedV1, TransportBindingV1, derive_manifest_id,
+        },
+        wire::{
+            DocumentKindV1, Ed25519PublicKeyV1, Ed25519SignatureV1, WireVersionV1,
+            X25519PublicKeyV1,
+        },
+    };
+
+    use super::*;
+
+    fn descriptor() -> AccountDocumentDescriptor {
+        let account_id = AccountId::from_bytes([1; 32]);
+        AccountDocumentDescriptor::new(
+            account_id,
+            DocumentIdBodyV1 {
+                version: WireVersionV1::new(),
+                scope_id: derive_scope_id(&ScopeIdBodyV1::account(account_id)).unwrap(),
+                document_kind: DocumentKindV1::ACCOUNT_CORE,
+                partition: 0,
+                generation: 1,
+            },
+        )
+        .unwrap()
+    }
+
+    fn manifest(generation: u32, include_peer: bool) -> DeviceManifestV1 {
+        let account_id = AccountId::from_bytes([1; 32]);
+        let device_id = DeviceId::from_bytes([3; 32]);
+        let devices = include_peer
+            .then(|| ActiveDeviceEntryV1 {
+                device_id,
+                device_generation: 4,
+                signing_public_key: Ed25519PublicKeyV1::from_bytes([6; 32]),
+                encryption_public_key: X25519PublicKeyV1::from_bytes([7; 32]),
+                transport_binding: TransportBindingV1 {
+                    version: WireVersionV1::new(),
+                    unsigned: TransportBindingUnsignedV1 {
+                        version: WireVersionV1::new(),
+                        account_id,
+                        device_id,
+                        device_generation: 4,
+                        iroh_endpoint_id: IrohEndpointId::from_bytes([5; 32]),
+                        addressing_generation: 1,
+                        direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
+                        relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+                    },
+                    device_signature: Ed25519SignatureV1::from_bytes([8; 64]),
+                },
+            })
+            .into_iter()
+            .collect();
+        let id_body = ManifestIdBodyV1 {
+            version: WireVersionV1::new(),
+            account_id,
+            generation,
+            governance_heads: BoundedVec::new(Vec::new()).unwrap(),
+            active_devices: ActiveDevicesV1::new(devices).unwrap(),
+            mailbox_inbox_id: MailboxInboxId::from_bytes([9; 32]),
+        };
+        DeviceManifestV1 {
+            version: WireVersionV1::new(),
+            manifest_id: derive_manifest_id(&id_body).unwrap(),
+            id_body,
+        }
+    }
+
+    fn owner(manifest: DeviceManifestV1) -> AccountAuthorityOwner {
+        AccountAuthorityOwner {
+            account_id: manifest.id_body.account_id,
+            current_manifest: manifest,
+            durable_governance_frontier: Vec::new(),
+        }
+    }
+
+    fn open(manifest_id: ManifestId) -> SyncOpenV1 {
+        let descriptor = descriptor();
+        SyncOpenV1 {
+            version: WireVersionV1::new(),
+            account_id: descriptor.account_id,
+            document_id: descriptor.document_id,
+            document: descriptor.body,
+            manifest_id,
+            device_id: DeviceId::from_bytes([3; 32]),
+            device_generation: 4,
+            advertised_heads: BoundedVec::new(Vec::new()).unwrap(),
+            budget: SyncBudgetV1::profile_maximum(),
+        }
+    }
+
+    #[test]
+    fn owner_negotiates_valid_open() {
+        let owner = owner(manifest(1, true));
+        let context = owner
+            .authorize_peer(
+                DeviceId::from_bytes([3; 32]),
+                4,
+                IrohEndpointId::from_bytes([5; 32]),
+            )
+            .unwrap();
+        let mut remote = open(owner.current_manifest.manifest_id);
+        remote.budget.max_message_bytes /= 2;
+        let negotiated = owner
+            .validate_open(
+                &context,
+                &remote,
+                &descriptor(),
+                SyncBudgetV1::profile_maximum(),
+            )
+            .unwrap()
+            .get();
+        assert_eq!(
+            negotiated.max_message_bytes,
+            remote.budget.max_message_bytes
+        );
+    }
+
+    #[test]
+    fn revoke_advance_invalidates_cached_context_and_blocks_rollback() {
+        let old = manifest(1, true);
+        let mut owner = owner(old.clone());
+        let context = owner
+            .authorize_peer(
+                DeviceId::from_bytes([3; 32]),
+                4,
+                IrohEndpointId::from_bytes([5; 32]),
+            )
+            .unwrap();
+        owner
+            .install_manifest(AccountId::from_bytes([1; 32]), &manifest(2, false))
+            .unwrap();
+        assert!(matches!(
+            owner.revalidate(&context),
+            Err(AuthorizedPeerError::CurrentManifestChanged)
+        ));
+        assert!(matches!(
+            owner.install_manifest(AccountId::from_bytes([1; 32]), &old),
+            Err(AuthorizedPeerError::ManifestRollback)
+        ));
+    }
+
+    #[test]
+    fn same_generation_manifest_fork_is_rejected() {
+        let mut owner = owner(manifest(1, true));
+        assert!(matches!(
+            owner.install_manifest(AccountId::from_bytes([1; 32]), &manifest(1, false)),
+            Err(AuthorizedPeerError::ManifestEpochConflict)
+        ));
+    }
+
+    #[test]
+    fn durable_governance_change_invalidates_owner() {
+        let owner = owner(manifest(1, true));
+        assert!(matches!(
+            owner.ensure_durable_frontier(&[GovernanceOpId::from_bytes([11; 32])]),
+            Err(AuthorizedPeerError::DurableGovernanceChanged)
+        ));
+    }
+}

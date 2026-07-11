@@ -68,6 +68,13 @@ fn governance_dag_survives_restart() {
         vec![child_id]
     );
     assert_eq!(
+        reopened
+            .governance()
+            .persisted_frontier_token(account_id)
+            .unwrap(),
+        vec![child_id]
+    );
+    assert_eq!(
         reopened.governance().get(account_id, genesis_id).unwrap(),
         Some(genesis)
     );

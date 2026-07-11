@@ -1,7 +1,7 @@
 use hub_core::{
     codec::encode_canonical_body,
     governance::{DocumentIdBodyV1, RootGovernanceEnvelopeV1, SignedOpV1},
-    ids::{AccountId, ManifestId},
+    ids::{AccountId, GovernanceOpId, ManifestId},
 };
 use hub_store::{
     GovernanceStoreError, MAX_GOVERNANCE_BYTES_PER_ACCOUNT, MAX_SOURCE_BYTES_PER_ACCOUNT,
@@ -56,6 +56,7 @@ pub enum DeferredPersistedSourceReason {
 pub struct PersistedAccountRebuild {
     pub account: AccountReduction,
     pub governance: CompleteGovernance,
+    pub durable_governance_frontier: Vec<GovernanceOpId>,
     pub sources: Vec<SourceReduction>,
     pub rejected_manifests: Vec<RejectedPersistedManifest>,
     pub deferred_sources: Vec<DeferredPersistedSource>,
@@ -120,6 +121,7 @@ fn rebuild_account_from_store_with_checkpoint(
     let manifest_usage_before = store.manifests().trusted_usage(account_id)?;
     let loaded_governance = load_governance(store, account_id)?;
     checkpoint(RebuildCheckpoint::GovernanceSnapshot);
+    let durable_governance_frontier = loaded_governance.frontier.clone();
     let governance_operations = loaded_governance.operations;
     let governance = validate_complete_governance(account_id, &governance_operations)?;
     if governance.reduction().governance_heads != loaded_governance.frontier {
@@ -273,7 +275,7 @@ fn rebuild_account_from_store_with_checkpoint(
             "trusted manifest set changed during rebuild",
         ));
     }
-    if store.governance().frontier(account_id)? != loaded_governance.frontier {
+    if store.governance().frontier(account_id)? != durable_governance_frontier {
         return Err(AccountRebuildError::ConcurrentMutation(
             "governance frontier changed after rebuild",
         ));
@@ -282,6 +284,7 @@ fn rebuild_account_from_store_with_checkpoint(
     Ok(PersistedAccountRebuild {
         account,
         governance,
+        durable_governance_frontier,
         sources,
         rejected_manifests,
         deferred_sources,

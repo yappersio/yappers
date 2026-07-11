@@ -49,6 +49,125 @@ fn restart_without_governance_evidence_fails_closed() {
 }
 
 #[test]
+fn durable_revoke_invalidates_sync_context_until_full_rebuild() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = AccountMnemonic::import(MNEMONIC)
+        .expect("mnemonic")
+        .derive_root_signing_key()
+        .expect("root key");
+    let account_id = root.account_id();
+    let device_a = device(1);
+    let device_b = device(2);
+    let mailbox = MailboxInboxId::from_bytes([9; 32]);
+    let authorize_a = root
+        .authorize_device(
+            &device_a,
+            transport_binding(account_id, &device_a, 11),
+            mailbox,
+            GovernanceRefsV1::new(Vec::new()).expect("empty governance refs"),
+            0,
+        )
+        .expect("authorize device A");
+    let authorize_b = root
+        .authorize_device(
+            &device_b,
+            transport_binding(account_id, &device_b, 12),
+            mailbox,
+            GovernanceRefsV1::new(vec![authorize_a.unsigned.governance_op_id])
+                .expect("authorize parent"),
+            1,
+        )
+        .expect("authorize device B");
+    let app = HubApp::open(Some(temp.path())).expect("app");
+    let first_frontier = app
+        .store()
+        .governance()
+        .append(&authorize_a, &[])
+        .expect("persist authorize A");
+    let active_frontier = app
+        .store()
+        .governance()
+        .append(&authorize_b, &first_frontier)
+        .expect("persist authorize B");
+    let external_contacts = ExternalContactEvidenceCatalog::empty();
+    app.rebuild_account(account_id, &[], &external_contacts)
+        .expect("install current authority");
+    let context = app
+        .authorize_sync_peer(
+            account_id,
+            device_b.device_id(),
+            device_b.generation(),
+            IrohEndpointId::from_bytes([12; 32]),
+        )
+        .expect("authorize sync peer B");
+
+    let revoke_b = root
+        .revoke_device(
+            device_b.device_id(),
+            device_b.generation(),
+            0,
+            None,
+            GovernanceRefsV1::new(active_frontier.clone()).expect("revoke parent"),
+            2,
+        )
+        .expect("revoke B");
+    let device_b_id = device_b.device_id();
+    let device_b_generation = device_b.generation();
+    let barrier = std::sync::Barrier::new(2);
+    let raced_context = std::thread::scope(|scope| {
+        let app_ref = &app;
+        let barrier_ref = &barrier;
+        let authorize = scope.spawn(move || {
+            barrier_ref.wait();
+            app_ref.authorize_sync_peer(
+                account_id,
+                device_b_id,
+                device_b_generation,
+                IrohEndpointId::from_bytes([12; 32]),
+            )
+        });
+        barrier.wait();
+        app.store()
+            .governance()
+            .append(&revoke_b, &active_frontier)
+            .expect("persist concurrent revoke B");
+        authorize.join().expect("authorize join")
+    });
+    match raced_context {
+        Ok(raced_context) => assert!(matches!(
+            app.revalidate_sync_peer(&raced_context),
+            Err(hub_app::SyncAuthorityStateError::Authorization(
+                hub_app::sync::AuthorizedPeerError::DurableGovernanceChanged
+            ))
+        )),
+        Err(hub_app::SyncAuthorityStateError::Authorization(
+            hub_app::sync::AuthorizedPeerError::DurableGovernanceChanged,
+        )) => {}
+        Err(error) => panic!("unexpected concurrent authorization result: {error}"),
+    }
+    assert!(matches!(
+        app.revalidate_sync_peer(&context),
+        Err(hub_app::SyncAuthorityStateError::Authorization(
+            hub_app::sync::AuthorizedPeerError::DurableGovernanceChanged
+        ))
+    ));
+
+    app.rebuild_account(account_id, &[], &external_contacts)
+        .expect("install post-revoke authority");
+    assert!(matches!(
+        app.authorize_sync_peer(
+            account_id,
+            device_b_id,
+            device_b_generation,
+            IrohEndpointId::from_bytes([12; 32]),
+        ),
+        Err(hub_app::SyncAuthorityStateError::Authorization(
+            hub_app::sync::AuthorizedPeerError::PeerNotActive
+        ))
+    ));
+}
+
+#[test]
 fn restart_rebuilds_canonical_account_view_from_persisted_dtos() {
     let temp = tempfile::tempdir().expect("tempdir");
     let root = AccountMnemonic::import(MNEMONIC)

@@ -1,7 +1,10 @@
+mod authorization;
 mod document;
 mod publication;
 mod registry;
 
+pub(crate) use authorization::AccountAuthorityOwner;
+pub use authorization::{AuthorizedPeerContext, AuthorizedPeerError, NegotiatedSyncBudget};
 pub use document::{
     AccountDocumentDescriptor, AppendOutcome, DocumentActor, DocumentError, DocumentLimits,
     ExtractedDocument, RejectedDocumentOperation, RejectedDocumentOperationReason,

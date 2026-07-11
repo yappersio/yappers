@@ -4,10 +4,10 @@ mod delivery;
 mod rebuild;
 pub mod sync;
 
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path, sync::Mutex};
 
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};
-use hub_store::{ManifestPutOutcome, ManifestStoreError, Store, StoreResult};
+use hub_store::{GovernanceStoreError, ManifestPutOutcome, ManifestStoreError, Store, StoreResult};
 pub use rebuild::{
     AccountRebuildError, DeferredPersistedSource, DeferredPersistedSourceReason,
     PersistedAccountRebuild, RejectedPersistedManifest, rebuild_account_from_store,
@@ -50,11 +50,118 @@ pub fn baseline_status() -> BaselineStatus {
 
 pub struct HubApp {
     store: Store,
+    account_authority: Mutex<BTreeMap<hub_core::ids::AccountId, sync::AccountAuthorityOwner>>,
 }
 
 impl HubApp {
     pub fn open(data_dir: Option<&Path>) -> StoreResult<Self> {
-        Store::open(data_dir).map(|store| Self { store })
+        Store::open(data_dir).map(|store| Self {
+            store,
+            account_authority: Mutex::new(BTreeMap::new()),
+        })
+    }
+
+    fn install_rebuilt_account(
+        &self,
+        rebuilt: &PersistedAccountRebuild,
+        durable_frontier: &[hub_core::ids::GovernanceOpId],
+    ) -> Result<(), SyncAuthorityStateError> {
+        let account_id = rebuilt.account.snapshot().id_body.account_id;
+        if durable_frontier != rebuilt.durable_governance_frontier {
+            return Err(sync::AuthorizedPeerError::DurableGovernanceChanged.into());
+        }
+        let mut owners = self
+            .account_authority
+            .lock()
+            .map_err(|_| SyncAuthorityStateError::Unavailable)?;
+        match owners.get_mut(&account_id) {
+            Some(owner) => owner.install_full_rebuild(rebuilt)?,
+            None => {
+                owners.insert(account_id, sync::AccountAuthorityOwner::new(rebuilt));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn authorize_sync_peer(
+        &self,
+        account_id: hub_core::ids::AccountId,
+        peer_device_id: hub_core::ids::DeviceId,
+        peer_device_generation: u32,
+        authenticated_endpoint_id: hub_core::ids::IrohEndpointId,
+    ) -> Result<sync::AuthorizedPeerContext, SyncAuthorityStateError> {
+        let before = self
+            .store
+            .governance()
+            .persisted_frontier_token(account_id)
+            .map_err(SyncAuthorityStateError::from)?;
+        let context = {
+            let owners = self
+                .account_authority
+                .lock()
+                .map_err(|_| SyncAuthorityStateError::Unavailable)?;
+            let owner = owners
+                .get(&account_id)
+                .ok_or(SyncAuthorityStateError::AccountNotInstalled)?;
+            owner.ensure_durable_frontier(&before)?;
+            owner.authorize_peer(
+                peer_device_id,
+                peer_device_generation,
+                authenticated_endpoint_id,
+            )
+        }?;
+        self.ensure_governance_stable(account_id, &before)?;
+        Ok(context)
+    }
+
+    pub fn validate_sync_open(
+        &self,
+        context: &sync::AuthorizedPeerContext,
+        open: &hub_core::device_sync::SyncOpenV1,
+        descriptor: &sync::AccountDocumentDescriptor,
+        local_budget: hub_core::device_sync::SyncBudgetV1,
+    ) -> Result<sync::NegotiatedSyncBudget, SyncAuthorityStateError> {
+        let account_id = context.account_id();
+        let before = self
+            .store
+            .governance()
+            .persisted_frontier_token(account_id)?;
+        let budget = {
+            let owners = self
+                .account_authority
+                .lock()
+                .map_err(|_| SyncAuthorityStateError::Unavailable)?;
+            let owner = owners
+                .get(&account_id)
+                .ok_or(SyncAuthorityStateError::AccountNotInstalled)?;
+            owner.ensure_durable_frontier(&before)?;
+            owner.validate_open(context, open, descriptor, local_budget)
+        }?;
+        self.ensure_governance_stable(account_id, &before)?;
+        Ok(budget)
+    }
+
+    pub fn revalidate_sync_peer(
+        &self,
+        context: &sync::AuthorizedPeerContext,
+    ) -> Result<(), SyncAuthorityStateError> {
+        let account_id = context.account_id();
+        let before = self
+            .store
+            .governance()
+            .persisted_frontier_token(account_id)?;
+        {
+            let owners = self
+                .account_authority
+                .lock()
+                .map_err(|_| SyncAuthorityStateError::Unavailable)?;
+            let owner = owners
+                .get(&account_id)
+                .ok_or(SyncAuthorityStateError::AccountNotInstalled)?;
+            owner.ensure_durable_frontier(&before)?;
+            owner.revalidate(context)?;
+        }
+        self.ensure_governance_stable(account_id, &before)
     }
 
     #[must_use]
@@ -72,13 +179,37 @@ impl HubApp {
         account_id: hub_core::ids::AccountId,
         document_descriptors: &[hub_core::governance::DocumentIdBodyV1],
         external_contacts: &hub_viewbase::ExternalContactEvidenceCatalog,
-    ) -> Result<PersistedAccountRebuild, AccountRebuildError> {
-        rebuild_account_from_store(
+    ) -> Result<PersistedAccountRebuild, HubAccountRebuildError> {
+        let rebuilt = rebuild_account_from_store(
             &self.store,
             account_id,
             document_descriptors,
             external_contacts,
-        )
+        )?;
+        let before = self
+            .store
+            .governance()
+            .persisted_frontier_token(account_id)
+            .map_err(SyncAuthorityStateError::from)?;
+        self.install_rebuilt_account(&rebuilt, &before)?;
+        self.ensure_governance_stable(account_id, &before)?;
+        Ok(rebuilt)
+    }
+
+    fn ensure_governance_stable(
+        &self,
+        account_id: hub_core::ids::AccountId,
+        before: &[hub_core::ids::GovernanceOpId],
+    ) -> Result<(), SyncAuthorityStateError> {
+        if self
+            .store
+            .governance()
+            .persisted_frontier_token(account_id)?
+            != before
+        {
+            return Err(sync::AuthorizedPeerError::DurableGovernanceChanged.into());
+        }
+        Ok(())
     }
 
     pub fn persist_validated_manifest(
@@ -99,6 +230,26 @@ impl HubApp {
     pub fn store(&self) -> &Store {
         &self.store
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SyncAuthorityStateError {
+    #[error("account sync authority owner is not installed")]
+    AccountNotInstalled,
+    #[error("account sync authority owner lock is unavailable")]
+    Unavailable,
+    #[error(transparent)]
+    Governance(#[from] GovernanceStoreError),
+    #[error(transparent)]
+    Authorization(#[from] sync::AuthorizedPeerError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum HubAccountRebuildError {
+    #[error(transparent)]
+    Rebuild(#[from] AccountRebuildError),
+    #[error(transparent)]
+    Authority(#[from] SyncAuthorityStateError),
 }
 
 #[derive(Debug, thiserror::Error)]
