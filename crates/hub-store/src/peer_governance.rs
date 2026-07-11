@@ -1,0 +1,621 @@
+use std::collections::BTreeMap;
+
+use hub_core::{
+    codec::{decode_canonical_body, encode_canonical_body},
+    governance::RootGovernanceEnvelopeV1,
+    ids::{AccountId, GovernanceOpId},
+    peer_governance::{
+        MAX_PEER_GOVERNANCE_RECORDS, PeerGovernanceEvidenceEntryV1,
+        PeerGovernanceEvidenceSetHashBodyV1, PeerGovernanceFrontierV1,
+        derive_peer_governance_envelope_digest, derive_peer_governance_evidence_set_hash,
+    },
+    wire::WireVersionV1,
+};
+use hub_crypto::verify_governance_operation_crypto;
+use hub_viewbase::validate_complete_governance;
+use redb::{
+    ReadTransaction, ReadableDatabase, ReadableTable, ReadableTableMetadata, WriteTransaction,
+};
+
+use crate::{StoreError, schema, v12_usage};
+
+const EVIDENCE_KEY_BYTES: usize = 96;
+const FRONTIER_KEY_BYTES: usize = 64;
+const MAX_RECORDS_PER_DIRECTORY: u64 = 200_000;
+const MAX_BYTES_PER_ACCOUNT: u64 = 512 * 1024 * 1024;
+const MAX_BYTES_PER_DIRECTORY: u64 = 1024 * 1024 * 1024;
+
+pub(crate) fn merge_in_write(
+    write: &WriteTransaction,
+    local_account: AccountId,
+    peer_account: AccountId,
+    governance: &[RootGovernanceEnvelopeV1],
+) -> Result<PeerGovernanceFrontierV1, PeerGovernanceStoreError> {
+    let incoming = governance
+        .iter()
+        .filter(|envelope| envelope.unsigned.id_body.account_id == peer_account)
+        .cloned()
+        .collect::<Vec<_>>();
+    validate_closure(local_account, peer_account, &incoming)?;
+    let mut union = load_pair_in_write(write, local_account, peer_account)?;
+    let current = load_frontier_in_write(write, local_account, peer_account)?;
+    match (&current, union.is_empty()) {
+        (Some(frontier), false)
+            if *frontier
+                == build_frontier(local_account, peer_account, frontier.revision, &union)? => {}
+        (None, true) => {}
+        _ => return Err(PeerGovernanceStoreError::Corrupt),
+    }
+    let mut new_count = 0_u64;
+    let mut new_bytes = 0_u64;
+    for envelope in incoming {
+        let operation_id = envelope.unsigned.governance_op_id;
+        let bytes = encode_canonical_body(&envelope)
+            .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?;
+        match union.get(&operation_id) {
+            Some(existing) if existing == &envelope => {}
+            Some(_) => return Err(PeerGovernanceStoreError::ConflictingEvidence),
+            None => {
+                new_count = new_count
+                    .checked_add(1)
+                    .ok_or(PeerGovernanceStoreError::QuotaExceeded)?;
+                new_bytes = new_bytes
+                    .checked_add(
+                        u64::try_from(bytes.len())
+                            .map_err(|_| PeerGovernanceStoreError::QuotaExceeded)?,
+                    )
+                    .ok_or(PeerGovernanceStoreError::QuotaExceeded)?;
+                union.insert(operation_id, envelope);
+            }
+        }
+    }
+    validate_closure(
+        local_account,
+        peer_account,
+        &union.values().cloned().collect::<Vec<_>>(),
+    )?;
+
+    let mut account_usage = read_account_usage(write, local_account)?;
+    let mut directory_usage = read_directory_usage(write)?;
+    account_usage.record_count = account_usage
+        .record_count
+        .checked_add(new_count)
+        .filter(|count| *count <= MAX_PEER_GOVERNANCE_RECORDS as u64)
+        .ok_or(PeerGovernanceStoreError::QuotaExceeded)?;
+    directory_usage.record_count = directory_usage
+        .record_count
+        .checked_add(new_count)
+        .filter(|count| *count <= MAX_RECORDS_PER_DIRECTORY)
+        .ok_or(PeerGovernanceStoreError::QuotaExceeded)?;
+    account_usage.canonical_envelope_bytes = account_usage
+        .canonical_envelope_bytes
+        .checked_add(new_bytes)
+        .filter(|bytes| *bytes <= MAX_BYTES_PER_ACCOUNT)
+        .ok_or(PeerGovernanceStoreError::QuotaExceeded)?;
+    directory_usage.canonical_envelope_bytes = directory_usage
+        .canonical_envelope_bytes
+        .checked_add(new_bytes)
+        .filter(|bytes| *bytes <= MAX_BYTES_PER_DIRECTORY)
+        .ok_or(PeerGovernanceStoreError::QuotaExceeded)?;
+
+    if new_count != 0 {
+        let mut evidence = write
+            .open_table(schema::PEER_GOVERNANCE_EVIDENCE)
+            .map_err(StoreError::from)?;
+        for (operation_id, envelope) in &union {
+            let key = evidence_key(local_account, peer_account, *operation_id);
+            if evidence
+                .get(key.as_slice())
+                .map_err(StoreError::from)?
+                .is_none()
+            {
+                let bytes = encode_canonical_body(envelope)
+                    .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?;
+                evidence
+                    .insert(key.as_slice(), bytes.as_slice())
+                    .map_err(StoreError::from)?;
+            }
+        }
+    }
+    let revision = if new_count == 0 {
+        current
+            .as_ref()
+            .ok_or(PeerGovernanceStoreError::Corrupt)?
+            .revision
+    } else {
+        current
+            .as_ref()
+            .map_or(Some(1), |frontier| frontier.revision.checked_add(1))
+            .ok_or(PeerGovernanceStoreError::RevisionExhausted)?
+    };
+    let frontier = build_frontier(local_account, peer_account, revision, &union)?;
+    write
+        .open_table(schema::PEER_GOVERNANCE_FRONTIER)
+        .map_err(StoreError::from)?
+        .insert(
+            frontier_key(local_account, peer_account).as_slice(),
+            encode_canonical_body(&frontier)
+                .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?
+                .as_slice(),
+        )
+        .map_err(StoreError::from)?;
+    persist_usage(write, &account_usage, &directory_usage)?;
+    Ok(frontier)
+}
+
+pub(crate) fn frontier_in_write(
+    write: &WriteTransaction,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<Option<PeerGovernanceFrontierV1>, PeerGovernanceStoreError> {
+    load_frontier_in_write(write, local_account, peer_account)
+}
+
+pub(crate) fn frontier_in_read(
+    read: &ReadTransaction,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<Option<PeerGovernanceFrontierV1>, PeerGovernanceStoreError> {
+    read.open_table(schema::PEER_GOVERNANCE_FRONTIER)
+        .map_err(StoreError::from)?
+        .get(frontier_key(local_account, peer_account).as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| decode_canonical_body::<PeerGovernanceFrontierV1>(value.value()))
+        .transpose()
+        .map_err(|_| PeerGovernanceStoreError::Corrupt)
+}
+
+pub(crate) fn frontier_matches_evidence(
+    frontier: &PeerGovernanceFrontierV1,
+    local_account: AccountId,
+    peer_account: AccountId,
+    governance: &[RootGovernanceEnvelopeV1],
+) -> Result<bool, PeerGovernanceStoreError> {
+    let mut evidence = BTreeMap::new();
+    for envelope in governance {
+        if envelope.unsigned.id_body.account_id != peer_account
+            || evidence
+                .insert(envelope.unsigned.governance_op_id, envelope.clone())
+                .is_some()
+        {
+            return Err(PeerGovernanceStoreError::InvalidEvidence);
+        }
+    }
+    Ok(*frontier == build_frontier(local_account, peer_account, frontier.revision, &evidence)?)
+}
+
+fn validate_closure(
+    local_account: AccountId,
+    peer_account: AccountId,
+    governance: &[RootGovernanceEnvelopeV1],
+) -> Result<(), PeerGovernanceStoreError> {
+    if local_account == peer_account || governance.is_empty() {
+        return Err(PeerGovernanceStoreError::InvalidEvidence);
+    }
+    for envelope in governance {
+        if envelope.unsigned.id_body.account_id != peer_account {
+            return Err(PeerGovernanceStoreError::InvalidEvidence);
+        }
+        verify_governance_operation_crypto(peer_account, envelope)
+            .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?;
+    }
+    validate_complete_governance(peer_account, governance)
+        .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?;
+    Ok(())
+}
+
+fn build_frontier(
+    local_account: AccountId,
+    peer_account: AccountId,
+    revision: u64,
+    union: &BTreeMap<GovernanceOpId, RootGovernanceEnvelopeV1>,
+) -> Result<PeerGovernanceFrontierV1, PeerGovernanceStoreError> {
+    let mut bytes = 0_u64;
+    let entries = union
+        .iter()
+        .map(|(operation_id, envelope)| {
+            let encoded = encode_canonical_body(envelope)
+                .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?;
+            bytes = bytes
+                .checked_add(
+                    u64::try_from(encoded.len())
+                        .map_err(|_| PeerGovernanceStoreError::QuotaExceeded)?,
+                )
+                .ok_or(PeerGovernanceStoreError::QuotaExceeded)?;
+            Ok(PeerGovernanceEvidenceEntryV1 {
+                governance_op_id: *operation_id,
+                envelope_digest: derive_peer_governance_envelope_digest(envelope)
+                    .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?,
+            })
+        })
+        .collect::<Result<Vec<_>, PeerGovernanceStoreError>>()?;
+    let body = PeerGovernanceEvidenceSetHashBodyV1::new(local_account, peer_account, entries)
+        .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?;
+    let frontier = PeerGovernanceFrontierV1 {
+        version: WireVersionV1::new(),
+        local_account,
+        peer_account,
+        revision,
+        evidence_set_hash: derive_peer_governance_evidence_set_hash(&body)
+            .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?,
+        record_count: u64::try_from(union.len())
+            .map_err(|_| PeerGovernanceStoreError::QuotaExceeded)?,
+        canonical_bytes: bytes,
+        refresh_required: false,
+    };
+    frontier
+        .validate_shape()
+        .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?;
+    Ok(frontier)
+}
+
+fn load_pair_in_write(
+    write: &WriteTransaction,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<BTreeMap<GovernanceOpId, RootGovernanceEnvelopeV1>, PeerGovernanceStoreError> {
+    let table = write
+        .open_table(schema::PEER_GOVERNANCE_EVIDENCE)
+        .map_err(StoreError::from)?;
+    load_pair(&table, local_account, peer_account)
+}
+
+fn load_pair<T>(
+    table: &T,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<BTreeMap<GovernanceOpId, RootGovernanceEnvelopeV1>, PeerGovernanceStoreError>
+where
+    T: ReadableTable<&'static [u8], &'static [u8]>,
+{
+    let (start, end) = evidence_range(local_account, peer_account);
+    let mut result = BTreeMap::new();
+    for entry in table
+        .range(start.as_slice()..=end.as_slice())
+        .map_err(StoreError::from)?
+    {
+        let (key, value) = entry.map_err(StoreError::from)?;
+        let (_, _, operation_id) = decode_evidence_key(key.value())?;
+        let envelope = decode_canonical_body::<RootGovernanceEnvelopeV1>(value.value())
+            .map_err(|_| PeerGovernanceStoreError::Corrupt)?;
+        if envelope.unsigned.governance_op_id != operation_id
+            || result.insert(operation_id, envelope).is_some()
+        {
+            return Err(PeerGovernanceStoreError::Corrupt);
+        }
+    }
+    Ok(result)
+}
+
+fn load_frontier_in_write(
+    write: &WriteTransaction,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<Option<PeerGovernanceFrontierV1>, PeerGovernanceStoreError> {
+    write
+        .open_table(schema::PEER_GOVERNANCE_FRONTIER)
+        .map_err(StoreError::from)?
+        .get(frontier_key(local_account, peer_account).as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| decode_canonical_body::<PeerGovernanceFrontierV1>(value.value()))
+        .transpose()
+        .map_err(|_| PeerGovernanceStoreError::Corrupt)
+}
+
+fn read_account_usage(
+    write: &WriteTransaction,
+    local_account: AccountId,
+) -> Result<v12_usage::PeerGovernanceUsageV1, PeerGovernanceStoreError> {
+    let usage = write
+        .open_table(schema::PEER_GOVERNANCE_USAGE)
+        .map_err(StoreError::from)?
+        .get(local_account.as_bytes().as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| v12_usage::decode_peer_governance_usage(value.value()))
+        .transpose()?
+        .unwrap_or_else(|| v12_usage::PeerGovernanceUsageV1::zero(local_account));
+    if usage.local_account != local_account {
+        return Err(PeerGovernanceStoreError::Corrupt);
+    }
+    Ok(usage)
+}
+
+fn read_directory_usage(
+    write: &WriteTransaction,
+) -> Result<v12_usage::PeerGovernanceDirectoryUsageV1, PeerGovernanceStoreError> {
+    write
+        .open_table(schema::PEER_GOVERNANCE_DIRECTORY_USAGE)
+        .map_err(StoreError::from)?
+        .get(v12_usage::DIRECTORY_USAGE_KEY.as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| v12_usage::decode_peer_governance_directory_usage(value.value()))
+        .transpose()?
+        .ok_or(PeerGovernanceStoreError::Corrupt)
+}
+
+fn persist_usage(
+    write: &WriteTransaction,
+    account: &v12_usage::PeerGovernanceUsageV1,
+    directory: &v12_usage::PeerGovernanceDirectoryUsageV1,
+) -> Result<(), PeerGovernanceStoreError> {
+    write
+        .open_table(schema::PEER_GOVERNANCE_USAGE)
+        .map_err(StoreError::from)?
+        .insert(
+            account.local_account.as_bytes().as_slice(),
+            v12_usage::encode_peer_governance_usage(account)?.as_slice(),
+        )
+        .map_err(StoreError::from)?;
+    write
+        .open_table(schema::PEER_GOVERNANCE_DIRECTORY_USAGE)
+        .map_err(StoreError::from)?
+        .insert(
+            v12_usage::DIRECTORY_USAGE_KEY.as_slice(),
+            v12_usage::encode_peer_governance_directory_usage(directory)?.as_slice(),
+        )
+        .map_err(StoreError::from)?;
+    Ok(())
+}
+
+pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
+    audit_inner(database).map_err(|error| match error {
+        PeerGovernanceStoreError::Store(error) => error,
+        _ => StoreError::Corrupt("peer-governance repository audit failed"),
+    })
+}
+
+pub(crate) fn get_in_read(
+    read: &redb::ReadTransaction,
+    local_account: AccountId,
+    peer_account: AccountId,
+    operation_id: GovernanceOpId,
+) -> Result<Option<RootGovernanceEnvelopeV1>, PeerGovernanceStoreError> {
+    let key = evidence_key(local_account, peer_account, operation_id);
+    read.open_table(schema::PEER_GOVERNANCE_EVIDENCE)
+        .map_err(StoreError::from)?
+        .get(key.as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| {
+            let envelope = decode_canonical_body::<RootGovernanceEnvelopeV1>(value.value())
+                .map_err(|_| PeerGovernanceStoreError::Corrupt)?;
+            if envelope.unsigned.governance_op_id != operation_id
+                || envelope.unsigned.id_body.account_id != peer_account
+            {
+                return Err(PeerGovernanceStoreError::Corrupt);
+            }
+            Ok(envelope)
+        })
+        .transpose()
+}
+
+fn audit_inner(database: &redb::Database) -> Result<(), PeerGovernanceStoreError> {
+    let read = database.begin_read().map_err(StoreError::from)?;
+    let evidence = read
+        .open_table(schema::PEER_GOVERNANCE_EVIDENCE)
+        .map_err(StoreError::from)?;
+    let frontiers = read
+        .open_table(schema::PEER_GOVERNANCE_FRONTIER)
+        .map_err(StoreError::from)?;
+    if evidence.len().map_err(StoreError::from)? > MAX_RECORDS_PER_DIRECTORY {
+        return Err(PeerGovernanceStoreError::QuotaExceeded);
+    }
+    let mut pairs = BTreeMap::<
+        (AccountId, AccountId),
+        BTreeMap<GovernanceOpId, RootGovernanceEnvelopeV1>,
+    >::new();
+    for entry in evidence.iter().map_err(StoreError::from)? {
+        let (key, value) = entry.map_err(StoreError::from)?;
+        let (local, peer, operation_id) = decode_evidence_key(key.value())?;
+        let envelope = decode_canonical_body::<RootGovernanceEnvelopeV1>(value.value())
+            .map_err(|_| PeerGovernanceStoreError::Corrupt)?;
+        if envelope.unsigned.governance_op_id != operation_id
+            || envelope.unsigned.id_body.account_id != peer
+            || pairs
+                .entry((local, peer))
+                .or_default()
+                .insert(operation_id, envelope)
+                .is_some()
+        {
+            return Err(PeerGovernanceStoreError::Corrupt);
+        }
+    }
+    let mut expected_accounts = BTreeMap::new();
+    let mut expected_directory = v12_usage::PeerGovernanceDirectoryUsageV1::default();
+    for ((local, peer), union) in &pairs {
+        let envelopes = union.values().cloned().collect::<Vec<_>>();
+        validate_closure(*local, *peer, &envelopes)?;
+        let stored = frontiers
+            .get(frontier_key(*local, *peer).as_slice())
+            .map_err(StoreError::from)?
+            .ok_or(PeerGovernanceStoreError::Corrupt)?;
+        let stored = decode_canonical_body::<PeerGovernanceFrontierV1>(stored.value())
+            .map_err(|_| PeerGovernanceStoreError::Corrupt)?;
+        if stored != build_frontier(*local, *peer, stored.revision, union)? {
+            return Err(PeerGovernanceStoreError::Corrupt);
+        }
+        let account = expected_accounts
+            .entry(*local)
+            .or_insert_with(|| v12_usage::PeerGovernanceUsageV1::zero(*local));
+        add_audited_usage(
+            account,
+            &mut expected_directory,
+            stored.record_count,
+            stored.canonical_bytes,
+        )?;
+    }
+    if frontiers.len().map_err(StoreError::from)? != pairs.len() as u64 {
+        return Err(PeerGovernanceStoreError::Corrupt);
+    }
+    let usage = read
+        .open_table(schema::PEER_GOVERNANCE_USAGE)
+        .map_err(StoreError::from)?;
+    let mut observed = BTreeMap::new();
+    for entry in usage.iter().map_err(StoreError::from)? {
+        let (key, value) = entry.map_err(StoreError::from)?;
+        if key.value().len() != 32 {
+            return Err(PeerGovernanceStoreError::Corrupt);
+        }
+        let account = AccountId::from_bytes(key.value().try_into().expect("account"));
+        let value = v12_usage::decode_peer_governance_usage(value.value())?;
+        observed.insert(account, value);
+    }
+    if observed != expected_accounts {
+        return Err(PeerGovernanceStoreError::Corrupt);
+    }
+    let directory = read
+        .open_table(schema::PEER_GOVERNANCE_DIRECTORY_USAGE)
+        .map_err(StoreError::from)?
+        .get(v12_usage::DIRECTORY_USAGE_KEY.as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| v12_usage::decode_peer_governance_directory_usage(value.value()))
+        .transpose()?
+        .ok_or(PeerGovernanceStoreError::Corrupt)?;
+    if directory != expected_directory {
+        return Err(PeerGovernanceStoreError::Corrupt);
+    }
+    Ok(())
+}
+
+fn add_audited_usage(
+    account: &mut v12_usage::PeerGovernanceUsageV1,
+    directory: &mut v12_usage::PeerGovernanceDirectoryUsageV1,
+    record_count: u64,
+    canonical_bytes: u64,
+) -> Result<(), PeerGovernanceStoreError> {
+    account.record_count = account
+        .record_count
+        .checked_add(record_count)
+        .filter(|count| *count <= MAX_PEER_GOVERNANCE_RECORDS as u64)
+        .ok_or(PeerGovernanceStoreError::QuotaExceeded)?;
+    account.canonical_envelope_bytes = account
+        .canonical_envelope_bytes
+        .checked_add(canonical_bytes)
+        .filter(|bytes| *bytes <= MAX_BYTES_PER_ACCOUNT)
+        .ok_or(PeerGovernanceStoreError::QuotaExceeded)?;
+    directory.record_count = directory
+        .record_count
+        .checked_add(record_count)
+        .filter(|count| *count <= MAX_RECORDS_PER_DIRECTORY)
+        .ok_or(PeerGovernanceStoreError::QuotaExceeded)?;
+    directory.canonical_envelope_bytes = directory
+        .canonical_envelope_bytes
+        .checked_add(canonical_bytes)
+        .filter(|bytes| *bytes <= MAX_BYTES_PER_DIRECTORY)
+        .ok_or(PeerGovernanceStoreError::QuotaExceeded)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restart_usage_caps_accept_boundaries_and_reject_each_overflow() {
+        let account_id = AccountId::from_bytes([1; 32]);
+        let mut account = v12_usage::PeerGovernanceUsageV1::zero(account_id);
+        let mut directory = v12_usage::PeerGovernanceDirectoryUsageV1::default();
+        add_audited_usage(
+            &mut account,
+            &mut directory,
+            MAX_PEER_GOVERNANCE_RECORDS as u64,
+            MAX_BYTES_PER_ACCOUNT,
+        )
+        .unwrap();
+        assert!(matches!(
+            add_audited_usage(&mut account, &mut directory, 1, 0),
+            Err(PeerGovernanceStoreError::QuotaExceeded)
+        ));
+
+        let mut account = v12_usage::PeerGovernanceUsageV1::zero(account_id);
+        let mut directory = v12_usage::PeerGovernanceDirectoryUsageV1::default();
+        assert!(matches!(
+            add_audited_usage(&mut account, &mut directory, 0, MAX_BYTES_PER_ACCOUNT + 1,),
+            Err(PeerGovernanceStoreError::QuotaExceeded)
+        ));
+
+        let mut account = v12_usage::PeerGovernanceUsageV1::zero(account_id);
+        let mut directory = v12_usage::PeerGovernanceDirectoryUsageV1 {
+            record_count: MAX_RECORDS_PER_DIRECTORY,
+            ..Default::default()
+        };
+        assert!(matches!(
+            add_audited_usage(&mut account, &mut directory, 1, 0),
+            Err(PeerGovernanceStoreError::QuotaExceeded)
+        ));
+
+        let mut account = v12_usage::PeerGovernanceUsageV1::zero(account_id);
+        let mut directory = v12_usage::PeerGovernanceDirectoryUsageV1 {
+            canonical_envelope_bytes: MAX_BYTES_PER_DIRECTORY,
+            ..Default::default()
+        };
+        assert!(matches!(
+            add_audited_usage(&mut account, &mut directory, 0, 1),
+            Err(PeerGovernanceStoreError::QuotaExceeded)
+        ));
+    }
+}
+
+fn evidence_key(
+    local: AccountId,
+    peer: AccountId,
+    operation: GovernanceOpId,
+) -> [u8; EVIDENCE_KEY_BYTES] {
+    let mut key = [0_u8; EVIDENCE_KEY_BYTES];
+    key[..32].copy_from_slice(local.as_bytes());
+    key[32..64].copy_from_slice(peer.as_bytes());
+    key[64..].copy_from_slice(operation.as_bytes());
+    key
+}
+
+fn evidence_range(
+    local: AccountId,
+    peer: AccountId,
+) -> ([u8; EVIDENCE_KEY_BYTES], [u8; EVIDENCE_KEY_BYTES]) {
+    let mut start = [0_u8; EVIDENCE_KEY_BYTES];
+    let mut end = [0xff_u8; EVIDENCE_KEY_BYTES];
+    start[..32].copy_from_slice(local.as_bytes());
+    start[32..64].copy_from_slice(peer.as_bytes());
+    end[..64].copy_from_slice(&start[..64]);
+    (start, end)
+}
+
+fn decode_evidence_key(
+    key: &[u8],
+) -> Result<(AccountId, AccountId, GovernanceOpId), PeerGovernanceStoreError> {
+    if key.len() != EVIDENCE_KEY_BYTES {
+        return Err(PeerGovernanceStoreError::Corrupt);
+    }
+    let local = AccountId::from_bytes(key[..32].try_into().expect("local"));
+    let peer = AccountId::from_bytes(key[32..64].try_into().expect("peer"));
+    if local == peer {
+        return Err(PeerGovernanceStoreError::Corrupt);
+    }
+    Ok((
+        local,
+        peer,
+        GovernanceOpId::from_bytes(key[64..].try_into().expect("operation")),
+    ))
+}
+
+fn frontier_key(local: AccountId, peer: AccountId) -> [u8; FRONTIER_KEY_BYTES] {
+    let mut key = [0_u8; FRONTIER_KEY_BYTES];
+    key[..32].copy_from_slice(local.as_bytes());
+    key[32..].copy_from_slice(peer.as_bytes());
+    key
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum PeerGovernanceStoreError {
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error("peer-governance evidence is invalid")]
+    InvalidEvidence,
+    #[error("peer-governance evidence conflicts with persisted bytes")]
+    ConflictingEvidence,
+    #[error("peer-governance cache quota exceeded")]
+    QuotaExceeded,
+    #[error("peer-governance frontier revision exhausted")]
+    RevisionExhausted,
+    #[error("peer-governance repository is corrupt")]
+    Corrupt,
+}

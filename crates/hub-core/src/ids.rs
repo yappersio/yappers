@@ -105,6 +105,16 @@ fixed_id!(
     32
 );
 fixed_id!(
+    /// Domain-separated hash of one peer-governance evidence set.
+    PeerGovernanceEvidenceSetHashV1,
+    32
+);
+fixed_id!(
+    /// Domain-separated digest of one peer-governance envelope.
+    PeerGovernanceEnvelopeDigestV1,
+    32
+);
+fixed_id!(
     /// Domain-separated identity of one deterministic account view.
     AccountViewId,
     32

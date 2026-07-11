@@ -126,6 +126,8 @@ struct StoredDocumentSnapshot {
 pub(crate) struct RelationshipDocumentAuditSummary {
     pub(crate) descriptor: RelationshipDocumentDescriptor,
     pub(crate) revision: u64,
+    pub(crate) heads: Vec<DocumentHead>,
+    pub(crate) bytes: Vec<u8>,
     pub(crate) byte_len: usize,
 }
 
@@ -829,6 +831,31 @@ pub(crate) fn replace_relationship_document_in_transaction(
     })
 }
 
+pub(crate) fn load_relationship_document_in_read(
+    read: &redb::ReadTransaction,
+    descriptor: &RelationshipDocumentDescriptor,
+) -> Result<Option<RelationshipDocumentSnapshot>, DocumentStoreError> {
+    validate_relationship_descriptor(descriptor)?;
+    let account_id = descriptor.account_id();
+    let key = document_key(account_id, descriptor.document_id);
+    let table = read
+        .open_table(schema::DOCUMENTS_V2)
+        .map_err(StoreError::from)?;
+    let snapshot = table
+        .get(key.as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| {
+            decode_relationship_document(account_id, descriptor.document_id, value.value())
+        })
+        .transpose()?;
+    if let Some(snapshot) = snapshot.as_ref()
+        && snapshot.descriptor != *descriptor
+    {
+        return Err(DocumentStoreError::DescriptorConflict);
+    }
+    Ok(snapshot)
+}
+
 pub(crate) fn audit_documents(database: &redb::Database) -> Result<(), StoreError> {
     let read = database.begin_read()?;
     let documents = read.open_table(schema::DOCUMENTS_V2)?;
@@ -916,6 +943,8 @@ pub(crate) fn relationship_document_inventory(
         let summary = RelationshipDocumentAuditSummary {
             descriptor: snapshot.descriptor,
             revision: snapshot.revision,
+            heads: snapshot.heads,
+            bytes: snapshot.bytes.clone(),
             byte_len: snapshot.bytes.len(),
         };
         if inventory

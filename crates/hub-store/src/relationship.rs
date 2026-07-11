@@ -11,6 +11,11 @@ mod reservation;
 
 pub(crate) use audit::audit;
 
+pub use publication::{
+    MAX_RELATIONSHIP_FREEZE_BYTES_PER_DOCUMENT, MAX_RELATIONSHIP_SAVED_BYTES_PER_ACCOUNT,
+    MAX_RELATIONSHIP_SAVED_BYTES_PER_DIRECTORY, PublishedRelationshipPublication,
+    PublishedRelationshipRecovery, StagedRelationshipPublication,
+};
 pub use quarantine::{
     MAX_LANE_QUARANTINE_PER_ACCOUNT, MAX_LANE_QUARANTINE_PER_DIRECTORY,
     MAX_SELECTOR_QUARANTINE_PER_ACCOUNT, MAX_SELECTOR_QUARANTINE_PER_DIRECTORY,
@@ -32,6 +37,8 @@ pub enum RelationshipStoreError {
     Store(#[from] crate::StoreError),
     #[error(transparent)]
     Document(#[from] crate::DocumentStoreError),
+    #[error("peer-governance evidence could not be committed")]
+    PeerGovernanceUnavailable,
     #[error("relationship lane contains no verified events")]
     EmptyLane,
     #[error("relationship reducer capability contains an invalid event")]
@@ -70,6 +77,10 @@ pub enum RelationshipStoreError {
     StagingQuotaExceeded,
     #[error("relationship event publication quota exceeded")]
     EventPublicationQuotaExceeded,
+    #[error("relationship document publication is invalid")]
+    InvalidDocumentPublication,
+    #[error("relationship publication candidate changed")]
+    PublicationCasConflict,
     #[error("published relationship quarantine needs policy-publication validation")]
     PublishedQuarantineUnavailable,
     #[error("relationship lane reduction omits or changes persisted evidence")]

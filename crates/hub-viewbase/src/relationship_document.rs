@@ -1,0 +1,1115 @@
+use std::collections::BTreeMap;
+
+use automerge::{
+    ActorId, AutoCommit, Change, ROOT, ReadDoc, ScalarValue,
+    legacy::{Key, ObjectId, OpType},
+    transaction::Transactable,
+};
+use hub_core::{
+    document_v2::RelationshipDocumentIdBodyV1,
+    relationship_publication::{
+        RelationshipDocumentRecordKindV1, RelationshipDocumentRecordV1,
+        RelationshipPublicationError,
+    },
+};
+
+const EVENT_KEY_PREFIX: &str = "v1/rel/";
+const FREEZE_KEY_PREFIX: &str = "v1/freeze/";
+const RECORD_ID_HEX_LEN: usize = 64;
+const RECORD_ACTOR_CONTEXT: &str = "hub.relationship-record-actor.v1";
+
+pub const MAX_RELATIONSHIP_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_RELATIONSHIP_EVENTS: usize = 4_096;
+pub const MAX_RELATIONSHIP_EVENT_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_RELATIONSHIP_FREEZE_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RelationshipDocumentLimits {
+    max_document_bytes: usize,
+    max_events: usize,
+    max_event_bytes: usize,
+    max_freeze_bytes: usize,
+}
+
+impl RelationshipDocumentLimits {
+    #[must_use]
+    pub const fn production() -> Self {
+        Self {
+            max_document_bytes: MAX_RELATIONSHIP_DOCUMENT_BYTES,
+            max_events: MAX_RELATIONSHIP_EVENTS,
+            max_event_bytes: MAX_RELATIONSHIP_EVENT_BYTES,
+            max_freeze_bytes: MAX_RELATIONSHIP_FREEZE_BYTES,
+        }
+    }
+
+    #[cfg(test)]
+    const fn bounded(
+        max_document_bytes: usize,
+        max_events: usize,
+        max_event_bytes: usize,
+        max_freeze_bytes: usize,
+    ) -> Self {
+        Self {
+            max_document_bytes,
+            max_events,
+            max_event_bytes,
+            max_freeze_bytes,
+        }
+    }
+
+    fn validate(self) -> Result<(), RelationshipDocumentError> {
+        for (name, actual, maximum) in [
+            (
+                "document bytes",
+                self.max_document_bytes,
+                MAX_RELATIONSHIP_DOCUMENT_BYTES,
+            ),
+            ("events", self.max_events, MAX_RELATIONSHIP_EVENTS),
+            (
+                "event bytes",
+                self.max_event_bytes,
+                MAX_RELATIONSHIP_EVENT_BYTES,
+            ),
+            (
+                "freeze bytes",
+                self.max_freeze_bytes,
+                MAX_RELATIONSHIP_FREEZE_BYTES,
+            ),
+        ] {
+            if actual > maximum {
+                return Err(RelationshipDocumentError::LimitExceedsHardCap {
+                    name,
+                    actual,
+                    maximum,
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Default for RelationshipDocumentLimits {
+    fn default() -> Self {
+        Self::production()
+    }
+}
+
+pub struct RelationshipDocument {
+    descriptor: RelationshipDocumentIdBodyV1,
+    limits: RelationshipDocumentLimits,
+    document: AutoCommit,
+    metrics: RelationshipDocumentMetrics,
+}
+
+impl RelationshipDocument {
+    pub fn new(
+        descriptor: RelationshipDocumentIdBodyV1,
+    ) -> Result<Self, RelationshipDocumentError> {
+        Self::new_with_limits(descriptor, RelationshipDocumentLimits::production())
+    }
+
+    fn new_with_limits(
+        descriptor: RelationshipDocumentIdBodyV1,
+        limits: RelationshipDocumentLimits,
+    ) -> Result<Self, RelationshipDocumentError> {
+        validate_descriptor(&descriptor)?;
+        limits.validate()?;
+        let mut document = AutoCommit::new();
+        let bytes = document.save_nocompress();
+        ensure_document_bytes(bytes.len(), limits)?;
+        Ok(Self {
+            descriptor,
+            limits,
+            document,
+            metrics: RelationshipDocumentMetrics::empty(bytes.len()),
+        })
+    }
+
+    pub fn load(
+        descriptor: RelationshipDocumentIdBodyV1,
+        bytes: &[u8],
+    ) -> Result<Self, RelationshipDocumentError> {
+        Self::load_with_limits(descriptor, bytes, RelationshipDocumentLimits::production())
+    }
+
+    fn load_with_limits(
+        descriptor: RelationshipDocumentIdBodyV1,
+        bytes: &[u8],
+        limits: RelationshipDocumentLimits,
+    ) -> Result<Self, RelationshipDocumentError> {
+        validate_descriptor(&descriptor)?;
+        limits.validate()?;
+        ensure_document_bytes(bytes.len(), limits)?;
+        let mut document = AutoCommit::load(bytes).map_err(RelationshipDocumentError::Automerge)?;
+        let metrics = validate_history(&mut document, &descriptor, limits, bytes.len())?;
+        Ok(Self {
+            descriptor,
+            limits,
+            document,
+            metrics,
+        })
+    }
+
+    #[must_use]
+    pub const fn descriptor(&self) -> &RelationshipDocumentIdBodyV1 {
+        &self.descriptor
+    }
+
+    #[must_use]
+    pub const fn metrics(&self) -> RelationshipDocumentMetrics {
+        self.metrics
+    }
+
+    pub fn apply_record(
+        &mut self,
+        record: &RelationshipDocumentRecordV1,
+    ) -> Result<RelationshipRecordApply, RelationshipDocumentError> {
+        record
+            .validate_for_descriptor(&self.descriptor)
+            .map_err(RelationshipDocumentError::InvalidRecord)?;
+        let identity = RecordIdentity::from_record(record)?;
+        let key = identity.key();
+        let value = record.value.as_slice();
+        let visible = self
+            .document
+            .get_all(ROOT, key.as_str())
+            .map_err(RelationshipDocumentError::Automerge)?;
+        if visible
+            .iter()
+            .any(|(existing, _)| existing.to_bytes() != Some(value))
+        {
+            return Err(RelationshipDocumentError::ConflictingRecord { key });
+        }
+        if !visible.is_empty() {
+            return Ok(RelationshipRecordApply::AlreadyPresent);
+        }
+
+        let (change, applied) = standalone_change(identity, value)?;
+        let mut candidate = self.document.fork();
+        candidate
+            .apply_changes([change])
+            .map_err(RelationshipDocumentError::Automerge)?;
+        let bytes = candidate.save_nocompress();
+        ensure_document_bytes(bytes.len(), self.limits)?;
+        let metrics = validate_history(&mut candidate, &self.descriptor, self.limits, bytes.len())?;
+        self.document = candidate;
+        self.metrics = metrics;
+        Ok(RelationshipRecordApply::Inserted(applied))
+    }
+
+    pub fn apply_records(
+        &mut self,
+        records: &[RelationshipDocumentRecordV1],
+    ) -> Result<Vec<RelationshipRecordApply>, RelationshipDocumentError> {
+        let mut ordered = records.iter().collect::<Vec<_>>();
+        ordered.sort_by_key(|record| RecordIdentity::sort_key(record));
+        let mut candidate = self.fork();
+        let mut outcomes = Vec::with_capacity(ordered.len());
+        for record in ordered {
+            outcomes.push(candidate.apply_record(record)?);
+        }
+        *self = candidate;
+        Ok(outcomes)
+    }
+
+    pub fn save(&mut self) -> Result<RelationshipDocumentSnapshot, RelationshipDocumentError> {
+        let bytes = self.document.save_nocompress();
+        ensure_document_bytes(bytes.len(), self.limits)?;
+        let mut heads = self
+            .document
+            .get_heads()
+            .into_iter()
+            .map(|head| head.0)
+            .collect::<Vec<_>>();
+        heads.sort_unstable();
+        self.metrics.document_bytes = bytes.len();
+        Ok(RelationshipDocumentSnapshot { bytes, heads })
+    }
+
+    pub fn records(
+        &mut self,
+    ) -> Result<Vec<RelationshipDocumentRecordV1>, RelationshipDocumentError> {
+        let (_, records) = validate_records(&mut self.document, &self.descriptor)?;
+        Ok(records.into_values().map(|(_, _, record)| record).collect())
+    }
+
+    fn fork(&mut self) -> Self {
+        Self {
+            descriptor: self.descriptor.clone(),
+            limits: self.limits,
+            document: self.document.fork(),
+            metrics: self.metrics,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RelationshipRecordApply {
+    Inserted(RelationshipRecordChange),
+    AlreadyPresent,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelationshipRecordChange {
+    pub key: String,
+    pub change_hash: [u8; 32],
+    pub change_bytes: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelationshipDocumentSnapshot {
+    pub bytes: Vec<u8>,
+    pub heads: Vec<[u8; 32]>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct RelationshipDocumentBaseline<'a> {
+    pub revision: u64,
+    pub heads: &'a [[u8; 32]],
+    pub bytes: &'a [u8],
+}
+
+#[derive(Clone, Debug)]
+pub struct ValidatedRelationshipDocumentPublication {
+    binding: [u8; 32],
+    expected_document_revision: Option<u64>,
+    previous_metrics: RelationshipDocumentMetrics,
+    next_metrics: RelationshipDocumentMetrics,
+    heads: Vec<[u8; 32]>,
+    bytes: Vec<u8>,
+    records: Vec<RelationshipDocumentRecordV1>,
+}
+
+impl ValidatedRelationshipDocumentPublication {
+    pub fn matches(
+        &self,
+        descriptor: &RelationshipDocumentIdBodyV1,
+        baseline: Option<RelationshipDocumentBaseline<'_>>,
+        records: &[RelationshipDocumentRecordV1],
+    ) -> bool {
+        publication_binding(descriptor, baseline, records).ok() == Some(self.binding)
+    }
+
+    #[must_use]
+    pub const fn expected_document_revision(&self) -> Option<u64> {
+        self.expected_document_revision
+    }
+
+    #[must_use]
+    pub const fn previous_metrics(&self) -> RelationshipDocumentMetrics {
+        self.previous_metrics
+    }
+
+    #[must_use]
+    pub const fn next_metrics(&self) -> RelationshipDocumentMetrics {
+        self.next_metrics
+    }
+
+    #[must_use]
+    pub fn heads(&self) -> &[[u8; 32]] {
+        &self.heads
+    }
+
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    #[must_use]
+    pub fn records(&self) -> &[RelationshipDocumentRecordV1] {
+        &self.records
+    }
+}
+
+pub fn prepare_relationship_document_publication(
+    descriptor: RelationshipDocumentIdBodyV1,
+    baseline: Option<RelationshipDocumentBaseline<'_>>,
+    records: &[RelationshipDocumentRecordV1],
+) -> Result<ValidatedRelationshipDocumentPublication, RelationshipDocumentError> {
+    let binding = publication_binding(&descriptor, baseline, records)?;
+    let (mut document, expected_document_revision, previous_metrics) =
+        if let Some(baseline) = baseline {
+            let mut document = RelationshipDocument::load(descriptor, baseline.bytes)?;
+            let validated = document.save()?;
+            if validated.bytes != baseline.bytes || validated.heads != baseline.heads {
+                return Err(RelationshipDocumentError::StoredDocumentMismatch);
+            }
+            let metrics = document.metrics();
+            (document, Some(baseline.revision), metrics)
+        } else {
+            (
+                RelationshipDocument::new(descriptor)?,
+                None,
+                RelationshipDocumentMetrics::empty(0),
+            )
+        };
+    document.apply_records(records)?;
+    let next_metrics = document.metrics();
+    let records = document.records()?;
+    let snapshot = document.save()?;
+    Ok(ValidatedRelationshipDocumentPublication {
+        binding,
+        expected_document_revision,
+        previous_metrics,
+        next_metrics,
+        heads: snapshot.heads,
+        bytes: snapshot.bytes,
+        records,
+    })
+}
+
+fn publication_binding(
+    descriptor: &RelationshipDocumentIdBodyV1,
+    baseline: Option<RelationshipDocumentBaseline<'_>>,
+    records: &[RelationshipDocumentRecordV1],
+) -> Result<[u8; 32], RelationshipDocumentError> {
+    let mut hasher =
+        blake3::Hasher::new_derive_key("hub.relationship-document-publication-capability.v1");
+    let descriptor_bytes = postcard::to_allocvec(descriptor)
+        .map_err(|_| RelationshipDocumentError::BindingEncoding)?;
+    hasher.update(&(descriptor_bytes.len() as u64).to_be_bytes());
+    hasher.update(&descriptor_bytes);
+    if let Some(baseline) = baseline {
+        hasher.update(&[1]);
+        hasher.update(&baseline.revision.to_be_bytes());
+        hasher.update(&(baseline.heads.len() as u64).to_be_bytes());
+        for head in baseline.heads {
+            hasher.update(head);
+        }
+        hasher.update(&(baseline.bytes.len() as u64).to_be_bytes());
+        hasher.update(baseline.bytes);
+    } else {
+        hasher.update(&[0]);
+    }
+    hasher.update(&(records.len() as u64).to_be_bytes());
+    for record in records {
+        let bytes = postcard::to_allocvec(record)
+            .map_err(|_| RelationshipDocumentError::BindingEncoding)?;
+        hasher.update(&(bytes.len() as u64).to_be_bytes());
+        hasher.update(&bytes);
+    }
+    Ok(*hasher.finalize().as_bytes())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RelationshipDocumentMetrics {
+    pub document_bytes: usize,
+    pub change_count: usize,
+    pub event_count: usize,
+    pub event_bytes: usize,
+    pub freeze_count: usize,
+    pub freeze_bytes: usize,
+}
+
+impl RelationshipDocumentMetrics {
+    const fn empty(document_bytes: usize) -> Self {
+        Self {
+            document_bytes,
+            change_count: 0,
+            event_count: 0,
+            event_bytes: 0,
+            freeze_count: 0,
+            freeze_bytes: 0,
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RelationshipDocumentError {
+    #[error("relationship document descriptor is invalid")]
+    InvalidDescriptor,
+    #[error("relationship document record is invalid: {0}")]
+    InvalidRecord(RelationshipPublicationError),
+    #[error("relationship root key is malformed: {key}")]
+    MalformedKey { key: String },
+    #[error("relationship record conflicts with existing bytes at {key}")]
+    ConflictingRecord { key: String },
+    #[error("relationship Automerge change violates standalone record schema")]
+    InvalidChange,
+    #[error("relationship document exceeds byte limit: {actual} > {limit}")]
+    DocumentBytesLimit { actual: usize, limit: usize },
+    #[error("relationship document exceeds event count limit: {actual} > {limit}")]
+    EventCountLimit { actual: usize, limit: usize },
+    #[error("relationship document exceeds event byte limit: {actual} > {limit}")]
+    EventBytesLimit { actual: usize, limit: usize },
+    #[error("relationship document exceeds freeze byte limit: {actual} > {limit}")]
+    FreezeBytesLimit { actual: usize, limit: usize },
+    #[error("relationship document limit {name} exceeds hard cap: {actual} > {maximum}")]
+    LimitExceedsHardCap {
+        name: &'static str,
+        actual: usize,
+        maximum: usize,
+    },
+    #[error("stored relationship document bytes or heads mismatch validated Automerge history")]
+    StoredDocumentMismatch,
+    #[error("relationship document publication binding could not be encoded")]
+    BindingEncoding,
+    #[error("Automerge document error: {0}")]
+    Automerge(automerge::AutomergeError),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct RecordIdentity {
+    namespace: u8,
+    id: [u8; 32],
+}
+
+impl RecordIdentity {
+    fn from_record(
+        record: &RelationshipDocumentRecordV1,
+    ) -> Result<Self, RelationshipDocumentError> {
+        if record.record_kind == RelationshipDocumentRecordKindV1::RELATIONSHIP_EVENT {
+            Ok(Self {
+                namespace: 1,
+                id: record
+                    .event_id
+                    .ok_or(RelationshipDocumentError::InvalidChange)?
+                    .into_bytes(),
+            })
+        } else if record.record_kind == RelationshipDocumentRecordKindV1::FREEZE_OPENING {
+            Ok(Self {
+                namespace: 2,
+                id: record
+                    .freeze_evidence_id
+                    .ok_or(RelationshipDocumentError::InvalidChange)?
+                    .into_bytes(),
+            })
+        } else {
+            Err(RelationshipDocumentError::InvalidChange)
+        }
+    }
+
+    fn sort_key(record: &RelationshipDocumentRecordV1) -> (u8, [u8; 32]) {
+        if record.record_kind == RelationshipDocumentRecordKindV1::RELATIONSHIP_EVENT {
+            (1, record.event_id.map_or([0; 32], |id| id.into_bytes()))
+        } else {
+            (
+                2,
+                record
+                    .freeze_evidence_id
+                    .map_or([0; 32], |id| id.into_bytes()),
+            )
+        }
+    }
+
+    fn key(self) -> String {
+        let prefix = if self.namespace == 1 {
+            EVENT_KEY_PREFIX
+        } else {
+            FREEZE_KEY_PREFIX
+        };
+        let mut key = String::with_capacity(prefix.len() + RECORD_ID_HEX_LEN);
+        key.push_str(prefix);
+        push_lower_hex(&mut key, &self.id);
+        key
+    }
+
+    fn actor(self) -> ActorId {
+        let mut input = [0_u8; 33];
+        input[0] = self.namespace;
+        input[1..].copy_from_slice(&self.id);
+        ActorId::from(blake3::derive_key(RECORD_ACTOR_CONTEXT, &input).to_vec())
+    }
+}
+
+fn standalone_change(
+    identity: RecordIdentity,
+    value: &[u8],
+) -> Result<(Change, RelationshipRecordChange), RelationshipDocumentError> {
+    let key = identity.key();
+    let mut standalone = AutoCommit::new();
+    standalone.set_actor(identity.actor());
+    standalone
+        .put(ROOT, key.as_str(), ScalarValue::Bytes(value.to_vec()))
+        .map_err(RelationshipDocumentError::Automerge)?;
+    let hash = standalone
+        .commit()
+        .ok_or(RelationshipDocumentError::InvalidChange)?;
+    let mut changes = standalone.get_changes(&[]);
+    if changes.len() != 1 {
+        return Err(RelationshipDocumentError::InvalidChange);
+    }
+    let change = changes.pop().expect("one standalone change");
+    validate_change(&change, identity, key.as_str(), value)?;
+    let applied = RelationshipRecordChange {
+        key,
+        change_hash: hash.0,
+        change_bytes: change.raw_bytes().to_vec(),
+    };
+    Ok((change, applied))
+}
+
+fn validate_history(
+    document: &mut AutoCommit,
+    descriptor: &RelationshipDocumentIdBodyV1,
+    limits: RelationshipDocumentLimits,
+    document_bytes: usize,
+) -> Result<RelationshipDocumentMetrics, RelationshipDocumentError> {
+    let (change_count, records) = validate_records(document, descriptor)?;
+    let mut metrics = RelationshipDocumentMetrics {
+        document_bytes,
+        change_count,
+        ..RelationshipDocumentMetrics::empty(document_bytes)
+    };
+    for (identity, bytes, _) in records.values() {
+        if identity.namespace == 1 {
+            metrics.event_count += 1;
+            metrics.event_bytes = checked_add(metrics.event_bytes, bytes.len())?;
+        } else {
+            metrics.freeze_count += 1;
+            metrics.freeze_bytes = checked_add(metrics.freeze_bytes, bytes.len())?;
+        }
+    }
+    validate_metrics(metrics, limits)?;
+    Ok(metrics)
+}
+
+type ValidatedRecordMap = BTreeMap<String, (RecordIdentity, Vec<u8>, RelationshipDocumentRecordV1)>;
+
+fn validate_records(
+    document: &mut AutoCommit,
+    descriptor: &RelationshipDocumentIdBodyV1,
+) -> Result<(usize, ValidatedRecordMap), RelationshipDocumentError> {
+    let changes = document.get_changes(&[]);
+    let mut records = ValidatedRecordMap::new();
+    for change in &changes {
+        let expanded = change.decode();
+        if expanded.operations.len() != 1 {
+            return Err(RelationshipDocumentError::InvalidChange);
+        }
+        let operation = &expanded.operations[0];
+        let key = match &operation.key {
+            Key::Map(key) => key.as_str(),
+            Key::Seq(_) => return Err(RelationshipDocumentError::InvalidChange),
+        };
+        let identity = parse_key(key)?;
+        let bytes = match &operation.action {
+            OpType::Put(ScalarValue::Bytes(bytes)) => bytes.as_slice(),
+            _ => return Err(RelationshipDocumentError::InvalidChange),
+        };
+        validate_change(change, identity, key, bytes)?;
+        let record = record_from_identity(identity, bytes, descriptor)?;
+        record
+            .validate_for_descriptor(descriptor)
+            .map_err(RelationshipDocumentError::InvalidRecord)?;
+        match records.get(key) {
+            Some((_, existing, _)) if existing.as_slice() != bytes => {
+                return Err(RelationshipDocumentError::ConflictingRecord {
+                    key: key.to_owned(),
+                });
+            }
+            Some(_) => return Err(RelationshipDocumentError::InvalidChange),
+            None => {
+                records.insert(key.to_owned(), (identity, bytes.to_vec(), record));
+            }
+        }
+    }
+    Ok((changes.len(), records))
+}
+
+fn validate_change(
+    change: &Change,
+    identity: RecordIdentity,
+    expected_key: &str,
+    expected_value: &[u8],
+) -> Result<(), RelationshipDocumentError> {
+    let expanded = change.decode();
+    if change.actor_id() != &identity.actor()
+        || change.seq() != 1
+        || change.start_op().get() != 1
+        || change.timestamp() != 0
+        || change.message().is_some()
+        || !change.deps().is_empty()
+        || !change.other_actor_ids().is_empty()
+        || !change.extra_bytes().is_empty()
+        || change.len() != 1
+        || expanded.operations.len() != 1
+    {
+        return Err(RelationshipDocumentError::InvalidChange);
+    }
+    let operation = &expanded.operations[0];
+    if operation.obj != ObjectId::Root
+        || operation.insert
+        || !operation.pred.is_empty()
+        || !matches!(&operation.key, Key::Map(key) if key.as_str() == expected_key)
+        || !matches!(&operation.action, OpType::Put(ScalarValue::Bytes(bytes)) if bytes.as_slice() == expected_value)
+    {
+        return Err(RelationshipDocumentError::InvalidChange);
+    }
+    Ok(())
+}
+
+fn record_from_identity(
+    identity: RecordIdentity,
+    bytes: &[u8],
+    descriptor: &RelationshipDocumentIdBodyV1,
+) -> Result<RelationshipDocumentRecordV1, RelationshipDocumentError> {
+    use hub_core::{
+        codec::decode_canonical_body, relationship::SignedRelationshipEventV1,
+        relationship_smt::RelationshipLaneFreezeOpeningV1,
+    };
+
+    if identity.namespace == 1 {
+        let event = decode_canonical_body::<SignedRelationshipEventV1>(bytes)
+            .map_err(|_| RelationshipDocumentError::InvalidChange)?;
+        let record = RelationshipDocumentRecordV1::relationship_event(&event)
+            .map_err(|_| RelationshipDocumentError::InvalidChange)?;
+        if record.event_id.map(|id| id.into_bytes()) != Some(identity.id) {
+            return Err(RelationshipDocumentError::InvalidChange);
+        }
+        Ok(record)
+    } else {
+        let opening = decode_canonical_body::<RelationshipLaneFreezeOpeningV1>(bytes)
+            .map_err(|_| RelationshipDocumentError::InvalidChange)?;
+        let record = RelationshipDocumentRecordV1::freeze_opening(descriptor, &opening)
+            .map_err(|_| RelationshipDocumentError::InvalidChange)?;
+        if record.freeze_evidence_id.map(|id| id.into_bytes()) != Some(identity.id) {
+            return Err(RelationshipDocumentError::InvalidChange);
+        }
+        Ok(record)
+    }
+}
+
+fn parse_key(key: &str) -> Result<RecordIdentity, RelationshipDocumentError> {
+    let (namespace, hex) = if let Some(hex) = key.strip_prefix(EVENT_KEY_PREFIX) {
+        (1, hex)
+    } else if let Some(hex) = key.strip_prefix(FREEZE_KEY_PREFIX) {
+        (2, hex)
+    } else {
+        return Err(RelationshipDocumentError::MalformedKey {
+            key: key.to_owned(),
+        });
+    };
+    if hex.len() != RECORD_ID_HEX_LEN
+        || !hex
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(RelationshipDocumentError::MalformedKey {
+            key: key.to_owned(),
+        });
+    }
+    let mut id = [0_u8; 32];
+    for (index, pair) in hex.as_bytes().chunks_exact(2).enumerate() {
+        id[index] = (hex_nibble(pair[0]) << 4) | hex_nibble(pair[1]);
+    }
+    Ok(RecordIdentity { namespace, id })
+}
+
+fn validate_descriptor(
+    descriptor: &RelationshipDocumentIdBodyV1,
+) -> Result<(), RelationshipDocumentError> {
+    descriptor
+        .validate_shape()
+        .map_err(|_| RelationshipDocumentError::InvalidDescriptor)
+}
+
+fn ensure_document_bytes(
+    actual: usize,
+    limits: RelationshipDocumentLimits,
+) -> Result<(), RelationshipDocumentError> {
+    if actual > limits.max_document_bytes {
+        Err(RelationshipDocumentError::DocumentBytesLimit {
+            actual,
+            limit: limits.max_document_bytes,
+        })
+    } else {
+        Ok(())
+    }
+}
+
+fn validate_metrics(
+    metrics: RelationshipDocumentMetrics,
+    limits: RelationshipDocumentLimits,
+) -> Result<(), RelationshipDocumentError> {
+    if metrics.event_count > limits.max_events {
+        return Err(RelationshipDocumentError::EventCountLimit {
+            actual: metrics.event_count,
+            limit: limits.max_events,
+        });
+    }
+    if metrics.event_bytes > limits.max_event_bytes {
+        return Err(RelationshipDocumentError::EventBytesLimit {
+            actual: metrics.event_bytes,
+            limit: limits.max_event_bytes,
+        });
+    }
+    if metrics.freeze_bytes > limits.max_freeze_bytes {
+        return Err(RelationshipDocumentError::FreezeBytesLimit {
+            actual: metrics.freeze_bytes,
+            limit: limits.max_freeze_bytes,
+        });
+    }
+    Ok(())
+}
+
+fn checked_add(left: usize, right: usize) -> Result<usize, RelationshipDocumentError> {
+    left.checked_add(right)
+        .ok_or(RelationshipDocumentError::InvalidChange)
+}
+
+fn push_lower_hex(output: &mut String, bytes: &[u8]) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    for byte in bytes {
+        output.push(HEX[(byte >> 4) as usize] as char);
+        output.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+}
+
+fn hex_nibble(byte: u8) -> u8 {
+    match byte {
+        b'0'..=b'9' => byte - b'0',
+        b'a'..=b'f' => byte - b'a' + 10,
+        _ => unreachable!("relationship key hex was validated"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hub_core::{
+        bounded::{BoundedBytes, BoundedVec},
+        codec::encode_canonical_body,
+        document_v2::RelationshipDocumentIdBodyV1,
+        ids::{
+            AccountId, DeviceId, FriendRequestId, GovernanceOpId, ManifestId, RelationshipEventId,
+        },
+        relationship::{
+            RelationshipContactRequestedV1, RelationshipEventIdBodyV1, RelationshipEventUnsignedV1,
+            SignedRelationshipEventV1, derive_relationship_event_id,
+        },
+        relationship_publication::RelationshipDocumentRecordV1,
+        relationship_smt::{
+            RelationshipLaneFreezeOpeningV1, RelationshipLaneHeadV1, RelationshipLaneMapV1,
+            derive_relationship_lane_map_key,
+        },
+        wire::{Ed25519SignatureV1, RelationshipEventKindV1, WireVersionV1},
+    };
+
+    fn descriptor() -> RelationshipDocumentIdBodyV1 {
+        RelationshipDocumentIdBodyV1 {
+            version: WireVersionV1::new(),
+            owner_account: AccountId::from_bytes([1; 32]),
+            peer_account: AccountId::from_bytes([2; 32]),
+            generation: 1,
+        }
+    }
+
+    fn event(sequence: u16) -> SignedRelationshipEventV1 {
+        event_with_parents(sequence, 0)
+    }
+
+    fn event_with_parents(sequence: u16, parent_count: usize) -> SignedRelationshipEventV1 {
+        let descriptor = descriptor();
+        let body = RelationshipContactRequestedV1 {
+            version: WireVersionV1::new(),
+            request_id: FriendRequestId::from_bytes([sequence as u8; 16]),
+            peer_account: descriptor.peer_account,
+        };
+        let id_body = RelationshipEventIdBodyV1 {
+            version: WireVersionV1::new(),
+            account_id: descriptor.owner_account,
+            peer_account: descriptor.peer_account,
+            author_device_id: DeviceId::from_bytes([3; 32]),
+            author_device_generation: 1,
+            author_manifest_id: ManifestId::from_bytes([4; 32]),
+            lane_seq: 1,
+            previous_event_id: None,
+            causal_parents: BoundedVec::new(
+                (0..parent_count)
+                    .map(|index| {
+                        let mut bytes = [0_u8; 32];
+                        bytes[..2].copy_from_slice(&sequence.to_be_bytes());
+                        bytes[2..4].copy_from_slice(&(index as u16).to_be_bytes());
+                        RelationshipEventId::from_bytes(bytes)
+                    })
+                    .collect(),
+            )
+            .unwrap(),
+            created_at_ms: u64::from(sequence),
+            event_kind: RelationshipEventKindV1::CONTACT_REQUESTED,
+            event_body: BoundedBytes::new(encode_canonical_body(&body).unwrap()).unwrap(),
+        };
+        let event_id = derive_relationship_event_id(&id_body).unwrap();
+        SignedRelationshipEventV1 {
+            version: WireVersionV1::new(),
+            unsigned: RelationshipEventUnsignedV1 {
+                version: WireVersionV1::new(),
+                event_id,
+                id_body,
+            },
+            device_signature: Ed25519SignatureV1::from_bytes([5; 64]),
+        }
+    }
+
+    fn record(sequence: u16) -> RelationshipDocumentRecordV1 {
+        RelationshipDocumentRecordV1::relationship_event(&event(sequence)).unwrap()
+    }
+
+    fn freeze_record(sequence: u16) -> RelationshipDocumentRecordV1 {
+        let event = event(sequence);
+        let body = &event.unsigned.id_body;
+        let head = RelationshipLaneHeadV1 {
+            version: WireVersionV1::new(),
+            account_id: body.account_id,
+            device_id: body.author_device_id,
+            device_generation: body.author_device_generation,
+            peer_account: body.peer_account,
+            lane_seq: body.lane_seq,
+            event_id: event.unsigned.event_id,
+        };
+        let key = derive_relationship_lane_map_key(&head.key_body()).unwrap();
+        let map = RelationshipLaneMapV1::from_heads(std::slice::from_ref(&head)).unwrap();
+        let opening = RelationshipLaneFreezeOpeningV1 {
+            version: WireVersionV1::new(),
+            revoke_governance_op_id: GovernanceOpId::from_bytes([6; 32]),
+            map_key: key,
+            lane_head: head,
+            proof: map.opening(key).unwrap(),
+        };
+        RelationshipDocumentRecordV1::freeze_opening(&descriptor(), &opening).unwrap()
+    }
+
+    #[test]
+    fn standalone_record_is_deterministic_and_metadata_exact() {
+        let record = record(7);
+        let mut first = RelationshipDocument::new(descriptor()).unwrap();
+        let mut second = RelationshipDocument::new(descriptor()).unwrap();
+        let first_change = first.apply_record(&record).unwrap();
+        let second_change = second.apply_record(&record).unwrap();
+        assert_eq!(first_change, second_change);
+        assert_eq!(first.save().unwrap(), second.save().unwrap());
+
+        let RelationshipRecordApply::Inserted(change) = first_change else {
+            panic!("record should be inserted");
+        };
+        assert_eq!(
+            RecordIdentity::from_record(&record)
+                .unwrap()
+                .actor()
+                .to_bytes(),
+            [
+                0xff, 0x4b, 0xe5, 0xd1, 0x13, 0xf8, 0xee, 0xcc, 0xb3, 0x4d, 0x14, 0xc5, 0x43, 0x61,
+                0xb2, 0x26, 0x2a, 0x74, 0xe4, 0x54, 0x8a, 0x3b, 0x21, 0xe9, 0x99, 0xab, 0x85, 0x8d,
+                0xb3, 0x03, 0x07, 0xa5,
+            ]
+        );
+        assert_eq!(
+            change.change_hash,
+            [
+                0x90, 0xfa, 0x16, 0x1f, 0xc8, 0x9b, 0x41, 0xe2, 0x1c, 0x9d, 0x95, 0x16, 0xbb, 0x4e,
+                0x9d, 0x8f, 0x3e, 0x5f, 0x92, 0xc5, 0x79, 0xd6, 0x0b, 0x6b, 0x85, 0xa3, 0xec, 0xf7,
+                0x19, 0x01, 0xcb, 0xd5,
+            ]
+        );
+        assert!(change.key.starts_with(EVENT_KEY_PREFIX));
+        assert_eq!(change.key.len(), EVENT_KEY_PREFIX.len() + 64);
+        assert!(change.key.bytes().all(|byte| !byte.is_ascii_uppercase()));
+        let decoded = Change::from_bytes(change.change_bytes).unwrap();
+        assert_eq!(decoded.seq(), 1);
+        assert_eq!(decoded.start_op().get(), 1);
+        assert_eq!(decoded.timestamp(), 0);
+        assert!(decoded.message().is_none());
+        assert!(decoded.deps().is_empty());
+    }
+
+    #[test]
+    fn order_independent_merge_load_and_exact_dedup() {
+        let records = [record(9), record(4), record(7)];
+        let mut first = RelationshipDocument::new(descriptor()).unwrap();
+        let mut second = RelationshipDocument::new(descriptor()).unwrap();
+        first.apply_records(&records).unwrap();
+        second
+            .apply_records(&[records[2].clone(), records[0].clone(), records[1].clone()])
+            .unwrap();
+        assert_eq!(first.save().unwrap(), second.save().unwrap());
+        assert_eq!(
+            first.apply_record(&records[0]).unwrap(),
+            RelationshipRecordApply::AlreadyPresent
+        );
+
+        let saved = first.save().unwrap();
+        let mut loaded = RelationshipDocument::load(descriptor(), &saved.bytes).unwrap();
+        assert_eq!(loaded.save().unwrap(), saved);
+        assert_eq!(loaded.metrics().event_count, 3);
+    }
+
+    #[test]
+    fn conflicting_visible_bytes_are_rejected_without_mutation() {
+        let record = record(3);
+        let identity = RecordIdentity::from_record(&record).unwrap();
+        let mut document = RelationshipDocument::new(descriptor()).unwrap();
+        document
+            .document
+            .put(ROOT, identity.key(), ScalarValue::Bytes(vec![0xff]))
+            .unwrap();
+        document.document.commit();
+        let heads = document.document.get_heads();
+        assert!(matches!(
+            document.apply_record(&record),
+            Err(RelationshipDocumentError::ConflictingRecord { .. })
+        ));
+        assert_eq!(document.document.get_heads(), heads);
+    }
+
+    #[test]
+    fn event_count_and_byte_bounds_fail_before_commit() {
+        let first_record = record(1);
+        let record_bytes = first_record.value.as_slice().len();
+        let limits = RelationshipDocumentLimits::bounded(
+            MAX_RELATIONSHIP_DOCUMENT_BYTES,
+            1,
+            record_bytes,
+            MAX_RELATIONSHIP_FREEZE_BYTES,
+        );
+        let mut document = RelationshipDocument::new_with_limits(descriptor(), limits).unwrap();
+        document.apply_record(&first_record).unwrap();
+        let before = document.save().unwrap();
+        assert!(matches!(
+            document.apply_record(&record(2)),
+            Err(RelationshipDocumentError::EventCountLimit {
+                actual: 2,
+                limit: 1
+            }) | Err(RelationshipDocumentError::EventBytesLimit { .. })
+        ));
+        assert_eq!(document.save().unwrap(), before);
+
+        let small_bytes = RelationshipDocumentLimits::bounded(
+            MAX_RELATIONSHIP_DOCUMENT_BYTES,
+            MAX_RELATIONSHIP_EVENTS,
+            record_bytes - 1,
+            MAX_RELATIONSHIP_FREEZE_BYTES,
+        );
+        let mut document =
+            RelationshipDocument::new_with_limits(descriptor(), small_bytes).unwrap();
+        assert!(matches!(
+            document.apply_record(&first_record),
+            Err(RelationshipDocumentError::EventBytesLimit { .. })
+        ));
+        assert!(document.document.get_heads().is_empty());
+    }
+
+    #[test]
+    fn freeze_and_document_byte_bounds_fail_before_commit() {
+        let freeze = freeze_record(1);
+        let freeze_limit = RelationshipDocumentLimits::bounded(
+            MAX_RELATIONSHIP_DOCUMENT_BYTES,
+            MAX_RELATIONSHIP_EVENTS,
+            MAX_RELATIONSHIP_EVENT_BYTES,
+            freeze.value.as_slice().len() - 1,
+        );
+        let mut document =
+            RelationshipDocument::new_with_limits(descriptor(), freeze_limit).unwrap();
+        assert!(matches!(
+            document.apply_record(&freeze),
+            Err(RelationshipDocumentError::FreezeBytesLimit { .. })
+        ));
+        assert!(document.document.get_heads().is_empty());
+
+        let empty_bytes = RelationshipDocument::new(descriptor())
+            .unwrap()
+            .metrics()
+            .document_bytes;
+        let document_limit = RelationshipDocumentLimits::bounded(
+            empty_bytes,
+            MAX_RELATIONSHIP_EVENTS,
+            MAX_RELATIONSHIP_EVENT_BYTES,
+            MAX_RELATIONSHIP_FREEZE_BYTES,
+        );
+        let mut document =
+            RelationshipDocument::new_with_limits(descriptor(), document_limit).unwrap();
+        assert!(matches!(
+            document.apply_record(&record(1)),
+            Err(RelationshipDocumentError::DocumentBytesLimit { .. })
+        ));
+        assert!(document.document.get_heads().is_empty());
+    }
+
+    #[test]
+    fn malformed_or_non_standalone_loaded_history_is_rejected() {
+        let record = record(11);
+        let identity = RecordIdentity::from_record(&record).unwrap();
+        let mut hostile = AutoCommit::new();
+        hostile.set_actor(identity.actor());
+        hostile
+            .put(
+                ROOT,
+                identity.key(),
+                ScalarValue::Bytes(record.value.as_slice().to_vec()),
+            )
+            .unwrap();
+        hostile
+            .put(ROOT, "v1/op/not-allowed", ScalarValue::Bytes(vec![1]))
+            .unwrap();
+        hostile.commit();
+        let bytes = hostile.save_nocompress();
+        assert!(matches!(
+            RelationshipDocument::load(descriptor(), &bytes),
+            Err(RelationshipDocumentError::InvalidChange)
+        ));
+    }
+
+    #[test]
+    fn worst_case_union_save_stays_below_document_ceiling() {
+        let mut parent_count = 0_usize;
+        for candidate in 1..=64 {
+            let sample =
+                RelationshipDocumentRecordV1::relationship_event(&event_with_parents(1, candidate))
+                    .unwrap();
+            if sample.value.as_slice().len() * MAX_RELATIONSHIP_EVENTS
+                <= MAX_RELATIONSHIP_EVENT_BYTES * 99 / 100
+            {
+                parent_count = candidate;
+            } else {
+                break;
+            }
+        }
+
+        let mut records = (0..MAX_RELATIONSHIP_EVENTS)
+            .map(|sequence| {
+                RelationshipDocumentRecordV1::relationship_event(&event_with_parents(
+                    sequence as u16,
+                    parent_count,
+                ))
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
+        let event_bytes = records
+            .iter()
+            .map(|record| record.value.as_slice().len())
+            .sum::<usize>();
+        assert!(event_bytes <= MAX_RELATIONSHIP_EVENT_BYTES);
+        assert!(event_bytes >= MAX_RELATIONSHIP_EVENT_BYTES * 9 / 10);
+
+        let mut freeze_bytes = 0_usize;
+        for sequence in 0..=u16::MAX {
+            let freeze = freeze_record(sequence);
+            let next = freeze_bytes + freeze.value.as_slice().len();
+            if next > MAX_RELATIONSHIP_FREEZE_BYTES {
+                break;
+            }
+            freeze_bytes = next;
+            records.push(freeze);
+        }
+        assert!(freeze_bytes >= MAX_RELATIONSHIP_FREEZE_BYTES * 9 / 10);
+
+        let changes = records
+            .iter()
+            .map(|record| {
+                let identity = RecordIdentity::from_record(record).unwrap();
+                standalone_change(identity, record.value.as_slice())
+                    .unwrap()
+                    .0
+            })
+            .collect::<Vec<_>>();
+        let mut raw = AutoCommit::new();
+        raw.apply_changes(changes).unwrap();
+        let bytes = raw.save_nocompress();
+        assert!(bytes.len() < MAX_RELATIONSHIP_DOCUMENT_BYTES);
+
+        let loaded = RelationshipDocument::load(descriptor(), &bytes).unwrap();
+        assert_eq!(loaded.metrics().event_count, MAX_RELATIONSHIP_EVENTS);
+        assert_eq!(loaded.metrics().event_bytes, event_bytes);
+        assert_eq!(loaded.metrics().freeze_bytes, freeze_bytes);
+    }
+}

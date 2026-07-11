@@ -48,6 +48,9 @@ pub struct RelationshipUsageSnapshot {
     pub event_count: u64,
     pub event_bytes: u64,
     pub peer_reservation_count: u32,
+    pub materialized_document_count: u32,
+    pub record_count: u64,
+    pub saved_document_bytes: u64,
     pub lane_quarantine_count: u32,
     pub selector_quarantine_count: u32,
     pub active_publication_count: u32,
@@ -75,186 +78,15 @@ impl<'store> RelationshipRepository<'store> {
         local_account: AccountId,
         verified: &RelationshipLaneReduction,
     ) -> Result<RelationshipAppendOutcome, RelationshipStoreError> {
-        if verified.overflow_witness().is_some() {
-            return Err(RelationshipStoreError::LaneOverflowRequiresQuarantine);
-        }
-        let selector = verified.selector();
-        let (descriptor, document_id) = relationship_document(local_account, selector)?;
-        let provided = prepare_verified_events(selector, verified.verified_events())?;
-        let structural = reduction::reduce(selector, &provided.events)?;
-        let persisted = structural.persisted(local_account, selector, &provided.events)?;
-
         let mut write = self
             .store
             .database()
             .begin_write()
             .map_err(StoreError::from)?;
         durable_write(&mut write)?;
-        let existing = {
-            let index = write
-                .open_table(schema::RELATIONSHIP_LANE_INDEX)
-                .map_err(StoreError::from)?;
-            let events = write
-                .open_table(schema::RELATIONSHIP_EVENTS)
-                .map_err(StoreError::from)?;
-            let reductions = write
-                .open_table(schema::RELATIONSHIP_LANE_REDUCTION)
-                .map_err(StoreError::from)?;
-            load_lane_from_tables(local_account, selector, &index, &events, &reductions)?
-        };
-        for (event_id, event) in &existing.events {
-            if provided.events.get(event_id) != Some(event) {
-                return Err(RelationshipStoreError::StaleLaneReduction);
-            }
-        }
-        let new_ids = provided
-            .events
-            .keys()
-            .filter(|event_id| !existing.events.contains_key(event_id))
-            .copied()
-            .collect::<Vec<_>>();
-        let new_bytes = new_ids.iter().try_fold(0_u64, |total, event_id| {
-            total
-                .checked_add(
-                    u64::try_from(provided.encoded[event_id].len())
-                        .map_err(|_| RelationshipStoreError::EventByteQuotaExceeded)?,
-                )
-                .ok_or(RelationshipStoreError::EventByteQuotaExceeded)
-        })?;
-
-        let (document_count, document_bytes) = {
-            let index = write
-                .open_table(schema::RELATIONSHIP_LANE_INDEX)
-                .map_err(StoreError::from)?;
-            let events = write
-                .open_table(schema::RELATIONSHIP_EVENTS)
-                .map_err(StoreError::from)?;
-            document_usage(local_account, descriptor.peer_account, &index, &events)?
-        };
-        enforce_document_quota(document_count, document_bytes, new_ids.len(), new_bytes)?;
-        {
-            let index = write
-                .open_table(schema::RELATIONSHIP_LANE_INDEX)
-                .map_err(StoreError::from)?;
-            let selectors = direction_selectors(
-                local_account,
-                selector.event_account,
-                selector.peer_account,
-                &index,
-            )?;
-            if !selectors.contains(&selector)
-                && selectors.len() >= MAX_RELATIONSHIP_LANE_SELECTORS_PER_DIRECTION
-            {
-                return Err(RelationshipStoreError::SelectorOverflowRequiresQuarantine);
-            }
-        }
-
-        let mut account_usage = read_account_usage(&write, local_account)?;
-        let mut directory_usage = read_directory_usage(&write)?;
-        let reservation_key = keys::reservation_key(local_account, document_id);
-        let created_peer_reservation = {
-            let reservations = write
-                .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
-                .map_err(StoreError::from)?;
-            match reservations
-                .get(reservation_key.as_slice())
-                .map_err(StoreError::from)?
-            {
-                Some(value) => {
-                    let reservation = reservation::decode(value.value())?;
-                    if reservation.local_account != local_account
-                        || reservation.document_id != document_id
-                        || reservation.descriptor != descriptor
-                    {
-                        return Err(RelationshipStoreError::Corrupt(
-                            "relationship peer reservation key mismatches value",
-                        ));
-                    }
-                    false
-                }
-                None => true,
-            }
-        };
-        if created_peer_reservation {
-            let documents = write
-                .open_table(schema::DOCUMENTS_V2)
-                .map_err(StoreError::from)?;
-            if account_v1_document_count(local_account, &documents)?
-                > MAX_ACCOUNT_DOCUMENTS_WITH_RELATIONSHIPS
-            {
-                return Err(RelationshipStoreError::AccountDocumentReserveUnavailable);
-            }
-        }
-
-        apply_usage_delta(
-            &mut account_usage,
-            &mut directory_usage,
-            u64::try_from(new_ids.len())
-                .map_err(|_| RelationshipStoreError::EventCountQuotaExceeded)?,
-            new_bytes,
-            created_peer_reservation,
-        )?;
-
-        {
-            let mut events = write
-                .open_table(schema::RELATIONSHIP_EVENTS)
-                .map_err(StoreError::from)?;
-            let mut index = write
-                .open_table(schema::RELATIONSHIP_LANE_INDEX)
-                .map_err(StoreError::from)?;
-            for event_id in &new_ids {
-                let event = &provided.events[event_id];
-                let event_key = keys::event_key(local_account, *event_id);
-                if events
-                    .get(event_key.as_slice())
-                    .map_err(StoreError::from)?
-                    .is_some()
-                {
-                    return Err(RelationshipStoreError::Corrupt(
-                        "relationship event exists without its lane index",
-                    ));
-                }
-                events
-                    .insert(event_key.as_slice(), provided.encoded[event_id].as_slice())
-                    .map_err(StoreError::from)?;
-                let index_key = keys::lane_index_key(
-                    local_account,
-                    selector,
-                    event.unsigned.id_body.lane_seq,
-                    *event_id,
-                );
-                index
-                    .insert(index_key.as_slice(), &[][..])
-                    .map_err(StoreError::from)?;
-            }
-        }
-        write
-            .open_table(schema::RELATIONSHIP_LANE_REDUCTION)
-            .map_err(StoreError::from)?
-            .insert(
-                keys::lane_selector_key(local_account, selector).as_slice(),
-                encode_reduction(&persisted)?.as_slice(),
-            )
-            .map_err(StoreError::from)?;
-        if created_peer_reservation {
-            let reservation =
-                RelationshipPeerReservationV1::reserved(local_account, document_id, descriptor);
-            write
-                .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
-                .map_err(StoreError::from)?
-                .insert(
-                    reservation_key.as_slice(),
-                    reservation::encode(&reservation)?.as_slice(),
-                )
-                .map_err(StoreError::from)?;
-            super::quarantine::ensure_empty_frontier(&write, local_account)?;
-        }
-        persist_usage(&write, &account_usage, &directory_usage)?;
+        let outcome = append_verified_lane_in_write(&write, local_account, verified)?;
         write.commit().map_err(StoreError::from)?;
-        Ok(RelationshipAppendOutcome {
-            inserted_events: u16::try_from(new_ids.len()).expect("lane event bound fits u16"),
-            created_peer_reservation,
-        })
+        Ok(outcome)
     }
 
     pub fn load_lane(
@@ -311,6 +143,9 @@ impl<'store> RelationshipRepository<'store> {
             event_count: usage.event_count,
             event_bytes: usage.event_bytes,
             peer_reservation_count: usage.peer_reservation_count,
+            materialized_document_count: usage.materialized_document_count,
+            record_count: usage.record_count,
+            saved_document_bytes: usage.saved_document_bytes,
             lane_quarantine_count: usage.lane_quarantine_count,
             selector_quarantine_count: usage.selector_quarantine_count,
             active_publication_count: usage.active_publication_count,
@@ -318,6 +153,186 @@ impl<'store> RelationshipRepository<'store> {
             staging_count: usage.staging_count,
         })
     }
+}
+
+pub(super) fn append_verified_lane_in_write(
+    write: &redb::WriteTransaction,
+    local_account: AccountId,
+    verified: &RelationshipLaneReduction,
+) -> Result<RelationshipAppendOutcome, RelationshipStoreError> {
+    if verified.overflow_witness().is_some() {
+        return Err(RelationshipStoreError::LaneOverflowRequiresQuarantine);
+    }
+    let selector = verified.selector();
+    let (descriptor, document_id) = relationship_document(local_account, selector)?;
+    let provided = prepare_verified_events(selector, verified.verified_events())?;
+    let structural = reduction::reduce(selector, &provided.events)?;
+    let persisted = structural.persisted(local_account, selector, &provided.events)?;
+
+    let existing = {
+        let index = write
+            .open_table(schema::RELATIONSHIP_LANE_INDEX)
+            .map_err(StoreError::from)?;
+        let events = write
+            .open_table(schema::RELATIONSHIP_EVENTS)
+            .map_err(StoreError::from)?;
+        let reductions = write
+            .open_table(schema::RELATIONSHIP_LANE_REDUCTION)
+            .map_err(StoreError::from)?;
+        load_lane_from_tables(local_account, selector, &index, &events, &reductions)?
+    };
+    for (event_id, event) in &existing.events {
+        if provided.events.get(event_id) != Some(event) {
+            return Err(RelationshipStoreError::StaleLaneReduction);
+        }
+    }
+    let new_ids = provided
+        .events
+        .keys()
+        .filter(|event_id| !existing.events.contains_key(event_id))
+        .copied()
+        .collect::<Vec<_>>();
+    let new_bytes = new_ids.iter().try_fold(0_u64, |total, event_id| {
+        total
+            .checked_add(
+                u64::try_from(provided.encoded[event_id].len())
+                    .map_err(|_| RelationshipStoreError::EventByteQuotaExceeded)?,
+            )
+            .ok_or(RelationshipStoreError::EventByteQuotaExceeded)
+    })?;
+
+    let (document_count, document_bytes) = {
+        let index = write
+            .open_table(schema::RELATIONSHIP_LANE_INDEX)
+            .map_err(StoreError::from)?;
+        let events = write
+            .open_table(schema::RELATIONSHIP_EVENTS)
+            .map_err(StoreError::from)?;
+        document_usage(local_account, descriptor.peer_account, &index, &events)?
+    };
+    enforce_document_quota(document_count, document_bytes, new_ids.len(), new_bytes)?;
+    {
+        let index = write
+            .open_table(schema::RELATIONSHIP_LANE_INDEX)
+            .map_err(StoreError::from)?;
+        let selectors = direction_selectors(
+            local_account,
+            selector.event_account,
+            selector.peer_account,
+            &index,
+        )?;
+        if !selectors.contains(&selector)
+            && selectors.len() >= MAX_RELATIONSHIP_LANE_SELECTORS_PER_DIRECTION
+        {
+            return Err(RelationshipStoreError::SelectorOverflowRequiresQuarantine);
+        }
+    }
+
+    let mut account_usage = read_account_usage(write, local_account)?;
+    let mut directory_usage = read_directory_usage(write)?;
+    let reservation_key = keys::reservation_key(local_account, document_id);
+    let created_peer_reservation = {
+        let reservations = write
+            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
+            .map_err(StoreError::from)?;
+        match reservations
+            .get(reservation_key.as_slice())
+            .map_err(StoreError::from)?
+        {
+            Some(value) => {
+                let reservation = reservation::decode(value.value())?;
+                if reservation.local_account != local_account
+                    || reservation.document_id != document_id
+                    || reservation.descriptor != descriptor
+                {
+                    return Err(RelationshipStoreError::Corrupt(
+                        "relationship peer reservation key mismatches value",
+                    ));
+                }
+                false
+            }
+            None => true,
+        }
+    };
+    if created_peer_reservation {
+        let documents = write
+            .open_table(schema::DOCUMENTS_V2)
+            .map_err(StoreError::from)?;
+        if account_v1_document_count(local_account, &documents)?
+            > MAX_ACCOUNT_DOCUMENTS_WITH_RELATIONSHIPS
+        {
+            return Err(RelationshipStoreError::AccountDocumentReserveUnavailable);
+        }
+    }
+
+    apply_usage_delta(
+        &mut account_usage,
+        &mut directory_usage,
+        u64::try_from(new_ids.len())
+            .map_err(|_| RelationshipStoreError::EventCountQuotaExceeded)?,
+        new_bytes,
+        created_peer_reservation,
+    )?;
+
+    {
+        let mut events = write
+            .open_table(schema::RELATIONSHIP_EVENTS)
+            .map_err(StoreError::from)?;
+        let mut index = write
+            .open_table(schema::RELATIONSHIP_LANE_INDEX)
+            .map_err(StoreError::from)?;
+        for event_id in &new_ids {
+            let event = &provided.events[event_id];
+            let event_key = keys::event_key(local_account, *event_id);
+            if events
+                .get(event_key.as_slice())
+                .map_err(StoreError::from)?
+                .is_some()
+            {
+                return Err(RelationshipStoreError::Corrupt(
+                    "relationship event exists without its lane index",
+                ));
+            }
+            events
+                .insert(event_key.as_slice(), provided.encoded[event_id].as_slice())
+                .map_err(StoreError::from)?;
+            let index_key = keys::lane_index_key(
+                local_account,
+                selector,
+                event.unsigned.id_body.lane_seq,
+                *event_id,
+            );
+            index
+                .insert(index_key.as_slice(), &[][..])
+                .map_err(StoreError::from)?;
+        }
+    }
+    write
+        .open_table(schema::RELATIONSHIP_LANE_REDUCTION)
+        .map_err(StoreError::from)?
+        .insert(
+            keys::lane_selector_key(local_account, selector).as_slice(),
+            encode_reduction(&persisted)?.as_slice(),
+        )
+        .map_err(StoreError::from)?;
+    if created_peer_reservation {
+        let reservation =
+            RelationshipPeerReservationV1::reserved(local_account, document_id, descriptor);
+        write
+            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
+            .map_err(StoreError::from)?
+            .insert(
+                reservation_key.as_slice(),
+                reservation::encode(&reservation)?.as_slice(),
+            )
+            .map_err(StoreError::from)?;
+        super::quarantine::ensure_empty_frontier(write, local_account)?;
+    }
+    persist_usage(write, &account_usage, &directory_usage)?;
+    Ok(RelationshipAppendOutcome {
+        inserted_events: u16::try_from(new_ids.len()).expect("lane event bound fits u16"),
+        created_peer_reservation,
+    })
 }
 
 struct PreparedEvents {
@@ -466,7 +481,7 @@ pub(super) fn relationship_document_for_pair(
     Ok((descriptor, document_id))
 }
 
-fn document_usage<I, E>(
+pub(super) fn document_usage<I, E>(
     local_account: AccountId,
     peer_account: AccountId,
     index: &I,

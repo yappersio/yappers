@@ -322,6 +322,22 @@ impl<'store> GovernanceRepository<'store> {
     }
 }
 
+pub(crate) fn get_operation_in_read(
+    read: &redb::ReadTransaction,
+    account_id: AccountId,
+    operation_id: GovernanceOpId,
+) -> Result<Option<RootGovernanceEnvelopeV1>, GovernanceStoreError> {
+    let table = read
+        .open_table(schema::GOVERNANCE)
+        .map_err(StoreError::from)?;
+    let key = operation_key(account_id, operation_id);
+    table
+        .get(key.as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| decode_operation(value.value(), account_id, operation_id))
+        .transpose()
+}
+
 fn read_validated_frontier<F, O, R>(
     account_id: AccountId,
     frontiers: &F,

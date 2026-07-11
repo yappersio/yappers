@@ -125,13 +125,10 @@ pub(crate) const V12_TABLES: [TableDefinition<&[u8], &[u8]>; 19] = [
     PEER_GOVERNANCE_DIRECTORY_USAGE,
 ];
 
-pub(crate) const V12_PRE_REPOSITORY_EMPTY_TABLES: [TableDefinition<&[u8], &[u8]>; 6] = [
+pub(crate) const V12_PRE_REPOSITORY_EMPTY_TABLES: [TableDefinition<&[u8], &[u8]>; 3] = [
     ACCOUNT_VIEW_V2_CHECKPOINTS,
-    PEER_GOVERNANCE_EVIDENCE,
-    PEER_GOVERNANCE_FRONTIER,
     PEER_GOVERNANCE_REFRESH,
     PEER_GOVERNANCE_STAGING,
-    PEER_GOVERNANCE_USAGE,
 ];
 
 pub(crate) const V12_TABLE_NAMES: [&str; 19] = [

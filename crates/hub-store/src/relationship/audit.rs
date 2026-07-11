@@ -1,10 +1,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
+    codec::decode_canonical_body,
+    governance::DeviceRevokedWithLanesPayloadV1,
     ids::{AccountId, DocumentId, RelationshipEventId},
     relationship::SignedRelationshipEventV1,
+    relationship_publication::RelationshipDocumentRecordKindV1,
+    relationship_smt::RelationshipLaneFreezeOpeningV1,
+    wire::GovernanceActionKindV1,
 };
-use hub_viewbase::RelationshipLaneSelector;
+use hub_viewbase::{
+    RelationshipDocumentBaseline, RelationshipLaneSelector,
+    prepare_relationship_document_publication,
+};
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 
 use crate::{
@@ -69,6 +77,10 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
 
     let mut account_usage = BTreeMap::<AccountId, v12_usage::RelationshipUsageV1>::new();
     let mut document_usage = BTreeMap::<(AccountId, DocumentId), (u64, u64)>::new();
+    let mut document_events = BTreeMap::<
+        (AccountId, DocumentId),
+        BTreeMap<RelationshipEventId, SignedRelationshipEventV1>,
+    >::new();
     let mut event_documents = BTreeSet::new();
     let mut directory_event_count = 0_u64;
     let mut directory_event_bytes = 0_u64;
@@ -86,6 +98,16 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
         };
         let (_, document_id) = relationship_document(local_account, selector)?;
         event_documents.insert((local_account, document_id));
+        if document_events
+            .entry((local_account, document_id))
+            .or_default()
+            .insert(event_id, event.clone())
+            .is_some()
+        {
+            return Err(RelationshipStoreError::Corrupt(
+                "relationship document contains a duplicate event row",
+            ));
+        }
         let index_key = keys::lane_index_key(local_account, selector, body.lane_seq, event_id);
         let marker = index_table
             .get(index_key.as_slice())
@@ -291,6 +313,76 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
                 "relationship document mismatches materialized reservation",
             ));
         }
+        let validated = prepare_relationship_document_publication(
+            document.descriptor.id_body.clone(),
+            Some(RelationshipDocumentBaseline {
+                revision: document.revision,
+                heads: &document.heads,
+                bytes: &document.bytes,
+            }),
+            &[],
+        )
+        .map_err(|_| {
+            RelationshipStoreError::Corrupt("relationship Automerge document is invalid")
+        })?;
+        let metrics = validated.previous_metrics();
+        let mut automerge_events = BTreeMap::new();
+        for record in validated.records() {
+            if record.record_kind == RelationshipDocumentRecordKindV1::FREEZE_OPENING {
+                let opening = decode_canonical_body::<RelationshipLaneFreezeOpeningV1>(
+                    record.value.as_slice(),
+                )
+                .map_err(|_| {
+                    RelationshipStoreError::Corrupt(
+                        "relationship Automerge freeze record is invalid",
+                    )
+                })?;
+                validate_freeze_governance(&read, *local_account, document, &opening)?;
+                continue;
+            }
+            if record.record_kind != RelationshipDocumentRecordKindV1::RELATIONSHIP_EVENT {
+                continue;
+            }
+            let event = decode_canonical_body::<SignedRelationshipEventV1>(record.value.as_slice())
+                .map_err(|_| {
+                    RelationshipStoreError::Corrupt(
+                        "relationship Automerge event record is invalid",
+                    )
+                })?;
+            if automerge_events
+                .insert(event.unsigned.event_id, event)
+                .is_some()
+            {
+                return Err(RelationshipStoreError::Corrupt(
+                    "relationship Automerge document duplicates an event",
+                ));
+            }
+        }
+        if document_events
+            .get(&(*local_account, *document_id))
+            .cloned()
+            .unwrap_or_default()
+            != automerge_events
+        {
+            return Err(RelationshipStoreError::Corrupt(
+                "relationship document events mismatch durable event rows",
+            ));
+        }
+        let expected_events = document_usage
+            .get(&(*local_account, *document_id))
+            .copied()
+            .unwrap_or_default();
+        if (
+            u64::try_from(metrics.event_count)
+                .map_err(|_| RelationshipStoreError::DocumentQuotaExceeded)?,
+            u64::try_from(metrics.event_bytes)
+                .map_err(|_| RelationshipStoreError::DocumentQuotaExceeded)?,
+        ) != expected_events
+        {
+            return Err(RelationshipStoreError::Corrupt(
+                "relationship document events mismatch durable event rows",
+            ));
+        }
         let usage = account_usage
             .entry(*local_account)
             .or_insert_with(|| v12_usage::RelationshipUsageV1::zero(*local_account));
@@ -302,6 +394,13 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
             .saved_document_bytes
             .checked_add(
                 u64::try_from(document.byte_len)
+                    .map_err(|_| RelationshipStoreError::DocumentQuotaExceeded)?,
+            )
+            .ok_or(RelationshipStoreError::DocumentQuotaExceeded)?;
+        usage.record_count = usage
+            .record_count
+            .checked_add(
+                u64::try_from(metrics.change_count)
                     .map_err(|_| RelationshipStoreError::DocumentQuotaExceeded)?,
             )
             .ok_or(RelationshipStoreError::DocumentQuotaExceeded)?;
@@ -349,6 +448,11 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
                     )
                     .ok_or(RelationshipStoreError::DocumentQuotaExceeded)
             })?;
+    expected_directory.record_count = account_usage.values().try_fold(0_u64, |total, usage| {
+        total
+            .checked_add(usage.record_count)
+            .ok_or(RelationshipStoreError::DocumentQuotaExceeded)
+    })?;
     expected_directory.reserved_lane_quarantine_slots = expected_directory
         .peer_reservation_count
         .checked_mul(64)
@@ -422,6 +526,60 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
     if persisted_directory != expected_directory {
         return Err(RelationshipStoreError::Corrupt(
             "relationship directory usage mismatches rows",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_freeze_governance(
+    read: &redb::ReadTransaction,
+    local_account: AccountId,
+    document: &crate::documents::RelationshipDocumentAuditSummary,
+    opening: &RelationshipLaneFreezeOpeningV1,
+) -> Result<(), RelationshipStoreError> {
+    let event_account = opening.lane_head.account_id;
+    let peer_account = document.descriptor.id_body.peer_account;
+    if event_account != local_account && event_account != peer_account {
+        return Err(RelationshipStoreError::Corrupt(
+            "relationship freeze account is outside document pair",
+        ));
+    }
+    let envelope = if event_account == local_account {
+        crate::governance::get_operation_in_read(
+            read,
+            local_account,
+            opening.revoke_governance_op_id,
+        )
+        .map_err(|_| RelationshipStoreError::Corrupt("local freeze governance is invalid"))?
+    } else {
+        crate::peer_governance::get_in_read(
+            read,
+            local_account,
+            peer_account,
+            opening.revoke_governance_op_id,
+        )
+        .map_err(|_| RelationshipStoreError::Corrupt("peer freeze governance is invalid"))?
+    }
+    .ok_or(RelationshipStoreError::Corrupt(
+        "relationship freeze governance operation is missing",
+    ))?;
+    if envelope.unsigned.id_body.action_kind != GovernanceActionKindV1::REVOKE_WITH_LANES {
+        return Err(RelationshipStoreError::Corrupt(
+            "relationship freeze governance action has no lane map",
+        ));
+    }
+    let payload = decode_canonical_body::<DeviceRevokedWithLanesPayloadV1>(
+        envelope.unsigned.id_body.action_payload.as_slice(),
+    )
+    .map_err(|_| RelationshipStoreError::Corrupt("relationship freeze payload is invalid"))?;
+    if payload.device_id != opening.lane_head.device_id
+        || payload.device_generation != opening.lane_head.device_generation
+        || !opening
+            .verify_membership_for_root(payload.lane_map_root)
+            .map_err(|_| RelationshipStoreError::Corrupt("relationship freeze proof is invalid"))?
+    {
+        return Err(RelationshipStoreError::Corrupt(
+            "relationship freeze proof mismatches governance root",
         ));
     }
     Ok(())

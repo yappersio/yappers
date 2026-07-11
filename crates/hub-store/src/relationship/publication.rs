@@ -3,32 +3,39 @@ use std::collections::{BTreeMap, BTreeSet};
 use hub_core::{
     codec::{decode_canonical_body, decode_canonical_body_v2, encode_canonical_body},
     friend_v2::{FriendDecisionPayloadV2, FriendRequestPayloadV2},
-    ids::{AccountId, DocumentId, RelationshipEventId},
+    ids::{AccountId, DocumentId, PacketId, RelationshipEventId},
+    peer_governance::PeerGovernanceFrontierV1,
     relationship::SignedRelationshipEventV1,
     relationship_publication::{
-        RelationshipEventPublicationV1, RelationshipPublicationStateV1, RelationshipPublicationV1,
-        RelationshipStagingV1, derive_relationship_proof_hash,
+        RelationshipDocumentRecordKindV1, RelationshipEventPublicationV1,
+        RelationshipPublicationStateV1, RelationshipPublicationV1, RelationshipStagingV1,
+        derive_relationship_proof_hash,
     },
+    relationship_store::RelationshipQuarantineFrontierV1,
     wire::{PacketKindV1, PayloadClassV1, RelationshipEventKindV1, WireVersionV1},
 };
 use hub_crypto::{
     VerifiedPacketV1, VerifiedReceiptV1, verify_governance_operation_crypto, verify_hub_card,
 };
 use hub_viewbase::{
-    RelationshipLaneReduction, RelationshipLaneSelector, validate_complete_governance,
+    RelationshipDocument, RelationshipDocumentMetrics as ValidatedDocumentMetrics,
+    RelationshipLaneReduction, RelationshipLaneSelector, ValidatedRelationshipDocumentPublication,
+    validate_complete_governance,
 };
-use redb::{ReadableTable, ReadableTableMetadata, WriteTransaction};
+use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, WriteTransaction};
 
 use crate::{
-    InboxReceiveContext, InboxReceiveOutcome, InboxRepository, InboxStoreError, StoreError,
-    documents::account_v1_document_count, schema,
+    InboxReceiveContext, InboxReceiveOutcome, InboxRepository, InboxStoreError,
+    RelationshipDocumentDescriptor, RelationshipDocumentSnapshot, StoreError,
+    documents::{account_v1_document_count, load_relationship_document_in_read},
+    schema,
 };
 
 use super::{
     RelationshipRepository, RelationshipStoreError, keys, quarantine,
     repository::{
-        MAX_ACCOUNT_DOCUMENTS_WITH_RELATIONSHIPS, apply_usage_delta, persist_usage,
-        read_account_usage, read_directory_usage,
+        MAX_ACCOUNT_DOCUMENTS_WITH_RELATIONSHIPS, append_verified_lane_in_write, apply_usage_delta,
+        document_usage, persist_usage, read_account_usage, read_directory_usage,
     },
     reservation::{self, RelationshipPeerReservationV1},
 };
@@ -43,6 +50,40 @@ pub const MAX_STAGING_BYTES_PER_ACCOUNT: u64 = 64 * 1024 * 1024;
 pub const MAX_STAGING_BYTES_PER_DIRECTORY: u64 = 64 * 1024 * 1024;
 pub const MAX_EVENT_PUBLICATION_BYTES_PER_ACCOUNT: u64 = 256 * 1024 * 1024;
 pub const MAX_EVENT_PUBLICATION_BYTES_PER_DIRECTORY: u64 = 1024 * 1024 * 1024;
+pub const MAX_RELATIONSHIP_FREEZE_BYTES_PER_DOCUMENT: u64 = 2 * 1024 * 1024;
+pub const MAX_RELATIONSHIP_SAVED_BYTES_PER_ACCOUNT: u64 = 8 * 1024 * 1024 * 1024;
+pub const MAX_RELATIONSHIP_SAVED_BYTES_PER_DIRECTORY: u64 = 16 * 1024 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct PersistedDocumentMetrics {
+    record_count: u64,
+    event_count: u64,
+    event_bytes: u64,
+    freeze_count: u64,
+    freeze_bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StagedRelationshipPublication {
+    pub marker: RelationshipPublicationV1,
+    pub staging: RelationshipStagingV1,
+    pub frontier: RelationshipQuarantineFrontierV1,
+    pub peer_governance_frontier: Option<PeerGovernanceFrontierV1>,
+    pub document: Option<RelationshipDocumentSnapshot>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublishedRelationshipPublication {
+    pub marker: RelationshipPublicationV1,
+    pub document: RelationshipDocumentSnapshot,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublishedRelationshipRecovery {
+    pub marker: RelationshipPublicationV1,
+    pub frontier: RelationshipQuarantineFrontierV1,
+    pub document: RelationshipDocumentSnapshot,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RelationshipStagingDisposition {
@@ -52,6 +93,355 @@ enum RelationshipStagingDisposition {
 }
 
 impl RelationshipRepository<'_> {
+    pub fn load_staged_publication(
+        &self,
+        local_account: AccountId,
+        packet_id: PacketId,
+    ) -> Result<Option<StagedRelationshipPublication>, RelationshipStoreError> {
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let key = keys::publication_key(local_account, packet_id);
+        let marker = read
+            .open_table(schema::RELATIONSHIP_PUBLICATION)
+            .map_err(StoreError::from)?
+            .get(key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| decode_canonical_body::<RelationshipPublicationV1>(value.value()))
+            .transpose()
+            .map_err(|_| RelationshipStoreError::Corrupt("relationship publication is invalid"))?;
+        let staging = read
+            .open_table(schema::RELATIONSHIP_STAGING)
+            .map_err(StoreError::from)?
+            .get(key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| decode_canonical_body::<RelationshipStagingV1>(value.value()))
+            .transpose()
+            .map_err(|_| RelationshipStoreError::Corrupt("relationship staging is invalid"))?;
+        let (marker, staging) = match (marker, staging) {
+            (Some(marker), Some(staging)) => (marker, staging),
+            (None, None) => return Ok(None),
+            _ => {
+                return Err(RelationshipStoreError::Corrupt(
+                    "relationship staged publication rows are incomplete",
+                ));
+            }
+        };
+        validate_staged_marker(local_account, packet_id, &marker, &staging)?;
+        let frontier = quarantine::read_frontier_read(&read, local_account)?.ok_or(
+            RelationshipStoreError::Corrupt("relationship quarantine frontier is missing"),
+        )?;
+        let descriptor =
+            RelationshipDocumentDescriptor::new(staging.relationship_descriptor.clone())?;
+        let peer_governance_frontier = crate::peer_governance::frontier_in_read(
+            &read,
+            local_account,
+            descriptor.id_body.peer_account,
+        )
+        .map_err(|_| RelationshipStoreError::PeerGovernanceUnavailable)?;
+        let document = load_relationship_document_in_read(&read, &descriptor)?;
+        Ok(Some(StagedRelationshipPublication {
+            marker,
+            staging,
+            frontier,
+            peer_governance_frontier,
+            document,
+        }))
+    }
+
+    pub fn load_published_publication(
+        &self,
+        local_account: AccountId,
+        packet_id: PacketId,
+    ) -> Result<Option<PublishedRelationshipRecovery>, RelationshipStoreError> {
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let key = keys::publication_key(local_account, packet_id);
+        let marker = read
+            .open_table(schema::RELATIONSHIP_PUBLICATION)
+            .map_err(StoreError::from)?
+            .get(key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| decode_canonical_body::<RelationshipPublicationV1>(value.value()))
+            .transpose()
+            .map_err(|_| RelationshipStoreError::Corrupt("relationship publication is invalid"))?;
+        let Some(marker) = marker else {
+            return Ok(None);
+        };
+        marker
+            .validate_shape()
+            .map_err(|_| RelationshipStoreError::Corrupt("relationship publication is invalid"))?;
+        if marker.local_account != local_account
+            || marker.packet_id != packet_id
+            || marker.state != RelationshipPublicationStateV1::PUBLISHED
+        {
+            return Err(RelationshipStoreError::PublicationCasConflict);
+        }
+        if read
+            .open_table(schema::RELATIONSHIP_STAGING)
+            .map_err(StoreError::from)?
+            .get(key.as_slice())
+            .map_err(StoreError::from)?
+            .is_some()
+        {
+            return Err(RelationshipStoreError::Corrupt(
+                "published relationship marker retains staging bytes",
+            ));
+        }
+        let reservation_key = keys::reservation_key(local_account, marker.document_id);
+        let reservation = read
+            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
+            .map_err(StoreError::from)?
+            .get(reservation_key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| reservation::decode(value.value()))
+            .transpose()?
+            .ok_or(RelationshipStoreError::MissingPeerReservation)?;
+        if !reservation.is_materialized() || reservation.publication_gate_count == 0 {
+            return Err(RelationshipStoreError::Corrupt(
+                "published relationship reservation is not gated and materialized",
+            ));
+        }
+        let descriptor = RelationshipDocumentDescriptor::new(reservation.descriptor)?;
+        let document = load_relationship_document_in_read(&read, &descriptor)?.ok_or(
+            RelationshipStoreError::Corrupt("published relationship document is missing"),
+        )?;
+        if document.revision < marker.published_document_revision
+            || !document_contains_event(&descriptor, &document, marker.target_event_id)?
+        {
+            return Err(RelationshipStoreError::Corrupt(
+                "published relationship document does not include marker event",
+            ));
+        }
+        let frontier = quarantine::read_frontier_read(&read, local_account)?.ok_or(
+            RelationshipStoreError::Corrupt("relationship quarantine frontier is missing"),
+        )?;
+        Ok(Some(PublishedRelationshipRecovery {
+            marker,
+            frontier,
+            document,
+        }))
+    }
+
+    pub fn publish_staged_relationship(
+        &self,
+        candidate: &StagedRelationshipPublication,
+        verified_lane: &RelationshipLaneReduction,
+        publication: &ValidatedRelationshipDocumentPublication,
+    ) -> Result<PublishedRelationshipPublication, RelationshipStoreError> {
+        let previous_metrics = persisted_metrics(publication.previous_metrics())?;
+        let next_metrics = persisted_metrics(publication.next_metrics())?;
+        validate_staged_lane_authority(&candidate.staging, verified_lane)?;
+        let descriptor =
+            RelationshipDocumentDescriptor::new(candidate.staging.relationship_descriptor.clone())?;
+        let baseline = candidate.document.as_ref().map(|document| {
+            hub_viewbase::RelationshipDocumentBaseline {
+                revision: document.revision,
+                heads: &document.heads,
+                bytes: &document.bytes,
+            }
+        });
+        if !publication.matches(
+            &candidate.staging.relationship_descriptor,
+            baseline,
+            candidate.staging.records.as_slice(),
+        ) {
+            return Err(RelationshipStoreError::InvalidDocumentPublication);
+        }
+        let candidate_revision = candidate
+            .document
+            .as_ref()
+            .map(|document| document.revision);
+        if descriptor.document_id != candidate.marker.document_id
+            || publication.expected_document_revision() != candidate_revision
+            || (candidate.document.is_none()
+                && previous_metrics != PersistedDocumentMetrics::default())
+        {
+            return Err(RelationshipStoreError::InvalidDocumentPublication);
+        }
+
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        super::repository::durable_write(&mut write)?;
+        let frontier =
+            quarantine::validate_frontier_in_write(&write, candidate.marker.local_account)?;
+        if frontier != candidate.frontier {
+            return Err(RelationshipStoreError::PublicationCasConflict);
+        }
+        let key = keys::publication_key(candidate.marker.local_account, candidate.marker.packet_id);
+        let current_marker = write
+            .open_table(schema::RELATIONSHIP_PUBLICATION)
+            .map_err(StoreError::from)?
+            .get(key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| decode_canonical_body::<RelationshipPublicationV1>(value.value()))
+            .transpose()
+            .map_err(|_| RelationshipStoreError::Corrupt("relationship publication is invalid"))?;
+        let current_staging = write
+            .open_table(schema::RELATIONSHIP_STAGING)
+            .map_err(StoreError::from)?
+            .get(key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| decode_canonical_body::<RelationshipStagingV1>(value.value()))
+            .transpose()
+            .map_err(|_| RelationshipStoreError::Corrupt("relationship staging is invalid"))?;
+        if current_marker.as_ref() != Some(&candidate.marker)
+            || current_staging.as_ref() != Some(&candidate.staging)
+        {
+            return Err(RelationshipStoreError::PublicationCasConflict);
+        }
+        let current_peer_governance = crate::peer_governance::frontier_in_write(
+            &write,
+            candidate.marker.local_account,
+            descriptor.id_body.peer_account,
+        )
+        .map_err(|_| RelationshipStoreError::PeerGovernanceUnavailable)?;
+        if current_peer_governance != candidate.peer_governance_frontier {
+            return Err(RelationshipStoreError::PublicationCasConflict);
+        }
+
+        let (previous_event_count, previous_event_bytes) = {
+            let index = write
+                .open_table(schema::RELATIONSHIP_LANE_INDEX)
+                .map_err(StoreError::from)?;
+            let events = write
+                .open_table(schema::RELATIONSHIP_EVENTS)
+                .map_err(StoreError::from)?;
+            document_usage(
+                candidate.marker.local_account,
+                descriptor.id_body.peer_account,
+                &index,
+                &events,
+            )?
+        };
+        if (previous_event_count, previous_event_bytes)
+            != (previous_metrics.event_count, previous_metrics.event_bytes)
+        {
+            return Err(RelationshipStoreError::PublicationCasConflict);
+        }
+
+        append_verified_lane_in_write(&write, candidate.marker.local_account, verified_lane)?;
+        let peer_governance_frontier = crate::peer_governance::merge_in_write(
+            &write,
+            candidate.marker.local_account,
+            descriptor.id_body.peer_account,
+            candidate.staging.governance.as_slice(),
+        )
+        .map_err(|_| RelationshipStoreError::PeerGovernanceUnavailable)?;
+        if !crate::peer_governance::frontier_matches_evidence(
+            &peer_governance_frontier,
+            candidate.marker.local_account,
+            descriptor.id_body.peer_account,
+            candidate.staging.governance.as_slice(),
+        )
+        .map_err(|_| RelationshipStoreError::PeerGovernanceUnavailable)?
+        {
+            return Err(RelationshipStoreError::PeerGovernanceUnavailable);
+        }
+        let (next_event_count, next_event_bytes) = {
+            let index = write
+                .open_table(schema::RELATIONSHIP_LANE_INDEX)
+                .map_err(StoreError::from)?;
+            let events = write
+                .open_table(schema::RELATIONSHIP_EVENTS)
+                .map_err(StoreError::from)?;
+            document_usage(
+                candidate.marker.local_account,
+                descriptor.id_body.peer_account,
+                &index,
+                &events,
+            )?
+        };
+        if (next_event_count, next_event_bytes)
+            != (next_metrics.event_count, next_metrics.event_bytes)
+        {
+            return Err(RelationshipStoreError::InvalidDocumentPublication);
+        }
+
+        let document = crate::documents::replace_relationship_document_in_transaction(
+            &write,
+            &descriptor,
+            publication.expected_document_revision(),
+            publication.heads(),
+            publication.bytes(),
+        )?;
+        let reservation_key =
+            keys::reservation_key(candidate.marker.local_account, candidate.marker.document_id);
+        let mut reservation = write
+            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
+            .map_err(StoreError::from)?
+            .get(reservation_key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| reservation::decode(value.value()))
+            .transpose()?
+            .ok_or(RelationshipStoreError::MissingPeerReservation)?;
+        if reservation.descriptor != descriptor.id_body || reservation.publication_gate_count == 0 {
+            return Err(RelationshipStoreError::PublicationCasConflict);
+        }
+        let materialized = reservation.materialize()?;
+
+        let old_marker_bytes = encode_canonical_body(&candidate.marker)
+            .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
+        let staging_bytes = encode_canonical_body(&candidate.staging)
+            .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
+        let marker = RelationshipPublicationV1 {
+            state: RelationshipPublicationStateV1::PUBLISHED,
+            published_document_revision: document.revision,
+            ..candidate.marker.clone()
+        };
+        marker
+            .validate_shape()
+            .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
+        let marker_bytes = encode_canonical_body(&marker)
+            .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
+        let mut account_usage = read_account_usage(&write, marker.local_account)?;
+        let mut directory_usage = read_directory_usage(&write)?;
+        apply_document_publication_usage(
+            &mut account_usage,
+            &mut directory_usage,
+            previous_metrics,
+            next_metrics,
+            candidate
+                .document
+                .as_ref()
+                .map_or(0, |document| document.bytes.len()),
+            document.bytes.len(),
+            materialized,
+            old_marker_bytes.len(),
+            marker_bytes.len(),
+            staging_bytes.len(),
+        )?;
+        write
+            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
+            .map_err(StoreError::from)?
+            .insert(
+                reservation_key.as_slice(),
+                reservation::encode(&reservation)?.as_slice(),
+            )
+            .map_err(StoreError::from)?;
+        write
+            .open_table(schema::RELATIONSHIP_STAGING)
+            .map_err(StoreError::from)?
+            .remove(key.as_slice())
+            .map_err(StoreError::from)?;
+        write
+            .open_table(schema::RELATIONSHIP_PUBLICATION)
+            .map_err(StoreError::from)?
+            .insert(key.as_slice(), marker_bytes.as_slice())
+            .map_err(StoreError::from)?;
+        persist_usage(&write, &account_usage, &directory_usage)?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(PublishedRelationshipPublication { marker, document })
+    }
+
     /// Durably admits a verified relationship packet, its receipt, and its
     /// non-authoritative staging evidence in one transaction.
     ///
@@ -218,6 +608,128 @@ fn validate_admission(
     }
     verify_hub_card(&return_hub_card, &current_manifest)
         .map_err(|_| RelationshipStoreError::InvalidStagingAuthority)?;
+    Ok(())
+}
+
+fn validate_staged_marker(
+    local_account: AccountId,
+    packet_id: PacketId,
+    marker: &RelationshipPublicationV1,
+    staging: &RelationshipStagingV1,
+) -> Result<(), RelationshipStoreError> {
+    marker
+        .validate_shape()
+        .map_err(|_| RelationshipStoreError::Corrupt("relationship publication is invalid"))?;
+    staging
+        .validate_shape()
+        .map_err(|_| RelationshipStoreError::Corrupt("relationship staging is invalid"))?;
+    let document_id =
+        hub_core::document_v2::derive_relationship_document_id(&staging.relationship_descriptor)
+            .map_err(|_| {
+                RelationshipStoreError::Corrupt("relationship staging descriptor is invalid")
+            })?;
+    let proof_hash = derive_relationship_proof_hash(&staging.proof)
+        .map_err(|_| RelationshipStoreError::Corrupt("relationship staging proof is invalid"))?;
+    if marker.state != RelationshipPublicationStateV1::STAGED
+        || marker.local_account != local_account
+        || marker.packet_id != packet_id
+        || staging.local_account != local_account
+        || staging.packet_id != packet_id
+        || marker.delivery_id != staging.delivery_id
+        || marker.delivery_revision != staging.delivery_revision
+        || marker.target_event_id != staging.target_event_id
+        || marker.document_id != document_id
+        || marker.proof_hash != proof_hash
+    {
+        return Err(RelationshipStoreError::Corrupt(
+            "relationship staging mismatches publication marker",
+        ));
+    }
+    Ok(())
+}
+
+fn document_contains_event(
+    descriptor: &RelationshipDocumentDescriptor,
+    snapshot: &RelationshipDocumentSnapshot,
+    target_event_id: RelationshipEventId,
+) -> Result<bool, RelationshipStoreError> {
+    let mut document = RelationshipDocument::load(descriptor.id_body.clone(), &snapshot.bytes)
+        .map_err(|_| {
+            RelationshipStoreError::Corrupt("published relationship document is invalid")
+        })?;
+    Ok(document
+        .records()
+        .map_err(|_| RelationshipStoreError::Corrupt("published relationship records are invalid"))?
+        .iter()
+        .any(|record| {
+            record.record_kind == RelationshipDocumentRecordKindV1::RELATIONSHIP_EVENT
+                && record.event_id == Some(target_event_id)
+        }))
+}
+
+fn validate_staged_lane_authority(
+    staging: &RelationshipStagingV1,
+    verified_lane: &RelationshipLaneReduction,
+) -> Result<(), RelationshipStoreError> {
+    staging
+        .validate_shape()
+        .map_err(|_| RelationshipStoreError::InvalidStagingAuthority)?;
+    let (events, active) = if let Some(proof) = staging.proof.active.as_ref() {
+        if !verified_lane.effective_freezes().is_empty()
+            || !verified_lane.verified_freeze_openings().is_empty()
+        {
+            return Err(RelationshipStoreError::InvalidStagingAuthority);
+        }
+        (proof.events.as_slice(), true)
+    } else if let Some(proof) = staging.proof.frozen.as_ref() {
+        let expected = verified_lane
+            .effective_freezes()
+            .iter()
+            .map(|freeze| freeze.governance_op_id)
+            .collect::<Vec<_>>();
+        let actual = proof
+            .freeze_openings
+            .as_slice()
+            .iter()
+            .map(|opening| opening.revoke_governance_op_id)
+            .collect::<Vec<_>>();
+        if actual != expected
+            || proof.freeze_openings.as_slice() != verified_lane.verified_freeze_openings()
+        {
+            return Err(RelationshipStoreError::InvalidStagingAuthority);
+        }
+        (proof.events.as_slice(), false)
+    } else {
+        return Err(RelationshipStoreError::InvalidStagingAuthority);
+    };
+    let target = events
+        .iter()
+        .find(|event| event.unsigned.event_id == staging.target_event_id)
+        .ok_or(RelationshipStoreError::InvalidStagingAuthority)?;
+    let body = &target.unsigned.id_body;
+    let selector = RelationshipLaneSelector {
+        event_account: body.account_id,
+        peer_account: body.peer_account,
+        device_id: body.author_device_id,
+        device_generation: body.author_device_generation,
+    };
+    if selector != verified_lane.selector()
+        || event_map(events) != event_map(verified_lane.verified_events())
+        || !verified_lane.accepted().iter().any(|event| event == target)
+        || staging.relationship_descriptor.owner_account != staging.local_account
+        || staging.relationship_descriptor.peer_account
+            != if staging.local_account == body.account_id {
+                body.peer_account
+            } else if staging.local_account == body.peer_account {
+                body.account_id
+            } else {
+                return Err(RelationshipStoreError::InvalidStagingAuthority);
+            }
+        || active && body.account_id == staging.local_account
+    {
+        return Err(RelationshipStoreError::InvalidStagingAuthority);
+    }
+    validate_staged_governance(staging, verified_lane, body.account_id)?;
     Ok(())
 }
 
@@ -606,6 +1118,120 @@ fn add_event_publication_usage(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
+fn apply_document_publication_usage(
+    account: &mut crate::v12_usage::RelationshipUsageV1,
+    directory: &mut crate::v12_usage::RelationshipDirectoryUsageV1,
+    previous_metrics: PersistedDocumentMetrics,
+    next_metrics: PersistedDocumentMetrics,
+    previous_saved_bytes: usize,
+    next_saved_bytes: usize,
+    materialized: bool,
+    previous_marker_bytes: usize,
+    next_marker_bytes: usize,
+    staging_bytes: usize,
+) -> Result<(), RelationshipStoreError> {
+    let record_delta = next_metrics
+        .record_count
+        .checked_sub(previous_metrics.record_count)
+        .ok_or(RelationshipStoreError::InvalidDocumentPublication)?;
+    let previous_saved_bytes = u64::try_from(previous_saved_bytes)
+        .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
+    let next_saved_bytes = u64::try_from(next_saved_bytes)
+        .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
+    let previous_marker_bytes = u64::try_from(previous_marker_bytes)
+        .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
+    let next_marker_bytes = u64::try_from(next_marker_bytes)
+        .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
+    let staging_bytes = u64::try_from(staging_bytes)
+        .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
+
+    account.record_count = account
+        .record_count
+        .checked_add(record_delta)
+        .ok_or(RelationshipStoreError::DocumentQuotaExceeded)?;
+    directory.record_count = directory
+        .record_count
+        .checked_add(record_delta)
+        .ok_or(RelationshipStoreError::DocumentQuotaExceeded)?;
+    if materialized {
+        account.materialized_document_count = account
+            .materialized_document_count
+            .checked_add(1)
+            .ok_or(RelationshipStoreError::DocumentQuotaExceeded)?;
+        directory.materialized_document_count = directory
+            .materialized_document_count
+            .checked_add(1)
+            .ok_or(RelationshipStoreError::DocumentQuotaExceeded)?;
+    }
+    account.saved_document_bytes = account
+        .saved_document_bytes
+        .checked_sub(previous_saved_bytes)
+        .and_then(|bytes| bytes.checked_add(next_saved_bytes))
+        .filter(|bytes| *bytes <= MAX_RELATIONSHIP_SAVED_BYTES_PER_ACCOUNT)
+        .ok_or(RelationshipStoreError::DocumentQuotaExceeded)?;
+    directory.saved_document_bytes = directory
+        .saved_document_bytes
+        .checked_sub(previous_saved_bytes)
+        .and_then(|bytes| bytes.checked_add(next_saved_bytes))
+        .filter(|bytes| *bytes <= MAX_RELATIONSHIP_SAVED_BYTES_PER_DIRECTORY)
+        .ok_or(RelationshipStoreError::DocumentQuotaExceeded)?;
+    account.active_publication_bytes = account
+        .active_publication_bytes
+        .checked_sub(previous_marker_bytes)
+        .and_then(|bytes| bytes.checked_add(next_marker_bytes))
+        .filter(|bytes| *bytes <= MAX_ACTIVE_PUBLICATION_BYTES_PER_ACCOUNT)
+        .ok_or(RelationshipStoreError::PublicationQuotaExceeded)?;
+    directory.active_publication_bytes = directory
+        .active_publication_bytes
+        .checked_sub(previous_marker_bytes)
+        .and_then(|bytes| bytes.checked_add(next_marker_bytes))
+        .filter(|bytes| *bytes <= MAX_ACTIVE_PUBLICATION_BYTES_PER_DIRECTORY)
+        .ok_or(RelationshipStoreError::PublicationQuotaExceeded)?;
+    account.staging_count = account
+        .staging_count
+        .checked_sub(1)
+        .ok_or(RelationshipStoreError::StagingQuotaExceeded)?;
+    directory.staging_count = directory
+        .staging_count
+        .checked_sub(1)
+        .ok_or(RelationshipStoreError::StagingQuotaExceeded)?;
+    account.staging_bytes = account
+        .staging_bytes
+        .checked_sub(staging_bytes)
+        .ok_or(RelationshipStoreError::StagingQuotaExceeded)?;
+    directory.staging_bytes = directory
+        .staging_bytes
+        .checked_sub(staging_bytes)
+        .ok_or(RelationshipStoreError::StagingQuotaExceeded)?;
+    Ok(())
+}
+
+fn persisted_metrics(
+    metrics: ValidatedDocumentMetrics,
+) -> Result<PersistedDocumentMetrics, RelationshipStoreError> {
+    let persisted = PersistedDocumentMetrics {
+        record_count: u64::try_from(metrics.change_count)
+            .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?,
+        event_count: u64::try_from(metrics.event_count)
+            .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?,
+        event_bytes: u64::try_from(metrics.event_bytes)
+            .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?,
+        freeze_count: u64::try_from(metrics.freeze_count)
+            .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?,
+        freeze_bytes: u64::try_from(metrics.freeze_bytes)
+            .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?,
+    };
+    if persisted.event_count.checked_add(persisted.freeze_count) != Some(persisted.record_count)
+        || persisted.event_count > super::repository::MAX_RELATIONSHIP_EVENTS_PER_DOCUMENT
+        || persisted.event_bytes > super::repository::MAX_RELATIONSHIP_EVENT_BYTES_PER_DOCUMENT
+        || persisted.freeze_bytes > MAX_RELATIONSHIP_FREEZE_BYTES_PER_DOCUMENT
+    {
+        return Err(RelationshipStoreError::InvalidDocumentPublication);
+    }
+    Ok(persisted)
+}
+
 pub(super) fn audit_publications(
     read: &redb::ReadTransaction,
     reservations: &BTreeMap<(AccountId, DocumentId), RelationshipPeerReservationV1>,
@@ -677,6 +1303,9 @@ pub(super) fn audit_publications(
             decode_canonical_body::<RelationshipPublicationV1>(value.value()).map_err(|_| {
                 RelationshipStoreError::Corrupt("relationship publication marker is invalid")
             })?;
+        marker.validate_shape().map_err(|_| {
+            RelationshipStoreError::Corrupt("relationship publication marker is invalid")
+        })?;
         if marker.local_account != local_account || marker.packet_id != packet_id {
             return Err(RelationshipStoreError::Corrupt(
                 "relationship publication key mismatches marker",
@@ -732,6 +1361,18 @@ pub(super) fn audit_publications(
             if stage.is_some() {
                 return Err(RelationshipStoreError::Corrupt(
                     "published relationship marker retains staging bytes",
+                ));
+            }
+            let descriptor = RelationshipDocumentDescriptor::new(reservation.descriptor.clone())?;
+            let document = load_relationship_document_in_read(read, &descriptor)?.ok_or(
+                RelationshipStoreError::Corrupt("published relationship document is missing"),
+            )?;
+            if marker.published_document_revision > document.revision
+                || !event_publications.contains(&(local_account, marker.target_event_id))
+                || !document_contains_event(&descriptor, &document, marker.target_event_id)?
+            {
+                return Err(RelationshipStoreError::Corrupt(
+                    "published relationship marker evidence is incomplete",
                 ));
             }
             None

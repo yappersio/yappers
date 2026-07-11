@@ -10,6 +10,7 @@ pub mod manifest_catalog;
 pub mod profile;
 pub mod reducer;
 pub mod relationship_direction;
+pub mod relationship_document;
 pub mod relationship_lane;
 pub mod relationship_pair;
 pub mod relationship_private;
@@ -64,6 +65,13 @@ pub use relationship_direction::{
     AcceptedRelationshipEventV2, RelationshipDirectionInput, RelationshipDirectionQuarantine,
     RelationshipDirectionReduceError, RelationshipDirectionReduction,
     reduce_relationship_direction,
+};
+pub use relationship_document::{
+    MAX_RELATIONSHIP_DOCUMENT_BYTES, MAX_RELATIONSHIP_EVENT_BYTES, MAX_RELATIONSHIP_EVENTS,
+    MAX_RELATIONSHIP_FREEZE_BYTES, RelationshipDocument, RelationshipDocumentBaseline,
+    RelationshipDocumentError, RelationshipDocumentMetrics, RelationshipDocumentSnapshot,
+    RelationshipRecordApply, RelationshipRecordChange, ValidatedRelationshipDocumentPublication,
+    prepare_relationship_document_publication,
 };
 pub use relationship_lane::{
     BufferedRelationshipEvent, EffectiveRelationshipFreeze, RejectedRelationshipEvent,

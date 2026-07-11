@@ -12,6 +12,7 @@ mod inbox;
 mod manifest;
 mod migration;
 mod outbox;
+mod peer_governance;
 mod relationship;
 mod schema;
 mod source_log;
@@ -60,12 +61,14 @@ pub use relationship::{
     MAX_RELATIONSHIP_EVENT_BYTES_PER_ACCOUNT, MAX_RELATIONSHIP_EVENT_BYTES_PER_DIRECTORY,
     MAX_RELATIONSHIP_EVENT_BYTES_PER_DOCUMENT, MAX_RELATIONSHIP_EVENTS_PER_ACCOUNT,
     MAX_RELATIONSHIP_EVENTS_PER_DIRECTORY, MAX_RELATIONSHIP_EVENTS_PER_DOCUMENT,
-    MAX_RELATIONSHIP_LANE_SELECTORS_PER_DIRECTION, MAX_RELATIONSHIP_PEERS_PER_ACCOUNT,
-    MAX_RELATIONSHIP_PEERS_PER_DIRECTORY, MAX_SELECTOR_QUARANTINE_PER_ACCOUNT,
-    MAX_SELECTOR_QUARANTINE_PER_DIRECTORY, RelationshipAppendOutcome,
+    MAX_RELATIONSHIP_FREEZE_BYTES_PER_DOCUMENT, MAX_RELATIONSHIP_LANE_SELECTORS_PER_DIRECTION,
+    MAX_RELATIONSHIP_PEERS_PER_ACCOUNT, MAX_RELATIONSHIP_PEERS_PER_DIRECTORY,
+    MAX_RELATIONSHIP_SAVED_BYTES_PER_ACCOUNT, MAX_RELATIONSHIP_SAVED_BYTES_PER_DIRECTORY,
+    MAX_SELECTOR_QUARANTINE_PER_ACCOUNT, MAX_SELECTOR_QUARANTINE_PER_DIRECTORY,
+    PublishedRelationshipPublication, PublishedRelationshipRecovery, RelationshipAppendOutcome,
     RelationshipLaneQuarantineSnapshot, RelationshipLaneSnapshot, RelationshipQuarantineOutcome,
     RelationshipRepository, RelationshipSelectorQuarantineSnapshot, RelationshipStoreError,
-    RelationshipUsageSnapshot,
+    RelationshipUsageSnapshot, StagedRelationshipPublication,
 };
 pub use source_log::{
     LocalSourceRepository, MAX_SOURCE_BYTES_PER_ACCOUNT, MAX_SOURCE_OPERATIONS_PER_ACCOUNT,

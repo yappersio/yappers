@@ -3,8 +3,8 @@
 mod delivery;
 mod friends;
 mod rebuild;
-#[allow(dead_code)] // Wired into relationship publication orchestration next.
-mod relationship_document;
+#[allow(dead_code)] // Called by the direct friend handler after durable receipt commit.
+mod relationship_publication;
 pub mod sync;
 
 use std::{collections::BTreeMap, path::Path, sync::Mutex};
