@@ -176,6 +176,10 @@ fn identifier_domain_registry_is_exact() {
         (IdentifierDomain::EncryptionKey, "hub.encryption-key-id.v1"),
         (IdentifierDomain::Scope, "hub.scope-id.v1"),
         (IdentifierDomain::Document, "hub.document-id.v1"),
+        (
+            IdentifierDomain::RelationshipDocument,
+            "hub.relationship-document-id.v1",
+        ),
         (IdentifierDomain::Operation, "hub.operation-id.v1"),
         (
             IdentifierDomain::GovernanceOperation,

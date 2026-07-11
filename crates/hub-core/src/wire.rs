@@ -547,6 +547,13 @@ closed_u16_registry!(
     }
 );
 closed_u16_registry!(
+    /// V2 account and relationship document descriptor registry.
+    SyncDocumentDescriptorKindV2 {
+        ACCOUNT_V1 = 1,
+        RELATIONSHIP_V1 = 2,
+    }
+);
+closed_u16_registry!(
     /// Encrypted packet semantic registry.
     PacketKindV1 {
         GENERIC = 1,

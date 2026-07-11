@@ -7,6 +7,7 @@ pub mod bounded;
 pub mod codec;
 pub mod control;
 pub mod device_sync;
+pub mod document_v2;
 pub mod domain;
 pub mod domains;
 pub mod frame;
