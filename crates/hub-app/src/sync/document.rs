@@ -245,10 +245,15 @@ impl SignedOpDocument {
         Ok(bytes)
     }
 
+    pub fn validate_operation(&self, operation: &SignedOpV1) -> Result<(), DocumentError> {
+        encode_canonical_body(operation).map_err(|_| DocumentError::InvalidOperation)?;
+        self.validate_operation_descriptor(operation)
+    }
+
     pub fn append(&mut self, operation: &SignedOpV1) -> Result<AppendOutcome, DocumentError> {
         let bytes =
             encode_canonical_body(operation).map_err(|_| DocumentError::InvalidOperation)?;
-        self.validate_operation_descriptor(operation)?;
+        self.validate_operation(operation)?;
         let key = operation_key(operation.unsigned.operation_id);
 
         let (visible_is_empty, exact_present) = {

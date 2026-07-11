@@ -6,6 +6,10 @@ use hub_core::{
 use hub_crypto::LocallyAuthoredSourceOperation;
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 
+use crate::{
+    DocumentDescriptor, DocumentHead, DocumentSnapshot, DocumentStoreError,
+    documents::create_document_in_transaction,
+};
 use crate::{SourceMigrationQuota, Store, StoreError, schema};
 
 const VALUE_VERSION: u16 = 1;
@@ -58,6 +62,33 @@ pub struct SourceCatalogEntry {
 pub struct SourceCatalogPage {
     pub entries: Vec<SourceCatalogEntry>,
     pub next_selector: Option<SourceSelector>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceAppendOutcome {
+    Inserted(SourceHead),
+    AlreadyPresent(SourceHead),
+}
+
+impl SourceAppendOutcome {
+    #[must_use]
+    pub const fn head(self) -> SourceHead {
+        match self {
+            Self::Inserted(head) | Self::AlreadyPresent(head) => head,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceDocumentAppend {
+    pub source: SourceAppendOutcome,
+    pub document: DocumentSnapshot,
+}
+
+struct NewDocument<'value> {
+    descriptor: &'value DocumentDescriptor,
+    heads: &'value [DocumentHead],
+    bytes: &'value [u8],
 }
 
 /// Durable journal containing only operations proven to be authored by this process's device key.
@@ -212,20 +243,102 @@ impl<'store> LocalSourceRepository<'store> {
         local_operation: &LocallyAuthoredSourceOperation,
         expected_head: Option<SourceHead>,
     ) -> Result<SourceHead, SourceStoreError> {
-        self.append_local_operation(local_operation.operation(), expected_head)
+        let (outcome, _) = self.append_local_operation_inner(
+            local_operation.operation(),
+            expected_head,
+            false,
+            None,
+        )?;
+        match outcome {
+            SourceAppendOutcome::Inserted(head) => Ok(head),
+            SourceAppendOutcome::AlreadyPresent(_) => {
+                unreachable!("strict local source append cannot accept an existing slot")
+            }
+        }
     }
 
+    pub fn append_idempotent(
+        &self,
+        local_operation: &LocallyAuthoredSourceOperation,
+        expected_head: Option<SourceHead>,
+    ) -> Result<SourceAppendOutcome, SourceStoreError> {
+        self.append_local_operation_inner(local_operation.operation(), expected_head, true, None)
+            .map(|(outcome, _)| outcome)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn append_with_new_document(
+        &self,
+        local_operation: &LocallyAuthoredSourceOperation,
+        expected_head: Option<SourceHead>,
+        descriptor: &DocumentDescriptor,
+        heads: &[DocumentHead],
+        bytes: &[u8],
+    ) -> Result<SourceDocumentAppend, SourceStoreError> {
+        let body = &local_operation.operation().unsigned.id_body;
+        if body.account_id != descriptor.account_id
+            || body.scope_id != descriptor.id_body.scope_id
+            || body.document_id != descriptor.document_id
+        {
+            return Err(SourceStoreError::DocumentOperationMismatch);
+        }
+        let document = NewDocument {
+            descriptor,
+            heads,
+            bytes,
+        };
+        let (source, document) = self.append_local_operation_inner(
+            local_operation.operation(),
+            expected_head,
+            true,
+            Some(document),
+        )?;
+        Ok(SourceDocumentAppend {
+            source,
+            document: document.expect("new document request returns its snapshot"),
+        })
+    }
+
+    #[cfg(test)]
     fn append_local_operation(
         &self,
         operation: &SignedOpV1,
         expected_head: Option<SourceHead>,
     ) -> Result<SourceHead, SourceStoreError> {
+        let (outcome, _) =
+            self.append_local_operation_inner(operation, expected_head, false, None)?;
+        match outcome {
+            SourceAppendOutcome::Inserted(head) => Ok(head),
+            SourceAppendOutcome::AlreadyPresent(_) => {
+                unreachable!("strict local source append cannot accept an existing slot")
+            }
+        }
+    }
+
+    fn append_local_operation_inner(
+        &self,
+        operation: &SignedOpV1,
+        expected_head: Option<SourceHead>,
+        idempotent: bool,
+        new_document: Option<NewDocument<'_>>,
+    ) -> Result<(SourceAppendOutcome, Option<DocumentSnapshot>), SourceStoreError> {
         operation
             .validate_integrity()
             .map_err(|_| SourceStoreError::InvalidOperation)?;
         let body = &operation.unsigned.id_body;
-        if body.source_seq > MAX_SOURCE_RECORDS {
+        if body.source_seq == 0 || body.source_seq > MAX_SOURCE_RECORDS {
             return Err(SourceStoreError::QuotaExceeded);
+        }
+        let linked_head = match (body.source_seq, body.previous_operation_id) {
+            (1, None) => None,
+            (source_seq, Some(operation_id)) if source_seq > 1 => Some(SourceHead {
+                source_seq: source_seq - 1,
+                operation_id,
+            }),
+            _ => return Err(SourceStoreError::SourceLinkMismatch),
+        };
+        if expected_head != linked_head {
+            return Err(SourceStoreError::SourceLinkMismatch);
         }
         let selector = SourceSelector {
             account_id: body.account_id,
@@ -247,7 +360,7 @@ impl<'store> LocalSourceRepository<'store> {
             .map_err(StoreError::from)?;
         write.set_two_phase_commit(true);
         write.set_quick_repair(true);
-        {
+        let outcome = {
             let mut heads = write
                 .open_table(schema::LOCAL_SOURCE_HEADS)
                 .map_err(StoreError::from)?;
@@ -262,65 +375,84 @@ impl<'store> LocalSourceRepository<'store> {
                 .map_err(StoreError::from)?
                 .map(|value| value.value().to_vec());
             let current = current_bytes.as_deref().map(decode_head).transpose()?;
-            if current != expected_head {
+            let existing = log
+                .get(operation_key.as_slice())
+                .map_err(StoreError::from)?
+                .map(|value| value.value().to_vec());
+            if !idempotent && current != expected_head {
                 return Err(SourceStoreError::HeadConflict {
                     expected: expected_head,
                     actual: current,
                 });
             }
-            let required_seq = match current {
-                Some(head) => head
-                    .source_seq
-                    .checked_add(1)
-                    .ok_or(SourceStoreError::QuotaExceeded)?,
-                None => 1,
-            };
-            let required_previous = current.map(|head| head.operation_id);
-            if body.source_seq != required_seq || body.previous_operation_id != required_previous {
-                return Err(SourceStoreError::SourceLinkMismatch);
-            }
-            if log
-                .get(operation_key.as_slice())
-                .map_err(StoreError::from)?
-                .is_some()
-            {
-                return Err(SourceStoreError::DuplicateOperation);
-            }
-            let account_key = body.account_id.as_bytes();
-            let usage_bytes = usage_table
-                .get(account_key.as_slice())
-                .map_err(StoreError::from)?
-                .map(|value| value.value().to_vec());
-            let usage = match usage_bytes.as_deref().map(decode_usage).transpose()? {
-                Some(usage) => usage,
-                None if account_has_source_rows(&heads, &log, body.account_id)? => {
+            if let Some(existing) = existing {
+                if !idempotent || decode_value(&existing)? != *operation {
+                    return Err(SourceStoreError::DuplicateOperation);
+                }
+                if current.is_none_or(|head| {
+                    head.source_seq < body.source_seq
+                        || (head.source_seq == body.source_seq
+                            && head.operation_id != operation.unsigned.operation_id)
+                }) {
                     return Err(SourceStoreError::Corrupt(
-                        "source usage row is missing for non-empty account",
+                        "existing source slot is not covered by its head",
                     ));
                 }
-                None => SourceUsageSnapshot::default(),
-            };
-            let next_usage = usage.checked_append(current.is_none(), encoded_value.len())?;
-            let next = SourceHead {
-                source_seq: body.source_seq,
-                operation_id: operation.unsigned.operation_id,
-            };
-            let encoded_head = encode_head(next);
-            log.insert(operation_key.as_slice(), encoded_value.as_slice())
-                .map_err(StoreError::from)?;
-            heads
-                .insert(selector_key.as_slice(), encoded_head.as_slice())
-                .map_err(StoreError::from)?;
-            let encoded_usage = encode_usage(next_usage);
-            usage_table
-                .insert(account_key.as_slice(), encoded_usage.as_slice())
-                .map_err(StoreError::from)?;
-        }
+                SourceAppendOutcome::AlreadyPresent(SourceHead {
+                    source_seq: body.source_seq,
+                    operation_id: operation.unsigned.operation_id,
+                })
+            } else {
+                if current != expected_head {
+                    return Err(SourceStoreError::HeadConflict {
+                        expected: expected_head,
+                        actual: current,
+                    });
+                }
+                let account_key = body.account_id.as_bytes();
+                let usage_bytes = usage_table
+                    .get(account_key.as_slice())
+                    .map_err(StoreError::from)?
+                    .map(|value| value.value().to_vec());
+                let usage = match usage_bytes.as_deref().map(decode_usage).transpose()? {
+                    Some(usage) => usage,
+                    None if account_has_source_rows(&heads, &log, body.account_id)? => {
+                        return Err(SourceStoreError::Corrupt(
+                            "source usage row is missing for non-empty account",
+                        ));
+                    }
+                    None => SourceUsageSnapshot::default(),
+                };
+                let next_usage = usage.checked_append(current.is_none(), encoded_value.len())?;
+                let next = SourceHead {
+                    source_seq: body.source_seq,
+                    operation_id: operation.unsigned.operation_id,
+                };
+                let encoded_head = encode_head(next);
+                log.insert(operation_key.as_slice(), encoded_value.as_slice())
+                    .map_err(StoreError::from)?;
+                heads
+                    .insert(selector_key.as_slice(), encoded_head.as_slice())
+                    .map_err(StoreError::from)?;
+                let encoded_usage = encode_usage(next_usage);
+                usage_table
+                    .insert(account_key.as_slice(), encoded_usage.as_slice())
+                    .map_err(StoreError::from)?;
+                SourceAppendOutcome::Inserted(next)
+            }
+        };
+        let document = new_document
+            .map(|document| {
+                create_document_in_transaction(
+                    &write,
+                    document.descriptor,
+                    document.heads,
+                    document.bytes,
+                )
+            })
+            .transpose()?;
         write.commit().map_err(StoreError::from)?;
-        Ok(SourceHead {
-            source_seq: body.source_seq,
-            operation_id: operation.unsigned.operation_id,
-        })
+        Ok((outcome, document))
     }
 
     pub fn load_chain(
@@ -1022,6 +1154,10 @@ pub enum SourceStoreError {
     SourceLinkMismatch,
     #[error("source operation already exists")]
     DuplicateOperation,
+    #[error("source operation does not match the new document descriptor")]
+    DocumentOperationMismatch,
+    #[error(transparent)]
+    Document(#[from] DocumentStoreError),
     #[error("source chain exceeds its local record quota")]
     QuotaExceeded,
     #[error("account source selector quota exceeded")]

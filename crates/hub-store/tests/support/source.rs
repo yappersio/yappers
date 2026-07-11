@@ -47,6 +47,10 @@ impl LocalSourceAuthor {
         }
     }
 
+    pub(crate) fn account_id(&self) -> AccountId {
+        self.account_id
+    }
+
     pub(crate) fn operation(
         &self,
         source_seq: u64,

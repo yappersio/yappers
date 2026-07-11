@@ -46,8 +46,9 @@ pub use outbox::{
 };
 pub use source_log::{
     LocalSourceRepository, MAX_SOURCE_BYTES_PER_ACCOUNT, MAX_SOURCE_OPERATIONS_PER_ACCOUNT,
-    MAX_SOURCE_PAGE_BYTES, MAX_SOURCE_SELECTORS_PER_ACCOUNT, SourceCatalogEntry, SourceCatalogPage,
-    SourceHead, SourcePage, SourceSelector, SourceStoreError, SourceUsageSnapshot,
+    MAX_SOURCE_PAGE_BYTES, MAX_SOURCE_SELECTORS_PER_ACCOUNT, SourceAppendOutcome,
+    SourceCatalogEntry, SourceCatalogPage, SourceDocumentAppend, SourceHead, SourcePage,
+    SourceSelector, SourceStoreError, SourceUsageSnapshot,
 };
 pub use vault::{VaultAccessError, VaultKey, VaultRepository, VaultSnapshot};
 

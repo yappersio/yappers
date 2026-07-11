@@ -508,6 +508,48 @@ impl<'store> DocumentRepository<'store> {
     }
 }
 
+pub(crate) fn create_document_in_transaction(
+    write: &redb::WriteTransaction,
+    descriptor: &DocumentDescriptor,
+    heads: &[DocumentHead],
+    bytes: &[u8],
+) -> Result<DocumentSnapshot, DocumentStoreError> {
+    validate_descriptor(descriptor)?;
+    validate_heads(heads)?;
+    validate_bytes(
+        bytes,
+        MAX_DOCUMENT_BYTES,
+        DocumentStoreError::DocumentTooLarge,
+    )?;
+    let key = document_key(descriptor.account_id, descriptor.document_id);
+    let mut documents = write
+        .open_table(schema::DOCUMENTS_V2)
+        .map_err(StoreError::from)?;
+    let current = documents
+        .get(key.as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| value.value().to_vec());
+    if let Some(current) = current {
+        let actual = decode_document(descriptor.account_id, descriptor.document_id, &current)?;
+        return Err(DocumentStoreError::DocumentConflict {
+            expected: None,
+            actual: Some(actual.revision),
+        });
+    }
+    enforce_create_quotas(&documents, descriptor.account_id)?;
+    let revision = 1;
+    let encoded = encode_document(descriptor, revision, heads, bytes)?;
+    documents
+        .insert(key.as_slice(), encoded.as_slice())
+        .map_err(StoreError::from)?;
+    Ok(DocumentSnapshot {
+        descriptor: descriptor.clone(),
+        revision,
+        heads: heads.to_vec(),
+        bytes: bytes.to_vec(),
+    })
+}
+
 pub(crate) fn audit_documents(database: &redb::Database) -> Result<(), StoreError> {
     let read = database.begin_read()?;
     let documents = read.open_table(schema::DOCUMENTS_V2)?;

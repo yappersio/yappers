@@ -1,0 +1,167 @@
+use hub_crypto::LocallyAuthoredSourceOperation;
+use hub_store::{SourceHead, SourceSelector, SourceStoreError, Store};
+
+use super::{
+    AccountDocumentDescriptor, AppendOutcome, DocumentActor, DocumentError, DocumentLimits,
+    DocumentRegistry, DocumentRegistryError,
+    registry::{canonical_heads, to_store_descriptor},
+};
+
+pub const MAX_RECOVERY_BATCH_RECORDS: usize = 64;
+
+pub struct LocalDocumentPublisher<'store> {
+    store: &'store Store,
+}
+
+impl<'store> LocalDocumentPublisher<'store> {
+    #[must_use]
+    pub const fn new(store: &'store Store) -> Self {
+        Self { store }
+    }
+
+    pub fn publish(
+        &self,
+        local_operation: &LocallyAuthoredSourceOperation,
+        expected_source_head: Option<SourceHead>,
+        descriptor: AccountDocumentDescriptor,
+        actor: DocumentActor,
+        limits: DocumentLimits,
+    ) -> Result<LocalPublishOutcome, PublicationError> {
+        let registry = DocumentRegistry::new(self.store);
+        let mut persisted = registry.load_or_create(descriptor, actor, limits)?;
+        persisted
+            .document()
+            .validate_operation(local_operation.operation())?;
+        let document_append = persisted
+            .document_mut()
+            .append(local_operation.operation())?;
+
+        if persisted.revision().is_none() {
+            let descriptor = to_store_descriptor(persisted.document().descriptor())?;
+            let heads = canonical_heads(persisted.document_mut().heads());
+            let bytes = persisted.document_mut().save()?;
+            let commit = self.store.local_sources().append_with_new_document(
+                local_operation,
+                expected_source_head,
+                &descriptor,
+                &heads,
+                &bytes,
+            )?;
+            persisted.set_revision(commit.document.revision);
+            return Ok(LocalPublishOutcome {
+                source_head: commit.source.head(),
+                document_revision: commit.document.revision,
+                document_append,
+            });
+        }
+
+        let source = self
+            .store
+            .local_sources()
+            .append_idempotent(local_operation, expected_source_head)?;
+        let document_revision = match document_append {
+            AppendOutcome::Inserted => registry.persist_and_clear_peer_states(&mut persisted)?,
+            AppendOutcome::AlreadyPresent => persisted
+                .revision()
+                .ok_or(PublicationError::MissingPersistedDocument)?,
+        };
+        Ok(LocalPublishOutcome {
+            source_head: source.head(),
+            document_revision,
+            document_append,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn recover_document_batch(
+        &self,
+        selector: SourceSelector,
+        from_source_seq: u64,
+        max_records: usize,
+        descriptor: AccountDocumentDescriptor,
+        actor: DocumentActor,
+        limits: DocumentLimits,
+    ) -> Result<RecoveryReport, PublicationError> {
+        if selector.account_id != descriptor.account_id {
+            return Err(PublicationError::SelectorAccountMismatch);
+        }
+        if from_source_seq == 0 || max_records == 0 || max_records > MAX_RECOVERY_BATCH_RECORDS {
+            return Err(PublicationError::InvalidRecoveryBatch);
+        }
+        let registry = DocumentRegistry::new(self.store);
+        let mut persisted = registry.load_or_create(descriptor, actor, limits)?;
+        let document_id = persisted.document().descriptor().document_id;
+        let page = self
+            .store
+            .local_sources()
+            .load_page(selector, from_source_seq, max_records)?;
+        let scanned_operations = page.operations.len() as u64;
+        let mut matching_operations = 0_u64;
+        let mut inserted_operations = 0_u64;
+        let mut already_present_operations = 0_u64;
+        for operation in page.operations {
+            if operation.unsigned.id_body.document_id != document_id {
+                continue;
+            }
+            matching_operations += 1;
+            match persisted.document_mut().append(&operation)? {
+                AppendOutcome::Inserted => inserted_operations += 1,
+                AppendOutcome::AlreadyPresent => already_present_operations += 1,
+            }
+        }
+        let next_source_seq = page.next_source_seq.unwrap_or_else(|| {
+            from_source_seq
+                .checked_add(scanned_operations)
+                .expect("bounded source page cannot overflow sequence")
+        });
+        let mut document_revision = persisted.revision();
+        if inserted_operations > 0 {
+            document_revision = Some(registry.persist_and_clear_peer_states(&mut persisted)?);
+        }
+        Ok(RecoveryReport {
+            from_source_seq,
+            next_source_seq,
+            observed_source_head: page.chain_head,
+            scanned_operations,
+            matching_operations,
+            inserted_operations,
+            already_present_operations,
+            document_revision,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalPublishOutcome {
+    pub source_head: SourceHead,
+    pub document_revision: u64,
+    pub document_append: AppendOutcome,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecoveryReport {
+    pub from_source_seq: u64,
+    pub next_source_seq: u64,
+    pub observed_source_head: Option<SourceHead>,
+    pub scanned_operations: u64,
+    pub matching_operations: u64,
+    pub inserted_operations: u64,
+    pub already_present_operations: u64,
+    pub document_revision: Option<u64>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PublicationError {
+    #[error("source selector account does not match document account")]
+    SelectorAccountMismatch,
+    #[error("source journal recovery batch is outside its bounded limits")]
+    InvalidRecoveryBatch,
+    #[error("an already-published operation has no persisted document revision")]
+    MissingPersistedDocument,
+    #[error(transparent)]
+    Document(#[from] DocumentError),
+    #[error(transparent)]
+    Registry(#[from] DocumentRegistryError),
+    #[error(transparent)]
+    Source(#[from] SourceStoreError),
+}

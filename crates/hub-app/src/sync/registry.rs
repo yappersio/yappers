@@ -82,9 +82,13 @@ impl PersistedSignedOpDocument {
     pub const fn document_mut(&mut self) -> &mut SignedOpDocument {
         &mut self.document
     }
+
+    pub(super) fn set_revision(&mut self, revision: u64) {
+        self.revision = Some(revision);
+    }
 }
 
-fn to_store_descriptor(
+pub(super) fn to_store_descriptor(
     descriptor: &AccountDocumentDescriptor,
 ) -> Result<DocumentDescriptor, DocumentRegistryError> {
     descriptor.validate()?;
@@ -95,7 +99,7 @@ fn to_store_descriptor(
     Ok(stored)
 }
 
-fn canonical_heads(heads: Vec<ChangeHash>) -> Vec<DocumentHead> {
+pub(super) fn canonical_heads(heads: Vec<ChangeHash>) -> Vec<DocumentHead> {
     let mut heads = heads.into_iter().map(|head| head.0).collect::<Vec<_>>();
     heads.sort_unstable();
     heads
