@@ -1,11 +1,23 @@
 //! Pure deterministic validation and trusted-view reduction.
 
+pub mod activity;
+pub mod contacts;
 pub mod domain;
 pub mod error;
 pub mod governance;
 pub mod manifest_catalog;
+pub mod profile;
 pub mod source;
 
+pub use activity::{
+    ActivityProjection, ActivityRejectionReason, MAX_ACTIVITY_PER_DEVICE, MAX_ACTIVITY_VIEWS,
+    RejectedActivityOperation, project_activity,
+};
+pub use contacts::{
+    AcceptedContactEvidence, BufferedContactEvidence, ContactBufferReason, ContactEvidenceKind,
+    ContactProjection, ContactProjectionError, ContactRejectionReason, MAX_CONTACT_OPERATIONS,
+    MAX_CONTACT_VIEWS, RejectedContactEvidence, project_contacts,
+};
 pub use domain::{
     BufferedDomainOperation, DecodedDomainBody, DecodedDomainOperation, DocumentCatalog,
     DocumentCatalogError, DomainDecodeResult, DomainOperationBufferReason,
@@ -23,6 +35,10 @@ pub use governance::{
 pub use manifest_catalog::{
     MAX_MANIFEST_GOVERNANCE_BYTES, MAX_MANIFEST_GOVERNANCE_OPERATIONS, MAX_TRUSTED_MANIFESTS,
     ManifestCatalog, ManifestCatalogError,
+};
+pub use profile::{
+    AcceptedProfileOperation, BufferedProfileOperation, ProfileBufferReason, ProfileReduction,
+    ProfileRejectionReason, RejectedProfileOperation, reduce_profile,
 };
 pub use source::{
     AcceptedSourceOperation, BufferedSourceOperation, MAX_SOURCE_OPERATIONS,

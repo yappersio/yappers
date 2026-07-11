@@ -1,0 +1,450 @@
+mod domain {
+    use hub_core::{
+        domain::{AccountOperationPayloadV1, ProfileSetV1},
+        governance::SignedOpV1,
+    };
+
+    #[allow(dead_code)]
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum DecodedDomainBody {
+        ProfileSet(ProfileSetV1),
+        Other,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct DecodedDomainOperation {
+        operation: SignedOpV1,
+        payload: AccountOperationPayloadV1,
+        body: DecodedDomainBody,
+    }
+
+    impl DecodedDomainOperation {
+        pub fn new(
+            operation: SignedOpV1,
+            payload: AccountOperationPayloadV1,
+            body: DecodedDomainBody,
+        ) -> Self {
+            Self {
+                operation,
+                payload,
+                body,
+            }
+        }
+
+        pub fn operation(&self) -> &SignedOpV1 {
+            &self.operation
+        }
+
+        pub fn payload(&self) -> &AccountOperationPayloadV1 {
+            &self.payload
+        }
+
+        pub fn body(&self) -> &DecodedDomainBody {
+            &self.body
+        }
+    }
+}
+
+#[path = "../src/profile.rs"]
+mod profile;
+
+use domain::{DecodedDomainBody, DecodedDomainOperation};
+use hub_core::{
+    bounded::BoundedString,
+    domain::{
+        AccountOperationBodyV1, AccountOperationPayloadV1, OperationCausalParentsV1, ProfileSetV1,
+    },
+    governance::{DomainOperationPayloadV1, OperationIdBodyV1, SignedOpUnsignedV1, SignedOpV1},
+    ids::{AccountId, DeviceId, DocumentId, ManifestId, OperationId, ScopeId},
+    wire::{AccountOperationKindV1, DeviceOperationKindV1, Ed25519SignatureV1, WireVersionV1},
+};
+use profile::{ProfileBufferReason, ProfileReduction, ProfileRejectionReason, reduce_profile};
+
+#[test]
+fn genesis_profile_is_presented() {
+    let genesis = operation(1, account(), 1, None, &[], 1, &[], "alice");
+    let result = reduce_profile(account(), &[genesis]).unwrap();
+
+    assert_eq!(accepted_ids(&result), vec![id(1)]);
+    assert!(result.buffered.is_empty());
+    assert!(result.rejected.is_empty());
+    assert_eq!(result.profile.unwrap().display_name.as_str(), "alice");
+}
+
+#[test]
+fn linear_update_supersedes_ancestor() {
+    let genesis = operation(1, account(), 1, None, &[], 1, &[], "alice");
+    let update = operation(2, account(), 2, Some(id(1)), &[1], 2, &[1], "alice 2");
+    let result = reduce_profile(account(), &[update, genesis]).unwrap();
+
+    assert_eq!(accepted_ids(&result), vec![id(1), id(2)]);
+    assert_eq!(result.profile.unwrap().operation_id, id(2));
+}
+
+#[test]
+fn missing_parent_buffers() {
+    let update = operation(2, account(), 2, Some(id(99)), &[99], 2, &[99], "waiting");
+    let result = reduce_profile(account(), &[update]).unwrap();
+
+    assert!(result.accepted.is_empty());
+    assert_eq!(
+        result.buffered[0].reason,
+        ProfileBufferReason::MissingEvidence(vec![id(99)])
+    );
+    assert!(result.profile.is_none());
+}
+
+#[test]
+fn unknown_relationship_reference_buffers_later_profile() {
+    let genesis = operation(1, account(), 1, None, &[], 1, &[], "genesis");
+    let relationship = other_operation(2, account(), 2, Some(id(1)), &[99]);
+    let update = operation(3, account(), 3, Some(id(2)), &[1], 2, &[1], "updated");
+    let result = reduce_profile(account(), &[update, relationship, genesis]).unwrap();
+
+    assert_eq!(accepted_ids(&result), vec![id(1)]);
+    assert_eq!(
+        result.buffered[0].reason,
+        ProfileBufferReason::MissingEvidence(vec![id(99)])
+    );
+    assert!(result.rejected.is_empty());
+    assert_eq!(result.profile.unwrap().operation_id, id(1));
+}
+
+#[test]
+fn present_foreign_relationship_reference_is_profile_neutral() {
+    let genesis = operation(1, account(), 1, None, &[], 1, &[], "genesis");
+    let relationship = other_operation(2, account(), 2, Some(id(1)), &[99]);
+    let foreign = other_operation(99, AccountId::from_bytes([8; 32]), 1, None, &[]);
+    let update = operation(3, account(), 3, Some(id(2)), &[1], 2, &[1], "updated");
+    let result = reduce_profile(account(), &[foreign, update, relationship, genesis]).unwrap();
+
+    assert_eq!(accepted_ids(&result), vec![id(1), id(3)]);
+    assert!(result.buffered.is_empty());
+    assert!(result.rejected.is_empty());
+    assert_eq!(result.profile.unwrap().operation_id, id(3));
+}
+
+#[test]
+fn later_local_profile_evidence_resolves_without_speculative_accept() {
+    let genesis = operation(1, account(), 1, None, &[], 1, &[], "genesis");
+    let relationship = other_operation(2, account(), 2, Some(id(1)), &[99]);
+    let stale_update = operation(3, account(), 3, Some(id(2)), &[1], 2, &[1], "stale");
+
+    let incomplete = reduce_profile(
+        account(),
+        &[stale_update.clone(), relationship.clone(), genesis.clone()],
+    )
+    .unwrap();
+    assert_eq!(accepted_ids(&incomplete), vec![id(1)]);
+    assert_eq!(
+        incomplete.buffered[0].reason,
+        ProfileBufferReason::MissingEvidence(vec![id(99)])
+    );
+
+    let arrived = operation(99, account(), 1, None, &[1], 2, &[1], "concurrent");
+    let full = [genesis, relationship, stale_update, arrived];
+    let baseline = reduce_profile(account(), &full).unwrap();
+    assert_eq!(accepted_ids(&baseline), vec![id(1), id(99)]);
+    assert!(baseline.buffered.is_empty());
+    assert_eq!(
+        baseline.rejected[0].reason,
+        ProfileRejectionReason::IncompleteFrontier {
+            expected: vec![id(99)],
+            actual: vec![id(1)],
+        }
+    );
+    for order in permutations4() {
+        let input = order.map(|index| full[index].clone());
+        assert_eq!(reduce_profile(account(), &input).unwrap(), baseline);
+    }
+}
+
+#[test]
+fn incomplete_concurrent_frontier_rejects_merge() {
+    let genesis = operation(1, account(), 1, None, &[], 1, &[], "genesis");
+    let left = operation(2, account(), 1, None, &[1], 2, &[1], "left");
+    let right = operation(3, account(), 1, None, &[1], 2, &[1], "right");
+    let merge = operation(4, account(), 1, None, &[2, 3], 3, &[2], "merge");
+    let result = reduce_profile(account(), &[merge, right, genesis, left]).unwrap();
+
+    assert_eq!(
+        result.rejected[0].reason,
+        ProfileRejectionReason::IncompleteFrontier {
+            expected: vec![id(2), id(3)],
+            actual: vec![id(2)],
+        }
+    );
+}
+
+#[test]
+fn invalid_revision_rejects_update() {
+    let genesis = operation(1, account(), 1, None, &[], 1, &[], "genesis");
+    let update = operation(2, account(), 1, None, &[1], 7, &[1], "wrong");
+    let result = reduce_profile(account(), &[update, genesis]).unwrap();
+
+    assert_eq!(
+        result.rejected[0].reason,
+        ProfileRejectionReason::InvalidRevision {
+            expected: 2,
+            actual: 7,
+        }
+    );
+    assert_eq!(result.profile.unwrap().operation_id, id(1));
+}
+
+#[test]
+fn concurrent_profiles_use_greatest_revision_then_operation_id() {
+    let genesis = operation(1, account(), 1, None, &[], 1, &[], "genesis");
+    let lower_id = operation(2, account(), 1, None, &[1], 2, &[1], "lower");
+    let higher_id = operation(3, account(), 1, None, &[1], 2, &[1], "higher");
+    let result = reduce_profile(account(), &[higher_id, genesis, lower_id]).unwrap();
+
+    assert_eq!(result.accepted.len(), 3);
+    assert_eq!(result.profile.unwrap().operation_id, id(3));
+}
+
+#[test]
+fn arrival_permutations_converge() {
+    let operations = [
+        operation(1, account(), 1, None, &[], 1, &[], "genesis"),
+        operation(2, account(), 1, None, &[1], 2, &[1], "left"),
+        operation(3, account(), 1, None, &[1], 2, &[1], "right"),
+    ];
+    let baseline = reduce_profile(account(), &operations).unwrap();
+    for order in permutations3() {
+        let input = order.map(|index| operations[index].clone());
+        assert_eq!(reduce_profile(account(), &input).unwrap(), baseline);
+    }
+}
+
+#[test]
+fn redundant_causal_ancestor_does_not_expand_frontier() {
+    let genesis = operation(1, account(), 1, None, &[], 1, &[], "genesis");
+    let second = operation(2, account(), 1, None, &[1], 2, &[1], "second");
+    let third = operation(3, account(), 1, None, &[1, 2], 3, &[2], "third");
+    let result = reduce_profile(account(), &[third, genesis, second]).unwrap();
+
+    assert!(result.rejected.is_empty());
+    assert_eq!(result.profile.unwrap().operation_id, id(3));
+}
+
+#[test]
+fn deep_source_chain_is_stack_safe() {
+    const DEPTH: u32 = 20_000;
+    let mut operations = Vec::with_capacity(DEPTH as usize);
+    operations.push(operation(1, account(), 1, None, &[], 1, &[], "profile"));
+    for revision in 2..=DEPTH {
+        operations.push(operation(
+            revision,
+            account(),
+            u64::from(revision),
+            Some(id(revision - 1)),
+            &[revision - 1],
+            u64::from(revision),
+            &[revision - 1],
+            "profile",
+        ));
+    }
+
+    let result = reduce_profile(account(), &operations).unwrap();
+    assert_eq!(result.accepted.len(), DEPTH as usize);
+    assert_eq!(result.profile.unwrap().operation_id, id(DEPTH));
+}
+
+#[test]
+fn thirty_three_profile_frontier_uses_overflow_sentinel() {
+    let mut operations = vec![operation(1, account(), 1, None, &[], 1, &[], "root")];
+    for operation_id in 2..=34 {
+        operations.push(operation(
+            operation_id,
+            account(),
+            1,
+            None,
+            &[1],
+            2,
+            &[1],
+            "branch",
+        ));
+    }
+    let causal_parents: Vec<_> = (2..=33).collect();
+    let profile_parents: Vec<_> = (2..=33).collect();
+    operations.push(operation(
+        35,
+        account(),
+        2,
+        Some(id(34)),
+        &causal_parents,
+        3,
+        &profile_parents,
+        "too-wide",
+    ));
+
+    let result = reduce_profile(account(), &operations).unwrap();
+    assert_eq!(
+        result.rejected[0].reason,
+        ProfileRejectionReason::ProfileFrontierLimitExceeded { limit: 32 }
+    );
+}
+
+#[test]
+fn wrong_owner_rejects_with_typed_reason() {
+    let foreign = operation(
+        1,
+        AccountId::from_bytes([8; 32]),
+        1,
+        None,
+        &[],
+        1,
+        &[],
+        "other",
+    );
+    let result = reduce_profile(account(), &[foreign]).unwrap();
+
+    assert_eq!(
+        result.rejected[0].reason,
+        ProfileRejectionReason::WrongAccount
+    );
+}
+
+fn account() -> AccountId {
+    AccountId::from_bytes([1; 32])
+}
+
+fn id(value: u32) -> OperationId {
+    let mut bytes = [0; 32];
+    bytes[..4].copy_from_slice(&value.to_be_bytes());
+    OperationId::from_bytes(bytes)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn operation(
+    operation_id: u32,
+    owner: AccountId,
+    source_seq: u64,
+    previous: Option<OperationId>,
+    causal_parents: &[u32],
+    revision: u64,
+    profile_parents: &[u32],
+    display_name: &str,
+) -> DecodedDomainOperation {
+    let causal_parents = ids(causal_parents);
+    let profile = ProfileSetV1 {
+        version: WireVersionV1::new(),
+        revision,
+        profile_parents: OperationCausalParentsV1::new(ids(profile_parents)).unwrap(),
+        display_name: BoundedString::new(display_name.to_owned()).unwrap(),
+        about: None,
+        status: None,
+        small_avatar: None,
+    };
+    let payload = AccountOperationPayloadV1 {
+        version: WireVersionV1::new(),
+        operation_kind: AccountOperationKindV1::PROFILE_SET,
+        causal_parents: OperationCausalParentsV1::new(causal_parents).unwrap(),
+        operation_body: AccountOperationBodyV1::new(Vec::new()).unwrap(),
+    };
+    decoded_operation(
+        operation_id,
+        owner,
+        source_seq,
+        previous,
+        payload,
+        DecodedDomainBody::ProfileSet(profile),
+    )
+}
+
+fn other_operation(
+    operation_id: u32,
+    owner: AccountId,
+    source_seq: u64,
+    previous: Option<OperationId>,
+    causal_parents: &[u32],
+) -> DecodedDomainOperation {
+    let payload = AccountOperationPayloadV1 {
+        version: WireVersionV1::new(),
+        operation_kind: AccountOperationKindV1::CONTACT_REQUESTED,
+        causal_parents: OperationCausalParentsV1::new(ids(causal_parents)).unwrap(),
+        operation_body: AccountOperationBodyV1::new(Vec::new()).unwrap(),
+    };
+    decoded_operation(
+        operation_id,
+        owner,
+        source_seq,
+        previous,
+        payload,
+        DecodedDomainBody::Other,
+    )
+}
+
+fn decoded_operation(
+    operation_id: u32,
+    owner: AccountId,
+    source_seq: u64,
+    previous: Option<OperationId>,
+    payload: AccountOperationPayloadV1,
+    body: DecodedDomainBody,
+) -> DecodedDomainOperation {
+    DecodedDomainOperation::new(
+        SignedOpV1 {
+            version: WireVersionV1::new(),
+            unsigned: SignedOpUnsignedV1 {
+                version: WireVersionV1::new(),
+                operation_id: id(operation_id),
+                id_body: OperationIdBodyV1 {
+                    version: WireVersionV1::new(),
+                    account_id: owner,
+                    scope_id: ScopeId::from_bytes([2; 32]),
+                    document_id: DocumentId::from_bytes([3; 32]),
+                    author_device_id: DeviceId::from_bytes([6; 32]),
+                    author_device_generation: 1,
+                    author_manifest_id: ManifestId::from_bytes([4; 32]),
+                    source_seq,
+                    previous_operation_id: previous,
+                    created_at_ms: u64::from(operation_id) * 1_000,
+                    carrier_kind: DeviceOperationKindV1::DOMAIN_OPERATION,
+                    schema_version: 1,
+                    payload: DomainOperationPayloadV1::new(Vec::new()).unwrap(),
+                },
+            },
+            device_signature: Ed25519SignatureV1::from_bytes([5; 64]),
+        },
+        payload,
+        body,
+    )
+}
+
+fn ids(values: &[u32]) -> Vec<OperationId> {
+    values.iter().copied().map(id).collect()
+}
+
+fn accepted_ids(result: &ProfileReduction) -> Vec<OperationId> {
+    result
+        .accepted
+        .iter()
+        .map(|evidence| evidence.operation_id)
+        .collect()
+}
+
+fn permutations3() -> [[usize; 3]; 6] {
+    [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ]
+}
+
+fn permutations4() -> [[usize; 4]; 8] {
+    [
+        [0, 1, 2, 3],
+        [0, 2, 3, 1],
+        [1, 3, 0, 2],
+        [1, 2, 3, 0],
+        [2, 0, 3, 1],
+        [2, 3, 1, 0],
+        [3, 0, 1, 2],
+        [3, 2, 1, 0],
+    ]
+}

@@ -93,9 +93,26 @@ pub enum DecodedDomainBody {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DecodedDomainOperation {
-    pub operation: hub_core::governance::SignedOpV1,
-    pub payload: AccountOperationPayloadV1,
-    pub body: DecodedDomainBody,
+    operation: hub_core::governance::SignedOpV1,
+    payload: AccountOperationPayloadV1,
+    body: DecodedDomainBody,
+}
+
+impl DecodedDomainOperation {
+    #[must_use]
+    pub fn operation(&self) -> &hub_core::governance::SignedOpV1 {
+        &self.operation
+    }
+
+    #[must_use]
+    pub fn payload(&self) -> &AccountOperationPayloadV1 {
+        &self.payload
+    }
+
+    #[must_use]
+    pub fn body(&self) -> &DecodedDomainBody {
+        &self.body
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -388,7 +405,7 @@ mod tests {
         );
         assert_eq!(result.decoded.len(), 1);
         assert!(matches!(
-            result.decoded[0].body,
+            result.decoded[0].body(),
             DecodedDomainBody::ProfileSet(_)
         ));
     }

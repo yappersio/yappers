@@ -1,0 +1,666 @@
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+
+use hub_core::{
+    ids::{AccountId, OperationId},
+    view::ProfileViewV1,
+};
+
+use crate::domain::{DecodedDomainBody, DecodedDomainOperation};
+
+pub const MAX_PROFILE_INPUT_OPERATIONS: usize = 1_000_000;
+pub const MAX_PROFILE_GRAPH_EDGES: usize = 10_000_000;
+pub const MAX_PROFILE_TRAVERSAL_STEPS: usize = 10_000_000;
+const MAX_PROFILE_FRONTIER: usize = 32;
+const MAX_TRACKED_MISSING_EVIDENCE: usize = 33;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AcceptedProfileOperation {
+    pub operation_id: OperationId,
+    pub revision: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BufferedProfileOperation {
+    pub operation_id: OperationId,
+    pub reason: ProfileBufferReason,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RejectedProfileOperation {
+    pub operation_id: OperationId,
+    pub reason: ProfileRejectionReason,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileReduction {
+    pub account_id: AccountId,
+    pub profile: Option<ProfileViewV1>,
+    pub accepted: Vec<AcceptedProfileOperation>,
+    pub buffered: Vec<BufferedProfileOperation>,
+    pub rejected: Vec<RejectedProfileOperation>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProfileBufferReason {
+    MissingEvidence(Vec<OperationId>),
+    MissingEvidenceLimitExceeded { limit: usize },
+    ProfileParentBuffered { parent: OperationId },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProfileRejectionReason {
+    WrongAccount,
+    ConflictingOperationId,
+    InvalidCausalOwner {
+        operation_id: OperationId,
+    },
+    CausalCycle,
+    ProfileParentNotOuterCausal {
+        parent: OperationId,
+    },
+    InvalidProfileParent {
+        parent: OperationId,
+    },
+    InvalidGenesis,
+    ProfileFrontierLimitExceeded {
+        limit: usize,
+    },
+    IncompleteFrontier {
+        expected: Vec<OperationId>,
+        actual: Vec<OperationId>,
+    },
+    InvalidRevision {
+        expected: u64,
+        actual: u64,
+    },
+    RevisionOverflow,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ProfileReduceError {
+    #[error("profile input exceeds limit: {actual} > {limit}")]
+    InputTooLarge { actual: usize, limit: usize },
+    #[error("profile graph edge work exceeds deterministic limit: {limit}")]
+    GraphWorkExceeded { limit: usize },
+    #[error("profile ancestry work exceeds deterministic limit: {limit}")]
+    TraversalWorkExceeded { limit: usize },
+}
+
+#[derive(Clone)]
+enum IndexedOperation<'a> {
+    Unique(&'a DecodedDomainOperation),
+    Conflicting,
+}
+
+struct Node {
+    parents: Vec<OperationId>,
+    direct_issue: Option<CausalIssue>,
+}
+
+#[derive(Clone, Debug)]
+enum CausalIssue {
+    Missing(MissingEvidence),
+    InvalidOwner(OperationId),
+    Conflict,
+}
+
+#[derive(Clone, Debug)]
+enum MissingEvidence {
+    Ids(Vec<OperationId>),
+    Overflow,
+}
+
+#[derive(Clone, Debug)]
+enum ProfileFrontier {
+    Ids(Vec<OperationId>),
+    Overflow,
+}
+
+struct NodeResult {
+    issue: Option<CausalIssue>,
+    frontier: ProfileFrontier,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProfileStatus {
+    Accepted,
+    Buffered,
+    Rejected,
+}
+
+#[must_use = "profile reduction quota failures must be handled"]
+pub fn reduce_profile(
+    account_id: AccountId,
+    operations: &[DecodedDomainOperation],
+) -> Result<ProfileReduction, ProfileReduceError> {
+    if operations.len() > MAX_PROFILE_INPUT_OPERATIONS {
+        return Err(ProfileReduceError::InputTooLarge {
+            actual: operations.len(),
+            limit: MAX_PROFILE_INPUT_OPERATIONS,
+        });
+    }
+
+    let (indexed, profile_ids) = index_operations(operations);
+    let (nodes, children, mut indegrees) = build_graph(account_id, &indexed)?;
+    let mut ready: BTreeSet<_> = indegrees
+        .iter()
+        .filter_map(|(operation_id, indegree)| (*indegree == 0).then_some(*operation_id))
+        .collect();
+    let mut node_results = BTreeMap::new();
+    let mut profile_statuses = BTreeMap::new();
+    let mut accepted = Vec::new();
+    let mut buffered = Vec::new();
+    let mut rejected = Vec::new();
+    let mut traversal_steps = 0;
+
+    while let Some(operation_id) = ready.pop_first() {
+        let operation = match indexed[&operation_id] {
+            IndexedOperation::Unique(operation) => operation,
+            IndexedOperation::Conflicting => unreachable!("conflicts are not graph nodes"),
+        };
+        let node = &nodes[&operation_id];
+        let issue = combined_issue(node, &node_results);
+        let inherited = if issue.is_none() {
+            merge_parent_frontiers(&node.parents, &node_results, &indexed, &mut traversal_steps)?
+        } else {
+            ProfileFrontier::Ids(Vec::new())
+        };
+
+        let frontier = if let DecodedDomainBody::ProfileSet(profile) = operation.body() {
+            let outcome = if operation.operation().unsigned.id_body.account_id != account_id {
+                Err(ProfileFailure::Rejected(
+                    ProfileRejectionReason::WrongAccount,
+                ))
+            } else if let Some(issue) = &issue {
+                Err(failure_from_issue(issue))
+            } else {
+                validate_profile(operation, profile, &inherited, &profile_statuses, &indexed)
+            };
+            match outcome {
+                Ok(()) => {
+                    profile_statuses.insert(operation_id, ProfileStatus::Accepted);
+                    accepted.push(AcceptedProfileOperation {
+                        operation_id,
+                        revision: profile.revision,
+                    });
+                    ProfileFrontier::Ids(vec![operation_id])
+                }
+                Err(ProfileFailure::Buffered(reason)) => {
+                    profile_statuses.insert(operation_id, ProfileStatus::Buffered);
+                    buffered.push(BufferedProfileOperation {
+                        operation_id,
+                        reason,
+                    });
+                    inherited
+                }
+                Err(ProfileFailure::Rejected(reason)) => {
+                    profile_statuses.insert(operation_id, ProfileStatus::Rejected);
+                    rejected.push(RejectedProfileOperation {
+                        operation_id,
+                        reason,
+                    });
+                    inherited
+                }
+            }
+        } else {
+            inherited
+        };
+        node_results.insert(operation_id, NodeResult { issue, frontier });
+
+        if let Some(dependants) = children.get(&operation_id) {
+            for dependant in dependants {
+                let indegree = indegrees
+                    .get_mut(dependant)
+                    .expect("every graph child has an indegree");
+                *indegree -= 1;
+                if *indegree == 0 {
+                    ready.insert(*dependant);
+                }
+            }
+        }
+    }
+
+    for operation_id in profile_ids {
+        if profile_statuses.contains_key(&operation_id) {
+            continue;
+        }
+        let reason = match indexed[&operation_id] {
+            IndexedOperation::Conflicting => ProfileRejectionReason::ConflictingOperationId,
+            IndexedOperation::Unique(operation)
+                if operation.operation().unsigned.id_body.account_id != account_id =>
+            {
+                ProfileRejectionReason::WrongAccount
+            }
+            IndexedOperation::Unique(_) => ProfileRejectionReason::CausalCycle,
+        };
+        rejected.push(RejectedProfileOperation {
+            operation_id,
+            reason,
+        });
+    }
+
+    accepted.sort_by_key(|evidence| evidence.operation_id);
+    buffered.sort_by_key(|evidence| evidence.operation_id);
+    rejected.sort_by_key(|evidence| evidence.operation_id);
+    let profile = select_profile(&accepted, &indexed);
+
+    Ok(ProfileReduction {
+        account_id,
+        profile,
+        accepted,
+        buffered,
+        rejected,
+    })
+}
+
+fn index_operations(
+    operations: &[DecodedDomainOperation],
+) -> (
+    BTreeMap<OperationId, IndexedOperation<'_>>,
+    BTreeSet<OperationId>,
+) {
+    let mut indexed = BTreeMap::new();
+    let mut profile_ids = BTreeSet::new();
+    for operation in operations {
+        let operation_id = operation.operation().unsigned.operation_id;
+        if matches!(operation.body(), DecodedDomainBody::ProfileSet(_)) {
+            profile_ids.insert(operation_id);
+        }
+        match indexed.entry(operation_id) {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(IndexedOperation::Unique(operation));
+            }
+            std::collections::btree_map::Entry::Occupied(mut entry) => {
+                if !matches!(entry.get(), IndexedOperation::Unique(existing) if *existing == operation)
+                {
+                    entry.insert(IndexedOperation::Conflicting);
+                }
+            }
+        }
+    }
+    (indexed, profile_ids)
+}
+
+type Graph = (
+    BTreeMap<OperationId, Node>,
+    BTreeMap<OperationId, Vec<OperationId>>,
+    BTreeMap<OperationId, usize>,
+);
+
+fn build_graph(
+    account_id: AccountId,
+    indexed: &BTreeMap<OperationId, IndexedOperation<'_>>,
+) -> Result<Graph, ProfileReduceError> {
+    let mut nodes = BTreeMap::new();
+    let mut children: BTreeMap<OperationId, Vec<OperationId>> = BTreeMap::new();
+    let mut indegrees = BTreeMap::new();
+    let mut edge_count = 0;
+
+    for (&operation_id, indexed_operation) in indexed {
+        let IndexedOperation::Unique(operation) = indexed_operation else {
+            continue;
+        };
+        let mut parents = Vec::new();
+        let mut issue = None;
+        for parent in profile_relevant_edges(operation, account_id, indexed) {
+            edge_count += 1;
+            if edge_count > MAX_PROFILE_GRAPH_EDGES {
+                return Err(ProfileReduceError::GraphWorkExceeded {
+                    limit: MAX_PROFILE_GRAPH_EDGES,
+                });
+            }
+            match indexed.get(&parent) {
+                None => merge_issue(
+                    &mut issue,
+                    CausalIssue::Missing(MissingEvidence::Ids(vec![parent])),
+                ),
+                Some(IndexedOperation::Conflicting) => {
+                    merge_issue(&mut issue, CausalIssue::Conflict);
+                }
+                Some(IndexedOperation::Unique(_)) => {
+                    parents.push(parent);
+                    children.entry(parent).or_default().push(operation_id);
+                }
+            }
+        }
+        if operation.operation().unsigned.id_body.account_id != account_id {
+            merge_issue(&mut issue, CausalIssue::InvalidOwner(operation_id));
+        }
+        indegrees.insert(operation_id, parents.len());
+        nodes.insert(
+            operation_id,
+            Node {
+                parents,
+                direct_issue: issue,
+            },
+        );
+    }
+    Ok((nodes, children, indegrees))
+}
+
+fn profile_relevant_edges(
+    operation: &DecodedDomainOperation,
+    account_id: AccountId,
+    indexed: &BTreeMap<OperationId, IndexedOperation<'_>>,
+) -> BTreeSet<OperationId> {
+    let mut edges = BTreeSet::new();
+    if let Some(previous) = operation.operation().unsigned.id_body.previous_operation_id {
+        edges.insert(previous);
+    }
+    for parent in operation.payload().causal_parents.as_slice() {
+        let explicit_profile_parent = matches!(
+            operation.body(),
+            DecodedDomainBody::ProfileSet(profile)
+                if profile.profile_parents.as_slice().contains(parent)
+        );
+        let relevant = match indexed.get(parent) {
+            None | Some(IndexedOperation::Conflicting) => true,
+            Some(IndexedOperation::Unique(parent_operation)) => {
+                explicit_profile_parent
+                    || (parent_operation.operation().unsigned.id_body.account_id == account_id
+                        && matches!(parent_operation.body(), DecodedDomainBody::ProfileSet(_)))
+            }
+        };
+        if relevant {
+            edges.insert(*parent);
+        }
+    }
+    edges
+}
+
+fn combined_issue(node: &Node, results: &BTreeMap<OperationId, NodeResult>) -> Option<CausalIssue> {
+    let mut issue = node.direct_issue.clone();
+    for parent in &node.parents {
+        if let Some(parent_issue) = &results[parent].issue {
+            merge_issue(&mut issue, parent_issue.clone());
+        }
+    }
+    issue
+}
+
+fn merge_issue(target: &mut Option<CausalIssue>, incoming: CausalIssue) {
+    match (&mut *target, incoming) {
+        (Some(CausalIssue::Conflict), _) => {}
+        (target @ None, incoming) => *target = Some(incoming),
+        (target @ Some(CausalIssue::Missing(_)), CausalIssue::Conflict)
+        | (target @ Some(CausalIssue::InvalidOwner(_)), CausalIssue::Conflict) => {
+            *target = Some(CausalIssue::Conflict);
+        }
+        (target @ Some(CausalIssue::Missing(_)), CausalIssue::InvalidOwner(owner)) => {
+            *target = Some(CausalIssue::InvalidOwner(owner));
+        }
+        (Some(CausalIssue::InvalidOwner(existing)), CausalIssue::InvalidOwner(incoming)) => {
+            *existing = (*existing).min(incoming);
+        }
+        (Some(CausalIssue::Missing(existing)), CausalIssue::Missing(incoming)) => {
+            merge_missing(existing, incoming);
+        }
+        (Some(CausalIssue::InvalidOwner(_)), CausalIssue::Missing(_)) => {}
+    }
+}
+
+fn merge_missing(target: &mut MissingEvidence, incoming: MissingEvidence) {
+    let MissingEvidence::Ids(target_ids) = target else {
+        return;
+    };
+    let MissingEvidence::Ids(incoming_ids) = incoming else {
+        *target = MissingEvidence::Overflow;
+        return;
+    };
+    for operation_id in incoming_ids {
+        match target_ids.binary_search(&operation_id) {
+            Ok(_) => {}
+            Err(index) if target_ids.len() < MAX_TRACKED_MISSING_EVIDENCE => {
+                target_ids.insert(index, operation_id);
+            }
+            Err(_) => {
+                *target = MissingEvidence::Overflow;
+                return;
+            }
+        }
+    }
+}
+
+fn merge_parent_frontiers(
+    parents: &[OperationId],
+    results: &BTreeMap<OperationId, NodeResult>,
+    indexed: &BTreeMap<OperationId, IndexedOperation<'_>>,
+    traversal_steps: &mut usize,
+) -> Result<ProfileFrontier, ProfileReduceError> {
+    let mut heap = BinaryHeap::new();
+    for (parent_index, parent) in parents.iter().enumerate() {
+        match &results[parent].frontier {
+            ProfileFrontier::Overflow => return Ok(ProfileFrontier::Overflow),
+            ProfileFrontier::Ids(ids) => {
+                if let Some(operation_id) = ids.first() {
+                    heap.push((
+                        profile_revision(*operation_id, indexed),
+                        *operation_id,
+                        parent_index,
+                        0,
+                    ));
+                }
+            }
+        }
+    }
+
+    let mut merged = Vec::new();
+    while let Some((_, candidate, parent_index, item_index)) = heap.pop() {
+        let ProfileFrontier::Ids(parent_frontier) = &results[&parents[parent_index]].frontier
+        else {
+            unreachable!("overflow parent frontier returned above");
+        };
+        if let Some(next) = parent_frontier.get(item_index + 1) {
+            heap.push((
+                profile_revision(*next, indexed),
+                *next,
+                parent_index,
+                item_index + 1,
+            ));
+        }
+        if merged.contains(&candidate) {
+            continue;
+        }
+        let mut dominated = false;
+        for descendant in &merged {
+            if is_profile_ancestor(candidate, *descendant, indexed, traversal_steps)? {
+                dominated = true;
+                break;
+            }
+        }
+        if dominated {
+            continue;
+        }
+        merged.push(candidate);
+        if merged.len() > MAX_PROFILE_FRONTIER {
+            return Ok(ProfileFrontier::Overflow);
+        }
+    }
+    merged.sort_by_key(|operation_id| {
+        (
+            std::cmp::Reverse(profile_revision(*operation_id, indexed)),
+            std::cmp::Reverse(*operation_id),
+        )
+    });
+    Ok(ProfileFrontier::Ids(merged))
+}
+
+fn is_profile_ancestor(
+    ancestor: OperationId,
+    descendant: OperationId,
+    indexed: &BTreeMap<OperationId, IndexedOperation<'_>>,
+    traversal_steps: &mut usize,
+) -> Result<bool, ProfileReduceError> {
+    if ancestor == descendant {
+        return Ok(true);
+    }
+    let ancestor_revision = profile_revision(ancestor, indexed);
+    if ancestor_revision >= profile_revision(descendant, indexed) {
+        return Ok(false);
+    }
+    let mut pending = vec![descendant];
+    let mut visited = BTreeSet::new();
+    while let Some(operation_id) = pending.pop() {
+        *traversal_steps += 1;
+        if *traversal_steps > MAX_PROFILE_TRAVERSAL_STEPS {
+            return Err(ProfileReduceError::TraversalWorkExceeded {
+                limit: MAX_PROFILE_TRAVERSAL_STEPS,
+            });
+        }
+        if !visited.insert(operation_id) {
+            continue;
+        }
+        let profile = profile_body(operation_id, indexed);
+        for parent in profile.profile_parents.as_slice().iter().rev() {
+            if *parent == ancestor {
+                return Ok(true);
+            }
+            if profile_revision(*parent, indexed) > ancestor_revision {
+                pending.push(*parent);
+            }
+        }
+    }
+    Ok(false)
+}
+
+enum ProfileFailure {
+    Buffered(ProfileBufferReason),
+    Rejected(ProfileRejectionReason),
+}
+
+fn failure_from_issue(issue: &CausalIssue) -> ProfileFailure {
+    match issue {
+        CausalIssue::Missing(MissingEvidence::Ids(ids)) => {
+            ProfileFailure::Buffered(ProfileBufferReason::MissingEvidence(ids.clone()))
+        }
+        CausalIssue::Missing(MissingEvidence::Overflow) => {
+            ProfileFailure::Buffered(ProfileBufferReason::MissingEvidenceLimitExceeded {
+                limit: MAX_TRACKED_MISSING_EVIDENCE,
+            })
+        }
+        CausalIssue::InvalidOwner(operation_id) => {
+            ProfileFailure::Rejected(ProfileRejectionReason::InvalidCausalOwner {
+                operation_id: *operation_id,
+            })
+        }
+        CausalIssue::Conflict => {
+            ProfileFailure::Rejected(ProfileRejectionReason::ConflictingOperationId)
+        }
+    }
+}
+
+fn validate_profile(
+    operation: &DecodedDomainOperation,
+    profile: &hub_core::domain::ProfileSetV1,
+    inherited: &ProfileFrontier,
+    statuses: &BTreeMap<OperationId, ProfileStatus>,
+    indexed: &BTreeMap<OperationId, IndexedOperation<'_>>,
+) -> Result<(), ProfileFailure> {
+    for parent in profile.profile_parents.as_slice() {
+        if !operation
+            .payload()
+            .causal_parents
+            .as_slice()
+            .contains(parent)
+        {
+            return Err(ProfileFailure::Rejected(
+                ProfileRejectionReason::ProfileParentNotOuterCausal { parent: *parent },
+            ));
+        }
+        match statuses.get(parent) {
+            Some(ProfileStatus::Accepted) => {}
+            Some(ProfileStatus::Buffered) => {
+                return Err(ProfileFailure::Buffered(
+                    ProfileBufferReason::ProfileParentBuffered { parent: *parent },
+                ));
+            }
+            _ => {
+                return Err(ProfileFailure::Rejected(
+                    ProfileRejectionReason::InvalidProfileParent { parent: *parent },
+                ));
+            }
+        }
+    }
+
+    let ProfileFrontier::Ids(expected_frontier) = inherited else {
+        return Err(ProfileFailure::Rejected(
+            ProfileRejectionReason::ProfileFrontierLimitExceeded {
+                limit: MAX_PROFILE_FRONTIER,
+            },
+        ));
+    };
+    let mut expected_frontier = expected_frontier.clone();
+    expected_frontier.sort_unstable();
+    let actual = profile.profile_parents.as_slice();
+    if expected_frontier.is_empty() {
+        if profile.revision != 1 || !actual.is_empty() {
+            return Err(ProfileFailure::Rejected(
+                ProfileRejectionReason::InvalidGenesis,
+            ));
+        }
+        return Ok(());
+    }
+    if actual != expected_frontier.as_slice() {
+        return Err(ProfileFailure::Rejected(
+            ProfileRejectionReason::IncompleteFrontier {
+                expected: expected_frontier,
+                actual: actual.to_vec(),
+            },
+        ));
+    }
+    let max_revision = actual
+        .iter()
+        .map(|parent| profile_revision(*parent, indexed))
+        .max()
+        .expect("nonempty valid profile frontier has revisions");
+    let expected = max_revision.checked_add(1).ok_or(ProfileFailure::Rejected(
+        ProfileRejectionReason::RevisionOverflow,
+    ))?;
+    if profile.revision != expected {
+        return Err(ProfileFailure::Rejected(
+            ProfileRejectionReason::InvalidRevision {
+                expected,
+                actual: profile.revision,
+            },
+        ));
+    }
+    Ok(())
+}
+
+fn profile_revision(
+    operation_id: OperationId,
+    indexed: &BTreeMap<OperationId, IndexedOperation<'_>>,
+) -> u64 {
+    profile_body(operation_id, indexed).revision
+}
+
+fn profile_body<'a>(
+    operation_id: OperationId,
+    indexed: &'a BTreeMap<OperationId, IndexedOperation<'a>>,
+) -> &'a hub_core::domain::ProfileSetV1 {
+    let IndexedOperation::Unique(operation) = indexed[&operation_id] else {
+        unreachable!("frontiers contain only accepted unique profiles");
+    };
+    let DecodedDomainBody::ProfileSet(profile) = operation.body() else {
+        unreachable!("frontiers contain only profile operations");
+    };
+    profile
+}
+
+fn select_profile(
+    accepted: &[AcceptedProfileOperation],
+    indexed: &BTreeMap<OperationId, IndexedOperation<'_>>,
+) -> Option<ProfileViewV1> {
+    let winner = accepted
+        .iter()
+        .max_by_key(|evidence| (evidence.revision, evidence.operation_id))?;
+    let profile = profile_body(winner.operation_id, indexed);
+    Some(ProfileViewV1 {
+        operation_id: winner.operation_id,
+        revision: profile.revision,
+        display_name: profile.display_name.clone(),
+        about: profile.about.clone(),
+        status: profile.status.clone(),
+        small_avatar: profile.small_avatar.clone(),
+    })
+}
