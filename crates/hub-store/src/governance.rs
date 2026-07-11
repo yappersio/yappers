@@ -354,6 +354,16 @@ where
     Ok(frontier)
 }
 
+pub(crate) fn persisted_frontier_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+) -> Result<Vec<GovernanceOpId>, GovernanceStoreError> {
+    let frontiers = write
+        .open_table(schema::GOVERNANCE_FRONTIER)
+        .map_err(StoreError::from)?;
+    read_persisted_frontier(account_id, &frontiers)
+}
+
 fn load_operation_page<O>(
     account_id: AccountId,
     after_operation_id: Option<GovernanceOpId>,

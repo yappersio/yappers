@@ -19,10 +19,11 @@ pub use data_dir::{DataDir, HUB_DATA_DIR_ENV};
 pub use db::Store;
 pub use documents::{
     CheckpointKind, CheckpointSnapshot, DocumentDescriptor, DocumentHead, DocumentPage,
-    DocumentPeerCommit, DocumentRepository, DocumentSnapshot, DocumentStoreError, DocumentSummary,
-    MAX_CHECKPOINT_BYTES, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_HEADS, MAX_DOCUMENT_PAGE_RECORDS,
-    MAX_DOCUMENTS_PER_ACCOUNT, MAX_DOCUMENTS_TOTAL, MAX_PEER_SYNC_STATE_BYTES,
-    MAX_PEER_SYNC_STATES_PER_DOCUMENT, PeerSyncKey, PeerSyncStateSnapshot, PeerSyncStateUpdate,
+    DocumentPeerCommit, DocumentPeerLoad, DocumentRepository, DocumentSnapshot, DocumentStoreError,
+    DocumentSummary, MAX_CHECKPOINT_BYTES, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_HEADS,
+    MAX_DOCUMENT_PAGE_RECORDS, MAX_DOCUMENTS_PER_ACCOUNT, MAX_DOCUMENTS_TOTAL,
+    MAX_PEER_SYNC_STATE_BYTES, MAX_PEER_SYNC_STATES_PER_DOCUMENT, PeerSyncKey,
+    PeerSyncStateSnapshot, PeerSyncStateUpdate,
 };
 pub use error::{SourceMigrationQuota, StoreError, StoreResult};
 pub use governance::{

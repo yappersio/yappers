@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     governance::{DocumentIdBodyV1, ScopeIdBodyV1, derive_document_id, derive_scope_id},
-    ids::{AccountId, DocumentId},
+    ids::{AccountId, DocumentId, GovernanceOpId},
     wire::{DocumentKindV1, WireVersionV1},
 };
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
@@ -121,6 +121,12 @@ pub struct DocumentPeerCommit {
     pub peer_states: Vec<PeerSyncStateSnapshot>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentPeerLoad {
+    pub document: Option<DocumentSnapshot>,
+    pub peer_state: Option<PeerSyncStateSnapshot>,
+}
+
 pub struct DocumentRepository<'store> {
     store: &'store Store,
 }
@@ -154,6 +160,43 @@ impl<'store> DocumentRepository<'store> {
             .transpose()
     }
 
+    pub fn get_with_peer_sync_state(
+        &self,
+        account_id: AccountId,
+        document_id: DocumentId,
+        peer_key: PeerSyncKey,
+    ) -> Result<DocumentPeerLoad, DocumentStoreError> {
+        validate_peer_key(peer_key)?;
+        if peer_key.account_id != account_id || peer_key.document_id != document_id {
+            return Err(DocumentStoreError::PeerSyncScopeMismatch);
+        }
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let document_key = document_key(account_id, document_id);
+        let document = read
+            .open_table(schema::DOCUMENTS_V2)
+            .map_err(StoreError::from)?
+            .get(document_key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| decode_document(account_id, document_id, value.value()))
+            .transpose()?;
+        let encoded_peer_key = peer_state::encode_key(peer_key);
+        let peer_state = read
+            .open_table(schema::PEER_SYNC_STATES_V1)
+            .map_err(StoreError::from)?
+            .get(encoded_peer_key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| peer_state::decode_value(peer_key, value.value()))
+            .transpose()?;
+        Ok(DocumentPeerLoad {
+            document,
+            peer_state,
+        })
+    }
+
     pub fn compare_and_replace(
         &self,
         descriptor: &DocumentDescriptor,
@@ -173,9 +216,48 @@ impl<'store> DocumentRepository<'store> {
         bytes: &[u8],
         peer_updates: &[PeerSyncStateUpdate],
     ) -> Result<DocumentPeerCommit, DocumentStoreError> {
+        self.compare_and_replace_peer_states(
+            descriptor,
+            expected_revision,
+            heads,
+            bytes,
+            PeerStateWrite::Replace(peer_updates),
+        )
+    }
+
+    pub fn compare_and_replace_with_peer_state(
+        &self,
+        descriptor: &DocumentDescriptor,
+        expected_revision: Option<u64>,
+        expected_governance_frontier: &[GovernanceOpId],
+        heads: &[DocumentHead],
+        bytes: &[u8],
+        peer_update: &PeerSyncStateUpdate,
+    ) -> Result<DocumentPeerCommit, DocumentStoreError> {
+        validate_expected_governance_frontier(expected_governance_frontier)?;
+        self.compare_and_replace_peer_states(
+            descriptor,
+            expected_revision,
+            heads,
+            bytes,
+            PeerStateWrite::MergeOne {
+                update: peer_update,
+                expected_governance_frontier,
+            },
+        )
+    }
+
+    fn compare_and_replace_peer_states(
+        &self,
+        descriptor: &DocumentDescriptor,
+        expected_revision: Option<u64>,
+        heads: &[DocumentHead],
+        bytes: &[u8],
+        peer_write: PeerStateWrite<'_>,
+    ) -> Result<DocumentPeerCommit, DocumentStoreError> {
         validate_descriptor(descriptor)?;
         validate_heads(heads)?;
-        validate_peer_updates(descriptor, peer_updates)?;
+        validate_peer_updates(descriptor, peer_write.updates())?;
         validate_bytes(
             bytes,
             MAX_DOCUMENT_BYTES,
@@ -188,6 +270,9 @@ impl<'store> DocumentRepository<'store> {
             .begin_write()
             .map_err(StoreError::from)?;
         durable_write(&mut write)?;
+        if let Some(expected_frontier) = peer_write.expected_governance_frontier() {
+            enforce_governance_frontier(&write, descriptor.account_id, expected_frontier)?;
+        }
         let next_revision;
         {
             let documents = write
@@ -222,7 +307,12 @@ impl<'store> DocumentRepository<'store> {
                 .checked_add(1)
                 .ok_or(DocumentStoreError::RevisionExhausted)?;
         }
-        let peer_states = prepare_peer_updates(&write, descriptor, peer_updates)?;
+        let peer_states = match peer_write {
+            PeerStateWrite::Replace(updates) => prepare_peer_updates(&write, descriptor, updates)?,
+            PeerStateWrite::MergeOne { update, .. } => {
+                prepare_merged_peer_update(&write, descriptor, update)?
+            }
+        };
         remove_peer_states(&write, descriptor.account_id, descriptor.document_id)?;
         let encoded = encode_document(descriptor, next_revision, heads, bytes)?;
         write
@@ -649,6 +739,59 @@ fn validate_peer_updates(
     Ok(())
 }
 
+enum PeerStateWrite<'update> {
+    Replace(&'update [PeerSyncStateUpdate]),
+    MergeOne {
+        update: &'update PeerSyncStateUpdate,
+        expected_governance_frontier: &'update [GovernanceOpId],
+    },
+}
+
+impl PeerStateWrite<'_> {
+    fn updates(&self) -> &[PeerSyncStateUpdate] {
+        match self {
+            Self::Replace(updates) => updates,
+            Self::MergeOne { update, .. } => std::slice::from_ref(update),
+        }
+    }
+
+    fn expected_governance_frontier(&self) -> Option<&[GovernanceOpId]> {
+        match self {
+            Self::Replace(_) => None,
+            Self::MergeOne {
+                expected_governance_frontier,
+                ..
+            } => Some(expected_governance_frontier),
+        }
+    }
+}
+
+fn validate_expected_governance_frontier(
+    frontier: &[GovernanceOpId],
+) -> Result<(), DocumentStoreError> {
+    if frontier.len() > hub_core::limits::GOVERNANCE_HEADS_PARENTS
+        || frontier.windows(2).any(|pair| pair[0] >= pair[1])
+    {
+        return Err(DocumentStoreError::InvalidGovernanceFrontier);
+    }
+    Ok(())
+}
+
+fn enforce_governance_frontier(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    expected: &[GovernanceOpId],
+) -> Result<(), DocumentStoreError> {
+    let actual = crate::governance::persisted_frontier_in_write(write, account_id)?;
+    if actual != expected {
+        return Err(DocumentStoreError::GovernanceFrontierConflict {
+            expected: expected.to_vec(),
+            actual,
+        });
+    }
+    Ok(())
+}
+
 fn prepare_peer_updates(
     write: &redb::WriteTransaction,
     descriptor: &DocumentDescriptor,
@@ -702,6 +845,59 @@ fn prepare_peer_updates(
         });
     }
     Ok(snapshots)
+}
+
+fn prepare_merged_peer_update(
+    write: &redb::WriteTransaction,
+    descriptor: &DocumentDescriptor,
+    update: &PeerSyncStateUpdate,
+) -> Result<Vec<PeerSyncStateSnapshot>, DocumentStoreError> {
+    let states = write
+        .open_table(schema::PEER_SYNC_STATES_V1)
+        .map_err(StoreError::from)?;
+    let (start, end) = peer_state::document_range(descriptor.account_id, descriptor.document_id);
+    let mut merged = BTreeMap::new();
+    for entry in states
+        .range(start.as_slice()..=end.as_slice())
+        .map_err(StoreError::from)?
+    {
+        let (key, value) = entry.map_err(StoreError::from)?;
+        let key = peer_state::decode_key(key.value())?;
+        let snapshot = peer_state::decode_value(key, value.value())?;
+        if merged.insert(key, snapshot).is_some() {
+            return Err(DocumentStoreError::Corrupt("duplicate peer sync state key"));
+        }
+        if merged.len() > MAX_PEER_SYNC_STATES_PER_DOCUMENT {
+            return Err(DocumentStoreError::Corrupt(
+                "peer sync state count exceeds quota",
+            ));
+        }
+    }
+
+    let current_revision = merged.get(&update.key).map(|state| state.revision);
+    if current_revision != update.expected_revision {
+        return Err(DocumentStoreError::PeerSyncStateConflict {
+            key: Box::new(update.key),
+            expected: update.expected_revision,
+            actual: current_revision,
+        });
+    }
+    if current_revision.is_none() && merged.len() == MAX_PEER_SYNC_STATES_PER_DOCUMENT {
+        return Err(DocumentStoreError::PeerSyncStateQuotaExceeded);
+    }
+    let revision = current_revision
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or(DocumentStoreError::RevisionExhausted)?;
+    merged.insert(
+        update.key,
+        PeerSyncStateSnapshot {
+            key: update.key,
+            revision,
+            bytes: update.bytes.clone(),
+        },
+    );
+    Ok(merged.into_values().collect())
 }
 
 fn remove_peer_states(
@@ -1048,6 +1244,8 @@ fn map_audit_error(_: DocumentStoreError) -> StoreError {
 pub enum DocumentStoreError {
     #[error(transparent)]
     Store(#[from] StoreError),
+    #[error(transparent)]
+    Governance(#[from] crate::governance::GovernanceStoreError),
     #[error("document descriptor is invalid")]
     InvalidDescriptor,
     #[error("stored descriptor conflicts with requested descriptor")]
@@ -1068,6 +1266,8 @@ pub enum DocumentStoreError {
     PeerSyncUpdatesNotSortedUnique,
     #[error("peer sync state count exceeds document limit")]
     PeerSyncStateQuotaExceeded,
+    #[error("expected governance frontier must be bounded, sorted, and unique")]
+    InvalidGovernanceFrontier,
     #[error("document head count exceeds local limit")]
     TooManyHeads,
     #[error("document heads must be strictly sorted and unique")]
@@ -1101,6 +1301,11 @@ pub enum DocumentStoreError {
         key: Box<PeerSyncKey>,
         expected: Option<u64>,
         actual: Option<u64>,
+    },
+    #[error("governance frontier changed: expected {expected:?}, found {actual:?}")]
+    GovernanceFrontierConflict {
+        expected: Vec<GovernanceOpId>,
+        actual: Vec<GovernanceOpId>,
     },
     #[error("document repository is corrupt: {0}")]
     Corrupt(&'static str),

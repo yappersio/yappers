@@ -1,6 +1,6 @@
 use hub_core::{
     governance::{DocumentIdBodyV1, ScopeIdBodyV1, derive_scope_id},
-    ids::{AccountId, DeviceId},
+    ids::{AccountId, DeviceId, GovernanceOpId},
     wire::{DocumentKindV1, WireVersionV1},
 };
 use hub_store::{
@@ -198,6 +198,217 @@ fn replacement_clears_unmentioned_peer_states() {
         )
         .unwrap();
     assert!(store.documents().peer_sync_state(second).unwrap().is_none());
+}
+
+#[test]
+fn single_peer_state_update_preserves_another_peer() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let descriptor = descriptor(27);
+    let first = peer(&descriptor, 1, 1);
+    let second = peer(&descriptor, 2, 1);
+    let initial = store
+        .documents()
+        .compare_and_replace_with_peer_states(
+            &descriptor,
+            None,
+            &[],
+            b"first",
+            &[update(first, None, b"one"), update(second, None, b"two")],
+        )
+        .unwrap();
+
+    let commit = store
+        .documents()
+        .compare_and_replace_with_peer_state(
+            &descriptor,
+            Some(initial.document.revision),
+            &[],
+            &[],
+            b"second",
+            &update(first, Some(1), b"one updated"),
+        )
+        .unwrap();
+
+    assert_eq!(commit.peer_states.len(), 2);
+    assert_eq!(
+        store
+            .documents()
+            .peer_sync_state(first)
+            .unwrap()
+            .unwrap()
+            .bytes,
+        b"one updated"
+    );
+    assert_eq!(
+        store
+            .documents()
+            .peer_sync_state(second)
+            .unwrap()
+            .unwrap()
+            .bytes,
+        b"two"
+    );
+}
+
+#[test]
+fn stale_single_peer_state_cas_rolls_back_document() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let descriptor = descriptor(28);
+    let key = peer(&descriptor, 1, 1);
+    let initial = store
+        .documents()
+        .compare_and_replace_with_peer_states(
+            &descriptor,
+            None,
+            &[],
+            b"first",
+            &[update(key, None, b"state")],
+        )
+        .unwrap();
+
+    assert!(matches!(
+        store.documents().compare_and_replace_with_peer_state(
+            &descriptor,
+            Some(initial.document.revision),
+            &[],
+            &[],
+            b"mutated",
+            &update(key, None, b"mutated state"),
+        ),
+        Err(DocumentStoreError::PeerSyncStateConflict { .. })
+    ));
+    assert_eq!(
+        store
+            .documents()
+            .get(descriptor.account_id, descriptor.document_id)
+            .unwrap(),
+        Some(initial.document)
+    );
+}
+
+#[test]
+fn single_peer_state_update_rejects_thirty_third_peer() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let descriptor = descriptor(29);
+    let updates = (0..MAX_PEER_SYNC_STATES_PER_DOCUMENT)
+        .map(|index| update(peer(&descriptor, index as u8, 1), None, b"state"))
+        .collect::<Vec<_>>();
+    let initial = store
+        .documents()
+        .compare_and_replace_with_peer_states(&descriptor, None, &[], b"first", &updates)
+        .unwrap();
+
+    assert!(matches!(
+        store.documents().compare_and_replace_with_peer_state(
+            &descriptor,
+            Some(initial.document.revision),
+            &[],
+            &[],
+            b"over quota",
+            &update(
+                peer(&descriptor, MAX_PEER_SYNC_STATES_PER_DOCUMENT as u8, 1),
+                None,
+                b"extra",
+            ),
+        ),
+        Err(DocumentStoreError::PeerSyncStateQuotaExceeded)
+    ));
+    assert_eq!(
+        store
+            .documents()
+            .get(descriptor.account_id, descriptor.document_id)
+            .unwrap(),
+        Some(initial.document)
+    );
+}
+
+#[test]
+fn governance_frontier_conflict_rolls_back_single_peer_commit() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let descriptor = descriptor(30);
+    let key = peer(&descriptor, 1, 1);
+    let initial = store
+        .documents()
+        .compare_and_replace_with_peer_states(
+            &descriptor,
+            None,
+            &[],
+            b"first",
+            &[update(key, None, b"state")],
+        )
+        .unwrap();
+    let stale_frontier = [GovernanceOpId::from_bytes([1; 32])];
+
+    assert!(matches!(
+        store.documents().compare_and_replace_with_peer_state(
+            &descriptor,
+            Some(initial.document.revision),
+            &stale_frontier,
+            &[],
+            b"mutated",
+            &update(key, Some(1), b"mutated state"),
+        ),
+        Err(DocumentStoreError::GovernanceFrontierConflict { .. })
+    ));
+    assert_eq!(
+        store
+            .documents()
+            .get(descriptor.account_id, descriptor.document_id)
+            .unwrap(),
+        Some(initial.document)
+    );
+    assert_eq!(
+        store
+            .documents()
+            .peer_sync_state(key)
+            .unwrap()
+            .unwrap()
+            .bytes,
+        b"state"
+    );
+}
+
+#[test]
+fn document_and_peer_state_load_share_one_read_snapshot() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let document_descriptor = descriptor(31);
+    let key = peer(&document_descriptor, 1, 1);
+    let initial = store
+        .documents()
+        .compare_and_replace_with_peer_states(
+            &document_descriptor,
+            None,
+            &[],
+            b"document",
+            &[update(key, None, b"state")],
+        )
+        .unwrap();
+
+    let loaded = store
+        .documents()
+        .get_with_peer_sync_state(
+            document_descriptor.account_id,
+            document_descriptor.document_id,
+            key,
+        )
+        .unwrap();
+    assert_eq!(loaded.document, Some(initial.document));
+    assert_eq!(loaded.peer_state, Some(initial.peer_states[0].clone()));
+
+    let foreign_descriptor = descriptor(32);
+    assert!(matches!(
+        store.documents().get_with_peer_sync_state(
+            document_descriptor.account_id,
+            document_descriptor.document_id,
+            peer(&foreign_descriptor, 1, 1),
+        ),
+        Err(DocumentStoreError::PeerSyncScopeMismatch)
+    ));
 }
 
 #[test]
