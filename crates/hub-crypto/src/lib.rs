@@ -18,7 +18,9 @@ pub mod seed;
 pub mod signing;
 pub mod vault;
 
-pub use device::{DeviceEncryptionKey, DeviceKeyBundle, DeviceSigningKey};
+pub use device::{
+    DeviceEncryptionKey, DeviceKeyBundle, DeviceSigningKey, LocallyAuthoredSourceOperation,
+};
 pub use entropy::{EntropySource, OsEntropy};
 pub use envelope::{
     PacketMetadataV1, VerifiedPacketV1, decrypt_packet, decrypt_verified_packet, encrypt_packet,
