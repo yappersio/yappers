@@ -1,0 +1,667 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use hub_core::{
+    codec::decode_canonical_body,
+    governance::{DeviceAuthorizedPayloadV1, DeviceRevokedPayloadV1, RootGovernanceEnvelopeV1},
+    ids::{AccountId, DeviceId, GovernanceOpId, MailboxInboxId, OperationId},
+    limits::{ACTIVE_DEVICES, GOVERNANCE_HEADS_PARENTS},
+    manifest::{
+        ActiveDeviceEntryV1, ActiveDevicesV1, DeviceManifestV1, ManifestIdBodyV1,
+        derive_manifest_id,
+    },
+    wire::{GovernanceActionKindV1, WireVersionV1},
+};
+use hub_crypto::verify_governance_operation_crypto;
+
+use crate::error::{
+    GovernanceBufferReason, GovernanceReduceError, GovernanceRejectionReason, ManifestError,
+};
+
+pub const MAX_GOVERNANCE_OPERATIONS: usize = 100_000;
+pub const MAX_ANCESTRY_STEPS: usize = 10_000_000;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AcceptedGovernanceNode {
+    pub governance_op_id: GovernanceOpId,
+    pub logical_height: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BufferedGovernanceNode {
+    pub governance_op_id: GovernanceOpId,
+    pub reason: GovernanceBufferReason,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RejectedGovernanceNode {
+    pub governance_op_id: GovernanceOpId,
+    pub reason: GovernanceRejectionReason,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FreezeConstraint {
+    pub governance_op_id: GovernanceOpId,
+    pub frozen_seq: u64,
+    pub frozen_head: Option<OperationId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceGenerationState {
+    pub device_generation: u32,
+    pub authorization_ids: Vec<GovernanceOpId>,
+    pub selected_authorization_id: Option<GovernanceOpId>,
+    pub authorization: Option<DeviceAuthorizedPayloadV1>,
+    pub conflicting_authorizations: bool,
+    pub conflict_resolved: bool,
+    pub freezes: Vec<FreezeConstraint>,
+    pub active: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceGovernanceState {
+    pub device_id: DeviceId,
+    pub generations: Vec<DeviceGenerationState>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GovernanceReduction {
+    pub account_id: AccountId,
+    pub accepted: Vec<AcceptedGovernanceNode>,
+    pub buffered: Vec<BufferedGovernanceNode>,
+    pub rejected: Vec<RejectedGovernanceNode>,
+    pub governance_heads: Vec<GovernanceOpId>,
+    pub mailbox_inbox_id: Option<MailboxInboxId>,
+    pub devices: Vec<DeviceGovernanceState>,
+    pub manifest: Result<DeviceManifestV1, ManifestError>,
+}
+
+#[derive(Clone)]
+enum Action {
+    Authorize(Box<DeviceAuthorizedPayloadV1>),
+    Revoke(DeviceRevokedPayloadV1),
+}
+
+#[derive(Clone)]
+struct Node {
+    envelope: RootGovernanceEnvelopeV1,
+    action: Action,
+}
+
+#[derive(Clone)]
+enum DagStatus {
+    Accepted,
+    Buffered(Vec<GovernanceOpId>),
+    Rejected(GovernanceRejectionReason),
+}
+
+pub fn reduce_governance(
+    account_id: AccountId,
+    operations: &[RootGovernanceEnvelopeV1],
+) -> Result<GovernanceReduction, GovernanceReduceError> {
+    if operations.len() > MAX_GOVERNANCE_OPERATIONS {
+        return Err(GovernanceReduceError::InputLimit {
+            actual: operations.len(),
+            limit: MAX_GOVERNANCE_OPERATIONS,
+        });
+    }
+
+    let (nodes, mut statuses) = validate_and_dedupe(account_id, operations);
+    reduce_dag(&nodes, &mut statuses);
+
+    let mut accepted_ids: Vec<_> = statuses
+        .iter()
+        .filter_map(|(id, status)| matches!(status, DagStatus::Accepted).then_some(*id))
+        .collect();
+    accepted_ids.sort_by_key(|id| (nodes[id].envelope.unsigned.id_body.logical_height, *id));
+
+    let accepted = accepted_ids
+        .iter()
+        .map(|id| AcceptedGovernanceNode {
+            governance_op_id: *id,
+            logical_height: nodes[id].envelope.unsigned.id_body.logical_height,
+        })
+        .collect();
+    let buffered = collect_buffered(&statuses);
+    let rejected = collect_rejected(&statuses);
+    let governance_heads = governance_heads(&accepted_ids, &nodes);
+    let mailbox_inbox_id = establish_mailbox(&accepted_ids, &nodes);
+    let devices = reduce_devices(&accepted_ids, &nodes, mailbox_inbox_id)?;
+    let manifest = derive_manifest(
+        account_id,
+        accepted_ids.len(),
+        &governance_heads,
+        mailbox_inbox_id,
+        &devices,
+    );
+
+    Ok(GovernanceReduction {
+        account_id,
+        accepted,
+        buffered,
+        rejected,
+        governance_heads,
+        mailbox_inbox_id,
+        devices,
+        manifest,
+    })
+}
+
+fn validate_and_dedupe(
+    account_id: AccountId,
+    operations: &[RootGovernanceEnvelopeV1],
+) -> (
+    BTreeMap<GovernanceOpId, Node>,
+    BTreeMap<GovernanceOpId, DagStatus>,
+) {
+    let mut grouped: BTreeMap<GovernanceOpId, Vec<&RootGovernanceEnvelopeV1>> = BTreeMap::new();
+    for operation in operations {
+        grouped
+            .entry(operation.unsigned.governance_op_id)
+            .or_default()
+            .push(operation);
+    }
+
+    let mut nodes = BTreeMap::new();
+    let mut statuses = BTreeMap::new();
+    for (id, copies) in grouped {
+        let mut valid = None;
+        let mut saw_wrong_account = false;
+        for operation in copies {
+            if operation.unsigned.id_body.account_id != account_id {
+                saw_wrong_account = true;
+                continue;
+            }
+            if verify_governance_operation_crypto(account_id, operation).is_err() {
+                continue;
+            }
+            if let Some(action) = decode_action(operation) {
+                valid = Some(Node {
+                    envelope: operation.clone(),
+                    action,
+                });
+                break;
+            }
+        }
+        if let Some(node) = valid {
+            nodes.insert(id, node);
+        } else {
+            let reason = if saw_wrong_account {
+                GovernanceRejectionReason::WrongAccount
+            } else {
+                GovernanceRejectionReason::InvalidCryptography
+            };
+            statuses.insert(id, DagStatus::Rejected(reason));
+        }
+    }
+    (nodes, statuses)
+}
+
+fn decode_action(operation: &RootGovernanceEnvelopeV1) -> Option<Action> {
+    let body = &operation.unsigned.id_body;
+    if body.action_kind == GovernanceActionKindV1::AUTHORIZE {
+        decode_canonical_body(body.action_payload.as_slice())
+            .ok()
+            .map(Box::new)
+            .map(Action::Authorize)
+    } else {
+        decode_canonical_body(body.action_payload.as_slice())
+            .ok()
+            .map(Action::Revoke)
+    }
+}
+
+fn reduce_dag(
+    nodes: &BTreeMap<GovernanceOpId, Node>,
+    statuses: &mut BTreeMap<GovernanceOpId, DagStatus>,
+) {
+    let all_ids: BTreeSet<_> = nodes.keys().chain(statuses.keys()).copied().collect();
+    let mut ordered_ids: Vec<_> = nodes.keys().copied().collect();
+    ordered_ids.sort_by_key(|id| (nodes[id].envelope.unsigned.id_body.logical_height, *id));
+
+    for id in ordered_ids {
+        let body = &nodes[&id].envelope.unsigned.id_body;
+        if let Some(parent) = body
+            .parents
+            .as_slice()
+            .iter()
+            .filter(|parent| matches!(statuses.get(parent), Some(DagStatus::Rejected(_))))
+            .min()
+        {
+            statuses.insert(
+                id,
+                DagStatus::Rejected(GovernanceRejectionReason::InvalidParent { parent: *parent }),
+            );
+            continue;
+        }
+
+        let mut missing: Vec<_> = body
+            .parents
+            .as_slice()
+            .iter()
+            .filter(|parent| !all_ids.contains(parent))
+            .copied()
+            .collect();
+        missing.extend(
+            body.parents
+                .as_slice()
+                .iter()
+                .filter(|parent| matches!(statuses.get(parent), Some(DagStatus::Buffered(_))))
+                .copied(),
+        );
+        missing.sort_unstable();
+        missing.dedup();
+        if !missing.is_empty() {
+            statuses.insert(id, DagStatus::Buffered(missing));
+            continue;
+        }
+
+        let expected = if body.parents.is_empty() {
+            Some(0)
+        } else {
+            body.parents
+                .as_slice()
+                .iter()
+                .filter_map(|parent| nodes.get(parent))
+                .map(|parent| parent.envelope.unsigned.id_body.logical_height)
+                .max()
+                .and_then(|height| height.checked_add(1))
+        };
+        let status = match expected {
+            Some(expected) if expected != body.logical_height => {
+                DagStatus::Rejected(GovernanceRejectionReason::InvalidLogicalHeight {
+                    expected,
+                    actual: body.logical_height,
+                })
+            }
+            None => DagStatus::Rejected(GovernanceRejectionReason::LogicalHeightOverflow),
+            Some(_) => {
+                let invalid_parent = body
+                    .parents
+                    .as_slice()
+                    .iter()
+                    .find(|parent| !matches!(statuses.get(parent), Some(DagStatus::Accepted)));
+                if let Some(parent) = invalid_parent {
+                    DagStatus::Rejected(GovernanceRejectionReason::InvalidParent {
+                        parent: *parent,
+                    })
+                } else {
+                    DagStatus::Accepted
+                }
+            }
+        };
+        statuses.insert(id, status);
+    }
+}
+
+fn collect_buffered(statuses: &BTreeMap<GovernanceOpId, DagStatus>) -> Vec<BufferedGovernanceNode> {
+    statuses
+        .iter()
+        .filter_map(|(id, status)| match status {
+            DagStatus::Buffered(missing) => Some(BufferedGovernanceNode {
+                governance_op_id: *id,
+                reason: GovernanceBufferReason::MissingParents(missing.clone()),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+fn collect_rejected(statuses: &BTreeMap<GovernanceOpId, DagStatus>) -> Vec<RejectedGovernanceNode> {
+    statuses
+        .iter()
+        .filter_map(|(id, status)| match status {
+            DagStatus::Rejected(reason) => Some(RejectedGovernanceNode {
+                governance_op_id: *id,
+                reason: reason.clone(),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+fn governance_heads(
+    accepted_ids: &[GovernanceOpId],
+    nodes: &BTreeMap<GovernanceOpId, Node>,
+) -> Vec<GovernanceOpId> {
+    let mut heads: BTreeSet<_> = accepted_ids.iter().copied().collect();
+    for id in accepted_ids {
+        for parent in nodes[id].envelope.unsigned.id_body.parents.as_slice() {
+            heads.remove(parent);
+        }
+    }
+    heads.into_iter().collect()
+}
+
+fn establish_mailbox(
+    accepted_ids: &[GovernanceOpId],
+    nodes: &BTreeMap<GovernanceOpId, Node>,
+) -> Option<MailboxInboxId> {
+    accepted_ids
+        .iter()
+        .filter_map(|id| match &nodes[id].action {
+            Action::Authorize(payload)
+                if nodes[id].envelope.unsigned.id_body.logical_height == 0 =>
+            {
+                Some((*id, payload.mailbox_inbox_id))
+            }
+            _ => None,
+        })
+        .min_by_key(|(id, _)| *id)
+        .map(|(_, mailbox)| mailbox)
+}
+
+fn reduce_devices(
+    accepted_ids: &[GovernanceOpId],
+    nodes: &BTreeMap<GovernanceOpId, Node>,
+    mailbox: Option<MailboxInboxId>,
+) -> Result<Vec<DeviceGovernanceState>, GovernanceReduceError> {
+    let Some(mailbox) = mailbox else {
+        return Ok(Vec::new());
+    };
+    let accepted: BTreeSet<_> = accepted_ids.iter().copied().collect();
+    let mut reachability = Reachability::new(nodes, &accepted);
+    let mut authorizations: BTreeMap<
+        (DeviceId, u32),
+        Vec<(GovernanceOpId, DeviceAuthorizedPayloadV1)>,
+    > = BTreeMap::new();
+    let mut revocations: BTreeMap<(DeviceId, u32), Vec<(GovernanceOpId, DeviceRevokedPayloadV1)>> =
+        BTreeMap::new();
+    for id in accepted_ids {
+        match &nodes[id].action {
+            Action::Authorize(payload) if payload.mailbox_inbox_id == mailbox => {
+                authorizations
+                    .entry((payload.device_id, payload.device_generation))
+                    .or_default()
+                    .push((*id, payload.as_ref().clone()));
+            }
+            Action::Revoke(payload) => {
+                revocations
+                    .entry((payload.device_id, payload.device_generation))
+                    .or_default()
+                    .push((*id, payload.clone()));
+            }
+            Action::Authorize(_) => {}
+        }
+    }
+
+    let device_ids: BTreeSet<_> = authorizations.keys().map(|key| key.0).collect();
+    let mut devices = Vec::new();
+    for device_id in device_ids {
+        let mut generations = Vec::new();
+        let mut prior_evidence = Vec::new();
+        let mut expected_generation = 1_u32;
+        loop {
+            let Some(candidates) = authorizations.get(&(device_id, expected_generation)) else {
+                break;
+            };
+            let mut eligible = Vec::new();
+            for candidate in candidates {
+                if reachability.contains_all_ancestors(candidate.0, &prior_evidence)? {
+                    eligible.push(candidate.clone());
+                }
+            }
+            if eligible.is_empty() {
+                break;
+            }
+
+            let effectful = generation_roots(&eligible, &mut reachability)?;
+            let frontier = &effectful;
+            let authorization_ids: Vec<_> = effectful.iter().map(|(id, _)| *id).collect();
+            let identical = frontier.windows(2).all(|pair| pair[0].1 == pair[1].1);
+            let (selected_authorization_id, authorization, conflicting_authorizations) =
+                if identical {
+                    let selected = frontier.iter().min_by_key(|(id, _)| *id).expect("nonempty");
+                    (Some(selected.0), Some(selected.1.clone()), false)
+                } else {
+                    (None, None, true)
+                };
+
+            let mut freezes = Vec::new();
+            for (revoke_id, payload) in revocations
+                .get(&(device_id, expected_generation))
+                .into_iter()
+                .flatten()
+            {
+                let mut stateful = false;
+                for (authorize_id, _) in &effectful {
+                    if !reachability.is_ancestor(*revoke_id, *authorize_id)? {
+                        stateful = true;
+                        break;
+                    }
+                }
+                if stateful {
+                    freezes.push(FreezeConstraint {
+                        governance_op_id: *revoke_id,
+                        frozen_seq: payload.frozen_seq,
+                        frozen_head: payload.frozen_head,
+                    });
+                }
+            }
+            let mut conflict_resolved = !conflicting_authorizations;
+            if !conflict_resolved {
+                for freeze in &freezes {
+                    if reachability
+                        .contains_all_ancestors(freeze.governance_op_id, &authorization_ids)?
+                    {
+                        conflict_resolved = true;
+                        break;
+                    }
+                }
+            }
+
+            prior_evidence.extend(eligible.iter().map(|(id, _)| *id));
+            prior_evidence.extend(freezes.iter().map(|freeze| freeze.governance_op_id));
+            prior_evidence.sort_unstable();
+            prior_evidence.dedup();
+            generations.push(DeviceGenerationState {
+                device_generation: expected_generation,
+                authorization_ids,
+                selected_authorization_id,
+                authorization,
+                conflicting_authorizations,
+                conflict_resolved,
+                freezes,
+                active: false,
+            });
+            let Some(next) = expected_generation.checked_add(1) else {
+                break;
+            };
+            expected_generation = next;
+        }
+
+        if let Some(last) = generations.last_mut() {
+            last.active = last.authorization.is_some()
+                && !last.conflicting_authorizations
+                && last.freezes.is_empty();
+        }
+        if !generations.is_empty() {
+            devices.push(DeviceGovernanceState {
+                device_id,
+                generations,
+            });
+        }
+    }
+    Ok(devices)
+}
+
+fn generation_roots(
+    candidates: &[(GovernanceOpId, DeviceAuthorizedPayloadV1)],
+    reachability: &mut Reachability<'_>,
+) -> Result<Vec<(GovernanceOpId, DeviceAuthorizedPayloadV1)>, GovernanceReduceError> {
+    let candidate_ids: BTreeSet<_> = candidates.iter().map(|(id, _)| *id).collect();
+    let mut roots = Vec::new();
+    for candidate in candidates {
+        if !reachability.has_any_ancestor_in(candidate.0, &candidate_ids)? {
+            roots.push(candidate.clone());
+        }
+    }
+    Ok(roots)
+}
+
+struct Reachability<'a> {
+    nodes: &'a BTreeMap<GovernanceOpId, Node>,
+    accepted: &'a BTreeSet<GovernanceOpId>,
+    steps: usize,
+}
+
+impl<'a> Reachability<'a> {
+    fn new(
+        nodes: &'a BTreeMap<GovernanceOpId, Node>,
+        accepted: &'a BTreeSet<GovernanceOpId>,
+    ) -> Self {
+        Self {
+            nodes,
+            accepted,
+            steps: 0,
+        }
+    }
+
+    fn is_ancestor(
+        &mut self,
+        ancestor: GovernanceOpId,
+        descendant: GovernanceOpId,
+    ) -> Result<bool, GovernanceReduceError> {
+        if ancestor == descendant {
+            return Ok(false);
+        }
+        self.walk_ancestors(descendant, |parent| parent == ancestor)
+    }
+
+    fn has_any_ancestor_in(
+        &mut self,
+        descendant: GovernanceOpId,
+        candidates: &BTreeSet<GovernanceOpId>,
+    ) -> Result<bool, GovernanceReduceError> {
+        self.walk_ancestors(descendant, |parent| candidates.contains(&parent))
+    }
+
+    fn contains_all_ancestors(
+        &mut self,
+        descendant: GovernanceOpId,
+        required: &[GovernanceOpId],
+    ) -> Result<bool, GovernanceReduceError> {
+        if required.is_empty() {
+            return Ok(true);
+        }
+        let required: BTreeSet<_> = required.iter().copied().collect();
+        let mut found = BTreeSet::new();
+        self.walk_ancestors(descendant, |parent| {
+            if required.contains(&parent) {
+                found.insert(parent);
+            }
+            found.len() == required.len()
+        })?;
+        Ok(found.len() == required.len())
+    }
+
+    fn walk_ancestors(
+        &mut self,
+        descendant: GovernanceOpId,
+        mut visit: impl FnMut(GovernanceOpId) -> bool,
+    ) -> Result<bool, GovernanceReduceError> {
+        let mut pending = vec![descendant];
+        let mut visited = BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            if !visited.insert(id) {
+                continue;
+            }
+            self.steps =
+                self.steps
+                    .checked_add(1)
+                    .ok_or(GovernanceReduceError::AncestryWorkLimit {
+                        limit: MAX_ANCESTRY_STEPS,
+                    })?;
+            if self.steps > MAX_ANCESTRY_STEPS {
+                return Err(GovernanceReduceError::AncestryWorkLimit {
+                    limit: MAX_ANCESTRY_STEPS,
+                });
+            }
+            for parent in self.nodes[&id].envelope.unsigned.id_body.parents.as_slice() {
+                if visit(*parent) {
+                    return Ok(true);
+                }
+                if self.accepted.contains(parent) {
+                    pending.push(*parent);
+                }
+            }
+        }
+        Ok(false)
+    }
+}
+
+fn derive_manifest(
+    account_id: AccountId,
+    accepted_count: usize,
+    governance_heads: &[GovernanceOpId],
+    mailbox: Option<MailboxInboxId>,
+    devices: &[DeviceGovernanceState],
+) -> Result<DeviceManifestV1, ManifestError> {
+    let mailbox_inbox_id = mailbox.ok_or(ManifestError::MissingMailbox)?;
+    if governance_heads.len() > GOVERNANCE_HEADS_PARENTS {
+        return Err(ManifestError::TooManyGovernanceHeads {
+            actual: governance_heads.len(),
+            limit: GOVERNANCE_HEADS_PARENTS,
+        });
+    }
+    let generation =
+        u32::try_from(accepted_count).map_err(|_| ManifestError::GenerationOverflow)?;
+    let mut active_devices = Vec::new();
+    for device in devices {
+        let Some(generation_state) = device.generations.last() else {
+            continue;
+        };
+        if generation_state.conflicting_authorizations && !generation_state.conflict_resolved {
+            return Err(ManifestError::ConflictingAuthorization);
+        }
+        if !generation_state.active {
+            continue;
+        }
+        let authorization = generation_state
+            .authorization
+            .as_ref()
+            .expect("active generation has authorization");
+        active_devices.push(ActiveDeviceEntryV1 {
+            device_id: device.device_id,
+            device_generation: generation_state.device_generation,
+            signing_public_key: authorization.signing_public_key,
+            encryption_public_key: authorization.encryption_public_key,
+            transport_binding: authorization.initial_transport_binding.clone(),
+        });
+    }
+    if active_devices.is_empty() {
+        return Err(ManifestError::ZeroActiveDevices);
+    }
+    if active_devices.len() > ACTIVE_DEVICES {
+        return Err(ManifestError::TooManyActiveDevices {
+            actual: active_devices.len(),
+            limit: ACTIVE_DEVICES,
+        });
+    }
+    for (index, entry) in active_devices.iter().enumerate() {
+        for other in &active_devices[index + 1..] {
+            if entry.signing_public_key == other.signing_public_key {
+                return Err(ManifestError::SigningKeyReuse);
+            }
+            if entry.encryption_public_key == other.encryption_public_key {
+                return Err(ManifestError::EncryptionKeyReuse);
+            }
+        }
+    }
+
+    let id_body = ManifestIdBodyV1 {
+        version: WireVersionV1::new(),
+        account_id,
+        generation,
+        governance_heads: hub_core::governance::GovernanceRefsV1::new(governance_heads.to_vec())
+            .map_err(|_| ManifestError::Encoding)?,
+        active_devices: ActiveDevicesV1::new(active_devices)
+            .map_err(|_| ManifestError::Encoding)?,
+        mailbox_inbox_id,
+    };
+    let manifest_id = derive_manifest_id(&id_body).map_err(|_| ManifestError::Encoding)?;
+    Ok(DeviceManifestV1 {
+        version: WireVersionV1::new(),
+        manifest_id,
+        id_body,
+    })
+}

@@ -1439,6 +1439,11 @@ dependencies = [
 [[package]]
 name = "hub-viewbase"
 version = "0.1.0"
+dependencies = [
+ "hub-core",
+ "hub-crypto",
+ "thiserror 2.0.18",
+]
 
 [[package]]
 name = "hybrid-array"

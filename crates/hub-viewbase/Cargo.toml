@@ -6,3 +6,6 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+hub-core.workspace = true
+hub-crypto.workspace = true
+thiserror.workspace = true

@@ -1,6 +1,14 @@
-//! Deterministic trusted-view validation and reducer boundary.
-//!
-//! Strict-freeze and other authorization semantics begin in Phase 04. Phase 00
-//! contains no timestamp-based placeholder implementation.
+//! Pure deterministic validation and trusted-view reduction.
+
+pub mod error;
+pub mod governance;
+
+pub use error::{
+    GovernanceBufferReason, GovernanceReduceError, GovernanceRejectionReason, ManifestError,
+};
+pub use governance::{
+    AcceptedGovernanceNode, BufferedGovernanceNode, DeviceGenerationState, DeviceGovernanceState,
+    FreezeConstraint, GovernanceReduction, RejectedGovernanceNode, reduce_governance,
+};
 
 pub const CRATE_ROLE: &str = "deterministic validation, reducers, and materialized views";

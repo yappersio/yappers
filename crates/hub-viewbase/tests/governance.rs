@@ -1,0 +1,716 @@
+use hub_core::{
+    bounded::BoundedString,
+    governance::{GovernanceRefsV1, RootGovernanceEnvelopeV1},
+    ids::{AccountId, DeviceId, GovernanceOpId, IrohEndpointId, MailboxInboxId, OperationId},
+    manifest::{DirectAddressesV1, RelayUrlsV1, TransportBindingUnsignedV1},
+    wire::{Ed25519SignatureV1, WireVersionV1},
+};
+use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
+use hub_viewbase::{
+    GovernanceBufferReason, GovernanceRejectionReason, ManifestError, reduce_governance,
+};
+
+const MNEMONIC: &str =
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+#[test]
+fn arrival_permutations_and_duplicates_converge() {
+    let fixture = Fixture::new();
+    let device_b = fixture.device(2, 1);
+    let first = fixture.authorize(&fixture.device_a, fixture.mailbox, refs([]), 0, 10);
+    let second = fixture.authorize(&device_b, fixture.mailbox, refs([id(&first)]), 1, 11);
+    let revoke = fixture.revoke(device_b.device_id(), 1, refs([id(&second)]), 2);
+    let operations = [first, second, revoke];
+
+    let baseline = reduce_governance(fixture.account(), &operations).unwrap();
+    for order in permutations3() {
+        let mut input: Vec<_> = order
+            .into_iter()
+            .map(|index| operations[index].clone())
+            .collect();
+        input.push(operations[1].clone());
+        assert_eq!(
+            reduce_governance(fixture.account(), &input).unwrap(),
+            baseline
+        );
+    }
+    assert_eq!(baseline.accepted.len(), 3);
+    assert_eq!(baseline.manifest.unwrap().id_body.active_devices.len(), 1);
+}
+
+#[test]
+fn missing_parent_buffers_and_invalid_parent_rejects_descendant() {
+    let fixture = Fixture::new();
+    let missing_id = GovernanceOpId::from_bytes([99; 32]);
+    let missing_child = fixture.authorize(
+        &fixture.device_a,
+        fixture.mailbox,
+        refs([missing_id]),
+        1,
+        10,
+    );
+    let result =
+        reduce_governance(fixture.account(), std::slice::from_ref(&missing_child)).unwrap();
+    assert_eq!(result.accepted.len(), 0);
+    assert_eq!(
+        result.buffered[0].reason,
+        GovernanceBufferReason::MissingParents(vec![missing_id])
+    );
+
+    let mut invalid_parent = fixture.authorize(&fixture.device_a, fixture.mailbox, refs([]), 0, 10);
+    invalid_parent.root_signature = tamper(invalid_parent.root_signature);
+    let child = fixture.authorize(
+        &fixture.device(2, 1),
+        fixture.mailbox,
+        refs([id(&invalid_parent)]),
+        1,
+        11,
+    );
+    let result = reduce_governance(fixture.account(), &[child.clone(), invalid_parent]).unwrap();
+    assert_eq!(result.rejected.len(), 2);
+    assert!(result.rejected.iter().any(|rejected| {
+        rejected.governance_op_id == id(&child)
+            && matches!(
+                rejected.reason,
+                GovernanceRejectionReason::InvalidParent { .. }
+            )
+    }));
+}
+
+#[test]
+fn exact_logical_height_and_wrong_account_fail_closed() {
+    let fixture = Fixture::new();
+    let root = fixture.authorize(&fixture.device_a, fixture.mailbox, refs([]), 0, 10);
+    let wrong_height = fixture.authorize(
+        &fixture.device(2, 1),
+        fixture.mailbox,
+        refs([id(&root)]),
+        7,
+        11,
+    );
+    let result = reduce_governance(fixture.account(), &[wrong_height.clone(), root]).unwrap();
+    assert!(result.rejected.iter().any(|rejected| {
+        rejected.governance_op_id == id(&wrong_height)
+            && rejected.reason
+                == GovernanceRejectionReason::InvalidLogicalHeight {
+                    expected: 1,
+                    actual: 7,
+                }
+    }));
+
+    let other = Fixture::with_mnemonic(
+        "legal winner thank year wave sausage worth useful legal winner thank yellow",
+    );
+    let foreign = other.authorize(&other.device_a, other.mailbox, refs([]), 0, 12);
+    let result = reduce_governance(fixture.account(), &[foreign]).unwrap();
+    assert_eq!(
+        result.rejected[0].reason,
+        GovernanceRejectionReason::WrongAccount
+    );
+}
+
+#[test]
+fn concurrent_authorize_and_revoke_is_inactive_with_freeze_preserved() {
+    let fixture = Fixture::new();
+    let authorize = fixture.authorize(&fixture.device_a, fixture.mailbox, refs([]), 0, 10);
+    let revoke = fixture.revoke(fixture.device_a.device_id(), 1, refs([]), 0);
+
+    let result = reduce_governance(fixture.account(), &[revoke, authorize]).unwrap();
+    let generation = &result.devices[0].generations[0];
+    assert!(!generation.active);
+    assert_eq!(generation.freezes.len(), 1);
+    assert_eq!(result.manifest, Err(ManifestError::ZeroActiveDevices));
+}
+
+#[test]
+fn nonempty_freeze_boundary_is_preserved_exactly() {
+    let fixture = Fixture::new();
+    let authorize = fixture.authorize(&fixture.device_a, fixture.mailbox, refs([]), 0, 10);
+    let frozen_head = OperationId::from_bytes([44; 32]);
+    let revoke = fixture.revoke_at(
+        fixture.device_a.device_id(),
+        1,
+        7,
+        Some(frozen_head),
+        refs([id(&authorize)]),
+        1,
+    );
+
+    let result = reduce_governance(fixture.account(), &[revoke, authorize]).unwrap();
+    let freeze = &result.devices[0].generations[0].freezes[0];
+    assert_eq!(freeze.frozen_seq, 7);
+    assert_eq!(freeze.frozen_head, Some(frozen_head));
+}
+
+#[test]
+fn concurrent_conflicting_authorizations_fail_manifest() {
+    let fixture = Fixture::new();
+    let first = fixture.authorize(&fixture.device_a, fixture.mailbox, refs([]), 0, 10);
+    let second = fixture.authorize(&fixture.device_a, fixture.mailbox, refs([]), 0, 11);
+    assert_ne!(id(&first), id(&second));
+
+    let result = reduce_governance(fixture.account(), &[first, second]).unwrap();
+    let generation = &result.devices[0].generations[0];
+    assert!(generation.conflicting_authorizations);
+    assert!(!generation.conflict_resolved);
+    assert!(!generation.active);
+    assert_eq!(
+        result.manifest,
+        Err(ManifestError::ConflictingAuthorization)
+    );
+}
+
+#[test]
+fn same_generation_successor_cannot_rotate_authorization_material() {
+    let fixture = Fixture::new();
+    let first_device = device_with_id(fixture.device_a.device_id(), 1, 31);
+    let replacement = device_with_id(fixture.device_a.device_id(), 1, 32);
+    let first = fixture.authorize(&first_device, fixture.mailbox, refs([]), 0, 10);
+    let successor = fixture.authorize(&replacement, fixture.mailbox, refs([id(&first)]), 1, 11);
+
+    let result = reduce_governance(fixture.account(), &[successor, first]).unwrap();
+    let generation = &result.devices[0].generations[0];
+    assert_eq!(generation.authorization_ids.len(), 1);
+    assert_eq!(
+        generation
+            .authorization
+            .as_ref()
+            .unwrap()
+            .signing_public_key,
+        first_device.signing_key().public_key()
+    );
+    assert_eq!(result.manifest.unwrap().id_body.active_devices.len(), 1);
+}
+
+#[test]
+fn next_generation_must_descend_same_generation_audit_successors() {
+    let fixture = Fixture::new();
+    let stable_id = fixture.device_a.device_id();
+    let generation_one = device_with_id(stable_id, 1, 31);
+    let same_generation_successor = device_with_id(stable_id, 1, 32);
+    let generation_two = device_with_id(stable_id, 2, 33);
+    let first = fixture.authorize(&generation_one, fixture.mailbox, refs([]), 0, 10);
+    let successor = fixture.authorize(
+        &same_generation_successor,
+        fixture.mailbox,
+        refs([id(&first)]),
+        1,
+        11,
+    );
+    let incomplete = fixture.authorize(&generation_two, fixture.mailbox, refs([id(&first)]), 1, 12);
+    let incomplete_result = reduce_governance(
+        fixture.account(),
+        &[incomplete, successor.clone(), first.clone()],
+    )
+    .unwrap();
+    assert_eq!(incomplete_result.devices[0].generations.len(), 1);
+    assert_eq!(
+        incomplete_result
+            .manifest
+            .unwrap()
+            .id_body
+            .active_devices
+            .as_slice()[0]
+            .device_generation,
+        1
+    );
+
+    let complete = fixture.authorize(
+        &generation_two,
+        fixture.mailbox,
+        refs([id(&successor)]),
+        2,
+        13,
+    );
+    let complete_result =
+        reduce_governance(fixture.account(), &[complete, successor, first]).unwrap();
+    assert_eq!(complete_result.devices[0].generations.len(), 2);
+    assert_eq!(
+        complete_result
+            .manifest
+            .unwrap()
+            .id_body
+            .active_devices
+            .as_slice()[0]
+            .device_generation,
+        2
+    );
+}
+
+#[test]
+fn conflict_requires_causally_complete_revoke_or_later_generation() {
+    let fixture = Fixture::new();
+    let stable = fixture.authorize(&fixture.device_a, fixture.mailbox, refs([]), 0, 10);
+    let target = fixture.device(2, 1);
+    let first = fixture.authorize(&target, fixture.mailbox, refs([]), 0, 11);
+    let second = fixture.authorize(&target, fixture.mailbox, refs([]), 0, 12);
+    let concurrent = fixture.revoke(target.device_id(), 1, refs([]), 0);
+    let unresolved = reduce_governance(
+        fixture.account(),
+        &[stable.clone(), first.clone(), second.clone(), concurrent],
+    )
+    .unwrap();
+    assert_eq!(
+        unresolved.manifest,
+        Err(ManifestError::ConflictingAuthorization)
+    );
+
+    let mut parents = vec![id(&first), id(&second)];
+    parents.sort_unstable();
+    let resolving = fixture.revoke(
+        target.device_id(),
+        1,
+        GovernanceRefsV1::new(parents).unwrap(),
+        1,
+    );
+    let resolved =
+        reduce_governance(fixture.account(), &[stable, first, second, resolving]).unwrap();
+    let target_state = resolved
+        .devices
+        .iter()
+        .find(|device| device.device_id == target.device_id())
+        .unwrap();
+    assert!(target_state.generations[0].conflict_resolved);
+    assert_eq!(resolved.manifest.unwrap().id_body.active_devices.len(), 1);
+}
+
+#[test]
+fn semantic_conflict_permutations_converge() {
+    let fixture = Fixture::new();
+    let stable = fixture.authorize(&fixture.device_a, fixture.mailbox, refs([]), 0, 10);
+    let target = fixture.device(2, 1);
+    let first = fixture.authorize(&target, fixture.mailbox, refs([]), 0, 11);
+    let second = fixture.authorize(&target, fixture.mailbox, refs([]), 0, 12);
+    let mut parents = vec![id(&first), id(&second)];
+    parents.sort_unstable();
+    let resolving = fixture.revoke(
+        target.device_id(),
+        1,
+        GovernanceRefsV1::new(parents).unwrap(),
+        1,
+    );
+    let operations = [stable, first, second, resolving];
+    let baseline = reduce_governance(fixture.account(), &operations).unwrap();
+
+    for order in all_permutations(operations.len()) {
+        let input: Vec<_> = order
+            .into_iter()
+            .map(|index| operations[index].clone())
+            .collect();
+        assert_eq!(
+            reduce_governance(fixture.account(), &input).unwrap(),
+            baseline
+        );
+    }
+}
+
+#[test]
+fn concurrent_freeze_constraints_are_all_preserved() {
+    let fixture = Fixture::new();
+    let authorize = fixture.authorize(&fixture.device_a, fixture.mailbox, refs([]), 0, 10);
+    let first_head = OperationId::from_bytes([41; 32]);
+    let second_head = OperationId::from_bytes([42; 32]);
+    let first = fixture.revoke_at(
+        fixture.device_a.device_id(),
+        1,
+        4,
+        Some(first_head),
+        refs([id(&authorize)]),
+        1,
+    );
+    let second = fixture.revoke_at(
+        fixture.device_a.device_id(),
+        1,
+        5,
+        Some(second_head),
+        refs([id(&authorize)]),
+        1,
+    );
+
+    let result = reduce_governance(fixture.account(), &[second, authorize, first]).unwrap();
+    let mut boundaries: Vec<_> = result.devices[0].generations[0]
+        .freezes
+        .iter()
+        .map(|freeze| (freeze.frozen_seq, freeze.frozen_head))
+        .collect();
+    boundaries.sort_unstable();
+    assert_eq!(
+        boundaries,
+        vec![(4, Some(first_head)), (5, Some(second_head))]
+    );
+}
+
+#[test]
+fn concurrent_identical_authorizations_choose_smallest_id() {
+    let fixture = Fixture::new();
+    let base_a = fixture.authorize(&fixture.device_a, fixture.mailbox, refs([]), 0, 10);
+    let base_device = fixture.device(2, 1);
+    let base_b = fixture.authorize(&base_device, fixture.mailbox, refs([]), 0, 12);
+    let target = fixture.device(3, 1);
+    let first = fixture.authorize(&target, fixture.mailbox, refs([id(&base_a)]), 1, 14);
+    let second = fixture.authorize(&target, fixture.mailbox, refs([id(&base_b)]), 1, 14);
+    let expected = id(&first).min(id(&second));
+
+    let result = reduce_governance(fixture.account(), &[second, base_b, first, base_a]).unwrap();
+    let state = result
+        .devices
+        .iter()
+        .find(|device| device.device_id == target.device_id())
+        .unwrap();
+    assert!(!state.generations[0].conflicting_authorizations);
+    assert_eq!(
+        state.generations[0].selected_authorization_id,
+        Some(expected)
+    );
+    assert!(state.generations[0].active);
+}
+
+#[test]
+fn smallest_genesis_authorization_id_establishes_mailbox() {
+    let fixture = Fixture::new();
+    let other_mailbox = MailboxInboxId::from_bytes([9; 32]);
+    let first = fixture.authorize(&fixture.device_a, fixture.mailbox, refs([]), 0, 10);
+    let other_device = fixture.device(2, 1);
+    let second = fixture.authorize(&other_device, other_mailbox, refs([]), 0, 11);
+    let expected = if id(&first) < id(&second) {
+        (fixture.mailbox, fixture.device_a.device_id())
+    } else {
+        (other_mailbox, other_device.device_id())
+    };
+
+    let result = reduce_governance(fixture.account(), &[second, first]).unwrap();
+    assert_eq!(result.mailbox_inbox_id, Some(expected.0));
+    let manifest = result.manifest.unwrap();
+    assert_eq!(manifest.id_body.mailbox_inbox_id, expected.0);
+    assert_eq!(manifest.id_body.active_devices.len(), 1);
+    assert_eq!(
+        manifest.id_body.active_devices.as_slice()[0].device_id,
+        expected.1
+    );
+}
+
+#[test]
+fn later_mismatched_mailbox_authorization_is_audit_only() {
+    let fixture = Fixture::new();
+    let genesis = fixture.authorize(&fixture.device_a, fixture.mailbox, refs([]), 0, 10);
+    let other_device = fixture.device(2, 1);
+    let mismatched = fixture.authorize(
+        &other_device,
+        MailboxInboxId::from_bytes([9; 32]),
+        refs([id(&genesis)]),
+        1,
+        11,
+    );
+
+    let result = reduce_governance(fixture.account(), &[mismatched, genesis]).unwrap();
+    assert_eq!(result.accepted.len(), 2);
+    assert_eq!(result.devices.len(), 1);
+    let manifest = result.manifest.unwrap();
+    assert_eq!(manifest.id_body.generation, 2);
+    assert_eq!(manifest.id_body.active_devices.len(), 1);
+    assert_eq!(
+        manifest.id_body.active_devices.as_slice()[0].device_id,
+        fixture.device_a.device_id()
+    );
+}
+
+#[test]
+fn manifest_rejects_head_and_active_device_quotas() {
+    let fixture = Fixture::new();
+    let authorize = fixture.authorize(&fixture.device_a, fixture.mailbox, refs([]), 0, 10);
+    let mut many_heads = vec![authorize];
+    for byte in 20..=52 {
+        many_heads.push(fixture.revoke(DeviceId::from_bytes([byte; 32]), 1, refs([]), 0));
+    }
+    let result = reduce_governance(fixture.account(), &many_heads).unwrap();
+    assert_eq!(
+        result.manifest,
+        Err(ManifestError::TooManyGovernanceHeads {
+            actual: 34,
+            limit: 32,
+        })
+    );
+
+    let mut chain = Vec::new();
+    let mut parents = refs([]);
+    for byte in 1..=33 {
+        let operation = fixture.authorize(
+            &fixture.device(byte, 1),
+            fixture.mailbox,
+            parents,
+            u64::from(byte - 1),
+            byte,
+        );
+        parents = refs([id(&operation)]);
+        chain.push(operation);
+    }
+    let result = reduce_governance(fixture.account(), &chain).unwrap();
+    assert_eq!(
+        result.manifest,
+        Err(ManifestError::TooManyActiveDevices {
+            actual: 33,
+            limit: 32,
+        })
+    );
+}
+
+#[test]
+fn manifest_rejects_active_signing_and_encryption_key_reuse() {
+    let fixture = Fixture::new();
+    let signing_a = device_with_material(DeviceId::from_bytes([21; 32]), 1, 70, 90);
+    let signing_b = device_with_material(DeviceId::from_bytes([22; 32]), 1, 70, 91);
+    let first = fixture.authorize(&signing_a, fixture.mailbox, refs([]), 0, 10);
+    let second = fixture.authorize(&signing_b, fixture.mailbox, refs([]), 0, 11);
+    assert_eq!(
+        reduce_governance(fixture.account(), &[first, second])
+            .unwrap()
+            .manifest,
+        Err(ManifestError::SigningKeyReuse)
+    );
+
+    let encryption_a = device_with_material(DeviceId::from_bytes([23; 32]), 1, 71, 92);
+    let encryption_b = device_with_material(DeviceId::from_bytes([24; 32]), 1, 72, 92);
+    let first = fixture.authorize(&encryption_a, fixture.mailbox, refs([]), 0, 12);
+    let second = fixture.authorize(&encryption_b, fixture.mailbox, refs([]), 0, 13);
+    assert_eq!(
+        reduce_governance(fixture.account(), &[first, second])
+            .unwrap()
+            .manifest,
+        Err(ManifestError::EncryptionKeyReuse)
+    );
+}
+
+#[test]
+fn preemptive_revoke_is_noop_when_authorization_descends_from_it() {
+    let fixture = Fixture::new();
+    let mailbox_device = fixture.authorize(&fixture.device_a, fixture.mailbox, refs([]), 0, 10);
+    let target = fixture.device(2, 1);
+    let preemptive = fixture.revoke(target.device_id(), 1, refs([]), 0);
+    let mut parents = vec![id(&mailbox_device), id(&preemptive)];
+    parents.sort_unstable();
+    let authorize = fixture.authorize(
+        &target,
+        fixture.mailbox,
+        GovernanceRefsV1::new(parents).unwrap(),
+        1,
+        11,
+    );
+
+    let result =
+        reduce_governance(fixture.account(), &[authorize, preemptive, mailbox_device]).unwrap();
+    let target_state = result
+        .devices
+        .iter()
+        .find(|device| device.device_id == target.device_id())
+        .unwrap();
+    assert!(target_state.generations[0].active);
+    assert!(target_state.generations[0].freezes.is_empty());
+    assert_eq!(result.manifest.unwrap().id_body.active_devices.len(), 2);
+}
+
+#[test]
+fn causally_complete_next_generation_replaces_revoked_generation() {
+    let fixture = Fixture::new();
+    let stable_id = DeviceId::from_bytes([42; 32]);
+    let generation_one = device_with_id(stable_id, 1, 10);
+    let generation_two = device_with_id(stable_id, 2, 20);
+    let authorize_one = fixture.authorize(&generation_one, fixture.mailbox, refs([]), 0, 10);
+    let revoke = fixture.revoke(stable_id, 1, refs([id(&authorize_one)]), 1);
+    let authorize_two =
+        fixture.authorize(&generation_two, fixture.mailbox, refs([id(&revoke)]), 2, 11);
+
+    let result =
+        reduce_governance(fixture.account(), &[authorize_two, authorize_one, revoke]).unwrap();
+    let state = &result.devices[0];
+    assert_eq!(state.generations.len(), 2);
+    assert!(!state.generations[0].active);
+    assert!(state.generations[1].active);
+    let manifest = result.manifest.unwrap();
+    assert_eq!(
+        manifest.id_body.active_devices.as_slice()[0].device_generation,
+        2
+    );
+    assert_eq!(manifest.id_body.generation, 3);
+}
+
+struct Fixture {
+    root: RootSigningKey,
+    device_a: DeviceKeyBundle,
+    mailbox: MailboxInboxId,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        Self::with_mnemonic(MNEMONIC)
+    }
+
+    fn with_mnemonic(mnemonic: &str) -> Self {
+        let root = AccountMnemonic::import(mnemonic)
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap();
+        Self {
+            root,
+            device_a: device_with_id(DeviceId::from_bytes([1; 32]), 1, 1),
+            mailbox: MailboxInboxId::from_bytes([8; 32]),
+        }
+    }
+
+    fn account(&self) -> AccountId {
+        self.root.account_id()
+    }
+
+    fn device(&self, id_byte: u8, generation: u32) -> DeviceKeyBundle {
+        device_with_id(DeviceId::from_bytes([id_byte; 32]), generation, id_byte)
+    }
+
+    fn authorize(
+        &self,
+        device: &DeviceKeyBundle,
+        mailbox: MailboxInboxId,
+        parents: GovernanceRefsV1,
+        height: u64,
+        endpoint_byte: u8,
+    ) -> RootGovernanceEnvelopeV1 {
+        let direct_addresses = if endpoint_byte.is_multiple_of(2) {
+            DirectAddressesV1::new(Vec::new()).unwrap()
+        } else {
+            DirectAddressesV1::new(vec![
+                BoundedString::new(format!("127.0.0.1:{}", 4000 + endpoint_byte as u16)).unwrap(),
+            ])
+            .unwrap()
+        };
+        let binding = device
+            .sign_transport_binding(TransportBindingUnsignedV1 {
+                version: WireVersionV1::new(),
+                account_id: self.account(),
+                device_id: device.device_id(),
+                device_generation: device.generation(),
+                iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint_byte; 32]),
+                addressing_generation: u32::from(endpoint_byte) + 1,
+                direct_addresses,
+                relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+            })
+            .unwrap();
+        self.root
+            .authorize_device(device, binding, mailbox, parents, height)
+            .unwrap()
+    }
+
+    fn revoke(
+        &self,
+        device_id: DeviceId,
+        generation: u32,
+        parents: GovernanceRefsV1,
+        height: u64,
+    ) -> RootGovernanceEnvelopeV1 {
+        self.revoke_at(device_id, generation, 0, None, parents, height)
+    }
+
+    fn revoke_at(
+        &self,
+        device_id: DeviceId,
+        generation: u32,
+        frozen_seq: u64,
+        frozen_head: Option<OperationId>,
+        parents: GovernanceRefsV1,
+        height: u64,
+    ) -> RootGovernanceEnvelopeV1 {
+        self.root
+            .revoke_device(
+                device_id,
+                generation,
+                frozen_seq,
+                frozen_head,
+                parents,
+                height,
+            )
+            .unwrap()
+    }
+}
+
+struct ScriptEntropy {
+    values: [[u8; 32]; 3],
+    index: usize,
+}
+
+impl EntropySource for ScriptEntropy {
+    fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+        destination.copy_from_slice(&self.values[self.index]);
+        self.index += 1;
+        Ok(())
+    }
+}
+
+fn device_with_id(device_id: DeviceId, generation: u32, key_byte: u8) -> DeviceKeyBundle {
+    device_with_material(
+        device_id,
+        generation,
+        key_byte.wrapping_add(50),
+        key_byte.wrapping_add(100),
+    )
+}
+
+fn device_with_material(
+    device_id: DeviceId,
+    generation: u32,
+    signing_byte: u8,
+    encryption_byte: u8,
+) -> DeviceKeyBundle {
+    DeviceKeyBundle::generate(
+        generation,
+        &mut ScriptEntropy {
+            values: [
+                device_id.into_bytes(),
+                [signing_byte; 32],
+                [encryption_byte; 32],
+            ],
+            index: 0,
+        },
+    )
+    .unwrap()
+}
+
+fn refs<const N: usize>(ids: [GovernanceOpId; N]) -> GovernanceRefsV1 {
+    GovernanceRefsV1::new(ids.into()).unwrap()
+}
+
+fn id(operation: &RootGovernanceEnvelopeV1) -> GovernanceOpId {
+    operation.unsigned.governance_op_id
+}
+
+fn tamper(signature: Ed25519SignatureV1) -> Ed25519SignatureV1 {
+    let mut bytes = signature.into_bytes();
+    bytes[0] ^= 1;
+    Ed25519SignatureV1::from_bytes(bytes)
+}
+
+fn permutations3() -> [[usize; 3]; 6] {
+    [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ]
+}
+
+fn all_permutations(length: usize) -> Vec<Vec<usize>> {
+    fn visit(index: usize, values: &mut [usize], output: &mut Vec<Vec<usize>>) {
+        if index == values.len() {
+            output.push(values.to_vec());
+            return;
+        }
+        for swap_index in index..values.len() {
+            values.swap(index, swap_index);
+            visit(index + 1, values, output);
+            values.swap(index, swap_index);
+        }
+    }
+
+    let mut values: Vec<_> = (0..length).collect();
+    let mut output = Vec::new();
+    visit(0, &mut values, &mut output);
+    output
+}
