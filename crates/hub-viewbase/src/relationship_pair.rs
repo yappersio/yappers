@@ -38,6 +38,8 @@ pub struct AcceptedPairRelationshipEvent {
     pub event_id: RelationshipEventId,
     pub event_account: AccountId,
     pub kind: PublicRelationshipEventKind,
+    pub request_id: FriendRequestId,
+    pub referenced_event_id: Option<RelationshipEventId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,13 +107,46 @@ impl RelationshipPairReduction {
     }
 
     #[must_use]
+    pub fn accepted_event(
+        &self,
+        event_id: RelationshipEventId,
+    ) -> Option<&AcceptedPairRelationshipEvent> {
+        self.accepted
+            .binary_search_by_key(&event_id, |event| event.event_id)
+            .ok()
+            .map(|index| &self.accepted[index])
+    }
+
+    #[must_use]
     pub fn buffered(&self) -> &[BufferedPairRelationshipEvent] {
         &self.buffered
     }
 
     #[must_use]
+    pub fn buffered_event(
+        &self,
+        event_id: RelationshipEventId,
+    ) -> Option<&BufferedPairRelationshipEvent> {
+        self.buffered
+            .binary_search_by_key(&event_id, |event| event.event_id)
+            .ok()
+            .map(|index| &self.buffered[index])
+    }
+
+    #[must_use]
     pub fn rejected(&self) -> &[RejectedPairRelationshipEvent] {
         &self.rejected
+    }
+
+    #[must_use]
+    pub fn rejected_event(
+        &self,
+        event_id: RelationshipEventId,
+    ) -> Option<&RejectedPairRelationshipEvent> {
+        self.rejected
+            .binary_search_by_key(&event_id, |event| event.event_id)
+            .ok()
+            .map(|index| &self.rejected[index])
     }
 }
 
@@ -169,6 +204,15 @@ impl PublicBody {
             Self::Requested { .. } => None,
             Self::Accepted { requested, .. } | Self::Withdrawn { requested, .. } => Some(requested),
             Self::Removed { accepted, .. } => Some(accepted),
+        }
+    }
+
+    fn request_id(self) -> FriendRequestId {
+        match self {
+            Self::Requested { request_id }
+            | Self::Accepted { request_id, .. }
+            | Self::Withdrawn { request_id, .. }
+            | Self::Removed { request_id, .. } => request_id,
         }
     }
 }
@@ -264,6 +308,8 @@ pub fn reduce_relationship_pair(
                 .id_body
                 .account_id,
             kind: events[event_id].body.kind(),
+            request_id: events[event_id].body.request_id(),
+            referenced_event_id: events[event_id].body.selected_reference(),
         })
         .collect();
     let buffered = statuses

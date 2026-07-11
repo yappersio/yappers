@@ -1,0 +1,788 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use hub_core::{
+    codec::{decode_canonical_body, decode_canonical_body_v2},
+    domain::{AccountOperationPayloadV1, ContactBlockedV1},
+    ids::{AccountId, FriendRequestId, OperationId, RelationshipEventId},
+    relationship_policy::{
+        ContactBlockedV2, ContactUnblockedV2, PrivateRelationshipPolicyPayloadV2,
+        RelationshipLaneOverflowedV2, RelationshipSelectorOverflowedV2, RequestExpiredV2,
+        RequestIgnoredV2,
+    },
+    wire::{AccountOperationKindV1, DeviceOperationKindV1, PrivateRelationshipPolicyKindV2},
+};
+
+use crate::{
+    relationship_pair::{PublicRelationshipEventKind, RelationshipPairReduction},
+    source::AcceptedSourceOperation,
+};
+
+pub const MAX_PRIVATE_RELATIONSHIP_POLICIES: usize = 4_096;
+pub const MAX_PRIVATE_RELATIONSHIP_POLICY_EDGES: usize = 262_144;
+pub const MAX_PRIVATE_RELATIONSHIP_POLICY_TRAVERSAL_STEPS: usize = 1_000_000;
+pub const MAX_UNSCOPED_PRIVATE_POLICY_REJECTIONS: usize = 4_096;
+
+#[derive(Clone, Copy)]
+pub struct PrivateRelationshipPolicyInput<'a> {
+    pub local_account: AccountId,
+    pub peer_account: AccountId,
+    pub source_operations: &'a [&'a AcceptedSourceOperation],
+    pub public_pair: &'a RelationshipPairReduction,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrivateRelationshipPolicyKind {
+    Ignore,
+    Block,
+    Unblock,
+    Expire,
+    LaneOverflow,
+    SelectorOverflow,
+    LegacyBlock,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PrivateRelationshipOverflowPolicy {
+    Lane(RelationshipLaneOverflowedV2),
+    Selector(RelationshipSelectorOverflowedV2),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AcceptedPrivateRelationshipPolicy {
+    pub operation_id: OperationId,
+    pub kind: PrivateRelationshipPolicyKind,
+    pub request_id: Option<FriendRequestId>,
+    pub relationship_reference: Option<RelationshipEventId>,
+    pub operation_reference: Option<OperationId>,
+    pub overflow: Option<PrivateRelationshipOverflowPolicy>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrivateRelationshipPolicyBufferReason {
+    MissingOperationParent { operation_id: OperationId },
+    OperationParentBuffered { operation_id: OperationId },
+    MissingRelationshipParent { event_id: RelationshipEventId },
+    RelationshipParentBuffered { event_id: RelationshipEventId },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PrivateRelationshipPolicyRejectionReason {
+    WrongAccount,
+    WrongPeer,
+    InvalidPayload,
+    SelfOperationParent,
+    OperationParentRejected { operation_id: OperationId },
+    RelationshipParentRejected { event_id: RelationshipEventId },
+    WrongReferencedKind { event_id: RelationshipEventId },
+    WrongReferencedAuthor { event_id: RelationshipEventId },
+    RequestMismatch,
+    WrongOperationReference { operation_id: OperationId },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BufferedPrivateRelationshipPolicy {
+    pub operation_id: OperationId,
+    pub reason: PrivateRelationshipPolicyBufferReason,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RejectedPrivateRelationshipPolicy {
+    pub operation_id: OperationId,
+    pub reason: PrivateRelationshipPolicyRejectionReason,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrivateRelationshipPolicyReduction {
+    local_account: AccountId,
+    peer_account: AccountId,
+    accepted: Vec<AcceptedPrivateRelationshipPolicy>,
+    buffered: Vec<BufferedPrivateRelationshipPolicy>,
+    rejected: Vec<RejectedPrivateRelationshipPolicy>,
+    unscoped_rejected: Vec<RejectedPrivateRelationshipPolicy>,
+    unscoped_rejection_overflowed: bool,
+}
+
+impl PrivateRelationshipPolicyReduction {
+    #[must_use]
+    pub fn local_account(&self) -> AccountId {
+        self.local_account
+    }
+
+    #[must_use]
+    pub fn peer_account(&self) -> AccountId {
+        self.peer_account
+    }
+
+    #[must_use]
+    pub fn accepted(&self) -> &[AcceptedPrivateRelationshipPolicy] {
+        &self.accepted
+    }
+
+    #[must_use]
+    pub fn buffered(&self) -> &[BufferedPrivateRelationshipPolicy] {
+        &self.buffered
+    }
+
+    #[must_use]
+    pub fn rejected(&self) -> &[RejectedPrivateRelationshipPolicy] {
+        &self.rejected
+    }
+
+    /// Malformed schema-two policies whose peer cannot be decoded safely.
+    #[must_use]
+    pub fn unscoped_rejected(&self) -> &[RejectedPrivateRelationshipPolicy] {
+        &self.unscoped_rejected
+    }
+
+    #[must_use]
+    pub fn unscoped_rejection_overflowed(&self) -> bool {
+        self.unscoped_rejection_overflowed
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum PrivateRelationshipPolicyReduceError {
+    #[error("private relationship policy accounts must differ")]
+    InvalidPair,
+    #[error("public relationship reduction belongs to another account pair")]
+    PublicPairMismatch,
+    #[error("private relationship policy operation count exceeds limit: {actual} > {limit}")]
+    OperationLimit { actual: usize, limit: usize },
+    #[error("private relationship policy edge count exceeds limit: {actual} > {limit}")]
+    EdgeLimit { actual: usize, limit: usize },
+    #[error("private relationship policy traversal exceeds deterministic limit: {limit}")]
+    TraversalLimit { limit: usize },
+    #[error("private relationship policy input contains conflicting copies of one operation")]
+    DuplicateOperationConflict,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PolicyBody {
+    Ignore(RequestIgnoredV2),
+    Block(ContactBlockedV2),
+    Unblock(ContactUnblockedV2),
+    Expire(RequestExpiredV2),
+    LaneOverflow(RelationshipLaneOverflowedV2),
+    SelectorOverflow(RelationshipSelectorOverflowedV2),
+    LegacyBlock(ContactBlockedV1),
+}
+
+impl PolicyBody {
+    fn concerns_pair(&self, local_account: AccountId, peer_account: AccountId) -> bool {
+        match self {
+            Self::Ignore(body) => body.peer_account == peer_account,
+            Self::Block(body) => body.peer_account == peer_account,
+            Self::Unblock(body) => body.peer_account == peer_account,
+            Self::Expire(body) => body.peer_account == peer_account,
+            Self::LaneOverflow(body) => {
+                (body.event_account, body.peer_account) == (local_account, peer_account)
+                    || (body.event_account, body.peer_account) == (peer_account, local_account)
+            }
+            Self::SelectorOverflow(body) => {
+                (body.event_account, body.peer_account) == (local_account, peer_account)
+                    || (body.event_account, body.peer_account) == (peer_account, local_account)
+            }
+            Self::LegacyBlock(body) => body.peer_account == peer_account,
+        }
+    }
+
+    fn summary(&self, operation_id: OperationId) -> AcceptedPrivateRelationshipPolicy {
+        let (kind, request_id, relationship_reference, operation_reference, overflow) = match self {
+            Self::Ignore(body) => (
+                PrivateRelationshipPolicyKind::Ignore,
+                Some(body.request_id),
+                Some(body.requested_event_id),
+                None,
+                None,
+            ),
+            Self::Block(body) => (
+                PrivateRelationshipPolicyKind::Block,
+                body.request_id,
+                None,
+                None,
+                None,
+            ),
+            Self::Unblock(body) => (
+                PrivateRelationshipPolicyKind::Unblock,
+                None,
+                None,
+                Some(body.blocked_operation_id),
+                None,
+            ),
+            Self::Expire(body) => (
+                PrivateRelationshipPolicyKind::Expire,
+                Some(body.request_id),
+                Some(body.requested_event_id),
+                body.ignored_operation_id,
+                None,
+            ),
+            Self::LaneOverflow(body) => (
+                PrivateRelationshipPolicyKind::LaneOverflow,
+                None,
+                None,
+                None,
+                Some(PrivateRelationshipOverflowPolicy::Lane(body.clone())),
+            ),
+            Self::SelectorOverflow(body) => (
+                PrivateRelationshipPolicyKind::SelectorOverflow,
+                None,
+                None,
+                None,
+                Some(PrivateRelationshipOverflowPolicy::Selector(body.clone())),
+            ),
+            Self::LegacyBlock(body) => (
+                PrivateRelationshipPolicyKind::LegacyBlock,
+                body.request_id,
+                None,
+                None,
+                None,
+            ),
+        };
+        AcceptedPrivateRelationshipPolicy {
+            operation_id,
+            kind,
+            request_id,
+            relationship_reference,
+            operation_reference,
+            overflow,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Candidate {
+    operation_id: OperationId,
+    operation_parents: Vec<OperationId>,
+    relationship_parents: Vec<RelationshipEventId>,
+    body: PolicyBody,
+    initial_rejection: Option<PrivateRelationshipPolicyRejectionReason>,
+}
+
+struct CandidateCollection {
+    candidates: BTreeMap<OperationId, Candidate>,
+    parent_statuses: BTreeMap<OperationId, Status>,
+    unscoped_rejections: Vec<RejectedPrivateRelationshipPolicy>,
+    unscoped_rejection_overflowed: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Status {
+    Pending,
+    Visiting,
+    Accepted,
+    Buffered(PrivateRelationshipPolicyBufferReason),
+    Rejected(PrivateRelationshipPolicyRejectionReason),
+}
+
+pub fn reduce_private_relationship_policies(
+    input: PrivateRelationshipPolicyInput<'_>,
+) -> Result<PrivateRelationshipPolicyReduction, PrivateRelationshipPolicyReduceError> {
+    validate_input(&input)?;
+    let collection = collect_candidates(&input)?;
+    let candidates = collection.candidates;
+    let target_operations: BTreeSet<_> = candidates.keys().copied().collect();
+    enforce_edge_limit(&candidates)?;
+    let mut statuses = collection.parent_statuses;
+    statuses.extend(candidates.iter().map(|(operation_id, candidate)| {
+        (
+            *operation_id,
+            candidate
+                .initial_rejection
+                .map_or(Status::Pending, Status::Rejected),
+        )
+    }));
+
+    let mut traversal_steps = 0_usize;
+    for operation_id in target_operations.iter().copied() {
+        evaluate_stack_safe(
+            operation_id,
+            &candidates,
+            &input,
+            &mut statuses,
+            &mut traversal_steps,
+        )?;
+    }
+
+    let accepted = statuses
+        .iter()
+        .filter(|(operation_id, status)| {
+            target_operations.contains(operation_id) && **status == Status::Accepted
+        })
+        .map(|(operation_id, _)| candidates[operation_id].body.summary(*operation_id))
+        .collect();
+    let buffered = statuses
+        .iter()
+        .filter_map(|(operation_id, status)| match status {
+            Status::Buffered(reason) if target_operations.contains(operation_id) => {
+                Some(BufferedPrivateRelationshipPolicy {
+                    operation_id: *operation_id,
+                    reason: *reason,
+                })
+            }
+            Status::Visiting if target_operations.contains(operation_id) => {
+                Some(BufferedPrivateRelationshipPolicy {
+                    operation_id: *operation_id,
+                    reason: PrivateRelationshipPolicyBufferReason::OperationParentBuffered {
+                        operation_id: *operation_id,
+                    },
+                })
+            }
+            _ => None,
+        })
+        .collect();
+    let rejected = statuses
+        .iter()
+        .filter_map(|(operation_id, status)| match status {
+            Status::Rejected(reason) if target_operations.contains(operation_id) => {
+                Some(RejectedPrivateRelationshipPolicy {
+                    operation_id: *operation_id,
+                    reason: *reason,
+                })
+            }
+            _ => None,
+        })
+        .collect();
+
+    Ok(PrivateRelationshipPolicyReduction {
+        local_account: input.local_account,
+        peer_account: input.peer_account,
+        accepted,
+        buffered,
+        rejected,
+        unscoped_rejected: collection.unscoped_rejections,
+        unscoped_rejection_overflowed: collection.unscoped_rejection_overflowed,
+    })
+}
+
+fn validate_input(
+    input: &PrivateRelationshipPolicyInput<'_>,
+) -> Result<(), PrivateRelationshipPolicyReduceError> {
+    if input.local_account == input.peer_account {
+        return Err(PrivateRelationshipPolicyReduceError::InvalidPair);
+    }
+    if (
+        input.public_pair.local_account(),
+        input.public_pair.peer_account(),
+    ) != (input.local_account, input.peer_account)
+    {
+        return Err(PrivateRelationshipPolicyReduceError::PublicPairMismatch);
+    }
+    Ok(())
+}
+
+fn collect_candidates(
+    input: &PrivateRelationshipPolicyInput<'_>,
+) -> Result<CandidateCollection, PrivateRelationshipPolicyReduceError> {
+    let mut candidates = BTreeMap::new();
+    let mut unscoped_rejections = BTreeMap::new();
+    let mut unscoped_rejection_overflowed = false;
+    for accepted in input.source_operations {
+        let operation = accepted.operation();
+        let Some(decoded) = decode_candidate(input.local_account, operation) else {
+            continue;
+        };
+        match decoded {
+            Ok(candidate)
+                if candidate
+                    .body
+                    .concerns_pair(input.local_account, input.peer_account) =>
+            {
+                insert_candidate(&mut candidates, candidate)?;
+                if candidates.len() > MAX_PRIVATE_RELATIONSHIP_POLICIES {
+                    return Err(PrivateRelationshipPolicyReduceError::OperationLimit {
+                        actual: candidates.len(),
+                        limit: MAX_PRIVATE_RELATIONSHIP_POLICIES,
+                    });
+                }
+            }
+            Ok(_) => {}
+            Err(reason) => {
+                unscoped_rejections.insert(operation.unsigned.operation_id, reason);
+                if unscoped_rejections.len() > MAX_UNSCOPED_PRIVATE_POLICY_REJECTIONS {
+                    unscoped_rejections.pop_last();
+                    unscoped_rejection_overflowed = true;
+                }
+            }
+        }
+    }
+    let required_parent_ids: BTreeSet<_> = candidates
+        .values()
+        .flat_map(|candidate| candidate.operation_parents.iter().copied())
+        .filter(|parent_id| !candidates.contains_key(parent_id))
+        .collect();
+    let mut parent_statuses = BTreeMap::new();
+    for accepted in input.source_operations {
+        let operation = accepted.operation();
+        let parent_id = operation.unsigned.operation_id;
+        if !required_parent_ids.contains(&parent_id) {
+            continue;
+        }
+        let status = match decode_candidate(input.local_account, operation) {
+            Some(Ok(candidate))
+                if candidate
+                    .body
+                    .concerns_pair(input.local_account, input.peer_account) =>
+            {
+                Status::Rejected(
+                    PrivateRelationshipPolicyRejectionReason::WrongOperationReference {
+                        operation_id: parent_id,
+                    },
+                )
+            }
+            Some(Ok(_)) => Status::Rejected(PrivateRelationshipPolicyRejectionReason::WrongPeer),
+            Some(Err(reason)) => Status::Rejected(reason),
+            None => Status::Rejected(
+                PrivateRelationshipPolicyRejectionReason::WrongOperationReference {
+                    operation_id: parent_id,
+                },
+            ),
+        };
+        parent_statuses.insert(parent_id, status);
+    }
+
+    Ok(CandidateCollection {
+        candidates,
+        parent_statuses,
+        unscoped_rejections: unscoped_rejections
+            .into_iter()
+            .map(|(operation_id, reason)| RejectedPrivateRelationshipPolicy {
+                operation_id,
+                reason,
+            })
+            .collect(),
+        unscoped_rejection_overflowed,
+    })
+}
+
+fn insert_candidate(
+    candidates: &mut BTreeMap<OperationId, Candidate>,
+    candidate: Candidate,
+) -> Result<(), PrivateRelationshipPolicyReduceError> {
+    match candidates.get(&candidate.operation_id) {
+        Some(existing) if existing != &candidate => {
+            Err(PrivateRelationshipPolicyReduceError::DuplicateOperationConflict)
+        }
+        Some(_) => Ok(()),
+        None => {
+            candidates.insert(candidate.operation_id, candidate);
+            Ok(())
+        }
+    }
+}
+
+fn decode_candidate(
+    local_account: AccountId,
+    operation: &hub_core::governance::SignedOpV1,
+) -> Option<Result<Candidate, PrivateRelationshipPolicyRejectionReason>> {
+    let id_body = &operation.unsigned.id_body;
+    if id_body.carrier_kind != DeviceOperationKindV1::DOMAIN_OPERATION {
+        return None;
+    }
+    if id_body.schema_version == 2 {
+        if id_body.account_id != local_account {
+            return Some(Err(PrivateRelationshipPolicyRejectionReason::WrongAccount));
+        }
+        let payload = match decode_canonical_body_v2::<PrivateRelationshipPolicyPayloadV2>(
+            id_body.payload.as_slice(),
+        ) {
+            Ok(payload) => payload,
+            Err(_) => {
+                return Some(Err(
+                    PrivateRelationshipPolicyRejectionReason::InvalidPayload,
+                ));
+            }
+        };
+        let body = match decode_v2_body(&payload) {
+            Ok(body) => body,
+            Err(reason) => return Some(Err(reason)),
+        };
+        let initial_rejection = payload
+            .operation_parents
+            .as_slice()
+            .contains(&operation.unsigned.operation_id)
+            .then_some(PrivateRelationshipPolicyRejectionReason::SelfOperationParent);
+        return Some(Ok(Candidate {
+            operation_id: operation.unsigned.operation_id,
+            operation_parents: payload.operation_parents.into_inner(),
+            relationship_parents: payload.relationship_parents.into_inner(),
+            body,
+            initial_rejection,
+        }));
+    }
+    if id_body.schema_version != 1 || id_body.account_id != local_account {
+        return None;
+    }
+    let payload =
+        decode_canonical_body::<AccountOperationPayloadV1>(id_body.payload.as_slice()).ok()?;
+    if payload.operation_kind != AccountOperationKindV1::CONTACT_BLOCKED {
+        return None;
+    }
+    Some(
+        decode_canonical_body::<ContactBlockedV1>(payload.operation_body.as_slice())
+            .map(|body| Candidate {
+                operation_id: operation.unsigned.operation_id,
+                operation_parents: Vec::new(),
+                relationship_parents: Vec::new(),
+                body: PolicyBody::LegacyBlock(body),
+                initial_rejection: None,
+            })
+            .map_err(|_| PrivateRelationshipPolicyRejectionReason::InvalidPayload),
+    )
+}
+
+fn decode_v2_body(
+    payload: &PrivateRelationshipPolicyPayloadV2,
+) -> Result<PolicyBody, PrivateRelationshipPolicyRejectionReason> {
+    let bytes = payload.body.as_slice();
+    let invalid = |_| PrivateRelationshipPolicyRejectionReason::InvalidPayload;
+    if payload.policy_kind == PrivateRelationshipPolicyKindV2::IGNORE {
+        decode_canonical_body_v2(bytes)
+            .map(PolicyBody::Ignore)
+            .map_err(invalid)
+    } else if payload.policy_kind == PrivateRelationshipPolicyKindV2::BLOCK {
+        decode_canonical_body_v2(bytes)
+            .map(PolicyBody::Block)
+            .map_err(invalid)
+    } else if payload.policy_kind == PrivateRelationshipPolicyKindV2::UNBLOCK {
+        decode_canonical_body_v2(bytes)
+            .map(PolicyBody::Unblock)
+            .map_err(invalid)
+    } else if payload.policy_kind == PrivateRelationshipPolicyKindV2::EXPIRE {
+        decode_canonical_body_v2(bytes)
+            .map(PolicyBody::Expire)
+            .map_err(invalid)
+    } else if payload.policy_kind == PrivateRelationshipPolicyKindV2::LANE_OVERFLOW {
+        decode_canonical_body_v2(bytes)
+            .map(PolicyBody::LaneOverflow)
+            .map_err(invalid)
+    } else {
+        decode_canonical_body_v2(bytes)
+            .map(PolicyBody::SelectorOverflow)
+            .map_err(invalid)
+    }
+}
+
+fn enforce_edge_limit(
+    candidates: &BTreeMap<OperationId, Candidate>,
+) -> Result<(), PrivateRelationshipPolicyReduceError> {
+    let actual = candidates.values().fold(0_usize, |total, candidate| {
+        total
+            .saturating_add(candidate.operation_parents.len())
+            .saturating_add(candidate.relationship_parents.len())
+    });
+    if actual > MAX_PRIVATE_RELATIONSHIP_POLICY_EDGES {
+        return Err(PrivateRelationshipPolicyReduceError::EdgeLimit {
+            actual,
+            limit: MAX_PRIVATE_RELATIONSHIP_POLICY_EDGES,
+        });
+    }
+    Ok(())
+}
+
+fn evaluate_stack_safe(
+    operation_id: OperationId,
+    candidates: &BTreeMap<OperationId, Candidate>,
+    input: &PrivateRelationshipPolicyInput<'_>,
+    statuses: &mut BTreeMap<OperationId, Status>,
+    traversal_steps: &mut usize,
+) -> Result<Status, PrivateRelationshipPolicyReduceError> {
+    if statuses.get(&operation_id) != Some(&Status::Pending) {
+        return Ok(statuses[&operation_id]);
+    }
+    let mut stack = vec![(operation_id, 0_usize)];
+    statuses.insert(operation_id, Status::Visiting);
+
+    while let Some((current_id, parent_index)) = stack.last().copied() {
+        bump_traversal(traversal_steps)?;
+        let candidate = &candidates[&current_id];
+        if let Some(parent_id) = candidate.operation_parents.get(parent_index).copied() {
+            match statuses.get(&parent_id).copied() {
+                Some(Status::Accepted) => {
+                    if let Some(frame) = stack.last_mut() {
+                        frame.1 += 1;
+                    }
+                }
+                Some(Status::Rejected(_)) => {
+                    statuses.insert(
+                        current_id,
+                        Status::Rejected(
+                            PrivateRelationshipPolicyRejectionReason::OperationParentRejected {
+                                operation_id: parent_id,
+                            },
+                        ),
+                    );
+                    stack.pop();
+                }
+                Some(Status::Buffered(_)) | Some(Status::Visiting) => {
+                    statuses.insert(
+                        current_id,
+                        Status::Buffered(
+                            PrivateRelationshipPolicyBufferReason::OperationParentBuffered {
+                                operation_id: parent_id,
+                            },
+                        ),
+                    );
+                    stack.pop();
+                }
+                Some(Status::Pending) => {
+                    statuses.insert(parent_id, Status::Visiting);
+                    stack.push((parent_id, 0));
+                }
+                None => {
+                    statuses.insert(
+                        current_id,
+                        Status::Buffered(
+                            PrivateRelationshipPolicyBufferReason::MissingOperationParent {
+                                operation_id: parent_id,
+                            },
+                        ),
+                    );
+                    stack.pop();
+                }
+            }
+            continue;
+        }
+
+        let mut result = validate_relationship_parents(candidate, input);
+        if result == Status::Accepted {
+            result = validate_selected_body(candidate, candidates, input, statuses);
+        }
+        statuses.insert(current_id, result);
+        stack.pop();
+    }
+    Ok(statuses[&operation_id])
+}
+
+fn bump_traversal(traversal_steps: &mut usize) -> Result<(), PrivateRelationshipPolicyReduceError> {
+    *traversal_steps = traversal_steps.saturating_add(1);
+    if *traversal_steps > MAX_PRIVATE_RELATIONSHIP_POLICY_TRAVERSAL_STEPS {
+        return Err(PrivateRelationshipPolicyReduceError::TraversalLimit {
+            limit: MAX_PRIVATE_RELATIONSHIP_POLICY_TRAVERSAL_STEPS,
+        });
+    }
+    Ok(())
+}
+
+fn validate_relationship_parents(
+    candidate: &Candidate,
+    input: &PrivateRelationshipPolicyInput<'_>,
+) -> Status {
+    for event_id in &candidate.relationship_parents {
+        if input.public_pair.accepted_event(*event_id).is_some() {
+            continue;
+        }
+        if input.public_pair.rejected_event(*event_id).is_some() {
+            return Status::Rejected(
+                PrivateRelationshipPolicyRejectionReason::RelationshipParentRejected {
+                    event_id: *event_id,
+                },
+            );
+        }
+        if input.public_pair.buffered_event(*event_id).is_some() {
+            return Status::Buffered(
+                PrivateRelationshipPolicyBufferReason::RelationshipParentBuffered {
+                    event_id: *event_id,
+                },
+            );
+        }
+        return Status::Buffered(
+            PrivateRelationshipPolicyBufferReason::MissingRelationshipParent {
+                event_id: *event_id,
+            },
+        );
+    }
+    Status::Accepted
+}
+
+fn validate_selected_body(
+    candidate: &Candidate,
+    candidates: &BTreeMap<OperationId, Candidate>,
+    input: &PrivateRelationshipPolicyInput<'_>,
+    statuses: &BTreeMap<OperationId, Status>,
+) -> Status {
+    match &candidate.body {
+        PolicyBody::Ignore(body) => validate_requested_reference(
+            body.request_id,
+            body.requested_event_id,
+            input.peer_account,
+            input.public_pair,
+        ),
+        PolicyBody::Block(_) | PolicyBody::LegacyBlock(_) => Status::Accepted,
+        PolicyBody::Unblock(body) => match candidates.get(&body.blocked_operation_id) {
+            Some(parent)
+                if statuses.get(&body.blocked_operation_id) == Some(&Status::Accepted)
+                    && matches!(
+                        parent.body,
+                        PolicyBody::Block(_) | PolicyBody::LegacyBlock(_)
+                    ) =>
+            {
+                Status::Accepted
+            }
+            _ => Status::Rejected(
+                PrivateRelationshipPolicyRejectionReason::WrongOperationReference {
+                    operation_id: body.blocked_operation_id,
+                },
+            ),
+        },
+        PolicyBody::Expire(body) => {
+            let requested = validate_requested_reference(
+                body.request_id,
+                body.requested_event_id,
+                input.peer_account,
+                input.public_pair,
+            );
+            if requested != Status::Accepted {
+                return requested;
+            }
+            match body.ignored_operation_id {
+                None => Status::Accepted,
+                Some(operation_id) => match candidates.get(&operation_id) {
+                    Some(parent)
+                        if statuses.get(&operation_id) == Some(&Status::Accepted)
+                            && matches!(
+                                &parent.body,
+                                PolicyBody::Ignore(ignore)
+                                    if ignore.request_id == body.request_id
+                                        && ignore.requested_event_id == body.requested_event_id
+                            ) =>
+                    {
+                        Status::Accepted
+                    }
+                    _ => Status::Rejected(
+                        PrivateRelationshipPolicyRejectionReason::WrongOperationReference {
+                            operation_id,
+                        },
+                    ),
+                },
+            }
+        }
+        PolicyBody::LaneOverflow(_) | PolicyBody::SelectorOverflow(_) => Status::Accepted,
+    }
+}
+
+fn validate_requested_reference(
+    request_id: FriendRequestId,
+    event_id: RelationshipEventId,
+    peer_account: AccountId,
+    pair: &RelationshipPairReduction,
+) -> Status {
+    let Some(event) = pair.accepted_event(event_id) else {
+        return Status::Buffered(
+            PrivateRelationshipPolicyBufferReason::MissingRelationshipParent { event_id },
+        );
+    };
+    if event.kind != PublicRelationshipEventKind::Requested {
+        return Status::Rejected(
+            PrivateRelationshipPolicyRejectionReason::WrongReferencedKind { event_id },
+        );
+    }
+    if event.event_account != peer_account {
+        return Status::Rejected(
+            PrivateRelationshipPolicyRejectionReason::WrongReferencedAuthor { event_id },
+        );
+    }
+    if event.request_id != request_id {
+        return Status::Rejected(PrivateRelationshipPolicyRejectionReason::RequestMismatch);
+    }
+    Status::Accepted
+}

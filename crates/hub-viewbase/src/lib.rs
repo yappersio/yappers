@@ -12,7 +12,11 @@ pub mod reducer;
 pub mod relationship_direction;
 pub mod relationship_lane;
 pub mod relationship_pair;
+pub mod relationship_private;
 pub mod source;
+
+#[cfg(test)]
+mod relationship_private_tests;
 
 pub use activity::{
     ActivityProjection, ActivityRejectionReason, MAX_ACTIVITY_PER_DEVICE, MAX_ACTIVITY_VIEWS,
@@ -69,6 +73,16 @@ pub use relationship_pair::{
     RejectedPairRelationshipEvent, RelationshipPairBufferReason, RelationshipPairInput,
     RelationshipPairReduceError, RelationshipPairReduction, RelationshipPairRejectionReason,
     reduce_relationship_pair,
+};
+pub use relationship_private::{
+    AcceptedPrivateRelationshipPolicy, BufferedPrivateRelationshipPolicy,
+    MAX_PRIVATE_RELATIONSHIP_POLICIES, MAX_PRIVATE_RELATIONSHIP_POLICY_EDGES,
+    MAX_PRIVATE_RELATIONSHIP_POLICY_TRAVERSAL_STEPS, MAX_UNSCOPED_PRIVATE_POLICY_REJECTIONS,
+    PrivateRelationshipOverflowPolicy, PrivateRelationshipPolicyBufferReason,
+    PrivateRelationshipPolicyInput, PrivateRelationshipPolicyKind,
+    PrivateRelationshipPolicyReduceError, PrivateRelationshipPolicyReduction,
+    PrivateRelationshipPolicyRejectionReason, RejectedPrivateRelationshipPolicy,
+    reduce_private_relationship_policies,
 };
 pub use source::{
     AcceptedSourceOperation, BufferedSourceOperation, MAX_SOURCE_CANONICAL_BYTES,
