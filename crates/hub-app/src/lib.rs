@@ -3,6 +3,8 @@
 mod delivery;
 mod friends;
 mod rebuild;
+#[allow(dead_code)] // Wired into relationship publication orchestration next.
+mod relationship_document;
 pub mod sync;
 
 use std::{collections::BTreeMap, path::Path, sync::Mutex};
