@@ -237,7 +237,7 @@ fn public_source_api_requires_trusted_catalog_and_matching_governance() {
     .unwrap();
     assert_eq!(accepted.accepted.len(), 1);
     assert_eq!(
-        accepted.accepted[0].operation.unsigned.operation_id,
+        accepted.accepted[0].operation().unsigned.operation_id,
         id(&operation)
     );
 
@@ -285,11 +285,11 @@ fn public_source_api_applies_root_signed_freeze_boundary() {
 
     assert_eq!(result.accepted.len(), 2);
     assert_eq!(
-        result.accepted[0].operation.unsigned.operation_id,
+        result.accepted[0].operation().unsigned.operation_id,
         id(&first)
     );
     assert_eq!(
-        result.accepted[1].operation.unsigned.operation_id,
+        result.accepted[1].operation().unsigned.operation_id,
         id(&selected)
     );
     assert!(result.rejected.iter().any(|item| {
@@ -343,7 +343,7 @@ fn accepted_ids(result: &SourceReduction) -> Vec<OperationId> {
     result
         .accepted
         .iter()
-        .map(|item| item.operation.unsigned.operation_id)
+        .map(|item| item.operation().unsigned.operation_id)
         .collect()
 }
 

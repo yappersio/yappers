@@ -25,7 +25,18 @@ impl ManifestLookup for ManifestCatalog {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AcceptedSourceOperation {
-    pub operation: SignedOpV1,
+    operation: SignedOpV1,
+}
+
+impl AcceptedSourceOperation {
+    pub(crate) fn new(operation: SignedOpV1) -> Self {
+        Self { operation }
+    }
+
+    #[must_use]
+    pub fn operation(&self) -> &SignedOpV1 {
+        &self.operation
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -486,9 +497,7 @@ fn collect_reduction(
     let mut rejected = Vec::new();
     for (operation_id, status) in statuses {
         match status {
-            Status::Valid(operation) => accepted.push(AcceptedSourceOperation {
-                operation: *operation,
-            }),
+            Status::Valid(operation) => accepted.push(AcceptedSourceOperation::new(*operation)),
             Status::Buffered(reason) => buffered.push(BufferedSourceOperation {
                 operation_id,
                 reason,

@@ -1,10 +1,17 @@
 //! Pure deterministic validation and trusted-view reduction.
 
+pub mod domain;
 pub mod error;
 pub mod governance;
 pub mod manifest_catalog;
 pub mod source;
 
+pub use domain::{
+    BufferedDomainOperation, DecodedDomainBody, DecodedDomainOperation, DocumentCatalog,
+    DocumentCatalogError, DomainDecodeResult, DomainOperationBufferReason,
+    DomainOperationRejectionReason, MAX_DOCUMENT_DESCRIPTORS, RejectedDomainOperation,
+    decode_domain_operations,
+};
 pub use error::{
     GovernanceBufferReason, GovernanceReduceError, GovernanceRejectionReason, ManifestError,
 };
