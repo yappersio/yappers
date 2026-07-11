@@ -81,9 +81,18 @@ impl HubCardUnsignedV1 {
                 .ok_or(HubCardShapeError::SignerNotActive)?;
             if signer.device_generation != self.signer_device_generation
                 || signer.signing_public_key != self.signer_public_key
-                || signer.transport_binding != self.transport_binding
             {
                 return Err(HubCardShapeError::SignerManifestMismatch);
+            }
+            let baseline_generation = signer.transport_binding.unsigned.addressing_generation;
+            let advertised_generation = self.transport_binding.unsigned.addressing_generation;
+            if advertised_generation < baseline_generation {
+                return Err(HubCardShapeError::TransportBindingRollback);
+            }
+            if advertised_generation == baseline_generation
+                && signer.transport_binding != self.transport_binding
+            {
+                return Err(HubCardShapeError::TransportBindingConflict);
             }
         }
 
@@ -128,8 +137,12 @@ pub enum HubCardShapeError {
     ManifestSelectorMismatch,
     #[error("HubCard signer is not active in the inline manifest proof")]
     SignerNotActive,
-    #[error("HubCard signer key, generation, or binding does not match inline manifest proof")]
+    #[error("HubCard signer key or generation does not match inline manifest proof")]
     SignerManifestMismatch,
+    #[error("HubCard transport binding is older than the manifest baseline")]
+    TransportBindingRollback,
+    #[error("HubCard transport binding conflicts with the manifest at the same generation")]
+    TransportBindingConflict,
 }
 
 impl private::Sealed for HubCardUnsignedV1 {}

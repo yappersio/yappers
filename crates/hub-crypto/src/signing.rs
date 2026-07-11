@@ -6,6 +6,7 @@ use hub_core::{
     governance::{
         RootGovernanceEnvelopeV1, RootGovernanceUnsignedV1, SignedOpUnsignedV1, SignedOpV1,
     },
+    hub_card::{HubCardUnsignedV1, HubCardV1},
     ids::AccountId,
     manifest::{
         DeviceManifestCheckpointUnsignedV1, DeviceManifestCheckpointV1, DeviceManifestV1,
@@ -152,6 +153,32 @@ pub fn verify_transport_binding(
         signing_public_key,
         binding: binding.clone(),
     })
+}
+
+pub(crate) fn sign_hub_card(
+    signing_key: &SigningSecret,
+    unsigned: HubCardUnsignedV1,
+) -> Result<HubCardV1, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let device_signature = sign_canonical(signing_key, SignatureDomain::HubCard, &unsigned)?;
+    Ok(HubCardV1 {
+        version: WireVersionV1::new(),
+        unsigned,
+        device_signature,
+    })
+}
+
+pub(crate) fn verify_hub_card_signature(card: &HubCardV1) -> Result<(), CryptoError> {
+    card.validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    verify_canonical(
+        card.unsigned.signer_public_key,
+        SignatureDomain::HubCard,
+        &card.unsigned,
+        card.device_signature,
+    )
 }
 
 #[derive(Clone)]

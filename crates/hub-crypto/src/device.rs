@@ -3,9 +3,11 @@
 use std::fmt;
 
 use hub_core::{
+    codec::decode_canonical_body,
     governance::{SignedOpUnsignedV1, SignedOpV1},
+    hub_card::{HubCardUnsignedV1, HubCardV1},
     ids::{DeviceId, EncryptionKeyId},
-    manifest::{TransportBindingUnsignedV1, TransportBindingV1},
+    manifest::{ManifestGovernanceProofV1, TransportBindingUnsignedV1, TransportBindingV1},
     packet::PacketSignableV1,
     wire::{Ed25519PublicKeyV1, X25519PublicKeyV1, derive_encryption_key_id},
 };
@@ -15,8 +17,8 @@ use crate::{
     CryptoError, EntropySource,
     provider::{HpkeRecipientSecret, SigningSecret},
     signing::{
-        sign_device_operation, sign_packet, sign_receipt, sign_transport_binding,
-        verify_device_operation,
+        sign_device_operation, sign_hub_card, sign_packet, sign_receipt, sign_transport_binding,
+        verify_device_operation, verify_transport_binding,
     },
 };
 
@@ -219,6 +221,23 @@ impl DeviceKeyBundle {
             return Err(CryptoError::SigningIdentityMismatch);
         }
         sign_transport_binding(&self.signing_key.0, unsigned)
+    }
+
+    pub fn sign_hub_card(&self, unsigned: HubCardUnsignedV1) -> Result<HubCardV1, CryptoError> {
+        if unsigned.signer_device_id != self.device_id
+            || unsigned.signer_device_generation != self.generation
+            || unsigned.signer_public_key != self.signing_key.public_key()
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        verify_transport_binding(self.signing_key.public_key(), &unsigned.transport_binding)?;
+        let card = sign_hub_card(&self.signing_key.0, unsigned)?;
+        if let Some(proof_bytes) = &card.unsigned.inline_manifest_proof {
+            let proof = decode_canonical_body::<ManifestGovernanceProofV1>(proof_bytes.as_slice())
+                .map_err(|_| CryptoError::InvalidProtocolBody)?;
+            crate::hub_card::verify_hub_card(&card, &proof.manifest)?;
+        }
+        Ok(card)
     }
 
     pub(crate) fn sign_packet(

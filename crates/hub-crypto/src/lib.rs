@@ -13,6 +13,7 @@ pub mod entropy;
 pub mod envelope;
 pub mod error;
 pub mod governance;
+pub mod hub_card;
 pub mod root;
 pub mod seed;
 pub mod signing;
@@ -31,6 +32,7 @@ pub use governance::{
     CryptographicallyVerifiedManifestProof, verify_governance_operation_crypto,
     verify_manifest_governance_proof,
 };
+pub use hub_card::{CryptographicallyVerifiedHubCardV1, verify_hub_card};
 pub use root::RootSigningKey;
 pub use seed::AccountMnemonic;
 pub use signing::{
