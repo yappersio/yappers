@@ -554,6 +554,13 @@ closed_u16_registry!(
     }
 );
 closed_u16_registry!(
+    /// V2 relationship-lane proof carrier registry.
+    RelationshipLaneProofKindV2 {
+        ACTIVE = 1,
+        FROZEN = 2,
+    }
+);
+closed_u16_registry!(
     /// Encrypted packet semantic registry.
     PacketKindV1 {
         GENERIC = 1,
