@@ -11,7 +11,7 @@ fn checked_in_wire_golden_vectors_are_exact() {
     let expected = parse_vectors(GOLDEN_VECTORS);
     let actual = golden_vectors();
 
-    assert_eq!(actual.len(), 66);
+    assert_eq!(actual.len(), 86);
     assert_eq!(expected.len(), actual.len(), "golden vector count changed");
     for (name, bytes) in actual {
         let golden = expected

@@ -1,18 +1,30 @@
 use hub_core::{
+    bounded::{BoundedBytes, BoundedString, BoundedVec},
     codec::{CanonicalBodyV1, WireBodyV1, encode_canonical_body, encode_v1_frame},
+    domain::{
+        AccountOperationPayloadV1, ContactAcceptedV1, ContactBlockedV1, ContactRemovedV1,
+        ContactRequestedV1, ContactUnblockedV1, PacketActivityV1, ProfileSetV1, RequestExpiredV1,
+        RequestIgnoredV1, RequestWithdrawnV1,
+    },
     domains::{AadDomain, SignatureDomain, aad_transcript, signature_preimage},
     governance::{
         derive_document_id, derive_governance_op_id, derive_operation_id, derive_scope_id,
     },
+    ids::{AccountId, DeliveryId, FriendRequestId, OperationId, PacketId},
     manifest::derive_manifest_id,
     packet::derive_packet_id,
-    wire::{derive_capability_id, derive_encryption_key_id},
+    wire::{
+        AccountOperationKindV1, ActivityDirectionV1, PacketKindV1, WireVersionV1,
+        derive_capability_id, derive_encryption_key_id,
+    },
 };
 
 use super::wire_fixture_graph::FixtureGraph;
 pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
     let graph = FixtureGraph::new();
-    let mut vectors = Vec::with_capacity(66);
+    let mut vectors = Vec::with_capacity(86);
+
+    account_domain_vectors(&mut vectors);
 
     body(
         &mut vectors,
@@ -270,12 +282,212 @@ pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
     ]);
 
     vectors.sort_unstable_by_key(|(name, _)| *name);
-    assert_eq!(vectors.len(), 66, "golden fixture vector count changed");
+    assert_eq!(vectors.len(), 86, "golden fixture vector count changed");
     assert!(
         vectors.windows(2).all(|pair| pair[0].0 != pair[1].0),
         "golden fixture names must be unique"
     );
     vectors
+}
+
+fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
+    let version = WireVersionV1::new();
+    let peer_account = AccountId::from_bytes([31; 32]);
+    let request_id = FriendRequestId::from_bytes([32; 16]);
+    let requested_operation_id = OperationId::from_bytes([33; 32]);
+    let decision_operation_id = OperationId::from_bytes([34; 32]);
+
+    let profile = ProfileSetV1 {
+        version,
+        revision: 2,
+        profile_parents: operation_parents([requested_operation_id]),
+        display_name: BoundedString::new("Hub User".to_owned())
+            .expect("fixture display name must fit"),
+        about: Some(BoundedString::new("About Hub".to_owned()).expect("fixture about must fit")),
+        status: Some(BoundedString::new("Online".to_owned()).expect("fixture status must fit")),
+        small_avatar: Some(
+            BoundedBytes::new(vec![35, 36, 37]).expect("fixture small avatar must fit"),
+        ),
+    };
+    domain_body_and_payload(
+        vectors,
+        "BODY_PROFILE_SET",
+        "BODY_ACCOUNT_OPERATION_PAYLOAD_PROFILE_SET",
+        AccountOperationKindV1::PROFILE_SET,
+        operation_parents([requested_operation_id]),
+        &profile,
+    );
+
+    let requested = ContactRequestedV1 {
+        version,
+        request_id,
+        peer_account,
+    };
+    domain_body_and_payload(
+        vectors,
+        "BODY_CONTACT_REQUESTED",
+        "BODY_ACCOUNT_OPERATION_PAYLOAD_CONTACT_REQUESTED",
+        AccountOperationKindV1::CONTACT_REQUESTED,
+        empty_operation_parents(),
+        &requested,
+    );
+
+    let accepted = ContactAcceptedV1 {
+        version,
+        request_id,
+        peer_account,
+        requested_operation_id,
+    };
+    domain_body_and_payload(
+        vectors,
+        "BODY_CONTACT_ACCEPTED",
+        "BODY_ACCOUNT_OPERATION_PAYLOAD_CONTACT_ACCEPTED",
+        AccountOperationKindV1::CONTACT_ACCEPTED,
+        operation_parents([requested_operation_id]),
+        &accepted,
+    );
+
+    let ignored = RequestIgnoredV1 {
+        version,
+        request_id,
+        peer_account,
+        requested_operation_id,
+    };
+    domain_body_and_payload(
+        vectors,
+        "BODY_REQUEST_IGNORED",
+        "BODY_ACCOUNT_OPERATION_PAYLOAD_REQUEST_IGNORED",
+        AccountOperationKindV1::REQUEST_IGNORED,
+        operation_parents([requested_operation_id]),
+        &ignored,
+    );
+
+    let blocked = ContactBlockedV1 {
+        version,
+        peer_account,
+        request_id: Some(request_id),
+    };
+    domain_body_and_payload(
+        vectors,
+        "BODY_CONTACT_BLOCKED",
+        "BODY_ACCOUNT_OPERATION_PAYLOAD_CONTACT_BLOCKED",
+        AccountOperationKindV1::CONTACT_BLOCKED,
+        empty_operation_parents(),
+        &blocked,
+    );
+
+    let unblocked = ContactUnblockedV1 {
+        version,
+        peer_account,
+        blocked_operation_id: decision_operation_id,
+    };
+    domain_body_and_payload(
+        vectors,
+        "BODY_CONTACT_UNBLOCKED",
+        "BODY_ACCOUNT_OPERATION_PAYLOAD_CONTACT_UNBLOCKED",
+        AccountOperationKindV1::CONTACT_UNBLOCKED,
+        operation_parents([decision_operation_id]),
+        &unblocked,
+    );
+
+    let withdrawn = RequestWithdrawnV1 {
+        version,
+        request_id,
+        peer_account,
+        requested_operation_id,
+    };
+    domain_body_and_payload(
+        vectors,
+        "BODY_REQUEST_WITHDRAWN",
+        "BODY_ACCOUNT_OPERATION_PAYLOAD_REQUEST_WITHDRAWN",
+        AccountOperationKindV1::REQUEST_WITHDRAWN,
+        operation_parents([requested_operation_id]),
+        &withdrawn,
+    );
+
+    let expired = RequestExpiredV1 {
+        version,
+        request_id,
+        peer_account,
+        requested_operation_id,
+        ignored_operation_id: Some(decision_operation_id),
+    };
+    domain_body_and_payload(
+        vectors,
+        "BODY_REQUEST_EXPIRED",
+        "BODY_ACCOUNT_OPERATION_PAYLOAD_REQUEST_EXPIRED",
+        AccountOperationKindV1::REQUEST_EXPIRED,
+        operation_parents([requested_operation_id, decision_operation_id]),
+        &expired,
+    );
+
+    let removed = ContactRemovedV1 {
+        version,
+        request_id,
+        peer_account,
+        accepted_operation_id: decision_operation_id,
+    };
+    domain_body_and_payload(
+        vectors,
+        "BODY_CONTACT_REMOVED",
+        "BODY_ACCOUNT_OPERATION_PAYLOAD_CONTACT_REMOVED",
+        AccountOperationKindV1::CONTACT_REMOVED,
+        operation_parents([decision_operation_id]),
+        &removed,
+    );
+
+    let activity = PacketActivityV1 {
+        version,
+        direction: ActivityDirectionV1::RECEIVED,
+        peer_account,
+        delivery_id: DeliveryId::from_bytes([38; 16]),
+        packet_id: PacketId::from_bytes([39; 32]),
+        delivery_revision: 2,
+        packet_kind: PacketKindV1::GENERIC,
+        byte_count: 512,
+    };
+    domain_body_and_payload(
+        vectors,
+        "BODY_PACKET_ACTIVITY",
+        "BODY_ACCOUNT_OPERATION_PAYLOAD_PACKET_ACTIVITY",
+        AccountOperationKindV1::ACTIVITY_PACKET,
+        empty_operation_parents(),
+        &activity,
+    );
+}
+
+fn domain_body_and_payload<T: CanonicalBodyV1>(
+    vectors: &mut Vec<(&'static str, Vec<u8>)>,
+    body_name: &'static str,
+    payload_name: &'static str,
+    operation_kind: AccountOperationKindV1,
+    causal_parents: hub_core::domain::OperationCausalParentsV1,
+    value: &T,
+) {
+    body(vectors, body_name, value);
+    let payload = AccountOperationPayloadV1 {
+        version: WireVersionV1::new(),
+        operation_kind,
+        causal_parents,
+        operation_body: BoundedBytes::new(
+            encode_canonical_body(value)
+                .unwrap_or_else(|error| panic!("failed to encode {body_name}: {error}")),
+        )
+        .expect("fixture account operation body must fit"),
+    };
+    body(vectors, payload_name, &payload);
+}
+
+fn empty_operation_parents() -> hub_core::domain::OperationCausalParentsV1 {
+    BoundedVec::new(Vec::new()).expect("empty fixture operation parents must fit")
+}
+
+fn operation_parents<const N: usize>(
+    values: [OperationId; N],
+) -> hub_core::domain::OperationCausalParentsV1 {
+    let mut values = values.to_vec();
+    values.sort_unstable();
+    BoundedVec::new(values).expect("fixture operation parents must fit")
 }
 
 fn body<T: CanonicalBodyV1>(
