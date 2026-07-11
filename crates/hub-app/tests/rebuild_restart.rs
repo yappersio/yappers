@@ -1,4 +1,6 @@
-use hub_app::{DeferredPersistedSourceReason, HubApp, rebuild_account_from_store};
+use hub_app::{
+    AccountRebuildError, DeferredPersistedSourceReason, HubApp, rebuild_account_from_store,
+};
 use hub_core::{
     bounded::BoundedString,
     codec::encode_canonical_body,
@@ -25,6 +27,21 @@ const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 const SOURCE_PAGE_SIZE: usize = 1_024;
 const PROFILE_OPERATION_COUNT: usize = SOURCE_PAGE_SIZE + 1;
+
+#[test]
+fn restart_without_governance_evidence_fails_closed() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let account_id = AccountId::from_bytes([77; 32]);
+    let external_contacts = ExternalContactEvidenceCatalog::empty();
+
+    for _ in 0..2 {
+        let store = Store::open(Some(temp.path())).expect("reopen empty store");
+        assert!(matches!(
+            rebuild_account_from_store(&store, account_id, &[], &external_contacts),
+            Err(AccountRebuildError::Account(_))
+        ));
+    }
+}
 
 #[test]
 fn restart_rebuilds_canonical_account_view_from_persisted_dtos() {

@@ -51,9 +51,34 @@ pub fn rebuild_account_from_store(
     document_descriptors: &[DocumentIdBodyV1],
     external_contacts: &ExternalContactEvidenceCatalog,
 ) -> Result<PersistedAccountRebuild, AccountRebuildError> {
+    rebuild_account_from_store_with_checkpoint(
+        store,
+        account_id,
+        document_descriptors,
+        external_contacts,
+        |_| {},
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RebuildCheckpoint {
+    GovernanceSnapshot,
+    SourceCatalogPinned,
+    SourceChainsComplete,
+    ManifestSnapshot,
+}
+
+fn rebuild_account_from_store_with_checkpoint(
+    store: &Store,
+    account_id: AccountId,
+    document_descriptors: &[DocumentIdBodyV1],
+    external_contacts: &ExternalContactEvidenceCatalog,
+    mut checkpoint: impl FnMut(RebuildCheckpoint),
+) -> Result<PersistedAccountRebuild, AccountRebuildError> {
     let source_usage_before = store.sources().usage_snapshot(account_id)?;
     let manifest_usage_before = store.manifests().trusted_usage(account_id)?;
     let loaded_governance = load_governance(store, account_id)?;
+    checkpoint(RebuildCheckpoint::GovernanceSnapshot);
     let governance_operations = loaded_governance.operations;
     let governance = validate_complete_governance(account_id, &governance_operations)?;
     if governance.reduction().governance_heads != loaded_governance.frontier {
@@ -68,6 +93,7 @@ pub fn rebuild_account_from_store(
         .map_err(AccountReduceError::from)?;
 
     let source_entries = load_source_catalog(store, account_id)?;
+    checkpoint(RebuildCheckpoint::SourceCatalogPinned);
     let mut loaded_chains = Vec::with_capacity(source_entries.len());
     let mut deferred_sources = Vec::new();
     let mut loaded_source_operations = 0usize;
@@ -97,6 +123,7 @@ pub fn rebuild_account_from_store(
         )?;
         loaded_chains.push((selector, operations));
     }
+    checkpoint(RebuildCheckpoint::SourceChainsComplete);
 
     let needed_manifest_ids: std::collections::BTreeSet<_> = loaded_chains
         .iter()
@@ -125,6 +152,7 @@ pub fn rebuild_account_from_store(
             });
         }
     }
+    checkpoint(RebuildCheckpoint::ManifestSnapshot);
 
     let mut sources = Vec::with_capacity(loaded_chains.len());
     for (selector, operations) in loaded_chains {
@@ -393,3 +421,6 @@ pub enum AccountRebuildError {
     #[error("persisted state changed during rebuild: {0}")]
     ConcurrentMutation(&'static str),
 }
+
+#[cfg(test)]
+mod tests;
