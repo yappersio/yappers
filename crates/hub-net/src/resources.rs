@@ -237,6 +237,17 @@ impl HubBiStream {
     pub fn recv_mut(&mut self) -> &mut RecvStream {
         &mut self.recv
     }
+
+    /// Finishes the local direction and requires the peer to finish its
+    /// direction without sending another byte.
+    pub async fn finish_session(&mut self, deadline: Duration) -> Result<(), HubStreamError> {
+        self.send.finish().map_err(HubStreamError::Finish)?;
+        timeout(deadline, self.recv.read_to_end(0))
+            .await
+            .map_err(|_| HubStreamError::FinishTimeout)?
+            .map_err(HubStreamError::FinishRead)?;
+        Ok(())
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -245,6 +256,12 @@ pub enum HubStreamError {
     Resource(#[from] ProtocolResourceError),
     #[error("Iroh stream operation failed: {0}")]
     Connection(iroh::endpoint::ConnectionError),
+    #[error("failed to finish Iroh send stream: {0}")]
+    Finish(iroh::endpoint::ClosedStream),
+    #[error("peer did not finish the Iroh stream before the deadline")]
+    FinishTimeout,
+    #[error("peer sent trailing bytes or failed while finishing the Iroh stream: {0}")]
+    FinishRead(iroh::endpoint::ReadToEndError),
 }
 
 fn stream_limit_code() -> iroh::endpoint::VarInt {

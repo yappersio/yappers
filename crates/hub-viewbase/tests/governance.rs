@@ -537,7 +537,7 @@ fn manifest_rejects_head_and_active_device_quotas() {
 }
 
 #[test]
-fn manifest_rejects_active_signing_and_encryption_key_reuse() {
+fn manifest_rejects_active_signing_encryption_and_endpoint_reuse() {
     let fixture = Fixture::new();
     let signing_a = device_with_material(DeviceId::from_bytes([21; 32]), 1, 70, 90);
     let signing_b = device_with_material(DeviceId::from_bytes([22; 32]), 1, 70, 91);
@@ -559,6 +559,17 @@ fn manifest_rejects_active_signing_and_encryption_key_reuse() {
             .unwrap()
             .manifest,
         Err(ManifestError::EncryptionKeyReuse)
+    );
+
+    let endpoint_a = device_with_material(DeviceId::from_bytes([25; 32]), 1, 73, 93);
+    let endpoint_b = device_with_material(DeviceId::from_bytes([26; 32]), 1, 74, 94);
+    let first = fixture.authorize(&endpoint_a, fixture.mailbox, refs([]), 0, 14);
+    let second = fixture.authorize(&endpoint_b, fixture.mailbox, refs([]), 0, 14);
+    assert_eq!(
+        reduce_governance(fixture.account(), &[first, second])
+            .unwrap()
+            .manifest,
+        Err(ManifestError::IrohEndpointIdReuse)
     );
 }
 

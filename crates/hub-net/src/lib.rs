@@ -15,6 +15,9 @@ use hub_core::{
 };
 
 pub type IrohEndpoint = iroh::Endpoint;
+pub type IrohEndpointAddr = iroh::EndpointAddr;
+pub type IrohSecretKey = iroh::SecretKey;
+pub type ProtocolAcceptError = iroh::protocol::AcceptError;
 
 pub use authenticated_peer::AuthenticatedTransportPeer;
 pub use endpoint::{EndpointConfig, EndpointMode};

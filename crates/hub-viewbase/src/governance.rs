@@ -773,6 +773,11 @@ fn derive_manifest(
             if entry.encryption_public_key == other.encryption_public_key {
                 return Err(ManifestError::EncryptionKeyReuse);
             }
+            if entry.transport_binding.unsigned.iroh_endpoint_id
+                == other.transport_binding.unsigned.iroh_endpoint_id
+            {
+                return Err(ManifestError::IrohEndpointIdReuse);
+            }
         }
     }
 

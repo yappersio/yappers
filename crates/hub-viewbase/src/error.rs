@@ -38,6 +38,8 @@ pub enum ManifestError {
     SigningKeyReuse,
     #[error("active devices reuse an encryption key")]
     EncryptionKeyReuse,
+    #[error("active devices reuse an Iroh EndpointId")]
+    IrohEndpointIdReuse,
     #[error("manifest generation exceeds u32")]
     GenerationOverflow,
     #[error("derived manifest could not be encoded")]

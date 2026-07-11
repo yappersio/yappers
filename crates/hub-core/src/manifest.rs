@@ -151,6 +151,11 @@ impl ManifestIdBodyV1 {
                 if entry.encryption_public_key == other.encryption_public_key {
                     return Err(ManifestShapeError::DuplicateEncryptionKey);
                 }
+                if entry.transport_binding.unsigned.iroh_endpoint_id
+                    == other.transport_binding.unsigned.iroh_endpoint_id
+                {
+                    return Err(ManifestShapeError::DuplicateIrohEndpointId);
+                }
             }
         }
 
@@ -248,6 +253,8 @@ pub enum ManifestShapeError {
     DuplicateSigningKey,
     #[error("active devices must not reuse an encryption public key")]
     DuplicateEncryptionKey,
+    #[error("active devices must not reuse an Iroh EndpointId")]
+    DuplicateIrohEndpointId,
     #[error("transport binding account/device selector does not match its manifest entry")]
     TransportBindingSelectorMismatch,
     #[error("derived manifest id does not match its canonical id body")]

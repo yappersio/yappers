@@ -302,7 +302,7 @@ fn manifest_proof_is_bounded_and_rejects_duplicate_operations() {
 }
 
 #[test]
-fn manifest_rejects_key_reuse_across_active_devices() {
+fn manifest_rejects_key_and_endpoint_reuse_across_active_devices() {
     let account_id = AccountId::from_bytes(bytes32(1));
     let mut value = manifest(account_id, DeviceId::from_bytes(bytes32(2)));
     let first = value.id_body.active_devices.as_slice()[0].clone();
@@ -310,9 +310,26 @@ fn manifest_rejects_key_reuse_across_active_devices() {
     let mut second = first.clone();
     second.device_id = second_device;
     second.transport_binding = binding(account_id, second_device);
-    value.id_body.active_devices = BoundedVec::new(vec![first, second]).unwrap();
+    value.id_body.active_devices = BoundedVec::new(vec![first.clone(), second.clone()]).unwrap();
 
-    assert!(value.id_body.validate_canonical_order().is_err());
+    assert_eq!(
+        value.id_body.validate_canonical_order(),
+        Err(hub_core::manifest::ManifestShapeError::DuplicateSigningKey)
+    );
+
+    second.signing_public_key = Ed25519PublicKeyV1::from_bytes(bytes32(7));
+    value.id_body.active_devices = BoundedVec::new(vec![first.clone(), second.clone()]).unwrap();
+    assert_eq!(
+        value.id_body.validate_canonical_order(),
+        Err(hub_core::manifest::ManifestShapeError::DuplicateEncryptionKey)
+    );
+
+    second.encryption_public_key = X25519PublicKeyV1::from_bytes(bytes32(8));
+    value.id_body.active_devices = BoundedVec::new(vec![first, second]).unwrap();
+    assert_eq!(
+        value.id_body.validate_canonical_order(),
+        Err(hub_core::manifest::ManifestShapeError::DuplicateIrohEndpointId)
+    );
 }
 
 const GOLDEN_VECTORS: &str =

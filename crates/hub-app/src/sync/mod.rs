@@ -2,6 +2,7 @@ mod account;
 mod authorization;
 mod catch_up;
 mod document;
+mod network;
 mod publication;
 mod registry;
 mod session;
@@ -14,6 +15,10 @@ pub use document::{
     AccountDocumentDescriptor, AppendOutcome, DocumentActor, DocumentError, DocumentLimits,
     DocumentMetrics, ExtractedDocument, RejectedDocumentOperation, RejectedDocumentOperationReason,
     SignedOpDocument,
+};
+pub use network::{
+    DeviceSyncClient, DeviceSyncHandler, DeviceSyncNetworkError, DeviceSyncReport,
+    DeviceSyncRuntimeConfig, DeviceSyncTarget,
 };
 pub use publication::{
     LocalDocumentUseCases, LocalPublishOutcome, MAX_RECOVERY_BATCH_RECORDS, PublicationError,

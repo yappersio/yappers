@@ -298,6 +298,15 @@ fn validate_binding_set(
             return Err(AuthorizedPeerError::BindingSelectorMismatch);
         }
     }
+    for (index, binding) in bindings.values().enumerate() {
+        if bindings
+            .values()
+            .skip(index + 1)
+            .any(|other| binding.unsigned.iroh_endpoint_id == other.unsigned.iroh_endpoint_id)
+        {
+            return Err(AuthorizedPeerError::EndpointReuse);
+        }
+    }
     Ok(())
 }
 
@@ -377,6 +386,8 @@ pub enum AuthorizedPeerError {
     EndpointMismatch,
     #[error("current transport binding changed after peer authorization")]
     CurrentBindingChanged,
+    #[error("active device generations reuse an Iroh EndpointId")]
+    EndpointReuse,
     #[error("current transport binding set does not cover every active device")]
     BindingSetIncomplete,
     #[error("transport binding selector does not match the active device")]
@@ -642,5 +653,42 @@ mod tests {
                 .addressing_generation(),
             2
         );
+    }
+
+    #[test]
+    fn selected_binding_set_rejects_endpoint_aliases() {
+        let mut current_manifest = manifest(1, true);
+        let first = current_manifest.id_body.active_devices.as_slice()[0].clone();
+        let mut second = first.clone();
+        second.device_id = DeviceId::from_bytes([13; 32]);
+        second.device_generation = 1;
+        second.signing_public_key = Ed25519PublicKeyV1::from_bytes([14; 32]);
+        second.encryption_public_key = X25519PublicKeyV1::from_bytes([15; 32]);
+        second.transport_binding.unsigned.device_id = second.device_id;
+        second.transport_binding.unsigned.device_generation = second.device_generation;
+        second.transport_binding.unsigned.iroh_endpoint_id = IrohEndpointId::from_bytes([16; 32]);
+        current_manifest.id_body.active_devices =
+            ActiveDevicesV1::new(vec![first.clone(), second.clone()]).unwrap();
+        current_manifest.manifest_id = derive_manifest_id(&current_manifest.id_body).unwrap();
+        let mut selected = CurrentTransportBindings::from([
+            (
+                (first.device_id, first.device_generation),
+                first.transport_binding,
+            ),
+            (
+                (second.device_id, second.device_generation),
+                second.transport_binding,
+            ),
+        ]);
+        selected
+            .get_mut(&(second.device_id, second.device_generation))
+            .unwrap()
+            .unsigned
+            .iroh_endpoint_id = IrohEndpointId::from_bytes([5; 32]);
+
+        assert!(matches!(
+            validate_binding_set(&current_manifest, &selected),
+            Err(AuthorizedPeerError::EndpointReuse)
+        ));
     }
 }
