@@ -101,6 +101,10 @@ impl RelationshipPeerReservationV1 {
         self.validate()
     }
 
+    pub(super) fn is_materialized(&self) -> bool {
+        self.state == RelationshipPeerReservationStateV1::MATERIALIZED
+    }
+
     pub(super) fn safety_gate(
         &self,
     ) -> Result<Option<RelationshipPeerSafetyGateV1>, RelationshipStoreError> {

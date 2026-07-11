@@ -27,7 +27,8 @@ pub use documents::{
     DocumentSummary, MAX_CHECKPOINT_BYTES, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_HEADS,
     MAX_DOCUMENT_PAGE_RECORDS, MAX_DOCUMENTS_PER_ACCOUNT, MAX_DOCUMENTS_TOTAL,
     MAX_PEER_SYNC_STATE_BYTES, MAX_PEER_SYNC_STATES_PER_DOCUMENT, PeerCommitAuthority, PeerSyncKey,
-    PeerSyncStateSnapshot, PeerSyncStateUpdate,
+    PeerSyncStateSnapshot, PeerSyncStateUpdate, RelationshipDocumentDescriptor,
+    RelationshipDocumentSnapshot,
 };
 pub use error::{SourceMigrationQuota, StoreError, StoreResult};
 pub use governance::{

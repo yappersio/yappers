@@ -11,7 +11,7 @@ use hub_core::{
         decode_canonical_body, decode_canonical_body_v2, encode_canonical_body,
         encode_canonical_body_v2,
     },
-    document_v2::PersistedDocumentDescriptorV2,
+    document_v2::{PersistedDocumentDescriptorV2, RelationshipDocumentIdBodyV1},
     governance::{DocumentIdBodyV1, ScopeIdBodyV1, derive_document_id, derive_scope_id},
     ids::{AccountId, DocumentId, GovernanceOpId},
     wire::{DocumentKindV1, WireVersionV1},
@@ -77,6 +77,56 @@ pub struct DocumentSnapshot {
     pub revision: u64,
     pub heads: Vec<DocumentHead>,
     pub bytes: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelationshipDocumentDescriptor {
+    pub id_body: RelationshipDocumentIdBodyV1,
+    pub document_id: DocumentId,
+}
+
+impl RelationshipDocumentDescriptor {
+    pub fn new(id_body: RelationshipDocumentIdBodyV1) -> Result<Self, DocumentStoreError> {
+        id_body
+            .validate_shape()
+            .map_err(|_| DocumentStoreError::InvalidDescriptor)?;
+        let document_id = hub_core::document_v2::derive_relationship_document_id(&id_body)
+            .map_err(|_| DocumentStoreError::InvalidDescriptor)?;
+        Ok(Self {
+            id_body,
+            document_id,
+        })
+    }
+
+    #[must_use]
+    pub const fn account_id(&self) -> AccountId {
+        self.id_body.owner_account
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelationshipDocumentSnapshot {
+    pub descriptor: RelationshipDocumentDescriptor,
+    pub revision: u64,
+    pub heads: Vec<DocumentHead>,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct StoredDocumentSnapshot {
+    account_id: AccountId,
+    document_id: DocumentId,
+    descriptor: PersistedDocumentDescriptorV2,
+    revision: u64,
+    heads: Vec<DocumentHead>,
+    bytes: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RelationshipDocumentAuditSummary {
+    pub(crate) descriptor: RelationshipDocumentDescriptor,
+    pub(crate) revision: u64,
+    pub(crate) byte_len: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -187,6 +237,37 @@ impl<'store> DocumentRepository<'store> {
             .as_deref()
             .map(|value| decode_document(account_id, document_id, value))
             .transpose()
+    }
+
+    pub fn get_relationship(
+        &self,
+        descriptor: &RelationshipDocumentDescriptor,
+    ) -> Result<Option<RelationshipDocumentSnapshot>, DocumentStoreError> {
+        validate_relationship_descriptor(descriptor)?;
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let table = read
+            .open_table(schema::DOCUMENTS_V2)
+            .map_err(StoreError::from)?;
+        let account_id = descriptor.account_id();
+        let key = document_key(account_id, descriptor.document_id);
+        let value = table
+            .get(key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| value.value().to_vec());
+        let snapshot = value
+            .as_deref()
+            .map(|value| decode_relationship_document(account_id, descriptor.document_id, value))
+            .transpose()?;
+        if let Some(snapshot) = snapshot.as_ref()
+            && snapshot.descriptor != *descriptor
+        {
+            return Err(DocumentStoreError::DescriptorConflict);
+        }
+        Ok(snapshot)
     }
 
     pub fn get_with_peer_sync_state(
@@ -452,11 +533,15 @@ impl<'store> DocumentRepository<'store> {
             if after_document_id == Some(document_id) {
                 continue;
             }
+            let stored = decode_stored_document(account_id, document_id, value.value())?;
+            if stored.descriptor.account_v1.is_none() {
+                continue;
+            }
             if summaries.len() == max_records {
                 has_more = true;
                 break;
             }
-            let snapshot = decode_document(account_id, document_id, value.value())?;
+            let snapshot = account_snapshot(stored)?;
             summaries.push(DocumentSummary {
                 descriptor: snapshot.descriptor,
                 revision: snapshot.revision,
@@ -678,6 +763,72 @@ pub(crate) fn create_document_in_transaction(
     })
 }
 
+#[allow(dead_code)] // Used by the composite relationship publication transaction.
+pub(crate) fn replace_relationship_document_in_transaction(
+    write: &redb::WriteTransaction,
+    descriptor: &RelationshipDocumentDescriptor,
+    expected_revision: Option<u64>,
+    heads: &[DocumentHead],
+    bytes: &[u8],
+) -> Result<RelationshipDocumentSnapshot, DocumentStoreError> {
+    validate_relationship_descriptor(descriptor)?;
+    validate_heads(heads)?;
+    validate_bytes(
+        bytes,
+        MAX_DOCUMENT_BYTES,
+        DocumentStoreError::DocumentTooLarge,
+    )?;
+    let account_id = descriptor.account_id();
+    let key = document_key(account_id, descriptor.document_id);
+    let mut documents = write
+        .open_table(schema::DOCUMENTS_V2)
+        .map_err(StoreError::from)?;
+    let current = documents
+        .get(key.as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| value.value().to_vec());
+    let current = current
+        .as_deref()
+        .map(|value| decode_relationship_document(account_id, descriptor.document_id, value))
+        .transpose()?;
+    let actual_revision = current.as_ref().map(|snapshot| snapshot.revision);
+    if actual_revision != expected_revision {
+        return Err(DocumentStoreError::DocumentConflict {
+            expected: expected_revision,
+            actual: actual_revision,
+        });
+    }
+    if let Some(current) = current.as_ref() {
+        if current.descriptor != *descriptor {
+            return Err(DocumentStoreError::DescriptorConflict);
+        }
+    } else {
+        enforce_create_quotas(&documents, account_id)?;
+    }
+    let revision = actual_revision
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or(DocumentStoreError::RevisionExhausted)?;
+    let persisted = PersistedDocumentDescriptorV2::relationship_v1(descriptor.id_body.clone());
+    let encoded = encode_persisted_document(
+        account_id,
+        descriptor.document_id,
+        &persisted,
+        revision,
+        heads,
+        bytes,
+    )?;
+    documents
+        .insert(key.as_slice(), encoded.as_slice())
+        .map_err(StoreError::from)?;
+    Ok(RelationshipDocumentSnapshot {
+        descriptor: descriptor.clone(),
+        revision,
+        heads: heads.to_vec(),
+        bytes: bytes.to_vec(),
+    })
+}
+
 pub(crate) fn audit_documents(database: &redb::Database) -> Result<(), StoreError> {
     let read = database.begin_read()?;
     let documents = read.open_table(schema::DOCUMENTS_V2)?;
@@ -700,7 +851,7 @@ pub(crate) fn audit_documents(database: &redb::Database) -> Result<(), StoreErro
         let (key, value) = entry?;
         let (account_id, document_id) =
             decode_document_key(key.value()).map_err(map_audit_error)?;
-        decode_document(account_id, document_id, value.value()).map_err(map_audit_error)?;
+        decode_stored_document(account_id, document_id, value.value()).map_err(map_audit_error)?;
         let count = account_counts.entry(account_id).or_default();
         *count = count
             .checked_add(1)
@@ -718,8 +869,8 @@ pub(crate) fn audit_documents(database: &redb::Database) -> Result<(), StoreErro
         let document = documents
             .get(key.value())?
             .ok_or(StoreError::Corrupt("checkpoint has no document"))?;
-        let document =
-            decode_document(account_id, document_id, document.value()).map_err(map_audit_error)?;
+        let document = decode_stored_document(account_id, document_id, document.value())
+            .map_err(map_audit_error)?;
         if checkpoint.document_revision != document.revision || checkpoint.heads != document.heads {
             return Err(StoreError::Corrupt("checkpoint binding is stale"));
         }
@@ -744,6 +895,65 @@ pub(crate) fn audit_documents(database: &redb::Database) -> Result<(), StoreErro
         }
     }
     Ok(())
+}
+
+pub(crate) fn relationship_document_inventory(
+    read: &redb::ReadTransaction,
+) -> Result<BTreeMap<(AccountId, DocumentId), RelationshipDocumentAuditSummary>, DocumentStoreError>
+{
+    let documents = read
+        .open_table(schema::DOCUMENTS_V2)
+        .map_err(StoreError::from)?;
+    let mut inventory = BTreeMap::new();
+    for entry in documents.iter().map_err(StoreError::from)? {
+        let (key, value) = entry.map_err(StoreError::from)?;
+        let (account_id, document_id) = decode_document_key(key.value())?;
+        let stored = decode_stored_document(account_id, document_id, value.value())?;
+        if stored.descriptor.relationship_v1.is_none() {
+            continue;
+        }
+        let snapshot = relationship_snapshot(stored)?;
+        let summary = RelationshipDocumentAuditSummary {
+            descriptor: snapshot.descriptor,
+            revision: snapshot.revision,
+            byte_len: snapshot.bytes.len(),
+        };
+        if inventory
+            .insert((account_id, document_id), summary)
+            .is_some()
+        {
+            return Err(DocumentStoreError::Corrupt(
+                "duplicate relationship document identity",
+            ));
+        }
+    }
+    Ok(inventory)
+}
+
+pub(crate) fn account_v1_document_count<T>(
+    account_id: AccountId,
+    documents: &T,
+) -> Result<usize, DocumentStoreError>
+where
+    T: ReadableTable<&'static [u8], &'static [u8]>,
+{
+    let start = document_key(account_id, DocumentId::from_bytes([0; 32]));
+    let end = document_key(account_id, DocumentId::from_bytes([0xff; 32]));
+    let mut count = 0_usize;
+    for entry in documents
+        .range(start.as_slice()..=end.as_slice())
+        .map_err(StoreError::from)?
+    {
+        let (key, value) = entry.map_err(StoreError::from)?;
+        let (_, document_id) = decode_document_key(key.value())?;
+        let stored = decode_stored_document(account_id, document_id, value.value())?;
+        if stored.descriptor.account_v1.is_some() {
+            count = count
+                .checked_add(1)
+                .ok_or(DocumentStoreError::AccountDocumentQuotaExceeded)?;
+        }
+    }
+    Ok(count)
 }
 
 fn validate_peer_key(key: PeerSyncKey) -> Result<(), DocumentStoreError> {
@@ -1004,6 +1214,21 @@ fn validate_descriptor(descriptor: &DocumentDescriptor) -> Result<(), DocumentSt
     Ok(())
 }
 
+fn validate_relationship_descriptor(
+    descriptor: &RelationshipDocumentDescriptor,
+) -> Result<(), DocumentStoreError> {
+    descriptor
+        .id_body
+        .validate_shape()
+        .map_err(|_| DocumentStoreError::InvalidDescriptor)?;
+    let derived = hub_core::document_v2::derive_relationship_document_id(&descriptor.id_body)
+        .map_err(|_| DocumentStoreError::InvalidDescriptor)?;
+    if derived != descriptor.document_id {
+        return Err(DocumentStoreError::InvalidDescriptor);
+    }
+    Ok(())
+}
+
 fn validate_id_body(id_body: &DocumentIdBodyV1) -> Result<(), DocumentStoreError> {
     encode_canonical_body(id_body).map_err(|_| DocumentStoreError::InvalidDescriptor)?;
     if id_body.version != WireVersionV1::new() || id_body.generation == 0 {
@@ -1162,8 +1387,29 @@ fn encode_document(
     bytes: &[u8],
 ) -> Result<Vec<u8>, DocumentStoreError> {
     let persisted = PersistedDocumentDescriptorV2::account_v1(descriptor.id_body.clone());
+    encode_persisted_document(
+        descriptor.account_id,
+        descriptor.document_id,
+        &persisted,
+        revision,
+        heads,
+        bytes,
+    )
+}
+
+fn encode_persisted_document(
+    account_id: AccountId,
+    document_id: DocumentId,
+    persisted: &PersistedDocumentDescriptorV2,
+    revision: u64,
+    heads: &[DocumentHead],
+    bytes: &[u8],
+) -> Result<Vec<u8>, DocumentStoreError> {
+    if persisted.derive_document_id().ok() != Some(document_id) {
+        return Err(DocumentStoreError::InvalidDescriptor);
+    }
     let descriptor_bytes =
-        encode_canonical_body_v2(&persisted).map_err(|_| DocumentStoreError::InvalidDescriptor)?;
+        encode_canonical_body_v2(persisted).map_err(|_| DocumentStoreError::InvalidDescriptor)?;
     let descriptor_len =
         u16::try_from(descriptor_bytes.len()).map_err(|_| DocumentStoreError::InvalidDescriptor)?;
     let head_count = u16::try_from(heads.len()).map_err(|_| DocumentStoreError::TooManyHeads)?;
@@ -1172,8 +1418,8 @@ fn encode_document(
         DOCUMENT_HEADER_BYTES + descriptor_bytes.len() + heads.len() * 32 + bytes.len(),
     );
     encoded.extend_from_slice(&DOCUMENT_VALUE_VERSION.to_be_bytes());
-    encoded.extend_from_slice(descriptor.account_id.as_bytes());
-    encoded.extend_from_slice(descriptor.document_id.as_bytes());
+    encoded.extend_from_slice(account_id.as_bytes());
+    encoded.extend_from_slice(document_id.as_bytes());
     encoded.extend_from_slice(&revision.to_be_bytes());
     encoded.extend_from_slice(&descriptor_len.to_be_bytes());
     encoded.extend_from_slice(&head_count.to_be_bytes());
@@ -1191,6 +1437,30 @@ fn decode_document(
     key_document_id: DocumentId,
     encoded: &[u8],
 ) -> Result<DocumentSnapshot, DocumentStoreError> {
+    account_snapshot(decode_stored_document(
+        key_account_id,
+        key_document_id,
+        encoded,
+    )?)
+}
+
+fn decode_relationship_document(
+    key_account_id: AccountId,
+    key_document_id: DocumentId,
+    encoded: &[u8],
+) -> Result<RelationshipDocumentSnapshot, DocumentStoreError> {
+    relationship_snapshot(decode_stored_document(
+        key_account_id,
+        key_document_id,
+        encoded,
+    )?)
+}
+
+fn decode_stored_document(
+    key_account_id: AccountId,
+    key_document_id: DocumentId,
+    encoded: &[u8],
+) -> Result<StoredDocumentSnapshot, DocumentStoreError> {
     if encoded.len() < DOCUMENT_HEADER_BYTES {
         return Err(DocumentStoreError::Corrupt("document value is truncated"));
     }
@@ -1241,23 +1511,67 @@ fn decode_document(
             "document descriptor binding is invalid",
         ));
     }
-    let id_body = persisted.account_v1.ok_or(DocumentStoreError::Corrupt(
-        "relationship document is unsupported by account repository",
-    ))?;
-    let descriptor = DocumentDescriptor {
-        account_id,
-        id_body,
-        document_id,
-    };
-    validate_descriptor(&descriptor)
-        .map_err(|_| DocumentStoreError::Corrupt("document descriptor binding is invalid"))?;
+    match (&persisted.account_v1, &persisted.relationship_v1) {
+        (Some(id_body), None) => validate_descriptor(&DocumentDescriptor {
+            account_id,
+            id_body: id_body.clone(),
+            document_id,
+        }),
+        (None, Some(id_body)) if id_body.owner_account == account_id => {
+            validate_relationship_descriptor(&RelationshipDocumentDescriptor {
+                id_body: id_body.clone(),
+                document_id,
+            })
+        }
+        _ => Err(DocumentStoreError::InvalidDescriptor),
+    }
+    .map_err(|_| DocumentStoreError::Corrupt("document descriptor binding is invalid"))?;
     let heads_end = descriptor_end + heads_bytes;
     let heads = decode_heads(&encoded[descriptor_end..heads_end])?;
-    Ok(DocumentSnapshot {
-        descriptor,
+    Ok(StoredDocumentSnapshot {
+        account_id,
+        document_id,
+        descriptor: persisted,
         revision,
         heads,
         bytes: encoded[heads_end..].to_vec(),
+    })
+}
+
+fn account_snapshot(
+    stored: StoredDocumentSnapshot,
+) -> Result<DocumentSnapshot, DocumentStoreError> {
+    let id_body = stored
+        .descriptor
+        .account_v1
+        .ok_or(DocumentStoreError::DescriptorConflict)?;
+    Ok(DocumentSnapshot {
+        descriptor: DocumentDescriptor {
+            account_id: stored.account_id,
+            id_body,
+            document_id: stored.document_id,
+        },
+        revision: stored.revision,
+        heads: stored.heads,
+        bytes: stored.bytes,
+    })
+}
+
+fn relationship_snapshot(
+    stored: StoredDocumentSnapshot,
+) -> Result<RelationshipDocumentSnapshot, DocumentStoreError> {
+    let id_body = stored
+        .descriptor
+        .relationship_v1
+        .ok_or(DocumentStoreError::DescriptorConflict)?;
+    Ok(RelationshipDocumentSnapshot {
+        descriptor: RelationshipDocumentDescriptor {
+            id_body,
+            document_id: stored.document_id,
+        },
+        revision: stored.revision,
+        heads: stored.heads,
+        bytes: stored.bytes,
     })
 }
 
@@ -1541,4 +1855,96 @@ pub enum DocumentStoreError {
     },
     #[error("document repository is corrupt: {0}")]
     Corrupt(&'static str),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relationship_document_codec_round_trips_and_rejects_account_reads() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let account_id = AccountId::from_bytes([91; 32]);
+        let descriptor = RelationshipDocumentDescriptor::new(RelationshipDocumentIdBodyV1 {
+            version: WireVersionV1::new(),
+            owner_account: account_id,
+            peer_account: AccountId::from_bytes([92; 32]),
+            generation: 1,
+        })
+        .unwrap();
+        let mut below = None;
+        let mut above = None;
+        for partition in 1..=10_000 {
+            let candidate = DocumentDescriptor::new(
+                account_id,
+                DocumentIdBodyV1 {
+                    version: WireVersionV1::new(),
+                    scope_id: derive_scope_id(&ScopeIdBodyV1::account(account_id)).unwrap(),
+                    document_kind: DocumentKindV1::NOTE,
+                    partition,
+                    generation: 1,
+                },
+            )
+            .unwrap();
+            if candidate.document_id < descriptor.document_id && below.is_none() {
+                below = Some(candidate);
+            } else if candidate.document_id > descriptor.document_id && above.is_none() {
+                above = Some(candidate);
+            }
+            if below.is_some() && above.is_some() {
+                break;
+            }
+        }
+        let mut accounts = [below.unwrap(), above.unwrap()];
+        accounts.sort_by_key(|account| account.document_id);
+        assert!(
+            accounts[0].document_id < descriptor.document_id
+                && descriptor.document_id < accounts[1].document_id
+        );
+        for account in &accounts {
+            store
+                .documents()
+                .compare_and_replace(account, None, &[], b"account")
+                .unwrap();
+        }
+        let mut write = store.database().begin_write().unwrap();
+        durable_write(&mut write).unwrap();
+        let expected = replace_relationship_document_in_transaction(
+            &write,
+            &descriptor,
+            None,
+            &[[7; 32]],
+            b"relationship-automerge",
+        )
+        .unwrap();
+        write.commit().unwrap();
+
+        assert_eq!(
+            store.documents().get_relationship(&descriptor).unwrap(),
+            Some(expected)
+        );
+        assert!(matches!(
+            store
+                .documents()
+                .get(descriptor.account_id(), descriptor.document_id),
+            Err(DocumentStoreError::DescriptorConflict)
+        ));
+        let first = store.documents().list_page(account_id, None, 1).unwrap();
+        assert_eq!(first.documents.len(), 1);
+        let second = store
+            .documents()
+            .list_page(account_id, first.next_document_id, 1)
+            .unwrap();
+        assert_eq!(second.documents.len(), 1);
+        assert_eq!(first.documents[0].descriptor, accounts[0]);
+        assert_eq!(second.documents[0].descriptor, accounts[1]);
+        assert!(second.next_document_id.is_none());
+
+        drop(store);
+        assert!(matches!(
+            Store::open(Some(temp.path())),
+            Err(StoreError::Corrupt("relationship repository audit failed"))
+        ));
+    }
 }

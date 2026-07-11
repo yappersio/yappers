@@ -30,6 +30,8 @@ pub use repository::{
 pub enum RelationshipStoreError {
     #[error(transparent)]
     Store(#[from] crate::StoreError),
+    #[error(transparent)]
+    Document(#[from] crate::DocumentStoreError),
     #[error("relationship lane contains no verified events")]
     EmptyLane,
     #[error("relationship reducer capability contains an invalid event")]

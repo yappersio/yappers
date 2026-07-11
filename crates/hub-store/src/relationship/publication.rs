@@ -20,14 +20,15 @@ use hub_viewbase::{
 use redb::{ReadableTable, ReadableTableMetadata, WriteTransaction};
 
 use crate::{
-    InboxReceiveContext, InboxReceiveOutcome, InboxRepository, InboxStoreError, StoreError, schema,
+    InboxReceiveContext, InboxReceiveOutcome, InboxRepository, InboxStoreError, StoreError,
+    documents::account_v1_document_count, schema,
 };
 
 use super::{
     RelationshipRepository, RelationshipStoreError, keys, quarantine,
     repository::{
-        MAX_ACCOUNT_DOCUMENTS_WITH_RELATIONSHIPS, account_document_count, apply_usage_delta,
-        persist_usage, read_account_usage, read_directory_usage,
+        MAX_ACCOUNT_DOCUMENTS_WITH_RELATIONSHIPS, apply_usage_delta, persist_usage,
+        read_account_usage, read_directory_usage,
     },
     reservation::{self, RelationshipPeerReservationV1},
 };
@@ -327,7 +328,7 @@ fn stage_in_write(
         let documents = write
             .open_table(schema::DOCUMENTS_V2)
             .map_err(StoreError::from)?;
-        if account_document_count(staging.local_account, &documents)?
+        if account_v1_document_count(staging.local_account, &documents)?
             > MAX_ACCOUNT_DOCUMENTS_WITH_RELATIONSHIPS
         {
             return Ok(RelationshipStagingDisposition::Muted);

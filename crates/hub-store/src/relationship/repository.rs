@@ -10,7 +10,7 @@ use hub_core::{
 use hub_viewbase::{RelationshipLaneReduction, RelationshipLaneSelector};
 use redb::{ReadableDatabase, ReadableTable};
 
-use crate::{Store, StoreError, schema, v12_usage};
+use crate::{Store, StoreError, documents::account_v1_document_count, schema, v12_usage};
 
 use super::{
     RelationshipStoreError,
@@ -179,7 +179,7 @@ impl<'store> RelationshipRepository<'store> {
             let documents = write
                 .open_table(schema::DOCUMENTS_V2)
                 .map_err(StoreError::from)?;
-            if account_document_count(local_account, &documents)?
+            if account_v1_document_count(local_account, &documents)?
                 > MAX_ACCOUNT_DOCUMENTS_WITH_RELATIONSHIPS
             {
                 return Err(RelationshipStoreError::AccountDocumentReserveUnavailable);
@@ -548,30 +548,6 @@ where
         }
     }
     Ok(selectors)
-}
-
-pub(super) fn account_document_count<T>(
-    account_id: AccountId,
-    documents: &T,
-) -> Result<usize, RelationshipStoreError>
-where
-    T: ReadableTable<&'static [u8], &'static [u8]>,
-{
-    let mut start = [0_u8; 64];
-    let mut end = [0xff_u8; 64];
-    start[..32].copy_from_slice(account_id.as_bytes());
-    end[..32].copy_from_slice(account_id.as_bytes());
-    let mut count = 0_usize;
-    for entry in documents
-        .range(start.as_slice()..=end.as_slice())
-        .map_err(StoreError::from)?
-    {
-        entry.map_err(StoreError::from)?;
-        count = count
-            .checked_add(1)
-            .ok_or(RelationshipStoreError::AccountDocumentReserveUnavailable)?;
-    }
-    Ok(count)
 }
 
 fn enforce_document_quota(

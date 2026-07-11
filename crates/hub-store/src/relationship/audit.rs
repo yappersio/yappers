@@ -7,7 +7,11 @@ use hub_core::{
 use hub_viewbase::RelationshipLaneSelector;
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 
-use crate::{StoreError, schema, v12_usage};
+use crate::{
+    StoreError,
+    documents::{account_v1_document_count, relationship_document_inventory},
+    schema, v12_usage,
+};
 
 use super::{
     RelationshipStoreError,
@@ -18,7 +22,7 @@ use super::{
         MAX_RELATIONSHIP_EVENT_BYTES_PER_DOCUMENT, MAX_RELATIONSHIP_EVENTS_PER_ACCOUNT,
         MAX_RELATIONSHIP_EVENTS_PER_DIRECTORY, MAX_RELATIONSHIP_EVENTS_PER_DOCUMENT,
         MAX_RELATIONSHIP_LANE_SELECTORS_PER_DIRECTION, MAX_RELATIONSHIP_PEERS_PER_ACCOUNT,
-        MAX_RELATIONSHIP_PEERS_PER_DIRECTORY, account_document_count, relationship_document,
+        MAX_RELATIONSHIP_PEERS_PER_DIRECTORY, relationship_document,
     },
     reservation::{self, RESERVATION_QUOTA_BYTES},
 };
@@ -274,12 +278,47 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
     let documents = read
         .open_table(schema::DOCUMENTS_V2)
         .map_err(StoreError::from)?;
+    let relationship_documents = relationship_document_inventory(&read)?;
+    for ((local_account, document_id), document) in &relationship_documents {
+        let reservation = reservations.get(&(*local_account, *document_id)).ok_or(
+            RelationshipStoreError::Corrupt("relationship document has no peer reservation"),
+        )?;
+        if reservation.descriptor != document.descriptor.id_body
+            || !reservation.is_materialized()
+            || document.revision == 0
+        {
+            return Err(RelationshipStoreError::Corrupt(
+                "relationship document mismatches materialized reservation",
+            ));
+        }
+        let usage = account_usage
+            .entry(*local_account)
+            .or_insert_with(|| v12_usage::RelationshipUsageV1::zero(*local_account));
+        usage.materialized_document_count = usage
+            .materialized_document_count
+            .checked_add(1)
+            .ok_or(RelationshipStoreError::DocumentQuotaExceeded)?;
+        usage.saved_document_bytes = usage
+            .saved_document_bytes
+            .checked_add(
+                u64::try_from(document.byte_len)
+                    .map_err(|_| RelationshipStoreError::DocumentQuotaExceeded)?,
+            )
+            .ok_or(RelationshipStoreError::DocumentQuotaExceeded)?;
+    }
+    for (key, reservation) in &reservations {
+        if reservation.is_materialized() != relationship_documents.contains_key(key) {
+            return Err(RelationshipStoreError::Corrupt(
+                "relationship reservation materialization mismatches document",
+            ));
+        }
+    }
     for local_account in reservation_keys
         .iter()
         .map(|(account, _)| *account)
         .collect::<BTreeSet<_>>()
     {
-        if account_document_count(local_account, &documents)?
+        if account_v1_document_count(local_account, &documents)?
             > super::repository::MAX_ACCOUNT_DOCUMENTS_WITH_RELATIONSHIPS
         {
             return Err(RelationshipStoreError::Corrupt(
@@ -297,6 +336,19 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
         u64::from(expected_directory.peer_reservation_count)
             .checked_mul(RESERVATION_QUOTA_BYTES)
             .ok_or(RelationshipStoreError::PeerQuotaExceeded)?;
+    expected_directory.materialized_document_count = u32::try_from(relationship_documents.len())
+        .map_err(|_| RelationshipStoreError::DocumentQuotaExceeded)?;
+    expected_directory.saved_document_bytes =
+        relationship_documents
+            .values()
+            .try_fold(0_u64, |total, document| {
+                total
+                    .checked_add(
+                        u64::try_from(document.byte_len)
+                            .map_err(|_| RelationshipStoreError::DocumentQuotaExceeded)?,
+                    )
+                    .ok_or(RelationshipStoreError::DocumentQuotaExceeded)
+            })?;
     expected_directory.reserved_lane_quarantine_slots = expected_directory
         .peer_reservation_count
         .checked_mul(64)
