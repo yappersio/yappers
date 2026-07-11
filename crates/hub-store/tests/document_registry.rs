@@ -59,6 +59,60 @@ fn raw_document_value(descriptor: &DocumentDescriptor) -> Vec<u8> {
 }
 
 #[test]
+fn v11_document_migrates_through_store_open_and_restart() {
+    let temp = tempfile::tempdir().unwrap();
+    let descriptor = descriptor(31, 9);
+    let mut key = [0_u8; 64];
+    key[..32].copy_from_slice(descriptor.account_id.as_bytes());
+    key[32..].copy_from_slice(descriptor.document_id.as_bytes());
+    let value = raw_document_value(&descriptor);
+    let database = redb::Database::create(temp.path().join("hub.redb")).unwrap();
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(TableDefinition::<&str, u64>::new("meta_v1"))
+        .unwrap()
+        .insert("schema_version", 11)
+        .unwrap();
+    write
+        .open_table(TableDefinition::<&[u8], &[u8]>::new("documents_v2"))
+        .unwrap()
+        .insert(key.as_slice(), value.as_slice())
+        .unwrap();
+    write.commit().unwrap();
+    drop(database);
+
+    let store = Store::open(Some(temp.path())).unwrap();
+    assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    assert_eq!(
+        store
+            .documents()
+            .get(descriptor.account_id, descriptor.document_id)
+            .unwrap()
+            .unwrap()
+            .descriptor,
+        descriptor
+    );
+    drop(store);
+    assert!(
+        temp.path()
+            .join("backups")
+            .join("hub.redb.pre-v11.bak")
+            .is_file()
+    );
+
+    let reopened = Store::open(Some(temp.path())).unwrap();
+    assert_eq!(
+        reopened
+            .documents()
+            .get(descriptor.account_id, descriptor.document_id)
+            .unwrap()
+            .unwrap()
+            .descriptor,
+        descriptor
+    );
+}
+
+#[test]
 fn registry_is_account_scoped_and_paginated() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();

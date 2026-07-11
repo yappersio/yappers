@@ -7,14 +7,18 @@
 use std::collections::BTreeMap;
 
 use hub_core::{
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::{
+        decode_canonical_body, decode_canonical_body_v2, encode_canonical_body,
+        encode_canonical_body_v2,
+    },
+    document_v2::PersistedDocumentDescriptorV2,
     governance::{DocumentIdBodyV1, ScopeIdBodyV1, derive_document_id, derive_scope_id},
     ids::{AccountId, DocumentId, GovernanceOpId},
     wire::{DocumentKindV1, WireVersionV1},
 };
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 
-use crate::{Store, StoreError, TransportBindingCommitToken, schema};
+use crate::{Store, StoreError, StoreResult, TransportBindingCommitToken, schema};
 
 mod peer_state;
 
@@ -23,7 +27,9 @@ pub use peer_state::{
     PeerSyncStateSnapshot, PeerSyncStateUpdate,
 };
 
-const VALUE_VERSION: u16 = 1;
+const LEGACY_DOCUMENT_VALUE_VERSION: u16 = 1;
+const DOCUMENT_VALUE_VERSION: u16 = 2;
+const CHECKPOINT_VALUE_VERSION: u16 = 1;
 const DOCUMENT_KEY_BYTES: usize = AccountId::BYTE_LEN + DocumentId::BYTE_LEN;
 const DOCUMENT_HEADER_BYTES: usize = 2 + 32 + 32 + 8 + 2 + 2 + 4;
 const CHECKPOINT_HEADER_BYTES: usize = 2 + 32 + 32 + 8 + 8 + 2 + 2 + 4;
@@ -33,6 +39,10 @@ pub const MAX_DOCUMENT_HEADS: usize = hub_core::limits::DOCUMENT_SYNC_HEADS;
 pub const MAX_DOCUMENTS_PER_ACCOUNT: usize = 1_024;
 pub const MAX_DOCUMENTS_TOTAL: usize = 4_096;
 pub const MAX_DOCUMENT_PAGE_RECORDS: usize = 256;
+const MAX_V11_DOCUMENT_VALUE_BYTES: usize = DOCUMENT_HEADER_BYTES
+    + hub_core::limits::DOCUMENT_DESCRIPTOR_V2_BYTES
+    + MAX_DOCUMENT_HEADS * 32
+    + MAX_DOCUMENT_BYTES;
 
 pub type DocumentHead = [u8; 32];
 
@@ -1058,7 +1068,64 @@ fn enforce_create_quotas(
     Ok(())
 }
 
-fn encode_document(
+pub(crate) fn migrate_v11_document_rows(write: &redb::WriteTransaction) -> StoreResult<()> {
+    let mut documents = write.open_table(schema::DOCUMENTS_V2)?;
+    if documents.len()? > MAX_DOCUMENTS_TOTAL as u64 {
+        return Err(StoreError::Corrupt(
+            "V11 document migration exceeds total quota",
+        ));
+    }
+    let mut account_counts = BTreeMap::new();
+    let keys = documents
+        .iter()?
+        .map(|entry| {
+            let (key, _) = entry?;
+            if key.value().len() != DOCUMENT_KEY_BYTES {
+                return Err(StoreError::Corrupt("V11 document migration key is invalid"));
+            }
+            let (account_id, _) = decode_document_key(key.value())
+                .map_err(|_| StoreError::Corrupt("V11 document migration key is invalid"))?;
+            let count = account_counts.entry(account_id).or_insert(0_usize);
+            *count = count
+                .checked_add(1)
+                .filter(|count| *count <= MAX_DOCUMENTS_PER_ACCOUNT)
+                .ok_or(StoreError::Corrupt(
+                    "V11 document migration exceeds account quota",
+                ))?;
+            Ok(key.value().to_vec())
+        })
+        .collect::<StoreResult<Vec<_>>>()?;
+
+    for key in keys {
+        let (account_id, document_id) = decode_document_key(&key)
+            .map_err(|_| StoreError::Corrupt("V11 document migration key is invalid"))?;
+        let encoded = {
+            let value = documents.get(key.as_slice())?.ok_or(StoreError::Corrupt(
+                "V11 document disappeared during migration",
+            ))?;
+            if value.value().len() > MAX_V11_DOCUMENT_VALUE_BYTES {
+                return Err(StoreError::Corrupt(
+                    "V11 document migration row exceeds bounds",
+                ));
+            }
+            value.value().to_vec()
+        };
+        let snapshot = decode_legacy_document(account_id, document_id, &encoded)
+            .map_err(|_| StoreError::Corrupt("V11 document migration row is invalid"))?;
+        let migrated = encode_document(
+            &snapshot.descriptor,
+            snapshot.revision,
+            &snapshot.heads,
+            &snapshot.bytes,
+        )
+        .map_err(|_| StoreError::Corrupt("V11 document migration row is invalid"))?;
+        documents.insert(key.as_slice(), migrated.as_slice())?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+fn encode_legacy_document(
     descriptor: &DocumentDescriptor,
     revision: u64,
     heads: &[DocumentHead],
@@ -1073,7 +1140,38 @@ fn encode_document(
     let mut encoded = Vec::with_capacity(
         DOCUMENT_HEADER_BYTES + descriptor_bytes.len() + heads.len() * 32 + bytes.len(),
     );
-    encoded.extend_from_slice(&VALUE_VERSION.to_be_bytes());
+    encoded.extend_from_slice(&LEGACY_DOCUMENT_VALUE_VERSION.to_be_bytes());
+    encoded.extend_from_slice(descriptor.account_id.as_bytes());
+    encoded.extend_from_slice(descriptor.document_id.as_bytes());
+    encoded.extend_from_slice(&revision.to_be_bytes());
+    encoded.extend_from_slice(&descriptor_len.to_be_bytes());
+    encoded.extend_from_slice(&head_count.to_be_bytes());
+    encoded.extend_from_slice(&byte_len.to_be_bytes());
+    encoded.extend_from_slice(&descriptor_bytes);
+    for head in heads {
+        encoded.extend_from_slice(head);
+    }
+    encoded.extend_from_slice(bytes);
+    Ok(encoded)
+}
+
+fn encode_document(
+    descriptor: &DocumentDescriptor,
+    revision: u64,
+    heads: &[DocumentHead],
+    bytes: &[u8],
+) -> Result<Vec<u8>, DocumentStoreError> {
+    let persisted = PersistedDocumentDescriptorV2::account_v1(descriptor.id_body.clone());
+    let descriptor_bytes =
+        encode_canonical_body_v2(&persisted).map_err(|_| DocumentStoreError::InvalidDescriptor)?;
+    let descriptor_len =
+        u16::try_from(descriptor_bytes.len()).map_err(|_| DocumentStoreError::InvalidDescriptor)?;
+    let head_count = u16::try_from(heads.len()).map_err(|_| DocumentStoreError::TooManyHeads)?;
+    let byte_len = u32::try_from(bytes.len()).map_err(|_| DocumentStoreError::DocumentTooLarge)?;
+    let mut encoded = Vec::with_capacity(
+        DOCUMENT_HEADER_BYTES + descriptor_bytes.len() + heads.len() * 32 + bytes.len(),
+    );
+    encoded.extend_from_slice(&DOCUMENT_VALUE_VERSION.to_be_bytes());
     encoded.extend_from_slice(descriptor.account_id.as_bytes());
     encoded.extend_from_slice(descriptor.document_id.as_bytes());
     encoded.extend_from_slice(&revision.to_be_bytes());
@@ -1096,7 +1194,84 @@ fn decode_document(
     if encoded.len() < DOCUMENT_HEADER_BYTES {
         return Err(DocumentStoreError::Corrupt("document value is truncated"));
     }
-    if u16::from_be_bytes(encoded[..2].try_into().expect("version")) != VALUE_VERSION {
+    if u16::from_be_bytes(encoded[..2].try_into().expect("version")) != DOCUMENT_VALUE_VERSION {
+        return Err(DocumentStoreError::Corrupt(
+            "document value version is unsupported",
+        ));
+    }
+    let account_id = AccountId::from_bytes(encoded[2..34].try_into().expect("account id"));
+    let document_id = DocumentId::from_bytes(encoded[34..66].try_into().expect("document id"));
+    let revision = u64::from_be_bytes(encoded[66..74].try_into().expect("revision"));
+    let descriptor_len =
+        u16::from_be_bytes(encoded[74..76].try_into().expect("descriptor len")) as usize;
+    let head_count = u16::from_be_bytes(encoded[76..78].try_into().expect("head count")) as usize;
+    let byte_len = u32::from_be_bytes(encoded[78..82].try_into().expect("byte len")) as usize;
+    if account_id != key_account_id || document_id != key_document_id {
+        return Err(DocumentStoreError::Corrupt(
+            "document value identity mismatches key",
+        ));
+    }
+    if revision == 0 || head_count > MAX_DOCUMENT_HEADS || byte_len > MAX_DOCUMENT_BYTES {
+        return Err(DocumentStoreError::Corrupt(
+            "document value bounds are invalid",
+        ));
+    }
+    let heads_bytes = head_count
+        .checked_mul(32)
+        .ok_or(DocumentStoreError::Corrupt("document head length overflow"))?;
+    let expected = DOCUMENT_HEADER_BYTES
+        .checked_add(descriptor_len)
+        .and_then(|len| len.checked_add(heads_bytes))
+        .and_then(|len| len.checked_add(byte_len))
+        .ok_or(DocumentStoreError::Corrupt(
+            "document value length overflow",
+        ))?;
+    if encoded.len() != expected {
+        return Err(DocumentStoreError::Corrupt(
+            "document value length is invalid",
+        ));
+    }
+    let descriptor_end = DOCUMENT_HEADER_BYTES + descriptor_len;
+    let persisted = decode_canonical_body_v2::<PersistedDocumentDescriptorV2>(
+        &encoded[DOCUMENT_HEADER_BYTES..descriptor_end],
+    )
+    .map_err(|_| DocumentStoreError::Corrupt("document descriptor is invalid"))?;
+    if persisted.derive_document_id().ok() != Some(document_id) {
+        return Err(DocumentStoreError::Corrupt(
+            "document descriptor binding is invalid",
+        ));
+    }
+    let id_body = persisted.account_v1.ok_or(DocumentStoreError::Corrupt(
+        "relationship document is unsupported by account repository",
+    ))?;
+    let descriptor = DocumentDescriptor {
+        account_id,
+        id_body,
+        document_id,
+    };
+    validate_descriptor(&descriptor)
+        .map_err(|_| DocumentStoreError::Corrupt("document descriptor binding is invalid"))?;
+    let heads_end = descriptor_end + heads_bytes;
+    let heads = decode_heads(&encoded[descriptor_end..heads_end])?;
+    Ok(DocumentSnapshot {
+        descriptor,
+        revision,
+        heads,
+        bytes: encoded[heads_end..].to_vec(),
+    })
+}
+
+fn decode_legacy_document(
+    key_account_id: AccountId,
+    key_document_id: DocumentId,
+    encoded: &[u8],
+) -> Result<DocumentSnapshot, DocumentStoreError> {
+    if encoded.len() < DOCUMENT_HEADER_BYTES {
+        return Err(DocumentStoreError::Corrupt("document value is truncated"));
+    }
+    if u16::from_be_bytes(encoded[..2].try_into().expect("version"))
+        != LEGACY_DOCUMENT_VALUE_VERSION
+    {
         return Err(DocumentStoreError::Corrupt(
             "document value version is unsupported",
         ));
@@ -1154,6 +1329,16 @@ fn decode_document(
     })
 }
 
+#[cfg(test)]
+pub(crate) fn encode_v11_document_for_test(
+    descriptor: &DocumentDescriptor,
+    revision: u64,
+    heads: &[DocumentHead],
+    bytes: &[u8],
+) -> Result<Vec<u8>, DocumentStoreError> {
+    encode_legacy_document(descriptor, revision, heads, bytes)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn encode_checkpoint(
     account_id: AccountId,
@@ -1168,7 +1353,7 @@ fn encode_checkpoint(
     let byte_len =
         u32::try_from(bytes.len()).map_err(|_| DocumentStoreError::CheckpointTooLarge)?;
     let mut encoded = Vec::with_capacity(CHECKPOINT_HEADER_BYTES + heads.len() * 32 + bytes.len());
-    encoded.extend_from_slice(&VALUE_VERSION.to_be_bytes());
+    encoded.extend_from_slice(&CHECKPOINT_VALUE_VERSION.to_be_bytes());
     encoded.extend_from_slice(account_id.as_bytes());
     encoded.extend_from_slice(document_id.as_bytes());
     encoded.extend_from_slice(&checkpoint_revision.to_be_bytes());
@@ -1191,7 +1376,7 @@ fn decode_checkpoint(
     if encoded.len() < CHECKPOINT_HEADER_BYTES {
         return Err(DocumentStoreError::Corrupt("checkpoint value is truncated"));
     }
-    if u16::from_be_bytes(encoded[..2].try_into().expect("version")) != VALUE_VERSION {
+    if u16::from_be_bytes(encoded[..2].try_into().expect("version")) != CHECKPOINT_VALUE_VERSION {
         return Err(DocumentStoreError::Corrupt(
             "checkpoint value version is unsupported",
         ));

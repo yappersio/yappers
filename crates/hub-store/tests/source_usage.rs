@@ -1,3 +1,5 @@
+#[path = "support/migration.rs"]
+mod migration_support;
 #[path = "support/source.rs"]
 mod source_support;
 
@@ -10,6 +12,7 @@ use hub_core::{
     wire::{DeviceOperationKindV1, Ed25519SignatureV1, WireVersionV1},
 };
 use hub_store::{CURRENT_SCHEMA_VERSION, MAX_SOURCE_PAGE_BYTES, SourceSelector, Store, StoreError};
+use migration_support::remove_v12_tables;
 use redb::{ReadableDatabase, ReadableTableMetadata, TableDefinition};
 use source_support::LocalSourceAuthor;
 
@@ -163,6 +166,7 @@ fn v7_rows_remain_byte_identical_legacy_quarantine_and_local_tables_start_empty(
 
     let database = redb::Database::create(&path).unwrap();
     let write = database.begin_write().unwrap();
+    remove_v12_tables(&write);
     write
         .open_table(META)
         .unwrap()
@@ -259,6 +263,7 @@ fn version_six_migration_reconstructs_legacy_usage_without_claiming_locality() {
 
     let database = redb::Database::create(&path).unwrap();
     let write = database.begin_write().unwrap();
+    remove_v12_tables(&write);
     write
         .open_table(META)
         .unwrap()

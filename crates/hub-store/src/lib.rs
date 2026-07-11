@@ -15,6 +15,7 @@ mod outbox;
 mod schema;
 mod source_log;
 mod transport_binding;
+mod v12_usage;
 mod vault;
 
 pub use data_dir::{DataDir, HUB_DATA_DIR_ENV};

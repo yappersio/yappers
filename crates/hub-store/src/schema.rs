@@ -64,4 +64,107 @@ pub(crate) const TRANSPORT_BINDINGS_V1: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("transport_bindings_v1");
 pub(crate) const HUB_CARDS_V1: TableDefinition<&[u8], &[u8]> = TableDefinition::new("hub_cards_v1");
 
+pub(crate) const RELATIONSHIP_EVENTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("relationship_events");
+pub(crate) const RELATIONSHIP_LANE_INDEX: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("relationship_lane_index");
+pub(crate) const RELATIONSHIP_LANE_REDUCTION: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("relationship_lane_reduction");
+pub(crate) const RELATIONSHIP_LANE_QUARANTINE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("relationship_lane_quarantine");
+pub(crate) const RELATIONSHIP_SELECTOR_QUARANTINE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("relationship_selector_quarantine");
+pub(crate) const RELATIONSHIP_QUARANTINE_FRONTIER: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("relationship_quarantine_frontier");
+pub(crate) const RELATIONSHIP_USAGE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("relationship_usage");
+pub(crate) const RELATIONSHIP_PEER_RESERVATIONS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("relationship_peer_reservations");
+pub(crate) const RELATIONSHIP_DIRECTORY_USAGE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("relationship_directory_usage");
+pub(crate) const RELATIONSHIP_PUBLICATION: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("relationship_publication");
+pub(crate) const RELATIONSHIP_EVENT_PUBLICATION: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("relationship_event_publication");
+pub(crate) const RELATIONSHIP_STAGING: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("relationship_staging");
+pub(crate) const ACCOUNT_VIEW_V2_CHECKPOINTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("account_view_v2_checkpoints");
+pub(crate) const PEER_GOVERNANCE_EVIDENCE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("peer_governance_evidence");
+pub(crate) const PEER_GOVERNANCE_FRONTIER: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("peer_governance_frontier");
+pub(crate) const PEER_GOVERNANCE_REFRESH: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("peer_governance_refresh");
+pub(crate) const PEER_GOVERNANCE_STAGING: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("peer_governance_staging");
+pub(crate) const PEER_GOVERNANCE_USAGE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("peer_governance_usage");
+pub(crate) const PEER_GOVERNANCE_DIRECTORY_USAGE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("peer_governance_directory_usage");
+
+pub(crate) const V12_TABLES: [TableDefinition<&[u8], &[u8]>; 19] = [
+    RELATIONSHIP_EVENTS,
+    RELATIONSHIP_LANE_INDEX,
+    RELATIONSHIP_LANE_REDUCTION,
+    RELATIONSHIP_LANE_QUARANTINE,
+    RELATIONSHIP_SELECTOR_QUARANTINE,
+    RELATIONSHIP_QUARANTINE_FRONTIER,
+    RELATIONSHIP_USAGE,
+    RELATIONSHIP_PEER_RESERVATIONS,
+    RELATIONSHIP_DIRECTORY_USAGE,
+    RELATIONSHIP_PUBLICATION,
+    RELATIONSHIP_EVENT_PUBLICATION,
+    RELATIONSHIP_STAGING,
+    ACCOUNT_VIEW_V2_CHECKPOINTS,
+    PEER_GOVERNANCE_EVIDENCE,
+    PEER_GOVERNANCE_FRONTIER,
+    PEER_GOVERNANCE_REFRESH,
+    PEER_GOVERNANCE_STAGING,
+    PEER_GOVERNANCE_USAGE,
+    PEER_GOVERNANCE_DIRECTORY_USAGE,
+];
+
+pub(crate) const V12_PRE_REPOSITORY_EMPTY_TABLES: [TableDefinition<&[u8], &[u8]>; 17] = [
+    RELATIONSHIP_EVENTS,
+    RELATIONSHIP_LANE_INDEX,
+    RELATIONSHIP_LANE_REDUCTION,
+    RELATIONSHIP_LANE_QUARANTINE,
+    RELATIONSHIP_SELECTOR_QUARANTINE,
+    RELATIONSHIP_QUARANTINE_FRONTIER,
+    RELATIONSHIP_USAGE,
+    RELATIONSHIP_PEER_RESERVATIONS,
+    RELATIONSHIP_PUBLICATION,
+    RELATIONSHIP_EVENT_PUBLICATION,
+    RELATIONSHIP_STAGING,
+    ACCOUNT_VIEW_V2_CHECKPOINTS,
+    PEER_GOVERNANCE_EVIDENCE,
+    PEER_GOVERNANCE_FRONTIER,
+    PEER_GOVERNANCE_REFRESH,
+    PEER_GOVERNANCE_STAGING,
+    PEER_GOVERNANCE_USAGE,
+];
+
+pub(crate) const V12_TABLE_NAMES: [&str; 19] = [
+    "relationship_events",
+    "relationship_lane_index",
+    "relationship_lane_reduction",
+    "relationship_lane_quarantine",
+    "relationship_selector_quarantine",
+    "relationship_quarantine_frontier",
+    "relationship_usage",
+    "relationship_peer_reservations",
+    "relationship_directory_usage",
+    "relationship_publication",
+    "relationship_event_publication",
+    "relationship_staging",
+    "account_view_v2_checkpoints",
+    "peer_governance_evidence",
+    "peer_governance_frontier",
+    "peer_governance_refresh",
+    "peer_governance_staging",
+    "peer_governance_usage",
+    "peer_governance_directory_usage",
+];
+
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";

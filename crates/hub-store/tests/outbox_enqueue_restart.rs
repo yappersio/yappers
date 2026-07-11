@@ -4,8 +4,11 @@ use hub_core::ids::DeliveryId;
 use hub_store::{OutboxStoreError, Store, StoreError};
 use redb::{ReadableTable, TableDefinition};
 
+#[path = "support/migration.rs"]
+mod migration_support;
 mod support;
 
+use migration_support::remove_v12_tables;
 use support::outbox::{ConstantEntropy, TwoFillEntropy, build_envelope, recipient, sender};
 
 #[test]
@@ -275,6 +278,7 @@ fn v2_to_v3_migration_rebuilds_existing_evidence_usage() {
 
     let database = redb::Database::open(database_path).unwrap();
     let write = database.begin_write().unwrap();
+    remove_v12_tables(&write);
     {
         let mut meta = write.open_table(META).unwrap();
         meta.insert("schema_version", 2).unwrap();
@@ -318,6 +322,7 @@ fn v3_outbox_metadata_migrates_to_history_layout() {
 
     let database = redb::Database::open(database_path).unwrap();
     let write = database.begin_write().unwrap();
+    remove_v12_tables(&write);
     {
         let mut outbox = write.open_table(OUTBOX).unwrap();
         let mut legacy = outbox
