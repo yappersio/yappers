@@ -21,7 +21,7 @@ pub use endpoint::{EndpointConfig, EndpointMode};
 pub use frame_io::{
     FrameIoError, OwnedFrame, read_frame, read_v1_frame, write_frame, write_v1_frame,
 };
-pub use resources::{HubBiStream, HubConnection, HubStreamError};
+pub use resources::{HubBiStream, HubConnectError, HubConnection, HubDialer, HubStreamError};
 pub use resources::{ProtocolLimits, ProtocolResourceError, ProtocolRuntime};
 pub use router::{HubProtocol, HubProtocolHandler, HubRouterBuildError, HubRouterBuilder};
 

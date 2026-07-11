@@ -1,8 +1,9 @@
-use std::{fmt, sync::Mutex, time::Duration};
+use std::{fmt, future::pending, sync::Mutex, time::Duration};
 
 use hub_net::{
-    EndpointConfig, EndpointMode, HubConnection, HubProtocol, HubProtocolHandler, HubRouterBuilder,
-    HubStreamError, ProtocolLimits, ProtocolResourceError, ProtocolRuntime,
+    EndpointConfig, EndpointMode, HubConnectError, HubConnection, HubDialer, HubProtocol,
+    HubProtocolHandler, HubRouterBuilder, HubStreamError, ProtocolLimits, ProtocolResourceError,
+    ProtocolRuntime,
 };
 use iroh::{SecretKey, protocol::AcceptError};
 use tokio::{
@@ -14,6 +15,15 @@ struct SaturateStreams {
     first_ready: Mutex<Option<oneshot::Sender<()>>>,
     limit_sender: Mutex<Option<oneshot::Sender<HubStreamError>>>,
     release_first: Notify,
+}
+
+#[derive(Debug)]
+struct HoldConnection;
+
+impl HubProtocolHandler for HoldConnection {
+    async fn accept(&self, _connection: HubConnection) -> Result<(), AcceptError> {
+        pending().await
+    }
 }
 
 impl fmt::Debug for SaturateStreams {
@@ -165,5 +175,45 @@ async fn router_path_enforces_stream_limit_on_real_connection() {
     second_connection.close(0u8.into(), b"test complete");
     first_client.close().await;
     second_client.close().await;
+    router.shutdown().await.expect("router shutdown");
+}
+
+#[tokio::test]
+async fn outbound_dialer_holds_connection_permits() {
+    let server = EndpointConfig::new(SecretKey::from_bytes(&[51; 32]), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .expect("bind server");
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(HubProtocol::FriendRequest, HoldConnection)
+        .expect("register handler")
+        .spawn()
+        .expect("spawn router");
+    let client = EndpointConfig::new(SecretKey::from_bytes(&[52; 32]), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .expect("bind client");
+    let dialer = HubDialer::new(HubProtocol::FriendRequest);
+    let mut connections = Vec::new();
+    for _ in 0..dialer.limits().max_connections {
+        connections.push(
+            dialer
+                .connect(&client, router.endpoint().addr())
+                .await
+                .expect("bounded outbound connect"),
+        );
+    }
+    assert!(matches!(
+        dialer.connect(&client, router.endpoint().addr()).await,
+        Err(HubConnectError::Resource(
+            ProtocolResourceError::ConnectionLimit
+        ))
+    ));
+
+    for connection in &connections {
+        connection.close(0u8.into(), b"test complete");
+    }
+    drop(connections);
+    client.close().await;
     router.shutdown().await.expect("router shutdown");
 }

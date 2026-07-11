@@ -1,6 +1,8 @@
 use std::{sync::Arc, time::Duration};
 
+use iroh::{Endpoint, EndpointAddr};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::time::timeout;
 
 use crate::HubProtocol;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
@@ -96,16 +98,76 @@ pub enum ProtocolResourceError {
     ConnectionTimeout,
 }
 
+/// Resource-bounded outbound connector for one Hub ALPN.
+#[derive(Clone, Debug)]
+pub struct HubDialer {
+    protocol: HubProtocol,
+    runtime: ProtocolRuntime,
+}
+
+impl HubDialer {
+    #[must_use]
+    pub fn new(protocol: HubProtocol) -> Self {
+        Self {
+            protocol,
+            runtime: ProtocolRuntime::new(ProtocolLimits::for_protocol(protocol)),
+        }
+    }
+
+    #[must_use]
+    pub const fn limits(&self) -> ProtocolLimits {
+        self.runtime.limits()
+    }
+
+    pub async fn connect(
+        &self,
+        endpoint: &Endpoint,
+        destination: EndpointAddr,
+    ) -> Result<HubConnection, HubConnectError> {
+        let permit = self.runtime.try_acquire_connection()?;
+        let connection = timeout(
+            self.runtime.limits().post_alpn_accept_timeout,
+            endpoint.connect(destination, self.protocol.alpn()),
+        )
+        .await
+        .map_err(|_| HubConnectError::Timeout)??;
+        connection.set_max_concurrent_bi_streams(iroh::endpoint::VarInt::from_u32(
+            self.runtime.limits().max_streams as u32,
+        ));
+        connection.set_max_concurrent_uni_streams(iroh::endpoint::VarInt::from_u32(0));
+        Ok(HubConnection::new(connection, self.runtime.clone(), permit))
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum HubConnectError {
+    #[error(transparent)]
+    Resource(#[from] ProtocolResourceError),
+    #[error("Hub protocol connect deadline elapsed")]
+    Timeout,
+    #[error("Iroh connection failed: {0}")]
+    Connect(#[from] iroh::endpoint::ConnectError),
+}
+
 /// Restricted connection surface given to Hub protocol handlers.
 #[derive(Debug)]
 pub struct HubConnection {
     inner: Connection,
     runtime: ProtocolRuntime,
+    _permit: OwnedSemaphorePermit,
 }
 
 impl HubConnection {
-    pub(crate) fn new(inner: Connection, runtime: ProtocolRuntime) -> Self {
-        Self { inner, runtime }
+    pub(crate) fn new(
+        inner: Connection,
+        runtime: ProtocolRuntime,
+        permit: OwnedSemaphorePermit,
+    ) -> Self {
+        Self {
+            inner,
+            runtime,
+            _permit: permit,
+        }
     }
 
     #[must_use]

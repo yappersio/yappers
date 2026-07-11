@@ -6,8 +6,8 @@ use std::{
 };
 
 use hub_net::{
-    AuthenticatedTransportPeer, EndpointConfig, EndpointMode, HubConnection, HubProtocol,
-    HubProtocolHandler, HubRouterBuildError, HubRouterBuilder,
+    AuthenticatedTransportPeer, EndpointConfig, EndpointMode, HubConnection, HubDialer,
+    HubProtocol, HubProtocolHandler, HubRouterBuildError, HubRouterBuilder,
 };
 use iroh::{SecretKey, protocol::AcceptError};
 use tokio::{sync::oneshot, time::timeout};
@@ -99,7 +99,7 @@ async fn local_router_authenticates_remote_and_shuts_down() {
 
     let connection = timeout(
         Duration::from_secs(5),
-        client.connect(router.endpoint().addr(), HubProtocol::FriendRequest.alpn()),
+        HubDialer::new(HubProtocol::FriendRequest).connect(&client, router.endpoint().addr()),
     )
     .await
     .expect("connect timeout")

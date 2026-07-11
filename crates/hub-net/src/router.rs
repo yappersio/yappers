@@ -143,7 +143,7 @@ impl<H: HubProtocolHandler> ProtocolHandler for BoundedProtocolHandler<H> {
     }
 
     async fn accept(&self, connection: Connection) -> Result<(), iroh::protocol::AcceptError> {
-        let _permit = self
+        let permit = self
             .runtime
             .try_acquire_connection()
             .map_err(iroh::protocol::AcceptError::from_err)?;
@@ -154,7 +154,7 @@ impl<H: HubProtocolHandler> ProtocolHandler for BoundedProtocolHandler<H> {
         timeout(
             self.runtime.limits().connection_timeout,
             self.inner
-                .accept(HubConnection::new(connection, self.runtime.clone())),
+                .accept(HubConnection::new(connection, self.runtime.clone(), permit)),
         )
         .await
         .map_err(|_| {
