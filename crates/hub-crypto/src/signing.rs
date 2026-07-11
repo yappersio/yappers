@@ -137,7 +137,7 @@ pub(crate) fn sign_transport_binding(
 pub fn verify_transport_binding(
     signing_public_key: Ed25519PublicKeyV1,
     binding: &TransportBindingV1,
-) -> Result<(), CryptoError> {
+) -> Result<VerifiedTransportBindingV1, CryptoError> {
     binding
         .unsigned
         .validate_hint_order()
@@ -147,7 +147,54 @@ pub fn verify_transport_binding(
         SignatureDomain::TransportBinding,
         &binding.unsigned,
         binding.device_signature,
-    )
+    )?;
+    Ok(VerifiedTransportBindingV1 {
+        signing_public_key,
+        binding: binding.clone(),
+    })
+}
+
+#[derive(Clone)]
+pub struct VerifiedTransportBindingV1 {
+    signing_public_key: Ed25519PublicKeyV1,
+    binding: TransportBindingV1,
+}
+
+impl VerifiedTransportBindingV1 {
+    #[must_use]
+    pub fn binding(&self) -> &TransportBindingV1 {
+        &self.binding
+    }
+
+    #[must_use]
+    pub const fn signing_public_key(&self) -> Ed25519PublicKeyV1 {
+        self.signing_public_key
+    }
+
+    #[must_use]
+    pub fn into_inner(self) -> TransportBindingV1 {
+        self.binding
+    }
+}
+
+impl std::fmt::Debug for VerifiedTransportBindingV1 {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("VerifiedTransportBindingV1")
+            .field("signing_public_key", &self.signing_public_key)
+            .field("account_id", &self.binding.unsigned.account_id)
+            .field("device_id", &self.binding.unsigned.device_id)
+            .field(
+                "device_generation",
+                &self.binding.unsigned.device_generation,
+            )
+            .field(
+                "addressing_generation",
+                &self.binding.unsigned.addressing_generation,
+            )
+            .field("iroh_endpoint_id", &self.binding.unsigned.iroh_endpoint_id)
+            .finish_non_exhaustive()
+    }
 }
 
 pub(crate) fn sign_packet(

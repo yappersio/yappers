@@ -60,5 +60,7 @@ pub(crate) const PEER_SYNC_STATES_V1: TableDefinition<&[u8], &[u8]> =
 pub(crate) const ACTIVITY: TableDefinition<&[u8], &[u8]> = TableDefinition::new("activity_v1");
 pub(crate) const ACTIVITY_ALLOCATORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("activity_allocators_v1");
+pub(crate) const TRANSPORT_BINDINGS_V1: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("transport_bindings_v1");
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";

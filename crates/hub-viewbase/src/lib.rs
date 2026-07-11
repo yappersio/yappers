@@ -35,8 +35,8 @@ pub use external_evidence::{
 };
 pub use governance::{
     AcceptedGovernanceNode, BufferedGovernanceNode, CompleteGovernance, CompleteGovernanceError,
-    DeviceGenerationState, DeviceGovernanceState, FreezeConstraint, GovernanceReduction,
-    RejectedGovernanceNode, reduce_governance, validate_complete_governance,
+    DeviceGenerationState, DeviceGovernanceState, FreezeConstraint, GovernanceAuthoritySnapshot,
+    GovernanceReduction, RejectedGovernanceNode, reduce_governance, validate_complete_governance,
 };
 pub use manifest_catalog::{
     MAX_MANIFEST_GOVERNANCE_BYTES, MAX_MANIFEST_GOVERNANCE_OPERATIONS, MAX_TRUSTED_MANIFESTS,

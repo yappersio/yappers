@@ -93,10 +93,23 @@ pub struct CompleteGovernance {
     reduction: GovernanceReduction,
 }
 
+/// Compact proof that a manifest was produced by complete validated governance.
+/// Store mutations must still compare its heads to the current durable frontier.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GovernanceAuthoritySnapshot {
+    manifest: DeviceManifestV1,
+}
+
 impl CompleteGovernance {
     #[must_use]
     pub fn reduction(&self) -> &GovernanceReduction {
         &self.reduction
+    }
+
+    pub fn authority_snapshot(&self) -> Result<GovernanceAuthoritySnapshot, ManifestError> {
+        Ok(GovernanceAuthoritySnapshot {
+            manifest: self.reduction.manifest.clone()?,
+        })
     }
 
     #[cfg(test)]
@@ -113,6 +126,23 @@ impl CompleteGovernance {
                 manifest: Ok(manifest),
             },
         }
+    }
+}
+
+impl GovernanceAuthoritySnapshot {
+    #[must_use]
+    pub fn manifest(&self) -> &DeviceManifestV1 {
+        &self.manifest
+    }
+
+    #[must_use]
+    pub fn account_id(&self) -> AccountId {
+        self.manifest.id_body.account_id
+    }
+
+    #[must_use]
+    pub fn governance_heads(&self) -> &[GovernanceOpId] {
+        self.manifest.id_body.governance_heads.as_slice()
     }
 }
 

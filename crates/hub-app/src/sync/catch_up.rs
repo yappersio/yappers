@@ -90,13 +90,15 @@ impl HubApp {
                 .account_authority
                 .lock()
                 .map_err(|_| SyncAuthorityStateError::Unavailable)?;
-            let owner = owners
+            let state = owners
                 .get(&descriptor.account_id)
                 .ok_or(SyncAuthorityStateError::AccountNotInstalled)?;
-            owner
+            state
+                .owner
                 .ensure_durable_frontier(&before)
                 .map_err(SyncAuthorityStateError::from)?;
-            owner
+            state
+                .owner
                 .build_open(
                     local_device.device_id(),
                     local_device.generation(),

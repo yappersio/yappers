@@ -191,7 +191,7 @@ impl<'app> DocumentSyncSession<'app> {
         candidate_state.their_capabilities = Some(vec![Capability::MessageV1]);
         let state_bytes = encode_state_checked(&candidate_state)?;
         self.ensure_time_budget()?;
-        let expected_frontier = self.app.validated_sync_frontier(&self.context)?;
+        let expected_authority = self.app.validated_sync_frontier(&self.context)?;
         let peer_update = PeerSyncStateUpdate {
             key: self.peer_key,
             expected_revision: self.peer_state_revision,
@@ -200,7 +200,7 @@ impl<'app> DocumentSyncSession<'app> {
         let committed_state = registry.commit_peer_candidate(
             &mut persisted,
             candidate,
-            &expected_frontier,
+            &expected_authority,
             peer_update,
         )?;
         self.peer_state = candidate_state;

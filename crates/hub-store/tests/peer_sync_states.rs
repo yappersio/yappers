@@ -1,13 +1,111 @@
 use hub_core::{
+    governance::GovernanceRefsV1,
     governance::{DocumentIdBodyV1, ScopeIdBodyV1, derive_scope_id},
-    ids::{AccountId, DeviceId, GovernanceOpId},
+    ids::{AccountId, DeviceId, GovernanceOpId, IrohEndpointId, MailboxInboxId},
+    manifest::{DirectAddressesV1, RelayUrlsV1, TransportBindingUnsignedV1},
     wire::{DocumentKindV1, WireVersionV1},
 };
+use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
 use hub_store::{
     CheckpointKind, DocumentDescriptor, DocumentStoreError, MAX_PEER_SYNC_STATE_BYTES,
-    MAX_PEER_SYNC_STATES_PER_DOCUMENT, PeerSyncKey, PeerSyncStateUpdate, Store,
+    MAX_PEER_SYNC_STATES_PER_DOCUMENT, PeerCommitAuthority, PeerSyncKey, PeerSyncStateUpdate,
+    Store, TransportBindingCommitToken, TransportBindingSelector,
 };
+use hub_viewbase::validate_complete_governance;
 use redb::{ReadableTable, TableDefinition};
+
+const MNEMONIC: &str =
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+struct PatternEntropy(u8);
+
+impl EntropySource for PatternEntropy {
+    fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+        self.0 = self.0.wrapping_add(1);
+        destination.fill(self.0);
+        Ok(())
+    }
+}
+
+fn authorized_document(
+    store: &Store,
+) -> (
+    DocumentDescriptor,
+    PeerSyncKey,
+    PeerCommitAuthority,
+    TransportBindingCommitToken,
+) {
+    let root = AccountMnemonic::import(MNEMONIC)
+        .unwrap()
+        .derive_root_signing_key()
+        .unwrap();
+    let account_id = root.account_id();
+    let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(90)).unwrap();
+    let endpoint = IrohEndpointId::from_bytes([91; 32]);
+    let binding = device
+        .sign_transport_binding(TransportBindingUnsignedV1 {
+            version: WireVersionV1::new(),
+            account_id,
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+            iroh_endpoint_id: endpoint,
+            addressing_generation: 1,
+            direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
+            relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+        })
+        .unwrap();
+    let authorize = root
+        .authorize_device(
+            &device,
+            binding,
+            MailboxInboxId::from_bytes([92; 32]),
+            GovernanceRefsV1::new(Vec::new()).unwrap(),
+            0,
+        )
+        .unwrap();
+    store.governance().append(&authorize, &[]).unwrap();
+    let authority = validate_complete_governance(account_id, &[authorize])
+        .unwrap()
+        .authority_snapshot()
+        .unwrap();
+    store
+        .transport_bindings()
+        .reconcile_baseline(&authority, device.device_id(), device.generation())
+        .unwrap();
+    let descriptor = DocumentDescriptor::new(
+        account_id,
+        DocumentIdBodyV1 {
+            version: WireVersionV1::new(),
+            scope_id: derive_scope_id(&ScopeIdBodyV1::account(account_id)).unwrap(),
+            document_kind: DocumentKindV1::NOTE,
+            partition: 1,
+            generation: 1,
+        },
+    )
+    .unwrap();
+    let key = PeerSyncKey::new(
+        account_id,
+        descriptor.document_id,
+        device.device_id(),
+        device.generation(),
+    )
+    .unwrap();
+    let token = store
+        .transport_bindings()
+        .commit_token(
+            TransportBindingSelector {
+                account_id,
+                device_id: device.device_id(),
+                device_generation: device.generation(),
+            },
+            endpoint,
+            1,
+        )
+        .unwrap();
+    let frontier = store.governance().frontier(account_id).unwrap();
+    let authority = PeerCommitAuthority::new(frontier, token.clone()).unwrap();
+    (descriptor, key, authority, token)
+}
 
 fn descriptor(account: u8) -> DocumentDescriptor {
     let account_id = AccountId::from_bytes([account; 32]);
@@ -204,18 +302,13 @@ fn replacement_clears_unmentioned_peer_states() {
 fn single_peer_state_update_preserves_another_peer() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
-    let descriptor = descriptor(27);
-    let first = peer(&descriptor, 1, 1);
+    let (descriptor, first, authority, _) = authorized_document(&store);
     let second = peer(&descriptor, 2, 1);
+    let mut initial_updates = vec![update(first, None, b"one"), update(second, None, b"two")];
+    initial_updates.sort_by_key(|update| update.key);
     let initial = store
         .documents()
-        .compare_and_replace_with_peer_states(
-            &descriptor,
-            None,
-            &[],
-            b"first",
-            &[update(first, None, b"one"), update(second, None, b"two")],
-        )
+        .compare_and_replace_with_peer_states(&descriptor, None, &[], b"first", &initial_updates)
         .unwrap();
 
     let commit = store
@@ -223,7 +316,7 @@ fn single_peer_state_update_preserves_another_peer() {
         .compare_and_replace_with_peer_state(
             &descriptor,
             Some(initial.document.revision),
-            &[],
+            &authority,
             &[],
             b"second",
             &update(first, Some(1), b"one updated"),
@@ -255,8 +348,7 @@ fn single_peer_state_update_preserves_another_peer() {
 fn stale_single_peer_state_cas_rolls_back_document() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
-    let descriptor = descriptor(28);
-    let key = peer(&descriptor, 1, 1);
+    let (descriptor, key, authority, _) = authorized_document(&store);
     let initial = store
         .documents()
         .compare_and_replace_with_peer_states(
@@ -272,7 +364,7 @@ fn stale_single_peer_state_cas_rolls_back_document() {
         store.documents().compare_and_replace_with_peer_state(
             &descriptor,
             Some(initial.document.revision),
-            &[],
+            &authority,
             &[],
             b"mutated",
             &update(key, None, b"mutated state"),
@@ -292,10 +384,11 @@ fn stale_single_peer_state_cas_rolls_back_document() {
 fn single_peer_state_update_rejects_thirty_third_peer() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
-    let descriptor = descriptor(29);
-    let updates = (0..MAX_PEER_SYNC_STATES_PER_DOCUMENT)
+    let (descriptor, authorized_key, authority, _) = authorized_document(&store);
+    let mut updates = (0..MAX_PEER_SYNC_STATES_PER_DOCUMENT)
         .map(|index| update(peer(&descriptor, index as u8, 1), None, b"state"))
         .collect::<Vec<_>>();
+    updates.sort_by_key(|update| update.key);
     let initial = store
         .documents()
         .compare_and_replace_with_peer_states(&descriptor, None, &[], b"first", &updates)
@@ -305,14 +398,10 @@ fn single_peer_state_update_rejects_thirty_third_peer() {
         store.documents().compare_and_replace_with_peer_state(
             &descriptor,
             Some(initial.document.revision),
-            &[],
+            &authority,
             &[],
             b"over quota",
-            &update(
-                peer(&descriptor, MAX_PEER_SYNC_STATES_PER_DOCUMENT as u8, 1),
-                None,
-                b"extra",
-            ),
+            &update(authorized_key, None, b"extra"),
         ),
         Err(DocumentStoreError::PeerSyncStateQuotaExceeded)
     ));
@@ -329,8 +418,7 @@ fn single_peer_state_update_rejects_thirty_third_peer() {
 fn governance_frontier_conflict_rolls_back_single_peer_commit() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
-    let descriptor = descriptor(30);
-    let key = peer(&descriptor, 1, 1);
+    let (descriptor, key, _, token) = authorized_document(&store);
     let initial = store
         .documents()
         .compare_and_replace_with_peer_states(
@@ -347,7 +435,7 @@ fn governance_frontier_conflict_rolls_back_single_peer_commit() {
         store.documents().compare_and_replace_with_peer_state(
             &descriptor,
             Some(initial.document.revision),
-            &stale_frontier,
+            &PeerCommitAuthority::new(stale_frontier.to_vec(), token).unwrap(),
             &[],
             b"mutated",
             &update(key, Some(1), b"mutated state"),

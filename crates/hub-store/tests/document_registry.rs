@@ -5,8 +5,9 @@ use hub_core::{
     wire::{DocumentKindV1, WireVersionV1},
 };
 use hub_store::{
-    CheckpointKind, DocumentDescriptor, DocumentStoreError, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_HEADS,
-    MAX_DOCUMENT_PAGE_RECORDS, MAX_DOCUMENTS_PER_ACCOUNT, Store,
+    CURRENT_SCHEMA_VERSION, CheckpointKind, DocumentDescriptor, DocumentStoreError,
+    MAX_DOCUMENT_BYTES, MAX_DOCUMENT_HEADS, MAX_DOCUMENT_PAGE_RECORDS, MAX_DOCUMENTS_PER_ACCOUNT,
+    Store,
 };
 use redb::{ReadableDatabase, ReadableTable, TableDefinition};
 
@@ -550,7 +551,7 @@ fn v8_to_v9_creates_real_pre_migration_backup() {
     drop(database);
 
     let store = Store::open(Some(temp.path())).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 9);
+    assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
     drop(store);
 
     let backup = redb::Database::create(temp.path().join("backups/hub.redb.pre-v8.bak")).unwrap();

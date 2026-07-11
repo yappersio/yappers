@@ -13,6 +13,7 @@ mod migration;
 mod outbox;
 mod schema;
 mod source_log;
+mod transport_binding;
 mod vault;
 
 pub use data_dir::{DataDir, HUB_DATA_DIR_ENV};
@@ -22,7 +23,7 @@ pub use documents::{
     DocumentPeerCommit, DocumentPeerLoad, DocumentRepository, DocumentSnapshot, DocumentStoreError,
     DocumentSummary, MAX_CHECKPOINT_BYTES, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_HEADS,
     MAX_DOCUMENT_PAGE_RECORDS, MAX_DOCUMENTS_PER_ACCOUNT, MAX_DOCUMENTS_TOTAL,
-    MAX_PEER_SYNC_STATE_BYTES, MAX_PEER_SYNC_STATES_PER_DOCUMENT, PeerSyncKey,
+    MAX_PEER_SYNC_STATE_BYTES, MAX_PEER_SYNC_STATES_PER_DOCUMENT, PeerCommitAuthority, PeerSyncKey,
     PeerSyncStateSnapshot, PeerSyncStateUpdate,
 };
 pub use error::{SourceMigrationQuota, StoreError, StoreResult};
@@ -50,6 +51,12 @@ pub use source_log::{
     MAX_SOURCE_PAGE_BYTES, MAX_SOURCE_SELECTORS_PER_ACCOUNT, SourceAppendOutcome,
     SourceCatalogEntry, SourceCatalogPage, SourceDocumentAppend, SourceHead, SourcePage,
     SourceSelector, SourceStoreError, SourceUsageSnapshot,
+};
+pub use transport_binding::{
+    MAX_TRANSPORT_BINDING_BYTES_PER_ACCOUNT, MAX_TRANSPORT_BINDING_BYTES_TOTAL,
+    MAX_TRANSPORT_BINDINGS_PER_ACCOUNT, MAX_TRANSPORT_BINDINGS_TOTAL, TransportBindingCommitToken,
+    TransportBindingInstallOutcome, TransportBindingRepository, TransportBindingSelector,
+    TransportBindingStoreError,
 };
 pub use vault::{VaultAccessError, VaultKey, VaultRepository, VaultSnapshot};
 

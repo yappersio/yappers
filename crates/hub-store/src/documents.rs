@@ -14,7 +14,7 @@ use hub_core::{
 };
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 
-use crate::{Store, StoreError, schema};
+use crate::{Store, StoreError, TransportBindingCommitToken, schema};
 
 mod peer_state;
 
@@ -119,6 +119,25 @@ pub struct CheckpointSnapshot {
 pub struct DocumentPeerCommit {
     pub document: DocumentSnapshot,
     pub peer_states: Vec<PeerSyncStateSnapshot>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeerCommitAuthority {
+    governance_frontier: Vec<GovernanceOpId>,
+    transport_binding: TransportBindingCommitToken,
+}
+
+impl PeerCommitAuthority {
+    pub fn new(
+        governance_frontier: Vec<GovernanceOpId>,
+        transport_binding: TransportBindingCommitToken,
+    ) -> Result<Self, DocumentStoreError> {
+        validate_expected_governance_frontier(&governance_frontier)?;
+        Ok(Self {
+            governance_frontier,
+            transport_binding,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -229,12 +248,16 @@ impl<'store> DocumentRepository<'store> {
         &self,
         descriptor: &DocumentDescriptor,
         expected_revision: Option<u64>,
-        expected_governance_frontier: &[GovernanceOpId],
+        expected_authority: &PeerCommitAuthority,
         heads: &[DocumentHead],
         bytes: &[u8],
         peer_update: &PeerSyncStateUpdate,
     ) -> Result<DocumentPeerCommit, DocumentStoreError> {
-        validate_expected_governance_frontier(expected_governance_frontier)?;
+        validate_transport_binding_scope(
+            descriptor,
+            peer_update,
+            &expected_authority.transport_binding,
+        )?;
         self.compare_and_replace_peer_states(
             descriptor,
             expected_revision,
@@ -242,7 +265,7 @@ impl<'store> DocumentRepository<'store> {
             bytes,
             PeerStateWrite::MergeOne {
                 update: peer_update,
-                expected_governance_frontier,
+                expected_authority,
             },
         )
     }
@@ -270,8 +293,13 @@ impl<'store> DocumentRepository<'store> {
             .begin_write()
             .map_err(StoreError::from)?;
         durable_write(&mut write)?;
-        if let Some(expected_frontier) = peer_write.expected_governance_frontier() {
-            enforce_governance_frontier(&write, descriptor.account_id, expected_frontier)?;
+        if let Some(authority) = peer_write.expected_authority() {
+            enforce_governance_frontier(
+                &write,
+                descriptor.account_id,
+                &authority.governance_frontier,
+            )?;
+            crate::transport_binding::enforce_commit_token(&write, &authority.transport_binding)?;
         }
         let next_revision;
         {
@@ -743,7 +771,7 @@ enum PeerStateWrite<'update> {
     Replace(&'update [PeerSyncStateUpdate]),
     MergeOne {
         update: &'update PeerSyncStateUpdate,
-        expected_governance_frontier: &'update [GovernanceOpId],
+        expected_authority: &'update PeerCommitAuthority,
     },
 }
 
@@ -755,15 +783,30 @@ impl PeerStateWrite<'_> {
         }
     }
 
-    fn expected_governance_frontier(&self) -> Option<&[GovernanceOpId]> {
+    fn expected_authority(&self) -> Option<&PeerCommitAuthority> {
         match self {
             Self::Replace(_) => None,
             Self::MergeOne {
-                expected_governance_frontier,
-                ..
-            } => Some(expected_governance_frontier),
+                expected_authority, ..
+            } => Some(expected_authority),
         }
     }
+}
+
+fn validate_transport_binding_scope(
+    descriptor: &DocumentDescriptor,
+    peer_update: &PeerSyncStateUpdate,
+    token: &TransportBindingCommitToken,
+) -> Result<(), DocumentStoreError> {
+    let selector = token.selector();
+    if selector.account_id != descriptor.account_id
+        || selector.account_id != peer_update.key.account_id
+        || selector.device_id != peer_update.key.peer_device_id
+        || selector.device_generation != peer_update.key.peer_generation
+    {
+        return Err(DocumentStoreError::TransportBindingScopeMismatch);
+    }
+    Ok(())
 }
 
 fn validate_expected_governance_frontier(
@@ -1246,6 +1289,8 @@ pub enum DocumentStoreError {
     Store(#[from] StoreError),
     #[error(transparent)]
     Governance(#[from] crate::governance::GovernanceStoreError),
+    #[error(transparent)]
+    TransportBinding(#[from] crate::TransportBindingStoreError),
     #[error("document descriptor is invalid")]
     InvalidDescriptor,
     #[error("stored descriptor conflicts with requested descriptor")]
@@ -1268,6 +1313,8 @@ pub enum DocumentStoreError {
     PeerSyncStateQuotaExceeded,
     #[error("expected governance frontier must be bounded, sorted, and unique")]
     InvalidGovernanceFrontier,
+    #[error("transport binding commit token does not match the peer document scope")]
+    TransportBindingScopeMismatch,
     #[error("document head count exceeds local limit")]
     TooManyHeads,
     #[error("document heads must be strictly sorted and unique")]

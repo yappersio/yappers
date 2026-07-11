@@ -1,5 +1,4 @@
 use automerge::ChangeHash;
-use hub_core::ids::GovernanceOpId;
 use hub_store::{
     DocumentDescriptor, DocumentHead, DocumentRepository, DocumentStoreError, PeerSyncKey,
     PeerSyncStateSnapshot, PeerSyncStateUpdate, Store,
@@ -110,7 +109,7 @@ impl<'store> DocumentRegistry<'store> {
         &self,
         persisted: &mut PersistedSignedOpDocument,
         mut candidate: SignedOpDocument,
-        expected_governance_frontier: &[GovernanceOpId],
+        expected_authority: &hub_store::PeerCommitAuthority,
         peer_update: PeerSyncStateUpdate,
     ) -> Result<PeerSyncStateSnapshot, DocumentRegistryError> {
         if candidate.descriptor() != persisted.document.descriptor() {
@@ -122,7 +121,7 @@ impl<'store> DocumentRegistry<'store> {
         let commit = self.repository.compare_and_replace_with_peer_state(
             &descriptor,
             persisted.revision,
-            expected_governance_frontier,
+            expected_authority,
             &heads,
             &bytes,
             &peer_update,

@@ -7,7 +7,10 @@ pub mod sync;
 use std::{collections::BTreeMap, path::Path, sync::Mutex};
 
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};
-use hub_store::{GovernanceStoreError, ManifestPutOutcome, ManifestStoreError, Store, StoreResult};
+use hub_store::{
+    GovernanceStoreError, ManifestPutOutcome, ManifestStoreError, Store, StoreResult,
+    TransportBindingInstallOutcome, TransportBindingStoreError,
+};
 pub use rebuild::{
     AccountRebuildError, DeferredPersistedSource, DeferredPersistedSourceReason,
     PersistedAccountRebuild, RejectedPersistedManifest, rebuild_account_from_store,
@@ -50,8 +53,13 @@ pub fn baseline_status() -> BaselineStatus {
 
 pub struct HubApp {
     store: Store,
-    account_authority: Mutex<BTreeMap<hub_core::ids::AccountId, sync::AccountAuthorityOwner>>,
+    account_authority: Mutex<BTreeMap<hub_core::ids::AccountId, AccountAuthorityState>>,
     document_owners: sync::DocumentOwners,
+}
+
+struct AccountAuthorityState {
+    owner: sync::AccountAuthorityOwner,
+    transport: hub_viewbase::GovernanceAuthoritySnapshot,
 }
 
 impl HubApp {
@@ -97,17 +105,138 @@ impl HubApp {
         if durable_frontier != rebuilt.durable_governance_frontier {
             return Err(sync::AuthorizedPeerError::DurableGovernanceChanged.into());
         }
+        let transport = rebuilt
+            .governance
+            .authority_snapshot()
+            .map_err(|_| sync::AuthorizedPeerError::CurrentViewInvalid)?;
+        if transport.manifest().manifest_id
+            != rebuilt.account.snapshot().id_body.manifest.manifest_id
+        {
+            return Err(sync::AuthorizedPeerError::CurrentViewInvalid.into());
+        }
         let mut owners = self
             .account_authority
             .lock()
             .map_err(|_| SyncAuthorityStateError::Unavailable)?;
+        let current_bindings = self.resolve_current_bindings(rebuilt, &transport)?;
         match owners.get_mut(&account_id) {
-            Some(owner) => owner.install_full_rebuild(rebuilt)?,
+            Some(state) => {
+                state
+                    .owner
+                    .install_full_rebuild(rebuilt, current_bindings)?;
+                state.transport = transport;
+            }
             None => {
-                owners.insert(account_id, sync::AccountAuthorityOwner::new(rebuilt));
+                owners.insert(
+                    account_id,
+                    AccountAuthorityState {
+                        owner: sync::AccountAuthorityOwner::new(rebuilt, current_bindings)?,
+                        transport,
+                    },
+                );
             }
         }
         Ok(())
+    }
+
+    fn resolve_current_bindings(
+        &self,
+        rebuilt: &PersistedAccountRebuild,
+        authority: &hub_viewbase::GovernanceAuthoritySnapshot,
+    ) -> Result<sync::CurrentTransportBindings, SyncAuthorityStateError> {
+        let manifest = &rebuilt.account.snapshot().id_body.manifest;
+        let repository = self.store.transport_bindings();
+        let mut current = sync::CurrentTransportBindings::new();
+        for entry in manifest.id_body.active_devices.as_slice() {
+            repository.reconcile_baseline(authority, entry.device_id, entry.device_generation)?;
+            let selected = repository
+                .get(hub_store::TransportBindingSelector {
+                    account_id: manifest.id_body.account_id,
+                    device_id: entry.device_id,
+                    device_generation: entry.device_generation,
+                })?
+                .ok_or(sync::AuthorizedPeerError::BindingSetIncomplete)?;
+            hub_crypto::verify_transport_binding(entry.signing_public_key, &selected)?;
+            current.insert((entry.device_id, entry.device_generation), selected);
+        }
+        Ok(current)
+    }
+
+    fn refresh_current_binding(
+        &self,
+        state: &mut AccountAuthorityState,
+        device_id: hub_core::ids::DeviceId,
+        device_generation: u32,
+    ) -> Result<(), SyncAuthorityStateError> {
+        let signing_public_key = state
+            .owner
+            .active_peer(device_id, device_generation)?
+            .signing_public_key;
+        let binding = self
+            .store
+            .transport_bindings()
+            .get(hub_store::TransportBindingSelector {
+                account_id: state.transport.account_id(),
+                device_id,
+                device_generation,
+            })?
+            .ok_or(sync::AuthorizedPeerError::BindingSetIncomplete)?;
+        hub_crypto::verify_transport_binding(signing_public_key, &binding)?;
+        state.owner.install_current_binding(binding)?;
+        Ok(())
+    }
+
+    pub fn install_transport_binding(
+        &self,
+        account_id: hub_core::ids::AccountId,
+        binding: &hub_core::manifest::TransportBindingV1,
+    ) -> Result<TransportBindingInstallOutcome, SyncAuthorityStateError> {
+        let before = self
+            .store
+            .governance()
+            .persisted_frontier_token(account_id)?;
+        let outcome = {
+            let mut owners = self
+                .account_authority
+                .lock()
+                .map_err(|_| SyncAuthorityStateError::Unavailable)?;
+            let state = owners
+                .get_mut(&account_id)
+                .ok_or(SyncAuthorityStateError::AccountNotInstalled)?;
+            state.owner.ensure_durable_frontier(&before)?;
+            if binding.unsigned.account_id != account_id {
+                return Err(sync::AuthorizedPeerError::BindingSelectorMismatch.into());
+            }
+            state.owner.active_peer(
+                binding.unsigned.device_id,
+                binding.unsigned.device_generation,
+            )?;
+            let outcome = self
+                .store
+                .transport_bindings()
+                .install_update(&state.transport, binding)?;
+            let selected = self
+                .store
+                .transport_bindings()
+                .get(hub_store::TransportBindingSelector {
+                    account_id,
+                    device_id: binding.unsigned.device_id,
+                    device_generation: binding.unsigned.device_generation,
+                })?
+                .ok_or(sync::AuthorizedPeerError::BindingSetIncomplete)?;
+            let signing_public_key = state
+                .owner
+                .active_peer(
+                    binding.unsigned.device_id,
+                    binding.unsigned.device_generation,
+                )?
+                .signing_public_key;
+            hub_crypto::verify_transport_binding(signing_public_key, &selected)?;
+            state.owner.install_current_binding(selected)?;
+            outcome
+        };
+        self.ensure_governance_stable(account_id, &before)?;
+        Ok(outcome)
     }
 
     pub fn authorize_sync_peer(
@@ -123,15 +252,16 @@ impl HubApp {
             .persisted_frontier_token(account_id)
             .map_err(SyncAuthorityStateError::from)?;
         let context = {
-            let owners = self
+            let mut owners = self
                 .account_authority
                 .lock()
                 .map_err(|_| SyncAuthorityStateError::Unavailable)?;
-            let owner = owners
-                .get(&account_id)
+            let state = owners
+                .get_mut(&account_id)
                 .ok_or(SyncAuthorityStateError::AccountNotInstalled)?;
-            owner.ensure_durable_frontier(&before)?;
-            owner.authorize_peer(
+            state.owner.ensure_durable_frontier(&before)?;
+            self.refresh_current_binding(state, peer_device_id, peer_device_generation)?;
+            state.owner.authorize_peer(
                 peer_device_id,
                 peer_device_generation,
                 authenticated_endpoint_id,
@@ -154,15 +284,22 @@ impl HubApp {
             .governance()
             .persisted_frontier_token(account_id)?;
         let budget = {
-            let owners = self
+            let mut owners = self
                 .account_authority
                 .lock()
                 .map_err(|_| SyncAuthorityStateError::Unavailable)?;
-            let owner = owners
-                .get(&account_id)
+            let state = owners
+                .get_mut(&account_id)
                 .ok_or(SyncAuthorityStateError::AccountNotInstalled)?;
-            owner.ensure_durable_frontier(&before)?;
-            owner.validate_open(context, open, descriptor, local_budget)
+            state.owner.ensure_durable_frontier(&before)?;
+            self.refresh_current_binding(
+                state,
+                context.peer_device_id(),
+                context.peer_device_generation(),
+            )?;
+            state
+                .owner
+                .validate_open(context, open, descriptor, local_budget)
         }?;
         self.ensure_governance_stable(account_id, &before)?;
         Ok(budget)
@@ -178,25 +315,42 @@ impl HubApp {
     pub(crate) fn validated_sync_frontier(
         &self,
         context: &sync::AuthorizedPeerContext,
-    ) -> Result<Vec<hub_core::ids::GovernanceOpId>, SyncAuthorityStateError> {
+    ) -> Result<hub_store::PeerCommitAuthority, SyncAuthorityStateError> {
         let account_id = context.account_id();
         let before = self
             .store
             .governance()
             .persisted_frontier_token(account_id)?;
         {
-            let owners = self
+            let mut owners = self
                 .account_authority
                 .lock()
                 .map_err(|_| SyncAuthorityStateError::Unavailable)?;
-            let owner = owners
-                .get(&account_id)
+            let state = owners
+                .get_mut(&account_id)
                 .ok_or(SyncAuthorityStateError::AccountNotInstalled)?;
-            owner.ensure_durable_frontier(&before)?;
-            owner.revalidate(context)?;
+            state.owner.ensure_durable_frontier(&before)?;
+            self.refresh_current_binding(
+                state,
+                context.peer_device_id(),
+                context.peer_device_generation(),
+            )?;
+            state.owner.revalidate(context)?;
         }
         self.ensure_governance_stable(account_id, &before)?;
-        Ok(before)
+        let transport_binding = self.store.transport_bindings().commit_token(
+            hub_store::TransportBindingSelector {
+                account_id,
+                device_id: context.peer_device_id(),
+                device_generation: context.peer_device_generation(),
+            },
+            context.authenticated_endpoint_id(),
+            context.addressing_generation(),
+        )?;
+        Ok(hub_store::PeerCommitAuthority::new(
+            before,
+            transport_binding,
+        )?)
     }
 
     #[must_use]
@@ -275,6 +429,12 @@ pub enum SyncAuthorityStateError {
     Unavailable,
     #[error(transparent)]
     Governance(#[from] GovernanceStoreError),
+    #[error(transparent)]
+    Crypto(#[from] hub_crypto::CryptoError),
+    #[error(transparent)]
+    TransportBinding(#[from] TransportBindingStoreError),
+    #[error(transparent)]
+    Document(#[from] hub_store::DocumentStoreError),
     #[error(transparent)]
     Authorization(#[from] sync::AuthorizedPeerError),
 }
