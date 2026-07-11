@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::BoundedBytes,
-    codec::{CanonicalBodyV1, CanonicalShapeError, WireBodyV1, private},
+    codec::{CanonicalBodyV1, CanonicalShapeError, WireBodyV1, decode_canonical_body, private},
+    device_sync::DeviceSyncRecordV1,
     ids::PairingSessionId,
     limits::{CONTROL_PAYLOAD_BYTES, DEVICE_SYNC_CONTROL_BODY_BYTES},
     message::MessageType,
@@ -43,7 +44,12 @@ pub struct MailboxCommandV1 {
 
 impl DeviceSyncBodyV1 {
     pub fn validate_shape(&self) -> Result<(), ControlShapeError> {
-        validate_schema_version(self.schema_version)
+        if self.schema_version != 1
+            || decode_canonical_body::<DeviceSyncRecordV1>(self.payload.as_slice()).is_err()
+        {
+            return Err(ControlShapeError::InvalidDeviceSyncRecord);
+        }
+        Ok(())
     }
 }
 
@@ -74,6 +80,8 @@ fn validate_schema_version(schema_version: u16) -> Result<(), ControlShapeError>
 pub enum ControlShapeError {
     #[error("control schema version must be at least one")]
     ZeroSchemaVersion,
+    #[error("device-sync carrier does not contain a valid V1 record")]
+    InvalidDeviceSyncRecord,
     #[error("pairing expiry must be nonzero")]
     ZeroPairingExpiry,
 }

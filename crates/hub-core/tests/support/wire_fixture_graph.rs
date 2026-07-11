@@ -2,6 +2,9 @@ use hub_core::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
     codec::encode_canonical_body,
     control::{DeviceSyncBodyV1, MailboxCommandV1, PairingBodyV1},
+    device_sync::{
+        DeviceSyncRecordPayloadV1, DeviceSyncRecordV1, SyncBudgetV1, SyncHeadsV1, SyncOpenV1,
+    },
     friend::{
         FRIEND_DECISION_CONTENT_TYPE, FRIEND_REQUEST_CONTENT_TYPE, FriendDecisionBodyV1,
         FriendDecisionPayloadV1, FriendRequestBodyV1, FriendRequestPayloadV1,
@@ -29,8 +32,8 @@ use hub_core::{
     receipt::{ReceiptUnsignedV1, ReceiptV1},
     wire::{
         CapabilitySecretV1, ContentTypeV1, DescriptorCarrierKindV1, DeviceOperationKindV1,
-        DeviceSyncCarrierKindV1, DocumentKindV1, Ed25519PublicKeyV1, Ed25519SignatureV1,
-        FriendDecisionKindV1, FriendSubmissionSecretV1, GovernanceActionKindV1,
+        DeviceSyncCarrierKindV1, DeviceSyncRecordKindV1, DocumentKindV1, Ed25519PublicKeyV1,
+        Ed25519SignatureV1, FriendDecisionKindV1, FriendSubmissionSecretV1, GovernanceActionKindV1,
         HpkeEncapsulationV1, KeyWrapSuiteV1, MailboxCommandCarrierKindV1, PacketKindV1,
         PacketNonceV1, PairingCarrierKindV1, PayloadClassV1, ReceiptStatusV1, WireVersionV1,
         WrappedKeyCiphertextV1, X25519PublicKeyV1, derive_encryption_key_id,
@@ -72,6 +75,8 @@ pub(super) struct FixtureGraph {
     pub(super) friend_decision: FriendDecisionBodyV1,
     pub(super) friend_decision_payload: FriendDecisionPayloadV1,
     pub(super) device_sync: DeviceSyncBodyV1,
+    pub(super) device_sync_record: DeviceSyncRecordV1,
+    pub(super) sync_open: SyncOpenV1,
     pub(super) pairing: PairingBodyV1,
     pub(super) mailbox_command: MailboxCommandV1,
 }
@@ -350,11 +355,34 @@ impl FixtureGraph {
             return_hub_card: hub_card.clone(),
         };
 
+        let sync_open = SyncOpenV1 {
+            version,
+            account_id,
+            document_id: derive_document_id(&document_id_body).expect("fixture document id"),
+            document: document_id_body.clone(),
+            manifest_id: manifest.manifest_id,
+            device_id,
+            device_generation: 1,
+            advertised_heads: SyncHeadsV1::new(vec![[30; 32]]).expect("fixture sync heads"),
+            budget: SyncBudgetV1::profile_maximum(),
+        };
+        let device_sync_record = DeviceSyncRecordV1 {
+            version,
+            record_kind: DeviceSyncRecordKindV1::SYNC_OPEN,
+            schema_version: 1,
+            payload: DeviceSyncRecordPayloadV1::new(
+                encode_canonical_body(&sync_open).expect("fixture sync open"),
+            )
+            .expect("fixture sync record payload"),
+        };
         let device_sync = DeviceSyncBodyV1 {
             version,
             control_kind: DeviceSyncCarrierKindV1::OPAQUE_PAYLOAD,
             schema_version: 1,
-            payload: BoundedBytes::new(vec![3]).expect("fixture sync payload must fit"),
+            payload: BoundedBytes::new(
+                encode_canonical_body(&device_sync_record).expect("fixture sync record"),
+            )
+            .expect("fixture sync payload must fit"),
         };
         let pairing = PairingBodyV1 {
             version,
@@ -406,6 +434,8 @@ impl FixtureGraph {
             friend_decision,
             friend_decision_payload,
             device_sync,
+            device_sync_record,
+            sync_open,
             pairing,
             mailbox_command,
         }

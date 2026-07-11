@@ -22,7 +22,7 @@ use hub_core::{
 use super::wire_fixture_graph::FixtureGraph;
 pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
     let graph = FixtureGraph::new();
-    let mut vectors = Vec::with_capacity(86);
+    let mut vectors = Vec::with_capacity(88);
 
     account_domain_vectors(&mut vectors);
 
@@ -48,6 +48,11 @@ pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
         &graph.device_revoked,
     );
     body(&mut vectors, "BODY_DEVICE_SYNC", &graph.device_sync);
+    body(
+        &mut vectors,
+        "BODY_DEVICE_SYNC_RECORD",
+        &graph.device_sync_record,
+    );
     body(&mut vectors, "BODY_DOCUMENT_ID", &graph.document_id_body);
     body(&mut vectors, "BODY_FRIEND_DECISION", &graph.friend_decision);
     body(
@@ -105,6 +110,7 @@ pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
     );
     body(&mut vectors, "BODY_SCOPE_ID", &graph.scope_id_body);
     body(&mut vectors, "BODY_SIGNED_OP", &graph.signed_op);
+    body(&mut vectors, "BODY_SYNC_OPEN", &graph.sync_open);
     body(
         &mut vectors,
         "BODY_SIGNED_OP_UNSIGNED",
@@ -282,7 +288,7 @@ pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
     ]);
 
     vectors.sort_unstable_by_key(|(name, _)| *name);
-    assert_eq!(vectors.len(), 86, "golden fixture vector count changed");
+    assert_eq!(vectors.len(), 88, "golden fixture vector count changed");
     assert!(
         vectors.windows(2).all(|pair| pair[0].0 != pair[1].0),
         "golden fixture names must be unique"

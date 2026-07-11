@@ -2,8 +2,9 @@ use hub_core::{
     limits::CONTENT_TYPE_ASCII_BYTES,
     wire::{
         CapabilitySecretV1, ContentTypeError, ContentTypeV1, DescriptorCarrierKindV1,
-        DeviceOperationKindV1, DeviceSyncCarrierKindV1, DocumentKindV1, Ed25519PublicKeyV1,
-        Ed25519SignatureV1, FriendDecisionKindV1, FriendSubmissionSecretV1, GovernanceActionKindV1,
+        DeviceOperationKindV1, DeviceSyncCarrierKindV1, DeviceSyncErrorCodeV1,
+        DeviceSyncRecordKindV1, DocumentKindV1, Ed25519PublicKeyV1, Ed25519SignatureV1,
+        FriendDecisionKindV1, FriendSubmissionSecretV1, GovernanceActionKindV1,
         HpkeEncapsulationV1, KeyWrapSuiteV1, MailboxCommandCarrierKindV1, PacketKindV1,
         PacketNonceV1, PairingCarrierKindV1, PayloadClassV1, ReceiptStatusV1, ScopeKindV1,
         WireVersionV1, WrappedKeyCiphertextV1, X25519PublicKeyV1, derive_capability_id,
@@ -157,6 +158,20 @@ fn closed_u16_registries_accept_only_frozen_codes() {
         FriendDecisionKindV1::UNBLOCKED => 4,
     ]);
     assert_registry!(DeviceSyncCarrierKindV1, [DeviceSyncCarrierKindV1::OPAQUE_PAYLOAD => 1]);
+    assert_registry!(DeviceSyncRecordKindV1, [
+        DeviceSyncRecordKindV1::SYNC_OPEN => 1,
+        DeviceSyncRecordKindV1::AUTOMERGE_MESSAGE => 2,
+        DeviceSyncRecordKindV1::SESSION_CLOSE => 3,
+        DeviceSyncRecordKindV1::SESSION_ERROR => 4,
+    ]);
+    assert_registry!(DeviceSyncErrorCodeV1, [
+        DeviceSyncErrorCodeV1::INVALID_OPEN => 1,
+        DeviceSyncErrorCodeV1::UNAUTHORIZED => 2,
+        DeviceSyncErrorCodeV1::LIMIT_EXCEEDED => 3,
+        DeviceSyncErrorCodeV1::PROTOCOL => 4,
+        DeviceSyncErrorCodeV1::CONFLICT => 5,
+        DeviceSyncErrorCodeV1::INTERNAL => 6,
+    ]);
     assert_registry!(PairingCarrierKindV1, [PairingCarrierKindV1::OPAQUE_PAYLOAD => 1]);
     assert_registry!(MailboxCommandCarrierKindV1, [MailboxCommandCarrierKindV1::OPAQUE_PAYLOAD => 1]);
     assert_registry!(DescriptorCarrierKindV1, [DescriptorCarrierKindV1::OPAQUE_DESCRIPTOR => 1]);

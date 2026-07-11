@@ -489,6 +489,26 @@ closed_u16_registry!(
     DeviceSyncCarrierKindV1 { OPAQUE_PAYLOAD = 1 }
 );
 closed_u16_registry!(
+    /// Device-sync inner-record registry.
+    DeviceSyncRecordKindV1 {
+        SYNC_OPEN = 1,
+        AUTOMERGE_MESSAGE = 2,
+        SESSION_CLOSE = 3,
+        SESSION_ERROR = 4,
+    }
+);
+closed_u16_registry!(
+    /// Device-sync session error registry.
+    DeviceSyncErrorCodeV1 {
+        INVALID_OPEN = 1,
+        UNAUTHORIZED = 2,
+        LIMIT_EXCEEDED = 3,
+        PROTOCOL = 4,
+        CONFLICT = 5,
+        INTERNAL = 6,
+    }
+);
+closed_u16_registry!(
     /// Pairing outer-carrier registry.
     PairingCarrierKindV1 { OPAQUE_PAYLOAD = 1 }
 );
