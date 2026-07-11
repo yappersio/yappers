@@ -92,6 +92,11 @@ impl Store {
     }
 
     #[must_use]
+    pub fn manifests(&self) -> crate::ManifestRepository<'_> {
+        crate::ManifestRepository::new(self)
+    }
+
+    #[must_use]
     pub fn documents(&self) -> crate::DocumentRepository<'_> {
         crate::DocumentRepository::new(self)
     }

@@ -10,6 +10,7 @@ hub-core.workspace = true
 hub-crypto.workspace = true
 hub-net.workspace = true
 hub-store.workspace = true
+hub-viewbase.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

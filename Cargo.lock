@@ -1378,6 +1378,7 @@ dependencies = [
  "hub-crypto",
  "hub-net",
  "hub-store",
+ "hub-viewbase",
  "tempfile",
  "thiserror 2.0.18",
 ]
@@ -1430,6 +1431,7 @@ version = "0.1.0"
 dependencies = [
  "hub-core",
  "hub-crypto",
+ "hub-viewbase",
  "redb",
  "tempfile",
  "thiserror 2.0.18",

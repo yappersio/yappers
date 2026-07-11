@@ -40,7 +40,7 @@ pub use governance::{
 };
 pub use manifest_catalog::{
     MAX_MANIFEST_GOVERNANCE_BYTES, MAX_MANIFEST_GOVERNANCE_OPERATIONS, MAX_TRUSTED_MANIFESTS,
-    ManifestCatalog, ManifestCatalogError,
+    ManifestCatalog, ManifestCatalogError, ValidatedManifest,
 };
 pub use profile::{
     AcceptedProfileOperation, BufferedProfileOperation, ProfileBufferReason, ProfileReduction,

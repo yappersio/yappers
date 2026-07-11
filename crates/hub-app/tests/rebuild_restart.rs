@@ -1,0 +1,363 @@
+use hub_app::{DeferredPersistedSourceReason, HubApp, rebuild_account_from_store};
+use hub_core::{
+    bounded::BoundedString,
+    codec::encode_canonical_body,
+    domain::{
+        AccountOperationBodyV1, AccountOperationPayloadV1, OperationCausalParentsV1, ProfileSetV1,
+    },
+    governance::{
+        DocumentIdBodyV1, DomainOperationPayloadV1, GovernanceRefsV1, OperationIdBodyV1,
+        ScopeIdBodyV1, SignedOpUnsignedV1, SignedOpV1, derive_document_id, derive_operation_id,
+        derive_scope_id,
+    },
+    ids::{AccountId, IrohEndpointId, MailboxInboxId, OperationId},
+    manifest::{DirectAddressesV1, RelayUrlsV1, TransportBindingUnsignedV1},
+    wire::{AccountOperationKindV1, DeviceOperationKindV1, DocumentKindV1, WireVersionV1},
+};
+use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
+use hub_store::{SourceSelector, Store};
+use hub_viewbase::{
+    AccountReducerInput, DocumentCatalog, ExternalContactEvidenceCatalog, ManifestCatalog,
+    reduce_account, reduce_source_generation, validate_complete_governance,
+};
+
+const MNEMONIC: &str =
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+const SOURCE_PAGE_SIZE: usize = 1_024;
+const PROFILE_OPERATION_COUNT: usize = SOURCE_PAGE_SIZE + 1;
+
+#[test]
+fn restart_rebuilds_canonical_account_view_from_persisted_dtos() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = AccountMnemonic::import(MNEMONIC)
+        .expect("mnemonic")
+        .derive_root_signing_key()
+        .expect("root key");
+    let account_id = root.account_id();
+    let device_a = device(1);
+    let device_b = device(2);
+    let unknown_device = device(3);
+    let mailbox = MailboxInboxId::from_bytes([9; 32]);
+
+    let authorize_a = root
+        .authorize_device(
+            &device_a,
+            transport_binding(account_id, &device_a, 11),
+            mailbox,
+            GovernanceRefsV1::new(Vec::new()).expect("empty governance refs"),
+            0,
+        )
+        .expect("authorize device A");
+    let historical_governance =
+        validate_complete_governance(account_id, std::slice::from_ref(&authorize_a))
+            .expect("historical governance");
+    let historical_manifest = historical_governance
+        .reduction()
+        .manifest
+        .clone()
+        .expect("historical manifest");
+
+    let authorize_b = root
+        .authorize_device(
+            &device_b,
+            transport_binding(account_id, &device_b, 12),
+            mailbox,
+            GovernanceRefsV1::new(vec![authorize_a.unsigned.governance_op_id])
+                .expect("authorize parent"),
+            1,
+        )
+        .expect("authorize device B");
+    let governance_operations = vec![authorize_a.clone(), authorize_b.clone()];
+    let governance = validate_complete_governance(account_id, &governance_operations)
+        .expect("complete governance");
+    let current_manifest = governance
+        .reduction()
+        .manifest
+        .clone()
+        .expect("current manifest");
+    assert_ne!(
+        historical_manifest.manifest_id,
+        current_manifest.manifest_id
+    );
+
+    let document = account_core_document(account_id);
+    let operations = profile_chain(
+        account_id,
+        &device_a,
+        historical_manifest.manifest_id,
+        &document,
+        PROFILE_OPERATION_COUNT,
+    );
+    let unknown_operation = profile_operation(
+        account_id,
+        &unknown_device,
+        current_manifest.manifest_id,
+        &document,
+        1,
+        None,
+        1,
+        "unknown-device",
+    );
+
+    let mut manifest_catalog = ManifestCatalog::new();
+    manifest_catalog
+        .validate_and_insert(&historical_manifest, &governance_operations)
+        .expect("historical manifest catalog entry");
+    manifest_catalog
+        .validate_and_insert(&current_manifest, &governance_operations)
+        .expect("current manifest catalog entry");
+    let source = reduce_source_generation(
+        account_id,
+        device_a.device_id(),
+        device_a.generation(),
+        &governance,
+        &operations,
+        &manifest_catalog,
+    )
+    .expect("direct source reduction");
+    let documents = DocumentCatalog::new(account_id, std::slice::from_ref(&document))
+        .expect("document catalog");
+    let external_contacts = ExternalContactEvidenceCatalog::empty();
+    let direct = reduce_account(AccountReducerInput {
+        account_id,
+        governance: &governance,
+        sources: std::slice::from_ref(&source),
+        documents: &documents,
+        external_contacts: &external_contacts,
+    })
+    .expect("direct account reduction");
+
+    {
+        let app = HubApp::open(Some(temp.path())).expect("open app");
+        let store = app.store();
+        let frontier = store
+            .governance()
+            .append(&authorize_a, &[])
+            .expect("persist authorize A");
+        store
+            .governance()
+            .append(&authorize_b, &frontier)
+            .expect("persist authorize B");
+        assert!(
+            app.persist_validated_manifest(
+                &manifest_catalog,
+                hub_core::ids::ManifestId::from_bytes([99; 32]),
+            )
+            .is_err()
+        );
+        app.persist_validated_manifest(&manifest_catalog, historical_manifest.manifest_id)
+            .expect("persist historical manifest");
+        app.persist_validated_manifest(&manifest_catalog, current_manifest.manifest_id)
+            .expect("persist current manifest");
+
+        let mut expected_head = None;
+        for operation in &operations {
+            expected_head = Some(
+                store
+                    .sources()
+                    .append(operation, expected_head)
+                    .expect("persist source operation"),
+            );
+        }
+        store
+            .sources()
+            .append(&unknown_operation, None)
+            .expect("persist unknown selector");
+    }
+
+    let first = {
+        let reopened = Store::open(Some(temp.path())).expect("first reopen");
+        rebuild_account_from_store(
+            &reopened,
+            account_id,
+            std::slice::from_ref(&document),
+            &external_contacts,
+        )
+        .expect("first persisted rebuild")
+    };
+    let second = {
+        let reopened = Store::open(Some(temp.path())).expect("second reopen");
+        rebuild_account_from_store(
+            &reopened,
+            account_id,
+            std::slice::from_ref(&document),
+            &external_contacts,
+        )
+        .expect("second persisted rebuild")
+    };
+
+    assert_eq!(first.account.snapshot(), direct.snapshot());
+    assert_eq!(second.account.snapshot(), direct.snapshot());
+    assert_eq!(
+        first.account.snapshot().view_id,
+        second.account.snapshot().view_id
+    );
+    assert_eq!(first.sources.len(), 1);
+    assert_eq!(first.sources[0].accepted().len(), PROFILE_OPERATION_COUNT);
+    assert!(first.rejected_manifests.is_empty());
+    assert_eq!(first.deferred_sources.len(), 1);
+    assert_eq!(first.deferred_sources, second.deferred_sources);
+    assert_eq!(
+        first.deferred_sources[0].selector,
+        SourceSelector {
+            account_id,
+            device_id: unknown_device.device_id(),
+            device_generation: unknown_device.generation(),
+        }
+    );
+    assert_eq!(
+        first.deferred_sources[0].reason,
+        DeferredPersistedSourceReason::UnknownDeviceGeneration
+    );
+
+    let snapshot = first.account.snapshot();
+    assert_eq!(snapshot.id_body.source_heads.as_slice().len(), 1);
+    assert_eq!(
+        snapshot.id_body.source_heads.as_slice()[0].source_seq,
+        PROFILE_OPERATION_COUNT as u64
+    );
+    let profile = snapshot.id_body.profile.as_ref().expect("rebuilt profile");
+    assert_eq!(profile.revision, PROFILE_OPERATION_COUNT as u64);
+    assert_eq!(
+        profile.display_name.as_str(),
+        format!("profile-{PROFILE_OPERATION_COUNT}")
+    );
+    snapshot
+        .validate_integrity()
+        .expect("valid rebuilt snapshot");
+}
+
+fn profile_chain(
+    account_id: AccountId,
+    device: &DeviceKeyBundle,
+    manifest_id: hub_core::ids::ManifestId,
+    document: &DocumentIdBodyV1,
+    count: usize,
+) -> Vec<SignedOpV1> {
+    let mut operations = Vec::with_capacity(count);
+    let mut previous = None;
+    for revision in 1..=count {
+        let operation = profile_operation(
+            account_id,
+            device,
+            manifest_id,
+            document,
+            revision as u64,
+            previous,
+            revision as u64,
+            &format!("profile-{revision}"),
+        );
+        previous = Some(operation.unsigned.operation_id);
+        operations.push(operation);
+    }
+    operations
+}
+
+#[allow(clippy::too_many_arguments)]
+fn profile_operation(
+    account_id: AccountId,
+    device: &DeviceKeyBundle,
+    manifest_id: hub_core::ids::ManifestId,
+    document: &DocumentIdBodyV1,
+    source_seq: u64,
+    previous_operation_id: Option<OperationId>,
+    revision: u64,
+    display_name: &str,
+) -> SignedOpV1 {
+    let parents = previous_operation_id.into_iter().collect::<Vec<_>>();
+    let profile = ProfileSetV1 {
+        version: WireVersionV1::new(),
+        revision,
+        profile_parents: OperationCausalParentsV1::new(parents.clone()).expect("profile parents"),
+        display_name: BoundedString::new(display_name.to_owned()).expect("display name"),
+        about: None,
+        status: None,
+        small_avatar: None,
+    };
+    let payload = AccountOperationPayloadV1 {
+        version: WireVersionV1::new(),
+        operation_kind: AccountOperationKindV1::PROFILE_SET,
+        causal_parents: OperationCausalParentsV1::new(parents).expect("causal parents"),
+        operation_body: AccountOperationBodyV1::new(
+            encode_canonical_body(&profile).expect("profile body"),
+        )
+        .expect("bounded profile body"),
+    };
+    let id_body = OperationIdBodyV1 {
+        version: WireVersionV1::new(),
+        account_id,
+        scope_id: document.scope_id,
+        document_id: derive_document_id(document).expect("document id"),
+        author_device_id: device.device_id(),
+        author_device_generation: device.generation(),
+        author_manifest_id: manifest_id,
+        source_seq,
+        previous_operation_id,
+        created_at_ms: source_seq * 1_000,
+        carrier_kind: DeviceOperationKindV1::DOMAIN_OPERATION,
+        schema_version: 1,
+        payload: DomainOperationPayloadV1::new(
+            encode_canonical_body(&payload).expect("domain payload"),
+        )
+        .expect("bounded domain payload"),
+    };
+    let unsigned = SignedOpUnsignedV1 {
+        version: WireVersionV1::new(),
+        operation_id: derive_operation_id(&id_body).expect("operation id"),
+        id_body,
+    };
+    device.sign_operation(unsigned).expect("signed operation")
+}
+
+fn account_core_document(account_id: AccountId) -> DocumentIdBodyV1 {
+    DocumentIdBodyV1 {
+        version: WireVersionV1::new(),
+        scope_id: derive_scope_id(&ScopeIdBodyV1::account(account_id)).expect("scope id"),
+        document_kind: DocumentKindV1::ACCOUNT_CORE,
+        partition: 0,
+        generation: 1,
+    }
+}
+
+fn transport_binding(
+    account_id: AccountId,
+    device: &DeviceKeyBundle,
+    endpoint_byte: u8,
+) -> hub_core::manifest::TransportBindingV1 {
+    device
+        .sign_transport_binding(TransportBindingUnsignedV1 {
+            version: WireVersionV1::new(),
+            account_id,
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+            iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint_byte; 32]),
+            addressing_generation: 1,
+            direct_addresses: DirectAddressesV1::new(Vec::new()).expect("direct addresses"),
+            relay_urls: RelayUrlsV1::new(Vec::new()).expect("relay urls"),
+        })
+        .expect("transport binding")
+}
+
+fn device(seed: u8) -> DeviceKeyBundle {
+    DeviceKeyBundle::generate(
+        1,
+        &mut ScriptEntropy {
+            values: [[seed; 32], [seed + 50; 32], [seed + 100; 32]],
+            index: 0,
+        },
+    )
+    .expect("device keys")
+}
+
+struct ScriptEntropy {
+    values: [[u8; 32]; 3],
+    index: usize,
+}
+
+impl EntropySource for ScriptEntropy {
+    fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+        destination.copy_from_slice(&self.values[self.index]);
+        self.index += 1;
+        Ok(())
+    }
+}

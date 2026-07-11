@@ -11,8 +11,8 @@ use hub_core::{
         derive_document_id, derive_operation_id, derive_scope_id,
     },
     ids::{
-        AccountId, DeliveryId, FriendRequestId, IrohEndpointId, MailboxInboxId, OperationId,
-        PacketId,
+        AccountId, DeliveryId, FriendRequestId, GovernanceOpId, IrohEndpointId, MailboxInboxId,
+        OperationId, PacketId,
     },
     manifest::{DirectAddressesV1, RelayUrlsV1, TransportBindingUnsignedV1},
     view::derive_account_view_id,
@@ -222,6 +222,48 @@ fn rejected_and_buffered_source_evidence_do_not_change_snapshot_hash() {
 
     assert_eq!(noisy.snapshot(), baseline.snapshot());
     assert_eq!(noisy.snapshot().view_id, baseline.snapshot().view_id);
+}
+
+#[test]
+fn rejected_governance_does_not_change_hash_and_buffered_governance_blocks_snapshot() {
+    let fixture = Fixture::new();
+    let operations = fixture.profile_operations();
+    let sources = fixture.sources(&operations, false);
+    let baseline = fixture.reduce(&sources, &fixture.documents).unwrap();
+
+    let foreign = Fixture::with_mnemonic(PEER_MNEMONIC, 61);
+    let extra_device = device(81);
+    let buffered = fixture
+        .root
+        .authorize_device(
+            &extra_device,
+            transport_binding(fixture.account_id, &extra_device, 82),
+            MailboxInboxId::from_bytes([9; 32]),
+            GovernanceRefsV1::new(vec![GovernanceOpId::from_bytes([88; 32])]).unwrap(),
+            1,
+        )
+        .unwrap();
+    let mut noisy_governance = fixture.governance_operations.clone();
+    noisy_governance.push(foreign.governance_operations[0].clone());
+    let governance = validate_complete_governance(fixture.account_id, &noisy_governance).unwrap();
+    assert_eq!(governance.reduction().rejected.len(), 1);
+    let external_contacts = ExternalContactEvidenceCatalog::empty();
+    let noisy = reduce_account(AccountReducerInput {
+        account_id: fixture.account_id,
+        governance: &governance,
+        sources: &sources,
+        documents: &fixture.documents,
+        external_contacts: &external_contacts,
+    })
+    .unwrap();
+
+    assert_eq!(noisy.snapshot(), baseline.snapshot());
+
+    noisy_governance.push(buffered);
+    assert!(matches!(
+        validate_complete_governance(fixture.account_id, &noisy_governance),
+        Err(hub_viewbase::CompleteGovernanceError::Buffered)
+    ));
 }
 
 #[test]

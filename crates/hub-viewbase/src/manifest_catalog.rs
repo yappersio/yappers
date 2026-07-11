@@ -21,6 +21,23 @@ pub struct ManifestCatalog {
     governance_bytes: usize,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ValidatedManifest {
+    manifest: DeviceManifestV1,
+}
+
+impl ValidatedManifest {
+    #[must_use]
+    pub fn manifest(&self) -> &DeviceManifestV1 {
+        &self.manifest
+    }
+
+    #[must_use]
+    pub fn manifest_id(&self) -> ManifestId {
+        self.manifest.manifest_id
+    }
+}
+
 impl ManifestCatalog {
     #[must_use]
     pub fn new() -> Self {
@@ -47,6 +64,14 @@ impl ManifestCatalog {
     #[must_use]
     pub fn manifest(&self, manifest_id: ManifestId) -> Option<&DeviceManifestV1> {
         self.manifests.get(&manifest_id)
+    }
+
+    #[must_use]
+    pub fn validated_manifest(&self, manifest_id: ManifestId) -> Option<ValidatedManifest> {
+        self.manifests
+            .get(&manifest_id)
+            .cloned()
+            .map(|manifest| ValidatedManifest { manifest })
     }
 
     #[must_use]

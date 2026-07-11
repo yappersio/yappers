@@ -1,11 +1,16 @@
 //! Product use-case and application-state orchestration boundary.
 
 mod delivery;
+mod rebuild;
 
 use std::path::Path;
 
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};
-use hub_store::{Store, StoreResult};
+use hub_store::{ManifestPutOutcome, ManifestStoreError, Store, StoreResult};
+pub use rebuild::{
+    AccountRebuildError, DeferredPersistedSource, DeferredPersistedSourceReason,
+    PersistedAccountRebuild, RejectedPersistedManifest, rebuild_account_from_store,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BackendStatus {
@@ -60,8 +65,44 @@ impl HubApp {
         DeliveryUseCases::new(&self.store)
     }
 
+    pub fn rebuild_account(
+        &self,
+        account_id: hub_core::ids::AccountId,
+        document_descriptors: &[hub_core::governance::DocumentIdBodyV1],
+        external_contacts: &hub_viewbase::ExternalContactEvidenceCatalog,
+    ) -> Result<PersistedAccountRebuild, AccountRebuildError> {
+        rebuild_account_from_store(
+            &self.store,
+            account_id,
+            document_descriptors,
+            external_contacts,
+        )
+    }
+
+    pub fn persist_validated_manifest(
+        &self,
+        catalog: &hub_viewbase::ManifestCatalog,
+        manifest_id: hub_core::ids::ManifestId,
+    ) -> Result<ManifestPutOutcome, PersistValidatedManifestError> {
+        let manifest = catalog
+            .validated_manifest(manifest_id)
+            .ok_or(PersistValidatedManifestError::NotValidated)?;
+        self.store
+            .manifests()
+            .promote_candidate(&manifest)
+            .map_err(PersistValidatedManifestError::Store)
+    }
+
     #[must_use]
     pub fn store(&self) -> &Store {
         &self.store
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PersistValidatedManifestError {
+    #[error("manifest is not present in the validated manifest catalog")]
+    NotValidated,
+    #[error(transparent)]
+    Store(#[from] ManifestStoreError),
 }

@@ -1,8 +1,10 @@
 use std::sync::{Arc, Barrier};
 
 use hub_core::{
+    codec::encode_canonical_body,
     governance::{GovernanceRefsV1, RootGovernanceEnvelopeV1},
     ids::{DeviceId, GovernanceOpId},
+    wire::Ed25519SignatureV1,
 };
 use hub_crypto::{AccountMnemonic, RootSigningKey};
 use hub_store::{GovernanceStoreError, Store};
@@ -161,6 +163,157 @@ fn missing_parent_and_wrong_height_reject_without_mutation() {
 }
 
 #[test]
+fn invalid_root_signature_rejects_without_mutation() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = root();
+    let account_id = root.account_id();
+    let mut invalid = operation(&root, 70, vec![], 0);
+    invalid.root_signature = Ed25519SignatureV1::from_bytes([0; 64]);
+    let operation_id = id(&invalid);
+    let store = Store::open(Some(temp.path())).expect("store");
+
+    assert!(matches!(
+        store.governance().append(&invalid, &[]),
+        Err(GovernanceStoreError::InvalidOperation)
+    ));
+    assert!(store.governance().frontier(account_id).unwrap().is_empty());
+    assert_eq!(
+        store.governance().get(account_id, operation_id).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn paged_load_rejects_corrupt_persisted_root_signature() {
+    const OPERATIONS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("governance_v1");
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = root();
+    let account_id = root.account_id();
+    let mut operation = operation(&root, 72, vec![], 0);
+    let operation_id = id(&operation);
+    let store = Store::open(Some(temp.path())).expect("store");
+    store.governance().append(&operation, &[]).unwrap();
+    let database_path = store.database_path();
+    drop(store);
+
+    operation.root_signature = Ed25519SignatureV1::from_bytes([0; 64]);
+    let canonical = encode_canonical_body(&operation).expect("canonical");
+    let mut encoded = Vec::with_capacity(6 + canonical.len());
+    encoded.extend_from_slice(&1_u16.to_be_bytes());
+    encoded.extend_from_slice(&(canonical.len() as u32).to_be_bytes());
+    encoded.extend_from_slice(&canonical);
+    let mut key = Vec::with_capacity(64);
+    key.extend_from_slice(account_id.as_bytes());
+    key.extend_from_slice(operation_id.as_bytes());
+
+    let database = redb::Database::open(database_path).expect("open raw database");
+    let write = database.begin_write().expect("write");
+    {
+        let mut table = write.open_table(OPERATIONS).expect("operations table");
+        table.insert(key.as_slice(), encoded.as_slice()).unwrap();
+    }
+    write.commit().unwrap();
+    drop(database);
+
+    let reopened = Store::open(Some(temp.path())).expect("reopen");
+    assert!(matches!(
+        reopened.governance().load_page(account_id, None, 1),
+        Err(GovernanceStoreError::Corrupt(
+            "governance root signature is invalid"
+        ))
+    ));
+}
+
+#[test]
+fn continuation_rejects_concurrent_frontier_change() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = root();
+    let account_id = root.account_id();
+    let first = operation(&root, 73, vec![], 0);
+    let second = operation(&root, 74, vec![], 0);
+    let third = operation(&root, 75, vec![], 0);
+    let store = Store::open(Some(temp.path())).expect("store");
+    let frontier = store.governance().append(&first, &[]).unwrap();
+    store.governance().append(&second, &frontier).unwrap();
+
+    let first_page = store
+        .governance()
+        .load_page(account_id, None, 1)
+        .expect("audited first page");
+    let cursor = first_page.next_operation_id.expect("continuation");
+    store
+        .governance()
+        .append(&third, &first_page.frontier)
+        .unwrap();
+
+    assert!(matches!(
+        store.governance().load_continuation_page(
+            account_id,
+            cursor,
+            &first_page.frontier,
+            1
+        ),
+        Err(GovernanceStoreError::FrontierConflict { expected, actual })
+            if expected == first_page.frontier && actual != expected
+    ));
+}
+
+#[test]
+fn continuation_verifies_each_loaded_operation_signature() {
+    const OPERATIONS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("governance_v1");
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = root();
+    let account_id = root.account_id();
+    let first = operation(&root, 76, vec![], 0);
+    let second = operation(&root, 77, vec![], 0);
+    let store = Store::open(Some(temp.path())).expect("store");
+    let frontier = store.governance().append(&first, &[]).unwrap();
+    store.governance().append(&second, &frontier).unwrap();
+    let first_page = store
+        .governance()
+        .load_page(account_id, None, 1)
+        .expect("audited first page");
+    let cursor = first_page.next_operation_id.expect("continuation");
+
+    let mut ordered = [first, second];
+    ordered.sort_by_key(id);
+    let mut corrupt = ordered[1].clone();
+    corrupt.root_signature = Ed25519SignatureV1::from_bytes([0; 64]);
+    let corrupt_id = id(&corrupt);
+    let canonical = encode_canonical_body(&corrupt).expect("canonical");
+    let mut encoded = Vec::with_capacity(6 + canonical.len());
+    encoded.extend_from_slice(&1_u16.to_be_bytes());
+    encoded.extend_from_slice(&(canonical.len() as u32).to_be_bytes());
+    encoded.extend_from_slice(&canonical);
+    let mut key = Vec::with_capacity(64);
+    key.extend_from_slice(account_id.as_bytes());
+    key.extend_from_slice(corrupt_id.as_bytes());
+    let database_path = store.database_path();
+    drop(store);
+
+    let database = redb::Database::open(database_path).expect("open raw database");
+    let write = database.begin_write().expect("write");
+    {
+        let mut table = write.open_table(OPERATIONS).expect("operations table");
+        table.insert(key.as_slice(), encoded.as_slice()).unwrap();
+    }
+    write.commit().unwrap();
+    drop(database);
+
+    let reopened = Store::open(Some(temp.path())).expect("reopen");
+    assert!(matches!(
+        reopened
+            .governance()
+            .load_continuation_page(account_id, cursor, &first_page.frontier, 1),
+        Err(GovernanceStoreError::Corrupt(
+            "governance root signature is invalid"
+        ))
+    ));
+}
+
+#[test]
 fn concurrent_same_expected_frontier_allows_one_commit() {
     let temp = tempfile::tempdir().expect("tempdir");
     let root = root();
@@ -264,6 +417,42 @@ fn omitted_unreferenced_head_is_reported_as_corruption() {
     let reopened = Store::open(Some(temp.path())).expect("reopen");
     assert!(matches!(
         reopened.governance().frontier(account_id),
+        Err(GovernanceStoreError::Corrupt(
+            "governance frontier omits an unreferenced head"
+        ))
+    ));
+}
+
+#[test]
+fn paged_load_rejects_missing_frontier_row() {
+    const FRONTIER: TableDefinition<&[u8], &[u8]> = TableDefinition::new("governance_frontier_v1");
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = root();
+    let account_id = root.account_id();
+    let genesis = operation(&root, 71, vec![], 0);
+    let store = Store::open(Some(temp.path())).expect("store");
+    store.governance().append(&genesis, &[]).unwrap();
+    let database_path = store.database_path();
+    drop(store);
+
+    let database = redb::Database::open(database_path).expect("open raw database");
+    let write = database.begin_write().expect("write");
+    {
+        let mut table = write.open_table(FRONTIER).expect("frontier table");
+        assert!(
+            table
+                .remove(account_id.as_bytes().as_slice())
+                .unwrap()
+                .is_some()
+        );
+    }
+    write.commit().unwrap();
+    drop(database);
+
+    let reopened = Store::open(Some(temp.path())).expect("reopen");
+    assert!(matches!(
+        reopened.governance().load_page(account_id, None, 1),
         Err(GovernanceStoreError::Corrupt(
             "governance frontier omits an unreferenced head"
         ))

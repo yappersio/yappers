@@ -3,17 +3,21 @@ use hub_core::{
     governance::SignedOpV1,
     ids::{AccountId, DeviceId, OperationId},
 };
-use redb::{ReadableDatabase, ReadableTable};
+use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 
 use crate::{Store, StoreError, schema};
 
 const VALUE_VERSION: u16 = 1;
 const HEAD_BYTES: usize = 2 + 8 + OperationId::BYTE_LEN;
 const MAX_SOURCE_RECORDS: u64 = 1_000_000;
+const USAGE_BYTES: usize = 2 + 8 + 8 + 8;
+pub const MAX_SOURCE_SELECTORS_PER_ACCOUNT: u64 = 100_000;
+pub const MAX_SOURCE_OPERATIONS_PER_ACCOUNT: u64 = 1_000_000;
+pub const MAX_SOURCE_BYTES_PER_ACCOUNT: u64 = 256 * 1024 * 1024;
 const MAX_CHAIN_LOAD_RECORDS: u64 = 4_096;
 const MAX_CHAIN_LOAD_BYTES: usize = 64 * 1024 * 1024;
 const MAX_PAGE_RECORDS: usize = 1_024;
-const MAX_PAGE_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_SOURCE_PAGE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SourceSelector {
@@ -31,8 +35,16 @@ pub struct SourceHead {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourcePage {
     pub operations: Vec<SignedOpV1>,
+    pub encoded_bytes: usize,
     pub next_source_seq: Option<u64>,
     pub chain_head: Option<SourceHead>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SourceUsageSnapshot {
+    pub selector_count: u64,
+    pub operation_count: u64,
+    pub encoded_bytes: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,6 +83,53 @@ impl<'store> SourceRepository<'store> {
             .map_err(StoreError::from)?
             .map(|value| value.value().to_vec());
         encoded.as_deref().map(decode_head).transpose()
+    }
+
+    pub fn usage_snapshot(
+        &self,
+        account_id: AccountId,
+    ) -> Result<SourceUsageSnapshot, SourceStoreError> {
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let usage = read
+            .open_table(schema::SOURCE_USAGE)
+            .map_err(StoreError::from)?;
+        let heads = read
+            .open_table(schema::SOURCE_HEADS)
+            .map_err(StoreError::from)?;
+        let log = read
+            .open_table(schema::SOURCE_LOG)
+            .map_err(StoreError::from)?;
+        let encoded = usage
+            .get(account_id.as_bytes().as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| value.value().to_vec());
+        let snapshot = encoded.as_deref().map(decode_usage).transpose()?;
+        match snapshot {
+            Some(snapshot) => Ok(snapshot),
+            None if account_has_source_rows(&heads, &log, account_id)? => Err(
+                SourceStoreError::Corrupt("source usage row is missing for non-empty account"),
+            ),
+            None => Ok(SourceUsageSnapshot::default()),
+        }
+    }
+
+    pub fn usage(&self, account_id: AccountId) -> Result<SourceUsageSnapshot, SourceStoreError> {
+        self.usage_snapshot(account_id)
+    }
+
+    #[cfg(test)]
+    fn remove_usage_for_test(&self, account_id: AccountId) {
+        let write = self.store.database().begin_write().unwrap();
+        write
+            .open_table(schema::SOURCE_USAGE)
+            .unwrap()
+            .remove(account_id.as_bytes().as_slice())
+            .unwrap();
+        write.commit().unwrap();
     }
 
     pub fn list_page(
@@ -169,6 +228,9 @@ impl<'store> SourceRepository<'store> {
             let mut log = write
                 .open_table(schema::SOURCE_LOG)
                 .map_err(StoreError::from)?;
+            let mut usage_table = write
+                .open_table(schema::SOURCE_USAGE)
+                .map_err(StoreError::from)?;
             let current_bytes = heads
                 .get(selector_key.as_slice())
                 .map_err(StoreError::from)?
@@ -198,6 +260,21 @@ impl<'store> SourceRepository<'store> {
             {
                 return Err(SourceStoreError::DuplicateOperation);
             }
+            let account_key = body.account_id.as_bytes();
+            let usage_bytes = usage_table
+                .get(account_key.as_slice())
+                .map_err(StoreError::from)?
+                .map(|value| value.value().to_vec());
+            let usage = match usage_bytes.as_deref().map(decode_usage).transpose()? {
+                Some(usage) => usage,
+                None if account_has_source_rows(&heads, &log, body.account_id)? => {
+                    return Err(SourceStoreError::Corrupt(
+                        "source usage row is missing for non-empty account",
+                    ));
+                }
+                None => SourceUsageSnapshot::default(),
+            };
+            let next_usage = usage.checked_append(current.is_none(), encoded_value.len())?;
             let next = SourceHead {
                 source_seq: body.source_seq,
                 operation_id: operation.unsigned.operation_id,
@@ -207,6 +284,10 @@ impl<'store> SourceRepository<'store> {
                 .map_err(StoreError::from)?;
             heads
                 .insert(selector_key.as_slice(), encoded_head.as_slice())
+                .map_err(StoreError::from)?;
+            let encoded_usage = encode_usage(next_usage);
+            usage_table
+                .insert(account_key.as_slice(), encoded_usage.as_slice())
                 .map_err(StoreError::from)?;
         }
         write.commit().map_err(StoreError::from)?;
@@ -313,6 +394,7 @@ impl<'store> SourceRepository<'store> {
         let Some(head) = chain_head else {
             return Ok(SourcePage {
                 operations: Vec::new(),
+                encoded_bytes: 0,
                 next_source_seq: None,
                 chain_head: None,
             });
@@ -320,6 +402,7 @@ impl<'store> SourceRepository<'store> {
         if from_source_seq > head.source_seq {
             return Ok(SourcePage {
                 operations: Vec::new(),
+                encoded_bytes: 0,
                 next_source_seq: None,
                 chain_head: Some(head),
             });
@@ -342,43 +425,234 @@ impl<'store> SourceRepository<'store> {
         };
         let max_records =
             u64::try_from(max_records).map_err(|_| SourceStoreError::InvalidPageRequest)?;
-        let end = from_source_seq
+        let requested_end = from_source_seq
             .saturating_add(max_records - 1)
             .min(head.source_seq);
-        let mut operations = Vec::with_capacity((end - from_source_seq + 1) as usize);
+        let mut operations = Vec::with_capacity((requested_end - from_source_seq + 1) as usize);
         let mut loaded_bytes = 0_usize;
-        for source_seq in from_source_seq..=end {
+        let mut last_source_seq = None;
+        for source_seq in from_source_seq..=requested_end {
             let key = operation_key(selector, source_seq);
             let value = log.get(key.as_slice()).map_err(StoreError::from)?.ok_or(
                 SourceStoreError::Corrupt("source page has a missing sequence"),
             )?;
-            loaded_bytes = loaded_bytes
-                .checked_add(value.value().len())
-                .ok_or(SourceStoreError::ReadQuotaExceeded)?;
-            if loaded_bytes > MAX_PAGE_BYTES {
-                return Err(SourceStoreError::ReadQuotaExceeded);
-            }
+            let next_bytes = match next_page_bytes(loaded_bytes, value.value().len()) {
+                Ok(Some(next_bytes)) => next_bytes,
+                Ok(None) | Err(SourceStoreError::SingleRecordOversize { .. })
+                    if !operations.is_empty() =>
+                {
+                    break;
+                }
+                Ok(None) => {
+                    return Err(SourceStoreError::Corrupt(
+                        "source page could not include a bounded record",
+                    ));
+                }
+                Err(error) => return Err(error),
+            };
             let operation = decode_value(value.value())?;
             validate_stored_operation(&operation, selector, source_seq, expected_previous)?;
             expected_previous = Some(operation.unsigned.operation_id);
             operations.push(operation);
+            loaded_bytes = next_bytes;
+            last_source_seq = Some(source_seq);
         }
-        if end == head.source_seq
+        let last_source_seq = last_source_seq.ok_or(SourceStoreError::Corrupt(
+            "source page could not include a bounded record",
+        ))?;
+        if last_source_seq == head.source_seq
             && operations.last().map(|op| op.unsigned.operation_id) != Some(head.operation_id)
         {
             return Err(SourceStoreError::Corrupt(
                 "source head does not match paged log tail",
             ));
         }
-        let next_source_seq = end
+        let next_source_seq = last_source_seq
             .checked_add(1)
             .filter(|next_source_seq| *next_source_seq <= head.source_seq);
         Ok(SourcePage {
             operations,
+            encoded_bytes: loaded_bytes,
             next_source_seq,
             chain_head: Some(head),
         })
     }
+}
+
+fn next_page_bytes(
+    current_bytes: usize,
+    record_bytes: usize,
+) -> Result<Option<usize>, SourceStoreError> {
+    if record_bytes > MAX_SOURCE_PAGE_BYTES {
+        return Err(SourceStoreError::SingleRecordOversize {
+            encoded_bytes: record_bytes,
+            maximum: MAX_SOURCE_PAGE_BYTES,
+        });
+    }
+    Ok(current_bytes
+        .checked_add(record_bytes)
+        .filter(|bytes| *bytes <= MAX_SOURCE_PAGE_BYTES))
+}
+
+impl SourceUsageSnapshot {
+    fn checked_append(
+        self,
+        adds_selector: bool,
+        encoded_bytes: usize,
+    ) -> Result<Self, SourceStoreError> {
+        let selector_count = self
+            .selector_count
+            .checked_add(u64::from(adds_selector))
+            .filter(|count| *count <= MAX_SOURCE_SELECTORS_PER_ACCOUNT)
+            .ok_or(SourceStoreError::AccountSelectorQuotaExceeded)?;
+        let operation_count = self
+            .operation_count
+            .checked_add(1)
+            .filter(|count| *count <= MAX_SOURCE_OPERATIONS_PER_ACCOUNT)
+            .ok_or(SourceStoreError::AccountOperationQuotaExceeded)?;
+        let encoded_bytes = u64::try_from(encoded_bytes)
+            .ok()
+            .and_then(|bytes| self.encoded_bytes.checked_add(bytes))
+            .filter(|bytes| *bytes <= MAX_SOURCE_BYTES_PER_ACCOUNT)
+            .ok_or(SourceStoreError::AccountByteQuotaExceeded)?;
+        Ok(Self {
+            selector_count,
+            operation_count,
+            encoded_bytes,
+        })
+    }
+}
+
+pub(crate) fn audit_or_rebuild_usage(
+    write: &redb::WriteTransaction,
+    rebuild: bool,
+) -> Result<(), SourceStoreError> {
+    let heads = write
+        .open_table(schema::SOURCE_HEADS)
+        .map_err(StoreError::from)?;
+    let log = write
+        .open_table(schema::SOURCE_LOG)
+        .map_err(StoreError::from)?;
+    let mut usage_table = write
+        .open_table(schema::SOURCE_USAGE)
+        .map_err(StoreError::from)?;
+    if rebuild {
+        usage_table.retain(|_, _| false).map_err(StoreError::from)?;
+    }
+
+    let mut current_account: Option<AccountId> = None;
+    let mut current_usage = SourceUsageSnapshot::default();
+    let mut current_selector: Option<SourceSelector> = None;
+    let mut expected_seq = 1_u64;
+    let mut previous_operation_id = None;
+    let mut total_selectors = 0_u64;
+    let mut source_accounts = 0_u64;
+
+    let finish_account = |usage_table: &mut redb::Table<&[u8], &[u8]>,
+                          account_id: AccountId,
+                          usage: SourceUsageSnapshot|
+     -> Result<(), SourceStoreError> {
+        let account_key = account_id.as_bytes();
+        if rebuild {
+            let encoded = encode_usage(usage);
+            usage_table
+                .insert(account_key.as_slice(), encoded.as_slice())
+                .map_err(StoreError::from)?;
+        } else {
+            let stored = usage_table
+                .get(account_key.as_slice())
+                .map_err(StoreError::from)?
+                .ok_or(SourceStoreError::Corrupt("source usage row is missing"))?;
+            if decode_usage(stored.value())? != usage {
+                return Err(SourceStoreError::Corrupt(
+                    "source usage row does not match source log",
+                ));
+            }
+        }
+        Ok(())
+    };
+
+    let finish_selector = |selector: SourceSelector,
+                           source_seq: u64,
+                           operation_id: Option<OperationId>|
+     -> Result<(), SourceStoreError> {
+        let key = selector_key(selector);
+        let stored = heads
+            .get(key.as_slice())
+            .map_err(StoreError::from)?
+            .ok_or(SourceStoreError::Corrupt("source log selector has no head"))?;
+        let head = decode_head(stored.value())?;
+        if head.source_seq != source_seq || Some(head.operation_id) != operation_id {
+            return Err(SourceStoreError::Corrupt(
+                "source head does not match source log tail",
+            ));
+        }
+        Ok(())
+    };
+
+    for entry in log.iter().map_err(StoreError::from)? {
+        let (key, value) = entry.map_err(StoreError::from)?;
+        let (selector, source_seq) = decode_operation_key(key.value())?;
+        let starts_selector = current_selector != Some(selector);
+        if starts_selector {
+            if let Some(previous_selector) = current_selector {
+                finish_selector(previous_selector, expected_seq - 1, previous_operation_id)?;
+            }
+            if current_account != Some(selector.account_id) {
+                if let Some(previous_account) = current_account {
+                    finish_account(&mut usage_table, previous_account, current_usage)?;
+                }
+                current_account = Some(selector.account_id);
+                current_usage = SourceUsageSnapshot::default();
+                source_accounts = source_accounts
+                    .checked_add(1)
+                    .ok_or(SourceStoreError::Corrupt("source account count overflow"))?;
+            }
+            current_selector = Some(selector);
+            expected_seq = 1;
+            previous_operation_id = None;
+            total_selectors = total_selectors
+                .checked_add(1)
+                .ok_or(SourceStoreError::Corrupt("source selector count overflow"))?;
+        }
+        if source_seq != expected_seq {
+            return Err(SourceStoreError::Corrupt(
+                "source log sequence is missing or duplicated",
+            ));
+        }
+        let operation = decode_value(value.value())?;
+        operation
+            .validate_integrity()
+            .map_err(|_| SourceStoreError::Corrupt("source operation integrity is invalid"))?;
+        validate_stored_operation(&operation, selector, source_seq, previous_operation_id)?;
+        if operation.unsigned.id_body.previous_operation_id != previous_operation_id {
+            return Err(SourceStoreError::Corrupt(
+                "source log selector or link mismatch",
+            ));
+        }
+        current_usage = current_usage.checked_append(starts_selector, value.value().len())?;
+        previous_operation_id = Some(operation.unsigned.operation_id);
+        expected_seq = expected_seq
+            .checked_add(1)
+            .ok_or(SourceStoreError::Corrupt("source sequence overflow"))?;
+    }
+    if let Some(selector) = current_selector {
+        finish_selector(selector, expected_seq - 1, previous_operation_id)?;
+    }
+    if let Some(account_id) = current_account {
+        finish_account(&mut usage_table, account_id, current_usage)?;
+    }
+    if heads.len().map_err(StoreError::from)? != total_selectors {
+        return Err(SourceStoreError::Corrupt(
+            "source heads contain an orphan selector",
+        ));
+    }
+    if usage_table.len().map_err(StoreError::from)? != source_accounts {
+        return Err(SourceStoreError::Corrupt(
+            "source usage contains an orphan account",
+        ));
+    }
+    Ok(())
 }
 
 fn validate_stored_operation(
@@ -392,6 +666,7 @@ fn validate_stored_operation(
         || body.author_device_id != selector.device_id
         || body.author_device_generation != selector.device_generation
         || body.source_seq != source_seq
+        || (source_seq == 1 && body.previous_operation_id.is_some())
         || (expected_previous.is_some() && body.previous_operation_id != expected_previous)
     {
         return Err(SourceStoreError::Corrupt(
@@ -399,6 +674,40 @@ fn validate_stored_operation(
         ));
     }
     Ok(())
+}
+
+fn account_has_source_rows<H, L>(
+    heads: &H,
+    log: &L,
+    account_id: AccountId,
+) -> Result<bool, SourceStoreError>
+where
+    H: ReadableTable<&'static [u8], &'static [u8]>,
+    L: ReadableTable<&'static [u8], &'static [u8]>,
+{
+    let head_start = selector_prefix_key(account_id, [0; DeviceId::BYTE_LEN], 0);
+    let head_end = selector_prefix_key(account_id, [0xff; DeviceId::BYTE_LEN], u32::MAX);
+    if heads
+        .range(head_start.as_slice()..=head_end.as_slice())
+        .map_err(StoreError::from)?
+        .next()
+        .transpose()
+        .map_err(StoreError::from)?
+        .is_some()
+    {
+        return Ok(true);
+    }
+    let mut log_start = head_start;
+    log_start.extend_from_slice(&0_u64.to_be_bytes());
+    let mut log_end = head_end;
+    log_end.extend_from_slice(&u64::MAX.to_be_bytes());
+    Ok(log
+        .range(log_start.as_slice()..=log_end.as_slice())
+        .map_err(StoreError::from)?
+        .next()
+        .transpose()
+        .map_err(StoreError::from)?
+        .is_some())
 }
 
 fn selector_key(selector: SourceSelector) -> Vec<u8> {
@@ -463,12 +772,70 @@ fn operation_key(selector: SourceSelector, source_seq: u64) -> Vec<u8> {
     key
 }
 
+fn decode_operation_key(key: &[u8]) -> Result<(SourceSelector, u64), SourceStoreError> {
+    const SELECTOR_BYTES: usize = AccountId::BYTE_LEN + DeviceId::BYTE_LEN + 4;
+    if key.len() != SELECTOR_BYTES + 8 {
+        return Err(SourceStoreError::Corrupt(
+            "source operation key length is invalid",
+        ));
+    }
+    let account_id = AccountId::from_bytes(
+        key[..AccountId::BYTE_LEN]
+            .try_into()
+            .expect("fixed account id"),
+    );
+    let selector = decode_selector_key(&key[..SELECTOR_BYTES], account_id)?;
+    let source_seq = u64::from_be_bytes(key[SELECTOR_BYTES..].try_into().expect("source seq"));
+    if source_seq == 0 || source_seq > MAX_SOURCE_RECORDS {
+        return Err(SourceStoreError::Corrupt(
+            "source operation key sequence exceeds bounds",
+        ));
+    }
+    Ok((selector, source_seq))
+}
+
 fn encode_head(head: SourceHead) -> [u8; HEAD_BYTES] {
     let mut encoded = [0_u8; HEAD_BYTES];
     encoded[..2].copy_from_slice(&VALUE_VERSION.to_be_bytes());
     encoded[2..10].copy_from_slice(&head.source_seq.to_be_bytes());
     encoded[10..].copy_from_slice(head.operation_id.as_bytes());
     encoded
+}
+
+fn encode_usage(usage: SourceUsageSnapshot) -> [u8; USAGE_BYTES] {
+    let mut encoded = [0_u8; USAGE_BYTES];
+    encoded[..2].copy_from_slice(&VALUE_VERSION.to_be_bytes());
+    encoded[2..10].copy_from_slice(&usage.selector_count.to_be_bytes());
+    encoded[10..18].copy_from_slice(&usage.operation_count.to_be_bytes());
+    encoded[18..26].copy_from_slice(&usage.encoded_bytes.to_be_bytes());
+    encoded
+}
+
+fn decode_usage(encoded: &[u8]) -> Result<SourceUsageSnapshot, SourceStoreError> {
+    if encoded.len() != USAGE_BYTES
+        || u16::from_be_bytes(encoded[..2].try_into().expect("fixed usage version"))
+            != VALUE_VERSION
+    {
+        return Err(SourceStoreError::Corrupt(
+            "source usage encoding is invalid",
+        ));
+    }
+    let usage = SourceUsageSnapshot {
+        selector_count: u64::from_be_bytes(encoded[2..10].try_into().expect("selector count")),
+        operation_count: u64::from_be_bytes(encoded[10..18].try_into().expect("operation count")),
+        encoded_bytes: u64::from_be_bytes(encoded[18..26].try_into().expect("encoded bytes")),
+    };
+    if usage.selector_count == 0
+        || usage.selector_count > MAX_SOURCE_SELECTORS_PER_ACCOUNT
+        || usage.operation_count < usage.selector_count
+        || usage.operation_count > MAX_SOURCE_OPERATIONS_PER_ACCOUNT
+        || usage.encoded_bytes > MAX_SOURCE_BYTES_PER_ACCOUNT
+    {
+        return Err(SourceStoreError::Corrupt(
+            "source usage value exceeds bounds",
+        ));
+    }
+    Ok(usage)
 }
 
 fn decode_head(encoded: &[u8]) -> Result<SourceHead, SourceStoreError> {
@@ -537,12 +904,190 @@ pub enum SourceStoreError {
     DuplicateOperation,
     #[error("source chain exceeds its local record quota")]
     QuotaExceeded,
+    #[error("account source selector quota exceeded")]
+    AccountSelectorQuotaExceeded,
+    #[error("account source operation quota exceeded")]
+    AccountOperationQuotaExceeded,
+    #[error("account source encoded-byte quota exceeded")]
+    AccountByteQuotaExceeded,
     #[error("source chain exceeds one-call read budget; use paged rebuild")]
     ReadQuotaExceeded,
     #[error("source page request is outside its bounded limits")]
     InvalidPageRequest,
+    #[error("single source record is {encoded_bytes} bytes; page maximum is {maximum}")]
+    SingleRecordOversize {
+        encoded_bytes: usize,
+        maximum: usize,
+    },
     #[error("source storage is corrupt: {0}")]
     Corrupt(&'static str),
     #[error("source canonical value is invalid: {0}")]
     Canonical(#[from] CanonicalWireError),
+}
+
+#[cfg(test)]
+mod tests {
+    use hub_core::{
+        bounded::BoundedBytes,
+        governance::{OperationIdBodyV1, SignedOpUnsignedV1, derive_operation_id},
+        ids::{DocumentId, ManifestId, ScopeId},
+        wire::{DeviceOperationKindV1, Ed25519SignatureV1, WireVersionV1},
+    };
+
+    use super::*;
+
+    fn operation(seq: u64, previous: Option<OperationId>) -> SignedOpV1 {
+        operation_for_device(4, seq, previous)
+    }
+
+    fn operation_for_device(device: u8, seq: u64, previous: Option<OperationId>) -> SignedOpV1 {
+        let id_body = OperationIdBodyV1 {
+            version: WireVersionV1::new(),
+            account_id: AccountId::from_bytes([1; 32]),
+            scope_id: ScopeId::from_bytes([2; 32]),
+            document_id: DocumentId::from_bytes([3; 32]),
+            author_device_id: DeviceId::from_bytes([device; 32]),
+            author_device_generation: 1,
+            author_manifest_id: ManifestId::from_bytes([5; 32]),
+            source_seq: seq,
+            previous_operation_id: previous,
+            created_at_ms: seq,
+            carrier_kind: DeviceOperationKindV1::DOMAIN_OPERATION,
+            schema_version: 1,
+            payload: BoundedBytes::new(vec![1]).unwrap(),
+        };
+        SignedOpV1 {
+            version: WireVersionV1::new(),
+            unsigned: SignedOpUnsignedV1 {
+                version: WireVersionV1::new(),
+                operation_id: derive_operation_id(&id_body).unwrap(),
+                id_body,
+            },
+            device_signature: Ed25519SignatureV1::from_bytes([7; 64]),
+        }
+    }
+
+    #[test]
+    fn account_usage_accepts_exact_limits() {
+        let selector = SourceUsageSnapshot {
+            selector_count: MAX_SOURCE_SELECTORS_PER_ACCOUNT - 1,
+            operation_count: MAX_SOURCE_SELECTORS_PER_ACCOUNT - 1,
+            encoded_bytes: 0,
+        }
+        .checked_append(true, 1)
+        .unwrap();
+        assert_eq!(selector.selector_count, MAX_SOURCE_SELECTORS_PER_ACCOUNT);
+
+        let operation = SourceUsageSnapshot {
+            selector_count: 1,
+            operation_count: MAX_SOURCE_OPERATIONS_PER_ACCOUNT - 1,
+            encoded_bytes: 0,
+        }
+        .checked_append(false, 1)
+        .unwrap();
+        assert_eq!(operation.operation_count, MAX_SOURCE_OPERATIONS_PER_ACCOUNT);
+
+        let bytes = SourceUsageSnapshot {
+            selector_count: 1,
+            operation_count: 1,
+            encoded_bytes: MAX_SOURCE_BYTES_PER_ACCOUNT - 1,
+        }
+        .checked_append(false, 1)
+        .unwrap();
+        assert_eq!(bytes.encoded_bytes, MAX_SOURCE_BYTES_PER_ACCOUNT);
+    }
+
+    #[test]
+    fn account_usage_rejects_each_limit_plus_one() {
+        assert!(matches!(
+            SourceUsageSnapshot {
+                selector_count: MAX_SOURCE_SELECTORS_PER_ACCOUNT,
+                operation_count: MAX_SOURCE_SELECTORS_PER_ACCOUNT,
+                encoded_bytes: 0,
+            }
+            .checked_append(true, 1),
+            Err(SourceStoreError::AccountSelectorQuotaExceeded)
+        ));
+        assert!(matches!(
+            SourceUsageSnapshot {
+                selector_count: 1,
+                operation_count: MAX_SOURCE_OPERATIONS_PER_ACCOUNT,
+                encoded_bytes: 0,
+            }
+            .checked_append(false, 1),
+            Err(SourceStoreError::AccountOperationQuotaExceeded)
+        ));
+        assert!(matches!(
+            SourceUsageSnapshot {
+                selector_count: 1,
+                operation_count: 1,
+                encoded_bytes: MAX_SOURCE_BYTES_PER_ACCOUNT,
+            }
+            .checked_append(false, 1),
+            Err(SourceStoreError::AccountByteQuotaExceeded)
+        ));
+    }
+
+    #[test]
+    fn append_fails_closed_when_non_empty_account_loses_usage_row() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let first = operation(1, None);
+        let head = store.sources().append(&first, None).unwrap();
+        store
+            .sources()
+            .remove_usage_for_test(first.unsigned.id_body.account_id);
+
+        let second = operation(2, Some(head.operation_id));
+        assert!(matches!(
+            store.sources().append(&second, Some(head)),
+            Err(SourceStoreError::Corrupt(
+                "source usage row is missing for non-empty account"
+            ))
+        ));
+        assert!(matches!(
+            store
+                .sources()
+                .append(&operation_for_device(6, 1, None), None),
+            Err(SourceStoreError::Corrupt(
+                "source usage row is missing for non-empty account"
+            ))
+        ));
+        assert!(matches!(
+            store
+                .sources()
+                .usage_snapshot(first.unsigned.id_body.account_id),
+            Err(SourceStoreError::Corrupt(
+                "source usage row is missing for non-empty account"
+            ))
+        ));
+        assert_eq!(
+            store
+                .sources()
+                .head(SourceSelector {
+                    account_id: first.unsigned.id_body.account_id,
+                    device_id: first.unsigned.id_body.author_device_id,
+                    device_generation: 1,
+                })
+                .unwrap(),
+            Some(head)
+        );
+    }
+
+    #[test]
+    fn page_budget_stops_before_cap_and_types_single_record_oversize() {
+        assert_eq!(
+            next_page_bytes(MAX_SOURCE_PAGE_BYTES - 1, 1).unwrap(),
+            Some(MAX_SOURCE_PAGE_BYTES)
+        );
+        assert_eq!(next_page_bytes(MAX_SOURCE_PAGE_BYTES, 1).unwrap(), None);
+        assert!(matches!(
+            next_page_bytes(0, MAX_SOURCE_PAGE_BYTES + 1),
+            Err(SourceStoreError::SingleRecordOversize {
+                encoded_bytes,
+                maximum,
+            }) if encoded_bytes == MAX_SOURCE_PAGE_BYTES + 1
+                && maximum == MAX_SOURCE_PAGE_BYTES
+        ));
+    }
 }

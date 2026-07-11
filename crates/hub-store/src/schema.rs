@@ -4,12 +4,16 @@ pub(crate) const META: TableDefinition<&str, u64> = TableDefinition::new("meta_v
 pub(crate) const SOURCE_LOG: TableDefinition<&[u8], &[u8]> = TableDefinition::new("source_log_v1");
 pub(crate) const SOURCE_HEADS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("source_heads_v1");
+pub(crate) const SOURCE_USAGE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("source_usage_v1");
 pub(crate) const GOVERNANCE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("governance_v1");
 pub(crate) const GOVERNANCE_FRONTIER: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("governance_frontier_v1");
 pub(crate) const GOVERNANCE_REFERENCED: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("governance_referenced_v1");
 pub(crate) const MANIFESTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("manifests_v1");
+pub(crate) const MANIFEST_CANDIDATES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("manifest_candidates_v1");
 pub(crate) const OUTBOX: TableDefinition<&[u8], &[u8]> = TableDefinition::new("outbox_v1");
 pub(crate) const OUTBOX_REVISIONS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("outbox_revisions_v1");

@@ -8,6 +8,7 @@ rust-version.workspace = true
 [dependencies]
 hub-core.workspace = true
 hub-crypto.workspace = true
+hub-viewbase.workspace = true
 redb.workspace = true
 thiserror.workspace = true
 

@@ -1,0 +1,395 @@
+use hub_core::{
+    governance::{DocumentIdBodyV1, RootGovernanceEnvelopeV1, SignedOpV1},
+    ids::{AccountId, ManifestId},
+};
+use hub_store::{
+    GovernanceStoreError, MAX_GOVERNANCE_BYTES_PER_ACCOUNT, MAX_SOURCE_BYTES_PER_ACCOUNT,
+    MAX_SOURCE_OPERATIONS_PER_ACCOUNT, ManifestStoreError, SourceCatalogEntry, SourceHead,
+    SourceSelector, SourceStoreError, Store,
+};
+use hub_viewbase::{
+    AccountReduceError, AccountReducerInput, AccountReduction, CompleteGovernance,
+    CompleteGovernanceError, DocumentCatalog, ExternalContactEvidenceCatalog, ManifestCatalog,
+    ManifestCatalogError, SourceReduceError, SourceReduction, reduce_account,
+    reduce_source_generation, validate_complete_governance,
+};
+
+const GOVERNANCE_PAGE_RECORDS: usize = 512;
+const MANIFEST_PAGE_RECORDS: usize = 256;
+const SOURCE_CATALOG_PAGE_RECORDS: usize = 1_024;
+const SOURCE_PAGE_RECORDS: usize = 1_024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RejectedPersistedManifest {
+    pub manifest_id: ManifestId,
+    pub reason: ManifestCatalogError,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeferredPersistedSource {
+    pub selector: SourceSelector,
+    pub reason: DeferredPersistedSourceReason,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeferredPersistedSourceReason {
+    UnknownDeviceGeneration,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PersistedAccountRebuild {
+    pub account: AccountReduction,
+    pub governance: CompleteGovernance,
+    pub sources: Vec<SourceReduction>,
+    pub rejected_manifests: Vec<RejectedPersistedManifest>,
+    pub deferred_sources: Vec<DeferredPersistedSource>,
+}
+
+pub fn rebuild_account_from_store(
+    store: &Store,
+    account_id: AccountId,
+    document_descriptors: &[DocumentIdBodyV1],
+    external_contacts: &ExternalContactEvidenceCatalog,
+) -> Result<PersistedAccountRebuild, AccountRebuildError> {
+    let source_usage_before = store.sources().usage_snapshot(account_id)?;
+    let manifest_usage_before = store.manifests().trusted_usage(account_id)?;
+    let loaded_governance = load_governance(store, account_id)?;
+    let governance_operations = loaded_governance.operations;
+    let governance = validate_complete_governance(account_id, &governance_operations)?;
+    if governance.reduction().governance_heads != loaded_governance.frontier {
+        return Err(AccountRebuildError::Pagination(
+            "reduced governance heads do not match persisted frontier",
+        ));
+    }
+    let current_manifest = governance
+        .reduction()
+        .manifest
+        .clone()
+        .map_err(AccountReduceError::from)?;
+
+    let source_entries = load_source_catalog(store, account_id)?;
+    let mut loaded_chains = Vec::with_capacity(source_entries.len());
+    let mut deferred_sources = Vec::new();
+    let mut loaded_source_operations = 0usize;
+    let mut loaded_source_bytes = 0u64;
+    for entry in source_entries {
+        let selector = entry.selector;
+        let known_generation = governance.reduction().devices.iter().any(|device| {
+            device.device_id == selector.device_id
+                && device
+                    .generations
+                    .iter()
+                    .any(|generation| generation.device_generation == selector.device_generation)
+        });
+        if !known_generation {
+            deferred_sources.push(DeferredPersistedSource {
+                selector,
+                reason: DeferredPersistedSourceReason::UnknownDeviceGeneration,
+            });
+            continue;
+        }
+        let operations = load_source_chain(
+            store,
+            selector,
+            entry.head,
+            &mut loaded_source_operations,
+            &mut loaded_source_bytes,
+        )?;
+        loaded_chains.push((selector, operations));
+    }
+
+    let needed_manifest_ids: std::collections::BTreeSet<_> = loaded_chains
+        .iter()
+        .flat_map(|(_, operations)| {
+            operations
+                .iter()
+                .map(|operation| operation.unsigned.id_body.author_manifest_id)
+        })
+        .collect();
+    let mut manifests = ManifestCatalog::new();
+    manifests
+        .validate_and_insert(&current_manifest, &governance_operations)
+        .map_err(AccountRebuildError::CurrentManifest)?;
+    let persisted_manifests = load_manifests(store, account_id)?;
+    let mut rejected_manifests = Vec::new();
+    for manifest in persisted_manifests {
+        if manifest.manifest_id == current_manifest.manifest_id
+            || !needed_manifest_ids.contains(&manifest.manifest_id)
+        {
+            continue;
+        }
+        if let Err(reason) = manifests.validate_and_insert(&manifest, &governance_operations) {
+            rejected_manifests.push(RejectedPersistedManifest {
+                manifest_id: manifest.manifest_id,
+                reason,
+            });
+        }
+    }
+
+    let mut sources = Vec::with_capacity(loaded_chains.len());
+    for (selector, operations) in loaded_chains {
+        match reduce_source_generation(
+            account_id,
+            selector.device_id,
+            selector.device_generation,
+            &governance,
+            &operations,
+            &manifests,
+        ) {
+            Ok(reduction) => sources.push(reduction),
+            Err(SourceReduceError::UnknownDeviceGeneration) => {
+                deferred_sources.push(DeferredPersistedSource {
+                    selector,
+                    reason: DeferredPersistedSourceReason::UnknownDeviceGeneration,
+                });
+            }
+            Err(error) => return Err(AccountRebuildError::SourceReduction(error)),
+        }
+    }
+
+    let documents = DocumentCatalog::new(account_id, document_descriptors)
+        .map_err(AccountRebuildError::DocumentCatalog)?;
+    let account = reduce_account(AccountReducerInput {
+        account_id,
+        governance: &governance,
+        sources: &sources,
+        documents: &documents,
+        external_contacts,
+    })?;
+    if store.sources().usage_snapshot(account_id)? != source_usage_before {
+        return Err(AccountRebuildError::ConcurrentMutation(
+            "source usage changed during rebuild",
+        ));
+    }
+    if store.manifests().trusted_usage(account_id)? != manifest_usage_before {
+        return Err(AccountRebuildError::ConcurrentMutation(
+            "trusted manifest set changed during rebuild",
+        ));
+    }
+    if store.governance().frontier(account_id)? != loaded_governance.frontier {
+        return Err(AccountRebuildError::ConcurrentMutation(
+            "governance frontier changed after rebuild",
+        ));
+    }
+
+    Ok(PersistedAccountRebuild {
+        account,
+        governance,
+        sources,
+        rejected_manifests,
+        deferred_sources,
+    })
+}
+
+struct LoadedGovernance {
+    operations: Vec<RootGovernanceEnvelopeV1>,
+    frontier: Vec<hub_core::ids::GovernanceOpId>,
+}
+
+fn load_governance(
+    store: &Store,
+    account_id: AccountId,
+) -> Result<LoadedGovernance, AccountRebuildError> {
+    let mut operations = Vec::new();
+    let mut cursor = None;
+    let mut expected_frontier = None;
+    let mut encoded_bytes = 0usize;
+    loop {
+        let page = match (cursor, expected_frontier.as_deref()) {
+            (Some(after), Some(frontier)) => store.governance().load_continuation_page(
+                account_id,
+                after,
+                frontier,
+                GOVERNANCE_PAGE_RECORDS,
+            )?,
+            (None, _) => store
+                .governance()
+                .load_page(account_id, None, GOVERNANCE_PAGE_RECORDS)?,
+            (Some(_), None) => unreachable!("governance continuation has an initial frontier"),
+        };
+        match &expected_frontier {
+            Some(frontier) if *frontier != page.frontier => {
+                return Err(AccountRebuildError::ConcurrentMutation(
+                    "governance frontier changed during rebuild",
+                ));
+            }
+            None => expected_frontier = Some(page.frontier.clone()),
+            Some(_) => {}
+        }
+        encoded_bytes = encoded_bytes
+            .checked_add(page.encoded_bytes)
+            .filter(|bytes| *bytes <= MAX_GOVERNANCE_BYTES_PER_ACCOUNT)
+            .ok_or(AccountRebuildError::GovernanceByteLimit {
+                limit: MAX_GOVERNANCE_BYTES_PER_ACCOUNT,
+            })?;
+        validate_cursor_progress(cursor, page.next_operation_id, page.operations.is_empty())?;
+        operations.extend(page.operations);
+        match page.next_operation_id {
+            Some(next) => cursor = Some(next),
+            None => {
+                return Ok(LoadedGovernance {
+                    operations,
+                    frontier: expected_frontier.unwrap_or_default(),
+                });
+            }
+        }
+    }
+}
+
+fn load_manifests(
+    store: &Store,
+    account_id: AccountId,
+) -> Result<Vec<hub_core::manifest::DeviceManifestV1>, AccountRebuildError> {
+    let mut manifests = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page =
+            store
+                .manifests()
+                .list_trusted_page(account_id, cursor, MANIFEST_PAGE_RECORDS)?;
+        validate_cursor_progress(cursor, page.next_manifest_id, page.manifests.is_empty())?;
+        manifests.extend(page.manifests);
+        match page.next_manifest_id {
+            Some(next) => cursor = Some(next),
+            None => return Ok(manifests),
+        }
+    }
+}
+
+fn load_source_catalog(
+    store: &Store,
+    account_id: AccountId,
+) -> Result<Vec<SourceCatalogEntry>, AccountRebuildError> {
+    let mut entries = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = store
+            .sources()
+            .list_page(account_id, cursor, SOURCE_CATALOG_PAGE_RECORDS)?;
+        validate_cursor_progress(cursor, page.next_selector, page.entries.is_empty())?;
+        entries.extend(page.entries);
+        if entries.len() > hub_core::limits::TRUSTED_SOURCE_HEADS {
+            return Err(AccountRebuildError::SourceSelectorLimit {
+                actual: entries.len(),
+                limit: hub_core::limits::TRUSTED_SOURCE_HEADS,
+            });
+        }
+        match page.next_selector {
+            Some(next) => cursor = Some(next),
+            None => return Ok(entries),
+        }
+    }
+}
+
+fn load_source_chain(
+    store: &Store,
+    selector: SourceSelector,
+    expected_head: SourceHead,
+    total_operations: &mut usize,
+    total_bytes: &mut u64,
+) -> Result<Vec<SignedOpV1>, AccountRebuildError> {
+    let mut operations = Vec::new();
+    let mut source_seq = 1;
+    loop {
+        let page = store
+            .sources()
+            .load_page(selector, source_seq, SOURCE_PAGE_RECORDS)?;
+        if page.chain_head != Some(expected_head) {
+            return Err(AccountRebuildError::ConcurrentMutation(
+                "source head changed during rebuild",
+            ));
+        }
+        if page.operations.is_empty() && page.next_source_seq.is_some() {
+            return Err(AccountRebuildError::Pagination(
+                "source page advances without records",
+            ));
+        }
+        *total_operations = total_operations.saturating_add(page.operations.len());
+        if u64::try_from(*total_operations).unwrap_or(u64::MAX) > MAX_SOURCE_OPERATIONS_PER_ACCOUNT
+        {
+            return Err(AccountRebuildError::SourceOperationLimit {
+                actual: *total_operations,
+                limit: MAX_SOURCE_OPERATIONS_PER_ACCOUNT as usize,
+            });
+        }
+        *total_bytes = total_bytes
+            .checked_add(u64::try_from(page.encoded_bytes).unwrap_or(u64::MAX))
+            .filter(|bytes| *bytes <= MAX_SOURCE_BYTES_PER_ACCOUNT)
+            .ok_or(AccountRebuildError::SourceByteLimit {
+                limit: MAX_SOURCE_BYTES_PER_ACCOUNT,
+            })?;
+        operations.extend(page.operations);
+        match page.next_source_seq {
+            Some(next) if next > source_seq => source_seq = next,
+            Some(_) => {
+                return Err(AccountRebuildError::Pagination(
+                    "source page cursor did not advance",
+                ));
+            }
+            None => {
+                if operations.last().map(|operation| {
+                    (
+                        operation.unsigned.id_body.source_seq,
+                        operation.unsigned.operation_id,
+                    )
+                }) != Some((expected_head.source_seq, expected_head.operation_id))
+                {
+                    return Err(AccountRebuildError::Pagination(
+                        "source pages do not end at catalog head",
+                    ));
+                }
+                return Ok(operations);
+            }
+        }
+    }
+}
+
+fn validate_cursor_progress<T: Ord + Copy>(
+    previous: Option<T>,
+    next: Option<T>,
+    page_is_empty: bool,
+) -> Result<(), AccountRebuildError> {
+    if next.is_some_and(|next| previous.is_some_and(|previous| next <= previous)) {
+        return Err(AccountRebuildError::Pagination(
+            "page cursor did not advance",
+        ));
+    }
+    if page_is_empty && next.is_some() {
+        return Err(AccountRebuildError::Pagination(
+            "empty page contains a continuation cursor",
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum AccountRebuildError {
+    #[error(transparent)]
+    GovernanceStore(#[from] GovernanceStoreError),
+    #[error(transparent)]
+    ManifestStore(#[from] ManifestStoreError),
+    #[error(transparent)]
+    SourceStore(#[from] SourceStoreError),
+    #[error(transparent)]
+    Governance(#[from] CompleteGovernanceError),
+    #[error("current governance manifest failed catalog validation: {0}")]
+    CurrentManifest(ManifestCatalogError),
+    #[error("document descriptor catalog failed validation: {0}")]
+    DocumentCatalog(hub_viewbase::DocumentCatalogError),
+    #[error("source reduction failed: {0}")]
+    SourceReduction(SourceReduceError),
+    #[error(transparent)]
+    Account(#[from] AccountReduceError),
+    #[error("persisted rebuild pagination is inconsistent: {0}")]
+    Pagination(&'static str),
+    #[error("persisted source operation count exceeds limit: {actual} > {limit}")]
+    SourceOperationLimit { actual: usize, limit: usize },
+    #[error("persisted source selector count exceeds limit: {actual} > {limit}")]
+    SourceSelectorLimit { actual: usize, limit: usize },
+    #[error("persisted governance bytes exceed limit: {limit}")]
+    GovernanceByteLimit { limit: usize },
+    #[error("persisted source bytes exceed limit: {limit}")]
+    SourceByteLimit { limit: u64 },
+    #[error("persisted state changed during rebuild: {0}")]
+    ConcurrentMutation(&'static str),
+}

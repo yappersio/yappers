@@ -91,8 +91,8 @@ impl CompleteGovernance {
 pub enum CompleteGovernanceError {
     #[error(transparent)]
     Reduction(#[from] GovernanceReduceError),
-    #[error("governance evidence is incomplete or contains rejected nodes")]
-    Incomplete,
+    #[error("governance evidence has unresolved buffered nodes")]
+    Buffered,
 }
 
 #[derive(Clone)]
@@ -171,8 +171,8 @@ pub fn validate_complete_governance(
     operations: &[RootGovernanceEnvelopeV1],
 ) -> Result<CompleteGovernance, CompleteGovernanceError> {
     let reduction = reduce_governance(account_id, operations)?;
-    if !reduction.buffered.is_empty() || !reduction.rejected.is_empty() {
-        return Err(CompleteGovernanceError::Incomplete);
+    if !reduction.buffered.is_empty() {
+        return Err(CompleteGovernanceError::Buffered);
     }
     Ok(CompleteGovernance { reduction })
 }

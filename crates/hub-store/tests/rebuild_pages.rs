@@ -1,5 +1,6 @@
 use hub_core::{
     bounded::BoundedBytes,
+    codec::encode_canonical_body,
     governance::{
         GovernanceRefsV1, OperationIdBodyV1, SignedOpUnsignedV1, SignedOpV1, derive_operation_id,
     },
@@ -105,18 +106,33 @@ fn governance_pages_cover_one_account_in_stable_id_order_after_restart() {
         .load_page(account_a, None, 1)
         .expect("first page");
     assert_eq!(first.operations.len(), 1);
+    assert_eq!(first.frontier.len(), 2);
+    assert_eq!(
+        first.encoded_bytes,
+        6 + encode_canonical_body(&first.operations[0])
+            .expect("canonical first operation")
+            .len()
+    );
     let cursor = first.next_operation_id.expect("continuation");
     let second = reopened
         .governance()
-        .load_page(account_a, Some(cursor), 1)
+        .load_continuation_page(account_a, cursor, &first.frontier, 1)
         .expect("second page");
     assert_eq!(second.operations.len(), 1);
     assert_eq!(second.next_operation_id, None);
+    assert_eq!(second.frontier, first.frontier);
+    assert_eq!(
+        second.encoded_bytes,
+        6 + encode_canonical_body(&second.operations[0])
+            .expect("canonical second operation")
+            .len()
+    );
     let mut ids = [
         operation_a.unsigned.governance_op_id,
         operation_b.unsigned.governance_op_id,
     ];
     ids.sort_unstable();
+    assert_eq!(first.frontier, ids);
     assert_eq!(
         [
             first.operations[0].unsigned.governance_op_id,
