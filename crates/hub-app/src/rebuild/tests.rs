@@ -163,6 +163,64 @@ fn replicated_evidence_full_path_enforces_count_byte_and_selector_limits() {
     ));
 }
 
+#[test]
+fn exact_replicated_copy_is_free_but_signature_sibling_consumes_budget() {
+    let fixture = fixture();
+    let selector = SourceSelector {
+        account_id: fixture.account_id,
+        device_id: fixture
+            .next_source
+            .operation()
+            .unsigned
+            .id_body
+            .author_device_id,
+        device_generation: fixture
+            .next_source
+            .operation()
+            .unsigned
+            .id_body
+            .author_device_generation,
+    };
+    let local = fixture
+        .store
+        .local_sources()
+        .load_page(selector, 1, 1)
+        .expect("load local operation")
+        .operations
+        .into_iter()
+        .next()
+        .expect("local operation exists");
+    let mut sibling = fixture.replicated_source.clone();
+    sibling.device_signature = hub_core::wire::Ed25519SignatureV1::from_bytes([77; 64]);
+    let evidence = vec![local, fixture.replicated_source.clone(), sibling];
+
+    fixture
+        .rebuild_with_evidence(
+            &evidence,
+            RebuildLimits {
+                max_source_operations: 3,
+                max_source_bytes: u64::MAX,
+                max_source_selectors: usize::MAX,
+            },
+        )
+        .expect("exact local copy must not consume duplicate budget");
+    let over = fixture.rebuild_with_evidence(
+        &evidence,
+        RebuildLimits {
+            max_source_operations: 2,
+            max_source_bytes: u64::MAX,
+            max_source_selectors: usize::MAX,
+        },
+    );
+    assert!(matches!(
+        over,
+        Err(AccountRebuildError::SourceOperationLimit {
+            actual: 3,
+            limit: 2
+        })
+    ));
+}
+
 struct RebuildFixture {
     _temp: tempfile::TempDir,
     store: Store,

@@ -4,10 +4,13 @@ use hub_core::{
     ids::{AccountId, GovernanceOpId, ManifestId},
 };
 use hub_store::{
-    GovernanceStoreError, MAX_GOVERNANCE_BYTES_PER_ACCOUNT, MAX_SOURCE_BYTES_PER_ACCOUNT,
+    DocumentStoreError, GovernanceStoreError, MAX_DOCUMENTS_PER_ACCOUNT,
+    MAX_GOVERNANCE_BYTES_PER_ACCOUNT, MAX_SOURCE_BYTES_PER_ACCOUNT,
     MAX_SOURCE_OPERATIONS_PER_ACCOUNT, ManifestStoreError, SourceCatalogEntry, SourceHead,
     SourceSelector, SourceStoreError, Store,
 };
+
+use crate::sync::{AccountDocumentDescriptor, DocumentError, DocumentLimits, SignedOpDocument};
 use hub_viewbase::{
     AccountReduceError, AccountReducerInput, AccountReduction, CompleteGovernance,
     CompleteGovernanceError, DocumentCatalog, ExternalContactEvidenceCatalog, ManifestCatalog,
@@ -68,12 +71,15 @@ pub fn rebuild_account_from_store(
     document_descriptors: &[DocumentIdBodyV1],
     external_contacts: &ExternalContactEvidenceCatalog,
 ) -> Result<PersistedAccountRebuild, AccountRebuildError> {
-    rebuild_account_from_store_with_evidence(
+    let replicated_operations = load_document_evidence(store, account_id, document_descriptors)?;
+    rebuild_account_from_store_with_checkpoint(
         store,
         account_id,
         document_descriptors,
         external_contacts,
-        &[],
+        &replicated_operations,
+        RebuildLimits::PRODUCTION,
+        |_| {},
     )
 }
 
@@ -89,12 +95,14 @@ pub fn rebuild_account_from_store_with_evidence(
     external_contacts: &ExternalContactEvidenceCatalog,
     replicated_operations: &[SignedOpV1],
 ) -> Result<PersistedAccountRebuild, AccountRebuildError> {
+    let mut all_replicated = load_document_evidence(store, account_id, document_descriptors)?;
+    all_replicated.extend_from_slice(replicated_operations);
     rebuild_account_from_store_with_checkpoint(
         store,
         account_id,
         document_descriptors,
         external_contacts,
-        replicated_operations,
+        &all_replicated,
         RebuildLimits::PRODUCTION,
         |_| {},
     )
@@ -169,7 +177,26 @@ fn rebuild_account_from_store_with_checkpoint(
     }
     checkpoint(RebuildCheckpoint::SourceChainsComplete);
 
+    let mut canonical_operations = std::collections::HashSet::new();
+    for operation in loaded_chains.values().flatten() {
+        canonical_operations.insert(encode_canonical_body(operation).map_err(|_| {
+            AccountRebuildError::SourceReduction(SourceReduceError::InvalidCanonicalInput)
+        })?);
+    }
     for operation in replicated_operations {
+        let encoded = encode_canonical_body(operation).map_err(|_| {
+            AccountRebuildError::SourceReduction(SourceReduceError::InvalidCanonicalInput)
+        })?;
+        if !canonical_operations.insert(encoded.clone()) {
+            continue;
+        }
+        let body = &operation.unsigned.id_body;
+        let selector = SourceSelector {
+            account_id,
+            device_id: body.author_device_id,
+            device_generation: body.author_device_generation,
+        };
+        let chain = loaded_chains.entry(selector).or_insert_with(Vec::new);
         loaded_source_operations = loaded_source_operations.saturating_add(1);
         if u64::try_from(loaded_source_operations).unwrap_or(u64::MAX)
             > limits.max_source_operations
@@ -179,25 +206,13 @@ fn rebuild_account_from_store_with_checkpoint(
                 limit: limits.max_source_operations as usize,
             });
         }
-        let encoded = encode_canonical_body(operation).map_err(|_| {
-            AccountRebuildError::SourceReduction(SourceReduceError::InvalidCanonicalInput)
-        })?;
         loaded_source_bytes = loaded_source_bytes.saturating_add(encoded.len() as u64);
         if loaded_source_bytes > limits.max_source_bytes {
             return Err(AccountRebuildError::SourceByteLimit {
                 limit: limits.max_source_bytes,
             });
         }
-        let body = &operation.unsigned.id_body;
-        let selector = SourceSelector {
-            account_id,
-            device_id: body.author_device_id,
-            device_generation: body.author_device_generation,
-        };
-        loaded_chains
-            .entry(selector)
-            .or_insert_with(Vec::new)
-            .push(operation.clone());
+        chain.push(operation.clone());
     }
     if loaded_chains.len() > limits.max_source_selectors {
         return Err(AccountRebuildError::SourceSelectorLimit {
@@ -289,6 +304,57 @@ fn rebuild_account_from_store_with_checkpoint(
         rejected_manifests,
         deferred_sources,
     })
+}
+
+fn load_document_evidence(
+    store: &Store,
+    account_id: AccountId,
+    document_descriptors: &[DocumentIdBodyV1],
+) -> Result<Vec<SignedOpV1>, AccountRebuildError> {
+    if document_descriptors.len() > MAX_DOCUMENTS_PER_ACCOUNT {
+        return Err(AccountRebuildError::DocumentEvidenceLimit {
+            actual: document_descriptors.len(),
+            limit: MAX_DOCUMENTS_PER_ACCOUNT,
+        });
+    }
+    let mut operations = Vec::new();
+    let mut canonical_bytes = 0_u64;
+    for body in document_descriptors {
+        let descriptor = AccountDocumentDescriptor::new(account_id, body.clone())?;
+        let Some(snapshot) = store.documents().get(account_id, descriptor.document_id)? else {
+            continue;
+        };
+        if snapshot.descriptor.id_body != *body {
+            return Err(AccountRebuildError::DocumentDescriptorMismatch);
+        }
+        let (extracted, heads) = SignedOpDocument::extract_saved(
+            descriptor,
+            &snapshot.bytes,
+            DocumentLimits::production(),
+        )?;
+        if heads != snapshot.heads {
+            return Err(AccountRebuildError::DocumentHeadsMismatch);
+        }
+        for operation in extracted.operations {
+            if operations.len() >= MAX_SOURCE_OPERATIONS_PER_ACCOUNT as usize {
+                return Err(AccountRebuildError::DocumentEvidenceLimit {
+                    actual: operations.len().saturating_add(1),
+                    limit: MAX_SOURCE_OPERATIONS_PER_ACCOUNT as usize,
+                });
+            }
+            let encoded = encode_canonical_body(&operation).map_err(|_| {
+                AccountRebuildError::SourceReduction(SourceReduceError::InvalidCanonicalInput)
+            })?;
+            canonical_bytes = canonical_bytes
+                .checked_add(encoded.len() as u64)
+                .filter(|bytes| *bytes <= MAX_SOURCE_BYTES_PER_ACCOUNT)
+                .ok_or(AccountRebuildError::SourceByteLimit {
+                    limit: MAX_SOURCE_BYTES_PER_ACCOUNT,
+                })?;
+            operations.push(operation);
+        }
+    }
+    Ok(operations)
 }
 
 struct LoadedGovernance {
@@ -483,6 +549,10 @@ pub enum AccountRebuildError {
     #[error(transparent)]
     SourceStore(#[from] SourceStoreError),
     #[error(transparent)]
+    DocumentStore(#[from] DocumentStoreError),
+    #[error(transparent)]
+    Document(#[from] DocumentError),
+    #[error(transparent)]
     Governance(#[from] CompleteGovernanceError),
     #[error("current governance manifest failed catalog validation: {0}")]
     CurrentManifest(ManifestCatalogError),
@@ -498,6 +568,12 @@ pub enum AccountRebuildError {
     SourceOperationLimit { actual: usize, limit: usize },
     #[error("persisted source selector count exceeds limit: {actual} > {limit}")]
     SourceSelectorLimit { actual: usize, limit: usize },
+    #[error("persisted document evidence count exceeds limit: {actual} > {limit}")]
+    DocumentEvidenceLimit { actual: usize, limit: usize },
+    #[error("persisted document descriptor does not match the requested descriptor")]
+    DocumentDescriptorMismatch,
+    #[error("persisted document heads do not match saved Automerge bytes")]
+    DocumentHeadsMismatch,
     #[error("persisted governance bytes exceed limit: {limit}")]
     GovernanceByteLimit { limit: usize },
     #[error("persisted source bytes exceed limit: {limit}")]

@@ -177,6 +177,31 @@ pub struct SignedOpDocument {
 }
 
 impl SignedOpDocument {
+    pub fn extract_saved(
+        descriptor: AccountDocumentDescriptor,
+        bytes: &[u8],
+        limits: DocumentLimits,
+    ) -> Result<(ExtractedDocument, Vec<[u8; 32]>), DocumentError> {
+        descriptor.validate()?;
+        limits.validate_hard_caps()?;
+        if bytes.len() > limits.max_document_bytes {
+            return Err(DocumentError::DocumentBytesLimit {
+                actual: bytes.len(),
+                limit: limits.max_document_bytes,
+            });
+        }
+        let mut document = AutoCommit::load(bytes).map_err(DocumentError::Automerge)?;
+        let extracted = extract_history(&mut document, &descriptor, limits)?;
+        ensure_no_schema_rejections(&extracted)?;
+        let mut heads = document
+            .get_heads()
+            .into_iter()
+            .map(|head| head.0)
+            .collect::<Vec<_>>();
+        heads.sort_unstable();
+        Ok((extracted, heads))
+    }
+
     pub fn create(
         descriptor: AccountDocumentDescriptor,
         actor: DocumentActor,

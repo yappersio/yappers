@@ -100,11 +100,11 @@ fn fixture(path_a: &std::path::Path, path_b: &std::path::Path) -> Fixture {
 }
 
 #[test]
-fn two_devices_sync_signed_operation_and_resume_after_restart() {
+fn automerge_unsigned_op_has_no_effect() {
     let dir_a = tempfile::tempdir().unwrap();
     let dir_b = tempfile::tempdir().unwrap();
     let fixture = fixture(dir_a.path(), dir_b.path());
-    let operation = operation(&fixture.device_b, &fixture.descriptor, fixture.manifest_id);
+    let operation = signed_operation(&fixture.device_b, &fixture.descriptor, fixture.manifest_id);
     let local = fixture.device_b.prove_locally_authored(&operation).unwrap();
     fixture
         .app_b
@@ -147,7 +147,99 @@ fn two_devices_sync_signed_operation_and_resume_after_restart() {
         .unwrap();
     assert_eq!(
         persisted.document_mut().extract().unwrap().operations,
-        vec![operation]
+        vec![operation.clone()]
+    );
+    drop(persisted);
+    let trusted_before = fixture
+        .app_a
+        .rebuild_account(
+            fixture.descriptor.account_id,
+            std::slice::from_ref(&fixture.descriptor.body),
+            &ExternalContactEvidenceCatalog::empty(),
+        )
+        .unwrap();
+
+    let mut invalid_variant = operation;
+    invalid_variant.device_signature = Ed25519SignatureV1::from_bytes([77; 64]);
+    let unauthorized_device = device(3);
+    let unauthorized_operation = signed_operation(
+        &unauthorized_device,
+        &fixture.descriptor,
+        fixture.manifest_id,
+    );
+    let mut b_document = DocumentRegistry::new(fixture.app_b.store())
+        .load_or_create(
+            fixture.descriptor.clone(),
+            actor(&fixture.device_b),
+            DocumentLimits::production(),
+        )
+        .unwrap();
+    b_document.document_mut().append(&invalid_variant).unwrap();
+    b_document
+        .document_mut()
+        .append(&unauthorized_operation)
+        .unwrap();
+    fixture
+        .app_b
+        .local_documents()
+        .persist_candidate(&mut b_document)
+        .unwrap();
+    drop(b_document);
+    let mut variant_session_a = open_session_a(&fixture, SyncBudgetV1::profile_maximum());
+    let mut variant_session_b = open_session_b(&fixture, SyncBudgetV1::profile_maximum());
+    for _ in 0..16 {
+        let b_to_a = variant_session_b.next_message().unwrap();
+        if let Some(message) = &b_to_a {
+            variant_session_a.receive_message(message).unwrap();
+        }
+        let a_to_b = variant_session_a.next_message().unwrap();
+        if let Some(message) = &a_to_b {
+            variant_session_b.receive_message(message).unwrap();
+        }
+        if b_to_a.is_none() && a_to_b.is_none() {
+            break;
+        }
+    }
+    drop(variant_session_a);
+    drop(variant_session_b);
+    let mut replicated_variants = DocumentRegistry::new(fixture.app_a.store())
+        .load_or_create(
+            fixture.descriptor.clone(),
+            actor(&fixture.device_a),
+            DocumentLimits::production(),
+        )
+        .unwrap();
+    assert_eq!(
+        replicated_variants
+            .document_mut()
+            .extract()
+            .unwrap()
+            .operations
+            .len(),
+        3
+    );
+    drop(replicated_variants);
+    let trusted_after = fixture
+        .app_a
+        .rebuild_account(
+            fixture.descriptor.account_id,
+            std::slice::from_ref(&fixture.descriptor.body),
+            &ExternalContactEvidenceCatalog::empty(),
+        )
+        .unwrap();
+    assert_eq!(
+        trusted_after.account.snapshot(),
+        trusted_before.account.snapshot()
+    );
+    let source_b = trusted_after
+        .sources
+        .iter()
+        .find(|source| source.device_id() == fixture.device_b.device_id())
+        .unwrap();
+    assert_eq!(source_b.accepted().len(), 1);
+    assert_eq!(
+        source_b.accepted()[0].operation().unsigned.operation_id,
+        invalid_variant.unsigned.operation_id
     );
     let peer_key = PeerSyncKey::new(
         fixture.descriptor.account_id,
@@ -173,7 +265,6 @@ fn two_devices_sync_signed_operation_and_resume_after_restart() {
     let device_a_generation = fixture.device_a.generation();
     let device_b_id = fixture.device_b.device_id();
     let device_b_generation = fixture.device_b.generation();
-    drop(persisted);
     drop(fixture);
 
     let reopened_a = HubApp::open(Some(dir_a.path())).unwrap();
@@ -239,14 +330,26 @@ fn two_devices_sync_signed_operation_and_resume_after_restart() {
     drop(resumed_b);
     let mut reloaded = DocumentRegistry::new(reopened_a.store())
         .load_or_create(
-            descriptor,
+            descriptor.clone(),
             DocumentActor::new(device_a_id, device_a_generation).unwrap(),
             DocumentLimits::production(),
         )
         .unwrap();
     assert_eq!(
         reloaded.document_mut().extract().unwrap().operations.len(),
-        1
+        3
+    );
+    drop(reloaded);
+    let trusted_restarted = reopened_a
+        .rebuild_account(
+            descriptor.account_id,
+            std::slice::from_ref(&descriptor.body),
+            &ExternalContactEvidenceCatalog::empty(),
+        )
+        .unwrap();
+    assert_eq!(
+        trusted_restarted.account.snapshot(),
+        trusted_before.account.snapshot()
     );
 }
 
@@ -255,7 +358,7 @@ fn causal_overwrite_sync_rolls_back_document_and_peer_state() {
     let dir_a = tempfile::tempdir().unwrap();
     let dir_b = tempfile::tempdir().unwrap();
     let fixture = fixture(dir_a.path(), dir_b.path());
-    let operation = operation(&fixture.device_b, &fixture.descriptor, fixture.manifest_id);
+    let operation = signed_operation(&fixture.device_b, &fixture.descriptor, fixture.manifest_id);
     let mut remote = AutoCommit::new();
     let key = operation_key(operation.unsigned.operation_id);
     let bytes = encode_canonical_body(&operation).unwrap();
@@ -611,7 +714,7 @@ fn sync_open(
     }
 }
 
-fn operation(
+fn signed_operation(
     device: &DeviceKeyBundle,
     descriptor: &AccountDocumentDescriptor,
     manifest_id: ManifestId,
