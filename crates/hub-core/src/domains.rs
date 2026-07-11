@@ -92,6 +92,8 @@ pub enum IdentifierDomain {
     Packet,
     Capability,
     RelationshipEvent,
+    RelationshipLaneMapKey,
+    RelationshipLaneMapValue,
 }
 
 impl IdentifierDomain {
@@ -109,6 +111,8 @@ impl IdentifierDomain {
             Self::Packet => "hub.packet-id.v1",
             Self::Capability => "hub.capability-id.v1",
             Self::RelationshipEvent => "hub.relationship-event-id.v1",
+            Self::RelationshipLaneMapKey => "hub.relationship-lane-map-key.v1",
+            Self::RelationshipLaneMapValue => "hub.relationship-lane-map-value.v1",
         }
     }
 }

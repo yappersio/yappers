@@ -471,6 +471,13 @@ closed_u16_registry!(
     }
 );
 closed_u16_registry!(
+    /// Canonical sparse-Merkle sibling representation.
+    SparseMerkleSiblingKindV1 {
+        VALUE = 1,
+        MERGE_WITH_ZERO = 2,
+    }
+);
+closed_u16_registry!(
     /// Device source-chain operation registry.
     DeviceOperationKindV1 {
         DOMAIN_OPERATION = 1,

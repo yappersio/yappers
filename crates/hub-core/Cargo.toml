@@ -10,4 +10,5 @@ blake3.workspace = true
 data-encoding.workspace = true
 postcard.workspace = true
 serde.workspace = true
+sparse-merkle-tree.workspace = true
 thiserror.workspace = true

@@ -1,0 +1,394 @@
+use hub_core::{
+    bounded::{BoundedBytes, BoundedVec},
+    codec::{decode_canonical_body, encode_canonical_body},
+    ids::{AccountId, DeviceId, FriendRequestId, ManifestId, RelationshipEventId},
+    limits::{RELATIONSHIP_LANE_MAP_HEADS, SPARSE_MERKLE_OPENING_BYTES},
+    relationship::{
+        RelationshipContactRequestedV1, RelationshipEventBodyV1, RelationshipEventIdBodyV1,
+        RelationshipEventUnsignedV1, SignedRelationshipEventV1, derive_relationship_event_id,
+    },
+    relationship_smt::{
+        RelationshipLaneHeadV1, RelationshipLaneMapKeyBodyV1, RelationshipLaneMapKeyV1,
+        RelationshipLaneMapV1, RelationshipLaneMapValueV1, RelationshipSmtError,
+        SparseMerkleBitmapV1, SparseMerkleHashV1, SparseMerkleOpeningProofV1,
+        SparseMerkleSiblingV1, SparseMerkleSiblingsV1, derive_relationship_lane_map_key,
+        derive_relationship_lane_map_value, verify_relationship_lane_opening,
+    },
+    wire::{
+        Ed25519SignatureV1, RelationshipEventKindV1, SparseMerkleRootV1, SparseMerkleSiblingKindV1,
+        WireVersionV1,
+    },
+};
+
+fn account(marker: u8) -> AccountId {
+    AccountId::from_bytes([marker; 32])
+}
+
+fn device(index: u32) -> DeviceId {
+    let mut bytes = [0x5a; 32];
+    bytes[..4].copy_from_slice(&index.to_le_bytes());
+    DeviceId::from_bytes(bytes)
+}
+
+fn event_id(index: u32) -> RelationshipEventId {
+    let mut bytes = [0xa5; 32];
+    bytes[..4].copy_from_slice(&index.to_le_bytes());
+    RelationshipEventId::from_bytes(bytes)
+}
+
+fn head(index: u32) -> RelationshipLaneHeadV1 {
+    RelationshipLaneHeadV1 {
+        version: WireVersionV1::new(),
+        account_id: account(1),
+        device_id: device(index),
+        device_generation: 1,
+        peer_account: account(2),
+        lane_seq: u16::try_from(index % 64 + 1).unwrap(),
+        event_id: event_id(index),
+    }
+}
+
+fn key(head: &RelationshipLaneHeadV1) -> RelationshipLaneMapKeyV1 {
+    derive_relationship_lane_map_key(&head.key_body()).unwrap()
+}
+
+fn value(head: &RelationshipLaneHeadV1) -> RelationshipLaneMapValueV1 {
+    derive_relationship_lane_map_value(head).unwrap()
+}
+
+fn flip_first_byte(bytes: &[u8; 32]) -> [u8; 32] {
+    let mut changed = *bytes;
+    changed[0] ^= 1;
+    changed
+}
+
+fn fork_height(left: &[u8; 32], right: &[u8; 32]) -> usize {
+    (0..256)
+        .rev()
+        .find(|height| {
+            let byte = height / 8;
+            let bit = height % 8;
+            ((left[byte] >> bit) & 1) != ((right[byte] >> bit) & 1)
+        })
+        .unwrap()
+}
+
+#[test]
+fn empty_map_has_zero_root_empty_opening_and_valid_non_inclusion() {
+    let map = RelationshipLaneMapV1::from_heads(&[]).unwrap();
+    let missing = key(&head(1));
+    let proof = map.opening(missing).unwrap();
+
+    assert_eq!(map.root(), SparseMerkleRootV1::from_bytes([0; 32]));
+    assert_eq!(proof.leaf_bitmap.as_bytes(), &[0; 32]);
+    assert!(proof.siblings.is_empty());
+    assert_eq!(
+        verify_relationship_lane_opening(map.root(), missing, None, &proof),
+        Ok(true)
+    );
+}
+
+#[test]
+fn one_leaf_supports_inclusion_and_other_key_non_inclusion() {
+    let present = head(1);
+    let missing = head(2);
+    let map = RelationshipLaneMapV1::from_heads(std::slice::from_ref(&present)).unwrap();
+    let present_key = key(&present);
+    let present_value = value(&present);
+    let present_proof = map.opening(present_key).unwrap();
+    let missing_key = key(&missing);
+    let missing_proof = map.opening(missing_key).unwrap();
+
+    assert_ne!(map.root(), SparseMerkleRootV1::from_bytes([0; 32]));
+    assert_eq!(
+        verify_relationship_lane_opening(
+            map.root(),
+            present_key,
+            Some(present_value),
+            &present_proof,
+        ),
+        Ok(true)
+    );
+    assert_eq!(
+        verify_relationship_lane_opening(map.root(), missing_key, None, &missing_proof),
+        Ok(true)
+    );
+}
+
+#[test]
+fn ten_thousand_heads_are_deterministic_and_next_head_is_rejected() {
+    let mut heads = (0..RELATIONSHIP_LANE_MAP_HEADS as u32)
+        .map(head)
+        .collect::<Vec<_>>();
+    let forward_root = RelationshipLaneMapV1::from_heads(&heads).unwrap().root();
+    heads.reverse();
+    let reverse_map = RelationshipLaneMapV1::from_heads(&heads).unwrap();
+
+    assert_eq!(reverse_map.root(), forward_root);
+
+    heads.push(head(RELATIONSHIP_LANE_MAP_HEADS as u32));
+    assert!(matches!(
+        RelationshipLaneMapV1::from_heads(&heads),
+        Err(RelationshipSmtError::TooManyHeads {
+            actual: 10_001,
+            max: 10_000,
+        })
+    ));
+}
+
+#[test]
+fn opening_rejects_wrong_key_value_and_root() {
+    let present = head(10);
+    let other = head(11);
+    let map = RelationshipLaneMapV1::from_heads(std::slice::from_ref(&present)).unwrap();
+    let proof = map.opening(key(&present)).unwrap();
+
+    assert_eq!(
+        verify_relationship_lane_opening(map.root(), key(&other), Some(value(&present)), &proof),
+        Ok(false)
+    );
+    assert_eq!(
+        verify_relationship_lane_opening(map.root(), key(&present), Some(value(&other)), &proof),
+        Ok(false)
+    );
+    assert_eq!(
+        verify_relationship_lane_opening(
+            SparseMerkleRootV1::from_bytes(flip_first_byte(map.root().as_bytes())),
+            key(&present),
+            Some(value(&present)),
+            &proof,
+        ),
+        Ok(false)
+    );
+}
+
+#[test]
+fn duplicate_key_and_invalid_key_or_head_selectors_fail_closed() {
+    let first = head(20);
+    let mut same_key = first.clone();
+    same_key.lane_seq = 2;
+    same_key.event_id = event_id(21);
+    assert!(matches!(
+        RelationshipLaneMapV1::from_heads(&[first, same_key]),
+        Err(RelationshipSmtError::DuplicateMapKey)
+    ));
+
+    let invalid_key = RelationshipLaneMapKeyBodyV1 {
+        version: WireVersionV1::new(),
+        account_id: account(1),
+        device_id: device(1),
+        device_generation: 0,
+        peer_account: account(2),
+    };
+    assert_eq!(
+        derive_relationship_lane_map_key(&invalid_key),
+        Err(RelationshipSmtError::InvalidDeviceGeneration)
+    );
+
+    let mut same_account = invalid_key;
+    same_account.device_generation = 1;
+    same_account.peer_account = same_account.account_id;
+    assert_eq!(
+        derive_relationship_lane_map_key(&same_account),
+        Err(RelationshipSmtError::OwnerEqualsPeer)
+    );
+
+    let mut invalid_head = head(22);
+    invalid_head.lane_seq = 0;
+    assert_eq!(
+        derive_relationship_lane_map_value(&invalid_head),
+        Err(RelationshipSmtError::InvalidLaneSequence)
+    );
+    invalid_head.lane_seq = 65;
+    assert!(matches!(
+        RelationshipLaneMapV1::from_heads(&[invalid_head]),
+        Err(RelationshipSmtError::InvalidLaneSequence)
+    ));
+}
+
+#[test]
+fn bitmap_uses_lsb_first_byte_and_bit_order_with_increasing_path() {
+    let left = head(30);
+    let right = head(31);
+    let left_key = key(&left);
+    let right_key = key(&right);
+    let map = RelationshipLaneMapV1::from_heads(&[left.clone(), right]).unwrap();
+    let proof = map.opening(left_key).unwrap();
+    let height = fork_height(left_key.as_bytes(), right_key.as_bytes());
+    let mut expected_bitmap = [0_u8; 32];
+    expected_bitmap[height / 8] = 1 << (height % 8);
+
+    assert_eq!(proof.leaf_bitmap.as_bytes(), &expected_bitmap);
+    assert_eq!(proof.siblings.len(), 1);
+    assert_eq!(
+        verify_relationship_lane_opening(map.root(), left_key, Some(value(&left)), &proof),
+        Ok(true)
+    );
+}
+
+#[test]
+fn malformed_bitmap_path_zero_and_reversed_siblings_are_rejected() {
+    let heads = (40..56).map(head).collect::<Vec<_>>();
+    let map = RelationshipLaneMapV1::from_heads(&heads).unwrap();
+    let (target, proof) = heads
+        .iter()
+        .find_map(|candidate| {
+            let proof = map.opening(key(candidate)).unwrap();
+            (proof.siblings.len() >= 2).then_some((candidate, proof))
+        })
+        .expect("multi-sibling opening");
+
+    let mut mismatch_bitmap = proof.leaf_bitmap.into_bytes();
+    let clear_height = (0..256)
+        .find(|height| mismatch_bitmap[height / 8] & (1 << (height % 8)) != 0)
+        .unwrap();
+    mismatch_bitmap[clear_height / 8] &= !(1 << (clear_height % 8));
+    let mismatch = SparseMerkleOpeningProofV1 {
+        version: WireVersionV1::new(),
+        leaf_bitmap: SparseMerkleBitmapV1::from_bytes(mismatch_bitmap),
+        siblings: proof.siblings.clone(),
+    };
+    assert_eq!(
+        verify_relationship_lane_opening(map.root(), key(target), Some(value(target)), &mismatch),
+        Err(RelationshipSmtError::BitmapPathLengthMismatch)
+    );
+
+    let mut zero_siblings = proof.siblings.as_slice().to_vec();
+    zero_siblings[0].node = SparseMerkleHashV1::from_bytes([0; 32]);
+    let explicit_zero = SparseMerkleOpeningProofV1 {
+        version: WireVersionV1::new(),
+        leaf_bitmap: proof.leaf_bitmap,
+        siblings: SparseMerkleSiblingsV1::new(zero_siblings).unwrap(),
+    };
+    assert_eq!(
+        verify_relationship_lane_opening(
+            map.root(),
+            key(target),
+            Some(value(target)),
+            &explicit_zero,
+        ),
+        Err(RelationshipSmtError::ZeroSibling)
+    );
+
+    let invalid_shape = SparseMerkleOpeningProofV1 {
+        version: WireVersionV1::new(),
+        leaf_bitmap: SparseMerkleBitmapV1::from_bytes([u8::MAX; 32]),
+        siblings: SparseMerkleSiblingsV1::new(
+            (0..256)
+                .map(|_| SparseMerkleSiblingV1 {
+                    version: WireVersionV1::new(),
+                    sibling_kind: SparseMerkleSiblingKindV1::VALUE,
+                    node: SparseMerkleHashV1::from_bytes([1; 32]),
+                    zero_bits: SparseMerkleHashV1::from_bytes([1; 32]),
+                    zero_count: 0,
+                })
+                .collect(),
+        )
+        .unwrap(),
+    };
+    assert_eq!(
+        invalid_shape.validate_shape(),
+        Err(RelationshipSmtError::InvalidSiblingShape)
+    );
+
+    let mut height_five = [0; 32];
+    height_five[0] = 1 << 5;
+    let invalid_merge = SparseMerkleOpeningProofV1 {
+        version: WireVersionV1::new(),
+        leaf_bitmap: SparseMerkleBitmapV1::from_bytes(height_five),
+        siblings: SparseMerkleSiblingsV1::new(vec![SparseMerkleSiblingV1 {
+            version: WireVersionV1::new(),
+            sibling_kind: SparseMerkleSiblingKindV1::MERGE_WITH_ZERO,
+            node: SparseMerkleHashV1::from_bytes([1; 32]),
+            zero_bits: SparseMerkleHashV1::from_bytes([0; 32]),
+            zero_count: 6,
+        }])
+        .unwrap(),
+    };
+    assert_eq!(
+        invalid_merge.validate_shape(),
+        Err(RelationshipSmtError::InvalidSiblingShape)
+    );
+
+    let mut reversed_siblings = proof.siblings.as_slice().to_vec();
+    reversed_siblings.reverse();
+    assert_ne!(reversed_siblings, proof.siblings.as_slice());
+    let reversed = SparseMerkleOpeningProofV1 {
+        version: WireVersionV1::new(),
+        leaf_bitmap: proof.leaf_bitmap,
+        siblings: SparseMerkleSiblingsV1::new(reversed_siblings).unwrap(),
+    };
+    assert_eq!(
+        verify_relationship_lane_opening(map.root(), key(target), Some(value(target)), &reversed),
+        Err(RelationshipSmtError::InvalidSiblingShape)
+    );
+}
+
+#[test]
+fn opening_is_canonical_and_within_wire_limit() {
+    let heads = (100..356).map(head).collect::<Vec<_>>();
+    let map = RelationshipLaneMapV1::from_heads(&heads).unwrap();
+    let proof = map.opening(key(&heads[127])).unwrap();
+    let encoded = encode_canonical_body(&proof).unwrap();
+
+    assert!(encoded.len() <= SPARSE_MERKLE_OPENING_BYTES);
+    assert_eq!(
+        decode_canonical_body::<SparseMerkleOpeningProofV1>(&encoded).unwrap(),
+        proof
+    );
+}
+
+#[test]
+fn lane_head_validates_exact_event() {
+    let owner = account(1);
+    let peer = account(2);
+    let author = device(500);
+    let selected = RelationshipContactRequestedV1 {
+        version: WireVersionV1::new(),
+        request_id: FriendRequestId::from_bytes([7; 16]),
+        peer_account: peer,
+    };
+    let event_body: RelationshipEventBodyV1 =
+        BoundedBytes::new(encode_canonical_body(&selected).unwrap()).unwrap();
+    let id_body = RelationshipEventIdBodyV1 {
+        version: WireVersionV1::new(),
+        account_id: owner,
+        peer_account: peer,
+        author_device_id: author,
+        author_device_generation: 3,
+        author_manifest_id: ManifestId::from_bytes([8; 32]),
+        lane_seq: 1,
+        previous_event_id: None,
+        causal_parents: BoundedVec::new(Vec::new()).unwrap(),
+        created_at_ms: 1_700_000_000_000,
+        event_kind: RelationshipEventKindV1::CONTACT_REQUESTED,
+        event_body,
+    };
+    let exact_event_id = derive_relationship_event_id(&id_body).unwrap();
+    let event = SignedRelationshipEventV1 {
+        version: WireVersionV1::new(),
+        unsigned: RelationshipEventUnsignedV1 {
+            version: WireVersionV1::new(),
+            event_id: exact_event_id,
+            id_body,
+        },
+        device_signature: Ed25519SignatureV1::from_bytes([9; 64]),
+    };
+    let exact_head = RelationshipLaneHeadV1 {
+        version: WireVersionV1::new(),
+        account_id: owner,
+        device_id: author,
+        device_generation: 3,
+        peer_account: peer,
+        lane_seq: 1,
+        event_id: exact_event_id,
+    };
+
+    assert_eq!(exact_head.validate_event(&event), Ok(()));
+    let mut wrong_head = exact_head;
+    wrong_head.event_id = event_id(999);
+    assert_eq!(
+        wrong_head.validate_event(&event),
+        Err(RelationshipSmtError::EventMismatch)
+    );
+}

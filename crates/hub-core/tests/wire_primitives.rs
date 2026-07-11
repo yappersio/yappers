@@ -7,8 +7,9 @@ use hub_core::{
         FriendDecisionKindV1, FriendSubmissionSecretV1, GovernanceActionKindV1,
         HpkeEncapsulationV1, KeyWrapSuiteV1, MailboxCommandCarrierKindV1, PacketKindV1,
         PacketNonceV1, PairingCarrierKindV1, PayloadClassV1, ReceiptStatusV1,
-        RelationshipEventKindV1, ScopeKindV1, SparseMerkleRootV1, WireVersionV1,
-        WrappedKeyCiphertextV1, X25519PublicKeyV1, derive_capability_id, derive_encryption_key_id,
+        RelationshipEventKindV1, ScopeKindV1, SparseMerkleRootV1, SparseMerkleSiblingKindV1,
+        WireVersionV1, WrappedKeyCiphertextV1, X25519PublicKeyV1, derive_capability_id,
+        derive_encryption_key_id,
     },
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -138,6 +139,10 @@ fn closed_u16_registries_accept_only_frozen_codes() {
         RelationshipEventKindV1::CONTACT_ACCEPTED => 2,
         RelationshipEventKindV1::REQUEST_WITHDRAWN => 3,
         RelationshipEventKindV1::CONTACT_REMOVED => 4,
+    ]);
+    assert_registry!(SparseMerkleSiblingKindV1, [
+        SparseMerkleSiblingKindV1::VALUE => 1,
+        SparseMerkleSiblingKindV1::MERGE_WITH_ZERO => 2,
     ]);
     assert_registry!(DeviceOperationKindV1, [
         DeviceOperationKindV1::DOMAIN_OPERATION => 1,

@@ -24,6 +24,7 @@ pub const PEAK_FRAME_HEAP_BYTES: usize = 3_145_728;
 pub const RELATIONSHIP_EVENT_BODY_BYTES: usize = 512;
 pub const SIGNED_RELATIONSHIP_EVENT_BYTES: usize = 2_048;
 pub const RELATIONSHIP_LANE_PROOF_BYTES: usize = 98_304;
+pub const SPARSE_MERKLE_OPENING_BYTES: usize = 20_480;
 
 pub const V2_HEADER_BYTES: usize = 16;
 pub const V2_ABSOLUTE_FRAME_BODY_BYTES: usize = 1_048_576;
@@ -49,6 +50,8 @@ pub const BATCH_OPERATIONS_CHANGES: usize = 512;
 pub const GENERIC_COLLECTION_ITEMS: usize = 512;
 pub const RELATIONSHIP_CAUSAL_PARENTS: usize = 32;
 pub const RELATIONSHIP_LANE_EVENTS: usize = 64;
+pub const RELATIONSHIP_LANE_MAP_HEADS: usize = 10_000;
+pub const SPARSE_MERKLE_SIBLINGS: usize = 256;
 pub const DISPLAY_NAME_BYTES: usize = 128;
 pub const ABOUT_STATUS_BYTES: usize = 4_096;
 pub const SMALL_AVATAR_BYTES: usize = 65_536;
