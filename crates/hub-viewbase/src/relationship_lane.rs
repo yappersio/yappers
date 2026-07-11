@@ -148,6 +148,7 @@ pub struct RejectedRelationshipEvent {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RelationshipLaneReduction {
     selector: RelationshipLaneSelector,
+    verified_events: Vec<SignedRelationshipEventV1>,
     accepted: Vec<SignedRelationshipEventV1>,
     accepted_head: Option<RelationshipEventId>,
     buffered: Vec<BufferedRelationshipEvent>,
@@ -169,8 +170,10 @@ impl RelationshipLaneReduction {
         selector_evidence_present: bool,
     ) -> Self {
         let accepted_head = accepted.last().map(|event| event.unsigned.event_id);
+        let verified_events = accepted.clone();
         Self {
             selector,
+            verified_events,
             accepted,
             accepted_head,
             buffered: Vec::new(),
@@ -188,6 +191,14 @@ impl RelationshipLaneReduction {
     #[must_use]
     pub fn selector(&self) -> RelationshipLaneSelector {
         self.selector
+    }
+
+    /// Deterministically selected copies that passed event, manifest, device,
+    /// and signature validation. They can still be forked, gapped, frozen, or
+    /// otherwise denied by the final lane reduction.
+    #[must_use]
+    pub fn verified_events(&self) -> &[SignedRelationshipEventV1] {
+        &self.verified_events
     }
 
     #[must_use]
@@ -355,6 +366,7 @@ pub fn reduce_relationship_lane(
         }
     }
     output.verified_event_count = valid.len();
+    output.verified_events = valid.values().cloned().collect();
     output.selector_evidence_present |= !valid.is_empty();
 
     if valid.len() == RELATIONSHIP_LANE_OVERFLOW_EVENTS {
@@ -491,6 +503,7 @@ fn empty_output(
     governance_heads.sort_unstable();
     RelationshipLaneReduction {
         selector,
+        verified_events: Vec::new(),
         accepted: Vec::new(),
         accepted_head: None,
         buffered: Vec::new(),

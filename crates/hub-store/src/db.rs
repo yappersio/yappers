@@ -48,6 +48,7 @@ impl Store {
                 source,
             })?;
         migration::initialize(&database)?;
+        crate::relationship::audit(&database)?;
         crate::documents::audit_documents(&database)?;
         crate::outbox::audit_packet_evidence(&database)?;
         crate::outbox::audit_delivery_history(&database)
@@ -115,6 +116,11 @@ impl Store {
     #[must_use]
     pub fn documents(&self) -> crate::DocumentRepository<'_> {
         crate::DocumentRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn relationships(&self) -> crate::RelationshipRepository<'_> {
+        crate::RelationshipRepository::new(self)
     }
 
     #[must_use]

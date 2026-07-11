@@ -1,0 +1,160 @@
+use hub_core::{
+    document_v2::RelationshipDocumentIdBodyV1,
+    ids::{AccountId, DocumentId},
+    wire::WireVersionV1,
+};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+
+use super::RelationshipStoreError;
+
+pub(super) const RESERVATION_QUOTA_BYTES: u64 = 512;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct RelationshipPeerReservationStateV1(u16);
+
+impl RelationshipPeerReservationStateV1 {
+    pub(super) const RESERVED: Self = Self(1);
+    pub(super) const MATERIALIZED: Self = Self(2);
+}
+
+impl Serialize for RelationshipPeerReservationStateV1 {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_u16(self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for RelationshipPeerReservationStateV1 {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        match u16::deserialize(deserializer)? {
+            1 => Ok(Self::RESERVED),
+            2 => Ok(Self::MATERIALIZED),
+            value => Err(de::Error::custom(format_args!(
+                "unknown relationship peer reservation state {value}"
+            ))),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct RelationshipPeerReservationV1 {
+    pub(super) version: WireVersionV1,
+    pub(super) local_account: AccountId,
+    pub(super) document_id: DocumentId,
+    pub(super) descriptor: RelationshipDocumentIdBodyV1,
+    pub(super) state: RelationshipPeerReservationStateV1,
+    pub(super) publication_gate_count: u32,
+    pub(super) hold: Option<RelationshipPeerHoldV1>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct RelationshipPeerHoldV1 {
+    version: WireVersionV1,
+    local_account: AccountId,
+    document_id: DocumentId,
+    peer_account: AccountId,
+    reason: RelationshipPeerHoldReasonV1,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RelationshipPeerHoldReasonV1(u16);
+
+impl Serialize for RelationshipPeerHoldReasonV1 {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_u16(self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for RelationshipPeerHoldReasonV1 {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        match u16::deserialize(deserializer)? {
+            value @ 1..=4 => Ok(Self(value)),
+            value => Err(de::Error::custom(format_args!(
+                "unknown relationship peer hold reason {value}"
+            ))),
+        }
+    }
+}
+
+impl RelationshipPeerReservationV1 {
+    pub(super) fn reserved(
+        local_account: AccountId,
+        document_id: DocumentId,
+        descriptor: RelationshipDocumentIdBodyV1,
+    ) -> Self {
+        Self {
+            version: WireVersionV1::new(),
+            local_account,
+            document_id,
+            descriptor,
+            state: RelationshipPeerReservationStateV1::RESERVED,
+            publication_gate_count: 0,
+            hold: None,
+        }
+    }
+
+    pub(super) fn validate(&self) -> Result<(), RelationshipStoreError> {
+        if self.descriptor.owner_account != self.local_account
+            || self.descriptor.validate_shape().is_err()
+            || hub_core::document_v2::derive_relationship_document_id(&self.descriptor).ok()
+                != Some(self.document_id)
+        {
+            return Err(RelationshipStoreError::Corrupt(
+                "relationship peer reservation descriptor is invalid",
+            ));
+        }
+        if self.state != RelationshipPeerReservationStateV1::RESERVED
+            || self.publication_gate_count != 0
+            || self.hold.is_some()
+        {
+            return Err(RelationshipStoreError::Corrupt(
+                "relationship peer reservation uses unavailable publication state",
+            ));
+        }
+        if let Some(hold) = &self.hold
+            && (hold.version != WireVersionV1::new()
+                || hold.local_account != self.local_account
+                || hold.document_id != self.document_id
+                || hold.peer_account != self.descriptor.peer_account)
+        {
+            return Err(RelationshipStoreError::Corrupt(
+                "relationship peer reservation hold is invalid",
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn encode(
+    reservation: &RelationshipPeerReservationV1,
+) -> Result<Vec<u8>, RelationshipStoreError> {
+    reservation.validate()?;
+    postcard::to_allocvec(reservation).map_err(|_| {
+        RelationshipStoreError::Corrupt("relationship peer reservation encoding failed")
+    })
+}
+
+pub(super) fn decode(
+    bytes: &[u8],
+) -> Result<RelationshipPeerReservationV1, RelationshipStoreError> {
+    let (reservation, remainder) = postcard::take_from_bytes(bytes)
+        .map_err(|_| RelationshipStoreError::Corrupt("relationship peer reservation is invalid"))?;
+    if !remainder.is_empty() || encode(&reservation)? != bytes {
+        return Err(RelationshipStoreError::Corrupt(
+            "relationship peer reservation is not canonical",
+        ));
+    }
+    reservation.validate()?;
+    Ok(reservation)
+}

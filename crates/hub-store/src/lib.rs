@@ -12,6 +12,7 @@ mod inbox;
 mod manifest;
 mod migration;
 mod outbox;
+mod relationship;
 mod schema;
 mod source_log;
 mod transport_binding;
@@ -52,6 +53,14 @@ pub use migration::CURRENT_SCHEMA_VERSION;
 pub use outbox::{
     OutboxAllocation, OutboxAttempt, OutboxDelivery, OutboxRepository, OutboxState, OutboxStatus,
     OutboxStoreError, SenderSelector,
+};
+pub use relationship::{
+    MAX_RELATIONSHIP_EVENT_BYTES_PER_ACCOUNT, MAX_RELATIONSHIP_EVENT_BYTES_PER_DIRECTORY,
+    MAX_RELATIONSHIP_EVENT_BYTES_PER_DOCUMENT, MAX_RELATIONSHIP_EVENTS_PER_ACCOUNT,
+    MAX_RELATIONSHIP_EVENTS_PER_DIRECTORY, MAX_RELATIONSHIP_EVENTS_PER_DOCUMENT,
+    MAX_RELATIONSHIP_LANE_SELECTORS_PER_DIRECTION, MAX_RELATIONSHIP_PEERS_PER_ACCOUNT,
+    MAX_RELATIONSHIP_PEERS_PER_DIRECTORY, RelationshipAppendOutcome, RelationshipLaneSnapshot,
+    RelationshipRepository, RelationshipStoreError, RelationshipUsageSnapshot,
 };
 pub use source_log::{
     LocalSourceRepository, MAX_SOURCE_BYTES_PER_ACCOUNT, MAX_SOURCE_OPERATIONS_PER_ACCOUNT,
