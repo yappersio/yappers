@@ -6,6 +6,7 @@
 mod authenticated_peer;
 pub mod endpoint;
 pub mod frame_io;
+pub mod protocols;
 pub mod resources;
 pub mod router;
 
@@ -25,6 +26,9 @@ pub use endpoint::{EndpointConfig, EndpointMode};
 pub use frame_io::{
     FrameIoError, OwnedFrame, OwnedFrameV2, read_frame, read_frame_v2, read_v1_frame, write_frame,
     write_v1_frame, write_v2_frame,
+};
+pub use protocols::{
+    FriendControlBodyV2, FriendRequestHandlerV2, FriendRequestServiceError, FriendRequestServiceV2,
 };
 pub use resources::{HubBiStream, HubConnectError, HubConnection, HubDialer, HubStreamError};
 pub use resources::{ProtocolLimits, ProtocolResourceError, ProtocolRuntime};
