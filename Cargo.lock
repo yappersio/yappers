@@ -1547,6 +1547,8 @@ dependencies = [
  "serde",
  "sparse-merkle-tree",
  "thiserror 2.0.18",
+ "url",
+ "zeroize",
 ]
 
 [[package]]

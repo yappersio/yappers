@@ -23,6 +23,7 @@ pub mod mailbox;
 pub mod manifest;
 pub mod message;
 pub mod packet;
+pub mod pairing;
 pub mod peer_governance;
 pub mod peer_governance_exchange;
 pub mod receipt;

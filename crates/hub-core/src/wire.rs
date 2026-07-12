@@ -198,6 +198,11 @@ secret_wire_bytes!(
     32
 );
 fixed_wire_bytes!(
+    /// Fresh public nonce contributed by one pairing-session initiator.
+    PairingNonce,
+    32
+);
+fixed_wire_bytes!(
     /// Per-stream correlation nonce for a signed device-catalog request.
     CatalogRequestNonce,
     32
@@ -655,6 +660,10 @@ closed_u16_registry!(
 closed_u16_registry!(
     /// Pairing outer-carrier registry.
     PairingCarrierKind { OPAQUE_PAYLOAD = 1 }
+);
+closed_u16_registry!(
+    /// Pairing authentication-mode registry.
+    PairingMode { QR = 1 }
 );
 closed_u16_registry!(
     /// Mailbox-command outer-carrier registry.

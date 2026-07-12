@@ -7,10 +7,10 @@ use hub_core::{
         FriendSubmissionSecret, GovernanceActionKind, HpkeEncapsulation, KeyWrapSuite,
         MailboxBlockAction, MailboxCommandCarrierKind, MailboxItemKind, MailboxOperation,
         MailboxOutcome, MailboxPayloadHash, MailboxRecordRole, PacketKind, PacketNonce,
-        PairingCarrierKind, PayloadClass, PeerGovernanceKind, PrivateRelationshipPolicyCode,
-        ReceiptStatus, RelationshipEventKind, ScopeKind, SparseMerkleRoot, SparseMerkleSiblingKind,
-        WireVersion, WrappedKeyCiphertext, X25519PublicKey, derive_capability_id,
-        derive_encryption_key_id,
+        PairingCarrierKind, PairingMode, PairingNonce, PayloadClass, PeerGovernanceKind,
+        PrivateRelationshipPolicyCode, ReceiptStatus, RelationshipEventKind, ScopeKind,
+        SparseMerkleRoot, SparseMerkleSiblingKind, WireVersion, WrappedKeyCiphertext,
+        X25519PublicKey, derive_capability_id, derive_encryption_key_id,
     },
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -36,6 +36,7 @@ fn fixed_byte_newtypes_have_exact_postcard_shape() {
     assert_fixed_shape(FriendSubmissionSecret::from_bytes([7; 16]), &[7; 16]);
     assert_fixed_shape(SparseMerkleRoot::from_bytes([8; 32]), &[8; 32]);
     assert_fixed_shape(MailboxPayloadHash::from_bytes([9; 32]), &[9; 32]);
+    assert_fixed_shape(PairingNonce::from_bytes([10; 32]), &[10; 32]);
 }
 
 #[test]
@@ -209,6 +210,7 @@ fn closed_u16_registries_accept_only_frozen_codes() {
         DeviceSyncErrorCode::INTERNAL => 6,
     ]);
     assert_registry!(PairingCarrierKind, [PairingCarrierKind::OPAQUE_PAYLOAD => 1]);
+    assert_registry!(PairingMode, [PairingMode::QR => 1]);
     assert_registry!(MailboxCommandCarrierKind, [MailboxCommandCarrierKind::OPAQUE_PAYLOAD => 1]);
     assert_registry!(MailboxRecordRole, [
         MailboxRecordRole::REQUEST => 1,

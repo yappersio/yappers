@@ -1,0 +1,243 @@
+use std::{collections::BTreeMap, fmt::Write as _};
+
+use hub_core::{
+    bounded::BoundedString,
+    codec::{decode_canonical_body, encode_canonical_body},
+    ids::{DeviceId, IrohEndpointId, PairingSessionId},
+    limits::{
+        DIRECT_ADDRESS_STRING_BYTES, PAIRING_DIRECT_ADDRESSES, PAIRING_QR_PAYLOAD_BYTES,
+        PAIRING_QR_VISIBLE_CHARS, PAIRING_QR_ZBASE32_CHARS, PAIRING_RELAY_URLS,
+        PAIRING_SESSION_CONTROL_TTL_MS, PAIRING_SESSION_OFFER_BYTES, RELAY_URL_BYTES,
+    },
+    pairing::{
+        PAIRING_SESSION_SECRET_BYTES, PairingDirectAddresses, PairingQrPayload, PairingRelayUrls,
+        PairingSessionOffer, PairingSessionSecret, PairingShapeError,
+    },
+    wire::{Ed25519PublicKey, PairingMode, PairingNonce, WireVersion, X25519PublicKey},
+};
+use zeroize::ZeroizeOnDrop;
+
+const GOLDEN: &str = include_str!("../../../testdata/wire-protocol/pairing-vectors.txt");
+
+#[test]
+fn pairing_offer_and_qr_payload_round_trip_with_redacted_debug() {
+    let offer = offer();
+    let offer_bytes = encode_canonical_body(&offer).unwrap();
+    assert_eq!(
+        decode_canonical_body::<PairingSessionOffer>(&offer_bytes).unwrap(),
+        offer
+    );
+    assert!(offer_bytes.len() <= PAIRING_SESSION_OFFER_BYTES);
+    let offer_debug = format!("{offer:?}");
+    assert!(!offer_debug.contains("127.0.0.1"));
+    assert!(!offer_debug.contains("relay.example"));
+
+    let qr = qr_payload();
+    let qr_bytes = encode_canonical_body(&qr).unwrap();
+    let decoded = decode_canonical_body::<PairingQrPayload>(&qr_bytes).unwrap();
+    assert_eq!(decoded, qr);
+    assert!(qr_bytes.len() <= PAIRING_QR_PAYLOAD_BYTES);
+    let qr_debug = format!("{qr:?}");
+    assert!(qr_debug.contains("[REDACTED]"));
+    assert!(!qr_debug.contains("171"));
+}
+
+#[test]
+fn pairing_shapes_fail_closed() {
+    let mut value = offer();
+    value.session_id = PairingSessionId::from_bytes([0; 16]);
+    assert_eq!(
+        value.validate_shape(),
+        Err(PairingShapeError::ZeroSessionId)
+    );
+
+    let mut value = offer();
+    value.expires_at_ms = 0;
+    assert_eq!(value.validate_shape(), Err(PairingShapeError::ZeroExpiry));
+
+    let mut value = offer();
+    value.proposed_device_generation = 0;
+    assert_eq!(
+        value.validate_shape(),
+        Err(PairingShapeError::ZeroDeviceGeneration)
+    );
+
+    let mut value = offer();
+    value.direct_addresses = PairingDirectAddresses::new(Vec::new()).unwrap();
+    value.relay_urls = PairingRelayUrls::new(Vec::new()).unwrap();
+    assert_eq!(value.validate_shape(), Err(PairingShapeError::MissingRoute));
+
+    let mut value = offer();
+    value.direct_addresses = PairingDirectAddresses::new(vec![direct("")]).unwrap();
+    assert_eq!(
+        value.validate_shape(),
+        Err(PairingShapeError::InvalidDirectAddresses)
+    );
+
+    let mut value = offer();
+    value.direct_addresses = PairingDirectAddresses::new(vec![direct("127.0.0.1:04040")]).unwrap();
+    assert_eq!(
+        value.validate_shape(),
+        Err(PairingShapeError::InvalidDirectAddresses)
+    );
+
+    let mut value = offer();
+    value.relay_urls = PairingRelayUrls::new(vec![relay("https://relay.example")]).unwrap();
+    assert_eq!(
+        value.validate_shape(),
+        Err(PairingShapeError::InvalidRelayUrls)
+    );
+
+    let zero_secret = PairingQrPayload {
+        version: WireVersion::new(),
+        offer: offer(),
+        session_secret: PairingSessionSecret::from_bytes([0; 32]),
+    };
+    assert_eq!(
+        zero_secret.validate_shape(),
+        Err(PairingShapeError::ZeroSessionSecret)
+    );
+}
+
+#[test]
+fn pairing_limits_and_secret_ownership_are_explicit() {
+    assert_eq!(PAIRING_SESSION_CONTROL_TTL_MS, 300_000);
+    assert_eq!(PAIRING_DIRECT_ADDRESSES, 1);
+    assert_eq!(PAIRING_RELAY_URLS, 1);
+    assert_eq!(PAIRING_SESSION_SECRET_BYTES, 32);
+    assert_eq!(PAIRING_SESSION_OFFER_BYTES, 992);
+    assert_eq!(PAIRING_QR_PAYLOAD_BYTES, 1_024);
+    assert_eq!(PAIRING_QR_ZBASE32_CHARS, 1_639);
+    assert_eq!(PAIRING_QR_VISIBLE_CHARS, 1_647);
+    assert!(
+        PairingDirectAddresses::new(vec![direct("127.0.0.1:1"), direct("127.0.0.1:2")]).is_err()
+    );
+
+    fn requires_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+    requires_zeroize_on_drop::<PairingSessionSecret>();
+    assert_eq!(
+        format!("{:?}", PairingSessionSecret::from_bytes([0xab; 32])),
+        "PairingSessionSecret([REDACTED])"
+    );
+}
+
+#[test]
+fn maximum_canonical_route_shape_fits_qr_text_budget() {
+    let mut value = offer();
+    value.direct_addresses = PairingDirectAddresses::new(vec![direct(
+        "[ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff]:65535",
+    )])
+    .unwrap();
+    let host = format!(
+        "{}.{}.{}.{}",
+        "a".repeat(63),
+        "b".repeat(63),
+        "c".repeat(63),
+        "d".repeat(61)
+    );
+    value.relay_urls = PairingRelayUrls::new(vec![relay(&format!("https://{host}/"))]).unwrap();
+    value.validate_shape().unwrap();
+
+    let qr = PairingQrPayload {
+        version: WireVersion::new(),
+        offer: value,
+        session_secret: PairingSessionSecret::from_bytes([0xab; 32]),
+    };
+    let encoded = encode_canonical_body(&qr).unwrap();
+    let zbase32_chars = encoded.len().saturating_mul(8).div_ceil(5);
+    assert!(encoded.len() <= PAIRING_QR_PAYLOAD_BYTES);
+    assert!(zbase32_chars <= PAIRING_QR_ZBASE32_CHARS);
+    assert!("hubpair:".len() + zbase32_chars <= PAIRING_QR_VISIBLE_CHARS);
+}
+
+#[test]
+fn checked_in_pairing_vectors_are_exact() {
+    let expected = parse_vectors(GOLDEN);
+    let actual = vectors();
+    assert_eq!(expected.len(), actual.len());
+    for (name, bytes) in actual {
+        assert_eq!(
+            expected.get(name).unwrap(),
+            &bytes,
+            "vector changed: {name}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "manual pairing fixture regeneration"]
+fn print_pairing_vectors() {
+    let mut output = String::from("# Hub pairing session and QR payload vectors.\n");
+    for (name, bytes) in vectors() {
+        write!(output, "{name}=").unwrap();
+        for byte in bytes {
+            write!(output, "{byte:02x}").unwrap();
+        }
+        output.push('\n');
+    }
+    if let Some(path) = std::env::var_os("HUB_GOLDEN_OUTPUT") {
+        std::fs::write(path, output).unwrap();
+    } else {
+        print!("{output}");
+    }
+}
+
+fn vectors() -> Vec<(&'static str, Vec<u8>)> {
+    vec![
+        ("session-offer", encode_canonical_body(&offer()).unwrap()),
+        ("qr-payload", encode_canonical_body(&qr_payload()).unwrap()),
+        (
+            "session-ttl-ms",
+            PAIRING_SESSION_CONTROL_TTL_MS.to_be_bytes().to_vec(),
+        ),
+    ]
+}
+
+fn offer() -> PairingSessionOffer {
+    PairingSessionOffer {
+        version: WireVersion::new(),
+        mode: PairingMode::QR,
+        session_id: PairingSessionId::from_bytes([1; 16]),
+        expires_at_ms: 300_001,
+        initiator_endpoint_id: IrohEndpointId::from_bytes([2; 32]),
+        initiator_device_id: DeviceId::from_bytes([3; 32]),
+        proposed_device_generation: 1,
+        signing_public_key: Ed25519PublicKey::from_bytes([4; 32]),
+        encryption_public_key: X25519PublicKey::from_bytes([5; 32]),
+        direct_addresses: PairingDirectAddresses::new(vec![direct("127.0.0.1:4040")]).unwrap(),
+        relay_urls: PairingRelayUrls::new(vec![relay("https://relay.example/")]).unwrap(),
+        initiator_nonce: PairingNonce::from_bytes([6; 32]),
+    }
+}
+
+fn qr_payload() -> PairingQrPayload {
+    PairingQrPayload {
+        version: WireVersion::new(),
+        offer: offer(),
+        session_secret: PairingSessionSecret::from_bytes([0xab; 32]),
+    }
+}
+
+fn direct(value: &str) -> BoundedString<DIRECT_ADDRESS_STRING_BYTES> {
+    BoundedString::new(value.to_owned()).unwrap()
+}
+
+fn relay(value: &str) -> BoundedString<RELAY_URL_BYTES> {
+    BoundedString::new(value.to_owned()).unwrap()
+}
+
+fn parse_vectors(input: &str) -> BTreeMap<&str, Vec<u8>> {
+    input
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(|line| {
+            let (name, hex) = line.split_once('=').unwrap();
+            assert_eq!(hex.len() % 2, 0);
+            let bytes = (0..hex.len())
+                .step_by(2)
+                .map(|index| u8::from_str_radix(&hex[index..index + 2], 16).unwrap())
+                .collect();
+            (name, bytes)
+        })
+        .collect()
+}

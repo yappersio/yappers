@@ -82,10 +82,16 @@ pub const CONTENT_TYPE_ASCII_BYTES: usize = 127;
 pub const DIRECT_ADDRESS_STRING_BYTES: usize = 256;
 pub const RELAY_URL_BYTES: usize = 512;
 pub const ERROR_DETAIL_BYTES: usize = 1_024;
+pub const PAIRING_DIRECT_ADDRESSES: usize = 1;
+pub const PAIRING_RELAY_URLS: usize = 1;
+pub const PAIRING_SESSION_OFFER_BYTES: usize = 992;
+pub const PAIRING_QR_PAYLOAD_BYTES: usize = 1_024;
+pub const PAIRING_QR_ZBASE32_CHARS: usize = 1_639;
+pub const PAIRING_QR_VISIBLE_CHARS: usize = 1_647;
 
 pub const ALLOWED_CLOCK_SKEW_MS: u64 = 300_000;
 pub const DEFAULT_MAILBOX_COPY_TTL_MS: u64 = 604_800_000;
-pub const PAIRING_SESSION_CONTROL_TTL_MS: u64 = 600_000;
+pub const PAIRING_SESSION_CONTROL_TTL_MS: u64 = 300_000;
 pub const RETRY_INITIAL_DELAY_MS: u64 = 1_000;
 pub const RETRY_MAXIMUM_DELAY_MS: u64 = 300_000;
 pub const RETRY_MULTIPLIER: u32 = 2;
