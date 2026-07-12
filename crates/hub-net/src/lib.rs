@@ -18,6 +18,7 @@ use hub_core::{
 
 pub type IrohEndpoint = iroh::Endpoint;
 pub type IrohEndpointAddr = iroh::EndpointAddr;
+pub type IrohEndpointId = iroh::EndpointId;
 pub type IrohSecretKey = iroh::SecretKey;
 pub type ProtocolAcceptError = iroh::protocol::AcceptError;
 
@@ -36,7 +37,10 @@ pub use protocols::{
     PeerGovernanceClientV2, PeerGovernanceHandlerV2, PeerGovernanceServiceError,
     PeerGovernanceServiceV2,
 };
-pub use resources::{HubBiStream, HubConnectError, HubConnection, HubDialer, HubStreamError};
+pub use resources::{
+    HubBiStream, HubConnectError, HubConnection, HubConnectionEvent, HubConnectionEvents,
+    HubDialer, HubStreamError, wait_for_endpoint_addr_change,
+};
 pub use resources::{ProtocolLimits, ProtocolResourceError, ProtocolRuntime};
 pub use router::{HubProtocol, HubProtocolHandler, HubRouterBuildError, HubRouterBuilder};
 

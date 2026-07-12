@@ -7,8 +7,8 @@ use hub_core::{
 use iroh::protocol::AcceptError;
 
 use crate::{
-    AuthenticatedTransportPeer, FrameIoError, HubConnectError, HubConnection, HubDialer,
-    HubProtocol, HubProtocolHandler, HubStreamError, IrohEndpoint, IrohEndpointAddr,
+    AuthenticatedTransportPeer, FrameIoError, HubConnectError, HubConnection, HubConnectionEvents,
+    HubDialer, HubProtocol, HubProtocolHandler, HubStreamError, IrohEndpoint, IrohEndpointAddr,
     ProtocolLimits, read_frame_v2, write_v2_frame,
 };
 
@@ -24,6 +24,14 @@ impl FriendPacketClientV2 {
     pub fn new() -> Self {
         Self {
             dialer: HubDialer::new(HubProtocol::FriendPacketV2),
+        }
+    }
+
+    #[must_use]
+    pub fn with_connection_events(connection_events: HubConnectionEvents) -> Self {
+        Self {
+            dialer: HubDialer::new(HubProtocol::FriendPacketV2)
+                .with_connection_events(connection_events),
         }
     }
 

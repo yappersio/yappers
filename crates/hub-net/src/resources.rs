@@ -1,11 +1,82 @@
-use std::{sync::Arc, time::Duration};
+use std::{future::Future, sync::Arc, time::Duration};
 
-use iroh::{Endpoint, EndpointAddr};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use iroh::{Endpoint, EndpointAddr, EndpointId, Watcher};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast};
 use tokio::time::timeout;
 
 use crate::HubProtocol;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
+
+const CONNECTION_EVENT_CAPACITY: usize = 64;
+
+/// One successful outbound Hub protocol connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HubConnectionEvent {
+    ConnectionEstablished {
+        remote_id: EndpointId,
+        protocol: HubProtocol,
+    },
+}
+
+/// Bounded process-local notifications for successful outbound connections.
+#[derive(Clone, Debug)]
+pub struct HubConnectionEvents {
+    sender: broadcast::Sender<HubConnectionEvent>,
+}
+
+impl HubConnectionEvents {
+    #[must_use]
+    pub fn new() -> Self {
+        let (sender, _) = broadcast::channel(CONNECTION_EVENT_CAPACITY);
+        Self { sender }
+    }
+
+    #[must_use]
+    pub fn subscribe(&self) -> broadcast::Receiver<HubConnectionEvent> {
+        self.sender.subscribe()
+    }
+
+    pub(crate) fn emit(&self, event: HubConnectionEvent) {
+        let _ = self.sender.send(event);
+    }
+}
+
+impl Default for HubConnectionEvents {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Returns the current address if it differs, otherwise waits for a change.
+///
+/// The returned future does not borrow or retain the endpoint. It resolves to
+/// `None` if the endpoint closes or is dropped before its address changes.
+pub fn wait_for_endpoint_addr_change(
+    endpoint: &Endpoint,
+    observed: EndpointAddr,
+) -> impl Future<Output = Option<EndpointAddr>> + Send + use<> {
+    let mut watcher = endpoint.watch_addr();
+    let closed = endpoint.closed();
+
+    async move {
+        let current = watcher.get();
+        if current != observed {
+            return Some(current);
+        }
+
+        closed
+            .run_until(async move {
+                loop {
+                    let current = watcher.updated().await.ok()?;
+                    if current != observed {
+                        return Some(current);
+                    }
+                }
+            })
+            .await
+            .flatten()
+    }
+}
 
 /// Process-local limits for one registered protocol handler.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,6 +180,7 @@ pub enum ProtocolResourceError {
 pub struct HubDialer {
     protocol: HubProtocol,
     runtime: ProtocolRuntime,
+    connection_events: Option<HubConnectionEvents>,
 }
 
 impl HubDialer {
@@ -117,7 +189,14 @@ impl HubDialer {
         Self {
             protocol,
             runtime: ProtocolRuntime::new(ProtocolLimits::for_protocol(protocol)),
+            connection_events: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_connection_events(mut self, connection_events: HubConnectionEvents) -> Self {
+        self.connection_events = Some(connection_events);
+        self
     }
 
     #[must_use]
@@ -141,6 +220,12 @@ impl HubDialer {
             self.runtime.limits().max_streams as u32,
         ));
         connection.set_max_concurrent_uni_streams(iroh::endpoint::VarInt::from_u32(0));
+        if let Some(events) = &self.connection_events {
+            events.emit(HubConnectionEvent::ConnectionEstablished {
+                remote_id: connection.remote_id(),
+                protocol: self.protocol,
+            });
+        }
         Ok(HubConnection::new(connection, self.runtime.clone(), permit))
     }
 }

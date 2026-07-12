@@ -17,7 +17,9 @@ use iroh::{
 };
 use tokio::time::timeout;
 
-use crate::{HubConnection, ProtocolResourceError, ProtocolRuntime};
+use crate::{
+    HubConnection, HubConnectionEvent, HubConnectionEvents, ProtocolResourceError, ProtocolRuntime,
+};
 
 const HANDSHAKE_ADMISSION_WINDOW: Duration = Duration::from_secs(1);
 const VALIDATED_HANDSHAKES_PER_WINDOW: usize = 16;
@@ -76,6 +78,7 @@ impl HubProtocol {
 pub struct HubRouterBuilder {
     inner: RouterBuilder,
     protocols: HashSet<HubProtocol>,
+    connection_events: Option<HubConnectionEvents>,
 }
 
 impl HubRouterBuilder {
@@ -99,7 +102,14 @@ impl HubRouterBuilder {
                 }
             })),
             protocols: HashSet::new(),
+            connection_events: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_connection_events(mut self, connection_events: HubConnectionEvents) -> Self {
+        self.connection_events = Some(connection_events);
+        self
     }
 
     fn accept(
@@ -119,7 +129,11 @@ impl HubRouterBuilder {
         protocol: HubProtocol,
         handler: impl HubProtocolHandler,
     ) -> Result<Self, HubRouterBuildError> {
-        self.accept(protocol, BoundedProtocolHandler::new(protocol, handler))
+        let connection_events = self.connection_events.clone();
+        self.accept(
+            protocol,
+            BoundedProtocolHandler::new(protocol, handler, connection_events),
+        )
     }
 
     pub fn spawn(self) -> Result<Router, HubRouterBuildError> {
@@ -134,13 +148,21 @@ impl HubRouterBuilder {
 struct BoundedProtocolHandler<H> {
     inner: H,
     runtime: ProtocolRuntime,
+    protocol: HubProtocol,
+    connection_events: Option<HubConnectionEvents>,
 }
 
 impl<H> BoundedProtocolHandler<H> {
-    fn new(protocol: HubProtocol, inner: H) -> Self {
+    fn new(
+        protocol: HubProtocol,
+        inner: H,
+        connection_events: Option<HubConnectionEvents>,
+    ) -> Self {
         Self {
             inner,
             runtime: ProtocolRuntime::new(crate::ProtocolLimits::for_protocol(protocol)),
+            protocol,
+            connection_events,
         }
     }
 }
@@ -168,6 +190,12 @@ impl<H: HubProtocolHandler> ProtocolHandler for BoundedProtocolHandler<H> {
             self.runtime.limits().max_streams as u32,
         ));
         connection.set_max_concurrent_uni_streams(iroh::endpoint::VarInt::from_u32(0));
+        if let Some(events) = &self.connection_events {
+            events.emit(HubConnectionEvent::ConnectionEstablished {
+                remote_id: connection.remote_id(),
+                protocol: self.protocol,
+            });
+        }
         timeout(
             self.runtime.limits().connection_timeout,
             self.inner
