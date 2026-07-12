@@ -93,6 +93,108 @@ enum RelationshipStagingDisposition {
 }
 
 impl RelationshipRepository<'_> {
+    pub fn terminate_published_with_hold(
+        &self,
+        expected: &RelationshipPublicationV1,
+        reason: hub_core::relationship_store::RelationshipPeerHoldReasonV1,
+    ) -> Result<bool, RelationshipStoreError> {
+        if expected.state != RelationshipPublicationStateV1::PUBLISHED {
+            return Err(RelationshipStoreError::InvalidDocumentPublication);
+        }
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        super::repository::durable_write(&mut write)?;
+        let key = keys::publication_key(expected.local_account, expected.packet_id);
+        let current = write
+            .open_table(schema::RELATIONSHIP_PUBLICATION)
+            .map_err(StoreError::from)?
+            .get(key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| decode_canonical_body::<RelationshipPublicationV1>(value.value()))
+            .transpose()
+            .map_err(|_| RelationshipStoreError::Corrupt("relationship publication is invalid"))?;
+        let Some(current) = current else {
+            return Ok(false);
+        };
+        if current != *expected
+            || write
+                .open_table(schema::RELATIONSHIP_STAGING)
+                .map_err(StoreError::from)?
+                .get(key.as_slice())
+                .map_err(StoreError::from)?
+                .is_some()
+        {
+            return Err(RelationshipStoreError::PublicationCasConflict);
+        }
+        let frontier = quarantine::validate_frontier_in_write(&write, expected.local_account)?;
+        let reservation_key = keys::reservation_key(expected.local_account, expected.document_id);
+        let mut reservation = write
+            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
+            .map_err(StoreError::from)?
+            .get(reservation_key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| reservation::decode(value.value()))
+            .transpose()?
+            .ok_or(RelationshipStoreError::MissingPeerReservation)?;
+        if !reservation.is_materialized() || reservation.publication_gate_count == 0 {
+            return Err(RelationshipStoreError::PublicationCasConflict);
+        }
+        reservation.install_hold(reason)?;
+        reservation.decrement_publication_gate()?;
+        write
+            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
+            .map_err(StoreError::from)?
+            .insert(
+                reservation_key.as_slice(),
+                reservation::encode(&reservation)?.as_slice(),
+            )
+            .map_err(StoreError::from)?;
+        quarantine::advance_frontier(&write, frontier)?;
+
+        let marker_bytes = u64::try_from(
+            encode_canonical_body(expected)
+                .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?
+                .len(),
+        )
+        .map_err(|_| RelationshipStoreError::PublicationQuotaExceeded)?;
+        let mut account_usage = read_account_usage(&write, expected.local_account)?;
+        let mut directory_usage = read_directory_usage(&write)?;
+        account_usage.active_publication_count = account_usage
+            .active_publication_count
+            .checked_sub(1)
+            .ok_or(RelationshipStoreError::PublicationQuotaExceeded)?;
+        directory_usage.active_publication_count = directory_usage
+            .active_publication_count
+            .checked_sub(1)
+            .ok_or(RelationshipStoreError::PublicationQuotaExceeded)?;
+        account_usage.active_publication_bytes = account_usage
+            .active_publication_bytes
+            .checked_sub(marker_bytes)
+            .ok_or(RelationshipStoreError::PublicationQuotaExceeded)?;
+        directory_usage.active_publication_bytes = directory_usage
+            .active_publication_bytes
+            .checked_sub(marker_bytes)
+            .ok_or(RelationshipStoreError::PublicationQuotaExceeded)?;
+        {
+            let mut publications = write
+                .open_table(schema::RELATIONSHIP_PUBLICATION)
+                .map_err(StoreError::from)?;
+            if publications
+                .remove(key.as_slice())
+                .map_err(StoreError::from)?
+                .is_none()
+            {
+                return Err(RelationshipStoreError::PublicationCasConflict);
+            }
+        }
+        persist_usage(&write, &account_usage, &directory_usage)?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(true)
+    }
+
     pub fn load_staged_publication(
         &self,
         local_account: AccountId,

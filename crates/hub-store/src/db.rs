@@ -49,6 +49,7 @@ impl Store {
             })?;
         migration::initialize(&database)?;
         crate::relationship::audit(&database)?;
+        crate::account_view_v2::audit(&database)?;
         crate::peer_governance::audit(&database)?;
         crate::documents::audit_documents(&database)?;
         crate::outbox::audit_packet_evidence(&database)?;

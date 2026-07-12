@@ -45,13 +45,13 @@ impl<'de> Deserialize<'de> for RelationshipPeerReservationStateV1 {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct RelationshipPeerReservationV1 {
+pub(crate) struct RelationshipPeerReservationV1 {
     pub(super) version: WireVersionV1,
     pub(super) local_account: AccountId,
-    pub(super) document_id: DocumentId,
+    pub(crate) document_id: DocumentId,
     pub(super) descriptor: RelationshipDocumentIdBodyV1,
     pub(super) state: RelationshipPeerReservationStateV1,
-    pub(super) publication_gate_count: u32,
+    pub(crate) publication_gate_count: u32,
     pub(super) hold: Option<RelationshipPeerHoldV1>,
 }
 
@@ -72,6 +72,57 @@ pub(crate) fn account_snapshot_in_read(
     let table = read
         .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
         .map_err(StoreError::from)?;
+    let start = keys::reservation_key(local_account, DocumentId::from_bytes([0; 32]));
+    let end = keys::reservation_key(local_account, DocumentId::from_bytes([0xff; 32]));
+    let mut snapshots = Vec::new();
+    for entry in table
+        .range(start.as_slice()..=end.as_slice())
+        .map_err(StoreError::from)?
+    {
+        let (key, value) = entry.map_err(StoreError::from)?;
+        let (key_account, key_document) = keys::decode_reservation_key(key.value())?;
+        let reservation = decode(value.value())?;
+        if key_account != local_account
+            || reservation.local_account != key_account
+            || reservation.document_id != key_document
+        {
+            return Err(RelationshipStoreError::Corrupt(
+                "relationship reservation snapshot key mismatches value",
+            ));
+        }
+        let materialized = reservation.is_materialized();
+        snapshots.push(RelationshipReservationReadSnapshot {
+            local_account,
+            document_id: reservation.document_id,
+            descriptor: reservation.descriptor,
+            materialized,
+            publication_gate_count: reservation.publication_gate_count,
+            hold: reservation.hold,
+        });
+        if snapshots.len() > hub_core::limits::ACCOUNT_PEER_GOVERNANCE_FRONTIERS_V2 {
+            return Err(RelationshipStoreError::PeerQuotaExceeded);
+        }
+    }
+    Ok(snapshots)
+}
+
+pub(crate) fn account_snapshot_in_write(
+    write: &redb::WriteTransaction,
+    local_account: AccountId,
+) -> Result<Vec<RelationshipReservationReadSnapshot>, RelationshipStoreError> {
+    let table = write
+        .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
+        .map_err(StoreError::from)?;
+    account_snapshot_from_table(&table, local_account)
+}
+
+fn account_snapshot_from_table<T>(
+    table: &T,
+    local_account: AccountId,
+) -> Result<Vec<RelationshipReservationReadSnapshot>, RelationshipStoreError>
+where
+    T: redb::ReadableTable<&'static [u8], &'static [u8]>,
+{
     let start = keys::reservation_key(local_account, DocumentId::from_bytes([0; 32]));
     let end = keys::reservation_key(local_account, DocumentId::from_bytes([0xff; 32]));
     let mut snapshots = Vec::new();
@@ -154,7 +205,15 @@ impl RelationshipPeerReservationV1 {
         self.validate()
     }
 
-    pub(super) fn is_materialized(&self) -> bool {
+    pub(crate) fn decrement_publication_gate(&mut self) -> Result<(), RelationshipStoreError> {
+        self.publication_gate_count = self
+            .publication_gate_count
+            .checked_sub(1)
+            .ok_or(RelationshipStoreError::PublicationCasConflict)?;
+        self.validate()
+    }
+
+    pub(crate) fn is_materialized(&self) -> bool {
         self.state == RelationshipPeerReservationStateV1::MATERIALIZED
     }
 
@@ -187,6 +246,15 @@ impl RelationshipPeerReservationV1 {
     pub(super) fn install_relationship_capacity_hold(
         &mut self,
     ) -> Result<bool, RelationshipStoreError> {
+        self.install_hold(
+            hub_core::relationship_store::RelationshipPeerHoldReasonV1::RELATIONSHIP_CAPACITY,
+        )
+    }
+
+    pub(crate) fn install_hold(
+        &mut self,
+        reason: hub_core::relationship_store::RelationshipPeerHoldReasonV1,
+    ) -> Result<bool, RelationshipStoreError> {
         if self.hold.is_some() {
             return Ok(false);
         }
@@ -195,7 +263,7 @@ impl RelationshipPeerReservationV1 {
                 self.local_account,
                 self.document_id,
                 self.descriptor.peer_account,
-                hub_core::relationship_store::RelationshipPeerHoldReasonV1::RELATIONSHIP_CAPACITY,
+                reason,
             )
             .map_err(|_| {
                 RelationshipStoreError::Corrupt("relationship capacity hold is invalid")
@@ -206,7 +274,7 @@ impl RelationshipPeerReservationV1 {
     }
 }
 
-pub(super) fn encode(
+pub(crate) fn encode(
     reservation: &RelationshipPeerReservationV1,
 ) -> Result<Vec<u8>, RelationshipStoreError> {
     reservation.validate()?;
@@ -215,7 +283,7 @@ pub(super) fn encode(
     })
 }
 
-pub(super) fn decode(
+pub(crate) fn decode(
     bytes: &[u8],
 ) -> Result<RelationshipPeerReservationV1, RelationshipStoreError> {
     let (reservation, remainder) = postcard::take_from_bytes(bytes)

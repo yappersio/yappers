@@ -357,7 +357,37 @@ pub(crate) fn snapshot_in_read(
     let referenced = read
         .open_table(schema::GOVERNANCE_REFERENCED)
         .map_err(StoreError::from)?;
-    let frontier = read_validated_frontier(account_id, &frontiers, &operations, &referenced)?;
+    snapshot_from_tables(account_id, &operations, &frontiers, &referenced)
+}
+
+pub(crate) fn snapshot_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+) -> Result<GovernanceReadSnapshot, GovernanceStoreError> {
+    let operations = write
+        .open_table(schema::GOVERNANCE)
+        .map_err(StoreError::from)?;
+    let frontiers = write
+        .open_table(schema::GOVERNANCE_FRONTIER)
+        .map_err(StoreError::from)?;
+    let referenced = write
+        .open_table(schema::GOVERNANCE_REFERENCED)
+        .map_err(StoreError::from)?;
+    snapshot_from_tables(account_id, &operations, &frontiers, &referenced)
+}
+
+fn snapshot_from_tables<O, F, R>(
+    account_id: AccountId,
+    operations: &O,
+    frontiers: &F,
+    referenced: &R,
+) -> Result<GovernanceReadSnapshot, GovernanceStoreError>
+where
+    O: ReadableTable<&'static [u8], &'static [u8]>,
+    F: ReadableTable<&'static [u8], &'static [u8]>,
+    R: ReadableTable<&'static [u8], &'static [u8]>,
+{
+    let frontier = read_validated_frontier(account_id, frontiers, operations, referenced)?;
     let start = operation_key(account_id, GovernanceOpId::from_bytes([0; 32]));
     let end = operation_key(account_id, GovernanceOpId::from_bytes([0xff; 32]));
     let mut result = Vec::new();

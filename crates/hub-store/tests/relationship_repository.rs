@@ -1,10 +1,14 @@
 use hub_core::{
     bounded::BoundedBytes,
-    codec::{decode_canonical_body, encode_canonical_body, encode_canonical_body_v2},
+    codec::{
+        decode_canonical_body, decode_canonical_body_v2, encode_canonical_body,
+        encode_canonical_body_v2,
+    },
+    device_sync::SyncHeadsV1,
     document_v2::RelationshipDocumentIdBodyV1,
     friend_v2::{FriendDisplayNameV2, FriendRequestPayloadV2},
-    governance::GovernanceRefsV1,
     governance::{DocumentIdBodyV1, ScopeIdBodyV1, derive_scope_id},
+    governance::{GovernanceRefsV1, RootGovernanceEnvelopeV1},
     hub_card::HubCardUnsignedV1,
     ids::{
         AccountId, DeliveryId, FriendRequestId, GovernanceOpId, IrohEndpointId, MailboxInboxId,
@@ -22,7 +26,16 @@ use hub_core::{
         RelationshipGovernanceEvidenceV1, RelationshipPublicationStateV1,
         RelationshipStagingHashBodyV1, RelationshipStagingV1, derive_relationship_staging_hash,
     },
-    relationship_store::{RelationshipLaneQuarantineStateV1, RelationshipLaneReductionOutcomeV1},
+    relationship_store::{
+        RelationshipLaneQuarantineStateV1, RelationshipLaneReductionOutcomeV1,
+        RelationshipPeerHoldReasonV1, RelationshipPeerHoldV1, RelationshipPeerSafetyGateV1,
+        RelationshipQuarantineEntryV1, RelationshipQuarantineFrontierV1,
+        RelationshipQuarantineSetHashBodyV1, derive_relationship_quarantine_set_hash,
+    },
+    view_v2::{
+        AccountDocumentFrontierV2, AccountDocumentFrontiersV2, AccountEvidenceFrontierV2,
+        AccountGovernanceHeadsV2, AccountPeerGovernanceFrontiersV2, AccountViewCheckpointV2,
+    },
     wire::{
         ContentTypeV1, DocumentKindV1, FriendSubmissionSecretV1, PacketKindV1, PayloadClassV1,
         ReceiptStatusV1, RelationshipEventKindV1, WireVersionV1, WireVersionV2,
@@ -34,13 +47,19 @@ use hub_crypto::{
     verify_receipt_for_manifest,
 };
 use hub_store::{
-    CURRENT_SCHEMA_VERSION, DocumentDescriptor, InboxReceiveContext, InboxReceiveKind,
-    RelationshipStoreError, Store,
+    AccountViewCheckpointStoreError, CURRENT_SCHEMA_VERSION, DocumentDescriptor,
+    InboxReceiveContext, InboxReceiveKind, RelationshipStoreError, Store,
+    UntrustedAccountViewEvidenceV2,
 };
 use hub_viewbase::{
-    CompleteGovernance, ManifestCatalog, RelationshipDocumentBaseline, RelationshipLaneInput,
+    AccountReducerInput, CompleteGovernance, DocumentCatalog, ExternalContactEvidenceCatalog,
+    ManifestCatalog, PrivateRelationshipPolicyInput, RelationshipDirectionInput,
+    RelationshipDirectionQuarantine, RelationshipDocumentBaseline, RelationshipLaneInput,
     RelationshipLaneQuarantine, RelationshipLaneReduction, RelationshipLaneSelector,
-    prepare_relationship_document_publication, reduce_relationship_lane,
+    RelationshipPairInput, ValidatedAccountViewCheckpointV2, build_account_view_v2,
+    prepare_account_view_checkpoint_v2, prepare_relationship_document_publication,
+    project_account_relationship_v2, reduce_account, reduce_private_relationship_policies,
+    reduce_relationship_direction, reduce_relationship_lane, reduce_relationship_pair,
     validate_complete_governance,
 };
 use redb::{ReadableDatabase, ReadableTableMetadata, TableDefinition};
@@ -411,6 +430,345 @@ fn staged_relationship_publishes_document_and_lane_atomically() {
     write.commit().unwrap();
     drop(database);
     assert!(Store::open(Some(temp.path())).is_err());
+}
+
+#[test]
+fn validated_account_view_checkpoint_releases_publication_gate_and_survives_restart() {
+    let fixture = Fixture::new();
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    fixture.persist_account_view_evidence(&store, true);
+    let (event, reduction, packet_id) = fixture.publish_staged_relationship(&store, 141);
+    let candidate = store
+        .account_views_v2()
+        .load_publication_candidate(fixture.peer, packet_id)
+        .unwrap();
+    let checkpoint = fixture.validated_checkpoint(&candidate, &reduction);
+    let gated_frontier = candidate.quarantine_frontier().clone();
+    assert_eq!(gated_frontier.peer_gate_count, 1);
+    assert_eq!(
+        store
+            .relationships()
+            .usage(fixture.peer)
+            .unwrap()
+            .active_publication_count,
+        1
+    );
+
+    store
+        .account_views_v2()
+        .publish_validated_checkpoint(&candidate, &checkpoint)
+        .unwrap();
+
+    assert!(
+        store
+            .relationships()
+            .load_published_publication(fixture.peer, packet_id)
+            .unwrap()
+            .is_none()
+    );
+    let released_frontier = store
+        .relationships()
+        .quarantine_frontier(fixture.peer)
+        .unwrap();
+    assert_eq!(released_frontier.revision, gated_frontier.revision + 1);
+    assert_eq!(released_frontier.peer_gate_count, 0);
+    assert_eq!(released_frontier.lane_count, 0);
+    assert_eq!(released_frontier.selector_count, 0);
+    assert_eq!(
+        store
+            .relationships()
+            .usage(fixture.peer)
+            .unwrap()
+            .active_publication_count,
+        0
+    );
+    assert!(
+        store
+            .account_views_v2()
+            .load_publication_candidate(fixture.peer, packet_id)
+            .is_err()
+    );
+    let expected = checkpoint.checkpoint().clone();
+    let path = store.database_path();
+    drop(store);
+
+    let reopened = Store::open(Some(temp.path())).unwrap();
+    assert_eq!(
+        reopened
+            .relationships()
+            .quarantine_frontier(fixture.peer)
+            .unwrap(),
+        released_frontier
+    );
+    assert_eq!(
+        reopened
+            .relationships()
+            .usage(fixture.peer)
+            .unwrap()
+            .active_publication_count,
+        0
+    );
+    assert_eq!(
+        reopened
+            .account_views_v2()
+            .load_current_checkpoint(fixture.peer)
+            .unwrap(),
+        Some(expected.clone())
+    );
+    drop(reopened);
+
+    let database = redb::Database::open(&path).unwrap();
+    let read = database.begin_read().unwrap();
+    let checkpoints = read
+        .open_table(TableDefinition::<&[u8], &[u8]>::new(
+            "account_view_v2_checkpoints",
+        ))
+        .unwrap();
+    let stored = checkpoints
+        .get(fixture.peer.as_bytes().as_slice())
+        .unwrap()
+        .unwrap();
+    let decoded = decode_canonical_body_v2::<AccountViewCheckpointV2>(stored.value()).unwrap();
+    assert_eq!(decoded, expected);
+    assert_eq!(decoded.snapshot.id_body.relationship_heads.len(), 1);
+    assert_eq!(
+        decoded.snapshot.id_body.relationship_heads.as_slice()[0].event_id,
+        event.unsigned.event_id
+    );
+    drop(stored);
+    drop(checkpoints);
+    drop(read);
+    drop(database);
+
+    let database = redb::Database::open(&path).unwrap();
+    let write = database.begin_write().unwrap();
+    let mut checkpoints = write
+        .open_table(TableDefinition::<&[u8], &[u8]>::new(
+            "account_view_v2_checkpoints",
+        ))
+        .unwrap();
+    let mut corrupt = encode_canonical_body_v2(&expected).unwrap();
+    *corrupt.last_mut().unwrap() ^= 1;
+    checkpoints
+        .insert(fixture.peer.as_bytes().as_slice(), corrupt.as_slice())
+        .unwrap();
+    drop(checkpoints);
+    write.commit().unwrap();
+    drop(database);
+    assert!(Store::open(Some(temp.path())).is_err());
+}
+
+#[test]
+fn stale_manifest_candidate_keeps_publication_marker_and_gate() {
+    let fixture = Fixture::new();
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    fixture.persist_account_view_evidence(&store, false);
+    let (_event, reduction, packet_id) = fixture.publish_staged_relationship(&store, 142);
+    let candidate = store
+        .account_views_v2()
+        .load_publication_candidate(fixture.peer, packet_id)
+        .unwrap();
+    let checkpoint = fixture.validated_checkpoint(&candidate, &reduction);
+    let gated_frontier = candidate.quarantine_frontier().clone();
+
+    store
+        .manifests()
+        .put_trusted(
+            &fixture
+                .catalog
+                .validated_manifest(fixture.alternate_manifest_id)
+                .unwrap(),
+        )
+        .unwrap();
+    assert!(matches!(
+        store
+            .account_views_v2()
+            .publish_validated_checkpoint(&candidate, &checkpoint),
+        Err(AccountViewCheckpointStoreError::CandidateChanged)
+    ));
+
+    assert!(
+        store
+            .relationships()
+            .load_published_publication(fixture.peer, packet_id)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        store
+            .relationships()
+            .quarantine_frontier(fixture.peer)
+            .unwrap(),
+        gated_frontier
+    );
+    assert_eq!(gated_frontier.peer_gate_count, 1);
+    assert_eq!(
+        store
+            .relationships()
+            .usage(fixture.peer)
+            .unwrap()
+            .active_publication_count,
+        1
+    );
+}
+
+#[test]
+fn terminate_published_with_authority_hold_is_atomic_and_survives_restart() {
+    let fixture = Fixture::new();
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let (_event, _reduction, packet_id) = fixture.publish_staged_relationship(&store, 143);
+    let published = store
+        .relationships()
+        .load_published_publication(fixture.peer, packet_id)
+        .unwrap()
+        .unwrap();
+    let gated_frontier = published.frontier.clone();
+    assert_eq!(gated_frontier.peer_gate_count, 1);
+    assert_eq!(
+        store
+            .relationships()
+            .usage(fixture.peer)
+            .unwrap()
+            .active_publication_count,
+        1
+    );
+
+    assert!(
+        store
+            .relationships()
+            .terminate_published_with_hold(
+                &published.marker,
+                RelationshipPeerHoldReasonV1::AUTHORITY_CHANGED,
+            )
+            .unwrap()
+    );
+
+    let hold = RelationshipPeerHoldV1::new(
+        fixture.peer,
+        published.marker.document_id,
+        fixture.account(),
+        RelationshipPeerHoldReasonV1::AUTHORITY_CHANGED,
+    )
+    .unwrap();
+    let gate = RelationshipPeerSafetyGateV1::new(
+        fixture.peer,
+        published.marker.document_id,
+        fixture.account(),
+        0,
+        Some(hold),
+    )
+    .unwrap();
+    let hash_body = RelationshipQuarantineSetHashBodyV1::from_entries(
+        fixture.peer,
+        vec![RelationshipQuarantineEntryV1::peer_gate(gate)],
+    )
+    .unwrap();
+    let expected_frontier = RelationshipQuarantineFrontierV1::new(
+        fixture.peer,
+        gated_frontier.revision + 1,
+        derive_relationship_quarantine_set_hash(&hash_body).unwrap(),
+        0,
+        0,
+        1,
+    )
+    .unwrap();
+    assert!(
+        store
+            .relationships()
+            .load_published_publication(fixture.peer, packet_id)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        store
+            .relationships()
+            .quarantine_frontier(fixture.peer)
+            .unwrap(),
+        expected_frontier
+    );
+    assert_eq!(
+        store
+            .relationships()
+            .usage(fixture.peer)
+            .unwrap()
+            .active_publication_count,
+        0
+    );
+    drop(store);
+
+    let reopened = Store::open(Some(temp.path())).unwrap();
+    assert!(
+        reopened
+            .relationships()
+            .load_published_publication(fixture.peer, packet_id)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        reopened
+            .relationships()
+            .quarantine_frontier(fixture.peer)
+            .unwrap(),
+        expected_frontier
+    );
+    assert_eq!(
+        reopened
+            .relationships()
+            .usage(fixture.peer)
+            .unwrap()
+            .active_publication_count,
+        0
+    );
+}
+
+#[test]
+fn wrong_checkpoint_evidence_token_preserves_publication_gate() {
+    let fixture = Fixture::new();
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    fixture.persist_account_view_evidence(&store, true);
+    let (_event, reduction, packet_id) = fixture.publish_staged_relationship(&store, 144);
+    let candidate = store
+        .account_views_v2()
+        .load_publication_candidate(fixture.peer, packet_id)
+        .unwrap();
+    let gated_frontier = candidate.quarantine_frontier().clone();
+    let mut wrong_token = candidate.evidence_token();
+    wrong_token[0] ^= 1;
+    let checkpoint = fixture.validated_checkpoint_with_token(&candidate, &reduction, wrong_token);
+
+    assert!(matches!(
+        store
+            .account_views_v2()
+            .publish_validated_checkpoint(&candidate, &checkpoint),
+        Err(AccountViewCheckpointStoreError::CandidateMismatch)
+    ));
+    assert!(
+        store
+            .relationships()
+            .load_published_publication(fixture.peer, packet_id)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        store
+            .relationships()
+            .quarantine_frontier(fixture.peer)
+            .unwrap(),
+        gated_frontier
+    );
+    assert_eq!(gated_frontier.peer_gate_count, 1);
+    assert_eq!(
+        store
+            .relationships()
+            .usage(fixture.peer)
+            .unwrap()
+            .active_publication_count,
+        1
+    );
 }
 
 #[test]
@@ -1101,6 +1459,7 @@ struct Fixture {
     sender_manifest: DeviceManifestV1,
     initial_sender_manifest: DeviceManifestV1,
     peer_manifest: DeviceManifestV1,
+    peer_authorize: RootGovernanceEnvelopeV1,
     sender_governance: RelationshipGovernanceEvidenceV1,
     initial_sender_governance: RelationshipGovernanceEvidenceV1,
     governance: CompleteGovernance,
@@ -1237,6 +1596,7 @@ impl Fixture {
             sender_manifest: alternate_manifest.clone(),
             initial_sender_manifest: manifest.clone(),
             peer_manifest,
+            peer_authorize,
             sender_governance,
             initial_sender_governance,
             governance,
@@ -1474,6 +1834,182 @@ impl Fixture {
             records: body.records,
             staging_hash,
         }
+    }
+
+    fn persist_account_view_evidence(&self, store: &Store, include_current_sender: bool) {
+        store
+            .governance()
+            .append(&self.peer_authorize, &[])
+            .unwrap();
+        let mut peer_catalog = ManifestCatalog::new();
+        peer_catalog
+            .validate_and_insert(
+                &self.peer_manifest,
+                std::slice::from_ref(&self.peer_authorize),
+            )
+            .unwrap();
+        store
+            .manifests()
+            .put_trusted(
+                &peer_catalog
+                    .validated_manifest(self.peer_manifest.manifest_id)
+                    .unwrap(),
+            )
+            .unwrap();
+        store
+            .manifests()
+            .put_trusted(
+                &self
+                    .catalog
+                    .validated_manifest(self.initial_sender_manifest.manifest_id)
+                    .unwrap(),
+            )
+            .unwrap();
+        if include_current_sender {
+            store
+                .manifests()
+                .put_trusted(
+                    &self
+                        .catalog
+                        .validated_manifest(self.sender_manifest.manifest_id)
+                        .unwrap(),
+                )
+                .unwrap();
+        }
+    }
+
+    fn publish_staged_relationship(
+        &self,
+        store: &Store,
+        marker: u8,
+    ) -> (
+        SignedRelationshipEventV1,
+        RelationshipLaneReduction,
+        hub_core::ids::PacketId,
+    ) {
+        let event = self.event(1, None, marker);
+        let reduction = self.reduce(std::slice::from_ref(&event));
+        let (packet, plaintext) = self.relationship_packet(&event, 1, marker);
+        let staging = self.staging(&packet, &event);
+        let packet_id = packet.envelope().packet_id;
+        store
+            .relationships()
+            .receive_staged_relationship(&packet, &plaintext, &staging, &reduction, |context| {
+                Ok(self.verified_receipt(context))
+            })
+            .unwrap();
+        let candidate = store
+            .relationships()
+            .load_staged_publication(self.peer, packet_id)
+            .unwrap()
+            .unwrap();
+        let publication = prepare_relationship_document_publication(
+            staging.relationship_descriptor.clone(),
+            None,
+            staging.records.as_slice(),
+        )
+        .unwrap();
+        store
+            .relationships()
+            .publish_staged_relationship(&candidate, &reduction, &publication)
+            .unwrap();
+        (event, reduction, packet_id)
+    }
+
+    fn validated_checkpoint(
+        &self,
+        candidate: &UntrustedAccountViewEvidenceV2,
+        peer_lane: &RelationshipLaneReduction,
+    ) -> ValidatedAccountViewCheckpointV2 {
+        self.validated_checkpoint_with_token(candidate, peer_lane, candidate.evidence_token())
+    }
+
+    fn validated_checkpoint_with_token(
+        &self,
+        candidate: &UntrustedAccountViewEvidenceV2,
+        peer_lane: &RelationshipLaneReduction,
+        evidence_token: [u8; 32],
+    ) -> ValidatedAccountViewCheckpointV2 {
+        let local_governance =
+            validate_complete_governance(candidate.account_id(), candidate.governance()).unwrap();
+        let documents = DocumentCatalog::new(candidate.account_id(), &[]).unwrap();
+        let external_contacts = ExternalContactEvidenceCatalog::empty();
+        let base = reduce_account(AccountReducerInput {
+            account_id: candidate.account_id(),
+            governance: &local_governance,
+            sources: &[],
+            documents: &documents,
+            external_contacts: &external_contacts,
+        })
+        .unwrap();
+
+        let local_direction = reduce_relationship_direction(RelationshipDirectionInput {
+            event_account: candidate.account_id(),
+            peer_account: self.account(),
+            lanes: &[],
+            quarantine: RelationshipDirectionQuarantine::default(),
+        })
+        .unwrap();
+        let peer_direction = reduce_relationship_direction(RelationshipDirectionInput {
+            event_account: self.account(),
+            peer_account: candidate.account_id(),
+            lanes: std::slice::from_ref(peer_lane),
+            quarantine: RelationshipDirectionQuarantine::default(),
+        })
+        .unwrap();
+        let pair = reduce_relationship_pair(RelationshipPairInput {
+            local_account: candidate.account_id(),
+            peer_account: self.account(),
+            local_direction: &local_direction,
+            peer_direction: &peer_direction,
+        })
+        .unwrap();
+        let source_operations: [&hub_viewbase::AcceptedSourceOperation; 0] = [];
+        let private_policies =
+            reduce_private_relationship_policies(PrivateRelationshipPolicyInput {
+                local_account: candidate.account_id(),
+                peer_account: self.account(),
+                source_operations: &source_operations,
+                public_pair: &pair,
+            })
+            .unwrap();
+        let relationship = project_account_relationship_v2(&pair, &private_policies).unwrap();
+        let built = build_account_view_v2(&base, &[relationship], evidence_token).unwrap();
+
+        assert_eq!(candidate.quarantine_frontier().lane_count, 0);
+        assert_eq!(candidate.quarantine_frontier().selector_count, 0);
+        assert_eq!(candidate.quarantine_frontier().peer_gate_count, 1);
+        let mut next_quarantine =
+            RelationshipQuarantineFrontierV1::empty(candidate.account_id()).unwrap();
+        next_quarantine.revision = candidate.quarantine_frontier().revision + 1;
+        let document_frontiers = candidate
+            .documents()
+            .iter()
+            .map(|document| AccountDocumentFrontierV2 {
+                document_id: document.document_id,
+                descriptor: document.descriptor.clone(),
+                revision: document.revision,
+                heads: SyncHeadsV1::new(document.heads.clone()).unwrap(),
+            })
+            .collect();
+        let peer_frontiers = candidate
+            .peer_governance()
+            .iter()
+            .map(|peer| peer.frontier.clone().unwrap())
+            .collect();
+        let frontier = AccountEvidenceFrontierV2 {
+            version: WireVersionV2::new(),
+            account_id: candidate.account_id(),
+            governance_heads: AccountGovernanceHeadsV2::new(
+                candidate.governance_frontier().to_vec(),
+            )
+            .unwrap(),
+            source_heads: base.snapshot().id_body.source_heads.clone(),
+            quarantine: next_quarantine,
+            documents: AccountDocumentFrontiersV2::new(document_frontiers).unwrap(),
+            peer_governance: AccountPeerGovernanceFrontiersV2::new(peer_frontiers).unwrap(),
+        };
+        prepare_account_view_checkpoint_v2(&built, frontier).unwrap()
     }
 
     fn verified_receipt(&self, context: InboxReceiveContext<'_>) -> VerifiedReceiptV1 {

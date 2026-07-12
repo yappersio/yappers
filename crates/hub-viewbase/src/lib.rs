@@ -24,7 +24,8 @@ mod relationship_private_tests;
 mod relationship_projection_tests;
 
 pub use account_v2::{
-    AccountRelationshipViewV2, AccountViewV2BuildError, build_account_view_v2,
+    AccountRelationshipViewV2, AccountViewV2BuildError, BuiltAccountViewV2,
+    ValidatedAccountViewCheckpointV2, build_account_view_v2, prepare_account_view_checkpoint_v2,
     project_account_relationship_v2,
 };
 pub use activity::{

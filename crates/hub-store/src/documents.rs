@@ -977,6 +977,26 @@ pub(crate) fn account_view_documents_in_read(
     let documents = read
         .open_table(schema::DOCUMENTS_V2)
         .map_err(StoreError::from)?;
+    account_view_documents_from_table(&documents, account_id)
+}
+
+pub(crate) fn account_view_documents_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+) -> Result<Vec<AccountViewDocumentReadSnapshot>, DocumentStoreError> {
+    let documents = write
+        .open_table(schema::DOCUMENTS_V2)
+        .map_err(StoreError::from)?;
+    account_view_documents_from_table(&documents, account_id)
+}
+
+fn account_view_documents_from_table<T>(
+    documents: &T,
+    account_id: AccountId,
+) -> Result<Vec<AccountViewDocumentReadSnapshot>, DocumentStoreError>
+where
+    T: ReadableTable<&'static [u8], &'static [u8]>,
+{
     let start = document_key(account_id, DocumentId::from_bytes([0; 32]));
     let end = document_key(account_id, DocumentId::from_bytes([0xff; 32]));
     let mut snapshots = Vec::new();

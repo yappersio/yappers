@@ -145,6 +145,9 @@ impl<'store> ManifestRepository<'store> {
                     .map_err(StoreError::from)?;
             }
         }
+        if outcome == ManifestPutOutcome::Inserted {
+            invalidate_account_view_checkpoints(&write)?;
+        }
         write.commit().map_err(StoreError::from)?;
         Ok(outcome)
     }
@@ -210,6 +213,9 @@ impl<'store> ManifestRepository<'store> {
             table
                 .insert(key.as_slice(), encoded.as_slice())
                 .map_err(StoreError::from)?;
+        }
+        if class == StorageClass::Trusted {
+            invalidate_account_view_checkpoints(&write)?;
         }
         write.commit().map_err(StoreError::from)?;
         Ok(ManifestPutOutcome::Inserted)
@@ -391,6 +397,33 @@ impl<'store> ManifestRepository<'store> {
     }
 }
 
+fn invalidate_account_view_checkpoints(
+    write: &redb::WriteTransaction,
+) -> Result<(), ManifestStoreError> {
+    let mut checkpoints = write
+        .open_table(schema::ACCOUNT_VIEW_V2_CHECKPOINTS)
+        .map_err(StoreError::from)?;
+    let keys = checkpoints
+        .iter()
+        .map_err(StoreError::from)?
+        .map(|entry| {
+            let (key, _) = entry.map_err(StoreError::from)?;
+            Ok(key.value().to_vec())
+        })
+        .collect::<Result<Vec<_>, ManifestStoreError>>()?;
+    if keys.len() > 4_096 {
+        return Err(ManifestStoreError::Corrupt(
+            "account-view checkpoint count exceeds account bound",
+        ));
+    }
+    for key in keys {
+        checkpoints
+            .remove(key.as_slice())
+            .map_err(StoreError::from)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn trusted_snapshot_in_read(
     read: &redb::ReadTransaction,
     account_id: AccountId,
@@ -398,6 +431,26 @@ pub(crate) fn trusted_snapshot_in_read(
     let table = read
         .open_table(schema::MANIFESTS)
         .map_err(StoreError::from)?;
+    trusted_snapshot_from_table(&table, account_id)
+}
+
+pub(crate) fn trusted_snapshot_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+) -> Result<Vec<DeviceManifestV1>, ManifestStoreError> {
+    let table = write
+        .open_table(schema::MANIFESTS)
+        .map_err(StoreError::from)?;
+    trusted_snapshot_from_table(&table, account_id)
+}
+
+fn trusted_snapshot_from_table<T>(
+    table: &T,
+    account_id: AccountId,
+) -> Result<Vec<DeviceManifestV1>, ManifestStoreError>
+where
+    T: ReadableTable<&'static [u8], &'static [u8]>,
+{
     let start = manifest_key(account_id, ManifestId::from_bytes([0; 32]));
     let end = manifest_key(account_id, ManifestId::from_bytes([0xff; 32]));
     let mut manifests = Vec::new();

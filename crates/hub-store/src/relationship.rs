@@ -10,6 +10,9 @@ mod repository;
 pub(crate) mod reservation;
 
 pub(crate) use audit::audit;
+pub(crate) use repository::{
+    durable_write, persist_usage, read_account_usage, read_directory_usage,
+};
 
 pub use publication::{
     MAX_RELATIONSHIP_FREEZE_BYTES_PER_DOCUMENT, MAX_RELATIONSHIP_SAVED_BYTES_PER_ACCOUNT,

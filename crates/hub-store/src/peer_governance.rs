@@ -157,6 +157,30 @@ pub(crate) fn frontier_in_write(
     load_frontier_in_write(write, local_account, peer_account)
 }
 
+pub(crate) fn pair_snapshot_in_write(
+    write: &WriteTransaction,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<Option<PeerGovernanceReadSnapshot>, PeerGovernanceStoreError> {
+    let operations = load_pair_in_write(write, local_account, peer_account)?;
+    let frontier = load_frontier_in_write(write, local_account, peer_account)?;
+    match (frontier, operations.is_empty()) {
+        (None, true) => Ok(None),
+        (Some(frontier), false) => {
+            if frontier
+                != build_frontier(local_account, peer_account, frontier.revision, &operations)?
+            {
+                return Err(PeerGovernanceStoreError::Corrupt);
+            }
+            Ok(Some(PeerGovernanceReadSnapshot {
+                frontier,
+                operations: operations.into_values().collect(),
+            }))
+        }
+        _ => Err(PeerGovernanceStoreError::Corrupt),
+    }
+}
+
 pub(crate) fn frontier_in_read(
     read: &ReadTransaction,
     local_account: AccountId,

@@ -460,6 +460,9 @@ impl<'store> LocalSourceRepository<'store> {
                 )
             })
             .transpose()?;
+        if matches!(outcome, SourceAppendOutcome::Inserted(_)) {
+            crate::account_view_v2::invalidate_in_write(&write, body.account_id)?;
+        }
         write.commit().map_err(StoreError::from)?;
         Ok((outcome, document))
     }
@@ -656,6 +659,31 @@ pub(crate) fn account_snapshot_in_read(
     let log = read
         .open_table(schema::LOCAL_SOURCE_LOG)
         .map_err(StoreError::from)?;
+    account_snapshot_from_tables(account_id, &heads, &log)
+}
+
+pub(crate) fn account_snapshot_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+) -> Result<Vec<SourceChainReadSnapshot>, SourceStoreError> {
+    let heads = write
+        .open_table(schema::LOCAL_SOURCE_HEADS)
+        .map_err(StoreError::from)?;
+    let log = write
+        .open_table(schema::LOCAL_SOURCE_LOG)
+        .map_err(StoreError::from)?;
+    account_snapshot_from_tables(account_id, &heads, &log)
+}
+
+fn account_snapshot_from_tables<H, L>(
+    account_id: AccountId,
+    heads: &H,
+    log: &L,
+) -> Result<Vec<SourceChainReadSnapshot>, SourceStoreError>
+where
+    H: ReadableTable<&'static [u8], &'static [u8]>,
+    L: ReadableTable<&'static [u8], &'static [u8]>,
+{
     let start = selector_prefix_key(account_id, [0; 32], 0);
     let end = selector_prefix_key(account_id, [0xff; 32], u32::MAX);
     let mut snapshots = Vec::new();

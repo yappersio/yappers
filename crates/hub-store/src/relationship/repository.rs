@@ -587,7 +587,7 @@ fn enforce_document_quota(
     Ok(())
 }
 
-pub(super) fn read_account_usage(
+pub(crate) fn read_account_usage(
     write: &redb::WriteTransaction,
     local_account: AccountId,
 ) -> Result<v12_usage::RelationshipUsageV1, RelationshipStoreError> {
@@ -607,7 +607,7 @@ pub(super) fn read_account_usage(
     Ok(usage)
 }
 
-pub(super) fn read_directory_usage(
+pub(crate) fn read_directory_usage(
     write: &redb::WriteTransaction,
 ) -> Result<v12_usage::RelationshipDirectoryUsageV1, RelationshipStoreError> {
     let table = write
@@ -690,7 +690,7 @@ pub(super) fn apply_usage_delta(
     Ok(())
 }
 
-pub(super) fn persist_usage(
+pub(crate) fn persist_usage(
     write: &redb::WriteTransaction,
     account: &v12_usage::RelationshipUsageV1,
     directory: &v12_usage::RelationshipDirectoryUsageV1,
@@ -714,7 +714,7 @@ pub(super) fn persist_usage(
     Ok(())
 }
 
-pub(super) fn durable_write(
+pub(crate) fn durable_write(
     write: &mut redb::WriteTransaction,
 ) -> Result<(), RelationshipStoreError> {
     write

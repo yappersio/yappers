@@ -43,7 +43,7 @@ pub(super) fn decode_publication_key(
     ))
 }
 
-pub(super) fn reservation_key(
+pub(crate) fn reservation_key(
     local_account: AccountId,
     document_id: DocumentId,
 ) -> [u8; EVENT_KEY_BYTES] {

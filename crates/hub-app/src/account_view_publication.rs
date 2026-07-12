@@ -1,0 +1,584 @@
+use std::collections::{BTreeMap, HashSet};
+
+use hub_core::{
+    bounded::BoundedVec,
+    codec::{decode_canonical_body, encode_canonical_body},
+    governance::SignedOpV1,
+    ids::{AccountId, PacketId},
+    peer_governance::{
+        PeerGovernanceEvidenceSetHashBodyV1, PeerGovernanceFrontierV1,
+        derive_peer_governance_evidence_set_hash,
+    },
+    relationship::SignedRelationshipEventV1,
+    relationship_publication::RelationshipDocumentRecordKindV1,
+    relationship_smt::RelationshipLaneFreezeOpeningV1,
+    relationship_store::{
+        RelationshipPeerSafetyGateV1, RelationshipQuarantineEntryV1,
+        RelationshipQuarantineFrontierV1, RelationshipQuarantineSetHashBodyV1,
+        derive_relationship_quarantine_set_hash,
+    },
+    view_v2::{
+        AccountDocumentFrontierV2, AccountDocumentFrontiersV2, AccountEvidenceFrontierV2,
+        AccountGovernanceHeadsV2, AccountPeerGovernanceFrontiersV2,
+    },
+    wire::{SyncDocumentDescriptorKindV2, WireVersionV2},
+};
+use hub_store::{
+    AccountViewDocumentEvidenceV2, AccountViewEvidenceStoreError,
+    AccountViewPeerGovernanceEvidenceV2, Store, UntrustedAccountViewEvidenceV2,
+};
+use hub_viewbase::{
+    AccountReducerInput, AccountRelationshipViewV2, AccountViewV2BuildError, CompleteGovernance,
+    CompleteGovernanceError, DocumentCatalog, DocumentCatalogError, ExternalContactEvidenceCatalog,
+    ManifestCatalog, ManifestCatalogError, PrivateRelationshipPolicyInput,
+    RelationshipDirectionInput, RelationshipDirectionQuarantine, RelationshipDocument,
+    RelationshipDocumentError, RelationshipLaneInput, RelationshipLaneQuarantine,
+    RelationshipLaneSelector, RelationshipPairInput, SourceReduceError, SourceReduction,
+    ValidatedAccountViewCheckpointV2, build_account_view_v2, prepare_account_view_checkpoint_v2,
+    project_account_relationship_v2, reduce_account, reduce_private_relationship_policies,
+    reduce_relationship_direction, reduce_relationship_lane, reduce_relationship_pair,
+    reduce_source_generation, validate_complete_governance,
+};
+
+use crate::sync::{AccountDocumentDescriptor, DocumentError, DocumentLimits, SignedOpDocument};
+
+pub(crate) struct PreparedAccountViewPublicationV2 {
+    pub(crate) evidence: UntrustedAccountViewEvidenceV2,
+    pub(crate) checkpoint: ValidatedAccountViewCheckpointV2,
+}
+
+pub(crate) fn prepare_account_view_publication_v2(
+    store: &Store,
+    account_id: AccountId,
+    packet_id: PacketId,
+) -> Result<PreparedAccountViewPublicationV2, AccountViewPublicationError> {
+    let evidence = store
+        .account_views_v2()
+        .load_publication_candidate(account_id, packet_id)?;
+    let local_governance = validate_complete_governance(account_id, evidence.governance())?;
+    if local_governance.reduction().governance_heads != evidence.governance_frontier() {
+        return Err(AccountViewPublicationError::EvidenceMismatch);
+    }
+    let local_manifests = build_manifest_catalog(
+        account_id,
+        &local_governance,
+        evidence.governance(),
+        evidence.manifests(),
+    )?;
+    let (source_reductions, account_documents) =
+        reduce_local_account_evidence(account_id, &local_governance, &local_manifests, &evidence)?;
+    let document_catalog = DocumentCatalog::new(account_id, &account_documents)?;
+    let external = ExternalContactEvidenceCatalog::empty();
+    let base = reduce_account(AccountReducerInput {
+        account_id,
+        governance: &local_governance,
+        sources: &source_reductions,
+        documents: &document_catalog,
+        external_contacts: &external,
+    })?;
+    let accepted_source_operations = source_reductions
+        .iter()
+        .flat_map(SourceReduction::accepted)
+        .collect::<Vec<_>>();
+    let peer_contexts = build_peer_contexts(evidence.peer_governance())?;
+    let relationships = reduce_relationships(
+        account_id,
+        &evidence,
+        &local_governance,
+        &local_manifests,
+        &peer_contexts,
+        &accepted_source_operations,
+    )?;
+    let built = build_account_view_v2(&base, &relationships, evidence.evidence_token())?;
+    let frontier =
+        build_evidence_frontier(&evidence, built.snapshot().id_body.source_heads.clone())?;
+    let checkpoint = prepare_account_view_checkpoint_v2(&built, frontier)?;
+    Ok(PreparedAccountViewPublicationV2 {
+        evidence,
+        checkpoint,
+    })
+}
+
+fn reduce_local_account_evidence(
+    account_id: AccountId,
+    governance: &CompleteGovernance,
+    manifests: &ManifestCatalog,
+    evidence: &UntrustedAccountViewEvidenceV2,
+) -> Result<
+    (
+        Vec<SourceReduction>,
+        Vec<hub_core::governance::DocumentIdBodyV1>,
+    ),
+    AccountViewPublicationError,
+> {
+    let mut operations_by_selector =
+        BTreeMap::<(hub_core::ids::DeviceId, u32), Vec<SignedOpV1>>::new();
+    let mut canonical = HashSet::new();
+    for source in evidence.sources() {
+        let selector = (source.selector.device_id, source.selector.device_generation);
+        for operation in &source.operations {
+            canonical.insert(encode_canonical_body(operation)?);
+            operations_by_selector
+                .entry(selector)
+                .or_default()
+                .push(operation.clone());
+        }
+    }
+    let mut descriptors = Vec::new();
+    for document in evidence.documents().iter().filter(|document| {
+        document.descriptor.descriptor_kind == SyncDocumentDescriptorKindV2::ACCOUNT_V1
+    }) {
+        let body = document
+            .descriptor
+            .account_v1
+            .clone()
+            .ok_or(AccountViewPublicationError::EvidenceMismatch)?;
+        let descriptor = AccountDocumentDescriptor::new(account_id, body.clone())?;
+        let (extracted, heads) = SignedOpDocument::extract_saved(
+            descriptor,
+            &document.bytes,
+            DocumentLimits::production(),
+        )?;
+        if heads != document.heads {
+            return Err(AccountViewPublicationError::EvidenceMismatch);
+        }
+        descriptors.push(body);
+        for operation in extracted.operations {
+            if !canonical.insert(encode_canonical_body(&operation)?) {
+                continue;
+            }
+            let body = &operation.unsigned.id_body;
+            operations_by_selector
+                .entry((body.author_device_id, body.author_device_generation))
+                .or_default()
+                .push(operation);
+        }
+    }
+    descriptors.sort_by_key(|body| {
+        hub_core::governance::derive_document_id(body)
+            .expect("validated account document descriptor derives")
+    });
+    let mut reductions = Vec::new();
+    for ((device_id, device_generation), operations) in operations_by_selector {
+        reductions.push(reduce_source_generation(
+            account_id,
+            device_id,
+            device_generation,
+            governance,
+            &operations,
+            manifests,
+        )?);
+    }
+    reductions.sort_by_key(|reduction| (reduction.device_id(), reduction.device_generation()));
+    Ok((reductions, descriptors))
+}
+
+struct PeerContext {
+    governance: CompleteGovernance,
+    manifests: ManifestCatalog,
+}
+
+fn build_peer_contexts(
+    peers: &[AccountViewPeerGovernanceEvidenceV2],
+) -> Result<BTreeMap<AccountId, PeerContext>, AccountViewPublicationError> {
+    let mut contexts = BTreeMap::new();
+    for peer in peers.iter().filter(|peer| peer.frontier.is_some()) {
+        let governance = validate_complete_governance(peer.peer_account, &peer.operations)?;
+        let manifests = build_manifest_catalog(
+            peer.peer_account,
+            &governance,
+            &peer.operations,
+            &peer.manifests,
+        )?;
+        contexts.insert(
+            peer.peer_account,
+            PeerContext {
+                governance,
+                manifests,
+            },
+        );
+    }
+    Ok(contexts)
+}
+
+fn build_manifest_catalog(
+    account_id: AccountId,
+    governance: &CompleteGovernance,
+    operations: &[hub_core::governance::RootGovernanceEnvelopeV1],
+    persisted: &[hub_core::manifest::DeviceManifestV1],
+) -> Result<ManifestCatalog, AccountViewPublicationError> {
+    let current = governance
+        .reduction()
+        .manifest
+        .clone()
+        .map_err(hub_viewbase::AccountReduceError::from)?;
+    let mut catalog = ManifestCatalog::new();
+    catalog.validate_and_insert(&current, operations)?;
+    for manifest in persisted {
+        if manifest.id_body.account_id != account_id {
+            return Err(AccountViewPublicationError::EvidenceMismatch);
+        }
+        catalog.validate_and_insert(manifest, operations)?;
+    }
+    Ok(catalog)
+}
+
+fn reduce_relationships(
+    local_account: AccountId,
+    evidence: &UntrustedAccountViewEvidenceV2,
+    local_governance: &CompleteGovernance,
+    local_manifests: &ManifestCatalog,
+    peers: &BTreeMap<AccountId, PeerContext>,
+    source_operations: &[&hub_viewbase::AcceptedSourceOperation],
+) -> Result<Vec<AccountRelationshipViewV2>, AccountViewPublicationError> {
+    let documents = evidence
+        .documents()
+        .iter()
+        .filter_map(|document| {
+            document
+                .descriptor
+                .relationship_v1
+                .as_ref()
+                .map(|descriptor| (descriptor.peer_account, document))
+        })
+        .collect::<BTreeMap<_, _>>();
+    let mut views = Vec::new();
+    for reservation in evidence.reservations() {
+        let peer_account = reservation.descriptor.peer_account;
+        let records = match documents.get(&peer_account) {
+            Some(document) => relationship_records(document)?,
+            None if !reservation.materialized => Vec::new(),
+            None => return Err(AccountViewPublicationError::EvidenceMismatch),
+        };
+        let mut events =
+            BTreeMap::<RelationshipLaneSelector, Vec<SignedRelationshipEventV1>>::new();
+        let mut openings =
+            BTreeMap::<RelationshipLaneSelector, Vec<RelationshipLaneFreezeOpeningV1>>::new();
+        for record in records {
+            if record.record_kind == RelationshipDocumentRecordKindV1::RELATIONSHIP_EVENT {
+                let event =
+                    decode_canonical_body::<SignedRelationshipEventV1>(record.value.as_slice())?;
+                let body = &event.unsigned.id_body;
+                events
+                    .entry(RelationshipLaneSelector {
+                        event_account: body.account_id,
+                        peer_account: body.peer_account,
+                        device_id: body.author_device_id,
+                        device_generation: body.author_device_generation,
+                    })
+                    .or_default()
+                    .push(event);
+            } else {
+                let opening = decode_canonical_body::<RelationshipLaneFreezeOpeningV1>(
+                    record.value.as_slice(),
+                )?;
+                let head = &opening.lane_head;
+                openings
+                    .entry(RelationshipLaneSelector {
+                        event_account: head.account_id,
+                        peer_account: head.peer_account,
+                        device_id: head.device_id,
+                        device_generation: head.device_generation,
+                    })
+                    .or_default()
+                    .push(opening);
+            }
+        }
+        if openings
+            .keys()
+            .any(|selector| !events.contains_key(selector))
+        {
+            return Err(AccountViewPublicationError::EvidenceMismatch);
+        }
+        let mut local_lanes = Vec::new();
+        let mut peer_lanes = Vec::new();
+        for (selector, lane_events) in events {
+            let (governance, manifests) = if selector.event_account == local_account {
+                (local_governance, local_manifests)
+            } else {
+                let Some(peer) = peers.get(&peer_account) else {
+                    // Missing peer governance is authority-unavailable, not malformed evidence.
+                    // Omitting this lane keeps its events buffered and the peer frontier requests
+                    // refresh without suppressing independently valid local-direction evidence.
+                    continue;
+                };
+                (&peer.governance, &peer.manifests)
+            };
+            let quarantine = evidence
+                .lane_quarantine()
+                .iter()
+                .find(|row| {
+                    row.event_account == selector.event_account
+                        && row.peer_account == selector.peer_account
+                        && row.device_id == selector.device_id
+                        && row.device_generation == selector.device_generation
+                })
+                .map(|row| {
+                    // SAFETY: candidate rows came from the exclusive store snapshot after full audit.
+                    unsafe { RelationshipLaneQuarantine::restore_trusted_store_record(row) }
+                })
+                .transpose()?
+                .unwrap_or_default();
+            let reduction = reduce_relationship_lane(RelationshipLaneInput {
+                selector,
+                governance,
+                events: &lane_events,
+                freeze_openings: openings.get(&selector).map_or(&[], Vec::as_slice),
+                manifests,
+                quarantine,
+            })?;
+            if selector.event_account == local_account {
+                local_lanes.push(reduction);
+            } else {
+                peer_lanes.push(reduction);
+            }
+        }
+        let local_direction = reduce_relationship_direction(RelationshipDirectionInput {
+            event_account: local_account,
+            peer_account,
+            lanes: &local_lanes,
+            quarantine: direction_quarantine(evidence, local_account, peer_account)?,
+        })?;
+        let peer_direction = reduce_relationship_direction(RelationshipDirectionInput {
+            event_account: peer_account,
+            peer_account: local_account,
+            lanes: &peer_lanes,
+            quarantine: direction_quarantine(evidence, peer_account, local_account)?,
+        })?;
+        let pair = reduce_relationship_pair(RelationshipPairInput {
+            local_account,
+            peer_account,
+            local_direction: &local_direction,
+            peer_direction: &peer_direction,
+        })?;
+        let policies = reduce_private_relationship_policies(PrivateRelationshipPolicyInput {
+            local_account,
+            peer_account,
+            source_operations,
+            public_pair: &pair,
+        })?;
+        views.push(project_account_relationship_v2(&pair, &policies)?);
+    }
+    Ok(views)
+}
+
+fn relationship_records(
+    document: &AccountViewDocumentEvidenceV2,
+) -> Result<
+    Vec<hub_core::relationship_publication::RelationshipDocumentRecordV1>,
+    AccountViewPublicationError,
+> {
+    let descriptor = document
+        .descriptor
+        .relationship_v1
+        .clone()
+        .ok_or(AccountViewPublicationError::EvidenceMismatch)?;
+    let mut relationship = RelationshipDocument::load(descriptor, &document.bytes)?;
+    if relationship.save()?.heads != document.heads {
+        return Err(AccountViewPublicationError::EvidenceMismatch);
+    }
+    Ok(relationship.records()?)
+}
+
+fn direction_quarantine(
+    evidence: &UntrustedAccountViewEvidenceV2,
+    event_account: AccountId,
+    peer_account: AccountId,
+) -> Result<RelationshipDirectionQuarantine, AccountViewPublicationError> {
+    evidence
+        .selector_quarantine()
+        .iter()
+        .find(|row| row.event_account == event_account && row.peer_account == peer_account)
+        .map(|row| {
+            // SAFETY: candidate rows came from the exclusive store snapshot after full audit.
+            unsafe { RelationshipDirectionQuarantine::restore_trusted_store_record(row) }
+        })
+        .transpose()
+        .map(|value| value.unwrap_or_default())
+        .map_err(Into::into)
+}
+
+fn build_evidence_frontier(
+    evidence: &UntrustedAccountViewEvidenceV2,
+    source_heads: hub_core::view::TrustedSourceHeadsV1,
+) -> Result<AccountEvidenceFrontierV2, AccountViewPublicationError> {
+    let governance_heads = AccountGovernanceHeadsV2::new(evidence.governance_frontier().to_vec())?;
+    let documents = evidence
+        .documents()
+        .iter()
+        .map(|document| AccountDocumentFrontierV2 {
+            document_id: document.document_id,
+            descriptor: document.descriptor.clone(),
+            revision: document.revision,
+            heads: BoundedVec::new(document.heads.clone())
+                .expect("store document head bound fits sync head bound"),
+        })
+        .collect::<Vec<_>>();
+    let peer_governance = evidence
+        .peer_governance()
+        .iter()
+        .map(|peer| {
+            peer.frontier.clone().map_or_else(
+                || empty_peer_frontier(evidence.account_id(), peer.peer_account),
+                Ok,
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(AccountEvidenceFrontierV2 {
+        version: WireVersionV2::new(),
+        account_id: evidence.account_id(),
+        governance_heads,
+        source_heads,
+        quarantine: synthetic_quarantine_frontier(evidence)?,
+        documents: AccountDocumentFrontiersV2::new(documents)?,
+        peer_governance: AccountPeerGovernanceFrontiersV2::new(peer_governance)?,
+    })
+}
+
+fn empty_peer_frontier(
+    local: AccountId,
+    peer: AccountId,
+) -> Result<PeerGovernanceFrontierV1, AccountViewPublicationError> {
+    let body = PeerGovernanceEvidenceSetHashBodyV1::new(local, peer, Vec::new())?;
+    Ok(PeerGovernanceFrontierV1 {
+        version: hub_core::wire::WireVersionV1::new(),
+        local_account: local,
+        peer_account: peer,
+        revision: 0,
+        evidence_set_hash: derive_peer_governance_evidence_set_hash(&body)?,
+        record_count: 0,
+        canonical_bytes: 0,
+        refresh_required: true,
+    })
+}
+
+fn synthetic_quarantine_frontier(
+    evidence: &UntrustedAccountViewEvidenceV2,
+) -> Result<RelationshipQuarantineFrontierV1, AccountViewPublicationError> {
+    let mut entries = evidence
+        .lane_quarantine()
+        .iter()
+        .cloned()
+        .map(RelationshipQuarantineEntryV1::lane)
+        .collect::<Vec<_>>();
+    entries.extend(
+        evidence
+            .selector_quarantine()
+            .iter()
+            .cloned()
+            .map(RelationshipQuarantineEntryV1::selector),
+    );
+    for reservation in evidence.reservations() {
+        let decrement = reservation.document_id == evidence.publication().document_id;
+        let gates = reservation
+            .publication_gate_count
+            .checked_sub(u32::from(decrement))
+            .ok_or(AccountViewPublicationError::EvidenceMismatch)?;
+        if gates != 0 || reservation.hold.is_some() {
+            let gate = RelationshipPeerSafetyGateV1::new(
+                evidence.account_id(),
+                reservation.document_id,
+                reservation.descriptor.peer_account,
+                gates,
+                reservation.hold.clone(),
+            )
+            .map_err(|_| AccountViewPublicationError::EvidenceMismatch)?;
+            entries.push(RelationshipQuarantineEntryV1::peer_gate(gate));
+        }
+    }
+    let body = RelationshipQuarantineSetHashBodyV1::from_entries(evidence.account_id(), entries)?;
+    RelationshipQuarantineFrontierV1::new(
+        evidence.account_id(),
+        evidence
+            .quarantine_frontier()
+            .revision
+            .checked_add(1)
+            .ok_or(AccountViewPublicationError::EvidenceMismatch)?,
+        derive_relationship_quarantine_set_hash(&body)?,
+        body.entries
+            .as_slice()
+            .iter()
+            .filter(|entry| entry.lane.is_some())
+            .count() as u32,
+        body.entries
+            .as_slice()
+            .iter()
+            .filter(|entry| entry.selector.is_some())
+            .count() as u32,
+        body.entries
+            .as_slice()
+            .iter()
+            .filter(|entry| entry.peer_gate.is_some())
+            .count() as u32,
+    )
+    .map_err(|_| AccountViewPublicationError::EvidenceMismatch)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum AccountViewPublicationError {
+    #[error(transparent)]
+    Store(#[from] AccountViewEvidenceStoreError),
+    #[error(transparent)]
+    Governance(#[from] CompleteGovernanceError),
+    #[error(transparent)]
+    Manifest(#[from] ManifestCatalogError),
+    #[error(transparent)]
+    DocumentCatalog(#[from] DocumentCatalogError),
+    #[error(transparent)]
+    Source(#[from] SourceReduceError),
+    #[error(transparent)]
+    Account(#[from] hub_viewbase::AccountReduceError),
+    #[error(transparent)]
+    Document(#[from] DocumentError),
+    #[error(transparent)]
+    RelationshipDocument(#[from] RelationshipDocumentError),
+    #[error(transparent)]
+    View(#[from] AccountViewV2BuildError),
+    #[error(transparent)]
+    Canonical(#[from] hub_core::codec::CanonicalWireError),
+    #[error(transparent)]
+    Limit(#[from] hub_core::bounded::LimitError),
+    #[error(transparent)]
+    PeerGovernance(#[from] hub_core::peer_governance::PeerGovernanceError),
+    #[error(transparent)]
+    RelationshipStoreShape(#[from] hub_core::relationship_store::RelationshipStoreShapeError),
+    #[error(transparent)]
+    RelationshipStoreBuild(#[from] hub_core::relationship_store::RelationshipStoreBuildError),
+    #[error(transparent)]
+    RelationshipPolicy(#[from] hub_core::relationship_policy::RelationshipPolicyError),
+    #[error(transparent)]
+    Lane(#[from] hub_viewbase::RelationshipLaneReduceError),
+    #[error(transparent)]
+    Direction(#[from] hub_viewbase::RelationshipDirectionReduceError),
+    #[error(transparent)]
+    Pair(#[from] hub_viewbase::RelationshipPairReduceError),
+    #[error(transparent)]
+    Private(#[from] hub_viewbase::PrivateRelationshipPolicyReduceError),
+    #[error("account-view evidence cross references mismatch")]
+    EvidenceMismatch,
+}
+
+impl AccountViewPublicationError {
+    pub(crate) fn is_retryable(&self) -> bool {
+        match self {
+            Self::Store(error) => matches!(
+                error,
+                AccountViewEvidenceStoreError::Store(_)
+                    | AccountViewEvidenceStoreError::Governance(
+                        hub_store::GovernanceStoreError::Store(_),
+                    )
+                    | AccountViewEvidenceStoreError::Source(hub_store::SourceStoreError::Store(_),)
+                    | AccountViewEvidenceStoreError::Manifest(
+                        hub_store::ManifestStoreError::Store(_),
+                    )
+                    | AccountViewEvidenceStoreError::Document(
+                        hub_store::DocumentStoreError::Store(_),
+                    )
+                    | AccountViewEvidenceStoreError::Relationship(
+                        hub_store::RelationshipStoreError::Store(_),
+                    )
+            ),
+            _ => false,
+        }
+    }
+}

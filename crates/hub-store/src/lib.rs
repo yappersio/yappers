@@ -87,7 +87,7 @@ pub use vault::{VaultAccessError, VaultKey, VaultRepository, VaultSnapshot};
 
 pub const CRATE_ROLE: &str = "durable logs, documents, inbox, and outbox boundary";
 pub use account_view_v2::{
-    AccountViewDocumentEvidenceV2, AccountViewEvidenceStoreError,
+    AccountViewCheckpointStoreError, AccountViewDocumentEvidenceV2, AccountViewEvidenceStoreError,
     AccountViewPeerGovernanceEvidenceV2, AccountViewRelationshipReservationV2,
     AccountViewSourceChainEvidenceV2, AccountViewV2Repository, UntrustedAccountViewEvidenceV2,
 };

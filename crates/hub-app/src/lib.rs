@@ -1,5 +1,6 @@
 //! Product use-case and application-state orchestration boundary.
 
+mod account_view_publication;
 mod delivery;
 mod friends;
 mod rebuild;
