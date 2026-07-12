@@ -1478,6 +1478,7 @@ dependencies = [
  "hub-net",
  "hub-store",
  "hub-viewbase",
+ "iroh",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
