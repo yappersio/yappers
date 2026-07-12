@@ -1,7 +1,7 @@
 use std::{path::Path, sync::Arc, time::Duration};
 
 use hub_app::{
-    HubApp, SyncAuthorityStateError,
+    DeviceCatalogIngressV2, HubApp, SyncAuthorityStateError,
     sync::{
         AccountDocumentDescriptor, AuthorizedPeerError, DeviceSyncClient, DeviceSyncHandler,
         DeviceSyncNetworkError, DeviceSyncRuntimeConfig, DeviceSyncTarget, DocumentActor,
@@ -10,6 +10,7 @@ use hub_app::{
 };
 use hub_core::{
     bounded::BoundedBytes,
+    codec::encode_canonical_body,
     device_sync_v2::{DeviceSyncBodyV2, DeviceSyncRecordV2, SyncOpenV2},
     document_v2::SyncDocumentDescriptorV2,
     governance::{
@@ -17,14 +18,18 @@ use hub_core::{
         SignedOpV1, derive_operation_id, derive_scope_id,
     },
     ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId},
-    manifest::{DirectAddressesV1, RelayUrlsV1, TransportBindingUnsignedV1},
+    manifest::{
+        DirectAddressesV1, GovernanceProofOperationsV1, ManifestGovernanceProofV1,
+        ManifestProofBytesV1, RelayUrlsV1, TransportBindingUnsignedV1,
+    },
     message::MessageTypeV2,
     wire::{DeviceOperationKindV1, DocumentKindV1, WireVersionV1},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
 use hub_net::{
-    EndpointConfig, EndpointMode, HubBiStream, HubConnection, HubDialer, HubProtocol,
-    HubRouterBuilder, IrohEndpoint, IrohSecretKey, ProtocolLimits, read_frame_v2, write_v2_frame,
+    DeviceCatalogHandlerV2, EndpointConfig, EndpointMode, HubBiStream, HubConnection, HubDialer,
+    HubProtocol, HubRouterBuilder, IrohEndpoint, IrohSecretKey, ProtocolLimits, read_frame_v2,
+    write_v2_frame,
 };
 use hub_store::{DocumentSnapshot, PeerSyncKey, PeerSyncStateSnapshot};
 use hub_viewbase::{ExternalContactEvidenceCatalog, validate_complete_governance};
@@ -102,6 +107,65 @@ impl Fixture {
             manifest_id,
         }
     }
+}
+
+#[tokio::test]
+async fn signed_device_catalog_fetches_current_account_descriptors() {
+    let fixture = Fixture::new(61, true).await;
+    let operation = signed_operation(&fixture.device_b, &fixture.descriptor, fixture.manifest_id);
+    fixture
+        .app_b
+        .local_documents()
+        .publish(
+            &fixture.device_b.prove_locally_authored(&operation).unwrap(),
+            None,
+            fixture.descriptor.clone(),
+            actor(&fixture.device_b),
+            DocumentLimits::production(),
+        )
+        .unwrap();
+    let proof_a = manifest_proof(&fixture.app_a, fixture.descriptor.account_id);
+    let proof_b = manifest_proof(&fixture.app_b, fixture.descriptor.account_id);
+    let ingress = DeviceCatalogIngressV2::new(
+        Arc::clone(&fixture.app_b),
+        Arc::clone(&fixture.device_b),
+        proof_b,
+    )
+    .unwrap();
+    let router = HubRouterBuilder::new(fixture.endpoint_b)
+        .accept_handler(
+            HubProtocol::DeviceCatalogV2,
+            DeviceCatalogHandlerV2::new(ingress),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let fetched = fixture
+        .app_a
+        .device_catalog()
+        .fetch(
+            &fixture.endpoint_a,
+            router.endpoint().addr(),
+            &fixture.device_a,
+            &proof_a,
+            fixture.device_b.device_id(),
+            fixture.device_b.generation(),
+            &mut ScriptEntropy {
+                values: [[150; 32], [151; 32], [152; 32]],
+                index: 0,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        fetched.descriptors,
+        vec![SyncDocumentDescriptorV2::account_v1(
+            fixture.descriptor.body.clone()
+        )]
+    );
+
+    fixture.endpoint_a.close().await;
+    router.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -656,6 +720,22 @@ fn install_accounts(
 
 fn endpoint_id(secret: &IrohSecretKey) -> IrohEndpointId {
     IrohEndpointId::from_bytes(*secret.public().as_bytes())
+}
+
+fn manifest_proof(app: &HubApp, account_id: AccountId) -> ManifestProofBytesV1 {
+    let checkpoint = app.rebuild_account_view_v2(account_id).unwrap();
+    let page = app
+        .store()
+        .governance()
+        .load_page(account_id, None, 512)
+        .unwrap();
+    let proof = ManifestGovernanceProofV1 {
+        version: WireVersionV1::new(),
+        manifest: checkpoint.snapshot.id_body.manifest,
+        governance_operations: GovernanceProofOperationsV1::new(page.operations).unwrap(),
+        checkpoint: None,
+    };
+    ManifestProofBytesV1::new(encode_canonical_body(&proof).unwrap()).unwrap()
 }
 
 fn transport_binding(

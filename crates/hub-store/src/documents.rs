@@ -574,6 +574,22 @@ impl<'store> DocumentRepository<'store> {
         })
     }
 
+    pub fn catalog_descriptors(
+        &self,
+        account_id: AccountId,
+    ) -> Result<Vec<SyncDocumentDescriptorV2>, DocumentStoreError> {
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let snapshots = account_view_documents_in_read(&read, account_id)?;
+        Ok(snapshots
+            .into_iter()
+            .map(|snapshot| snapshot.descriptor)
+            .collect())
+    }
+
     pub fn checkpoint(
         &self,
         account_id: AccountId,
