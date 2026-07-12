@@ -6,7 +6,9 @@ mod protocol;
 mod service;
 mod store;
 
-pub use config::{HUB_MAILBOX_DATA_DIR_ENV, MailboxConfigError, MailboxServiceConfig};
+pub use config::{
+    HUB_MAILBOX_DATA_DIR_ENV, MailboxConfigError, MailboxServiceConfig, MailboxServiceMode,
+};
 pub use policy::{
     AdaptiveProofOfWorkPolicy, MailboxAbusePolicy, MailboxPolicyError,
     MailboxProofOfWorkRequirement, MailboxSubmitSource,

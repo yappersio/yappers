@@ -14,6 +14,9 @@ struct Cli {
     /// Bind a loopback-only endpoint without relay or discovery services.
     #[arg(long)]
     local_only: bool,
+    /// Reject new resolver/submit/refresh writes while preserving queue drain operations.
+    #[arg(long)]
+    drain_only: bool,
 }
 
 #[tokio::main]
@@ -25,9 +28,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         EndpointMode::Public
     };
     let config = MailboxServiceConfig::load_or_create(cli.data_dir.as_deref(), endpoint_mode)?;
+    let config = if cli.drain_only {
+        config.enter_drain_only()?
+    } else {
+        config
+    };
     let service = MailboxService::start(config).await?;
     println!("mailbox_endpoint_id={}", service.endpoint_id());
     println!("mailbox_data_dir={}", service.data_dir().display());
+    println!("mailbox_mode={}", service.mode().as_str());
     tokio::signal::ctrl_c().await?;
     service.shutdown().await?;
     Ok(())
