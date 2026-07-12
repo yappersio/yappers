@@ -16,6 +16,51 @@ impl<'store> OutboxRepository<'store> {
         E: EntropySource,
         F: FnOnce(OutboxAllocation, &mut E) -> Result<PacketEnvelopeV1, CryptoError>,
     {
+        self.enqueue_new_inner(sender, to_account, entropy, build, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_new_with_authored_relationship<E, F>(
+        &self,
+        sender: SenderSelector,
+        to_account: AccountId,
+        entropy: &mut E,
+        build: F,
+        local_account: AccountId,
+        target_event_id: RelationshipEventId,
+        verified_lane: &RelationshipLaneReduction,
+        records: &[RelationshipDocumentRecordV1],
+    ) -> Result<OutboxDelivery, OutboxStoreError>
+    where
+        E: EntropySource,
+        F: FnOnce(OutboxAllocation, &mut E) -> Result<PacketEnvelopeV1, CryptoError>,
+    {
+        self.enqueue_new_inner(
+            sender,
+            to_account,
+            entropy,
+            build,
+            Some((local_account, target_event_id, verified_lane, records)),
+        )
+    }
+
+    fn enqueue_new_inner<E, F>(
+        &self,
+        sender: SenderSelector,
+        to_account: AccountId,
+        entropy: &mut E,
+        build: F,
+        authored: Option<(
+            AccountId,
+            RelationshipEventId,
+            &RelationshipLaneReduction,
+            &[RelationshipDocumentRecordV1],
+        )>,
+    ) -> Result<OutboxDelivery, OutboxStoreError>
+    where
+        E: EntropySource,
+        F: FnOnce(OutboxAllocation, &mut E) -> Result<PacketEnvelopeV1, CryptoError>,
+    {
         if sender.device_generation == 0 {
             return Err(OutboxStoreError::InvalidSender);
         }
@@ -167,6 +212,15 @@ impl<'store> OutboxRepository<'store> {
                 attempt_count: meta.attempt_count,
                 next_retry_at_ms: meta.next_retry_at_ms,
             };
+        }
+        if let Some((local_account, target_event_id, verified_lane, records)) = authored {
+            crate::relationship::publish_authored_relationship_in_write(
+                &write,
+                local_account,
+                target_event_id,
+                verified_lane,
+                records,
+            )?;
         }
         write.commit().map_err(StoreError::from)?;
         Ok(delivery)

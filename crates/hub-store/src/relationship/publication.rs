@@ -106,155 +106,21 @@ impl RelationshipRepository<'_> {
         verified_lane: &RelationshipLaneReduction,
         records: &[RelationshipDocumentRecordV1],
     ) -> Result<AuthoredRelationshipPublication, RelationshipStoreError> {
-        validate_authored_lane_authority(local_account, target_event_id, verified_lane, records)?;
-        let selector = verified_lane.selector();
-        let (descriptor_body, document_id) =
-            super::repository::relationship_document(local_account, selector)?;
-        let descriptor = RelationshipDocumentDescriptor::new(descriptor_body.clone())?;
-        let baseline = self.store.documents().get_relationship(&descriptor)?;
-        if let Some(document) = baseline.as_ref()
-            && document_contains_event(&descriptor, document, target_event_id)?
-        {
-            return Ok(AuthoredRelationshipPublication {
-                target_event_id,
-                document: document.clone(),
-            });
-        }
-        let publication = prepare_relationship_document_publication(
-            descriptor_body,
-            baseline
-                .as_ref()
-                .map(|document| hub_viewbase::RelationshipDocumentBaseline {
-                    revision: document.revision,
-                    heads: &document.heads,
-                    bytes: &document.bytes,
-                }),
-            records,
-        )?;
-        let previous_metrics = persisted_metrics(publication.previous_metrics())?;
-        let next_metrics = persisted_metrics(publication.next_metrics())?;
-
         let mut write = self
             .store
             .database()
             .begin_write()
             .map_err(StoreError::from)?;
         super::repository::durable_write(&mut write)?;
-        quarantine::ensure_empty_frontier(&write, local_account)?;
-        let frontier = quarantine::validate_frontier_in_write(&write, local_account)?;
-        let governance_frontier =
-            crate::governance::persisted_frontier_in_write(&write, local_account)?;
-        if governance_frontier != verified_lane.governance_heads() {
-            return Err(RelationshipStoreError::PublicationCasConflict);
-        }
-        let current_document =
-            crate::documents::load_relationship_document_in_write(&write, &descriptor)?;
-        if current_document != baseline {
-            return Err(RelationshipStoreError::PublicationCasConflict);
-        }
-        let reservation_key = keys::reservation_key(local_account, document_id);
-        let existing_reservation = write
-            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
-            .map_err(StoreError::from)?
-            .get(reservation_key.as_slice())
-            .map_err(StoreError::from)?
-            .map(|value| reservation::decode(value.value()))
-            .transpose()?;
-        if existing_reservation.as_ref().is_some_and(|reservation| {
-            reservation.local_account != local_account
-                || reservation.document_id != document_id
-                || reservation.descriptor != descriptor.id_body
-                || reservation.publication_gate_count != 0
-                || reservation.hold.is_some()
-        }) {
-            return Err(RelationshipStoreError::PublicationCasConflict);
-        }
-        let (previous_event_count, previous_event_bytes) = {
-            let index = write
-                .open_table(schema::RELATIONSHIP_LANE_INDEX)
-                .map_err(StoreError::from)?;
-            let events = write
-                .open_table(schema::RELATIONSHIP_EVENTS)
-                .map_err(StoreError::from)?;
-            document_usage(
-                local_account,
-                descriptor.id_body.peer_account,
-                &index,
-                &events,
-            )?
-        };
-        if (previous_event_count, previous_event_bytes)
-            != (previous_metrics.event_count, previous_metrics.event_bytes)
-        {
-            return Err(RelationshipStoreError::PublicationCasConflict);
-        }
-
-        append_verified_lane_in_write(&write, local_account, verified_lane)?;
-        let (next_event_count, next_event_bytes) = {
-            let index = write
-                .open_table(schema::RELATIONSHIP_LANE_INDEX)
-                .map_err(StoreError::from)?;
-            let events = write
-                .open_table(schema::RELATIONSHIP_EVENTS)
-                .map_err(StoreError::from)?;
-            document_usage(
-                local_account,
-                descriptor.id_body.peer_account,
-                &index,
-                &events,
-            )?
-        };
-        if (next_event_count, next_event_bytes)
-            != (next_metrics.event_count, next_metrics.event_bytes)
-        {
-            return Err(RelationshipStoreError::InvalidDocumentPublication);
-        }
-        let document = crate::documents::replace_relationship_document_in_transaction(
+        let published = publish_authored_relationship_in_write(
             &write,
-            &descriptor,
-            publication.expected_document_revision(),
-            publication.heads(),
-            publication.bytes(),
-        )?;
-        let mut reservation = write
-            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
-            .map_err(StoreError::from)?
-            .get(reservation_key.as_slice())
-            .map_err(StoreError::from)?
-            .map(|value| reservation::decode(value.value()))
-            .transpose()?
-            .ok_or(RelationshipStoreError::MissingPeerReservation)?;
-        let materialized = reservation.materialize()?;
-        let mut account_usage = read_account_usage(&write, local_account)?;
-        let mut directory_usage = read_directory_usage(&write)?;
-        apply_authored_document_usage(
-            &mut account_usage,
-            &mut directory_usage,
-            previous_metrics,
-            next_metrics,
-            baseline.as_ref().map_or(0, |document| document.bytes.len()),
-            document.bytes.len(),
-            materialized,
-        )?;
-        write
-            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
-            .map_err(StoreError::from)?
-            .insert(
-                reservation_key.as_slice(),
-                reservation::encode(&reservation)?.as_slice(),
-            )
-            .map_err(StoreError::from)?;
-        persist_usage(&write, &account_usage, &directory_usage)?;
-        crate::account_view_v2::invalidate_in_write(&write, local_account)?;
-        // Keep the read frontier live until every local-authority write is staged.
-        if quarantine::validate_frontier_in_write(&write, local_account)? != frontier {
-            return Err(RelationshipStoreError::PublicationCasConflict);
-        }
-        write.commit().map_err(StoreError::from)?;
-        Ok(AuthoredRelationshipPublication {
+            local_account,
             target_event_id,
-            document,
-        })
+            verified_lane,
+            records,
+        )?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(published)
     }
 
     pub fn terminate_published_with_hold(
@@ -1002,6 +868,148 @@ fn validate_staged_lane_authority(
     }
     validate_staged_governance(staging, verified_lane, body.account_id)?;
     Ok(())
+}
+
+pub(crate) fn publish_authored_relationship_in_write(
+    write: &WriteTransaction,
+    local_account: AccountId,
+    target_event_id: RelationshipEventId,
+    verified_lane: &RelationshipLaneReduction,
+    records: &[RelationshipDocumentRecordV1],
+) -> Result<AuthoredRelationshipPublication, RelationshipStoreError> {
+    validate_authored_lane_authority(local_account, target_event_id, verified_lane, records)?;
+    let selector = verified_lane.selector();
+    let (descriptor_body, document_id) =
+        super::repository::relationship_document(local_account, selector)?;
+    let descriptor = RelationshipDocumentDescriptor::new(descriptor_body.clone())?;
+    let baseline = crate::documents::load_relationship_document_in_write(write, &descriptor)?;
+    if let Some(document) = baseline.as_ref()
+        && document_contains_event(&descriptor, document, target_event_id)?
+    {
+        return Ok(AuthoredRelationshipPublication {
+            target_event_id,
+            document: document.clone(),
+        });
+    }
+    let publication = prepare_relationship_document_publication(
+        descriptor_body,
+        baseline
+            .as_ref()
+            .map(|document| hub_viewbase::RelationshipDocumentBaseline {
+                revision: document.revision,
+                heads: &document.heads,
+                bytes: &document.bytes,
+            }),
+        records,
+    )?;
+    let previous_metrics = persisted_metrics(publication.previous_metrics())?;
+    let next_metrics = persisted_metrics(publication.next_metrics())?;
+    quarantine::ensure_empty_frontier(write, local_account)?;
+    let frontier = quarantine::validate_frontier_in_write(write, local_account)?;
+    if crate::governance::persisted_frontier_in_write(write, local_account)?
+        != verified_lane.governance_heads()
+    {
+        return Err(RelationshipStoreError::PublicationCasConflict);
+    }
+    let reservation_key = keys::reservation_key(local_account, document_id);
+    let existing_reservation = write
+        .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
+        .map_err(StoreError::from)?
+        .get(reservation_key.as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| reservation::decode(value.value()))
+        .transpose()?;
+    if existing_reservation.as_ref().is_some_and(|reservation| {
+        reservation.local_account != local_account
+            || reservation.document_id != document_id
+            || reservation.descriptor != descriptor.id_body
+            || reservation.publication_gate_count != 0
+            || reservation.hold.is_some()
+    }) {
+        return Err(RelationshipStoreError::PublicationCasConflict);
+    }
+    let (previous_event_count, previous_event_bytes) = {
+        let index = write
+            .open_table(schema::RELATIONSHIP_LANE_INDEX)
+            .map_err(StoreError::from)?;
+        let events = write
+            .open_table(schema::RELATIONSHIP_EVENTS)
+            .map_err(StoreError::from)?;
+        document_usage(
+            local_account,
+            descriptor.id_body.peer_account,
+            &index,
+            &events,
+        )?
+    };
+    if (previous_event_count, previous_event_bytes)
+        != (previous_metrics.event_count, previous_metrics.event_bytes)
+    {
+        return Err(RelationshipStoreError::PublicationCasConflict);
+    }
+    append_verified_lane_in_write(write, local_account, verified_lane)?;
+    let (next_event_count, next_event_bytes) = {
+        let index = write
+            .open_table(schema::RELATIONSHIP_LANE_INDEX)
+            .map_err(StoreError::from)?;
+        let events = write
+            .open_table(schema::RELATIONSHIP_EVENTS)
+            .map_err(StoreError::from)?;
+        document_usage(
+            local_account,
+            descriptor.id_body.peer_account,
+            &index,
+            &events,
+        )?
+    };
+    if (next_event_count, next_event_bytes) != (next_metrics.event_count, next_metrics.event_bytes)
+    {
+        return Err(RelationshipStoreError::InvalidDocumentPublication);
+    }
+    let document = crate::documents::replace_relationship_document_in_transaction(
+        write,
+        &descriptor,
+        publication.expected_document_revision(),
+        publication.heads(),
+        publication.bytes(),
+    )?;
+    let mut reservation = write
+        .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
+        .map_err(StoreError::from)?
+        .get(reservation_key.as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| reservation::decode(value.value()))
+        .transpose()?
+        .ok_or(RelationshipStoreError::MissingPeerReservation)?;
+    let materialized = reservation.materialize()?;
+    let mut account_usage = read_account_usage(write, local_account)?;
+    let mut directory_usage = read_directory_usage(write)?;
+    apply_authored_document_usage(
+        &mut account_usage,
+        &mut directory_usage,
+        previous_metrics,
+        next_metrics,
+        baseline.as_ref().map_or(0, |document| document.bytes.len()),
+        document.bytes.len(),
+        materialized,
+    )?;
+    write
+        .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
+        .map_err(StoreError::from)?
+        .insert(
+            reservation_key.as_slice(),
+            reservation::encode(&reservation)?.as_slice(),
+        )
+        .map_err(StoreError::from)?;
+    persist_usage(write, &account_usage, &directory_usage)?;
+    crate::account_view_v2::invalidate_in_write(write, local_account)?;
+    if quarantine::validate_frontier_in_write(write, local_account)? != frontier {
+        return Err(RelationshipStoreError::PublicationCasConflict);
+    }
+    Ok(AuthoredRelationshipPublication {
+        target_event_id,
+        document,
+    })
 }
 
 fn validate_authored_lane_authority(

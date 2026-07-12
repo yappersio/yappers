@@ -1,11 +1,13 @@
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
-    ids::{AccountId, DeliveryId, DeviceId, PacketId},
+    ids::{AccountId, DeliveryId, DeviceId, PacketId, RelationshipEventId},
     packet::PacketEnvelopeV1,
     receipt::ReceiptV1,
+    relationship_publication::RelationshipDocumentRecordV1,
     wire::{PacketNonceV1, ReceiptStatusV1},
 };
 use hub_crypto::{CryptoError, EntropyError, EntropySource, VerifiedReceiptV1};
+use hub_viewbase::RelationshipLaneReduction;
 use redb::{ReadableDatabase, ReadableTable};
 
 use crate::{Store, StoreError, schema};
@@ -115,6 +117,8 @@ pub enum OutboxStoreError {
     Crypto(#[from] CryptoError),
     #[error(transparent)]
     Entropy(#[from] EntropyError),
+    #[error(transparent)]
+    Relationship(#[from] crate::RelationshipStoreError),
     #[error("outbox sender selector is invalid")]
     InvalidSender,
     #[error("outbox delivery does not exist")]

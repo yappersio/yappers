@@ -44,11 +44,11 @@ use hub_core::{
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, PacketMetadataV1,
     VerifiedPacketV1, VerifiedReceiptV1, decrypt_verified_packet, encrypt_packet,
-    verify_receipt_for_manifest,
+    encrypt_packet_with_nonce, verify_receipt_for_manifest,
 };
 use hub_store::{
     AccountViewCheckpointStoreError, CURRENT_SCHEMA_VERSION, DocumentDescriptor,
-    InboxReceiveContext, InboxReceiveKind, RelationshipStoreError, Store,
+    InboxReceiveContext, InboxReceiveKind, RelationshipStoreError, SenderSelector, Store,
     UntrustedAccountViewEvidenceV2,
 };
 use hub_viewbase::{
@@ -246,6 +246,151 @@ fn authored_relationship_publication_rejects_governance_race_atomically() {
             .unwrap()
             .event_count,
         0
+    );
+}
+
+#[test]
+fn authored_relationship_and_outbox_enqueue_commit_together() {
+    let fixture = Fixture::new();
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let authorize = fixture.initial_sender_governance.as_slice()[0].clone();
+    store.governance().append(&authorize, &[]).unwrap();
+    let event =
+        fixture.event_with_manifest(fixture.initial_sender_manifest.manifest_id, 1, None, 5);
+    let reduction =
+        fixture.reduce_with_governance(&fixture.initial_governance, std::slice::from_ref(&event));
+    let records = vec![RelationshipDocumentRecordV1::relationship_event(&event).unwrap()];
+    let sender = SenderSelector {
+        account_id: fixture.account(),
+        device_id: fixture.device.device_id(),
+        device_generation: fixture.device.generation(),
+    };
+
+    let queued = store
+        .outbox()
+        .enqueue_new_with_authored_relationship(
+            sender,
+            fixture.peer,
+            &mut PatternEntropy(70),
+            |allocation, entropy| {
+                encrypt_packet_with_nonce(
+                    &fixture.device,
+                    &fixture.initial_sender_manifest,
+                    &fixture.peer_manifest,
+                    PacketMetadataV1 {
+                        delivery_id: allocation.delivery_id,
+                        delivery_revision: allocation.delivery_revision,
+                        packet_seq: allocation.packet_seq,
+                        created_at_ms: 3_000,
+                        expires_at_ms: None,
+                        kind: PacketKindV1::GENERIC,
+                        content_type: ContentTypeV1::new("application/octet-stream".to_owned())
+                            .unwrap(),
+                        schema_version: 2,
+                        payload_class: PayloadClassV1::INLINE,
+                    },
+                    allocation.nonce,
+                    b"atomic authored packet",
+                    entropy,
+                )
+            },
+            fixture.account(),
+            event.unsigned.event_id,
+            &reduction,
+            &records,
+        )
+        .unwrap();
+
+    assert_eq!(queued.envelope.from_account, fixture.account());
+    assert_eq!(store.outbox().pending_due(3_000, 10).unwrap().len(), 1);
+    assert_eq!(
+        store
+            .relationships()
+            .load_lane(fixture.account(), fixture.selector())
+            .unwrap()
+            .unwrap()
+            .events,
+        vec![event]
+    );
+}
+
+#[test]
+fn authored_relationship_failure_rolls_back_outbox_allocation() {
+    let fixture = Fixture::new();
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let authorize = fixture.initial_sender_governance.as_slice()[0].clone();
+    store.governance().append(&authorize, &[]).unwrap();
+    let event =
+        fixture.event_with_manifest(fixture.initial_sender_manifest.manifest_id, 1, None, 6);
+    let reduction =
+        fixture.reduce_with_governance(&fixture.initial_governance, std::slice::from_ref(&event));
+    let next = fixture
+        .sender_governance
+        .as_slice()
+        .iter()
+        .find(|operation| {
+            operation.unsigned.governance_op_id != authorize.unsigned.governance_op_id
+        })
+        .unwrap()
+        .clone();
+    store
+        .governance()
+        .append(&next, &[authorize.unsigned.governance_op_id])
+        .unwrap();
+    let records = vec![RelationshipDocumentRecordV1::relationship_event(&event).unwrap()];
+    let sender = SenderSelector {
+        account_id: fixture.account(),
+        device_id: fixture.device.device_id(),
+        device_generation: fixture.device.generation(),
+    };
+
+    let result = store.outbox().enqueue_new_with_authored_relationship(
+        sender,
+        fixture.peer,
+        &mut PatternEntropy(80),
+        |allocation, entropy| {
+            encrypt_packet_with_nonce(
+                &fixture.device,
+                &fixture.initial_sender_manifest,
+                &fixture.peer_manifest,
+                PacketMetadataV1 {
+                    delivery_id: allocation.delivery_id,
+                    delivery_revision: allocation.delivery_revision,
+                    packet_seq: allocation.packet_seq,
+                    created_at_ms: 4_000,
+                    expires_at_ms: None,
+                    kind: PacketKindV1::GENERIC,
+                    content_type: ContentTypeV1::new("application/octet-stream".to_owned())
+                        .unwrap(),
+                    schema_version: 2,
+                    payload_class: PayloadClassV1::INLINE,
+                },
+                allocation.nonce,
+                b"must roll back",
+                entropy,
+            )
+        },
+        fixture.account(),
+        event.unsigned.event_id,
+        &reduction,
+        &records,
+    );
+
+    assert!(matches!(
+        result,
+        Err(hub_store::OutboxStoreError::Relationship(
+            RelationshipStoreError::PublicationCasConflict
+        ))
+    ));
+    assert!(store.outbox().pending_due(u64::MAX, 10).unwrap().is_empty());
+    assert!(
+        store
+            .relationships()
+            .load_lane(fixture.account(), fixture.selector())
+            .unwrap()
+            .is_none()
     );
 }
 
