@@ -36,12 +36,44 @@ pub struct MailboxPollRequestIds {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MailboxPollReport {
+    pub destinations_attempted: u8,
+    pub destinations_succeeded: u8,
+    pub destinations_failed: u8,
     pub fetched: u16,
-    pub packets_persisted: u16,
+    pub packets_admitted: u16,
     pub receipts_applied: u16,
     pub receipt_returns_acknowledged: u16,
+    pub receipt_returns_failed: u16,
     pub rejected: u16,
     pub lease_items_acknowledged: u16,
+}
+
+pub(crate) struct MailboxPollAttempt {
+    pub report: MailboxPollReport,
+    pub error: Option<MailboxInboxError>,
+}
+
+impl MailboxPollAttempt {
+    fn succeeded(report: MailboxPollReport) -> Self {
+        Self {
+            report,
+            error: None,
+        }
+    }
+
+    fn failed(report: MailboxPollReport, error: MailboxInboxError) -> Self {
+        Self {
+            report,
+            error: Some(error),
+        }
+    }
+
+    fn into_result(self) -> Result<MailboxPollReport, MailboxInboxError> {
+        match self.error {
+            Some(error) => Err(error),
+            None => Ok(self.report),
+        }
+    }
 }
 
 pub struct MailboxInboxV1 {
@@ -132,81 +164,110 @@ impl MailboxInboxV1 {
         now_ms: u64,
         max_items: u16,
     ) -> Result<MailboxPollReport, MailboxInboxError> {
+        self.poll_attempt(endpoint, destination, request_ids, now_ms, max_items)
+            .await
+            .into_result()
+    }
+
+    pub(crate) async fn poll_attempt(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+        request_ids: MailboxPollRequestIds,
+        now_ms: u64,
+        max_items: u16,
+    ) -> MailboxPollAttempt {
+        let empty = MailboxPollReport::default();
         if max_items == 0 || usize::from(max_items) > MAX_MAILBOX_FETCH_ITEMS {
-            return Err(MailboxInboxError::InvalidFetchLimit);
+            return MailboxPollAttempt::failed(empty, MailboxInboxError::InvalidFetchLimit);
         }
-        self.validate_current(endpoint)?;
+        if let Err(error) = self.validate_current(endpoint) {
+            return MailboxPollAttempt::failed(empty, error);
+        }
         let fetch_intent = MailboxFetchIntentV1 {
             version: WireVersionV1::new(),
             max_items,
             lease_duration_ms: MAX_MAILBOX_LEASE_MS,
         };
-        let fetch = self.authorized_request(
+        let fetch = match self.authorized_request(
             MailboxOperationV1::FETCH,
             request_ids.fetch,
             now_ms,
             &fetch_intent,
-        )?;
-        let batch = self
+        ) {
+            Ok(fetch) => fetch,
+            Err(error) => return MailboxPollAttempt::failed(empty, error),
+        };
+        let batch = match self
             .mailbox
             .fetch(endpoint, destination.clone(), &fetch)
-            .await?;
+            .await
+        {
+            Ok(batch) => batch,
+            Err(error) => return MailboxPollAttempt::failed(empty, error.into()),
+        };
         let mut report = MailboxPollReport {
             fetched: batch.complete.item_count,
             ..MailboxPollReport::default()
         };
         if batch.complete.outcome != MailboxOutcomeV1::ACCEPTED || batch.items.is_empty() {
-            return Ok(report);
+            return MailboxPollAttempt::succeeded(report);
         }
 
         let mut acknowledged = Vec::new();
         for frame in batch.items.as_slice() {
-            self.validate_current(endpoint)?;
+            if let Err(error) = self.validate_current(endpoint) {
+                return MailboxPollAttempt::failed(report, error);
+            }
             if frame.header.lease_expires_at_ms <= now_ms {
                 report.rejected = report.rejected.saturating_add(1);
                 continue;
             }
             match self.process_item(endpoint, frame, now_ms).await {
-                Ok(ItemOutcome::Packet { receipt_returned }) => {
-                    report.packets_persisted = report.packets_persisted.saturating_add(1);
-                    if receipt_returned {
-                        report.receipt_returns_acknowledged =
-                            report.receipt_returns_acknowledged.saturating_add(1);
-                        acknowledged.push(frame.header.item_id);
-                    }
-                }
-                Ok(ItemOutcome::Receipt) => {
-                    report.receipts_applied = report.receipts_applied.saturating_add(1);
-                    acknowledged.push(frame.header.item_id);
-                }
+                Ok(outcome) => record_item_outcome(
+                    &mut report,
+                    &mut acknowledged,
+                    frame.header.item_id,
+                    outcome,
+                ),
                 Err(_) => report.rejected = report.rejected.saturating_add(1),
             }
         }
         if acknowledged.is_empty() {
-            return Ok(report);
+            return MailboxPollAttempt::succeeded(report);
         }
         acknowledged.sort_unstable();
-        let lease_id = batch
-            .complete
-            .lease_id
-            .ok_or(MailboxInboxError::InvalidFetchResult)?;
+        let Some(lease_id) = batch.complete.lease_id else {
+            return MailboxPollAttempt::failed(report, MailboxInboxError::InvalidFetchResult);
+        };
         let ack_intent = MailboxLeaseAckIntentV1 {
             version: WireVersionV1::new(),
             lease_id,
-            item_ids: MailboxLeaseItemIdsV1::new(acknowledged.clone())?,
+            item_ids: match MailboxLeaseItemIdsV1::new(acknowledged.clone()) {
+                Ok(item_ids) => item_ids,
+                Err(error) => return MailboxPollAttempt::failed(report, error.into()),
+            },
         };
-        self.validate_current(endpoint)?;
-        let ack = self.authorized_request(
+        if let Err(error) = self.validate_current(endpoint) {
+            return MailboxPollAttempt::failed(report, error);
+        }
+        let ack = match self.authorized_request(
             MailboxOperationV1::LEASE_ACK,
             request_ids.lease_ack,
             now_ms,
             &ack_intent,
-        )?;
-        let outcome = self.mailbox.lease_ack(endpoint, destination, &ack).await?;
+        ) {
+            Ok(ack) => ack,
+            Err(error) => return MailboxPollAttempt::failed(report, error),
+        };
+        let outcome = match self.mailbox.lease_ack(endpoint, destination, &ack).await {
+            Ok(outcome) => outcome,
+            Err(error) => return MailboxPollAttempt::failed(report, error.into()),
+        };
         if outcome.outcome == MailboxOutcomeV1::ACCEPTED {
             report.lease_items_acknowledged = u16::try_from(acknowledged.len()).unwrap_or(u16::MAX);
         }
-        Ok(report)
+        MailboxPollAttempt::succeeded(report)
     }
 
     async fn process_item(
@@ -244,8 +305,8 @@ impl MailboxInboxV1 {
                         .map_err(|error| MailboxInboxError::FriendPacketIngress(Box::new(error)))?,
                     _ => return Err(MailboxInboxError::UnsupportedPacketKind),
                 };
-                let receipt_returned = self.submit_receipt(endpoint, &receipt, now_ms).await?;
-                Ok(ItemOutcome::Packet { receipt_returned })
+                let receipt_return = self.submit_receipt(endpoint, &receipt, now_ms).await;
+                Ok(ItemOutcome::Packet { receipt_return })
             }
             MailboxItemFrameV1::Receipt(receipt) => {
                 self.app.deliveries().apply_receipt_body(
@@ -382,8 +443,37 @@ impl MailboxInboxV1 {
 }
 
 enum ItemOutcome {
-    Packet { receipt_returned: bool },
+    Packet {
+        receipt_return: Result<bool, MailboxInboxError>,
+    },
     Receipt,
+}
+
+fn record_item_outcome(
+    report: &mut MailboxPollReport,
+    acknowledged: &mut Vec<hub_core::ids::MailboxItemId>,
+    item_id: hub_core::ids::MailboxItemId,
+    outcome: ItemOutcome,
+) {
+    match outcome {
+        ItemOutcome::Packet { receipt_return } => {
+            report.packets_admitted = report.packets_admitted.saturating_add(1);
+            match receipt_return {
+                Ok(true) => {
+                    report.receipt_returns_acknowledged =
+                        report.receipt_returns_acknowledged.saturating_add(1);
+                    acknowledged.push(item_id);
+                }
+                Ok(false) | Err(_) => {
+                    report.receipt_returns_failed = report.receipt_returns_failed.saturating_add(1);
+                }
+            }
+        }
+        ItemOutcome::Receipt => {
+            report.receipts_applied = report.receipts_applied.saturating_add(1);
+            acknowledged.push(item_id);
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -430,4 +520,28 @@ pub enum MailboxInboxError {
     Network(#[from] hub_net::MailboxClientError),
     #[error(transparent)]
     EndpointHints(#[from] hub_net::EndpointHintError),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ItemOutcome, MailboxInboxError, MailboxPollReport, record_item_outcome};
+    use hub_core::ids::MailboxItemId;
+
+    #[test]
+    fn admitted_packet_survives_receipt_return_failure_without_lease_ack() {
+        let mut report = MailboxPollReport::default();
+        let mut acknowledged = Vec::new();
+        record_item_outcome(
+            &mut report,
+            &mut acknowledged,
+            MailboxItemId::from_bytes([7; 32]),
+            ItemOutcome::Packet {
+                receipt_return: Err(MailboxInboxError::ReceiptRouteUnavailable),
+            },
+        );
+        assert_eq!(report.packets_admitted, 1);
+        assert_eq!(report.receipt_returns_failed, 1);
+        assert_eq!(report.receipt_returns_acknowledged, 0);
+        assert!(acknowledged.is_empty());
+    }
 }

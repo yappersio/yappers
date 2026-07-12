@@ -17,10 +17,43 @@ use tokio::{
 use crate::{MailboxInboxError, MailboxInboxV1, MailboxPollReport, MailboxPollRequestIds};
 
 const COMMAND_CAPACITY: usize = 32;
+pub const MAX_MAILBOX_POLL_DESTINATIONS: usize = 2;
+pub const MAX_MAILBOX_POLL_ITEMS_PER_TRIGGER: usize =
+    MAX_MAILBOX_FETCH_ITEMS * MAX_MAILBOX_POLL_DESTINATIONS;
+
+#[derive(Clone, Debug)]
+pub struct MailboxPollDestinations(Vec<IrohEndpointAddr>);
+
+impl MailboxPollDestinations {
+    pub fn new(destinations: Vec<IrohEndpointAddr>) -> Result<Self, MailboxPollRuntimeError> {
+        if destinations.is_empty() || destinations.len() > MAX_MAILBOX_POLL_DESTINATIONS {
+            return Err(MailboxPollRuntimeError::InvalidDestinations);
+        }
+        if destinations.iter().enumerate().any(|(index, destination)| {
+            destinations[..index]
+                .iter()
+                .any(|existing| existing.id == destination.id)
+        }) {
+            return Err(MailboxPollRuntimeError::InvalidDestinations);
+        }
+        Ok(Self(destinations))
+    }
+
+    #[must_use]
+    pub fn single(destination: IrohEndpointAddr) -> Self {
+        Self(vec![destination])
+    }
+
+    #[must_use]
+    pub fn as_slice(&self) -> &[IrohEndpointAddr] {
+        &self.0
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MailboxPollRuntimeConfig {
     pub interval: Duration,
+    /// Maximum fetched items per destination; one trigger is capped at 32 total.
     pub max_items: u16,
 }
 
@@ -60,7 +93,7 @@ pub enum MailboxPollTrigger {
 pub enum MailboxPollRuntimeOutcome {
     Running,
     Completed(MailboxPollReport),
-    Failed,
+    Failed(MailboxPollReport),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +116,20 @@ impl MailboxPollRuntime {
         destination: IrohEndpointAddr,
         config: MailboxPollRuntimeConfig,
     ) -> Result<Self, MailboxPollRuntimeError> {
+        Self::spawn_many(
+            inbox,
+            endpoint,
+            MailboxPollDestinations::single(destination),
+            config,
+        )
+    }
+
+    pub fn spawn_many(
+        inbox: Arc<MailboxInboxV1>,
+        endpoint: IrohEndpoint,
+        destinations: MailboxPollDestinations,
+        config: MailboxPollRuntimeConfig,
+    ) -> Result<Self, MailboxPollRuntimeError> {
         MailboxPollRuntimeConfig::new(config.interval, config.max_items)?;
         let connection_events = HubConnectionEvents::new();
         let connection_rx = connection_events.subscribe();
@@ -91,7 +138,7 @@ impl MailboxPollRuntime {
         let join = tokio::spawn(run_runtime(
             inbox,
             endpoint,
-            destination,
+            destinations,
             config,
             connection_rx,
             command_rx,
@@ -163,14 +210,14 @@ enum RuntimeCommand {
 struct ActivePoll {
     trigger: MailboxPollTrigger,
     reply: Option<oneshot::Sender<Result<MailboxPollReport, MailboxPollRuntimeError>>>,
-    join: JoinHandle<Result<MailboxPollReport, MailboxInboxError>>,
+    join: JoinHandle<Result<MailboxPollReport, MailboxPollBatchError>>,
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn run_runtime(
     inbox: Arc<MailboxInboxV1>,
     endpoint: IrohEndpoint,
-    destination: IrohEndpointAddr,
+    destinations: MailboxPollDestinations,
     config: MailboxPollRuntimeConfig,
     mut connection_rx: tokio::sync::broadcast::Receiver<HubConnectionEvent>,
     mut command_rx: mpsc::Receiver<RuntimeCommand>,
@@ -189,7 +236,7 @@ async fn run_runtime(
         &mut entropy,
         Arc::clone(&inbox),
         endpoint.clone(),
-        destination.clone(),
+        destinations.clone(),
         config.max_items,
         MailboxPollTrigger::Startup,
         None,
@@ -205,7 +252,7 @@ async fn run_runtime(
                             &mut entropy,
                             Arc::clone(&inbox),
                             endpoint.clone(),
-                            destination.clone(),
+                            destinations.clone(),
                             config.max_items,
                             MailboxPollTrigger::Manual,
                             Some(reply),
@@ -232,7 +279,7 @@ async fn run_runtime(
                         &mut entropy,
                         Arc::clone(&inbox),
                         endpoint.clone(),
-                        destination.clone(),
+                        destinations.clone(),
                         config.max_items,
                         MailboxPollTrigger::ConnectionEstablished,
                         &snapshots,
@@ -245,7 +292,7 @@ async fn run_runtime(
                         &mut entropy,
                         Arc::clone(&inbox),
                         endpoint.clone(),
-                        destination.clone(),
+                        destinations.clone(),
                         config.max_items,
                         MailboxPollTrigger::ConnectionEventsLagged,
                         &snapshots,
@@ -262,7 +309,7 @@ async fn run_runtime(
                     &mut entropy,
                     Arc::clone(&inbox),
                     endpoint.clone(),
-                    destination.clone(),
+                    destinations.clone(),
                     config.max_items,
                     MailboxPollTrigger::EndpointAddressChanged,
                     &snapshots,
@@ -275,7 +322,7 @@ async fn run_runtime(
                     &mut entropy,
                     Arc::clone(&inbox),
                     endpoint.clone(),
-                    destination.clone(),
+                    destinations.clone(),
                     config.max_items,
                     MailboxPollTrigger::Interval,
                     &snapshots,
@@ -296,7 +343,7 @@ async fn run_runtime(
                         &mut entropy,
                         Arc::clone(&inbox),
                         endpoint.clone(),
-                        destination.clone(),
+                        destinations.clone(),
                         config.max_items,
                         trigger,
                         None,
@@ -315,7 +362,7 @@ fn start_automatic_poll(
     entropy: &mut OsEntropy,
     inbox: Arc<MailboxInboxV1>,
     endpoint: IrohEndpoint,
-    destination: IrohEndpointAddr,
+    destinations: MailboxPollDestinations,
     max_items: u16,
     trigger: MailboxPollTrigger,
     snapshots: &watch::Sender<Option<MailboxPollRuntimeSnapshot>>,
@@ -326,7 +373,7 @@ fn start_automatic_poll(
             entropy,
             inbox,
             endpoint,
-            destination,
+            destinations,
             max_items,
             trigger,
             None,
@@ -343,18 +390,23 @@ fn start_poll(
     entropy: &mut OsEntropy,
     inbox: Arc<MailboxInboxV1>,
     endpoint: IrohEndpoint,
-    destination: IrohEndpointAddr,
+    destinations: MailboxPollDestinations,
     max_items: u16,
     trigger: MailboxPollTrigger,
     reply: Option<oneshot::Sender<Result<MailboxPollReport, MailboxPollRuntimeError>>>,
     snapshots: &watch::Sender<Option<MailboxPollRuntimeSnapshot>>,
 ) {
-    let request_ids = match next_request_ids(entropy) {
+    let request_ids = match destinations
+        .as_slice()
+        .iter()
+        .map(|_| next_request_ids(entropy))
+        .collect::<Result<Vec<_>, _>>()
+    {
         Ok(request_ids) => request_ids,
         Err(error) => {
             snapshots.send_replace(Some(MailboxPollRuntimeSnapshot {
                 trigger,
-                outcome: MailboxPollRuntimeOutcome::Failed,
+                outcome: MailboxPollRuntimeOutcome::Failed(MailboxPollReport::default()),
             }));
             if let Some(reply) = reply {
                 let _ = reply.send(Err(error));
@@ -367,15 +419,15 @@ fn start_poll(
         outcome: MailboxPollRuntimeOutcome::Running,
     }));
     let join = tokio::spawn(async move {
-        inbox
-            .poll(
-                &endpoint,
-                destination,
-                request_ids,
-                unix_time_ms(),
-                max_items,
-            )
-            .await
+        poll_destinations(
+            inbox,
+            endpoint,
+            &destinations,
+            request_ids,
+            unix_time_ms(),
+            max_items,
+        )
+        .await
     });
     *active = Some(ActivePoll {
         trigger,
@@ -384,15 +436,98 @@ fn start_poll(
     });
 }
 
+async fn poll_destinations(
+    inbox: Arc<MailboxInboxV1>,
+    endpoint: IrohEndpoint,
+    destinations: &MailboxPollDestinations,
+    request_ids: Vec<MailboxPollRequestIds>,
+    now_ms: u64,
+    max_items: u16,
+) -> Result<MailboxPollReport, MailboxPollBatchError> {
+    let first = inbox.poll_attempt(
+        &endpoint,
+        destinations.as_slice()[0].clone(),
+        request_ids[0],
+        now_ms,
+        max_items,
+    );
+    let attempts = if destinations.as_slice().len() == 1 {
+        vec![first.await]
+    } else {
+        let second = inbox.poll_attempt(
+            &endpoint,
+            destinations.as_slice()[1].clone(),
+            request_ids[1],
+            now_ms,
+            max_items,
+        );
+        let (first, second) = tokio::join!(first, second);
+        vec![first, second]
+    };
+
+    combine_attempts(destinations.as_slice().len(), attempts)
+}
+
+fn combine_attempts(
+    destination_count: usize,
+    attempts: Vec<crate::mailbox_inbox::MailboxPollAttempt>,
+) -> Result<MailboxPollReport, MailboxPollBatchError> {
+    let mut combined = MailboxPollReport {
+        destinations_attempted: u8::try_from(destination_count).unwrap_or(u8::MAX),
+        ..MailboxPollReport::default()
+    };
+    let mut first_error = None;
+    for attempt in attempts {
+        merge_report(&mut combined, attempt.report);
+        match attempt.error {
+            None => {
+                combined.destinations_succeeded = combined.destinations_succeeded.saturating_add(1);
+            }
+            Some(error) => {
+                combined.destinations_failed = combined.destinations_failed.saturating_add(1);
+                first_error.get_or_insert(error);
+            }
+        }
+    }
+    if combined.destinations_succeeded == 0 {
+        return Err(MailboxPollBatchError {
+            report: combined,
+            source: Box::new(first_error.expect("non-empty destination set produced an error")),
+        });
+    }
+    Ok(combined)
+}
+
+fn merge_report(combined: &mut MailboxPollReport, report: MailboxPollReport) {
+    combined.fetched = combined.fetched.saturating_add(report.fetched);
+    combined.packets_admitted = combined
+        .packets_admitted
+        .saturating_add(report.packets_admitted);
+    combined.receipts_applied = combined
+        .receipts_applied
+        .saturating_add(report.receipts_applied);
+    combined.receipt_returns_acknowledged = combined
+        .receipt_returns_acknowledged
+        .saturating_add(report.receipt_returns_acknowledged);
+    combined.receipt_returns_failed = combined
+        .receipt_returns_failed
+        .saturating_add(report.receipt_returns_failed);
+    combined.rejected = combined.rejected.saturating_add(report.rejected);
+    combined.lease_items_acknowledged = combined
+        .lease_items_acknowledged
+        .saturating_add(report.lease_items_acknowledged);
+}
+
 fn finish_poll(
     trigger: MailboxPollTrigger,
-    result: Result<Result<MailboxPollReport, MailboxInboxError>, tokio::task::JoinError>,
+    result: Result<Result<MailboxPollReport, MailboxPollBatchError>, tokio::task::JoinError>,
     reply: Option<oneshot::Sender<Result<MailboxPollReport, MailboxPollRuntimeError>>>,
     snapshots: &watch::Sender<Option<MailboxPollRuntimeSnapshot>>,
 ) {
     let outcome = match &result {
         Ok(Ok(report)) => MailboxPollRuntimeOutcome::Completed(*report),
-        Ok(Err(_)) | Err(_) => MailboxPollRuntimeOutcome::Failed,
+        Ok(Err(error)) => MailboxPollRuntimeOutcome::Failed(error.report),
+        Err(_) => MailboxPollRuntimeOutcome::Failed(MailboxPollReport::default()),
     };
     snapshots.send_replace(Some(MailboxPollRuntimeSnapshot { trigger, outcome }));
     if let Some(reply) = reply {
@@ -402,6 +537,14 @@ fn finish_poll(
         };
         let _ = reply.send(result);
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("all mailbox poll destinations failed: {source}")]
+pub struct MailboxPollBatchError {
+    pub report: MailboxPollReport,
+    #[source]
+    pub source: Box<MailboxInboxError>,
 }
 
 fn next_request_ids(
@@ -434,6 +577,8 @@ fn unix_time_ms() -> u64 {
 pub enum MailboxPollRuntimeError {
     #[error("mailbox poll runtime configuration is invalid")]
     InvalidConfig,
+    #[error("mailbox poll destinations must contain one or two distinct EndpointIds")]
+    InvalidDestinations,
     #[error("mailbox poll runtime request ids collided")]
     EntropyCollision,
     #[error("mailbox poll runtime is closed")]
@@ -445,21 +590,38 @@ pub enum MailboxPollRuntimeError {
     #[error("mailbox poll task failed")]
     PollTask,
     #[error("mailbox poll failed: {0}")]
-    Poll(Box<MailboxInboxError>),
+    Poll(Box<MailboxPollBatchError>),
     #[error(transparent)]
     Entropy(#[from] hub_crypto::EntropyError),
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{MailboxPollRuntimeConfig, MailboxPollRuntimeError, next_request_ids};
+    use super::{
+        MailboxPollDestinations, MailboxPollRuntimeConfig, MailboxPollRuntimeError,
+        combine_attempts, next_request_ids,
+    };
+    use crate::{MailboxInboxError, MailboxPollReport, mailbox_inbox::MailboxPollAttempt};
     use hub_crypto::{EntropyError, EntropySource};
+    use iroh::{EndpointAddr, SecretKey};
 
     struct FixedEntropy(u8);
 
     impl EntropySource for FixedEntropy {
         fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
             destination.fill(self.0);
+            Ok(())
+        }
+    }
+
+    struct SequenceEntropy(u8);
+
+    impl EntropySource for SequenceEntropy {
+        fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+            let midpoint = destination.len() / 2;
+            destination[..midpoint].fill(self.0);
+            destination[midpoint..].fill(self.0.wrapping_add(1));
+            self.0 = self.0.wrapping_add(2);
             Ok(())
         }
     }
@@ -472,5 +634,78 @@ mod tests {
             next_request_ids(&mut FixedEntropy(7)),
             Err(MailboxPollRuntimeError::EntropyCollision)
         ));
+    }
+
+    #[test]
+    fn destination_set_requires_one_or_two_distinct_endpoint_ids() {
+        let first = EndpointAddr::new(SecretKey::from_bytes(&[1; 32]).public());
+        let second = EndpointAddr::new(SecretKey::from_bytes(&[2; 32]).public());
+        let third = EndpointAddr::new(SecretKey::from_bytes(&[3; 32]).public());
+        assert!(MailboxPollDestinations::new(Vec::new()).is_err());
+        assert!(MailboxPollDestinations::new(vec![first.clone(), first.clone()]).is_err());
+        assert!(MailboxPollDestinations::new(vec![first, second]).is_ok());
+        assert!(
+            MailboxPollDestinations::new(vec![
+                EndpointAddr::new(SecretKey::from_bytes(&[1; 32]).public()),
+                EndpointAddr::new(SecretKey::from_bytes(&[2; 32]).public()),
+                third,
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn request_ids_and_partial_attempt_reports_remain_distinct() {
+        let mut entropy = SequenceEntropy(10);
+        let first_ids = next_request_ids(&mut entropy).unwrap();
+        let second_ids = next_request_ids(&mut entropy).unwrap();
+        assert_ne!(first_ids.fetch, second_ids.fetch);
+        assert_ne!(first_ids.lease_ack, second_ids.lease_ack);
+
+        let combined = combine_attempts(
+            2,
+            vec![
+                MailboxPollAttempt {
+                    report: MailboxPollReport {
+                        fetched: 2,
+                        packets_admitted: 1,
+                        ..MailboxPollReport::default()
+                    },
+                    error: Some(MailboxInboxError::InvalidFetchResult),
+                },
+                MailboxPollAttempt {
+                    report: MailboxPollReport {
+                        fetched: 1,
+                        receipts_applied: 1,
+                        ..MailboxPollReport::default()
+                    },
+                    error: None,
+                },
+            ],
+        )
+        .unwrap();
+        assert_eq!(combined.destinations_attempted, 2);
+        assert_eq!(combined.destinations_succeeded, 1);
+        assert_eq!(combined.destinations_failed, 1);
+        assert_eq!(combined.fetched, 3);
+        assert_eq!(combined.packets_admitted, 1);
+        assert_eq!(combined.receipts_applied, 1);
+
+        let failed = combine_attempts(
+            1,
+            vec![MailboxPollAttempt {
+                report: MailboxPollReport {
+                    fetched: 1,
+                    rejected: 1,
+                    ..MailboxPollReport::default()
+                },
+                error: Some(MailboxInboxError::InvalidFetchResult),
+            }],
+        )
+        .unwrap_err();
+        assert_eq!(failed.report.destinations_attempted, 1);
+        assert_eq!(failed.report.destinations_failed, 1);
+        assert_eq!(failed.report.fetched, 1);
+        assert_eq!(failed.report.rejected, 1);
     }
 }

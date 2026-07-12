@@ -49,7 +49,8 @@ pub use mailbox_inbox::{
     MailboxInboxError, MailboxInboxV1, MailboxPollReport, MailboxPollRequestIds,
 };
 pub use mailbox_poll_runtime::{
-    MailboxPollRuntime, MailboxPollRuntimeConfig, MailboxPollRuntimeError,
+    MAX_MAILBOX_POLL_DESTINATIONS, MAX_MAILBOX_POLL_ITEMS_PER_TRIGGER, MailboxPollBatchError,
+    MailboxPollDestinations, MailboxPollRuntime, MailboxPollRuntimeConfig, MailboxPollRuntimeError,
     MailboxPollRuntimeOutcome, MailboxPollRuntimeSnapshot, MailboxPollTrigger,
 };
 pub use peer_governance::{
