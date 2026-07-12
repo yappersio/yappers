@@ -17,9 +17,10 @@ pub use friend_request::{
     FriendRequestServiceError, FriendRequestServiceV2,
 };
 pub use mailbox::{
-    MailboxFetchFrameV1, MailboxFetchFramesV1, MailboxItemFrameV1, MailboxPeerV1,
-    MailboxProtocolHandlerV1, MailboxProtocolRequestV1, MailboxProtocolResponseV1,
-    MailboxProtocolServiceError, MailboxProtocolServiceV1,
+    MailboxClientError, MailboxClientV1, MailboxFetchFrameV1, MailboxFetchFramesV1,
+    MailboxItemFrameV1, MailboxPeerV1, MailboxProtocolHandlerV1, MailboxProtocolRequestV1,
+    MailboxProtocolResponseV1, MailboxProtocolServiceError, MailboxProtocolServiceV1,
+    UnverifiedMailboxFetchResultV1, UnverifiedMailboxResolveResultV1,
 };
 pub use peer_governance::{
     PeerGovernanceClientError, PeerGovernanceClientV2, PeerGovernanceHandlerV2,

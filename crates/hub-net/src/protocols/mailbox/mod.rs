@@ -28,6 +28,13 @@ use crate::{
     HubStreamError, ProtocolLimits, read_v1_frame, write_v1_frame,
 };
 
+mod client;
+
+pub use client::{
+    MailboxClientError, MailboxClientV1, UnverifiedMailboxFetchResultV1,
+    UnverifiedMailboxResolveResultV1,
+};
+
 const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
