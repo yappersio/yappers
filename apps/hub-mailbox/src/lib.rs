@@ -1,13 +1,20 @@
 //! Default Hub resolver and durable mailbox service.
 
 mod config;
+mod health;
+mod observability;
 mod policy;
 mod protocol;
 mod service;
 mod store;
+mod telemetry;
 
 pub use config::{
     HUB_MAILBOX_DATA_DIR_ENV, MailboxConfigError, MailboxServiceConfig, MailboxServiceMode,
+};
+pub use health::{MailboxHealth, MailboxHealthSnapshot};
+pub use observability::{
+    DEFAULT_MAILBOX_OBSERVABILITY_ADDR, MailboxObservabilityError, MailboxObservabilityServer,
 };
 pub use policy::{
     AdaptiveProofOfWorkPolicy, MailboxAbusePolicy, MailboxPolicyError,
@@ -16,6 +23,6 @@ pub use policy::{
 pub use service::{MailboxService, MailboxServiceError};
 pub use store::{
     LeaseAckOutcome, MailboxControlOutcome, MailboxFetchLease, MailboxQueueItem, MailboxStore,
-    MailboxStoreError, QueueItemSnapshot, QueueSubmitOutcome, ResolverPutOutcome, ResolverSnapshot,
-    ValidatedResolverRecord,
+    MailboxStoreError, MailboxStoreHealthSnapshot, QueueItemSnapshot, QueueSubmitOutcome,
+    ResolverPutOutcome, ResolverSnapshot, ValidatedResolverRecord,
 };
