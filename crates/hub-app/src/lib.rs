@@ -2,6 +2,7 @@
 
 mod account_view_publication;
 mod delivery;
+mod delivery_retry;
 mod friend_ingress;
 mod friend_packet_authoring;
 mod friend_packet_ingress;
@@ -16,6 +17,7 @@ use std::{collections::BTreeMap, path::Path, sync::Mutex};
 
 pub use account_view_publication::{AccountViewPublicationError, RebuildAccountViewV2Error};
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};
+pub use delivery_retry::{DeliveryRetry, DeliveryRetryError, DeliveryRetryReport, RetryPolicy};
 pub use friend_ingress::{FriendIngressError, FriendRequestIngressV2};
 pub use friend_packet_authoring::{
     AuthoredFriendPacket, FriendPacketAuthoring, FriendPacketAuthoringError,
@@ -379,6 +381,11 @@ impl HubApp {
     #[must_use]
     pub fn deliveries(&self) -> DeliveryUseCases<'_> {
         DeliveryUseCases::new(&self.store)
+    }
+
+    #[must_use]
+    pub fn delivery_retry(&self) -> DeliveryRetry<'_> {
+        DeliveryRetry::new(self)
     }
 
     #[must_use]
