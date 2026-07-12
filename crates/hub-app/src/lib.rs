@@ -28,7 +28,7 @@ pub use rebuild::{
     rebuild_account_from_store_with_evidence,
 };
 pub use relationship_authoring::{
-    AcceptFriendRequestError, AcceptedFriendRequest, FriendRequestAuthoring,
+    AcceptFriendRequestError, AcceptedFriendRequest, AuthoredFriendRequest, FriendRequestAuthoring,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1,5 +1,6 @@
 use hub_core::{
-    ids::DeliveryId, manifest::DeviceManifestV1, packet::PacketEnvelopeV1, receipt::ReceiptV1,
+    friend_v2::ReceiptBodyV2, ids::DeliveryId, manifest::DeviceManifestV1,
+    packet::PacketEnvelopeV1, receipt::ReceiptV1,
 };
 use hub_crypto::{CryptoError, EntropySource, verify_receipt_for_manifest};
 use hub_store::{
@@ -101,10 +102,27 @@ impl<'store> DeliveryUseCases<'store> {
             .outbox()
             .apply_receipt(verified, observed_at_ms)?)
     }
+
+    pub fn apply_receipt_body(
+        &self,
+        body: &ReceiptBodyV2,
+        observed_at_ms: u64,
+    ) -> Result<OutboxStatus, ApplyReceiptError> {
+        body.validate_shape()?;
+        let recipient = crate::friend_ingress::validate_manifest_proof(
+            &body.receiver_manifest_governance_proof,
+        )
+        .map_err(|error| ApplyReceiptError::ManifestProof(Box::new(error)))?;
+        self.apply_receipt(&body.receipt, &recipient.manifest, observed_at_ms)
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum ApplyReceiptError {
+    #[error(transparent)]
+    Carrier(#[from] hub_core::friend_v2::FriendOuterV2Error),
+    #[error("receipt manifest proof is invalid: {0}")]
+    ManifestProof(Box<crate::FriendIngressError>),
     #[error(transparent)]
     Verification(#[from] CryptoError),
     #[error(transparent)]
