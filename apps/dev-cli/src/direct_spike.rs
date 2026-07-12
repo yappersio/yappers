@@ -7,28 +7,40 @@ use std::{
 };
 
 use hub_app::{
-    DeliveryRetryRoute, DeliveryRetryRuntime, DeliveryRetryRuntimeConfig, FriendPacketIngressV2,
-    FriendRequestIngressV2, HubApp, RetryPolicy,
+    DeliveryMailboxTarget, DeliveryRetryRoute, DeliveryRetryRuntime, DeliveryRetryRuntimeConfig,
+    DeliveryRetryTarget, FriendPacketIngressV2, FriendRequestIngressV2, HubApp, MailboxInboxV1,
+    MailboxPollReport, MailboxPollRuntime, MailboxPollRuntimeConfig, MailboxPollRuntimeOutcome,
+    MailboxPollTrigger, RetryPolicy,
 };
 use hub_core::{
+    bounded::BoundedString,
     codec::encode_canonical_body,
     friend_v2::FriendDisplayNameV2,
     governance::GovernanceRefsV1,
     hub_card::{HubCardUnsignedV1, HubCardV1},
     ids::{AccountId, IrohEndpointId, MailboxInboxId},
+    mailbox::{
+        MailboxAuthorizedRequestV1, MailboxDeviceCommandUnsignedV1, MailboxResolveRequestV1,
+        MailboxResolverUpdateIntentV1, derive_mailbox_payload_hash,
+    },
     manifest::{
         DirectAddressesV1, GovernanceProofOperationsV1, ManifestGovernanceProofV1,
         ManifestProofBytesV1, RelayUrlsV1, TransportBindingUnsignedV1,
     },
-    wire::{ContactStateV2, ContentTypeV1, FriendSubmissionSecretV1, WireVersionV1},
+    wire::{
+        ContactStateV2, ContentTypeV1, FriendSubmissionSecretV1, MailboxOperationV1,
+        MailboxOutcomeV1, WireVersionV1,
+    },
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropySource, OsEntropy, RootSigningKey,
     verify_receipt_for_manifest,
 };
+use hub_mailbox::{MailboxService, MailboxServiceConfig};
 use hub_net::{
     EndpointConfig, EndpointMode, FriendControlBodyV2, FriendPacketHandlerV2,
-    FriendRequestClientV2, FriendRequestHandlerV2, HubProtocol, HubRouterBuilder, IrohSecretKey,
+    FriendRequestClientV2, FriendRequestHandlerV2, HubProtocol, HubRouterBuilder, IrohEndpointAddr,
+    IrohSecretKey, MailboxClientV1,
 };
 use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 
@@ -92,12 +104,14 @@ impl AccountFixture {
         )?)?)
     }
 
-    fn card(&self, entropy: &mut OsEntropy) -> Result<HubCardV1> {
+    fn card(&self, entropy: &mut OsEntropy, mailbox: &IrohEndpointAddr) -> Result<HubCardV1> {
         let entry = &self.proof.manifest.id_body.active_devices.as_slice()[0];
-        let mut mailbox_endpoint = [0_u8; 32];
         let mut submission_secret = [0_u8; 16];
-        entropy.fill(&mut mailbox_endpoint)?;
         entropy.fill(&mut submission_secret)?;
+        let direct_addresses = mailbox
+            .ip_addrs()
+            .map(|address| BoundedString::new(address.to_string()))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(self.device.sign_hub_card(HubCardUnsignedV1 {
             version: WireVersionV1::new(),
             account_id: self.root.account_id(),
@@ -109,12 +123,47 @@ impl AccountFixture {
             manifest_id: self.proof.manifest.manifest_id,
             manifest_generation: self.proof.manifest.id_body.generation,
             inline_manifest_proof: Some(self.proof_bytes()?),
-            mailbox_service_endpoint_id: IrohEndpointId::from_bytes(mailbox_endpoint),
-            mailbox_service_direct_addresses: DirectAddressesV1::new(Vec::new())?,
+            mailbox_service_endpoint_id: IrohEndpointId::from_bytes(*mailbox.id.as_bytes()),
+            mailbox_service_direct_addresses: DirectAddressesV1::new(direct_addresses)?,
             mailbox_service_relay_urls: RelayUrlsV1::new(Vec::new())?,
             mailbox_inbox_id: self.proof.manifest.id_body.mailbox_inbox_id,
             friend_submission_secret: FriendSubmissionSecretV1::from_bytes(submission_secret),
         })?)
+    }
+
+    fn resolver_update_request(
+        &self,
+        card: &HubCardV1,
+        marker: u8,
+        issued_at_ms: u64,
+    ) -> Result<MailboxAuthorizedRequestV1> {
+        let intent = MailboxResolverUpdateIntentV1 {
+            version: WireVersionV1::new(),
+            hub_card_hash: derive_mailbox_payload_hash(&encode_canonical_body(card)?),
+        };
+        let payload = encode_canonical_body(&intent)?;
+        let entry = &self.proof.manifest.id_body.active_devices.as_slice()[0];
+        let command = self
+            .device
+            .sign_mailbox_device_command(MailboxDeviceCommandUnsignedV1 {
+                version: WireVersionV1::new(),
+                operation: MailboxOperationV1::RESOLVER_UPDATE,
+                request_id: hub_core::ids::MailboxRequestId::from_bytes([marker; 16]),
+                account_id: self.root.account_id(),
+                device_id: self.device.device_id(),
+                device_generation: self.device.generation(),
+                manifest_id: self.proof.manifest.manifest_id,
+                client_endpoint_id: entry.transport_binding.unsigned.iroh_endpoint_id,
+                mailbox_inbox_id: self.proof.manifest.id_body.mailbox_inbox_id,
+                issued_at_ms,
+                expires_at_ms: issued_at_ms.saturating_add(60_000),
+                payload_hash: derive_mailbox_payload_hash(&payload),
+            })?;
+        Ok(MailboxAuthorizedRequestV1::new(
+            command,
+            self.proof_bytes()?,
+            &intent,
+        )?)
     }
 }
 
@@ -123,6 +172,14 @@ pub async fn run(data_root: &Path) -> Result<()> {
     let node_b_dir = data_root.join("node-b");
     prepare_node_dir(&node_a_dir)?;
     prepare_node_dir(&node_b_dir)?;
+    let mailbox_dir = data_root.join("mailbox");
+    prepare_node_dir(&mailbox_dir)?;
+    let mailbox_service = MailboxService::start(MailboxServiceConfig::load_or_create(
+        Some(&mailbox_dir),
+        EndpointMode::LocalOnly,
+    )?)
+    .await?;
+    let mailbox_addr = mailbox_service.endpoint_addr();
 
     let mut entropy = OsEntropy;
     let (node_a, node_a_secret) = AccountFixture::generate(&mut entropy)?;
@@ -131,13 +188,21 @@ pub async fn run(data_root: &Path) -> Result<()> {
     let node_b_account = node_b.root.account_id();
     let node_a_proof = node_a.proof_bytes()?;
     let node_b_proof = node_b.proof_bytes()?;
-    let node_a_card = node_a.card(&mut entropy)?;
-    let node_b_card = node_b.card(&mut entropy)?;
+    let node_a_card = node_a.card(&mut entropy, &mailbox_addr)?;
+    let node_b_card = node_b.card(&mut entropy, &mailbox_addr)?;
+    let resolver_now_ms = now_ms();
+    let node_a_resolver_update =
+        node_a.resolver_update_request(&node_a_card, 41, resolver_now_ms)?;
+    let node_b_resolver_update =
+        node_b.resolver_update_request(&node_b_card, 42, resolver_now_ms)?;
 
     let node_a_app = Arc::new(HubApp::open(Some(&node_a_dir))?);
     let node_b_app = Arc::new(HubApp::open(Some(&node_b_dir))?);
     install_local_account(&node_a_app, &node_a)?;
     install_local_account(&node_b_app, &node_b)?;
+    let cards_installed_at_ms = now_ms();
+    node_a_app.install_local_hub_card(&node_a_card, cards_installed_at_ms)?;
+    node_b_app.install_local_hub_card(&node_b_card, cards_installed_at_ms)?;
     node_a_app.import_hub_card(&node_b_card)?;
     node_b_app.import_hub_card(&node_a_card)?;
 
@@ -165,7 +230,7 @@ pub async fn run(data_root: &Path) -> Result<()> {
     let node_a_endpoint = EndpointConfig::new(node_a_secret, EndpointMode::LocalOnly)
         .bind()
         .await?;
-    let node_b_endpoint = EndpointConfig::new(node_b_secret, EndpointMode::LocalOnly)
+    let node_b_endpoint = EndpointConfig::new(node_b_secret.clone(), EndpointMode::LocalOnly)
         .bind()
         .await?;
     let node_a_router = HubRouterBuilder::new(node_a_endpoint)
@@ -184,6 +249,28 @@ pub async fn run(data_root: &Path) -> Result<()> {
             FriendPacketHandlerV2::new(node_b_packet_ingress),
         )?
         .spawn()?;
+
+    let resolver_client = MailboxClientV1::new();
+    for (endpoint, request, card) in [
+        (
+            node_a_router.endpoint(),
+            node_a_resolver_update,
+            &node_a_card,
+        ),
+        (
+            node_b_router.endpoint(),
+            node_b_resolver_update,
+            &node_b_card,
+        ),
+    ] {
+        let outcome = resolver_client
+            .resolver_update(endpoint, mailbox_addr.clone(), &request, card)
+            .await?;
+        require(
+            outcome.outcome == MailboxOutcomeV1::ACCEPTED,
+            "mailbox resolver update was rejected",
+        )?;
+    }
 
     let authored_request = node_a_app.friend_authoring().request(
         Arc::clone(&node_a_device),
@@ -266,7 +353,7 @@ pub async fn run(data_root: &Path) -> Result<()> {
             node_a_account,
             node_b_account,
             node_b_router.endpoint().addr(),
-            node_a_proof,
+            node_a_proof.clone(),
         )?)
         .await?;
     let delivery_report = retry.flush_now(now_ms()).await?;
@@ -299,8 +386,133 @@ pub async fn run(data_root: &Path) -> Result<()> {
     )?;
 
     retry.shutdown().await?;
-    node_a_router.shutdown().await?;
+    let offline_node_b_addr = node_b_router.endpoint().addr();
     node_b_router.shutdown().await?;
+    let node_b_mailbox_endpoint = EndpointConfig::new(node_b_secret, EndpointMode::LocalOnly)
+        .bind()
+        .await?;
+
+    let node_a_mailbox = Arc::new(MailboxInboxV1::new(
+        Arc::clone(&node_a_app),
+        Arc::clone(&node_a_device),
+        node_a_proof.clone(),
+    )?);
+    let mut node_a_poll = MailboxPollRuntime::spawn_many(
+        node_a_mailbox,
+        node_a_router.endpoint().clone(),
+        node_a_app.mailbox_poll_destinations(node_a_account, now_ms())?,
+        MailboxPollRuntimeConfig::new(Duration::from_secs(3_600), 16)?,
+    )?;
+    let sender_startup = node_a_poll.wait_startup().await?;
+    require(
+        sender_startup.fetched == 0,
+        "sender mailbox was not empty before receipt return",
+    )?;
+
+    let mailbox_packet = node_a_app.friend_packet_authoring().enqueue(
+        Arc::clone(&node_a_device),
+        node_a_proof.clone(),
+        node_b_account,
+        ContentTypeV1::new("application/octet-stream".to_owned())?,
+        b"phase-07 mailbox spike bytes",
+        now_ms(),
+        &mut entropy,
+    )?;
+    let mailbox_target = DeliveryMailboxTarget::new(
+        &node_a_app,
+        node_a_account,
+        node_b_account,
+        mailbox_addr.clone(),
+        Arc::clone(&node_a_device),
+        node_a_proof.clone(),
+    )?;
+    let queued = node_a_app
+        .delivery_retry()
+        .with_policy(RetryPolicy::new(1, 1)?)
+        .flush_route(
+            node_a_router.endpoint(),
+            DeliveryRetryTarget {
+                destination: &offline_node_b_addr,
+                mailbox: Some(&mailbox_target),
+                local_account: node_a_account,
+                peer_account: node_b_account,
+                local_manifest_proof: &node_a_proof,
+            },
+            now_ms(),
+            10,
+        )
+        .await?;
+    require(
+        queued.delivered == 0 && queued.mailbox_acknowledged == 1,
+        "mailbox fallback did not retain pending delivery",
+    )?;
+    require(
+        pending_count(&node_a_app)? == 1,
+        "mailbox acceptance incorrectly cleared sender outbox",
+    )?;
+
+    let node_b_mailbox = Arc::new(MailboxInboxV1::new(
+        Arc::clone(&node_b_app),
+        Arc::clone(&node_b_device),
+        node_b_proof.clone(),
+    )?);
+    let mut node_b_poll = MailboxPollRuntime::spawn_many(
+        node_b_mailbox,
+        node_b_mailbox_endpoint.clone(),
+        node_b_app.mailbox_poll_destinations(node_b_account, now_ms())?,
+        MailboxPollRuntimeConfig::new(Duration::from_secs(3_600), 16)?,
+    )?;
+    let mailbox_received = node_b_poll.wait_startup().await?;
+    node_b_poll.shutdown().await?;
+    require(
+        mailbox_received.fetched == 1
+            && mailbox_received.packets_admitted == 1
+            && mailbox_received.receipt_returns_acknowledged == 1
+            && mailbox_received.lease_items_acknowledged == 1,
+        "recipient mailbox runtime did not durably admit and acknowledge packet",
+    )?;
+
+    let mut node_a_poll_completions = node_a_poll.subscribe_completions();
+    let reconnect_probe = MailboxClientV1::with_connection_events(node_a_poll.connection_events());
+    reconnect_probe
+        .resolve(
+            node_a_router.endpoint(),
+            mailbox_addr.clone(),
+            hub_core::ids::MailboxRequestId::from_bytes([43; 16]),
+            &MailboxResolveRequestV1 {
+                version: WireVersionV1::new(),
+                friend_submission_secret: node_a_card.unsigned.friend_submission_secret,
+            },
+        )
+        .await?;
+    let receipt_received = wait_for_poll(
+        &mut node_a_poll_completions,
+        MailboxPollTrigger::ConnectionEstablished,
+    )
+    .await?;
+    node_a_poll.shutdown().await?;
+    require(
+        receipt_received.fetched == 1
+            && receipt_received.receipts_applied == 1
+            && receipt_received.lease_items_acknowledged == 1,
+        "sender mailbox runtime did not apply verified receipt",
+    )?;
+    require(
+        pending_count(&node_a_app)? == 0,
+        "verified mailbox receipt did not clear sender outbox",
+    )?;
+    require(
+        node_b_app
+            .store()
+            .inbox()
+            .lookup_receipt(mailbox_packet.packet.packet.packet_id)?
+            .is_some(),
+        "recipient did not persist mailbox packet receipt",
+    )?;
+
+    node_a_router.shutdown().await?;
+    node_b_mailbox_endpoint.close().await;
+    mailbox_service.shutdown().await?;
 
     println!("node_a_account={}", hex_account(node_a_account));
     println!("node_b_account={}", hex_account(node_b_account));
@@ -310,12 +522,41 @@ pub async fn run(data_root: &Path) -> Result<()> {
     println!("friend_decision_receipt_verified=true");
     println!("generic_packet_delivered=true");
     println!("generic_packet_receipt_verified=true");
+    println!("mailbox_packet_queued=true");
+    println!("mailbox_poll_started=true");
+    println!("mailbox_packet_delivered=true");
+    println!("mailbox_receipt_verified=true");
     println!("node_a_contact=accepted");
     println!("node_b_contact=accepted");
     println!("node_a_pending_outbox=0");
     println!("node_b_pending_outbox=0");
     println!("routers_shutdown=true");
     Ok(())
+}
+
+async fn wait_for_poll(
+    completions: &mut tokio::sync::broadcast::Receiver<hub_app::MailboxPollRuntimeSnapshot>,
+    trigger: MailboxPollTrigger,
+) -> Result<MailboxPollReport> {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let snapshot = completions
+                .recv()
+                .await
+                .map_err(|_| io::Error::other("mailbox poll completion stream closed"))?;
+            if snapshot.trigger == trigger {
+                match snapshot.outcome {
+                    MailboxPollRuntimeOutcome::Completed(report) => return Ok(report),
+                    MailboxPollRuntimeOutcome::Failed(_) => {
+                        return Err(io::Error::other("mailbox triggered poll failed").into());
+                    }
+                    MailboxPollRuntimeOutcome::Running => {}
+                }
+            }
+        }
+    })
+    .await
+    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "mailbox triggered poll timed out"))?
 }
 
 fn install_local_account(app: &HubApp, account: &AccountFixture) -> Result<()> {

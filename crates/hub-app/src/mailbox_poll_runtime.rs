@@ -10,13 +10,14 @@ use hub_net::{
     wait_for_endpoint_addr_change,
 };
 use tokio::{
-    sync::{mpsc, oneshot, watch},
+    sync::{broadcast, mpsc, oneshot, watch},
     task::JoinHandle,
 };
 
 use crate::{MailboxInboxError, MailboxInboxV1, MailboxPollReport, MailboxPollRequestIds};
 
 const COMMAND_CAPACITY: usize = 32;
+const COMPLETION_EVENT_CAPACITY: usize = 32;
 pub const MAX_MAILBOX_POLL_DESTINATIONS: usize = 2;
 pub const MAX_MAILBOX_POLL_ITEMS_PER_TRIGGER: usize =
     MAX_MAILBOX_FETCH_ITEMS * MAX_MAILBOX_POLL_DESTINATIONS;
@@ -106,6 +107,8 @@ pub struct MailboxPollRuntime {
     commands: mpsc::Sender<RuntimeCommand>,
     connection_events: HubConnectionEvents,
     snapshots: watch::Receiver<Option<MailboxPollRuntimeSnapshot>>,
+    completions: broadcast::Sender<MailboxPollRuntimeSnapshot>,
+    startup: Option<oneshot::Receiver<Result<MailboxPollReport, MailboxPollRuntimeError>>>,
     join: Option<JoinHandle<()>>,
 }
 
@@ -135,19 +138,25 @@ impl MailboxPollRuntime {
         let connection_rx = connection_events.subscribe();
         let (commands, command_rx) = mpsc::channel(COMMAND_CAPACITY);
         let (snapshot_tx, snapshots) = watch::channel(None);
+        let (completions, _) = broadcast::channel(COMPLETION_EVENT_CAPACITY);
+        let (startup_reply, startup) = oneshot::channel();
         let join = tokio::spawn(run_runtime(
             inbox,
             endpoint,
             destinations,
             config,
+            startup_reply,
             connection_rx,
             command_rx,
             snapshot_tx,
+            completions.clone(),
         ));
         Ok(Self {
             commands,
             connection_events,
             snapshots,
+            completions,
+            startup: Some(startup),
             join: Some(join),
         })
     }
@@ -162,6 +171,11 @@ impl MailboxPollRuntime {
         self.snapshots.clone()
     }
 
+    #[must_use]
+    pub fn subscribe_completions(&self) -> broadcast::Receiver<MailboxPollRuntimeSnapshot> {
+        self.completions.subscribe()
+    }
+
     pub async fn poll_now(&self) -> Result<MailboxPollReport, MailboxPollRuntimeError> {
         let (reply, response) = oneshot::channel();
         self.commands
@@ -169,6 +183,14 @@ impl MailboxPollRuntime {
             .await
             .map_err(|_| MailboxPollRuntimeError::RuntimeClosed)?;
         response
+            .await
+            .map_err(|_| MailboxPollRuntimeError::RuntimeClosed)?
+    }
+
+    pub async fn wait_startup(&mut self) -> Result<MailboxPollReport, MailboxPollRuntimeError> {
+        self.startup
+            .take()
+            .ok_or(MailboxPollRuntimeError::StartupAlreadyObserved)?
             .await
             .map_err(|_| MailboxPollRuntimeError::RuntimeClosed)?
     }
@@ -219,9 +241,11 @@ async fn run_runtime(
     endpoint: IrohEndpoint,
     destinations: MailboxPollDestinations,
     config: MailboxPollRuntimeConfig,
+    startup_reply: oneshot::Sender<Result<MailboxPollReport, MailboxPollRuntimeError>>,
     mut connection_rx: tokio::sync::broadcast::Receiver<HubConnectionEvent>,
     mut command_rx: mpsc::Receiver<RuntimeCommand>,
     snapshots: watch::Sender<Option<MailboxPollRuntimeSnapshot>>,
+    completions: broadcast::Sender<MailboxPollRuntimeSnapshot>,
 ) {
     let mut active = None;
     let mut pending_trigger = None;
@@ -239,8 +263,9 @@ async fn run_runtime(
         destinations.clone(),
         config.max_items,
         MailboxPollTrigger::Startup,
-        None,
+        Some(startup_reply),
         &snapshots,
+        &completions,
     );
     loop {
         tokio::select! {
@@ -257,6 +282,7 @@ async fn run_runtime(
                             MailboxPollTrigger::Manual,
                             Some(reply),
                             &snapshots,
+                            &completions,
                         );
                     } else {
                         let _ = reply.send(Err(MailboxPollRuntimeError::RuntimeBusy));
@@ -283,6 +309,7 @@ async fn run_runtime(
                         config.max_items,
                         MailboxPollTrigger::ConnectionEstablished,
                         &snapshots,
+                        &completions,
                     );
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
@@ -296,6 +323,7 @@ async fn run_runtime(
                         config.max_items,
                         MailboxPollTrigger::ConnectionEventsLagged,
                         &snapshots,
+                        &completions,
                     );
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
@@ -313,6 +341,7 @@ async fn run_runtime(
                     config.max_items,
                     MailboxPollTrigger::EndpointAddressChanged,
                     &snapshots,
+                    &completions,
                 );
             },
             _ = interval.tick() => {
@@ -326,6 +355,7 @@ async fn run_runtime(
                     config.max_items,
                     MailboxPollTrigger::Interval,
                     &snapshots,
+                    &completions,
                 );
             },
             result = async {
@@ -336,7 +366,13 @@ async fn run_runtime(
                     .await
             }, if active.is_some() => {
                 let completed = active.take().expect("completed poll was active");
-                finish_poll(completed.trigger, result, completed.reply, &snapshots);
+                finish_poll(
+                    completed.trigger,
+                    result,
+                    completed.reply,
+                    &snapshots,
+                    &completions,
+                );
                 if let Some(trigger) = pending_trigger.take() {
                     start_poll(
                         &mut active,
@@ -348,6 +384,7 @@ async fn run_runtime(
                         trigger,
                         None,
                         &snapshots,
+                        &completions,
                     );
                 }
             },
@@ -366,6 +403,7 @@ fn start_automatic_poll(
     max_items: u16,
     trigger: MailboxPollTrigger,
     snapshots: &watch::Sender<Option<MailboxPollRuntimeSnapshot>>,
+    completions: &broadcast::Sender<MailboxPollRuntimeSnapshot>,
 ) {
     if active.is_none() {
         start_poll(
@@ -378,6 +416,7 @@ fn start_automatic_poll(
             trigger,
             None,
             snapshots,
+            completions,
         );
     } else if pending_trigger.is_none() {
         *pending_trigger = Some(trigger);
@@ -395,6 +434,7 @@ fn start_poll(
     trigger: MailboxPollTrigger,
     reply: Option<oneshot::Sender<Result<MailboxPollReport, MailboxPollRuntimeError>>>,
     snapshots: &watch::Sender<Option<MailboxPollRuntimeSnapshot>>,
+    completions: &broadcast::Sender<MailboxPollRuntimeSnapshot>,
 ) {
     let request_ids = match destinations
         .as_slice()
@@ -404,10 +444,12 @@ fn start_poll(
     {
         Ok(request_ids) => request_ids,
         Err(error) => {
-            snapshots.send_replace(Some(MailboxPollRuntimeSnapshot {
+            let snapshot = MailboxPollRuntimeSnapshot {
                 trigger,
                 outcome: MailboxPollRuntimeOutcome::Failed(MailboxPollReport::default()),
-            }));
+            };
+            snapshots.send_replace(Some(snapshot));
+            let _ = completions.send(snapshot);
             if let Some(reply) = reply {
                 let _ = reply.send(Err(error));
             }
@@ -523,13 +565,16 @@ fn finish_poll(
     result: Result<Result<MailboxPollReport, MailboxPollBatchError>, tokio::task::JoinError>,
     reply: Option<oneshot::Sender<Result<MailboxPollReport, MailboxPollRuntimeError>>>,
     snapshots: &watch::Sender<Option<MailboxPollRuntimeSnapshot>>,
+    completions: &broadcast::Sender<MailboxPollRuntimeSnapshot>,
 ) {
     let outcome = match &result {
         Ok(Ok(report)) => MailboxPollRuntimeOutcome::Completed(*report),
         Ok(Err(error)) => MailboxPollRuntimeOutcome::Failed(error.report),
         Err(_) => MailboxPollRuntimeOutcome::Failed(MailboxPollReport::default()),
     };
-    snapshots.send_replace(Some(MailboxPollRuntimeSnapshot { trigger, outcome }));
+    let snapshot = MailboxPollRuntimeSnapshot { trigger, outcome };
+    snapshots.send_replace(Some(snapshot));
+    let _ = completions.send(snapshot);
     if let Some(reply) = reply {
         let result = match result {
             Ok(result) => result.map_err(|error| MailboxPollRuntimeError::Poll(Box::new(error))),
@@ -585,6 +630,8 @@ pub enum MailboxPollRuntimeError {
     RuntimeClosed,
     #[error("mailbox poll runtime is already polling")]
     RuntimeBusy,
+    #[error("mailbox startup poll result was already observed")]
+    StartupAlreadyObserved,
     #[error("mailbox poll runtime task failed")]
     RuntimeJoin,
     #[error("mailbox poll task failed")]

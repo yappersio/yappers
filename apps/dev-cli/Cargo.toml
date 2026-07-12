@@ -10,6 +10,7 @@ clap.workspace = true
 hub-app.workspace = true
 hub-core.workspace = true
 hub-crypto.workspace = true
+hub-mailbox = { path = "../hub-mailbox" }
 hub-net.workspace = true
 hub-viewbase.workspace = true
 tokio.workspace = true

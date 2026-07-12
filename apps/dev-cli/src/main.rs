@@ -20,7 +20,7 @@ enum Command {
     Baseline,
     /// Print approved MVP Iroh ALPN labels.
     Alpns,
-    /// Run the Phase 06 two-node direct delivery spike.
+    /// Run the two-node direct and offline-mailbox delivery spike.
     DirectSpike {
         /// Fresh root under which node-a and node-b stores are created.
         #[arg(long)]
