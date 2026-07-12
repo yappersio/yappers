@@ -96,6 +96,29 @@ fn signature_preimage_v2_binds_catalog_domain_version_and_message() {
 }
 
 #[test]
+fn signature_preimage_v2_binds_peer_governance_domain_and_message() {
+    let body = [0xcc];
+    for (domain, domain_bytes) in [
+        (
+            SignatureDomainV2::PeerGovernanceRequest,
+            b"hub.peer-governance-request.v2".as_slice(),
+        ),
+        (
+            SignatureDomainV2::PeerGovernancePage,
+            b"hub.peer-governance-page.v2".as_slice(),
+        ),
+    ] {
+        let actual = signature_preimage_v2(domain, &body).unwrap();
+        let domain_start = 10;
+        let version_start = domain_start + domain_bytes.len();
+        assert_eq!(&actual[domain_start..version_start], domain_bytes);
+        assert_eq!(&actual[version_start..version_start + 2], &[0, 2]);
+        assert_eq!(&actual[version_start + 2..version_start + 4], &[0, 0x0e]);
+        assert_eq!(domain.message_type(), MessageTypeV2::PeerGovernance);
+    }
+}
+
+#[test]
 fn signature_domain_registry_is_exact() {
     let registry = [
         (

@@ -17,6 +17,10 @@ use hub_core::{
         TransportBindingUnsignedV1, TransportBindingV1,
     },
     packet::{PacketEnvelopeV1, PacketSignableV1},
+    peer_governance_v2::{
+        PeerGovernancePageUnsignedV2, PeerGovernancePageV2, PeerGovernanceRequestUnsignedV2,
+        PeerGovernanceRequestV2, derive_peer_governance_page_id, derive_peer_governance_request_id,
+    },
     receipt::{ReceiptUnsignedV1, ReceiptV1},
     relationship::{RelationshipEventUnsignedV1, SignedRelationshipEventV1},
     wire::{Ed25519PublicKeyV1, Ed25519SignatureV1, WireVersionV1, WireVersionV2},
@@ -224,6 +228,79 @@ pub fn verify_catalog_page_signature(
     verify_canonical_v2(
         signing_public_key,
         SignatureDomainV2::DeviceCatalogPage,
+        &page.unsigned,
+        page.responder_signature,
+    )
+}
+
+pub(crate) fn sign_peer_governance_request(
+    signing_key: &SigningSecret,
+    unsigned: PeerGovernanceRequestUnsignedV2,
+) -> Result<PeerGovernanceRequestV2, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let request_id = derive_peer_governance_request_id(&unsigned)
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let requester_signature = sign_canonical_v2(
+        signing_key,
+        SignatureDomainV2::PeerGovernanceRequest,
+        &unsigned,
+    )?;
+    Ok(PeerGovernanceRequestV2 {
+        version: WireVersionV2::new(),
+        request_id,
+        unsigned,
+        requester_signature,
+    })
+}
+
+pub fn verify_peer_governance_request_signature(
+    signing_public_key: Ed25519PublicKeyV1,
+    request: &PeerGovernanceRequestV2,
+) -> Result<(), CryptoError> {
+    request
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    verify_canonical_v2(
+        signing_public_key,
+        SignatureDomainV2::PeerGovernanceRequest,
+        &request.unsigned,
+        request.requester_signature,
+    )
+}
+
+pub(crate) fn sign_peer_governance_page(
+    signing_key: &SigningSecret,
+    unsigned: PeerGovernancePageUnsignedV2,
+) -> Result<PeerGovernancePageV2, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let page_id =
+        derive_peer_governance_page_id(&unsigned).map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let responder_signature = sign_canonical_v2(
+        signing_key,
+        SignatureDomainV2::PeerGovernancePage,
+        &unsigned,
+    )?;
+    Ok(PeerGovernancePageV2 {
+        version: WireVersionV2::new(),
+        page_id,
+        unsigned,
+        responder_signature,
+    })
+}
+
+pub fn verify_peer_governance_page_signature(
+    signing_public_key: Ed25519PublicKeyV1,
+    page: &PeerGovernancePageV2,
+) -> Result<(), CryptoError> {
+    page.validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    verify_canonical_v2(
+        signing_public_key,
+        SignatureDomainV2::PeerGovernancePage,
         &page.unsigned,
         page.responder_signature,
     )
