@@ -117,7 +117,7 @@ async fn responder_rejects_wrong_remote_endpoint_before_local_open_or_commit() {
     let before_peer = peer_state(&fixture.app_b, peer_key);
     let router = HubRouterBuilder::new(fixture.endpoint_b)
         .accept_handler(
-            HubProtocol::DeviceSync,
+            HubProtocol::DeviceSyncV2,
             DeviceSyncHandler::new(
                 fixture.app_b.clone(),
                 fixture.device_b.clone(),
@@ -174,7 +174,7 @@ async fn responder_rejects_wrong_manifest_and_second_open_without_commit() {
     let before_peer = peer_state(&fixture.app_b, peer_key);
     let router = HubRouterBuilder::new(fixture.endpoint_b)
         .accept_handler(
-            HubProtocol::DeviceSync,
+            HubProtocol::DeviceSyncV2,
             DeviceSyncHandler::new(
                 fixture.app_b.clone(),
                 fixture.device_b.clone(),
@@ -261,7 +261,7 @@ async fn dial_window_binding_rotation_rejects_before_sync_open() {
     let before_peer = peer_state(&fixture.app_b, peer_key);
     let router = HubRouterBuilder::new(fixture.endpoint_b)
         .accept_handler(
-            HubProtocol::DeviceSync,
+            HubProtocol::DeviceSyncV2,
             DeviceSyncHandler::new(
                 fixture.app_b.clone(),
                 fixture.device_b.clone(),
@@ -327,7 +327,7 @@ async fn empty_peers_confirm_idle_with_two_sided_close() {
     let fixture = Fixture::new(91, true).await;
     let router = HubRouterBuilder::new(fixture.endpoint_b)
         .accept_handler(
-            HubProtocol::DeviceSync,
+            HubProtocol::DeviceSyncV2,
             DeviceSyncHandler::new(
                 fixture.app_b.clone(),
                 fixture.device_b.clone(),
@@ -395,7 +395,7 @@ async fn local_iroh_device_sync_converges_two_sided_history() {
     }
     let router = HubRouterBuilder::new(fixture.endpoint_b)
         .accept_handler(
-            HubProtocol::DeviceSync,
+            HubProtocol::DeviceSyncV2,
             DeviceSyncHandler::new(
                 fixture.app_b.clone(),
                 fixture.device_b.clone(),
@@ -474,7 +474,7 @@ async fn local_iroh_device_sync_converges_one_sided_history() {
         .expect("publish B operation");
     let router = HubRouterBuilder::new(fixture.endpoint_b)
         .accept_handler(
-            HubProtocol::DeviceSync,
+            HubProtocol::DeviceSyncV2,
             DeviceSyncHandler::new(
                 fixture.app_b.clone(),
                 fixture.device_b.clone(),
@@ -536,7 +536,7 @@ async fn endpoint_mismatch_rejects_without_advancing_local_sync_state() {
     let before_peer = peer_state(&fixture.app_a, peer_key);
     let router = HubRouterBuilder::new(fixture.endpoint_b)
         .accept_handler(
-            HubProtocol::DeviceSync,
+            HubProtocol::DeviceSyncV2,
             DeviceSyncHandler::new(
                 fixture.app_b.clone(),
                 fixture.device_b.clone(),
@@ -779,7 +779,7 @@ async fn scripted_connection(
     endpoint: &IrohEndpoint,
     destination: hub_net::IrohEndpointAddr,
 ) -> (HubConnection, HubBiStream) {
-    let connection = HubDialer::new(HubProtocol::DeviceSync)
+    let connection = HubDialer::new(HubProtocol::DeviceSyncV2)
         .connect(endpoint, destination)
         .await
         .expect("scripted device-sync connect");
@@ -795,7 +795,7 @@ async fn write_sync_record(stream: &mut HubBiStream, record: &DeviceSyncRecordV1
     write_v1_frame(
         stream.send_mut(),
         &carrier,
-        ProtocolLimits::for_protocol(HubProtocol::DeviceSync).frame_write_timeout,
+        ProtocolLimits::for_protocol(HubProtocol::DeviceSyncV2).frame_write_timeout,
     )
     .await
     .expect("write scripted sync record");
@@ -806,7 +806,7 @@ async fn read_sync_record(
 ) -> Result<DeviceSyncRecordV1, Box<dyn std::error::Error>> {
     let carrier = read_v1_frame::<DeviceSyncBodyV1>(
         stream.recv_mut(),
-        ProtocolLimits::for_protocol(HubProtocol::DeviceSync).frame_read_timeout,
+        ProtocolLimits::for_protocol(HubProtocol::DeviceSyncV2).frame_read_timeout,
     )
     .await?;
     Ok(carrier.decode_record()?)

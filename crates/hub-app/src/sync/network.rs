@@ -64,7 +64,7 @@ impl DeviceSyncHandler {
     ) -> Result<DeviceSyncReport, DeviceSyncNetworkError> {
         let peer = AuthenticatedTransportPeer::from_connection(&connection);
         let mut stream = connection.accept_bi().await?;
-        let limits = ProtocolLimits::for_protocol(HubProtocol::DeviceSync);
+        let limits = ProtocolLimits::for_protocol(HubProtocol::DeviceSyncV2);
         let remote_open = read_record(&mut stream, limits).await?.decode_sync_open()?;
         let descriptor = descriptor_from_open(&remote_open)?;
         let context = self.app.authorize_sync_peer(
@@ -153,7 +153,7 @@ impl DeviceSyncClient {
     #[must_use]
     pub fn new(config: DeviceSyncRuntimeConfig) -> Self {
         Self {
-            dialer: HubDialer::new(HubProtocol::DeviceSync),
+            dialer: HubDialer::new(HubProtocol::DeviceSyncV2),
             config,
         }
     }
@@ -243,7 +243,7 @@ async fn run_initiator(
     context: super::AuthorizedPeerContext,
     config: DeviceSyncRuntimeConfig,
 ) -> Result<DeviceSyncReport, DeviceSyncNetworkError> {
-    let limits = ProtocolLimits::for_protocol(HubProtocol::DeviceSync);
+    let limits = ProtocolLimits::for_protocol(HubProtocol::DeviceSyncV2);
     let peer = AuthenticatedTransportPeer::from_connection(connection);
     if peer.endpoint_id() != context.authenticated_endpoint_id() {
         return Err(DeviceSyncNetworkError::AuthenticatedEndpointChanged);
