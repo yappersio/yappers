@@ -6,13 +6,12 @@ use hub_core::{
         DeviceSyncCarrierKindV1, DeviceSyncCarrierKindV2, DeviceSyncErrorCodeV1,
         DeviceSyncRecordKindV1, DeviceSyncRecordKindV2, DocumentKindV1, Ed25519PublicKeyV1,
         Ed25519SignatureV1, FriendDecisionKindV1, FriendSubmissionSecretV1, GovernanceActionKindV1,
-        HpkeEncapsulationV1, KeyWrapSuiteV1, MailboxBlockActionV1, MailboxCommandCarrierKindV1,
-        MailboxItemKindV1, MailboxOperationV1, MailboxOutcomeV1, MailboxPayloadHashV1,
-        MailboxRecordRoleV1, PacketKindV1, PacketNonceV1, PairingCarrierKindV1, PayloadClassV1,
-        PeerGovernanceKindV2, PrivateRelationshipPolicyKindV2, ReceiptStatusV1,
-        RelationshipEventKindV1, ScopeKindV1, SparseMerkleRootV1, SparseMerkleSiblingKindV1,
-        WireVersionV1, WrappedKeyCiphertextV1, X25519PublicKeyV1, derive_capability_id,
-        derive_encryption_key_id,
+        HpkeEncapsulationV1, KeyWrapSuiteV1, MailboxBlockAction, MailboxCommandCarrierKind,
+        MailboxItemKind, MailboxOperation, MailboxOutcome, MailboxPayloadHash, MailboxRecordRole,
+        PacketKindV1, PacketNonceV1, PairingCarrierKindV1, PayloadClassV1, PeerGovernanceKindV2,
+        PrivateRelationshipPolicyKindV2, ReceiptStatusV1, RelationshipEventKindV1, ScopeKindV1,
+        SparseMerkleRootV1, SparseMerkleSiblingKindV1, WireVersionV1, WrappedKeyCiphertextV1,
+        X25519PublicKeyV1, derive_capability_id, derive_encryption_key_id,
     },
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -37,7 +36,7 @@ fn fixed_byte_newtypes_have_exact_postcard_shape() {
     assert_fixed_shape(WrappedKeyCiphertextV1::from_bytes([6; 48]), &[6; 48]);
     assert_fixed_shape(FriendSubmissionSecretV1::from_bytes([7; 16]), &[7; 16]);
     assert_fixed_shape(SparseMerkleRootV1::from_bytes([8; 32]), &[8; 32]);
-    assert_fixed_shape(MailboxPayloadHashV1::from_bytes([9; 32]), &[9; 32]);
+    assert_fixed_shape(MailboxPayloadHash::from_bytes([9; 32]), &[9; 32]);
 }
 
 #[test]
@@ -219,37 +218,37 @@ fn closed_u16_registries_accept_only_frozen_codes() {
         DeviceSyncErrorCodeV1::INTERNAL => 6,
     ]);
     assert_registry!(PairingCarrierKindV1, [PairingCarrierKindV1::OPAQUE_PAYLOAD => 1]);
-    assert_registry!(MailboxCommandCarrierKindV1, [MailboxCommandCarrierKindV1::OPAQUE_PAYLOAD => 1]);
-    assert_registry!(MailboxRecordRoleV1, [
-        MailboxRecordRoleV1::REQUEST => 1,
-        MailboxRecordRoleV1::RESPONSE => 2,
-        MailboxRecordRoleV1::ITEM => 3,
-        MailboxRecordRoleV1::COMPLETE => 4,
+    assert_registry!(MailboxCommandCarrierKind, [MailboxCommandCarrierKind::OPAQUE_PAYLOAD => 1]);
+    assert_registry!(MailboxRecordRole, [
+        MailboxRecordRole::REQUEST => 1,
+        MailboxRecordRole::RESPONSE => 2,
+        MailboxRecordRole::ITEM => 3,
+        MailboxRecordRole::COMPLETE => 4,
     ]);
-    assert_registry!(MailboxOperationV1, [
-        MailboxOperationV1::RESOLVE => 1,
-        MailboxOperationV1::RESOLVER_UPDATE => 2,
-        MailboxOperationV1::SUBMIT => 3,
-        MailboxOperationV1::FETCH => 4,
-        MailboxOperationV1::LEASE_ACK => 5,
-        MailboxOperationV1::BLOCK => 6,
-        MailboxOperationV1::REFRESH => 7,
-        MailboxOperationV1::DELETE => 8,
+    assert_registry!(MailboxOperation, [
+        MailboxOperation::RESOLVE => 1,
+        MailboxOperation::RESOLVER_UPDATE => 2,
+        MailboxOperation::SUBMIT => 3,
+        MailboxOperation::FETCH => 4,
+        MailboxOperation::LEASE_ACK => 5,
+        MailboxOperation::BLOCK => 6,
+        MailboxOperation::REFRESH => 7,
+        MailboxOperation::DELETE => 8,
     ]);
-    assert_registry!(MailboxItemKindV1, [
-        MailboxItemKindV1::PACKET => 1,
-        MailboxItemKindV1::RECEIPT => 2,
+    assert_registry!(MailboxItemKind, [
+        MailboxItemKind::PACKET => 1,
+        MailboxItemKind::RECEIPT => 2,
     ]);
-    assert_registry!(MailboxOutcomeV1, [
-        MailboxOutcomeV1::ACCEPTED => 1,
-        MailboxOutcomeV1::FOUND => 2,
-        MailboxOutcomeV1::NOT_FOUND => 3,
-        MailboxOutcomeV1::RETRY_LATER => 4,
-        MailboxOutcomeV1::REJECTED => 5,
+    assert_registry!(MailboxOutcome, [
+        MailboxOutcome::ACCEPTED => 1,
+        MailboxOutcome::FOUND => 2,
+        MailboxOutcome::NOT_FOUND => 3,
+        MailboxOutcome::RETRY_LATER => 4,
+        MailboxOutcome::REJECTED => 5,
     ]);
-    assert_registry!(MailboxBlockActionV1, [
-        MailboxBlockActionV1::BLOCK => 1,
-        MailboxBlockActionV1::UNBLOCK => 2,
+    assert_registry!(MailboxBlockAction, [
+        MailboxBlockAction::BLOCK => 1,
+        MailboxBlockAction::UNBLOCK => 2,
     ]);
     assert_registry!(DescriptorCarrierKindV1, [DescriptorCarrierKindV1::OPAQUE_DESCRIPTOR => 1]);
 }

@@ -5,7 +5,7 @@ use hub_core::{
         CanonicalBodyV1, WireBodyV1, decode_canonical_body, decode_v1_frame, encode_canonical_body,
         encode_v1_frame,
     },
-    control::{DeviceSyncBodyV1, MailboxCommandV1, PairingBodyV1},
+    control::{DeviceSyncBodyV1, MailboxCommand, PairingBodyV1},
     frame::decode_frame,
     friend::{
         FriendDecisionBodyV1, FriendDecisionPayloadV1, FriendRequestBodyV1, FriendRequestPayloadV1,
@@ -45,7 +45,7 @@ fn exercise(data: &[u8]) {
 
     decode_body::<DeviceSyncBodyV1>(data);
     decode_body::<PairingBodyV1>(data);
-    decode_body::<MailboxCommandV1>(data);
+    decode_body::<MailboxCommand>(data);
     decode_body::<FriendRequestBodyV1>(data);
     decode_body::<FriendRequestPayloadV1>(data);
     decode_body::<FriendDecisionBodyV1>(data);
@@ -80,7 +80,7 @@ fn exercise(data: &[u8]) {
 
     decode_wire::<DeviceSyncBodyV1>(data);
     decode_wire::<PairingBodyV1>(data);
-    decode_wire::<MailboxCommandV1>(data);
+    decode_wire::<MailboxCommand>(data);
     decode_wire::<FriendRequestBodyV1>(data);
     decode_wire::<FriendDecisionBodyV1>(data);
     decode_wire::<RootGovernanceEnvelopeV1>(data);

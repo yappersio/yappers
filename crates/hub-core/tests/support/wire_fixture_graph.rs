@@ -1,7 +1,7 @@
 use hub_core::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
     codec::encode_canonical_body,
-    control::{DeviceSyncBodyV1, MailboxCommandV1, PairingBodyV1},
+    control::{DeviceSyncBodyV1, MailboxCommand, PairingBodyV1},
     device_sync::{
         DeviceSyncRecordPayloadV1, DeviceSyncRecordV1, SyncBudgetV1, SyncHeadsV1, SyncOpenV1,
     },
@@ -34,7 +34,7 @@ use hub_core::{
         CapabilitySecretV1, ContentTypeV1, DescriptorCarrierKindV1, DeviceOperationKindV1,
         DeviceSyncCarrierKindV1, DeviceSyncRecordKindV1, DocumentKindV1, Ed25519PublicKeyV1,
         Ed25519SignatureV1, FriendDecisionKindV1, FriendSubmissionSecretV1, GovernanceActionKindV1,
-        HpkeEncapsulationV1, KeyWrapSuiteV1, MailboxCommandCarrierKindV1, PacketKindV1,
+        HpkeEncapsulationV1, KeyWrapSuiteV1, MailboxCommandCarrierKind, PacketKindV1,
         PacketNonceV1, PairingCarrierKindV1, PayloadClassV1, ReceiptStatusV1, WireVersionV1,
         WrappedKeyCiphertextV1, X25519PublicKeyV1, derive_encryption_key_id,
     },
@@ -78,7 +78,7 @@ pub(super) struct FixtureGraph {
     pub(super) device_sync_record: DeviceSyncRecordV1,
     pub(super) sync_open: SyncOpenV1,
     pub(super) pairing: PairingBodyV1,
-    pub(super) mailbox_command: MailboxCommandV1,
+    pub(super) mailbox_command: MailboxCommand,
 }
 
 impl FixtureGraph {
@@ -392,9 +392,9 @@ impl FixtureGraph {
             schema_version: 1,
             payload: BoundedBytes::new(vec![4]).expect("fixture pairing payload must fit"),
         };
-        let mailbox_command = MailboxCommandV1 {
+        let mailbox_command = MailboxCommand {
             version,
-            command_kind: MailboxCommandCarrierKindV1::OPAQUE_PAYLOAD,
+            command_kind: MailboxCommandCarrierKind::OPAQUE_PAYLOAD,
             schema_version: 1,
             payload: BoundedBytes::new(vec![5]).expect("fixture mailbox payload must fit"),
         };

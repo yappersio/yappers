@@ -50,7 +50,7 @@ use hub_store::{
     TransportBindingInstallOutcome, TransportBindingStoreError,
 };
 pub use mailbox_inbox::{
-    MailboxInboxError, MailboxInboxV1, MailboxPollReport, MailboxPollRequestIds,
+    MailboxInbox, MailboxInboxError, MailboxPollReport, MailboxPollRequestIds,
 };
 pub use mailbox_poll_runtime::{
     MAX_MAILBOX_POLL_DESTINATIONS, MAX_MAILBOX_POLL_ITEMS_PER_TRIGGER, MailboxPollBatchError,

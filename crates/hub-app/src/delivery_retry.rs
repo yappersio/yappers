@@ -6,20 +6,20 @@ use hub_core::{
     ids::{AccountId, IrohEndpointId, MailboxInboxId, MailboxRequestId, ManifestId},
     limits::{ALLOWED_CLOCK_SKEW_MS, DEFAULT_MAILBOX_COPY_TTL_MS},
     mailbox::{
-        MailboxAuthorizedRequestV1, MailboxDeleteIntentV1, MailboxDeviceCommandUnsignedV1,
-        MailboxRefreshIntentV1, MailboxSubmitRequestV1, derive_friend_submission_capability_id,
+        MailboxAuthorizedRequest, MailboxDeleteIntent, MailboxDeviceCommandUnsigned,
+        MailboxRefreshIntent, MailboxSubmitRequest, derive_friend_submission_capability_id,
         derive_mailbox_payload_hash, mailbox_packet_item_id,
     },
     manifest::ManifestProofBytesV1,
     wire::{
-        FriendSubmissionSecretV1, MailboxItemKindV1, MailboxOperationV1, MailboxOutcomeV1,
-        PacketKindV1, WireVersionV1, WireVersionV2,
+        FriendSubmissionSecretV1, MailboxItemKind, MailboxOperation, MailboxOutcome, PacketKindV1,
+        WireVersionV1, WireVersionV2,
     },
 };
 use hub_crypto::DeviceKeyBundle;
 use hub_net::{
     FriendControlBodyV2, FriendPacketClientV2, FriendRequestClientV2, IrohEndpoint,
-    IrohEndpointAddr, MailboxClientV1, MailboxItemFrameV1,
+    IrohEndpointAddr, MailboxClient, MailboxItemFrame,
 };
 use hub_store::OutboxStatus;
 
@@ -90,7 +90,7 @@ pub struct DeliveryRetry<'app> {
     app: &'app HubApp,
     friend_control: FriendRequestClientV2,
     friend_packet: FriendPacketClientV2,
-    mailbox: MailboxClientV1,
+    mailbox: MailboxClient,
     policy: RetryPolicy,
 }
 
@@ -135,7 +135,7 @@ impl<'app> DeliveryRetry<'app> {
             app,
             friend_control: FriendRequestClientV2::new(),
             friend_packet: FriendPacketClientV2::new(),
-            mailbox: MailboxClientV1::new(),
+            mailbox: MailboxClient::new(),
             policy: RetryPolicy::default(),
         }
     }
@@ -383,11 +383,11 @@ impl<'app> DeliveryRetry<'app> {
         let mut request_id = [0_u8; 16];
         request_id.copy_from_slice(&envelope.packet_id.as_bytes()[..16]);
         let item_id = mailbox_packet_item_id(envelope.packet_id);
-        let request = MailboxSubmitRequestV1 {
+        let request = MailboxSubmitRequest {
             version: WireVersionV1::new(),
             friend_submission_secret: target.submission_secret,
             target_inbox_id: target.inbox_id,
-            item_kind: MailboxItemKindV1::PACKET,
+            item_kind: MailboxItemKind::PACKET,
             item_id,
             sender_manifest_proof: target.sender_manifest_proof.clone(),
             requested_copy_expires_at_ms,
@@ -398,10 +398,10 @@ impl<'app> DeliveryRetry<'app> {
                 target.destination.clone(),
                 MailboxRequestId::from_bytes(request_id),
                 &request,
-                &MailboxItemFrameV1::Packet(envelope.clone()),
+                &MailboxItemFrame::Packet(envelope.clone()),
             )
             .await
-            .is_ok_and(|response| response.outcome == MailboxOutcomeV1::ACCEPTED)
+            .is_ok_and(|response| response.outcome == MailboxOutcome::ACCEPTED)
     }
 
     async fn refresh_mailbox(
@@ -415,10 +415,10 @@ impl<'app> DeliveryRetry<'app> {
         if endpoint.id().as_bytes() != target.sender_endpoint_id.as_bytes() {
             return false;
         }
-        let intent = MailboxRefreshIntentV1 {
+        let intent = MailboxRefreshIntent {
             version: WireVersionV1::new(),
             target_inbox_id: target.inbox_id,
-            item_kind: MailboxItemKindV1::PACKET,
+            item_kind: MailboxItemKind::PACKET,
             item_id: mailbox_packet_item_id(envelope.packet_id),
             delivery_id: Some(envelope.delivery_id),
             delivery_revision: Some(envelope.delivery_revision),
@@ -437,35 +437,34 @@ impl<'app> DeliveryRetry<'app> {
         let request_hash = derive_mailbox_payload_hash(&request_transcript);
         let mut request_id = [0_u8; 16];
         request_id.copy_from_slice(&request_hash.as_bytes()[..16]);
-        let Ok(command) =
-            target
-                .sender
-                .sign_mailbox_device_command(MailboxDeviceCommandUnsignedV1 {
-                    version: WireVersionV1::new(),
-                    operation: MailboxOperationV1::REFRESH,
-                    request_id: MailboxRequestId::from_bytes(request_id),
-                    account_id: envelope.from_account,
-                    device_id: target.sender.device_id(),
-                    device_generation: target.sender.generation(),
-                    manifest_id: target.sender_manifest_id,
-                    client_endpoint_id: target.sender_endpoint_id,
-                    mailbox_inbox_id: target.sender_mailbox_inbox_id,
-                    issued_at_ms: now_ms,
-                    expires_at_ms,
-                    payload_hash: derive_mailbox_payload_hash(&payload),
-                })
+        let Ok(command) = target
+            .sender
+            .sign_mailbox_device_command(MailboxDeviceCommandUnsigned {
+                version: WireVersionV1::new(),
+                operation: MailboxOperation::REFRESH,
+                request_id: MailboxRequestId::from_bytes(request_id),
+                account_id: envelope.from_account,
+                device_id: target.sender.device_id(),
+                device_generation: target.sender.generation(),
+                manifest_id: target.sender_manifest_id,
+                client_endpoint_id: target.sender_endpoint_id,
+                mailbox_inbox_id: target.sender_mailbox_inbox_id,
+                issued_at_ms: now_ms,
+                expires_at_ms,
+                payload_hash: derive_mailbox_payload_hash(&payload),
+            })
         else {
             return false;
         };
         let Ok(request) =
-            MailboxAuthorizedRequestV1::new(command, target.sender_manifest_proof.clone(), &intent)
+            MailboxAuthorizedRequest::new(command, target.sender_manifest_proof.clone(), &intent)
         else {
             return false;
         };
         self.mailbox
             .refresh(endpoint, target.destination.clone(), &request)
             .await
-            .is_ok_and(|response| response.outcome == MailboxOutcomeV1::ACCEPTED)
+            .is_ok_and(|response| response.outcome == MailboxOutcome::ACCEPTED)
     }
 
     async fn delete_mailbox_copy(
@@ -487,10 +486,10 @@ impl<'app> DeliveryRetry<'app> {
         {
             return false;
         }
-        let intent = MailboxDeleteIntentV1 {
+        let intent = MailboxDeleteIntent {
             version: WireVersionV1::new(),
             target_inbox_id: copy.mailbox_inbox_id,
-            item_kind: MailboxItemKindV1::PACKET,
+            item_kind: MailboxItemKind::PACKET,
             item_id: mailbox_packet_item_id(envelope.packet_id),
         };
         let Ok(payload) = encode_canonical_body(&intent) else {
@@ -505,35 +504,34 @@ impl<'app> DeliveryRetry<'app> {
         let request_hash = derive_mailbox_payload_hash(&request_transcript);
         let mut request_id = [0_u8; 16];
         request_id.copy_from_slice(&request_hash.as_bytes()[..16]);
-        let Ok(command) =
-            target
-                .sender
-                .sign_mailbox_device_command(MailboxDeviceCommandUnsignedV1 {
-                    version: WireVersionV1::new(),
-                    operation: MailboxOperationV1::DELETE,
-                    request_id: MailboxRequestId::from_bytes(request_id),
-                    account_id: envelope.from_account,
-                    device_id: target.sender.device_id(),
-                    device_generation: target.sender.generation(),
-                    manifest_id: target.sender_manifest_id,
-                    client_endpoint_id: target.sender_endpoint_id,
-                    mailbox_inbox_id: target.sender_mailbox_inbox_id,
-                    issued_at_ms: now_ms,
-                    expires_at_ms,
-                    payload_hash: derive_mailbox_payload_hash(&payload),
-                })
+        let Ok(command) = target
+            .sender
+            .sign_mailbox_device_command(MailboxDeviceCommandUnsigned {
+                version: WireVersionV1::new(),
+                operation: MailboxOperation::DELETE,
+                request_id: MailboxRequestId::from_bytes(request_id),
+                account_id: envelope.from_account,
+                device_id: target.sender.device_id(),
+                device_generation: target.sender.generation(),
+                manifest_id: target.sender_manifest_id,
+                client_endpoint_id: target.sender_endpoint_id,
+                mailbox_inbox_id: target.sender_mailbox_inbox_id,
+                issued_at_ms: now_ms,
+                expires_at_ms,
+                payload_hash: derive_mailbox_payload_hash(&payload),
+            })
         else {
             return false;
         };
         let Ok(request) =
-            MailboxAuthorizedRequestV1::new(command, target.sender_manifest_proof.clone(), &intent)
+            MailboxAuthorizedRequest::new(command, target.sender_manifest_proof.clone(), &intent)
         else {
             return false;
         };
         self.mailbox
             .delete(endpoint, target.destination.clone(), &request)
             .await
-            .is_ok_and(|response| response.outcome == MailboxOutcomeV1::ACCEPTED)
+            .is_ok_and(|response| response.outcome == MailboxOutcome::ACCEPTED)
     }
 }
 

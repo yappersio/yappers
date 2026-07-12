@@ -11,10 +11,10 @@ use crate::{
     device_sync::DeviceSyncRecordV1,
     ids::PairingSessionId,
     limits::{CONTROL_PAYLOAD_BYTES, DEVICE_SYNC_CONTROL_BODY_BYTES},
-    mailbox::{MailboxError, MailboxRecordV1},
+    mailbox::{MailboxError, MailboxRecord},
     message::MessageType,
     wire::{
-        DeviceSyncCarrierKindV1, MailboxCommandCarrierKindV1, PairingCarrierKindV1, WireVersionV1,
+        DeviceSyncCarrierKindV1, MailboxCommandCarrierKind, PairingCarrierKindV1, WireVersionV1,
     },
 };
 
@@ -39,17 +39,17 @@ pub struct PairingBodyV1 {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MailboxCommandV1 {
+pub struct MailboxCommand {
     pub version: WireVersionV1,
-    pub command_kind: MailboxCommandCarrierKindV1,
+    pub command_kind: MailboxCommandCarrierKind,
     pub schema_version: u16,
     pub payload: ControlPayloadV1,
 }
 
-impl std::fmt::Debug for MailboxCommandV1 {
+impl std::fmt::Debug for MailboxCommand {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("MailboxCommandV1")
+            .debug_struct("MailboxCommand")
             .field("command_kind", &self.command_kind)
             .field("schema_version", &self.schema_version)
             .finish_non_exhaustive()
@@ -102,17 +102,17 @@ impl PairingBodyV1 {
     }
 }
 
-impl MailboxCommandV1 {
-    pub fn from_record(record: &MailboxRecordV1) -> Result<Self, MailboxError> {
+impl MailboxCommand {
+    pub fn from_record(record: &MailboxRecord) -> Result<Self, MailboxError> {
         Ok(Self {
             version: WireVersionV1::new(),
-            command_kind: MailboxCommandCarrierKindV1::OPAQUE_PAYLOAD,
+            command_kind: MailboxCommandCarrierKind::OPAQUE_PAYLOAD,
             schema_version: 1,
             payload: ControlPayloadV1::new(encode_canonical_body(record)?)?,
         })
     }
 
-    pub fn decode_record(&self) -> Result<MailboxRecordV1, MailboxError> {
+    pub fn decode_record(&self) -> Result<MailboxRecord, MailboxError> {
         if self.schema_version != 1 {
             return Err(MailboxError::UnexpectedRecord);
         }
@@ -218,8 +218,8 @@ canonical_control_body!(
     PairingBodyV1::validate_shape
 );
 canonical_control_body!(
-    MailboxCommandV1,
+    MailboxCommand,
     "mailbox-command-v1",
     MessageType::MailboxCommand,
-    MailboxCommandV1::validate_shape
+    MailboxCommand::validate_shape
 );

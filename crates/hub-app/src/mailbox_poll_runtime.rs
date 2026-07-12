@@ -14,7 +14,7 @@ use tokio::{
     task::JoinHandle,
 };
 
-use crate::{MailboxInboxError, MailboxInboxV1, MailboxPollReport, MailboxPollRequestIds};
+use crate::{MailboxInbox, MailboxInboxError, MailboxPollReport, MailboxPollRequestIds};
 
 const COMMAND_CAPACITY: usize = 32;
 const COMPLETION_EVENT_CAPACITY: usize = 32;
@@ -114,7 +114,7 @@ pub struct MailboxPollRuntime {
 
 impl MailboxPollRuntime {
     pub fn spawn(
-        inbox: Arc<MailboxInboxV1>,
+        inbox: Arc<MailboxInbox>,
         endpoint: IrohEndpoint,
         destination: IrohEndpointAddr,
         config: MailboxPollRuntimeConfig,
@@ -128,7 +128,7 @@ impl MailboxPollRuntime {
     }
 
     pub fn spawn_many(
-        inbox: Arc<MailboxInboxV1>,
+        inbox: Arc<MailboxInbox>,
         endpoint: IrohEndpoint,
         destinations: MailboxPollDestinations,
         config: MailboxPollRuntimeConfig,
@@ -237,7 +237,7 @@ struct ActivePoll {
 
 #[allow(clippy::too_many_arguments)]
 async fn run_runtime(
-    inbox: Arc<MailboxInboxV1>,
+    inbox: Arc<MailboxInbox>,
     endpoint: IrohEndpoint,
     destinations: MailboxPollDestinations,
     config: MailboxPollRuntimeConfig,
@@ -397,7 +397,7 @@ fn start_automatic_poll(
     active: &mut Option<ActivePoll>,
     pending_trigger: &mut Option<MailboxPollTrigger>,
     entropy: &mut OsEntropy,
-    inbox: Arc<MailboxInboxV1>,
+    inbox: Arc<MailboxInbox>,
     endpoint: IrohEndpoint,
     destinations: MailboxPollDestinations,
     max_items: u16,
@@ -427,7 +427,7 @@ fn start_automatic_poll(
 fn start_poll(
     active: &mut Option<ActivePoll>,
     entropy: &mut OsEntropy,
-    inbox: Arc<MailboxInboxV1>,
+    inbox: Arc<MailboxInbox>,
     endpoint: IrohEndpoint,
     destinations: MailboxPollDestinations,
     max_items: u16,
@@ -479,7 +479,7 @@ fn start_poll(
 }
 
 async fn poll_destinations(
-    inbox: Arc<MailboxInboxV1>,
+    inbox: Arc<MailboxInbox>,
     endpoint: IrohEndpoint,
     destinations: &MailboxPollDestinations,
     request_ids: Vec<MailboxPollRequestIds>,

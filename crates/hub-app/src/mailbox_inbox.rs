@@ -6,21 +6,21 @@ use hub_core::{
     ids::{AccountId, IrohEndpointId, MailboxRequestId, ManifestId},
     limits::{ALLOWED_CLOCK_SKEW_MS, DEFAULT_MAILBOX_COPY_TTL_MS},
     mailbox::{
-        MAX_MAILBOX_FETCH_ITEMS, MAX_MAILBOX_LEASE_MS, MailboxAuthorizedRequestV1,
-        MailboxDeviceCommandUnsignedV1, MailboxFetchIntentV1, MailboxLeaseAckIntentV1,
-        MailboxLeaseItemIdsV1, MailboxSubmitRequestV1, derive_mailbox_payload_hash,
+        MAX_MAILBOX_FETCH_ITEMS, MAX_MAILBOX_LEASE_MS, MailboxAuthorizedRequest,
+        MailboxDeviceCommandUnsigned, MailboxFetchIntent, MailboxLeaseAckIntent,
+        MailboxLeaseItemIds, MailboxSubmitRequest, derive_mailbox_payload_hash,
         derive_mailbox_receipt_item_id,
     },
     manifest::ManifestProofBytesV1,
     wire::{
-        MailboxItemKindV1, MailboxOperationV1, MailboxOutcomeV1, PacketKindV1, WireVersionV1,
+        MailboxItemKind, MailboxOperation, MailboxOutcome, PacketKindV1, WireVersionV1,
         WireVersionV2,
     },
 };
 use hub_crypto::DeviceKeyBundle;
 use hub_net::{
-    FriendControlBodyV2, IrohEndpoint, IrohEndpointAddr, MailboxClientV1, MailboxFetchFrameV1,
-    MailboxItemFrameV1, endpoint_addr_from_hints,
+    FriendControlBodyV2, IrohEndpoint, IrohEndpointAddr, MailboxClient, MailboxFetchFrame,
+    MailboxItemFrame, endpoint_addr_from_hints,
 };
 
 use crate::{
@@ -76,22 +76,22 @@ impl MailboxPollAttempt {
     }
 }
 
-pub struct MailboxInboxV1 {
+pub struct MailboxInbox {
     app: Arc<HubApp>,
     recipient: Arc<DeviceKeyBundle>,
     recipient_proof: ManifestProofBytesV1,
     account_id: AccountId,
     manifest_id: ManifestId,
     endpoint_id: IrohEndpointId,
-    mailbox: MailboxClientV1,
+    mailbox: MailboxClient,
     friend_control: FriendRequestIngressV2,
     friend_packet: FriendPacketIngressV2,
 }
 
-impl std::fmt::Debug for MailboxInboxV1 {
+impl std::fmt::Debug for MailboxInbox {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("MailboxInboxV1")
+            .debug_struct("MailboxInbox")
             .field("account_id", &self.account_id)
             .field("manifest_id", &self.manifest_id)
             .field("endpoint_id", &self.endpoint_id)
@@ -99,7 +99,7 @@ impl std::fmt::Debug for MailboxInboxV1 {
     }
 }
 
-impl MailboxInboxV1 {
+impl MailboxInbox {
     pub fn new(
         app: Arc<HubApp>,
         recipient: Arc<DeviceKeyBundle>,
@@ -150,7 +150,7 @@ impl MailboxInboxV1 {
             account_id,
             manifest_id,
             endpoint_id,
-            mailbox: MailboxClientV1::new(),
+            mailbox: MailboxClient::new(),
             friend_control,
             friend_packet,
         })
@@ -184,13 +184,13 @@ impl MailboxInboxV1 {
         if let Err(error) = self.validate_current(endpoint) {
             return MailboxPollAttempt::failed(empty, error);
         }
-        let fetch_intent = MailboxFetchIntentV1 {
+        let fetch_intent = MailboxFetchIntent {
             version: WireVersionV1::new(),
             max_items,
             lease_duration_ms: MAX_MAILBOX_LEASE_MS,
         };
         let fetch = match self.authorized_request(
-            MailboxOperationV1::FETCH,
+            MailboxOperation::FETCH,
             request_ids.fetch,
             now_ms,
             &fetch_intent,
@@ -210,7 +210,7 @@ impl MailboxInboxV1 {
             fetched: batch.complete.item_count,
             ..MailboxPollReport::default()
         };
-        if batch.complete.outcome != MailboxOutcomeV1::ACCEPTED || batch.items.is_empty() {
+        if batch.complete.outcome != MailboxOutcome::ACCEPTED || batch.items.is_empty() {
             return MailboxPollAttempt::succeeded(report);
         }
 
@@ -240,10 +240,10 @@ impl MailboxInboxV1 {
         let Some(lease_id) = batch.complete.lease_id else {
             return MailboxPollAttempt::failed(report, MailboxInboxError::InvalidFetchResult);
         };
-        let ack_intent = MailboxLeaseAckIntentV1 {
+        let ack_intent = MailboxLeaseAckIntent {
             version: WireVersionV1::new(),
             lease_id,
-            item_ids: match MailboxLeaseItemIdsV1::new(acknowledged.clone()) {
+            item_ids: match MailboxLeaseItemIds::new(acknowledged.clone()) {
                 Ok(item_ids) => item_ids,
                 Err(error) => return MailboxPollAttempt::failed(report, error.into()),
             },
@@ -252,7 +252,7 @@ impl MailboxInboxV1 {
             return MailboxPollAttempt::failed(report, error);
         }
         let ack = match self.authorized_request(
-            MailboxOperationV1::LEASE_ACK,
+            MailboxOperation::LEASE_ACK,
             request_ids.lease_ack,
             now_ms,
             &ack_intent,
@@ -264,7 +264,7 @@ impl MailboxInboxV1 {
             Ok(outcome) => outcome,
             Err(error) => return MailboxPollAttempt::failed(report, error.into()),
         };
-        if outcome.outcome == MailboxOutcomeV1::ACCEPTED {
+        if outcome.outcome == MailboxOutcome::ACCEPTED {
             report.lease_items_acknowledged = u16::try_from(acknowledged.len()).unwrap_or(u16::MAX);
         }
         MailboxPollAttempt::succeeded(report)
@@ -273,11 +273,11 @@ impl MailboxInboxV1 {
     async fn process_item(
         &self,
         endpoint: &IrohEndpoint,
-        frame: &MailboxFetchFrameV1,
+        frame: &MailboxFetchFrame,
         now_ms: u64,
     ) -> Result<ItemOutcome, MailboxInboxError> {
         match &frame.item {
-            MailboxItemFrameV1::Packet(packet) => {
+            MailboxItemFrame::Packet(packet) => {
                 let receipt = match packet.kind {
                     PacketKindV1::FRIEND_REQUEST => self
                         .friend_control
@@ -308,7 +308,7 @@ impl MailboxInboxV1 {
                 let receipt_return = self.submit_receipt(endpoint, &receipt, now_ms).await;
                 Ok(ItemOutcome::Packet { receipt_return })
             }
-            MailboxItemFrameV1::Receipt(receipt) => {
+            MailboxItemFrame::Receipt(receipt) => {
                 self.app.deliveries().apply_receipt_body(
                     &ReceiptBodyV2 {
                         version: WireVersionV2::new(),
@@ -348,11 +348,11 @@ impl MailboxInboxV1 {
         let requested_copy_expires_at_ms = now_ms
             .checked_add(DEFAULT_MAILBOX_COPY_TTL_MS)
             .ok_or(MailboxInboxError::ClockOverflow)?;
-        let request = MailboxSubmitRequestV1 {
+        let request = MailboxSubmitRequest {
             version: WireVersionV1::new(),
             friend_submission_secret: card.unsigned.friend_submission_secret,
             target_inbox_id: card.unsigned.mailbox_inbox_id,
-            item_kind: MailboxItemKindV1::RECEIPT,
+            item_kind: MailboxItemKind::RECEIPT,
             item_id,
             sender_manifest_proof: self.recipient_proof.clone(),
             requested_copy_expires_at_ms,
@@ -366,40 +366,40 @@ impl MailboxInboxV1 {
                 destination,
                 MailboxRequestId::from_bytes(request_id),
                 &request,
-                &MailboxItemFrameV1::Receipt(receipt.receipt.clone()),
+                &MailboxItemFrame::Receipt(receipt.receipt.clone()),
             )
             .await?;
-        Ok(response.outcome == MailboxOutcomeV1::ACCEPTED)
+        Ok(response.outcome == MailboxOutcome::ACCEPTED)
     }
 
     fn authorized_request<T: CanonicalBodyV1>(
         &self,
-        operation: MailboxOperationV1,
+        operation: MailboxOperation,
         request_id: MailboxRequestId,
         now_ms: u64,
         intent: &T,
-    ) -> Result<MailboxAuthorizedRequestV1, MailboxInboxError> {
+    ) -> Result<MailboxAuthorizedRequest, MailboxInboxError> {
         let payload = encode_canonical_body(intent)?;
         let expires_at_ms = now_ms
             .checked_add(ALLOWED_CLOCK_SKEW_MS)
             .ok_or(MailboxInboxError::ClockOverflow)?;
-        let command =
-            self.recipient
-                .sign_mailbox_device_command(MailboxDeviceCommandUnsignedV1 {
-                    version: WireVersionV1::new(),
-                    operation,
-                    request_id,
-                    account_id: self.account_id,
-                    device_id: self.recipient.device_id(),
-                    device_generation: self.recipient.generation(),
-                    manifest_id: self.manifest_id,
-                    client_endpoint_id: self.endpoint_id,
-                    mailbox_inbox_id: self.local_mailbox_inbox_id()?,
-                    issued_at_ms: now_ms,
-                    expires_at_ms,
-                    payload_hash: derive_mailbox_payload_hash(&payload),
-                })?;
-        Ok(MailboxAuthorizedRequestV1::new(
+        let command = self
+            .recipient
+            .sign_mailbox_device_command(MailboxDeviceCommandUnsigned {
+                version: WireVersionV1::new(),
+                operation,
+                request_id,
+                account_id: self.account_id,
+                device_id: self.recipient.device_id(),
+                device_generation: self.recipient.generation(),
+                manifest_id: self.manifest_id,
+                client_endpoint_id: self.endpoint_id,
+                mailbox_inbox_id: self.local_mailbox_inbox_id()?,
+                issued_at_ms: now_ms,
+                expires_at_ms,
+                payload_hash: derive_mailbox_payload_hash(&payload),
+            })?;
+        Ok(MailboxAuthorizedRequest::new(
             command,
             self.recipient_proof.clone(),
             intent,

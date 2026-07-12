@@ -4,7 +4,7 @@ use hub_core::{
         CanonicalWireError, decode_canonical_body, decode_v1_frame, encode_canonical_body,
         encode_v1_frame,
     },
-    control::{ControlPayloadV1, DeviceSyncBodyV1, MailboxCommandV1, PairingBodyV1},
+    control::{ControlPayloadV1, DeviceSyncBodyV1, MailboxCommand, PairingBodyV1},
     device_sync::{DeviceSyncRecordPayloadV1, DeviceSyncRecordV1, SyncSessionCloseV1},
     ids::{AccountId, DeliveryId, DeviceId, ManifestId, PacketId, PairingSessionId},
     limits::CONTROL_PAYLOAD_BYTES,
@@ -12,7 +12,7 @@ use hub_core::{
     receipt::{ReceiptUnsignedV1, ReceiptV1},
     wire::{
         DeviceSyncCarrierKindV1, DeviceSyncRecordKindV1, Ed25519SignatureV1,
-        MailboxCommandCarrierKindV1, PairingCarrierKindV1, ReceiptStatusV1, WireVersionV1,
+        MailboxCommandCarrierKind, PairingCarrierKindV1, ReceiptStatusV1, WireVersionV1,
     },
 };
 
@@ -72,10 +72,10 @@ fn pairing(schema_version: u16, expires_at_ms: u64) -> PairingBodyV1 {
     }
 }
 
-fn mailbox(schema_version: u16) -> MailboxCommandV1 {
-    MailboxCommandV1 {
+fn mailbox(schema_version: u16) -> MailboxCommand {
+    MailboxCommand {
         version: WireVersionV1::new(),
-        command_kind: MailboxCommandCarrierKindV1::OPAQUE_PAYLOAD,
+        command_kind: MailboxCommandCarrierKind::OPAQUE_PAYLOAD,
         schema_version,
         payload: payload(vec![11, 12]),
     }
@@ -124,7 +124,7 @@ fn control_carriers_round_trip_with_exact_message_types() {
         pair
     );
     assert_eq!(
-        decode_v1_frame::<MailboxCommandV1>(&encode_v1_frame(&mailbox).unwrap()).unwrap(),
+        decode_v1_frame::<MailboxCommand>(&encode_v1_frame(&mailbox).unwrap()).unwrap(),
         mailbox
     );
     assert_eq!(MessageType::DeviceSync.code(), 0x000a);

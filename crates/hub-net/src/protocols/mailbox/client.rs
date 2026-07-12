@@ -2,20 +2,20 @@ use std::fmt;
 
 use hub_core::{
     bounded::BoundedVec,
-    control::MailboxCommandV1,
+    control::MailboxCommand,
     hub_card::HubCardV1,
     ids::MailboxRequestId,
     mailbox::{
-        DecodedMailboxRecordV1, MAX_MAILBOX_FETCH_ITEMS, MailboxAuthorizedRequestV1,
-        MailboxFetchCompleteV1, MailboxOutcomeResponseV1, MailboxRecordV1, MailboxResolveRequestV1,
-        MailboxResolveResponseV1, MailboxSubmitRequestV1,
+        DecodedMailboxRecord, MAX_MAILBOX_FETCH_ITEMS, MailboxAuthorizedRequest,
+        MailboxFetchComplete, MailboxOutcomeResponse, MailboxRecord, MailboxResolveRequest,
+        MailboxResolveResponse, MailboxSubmitRequest,
     },
-    wire::{MailboxItemKindV1, MailboxOperationV1, MailboxRecordRoleV1},
+    wire::{MailboxItemKind, MailboxOperation, MailboxRecordRole},
 };
 
 use super::{
-    FINISH_TIMEOUT, MailboxFetchFrameV1, MailboxFetchFramesV1, MailboxItemFrameV1,
-    MailboxProtocolRequestV1, MailboxProtocolResponseV1, ResponseExpectation, validate_response,
+    FINISH_TIMEOUT, MailboxFetchFrame, MailboxFetchFrames, MailboxItemFrame,
+    MailboxProtocolRequest, MailboxProtocolResponse, ResponseExpectation, validate_response,
 };
 use crate::{
     FrameIoError, HubConnectError, HubConnection, HubConnectionEvents, HubDialer, HubProtocol,
@@ -23,11 +23,11 @@ use crate::{
 };
 
 #[derive(Clone, Debug)]
-pub struct MailboxClientV1 {
+pub struct MailboxClient {
     dialer: HubDialer,
 }
 
-impl MailboxClientV1 {
+impl MailboxClient {
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -47,31 +47,31 @@ impl MailboxClientV1 {
         endpoint: &IrohEndpoint,
         destination: IrohEndpointAddr,
         request_id: MailboxRequestId,
-        request: &MailboxResolveRequestV1,
-    ) -> Result<UnverifiedMailboxResolveResultV1, MailboxClientError> {
+        request: &MailboxResolveRequest,
+    ) -> Result<UnverifiedMailboxResolveResult, MailboxClientError> {
         let response = self
             .execute(
                 endpoint,
                 destination,
-                MailboxProtocolRequestV1::Resolve {
+                MailboxProtocolRequest::Resolve {
                     request_id,
                     request: request.clone(),
                 },
             )
             .await?;
-        let MailboxProtocolResponseV1::Resolve { response, card, .. } = response else {
+        let MailboxProtocolResponse::Resolve { response, card, .. } = response else {
             return Err(MailboxClientError::InvalidResponse);
         };
-        Ok(UnverifiedMailboxResolveResultV1 { response, card })
+        Ok(UnverifiedMailboxResolveResult { response, card })
     }
 
     pub async fn resolver_update(
         &self,
         endpoint: &IrohEndpoint,
         destination: IrohEndpointAddr,
-        request: &MailboxAuthorizedRequestV1,
+        request: &MailboxAuthorizedRequest,
         card: &HubCardV1,
-    ) -> Result<MailboxOutcomeResponseV1, MailboxClientError> {
+    ) -> Result<MailboxOutcomeResponse, MailboxClientError> {
         self.authorized_with_card(endpoint, destination, request, card)
             .await
     }
@@ -81,67 +81,62 @@ impl MailboxClientV1 {
         endpoint: &IrohEndpoint,
         destination: IrohEndpointAddr,
         request_id: MailboxRequestId,
-        request: &MailboxSubmitRequestV1,
-        item: &MailboxItemFrameV1,
-    ) -> Result<MailboxOutcomeResponseV1, MailboxClientError> {
+        request: &MailboxSubmitRequest,
+        item: &MailboxItemFrame,
+    ) -> Result<MailboxOutcomeResponse, MailboxClientError> {
         let response = self
             .execute(
                 endpoint,
                 destination,
-                MailboxProtocolRequestV1::Submit {
+                MailboxProtocolRequest::Submit {
                     request_id,
                     request: request.clone(),
                     item: Box::new(item.clone()),
                 },
             )
             .await?;
-        outcome_from_response(response, MailboxOperationV1::SUBMIT)
+        outcome_from_response(response, MailboxOperation::SUBMIT)
     }
 
     pub async fn fetch(
         &self,
         endpoint: &IrohEndpoint,
         destination: IrohEndpointAddr,
-        request: &MailboxAuthorizedRequestV1,
-    ) -> Result<UnverifiedMailboxFetchResultV1, MailboxClientError> {
+        request: &MailboxAuthorizedRequest,
+    ) -> Result<UnverifiedMailboxFetchResult, MailboxClientError> {
         let response = self
             .execute(
                 endpoint,
                 destination,
-                authorized_request(MailboxOperationV1::FETCH, request)?,
+                authorized_request(MailboxOperation::FETCH, request)?,
             )
             .await?;
-        let MailboxProtocolResponseV1::Fetch {
+        let MailboxProtocolResponse::Fetch {
             items, complete, ..
         } = response
         else {
             return Err(MailboxClientError::InvalidResponse);
         };
-        Ok(UnverifiedMailboxFetchResultV1 { items, complete })
+        Ok(UnverifiedMailboxFetchResult { items, complete })
     }
 
     pub async fn lease_ack(
         &self,
         endpoint: &IrohEndpoint,
         destination: IrohEndpointAddr,
-        request: &MailboxAuthorizedRequestV1,
-    ) -> Result<MailboxOutcomeResponseV1, MailboxClientError> {
-        self.control(
-            endpoint,
-            destination,
-            MailboxOperationV1::LEASE_ACK,
-            request,
-        )
-        .await
+        request: &MailboxAuthorizedRequest,
+    ) -> Result<MailboxOutcomeResponse, MailboxClientError> {
+        self.control(endpoint, destination, MailboxOperation::LEASE_ACK, request)
+            .await
     }
 
     pub async fn block(
         &self,
         endpoint: &IrohEndpoint,
         destination: IrohEndpointAddr,
-        request: &MailboxAuthorizedRequestV1,
-    ) -> Result<MailboxOutcomeResponseV1, MailboxClientError> {
-        self.control(endpoint, destination, MailboxOperationV1::BLOCK, request)
+        request: &MailboxAuthorizedRequest,
+    ) -> Result<MailboxOutcomeResponse, MailboxClientError> {
+        self.control(endpoint, destination, MailboxOperation::BLOCK, request)
             .await
     }
 
@@ -149,9 +144,9 @@ impl MailboxClientV1 {
         &self,
         endpoint: &IrohEndpoint,
         destination: IrohEndpointAddr,
-        request: &MailboxAuthorizedRequestV1,
-    ) -> Result<MailboxOutcomeResponseV1, MailboxClientError> {
-        self.control(endpoint, destination, MailboxOperationV1::REFRESH, request)
+        request: &MailboxAuthorizedRequest,
+    ) -> Result<MailboxOutcomeResponse, MailboxClientError> {
+        self.control(endpoint, destination, MailboxOperation::REFRESH, request)
             .await
     }
 
@@ -159,9 +154,9 @@ impl MailboxClientV1 {
         &self,
         endpoint: &IrohEndpoint,
         destination: IrohEndpointAddr,
-        request: &MailboxAuthorizedRequestV1,
-    ) -> Result<MailboxOutcomeResponseV1, MailboxClientError> {
-        self.control(endpoint, destination, MailboxOperationV1::DELETE, request)
+        request: &MailboxAuthorizedRequest,
+    ) -> Result<MailboxOutcomeResponse, MailboxClientError> {
+        self.control(endpoint, destination, MailboxOperation::DELETE, request)
             .await
     }
 
@@ -169,15 +164,15 @@ impl MailboxClientV1 {
         &self,
         endpoint: &IrohEndpoint,
         destination: IrohEndpointAddr,
-        request: &MailboxAuthorizedRequestV1,
+        request: &MailboxAuthorizedRequest,
         card: &HubCardV1,
-    ) -> Result<MailboxOutcomeResponseV1, MailboxClientError> {
-        let operation = MailboxOperationV1::RESOLVER_UPDATE;
+    ) -> Result<MailboxOutcomeResponse, MailboxClientError> {
+        let operation = MailboxOperation::RESOLVER_UPDATE;
         let response = self
             .execute(
                 endpoint,
                 destination,
-                MailboxProtocolRequestV1::ResolverUpdate {
+                MailboxProtocolRequest::ResolverUpdate {
                     request_id: request.command.unsigned.request_id,
                     request: Box::new(request.clone()),
                     card: Box::new(card.clone()),
@@ -191,9 +186,9 @@ impl MailboxClientV1 {
         &self,
         endpoint: &IrohEndpoint,
         destination: IrohEndpointAddr,
-        operation: MailboxOperationV1,
-        request: &MailboxAuthorizedRequestV1,
-    ) -> Result<MailboxOutcomeResponseV1, MailboxClientError> {
+        operation: MailboxOperation,
+        request: &MailboxAuthorizedRequest,
+    ) -> Result<MailboxOutcomeResponse, MailboxClientError> {
         let response = self
             .execute(
                 endpoint,
@@ -208,8 +203,8 @@ impl MailboxClientV1 {
         &self,
         endpoint: &IrohEndpoint,
         destination: IrohEndpointAddr,
-        request: MailboxProtocolRequestV1,
-    ) -> Result<MailboxProtocolResponseV1, MailboxClientError> {
+        request: MailboxProtocolRequest,
+    ) -> Result<MailboxProtocolResponse, MailboxClientError> {
         validate_client_request(&request)?;
         let connection = self.dialer.connect(endpoint, destination).await?;
         let result = match tokio::time::timeout(
@@ -226,38 +221,38 @@ impl MailboxClientV1 {
     }
 }
 
-impl Default for MailboxClientV1 {
+impl Default for MailboxClient {
     fn default() -> Self {
         Self::new()
     }
 }
 
 #[derive(Clone, PartialEq, Eq)]
-pub struct UnverifiedMailboxResolveResultV1 {
-    pub response: MailboxResolveResponseV1,
+pub struct UnverifiedMailboxResolveResult {
+    pub response: MailboxResolveResponse,
     pub card: Option<Box<HubCardV1>>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
-pub struct UnverifiedMailboxFetchResultV1 {
-    pub items: MailboxFetchFramesV1,
-    pub complete: MailboxFetchCompleteV1,
+pub struct UnverifiedMailboxFetchResult {
+    pub items: MailboxFetchFrames,
+    pub complete: MailboxFetchComplete,
 }
 
-impl fmt::Debug for UnverifiedMailboxResolveResultV1 {
+impl fmt::Debug for UnverifiedMailboxResolveResult {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("UnverifiedMailboxResolveResultV1")
+            .debug_struct("UnverifiedMailboxResolveResult")
             .field("outcome", &self.response.outcome)
             .field("card_present", &self.card.is_some())
             .finish_non_exhaustive()
     }
 }
 
-impl fmt::Debug for UnverifiedMailboxFetchResultV1 {
+impl fmt::Debug for UnverifiedMailboxFetchResult {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("UnverifiedMailboxFetchResultV1")
+            .debug_struct("UnverifiedMailboxFetchResult")
             .field("outcome", &self.complete.outcome)
             .field("item_count", &self.complete.item_count)
             .finish_non_exhaustive()
@@ -266,9 +261,9 @@ impl fmt::Debug for UnverifiedMailboxFetchResultV1 {
 
 async fn exchange(
     connection: &HubConnection,
-    request: &MailboxProtocolRequestV1,
+    request: &MailboxProtocolRequest,
     limits: ProtocolLimits,
-) -> Result<MailboxProtocolResponseV1, MailboxClientError> {
+) -> Result<MailboxProtocolResponse, MailboxClientError> {
     let mut stream = connection.open_bi().await?;
     write_request(&mut stream, request, limits).await?;
     stream.finish_request()?;
@@ -285,26 +280,26 @@ async fn exchange(
 
 async fn write_request(
     stream: &mut crate::HubBiStream,
-    request: &MailboxProtocolRequestV1,
+    request: &MailboxProtocolRequest,
     limits: ProtocolLimits,
 ) -> Result<(), MailboxClientError> {
     let (operation, request_id) = (request.operation(), request.request_id());
     let record = match request {
-        MailboxProtocolRequestV1::Resolve { request, .. } => MailboxRecordV1::from_selected(
-            MailboxRecordRoleV1::REQUEST,
+        MailboxProtocolRequest::Resolve { request, .. } => MailboxRecord::from_selected(
+            MailboxRecordRole::REQUEST,
             operation,
             request_id,
             request,
         )?,
-        MailboxProtocolRequestV1::ResolverUpdate { request, .. }
-        | MailboxProtocolRequestV1::Authorized { request, .. } => MailboxRecordV1::from_selected(
-            MailboxRecordRoleV1::REQUEST,
+        MailboxProtocolRequest::ResolverUpdate { request, .. }
+        | MailboxProtocolRequest::Authorized { request, .. } => MailboxRecord::from_selected(
+            MailboxRecordRole::REQUEST,
             operation,
             request_id,
             request.as_ref(),
         )?,
-        MailboxProtocolRequestV1::Submit { request, .. } => MailboxRecordV1::from_selected(
-            MailboxRecordRoleV1::REQUEST,
+        MailboxProtocolRequest::Submit { request, .. } => MailboxRecord::from_selected(
+            MailboxRecordRole::REQUEST,
             operation,
             request_id,
             request,
@@ -312,14 +307,14 @@ async fn write_request(
     };
     write_record(stream, &record, limits).await?;
     match request {
-        MailboxProtocolRequestV1::ResolverUpdate { card, .. } => {
+        MailboxProtocolRequest::ResolverUpdate { card, .. } => {
             write_v1_frame(stream.send_mut(), card.as_ref(), limits.frame_write_timeout).await?;
         }
-        MailboxProtocolRequestV1::Submit { item, .. } => match item.as_ref() {
-            MailboxItemFrameV1::Packet(packet) => {
+        MailboxProtocolRequest::Submit { item, .. } => match item.as_ref() {
+            MailboxItemFrame::Packet(packet) => {
                 write_v1_frame(stream.send_mut(), packet, limits.frame_write_timeout).await?;
             }
-            MailboxItemFrameV1::Receipt(receipt) => {
+            MailboxItemFrame::Receipt(receipt) => {
                 write_v1_frame(stream.send_mut(), receipt, limits.frame_write_timeout).await?;
             }
         },
@@ -332,20 +327,20 @@ async fn read_response(
     stream: &mut crate::HubBiStream,
     expectation: ResponseExpectation,
     limits: ProtocolLimits,
-) -> Result<MailboxProtocolResponseV1, MailboxClientError> {
+) -> Result<MailboxProtocolResponse, MailboxClientError> {
     match expectation {
         ResponseExpectation::Resolve(request_id, _) => {
             let record = read_record(stream, limits).await?;
             if record.request_id != request_id {
                 return Err(MailboxClientError::InvalidResponse);
             }
-            let DecodedMailboxRecordV1::ResolveResponse(response) = record
+            let DecodedMailboxRecord::ResolveResponse(response) = record
                 .decode_payload()
                 .map_err(|_| MailboxClientError::InvalidResponse)?
             else {
                 return Err(MailboxClientError::InvalidResponse);
             };
-            let card = if response.outcome == hub_core::wire::MailboxOutcomeV1::FOUND {
+            let card = if response.outcome == hub_core::wire::MailboxOutcome::FOUND {
                 Some(Box::new(
                     read_v1_frame(stream.recv_mut(), limits.frame_read_timeout)
                         .await
@@ -354,7 +349,7 @@ async fn read_response(
             } else {
                 None
             };
-            Ok(MailboxProtocolResponseV1::Resolve {
+            Ok(MailboxProtocolResponse::Resolve {
                 request_id,
                 response,
                 card,
@@ -365,13 +360,13 @@ async fn read_response(
             if record.request_id != request_id || record.operation != operation {
                 return Err(MailboxClientError::InvalidResponse);
             }
-            let DecodedMailboxRecordV1::OutcomeResponse(response) = record
+            let DecodedMailboxRecord::OutcomeResponse(response) = record
                 .decode_payload()
                 .map_err(|_| MailboxClientError::InvalidResponse)?
             else {
                 return Err(MailboxClientError::InvalidResponse);
             };
-            Ok(MailboxProtocolResponseV1::Outcome {
+            Ok(MailboxProtocolResponse::Outcome {
                 operation,
                 request_id,
                 response,
@@ -388,40 +383,40 @@ async fn read_fetch_response(
     request_id: MailboxRequestId,
     max_items: u16,
     limits: ProtocolLimits,
-) -> Result<MailboxProtocolResponseV1, MailboxClientError> {
+) -> Result<MailboxProtocolResponse, MailboxClientError> {
     let mut items = Vec::new();
     loop {
         let record = read_record(stream, limits).await?;
-        if record.request_id != request_id || record.operation != MailboxOperationV1::FETCH {
+        if record.request_id != request_id || record.operation != MailboxOperation::FETCH {
             return Err(MailboxClientError::InvalidResponse);
         }
         match record
             .decode_payload()
             .map_err(|_| MailboxClientError::InvalidResponse)?
         {
-            DecodedMailboxRecordV1::FetchItem(header) => {
+            DecodedMailboxRecord::FetchItem(header) => {
                 if items.len() >= usize::from(max_items) || items.len() >= MAX_MAILBOX_FETCH_ITEMS {
                     return Err(MailboxClientError::InvalidResponse);
                 }
                 let item = match header.item_kind {
-                    MailboxItemKindV1::PACKET => MailboxItemFrameV1::Packet(
+                    MailboxItemKind::PACKET => MailboxItemFrame::Packet(
                         read_v1_frame(stream.recv_mut(), limits.frame_read_timeout)
                             .await
                             .map_err(map_response_frame_error)?,
                     ),
-                    MailboxItemKindV1::RECEIPT => MailboxItemFrameV1::Receipt(
+                    MailboxItemKind::RECEIPT => MailboxItemFrame::Receipt(
                         read_v1_frame(stream.recv_mut(), limits.frame_read_timeout)
                             .await
                             .map_err(map_response_frame_error)?,
                     ),
                     _ => return Err(MailboxClientError::InvalidResponse),
                 };
-                items.push(MailboxFetchFrameV1 { header, item });
+                items.push(MailboxFetchFrame { header, item });
             }
-            DecodedMailboxRecordV1::FetchComplete(complete) => {
+            DecodedMailboxRecord::FetchComplete(complete) => {
                 let items =
                     BoundedVec::new(items).map_err(|_| MailboxClientError::InvalidResponse)?;
-                return Ok(MailboxProtocolResponseV1::Fetch {
+                return Ok(MailboxProtocolResponse::Fetch {
                     request_id,
                     items,
                     complete,
@@ -434,10 +429,10 @@ async fn read_fetch_response(
 
 async fn write_record(
     stream: &mut crate::HubBiStream,
-    record: &MailboxRecordV1,
+    record: &MailboxRecord,
     limits: ProtocolLimits,
 ) -> Result<(), MailboxClientError> {
-    let carrier = MailboxCommandV1::from_record(record)?;
+    let carrier = MailboxCommand::from_record(record)?;
     write_v1_frame(stream.send_mut(), &carrier, limits.frame_write_timeout).await?;
     Ok(())
 }
@@ -445,8 +440,8 @@ async fn write_record(
 async fn read_record(
     stream: &mut crate::HubBiStream,
     limits: ProtocolLimits,
-) -> Result<MailboxRecordV1, MailboxClientError> {
-    let carrier: MailboxCommandV1 = read_v1_frame(stream.recv_mut(), limits.frame_read_timeout)
+) -> Result<MailboxRecord, MailboxClientError> {
+    let carrier: MailboxCommand = read_v1_frame(stream.recv_mut(), limits.frame_read_timeout)
         .await
         .map_err(map_response_frame_error)?;
     carrier
@@ -467,25 +462,25 @@ fn map_response_frame_error(error: FrameIoError) -> MailboxClientError {
 }
 
 fn authorized_request(
-    operation: MailboxOperationV1,
-    request: &MailboxAuthorizedRequestV1,
-) -> Result<MailboxProtocolRequestV1, MailboxClientError> {
+    operation: MailboxOperation,
+    request: &MailboxAuthorizedRequest,
+) -> Result<MailboxProtocolRequest, MailboxClientError> {
     if request.command.unsigned.operation != operation {
         return Err(MailboxClientError::InvalidRequest);
     }
-    Ok(MailboxProtocolRequestV1::Authorized {
+    Ok(MailboxProtocolRequest::Authorized {
         request_id: request.command.unsigned.request_id,
         operation,
         request: Box::new(request.clone()),
     })
 }
 
-fn validate_client_request(request: &MailboxProtocolRequestV1) -> Result<(), MailboxClientError> {
+fn validate_client_request(request: &MailboxProtocolRequest) -> Result<(), MailboxClientError> {
     let expectation = ResponseExpectation::from_request(request)
         .map_err(|_| MailboxClientError::InvalidRequest)?;
     match request {
-        MailboxProtocolRequestV1::ResolverUpdate { request, card, .. } => {
-            let hub_core::mailbox::DecodedMailboxIntentV1::ResolverUpdate(intent) =
+        MailboxProtocolRequest::ResolverUpdate { request, card, .. } => {
+            let hub_core::mailbox::DecodedMailboxIntent::ResolverUpdate(intent) =
                 request.decode_intent()?
             else {
                 return Err(MailboxClientError::InvalidRequest);
@@ -495,7 +490,7 @@ fn validate_client_request(request: &MailboxProtocolRequestV1) -> Result<(), Mai
                 return Err(MailboxClientError::InvalidRequest);
             }
         }
-        MailboxProtocolRequestV1::Submit { request, item, .. } => {
+        MailboxProtocolRequest::Submit { request, item, .. } => {
             if request.item_kind != item.kind()
                 || item
                     .item_id()
@@ -512,10 +507,10 @@ fn validate_client_request(request: &MailboxProtocolRequestV1) -> Result<(), Mai
 }
 
 fn outcome_from_response(
-    response: MailboxProtocolResponseV1,
-    expected_operation: MailboxOperationV1,
-) -> Result<MailboxOutcomeResponseV1, MailboxClientError> {
-    let MailboxProtocolResponseV1::Outcome {
+    response: MailboxProtocolResponse,
+    expected_operation: MailboxOperation,
+) -> Result<MailboxOutcomeResponse, MailboxClientError> {
+    let MailboxProtocolResponse::Outcome {
         operation,
         response,
         ..

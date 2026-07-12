@@ -8,7 +8,7 @@ use std::{
 
 use hub_app::{
     DeliveryMailboxTarget, DeliveryRetryRoute, DeliveryRetryRuntime, DeliveryRetryRuntimeConfig,
-    DeliveryRetryTarget, FriendPacketIngressV2, FriendRequestIngressV2, HubApp, MailboxInboxV1,
+    DeliveryRetryTarget, FriendPacketIngressV2, FriendRequestIngressV2, HubApp, MailboxInbox,
     MailboxPollReport, MailboxPollRuntime, MailboxPollRuntimeConfig, MailboxPollRuntimeOutcome,
     MailboxPollTrigger, RetryPolicy,
 };
@@ -20,16 +20,16 @@ use hub_core::{
     hub_card::{HubCardUnsignedV1, HubCardV1},
     ids::{AccountId, IrohEndpointId, MailboxInboxId},
     mailbox::{
-        MailboxAuthorizedRequestV1, MailboxDeviceCommandUnsignedV1, MailboxResolveRequestV1,
-        MailboxResolverUpdateIntentV1, derive_mailbox_payload_hash,
+        MailboxAuthorizedRequest, MailboxDeviceCommandUnsigned, MailboxResolveRequest,
+        MailboxResolverUpdateIntent, derive_mailbox_payload_hash,
     },
     manifest::{
         DirectAddressesV1, GovernanceProofOperationsV1, ManifestGovernanceProofV1,
         ManifestProofBytesV1, RelayUrlsV1, TransportBindingUnsignedV1,
     },
     wire::{
-        ContactStateV2, ContentTypeV1, FriendSubmissionSecretV1, MailboxOperationV1,
-        MailboxOutcomeV1, WireVersionV1,
+        ContactStateV2, ContentTypeV1, FriendSubmissionSecretV1, MailboxOperation, MailboxOutcome,
+        WireVersionV1,
     },
 };
 use hub_crypto::{
@@ -40,7 +40,7 @@ use hub_mailbox::{MailboxService, MailboxServiceConfig};
 use hub_net::{
     EndpointConfig, EndpointMode, FriendControlBodyV2, FriendPacketHandlerV2,
     FriendRequestClientV2, FriendRequestHandlerV2, HubProtocol, HubRouterBuilder, IrohEndpointAddr,
-    IrohSecretKey, MailboxClientV1,
+    IrohSecretKey, MailboxClient,
 };
 use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 
@@ -136,8 +136,8 @@ impl AccountFixture {
         card: &HubCardV1,
         marker: u8,
         issued_at_ms: u64,
-    ) -> Result<MailboxAuthorizedRequestV1> {
-        let intent = MailboxResolverUpdateIntentV1 {
+    ) -> Result<MailboxAuthorizedRequest> {
+        let intent = MailboxResolverUpdateIntent {
             version: WireVersionV1::new(),
             hub_card_hash: derive_mailbox_payload_hash(&encode_canonical_body(card)?),
         };
@@ -145,9 +145,9 @@ impl AccountFixture {
         let entry = &self.proof.manifest.id_body.active_devices.as_slice()[0];
         let command = self
             .device
-            .sign_mailbox_device_command(MailboxDeviceCommandUnsignedV1 {
+            .sign_mailbox_device_command(MailboxDeviceCommandUnsigned {
                 version: WireVersionV1::new(),
-                operation: MailboxOperationV1::RESOLVER_UPDATE,
+                operation: MailboxOperation::RESOLVER_UPDATE,
                 request_id: hub_core::ids::MailboxRequestId::from_bytes([marker; 16]),
                 account_id: self.root.account_id(),
                 device_id: self.device.device_id(),
@@ -159,7 +159,7 @@ impl AccountFixture {
                 expires_at_ms: issued_at_ms.saturating_add(60_000),
                 payload_hash: derive_mailbox_payload_hash(&payload),
             })?;
-        Ok(MailboxAuthorizedRequestV1::new(
+        Ok(MailboxAuthorizedRequest::new(
             command,
             self.proof_bytes()?,
             &intent,
@@ -250,7 +250,7 @@ pub async fn run(data_root: &Path) -> Result<()> {
         )?
         .spawn()?;
 
-    let resolver_client = MailboxClientV1::new();
+    let resolver_client = MailboxClient::new();
     for (endpoint, request, card) in [
         (
             node_a_router.endpoint(),
@@ -267,7 +267,7 @@ pub async fn run(data_root: &Path) -> Result<()> {
             .resolver_update(endpoint, mailbox_addr.clone(), &request, card)
             .await?;
         require(
-            outcome.outcome == MailboxOutcomeV1::ACCEPTED,
+            outcome.outcome == MailboxOutcome::ACCEPTED,
             "mailbox resolver update was rejected",
         )?;
     }
@@ -392,7 +392,7 @@ pub async fn run(data_root: &Path) -> Result<()> {
         .bind()
         .await?;
 
-    let node_a_mailbox = Arc::new(MailboxInboxV1::new(
+    let node_a_mailbox = Arc::new(MailboxInbox::new(
         Arc::clone(&node_a_app),
         Arc::clone(&node_a_device),
         node_a_proof.clone(),
@@ -451,7 +451,7 @@ pub async fn run(data_root: &Path) -> Result<()> {
         "mailbox acceptance incorrectly cleared sender outbox",
     )?;
 
-    let node_b_mailbox = Arc::new(MailboxInboxV1::new(
+    let node_b_mailbox = Arc::new(MailboxInbox::new(
         Arc::clone(&node_b_app),
         Arc::clone(&node_b_device),
         node_b_proof.clone(),
@@ -473,13 +473,13 @@ pub async fn run(data_root: &Path) -> Result<()> {
     )?;
 
     let mut node_a_poll_completions = node_a_poll.subscribe_completions();
-    let reconnect_probe = MailboxClientV1::with_connection_events(node_a_poll.connection_events());
+    let reconnect_probe = MailboxClient::with_connection_events(node_a_poll.connection_events());
     reconnect_probe
         .resolve(
             node_a_router.endpoint(),
             mailbox_addr.clone(),
             hub_core::ids::MailboxRequestId::from_bytes([43; 16]),
-            &MailboxResolveRequestV1 {
+            &MailboxResolveRequest {
                 version: WireVersionV1::new(),
                 friend_submission_secret: node_a_card.unsigned.friend_submission_secret,
             },

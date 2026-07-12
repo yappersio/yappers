@@ -209,7 +209,7 @@ fixed_wire_bytes!(
 );
 fixed_wire_bytes!(
     /// Domain-separated hash of one mailbox command's selected payload.
-    MailboxPayloadHashV1,
+    MailboxPayloadHash,
     32
 );
 fixed_wire_bytes!(
@@ -732,11 +732,11 @@ closed_u16_registry!(
 );
 closed_u16_registry!(
     /// Mailbox-command outer-carrier registry.
-    MailboxCommandCarrierKindV1 { OPAQUE_PAYLOAD = 1 }
+    MailboxCommandCarrierKind { OPAQUE_PAYLOAD = 1 }
 );
 closed_u16_registry!(
     /// Mailbox inner-record stream role registry.
-    MailboxRecordRoleV1 {
+    MailboxRecordRole {
         REQUEST = 1,
         RESPONSE = 2,
         ITEM = 3,
@@ -745,7 +745,7 @@ closed_u16_registry!(
 );
 closed_u16_registry!(
     /// Mailbox operation registry.
-    MailboxOperationV1 {
+    MailboxOperation {
         RESOLVE = 1,
         RESOLVER_UPDATE = 2,
         SUBMIT = 3,
@@ -758,14 +758,14 @@ closed_u16_registry!(
 );
 closed_u16_registry!(
     /// Mailbox queued-item registry.
-    MailboxItemKindV1 {
+    MailboxItemKind {
         PACKET = 1,
         RECEIPT = 2,
     }
 );
 closed_u16_registry!(
     /// Mailbox bounded response registry.
-    MailboxOutcomeV1 {
+    MailboxOutcome {
         ACCEPTED = 1,
         FOUND = 2,
         NOT_FOUND = 3,
@@ -775,7 +775,7 @@ closed_u16_registry!(
 );
 closed_u16_registry!(
     /// Recipient mailbox sender-filter mutation registry.
-    MailboxBlockActionV1 {
+    MailboxBlockAction {
         BLOCK = 1,
         UNBLOCK = 2,
     }
