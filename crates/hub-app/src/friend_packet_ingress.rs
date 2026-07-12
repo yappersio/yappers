@@ -18,7 +18,7 @@ type Clock = fn() -> u64;
 
 pub struct FriendPacketIngressV2 {
     app: Arc<HubApp>,
-    recipient: DeviceKeyBundle,
+    recipient: Arc<DeviceKeyBundle>,
     recipient_proof_bytes: ManifestProofBytesV1,
     recipient_manifest: DeviceManifestV1,
     clock: Clock,
@@ -41,7 +41,7 @@ impl std::fmt::Debug for FriendPacketIngressV2 {
 impl FriendPacketIngressV2 {
     pub fn new(
         app: Arc<HubApp>,
-        recipient: DeviceKeyBundle,
+        recipient: Arc<DeviceKeyBundle>,
         recipient_proof_bytes: ManifestProofBytesV1,
     ) -> Result<Self, FriendPacketIngressError> {
         Self::with_clock(app, recipient, recipient_proof_bytes, unix_time_ms)
@@ -49,7 +49,7 @@ impl FriendPacketIngressV2 {
 
     pub fn with_clock(
         app: Arc<HubApp>,
-        recipient: DeviceKeyBundle,
+        recipient: Arc<DeviceKeyBundle>,
         recipient_proof_bytes: ManifestProofBytesV1,
         clock: Clock,
     ) -> Result<Self, FriendPacketIngressError> {
