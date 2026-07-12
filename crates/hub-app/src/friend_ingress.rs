@@ -151,6 +151,7 @@ impl FriendRequestIngressV2 {
             envelope.from_account,
             envelope.to_account,
         )?;
+        self.app.import_hub_card(&payload.return_hub_card)?;
         let lane = reduce_proof(&payload.proof, &sender.governance, &sender.catalog)?;
         let staging = build_staging(
             envelope,
@@ -257,6 +258,7 @@ enum PayloadKind {
 struct DecodedPayload {
     proof: RelationshipLaneProofCarrierV2,
     target_event: hub_core::ids::RelationshipEventId,
+    return_hub_card: hub_core::hub_card::HubCardV1,
 }
 
 fn decode_payload(
@@ -265,23 +267,24 @@ fn decode_payload(
     sender: hub_core::ids::AccountId,
     receiver: hub_core::ids::AccountId,
 ) -> Result<DecodedPayload, FriendIngressError> {
-    let (proof, target_event) = match kind {
+    let (proof, target_event, return_hub_card) = match kind {
         PayloadKind::Request => {
             let payload = decode_canonical_body_v2::<FriendRequestPayloadV2>(plaintext)?;
             payload.validate_for_accounts(sender, receiver)?;
             let target_event = payload.target_event()?.unsigned.event_id;
-            (payload.proof, target_event)
+            (payload.proof, target_event, payload.return_hub_card)
         }
         PayloadKind::Decision => {
             let payload = decode_canonical_body_v2::<FriendDecisionPayloadV2>(plaintext)?;
             payload.validate_for_accounts(sender, receiver)?;
             let target_event = payload.target_event()?.unsigned.event_id;
-            (payload.proof, target_event)
+            (payload.proof, target_event, payload.return_hub_card)
         }
     };
     Ok(DecodedPayload {
         proof,
         target_event,
+        return_hub_card,
     })
 }
 
@@ -425,6 +428,8 @@ pub enum FriendIngressError {
     Payload(#[from] hub_core::friend_v2::FriendPayloadV2Error),
     #[error(transparent)]
     Outer(#[from] hub_core::friend_v2::FriendOuterV2Error),
+    #[error(transparent)]
+    HubCard(#[from] crate::ImportHubCardError),
     #[error(transparent)]
     Lane(#[from] hub_viewbase::RelationshipLaneReduceError),
     #[error(transparent)]
