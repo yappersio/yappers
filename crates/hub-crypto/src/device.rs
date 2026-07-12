@@ -18,10 +18,10 @@ use crate::{
     CryptoError, EntropySource,
     provider::{HpkeRecipientSecret, SigningSecret},
     signing::{
-        sign_catalog_page, sign_catalog_request, sign_device_operation, sign_hub_card, sign_packet,
-        sign_peer_governance_page, sign_peer_governance_request, sign_receipt,
-        sign_relationship_event, sign_transport_binding, verify_device_operation,
-        verify_transport_binding,
+        sign_catalog_page, sign_catalog_request, sign_device_operation, sign_hub_card,
+        sign_mailbox_device_command, sign_packet, sign_peer_governance_page,
+        sign_peer_governance_request, sign_receipt, sign_relationship_event,
+        sign_transport_binding, verify_device_operation, verify_transport_binding,
     },
 };
 
@@ -329,6 +329,16 @@ impl DeviceKeyBundle {
             return Err(CryptoError::SigningIdentityMismatch);
         }
         sign_receipt(&self.signing_key.0, unsigned)
+    }
+
+    pub fn sign_mailbox_device_command(
+        &self,
+        unsigned: hub_core::mailbox::MailboxDeviceCommandUnsignedV1,
+    ) -> Result<hub_core::mailbox::MailboxDeviceCommandV1, CryptoError> {
+        if unsigned.device_id != self.device_id || unsigned.device_generation != self.generation {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        sign_mailbox_device_command(&self.signing_key.0, unsigned)
     }
 }
 

@@ -145,6 +145,7 @@ fn control_carriers_reject_wrong_version_zero_schema_and_zero_expiry() {
         encode_canonical_body(&device_sync(0)),
         encode_canonical_body(&pairing(0, 1)),
         encode_canonical_body(&mailbox(0)),
+        encode_canonical_body(&mailbox(2)),
     ] {
         assert!(matches!(
             result,

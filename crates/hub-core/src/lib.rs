@@ -20,6 +20,7 @@ pub mod governance;
 pub mod hub_card;
 pub mod ids;
 pub mod limits;
+pub mod mailbox;
 pub mod manifest;
 pub mod message;
 pub mod packet;

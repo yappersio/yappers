@@ -12,6 +12,7 @@ use hub_core::{
     },
     hub_card::{HubCardUnsignedV1, HubCardV1},
     ids::AccountId,
+    mailbox::{MailboxDeviceCommandUnsignedV1, MailboxDeviceCommandV1},
     manifest::{
         DeviceManifestCheckpointUnsignedV1, DeviceManifestCheckpointV1, DeviceManifestV1,
         TransportBindingUnsignedV1, TransportBindingV1,
@@ -125,6 +126,36 @@ pub fn verify_device_operation(
         SignatureDomain::DeviceOperation,
         &operation.unsigned,
         operation.device_signature,
+    )
+}
+
+pub(crate) fn sign_mailbox_device_command(
+    signing_key: &SigningSecret,
+    unsigned: MailboxDeviceCommandUnsignedV1,
+) -> Result<MailboxDeviceCommandV1, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let device_signature = sign_canonical(signing_key, SignatureDomain::MailboxCommand, &unsigned)?;
+    Ok(MailboxDeviceCommandV1 {
+        version: WireVersionV1::new(),
+        unsigned,
+        device_signature,
+    })
+}
+
+pub fn verify_mailbox_device_command_signature(
+    signing_public_key: Ed25519PublicKeyV1,
+    command: &MailboxDeviceCommandV1,
+) -> Result<(), CryptoError> {
+    command
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    verify_canonical(
+        signing_public_key,
+        SignatureDomain::MailboxCommand,
+        &command.unsigned,
+        command.device_signature,
     )
 }
 

@@ -145,6 +145,11 @@ fixed_wire_bytes!(
     32
 );
 fixed_wire_bytes!(
+    /// Domain-separated hash of one mailbox command's selected payload.
+    MailboxPayloadHashV1,
+    32
+);
+fixed_wire_bytes!(
     /// Root commitment to one device generation's relationship lane map.
     SparseMerkleRootV1,
     32
@@ -665,6 +670,52 @@ closed_u16_registry!(
 closed_u16_registry!(
     /// Mailbox-command outer-carrier registry.
     MailboxCommandCarrierKindV1 { OPAQUE_PAYLOAD = 1 }
+);
+closed_u16_registry!(
+    /// Mailbox inner-record stream role registry.
+    MailboxRecordRoleV1 {
+        REQUEST = 1,
+        RESPONSE = 2,
+        ITEM = 3,
+        COMPLETE = 4,
+    }
+);
+closed_u16_registry!(
+    /// Mailbox operation registry.
+    MailboxOperationV1 {
+        RESOLVE = 1,
+        RESOLVER_UPDATE = 2,
+        SUBMIT = 3,
+        FETCH = 4,
+        LEASE_ACK = 5,
+        BLOCK = 6,
+        REFRESH = 7,
+        DELETE = 8,
+    }
+);
+closed_u16_registry!(
+    /// Mailbox queued-item registry.
+    MailboxItemKindV1 {
+        PACKET = 1,
+        RECEIPT = 2,
+    }
+);
+closed_u16_registry!(
+    /// Mailbox bounded response registry.
+    MailboxOutcomeV1 {
+        ACCEPTED = 1,
+        FOUND = 2,
+        NOT_FOUND = 3,
+        RETRY_LATER = 4,
+        REJECTED = 5,
+    }
+);
+closed_u16_registry!(
+    /// Recipient mailbox sender-filter mutation registry.
+    MailboxBlockActionV1 {
+        BLOCK = 1,
+        UNBLOCK = 2,
+    }
 );
 closed_u16_registry!(
     /// Versioned opaque payload-descriptor registry.

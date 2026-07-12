@@ -2,7 +2,10 @@ use hub_core::domains::{
     AadDomain, IdentifierDomain, SignatureDomain, SignatureDomainV2, TranscriptError,
     aad_transcript, signature_preimage, signature_preimage_v2,
 };
-use hub_core::ids::{AccountId, DeliveryId, DeviceId, PairingSessionId, RelationshipEventId};
+use hub_core::ids::{
+    AccountId, DeliveryId, DeviceId, MailboxItemId, MailboxLeaseId, MailboxRequestId,
+    PairingSessionId, RelationshipEventId,
+};
 use hub_core::limits;
 use hub_core::message::{MessageType, MessageTypeV2};
 
@@ -18,6 +21,9 @@ fn fixed_ids_preserve_exact_bytes_and_postcard_shape() {
     assert_eq!(DeviceId::BYTE_LEN, 32);
     assert_eq!(DeliveryId::BYTE_LEN, 16);
     assert_eq!(PairingSessionId::BYTE_LEN, 16);
+    assert_eq!(MailboxRequestId::BYTE_LEN, 16);
+    assert_eq!(MailboxLeaseId::BYTE_LEN, 16);
+    assert_eq!(MailboxItemId::BYTE_LEN, 32);
     assert_eq!(RelationshipEventId::BYTE_LEN, 32);
 
     let delivery = DeliveryId::from_bytes([0xa5; 16]);

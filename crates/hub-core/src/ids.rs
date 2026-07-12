@@ -150,6 +150,21 @@ fixed_id!(
     16
 );
 fixed_id!(
+    /// Random correlation identity of one mailbox command stream.
+    MailboxRequestId,
+    16
+);
+fixed_id!(
+    /// Random identity of one bounded mailbox fetch lease.
+    MailboxLeaseId,
+    16
+);
+fixed_id!(
+    /// Domain-separated identity of one queued mailbox item.
+    MailboxItemId,
+    32
+);
+fixed_id!(
     /// Domain-separated identity of one signed V2 catalog request.
     CatalogRequestIdV2,
     32

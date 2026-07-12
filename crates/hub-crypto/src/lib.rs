@@ -37,10 +37,11 @@ pub use root::RootSigningKey;
 pub use seed::AccountMnemonic;
 pub use signing::{
     VerifiedReceiptV1, VerifiedTransportBindingV1, verify_catalog_page_signature,
-    verify_catalog_request_signature, verify_device_operation, verify_manifest_checkpoint,
-    verify_packet_signature, verify_peer_governance_page_signature,
-    verify_peer_governance_request_signature, verify_receipt_for_manifest,
-    verify_relationship_event_signature, verify_root_governance, verify_transport_binding,
+    verify_catalog_request_signature, verify_device_operation,
+    verify_mailbox_device_command_signature, verify_manifest_checkpoint, verify_packet_signature,
+    verify_peer_governance_page_signature, verify_peer_governance_request_signature,
+    verify_receipt_for_manifest, verify_relationship_event_signature, verify_root_governance,
+    verify_transport_binding,
 };
 pub use vault::{
     DeviceVaultSession, PasswordKdfParamsV1, RootVaultSession, UnlockThrottleV1, VaultCapabilities,

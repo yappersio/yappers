@@ -11,6 +11,7 @@ use crate::{
     device_sync::DeviceSyncRecordV1,
     ids::PairingSessionId,
     limits::{CONTROL_PAYLOAD_BYTES, DEVICE_SYNC_CONTROL_BODY_BYTES},
+    mailbox::{MailboxError, MailboxRecordV1},
     message::MessageType,
     wire::{
         DeviceSyncCarrierKindV1, MailboxCommandCarrierKindV1, PairingCarrierKindV1, WireVersionV1,
@@ -92,8 +93,27 @@ impl PairingBodyV1 {
 }
 
 impl MailboxCommandV1 {
+    pub fn from_record(record: &MailboxRecordV1) -> Result<Self, MailboxError> {
+        Ok(Self {
+            version: WireVersionV1::new(),
+            command_kind: MailboxCommandCarrierKindV1::OPAQUE_PAYLOAD,
+            schema_version: 1,
+            payload: ControlPayloadV1::new(encode_canonical_body(record)?)?,
+        })
+    }
+
+    pub fn decode_record(&self) -> Result<MailboxRecordV1, MailboxError> {
+        if self.schema_version != 1 {
+            return Err(MailboxError::UnexpectedRecord);
+        }
+        Ok(decode_canonical_body(self.payload.as_slice())?)
+    }
+
     pub fn validate_shape(&self) -> Result<(), ControlShapeError> {
-        validate_schema_version(self.schema_version)
+        if self.schema_version != 1 {
+            return Err(ControlShapeError::InvalidMailboxSchema);
+        }
+        Ok(())
     }
 }
 
@@ -110,6 +130,8 @@ pub enum ControlShapeError {
     ZeroSchemaVersion,
     #[error("device-sync carrier does not contain a valid V1 record")]
     InvalidDeviceSyncRecord,
+    #[error("mailbox carrier schema version must be exactly one")]
+    InvalidMailboxSchema,
     #[error("pairing expiry must be nonzero")]
     ZeroPairingExpiry,
 }
