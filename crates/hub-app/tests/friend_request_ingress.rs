@@ -905,10 +905,11 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
     let runtime = DeliveryRetryRuntime::spawn(
         Arc::clone(&sender_app),
         sender_router.endpoint().clone(),
+        Vec::new(),
         DeliveryRetryRuntimeConfig::new(
             Duration::from_secs(3_600),
             10,
-            RetryPolicy::new(1, 1).unwrap(),
+            RetryPolicy::new(60_000, 60_000).unwrap(),
         )
         .unwrap(),
     )
@@ -951,6 +952,21 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
     .await
     .unwrap();
     assert_eq!(connection_flush.deferred, 1);
+    let deferred = sender_app
+        .store()
+        .outbox()
+        .get(authored_packet.packet.packet.delivery_id)
+        .unwrap()
+        .unwrap();
+    let attempted_at_ms = sender_app
+        .store()
+        .outbox()
+        .attempt_history(authored_packet.packet.packet.delivery_id, 1)
+        .unwrap()
+        .pop()
+        .unwrap()
+        .attempted_at_ms;
+    assert!(deferred.next_retry_at_ms >= attempted_at_ms + 48_000);
     assert_eq!(
         sender_app
             .deliveries()
@@ -959,9 +975,30 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
             .len(),
         1
     );
-    let manual_flush = runtime.flush_now(u64::MAX).await.unwrap();
-    assert_eq!(manual_flush.attempted, 1);
-    assert_eq!(manual_flush.delivered, 1);
+    FriendRequestClient::with_connection_events(runtime.connection_events())
+        .send(
+            sender_router.endpoint(),
+            receiver_router.endpoint().addr(),
+            &request_body,
+        )
+        .await
+        .unwrap();
+    let recovery_flush = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            runtime_status.changed().await.unwrap();
+            let Some(snapshot) = *runtime_status.borrow() else {
+                continue;
+            };
+            if snapshot.trigger == DeliveryRetryTrigger::ConnectionEstablished
+                && snapshot.report.delivered == 1
+            {
+                break snapshot.report;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(recovery_flush.attempted, 1);
     let stored_receipt = receiver_app
         .store()
         .inbox()

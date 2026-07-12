@@ -3,8 +3,11 @@ use std::sync::Arc;
 use hub_core::{
     codec::encode_canonical_body,
     friend::{FriendDecisionBody, FriendPacketBody, FriendRequestBody},
-    ids::{AccountId, IrohEndpointId, MailboxInboxId, MailboxRequestId, ManifestId},
-    limits::{ALLOWED_CLOCK_SKEW_MS, DEFAULT_MAILBOX_COPY_TTL_MS},
+    ids::{AccountId, DeliveryId, IrohEndpointId, MailboxInboxId, MailboxRequestId, ManifestId},
+    limits::{
+        ALLOWED_CLOCK_SKEW_MS, DEFAULT_MAILBOX_COPY_TTL_MS, RETRY_INITIAL_DELAY_MS,
+        RETRY_JITTER_PERCENT, RETRY_MAXIMUM_DELAY_MS, RETRY_MULTIPLIER,
+    },
     mailbox::{
         MailboxAuthorizedRequest, MailboxDeleteIntent, MailboxDeviceCommandUnsigned,
         MailboxRefreshIntent, MailboxSubmitRequest, derive_friend_submission_capability_id,
@@ -16,7 +19,7 @@ use hub_core::{
         WireVersionV1,
     },
 };
-use hub_crypto::DeviceKeyBundle;
+use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
 use hub_net::{
     FriendControlBody, FriendPacketClient, FriendRequestClient, IrohEndpoint, IrohEndpointAddr,
     MailboxClient, MailboxItemFrame,
@@ -45,20 +48,75 @@ impl RetryPolicy {
     }
 
     #[must_use]
-    pub fn next_retry_at(self, attempted_at_ms: u64, prior_attempt_count: u32) -> u64 {
-        let delay = self
-            .base_delay_ms
-            .saturating_mul(1_u64 << prior_attempt_count.min(31))
-            .min(self.max_delay_ms);
-        attempted_at_ms.saturating_add(delay)
+    pub fn next_retry_at(
+        self,
+        attempted_at_ms: u64,
+        prior_attempt_count: u32,
+        delivery_id: DeliveryId,
+    ) -> u64 {
+        let mut entropy = OsEntropy;
+        self.next_retry_at_with_entropy(
+            attempted_at_ms,
+            prior_attempt_count,
+            delivery_id,
+            &mut entropy,
+        )
     }
+
+    pub fn next_retry_at_with_entropy(
+        self,
+        attempted_at_ms: u64,
+        prior_attempt_count: u32,
+        delivery_id: DeliveryId,
+        entropy: &mut impl EntropySource,
+    ) -> u64 {
+        let delay = self.nominal_delay(prior_attempt_count);
+        let span = u64::try_from((u128::from(delay) * u128::from(RETRY_JITTER_PERCENT)) / 100)
+            .unwrap_or(u64::MAX);
+        let lower = delay.saturating_sub(span);
+        let upper = delay.saturating_add(span).min(self.max_delay_ms);
+        let width = upper.saturating_sub(lower);
+        let mut bytes = [0_u8; 8];
+        let sample = if entropy.fill(&mut bytes).is_ok() {
+            u64::from_le_bytes(bytes)
+        } else {
+            fallback_jitter_sample(delivery_id, attempted_at_ms, prior_attempt_count)
+        };
+        let offset = if width == u64::MAX {
+            sample
+        } else {
+            sample % (width + 1)
+        };
+        attempted_at_ms.saturating_add(lower.saturating_add(offset))
+    }
+
+    fn nominal_delay(self, prior_attempt_count: u32) -> u64 {
+        let multiplier = u64::from(RETRY_MULTIPLIER).saturating_pow(prior_attempt_count.min(31));
+        self.base_delay_ms
+            .saturating_mul(multiplier)
+            .min(self.max_delay_ms)
+    }
+}
+
+fn fallback_jitter_sample(
+    delivery_id: DeliveryId,
+    attempted_at_ms: u64,
+    prior_attempt_count: u32,
+) -> u64 {
+    let bytes = delivery_id.as_bytes();
+    let first = u64::from_le_bytes(bytes[..8].try_into().expect("delivery id first half"));
+    let second = u64::from_le_bytes(bytes[8..].try_into().expect("delivery id second half"));
+    first
+        ^ second.rotate_left(23)
+        ^ attempted_at_ms.rotate_left(41)
+        ^ u64::from(prior_attempt_count).wrapping_mul(0x9e37_79b9_7f4a_7c15)
 }
 
 impl Default for RetryPolicy {
     fn default() -> Self {
         Self {
-            base_delay_ms: 5_000,
-            max_delay_ms: 300_000,
+            base_delay_ms: RETRY_INITIAL_DELAY_MS,
+            max_delay_ms: RETRY_MAXIMUM_DELAY_MS,
         }
     }
 }
@@ -188,6 +246,29 @@ impl<'app> DeliveryRetry<'app> {
         now_ms: u64,
         limit: usize,
     ) -> Result<DeliveryRetryReport, DeliveryRetryError> {
+        self.flush_route_inner(endpoint, target, now_ms, limit, false)
+            .await
+    }
+
+    pub async fn flush_route_after_recovery(
+        &self,
+        endpoint: &IrohEndpoint,
+        target: DeliveryRetryTarget<'_>,
+        now_ms: u64,
+        limit: usize,
+    ) -> Result<DeliveryRetryReport, DeliveryRetryError> {
+        self.flush_route_inner(endpoint, target, now_ms, limit, true)
+            .await
+    }
+
+    async fn flush_route_inner(
+        &self,
+        endpoint: &IrohEndpoint,
+        target: DeliveryRetryTarget<'_>,
+        now_ms: u64,
+        limit: usize,
+        reset_backoff: bool,
+    ) -> Result<DeliveryRetryReport, DeliveryRetryError> {
         let DeliveryRetryTarget {
             destination,
             mailbox,
@@ -196,7 +277,7 @@ impl<'app> DeliveryRetry<'app> {
             local_manifest_proof,
         } = target;
         let due = self.app.deliveries().pending_due_for_route(
-            now_ms,
+            if reset_backoff { u64::MAX } else { now_ms },
             local_account,
             peer_account,
             limit,
@@ -212,7 +293,7 @@ impl<'app> DeliveryRetry<'app> {
             let Some(delivery) = self.app.store().outbox().get(delivery_id)? else {
                 continue;
             };
-            if delivery.next_retry_at_ms > now_ms {
+            if !reset_backoff && delivery.next_retry_at_ms > now_ms {
                 continue;
             }
             let envelope = delivery.envelope.clone();
@@ -291,7 +372,8 @@ impl<'app> DeliveryRetry<'app> {
                 self.app.deliveries().record_retry(
                     envelope.delivery_id,
                     now_ms,
-                    self.policy.next_retry_at(now_ms, delivery.attempt_count),
+                    self.policy
+                        .next_retry_at(now_ms, delivery.attempt_count, envelope.delivery_id),
                 )?;
                 report.deferred = report.deferred.saturating_add(1);
             }
@@ -756,14 +838,73 @@ pub enum DeliveryRetryError {
 #[cfg(test)]
 mod tests {
     use super::RetryPolicy;
+    use hub_core::ids::DeliveryId;
+    use hub_crypto::{EntropyError, EntropySource};
+
+    struct FixedEntropy(u64);
+
+    impl EntropySource for FixedEntropy {
+        fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+            destination.copy_from_slice(&self.0.to_le_bytes());
+            Ok(())
+        }
+    }
+
+    struct FailingEntropy;
+
+    impl EntropySource for FailingEntropy {
+        fn fill(&mut self, _: &mut [u8]) -> Result<(), EntropyError> {
+            Err(EntropyError::Unavailable)
+        }
+    }
 
     #[test]
     fn retry_policy_is_exponential_and_bounded() {
         let policy = RetryPolicy::new(10, 50).unwrap();
-        assert_eq!(policy.next_retry_at(100, 0), 110);
-        assert_eq!(policy.next_retry_at(100, 1), 120);
-        assert_eq!(policy.next_retry_at(100, 2), 140);
-        assert_eq!(policy.next_retry_at(100, 3), 150);
-        assert_eq!(policy.next_retry_at(u64::MAX - 5, 0), u64::MAX);
+        let delivery_id = DeliveryId::from_bytes([1; 16]);
+        assert_eq!(
+            policy.next_retry_at_with_entropy(100, 0, delivery_id, &mut FixedEntropy(0)),
+            108
+        );
+        assert_eq!(
+            policy.next_retry_at_with_entropy(100, 0, delivery_id, &mut FixedEntropy(4)),
+            112
+        );
+        assert_eq!(
+            policy.next_retry_at_with_entropy(100, 1, delivery_id, &mut FixedEntropy(8)),
+            124
+        );
+        assert_eq!(
+            policy.next_retry_at_with_entropy(100, 2, delivery_id, &mut FixedEntropy(16)),
+            148
+        );
+        assert_eq!(
+            policy.next_retry_at_with_entropy(100, 3, delivery_id, &mut FixedEntropy(10)),
+            150
+        );
+        assert_eq!(
+            policy.next_retry_at_with_entropy(u64::MAX - 5, 0, delivery_id, &mut FixedEntropy(0),),
+            u64::MAX
+        );
+    }
+
+    #[test]
+    fn entropy_failure_keeps_bounded_delivery_specific_jitter() {
+        let policy = RetryPolicy::new(100, 1_000).unwrap();
+        let first = policy.next_retry_at_with_entropy(
+            1_000,
+            0,
+            DeliveryId::from_bytes([1; 16]),
+            &mut FailingEntropy,
+        );
+        let second = policy.next_retry_at_with_entropy(
+            1_000,
+            0,
+            DeliveryId::from_bytes([2; 16]),
+            &mut FailingEntropy,
+        );
+        assert!((1_080..=1_120).contains(&first));
+        assert!((1_080..=1_120).contains(&second));
+        assert_ne!(first, second);
     }
 }

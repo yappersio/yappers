@@ -342,21 +342,20 @@ pub async fn run(data_root: &Path) -> Result<()> {
         &mut entropy,
     )?;
     let packet_id = authored_packet.packet.packet.packet_id;
-    let retry = DeliveryRetryRuntime::spawn(
+    let retry_route = DeliveryRetryRoute::new(
+        &node_a_app,
+        node_a_account,
+        node_b_account,
+        node_b_router.endpoint().addr(),
+        node_a_proof.clone(),
+    )?;
+    let mut retry = DeliveryRetryRuntime::spawn(
         Arc::clone(&node_a_app),
         node_a_router.endpoint().clone(),
+        vec![retry_route],
         DeliveryRetryRuntimeConfig::new(Duration::from_secs(3_600), 10, RetryPolicy::new(1, 1)?)?,
     )?;
-    retry
-        .upsert_route(DeliveryRetryRoute::new(
-            &node_a_app,
-            node_a_account,
-            node_b_account,
-            node_b_router.endpoint().addr(),
-            node_a_proof.clone(),
-        )?)
-        .await?;
-    let delivery_report = retry.flush_now(now_ms()).await?;
+    let delivery_report = retry.wait_startup().await?;
     require(
         delivery_report.attempted == 1 && delivery_report.delivered == 1,
         "durable retry route did not deliver packet",

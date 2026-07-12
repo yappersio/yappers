@@ -1,7 +1,8 @@
 use std::{sync::Arc, time::Duration};
 
 use hub_app::{
-    DeliveryRetryRuntime, DeliveryRetryRuntimeConfig, DeliveryRetryTrigger, HubApp, RetryPolicy,
+    DeliveryRetryRuntime, DeliveryRetryRuntimeConfig, DeliveryRetryRuntimeError,
+    DeliveryRetryTrigger, HubApp, RetryPolicy,
 };
 use hub_net::{EndpointConfig, EndpointMode, IrohSecretKey};
 
@@ -16,9 +17,10 @@ async fn retry_runtime_ticks_and_shuts_down_cleanly() {
     .bind()
     .await
     .unwrap();
-    let runtime = DeliveryRetryRuntime::spawn(
+    let mut runtime = DeliveryRetryRuntime::spawn(
         app,
         endpoint.clone(),
+        Vec::new(),
         DeliveryRetryRuntimeConfig::new(
             Duration::from_millis(10),
             10,
@@ -27,14 +29,26 @@ async fn retry_runtime_ticks_and_shuts_down_cleanly() {
         .unwrap(),
     )
     .unwrap();
+    let startup = runtime.wait_startup().await.unwrap();
+    assert_eq!(startup.routes_considered, 0);
+    assert!(matches!(
+        runtime.wait_startup().await,
+        Err(DeliveryRetryRuntimeError::StartupAlreadyObserved)
+    ));
     let mut snapshots = runtime.subscribe();
-    tokio::time::timeout(Duration::from_secs(2), snapshots.changed())
-        .await
-        .unwrap()
-        .unwrap();
-    let snapshot = snapshots.borrow().unwrap();
-    assert_eq!(snapshot.trigger, DeliveryRetryTrigger::Interval);
-    assert_eq!(snapshot.report.routes_considered, 0);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            snapshots.changed().await.unwrap();
+            let Some(snapshot) = *snapshots.borrow() else {
+                continue;
+            };
+            if snapshot.trigger == DeliveryRetryTrigger::Interval {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
 
     runtime.shutdown().await.unwrap();
     endpoint.close().await;
