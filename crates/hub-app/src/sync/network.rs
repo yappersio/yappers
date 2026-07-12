@@ -224,7 +224,7 @@ impl DeviceSyncClient {
         Fut: Future<Output = ()> + Send,
     {
         let expected_endpoint =
-            AuthenticatedTransportPeer::from_iroh_endpoint_id(target.destination.id).endpoint_id();
+            hub_core::ids::IrohEndpointId::from_bytes(*target.destination.id.as_bytes());
         let selected = SelectedDocument::Account(descriptor);
         let context = app.authorize_sync_peer(
             selected.account_id(),
@@ -270,7 +270,7 @@ impl DeviceSyncClient {
     ) -> Result<DeviceSyncReport, DeviceSyncNetworkError> {
         let selected = SelectedDocument::Relationship(descriptor);
         let expected_endpoint =
-            AuthenticatedTransportPeer::from_iroh_endpoint_id(target.destination.id).endpoint_id();
+            hub_core::ids::IrohEndpointId::from_bytes(*target.destination.id.as_bytes());
         let context = app.authorize_sync_peer(
             selected.account_id(),
             target.device_id,

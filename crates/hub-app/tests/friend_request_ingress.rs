@@ -69,7 +69,7 @@ struct AccountFixture {
     root: RootSigningKey,
     device: DeviceKeyBundle,
     proof: ManifestGovernanceProof,
-    endpoint: iroh::EndpointId,
+    endpoint_secret: SecretKey,
 }
 
 impl AccountFixture {
@@ -79,7 +79,8 @@ impl AccountFixture {
             .derive_root_signing_key()
             .unwrap();
         let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(marker)).unwrap();
-        let endpoint = SecretKey::from_bytes(&[marker.wrapping_add(20); 32]).public();
+        let endpoint_secret = SecretKey::from_bytes(&[marker.wrapping_add(20); 32]);
+        let endpoint = endpoint_secret.public();
         let binding = device
             .sign_transport_binding(TransportBindingUnsigned {
                 version: WireVersion::new(),
@@ -114,7 +115,7 @@ impl AccountFixture {
                 governance_operations: GovernanceProofOperations::new(vec![authorize]).unwrap(),
                 checkpoint: None,
             },
-            endpoint,
+            endpoint_secret,
         }
     }
 
@@ -297,10 +298,11 @@ fn install_local_account(app: &HubApp, account: &AccountFixture) {
     app.rebuild_account_view(account.root.account_id()).unwrap();
 }
 
-#[test]
-fn friend_request_ingress_persists_receipt_and_replays_it() {
+#[tokio::test]
+async fn friend_request_ingress_persists_receipt_and_replays_it() {
     let sender = AccountFixture::new(SENDER_MNEMONIC, 10);
     let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 30);
+    let live = support::live_authenticated_peer(sender.endpoint_secret.clone()).await;
     let body = request_body(&sender, &receiver);
     let packet_id = body.packet.packet_id;
     let receiver_proof_bytes = receiver.proof_bytes();
@@ -314,7 +316,7 @@ fn friend_request_ingress_persists_receipt_and_replays_it() {
         fixed_time,
     )
     .unwrap();
-    let peer = AuthenticatedTransportPeer::from_iroh_endpoint_id(sender.endpoint);
+    let peer = live.peer();
 
     let first = ingress
         .receive(peer, FriendControlBody::Request(body.clone()))
@@ -424,8 +426,8 @@ async fn friend_request_ingress_runs_over_two_local_iroh_nodes() {
     router.shutdown().await.unwrap();
 }
 
-#[test]
-fn friend_request_ingress_rejects_wrong_transport_peer_before_store() {
+#[tokio::test]
+async fn friend_request_ingress_rejects_wrong_transport_peer_before_store() {
     let sender = AccountFixture::new(SENDER_MNEMONIC, 11);
     let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 31);
     let body = request_body(&sender, &receiver);
@@ -440,13 +442,10 @@ fn friend_request_ingress_rejects_wrong_transport_peer_before_store() {
         fixed_time,
     )
     .unwrap();
-    let wrong = SecretKey::from_bytes(&[99; 32]).public();
+    let wrong = support::live_authenticated_peer(SecretKey::from_bytes(&[99; 32])).await;
 
     let error = ingress
-        .receive(
-            AuthenticatedTransportPeer::from_iroh_endpoint_id(wrong),
-            FriendControlBody::Request(body),
-        )
+        .receive(wrong.peer(), FriendControlBody::Request(body))
         .unwrap_err();
 
     assert!(matches!(
@@ -456,10 +455,11 @@ fn friend_request_ingress_rejects_wrong_transport_peer_before_store() {
     assert_eq!(app.store().inbox().lookup_receipt(packet_id).unwrap(), None);
 }
 
-#[test]
-fn generic_friend_packet_fails_closed_without_current_accepted_contact() {
+#[tokio::test]
+async fn generic_friend_packet_fails_closed_without_current_accepted_contact() {
     let sender = AccountFixture::new(SENDER_MNEMONIC, 13);
     let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 33);
+    let live = support::live_authenticated_peer(sender.endpoint_secret.clone()).await;
     let body = generic_body(&sender, &receiver);
     let packet_id = body.packet.packet_id;
     let receiver_proof_bytes = receiver.proof_bytes();
@@ -473,12 +473,7 @@ fn generic_friend_packet_fails_closed_without_current_accepted_contact() {
     )
     .unwrap();
 
-    let error = ingress
-        .receive(
-            AuthenticatedTransportPeer::from_iroh_endpoint_id(sender.endpoint),
-            body,
-        )
-        .unwrap_err();
+    let error = ingress.receive(live.peer(), body).unwrap_err();
 
     assert!(matches!(
         error,
@@ -556,10 +551,11 @@ fn marker_free_account_view_rebuild_survives_restart() {
     );
 }
 
-#[test]
-fn accept_publishes_relationship_and_decision_outbox_atomically() {
+#[tokio::test]
+async fn accept_publishes_relationship_and_decision_outbox_atomically() {
     let sender = AccountFixture::new(SENDER_MNEMONIC, 14);
     let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 35);
+    let live = support::live_authenticated_peer(sender.endpoint_secret.clone()).await;
     let body = request_body(&sender, &receiver);
     let receiver_proof_bytes = receiver.proof_bytes();
     let receiver_account = receiver.root.account_id();
@@ -576,10 +572,7 @@ fn accept_publishes_relationship_and_decision_outbox_atomically() {
     )
     .unwrap();
     ingress
-        .receive(
-            AuthenticatedTransportPeer::from_iroh_endpoint_id(sender.endpoint),
-            FriendControlBody::Request(body),
-        )
+        .receive(live.peer(), FriendControlBody::Request(body))
         .unwrap();
     let pending = app
         .store()
@@ -639,14 +632,14 @@ fn accept_publishes_relationship_and_decision_outbox_atomically() {
     );
 }
 
-#[test]
-fn authored_request_accept_and_receipts_converge_both_accounts() {
+#[tokio::test]
+async fn authored_request_accept_and_receipts_converge_both_accounts() {
     let sender = AccountFixture::new(SENDER_MNEMONIC, 15);
     let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 36);
+    let sender_live = support::live_authenticated_peer(sender.endpoint_secret.clone()).await;
+    let receiver_live = support::live_authenticated_peer(receiver.endpoint_secret.clone()).await;
     let sender_account = sender.root.account_id();
     let receiver_account = receiver.root.account_id();
-    let sender_endpoint = sender.endpoint;
-    let receiver_endpoint = receiver.endpoint;
     let sender_proof = sender.proof_bytes();
     let receiver_proof = receiver.proof_bytes();
     let sender_card = sender.card();
@@ -686,7 +679,7 @@ fn authored_request_accept_and_receipts_converge_both_accounts() {
     .unwrap();
     let request_receipt = receiver_ingress
         .receive(
-            AuthenticatedTransportPeer::from_iroh_endpoint_id(sender_endpoint),
+            sender_live.peer(),
             FriendControlBody::Request(authored.request),
         )
         .unwrap();
@@ -723,7 +716,7 @@ fn authored_request_accept_and_receipts_converge_both_accounts() {
     .unwrap();
     let decision_receipt = sender_ingress
         .receive(
-            AuthenticatedTransportPeer::from_iroh_endpoint_id(receiver_endpoint),
+            receiver_live.peer(),
             FriendControlBody::Decision(accepted.decision),
         )
         .unwrap();
@@ -1044,3 +1037,4 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
     sender_router.shutdown().await.unwrap();
     receiver_router.shutdown().await.unwrap();
 }
+mod support;
