@@ -332,6 +332,16 @@ fn staged_relationship_publishes_document_and_lane_atomically() {
     );
     assert_eq!(published.marker.published_document_revision, 1);
     assert_eq!(published.document.revision, 1);
+    let view_candidate = store
+        .account_views_v2()
+        .load_publication_candidate(fixture.peer, packet_id)
+        .unwrap();
+    assert_eq!(view_candidate.publication(), &published.marker);
+    assert_eq!(view_candidate.documents().len(), 1);
+    assert_eq!(view_candidate.peer_governance().len(), 1);
+    assert_eq!(view_candidate.reservations().len(), 1);
+    assert_eq!(view_candidate.quarantine_frontier().peer_gate_count, 1);
+    assert_eq!(view_candidate.reservations()[0].publication_gate_count, 1);
     assert!(
         store
             .relationships()

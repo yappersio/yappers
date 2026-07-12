@@ -125,6 +125,11 @@ impl Store {
     }
 
     #[must_use]
+    pub fn account_views_v2(&self) -> crate::AccountViewV2Repository<'_> {
+        crate::AccountViewV2Repository::new(self)
+    }
+
+    #[must_use]
     pub fn activity(&self) -> crate::ActivityRepository<'_> {
         crate::ActivityRepository::new(self)
     }

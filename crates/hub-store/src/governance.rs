@@ -27,6 +27,12 @@ pub struct GovernancePage {
     pub next_operation_id: Option<GovernanceOpId>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct GovernanceReadSnapshot {
+    pub(crate) frontier: Vec<GovernanceOpId>,
+    pub(crate) operations: Vec<RootGovernanceEnvelopeV1>,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct GovernanceUsage {
     operation_count: usize,
@@ -336,6 +342,45 @@ pub(crate) fn get_operation_in_read(
         .map_err(StoreError::from)?
         .map(|value| decode_operation(value.value(), account_id, operation_id))
         .transpose()
+}
+
+pub(crate) fn snapshot_in_read(
+    read: &redb::ReadTransaction,
+    account_id: AccountId,
+) -> Result<GovernanceReadSnapshot, GovernanceStoreError> {
+    let operations = read
+        .open_table(schema::GOVERNANCE)
+        .map_err(StoreError::from)?;
+    let frontiers = read
+        .open_table(schema::GOVERNANCE_FRONTIER)
+        .map_err(StoreError::from)?;
+    let referenced = read
+        .open_table(schema::GOVERNANCE_REFERENCED)
+        .map_err(StoreError::from)?;
+    let frontier = read_validated_frontier(account_id, &frontiers, &operations, &referenced)?;
+    let start = operation_key(account_id, GovernanceOpId::from_bytes([0; 32]));
+    let end = operation_key(account_id, GovernanceOpId::from_bytes([0xff; 32]));
+    let mut result = Vec::new();
+    let mut bytes = 0_usize;
+    for entry in operations
+        .range(start.as_slice()..=end.as_slice())
+        .map_err(StoreError::from)?
+    {
+        let (key, value) = entry.map_err(StoreError::from)?;
+        let operation_id = operation_id_from_key(key.value(), account_id)?;
+        bytes = bytes
+            .checked_add(value.value().len())
+            .filter(|bytes| *bytes <= MAX_GOVERNANCE_BYTES_PER_ACCOUNT)
+            .ok_or(GovernanceStoreError::EncodedByteQuotaExceeded)?;
+        result.push(decode_operation(value.value(), account_id, operation_id)?);
+        if result.len() > MAX_GOVERNANCE_OPERATIONS {
+            return Err(GovernanceStoreError::OperationQuotaExceeded);
+        }
+    }
+    Ok(GovernanceReadSnapshot {
+        frontier,
+        operations: result,
+    })
 }
 
 fn read_validated_frontier<F, O, R>(

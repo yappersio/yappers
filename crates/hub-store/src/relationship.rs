@@ -2,12 +2,12 @@
 
 mod audit;
 mod codec;
-mod keys;
+pub(crate) mod keys;
 mod publication;
-mod quarantine;
+pub(crate) mod quarantine;
 mod reduction;
 mod repository;
-mod reservation;
+pub(crate) mod reservation;
 
 pub(crate) use audit::audit;
 

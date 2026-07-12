@@ -391,6 +391,35 @@ impl<'store> ManifestRepository<'store> {
     }
 }
 
+pub(crate) fn trusted_snapshot_in_read(
+    read: &redb::ReadTransaction,
+    account_id: AccountId,
+) -> Result<Vec<DeviceManifestV1>, ManifestStoreError> {
+    let table = read
+        .open_table(schema::MANIFESTS)
+        .map_err(StoreError::from)?;
+    let start = manifest_key(account_id, ManifestId::from_bytes([0; 32]));
+    let end = manifest_key(account_id, ManifestId::from_bytes([0xff; 32]));
+    let mut manifests = Vec::new();
+    let mut bytes = 0_usize;
+    for entry in table
+        .range(start.as_slice()..=end.as_slice())
+        .map_err(StoreError::from)?
+    {
+        let (key, value) = entry.map_err(StoreError::from)?;
+        let manifest_id = manifest_id_from_key(key.value(), account_id)?;
+        bytes = bytes
+            .checked_add(value.value().len())
+            .filter(|bytes| *bytes <= MAX_MANIFEST_BYTES_PER_ACCOUNT)
+            .ok_or(ManifestStoreError::ManifestByteQuotaExceeded)?;
+        manifests.push(decode_value(value.value(), account_id, manifest_id)?);
+        if manifests.len() > MAX_MANIFESTS_PER_ACCOUNT {
+            return Err(ManifestStoreError::ManifestQuotaExceeded);
+        }
+    }
+    Ok(manifests)
+}
+
 fn manifest_key(account_id: AccountId, manifest_id: ManifestId) -> Vec<u8> {
     let mut key = Vec::with_capacity(AccountId::BYTE_LEN + ManifestId::BYTE_LEN);
     key.extend_from_slice(account_id.as_bytes());

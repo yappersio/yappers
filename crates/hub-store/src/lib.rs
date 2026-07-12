@@ -1,5 +1,6 @@
 //! Durable source-chain, document, inbox, and outbox storage.
 
+mod account_view_v2;
 mod activity;
 mod backup;
 mod data_dir;
@@ -85,6 +86,11 @@ pub use transport_binding::{
 pub use vault::{VaultAccessError, VaultKey, VaultRepository, VaultSnapshot};
 
 pub const CRATE_ROLE: &str = "durable logs, documents, inbox, and outbox boundary";
+pub use account_view_v2::{
+    AccountViewDocumentEvidenceV2, AccountViewEvidenceStoreError,
+    AccountViewPeerGovernanceEvidenceV2, AccountViewRelationshipReservationV2,
+    AccountViewSourceChainEvidenceV2, AccountViewV2Repository, UntrustedAccountViewEvidenceV2,
+};
 pub use activity::{
     ActivityRecord, ActivityRepository, ActivityStoreError, MAX_ACTIVITY_BYTES,
     MAX_ACTIVITY_RECORDS_PER_ACCOUNT, MAX_RECENT_ACTIVITY,

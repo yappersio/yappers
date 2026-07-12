@@ -11,7 +11,9 @@ use hub_core::{
         decode_canonical_body, decode_canonical_body_v2, encode_canonical_body,
         encode_canonical_body_v2,
     },
-    document_v2::{PersistedDocumentDescriptorV2, RelationshipDocumentIdBodyV1},
+    document_v2::{
+        PersistedDocumentDescriptorV2, RelationshipDocumentIdBodyV1, SyncDocumentDescriptorV2,
+    },
     governance::{DocumentIdBodyV1, ScopeIdBodyV1, derive_document_id, derive_scope_id},
     ids::{AccountId, DocumentId, GovernanceOpId},
     wire::{DocumentKindV1, WireVersionV1},
@@ -129,6 +131,15 @@ pub(crate) struct RelationshipDocumentAuditSummary {
     pub(crate) heads: Vec<DocumentHead>,
     pub(crate) bytes: Vec<u8>,
     pub(crate) byte_len: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AccountViewDocumentReadSnapshot {
+    pub(crate) document_id: DocumentId,
+    pub(crate) descriptor: SyncDocumentDescriptorV2,
+    pub(crate) revision: u64,
+    pub(crate) heads: Vec<DocumentHead>,
+    pub(crate) bytes: Vec<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -957,6 +968,44 @@ pub(crate) fn relationship_document_inventory(
         }
     }
     Ok(inventory)
+}
+
+pub(crate) fn account_view_documents_in_read(
+    read: &redb::ReadTransaction,
+    account_id: AccountId,
+) -> Result<Vec<AccountViewDocumentReadSnapshot>, DocumentStoreError> {
+    let documents = read
+        .open_table(schema::DOCUMENTS_V2)
+        .map_err(StoreError::from)?;
+    let start = document_key(account_id, DocumentId::from_bytes([0; 32]));
+    let end = document_key(account_id, DocumentId::from_bytes([0xff; 32]));
+    let mut snapshots = Vec::new();
+    for entry in documents
+        .range(start.as_slice()..=end.as_slice())
+        .map_err(StoreError::from)?
+    {
+        let (key, value) = entry.map_err(StoreError::from)?;
+        let (_, document_id) = decode_document_key(key.value())?;
+        let stored = decode_stored_document(account_id, document_id, value.value())?;
+        let descriptor = if let Some(body) = stored.descriptor.account_v1 {
+            SyncDocumentDescriptorV2::account_v1(body)
+        } else {
+            SyncDocumentDescriptorV2::relationship_v1(stored.descriptor.relationship_v1.ok_or(
+                DocumentStoreError::Corrupt("stored document descriptor has no selected body"),
+            )?)
+        };
+        snapshots.push(AccountViewDocumentReadSnapshot {
+            document_id,
+            descriptor,
+            revision: stored.revision,
+            heads: stored.heads,
+            bytes: stored.bytes,
+        });
+        if snapshots.len() > hub_core::limits::ACCOUNT_DOCUMENT_FRONTIERS_V2 {
+            return Err(DocumentStoreError::AccountDocumentQuotaExceeded);
+        }
+    }
+    Ok(snapshots)
 }
 
 pub(crate) fn account_v1_document_count<T>(

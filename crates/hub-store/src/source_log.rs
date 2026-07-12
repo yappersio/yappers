@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     governance::SignedOpV1,
@@ -62,6 +64,13 @@ pub struct SourceCatalogEntry {
 pub struct SourceCatalogPage {
     pub entries: Vec<SourceCatalogEntry>,
     pub next_selector: Option<SourceSelector>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SourceChainReadSnapshot {
+    pub(crate) selector: SourceSelector,
+    pub(crate) head: SourceHead,
+    pub(crate) operations: Vec<SignedOpV1>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -635,6 +644,119 @@ impl<'store> LocalSourceRepository<'store> {
             chain_head: Some(head),
         })
     }
+}
+
+pub(crate) fn account_snapshot_in_read(
+    read: &redb::ReadTransaction,
+    account_id: AccountId,
+) -> Result<Vec<SourceChainReadSnapshot>, SourceStoreError> {
+    let heads = read
+        .open_table(schema::LOCAL_SOURCE_HEADS)
+        .map_err(StoreError::from)?;
+    let log = read
+        .open_table(schema::LOCAL_SOURCE_LOG)
+        .map_err(StoreError::from)?;
+    let start = selector_prefix_key(account_id, [0; 32], 0);
+    let end = selector_prefix_key(account_id, [0xff; 32], u32::MAX);
+    let mut snapshots = Vec::new();
+    let mut total_operations = 0_u64;
+    let mut total_bytes = 0_u64;
+    for entry in heads
+        .range(start.as_slice()..=end.as_slice())
+        .map_err(StoreError::from)?
+    {
+        let (key, value) = entry.map_err(StoreError::from)?;
+        let selector = decode_selector_key(key.value(), account_id)?;
+        let head = decode_head(value.value())?;
+        let mut operations = Vec::new();
+        let mut expected_previous = None;
+        for source_seq in 1..=head.source_seq {
+            let operation_key = operation_key(selector, source_seq);
+            let stored = log
+                .get(operation_key.as_slice())
+                .map_err(StoreError::from)?
+                .ok_or(SourceStoreError::Corrupt(
+                    "source snapshot has a missing sequence",
+                ))?;
+            total_operations = total_operations
+                .checked_add(1)
+                .filter(|count| *count <= MAX_SOURCE_OPERATIONS_PER_ACCOUNT)
+                .ok_or(SourceStoreError::AccountOperationQuotaExceeded)?;
+            total_bytes = total_bytes
+                .checked_add(
+                    u64::try_from(stored.value().len())
+                        .map_err(|_| SourceStoreError::AccountByteQuotaExceeded)?,
+                )
+                .filter(|bytes| *bytes <= MAX_SOURCE_BYTES_PER_ACCOUNT)
+                .ok_or(SourceStoreError::AccountByteQuotaExceeded)?;
+            let operation = decode_value(stored.value())?;
+            validate_stored_operation(&operation, selector, source_seq, expected_previous)?;
+            expected_previous = Some(operation.unsigned.operation_id);
+            operations.push(operation);
+        }
+        if operations
+            .last()
+            .map(|operation| operation.unsigned.operation_id)
+            != Some(head.operation_id)
+        {
+            return Err(SourceStoreError::Corrupt(
+                "source snapshot head does not match log tail",
+            ));
+        }
+        snapshots.push(SourceChainReadSnapshot {
+            selector,
+            head,
+            operations,
+        });
+        if snapshots.len() as u64 > MAX_SOURCE_SELECTORS_PER_ACCOUNT {
+            return Err(SourceStoreError::AccountSelectorQuotaExceeded);
+        }
+    }
+    let expected_heads = snapshots
+        .iter()
+        .map(|snapshot| (snapshot.selector, snapshot.head))
+        .collect::<BTreeMap<_, _>>();
+    let range_start = operation_key(
+        SourceSelector {
+            account_id,
+            device_id: DeviceId::from_bytes([0; 32]),
+            device_generation: 0,
+        },
+        0,
+    );
+    let range_end = operation_key(
+        SourceSelector {
+            account_id,
+            device_id: DeviceId::from_bytes([0xff; 32]),
+            device_generation: u32::MAX,
+        },
+        u64::MAX,
+    );
+    let mut observed_rows = 0_u64;
+    for entry in log
+        .range(range_start.as_slice()..=range_end.as_slice())
+        .map_err(StoreError::from)?
+    {
+        let (key, _) = entry.map_err(StoreError::from)?;
+        let (selector, source_seq) = decode_operation_key(key.value())?;
+        if expected_heads
+            .get(&selector)
+            .is_none_or(|head| source_seq > head.source_seq)
+        {
+            return Err(SourceStoreError::Corrupt(
+                "source snapshot contains an orphan log row",
+            ));
+        }
+        observed_rows = observed_rows
+            .checked_add(1)
+            .ok_or(SourceStoreError::AccountOperationQuotaExceeded)?;
+    }
+    if observed_rows != total_operations {
+        return Err(SourceStoreError::Corrupt(
+            "source snapshot row count mismatches loaded chains",
+        ));
+    }
+    Ok(snapshots)
 }
 
 fn next_page_bytes(

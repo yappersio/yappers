@@ -19,7 +19,7 @@ pub(super) fn event_key(
     key
 }
 
-pub(super) fn publication_key(
+pub(crate) fn publication_key(
     local_account: AccountId,
     packet_id: PacketId,
 ) -> [u8; EVENT_KEY_BYTES] {

@@ -6,7 +6,9 @@ use hub_core::{
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
-use super::RelationshipStoreError;
+use crate::{StoreError, schema};
+
+use super::{RelationshipStoreError, keys};
 
 pub(super) const RESERVATION_QUOTA_BYTES: u64 = 512;
 
@@ -51,6 +53,57 @@ pub(super) struct RelationshipPeerReservationV1 {
     pub(super) state: RelationshipPeerReservationStateV1,
     pub(super) publication_gate_count: u32,
     pub(super) hold: Option<RelationshipPeerHoldV1>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RelationshipReservationReadSnapshot {
+    pub(crate) local_account: AccountId,
+    pub(crate) document_id: DocumentId,
+    pub(crate) descriptor: RelationshipDocumentIdBodyV1,
+    pub(crate) materialized: bool,
+    pub(crate) publication_gate_count: u32,
+    pub(crate) hold: Option<RelationshipPeerHoldV1>,
+}
+
+pub(crate) fn account_snapshot_in_read(
+    read: &redb::ReadTransaction,
+    local_account: AccountId,
+) -> Result<Vec<RelationshipReservationReadSnapshot>, RelationshipStoreError> {
+    let table = read
+        .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
+        .map_err(StoreError::from)?;
+    let start = keys::reservation_key(local_account, DocumentId::from_bytes([0; 32]));
+    let end = keys::reservation_key(local_account, DocumentId::from_bytes([0xff; 32]));
+    let mut snapshots = Vec::new();
+    for entry in table
+        .range(start.as_slice()..=end.as_slice())
+        .map_err(StoreError::from)?
+    {
+        let (key, value) = entry.map_err(StoreError::from)?;
+        let (key_account, key_document) = keys::decode_reservation_key(key.value())?;
+        let reservation = decode(value.value())?;
+        if key_account != local_account
+            || reservation.local_account != key_account
+            || reservation.document_id != key_document
+        {
+            return Err(RelationshipStoreError::Corrupt(
+                "relationship reservation snapshot key mismatches value",
+            ));
+        }
+        let materialized = reservation.is_materialized();
+        snapshots.push(RelationshipReservationReadSnapshot {
+            local_account,
+            document_id: reservation.document_id,
+            descriptor: reservation.descriptor,
+            materialized,
+            publication_gate_count: reservation.publication_gate_count,
+            hold: reservation.hold,
+        });
+        if snapshots.len() > hub_core::limits::ACCOUNT_PEER_GOVERNANCE_FRONTIERS_V2 {
+            return Err(RelationshipStoreError::PeerQuotaExceeded);
+        }
+    }
+    Ok(snapshots)
 }
 
 impl RelationshipPeerReservationV1 {
