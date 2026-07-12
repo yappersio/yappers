@@ -129,11 +129,11 @@ impl HubApp {
     pub fn open_document_sync_session(
         &self,
         context: sync::AuthorizedPeerContext,
-        open: &hub_core::device_sync_v2::SyncOpenV2,
+        open: &hub_core::device_sync::SyncOpen,
         descriptor: sync::AccountDocumentDescriptor,
         actor: sync::DocumentActor,
         limits: sync::DocumentLimits,
-        local_budget: hub_core::device_sync::SyncBudgetV1,
+        local_budget: hub_core::device_sync::SyncBudget,
     ) -> Result<sync::DocumentSyncSession<'_>, sync::DocumentSyncSessionError> {
         sync::DocumentSyncSession::open(
             self,
@@ -149,9 +149,9 @@ impl HubApp {
     pub fn open_relationship_sync_session(
         &self,
         context: sync::AuthorizedPeerContext,
-        open: &hub_core::device_sync_v2::SyncOpenV2,
+        open: &hub_core::device_sync::SyncOpen,
         descriptor: hub_store::RelationshipDocumentDescriptor,
-        local_budget: hub_core::device_sync::SyncBudgetV1,
+        local_budget: hub_core::device_sync::SyncBudget,
     ) -> Result<sync::RelationshipSyncSession<'_>, sync::RelationshipSyncSessionError> {
         sync::RelationshipSyncSession::open(self, context, open, descriptor, local_budget)
     }
@@ -339,9 +339,9 @@ impl HubApp {
     pub fn validate_sync_open(
         &self,
         context: &sync::AuthorizedPeerContext,
-        open: &hub_core::device_sync_v2::SyncOpenV2,
+        open: &hub_core::device_sync::SyncOpen,
         descriptor: &sync::AccountDocumentDescriptor,
-        local_budget: hub_core::device_sync::SyncBudgetV1,
+        local_budget: hub_core::device_sync::SyncBudget,
     ) -> Result<sync::NegotiatedSyncBudget, SyncAuthorityStateError> {
         let account_id = context.account_id();
         let before = self

@@ -1,10 +1,9 @@
 use hub_core::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
     codec::encode_canonical_body,
-    control::{DeviceSyncBodyV1, MailboxCommand, PairingBodyV1},
-    device_sync::{
-        DeviceSyncRecordPayloadV1, DeviceSyncRecordV1, SyncBudgetV1, SyncHeadsV1, SyncOpenV1,
-    },
+    control::{MailboxCommand, PairingBodyV1},
+    device_sync::{DeviceSyncBody, DeviceSyncRecord, SyncBudget, SyncHeads, SyncOpen},
+    document_v2::SyncDocumentDescriptorV2,
     friend::{
         FRIEND_REQUEST_CONTENT_TYPE, FriendDisplayName, FriendRequestBody, FriendRequestPayload,
     },
@@ -37,11 +36,11 @@ use hub_core::{
     relationship_proof::RelationshipLaneProofCarrierV2,
     wire::{
         CapabilitySecretV1, ContentTypeV1, DescriptorCarrierKindV1, DeviceOperationKindV1,
-        DeviceSyncCarrierKindV1, DeviceSyncRecordKindV1, DocumentKindV1, Ed25519PublicKeyV1,
-        Ed25519SignatureV1, FriendSubmissionSecretV1, GovernanceActionKindV1, HpkeEncapsulationV1,
-        KeyWrapSuiteV1, MailboxCommandCarrierKind, PacketKindV1, PacketNonceV1,
-        PairingCarrierKindV1, PayloadClassV1, ReceiptStatusV1, RelationshipEventKindV1,
-        WireVersionV1, WrappedKeyCiphertextV1, X25519PublicKeyV1, derive_encryption_key_id,
+        DocumentKindV1, Ed25519PublicKeyV1, Ed25519SignatureV1, FriendSubmissionSecretV1,
+        GovernanceActionKindV1, HpkeEncapsulationV1, KeyWrapSuiteV1, MailboxCommandCarrierKind,
+        PacketKindV1, PacketNonceV1, PairingCarrierKindV1, PayloadClassV1, ReceiptStatusV1,
+        RelationshipEventKindV1, WireVersionV1, WrappedKeyCiphertextV1, X25519PublicKeyV1,
+        derive_encryption_key_id,
     },
 };
 
@@ -77,9 +76,9 @@ pub(super) struct FixtureGraph {
     pub(super) receipt: ReceiptV1,
     pub(super) friend_request: FriendRequestBody,
     pub(super) friend_request_payload: FriendRequestPayload,
-    pub(super) device_sync: DeviceSyncBodyV1,
-    pub(super) device_sync_record: DeviceSyncRecordV1,
-    pub(super) sync_open: SyncOpenV1,
+    pub(super) device_sync: DeviceSyncBody,
+    pub(super) device_sync_record: DeviceSyncRecord,
+    pub(super) sync_open: SyncOpen,
     pub(super) pairing: PairingBodyV1,
     pub(super) mailbox_command: MailboxCommand,
 }
@@ -379,35 +378,21 @@ impl FixtureGraph {
             small_avatar: None,
         };
 
-        let sync_open = SyncOpenV1 {
+        let sync_open = SyncOpen {
             version,
             account_id,
             document_id: derive_document_id(&document_id_body).expect("fixture document id"),
-            document: document_id_body.clone(),
+            document: SyncDocumentDescriptorV2::account_v1(document_id_body.clone()),
             manifest_id: manifest.manifest_id,
             device_id,
             device_generation: 1,
-            advertised_heads: SyncHeadsV1::new(vec![[30; 32]]).expect("fixture sync heads"),
-            budget: SyncBudgetV1::profile_maximum(),
+            advertised_heads: SyncHeads::new(vec![[30; 32]]).expect("fixture sync heads"),
+            budget: SyncBudget::profile_maximum(),
         };
-        let device_sync_record = DeviceSyncRecordV1 {
-            version,
-            record_kind: DeviceSyncRecordKindV1::SYNC_OPEN,
-            schema_version: 1,
-            payload: DeviceSyncRecordPayloadV1::new(
-                encode_canonical_body(&sync_open).expect("fixture sync open"),
-            )
-            .expect("fixture sync record payload"),
-        };
-        let device_sync = DeviceSyncBodyV1 {
-            version,
-            control_kind: DeviceSyncCarrierKindV1::OPAQUE_PAYLOAD,
-            schema_version: 1,
-            payload: BoundedBytes::new(
-                encode_canonical_body(&device_sync_record).expect("fixture sync record"),
-            )
-            .expect("fixture sync payload must fit"),
-        };
+        let device_sync_record =
+            DeviceSyncRecord::from_sync_open(&sync_open).expect("fixture sync record");
+        let device_sync =
+            DeviceSyncBody::from_record(&device_sync_record).expect("fixture sync body");
         let pairing = PairingBodyV1 {
             version,
             control_kind: PairingCarrierKindV1::OPAQUE_PAYLOAD,

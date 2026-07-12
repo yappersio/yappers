@@ -14,8 +14,8 @@ use hub_app::{
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::encode_canonical_body,
-    device_sync::{AutomergeMessageBytesV1, SyncBudgetV1},
-    device_sync_v2::{AutomergeSyncMessageV2, SyncOpenV2},
+    device_sync::{AutomergeMessageBytes, SyncBudget},
+    device_sync::{AutomergeSyncMessage, SyncOpen},
     document_v2::SyncDocumentDescriptorV2,
     domain::{
         AccountOperationBodyV1, AccountOperationPayloadV1, OperationCausalParentsV1,
@@ -31,7 +31,7 @@ use hub_core::{
     manifest::{DirectAddressesV1, RelayUrlsV1, TransportBindingUnsignedV1},
     wire::{
         AccountOperationKindV1, ActivityDirectionV1, DeviceOperationKindV1, DocumentKindV1,
-        Ed25519SignatureV1, PacketKindV1, WireVersionV1, WireVersionV2,
+        Ed25519SignatureV1, PacketKindV1, WireVersionV1,
     },
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
@@ -132,8 +132,8 @@ fn automerge_unsigned_op_has_no_effect() {
         )
         .unwrap();
 
-    let mut session_a = open_session_a(&fixture, SyncBudgetV1::profile_maximum());
-    let mut session_b = open_session_b(&fixture, SyncBudgetV1::profile_maximum());
+    let mut session_a = open_session_a(&fixture, SyncBudget::profile_maximum());
+    let mut session_b = open_session_b(&fixture, SyncBudget::profile_maximum());
     for _ in 0..16 {
         let b_to_a = session_b.next_message().unwrap();
         if let Some(message) = &b_to_a {
@@ -199,8 +199,8 @@ fn automerge_unsigned_op_has_no_effect() {
         .persist_candidate(&mut b_document)
         .unwrap();
     drop(b_document);
-    let mut variant_session_a = open_session_a(&fixture, SyncBudgetV1::profile_maximum());
-    let mut variant_session_b = open_session_b(&fixture, SyncBudgetV1::profile_maximum());
+    let mut variant_session_a = open_session_a(&fixture, SyncBudget::profile_maximum());
+    let mut variant_session_b = open_session_b(&fixture, SyncBudget::profile_maximum());
     for _ in 0..16 {
         let b_to_a = variant_session_b.next_message().unwrap();
         if let Some(message) = &b_to_a {
@@ -314,7 +314,7 @@ fn automerge_unsigned_op_has_no_effect() {
             descriptor.clone(),
             DocumentActor::new(device_a_id, device_a_generation).unwrap(),
             DocumentLimits::production(),
-            SyncBudgetV1::profile_maximum(),
+            SyncBudget::profile_maximum(),
         )
         .unwrap();
     let mut resumed_b = reopened_b
@@ -324,7 +324,7 @@ fn automerge_unsigned_op_has_no_effect() {
             descriptor.clone(),
             DocumentActor::new(device_b_id, device_b_generation).unwrap(),
             DocumentLimits::production(),
-            SyncBudgetV1::profile_maximum(),
+            SyncBudget::profile_maximum(),
         )
         .unwrap();
     for _ in 0..8 {
@@ -592,7 +592,7 @@ fn catch_up_plan_uses_real_heads_and_bounds_peer_offers() {
         .build_document_sync_open(
             &fixture.descriptor,
             &fixture.device_b,
-            SyncBudgetV1::profile_maximum(),
+            SyncBudget::profile_maximum(),
         )
         .unwrap();
     assert!(!remote_open.advertised_heads.is_empty());
@@ -613,7 +613,7 @@ fn catch_up_plan_uses_real_heads_and_bounds_peer_offers() {
         .plan_document_catch_up(
             &fixture.descriptor,
             vec![offer],
-            SyncBudgetV1::profile_maximum(),
+            SyncBudget::profile_maximum(),
         )
         .unwrap();
     assert!(plan.local_heads().is_empty());
@@ -643,7 +643,7 @@ fn catch_up_plan_uses_real_heads_and_bounds_peer_offers() {
         fixture.app_a.plan_document_catch_up(
             &fixture.descriptor,
             duplicate,
-            SyncBudgetV1::profile_maximum()
+            SyncBudget::profile_maximum()
         ),
         Err(DocumentCatchUpError::DuplicatePeerOffer {
             device_id,
@@ -671,15 +671,15 @@ fn catch_up_plan_uses_real_heads_and_bounds_peer_offers() {
         fixture.app_a.plan_document_catch_up(
             &fixture.descriptor,
             too_many,
-            SyncBudgetV1::profile_maximum()
+            SyncBudget::profile_maximum()
         ),
         Err(DocumentCatchUpError::OfferLimit { actual, limit })
             if actual == hub_core::limits::ACTIVE_DEVICES + 1
                 && limit == hub_core::limits::ACTIVE_DEVICES
     ));
 
-    let mut session_a = open_session_a(&fixture, SyncBudgetV1::profile_maximum());
-    let mut session_b = open_session_b(&fixture, SyncBudgetV1::profile_maximum());
+    let mut session_a = open_session_a(&fixture, SyncBudget::profile_maximum());
+    let mut session_b = open_session_b(&fixture, SyncBudget::profile_maximum());
     exchange_until_idle(&mut session_a, &mut session_b);
     drop(session_a);
     drop(session_b);
@@ -698,7 +698,7 @@ fn catch_up_plan_uses_real_heads_and_bounds_peer_offers() {
             .build_document_sync_open(
                 &fixture.descriptor,
                 &fixture.device_b,
-                SyncBudgetV1::profile_maximum(),
+                SyncBudget::profile_maximum(),
             )
             .unwrap(),
     );
@@ -707,7 +707,7 @@ fn catch_up_plan_uses_real_heads_and_bounds_peer_offers() {
         .plan_document_catch_up(
             &fixture.descriptor,
             vec![equal_offer],
-            SyncBudgetV1::profile_maximum(),
+            SyncBudget::profile_maximum(),
         )
         .unwrap();
     assert!(!equal.local_heads().is_empty());
@@ -736,11 +736,11 @@ fn causal_overwrite_sync_rolls_back_document_and_peer_state() {
         .generate_sync_message(&mut remote_state)
         .unwrap()
         .encode();
-    let initial = AutomergeSyncMessageV2 {
-        version: WireVersionV2::new(),
-        message: AutomergeMessageBytesV1::new(initial).unwrap(),
+    let initial = AutomergeSyncMessage {
+        version: WireVersionV1::new(),
+        message: AutomergeMessageBytes::new(initial).unwrap(),
     };
-    let mut session = open_session_a(&fixture, SyncBudgetV1::profile_maximum());
+    let mut session = open_session_a(&fixture, SyncBudget::profile_maximum());
     session.receive_message(&initial).unwrap();
     let response = session.next_message().unwrap().unwrap();
     remote
@@ -756,9 +756,9 @@ fn causal_overwrite_sync_rolls_back_document_and_peer_state() {
         .generate_sync_message(&mut remote_state)
         .unwrap()
         .encode();
-    let hostile = AutomergeSyncMessageV2 {
-        version: WireVersionV2::new(),
-        message: AutomergeMessageBytesV1::new(hostile).unwrap(),
+    let hostile = AutomergeSyncMessage {
+        version: WireVersionV1::new(),
+        message: AutomergeMessageBytes::new(hostile).unwrap(),
     };
     session.receive_message(&hostile).unwrap();
     let response = session.next_message().unwrap().unwrap();
@@ -779,9 +779,9 @@ fn causal_overwrite_sync_rolls_back_document_and_peer_state() {
         .generate_sync_message(&mut remote_state)
         .unwrap()
         .encode();
-    let overwrite = AutomergeSyncMessageV2 {
-        version: WireVersionV2::new(),
-        message: AutomergeMessageBytesV1::new(overwrite).unwrap(),
+    let overwrite = AutomergeSyncMessage {
+        version: WireVersionV1::new(),
+        message: AutomergeMessageBytes::new(overwrite).unwrap(),
     };
     let peer_key = PeerSyncKey::new(
         fixture.descriptor.account_id,
@@ -854,11 +854,11 @@ fn message_and_duration_budgets_fail_without_durable_state() {
         .generate_sync_message(&mut State::new())
         .unwrap()
         .encode();
-    let incoming = AutomergeSyncMessageV2 {
-        version: WireVersionV2::new(),
-        message: AutomergeMessageBytesV1::new(encoded).unwrap(),
+    let incoming = AutomergeSyncMessage {
+        version: WireVersionV1::new(),
+        message: AutomergeMessageBytes::new(encoded).unwrap(),
     };
-    let mut tiny_message = SyncBudgetV1::profile_maximum();
+    let mut tiny_message = SyncBudget::profile_maximum();
     tiny_message.max_message_bytes = 1;
     let mut outbound_limited = open_session_a(&fixture, tiny_message);
     assert!(matches!(
@@ -893,7 +893,7 @@ fn message_and_duration_budgets_fail_without_durable_state() {
     );
     drop(session);
 
-    let mut exact_session_bytes = SyncBudgetV1::profile_maximum();
+    let mut exact_session_bytes = SyncBudget::profile_maximum();
     exact_session_bytes.max_session_bytes = incoming.message.as_slice().len() as u64;
     let mut byte_limited = open_session_a(&fixture, exact_session_bytes);
     byte_limited.receive_message(&incoming).unwrap();
@@ -903,7 +903,7 @@ fn message_and_duration_budgets_fail_without_durable_state() {
     ));
     drop(byte_limited);
 
-    let mut tiny_duration = SyncBudgetV1::profile_maximum();
+    let mut tiny_duration = SyncBudget::profile_maximum();
     tiny_duration.max_session_duration_ms = 1;
     let mut expired = open_session_a(&fixture, tiny_duration);
     std::thread::sleep(std::time::Duration::from_millis(5));
@@ -926,11 +926,11 @@ fn rejected_change_consumes_change_budget() {
         .generate_sync_message(&mut remote_state)
         .unwrap()
         .encode();
-    let initial = AutomergeSyncMessageV2 {
-        version: WireVersionV2::new(),
-        message: AutomergeMessageBytesV1::new(initial).unwrap(),
+    let initial = AutomergeSyncMessage {
+        version: WireVersionV1::new(),
+        message: AutomergeMessageBytes::new(initial).unwrap(),
     };
-    let mut budget = SyncBudgetV1::profile_maximum();
+    let mut budget = SyncBudget::profile_maximum();
     budget.max_session_changes = 1;
     let mut session = open_session_a(&fixture, budget);
     session.receive_message(&initial).unwrap();
@@ -948,9 +948,9 @@ fn rejected_change_consumes_change_budget() {
         .generate_sync_message(&mut remote_state)
         .unwrap()
         .encode();
-    let rejected = AutomergeSyncMessageV2 {
-        version: WireVersionV2::new(),
-        message: AutomergeMessageBytesV1::new(rejected).unwrap(),
+    let rejected = AutomergeSyncMessage {
+        version: WireVersionV1::new(),
+        message: AutomergeMessageBytes::new(rejected).unwrap(),
     };
     assert!(matches!(
         session.receive_message(&rejected),
@@ -973,17 +973,17 @@ fn concurrent_same_peer_session_rejects_stale_peer_revision() {
     let dir_a = tempfile::tempdir().unwrap();
     let dir_b = tempfile::tempdir().unwrap();
     let fixture = fixture(dir_a.path(), dir_b.path());
-    let mut first = open_session_a(&fixture, SyncBudgetV1::profile_maximum());
-    let mut stale = open_session_a(&fixture, SyncBudgetV1::profile_maximum());
+    let mut first = open_session_a(&fixture, SyncBudget::profile_maximum());
+    let mut stale = open_session_a(&fixture, SyncBudget::profile_maximum());
     let mut remote = AutoCommit::new();
     let initial = remote
         .sync()
         .generate_sync_message(&mut State::new())
         .unwrap()
         .encode();
-    let incoming = AutomergeSyncMessageV2 {
-        version: WireVersionV2::new(),
-        message: AutomergeMessageBytesV1::new(initial).unwrap(),
+    let incoming = AutomergeSyncMessage {
+        version: WireVersionV1::new(),
+        message: AutomergeMessageBytes::new(initial).unwrap(),
     };
     first.receive_message(&incoming).unwrap();
     assert!(matches!(
@@ -1029,11 +1029,7 @@ fn exchange_document(fixture: &Fixture, descriptor: &AccountDocumentDescriptor) 
         .unwrap();
     let open_b = fixture
         .app_b
-        .build_document_sync_open(
-            descriptor,
-            &fixture.device_b,
-            SyncBudgetV1::profile_maximum(),
-        )
+        .build_document_sync_open(descriptor, &fixture.device_b, SyncBudget::profile_maximum())
         .unwrap();
     let context_b = fixture
         .app_b
@@ -1046,11 +1042,7 @@ fn exchange_document(fixture: &Fixture, descriptor: &AccountDocumentDescriptor) 
         .unwrap();
     let open_a = fixture
         .app_a
-        .build_document_sync_open(
-            descriptor,
-            &fixture.device_a,
-            SyncBudgetV1::profile_maximum(),
-        )
+        .build_document_sync_open(descriptor, &fixture.device_a, SyncBudget::profile_maximum())
         .unwrap();
     let mut session_a = fixture
         .app_a
@@ -1060,7 +1052,7 @@ fn exchange_document(fixture: &Fixture, descriptor: &AccountDocumentDescriptor) 
             descriptor.clone(),
             actor(&fixture.device_a),
             DocumentLimits::production(),
-            SyncBudgetV1::profile_maximum(),
+            SyncBudget::profile_maximum(),
         )
         .unwrap();
     let mut session_b = fixture
@@ -1071,7 +1063,7 @@ fn exchange_document(fixture: &Fixture, descriptor: &AccountDocumentDescriptor) 
             descriptor.clone(),
             actor(&fixture.device_b),
             DocumentLimits::production(),
-            SyncBudgetV1::profile_maximum(),
+            SyncBudget::profile_maximum(),
         )
         .unwrap();
     exchange_until_idle(&mut session_a, &mut session_b);
@@ -1120,7 +1112,7 @@ fn sync_history_with_limits(
         .build_document_sync_open(
             &fixture.descriptor,
             &fixture.device_a,
-            SyncBudgetV1::profile_maximum(),
+            SyncBudget::profile_maximum(),
         )
         .unwrap();
     let open_b = fixture
@@ -1128,7 +1120,7 @@ fn sync_history_with_limits(
         .build_document_sync_open(
             &fixture.descriptor,
             &fixture.device_b,
-            SyncBudgetV1::profile_maximum(),
+            SyncBudget::profile_maximum(),
         )
         .unwrap();
     let mut session_a = fixture.app_a.open_document_sync_session(
@@ -1137,7 +1129,7 @@ fn sync_history_with_limits(
         fixture.descriptor.clone(),
         actor(&fixture.device_a),
         limits,
-        SyncBudgetV1::profile_maximum(),
+        SyncBudget::profile_maximum(),
     )?;
     let mut session_b = fixture.app_b.open_document_sync_session(
         context_b,
@@ -1145,7 +1137,7 @@ fn sync_history_with_limits(
         fixture.descriptor.clone(),
         actor(&fixture.device_b),
         DocumentLimits::production(),
-        SyncBudgetV1::profile_maximum(),
+        SyncBudget::profile_maximum(),
     )?;
     for _ in 0..16 {
         let b_to_a = session_b.next_message()?;
@@ -1163,10 +1155,7 @@ fn sync_history_with_limits(
     panic!("history sync did not converge within bounded rounds");
 }
 
-fn open_session_a(
-    fixture: &Fixture,
-    budget: SyncBudgetV1,
-) -> hub_app::sync::DocumentSyncSession<'_> {
+fn open_session_a(fixture: &Fixture, budget: SyncBudget) -> hub_app::sync::DocumentSyncSession<'_> {
     let context = fixture
         .app_a
         .authorize_sync_peer(
@@ -1194,10 +1183,7 @@ fn open_session_a(
         .unwrap()
 }
 
-fn open_session_b(
-    fixture: &Fixture,
-    budget: SyncBudgetV1,
-) -> hub_app::sync::DocumentSyncSession<'_> {
+fn open_session_b(fixture: &Fixture, budget: SyncBudget) -> hub_app::sync::DocumentSyncSession<'_> {
     let context = fixture
         .app_b
         .authorize_sync_peer(
@@ -1230,9 +1216,9 @@ fn sync_open(
     manifest_id: ManifestId,
     device_id: hub_core::ids::DeviceId,
     device_generation: u32,
-) -> SyncOpenV2 {
-    SyncOpenV2 {
-        version: WireVersionV2::new(),
+) -> SyncOpen {
+    SyncOpen {
+        version: WireVersionV1::new(),
         account_id: descriptor.account_id,
         document_id: descriptor.document_id,
         document: SyncDocumentDescriptorV2::account_v1(descriptor.body.clone()),
@@ -1240,7 +1226,7 @@ fn sync_open(
         device_id,
         device_generation,
         advertised_heads: BoundedVec::new(Vec::new()).unwrap(),
-        budget: SyncBudgetV1::profile_maximum(),
+        budget: SyncBudget::profile_maximum(),
     }
 }
 

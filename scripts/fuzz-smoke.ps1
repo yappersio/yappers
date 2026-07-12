@@ -50,7 +50,7 @@ foreach ($line in Get-Content (Join-Path $repoRoot "testdata/wire/golden-vectors
 }
 
 $errorSeedCount = 0
-foreach ($line in Get-Content (Join-Path $repoRoot "testdata/wire-v1/error-vectors.txt")) {
+foreach ($line in Get-Content (Join-Path $repoRoot "testdata/wire/error-vectors.txt")) {
     if (-not $line -or $line.StartsWith("#")) {
         continue
     }

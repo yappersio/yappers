@@ -8,10 +8,10 @@ use automerge::{
     sync::{Capability, Message, MessageVersion, State},
 };
 use hub_core::{
-    device_sync::{AutomergeMessageBytesV1, SyncBudgetV1},
-    device_sync_v2::{AutomergeSyncMessageV2, SyncOpenV2},
+    device_sync::{AutomergeMessageBytes, SyncBudget},
+    device_sync::{AutomergeSyncMessage, SyncOpen},
     limits::DOCUMENT_SYNC_HEADS,
-    wire::WireVersionV2,
+    wire::WireVersionV1,
 };
 use hub_store::{
     MAX_PEER_SYNC_STATE_BYTES, PeerSyncKey, PeerSyncStateSnapshot, PeerSyncStateUpdate,
@@ -33,7 +33,7 @@ pub struct DocumentSyncSession<'app> {
     peer_key: PeerSyncKey,
     peer_state: State,
     peer_state_revision: Option<u64>,
-    budget: SyncBudgetV1,
+    budget: SyncBudget,
     started_at: Instant,
     transferred_bytes: u64,
     processed_changes: u32,
@@ -45,11 +45,11 @@ impl<'app> DocumentSyncSession<'app> {
     pub(crate) fn open(
         app: &'app HubApp,
         context: AuthorizedPeerContext,
-        open: &SyncOpenV2,
+        open: &SyncOpen,
         descriptor: AccountDocumentDescriptor,
         actor: DocumentActor,
         limits: DocumentLimits,
-        local_budget: SyncBudgetV1,
+        local_budget: SyncBudget,
     ) -> Result<Self, DocumentSyncSessionError> {
         let budget = app
             .validate_sync_open(&context, open, &descriptor, local_budget)?
@@ -104,7 +104,7 @@ impl<'app> DocumentSyncSession<'app> {
 
     pub fn next_message(
         &mut self,
-    ) -> Result<Option<AutomergeSyncMessageV2>, DocumentSyncSessionError> {
+    ) -> Result<Option<AutomergeSyncMessage>, DocumentSyncSessionError> {
         self.ensure_active()?;
         self.ensure_time_budget()?;
         let owner = Arc::clone(&self.owner);
@@ -137,20 +137,20 @@ impl<'app> DocumentSyncSession<'app> {
         let encoded = message.encode();
         let (next_bytes, next_changes) = self.next_accounting(encoded.len(), sent_changes)?;
         self.ensure_time_budget()?;
-        let message = AutomergeMessageBytesV1::new(encoded)
+        let message = AutomergeMessageBytes::new(encoded)
             .map_err(|_| DocumentSyncSessionError::MessageBytesExceeded)?;
         self.peer_state = candidate_state;
         self.transferred_bytes = next_bytes;
         self.processed_changes = next_changes;
-        Ok(Some(AutomergeSyncMessageV2 {
-            version: WireVersionV2::new(),
+        Ok(Some(AutomergeSyncMessage {
+            version: WireVersionV1::new(),
             message,
         }))
     }
 
     pub fn receive_message(
         &mut self,
-        incoming: &AutomergeSyncMessageV2,
+        incoming: &AutomergeSyncMessage,
     ) -> Result<DocumentSyncReceive, DocumentSyncSessionError> {
         self.ensure_active()?;
         self.ensure_time_budget()?;

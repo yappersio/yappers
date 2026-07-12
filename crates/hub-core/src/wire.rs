@@ -668,24 +668,11 @@ closed_u16_registry!(
 );
 closed_u16_registry!(
     /// Device-sync outer-carrier registry.
-    DeviceSyncCarrierKindV1 { OPAQUE_PAYLOAD = 1 }
+    DeviceSyncCarrierKind { OPAQUE_PAYLOAD = 1 }
 );
 closed_u16_registry!(
     /// Device-sync inner-record registry.
-    DeviceSyncRecordKindV1 {
-        SYNC_OPEN = 1,
-        AUTOMERGE_MESSAGE = 2,
-        SESSION_CLOSE = 3,
-        SESSION_ERROR = 4,
-    }
-);
-closed_u16_registry!(
-    /// V2 device-sync outer-carrier registry.
-    DeviceSyncCarrierKindV2 { OPAQUE_PAYLOAD = 1 }
-);
-closed_u16_registry!(
-    /// V2 device-sync inner-record registry.
-    DeviceSyncRecordKindV2 {
+    DeviceSyncRecordKind {
         SYNC_OPEN = 1,
         AUTOMERGE_MESSAGE = 2,
         SESSION_CLOSE = 3,
@@ -708,7 +695,7 @@ closed_u16_registry!(
 );
 closed_u16_registry!(
     /// Device-sync session error registry.
-    DeviceSyncErrorCodeV1 {
+    DeviceSyncErrorCode {
         INVALID_OPEN = 1,
         UNAUTHORIZED = 2,
         LIMIT_EXCEEDED = 3,

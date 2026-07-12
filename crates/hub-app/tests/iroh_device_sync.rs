@@ -11,7 +11,7 @@ use hub_app::{
 use hub_core::{
     bounded::BoundedBytes,
     codec::encode_canonical_body,
-    device_sync_v2::{DeviceSyncBodyV2, DeviceSyncRecordV2, SyncOpenV2},
+    device_sync::{DeviceSyncBody, DeviceSyncRecord, SyncOpen},
     document_v2::RelationshipDocumentIdBodyV1,
     document_v2::SyncDocumentDescriptorV2,
     governance::{
@@ -209,7 +209,7 @@ async fn relationship_document_sync_commits_lane_rows_and_survives_restart() {
 
     let router = HubRouterBuilder::new(fixture.endpoint_b)
         .accept_handler(
-            HubProtocol::DeviceSyncV2,
+            HubProtocol::DeviceSync,
             DeviceSyncHandler::new(
                 fixture.app_b.clone(),
                 fixture.device_b.clone(),
@@ -434,7 +434,7 @@ async fn responder_rejects_wrong_remote_endpoint_before_local_open_or_commit() {
     let before_peer = peer_state(&fixture.app_b, peer_key);
     let router = HubRouterBuilder::new(fixture.endpoint_b)
         .accept_handler(
-            HubProtocol::DeviceSyncV2,
+            HubProtocol::DeviceSync,
             DeviceSyncHandler::new(
                 fixture.app_b.clone(),
                 fixture.device_b.clone(),
@@ -491,7 +491,7 @@ async fn responder_rejects_wrong_manifest_and_second_open_without_commit() {
     let before_peer = peer_state(&fixture.app_b, peer_key);
     let router = HubRouterBuilder::new(fixture.endpoint_b)
         .accept_handler(
-            HubProtocol::DeviceSyncV2,
+            HubProtocol::DeviceSync,
             DeviceSyncHandler::new(
                 fixture.app_b.clone(),
                 fixture.device_b.clone(),
@@ -502,7 +502,7 @@ async fn responder_rejects_wrong_manifest_and_second_open_without_commit() {
         .spawn()
         .expect("spawn B router");
 
-    let mut wrong_manifest: SyncOpenV2 = fixture
+    let mut wrong_manifest: SyncOpen = fixture
         .app_a
         .build_document_sync_open(
             &fixture.descriptor,
@@ -519,7 +519,7 @@ async fn responder_rejects_wrong_manifest_and_second_open_without_commit() {
         scripted_connection(&fixture.endpoint_a, router.endpoint().addr()).await;
     write_sync_record(
         &mut wrong_stream,
-        &DeviceSyncRecordV2::from_sync_open(&wrong_manifest).unwrap(),
+        &DeviceSyncRecord::from_sync_open(&wrong_manifest).unwrap(),
     )
     .await;
     assert!(
@@ -530,7 +530,7 @@ async fn responder_rejects_wrong_manifest_and_second_open_without_commit() {
     );
     wrong_connection.close(0u8.into(), b"hostile test complete");
 
-    let valid_open: SyncOpenV2 = fixture
+    let valid_open: SyncOpen = fixture
         .app_a
         .build_document_sync_open(
             &fixture.descriptor,
@@ -540,7 +540,7 @@ async fn responder_rejects_wrong_manifest_and_second_open_without_commit() {
         .expect("build valid A sync open");
     let (second_connection, mut second_stream) =
         scripted_connection(&fixture.endpoint_a, router.endpoint().addr()).await;
-    let open_record = DeviceSyncRecordV2::from_sync_open(&valid_open).unwrap();
+    let open_record = DeviceSyncRecord::from_sync_open(&valid_open).unwrap();
     write_sync_record(&mut second_stream, &open_record).await;
     read_sync_record(&mut second_stream)
         .await
@@ -582,7 +582,7 @@ async fn dial_window_binding_rotation_rejects_before_sync_open() {
     let before_peer = peer_state(&fixture.app_b, peer_key);
     let router = HubRouterBuilder::new(fixture.endpoint_b)
         .accept_handler(
-            HubProtocol::DeviceSyncV2,
+            HubProtocol::DeviceSync,
             DeviceSyncHandler::new(
                 fixture.app_b.clone(),
                 fixture.device_b.clone(),
@@ -648,7 +648,7 @@ async fn empty_peers_confirm_idle_with_two_sided_close() {
     let fixture = Fixture::new(91, true).await;
     let router = HubRouterBuilder::new(fixture.endpoint_b)
         .accept_handler(
-            HubProtocol::DeviceSyncV2,
+            HubProtocol::DeviceSync,
             DeviceSyncHandler::new(
                 fixture.app_b.clone(),
                 fixture.device_b.clone(),
@@ -716,7 +716,7 @@ async fn local_iroh_device_sync_converges_two_sided_history() {
     }
     let router = HubRouterBuilder::new(fixture.endpoint_b)
         .accept_handler(
-            HubProtocol::DeviceSyncV2,
+            HubProtocol::DeviceSync,
             DeviceSyncHandler::new(
                 fixture.app_b.clone(),
                 fixture.device_b.clone(),
@@ -795,7 +795,7 @@ async fn local_iroh_device_sync_converges_one_sided_history() {
         .expect("publish B operation");
     let router = HubRouterBuilder::new(fixture.endpoint_b)
         .accept_handler(
-            HubProtocol::DeviceSyncV2,
+            HubProtocol::DeviceSync,
             DeviceSyncHandler::new(
                 fixture.app_b.clone(),
                 fixture.device_b.clone(),
@@ -857,7 +857,7 @@ async fn endpoint_mismatch_rejects_without_advancing_local_sync_state() {
     let before_peer = peer_state(&fixture.app_a, peer_key);
     let router = HubRouterBuilder::new(fixture.endpoint_b)
         .accept_handler(
-            HubProtocol::DeviceSyncV2,
+            HubProtocol::DeviceSync,
             DeviceSyncHandler::new(
                 fixture.app_b.clone(),
                 fixture.device_b.clone(),
@@ -1162,7 +1162,7 @@ async fn scripted_connection(
     endpoint: &IrohEndpoint,
     destination: hub_net::IrohEndpointAddr,
 ) -> (HubConnection, HubBiStream) {
-    let connection = HubDialer::new(HubProtocol::DeviceSyncV2)
+    let connection = HubDialer::new(HubProtocol::DeviceSync)
         .connect(endpoint, destination)
         .await
         .expect("scripted device-sync connect");
@@ -1173,12 +1173,12 @@ async fn scripted_connection(
     (connection, stream)
 }
 
-async fn write_sync_record(stream: &mut HubBiStream, record: &DeviceSyncRecordV2) {
-    let carrier = DeviceSyncBodyV2::from_record(record).expect("wrap scripted sync record");
+async fn write_sync_record(stream: &mut HubBiStream, record: &DeviceSyncRecord) {
+    let carrier = DeviceSyncBody::from_record(record).expect("wrap scripted sync record");
     write_v2_frame(
         stream.send_mut(),
         &carrier,
-        ProtocolLimits::for_protocol(HubProtocol::DeviceSyncV2).frame_write_timeout,
+        ProtocolLimits::for_protocol(HubProtocol::DeviceSync).frame_write_timeout,
     )
     .await
     .expect("write scripted sync record");
@@ -1186,14 +1186,14 @@ async fn write_sync_record(stream: &mut HubBiStream, record: &DeviceSyncRecordV2
 
 async fn read_sync_record(
     stream: &mut HubBiStream,
-) -> Result<DeviceSyncRecordV2, Box<dyn std::error::Error>> {
+) -> Result<DeviceSyncRecord, Box<dyn std::error::Error>> {
     let frame = read_frame_v2(
         stream.recv_mut(),
         &[MessageTypeV2::DeviceSync],
-        ProtocolLimits::for_protocol(HubProtocol::DeviceSyncV2).frame_read_timeout,
+        ProtocolLimits::for_protocol(HubProtocol::DeviceSync).frame_read_timeout,
     )
     .await?;
-    let carrier: DeviceSyncBodyV2 = frame.decode()?;
+    let carrier: DeviceSyncBody = frame.decode()?;
     Ok(carrier.decode_record()?)
 }
 

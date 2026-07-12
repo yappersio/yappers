@@ -5,9 +5,9 @@ use std::{
 
 use automerge::sync::{Capability, MessageVersion, State};
 use hub_core::{
-    device_sync::{AutomergeMessageBytesV1, SyncBudgetV1},
-    device_sync_v2::{AutomergeSyncMessageV2, SyncOpenV2},
-    wire::WireVersionV2,
+    device_sync::{AutomergeMessageBytes, SyncBudget},
+    device_sync::{AutomergeSyncMessage, SyncOpen},
+    wire::WireVersionV1,
 };
 use hub_store::{
     PeerSyncKey, PeerSyncStateSnapshot, PeerSyncStateUpdate, RelationshipDocumentDescriptor,
@@ -28,7 +28,7 @@ pub struct RelationshipSyncSession<'app> {
     peer_key: PeerSyncKey,
     peer_state: State,
     peer_state_revision: Option<u64>,
-    budget: SyncBudgetV1,
+    budget: SyncBudget,
     started_at: Instant,
     transferred_bytes: u64,
     processed_changes: u32,
@@ -39,9 +39,9 @@ impl<'app> RelationshipSyncSession<'app> {
     pub(crate) fn open(
         app: &'app HubApp,
         context: AuthorizedPeerContext,
-        open: &SyncOpenV2,
+        open: &SyncOpen,
         descriptor: RelationshipDocumentDescriptor,
-        local_budget: SyncBudgetV1,
+        local_budget: SyncBudget,
     ) -> Result<Self, RelationshipSyncSessionError> {
         let budget = app
             .validate_relationship_sync_open(&context, open, &descriptor, local_budget)?
@@ -83,7 +83,7 @@ impl<'app> RelationshipSyncSession<'app> {
 
     pub fn next_message(
         &mut self,
-    ) -> Result<Option<AutomergeSyncMessageV2>, RelationshipSyncSessionError> {
+    ) -> Result<Option<AutomergeSyncMessage>, RelationshipSyncSessionError> {
         self.ensure_active()?;
         self.ensure_time_budget()?;
         let owner = Arc::clone(&self.owner);
@@ -110,18 +110,18 @@ impl<'app> RelationshipSyncSession<'app> {
         let sent_changes = candidate_state.sent_hashes.difference(&sent_before).count();
         let encoded = message.encode();
         self.charge(encoded.len(), sent_changes)?;
-        let message = AutomergeMessageBytesV1::new(encoded)
+        let message = AutomergeMessageBytes::new(encoded)
             .map_err(|_| RelationshipSyncSessionError::MessageBytesExceeded)?;
         self.peer_state = candidate_state;
-        Ok(Some(AutomergeSyncMessageV2 {
-            version: WireVersionV2::new(),
+        Ok(Some(AutomergeSyncMessage {
+            version: WireVersionV1::new(),
             message,
         }))
     }
 
     pub fn receive_message(
         &mut self,
-        incoming: &AutomergeSyncMessageV2,
+        incoming: &AutomergeSyncMessage,
     ) -> Result<u32, RelationshipSyncSessionError> {
         self.ensure_active()?;
         self.ensure_time_budget()?;

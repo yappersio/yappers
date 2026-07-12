@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
-    device_sync::SyncBudgetV1,
-    device_sync_v2::SyncOpenV2,
+    device_sync::SyncBudget,
+    device_sync::SyncOpen,
     ids::{DeviceId, IrohEndpointId},
     limits::ACTIVE_DEVICES,
 };
@@ -14,12 +14,12 @@ use crate::{HubApp, SyncAuthorityStateError};
 #[derive(Debug, PartialEq, Eq)]
 pub struct AuthorizedDocumentSyncOffer {
     context: AuthorizedPeerContext,
-    open: SyncOpenV2,
+    open: SyncOpen,
 }
 
 impl AuthorizedDocumentSyncOffer {
     #[must_use]
-    pub const fn new(context: AuthorizedPeerContext, open: SyncOpenV2) -> Self {
+    pub const fn new(context: AuthorizedPeerContext, open: SyncOpen) -> Self {
         Self { context, open }
     }
 
@@ -39,12 +39,12 @@ impl AuthorizedDocumentSyncOffer {
     }
 
     #[must_use]
-    pub const fn open(&self) -> &SyncOpenV2 {
+    pub const fn open(&self) -> &SyncOpen {
         &self.open
     }
 
     #[must_use]
-    pub fn into_parts(self) -> (AuthorizedPeerContext, SyncOpenV2) {
+    pub fn into_parts(self) -> (AuthorizedPeerContext, SyncOpen) {
         (self.context, self.open)
     }
 }
@@ -77,8 +77,8 @@ impl HubApp {
         &self,
         descriptor: &AccountDocumentDescriptor,
         local_device: &DeviceKeyBundle,
-        budget: SyncBudgetV1,
-    ) -> Result<SyncOpenV2, DocumentCatchUpError> {
+        budget: SyncBudget,
+    ) -> Result<SyncOpen, DocumentCatchUpError> {
         descriptor.validate()?;
         let before_document = self.document_snapshot(descriptor)?;
         let before = self
@@ -120,7 +120,7 @@ impl HubApp {
         &self,
         descriptor: &AccountDocumentDescriptor,
         offers: Vec<AuthorizedDocumentSyncOffer>,
-        local_budget: SyncBudgetV1,
+        local_budget: SyncBudget,
     ) -> Result<DocumentCatchUpPlan, DocumentCatchUpError> {
         descriptor.validate()?;
         local_budget

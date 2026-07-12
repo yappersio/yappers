@@ -25,7 +25,7 @@ use hub_core::{
 use super::wire_fixture_graph::FixtureGraph;
 pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
     let graph = FixtureGraph::new();
-    let mut vectors = Vec::with_capacity(85);
+    let mut vectors = Vec::with_capacity(84);
 
     account_domain_vectors(&mut vectors);
 
@@ -50,14 +50,14 @@ pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
         "BODY_DEVICE_REVOKED_PAYLOAD",
         &graph.device_revoked,
     );
-    body(&mut vectors, "BODY_DEVICE_SYNC", &graph.device_sync);
+    body_v2(&mut vectors, "BODY_DEVICE_SYNC", &graph.device_sync);
     body_v2(&mut vectors, "BODY_FRIEND_REQUEST", &graph.friend_request);
     body_v2(
         &mut vectors,
         "BODY_FRIEND_REQUEST_PAYLOAD",
         &graph.friend_request_payload,
     );
-    body(
+    body_v2(
         &mut vectors,
         "BODY_DEVICE_SYNC_RECORD",
         &graph.device_sync_record,
@@ -107,7 +107,7 @@ pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
     );
     body(&mut vectors, "BODY_SCOPE_ID", &graph.scope_id_body);
     body(&mut vectors, "BODY_SIGNED_OP", &graph.signed_op);
-    body(&mut vectors, "BODY_SYNC_OPEN", &graph.sync_open);
+    body_v2(&mut vectors, "BODY_SYNC_OPEN", &graph.sync_open);
     body(
         &mut vectors,
         "BODY_SIGNED_OP_UNSIGNED",
@@ -125,7 +125,7 @@ pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
     );
 
     frame(&mut vectors, "FRAME_DEVICE_MANIFEST", &graph.manifest);
-    frame(&mut vectors, "FRAME_DEVICE_SYNC", &graph.device_sync);
+    frame_v2(&mut vectors, "FRAME_DEVICE_SYNC", &graph.device_sync);
     frame_v2(&mut vectors, "FRAME_FRIEND_REQUEST", &graph.friend_request);
     frame(&mut vectors, "FRAME_HUB_CARD", &graph.hub_card);
     frame(
@@ -159,12 +159,6 @@ pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
         "SIGNATURE_PREIMAGE_DEVICE_OPERATION",
         SignatureDomain::DeviceOperation,
         &graph.signed_op_unsigned,
-    );
-    signature(
-        &mut vectors,
-        "SIGNATURE_PREIMAGE_DEVICE_SYNC",
-        SignatureDomain::DeviceSync,
-        &graph.device_sync,
     );
     signature(
         &mut vectors,
@@ -280,7 +274,7 @@ pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
     ]);
 
     vectors.sort_unstable_by_key(|(name, _)| *name);
-    assert_eq!(vectors.len(), 85, "golden fixture vector count changed");
+    assert_eq!(vectors.len(), 84, "golden fixture vector count changed");
     assert!(
         vectors.windows(2).all(|pair| pair[0].0 != pair[1].0),
         "golden fixture names must be unique"

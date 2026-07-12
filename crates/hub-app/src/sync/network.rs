@@ -1,14 +1,12 @@
 use std::{future::Future, sync::Arc};
 
 use hub_core::{
-    device_sync::SyncBudgetV1,
-    device_sync_v2::{
-        DeviceSyncBodyV2, DeviceSyncRecordV2, DeviceSyncV2Error, SyncOpenV2, SyncSessionCloseV2,
-    },
+    device_sync::SyncBudget,
+    device_sync::{DeviceSyncBody, DeviceSyncError, DeviceSyncRecord, SyncOpen, SyncSessionClose},
     document_v2::SyncDocumentDescriptorV2,
     ids::DeviceId,
     message::MessageTypeV2,
-    wire::{DeviceSyncRecordKindV2, WireVersionV2},
+    wire::{DeviceSyncRecordKind, WireVersionV1},
 };
 use hub_crypto::DeviceKeyBundle;
 use hub_net::{
@@ -27,7 +25,7 @@ use crate::{HubApp, SyncAuthorityStateError};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DeviceSyncRuntimeConfig {
-    pub budget: SyncBudgetV1,
+    pub budget: SyncBudget,
     pub document_limits: DocumentLimits,
 }
 
@@ -35,7 +33,7 @@ impl DeviceSyncRuntimeConfig {
     #[must_use]
     pub const fn production() -> Self {
         Self {
-            budget: SyncBudgetV1::profile_maximum(),
+            budget: SyncBudget::profile_maximum(),
             document_limits: DocumentLimits::production(),
         }
     }
@@ -67,7 +65,7 @@ impl DeviceSyncHandler {
     ) -> Result<DeviceSyncReport, DeviceSyncNetworkError> {
         let peer = AuthenticatedTransportPeer::from_connection(&connection);
         let mut stream = connection.accept_bi().await?;
-        let limits = ProtocolLimits::for_protocol(HubProtocol::DeviceSyncV2);
+        let limits = ProtocolLimits::for_protocol(HubProtocol::DeviceSync);
         let remote_open = read_record(&mut stream, limits).await?.decode_sync_open()?;
         let descriptor = descriptor_from_open(&remote_open)?;
         let context = self.app.authorize_sync_peer(
@@ -106,7 +104,7 @@ impl DeviceSyncHandler {
         };
         write_record(
             &mut stream,
-            &DeviceSyncRecordV2::from_sync_open(&local_open)?,
+            &DeviceSyncRecord::from_sync_open(&local_open)?,
             limits,
         )
         .await?;
@@ -188,7 +186,7 @@ impl DeviceSyncClient {
     #[must_use]
     pub fn new(config: DeviceSyncRuntimeConfig) -> Self {
         Self {
-            dialer: HubDialer::new(HubProtocol::DeviceSyncV2),
+            dialer: HubDialer::new(HubProtocol::DeviceSync),
             config,
         }
     }
@@ -323,7 +321,7 @@ async fn run_initiator(
     context: super::AuthorizedPeerContext,
     config: DeviceSyncRuntimeConfig,
 ) -> Result<DeviceSyncReport, DeviceSyncNetworkError> {
-    let limits = ProtocolLimits::for_protocol(HubProtocol::DeviceSyncV2);
+    let limits = ProtocolLimits::for_protocol(HubProtocol::DeviceSync);
     let peer = AuthenticatedTransportPeer::from_connection(connection);
     if peer.endpoint_id() != context.authenticated_endpoint_id() {
         return Err(DeviceSyncNetworkError::AuthenticatedEndpointChanged);
@@ -341,7 +339,7 @@ async fn run_initiator(
     app.revalidate_sync_peer(&context)?;
     write_record(
         &mut stream,
-        &DeviceSyncRecordV2::from_sync_open(&local_open)?,
+        &DeviceSyncRecord::from_sync_open(&local_open)?,
         limits,
     )
     .await?;
@@ -427,11 +425,11 @@ async fn write_next_turn(
     let (record, close) = match session.next_message()? {
         Some(message) => {
             report.sent_messages = report.sent_messages.saturating_add(1);
-            (DeviceSyncRecordV2::from_automerge_message(&message)?, false)
+            (DeviceSyncRecord::from_automerge_message(&message)?, false)
         }
         None => (
-            DeviceSyncRecordV2::from_session_close(&SyncSessionCloseV2 {
-                version: WireVersionV2::new(),
+            DeviceSyncRecord::from_session_close(&SyncSessionClose {
+                version: WireVersionV1::new(),
             })?,
             true,
         ),
@@ -447,17 +445,17 @@ async fn receive_turn(
     report: &mut DeviceSyncReport,
 ) -> Result<bool, DeviceSyncNetworkError> {
     let record = read_record(stream, limits).await?;
-    if record.record_kind == DeviceSyncRecordKindV2::AUTOMERGE_MESSAGE {
+    if record.record_kind == DeviceSyncRecordKind::AUTOMERGE_MESSAGE {
         let applied_changes = session.receive_message(&record.decode_automerge_message()?)?;
         report.received_messages = report.received_messages.saturating_add(1);
         report.applied_changes = report.applied_changes.saturating_add(applied_changes);
         return Ok(false);
     }
-    if record.record_kind == DeviceSyncRecordKindV2::SESSION_CLOSE {
+    if record.record_kind == DeviceSyncRecordKind::SESSION_CLOSE {
         record.decode_session_close()?;
         return Ok(true);
     }
-    if record.record_kind == DeviceSyncRecordKindV2::SESSION_ERROR {
+    if record.record_kind == DeviceSyncRecordKind::SESSION_ERROR {
         let error = record.decode_session_error()?;
         return Err(DeviceSyncNetworkError::RemoteError(error.error_code));
     }
@@ -469,28 +467,28 @@ async fn receive_turn(
 async fn read_record(
     stream: &mut HubBiStream,
     limits: ProtocolLimits,
-) -> Result<DeviceSyncRecordV2, DeviceSyncNetworkError> {
+) -> Result<DeviceSyncRecord, DeviceSyncNetworkError> {
     Ok(read_frame_v2(
         stream.recv_mut(),
         &[MessageTypeV2::DeviceSync],
         limits.frame_read_timeout,
     )
     .await?
-    .decode::<DeviceSyncBodyV2>()?
+    .decode::<DeviceSyncBody>()?
     .decode_record()?)
 }
 
 async fn write_record(
     stream: &mut HubBiStream,
-    record: &DeviceSyncRecordV2,
+    record: &DeviceSyncRecord,
     limits: ProtocolLimits,
 ) -> Result<(), DeviceSyncNetworkError> {
-    let carrier = DeviceSyncBodyV2::from_record(record)?;
+    let carrier = DeviceSyncBody::from_record(record)?;
     write_v2_frame(stream.send_mut(), &carrier, limits.frame_write_timeout).await?;
     Ok(())
 }
 
-fn descriptor_from_open(open: &SyncOpenV2) -> Result<SelectedDocument, DeviceSyncNetworkError> {
+fn descriptor_from_open(open: &SyncOpen) -> Result<SelectedDocument, DeviceSyncNetworkError> {
     let descriptor = if let Some(body) = open.document.account_v1.clone() {
         SelectedDocument::Account(AccountDocumentDescriptor::new(open.account_id, body)?)
     } else if let Some(body) = open.document.relationship_v1.clone() {
@@ -548,8 +546,7 @@ enum ActiveSyncSession<'app> {
 impl ActiveSyncSession<'_> {
     fn next_message(
         &mut self,
-    ) -> Result<Option<hub_core::device_sync_v2::AutomergeSyncMessageV2>, DeviceSyncNetworkError>
-    {
+    ) -> Result<Option<hub_core::device_sync::AutomergeSyncMessage>, DeviceSyncNetworkError> {
         match self {
             Self::Account(session) => Ok(session.next_message()?),
             Self::Relationship(session) => Ok(session.next_message()?),
@@ -558,7 +555,7 @@ impl ActiveSyncSession<'_> {
 
     fn receive_message(
         &mut self,
-        incoming: &hub_core::device_sync_v2::AutomergeSyncMessageV2,
+        incoming: &hub_core::device_sync::AutomergeSyncMessage,
     ) -> Result<u32, DeviceSyncNetworkError> {
         match self {
             Self::Account(session) => Ok(session.receive_message(incoming)?.applied_changes),
@@ -580,7 +577,7 @@ pub enum DeviceSyncNetworkError {
     #[error(transparent)]
     Frame(#[from] FrameIoError),
     #[error(transparent)]
-    Wire(#[from] DeviceSyncV2Error),
+    Wire(#[from] DeviceSyncError),
     #[error(transparent)]
     Document(#[from] DocumentError),
     #[error(transparent)]
@@ -602,9 +599,9 @@ pub enum DeviceSyncNetworkError {
     #[error("Iroh authenticated endpoint changed after target authorization")]
     AuthenticatedEndpointChanged,
     #[error("unexpected device-sync record kind: {0:?}")]
-    UnexpectedRecordKind(DeviceSyncRecordKindV2),
+    UnexpectedRecordKind(DeviceSyncRecordKind),
     #[error("remote device-sync session failed with {0:?}")]
-    RemoteError(hub_core::wire::DeviceSyncErrorCodeV1),
+    RemoteError(hub_core::wire::DeviceSyncErrorCode),
     #[error("device-sync connection deadline elapsed")]
     ConnectionTimeout,
 }

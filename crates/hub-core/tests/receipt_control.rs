@@ -4,15 +4,14 @@ use hub_core::{
         CanonicalWireError, decode_canonical_body, decode_v1_frame, encode_canonical_body,
         encode_v1_frame,
     },
-    control::{ControlPayloadV1, DeviceSyncBodyV1, MailboxCommand, PairingBodyV1},
-    device_sync::{DeviceSyncRecordPayloadV1, DeviceSyncRecordV1, SyncSessionCloseV1},
+    control::{ControlPayloadV1, MailboxCommand, PairingBodyV1},
     ids::{AccountId, DeliveryId, DeviceId, ManifestId, PacketId, PairingSessionId},
     limits::CONTROL_PAYLOAD_BYTES,
     message::MessageType,
     receipt::{ReceiptUnsignedV1, ReceiptV1},
     wire::{
-        DeviceSyncCarrierKindV1, DeviceSyncRecordKindV1, Ed25519SignatureV1,
-        MailboxCommandCarrierKind, PairingCarrierKindV1, ReceiptStatusV1, WireVersionV1,
+        Ed25519SignatureV1, MailboxCommandCarrierKind, PairingCarrierKindV1, ReceiptStatusV1,
+        WireVersionV1,
     },
 };
 
@@ -39,26 +38,6 @@ fn receipt(generation: u32, sequence: u64) -> ReceiptV1 {
 
 fn payload(bytes: Vec<u8>) -> ControlPayloadV1 {
     BoundedBytes::new(bytes).unwrap()
-}
-
-fn device_sync(schema_version: u16) -> DeviceSyncBodyV1 {
-    let close = encode_canonical_body(&SyncSessionCloseV1 {
-        version: WireVersionV1::new(),
-    })
-    .unwrap();
-    let record = encode_canonical_body(&DeviceSyncRecordV1 {
-        version: WireVersionV1::new(),
-        record_kind: DeviceSyncRecordKindV1::SESSION_CLOSE,
-        schema_version: 1,
-        payload: DeviceSyncRecordPayloadV1::new(close).unwrap(),
-    })
-    .unwrap();
-    DeviceSyncBodyV1 {
-        version: WireVersionV1::new(),
-        control_kind: DeviceSyncCarrierKindV1::OPAQUE_PAYLOAD,
-        schema_version,
-        payload: payload(record),
-    }
 }
 
 fn pairing(schema_version: u16, expires_at_ms: u64) -> PairingBodyV1 {
@@ -111,14 +90,9 @@ fn receipt_rejects_wrong_version_and_zero_sequence_or_generation() {
 
 #[test]
 fn control_carriers_round_trip_with_exact_message_types() {
-    let sync = device_sync(1);
     let pair = pairing(1, 42);
     let mailbox = mailbox(1);
 
-    assert_eq!(
-        decode_v1_frame::<DeviceSyncBodyV1>(&encode_v1_frame(&sync).unwrap()).unwrap(),
-        sync
-    );
     assert_eq!(
         decode_v1_frame::<PairingBodyV1>(&encode_v1_frame(&pair).unwrap()).unwrap(),
         pair
@@ -127,22 +101,13 @@ fn control_carriers_round_trip_with_exact_message_types() {
         decode_v1_frame::<MailboxCommand>(&encode_v1_frame(&mailbox).unwrap()).unwrap(),
         mailbox
     );
-    assert_eq!(MessageType::DeviceSync.code(), 0x000a);
     assert_eq!(MessageType::Pairing.code(), 0x000b);
     assert_eq!(MessageType::MailboxCommand.code(), 0x000c);
 }
 
 #[test]
 fn control_carriers_reject_wrong_version_zero_schema_and_zero_expiry() {
-    let mut wrong_version = encode_canonical_body(&device_sync(1)).unwrap();
-    wrong_version[0] = 2;
-    assert!(matches!(
-        decode_canonical_body::<DeviceSyncBodyV1>(&wrong_version),
-        Err(CanonicalWireError::Decode(_))
-    ));
-
     for result in [
-        encode_canonical_body(&device_sync(0)),
         encode_canonical_body(&pairing(0, 1)),
         encode_canonical_body(&mailbox(0)),
         encode_canonical_body(&mailbox(2)),
@@ -155,17 +120,6 @@ fn control_carriers_reject_wrong_version_zero_schema_and_zero_expiry() {
 
     assert!(matches!(
         encode_canonical_body(&pairing(1, 0)),
-        Err(CanonicalWireError::InvalidShape { .. })
-    ));
-
-    let invalid_sync = DeviceSyncBodyV1 {
-        version: WireVersionV1::new(),
-        control_kind: DeviceSyncCarrierKindV1::OPAQUE_PAYLOAD,
-        schema_version: 1,
-        payload: payload(vec![0xff]),
-    };
-    assert!(matches!(
-        encode_canonical_body(&invalid_sync),
         Err(CanonicalWireError::InvalidShape { .. })
     ));
 }

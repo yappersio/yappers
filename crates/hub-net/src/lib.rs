@@ -11,9 +11,8 @@ pub mod resources;
 pub mod router;
 
 use hub_core::{
-    ALPN_DEVICE_CATALOG_V2, ALPN_DEVICE_SYNC, ALPN_DEVICE_SYNC_V2, ALPN_FRIEND_PACKET,
-    ALPN_FRIEND_REQUEST, ALPN_MAILBOX, ALPN_PAIRING, ALPN_PEER_GOVERNANCE_V2, MVP_ALPNS,
-    MVP_ALPNS_V2,
+    ALPN_DEVICE_CATALOG_V2, ALPN_DEVICE_SYNC, ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST,
+    ALPN_MAILBOX, ALPN_PAIRING, ALPN_PEER_GOVERNANCE_V2, MVP_ALPNS, MVP_ALPNS_V2,
 };
 
 pub type IrohEndpoint = iroh::Endpoint;
@@ -65,7 +64,6 @@ pub fn alpn_label(alpn: &[u8]) -> Option<&'static str> {
         ALPN_DEVICE_SYNC => Some("device-sync"),
         ALPN_PAIRING => Some("pairing"),
         ALPN_MAILBOX => Some("mailbox"),
-        ALPN_DEVICE_SYNC_V2 => Some("device-sync-v2"),
         ALPN_DEVICE_CATALOG_V2 => Some("device-catalog-v2"),
         ALPN_PEER_GOVERNANCE_V2 => Some("peer-governance-v2"),
         _ => None,

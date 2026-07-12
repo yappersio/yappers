@@ -40,7 +40,6 @@ pub enum SignatureDomain {
     Receipt,
     MailboxCommand,
     PairingControl,
-    DeviceSync,
     RelationshipEvent,
 }
 
@@ -86,7 +85,6 @@ impl SignatureDomain {
             Self::Receipt => b"hub.receipt.v1",
             Self::MailboxCommand => b"hub.mailbox-command.v1",
             Self::PairingControl => b"hub.pairing-control.v1",
-            Self::DeviceSync => b"hub.device-sync.v1",
             Self::RelationshipEvent => b"hub.relationship-event-signature.v1",
         }
     }
@@ -104,7 +102,6 @@ impl SignatureDomain {
             Self::Receipt => MessageType::Receipt,
             Self::MailboxCommand => MessageType::MailboxCommand,
             Self::PairingControl => MessageType::Pairing,
-            Self::DeviceSync => MessageType::DeviceSync,
             Self::RelationshipEvent => MessageType::DeviceOperation,
         }
     }

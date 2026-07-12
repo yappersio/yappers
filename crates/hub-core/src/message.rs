@@ -18,7 +18,6 @@ pub enum MessageType {
     FriendDecision = 0x0007,
     Packet = 0x0008,
     Receipt = 0x0009,
-    DeviceSync = 0x000a,
     Pairing = 0x000b,
     MailboxCommand = 0x000c,
 }
@@ -37,7 +36,6 @@ impl MessageType {
             0x0007 => Some(Self::FriendDecision),
             0x0008 => Some(Self::Packet),
             0x0009 => Some(Self::Receipt),
-            0x000a => Some(Self::DeviceSync),
             0x000b => Some(Self::Pairing),
             0x000c => Some(Self::MailboxCommand),
             _ => None,

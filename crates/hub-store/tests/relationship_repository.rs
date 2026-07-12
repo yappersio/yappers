@@ -4,7 +4,7 @@ use hub_core::{
         decode_canonical_body, decode_canonical_body_v2, encode_canonical_body,
         encode_canonical_body_v2,
     },
-    device_sync::SyncHeadsV1,
+    device_sync::SyncHeads,
     document_v2::RelationshipDocumentIdBodyV1,
     friend::{FRIEND_REQUEST_CONTENT_TYPE, FriendDisplayName, FriendRequestPayload},
     governance::{DocumentIdBodyV1, ScopeIdBodyV1, derive_scope_id},
@@ -2252,7 +2252,7 @@ impl Fixture {
                 document_id: document.document_id,
                 descriptor: document.descriptor.clone(),
                 revision: document.revision,
-                heads: SyncHeadsV1::new(document.heads.clone()).unwrap(),
+                heads: SyncHeads::new(document.heads.clone()).unwrap(),
             })
             .collect();
         let peer_frontiers = candidate

@@ -8,7 +8,6 @@ pub mod codec;
 pub mod control;
 pub mod device_catalog_v2;
 pub mod device_sync;
-pub mod device_sync_v2;
 pub mod document_v2;
 pub mod domain;
 pub mod domains;
@@ -52,12 +51,7 @@ pub const MVP_ALPNS: [&[u8]; 5] = [
     ALPN_MAILBOX,
 ];
 
-pub const ALPN_DEVICE_SYNC_V2: &[u8] = b"/hub/device-sync/2";
 pub const ALPN_DEVICE_CATALOG_V2: &[u8] = b"/hub/device-catalog/2";
 pub const ALPN_PEER_GOVERNANCE_V2: &[u8] = b"/hub/peer-governance/2";
 
-pub const MVP_ALPNS_V2: [&[u8]; 3] = [
-    ALPN_DEVICE_SYNC_V2,
-    ALPN_DEVICE_CATALOG_V2,
-    ALPN_PEER_GOVERNANCE_V2,
-];
+pub const MVP_ALPNS_V2: [&[u8]; 2] = [ALPN_DEVICE_CATALOG_V2, ALPN_PEER_GOVERNANCE_V2];

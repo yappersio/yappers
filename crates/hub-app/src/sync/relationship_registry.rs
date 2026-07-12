@@ -1,5 +1,5 @@
 use hub_core::{
-    device_sync::SyncBudgetV1, device_sync_v2::SyncOpenV2, document_v2::SyncDocumentDescriptorV2,
+    device_sync::SyncBudget, device_sync::SyncOpen, document_v2::SyncDocumentDescriptorV2,
 };
 use hub_crypto::DeviceKeyBundle;
 use hub_store::{
@@ -16,8 +16,8 @@ impl HubApp {
         &self,
         descriptor: &RelationshipDocumentDescriptor,
         local_device: &DeviceKeyBundle,
-        budget: SyncBudgetV1,
-    ) -> Result<SyncOpenV2, RelationshipDocumentRegistryError> {
+        budget: SyncBudget,
+    ) -> Result<SyncOpen, RelationshipDocumentRegistryError> {
         let account_id = descriptor.account_id();
         let snapshot = self.store().documents().get_relationship(descriptor)?;
         let advertised_heads = match snapshot {
@@ -65,9 +65,9 @@ impl HubApp {
     pub fn validate_relationship_sync_open(
         &self,
         context: &AuthorizedPeerContext,
-        open: &SyncOpenV2,
+        open: &SyncOpen,
         descriptor: &RelationshipDocumentDescriptor,
-        local_budget: SyncBudgetV1,
+        local_budget: SyncBudget,
     ) -> Result<NegotiatedSyncBudget, SyncAuthorityStateError> {
         let account_id = descriptor.account_id();
         let before = self

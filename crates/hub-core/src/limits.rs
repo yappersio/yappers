@@ -43,7 +43,7 @@ pub const V2_ABSOLUTE_FRAME_BODY_BYTES: usize = 1_048_576;
 pub const V2_FRIEND_REQUEST_BODY_BYTES: usize = 524_288;
 pub const V2_PACKET_BODY_BYTES: usize = 1_048_576;
 pub const V2_RECEIPT_BODY_BYTES: usize = 131_072;
-pub const V2_DEVICE_SYNC_BODY_BYTES: usize = 262_144;
+pub const DEVICE_SYNC_BODY_BYTES: usize = 262_144;
 pub const V2_DEVICE_CATALOG_BODY_BYTES: usize = 262_144;
 pub const V2_PEER_GOVERNANCE_BODY_BYTES: usize = 262_144;
 pub const V2_INLINE_HUB_CARD_BYTES: usize = 65_536;
@@ -121,7 +121,6 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         MessageType::Receipt => RECEIPT_BODY_BYTES,
         MessageType::TransportBinding
         | MessageType::FriendDecision
-        | MessageType::DeviceSync
         | MessageType::Pairing
         | MessageType::MailboxCommand => DEVICE_SYNC_CONTROL_BODY_BYTES,
     }
@@ -145,7 +144,7 @@ pub const fn max_body_bytes_v2(message_type: MessageTypeV2) -> usize {
         | MessageTypeV2::FriendDecision
         | MessageTypeV2::DeviceSync
         | MessageTypeV2::Pairing
-        | MessageTypeV2::MailboxCommand => V2_DEVICE_SYNC_BODY_BYTES,
+        | MessageTypeV2::MailboxCommand => DEVICE_SYNC_BODY_BYTES,
     };
     if type_max < V2_ABSOLUTE_FRAME_BODY_BYTES {
         type_max

@@ -37,7 +37,7 @@ while IFS='|' read -r name _decoder _expected input; do
             ;;
     esac
     ((error_seed_count += 1))
-done < testdata/wire-v1/error-vectors.txt
+done < testdata/wire/error-vectors.txt
 
 [[ "$error_seed_count" -eq 16 ]] || { echo "expected 16 error seeds, got $error_seed_count" >&2; exit 1; }
 

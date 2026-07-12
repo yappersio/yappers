@@ -45,7 +45,6 @@ fn message_codes_are_explicit_and_closed() {
         (MessageType::FriendDecision, 0x0007),
         (MessageType::Packet, 0x0008),
         (MessageType::Receipt, 0x0009),
-        (MessageType::DeviceSync, 0x000a),
         (MessageType::Pairing, 0x000b),
         (MessageType::MailboxCommand, 0x000c),
     ];
@@ -55,6 +54,7 @@ fn message_codes_are_explicit_and_closed() {
         assert_eq!(MessageType::from_code(code), Some(message_type));
     }
     assert_eq!(MessageType::from_code(0), None);
+    assert_eq!(MessageType::from_code(0x000a), None);
     assert_eq!(MessageType::from_code(0x000d), None);
     assert_eq!(MessageType::from_code(u16::MAX), None);
 
@@ -171,11 +171,6 @@ fn signature_domain_registry_is_exact() {
             SignatureDomain::PairingControl,
             b"hub.pairing-control.v1".as_slice(),
             MessageType::Pairing,
-        ),
-        (
-            SignatureDomain::DeviceSync,
-            b"hub.device-sync.v1".as_slice(),
-            MessageType::DeviceSync,
         ),
         (
             SignatureDomain::RelationshipEvent,

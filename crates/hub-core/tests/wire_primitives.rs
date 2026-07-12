@@ -2,9 +2,8 @@ use hub_core::{
     limits::CONTENT_TYPE_ASCII_BYTES,
     wire::{
         CapabilitySecretV1, ContactStateV2, ContentTypeError, ContentTypeV1,
-        DescriptorCarrierKindV1, DeviceCatalogKindV2, DeviceOperationKindV1,
-        DeviceSyncCarrierKindV1, DeviceSyncCarrierKindV2, DeviceSyncErrorCodeV1,
-        DeviceSyncRecordKindV1, DeviceSyncRecordKindV2, DocumentKindV1, Ed25519PublicKeyV1,
+        DescriptorCarrierKindV1, DeviceCatalogKindV2, DeviceOperationKindV1, DeviceSyncCarrierKind,
+        DeviceSyncErrorCode, DeviceSyncRecordKind, DocumentKindV1, Ed25519PublicKeyV1,
         Ed25519SignatureV1, FriendDecisionKind, FriendSubmissionSecretV1, GovernanceActionKindV1,
         HpkeEncapsulationV1, KeyWrapSuiteV1, MailboxBlockAction, MailboxCommandCarrierKind,
         MailboxItemKind, MailboxOperation, MailboxOutcome, MailboxPayloadHash, MailboxRecordRole,
@@ -186,19 +185,12 @@ fn closed_u16_registries_accept_only_frozen_codes() {
         FriendDecisionKind::WITHDRAWN => 2,
         FriendDecisionKind::REMOVED => 3,
     ]);
-    assert_registry!(DeviceSyncCarrierKindV1, [DeviceSyncCarrierKindV1::OPAQUE_PAYLOAD => 1]);
-    assert_registry!(DeviceSyncRecordKindV1, [
-        DeviceSyncRecordKindV1::SYNC_OPEN => 1,
-        DeviceSyncRecordKindV1::AUTOMERGE_MESSAGE => 2,
-        DeviceSyncRecordKindV1::SESSION_CLOSE => 3,
-        DeviceSyncRecordKindV1::SESSION_ERROR => 4,
-    ]);
-    assert_registry!(DeviceSyncCarrierKindV2, [DeviceSyncCarrierKindV2::OPAQUE_PAYLOAD => 1]);
-    assert_registry!(DeviceSyncRecordKindV2, [
-        DeviceSyncRecordKindV2::SYNC_OPEN => 1,
-        DeviceSyncRecordKindV2::AUTOMERGE_MESSAGE => 2,
-        DeviceSyncRecordKindV2::SESSION_CLOSE => 3,
-        DeviceSyncRecordKindV2::SESSION_ERROR => 4,
+    assert_registry!(DeviceSyncCarrierKind, [DeviceSyncCarrierKind::OPAQUE_PAYLOAD => 1]);
+    assert_registry!(DeviceSyncRecordKind, [
+        DeviceSyncRecordKind::SYNC_OPEN => 1,
+        DeviceSyncRecordKind::AUTOMERGE_MESSAGE => 2,
+        DeviceSyncRecordKind::SESSION_CLOSE => 3,
+        DeviceSyncRecordKind::SESSION_ERROR => 4,
     ]);
     assert_registry!(DeviceCatalogKindV2, [
         DeviceCatalogKindV2::REQUEST => 1,
@@ -208,13 +200,13 @@ fn closed_u16_registries_accept_only_frozen_codes() {
         PeerGovernanceKindV2::REQUEST => 1,
         PeerGovernanceKindV2::PAGE => 2,
     ]);
-    assert_registry!(DeviceSyncErrorCodeV1, [
-        DeviceSyncErrorCodeV1::INVALID_OPEN => 1,
-        DeviceSyncErrorCodeV1::UNAUTHORIZED => 2,
-        DeviceSyncErrorCodeV1::LIMIT_EXCEEDED => 3,
-        DeviceSyncErrorCodeV1::PROTOCOL => 4,
-        DeviceSyncErrorCodeV1::CONFLICT => 5,
-        DeviceSyncErrorCodeV1::INTERNAL => 6,
+    assert_registry!(DeviceSyncErrorCode, [
+        DeviceSyncErrorCode::INVALID_OPEN => 1,
+        DeviceSyncErrorCode::UNAUTHORIZED => 2,
+        DeviceSyncErrorCode::LIMIT_EXCEEDED => 3,
+        DeviceSyncErrorCode::PROTOCOL => 4,
+        DeviceSyncErrorCode::CONFLICT => 5,
+        DeviceSyncErrorCode::INTERNAL => 6,
     ]);
     assert_registry!(PairingCarrierKindV1, [PairingCarrierKindV1::OPAQUE_PAYLOAD => 1]);
     assert_registry!(MailboxCommandCarrierKind, [MailboxCommandCarrierKind::OPAQUE_PAYLOAD => 1]);

@@ -8,7 +8,7 @@ use hub_app::{
 use hub_core::{
     bounded::BoundedString,
     codec::encode_canonical_body,
-    device_sync::SyncBudgetV1,
+    device_sync::SyncBudget,
     domain::{
         AccountOperationBodyV1, AccountOperationPayloadV1, OperationCausalParentsV1, ProfileSetV1,
     },
@@ -114,7 +114,7 @@ fn three_devices_converge_after_empty_multi_peer_catch_up() {
                 sync_offer(&app_c, &app_b, &device_b, &descriptor),
                 sync_offer(&app_c, &app_a, &device_a, &descriptor),
             ],
-            SyncBudgetV1::profile_maximum(),
+            SyncBudget::profile_maximum(),
         )
         .unwrap();
     let planned_ids = initial_plan
@@ -369,7 +369,7 @@ fn open_session<'a>(
 ) -> DocumentSyncSession<'a> {
     let offer = sync_offer(app, peer_app, peer_device, descriptor);
     let mut targets = app
-        .plan_document_catch_up(descriptor, vec![offer], SyncBudgetV1::profile_maximum())
+        .plan_document_catch_up(descriptor, vec![offer], SyncBudget::profile_maximum())
         .unwrap()
         .into_targets();
     assert_eq!(targets.len(), 1);
@@ -381,7 +381,7 @@ fn open_session<'a>(
         descriptor.clone(),
         actor(local_device),
         DocumentLimits::production(),
-        SyncBudgetV1::profile_maximum(),
+        SyncBudget::profile_maximum(),
     )
     .unwrap()
 }
@@ -401,7 +401,7 @@ fn sync_offer(
         )
         .unwrap();
     let open = peer_app
-        .build_document_sync_open(descriptor, peer_device, SyncBudgetV1::profile_maximum())
+        .build_document_sync_open(descriptor, peer_device, SyncBudget::profile_maximum())
         .unwrap();
     AuthorizedDocumentSyncOffer::new(context, open)
 }
