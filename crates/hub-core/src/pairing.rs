@@ -1,4 +1,4 @@
-//! Bounded public pairing-session offer and local QR payload bodies.
+//! Bounded pairing offer, QR payload, approver challenge, and public transcript bodies.
 
 use std::net::SocketAddr;
 
@@ -8,12 +8,14 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::{
     bounded::{BoundedString, BoundedVec},
-    codec::{CanonicalBody, CanonicalShapeError, private},
-    ids::{DeviceId, IrohEndpointId, PairingSessionId},
+    codec::{CanonicalBody, CanonicalShapeError, decode_canonical_body, private},
+    ids::{AccountId, DeviceId, IrohEndpointId, ManifestId, PairingSessionId},
     limits::{
-        DIRECT_ADDRESS_STRING_BYTES, PAIRING_DIRECT_ADDRESSES, PAIRING_QR_PAYLOAD_BYTES,
-        PAIRING_RELAY_URLS, PAIRING_SESSION_OFFER_BYTES, RELAY_URL_BYTES,
+        DIRECT_ADDRESS_STRING_BYTES, PAIRING_APPROVER_CHALLENGE_BYTES, PAIRING_DIRECT_ADDRESSES,
+        PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES, PAIRING_QR_PAYLOAD_BYTES, PAIRING_RELAY_URLS,
+        PAIRING_SESSION_OFFER_BYTES, RELAY_URL_BYTES,
     },
+    manifest::{ManifestGovernanceProof, ManifestProofBytes},
     wire::{Ed25519PublicKey, PairingMode, PairingNonce, WireVersion, X25519PublicKey},
 };
 
@@ -67,6 +69,28 @@ pub struct PairingQrPayload {
     pub session_secret: PairingSessionSecret,
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairingApproverChallenge {
+    pub version: WireVersion,
+    pub mode: PairingMode,
+    pub session_id: PairingSessionId,
+    pub requested_account_id: AccountId,
+    pub approver_endpoint_id: IrohEndpointId,
+    pub approver_device_id: DeviceId,
+    pub approver_device_generation: u32,
+    pub approver_manifest_id: ManifestId,
+    pub approver_encryption_public_key: X25519PublicKey,
+    pub approver_nonce: PairingNonce,
+    pub manifest_governance_proof: ManifestProofBytes,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairingPreAuthorizationTranscript {
+    pub version: WireVersion,
+    pub offer: PairingSessionOffer,
+    pub challenge: PairingApproverChallenge,
+}
+
 impl std::fmt::Debug for PairingSessionOffer {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -84,6 +108,28 @@ impl std::fmt::Debug for PairingQrPayload {
             .debug_struct("PairingQrPayload")
             .field("mode", &self.offer.mode)
             .field("session_secret", &"[REDACTED]")
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for PairingApproverChallenge {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PairingApproverChallenge")
+            .field("mode", &self.mode)
+            .field(
+                "manifest_governance_proof_bytes",
+                &self.manifest_governance_proof.len(),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for PairingPreAuthorizationTranscript {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PairingPreAuthorizationTranscript")
+            .field("mode", &self.offer.mode)
             .finish_non_exhaustive()
     }
 }
@@ -126,6 +172,103 @@ impl PairingQrPayload {
         self.offer.validate_shape()?;
         if all_zero(self.session_secret.as_bytes()) {
             return Err(PairingShapeError::ZeroSessionSecret);
+        }
+        Ok(())
+    }
+}
+
+impl PairingApproverChallenge {
+    pub fn validate_shape(&self) -> Result<(), PairingShapeError> {
+        self.validate_shape_and_decode_proof().map(|_| ())
+    }
+
+    fn validate_shape_and_decode_proof(
+        &self,
+    ) -> Result<ManifestGovernanceProof, PairingShapeError> {
+        if self.mode != PairingMode::QR {
+            return Err(PairingShapeError::UnsupportedMode);
+        }
+        if all_zero(self.session_id.as_bytes()) {
+            return Err(PairingShapeError::ZeroSessionId);
+        }
+        if all_zero(self.requested_account_id.as_bytes()) {
+            return Err(PairingShapeError::ZeroRequestedAccountId);
+        }
+        if all_zero(self.approver_endpoint_id.as_bytes()) {
+            return Err(PairingShapeError::ZeroApproverEndpointId);
+        }
+        if all_zero(self.approver_device_id.as_bytes()) {
+            return Err(PairingShapeError::ZeroApproverDeviceId);
+        }
+        if self.approver_device_generation == 0 {
+            return Err(PairingShapeError::ZeroApproverDeviceGeneration);
+        }
+        if all_zero(self.approver_manifest_id.as_bytes()) {
+            return Err(PairingShapeError::ZeroApproverManifestId);
+        }
+        if all_zero(self.approver_encryption_public_key.as_bytes()) {
+            return Err(PairingShapeError::ZeroApproverEncryptionKey);
+        }
+        if all_zero(self.approver_nonce.as_bytes()) {
+            return Err(PairingShapeError::ZeroApproverNonce);
+        }
+        let proof = decode_canonical_body::<ManifestGovernanceProof>(
+            self.manifest_governance_proof.as_slice(),
+        )
+        .map_err(|_| PairingShapeError::InvalidApproverManifestProof)?;
+        proof
+            .validate_shape()
+            .map_err(|_| PairingShapeError::InvalidApproverManifestProof)?;
+        let manifest = &proof.manifest;
+        if manifest.id_body.account_id != self.requested_account_id
+            || manifest.manifest_id != self.approver_manifest_id
+        {
+            return Err(PairingShapeError::ApproverManifestMismatch);
+        }
+        let entry = manifest
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .find(|entry| {
+                entry.device_id == self.approver_device_id
+                    && entry.device_generation == self.approver_device_generation
+            })
+            .ok_or(PairingShapeError::ApproverDeviceNotActive)?;
+        if entry.encryption_public_key != self.approver_encryption_public_key
+            || entry.transport_binding.unsigned.iroh_endpoint_id != self.approver_endpoint_id
+        {
+            return Err(PairingShapeError::ApproverDeviceBindingMismatch);
+        }
+        Ok(proof)
+    }
+}
+
+impl PairingPreAuthorizationTranscript {
+    pub fn validate_shape(&self) -> Result<(), PairingShapeError> {
+        if self.offer.mode != self.challenge.mode {
+            return Err(PairingShapeError::TranscriptModeMismatch);
+        }
+        if self.offer.session_id != self.challenge.session_id {
+            return Err(PairingShapeError::TranscriptSessionMismatch);
+        }
+        self.offer.validate_shape()?;
+        let proof = self.challenge.validate_shape_and_decode_proof()?;
+        if proof
+            .manifest
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .any(|entry| {
+                entry.device_id == self.offer.initiator_device_id
+                    || entry.signing_public_key == self.offer.signing_public_key
+                    || entry.encryption_public_key == self.offer.encryption_public_key
+                    || entry.transport_binding.unsigned.iroh_endpoint_id
+                        == self.offer.initiator_endpoint_id
+            })
+        {
+            return Err(PairingShapeError::TranscriptActiveDeviceReuse);
         }
         Ok(())
     }
@@ -203,6 +346,34 @@ pub enum PairingShapeError {
     ZeroNonce,
     #[error("pairing session secret must not be zero")]
     ZeroSessionSecret,
+    #[error("pairing requested account id must not be zero")]
+    ZeroRequestedAccountId,
+    #[error("pairing approver EndpointId must not be zero")]
+    ZeroApproverEndpointId,
+    #[error("pairing approver device id must not be zero")]
+    ZeroApproverDeviceId,
+    #[error("pairing approver device generation must be at least one")]
+    ZeroApproverDeviceGeneration,
+    #[error("pairing approver manifest id must not be zero")]
+    ZeroApproverManifestId,
+    #[error("pairing approver encryption key must not be zero")]
+    ZeroApproverEncryptionKey,
+    #[error("pairing approver nonce must not be zero")]
+    ZeroApproverNonce,
+    #[error("pairing approver manifest proof is invalid")]
+    InvalidApproverManifestProof,
+    #[error("pairing approver manifest does not match the challenge")]
+    ApproverManifestMismatch,
+    #[error("pairing approver device is not active in the manifest")]
+    ApproverDeviceNotActive,
+    #[error("pairing approver device binding does not match the challenge")]
+    ApproverDeviceBindingMismatch,
+    #[error("pairing transcript modes do not match")]
+    TranscriptModeMismatch,
+    #[error("pairing transcript session ids do not match")]
+    TranscriptSessionMismatch,
+    #[error("pairing initiator must not reuse an active device identity or key")]
+    TranscriptActiveDeviceReuse,
     #[error("pairing offer must contain at least one route")]
     MissingRoute,
     #[error("pairing direct addresses must be nonempty, sorted, and unique")]
@@ -232,5 +403,29 @@ impl CanonicalBody for PairingQrPayload {
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_shape()
             .map_err(|_| CanonicalShapeError::new("invalid pairing QR payload"))
+    }
+}
+
+impl private::Sealed for PairingApproverChallenge {}
+
+impl CanonicalBody for PairingApproverChallenge {
+    const BODY_NAME: &'static str = "pairing-approver-challenge-v1";
+    const MAX_BODY_BYTES: usize = PAIRING_APPROVER_CHALLENGE_BYTES;
+
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        self.validate_shape()
+            .map_err(|_| CanonicalShapeError::new("invalid pairing approver challenge"))
+    }
+}
+
+impl private::Sealed for PairingPreAuthorizationTranscript {}
+
+impl CanonicalBody for PairingPreAuthorizationTranscript {
+    const BODY_NAME: &'static str = "pairing-pre-authorization-transcript-v1";
+    const MAX_BODY_BYTES: usize = PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES;
+
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        self.validate_shape()
+            .map_err(|_| CanonicalShapeError::new("invalid pairing pre-authorization transcript"))
     }
 }

@@ -1,19 +1,27 @@
 use std::{collections::BTreeMap, fmt::Write as _};
 
 use hub_core::{
-    bounded::BoundedString,
+    bounded::{BoundedString, BoundedVec},
     codec::{decode_canonical_body, encode_canonical_body},
-    ids::{DeviceId, IrohEndpointId, PairingSessionId},
+    ids::{AccountId, DeviceId, IrohEndpointId, MailboxInboxId, PairingSessionId},
     limits::{
-        DIRECT_ADDRESS_STRING_BYTES, PAIRING_DIRECT_ADDRESSES, PAIRING_QR_PAYLOAD_BYTES,
+        DIRECT_ADDRESS_STRING_BYTES, PAIRING_APPROVER_CHALLENGE_BYTES, PAIRING_DIRECT_ADDRESSES,
+        PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES, PAIRING_QR_PAYLOAD_BYTES,
         PAIRING_QR_VISIBLE_CHARS, PAIRING_QR_ZBASE32_CHARS, PAIRING_RELAY_URLS,
         PAIRING_SESSION_CONTROL_TTL_MS, PAIRING_SESSION_OFFER_BYTES, RELAY_URL_BYTES,
     },
-    pairing::{
-        PAIRING_SESSION_SECRET_BYTES, PairingDirectAddresses, PairingQrPayload, PairingRelayUrls,
-        PairingSessionOffer, PairingSessionSecret, PairingShapeError,
+    manifest::{
+        ActiveDeviceEntry, DeviceManifest, ManifestGovernanceProof, ManifestIdBody,
+        ManifestProofBytes, TransportBinding, TransportBindingUnsigned, derive_manifest_id,
     },
-    wire::{Ed25519PublicKey, PairingMode, PairingNonce, WireVersion, X25519PublicKey},
+    pairing::{
+        PAIRING_SESSION_SECRET_BYTES, PairingApproverChallenge, PairingDirectAddresses,
+        PairingPreAuthorizationTranscript, PairingQrPayload, PairingRelayUrls, PairingSessionOffer,
+        PairingSessionSecret, PairingShapeError,
+    },
+    wire::{
+        Ed25519PublicKey, Ed25519Signature, PairingMode, PairingNonce, WireVersion, X25519PublicKey,
+    },
 };
 use zeroize::ZeroizeOnDrop;
 
@@ -40,6 +48,29 @@ fn pairing_offer_and_qr_payload_round_trip_with_redacted_debug() {
     let qr_debug = format!("{qr:?}");
     assert!(qr_debug.contains("[REDACTED]"));
     assert!(!qr_debug.contains("171"));
+}
+
+#[test]
+fn pairing_public_transcript_round_trips_with_redacted_debug() {
+    let challenge = challenge();
+    let challenge_bytes = encode_canonical_body(&challenge).unwrap();
+    assert_eq!(
+        decode_canonical_body::<PairingApproverChallenge>(&challenge_bytes).unwrap(),
+        challenge
+    );
+    assert!(challenge_bytes.len() <= PAIRING_APPROVER_CHALLENGE_BYTES);
+    let challenge_debug = format!("{challenge:?}");
+    assert!(!challenge_debug.contains("07070707"));
+    assert!(!challenge_debug.contains("08080808"));
+
+    let transcript = transcript();
+    let transcript_bytes = encode_canonical_body(&transcript).unwrap();
+    assert_eq!(
+        decode_canonical_body::<PairingPreAuthorizationTranscript>(&transcript_bytes).unwrap(),
+        transcript
+    );
+    assert!(transcript_bytes.len() <= PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES);
+    assert!(!format!("{transcript:?}").contains("127.0.0.1"));
 }
 
 #[test]
@@ -97,6 +128,46 @@ fn pairing_shapes_fail_closed() {
         zero_secret.validate_shape(),
         Err(PairingShapeError::ZeroSessionSecret)
     );
+
+    let mut value = challenge();
+    value.requested_account_id = AccountId::from_bytes([15; 32]);
+    assert_eq!(
+        value.validate_shape(),
+        Err(PairingShapeError::ApproverManifestMismatch)
+    );
+
+    let mut value = challenge();
+    value.approver_encryption_public_key = X25519PublicKey::from_bytes([15; 32]);
+    assert_eq!(
+        value.validate_shape(),
+        Err(PairingShapeError::ApproverDeviceBindingMismatch)
+    );
+
+    let mut value = challenge();
+    value.manifest_governance_proof = ManifestProofBytes::new(vec![0xff]).unwrap();
+    assert_eq!(
+        value.validate_shape(),
+        Err(PairingShapeError::InvalidApproverManifestProof)
+    );
+
+    let mut value = transcript();
+    value.challenge.session_id = PairingSessionId::from_bytes([15; 16]);
+    assert_eq!(
+        value.validate_shape(),
+        Err(PairingShapeError::TranscriptSessionMismatch)
+    );
+
+    let mut values = [transcript(), transcript(), transcript(), transcript()];
+    values[0].offer.initiator_device_id = DeviceId::from_bytes([9; 32]);
+    values[1].offer.signing_public_key = Ed25519PublicKey::from_bytes([10; 32]);
+    values[2].offer.encryption_public_key = X25519PublicKey::from_bytes([11; 32]);
+    values[3].offer.initiator_endpoint_id = IrohEndpointId::from_bytes([8; 32]);
+    for value in values {
+        assert_eq!(
+            value.validate_shape(),
+            Err(PairingShapeError::TranscriptActiveDeviceReuse)
+        );
+    }
 }
 
 #[test]
@@ -107,6 +178,8 @@ fn pairing_limits_and_secret_ownership_are_explicit() {
     assert_eq!(PAIRING_SESSION_SECRET_BYTES, 32);
     assert_eq!(PAIRING_SESSION_OFFER_BYTES, 992);
     assert_eq!(PAIRING_QR_PAYLOAD_BYTES, 1_024);
+    assert_eq!(PAIRING_APPROVER_CHALLENGE_BYTES, 65_792);
+    assert_eq!(PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES, 66_800);
     assert_eq!(PAIRING_QR_ZBASE32_CHARS, 1_639);
     assert_eq!(PAIRING_QR_VISIBLE_CHARS, 1_647);
     assert!(
@@ -167,7 +240,7 @@ fn checked_in_pairing_vectors_are_exact() {
 #[test]
 #[ignore = "manual pairing fixture regeneration"]
 fn print_pairing_vectors() {
-    let mut output = String::from("# Hub pairing session and QR payload vectors.\n");
+    let mut output = String::from("# Hub pairing public body vectors.\n");
     for (name, bytes) in vectors() {
         write!(output, "{name}=").unwrap();
         for byte in bytes {
@@ -186,6 +259,14 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
     vec![
         ("session-offer", encode_canonical_body(&offer()).unwrap()),
         ("qr-payload", encode_canonical_body(&qr_payload()).unwrap()),
+        (
+            "approver-challenge",
+            encode_canonical_body(&challenge()).unwrap(),
+        ),
+        (
+            "pre-authorization-transcript",
+            encode_canonical_body(&transcript()).unwrap(),
+        ),
         (
             "session-ttl-ms",
             PAIRING_SESSION_CONTROL_TTL_MS.to_be_bytes().to_vec(),
@@ -215,6 +296,76 @@ fn qr_payload() -> PairingQrPayload {
         version: WireVersion::new(),
         offer: offer(),
         session_secret: PairingSessionSecret::from_bytes([0xab; 32]),
+    }
+}
+
+fn challenge() -> PairingApproverChallenge {
+    let account_id = AccountId::from_bytes([7; 32]);
+    let device_id = DeviceId::from_bytes([9; 32]);
+    let endpoint_id = IrohEndpointId::from_bytes([8; 32]);
+    let encryption_public_key = X25519PublicKey::from_bytes([11; 32]);
+    let transport_binding = TransportBinding {
+        version: WireVersion::new(),
+        unsigned: TransportBindingUnsigned {
+            version: WireVersion::new(),
+            account_id,
+            device_id,
+            device_generation: 1,
+            iroh_endpoint_id: endpoint_id,
+            addressing_generation: 1,
+            direct_addresses: BoundedVec::new(Vec::new()).unwrap(),
+            relay_urls: BoundedVec::new(Vec::new()).unwrap(),
+        },
+        device_signature: Ed25519Signature::from_bytes([12; 64]),
+    };
+    let id_body = ManifestIdBody {
+        version: WireVersion::new(),
+        account_id,
+        generation: 1,
+        governance_heads: BoundedVec::new(Vec::new()).unwrap(),
+        active_devices: BoundedVec::new(vec![ActiveDeviceEntry {
+            device_id,
+            device_generation: 1,
+            signing_public_key: Ed25519PublicKey::from_bytes([10; 32]),
+            encryption_public_key,
+            transport_binding,
+        }])
+        .unwrap(),
+        mailbox_inbox_id: MailboxInboxId::from_bytes([13; 32]),
+    };
+    let manifest_id = derive_manifest_id(&id_body).unwrap();
+    let proof = ManifestGovernanceProof {
+        version: WireVersion::new(),
+        manifest: DeviceManifest {
+            version: WireVersion::new(),
+            manifest_id,
+            id_body,
+        },
+        governance_operations: BoundedVec::new(Vec::new()).unwrap(),
+        checkpoint: None,
+    };
+
+    PairingApproverChallenge {
+        version: WireVersion::new(),
+        mode: PairingMode::QR,
+        session_id: PairingSessionId::from_bytes([1; 16]),
+        requested_account_id: account_id,
+        approver_endpoint_id: endpoint_id,
+        approver_device_id: device_id,
+        approver_device_generation: 1,
+        approver_manifest_id: manifest_id,
+        approver_encryption_public_key: encryption_public_key,
+        approver_nonce: PairingNonce::from_bytes([14; 32]),
+        manifest_governance_proof: ManifestProofBytes::new(encode_canonical_body(&proof).unwrap())
+            .unwrap(),
+    }
+}
+
+fn transcript() -> PairingPreAuthorizationTranscript {
+    PairingPreAuthorizationTranscript {
+        version: WireVersion::new(),
+        offer: offer(),
+        challenge: challenge(),
     }
 }
 
