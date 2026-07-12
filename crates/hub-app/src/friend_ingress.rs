@@ -105,6 +105,21 @@ impl FriendRequestIngressV2 {
         peer: AuthenticatedTransportPeer,
         body: FriendControlBodyV2,
     ) -> Result<ReceiptBodyV2, FriendIngressError> {
+        self.receive_inner(Some(peer.endpoint_id()), body)
+    }
+
+    pub fn receive_from_mailbox(
+        &self,
+        body: FriendControlBodyV2,
+    ) -> Result<ReceiptBodyV2, FriendIngressError> {
+        self.receive_inner(None, body)
+    }
+
+    fn receive_inner(
+        &self,
+        authenticated_sender: Option<hub_core::ids::IrohEndpointId>,
+        body: FriendControlBodyV2,
+    ) -> Result<ReceiptBodyV2, FriendIngressError> {
         match &body {
             FriendControlBodyV2::Request(body) => body.validate_shape()?,
             FriendControlBodyV2::Decision(body) => body.validate_shape()?,
@@ -133,7 +148,9 @@ impl FriendRequestIngressV2 {
                     && entry.device_generation == envelope.from_device_generation
             })
             .ok_or(FriendIngressError::SenderDeviceInactive)?;
-        if sender_entry.transport_binding.unsigned.iroh_endpoint_id != peer.endpoint_id() {
+        if authenticated_sender.is_some_and(|endpoint_id| {
+            sender_entry.transport_binding.unsigned.iroh_endpoint_id != endpoint_id
+        }) {
             return Err(FriendIngressError::TransportBindingMismatch);
         }
 

@@ -23,7 +23,7 @@ pub type IrohSecretKey = iroh::SecretKey;
 pub type ProtocolAcceptError = iroh::protocol::AcceptError;
 
 pub use authenticated_peer::AuthenticatedTransportPeer;
-pub use endpoint::{EndpointConfig, EndpointMode};
+pub use endpoint::{EndpointConfig, EndpointHintError, EndpointMode, endpoint_addr_from_hints};
 pub use frame_io::{
     FrameIoError, OwnedFrame, OwnedFrameV2, read_frame, read_frame_v2, read_v1_frame, write_frame,
     write_v1_frame, write_v2_frame,

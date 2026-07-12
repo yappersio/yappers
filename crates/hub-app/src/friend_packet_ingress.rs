@@ -84,6 +84,21 @@ impl FriendPacketIngressV2 {
         peer: AuthenticatedTransportPeer,
         body: FriendPacketBodyV2,
     ) -> Result<ReceiptBodyV2, FriendPacketIngressError> {
+        self.receive_inner(Some(peer.endpoint_id()), body)
+    }
+
+    pub fn receive_from_mailbox(
+        &self,
+        body: FriendPacketBodyV2,
+    ) -> Result<ReceiptBodyV2, FriendPacketIngressError> {
+        self.receive_inner(None, body)
+    }
+
+    fn receive_inner(
+        &self,
+        authenticated_sender: Option<hub_core::ids::IrohEndpointId>,
+        body: FriendPacketBodyV2,
+    ) -> Result<ReceiptBodyV2, FriendPacketIngressError> {
         body.validate_shape()?;
         let envelope = &body.packet;
         let sender = validate_manifest_proof(&body.sender_manifest_governance_proof)?;
@@ -98,7 +113,9 @@ impl FriendPacketIngressV2 {
                     && entry.device_generation == envelope.from_device_generation
             })
             .ok_or(FriendPacketIngressError::SenderDeviceInactive)?;
-        if sender_entry.transport_binding.unsigned.iroh_endpoint_id != peer.endpoint_id() {
+        if authenticated_sender.is_some_and(|endpoint_id| {
+            sender_entry.transport_binding.unsigned.iroh_endpoint_id != endpoint_id
+        }) {
             return Err(FriendPacketIngressError::TransportBindingMismatch);
         }
         let now_ms = (self.clock)();

@@ -1,4 +1,12 @@
-use std::{net::Ipv4Addr, time::Duration};
+use std::{
+    net::{Ipv4Addr, SocketAddr},
+    time::Duration,
+};
+
+use hub_core::{
+    ids::IrohEndpointId as CoreEndpointId,
+    manifest::{DirectAddressesV1, RelayUrlsV1},
+};
 
 use iroh::{
     Endpoint, SecretKey,
@@ -65,6 +73,43 @@ impl EndpointConfig {
             }
         }
     }
+}
+
+pub fn endpoint_addr_from_hints(
+    endpoint_id: CoreEndpointId,
+    direct_addresses: &DirectAddressesV1,
+    relay_urls: &RelayUrlsV1,
+) -> Result<iroh::EndpointAddr, EndpointHintError> {
+    let id = iroh::EndpointId::from_bytes(endpoint_id.as_bytes())
+        .map_err(|_| EndpointHintError::InvalidEndpointId)?;
+    let mut address = iroh::EndpointAddr::new(id);
+    for direct in direct_addresses.as_slice() {
+        address = address.with_ip_addr(
+            direct
+                .as_str()
+                .parse::<SocketAddr>()
+                .map_err(|_| EndpointHintError::InvalidDirectAddress)?,
+        );
+    }
+    for relay in relay_urls.as_slice() {
+        address = address.with_relay_url(
+            relay
+                .as_str()
+                .parse::<iroh::RelayUrl>()
+                .map_err(|_| EndpointHintError::InvalidRelayUrl)?,
+        );
+    }
+    Ok(address)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum EndpointHintError {
+    #[error("Iroh endpoint id hint is invalid")]
+    InvalidEndpointId,
+    #[error("Iroh direct address hint is invalid")]
+    InvalidDirectAddress,
+    #[error("Iroh relay URL hint is invalid")]
+    InvalidRelayUrl,
 }
 
 fn hub_transport_config() -> QuicTransportConfig {
