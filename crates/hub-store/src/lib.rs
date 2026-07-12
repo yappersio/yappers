@@ -14,6 +14,7 @@ mod manifest;
 mod migration;
 mod outbox;
 mod peer_governance;
+mod peer_governance_refresh;
 mod relationship;
 mod schema;
 mod source_log;
@@ -59,6 +60,10 @@ pub use outbox::{
 };
 pub use peer_governance::{
     PeerGovernanceRepository, PeerGovernanceSnapshot, PeerGovernanceStoreError,
+};
+pub use peer_governance_refresh::{
+    PeerGovernanceRefreshRepository, PeerGovernanceRefreshStateV2, PeerGovernanceRefreshStoreError,
+    PeerGovernanceRefreshV2,
 };
 pub use relationship::{
     AuthoredRelationshipPublication, MAX_LANE_QUARANTINE_PER_ACCOUNT,

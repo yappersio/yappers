@@ -1,0 +1,326 @@
+use hub_core::{
+    bounded::BoundedVec,
+    governance::{GovernanceRefsV1, RootGovernanceEnvelopeV1},
+    ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId},
+    manifest::{DirectAddressesV1, RelayUrlsV1, TransportBindingUnsignedV1},
+    peer_governance::{
+        PeerGovernanceEvidenceEntryV1, PeerGovernanceEvidenceSetHashBodyV1,
+        derive_peer_governance_envelope_digest, derive_peer_governance_evidence_set_hash,
+    },
+    peer_governance_v2::{
+        PeerGovernanceClosureIdBodyV2, PeerGovernancePageUnsignedV2,
+        PeerGovernanceRequestUnsignedV2, derive_peer_governance_closure_id,
+    },
+    wire::{PeerGovernanceRequestNonceV2, WireVersionV1, WireVersionV2},
+};
+use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
+use hub_store::{PeerGovernanceRefreshStoreError, PeerGovernanceStoreError, Store};
+use hub_viewbase::validate_complete_governance;
+
+struct ScriptEntropy {
+    values: [[u8; 32]; 3],
+    index: usize,
+}
+
+impl EntropySource for ScriptEntropy {
+    fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+        destination.copy_from_slice(&self.values[self.index]);
+        self.index += 1;
+        Ok(())
+    }
+}
+
+fn peer_closure() -> (
+    AccountId,
+    DeviceKeyBundle,
+    RootGovernanceEnvelopeV1,
+    ManifestId,
+) {
+    let root = AccountMnemonic::import(
+        "legal winner thank year wave sausage worth useful legal winner thank yellow",
+    )
+    .unwrap()
+    .derive_root_signing_key()
+    .unwrap();
+    let device = DeviceKeyBundle::generate(
+        1,
+        &mut ScriptEntropy {
+            values: [[1; 32], [2; 32], [3; 32]],
+            index: 0,
+        },
+    )
+    .unwrap();
+    let binding = device
+        .sign_transport_binding(TransportBindingUnsignedV1 {
+            version: WireVersionV1::new(),
+            account_id: root.account_id(),
+            device_id: device.device_id(),
+            device_generation: 1,
+            iroh_endpoint_id: IrohEndpointId::from_bytes([4; 32]),
+            addressing_generation: 1,
+            direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
+            relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+        })
+        .unwrap();
+    let authorize = root
+        .authorize_device(
+            &device,
+            binding,
+            MailboxInboxId::from_bytes([5; 32]),
+            GovernanceRefsV1::new(Vec::new()).unwrap(),
+            0,
+        )
+        .unwrap();
+    let manifest =
+        validate_complete_governance(root.account_id(), std::slice::from_ref(&authorize))
+            .unwrap()
+            .authority_snapshot()
+            .unwrap()
+            .manifest()
+            .manifest_id;
+    (root.account_id(), device, authorize, manifest)
+}
+
+#[test]
+fn staged_refresh_is_non_authoritative_and_promotes_after_restart() {
+    let temp = tempfile::tempdir().unwrap();
+    let local_account = AccountId::from_bytes([9; 32]);
+    let (peer_account, responder, authorize, target_manifest_id) = peer_closure();
+    let requester = DeviceKeyBundle::generate(
+        1,
+        &mut ScriptEntropy {
+            values: [[11; 32], [12; 32], [13; 32]],
+            index: 0,
+        },
+    )
+    .unwrap();
+    let request = requester
+        .sign_peer_governance_request(PeerGovernanceRequestUnsignedV2 {
+            version: WireVersionV2::new(),
+            local_account,
+            peer_account,
+            target_manifest_id,
+            target_governance_op_ids: BoundedVec::new(vec![authorize.unsigned.governance_op_id])
+                .unwrap(),
+            requester_device_id: requester.device_id(),
+            requester_device_generation: requester.generation(),
+            requester_manifest_id: ManifestId::from_bytes([14; 32]),
+            initiator_endpoint_id: IrohEndpointId::from_bytes([15; 32]),
+            responder_endpoint_id: IrohEndpointId::from_bytes([16; 32]),
+            request_nonce: PeerGovernanceRequestNonceV2::from_bytes([17; 32]),
+            limit: 16,
+        })
+        .unwrap();
+    let entry = PeerGovernanceEvidenceEntryV1 {
+        governance_op_id: authorize.unsigned.governance_op_id,
+        envelope_digest: derive_peer_governance_envelope_digest(&authorize).unwrap(),
+    };
+    let closure = PeerGovernanceClosureIdBodyV2 {
+        version: WireVersionV2::new(),
+        local_account,
+        peer_account,
+        target_manifest_id,
+        target_governance_op_ids: request.unsigned.target_governance_op_ids.clone(),
+        evidence_set_hash: derive_peer_governance_evidence_set_hash(
+            &PeerGovernanceEvidenceSetHashBodyV1::new(local_account, peer_account, vec![entry])
+                .unwrap(),
+        )
+        .unwrap(),
+        record_count: 1,
+    };
+    let page = responder
+        .sign_peer_governance_page(PeerGovernancePageUnsignedV2 {
+            version: WireVersionV2::new(),
+            request_id: request.request_id,
+            request_nonce: request.unsigned.request_nonce,
+            local_account,
+            peer_account,
+            target_manifest_id,
+            responder_device_id: responder.device_id(),
+            responder_device_generation: responder.generation(),
+            responder_manifest_id: target_manifest_id,
+            initiator_endpoint_id: request.unsigned.initiator_endpoint_id,
+            responder_endpoint_id: request.unsigned.responder_endpoint_id,
+            closure_id: derive_peer_governance_closure_id(&closure).unwrap(),
+            page_index: 0,
+            envelopes: BoundedVec::new(vec![authorize.clone()]).unwrap(),
+            next_cursor: None,
+            complete: true,
+        })
+        .unwrap();
+
+    let store = Store::open(Some(temp.path())).unwrap();
+    store
+        .peer_governance_refresh()
+        .begin(request.clone())
+        .unwrap();
+    store.peer_governance_refresh().stage_page(&page).unwrap();
+    assert!(
+        store
+            .peer_governance()
+            .snapshot(local_account, peer_account)
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        store.peer_governance().merge_verified_closure(
+            local_account,
+            peer_account,
+            std::slice::from_ref(&authorize),
+        ),
+        Err(PeerGovernanceStoreError::RefreshInProgress)
+    ));
+    drop(store);
+
+    let reopened = Store::open(Some(temp.path())).unwrap();
+    assert!(
+        reopened
+            .peer_governance_refresh()
+            .refresh_required(local_account, peer_account)
+            .unwrap()
+    );
+    assert!(
+        reopened
+            .peer_governance()
+            .snapshot(local_account, peer_account)
+            .unwrap()
+            .is_none()
+    );
+    let mut wrong = closure.clone();
+    wrong.record_count = 2;
+    assert!(matches!(
+        reopened
+            .peer_governance_refresh()
+            .complete(local_account, peer_account, &wrong),
+        Err(PeerGovernanceRefreshStoreError::InvalidClosure)
+    ));
+    assert_eq!(
+        reopened
+            .peer_governance_refresh()
+            .complete(local_account, peer_account, &closure)
+            .unwrap(),
+        target_manifest_id
+    );
+    let snapshot = reopened
+        .peer_governance()
+        .snapshot(local_account, peer_account)
+        .unwrap()
+        .unwrap();
+    assert_eq!(snapshot.operations, vec![authorize]);
+    assert!(!snapshot.frontier.refresh_required);
+    assert!(
+        reopened
+            .peer_governance_refresh()
+            .marker(local_account, peer_account)
+            .unwrap()
+            .is_none()
+    );
+    drop(reopened);
+
+    Store::open(Some(temp.path())).unwrap();
+}
+
+#[test]
+fn begin_refresh_survives_restart_before_first_page() {
+    let temp = tempfile::tempdir().unwrap();
+    let local_account = AccountId::from_bytes([21; 32]);
+    let (peer_account, _, authorize, target_manifest_id) = peer_closure();
+    let requester = DeviceKeyBundle::generate(
+        1,
+        &mut ScriptEntropy {
+            values: [[22; 32], [23; 32], [24; 32]],
+            index: 0,
+        },
+    )
+    .unwrap();
+    let request = requester
+        .sign_peer_governance_request(PeerGovernanceRequestUnsignedV2 {
+            version: WireVersionV2::new(),
+            local_account,
+            peer_account,
+            target_manifest_id,
+            target_governance_op_ids: BoundedVec::new(vec![authorize.unsigned.governance_op_id])
+                .unwrap(),
+            requester_device_id: requester.device_id(),
+            requester_device_generation: 1,
+            requester_manifest_id: ManifestId::from_bytes([25; 32]),
+            initiator_endpoint_id: IrohEndpointId::from_bytes([26; 32]),
+            responder_endpoint_id: IrohEndpointId::from_bytes([27; 32]),
+            request_nonce: PeerGovernanceRequestNonceV2::from_bytes([28; 32]),
+            limit: 16,
+        })
+        .unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    store.peer_governance_refresh().begin(request).unwrap();
+    drop(store);
+
+    let reopened = Store::open(Some(temp.path())).unwrap();
+    assert!(
+        reopened
+            .peer_governance_refresh()
+            .refresh_required(local_account, peer_account)
+            .unwrap()
+    );
+}
+
+#[test]
+fn begin_refresh_marks_existing_frontier_fail_closed() {
+    let temp = tempfile::tempdir().unwrap();
+    let local_account = AccountId::from_bytes([31; 32]);
+    let (peer_account, _, authorize, target_manifest_id) = peer_closure();
+    let requester = DeviceKeyBundle::generate(
+        1,
+        &mut ScriptEntropy {
+            values: [[32; 32], [33; 32], [34; 32]],
+            index: 0,
+        },
+    )
+    .unwrap();
+    let request = requester
+        .sign_peer_governance_request(PeerGovernanceRequestUnsignedV2 {
+            version: WireVersionV2::new(),
+            local_account,
+            peer_account,
+            target_manifest_id,
+            target_governance_op_ids: BoundedVec::new(vec![authorize.unsigned.governance_op_id])
+                .unwrap(),
+            requester_device_id: requester.device_id(),
+            requester_device_generation: 1,
+            requester_manifest_id: ManifestId::from_bytes([35; 32]),
+            initiator_endpoint_id: IrohEndpointId::from_bytes([36; 32]),
+            responder_endpoint_id: IrohEndpointId::from_bytes([37; 32]),
+            request_nonce: PeerGovernanceRequestNonceV2::from_bytes([38; 32]),
+            limit: 16,
+        })
+        .unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let initial = store
+        .peer_governance()
+        .merge_verified_closure(
+            local_account,
+            peer_account,
+            std::slice::from_ref(&authorize),
+        )
+        .unwrap();
+    store.peer_governance_refresh().begin(request).unwrap();
+    let blocked = store
+        .peer_governance()
+        .snapshot(local_account, peer_account)
+        .unwrap()
+        .unwrap()
+        .frontier;
+    assert!(blocked.refresh_required);
+    assert_eq!(blocked.revision, initial.revision + 1);
+    drop(store);
+
+    let reopened = Store::open(Some(temp.path())).unwrap();
+    assert!(
+        reopened
+            .peer_governance()
+            .snapshot(local_account, peer_account)
+            .unwrap()
+            .unwrap()
+            .frontier
+            .refresh_required
+    );
+}

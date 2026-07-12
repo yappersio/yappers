@@ -80,6 +80,13 @@ impl<'store> PeerGovernanceRepository<'store> {
             .map_err(StoreError::from)?;
         write.set_two_phase_commit(true);
         write.set_quick_repair(true);
+        if crate::peer_governance_refresh::refresh_exists_in_write(
+            &write,
+            local_account,
+            peer_account,
+        )? {
+            return Err(PeerGovernanceStoreError::RefreshInProgress);
+        }
         let frontier = merge_in_write(&write, local_account, peer_account, governance)?;
         write.commit().map_err(StoreError::from)?;
         Ok(frontier)
@@ -103,7 +110,13 @@ pub(crate) fn merge_in_write(
     match (&current, union.is_empty()) {
         (Some(frontier), false)
             if *frontier
-                == build_frontier(local_account, peer_account, frontier.revision, &union)? => {}
+                == build_frontier(
+                    local_account,
+                    peer_account,
+                    frontier.revision,
+                    frontier.refresh_required,
+                    &union,
+                )? => {}
         (None, true) => {}
         _ => return Err(PeerGovernanceStoreError::Corrupt),
     }
@@ -178,7 +191,11 @@ pub(crate) fn merge_in_write(
             }
         }
     }
-    let revision = if new_count == 0 {
+    let state_changed = new_count != 0
+        || current
+            .as_ref()
+            .is_some_and(|frontier| frontier.refresh_required);
+    let revision = if !state_changed {
         current
             .as_ref()
             .ok_or(PeerGovernanceStoreError::Corrupt)?
@@ -189,7 +206,7 @@ pub(crate) fn merge_in_write(
             .map_or(Some(1), |frontier| frontier.revision.checked_add(1))
             .ok_or(PeerGovernanceStoreError::RevisionExhausted)?
     };
-    let frontier = build_frontier(local_account, peer_account, revision, &union)?;
+    let frontier = build_frontier(local_account, peer_account, revision, false, &union)?;
     write
         .open_table(schema::PEER_GOVERNANCE_FRONTIER)
         .map_err(StoreError::from)?
@@ -212,6 +229,50 @@ pub(crate) fn frontier_in_write(
     load_frontier_in_write(write, local_account, peer_account)
 }
 
+pub(crate) fn mark_refresh_required_in_write(
+    write: &WriteTransaction,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<Option<PeerGovernanceFrontierV1>, PeerGovernanceStoreError> {
+    let Some(current) = load_frontier_in_write(write, local_account, peer_account)? else {
+        if !load_pair_in_write(write, local_account, peer_account)?.is_empty() {
+            return Err(PeerGovernanceStoreError::Corrupt);
+        }
+        return Ok(None);
+    };
+    let union = load_pair_in_write(write, local_account, peer_account)?;
+    if current
+        != build_frontier(
+            local_account,
+            peer_account,
+            current.revision,
+            current.refresh_required,
+            &union,
+        )?
+    {
+        return Err(PeerGovernanceStoreError::Corrupt);
+    }
+    if current.refresh_required {
+        return Ok(Some(current));
+    }
+    let revision = current
+        .revision
+        .checked_add(1)
+        .ok_or(PeerGovernanceStoreError::RevisionExhausted)?;
+    let frontier = build_frontier(local_account, peer_account, revision, true, &union)?;
+    write
+        .open_table(schema::PEER_GOVERNANCE_FRONTIER)
+        .map_err(StoreError::from)?
+        .insert(
+            frontier_key(local_account, peer_account).as_slice(),
+            encode_canonical_body(&frontier)
+                .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?
+                .as_slice(),
+        )
+        .map_err(StoreError::from)?;
+    Ok(Some(frontier))
+}
+
 pub(crate) fn pair_snapshot_in_write(
     write: &WriteTransaction,
     local_account: AccountId,
@@ -223,7 +284,13 @@ pub(crate) fn pair_snapshot_in_write(
         (None, true) => Ok(None),
         (Some(frontier), false) => {
             if frontier
-                != build_frontier(local_account, peer_account, frontier.revision, &operations)?
+                != build_frontier(
+                    local_account,
+                    peer_account,
+                    frontier.revision,
+                    frontier.refresh_required,
+                    &operations,
+                )?
             {
                 return Err(PeerGovernanceStoreError::Corrupt);
             }
@@ -250,7 +317,13 @@ fn pair_snapshot_in_read(
         (None, true) => Ok(None),
         (Some(frontier), false) => {
             if frontier
-                != build_frontier(local_account, peer_account, frontier.revision, &operations)?
+                != build_frontier(
+                    local_account,
+                    peer_account,
+                    frontier.revision,
+                    frontier.refresh_required,
+                    &operations,
+                )?
             {
                 return Err(PeerGovernanceStoreError::Corrupt);
             }
@@ -283,6 +356,9 @@ pub(crate) fn frontier_matches_evidence(
     peer_account: AccountId,
     governance: &[RootGovernanceEnvelopeV1],
 ) -> Result<bool, PeerGovernanceStoreError> {
+    if frontier.refresh_required {
+        return Ok(false);
+    }
     let mut evidence = BTreeMap::new();
     for envelope in governance {
         if envelope.unsigned.id_body.account_id != peer_account
@@ -293,10 +369,17 @@ pub(crate) fn frontier_matches_evidence(
             return Err(PeerGovernanceStoreError::InvalidEvidence);
         }
     }
-    Ok(*frontier == build_frontier(local_account, peer_account, frontier.revision, &evidence)?)
+    Ok(*frontier
+        == build_frontier(
+            local_account,
+            peer_account,
+            frontier.revision,
+            frontier.refresh_required,
+            &evidence,
+        )?)
 }
 
-fn validate_closure(
+pub(crate) fn validate_closure(
     local_account: AccountId,
     peer_account: AccountId,
     governance: &[RootGovernanceEnvelopeV1],
@@ -320,6 +403,7 @@ fn build_frontier(
     local_account: AccountId,
     peer_account: AccountId,
     revision: u64,
+    refresh_required: bool,
     union: &BTreeMap<GovernanceOpId, RootGovernanceEnvelopeV1>,
 ) -> Result<PeerGovernanceFrontierV1, PeerGovernanceStoreError> {
     let mut bytes = 0_u64;
@@ -353,7 +437,7 @@ fn build_frontier(
         record_count: u64::try_from(union.len())
             .map_err(|_| PeerGovernanceStoreError::QuotaExceeded)?,
         canonical_bytes: bytes,
-        refresh_required: false,
+        refresh_required,
     };
     frontier
         .validate_shape()
@@ -541,7 +625,15 @@ pub(crate) fn account_snapshot_in_read(
             nonempty_frontier_peers.insert(peer_account);
         }
         let union = load_pair(&evidence, local_account, peer_account)?;
-        if frontier != build_frontier(local_account, peer_account, frontier.revision, &union)? {
+        if frontier
+            != build_frontier(
+                local_account,
+                peer_account,
+                frontier.revision,
+                frontier.refresh_required,
+                &union,
+            )?
+        {
             return Err(PeerGovernanceStoreError::Corrupt);
         }
         account_records = account_records
@@ -630,7 +722,15 @@ fn audit_inner(database: &redb::Database) -> Result<(), PeerGovernanceStoreError
             .ok_or(PeerGovernanceStoreError::Corrupt)?;
         let stored = decode_canonical_body::<PeerGovernanceFrontierV1>(stored.value())
             .map_err(|_| PeerGovernanceStoreError::Corrupt)?;
-        if stored != build_frontier(*local, *peer, stored.revision, union)? {
+        if stored
+            != build_frontier(
+                *local,
+                *peer,
+                stored.revision,
+                stored.refresh_required,
+                union,
+            )?
+        {
             return Err(PeerGovernanceStoreError::Corrupt);
         }
         let account = expected_accounts
@@ -659,7 +759,17 @@ fn audit_inner(database: &redb::Database) -> Result<(), PeerGovernanceStoreError
         let value = v12_usage::decode_peer_governance_usage(value.value())?;
         observed.insert(account, value);
     }
-    if observed != expected_accounts {
+    for (account_id, usage) in observed {
+        let expected = expected_accounts
+            .remove(&account_id)
+            .unwrap_or_else(|| v12_usage::PeerGovernanceUsageV1::zero(account_id));
+        if usage.record_count != expected.record_count
+            || usage.canonical_envelope_bytes != expected.canonical_envelope_bytes
+        {
+            return Err(PeerGovernanceStoreError::Corrupt);
+        }
+    }
+    if !expected_accounts.is_empty() {
         return Err(PeerGovernanceStoreError::Corrupt);
     }
     let directory = read
@@ -670,7 +780,9 @@ fn audit_inner(database: &redb::Database) -> Result<(), PeerGovernanceStoreError
         .map(|value| v12_usage::decode_peer_governance_directory_usage(value.value()))
         .transpose()?
         .ok_or(PeerGovernanceStoreError::Corrupt)?;
-    if directory != expected_directory {
+    if directory.record_count != expected_directory.record_count
+        || directory.canonical_envelope_bytes != expected_directory.canonical_envelope_bytes
+    {
         return Err(PeerGovernanceStoreError::Corrupt);
     }
     Ok(())
@@ -816,6 +928,8 @@ pub enum PeerGovernanceStoreError {
     QuotaExceeded,
     #[error("peer-governance frontier revision exhausted")]
     RevisionExhausted,
+    #[error("peer-governance refresh is in progress")]
+    RefreshInProgress,
     #[error("peer-governance repository is corrupt")]
     Corrupt,
 }

@@ -51,6 +51,7 @@ impl Store {
         crate::relationship::audit(&database)?;
         crate::account_view_v2::audit(&database)?;
         crate::peer_governance::audit(&database)?;
+        crate::peer_governance_refresh::audit(&database)?;
         crate::documents::audit_documents(&database)?;
         crate::outbox::audit_packet_evidence(&database)?;
         crate::outbox::audit_delivery_history(&database)
@@ -123,6 +124,11 @@ impl Store {
     #[must_use]
     pub fn peer_governance(&self) -> crate::PeerGovernanceRepository<'_> {
         crate::PeerGovernanceRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn peer_governance_refresh(&self) -> crate::PeerGovernanceRefreshRepository<'_> {
+        crate::PeerGovernanceRefreshRepository::new(self)
     }
 
     #[must_use]
