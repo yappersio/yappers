@@ -6,7 +6,7 @@ use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     hub_card::HubCardV1,
     ids::{AccountId, DeviceId, ManifestId},
-    limits::HUB_CARD_NETWORK_BODY_BYTES,
+    limits::{DEFAULT_MAILBOX_COPY_TTL_MS, HUB_CARD_NETWORK_BODY_BYTES},
     manifest::{DeviceManifestV1, ManifestGovernanceProofV1, TransportBindingV1},
 };
 use hub_crypto::{CryptoError, CryptographicallyVerifiedHubCardV1, verify_hub_card};
@@ -15,10 +15,12 @@ use redb::{ReadableDatabase, ReadableTable};
 
 use crate::{Store, StoreError, schema};
 
+mod grace;
 mod state;
 
 use state::{
-    ProposedEvaluation, current_snapshot, evaluate_proposed, reachable_governance, stale_route_keys,
+    ManifestRelation, ProposedEvaluation, current_snapshot, evaluate_proposed, manifest_relation,
+    reachable_governance, stale_route_keys,
 };
 
 const VALUE_VERSION: u16 = 1;
@@ -30,6 +32,7 @@ pub const MAX_HUB_CARDS_PER_ACCOUNT: usize = 128;
 pub const MAX_HUB_CARDS_TOTAL: usize = 4_096;
 pub const MAX_HUB_CARD_BYTES_PER_ACCOUNT: usize = 16 * 1024 * 1024;
 pub const MAX_HUB_CARD_BYTES_TOTAL: usize = 64 * 1024 * 1024;
+pub const MAILBOX_ROUTE_GRACE_MS: u64 = DEFAULT_MAILBOX_COPY_TTL_MS;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HubCardPutOutcome {
@@ -100,6 +103,42 @@ impl std::fmt::Debug for HubCardSnapshot {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct MailboxGraceRouteSnapshot {
+    card: HubCardV1,
+    expires_at_ms: u64,
+}
+
+impl MailboxGraceRouteSnapshot {
+    #[must_use]
+    pub fn card(&self) -> &HubCardV1 {
+        &self.card
+    }
+
+    #[must_use]
+    pub const fn expires_at_ms(&self) -> u64 {
+        self.expires_at_ms
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct MailboxPollRoutesSnapshot {
+    current: HubCardV1,
+    grace: Option<MailboxGraceRouteSnapshot>,
+}
+
+impl MailboxPollRoutesSnapshot {
+    #[must_use]
+    pub fn current(&self) -> &HubCardV1 {
+        &self.current
+    }
+
+    #[must_use]
+    pub const fn grace(&self) -> Option<&MailboxGraceRouteSnapshot> {
+        self.grace.as_ref()
+    }
+}
+
 pub struct HubCardRepository<'store> {
     store: &'store Store,
 }
@@ -114,6 +153,24 @@ impl<'store> HubCardRepository<'store> {
         &self,
         validated_manifest: &ValidatedManifest,
         verified_card: &CryptographicallyVerifiedHubCardV1,
+    ) -> Result<HubCardPutOutcome, HubCardStoreError> {
+        self.put_inner(validated_manifest, verified_card, None)
+    }
+
+    pub fn put_local_route(
+        &self,
+        validated_manifest: &ValidatedManifest,
+        verified_card: &CryptographicallyVerifiedHubCardV1,
+        now_ms: u64,
+    ) -> Result<HubCardPutOutcome, HubCardStoreError> {
+        self.put_inner(validated_manifest, verified_card, Some(now_ms))
+    }
+
+    fn put_inner(
+        &self,
+        validated_manifest: &ValidatedManifest,
+        verified_card: &CryptographicallyVerifiedHubCardV1,
+        local_route_now_ms: Option<u64>,
     ) -> Result<HubCardPutOutcome, HubCardStoreError> {
         let card = verified_card.card();
         let proposed_authority =
@@ -138,7 +195,17 @@ impl<'store> HubCardRepository<'store> {
         write.set_two_phase_commit(true);
         write.set_quick_repair(true);
 
+        let existing_grace = if local_route_now_ms.is_some() {
+            let table = write
+                .open_table(schema::MAILBOX_ROUTE_GRACE_V1)
+                .map_err(StoreError::from)?;
+            grace::audit(&table)?.get(&account_id).cloned()
+        } else {
+            None
+        };
+
         let mut committed_error = None;
+        let mut grace_to_store = None;
         let outcome;
         {
             let mut table = write
@@ -163,6 +230,31 @@ impl<'store> HubCardRepository<'store> {
             }
 
             if committed_error.is_none() {
+                if let Some(now_ms) = local_route_now_ms
+                    && !existing.is_empty()
+                    && let Ok(previous) = current_snapshot(account_id, &existing)
+                {
+                    let previous_card = previous
+                        .cards()
+                        .first()
+                        .expect("current HubCard snapshot has a route");
+                    if !same_mailbox_service(previous_card, card) {
+                        if previous_card.unsigned.mailbox_inbox_id != card.unsigned.mailbox_inbox_id
+                            || previous_card.unsigned.friend_submission_secret
+                                != card.unsigned.friend_submission_secret
+                        {
+                            return Err(HubCardStoreError::GraceCapabilityMismatch);
+                        }
+                        if let Some(active_grace) = existing_grace
+                            .as_ref()
+                            .filter(|grace| grace.expires_at_ms > now_ms)
+                            && !same_mailbox_service(&active_grace.card, card)
+                        {
+                            return Err(HubCardStoreError::GraceRotationInProgress);
+                        }
+                        grace_to_store = Some((previous_card.clone(), now_ms));
+                    }
+                }
                 let stale_keys = stale_route_keys(&existing, card, &proposed_authority);
                 for stale_key in stale_keys {
                     table
@@ -180,11 +272,92 @@ impl<'store> HubCardRepository<'store> {
                 HubCardPutOutcome::Updated
             };
         }
+        if let Some((grace_card, started_at_ms)) = grace_to_store {
+            let encoded = grace::encode(&grace_card, started_at_ms)?;
+            let mut table = write
+                .open_table(schema::MAILBOX_ROUTE_GRACE_V1)
+                .map_err(StoreError::from)?;
+            table
+                .insert(account_id.as_bytes().as_slice(), encoded.as_slice())
+                .map_err(StoreError::from)?;
+            grace::audit(&table)?;
+        }
         write.commit().map_err(StoreError::from)?;
         if let Some(error) = committed_error {
             return Err(error);
         }
         Ok(outcome)
+    }
+
+    pub fn mailbox_poll_routes(
+        &self,
+        account_id: AccountId,
+        now_ms: u64,
+    ) -> Result<Option<MailboxPollRoutesSnapshot>, HubCardStoreError> {
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        write
+            .set_durability(redb::Durability::Immediate)
+            .map_err(StoreError::from)?;
+        write.set_two_phase_commit(true);
+        write.set_quick_repair(true);
+        let current = {
+            let table = write
+                .open_table(schema::HUB_CARDS_V1)
+                .map_err(StoreError::from)?;
+            let audit = audit_table(&table)?;
+            audit
+                .accounts
+                .get(&account_id)
+                .map(|cards| current_snapshot(account_id, cards))
+                .transpose()?
+        };
+        let stored_grace = {
+            let table = write
+                .open_table(schema::MAILBOX_ROUTE_GRACE_V1)
+                .map_err(StoreError::from)?;
+            grace::audit(&table)?.get(&account_id).cloned()
+        };
+        let Some(current) = current else {
+            if stored_grace.is_some() {
+                return Err(HubCardStoreError::Corrupt(
+                    "mailbox grace route has no current HubCard",
+                ));
+            }
+            return Ok(None);
+        };
+        let current_card = current
+            .cards()
+            .first()
+            .expect("current HubCard snapshot has a route")
+            .clone();
+        let grace = match stored_grace {
+            Some(stored) if stored.expires_at_ms > now_ms => {
+                validate_grace_route(&current_card, &stored.card)?;
+                Some(MailboxGraceRouteSnapshot {
+                    card: stored.card,
+                    expires_at_ms: stored.expires_at_ms,
+                })
+            }
+            Some(_) => {
+                let mut table = write
+                    .open_table(schema::MAILBOX_ROUTE_GRACE_V1)
+                    .map_err(StoreError::from)?;
+                table
+                    .remove(account_id.as_bytes().as_slice())
+                    .map_err(StoreError::from)?;
+                None
+            }
+            None => None,
+        };
+        write.commit().map_err(StoreError::from)?;
+        Ok(Some(MailboxPollRoutesSnapshot {
+            current: current_card,
+            grace,
+        }))
     }
 
     pub fn current(
@@ -238,9 +411,60 @@ impl<'store> HubCardRepository<'store> {
             }
             keys.len()
         };
+        {
+            let mut grace = write
+                .open_table(schema::MAILBOX_ROUTE_GRACE_V1)
+                .map_err(StoreError::from)?;
+            grace
+                .remove(account_id.as_bytes().as_slice())
+                .map_err(StoreError::from)?;
+        }
         write.commit().map_err(StoreError::from)?;
         Ok(removed)
     }
+}
+
+fn same_mailbox_service(left: &HubCardV1, right: &HubCardV1) -> bool {
+    left.unsigned.mailbox_service_endpoint_id == right.unsigned.mailbox_service_endpoint_id
+}
+
+fn validate_grace_route(current: &HubCardV1, grace: &HubCardV1) -> Result<(), HubCardStoreError> {
+    if current.unsigned.account_id != grace.unsigned.account_id
+        || current.unsigned.mailbox_inbox_id != grace.unsigned.mailbox_inbox_id
+        || current.unsigned.friend_submission_secret != grace.unsigned.friend_submission_secret
+        || current.unsigned.rotation_epoch <= grace.unsigned.rotation_epoch
+        || same_mailbox_service(current, grace)
+    {
+        return Err(HubCardStoreError::Corrupt(
+            "mailbox grace route does not precede the current route",
+        ));
+    }
+    let current_authority = card_authority(current).ok_or(HubCardStoreError::Corrupt(
+        "current mailbox route authority is invalid",
+    ))?;
+    let grace_authority = card_authority(grace).ok_or(HubCardStoreError::Corrupt(
+        "grace mailbox route authority is invalid",
+    ))?;
+    let stored_grace = StoredCard {
+        key: Vec::new(),
+        card: grace.clone(),
+        authority: grace_authority,
+    };
+    if !matches!(
+        manifest_relation(&stored_grace, current, &current_authority),
+        ManifestRelation::Same | ManifestRelation::ExistingAncestor
+    ) {
+        return Err(HubCardStoreError::Corrupt(
+            "mailbox grace route authority does not precede current authority",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn validate_card_crypto(card: &HubCardV1) -> Result<(), HubCardStoreError> {
+    let authority = card_authority(card).ok_or(HubCardStoreError::AuthorityMismatch)?;
+    verify_hub_card(card, &authority.proof.manifest)?;
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -413,6 +637,37 @@ pub(crate) fn audit_hub_cards(database: &redb::Database) -> Result<(), StoreErro
         })
 }
 
+pub(crate) fn audit_mailbox_route_grace(database: &redb::Database) -> Result<(), StoreError> {
+    let read = database.begin_read().map_err(StoreError::from)?;
+    let cards = read
+        .open_table(schema::HUB_CARDS_V1)
+        .map_err(StoreError::from)?;
+    let card_audit = audit_table(&cards)
+        .map_err(|_| StoreError::Corrupt("mailbox grace route current-card audit failed"))?;
+    let grace_table = read
+        .open_table(schema::MAILBOX_ROUTE_GRACE_V1)
+        .map_err(StoreError::from)?;
+    let routes = grace::audit(&grace_table)
+        .map_err(|_| StoreError::Corrupt("mailbox grace route startup audit failed"))?;
+    for (account_id, route) in routes {
+        let cards = card_audit
+            .accounts
+            .get(&account_id)
+            .ok_or(StoreError::Corrupt(
+                "mailbox grace route has no current HubCard",
+            ))?;
+        let Ok(current) = current_snapshot(account_id, cards) else {
+            continue;
+        };
+        let current_card = current.cards().first().ok_or(StoreError::Corrupt(
+            "mailbox grace route current snapshot is empty",
+        ))?;
+        validate_grace_route(current_card, &route.card)
+            .map_err(|_| StoreError::Corrupt("mailbox grace route relation is invalid"))?;
+    }
+    Ok(())
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum HubCardStoreError {
     #[error(transparent)]
@@ -449,6 +704,16 @@ pub enum HubCardStoreError {
     AccountByteQuotaExceeded,
     #[error("HubCard table exceeds the global byte quota")]
     GlobalByteQuotaExceeded,
+    #[error("mailbox grace route table exceeds the record quota")]
+    GraceRouteQuotaExceeded,
+    #[error("mailbox grace route table exceeds the byte quota")]
+    GraceRouteByteQuotaExceeded,
+    #[error("mailbox route rotation is already in its grace period")]
+    GraceRotationInProgress,
+    #[error("mailbox service migration must preserve inbox and submission capability")]
+    GraceCapabilityMismatch,
+    #[error("mailbox route grace expiry overflow")]
+    GraceExpiryOverflow,
     #[error("HubCard storage is corrupt: {0}")]
     Corrupt(&'static str),
 }

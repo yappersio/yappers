@@ -310,14 +310,14 @@ pub(super) fn current_snapshot(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ManifestRelation {
+pub(super) enum ManifestRelation {
     Same,
     ExistingAncestor,
     ProposedAncestor,
     Incomparable,
 }
 
-fn manifest_relation(
+pub(super) fn manifest_relation(
     existing: &StoredCard,
     proposed: &HubCardV1,
     proposed_authority: &CardAuthority,

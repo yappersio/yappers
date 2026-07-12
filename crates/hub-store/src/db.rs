@@ -58,6 +58,7 @@ impl Store {
             .map_err(|_| StoreError::Corrupt("outbox delivery history audit failed"))?;
         crate::inbox::audit_inbox(&database)?;
         crate::hub_card::audit_hub_cards(&database)?;
+        crate::hub_card::audit_mailbox_route_grace(&database)?;
         crate::transport_binding::audit_transport_bindings(&database)?;
         Ok(Self {
             data_dir,

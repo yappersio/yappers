@@ -63,6 +63,8 @@ pub(crate) const ACTIVITY_ALLOCATORS: TableDefinition<&[u8], &[u8]> =
 pub(crate) const TRANSPORT_BINDINGS_V1: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("transport_bindings_v1");
 pub(crate) const HUB_CARDS_V1: TableDefinition<&[u8], &[u8]> = TableDefinition::new("hub_cards_v1");
+pub(crate) const MAILBOX_ROUTE_GRACE_V1: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("mailbox_route_grace_v1");
 
 pub(crate) const RELATIONSHIP_EVENTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("relationship_events");

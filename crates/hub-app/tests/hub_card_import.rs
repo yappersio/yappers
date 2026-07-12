@@ -112,6 +112,17 @@ impl Fixture {
         rotation_epoch: u32,
         secret_marker: u8,
     ) -> HubCardV1 {
+        self.card_at_endpoint(proof, inline, rotation_epoch, secret_marker, 9)
+    }
+
+    fn card_at_endpoint(
+        &self,
+        proof: &ManifestGovernanceProofV1,
+        inline: bool,
+        rotation_epoch: u32,
+        secret_marker: u8,
+        endpoint_marker: u8,
+    ) -> HubCardV1 {
         self.device
             .sign_hub_card(HubCardUnsignedV1 {
                 version: WireVersionV1::new(),
@@ -126,7 +137,7 @@ impl Fixture {
                 inline_manifest_proof: inline.then(|| {
                     ManifestProofBytesV1::new(encode_canonical_body(proof).unwrap()).unwrap()
                 }),
-                mailbox_service_endpoint_id: IrohEndpointId::from_bytes([9; 32]),
+                mailbox_service_endpoint_id: IrohEndpointId::from_bytes([endpoint_marker; 32]),
                 mailbox_service_direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
                 mailbox_service_relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
                 mailbox_inbox_id: proof.manifest.id_body.mailbox_inbox_id,
@@ -134,6 +145,103 @@ impl Fixture {
             })
             .unwrap()
     }
+}
+
+#[test]
+fn local_route_install_resolves_current_and_grace_across_restart_and_expiry() {
+    const NOW_MS: u64 = 20_000;
+
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let proof = fixture.proof(fixture.mailbox);
+    let first = fixture.card_at_endpoint(&proof, true, 1, 10, 9);
+    let second = fixture.card_at_endpoint(&proof, true, 2, 10, 11);
+    {
+        let app = HubApp::open(Some(temp.path())).unwrap();
+        assert!(matches!(
+            app.install_local_hub_card(&first, NOW_MS),
+            Err(ImportHubCardError::LocalAuthorityMismatch)
+        ));
+        app.store()
+            .governance()
+            .append(&fixture.authorize, &[])
+            .unwrap();
+        app.install_local_hub_card(&first, NOW_MS).unwrap();
+        assert!(matches!(
+            app.import_hub_card(&second),
+            Err(ImportHubCardError::LocalRouteRequiresExplicitInstall)
+        ));
+        app.install_local_hub_card(&second, NOW_MS + 1).unwrap();
+        let destinations = app
+            .mailbox_poll_destinations(fixture.root.account_id(), NOW_MS + 2)
+            .unwrap();
+        assert_eq!(destinations.as_slice().len(), 2);
+        assert_eq!(
+            destinations.as_slice()[0].id.as_bytes(),
+            second.unsigned.mailbox_service_endpoint_id.as_bytes()
+        );
+        assert_eq!(
+            destinations.as_slice()[1].id.as_bytes(),
+            first.unsigned.mailbox_service_endpoint_id.as_bytes()
+        );
+    }
+
+    let reopened = HubApp::open(Some(temp.path())).unwrap();
+    let destinations = reopened
+        .mailbox_poll_destinations(fixture.root.account_id(), NOW_MS + 2)
+        .unwrap();
+    assert_eq!(destinations.as_slice().len(), 2);
+    assert_eq!(
+        destinations.as_slice()[0].id.as_bytes(),
+        second.unsigned.mailbox_service_endpoint_id.as_bytes()
+    );
+    assert_eq!(
+        destinations.as_slice()[1].id.as_bytes(),
+        first.unsigned.mailbox_service_endpoint_id.as_bytes()
+    );
+    let expired = reopened
+        .mailbox_poll_destinations(
+            fixture.root.account_id(),
+            NOW_MS + 1 + hub_store::MAILBOX_ROUTE_GRACE_MS,
+        )
+        .unwrap();
+    assert_eq!(expired.as_slice().len(), 1);
+    assert_eq!(
+        expired.as_slice()[0].id.as_bytes(),
+        second.unsigned.mailbox_service_endpoint_id.as_bytes()
+    );
+}
+
+#[test]
+fn stale_own_account_card_cannot_fall_through_peer_import_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(temp.path())).unwrap();
+    let fixture = Fixture::new();
+    let proof = fixture.proof(fixture.mailbox);
+    let stale = fixture.card(&proof, true, 1, 10);
+    app.store()
+        .governance()
+        .append(&fixture.authorize, &[])
+        .unwrap();
+    let revoke = fixture
+        .root
+        .revoke_device(
+            fixture.device.device_id(),
+            fixture.device.generation(),
+            0,
+            None,
+            GovernanceRefsV1::new(vec![fixture.authorize.unsigned.governance_op_id]).unwrap(),
+            1,
+        )
+        .unwrap();
+    app.store()
+        .governance()
+        .append(&revoke, &[fixture.authorize.unsigned.governance_op_id])
+        .unwrap();
+    assert!(matches!(
+        app.import_hub_card(&stale),
+        Err(ImportHubCardError::LocalRouteRequiresExplicitInstall)
+    ));
 }
 
 #[test]
