@@ -1,6 +1,7 @@
 mod device_catalog;
 mod friend_packet;
 mod friend_request;
+mod peer_governance;
 
 pub use device_catalog::{
     DeviceCatalogClientError, DeviceCatalogClientV2, DeviceCatalogHandlerV2,
@@ -13,4 +14,8 @@ pub use friend_packet::{
 pub use friend_request::{
     FriendControlBodyV2, FriendRequestClientError, FriendRequestClientV2, FriendRequestHandlerV2,
     FriendRequestServiceError, FriendRequestServiceV2,
+};
+pub use peer_governance::{
+    PeerGovernanceClientError, PeerGovernanceClientV2, PeerGovernanceHandlerV2,
+    PeerGovernanceServiceError, PeerGovernanceServiceV2,
 };

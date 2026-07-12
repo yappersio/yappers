@@ -32,7 +32,9 @@ pub use protocols::{
     DeviceCatalogServiceError, DeviceCatalogServiceV2, FriendControlBodyV2,
     FriendPacketClientError, FriendPacketClientV2, FriendPacketHandlerV2, FriendPacketServiceError,
     FriendPacketServiceV2, FriendRequestClientError, FriendRequestClientV2, FriendRequestHandlerV2,
-    FriendRequestServiceError, FriendRequestServiceV2,
+    FriendRequestServiceError, FriendRequestServiceV2, PeerGovernanceClientError,
+    PeerGovernanceClientV2, PeerGovernanceHandlerV2, PeerGovernanceServiceError,
+    PeerGovernanceServiceV2,
 };
 pub use resources::{HubBiStream, HubConnectError, HubConnection, HubDialer, HubStreamError};
 pub use resources::{ProtocolLimits, ProtocolResourceError, ProtocolRuntime};
