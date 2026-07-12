@@ -14,7 +14,9 @@ use hub_app::{
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::encode_canonical_body,
-    device_sync::{AutomergeMessageBytesV1, AutomergeSyncMessageV1, SyncBudgetV1, SyncOpenV1},
+    device_sync::{AutomergeMessageBytesV1, SyncBudgetV1},
+    device_sync_v2::{AutomergeSyncMessageV2, SyncOpenV2},
+    document_v2::SyncDocumentDescriptorV2,
     domain::{
         AccountOperationBodyV1, AccountOperationPayloadV1, OperationCausalParentsV1,
         PacketActivityV1,
@@ -29,7 +31,7 @@ use hub_core::{
     manifest::{DirectAddressesV1, RelayUrlsV1, TransportBindingUnsignedV1},
     wire::{
         AccountOperationKindV1, ActivityDirectionV1, DeviceOperationKindV1, DocumentKindV1,
-        Ed25519SignatureV1, PacketKindV1, WireVersionV1,
+        Ed25519SignatureV1, PacketKindV1, WireVersionV1, WireVersionV2,
     },
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
@@ -734,8 +736,8 @@ fn causal_overwrite_sync_rolls_back_document_and_peer_state() {
         .generate_sync_message(&mut remote_state)
         .unwrap()
         .encode();
-    let initial = AutomergeSyncMessageV1 {
-        version: WireVersionV1::new(),
+    let initial = AutomergeSyncMessageV2 {
+        version: WireVersionV2::new(),
         message: AutomergeMessageBytesV1::new(initial).unwrap(),
     };
     let mut session = open_session_a(&fixture, SyncBudgetV1::profile_maximum());
@@ -754,8 +756,8 @@ fn causal_overwrite_sync_rolls_back_document_and_peer_state() {
         .generate_sync_message(&mut remote_state)
         .unwrap()
         .encode();
-    let hostile = AutomergeSyncMessageV1 {
-        version: WireVersionV1::new(),
+    let hostile = AutomergeSyncMessageV2 {
+        version: WireVersionV2::new(),
         message: AutomergeMessageBytesV1::new(hostile).unwrap(),
     };
     session.receive_message(&hostile).unwrap();
@@ -777,8 +779,8 @@ fn causal_overwrite_sync_rolls_back_document_and_peer_state() {
         .generate_sync_message(&mut remote_state)
         .unwrap()
         .encode();
-    let overwrite = AutomergeSyncMessageV1 {
-        version: WireVersionV1::new(),
+    let overwrite = AutomergeSyncMessageV2 {
+        version: WireVersionV2::new(),
         message: AutomergeMessageBytesV1::new(overwrite).unwrap(),
     };
     let peer_key = PeerSyncKey::new(
@@ -852,8 +854,8 @@ fn message_and_duration_budgets_fail_without_durable_state() {
         .generate_sync_message(&mut State::new())
         .unwrap()
         .encode();
-    let incoming = AutomergeSyncMessageV1 {
-        version: WireVersionV1::new(),
+    let incoming = AutomergeSyncMessageV2 {
+        version: WireVersionV2::new(),
         message: AutomergeMessageBytesV1::new(encoded).unwrap(),
     };
     let mut tiny_message = SyncBudgetV1::profile_maximum();
@@ -924,8 +926,8 @@ fn rejected_change_consumes_change_budget() {
         .generate_sync_message(&mut remote_state)
         .unwrap()
         .encode();
-    let initial = AutomergeSyncMessageV1 {
-        version: WireVersionV1::new(),
+    let initial = AutomergeSyncMessageV2 {
+        version: WireVersionV2::new(),
         message: AutomergeMessageBytesV1::new(initial).unwrap(),
     };
     let mut budget = SyncBudgetV1::profile_maximum();
@@ -946,8 +948,8 @@ fn rejected_change_consumes_change_budget() {
         .generate_sync_message(&mut remote_state)
         .unwrap()
         .encode();
-    let rejected = AutomergeSyncMessageV1 {
-        version: WireVersionV1::new(),
+    let rejected = AutomergeSyncMessageV2 {
+        version: WireVersionV2::new(),
         message: AutomergeMessageBytesV1::new(rejected).unwrap(),
     };
     assert!(matches!(
@@ -979,8 +981,8 @@ fn concurrent_same_peer_session_rejects_stale_peer_revision() {
         .generate_sync_message(&mut State::new())
         .unwrap()
         .encode();
-    let incoming = AutomergeSyncMessageV1 {
-        version: WireVersionV1::new(),
+    let incoming = AutomergeSyncMessageV2 {
+        version: WireVersionV2::new(),
         message: AutomergeMessageBytesV1::new(initial).unwrap(),
     };
     first.receive_message(&incoming).unwrap();
@@ -1228,12 +1230,12 @@ fn sync_open(
     manifest_id: ManifestId,
     device_id: hub_core::ids::DeviceId,
     device_generation: u32,
-) -> SyncOpenV1 {
-    SyncOpenV1 {
-        version: WireVersionV1::new(),
+) -> SyncOpenV2 {
+    SyncOpenV2 {
+        version: WireVersionV2::new(),
         account_id: descriptor.account_id,
         document_id: descriptor.document_id,
-        document: descriptor.body.clone(),
+        document: SyncDocumentDescriptorV2::account_v1(descriptor.body.clone()),
         manifest_id,
         device_id,
         device_generation,

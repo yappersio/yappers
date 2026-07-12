@@ -10,20 +10,21 @@ use hub_app::{
 };
 use hub_core::{
     bounded::BoundedBytes,
-    control::DeviceSyncBodyV1,
-    device_sync::DeviceSyncRecordV1,
+    device_sync_v2::{DeviceSyncBodyV2, DeviceSyncRecordV2, SyncOpenV2},
+    document_v2::SyncDocumentDescriptorV2,
     governance::{
         DocumentIdBodyV1, GovernanceRefsV1, OperationIdBodyV1, ScopeIdBodyV1, SignedOpUnsignedV1,
         SignedOpV1, derive_operation_id, derive_scope_id,
     },
     ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId},
     manifest::{DirectAddressesV1, RelayUrlsV1, TransportBindingUnsignedV1},
+    message::MessageTypeV2,
     wire::{DeviceOperationKindV1, DocumentKindV1, WireVersionV1},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
 use hub_net::{
     EndpointConfig, EndpointMode, HubBiStream, HubConnection, HubDialer, HubProtocol,
-    HubRouterBuilder, IrohEndpoint, IrohSecretKey, ProtocolLimits, read_v1_frame, write_v1_frame,
+    HubRouterBuilder, IrohEndpoint, IrohSecretKey, ProtocolLimits, read_frame_v2, write_v2_frame,
 };
 use hub_store::{DocumentSnapshot, PeerSyncKey, PeerSyncStateSnapshot};
 use hub_viewbase::{ExternalContactEvidenceCatalog, validate_complete_governance};
@@ -185,7 +186,7 @@ async fn responder_rejects_wrong_manifest_and_second_open_without_commit() {
         .spawn()
         .expect("spawn B router");
 
-    let mut wrong_manifest = fixture
+    let mut wrong_manifest: SyncOpenV2 = fixture
         .app_a
         .build_document_sync_open(
             &fixture.descriptor,
@@ -193,12 +194,16 @@ async fn responder_rejects_wrong_manifest_and_second_open_without_commit() {
             DeviceSyncRuntimeConfig::production().budget,
         )
         .expect("build A sync open");
+    assert_eq!(
+        wrong_manifest.document,
+        SyncDocumentDescriptorV2::account_v1(fixture.descriptor.body.clone())
+    );
     wrong_manifest.manifest_id = ManifestId::from_bytes([112; 32]);
     let (wrong_connection, mut wrong_stream) =
         scripted_connection(&fixture.endpoint_a, router.endpoint().addr()).await;
     write_sync_record(
         &mut wrong_stream,
-        &DeviceSyncRecordV1::from_sync_open(&wrong_manifest).unwrap(),
+        &DeviceSyncRecordV2::from_sync_open(&wrong_manifest).unwrap(),
     )
     .await;
     assert!(
@@ -209,7 +214,7 @@ async fn responder_rejects_wrong_manifest_and_second_open_without_commit() {
     );
     wrong_connection.close(0u8.into(), b"hostile test complete");
 
-    let valid_open = fixture
+    let valid_open: SyncOpenV2 = fixture
         .app_a
         .build_document_sync_open(
             &fixture.descriptor,
@@ -219,7 +224,7 @@ async fn responder_rejects_wrong_manifest_and_second_open_without_commit() {
         .expect("build valid A sync open");
     let (second_connection, mut second_stream) =
         scripted_connection(&fixture.endpoint_a, router.endpoint().addr()).await;
-    let open_record = DeviceSyncRecordV1::from_sync_open(&valid_open).unwrap();
+    let open_record = DeviceSyncRecordV2::from_sync_open(&valid_open).unwrap();
     write_sync_record(&mut second_stream, &open_record).await;
     read_sync_record(&mut second_stream)
         .await
@@ -790,9 +795,9 @@ async fn scripted_connection(
     (connection, stream)
 }
 
-async fn write_sync_record(stream: &mut HubBiStream, record: &DeviceSyncRecordV1) {
-    let carrier = DeviceSyncBodyV1::from_record(record).expect("wrap scripted sync record");
-    write_v1_frame(
+async fn write_sync_record(stream: &mut HubBiStream, record: &DeviceSyncRecordV2) {
+    let carrier = DeviceSyncBodyV2::from_record(record).expect("wrap scripted sync record");
+    write_v2_frame(
         stream.send_mut(),
         &carrier,
         ProtocolLimits::for_protocol(HubProtocol::DeviceSyncV2).frame_write_timeout,
@@ -803,12 +808,14 @@ async fn write_sync_record(stream: &mut HubBiStream, record: &DeviceSyncRecordV1
 
 async fn read_sync_record(
     stream: &mut HubBiStream,
-) -> Result<DeviceSyncRecordV1, Box<dyn std::error::Error>> {
-    let carrier = read_v1_frame::<DeviceSyncBodyV1>(
+) -> Result<DeviceSyncRecordV2, Box<dyn std::error::Error>> {
+    let frame = read_frame_v2(
         stream.recv_mut(),
+        &[MessageTypeV2::DeviceSync],
         ProtocolLimits::for_protocol(HubProtocol::DeviceSyncV2).frame_read_timeout,
     )
     .await?;
+    let carrier: DeviceSyncBodyV2 = frame.decode()?;
     Ok(carrier.decode_record()?)
 }
 

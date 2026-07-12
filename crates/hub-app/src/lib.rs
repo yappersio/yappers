@@ -94,7 +94,7 @@ impl HubApp {
     pub fn open_document_sync_session(
         &self,
         context: sync::AuthorizedPeerContext,
-        open: &hub_core::device_sync::SyncOpenV1,
+        open: &hub_core::device_sync_v2::SyncOpenV2,
         descriptor: sync::AccountDocumentDescriptor,
         actor: sync::DocumentActor,
         limits: sync::DocumentLimits,
@@ -294,7 +294,7 @@ impl HubApp {
     pub fn validate_sync_open(
         &self,
         context: &sync::AuthorizedPeerContext,
-        open: &hub_core::device_sync::SyncOpenV1,
+        open: &hub_core::device_sync_v2::SyncOpenV2,
         descriptor: &sync::AccountDocumentDescriptor,
         local_budget: hub_core::device_sync::SyncBudgetV1,
     ) -> Result<sync::NegotiatedSyncBudget, SyncAuthorityStateError> {

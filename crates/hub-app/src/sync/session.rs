@@ -8,9 +8,10 @@ use automerge::{
     sync::{Capability, Message, MessageVersion, State},
 };
 use hub_core::{
-    device_sync::{AutomergeMessageBytesV1, AutomergeSyncMessageV1, SyncBudgetV1, SyncOpenV1},
+    device_sync::{AutomergeMessageBytesV1, SyncBudgetV1},
+    device_sync_v2::{AutomergeSyncMessageV2, SyncOpenV2},
     limits::DOCUMENT_SYNC_HEADS,
-    wire::WireVersionV1,
+    wire::WireVersionV2,
 };
 use hub_store::{
     MAX_PEER_SYNC_STATE_BYTES, PeerSyncKey, PeerSyncStateSnapshot, PeerSyncStateUpdate,
@@ -44,7 +45,7 @@ impl<'app> DocumentSyncSession<'app> {
     pub(crate) fn open(
         app: &'app HubApp,
         context: AuthorizedPeerContext,
-        open: &SyncOpenV1,
+        open: &SyncOpenV2,
         descriptor: AccountDocumentDescriptor,
         actor: DocumentActor,
         limits: DocumentLimits,
@@ -103,7 +104,7 @@ impl<'app> DocumentSyncSession<'app> {
 
     pub fn next_message(
         &mut self,
-    ) -> Result<Option<AutomergeSyncMessageV1>, DocumentSyncSessionError> {
+    ) -> Result<Option<AutomergeSyncMessageV2>, DocumentSyncSessionError> {
         self.ensure_active()?;
         self.ensure_time_budget()?;
         let owner = Arc::clone(&self.owner);
@@ -141,22 +142,19 @@ impl<'app> DocumentSyncSession<'app> {
         self.peer_state = candidate_state;
         self.transferred_bytes = next_bytes;
         self.processed_changes = next_changes;
-        Ok(Some(AutomergeSyncMessageV1 {
-            version: WireVersionV1::new(),
+        Ok(Some(AutomergeSyncMessageV2 {
+            version: WireVersionV2::new(),
             message,
         }))
     }
 
     pub fn receive_message(
         &mut self,
-        incoming: &AutomergeSyncMessageV1,
+        incoming: &AutomergeSyncMessageV2,
     ) -> Result<DocumentSyncReceive, DocumentSyncSessionError> {
         self.ensure_active()?;
         self.ensure_time_budget()?;
         self.app.revalidate_sync_peer(&self.context)?;
-        if incoming.version != WireVersionV1::new() {
-            return Err(DocumentSyncSessionError::InvalidAutomergeMessage);
-        }
         let encoded = incoming.message.as_slice();
         self.charge_incoming_bytes(encoded.len())?;
         let message = decode_message_exact(encoded, self.budget.max_session_changes as usize)?;

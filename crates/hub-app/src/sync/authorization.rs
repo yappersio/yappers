@@ -2,10 +2,12 @@ use std::collections::BTreeMap;
 
 use hub_core::{
     bounded::BoundedVec,
-    device_sync::{SyncBudgetV1, SyncOpenShapeError, SyncOpenV1},
+    device_sync::SyncBudgetV1,
+    device_sync_v2::{SyncOpenV2, SyncOpenV2ShapeError},
+    document_v2::SyncDocumentDescriptorV2,
     ids::{AccountId, DeviceId, GovernanceOpId, IrohEndpointId, ManifestId},
     manifest::{DeviceManifestV1, TransportBindingV1},
-    wire::WireVersionV1,
+    wire::WireVersionV2,
 };
 
 use super::AccountDocumentDescriptor;
@@ -124,7 +126,7 @@ impl AccountAuthorityOwner {
         descriptor: &AccountDocumentDescriptor,
         advertised_heads: Vec<[u8; 32]>,
         budget: SyncBudgetV1,
-    ) -> Result<SyncOpenV1, AuthorizedPeerError> {
+    ) -> Result<SyncOpenV2, AuthorizedPeerError> {
         find_active_peer(
             &self.current_manifest,
             local_device_id,
@@ -138,11 +140,11 @@ impl AccountAuthorityOwner {
             .map_err(AuthorizedPeerError::InvalidLocalBudget)?;
         let advertised_heads = BoundedVec::new(advertised_heads)
             .map_err(|_| AuthorizedPeerError::InvalidAdvertisedHeads)?;
-        let open = SyncOpenV1 {
-            version: WireVersionV1::new(),
+        let open = SyncOpenV2 {
+            version: WireVersionV2::new(),
             account_id: self.account_id,
             document_id: descriptor.document_id,
-            document: descriptor.body.clone(),
+            document: SyncDocumentDescriptorV2::account_v1(descriptor.body.clone()),
             manifest_id: self.current_manifest.manifest_id,
             device_id: local_device_id,
             device_generation: local_device_generation,
@@ -157,7 +159,7 @@ impl AccountAuthorityOwner {
     pub(crate) fn validate_open(
         &self,
         context: &AuthorizedPeerContext,
-        open: &SyncOpenV1,
+        open: &SyncOpenV2,
         descriptor: &AccountDocumentDescriptor,
         local_budget: SyncBudgetV1,
     ) -> Result<NegotiatedSyncBudget, AuthorizedPeerError> {
@@ -179,7 +181,7 @@ impl AccountAuthorityOwner {
         }
         if descriptor.account_id != context.account_id
             || open.document_id != descriptor.document_id
-            || open.document != descriptor.body
+            || open.document != SyncDocumentDescriptorV2::account_v1(descriptor.body.clone())
         {
             return Err(AuthorizedPeerError::DocumentMismatch);
         }
@@ -401,10 +403,10 @@ pub enum AuthorizedPeerError {
     #[error("sync-open document does not match the authorized local document")]
     DocumentMismatch,
     #[error("sync-open shape is invalid: {0}")]
-    InvalidOpen(SyncOpenShapeError),
+    InvalidOpen(SyncOpenV2ShapeError),
     #[error("local sync budget is invalid: {0}")]
-    InvalidLocalBudget(SyncOpenShapeError),
-    #[error("local persisted document heads exceed the V1 sync-open limit")]
+    InvalidLocalBudget(hub_core::device_sync::SyncOpenShapeError),
+    #[error("local persisted document heads exceed the V2 sync-open limit")]
     InvalidAdvertisedHeads,
 }
 
@@ -503,13 +505,13 @@ mod tests {
         }
     }
 
-    fn open(manifest_id: ManifestId) -> SyncOpenV1 {
+    fn open(manifest_id: ManifestId) -> SyncOpenV2 {
         let descriptor = descriptor();
-        SyncOpenV1 {
-            version: WireVersionV1::new(),
+        SyncOpenV2 {
+            version: WireVersionV2::new(),
             account_id: descriptor.account_id,
             document_id: descriptor.document_id,
-            document: descriptor.body,
+            document: SyncDocumentDescriptorV2::account_v1(descriptor.body),
             manifest_id,
             device_id: DeviceId::from_bytes([3; 32]),
             device_generation: 4,
