@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use automerge::{
     ActorId, AutoCommit, Change, ROOT, ReadDoc, ScalarValue,
     legacy::{Key, ObjectId, OpType},
+    sync::{Message, State, SyncDoc},
     transaction::Transactable,
 };
 use hub_core::{
@@ -233,6 +234,46 @@ impl RelationshipDocument {
         Ok(records.into_values().map(|(_, _, record)| record).collect())
     }
 
+    pub fn generate_sync_message(&mut self, state: &mut State) -> Option<Message> {
+        self.document.sync().generate_sync_message(state)
+    }
+
+    pub fn receive_sync_message(
+        &mut self,
+        state: &mut State,
+        message: Message,
+    ) -> Result<RelationshipSyncReceive, RelationshipSyncReceiveError> {
+        let mut candidate = self.document.fork();
+        let before = candidate.get_changes_meta(&[]).len();
+        let received = candidate.sync().receive_sync_message(state, message);
+        let after = candidate.get_changes_meta(&[]).len();
+        let processed_changes = after.saturating_sub(before);
+        if let Err(error) = received {
+            return Err(RelationshipSyncReceiveError {
+                processed_changes,
+                error: Box::new(RelationshipDocumentError::Automerge(error)),
+            });
+        }
+        let bytes = candidate.save_nocompress();
+        ensure_document_bytes(bytes.len(), self.limits).map_err(|error| {
+            RelationshipSyncReceiveError {
+                processed_changes,
+                error: Box::new(error),
+            }
+        })?;
+        let metrics = validate_history(&mut candidate, &self.descriptor, self.limits, bytes.len())
+            .map_err(|error| RelationshipSyncReceiveError {
+                processed_changes,
+                error: Box::new(error),
+            })?;
+        self.document = candidate;
+        self.metrics = metrics;
+        Ok(RelationshipSyncReceive {
+            processed_changes,
+            metrics,
+        })
+    }
+
     fn fork(&mut self) -> Self {
         Self {
             descriptor: self.descriptor.clone(),
@@ -241,6 +282,21 @@ impl RelationshipDocument {
             metrics: self.metrics,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RelationshipSyncReceive {
+    pub processed_changes: usize,
+    pub metrics: RelationshipDocumentMetrics,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "relationship sync message was rejected after {processed_changes} processed changes: {error}"
+)]
+pub struct RelationshipSyncReceiveError {
+    pub processed_changes: usize,
+    pub error: Box<RelationshipDocumentError>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -911,6 +967,58 @@ mod tests {
         assert_eq!(decoded.timestamp(), 0);
         assert!(decoded.message().is_none());
         assert!(decoded.deps().is_empty());
+    }
+
+    #[test]
+    fn automerge_sync_converges_valid_relationship_records() {
+        let mut sender = RelationshipDocument::new(descriptor()).unwrap();
+        let mut receiver = RelationshipDocument::new(descriptor()).unwrap();
+        sender.apply_record(&record(1)).unwrap();
+        let mut sender_state = State::new();
+        let mut receiver_state = State::new();
+        for _ in 0..8 {
+            if let Some(message) = sender.generate_sync_message(&mut sender_state) {
+                receiver
+                    .receive_sync_message(&mut receiver_state, message)
+                    .unwrap();
+            }
+            if let Some(message) = receiver.generate_sync_message(&mut receiver_state) {
+                sender
+                    .receive_sync_message(&mut sender_state, message)
+                    .unwrap();
+            }
+        }
+        assert_eq!(receiver.records().unwrap(), sender.records().unwrap());
+    }
+
+    #[test]
+    fn automerge_sync_rejects_malformed_change_without_mutating_document() {
+        let mut target = RelationshipDocument::new(descriptor()).unwrap();
+        let before = target.save().unwrap();
+        let mut malicious = AutoCommit::new();
+        malicious.put(ROOT, "not-a-hub-record", 1_u64).unwrap();
+        malicious.commit();
+        let mut sender_state = State::new();
+        let mut receiver_state = State::new();
+        let mut rejected = false;
+        for _ in 0..4 {
+            if let Some(message) = malicious.sync().generate_sync_message(&mut sender_state)
+                && target
+                    .receive_sync_message(&mut receiver_state, message)
+                    .is_err()
+            {
+                rejected = true;
+                break;
+            }
+            if let Some(message) = target.generate_sync_message(&mut receiver_state) {
+                malicious
+                    .sync()
+                    .receive_sync_message(&mut sender_state, message)
+                    .unwrap();
+            }
+        }
+        assert!(rejected);
+        assert_eq!(target.save().unwrap(), before);
     }
 
     #[test]
