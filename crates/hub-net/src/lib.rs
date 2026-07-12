@@ -28,9 +28,10 @@ pub use frame_io::{
     write_v1_frame, write_v2_frame,
 };
 pub use protocols::{
-    FriendControlBodyV2, FriendPacketHandlerV2, FriendPacketServiceError, FriendPacketServiceV2,
-    FriendRequestClientError, FriendRequestClientV2, FriendRequestHandlerV2,
-    FriendRequestServiceError, FriendRequestServiceV2,
+    FriendControlBodyV2, FriendPacketClientError, FriendPacketClientV2, FriendPacketHandlerV2,
+    FriendPacketServiceError, FriendPacketServiceV2, FriendRequestClientError,
+    FriendRequestClientV2, FriendRequestHandlerV2, FriendRequestServiceError,
+    FriendRequestServiceV2,
 };
 pub use resources::{HubBiStream, HubConnectError, HubConnection, HubDialer, HubStreamError};
 pub use resources::{ProtocolLimits, ProtocolResourceError, ProtocolRuntime};

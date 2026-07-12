@@ -7,11 +7,82 @@ use hub_core::{
 use iroh::protocol::AcceptError;
 
 use crate::{
-    AuthenticatedTransportPeer, HubConnection, HubProtocolHandler, ProtocolLimits, read_frame_v2,
-    write_v2_frame,
+    AuthenticatedTransportPeer, FrameIoError, HubConnectError, HubConnection, HubDialer,
+    HubProtocol, HubProtocolHandler, HubStreamError, IrohEndpoint, IrohEndpointAddr,
+    ProtocolLimits, read_frame_v2, write_v2_frame,
 };
 
 const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Debug)]
+pub struct FriendPacketClientV2 {
+    dialer: HubDialer,
+}
+
+impl FriendPacketClientV2 {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            dialer: HubDialer::new(HubProtocol::FriendPacketV2),
+        }
+    }
+
+    pub async fn send(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+        body: &FriendPacketBodyV2,
+    ) -> Result<ReceiptBodyV2, FriendPacketClientError> {
+        let connection = self.dialer.connect(endpoint, destination).await?;
+        let result = match tokio::time::timeout(
+            self.dialer.limits().connection_timeout,
+            exchange_friend_packet(&connection, body, self.dialer.limits()),
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => Err(FriendPacketClientError::Timeout),
+        };
+        connection.close(0u8.into(), b"friend packet complete");
+        result
+    }
+}
+
+impl Default for FriendPacketClientV2 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+async fn exchange_friend_packet(
+    connection: &HubConnection,
+    body: &FriendPacketBodyV2,
+    limits: ProtocolLimits,
+) -> Result<ReceiptBodyV2, FriendPacketClientError> {
+    let mut stream = connection.open_bi().await?;
+    write_v2_frame(stream.send_mut(), body, limits.frame_write_timeout).await?;
+    let receipt = read_frame_v2(
+        stream.recv_mut(),
+        &[MessageTypeV2::Receipt],
+        limits.frame_read_timeout,
+    )
+    .await?
+    .decode()?;
+    stream.finish_session(FINISH_TIMEOUT).await?;
+    Ok(receipt)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum FriendPacketClientError {
+    #[error(transparent)]
+    Connect(#[from] HubConnectError),
+    #[error(transparent)]
+    Stream(#[from] HubStreamError),
+    #[error(transparent)]
+    Frame(#[from] FrameIoError),
+    #[error("friend packet exchange deadline elapsed")]
+    Timeout,
+}
 
 pub trait FriendPacketServiceV2: Send + Sync + std::fmt::Debug + 'static {
     fn handle(
