@@ -49,7 +49,7 @@ impl Store {
             })?;
         migration::initialize(&database)?;
         crate::relationship::audit(&database)?;
-        crate::account_view_v2::audit(&database)?;
+        crate::account_view::audit(&database)?;
         crate::peer_governance::audit(&database)?;
         crate::peer_governance_refresh::audit(&database)?;
         crate::documents::audit_documents(&database)?;
@@ -138,8 +138,8 @@ impl Store {
     }
 
     #[must_use]
-    pub fn account_views_v2(&self) -> crate::AccountViewV2Repository<'_> {
-        crate::AccountViewV2Repository::new(self)
+    pub fn account_views(&self) -> crate::AccountViewRepository<'_> {
+        crate::AccountViewRepository::new(self)
     }
 
     #[must_use]

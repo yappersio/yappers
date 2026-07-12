@@ -12,7 +12,7 @@ use hub_core::{
         derive_operation_id, derive_scope_id,
     },
     ids::{AccountId, DeviceId, ManifestId},
-    wire::{DeviceOperationKindV1, DocumentKindV1, Ed25519SignatureV1, WireVersionV1},
+    wire::{DeviceOperationKindV1, DocumentKindV1, Ed25519SignatureV1, WireVersion},
 };
 use hub_store::{DocumentDescriptor, DocumentStoreError, PeerSyncKey, PeerSyncStateUpdate};
 
@@ -21,7 +21,7 @@ fn descriptor() -> AccountDocumentDescriptor {
     AccountDocumentDescriptor::new(
         account_id,
         DocumentIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             scope_id: derive_scope_id(&ScopeIdBodyV1::account(account_id)).unwrap(),
             document_kind: DocumentKindV1::ACCOUNT_CORE,
             partition: 0,
@@ -37,7 +37,7 @@ fn actor(byte: u8) -> DocumentActor {
 
 fn operation(descriptor: &AccountDocumentDescriptor, byte: u8) -> SignedOpV1 {
     let id_body = OperationIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id: descriptor.account_id,
         scope_id: descriptor.body.scope_id,
         document_id: descriptor.document_id,
@@ -52,9 +52,9 @@ fn operation(descriptor: &AccountDocumentDescriptor, byte: u8) -> SignedOpV1 {
         payload: BoundedBytes::new(vec![byte]).unwrap(),
     };
     SignedOpV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         unsigned: SignedOpUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             operation_id: derive_operation_id(&id_body).unwrap(),
             id_body,
         },

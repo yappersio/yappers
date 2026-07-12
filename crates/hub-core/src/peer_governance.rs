@@ -3,13 +3,13 @@ use serde::{Deserialize, Serialize};
 use crate::{
     bounded::{BoundedVec, LimitError},
     codec::{
-        CanonicalBodyV1, CanonicalShapeError, CanonicalWireError, encode_canonical_body, private,
+        CanonicalBody, CanonicalShapeError, CanonicalWireError, encode_canonical_body, private,
     },
     governance::RootGovernanceEnvelopeV1,
     ids::{
         AccountId, GovernanceOpId, PeerGovernanceEnvelopeDigestV1, PeerGovernanceEvidenceSetHashV1,
     },
-    wire::WireVersionV1,
+    wire::WireVersion,
 };
 
 pub const MAX_PEER_GOVERNANCE_RECORDS: usize = 100_000;
@@ -24,7 +24,7 @@ pub struct PeerGovernanceEvidenceEntryV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeerGovernanceEvidenceSetHashBodyV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub local_account: AccountId,
     pub peer_account: AccountId,
     pub entries: PeerGovernanceEvidenceEntriesV1,
@@ -32,7 +32,7 @@ pub struct PeerGovernanceEvidenceSetHashBodyV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeerGovernanceFrontierV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub local_account: AccountId,
     pub peer_account: AccountId,
     pub revision: u64,
@@ -49,7 +49,7 @@ impl PeerGovernanceEvidenceSetHashBodyV1 {
         entries: Vec<PeerGovernanceEvidenceEntryV1>,
     ) -> Result<Self, PeerGovernanceError> {
         let body = Self {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             local_account,
             peer_account,
             entries: PeerGovernanceEvidenceEntriesV1::new(entries)?,
@@ -117,7 +117,7 @@ pub enum PeerGovernanceError {
 macro_rules! canonical_body {
     ($type:ty, $name:literal, $max:expr, $validator:expr) => {
         impl private::Sealed for $type {}
-        impl CanonicalBodyV1 for $type {
+        impl CanonicalBody for $type {
             const BODY_NAME: &'static str = $name;
             const MAX_BODY_BYTES: usize = $max;
 
@@ -158,7 +158,7 @@ mod tests {
         .unwrap();
         let hash = derive_peer_governance_evidence_set_hash(&body).unwrap();
         let frontier = PeerGovernanceFrontierV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             local_account: body.local_account,
             peer_account: body.peer_account,
             revision: 1,

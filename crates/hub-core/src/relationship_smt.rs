@@ -12,7 +12,7 @@ use sparse_merkle_tree::{
 
 use crate::{
     bounded::BoundedVec,
-    codec::{CanonicalBodyV1, CanonicalShapeError, private},
+    codec::{CanonicalBody, CanonicalShapeError, private},
     domains::IdentifierDomain,
     ids::{AccountId, DeviceId, GovernanceOpId, RelationshipEventId},
     limits::{
@@ -21,7 +21,7 @@ use crate::{
         SPARSE_MERKLE_SIBLINGS,
     },
     relationship::{RelationshipLaneEventsV1, RelationshipLaneProofV1, SignedRelationshipEventV1},
-    wire::{SparseMerkleRootV1, SparseMerkleSiblingKindV1, WireVersionV1},
+    wire::{SparseMerkleRootV1, SparseMerkleSiblingKindV1, WireVersion},
 };
 
 macro_rules! fixed_hash {
@@ -80,7 +80,7 @@ pub type RelationshipLaneFreezeOpeningsV1 =
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SparseMerkleSiblingV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub sibling_kind: SparseMerkleSiblingKindV1,
     pub node: SparseMerkleHashV1,
     pub zero_bits: SparseMerkleHashV1,
@@ -89,7 +89,7 @@ pub struct SparseMerkleSiblingV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelationshipLaneMapKeyBodyV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub account_id: AccountId,
     pub device_id: DeviceId,
     pub device_generation: u32,
@@ -98,7 +98,7 @@ pub struct RelationshipLaneMapKeyBodyV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelationshipLaneHeadV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub account_id: AccountId,
     pub device_id: DeviceId,
     pub device_generation: u32,
@@ -109,14 +109,14 @@ pub struct RelationshipLaneHeadV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SparseMerkleOpeningProofV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub leaf_bitmap: SparseMerkleBitmapV1,
     pub siblings: SparseMerkleSiblingsV1,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelationshipLaneFreezeOpeningV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub revoke_governance_op_id: GovernanceOpId,
     pub map_key: RelationshipLaneMapKeyV1,
     pub lane_head: RelationshipLaneHeadV1,
@@ -125,7 +125,7 @@ pub struct RelationshipLaneFreezeOpeningV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FrozenRelationshipLaneProofV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub target_event_id: RelationshipEventId,
     pub events: RelationshipLaneEventsV1,
     pub freeze_openings: RelationshipLaneFreezeOpeningsV1,
@@ -170,7 +170,7 @@ impl RelationshipLaneHeadV1 {
     #[must_use]
     pub fn key_body(&self) -> RelationshipLaneMapKeyBodyV1 {
         RelationshipLaneMapKeyBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id: self.account_id,
             device_id: self.device_id,
             device_generation: self.device_generation,
@@ -237,7 +237,7 @@ impl FrozenRelationshipLaneProofV1 {
     /// freeze-set checks remain mandatory reducer authority gates.
     pub fn validate_shape(&self) -> Result<(), RelationshipSmtError> {
         RelationshipLaneProofV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             target_event_id: self.target_event_id,
             events: self.events.clone(),
         }
@@ -291,7 +291,7 @@ impl SparseMerkleSiblingV1 {
     fn from_merge_value(value: MergeValue) -> Result<Self, RelationshipSmtError> {
         let sibling = match value {
             MergeValue::Value(node) => Self {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 sibling_kind: SparseMerkleSiblingKindV1::VALUE,
                 node: SparseMerkleHashV1::from_bytes(node.into()),
                 zero_bits: SparseMerkleHashV1::from_bytes([0; 32]),
@@ -302,7 +302,7 @@ impl SparseMerkleSiblingV1 {
                 zero_bits,
                 zero_count,
             } => Self {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 sibling_kind: SparseMerkleSiblingKindV1::MERGE_WITH_ZERO,
                 node: SparseMerkleHashV1::from_bytes(base_node.into()),
                 zero_bits: SparseMerkleHashV1::from_bytes(zero_bits.into()),
@@ -443,7 +443,7 @@ impl RelationshipLaneMapV1 {
             .map(SparseMerkleSiblingV1::from_merge_value)
             .collect::<Result<Vec<_>, _>>()?;
         let proof = SparseMerkleOpeningProofV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             leaf_bitmap: SparseMerkleBitmapV1::from_bytes(bitmap.into()),
             siblings: SparseMerkleSiblingsV1::new(siblings)
                 .map_err(|_| RelationshipSmtError::MalformedProof)?,
@@ -615,7 +615,7 @@ pub enum RelationshipSmtError {
 macro_rules! canonical_body {
     ($type:ty, $name:literal, $max:expr, $validator:expr) => {
         impl private::Sealed for $type {}
-        impl CanonicalBodyV1 for $type {
+        impl CanonicalBody for $type {
             const BODY_NAME: &'static str = $name;
             const MAX_BODY_BYTES: usize = $max;
 

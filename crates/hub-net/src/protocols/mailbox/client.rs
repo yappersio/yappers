@@ -19,7 +19,8 @@ use super::{
 };
 use crate::{
     FrameIoError, HubConnectError, HubConnection, HubConnectionEvents, HubDialer, HubProtocol,
-    HubStreamError, IrohEndpoint, IrohEndpointAddr, ProtocolLimits, read_v1_frame, write_v1_frame,
+    HubStreamError, IrohEndpoint, IrohEndpointAddr, ProtocolLimits, read_wire_body,
+    write_wire_body,
 };
 
 #[derive(Clone, Debug)]
@@ -308,14 +309,14 @@ async fn write_request(
     write_record(stream, &record, limits).await?;
     match request {
         MailboxProtocolRequest::ResolverUpdate { card, .. } => {
-            write_v1_frame(stream.send_mut(), card.as_ref(), limits.frame_write_timeout).await?;
+            write_wire_body(stream.send_mut(), card.as_ref(), limits.frame_write_timeout).await?;
         }
         MailboxProtocolRequest::Submit { item, .. } => match item.as_ref() {
             MailboxItemFrame::Packet(packet) => {
-                write_v1_frame(stream.send_mut(), packet, limits.frame_write_timeout).await?;
+                write_wire_body(stream.send_mut(), packet, limits.frame_write_timeout).await?;
             }
             MailboxItemFrame::Receipt(receipt) => {
-                write_v1_frame(stream.send_mut(), receipt, limits.frame_write_timeout).await?;
+                write_wire_body(stream.send_mut(), receipt, limits.frame_write_timeout).await?;
             }
         },
         _ => {}
@@ -342,7 +343,7 @@ async fn read_response(
             };
             let card = if response.outcome == hub_core::wire::MailboxOutcome::FOUND {
                 Some(Box::new(
-                    read_v1_frame(stream.recv_mut(), limits.frame_read_timeout)
+                    read_wire_body(stream.recv_mut(), limits.frame_read_timeout)
                         .await
                         .map_err(map_response_frame_error)?,
                 ))
@@ -400,12 +401,12 @@ async fn read_fetch_response(
                 }
                 let item = match header.item_kind {
                     MailboxItemKind::PACKET => MailboxItemFrame::Packet(
-                        read_v1_frame(stream.recv_mut(), limits.frame_read_timeout)
+                        read_wire_body(stream.recv_mut(), limits.frame_read_timeout)
                             .await
                             .map_err(map_response_frame_error)?,
                     ),
                     MailboxItemKind::RECEIPT => MailboxItemFrame::Receipt(
-                        read_v1_frame(stream.recv_mut(), limits.frame_read_timeout)
+                        read_wire_body(stream.recv_mut(), limits.frame_read_timeout)
                             .await
                             .map_err(map_response_frame_error)?,
                     ),
@@ -433,7 +434,7 @@ async fn write_record(
     limits: ProtocolLimits,
 ) -> Result<(), MailboxClientError> {
     let carrier = MailboxCommand::from_record(record)?;
-    write_v1_frame(stream.send_mut(), &carrier, limits.frame_write_timeout).await?;
+    write_wire_body(stream.send_mut(), &carrier, limits.frame_write_timeout).await?;
     Ok(())
 }
 
@@ -441,7 +442,7 @@ async fn read_record(
     stream: &mut crate::HubBiStream,
     limits: ProtocolLimits,
 ) -> Result<MailboxRecord, MailboxClientError> {
-    let carrier: MailboxCommand = read_v1_frame(stream.recv_mut(), limits.frame_read_timeout)
+    let carrier: MailboxCommand = read_wire_body(stream.recv_mut(), limits.frame_read_timeout)
         .await
         .map_err(map_response_frame_error)?;
     carrier
@@ -452,11 +453,8 @@ async fn read_record(
 fn map_response_frame_error(error: FrameIoError) -> MailboxClientError {
     match error {
         FrameIoError::UnexpectedMessageType { .. }
-        | FrameIoError::UnexpectedMessageTypeV2 { .. }
         | FrameIoError::Frame(_)
-        | FrameIoError::FrameV2(_)
-        | FrameIoError::Canonical(_)
-        | FrameIoError::CanonicalV2(_) => MailboxClientError::InvalidResponse,
+        | FrameIoError::Canonical(_) => MailboxClientError::InvalidResponse,
         error => MailboxClientError::Frame(error),
     }
 }

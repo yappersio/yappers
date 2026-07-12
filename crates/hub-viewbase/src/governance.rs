@@ -12,7 +12,7 @@ use hub_core::{
         ActiveDeviceEntryV1, ActiveDevicesV1, DeviceManifestV1, ManifestIdBodyV1,
         derive_manifest_id,
     },
-    wire::{GovernanceActionKindV1, SparseMerkleRootV1, WireVersionV1},
+    wire::{GovernanceActionKindV1, SparseMerkleRootV1, WireVersion},
 };
 use hub_crypto::verify_governance_operation_crypto;
 
@@ -815,7 +815,7 @@ fn derive_manifest(
     }
 
     let id_body = ManifestIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id,
         generation,
         governance_heads: hub_core::governance::GovernanceRefsV1::new(governance_heads.to_vec())
@@ -826,7 +826,7 @@ fn derive_manifest(
     };
     let manifest_id = derive_manifest_id(&id_body).map_err(|_| ManifestError::Encoding)?;
     Ok(DeviceManifestV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         manifest_id,
         id_body,
     })

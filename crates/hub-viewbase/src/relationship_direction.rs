@@ -10,8 +10,8 @@ use hub_core::{
         RelationshipSelectorOverflowWitnessBodyV1,
     },
     relationship_store::RelationshipSelectorQuarantineV1,
-    view::{RelationshipEventProvenanceV2, TrustedRelationshipLaneHeadV1},
-    wire::{WireVersionV1, WireVersionV2},
+    view::{RelationshipEventProvenance, TrustedRelationshipLaneHeadV1},
+    wire::WireVersion,
 };
 
 use crate::relationship_lane::{
@@ -105,29 +105,29 @@ impl RelationshipDirectionQuarantine {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AcceptedRelationshipEventV2 {
+pub struct AcceptedRelationshipEvent {
     event: SignedRelationshipEventV1,
-    provenance: RelationshipEventProvenanceV2,
+    provenance: RelationshipEventProvenance,
 }
 
 #[cfg(test)]
-impl AcceptedRelationshipEventV2 {
+impl AcceptedRelationshipEvent {
     pub(crate) fn from_test(
         event: SignedRelationshipEventV1,
-        provenance: RelationshipEventProvenanceV2,
+        provenance: RelationshipEventProvenance,
     ) -> Self {
         Self { event, provenance }
     }
 }
 
-impl AcceptedRelationshipEventV2 {
+impl AcceptedRelationshipEvent {
     #[must_use]
     pub fn event(&self) -> &SignedRelationshipEventV1 {
         &self.event
     }
 
     #[must_use]
-    pub fn provenance(&self) -> &RelationshipEventProvenanceV2 {
+    pub fn provenance(&self) -> &RelationshipEventProvenance {
         &self.provenance
     }
 }
@@ -136,7 +136,7 @@ impl AcceptedRelationshipEventV2 {
 pub struct RelationshipDirectionReduction {
     event_account: AccountId,
     peer_account: AccountId,
-    accepted: Vec<AcceptedRelationshipEventV2>,
+    accepted: Vec<AcceptedRelationshipEvent>,
     heads: Vec<TrustedRelationshipLaneHeadV1>,
     selector_overflow_witness: Option<RelationshipSelectorOverflowWitnessBodyV1>,
     denied: bool,
@@ -147,7 +147,7 @@ impl RelationshipDirectionReduction {
     pub(crate) fn from_test(
         event_account: AccountId,
         peer_account: AccountId,
-        accepted: Vec<AcceptedRelationshipEventV2>,
+        accepted: Vec<AcceptedRelationshipEvent>,
     ) -> Self {
         Self {
             event_account,
@@ -172,7 +172,7 @@ impl RelationshipDirectionReduction {
     }
 
     #[must_use]
-    pub fn accepted(&self) -> &[AcceptedRelationshipEventV2] {
+    pub fn accepted(&self) -> &[AcceptedRelationshipEvent] {
         &self.accepted
     }
 
@@ -286,8 +286,8 @@ pub fn reduce_relationship_direction(
             .collect();
         for event in lane.accepted() {
             let body = &event.unsigned.id_body;
-            let provenance = RelationshipEventProvenanceV2 {
-                version: WireVersionV2::new(),
+            let provenance = RelationshipEventProvenance {
+                version: WireVersion::new(),
                 event_id: event.unsigned.event_id,
                 event_account: input.event_account,
                 author_manifest_id: body.author_manifest_id,
@@ -299,7 +299,7 @@ pub fn reduce_relationship_direction(
             provenance
                 .validate_shape()
                 .map_err(|_| RelationshipDirectionReduceError::InvalidProvenance)?;
-            accepted.push(AcceptedRelationshipEventV2 {
+            accepted.push(AcceptedRelationshipEvent {
                 event: event.clone(),
                 provenance,
             });
@@ -312,7 +312,7 @@ pub fn reduce_relationship_direction(
                 .find(|event| event.unsigned.event_id == head_id)
                 .ok_or(RelationshipDirectionReduceError::InvalidProvenance)?;
             let head = TrustedRelationshipLaneHeadV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 event_account: input.event_account,
                 peer_account: input.peer_account,
                 device_id: selector.device_id,
@@ -532,12 +532,12 @@ mod tests {
         marker: u8,
     ) -> SignedRelationshipEventV1 {
         let selected = RelationshipContactRequestedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([marker; 16]),
             peer_account: peer,
         };
         let id_body = RelationshipEventIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id: account,
             peer_account: peer,
             author_device_id: device_id,
@@ -552,9 +552,9 @@ mod tests {
         };
         let event_id = derive_relationship_event_id(&id_body).unwrap();
         SignedRelationshipEventV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             unsigned: RelationshipEventUnsignedV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 event_id,
                 id_body,
             },

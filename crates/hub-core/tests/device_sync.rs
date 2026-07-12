@@ -1,25 +1,25 @@
 use hub_core::{
-    codec::{decode_canonical_body_v2, encode_canonical_body_v2},
+    codec::{decode_canonical_body, encode_canonical_body},
     device_sync::{AutomergeMessageBytes, SyncBudget, SyncErrorDetail, SyncHeads},
     device_sync::{
         AutomergeSyncMessage, DeviceSyncBody, DeviceSyncRecord, SyncOpen, SyncSessionClose,
         SyncSessionError,
     },
-    document_v2::{RelationshipDocumentIdBodyV1, SyncDocumentDescriptorV2},
+    document::{RelationshipDocumentIdBodyV1, SyncDocumentDescriptor},
     ids::{AccountId, DeviceId, ManifestId},
-    wire::{DeviceSyncErrorCode, DeviceSyncRecordKind, WireVersionV1},
+    wire::{DeviceSyncErrorCode, DeviceSyncRecordKind, WireVersion},
 };
 
 fn relationship_open() -> SyncOpen {
     let account = AccountId::from_bytes([1; 32]);
-    let descriptor = SyncDocumentDescriptorV2::relationship_v1(RelationshipDocumentIdBodyV1 {
-        version: WireVersionV1::new(),
+    let descriptor = SyncDocumentDescriptor::relationship_v1(RelationshipDocumentIdBodyV1 {
+        version: WireVersion::new(),
         owner_account: account,
         peer_account: AccountId::from_bytes([2; 32]),
         generation: 1,
     });
     SyncOpen {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         document_id: descriptor.derive_document_id().unwrap(),
         document: descriptor,
         account_id: account,
@@ -35,14 +35,14 @@ fn relationship_open() -> SyncOpen {
 fn carrier_round_trips_every_selected_record() {
     let open = relationship_open();
     let message = AutomergeSyncMessage {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         message: AutomergeMessageBytes::new(vec![7, 8]).unwrap(),
     };
     let close = SyncSessionClose {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
     };
     let error = SyncSessionError {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         error_code: DeviceSyncErrorCode::PROTOCOL,
         detail: SyncErrorDetail::new("invalid sync state".to_owned()).unwrap(),
     };
@@ -54,8 +54,8 @@ fn carrier_round_trips_every_selected_record() {
     ];
     for record in records {
         let carrier = DeviceSyncBody::from_record(&record).unwrap();
-        let bytes = encode_canonical_body_v2(&carrier).unwrap();
-        let decoded = decode_canonical_body_v2::<DeviceSyncBody>(&bytes).unwrap();
+        let bytes = encode_canonical_body(&carrier).unwrap();
+        let decoded = decode_canonical_body::<DeviceSyncBody>(&bytes).unwrap();
         assert_eq!(decoded.decode_record().unwrap(), record);
     }
 }
@@ -64,16 +64,16 @@ fn carrier_round_trips_every_selected_record() {
 fn record_kind_and_schema_bind_selected_payload() {
     let mut wrong_kind = DeviceSyncRecord::from_sync_open(&relationship_open()).unwrap();
     wrong_kind.record_kind = DeviceSyncRecordKind::SESSION_CLOSE;
-    assert!(encode_canonical_body_v2(&wrong_kind).is_err());
+    assert!(encode_canonical_body(&wrong_kind).is_err());
 
     let mut wrong_schema = DeviceSyncRecord::from_sync_open(&relationship_open()).unwrap();
     wrong_schema.schema_version = 2;
-    assert!(encode_canonical_body_v2(&wrong_schema).is_err());
+    assert!(encode_canonical_body(&wrong_schema).is_err());
 
     let record = DeviceSyncRecord::from_sync_open(&relationship_open()).unwrap();
     let mut wrong_carrier = DeviceSyncBody::from_record(&record).unwrap();
     wrong_carrier.schema_version = 2;
-    assert!(encode_canonical_body_v2(&wrong_carrier).is_err());
+    assert!(encode_canonical_body(&wrong_carrier).is_err());
 }
 
 #[test]
@@ -110,9 +110,9 @@ fn budget_accepts_maximum_and_rejects_zero_or_overflow() {
 fn open_rejects_wrong_owner_and_unsorted_heads() {
     let mut open = relationship_open();
     open.account_id = AccountId::from_bytes([9; 32]);
-    assert!(encode_canonical_body_v2(&open).is_err());
+    assert!(encode_canonical_body(&open).is_err());
 
     let mut open = relationship_open();
     open.advertised_heads = SyncHeads::new(vec![[6; 32], [5; 32]]).unwrap();
-    assert!(encode_canonical_body_v2(&open).is_err());
+    assert!(encode_canonical_body(&open).is_err());
 }

@@ -1,6 +1,4 @@
-use hub_core::{
-    device_sync::SyncBudget, device_sync::SyncOpen, document_v2::SyncDocumentDescriptorV2,
-};
+use hub_core::{device_sync::SyncBudget, device_sync::SyncOpen, document::SyncDocumentDescriptor};
 use hub_crypto::DeviceKeyBundle;
 use hub_store::{
     DocumentRepository, DocumentStoreError, PeerCommitAuthority, PeerSyncKey,
@@ -52,7 +50,7 @@ impl HubApp {
                     local_device.generation(),
                     account_id,
                     descriptor.document_id,
-                    SyncDocumentDescriptorV2::relationship_v1(descriptor.id_body.clone()),
+                    SyncDocumentDescriptor::relationship_v1(descriptor.id_body.clone()),
                     advertised_heads,
                     budget,
                 )
@@ -93,7 +91,7 @@ impl HubApp {
                 open,
                 account_id,
                 descriptor.document_id,
-                &SyncDocumentDescriptorV2::relationship_v1(descriptor.id_body.clone()),
+                &SyncDocumentDescriptor::relationship_v1(descriptor.id_body.clone()),
                 local_budget,
             )?
         };
@@ -169,7 +167,7 @@ impl<'store> RelationshipDocumentRegistry<'store> {
         let records = candidate.records()?;
         let evidence = self
             .store
-            .account_views_v2()
+            .account_views()
             .load_checkpoint_candidate(persisted.descriptor.account_id())?;
         let reductions = crate::account_view_publication::validate_synced_relationship_records(
             persisted.descriptor.account_id(),

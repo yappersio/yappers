@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use hub_core::{frame::FrameHeaderV2, message::MessageTypeV2};
+use hub_core::{frame::FrameHeader, message::MessageType};
 use hub_net::{
     EndpointConfig, EndpointMode, FriendControlBody, FriendRequestHandler, FriendRequestService,
     FriendRequestServiceError, HubDialer, HubProtocol, HubRouterBuilder,
@@ -57,11 +57,7 @@ async fn friend_request_rejects_packet_kind_before_application() {
     let mut stream = connection.open_bi().await.unwrap();
     stream
         .send_mut()
-        .write_all(
-            &FrameHeaderV2::new(MessageTypeV2::Packet, 0)
-                .unwrap()
-                .encode(),
-        )
+        .write_all(&FrameHeader::new(MessageType::Packet, 0).unwrap().encode())
         .await
         .unwrap();
     stream.send_mut().finish().unwrap();

@@ -1,7 +1,7 @@
 use hub_core::{
     bounded::BoundedBytes,
     codec::{decode_canonical_body, encode_canonical_body},
-    document_v2::{RelationshipDocumentIdBodyV1, derive_relationship_document_id},
+    document::{RelationshipDocumentIdBodyV1, derive_relationship_document_id},
     ids::{AccountId, DeviceId, DocumentId, ManifestId, OperationId, RelationshipEventId},
     relationship::{
         RelationshipCausalParentsV1, RelationshipEventIdBodyV1, RelationshipEventUnsignedV1,
@@ -25,7 +25,7 @@ use hub_core::{
         derive_relationship_lane_event_set_hash, derive_relationship_quarantine_set_hash,
         derive_relationship_signed_event_digest,
     },
-    wire::{Ed25519SignatureV1, RelationshipEventKindV1, WireVersionV1},
+    wire::{Ed25519SignatureV1, RelationshipEventKindV1, WireVersion},
 };
 
 fn account(byte: u8) -> AccountId {
@@ -42,7 +42,7 @@ fn raw_document_id(byte: u8) -> DocumentId {
 
 fn relationship_document_id(local_account: AccountId, peer_account: AccountId) -> DocumentId {
     derive_relationship_document_id(&RelationshipDocumentIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         owner_account: local_account,
         peer_account,
         generation: 1,
@@ -66,12 +66,12 @@ fn hex(bytes: &[u8]) -> String {
 
 fn signed_event() -> SignedRelationshipEventV1 {
     let selected = hub_core::relationship::RelationshipContactRequestedV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         request_id: hub_core::ids::FriendRequestId::from_bytes([7; 16]),
         peer_account: account(2),
     };
     let id_body = RelationshipEventIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id: account(1),
         peer_account: account(2),
         author_device_id: DeviceId::from_bytes([3; 32]),
@@ -85,9 +85,9 @@ fn signed_event() -> SignedRelationshipEventV1 {
         event_body: BoundedBytes::new(encode_canonical_body(&selected).unwrap()).unwrap(),
     };
     SignedRelationshipEventV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         unsigned: RelationshipEventUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             event_id: derive_relationship_event_id(&id_body).unwrap(),
             id_body,
         },

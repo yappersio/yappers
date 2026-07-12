@@ -24,7 +24,7 @@ use iroh::protocol::AcceptError;
 
 use crate::{
     AuthenticatedTransportPeer, FrameIoError, HubConnection, HubProtocol, HubProtocolHandler,
-    HubStreamError, ProtocolLimits, read_v1_frame, write_v1_frame,
+    HubStreamError, ProtocolLimits, read_wire_body, write_wire_body,
 };
 
 mod client;
@@ -273,7 +273,7 @@ async fn read_request(
     stream: &mut crate::HubBiStream,
     limits: ProtocolLimits,
 ) -> Result<MailboxProtocolRequest, AcceptError> {
-    let carrier: MailboxCommand = read_v1_frame(stream.recv_mut(), limits.frame_read_timeout)
+    let carrier: MailboxCommand = read_wire_body(stream.recv_mut(), limits.frame_read_timeout)
         .await
         .map_err(AcceptError::from_err)?;
     let record = carrier.decode_record().map_err(AcceptError::from_err)?;
@@ -287,12 +287,12 @@ async fn read_request(
         DecodedMailboxRecord::SubmitRequest(request) => {
             let item = match request.item_kind {
                 MailboxItemKind::PACKET => MailboxItemFrame::Packet(
-                    read_v1_frame(stream.recv_mut(), limits.frame_read_timeout)
+                    read_wire_body(stream.recv_mut(), limits.frame_read_timeout)
                         .await
                         .map_err(AcceptError::from_err)?,
                 ),
                 MailboxItemKind::RECEIPT => MailboxItemFrame::Receipt(
-                    read_v1_frame(stream.recv_mut(), limits.frame_read_timeout)
+                    read_wire_body(stream.recv_mut(), limits.frame_read_timeout)
                         .await
                         .map_err(AcceptError::from_err)?,
                 ),
@@ -318,7 +318,7 @@ async fn read_request(
         DecodedMailboxRecord::AuthorizedRequest(request)
             if operation == MailboxOperation::RESOLVER_UPDATE =>
         {
-            let card = read_v1_frame(stream.recv_mut(), limits.frame_read_timeout)
+            let card = read_wire_body(stream.recv_mut(), limits.frame_read_timeout)
                 .await
                 .map_err(AcceptError::from_err)?;
             let DecodedMailboxIntent::ResolverUpdate(intent) =
@@ -377,7 +377,7 @@ async fn write_response(
             )
             .await?;
             if let Some(card) = card {
-                write_v1_frame(stream.send_mut(), card.as_ref(), limits.frame_write_timeout)
+                write_wire_body(stream.send_mut(), card.as_ref(), limits.frame_write_timeout)
                     .await
                     .map_err(AcceptError::from_err)?;
             }
@@ -420,12 +420,12 @@ async fn write_response(
                 .await?;
                 match &item.item {
                     MailboxItemFrame::Packet(packet) => {
-                        write_v1_frame(stream.send_mut(), packet, limits.frame_write_timeout)
+                        write_wire_body(stream.send_mut(), packet, limits.frame_write_timeout)
                             .await
                             .map_err(AcceptError::from_err)?;
                     }
                     MailboxItemFrame::Receipt(receipt) => {
-                        write_v1_frame(stream.send_mut(), receipt, limits.frame_write_timeout)
+                        write_wire_body(stream.send_mut(), receipt, limits.frame_write_timeout)
                             .await
                             .map_err(AcceptError::from_err)?;
                     }
@@ -454,7 +454,7 @@ async fn write_record(
     limits: ProtocolLimits,
 ) -> Result<(), AcceptError> {
     let carrier = MailboxCommand::from_record(record).map_err(AcceptError::from_err)?;
-    write_v1_frame(stream.send_mut(), &carrier, limits.frame_write_timeout)
+    write_wire_body(stream.send_mut(), &carrier, limits.frame_write_timeout)
         .await
         .map_err(AcceptError::from_err)
 }

@@ -3,19 +3,19 @@ use serde::{Deserialize, Serialize};
 use crate::{
     bounded::{BoundedBytes, BoundedString, BoundedVec, LimitError},
     codec::{
-        CanonicalBodyV2, CanonicalShapeError, CanonicalWireErrorV2, WireBodyV2,
-        decode_canonical_body_v2, encode_canonical_body_v2, private,
+        CanonicalBody, CanonicalShapeError, CanonicalWireError, WireBody, decode_canonical_body,
+        encode_canonical_body, private,
     },
-    document_v2::SyncDocumentDescriptorV2,
+    document::SyncDocumentDescriptor,
     governance::{ScopeIdBodyV1, derive_scope_id},
     ids::{AccountId, DeviceId, DocumentId, ManifestId},
     limits::{
-        AUTOMERGE_SYNC_MESSAGE_BYTES, CONTROL_PAYLOAD_BYTES, DEVICE_SYNC_BODY_BYTES,
+        AUTOMERGE_SYNC_MESSAGE_BYTES, CONTROL_PAYLOAD_BYTES, DEVICE_SYNC_CONTROL_BODY_BYTES,
         DEVICE_SYNC_RECORD_PAYLOAD_BYTES, DOCUMENT_SYNC_HEADS, ERROR_DETAIL_BYTES,
         SYNC_SESSION_DURATION_MS, SYNC_SESSION_OPERATIONS_CHANGES, SYNC_SESSION_TRANSFERRED_BYTES,
     },
-    message::MessageTypeV2,
-    wire::{DeviceSyncCarrierKind, DeviceSyncErrorCode, DeviceSyncRecordKind, WireVersionV1},
+    message::MessageType,
+    wire::{DeviceSyncCarrierKind, DeviceSyncErrorCode, DeviceSyncRecordKind, WireVersion},
 };
 
 pub type SyncHeads = BoundedVec<[u8; 32], DOCUMENT_SYNC_HEADS>;
@@ -62,10 +62,10 @@ impl SyncBudget {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncOpen {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub account_id: AccountId,
     pub document_id: DocumentId,
-    pub document: SyncDocumentDescriptorV2,
+    pub document: SyncDocumentDescriptor,
     pub manifest_id: ManifestId,
     pub device_id: DeviceId,
     pub device_generation: u32,
@@ -75,25 +75,25 @@ pub struct SyncOpen {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AutomergeSyncMessage {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub message: AutomergeMessageBytes,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncSessionClose {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncSessionError {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub error_code: DeviceSyncErrorCode,
     pub detail: SyncErrorDetail,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceSyncRecord {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub record_kind: DeviceSyncRecordKind,
     pub schema_version: u16,
     pub payload: DeviceSyncRecordPayload,
@@ -101,7 +101,7 @@ pub struct DeviceSyncRecord {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceSyncBody {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub control_kind: DeviceSyncCarrierKind,
     pub schema_version: u16,
     pub payload: DeviceSyncPayload,
@@ -182,19 +182,19 @@ impl DeviceSyncRecord {
         self.decode_body(DeviceSyncRecordKind::SESSION_ERROR)
     }
 
-    fn from_body<T: CanonicalBodyV2>(
+    fn from_body<T: CanonicalBody>(
         record_kind: DeviceSyncRecordKind,
         body: &T,
     ) -> Result<Self, DeviceSyncError> {
         Ok(Self {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             record_kind,
             schema_version: 1,
-            payload: DeviceSyncRecordPayload::new(encode_canonical_body_v2(body)?)?,
+            payload: DeviceSyncRecordPayload::new(encode_canonical_body(body)?)?,
         })
     }
 
-    fn decode_body<T: CanonicalBodyV2>(
+    fn decode_body<T: CanonicalBody>(
         &self,
         expected: DeviceSyncRecordKind,
     ) -> Result<T, DeviceSyncError> {
@@ -207,7 +207,7 @@ impl DeviceSyncRecord {
                 actual: self.record_kind,
             });
         }
-        Ok(decode_canonical_body_v2(self.payload.as_slice())?)
+        Ok(decode_canonical_body(self.payload.as_slice())?)
     }
 
     pub fn validate_shape(&self) -> Result<(), DeviceSyncShapeError> {
@@ -216,16 +216,16 @@ impl DeviceSyncRecord {
         }
         let valid = match self.record_kind {
             DeviceSyncRecordKind::SYNC_OPEN => {
-                decode_canonical_body_v2::<SyncOpen>(self.payload.as_slice()).is_ok()
+                decode_canonical_body::<SyncOpen>(self.payload.as_slice()).is_ok()
             }
             DeviceSyncRecordKind::AUTOMERGE_MESSAGE => {
-                decode_canonical_body_v2::<AutomergeSyncMessage>(self.payload.as_slice()).is_ok()
+                decode_canonical_body::<AutomergeSyncMessage>(self.payload.as_slice()).is_ok()
             }
             DeviceSyncRecordKind::SESSION_CLOSE => {
-                decode_canonical_body_v2::<SyncSessionClose>(self.payload.as_slice()).is_ok()
+                decode_canonical_body::<SyncSessionClose>(self.payload.as_slice()).is_ok()
             }
             DeviceSyncRecordKind::SESSION_ERROR => {
-                decode_canonical_body_v2::<SyncSessionError>(self.payload.as_slice()).is_ok()
+                decode_canonical_body::<SyncSessionError>(self.payload.as_slice()).is_ok()
             }
             _ => false,
         };
@@ -240,22 +240,22 @@ impl DeviceSyncRecord {
 impl DeviceSyncBody {
     pub fn from_record(record: &DeviceSyncRecord) -> Result<Self, DeviceSyncError> {
         Ok(Self {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             control_kind: DeviceSyncCarrierKind::OPAQUE_PAYLOAD,
             schema_version: 1,
-            payload: DeviceSyncPayload::new(encode_canonical_body_v2(record)?)?,
+            payload: DeviceSyncPayload::new(encode_canonical_body(record)?)?,
         })
     }
 
     pub fn decode_record(&self) -> Result<DeviceSyncRecord, DeviceSyncError> {
         self.validate_shape()
             .map_err(DeviceSyncError::InvalidShape)?;
-        Ok(decode_canonical_body_v2(self.payload.as_slice())?)
+        Ok(decode_canonical_body(self.payload.as_slice())?)
     }
 
     pub fn validate_shape(&self) -> Result<(), DeviceSyncShapeError> {
         if self.schema_version != 1
-            || decode_canonical_body_v2::<DeviceSyncRecord>(self.payload.as_slice()).is_err()
+            || decode_canonical_body::<DeviceSyncRecord>(self.payload.as_slice()).is_err()
         {
             return Err(DeviceSyncShapeError::InvalidSelectedPayload);
         }
@@ -263,10 +263,10 @@ impl DeviceSyncBody {
     }
 }
 
-macro_rules! canonical_v2 {
+macro_rules! canonical {
     ($type:ty, $name:literal, $max:expr, $validator:expr) => {
-        impl private::SealedV2 for $type {}
-        impl CanonicalBodyV2 for $type {
+        impl private::Sealed for $type {}
+        impl CanonicalBody for $type {
             const BODY_NAME: &'static str = $name;
             const MAX_BODY_BYTES: usize = $max;
 
@@ -277,45 +277,45 @@ macro_rules! canonical_v2 {
     };
 }
 
-canonical_v2!(
+canonical!(
     SyncOpen,
     "sync-open-v1",
     CONTROL_PAYLOAD_BYTES,
     SyncOpen::validate_shape
 );
-canonical_v2!(
+canonical!(
     AutomergeSyncMessage,
     "automerge-sync-message-v1",
     DEVICE_SYNC_RECORD_PAYLOAD_BYTES,
     |_| Ok::<(), DeviceSyncShapeError>(())
 );
-canonical_v2!(
+canonical!(
     SyncSessionClose,
     "sync-session-close-v1",
     DEVICE_SYNC_RECORD_PAYLOAD_BYTES,
     |_| Ok::<(), DeviceSyncShapeError>(())
 );
-canonical_v2!(
+canonical!(
     SyncSessionError,
     "sync-session-error-v1",
     DEVICE_SYNC_RECORD_PAYLOAD_BYTES,
     |_| Ok::<(), DeviceSyncShapeError>(())
 );
-canonical_v2!(
+canonical!(
     DeviceSyncRecord,
     "device-sync-record-v1",
     CONTROL_PAYLOAD_BYTES,
     DeviceSyncRecord::validate_shape
 );
-canonical_v2!(
+canonical!(
     DeviceSyncBody,
     "device-sync-body-v1",
-    DEVICE_SYNC_BODY_BYTES,
+    DEVICE_SYNC_CONTROL_BODY_BYTES,
     DeviceSyncBody::validate_shape
 );
 
-impl WireBodyV2 for DeviceSyncBody {
-    const MESSAGE_TYPE: MessageTypeV2 = MessageTypeV2::DeviceSync;
+impl WireBody for DeviceSyncBody {
+    const MESSAGE_TYPE: MessageType = MessageType::DeviceSync;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -348,7 +348,7 @@ pub enum DeviceSyncError {
         actual: DeviceSyncRecordKind,
     },
     #[error(transparent)]
-    Canonical(#[from] CanonicalWireErrorV2),
+    Canonical(#[from] CanonicalWireError),
     #[error(transparent)]
     PayloadLimit(#[from] LimitError),
     #[error("device-sync carrier shape is invalid: {0}")]

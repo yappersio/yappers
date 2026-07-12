@@ -1,12 +1,12 @@
 //! Typed canonical signing and strict verification.
 
 use hub_core::{
-    codec::{CanonicalBodyV1, CanonicalBodyV2, encode_canonical_body, encode_canonical_body_v2},
-    device_catalog_v2::{
-        CatalogPageUnsignedV2, CatalogPageV2, CatalogRequestUnsignedV2, CatalogRequestV2,
+    codec::{CanonicalBody, encode_canonical_body},
+    device_catalog::{
+        CatalogPage, CatalogPageUnsigned, CatalogRequest, CatalogRequestUnsigned,
         derive_catalog_page_id, derive_catalog_request_id,
     },
-    domains::{SignatureDomain, SignatureDomainV2, signature_preimage, signature_preimage_v2},
+    domains::{SignatureDomain, signature_preimage},
     governance::{
         RootGovernanceEnvelopeV1, RootGovernanceUnsignedV1, SignedOpUnsignedV1, SignedOpV1,
     },
@@ -18,13 +18,14 @@ use hub_core::{
         TransportBindingUnsignedV1, TransportBindingV1,
     },
     packet::{PacketEnvelopeV1, PacketSignableV1},
-    peer_governance_v2::{
-        PeerGovernancePageUnsignedV2, PeerGovernancePageV2, PeerGovernanceRequestUnsignedV2,
-        PeerGovernanceRequestV2, derive_peer_governance_page_id, derive_peer_governance_request_id,
+    peer_governance_exchange::{
+        PeerGovernancePage, PeerGovernancePageUnsigned, PeerGovernanceRequest,
+        PeerGovernanceRequestUnsigned, derive_peer_governance_page_id,
+        derive_peer_governance_request_id,
     },
     receipt::{ReceiptUnsignedV1, ReceiptV1},
     relationship::{RelationshipEventUnsignedV1, SignedRelationshipEventV1},
-    wire::{Ed25519PublicKeyV1, Ed25519SignatureV1, WireVersionV1, WireVersionV2},
+    wire::{Ed25519PublicKeyV1, Ed25519SignatureV1, WireVersion},
 };
 
 use crate::{
@@ -41,7 +42,7 @@ pub(crate) fn sign_root_governance(
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
     let root_signature = sign_canonical(signing_key, SignatureDomain::RootGovernance, &unsigned)?;
     Ok(RootGovernanceEnvelopeV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         unsigned,
         root_signature,
     })
@@ -74,7 +75,7 @@ pub(crate) fn sign_manifest_checkpoint(
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
     let root_signature = sign_canonical(signing_key, SignatureDomain::DeviceManifest, &unsigned)?;
     Ok(DeviceManifestCheckpointV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         unsigned,
         root_signature,
     })
@@ -108,7 +109,7 @@ pub(crate) fn sign_device_operation(
     let device_signature =
         sign_canonical(signing_key, SignatureDomain::DeviceOperation, &unsigned)?;
     Ok(SignedOpV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         unsigned,
         device_signature,
     })
@@ -138,7 +139,7 @@ pub(crate) fn sign_mailbox_device_command(
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
     let device_signature = sign_canonical(signing_key, SignatureDomain::MailboxCommand, &unsigned)?;
     Ok(MailboxDeviceCommand {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         unsigned,
         device_signature,
     })
@@ -169,7 +170,7 @@ pub(crate) fn sign_relationship_event(
     let device_signature =
         sign_canonical(signing_key, SignatureDomain::RelationshipEvent, &unsigned)?;
     Ok(SignedRelationshipEventV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         unsigned,
         device_signature,
     })
@@ -196,20 +197,20 @@ pub fn verify_relationship_event_signature(
 
 pub(crate) fn sign_catalog_request(
     signing_key: &SigningSecret,
-    unsigned: CatalogRequestUnsignedV2,
-) -> Result<CatalogRequestV2, CryptoError> {
+    unsigned: CatalogRequestUnsigned,
+) -> Result<CatalogRequest, CryptoError> {
     unsigned
         .validate_shape()
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
     let request_id =
         derive_catalog_request_id(&unsigned).map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let device_signature = sign_canonical_v2(
+    let device_signature = sign_canonical(
         signing_key,
-        SignatureDomainV2::DeviceCatalogRequest,
+        SignatureDomain::DeviceCatalogRequest,
         &unsigned,
     )?;
-    Ok(CatalogRequestV2 {
-        version: WireVersionV2::new(),
+    Ok(CatalogRequest {
+        version: WireVersion::new(),
         request_id,
         unsigned,
         device_signature,
@@ -218,14 +219,14 @@ pub(crate) fn sign_catalog_request(
 
 pub fn verify_catalog_request_signature(
     signing_public_key: Ed25519PublicKeyV1,
-    request: &CatalogRequestV2,
+    request: &CatalogRequest,
 ) -> Result<(), CryptoError> {
     request
         .validate_shape()
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    verify_canonical_v2(
+    verify_canonical(
         signing_public_key,
-        SignatureDomainV2::DeviceCatalogRequest,
+        SignatureDomain::DeviceCatalogRequest,
         &request.unsigned,
         request.device_signature,
     )
@@ -233,17 +234,17 @@ pub fn verify_catalog_request_signature(
 
 pub(crate) fn sign_catalog_page(
     signing_key: &SigningSecret,
-    unsigned: CatalogPageUnsignedV2,
-) -> Result<CatalogPageV2, CryptoError> {
+    unsigned: CatalogPageUnsigned,
+) -> Result<CatalogPage, CryptoError> {
     unsigned
         .validate_shape()
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
     let page_id =
         derive_catalog_page_id(&unsigned).map_err(|_| CryptoError::InvalidProtocolBody)?;
     let responder_signature =
-        sign_canonical_v2(signing_key, SignatureDomainV2::DeviceCatalogPage, &unsigned)?;
-    Ok(CatalogPageV2 {
-        version: WireVersionV2::new(),
+        sign_canonical(signing_key, SignatureDomain::DeviceCatalogPage, &unsigned)?;
+    Ok(CatalogPage {
+        version: WireVersion::new(),
         page_id,
         unsigned,
         responder_signature,
@@ -252,13 +253,13 @@ pub(crate) fn sign_catalog_page(
 
 pub fn verify_catalog_page_signature(
     signing_public_key: Ed25519PublicKeyV1,
-    page: &CatalogPageV2,
+    page: &CatalogPage,
 ) -> Result<(), CryptoError> {
     page.validate_shape()
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    verify_canonical_v2(
+    verify_canonical(
         signing_public_key,
-        SignatureDomainV2::DeviceCatalogPage,
+        SignatureDomain::DeviceCatalogPage,
         &page.unsigned,
         page.responder_signature,
     )
@@ -266,20 +267,20 @@ pub fn verify_catalog_page_signature(
 
 pub(crate) fn sign_peer_governance_request(
     signing_key: &SigningSecret,
-    unsigned: PeerGovernanceRequestUnsignedV2,
-) -> Result<PeerGovernanceRequestV2, CryptoError> {
+    unsigned: PeerGovernanceRequestUnsigned,
+) -> Result<PeerGovernanceRequest, CryptoError> {
     unsigned
         .validate_shape()
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
     let request_id = derive_peer_governance_request_id(&unsigned)
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let requester_signature = sign_canonical_v2(
+    let requester_signature = sign_canonical(
         signing_key,
-        SignatureDomainV2::PeerGovernanceRequest,
+        SignatureDomain::PeerGovernanceRequest,
         &unsigned,
     )?;
-    Ok(PeerGovernanceRequestV2 {
-        version: WireVersionV2::new(),
+    Ok(PeerGovernanceRequest {
+        version: WireVersion::new(),
         request_id,
         unsigned,
         requester_signature,
@@ -288,14 +289,14 @@ pub(crate) fn sign_peer_governance_request(
 
 pub fn verify_peer_governance_request_signature(
     signing_public_key: Ed25519PublicKeyV1,
-    request: &PeerGovernanceRequestV2,
+    request: &PeerGovernanceRequest,
 ) -> Result<(), CryptoError> {
     request
         .validate_shape()
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    verify_canonical_v2(
+    verify_canonical(
         signing_public_key,
-        SignatureDomainV2::PeerGovernanceRequest,
+        SignatureDomain::PeerGovernanceRequest,
         &request.unsigned,
         request.requester_signature,
     )
@@ -303,20 +304,17 @@ pub fn verify_peer_governance_request_signature(
 
 pub(crate) fn sign_peer_governance_page(
     signing_key: &SigningSecret,
-    unsigned: PeerGovernancePageUnsignedV2,
-) -> Result<PeerGovernancePageV2, CryptoError> {
+    unsigned: PeerGovernancePageUnsigned,
+) -> Result<PeerGovernancePage, CryptoError> {
     unsigned
         .validate_shape()
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
     let page_id =
         derive_peer_governance_page_id(&unsigned).map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let responder_signature = sign_canonical_v2(
-        signing_key,
-        SignatureDomainV2::PeerGovernancePage,
-        &unsigned,
-    )?;
-    Ok(PeerGovernancePageV2 {
-        version: WireVersionV2::new(),
+    let responder_signature =
+        sign_canonical(signing_key, SignatureDomain::PeerGovernancePage, &unsigned)?;
+    Ok(PeerGovernancePage {
+        version: WireVersion::new(),
         page_id,
         unsigned,
         responder_signature,
@@ -325,13 +323,13 @@ pub(crate) fn sign_peer_governance_page(
 
 pub fn verify_peer_governance_page_signature(
     signing_public_key: Ed25519PublicKeyV1,
-    page: &PeerGovernancePageV2,
+    page: &PeerGovernancePage,
 ) -> Result<(), CryptoError> {
     page.validate_shape()
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    verify_canonical_v2(
+    verify_canonical(
         signing_public_key,
-        SignatureDomainV2::PeerGovernancePage,
+        SignatureDomain::PeerGovernancePage,
         &page.unsigned,
         page.responder_signature,
     )
@@ -347,7 +345,7 @@ pub(crate) fn sign_transport_binding(
     let device_signature =
         sign_canonical(signing_key, SignatureDomain::TransportBinding, &unsigned)?;
     Ok(TransportBindingV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         unsigned,
         device_signature,
     })
@@ -382,7 +380,7 @@ pub(crate) fn sign_hub_card(
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
     let device_signature = sign_canonical(signing_key, SignatureDomain::HubCard, &unsigned)?;
     Ok(HubCardV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         unsigned,
         device_signature,
     })
@@ -476,7 +474,7 @@ pub(crate) fn sign_receipt(
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
     let device_signature = sign_canonical(signing_key, SignatureDomain::Receipt, &unsigned)?;
     Ok(ReceiptV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         unsigned,
         device_signature,
     })
@@ -542,7 +540,7 @@ pub fn verify_receipt_for_manifest(
     Ok(VerifiedReceiptV1(receipt.clone()))
 }
 
-fn sign_canonical<T: CanonicalBodyV1>(
+fn sign_canonical<T: CanonicalBody>(
     signing_key: &SigningSecret,
     domain: SignatureDomain,
     body: &T,
@@ -551,7 +549,7 @@ fn sign_canonical<T: CanonicalBodyV1>(
     Ok(signing_key.sign(&preimage))
 }
 
-fn verify_canonical<T: CanonicalBodyV1>(
+fn verify_canonical<T: CanonicalBody>(
     public_key: Ed25519PublicKeyV1,
     domain: SignatureDomain,
     body: &T,
@@ -561,39 +559,11 @@ fn verify_canonical<T: CanonicalBodyV1>(
     verify_strict(public_key, &preimage, signature)
 }
 
-fn canonical_preimage<T: CanonicalBodyV1>(
+fn canonical_preimage<T: CanonicalBody>(
     domain: SignatureDomain,
     body: &T,
 ) -> Result<Vec<u8>, CryptoError> {
     let canonical =
         encode_canonical_body(body).map_err(|_| CryptoError::CanonicalTranscriptFailed)?;
     signature_preimage(domain, &canonical).map_err(|_| CryptoError::CanonicalTranscriptFailed)
-}
-
-fn sign_canonical_v2<T: CanonicalBodyV2>(
-    signing_key: &SigningSecret,
-    domain: SignatureDomainV2,
-    body: &T,
-) -> Result<Ed25519SignatureV1, CryptoError> {
-    let preimage = canonical_preimage_v2(domain, body)?;
-    Ok(signing_key.sign(&preimage))
-}
-
-fn verify_canonical_v2<T: CanonicalBodyV2>(
-    public_key: Ed25519PublicKeyV1,
-    domain: SignatureDomainV2,
-    body: &T,
-    signature: Ed25519SignatureV1,
-) -> Result<(), CryptoError> {
-    let preimage = canonical_preimage_v2(domain, body)?;
-    verify_strict(public_key, &preimage, signature)
-}
-
-fn canonical_preimage_v2<T: CanonicalBodyV2>(
-    domain: SignatureDomainV2,
-    body: &T,
-) -> Result<Vec<u8>, CryptoError> {
-    let canonical =
-        encode_canonical_body_v2(body).map_err(|_| CryptoError::CanonicalTranscriptFailed)?;
-    signature_preimage_v2(domain, &canonical).map_err(|_| CryptoError::CanonicalTranscriptFailed)
 }

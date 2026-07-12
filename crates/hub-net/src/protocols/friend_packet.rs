@@ -2,14 +2,14 @@ use std::{future::Future, time::Duration};
 
 use hub_core::{
     friend::{FriendPacketBody, ReceiptBody},
-    message::MessageTypeV2,
+    message::MessageType,
 };
 use iroh::protocol::AcceptError;
 
 use crate::{
     AuthenticatedTransportPeer, FrameIoError, HubConnectError, HubConnection, HubConnectionEvents,
     HubDialer, HubProtocol, HubProtocolHandler, HubStreamError, IrohEndpoint, IrohEndpointAddr,
-    ProtocolLimits, read_frame_v2, write_v2_frame,
+    ProtocolLimits, read_frame, write_wire_body,
 };
 
 const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
@@ -68,10 +68,10 @@ async fn exchange_friend_packet(
     limits: ProtocolLimits,
 ) -> Result<ReceiptBody, FriendPacketClientError> {
     let mut stream = connection.open_bi().await?;
-    write_v2_frame(stream.send_mut(), body, limits.frame_write_timeout).await?;
-    let receipt = read_frame_v2(
+    write_wire_body(stream.send_mut(), body, limits.frame_write_timeout).await?;
+    let receipt = read_frame(
         stream.recv_mut(),
-        &[MessageTypeV2::Receipt],
+        &[MessageType::Receipt],
         limits.frame_read_timeout,
     )
     .await?
@@ -123,9 +123,9 @@ impl<S: FriendPacketService> HubProtocolHandler for FriendPacketHandler<S> {
             .accept_bi()
             .await
             .map_err(AcceptError::from_err)?;
-        let frame = read_frame_v2(
+        let frame = read_frame(
             stream.recv_mut(),
-            &[MessageTypeV2::Packet],
+            &[MessageType::Packet],
             self.limits.frame_read_timeout,
         )
         .await
@@ -136,7 +136,7 @@ impl<S: FriendPacketService> HubProtocolHandler for FriendPacketHandler<S> {
             .handle(peer, body)
             .await
             .map_err(AcceptError::from_err)?;
-        write_v2_frame(stream.send_mut(), &receipt, self.limits.frame_write_timeout)
+        write_wire_body(stream.send_mut(), &receipt, self.limits.frame_write_timeout)
             .await
             .map_err(AcceptError::from_err)?;
         stream

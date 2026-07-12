@@ -3,7 +3,7 @@ use hub_core::{
     governance::{DocumentIdBodyV1, ScopeIdBodyV1, derive_scope_id},
     ids::{AccountId, DeviceId, GovernanceOpId, IrohEndpointId, MailboxInboxId},
     manifest::{DirectAddressesV1, RelayUrlsV1, TransportBindingUnsignedV1},
-    wire::{DocumentKindV1, WireVersionV1},
+    wire::{DocumentKindV1, WireVersion},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
 use hub_store::{
@@ -44,7 +44,7 @@ fn authorized_document(
     let endpoint = IrohEndpointId::from_bytes([91; 32]);
     let binding = device
         .sign_transport_binding(TransportBindingUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id,
             device_id: device.device_id(),
             device_generation: device.generation(),
@@ -75,7 +75,7 @@ fn authorized_document(
     let descriptor = DocumentDescriptor::new(
         account_id,
         DocumentIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             scope_id: derive_scope_id(&ScopeIdBodyV1::account(account_id)).unwrap(),
             document_kind: DocumentKindV1::NOTE,
             partition: 1,
@@ -112,7 +112,7 @@ fn descriptor(account: u8) -> DocumentDescriptor {
     DocumentDescriptor::new(
         account_id,
         DocumentIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             scope_id: derive_scope_id(&ScopeIdBodyV1::account(account_id)).unwrap(),
             document_kind: DocumentKindV1::NOTE,
             partition: 1,

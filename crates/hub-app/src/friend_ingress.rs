@@ -4,20 +4,20 @@ use std::{
 };
 
 use hub_core::{
-    codec::{decode_canonical_body, decode_canonical_body_v2},
-    document_v2::RelationshipDocumentIdBodyV1,
+    codec::decode_canonical_body,
+    document::RelationshipDocumentIdBodyV1,
     friend::{FriendDecisionPayload, FriendRequestPayload, ReceiptBody},
     manifest::{DeviceManifestV1, ManifestGovernanceProofV1, ManifestProofBytesV1},
     receipt::ReceiptUnsignedV1,
     relationship::SignedRelationshipEventV1,
-    relationship_proof::RelationshipLaneProofCarrierV2,
+    relationship_proof::RelationshipLaneProofCarrier,
     relationship_publication::{
         RelationshipDocumentRecordV1, RelationshipDocumentRecordsV1,
         RelationshipGovernanceEvidenceV1, RelationshipStagingHashBodyV1, RelationshipStagingV1,
         derive_relationship_staging_hash,
     },
     relationship_smt::RelationshipLaneFreezeOpeningV1,
-    wire::{ReceiptStatusV1, WireVersionV1},
+    wire::{ReceiptStatusV1, WireVersion},
 };
 use hub_crypto::{
     DeviceKeyBundle, decrypt_verified_packet, verify_manifest_governance_proof,
@@ -188,7 +188,7 @@ impl FriendRequestIngress {
                 &lane,
                 |context| {
                     let receipt = self.recipient.sign_receipt(ReceiptUnsignedV1 {
-                        version: WireVersionV1::new(),
+                        version: WireVersion::new(),
                         delivery_id: context.envelope.delivery_id,
                         delivery_revision: context.envelope.delivery_revision,
                         packet_id: context.envelope.packet_id,
@@ -215,7 +215,7 @@ impl FriendRequestIngress {
         );
 
         let receipt = ReceiptBody {
-            version: hub_core::wire::WireVersionV1::new(),
+            version: hub_core::wire::WireVersion::new(),
             receiver_manifest_governance_proof: self.recipient_proof_bytes.clone(),
             receipt: outcome.receipt,
         };
@@ -272,7 +272,7 @@ enum PayloadKind {
 }
 
 struct DecodedPayload {
-    proof: RelationshipLaneProofCarrierV2,
+    proof: RelationshipLaneProofCarrier,
     target_event: hub_core::ids::RelationshipEventId,
     return_hub_card: hub_core::hub_card::HubCardV1,
 }
@@ -285,13 +285,13 @@ fn decode_payload(
 ) -> Result<DecodedPayload, FriendIngressError> {
     let (proof, target_event, return_hub_card) = match kind {
         PayloadKind::Request => {
-            let payload = decode_canonical_body_v2::<FriendRequestPayload>(plaintext)?;
+            let payload = decode_canonical_body::<FriendRequestPayload>(plaintext)?;
             payload.validate_for_accounts(sender, receiver)?;
             let target_event = payload.target_event()?.unsigned.event_id;
             (payload.proof, target_event, payload.return_hub_card)
         }
         PayloadKind::Decision => {
-            let payload = decode_canonical_body_v2::<FriendDecisionPayload>(plaintext)?;
+            let payload = decode_canonical_body::<FriendDecisionPayload>(plaintext)?;
             payload.validate_for_accounts(sender, receiver)?;
             let target_event = payload.target_event()?.unsigned.event_id;
             (payload.proof, target_event, payload.return_hub_card)
@@ -305,7 +305,7 @@ fn decode_payload(
 }
 
 fn proof_parts(
-    proof: &RelationshipLaneProofCarrierV2,
+    proof: &RelationshipLaneProofCarrier,
 ) -> Result<
     (
         &[SignedRelationshipEventV1],
@@ -323,7 +323,7 @@ fn proof_parts(
 }
 
 fn reduce_proof(
-    proof: &RelationshipLaneProofCarrierV2,
+    proof: &RelationshipLaneProofCarrier,
     governance: &CompleteGovernance,
     catalog: &ManifestCatalog,
 ) -> Result<RelationshipLaneReduction, FriendIngressError> {
@@ -363,11 +363,11 @@ fn build_staging(
     envelope: &hub_core::packet::PacketEnvelopeV1,
     local_account: hub_core::ids::AccountId,
     target_event_id: hub_core::ids::RelationshipEventId,
-    proof: RelationshipLaneProofCarrierV2,
+    proof: RelationshipLaneProofCarrier,
     governance: &[hub_core::governance::RootGovernanceEnvelopeV1],
 ) -> Result<RelationshipStagingV1, FriendIngressError> {
     let descriptor = RelationshipDocumentIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         owner_account: local_account,
         peer_account: envelope.from_account,
         generation: 1,
@@ -391,7 +391,7 @@ fn build_staging(
         },
     );
     let body = RelationshipStagingHashBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         local_account,
         packet_id: envelope.packet_id,
         delivery_id: envelope.delivery_id,
@@ -428,10 +428,8 @@ fn unix_time_ms() -> u64 {
 
 #[derive(Debug, thiserror::Error)]
 pub enum FriendIngressError {
-    #[error("friend ingress canonical V1 body is invalid")]
-    CanonicalV1(#[from] hub_core::codec::CanonicalWireError),
     #[error("friend ingress canonical body is invalid")]
-    CanonicalV2(#[from] hub_core::codec::CanonicalWireErrorV2),
+    Canonical(#[from] hub_core::codec::CanonicalWireError),
     #[error(transparent)]
     Crypto(#[from] hub_crypto::CryptoError),
     #[error(transparent)]

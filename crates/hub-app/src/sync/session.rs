@@ -11,7 +11,7 @@ use hub_core::{
     device_sync::{AutomergeMessageBytes, SyncBudget},
     device_sync::{AutomergeSyncMessage, SyncOpen},
     limits::DOCUMENT_SYNC_HEADS,
-    wire::WireVersionV1,
+    wire::WireVersion,
 };
 use hub_store::{
     MAX_PEER_SYNC_STATE_BYTES, PeerSyncKey, PeerSyncStateSnapshot, PeerSyncStateUpdate,
@@ -143,7 +143,7 @@ impl<'app> DocumentSyncSession<'app> {
         self.transferred_bytes = next_bytes;
         self.processed_changes = next_changes;
         Ok(Some(AutomergeSyncMessage {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             message,
         }))
     }

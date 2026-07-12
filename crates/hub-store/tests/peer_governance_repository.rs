@@ -2,7 +2,7 @@ use hub_core::{
     governance::GovernanceRefsV1,
     ids::{AccountId, IrohEndpointId, MailboxInboxId},
     manifest::{DirectAddressesV1, RelayUrlsV1, TransportBindingUnsignedV1},
-    wire::WireVersionV1,
+    wire::WireVersion,
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
 use hub_store::{PeerGovernanceStoreError, Store};
@@ -39,7 +39,7 @@ fn verified_peer_closure_round_trips_across_restart() {
     .unwrap();
     let binding = peer_device
         .sign_transport_binding(TransportBindingUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id: peer_root.account_id(),
             device_id: peer_device.device_id(),
             device_generation: 1,

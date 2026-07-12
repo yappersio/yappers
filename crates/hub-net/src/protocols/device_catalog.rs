@@ -1,62 +1,60 @@
 use std::{future::Future, time::Duration};
 
 use hub_core::{
-    device_catalog_v2::{
-        CatalogPageV2, CatalogRequestV2, DeviceCatalogBodyV2, MAX_CATALOG_DESCRIPTORS,
-    },
-    ids::{CatalogIdV2, DocumentId},
-    message::MessageTypeV2,
+    device_catalog::{CatalogPage, CatalogRequest, DeviceCatalogBody, MAX_CATALOG_DESCRIPTORS},
+    ids::{CatalogId, DocumentId},
+    message::MessageType,
 };
 use iroh::protocol::AcceptError;
 
 use crate::{
     AuthenticatedTransportPeer, FrameIoError, HubConnectError, HubConnection, HubDialer,
     HubProtocol, HubProtocolHandler, HubStreamError, IrohEndpoint, IrohEndpointAddr,
-    ProtocolLimits, read_frame_v2, write_v2_frame,
+    ProtocolLimits, read_frame, write_wire_body,
 };
 
 const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_CATALOG_PAGES: usize = MAX_CATALOG_DESCRIPTORS;
 
-pub trait DeviceCatalogServiceV2: Send + Sync + std::fmt::Debug + 'static {
+pub trait DeviceCatalogService: Send + Sync + std::fmt::Debug + 'static {
     fn handle(
         &self,
         peer: AuthenticatedTransportPeer,
-        request: CatalogRequestV2,
-    ) -> impl Future<Output = Result<Vec<CatalogPageV2>, DeviceCatalogServiceError>> + Send;
+        request: CatalogRequest,
+    ) -> impl Future<Output = Result<Vec<CatalogPage>, DeviceCatalogServiceError>> + Send;
 }
 
 #[derive(Debug)]
-pub struct DeviceCatalogHandlerV2<S> {
+pub struct DeviceCatalogHandler<S> {
     service: S,
     limits: ProtocolLimits,
 }
 
-impl<S> DeviceCatalogHandlerV2<S> {
+impl<S> DeviceCatalogHandler<S> {
     #[must_use]
     pub fn new(service: S) -> Self {
         Self {
             service,
-            limits: ProtocolLimits::for_protocol(HubProtocol::DeviceCatalogV2),
+            limits: ProtocolLimits::for_protocol(HubProtocol::DeviceCatalog),
         }
     }
 }
 
-impl<S: DeviceCatalogServiceV2> HubProtocolHandler for DeviceCatalogHandlerV2<S> {
+impl<S: DeviceCatalogService> HubProtocolHandler for DeviceCatalogHandler<S> {
     async fn accept(&self, connection: HubConnection) -> Result<(), AcceptError> {
         let peer = AuthenticatedTransportPeer::from_connection(&connection);
         let mut stream = connection
             .accept_bi()
             .await
             .map_err(AcceptError::from_err)?;
-        let request = read_frame_v2(
+        let request = read_frame(
             stream.recv_mut(),
-            &[MessageTypeV2::DeviceCatalog],
+            &[MessageType::DeviceCatalog],
             self.limits.frame_read_timeout,
         )
         .await
         .map_err(AcceptError::from_err)?
-        .decode::<DeviceCatalogBodyV2>()
+        .decode::<DeviceCatalogBody>()
         .map_err(AcceptError::from_err)?
         .decode_request()
         .map_err(AcceptError::from_err)?;
@@ -67,8 +65,8 @@ impl<S: DeviceCatalogServiceV2> HubProtocolHandler for DeviceCatalogHandlerV2<S>
             .map_err(AcceptError::from_err)?;
         validate_pages(&request, &pages).map_err(AcceptError::from_err)?;
         for page in pages {
-            let body = DeviceCatalogBodyV2::from_page(&page).map_err(AcceptError::from_err)?;
-            write_v2_frame(stream.send_mut(), &body, self.limits.frame_write_timeout)
+            let body = DeviceCatalogBody::from_page(&page).map_err(AcceptError::from_err)?;
+            write_wire_body(stream.send_mut(), &body, self.limits.frame_write_timeout)
                 .await
                 .map_err(AcceptError::from_err)?;
         }
@@ -80,15 +78,15 @@ impl<S: DeviceCatalogServiceV2> HubProtocolHandler for DeviceCatalogHandlerV2<S>
 }
 
 #[derive(Clone, Debug)]
-pub struct DeviceCatalogClientV2 {
+pub struct DeviceCatalogClient {
     dialer: HubDialer,
 }
 
-impl DeviceCatalogClientV2 {
+impl DeviceCatalogClient {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            dialer: HubDialer::new(HubProtocol::DeviceCatalogV2),
+            dialer: HubDialer::new(HubProtocol::DeviceCatalog),
         }
     }
 
@@ -96,8 +94,8 @@ impl DeviceCatalogClientV2 {
         &self,
         endpoint: &IrohEndpoint,
         destination: IrohEndpointAddr,
-        request: &CatalogRequestV2,
-    ) -> Result<Vec<CatalogPageV2>, DeviceCatalogClientError> {
+        request: &CatalogRequest,
+    ) -> Result<Vec<CatalogPage>, DeviceCatalogClientError> {
         let connection = self.dialer.connect(endpoint, destination).await?;
         let result = match tokio::time::timeout(
             self.dialer.limits().connection_timeout,
@@ -113,7 +111,7 @@ impl DeviceCatalogClientV2 {
     }
 }
 
-impl Default for DeviceCatalogClientV2 {
+impl Default for DeviceCatalogClient {
     fn default() -> Self {
         Self::new()
     }
@@ -121,24 +119,24 @@ impl Default for DeviceCatalogClientV2 {
 
 async fn exchange_catalog(
     connection: &HubConnection,
-    request: &CatalogRequestV2,
+    request: &CatalogRequest,
     limits: ProtocolLimits,
-) -> Result<Vec<CatalogPageV2>, DeviceCatalogClientError> {
+) -> Result<Vec<CatalogPage>, DeviceCatalogClientError> {
     let mut stream = connection.open_bi().await?;
-    let request_body = DeviceCatalogBodyV2::from_request(request)?;
-    write_v2_frame(stream.send_mut(), &request_body, limits.frame_write_timeout).await?;
+    let request_body = DeviceCatalogBody::from_request(request)?;
+    write_wire_body(stream.send_mut(), &request_body, limits.frame_write_timeout).await?;
     let mut pages = Vec::new();
     loop {
         if pages.len() == MAX_CATALOG_PAGES {
             return Err(DeviceCatalogClientError::InvalidPagination);
         }
-        let page = read_frame_v2(
+        let page = read_frame(
             stream.recv_mut(),
-            &[MessageTypeV2::DeviceCatalog],
+            &[MessageType::DeviceCatalog],
             limits.frame_read_timeout,
         )
         .await?
-        .decode::<DeviceCatalogBodyV2>()?
+        .decode::<DeviceCatalogBody>()?
         .decode_page()?;
         let complete = page.unsigned.complete;
         pages.push(page);
@@ -152,8 +150,8 @@ async fn exchange_catalog(
 }
 
 fn validate_pages(
-    request: &CatalogRequestV2,
-    pages: &[CatalogPageV2],
+    request: &CatalogRequest,
+    pages: &[CatalogPage],
 ) -> Result<(), DeviceCatalogServiceError> {
     if pages.is_empty() || pages.len() > MAX_CATALOG_PAGES {
         return Err(DeviceCatalogServiceError::InvalidPagination);
@@ -167,14 +165,14 @@ fn validate_pages(
 }
 
 fn validate_page_prefix(
-    request: &CatalogRequestV2,
-    pages: &[CatalogPageV2],
+    request: &CatalogRequest,
+    pages: &[CatalogPage],
 ) -> Result<(), DeviceCatalogClientError> {
     validate_page_sequence(request, pages).map_err(|_| DeviceCatalogClientError::InvalidPagination)
 }
 
-fn validate_page_sequence(request: &CatalogRequestV2, pages: &[CatalogPageV2]) -> Result<(), ()> {
-    let mut catalog_id: Option<CatalogIdV2> = None;
+fn validate_page_sequence(request: &CatalogRequest, pages: &[CatalogPage]) -> Result<(), ()> {
+    let mut catalog_id: Option<CatalogId> = None;
     let mut prior_cursor: Option<DocumentId> = None;
     for (index, page) in pages.iter().enumerate() {
         let unsigned = &page.unsigned;
@@ -226,7 +224,7 @@ pub enum DeviceCatalogClientError {
     #[error(transparent)]
     Frame(#[from] FrameIoError),
     #[error(transparent)]
-    Body(#[from] hub_core::device_catalog_v2::DeviceCatalogV2Error),
+    Body(#[from] hub_core::device_catalog::DeviceCatalogError),
     #[error("device catalog exchange deadline elapsed")]
     Timeout,
     #[error("device catalog response pagination is invalid")]

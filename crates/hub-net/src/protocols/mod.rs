@@ -5,8 +5,8 @@ mod mailbox;
 mod peer_governance;
 
 pub use device_catalog::{
-    DeviceCatalogClientError, DeviceCatalogClientV2, DeviceCatalogHandlerV2,
-    DeviceCatalogServiceError, DeviceCatalogServiceV2,
+    DeviceCatalogClient, DeviceCatalogClientError, DeviceCatalogHandler, DeviceCatalogService,
+    DeviceCatalogServiceError,
 };
 pub use friend_packet::{
     FriendPacketClient, FriendPacketClientError, FriendPacketHandler, FriendPacketService,
@@ -23,6 +23,6 @@ pub use mailbox::{
     UnverifiedMailboxResolveResult,
 };
 pub use peer_governance::{
-    PeerGovernanceClientError, PeerGovernanceClientV2, PeerGovernanceHandlerV2,
-    PeerGovernanceServiceError, PeerGovernanceServiceV2,
+    PeerGovernanceClient, PeerGovernanceClientError, PeerGovernanceHandler, PeerGovernanceService,
+    PeerGovernanceServiceError,
 };

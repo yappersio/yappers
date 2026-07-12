@@ -16,7 +16,7 @@ use hub_core::{
     manifest::ManifestProofBytesV1,
     wire::{
         FriendSubmissionSecretV1, MailboxItemKind, MailboxOperation, MailboxOutcome, PacketKindV1,
-        WireVersionV1,
+        WireVersion,
     },
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
@@ -304,7 +304,7 @@ impl<'app> DeliveryRetry<'app> {
                         endpoint,
                         destination.clone(),
                         &FriendControlBody::Request(FriendRequestBody {
-                            version: WireVersionV1::new(),
+                            version: WireVersion::new(),
                             sender_manifest_governance_proof: local_manifest_proof.clone(),
                             packet: envelope.clone(),
                         }),
@@ -317,7 +317,7 @@ impl<'app> DeliveryRetry<'app> {
                         endpoint,
                         destination.clone(),
                         &FriendControlBody::Decision(FriendDecisionBody {
-                            version: WireVersionV1::new(),
+                            version: WireVersion::new(),
                             sender_manifest_governance_proof: local_manifest_proof.clone(),
                             packet: envelope.clone(),
                         }),
@@ -330,7 +330,7 @@ impl<'app> DeliveryRetry<'app> {
                         endpoint,
                         destination.clone(),
                         &FriendPacketBody {
-                            version: WireVersionV1::new(),
+                            version: WireVersion::new(),
                             sender_manifest_governance_proof: local_manifest_proof.clone(),
                             packet: envelope.clone(),
                         },
@@ -466,7 +466,7 @@ impl<'app> DeliveryRetry<'app> {
         request_id.copy_from_slice(&envelope.packet_id.as_bytes()[..16]);
         let item_id = mailbox_packet_item_id(envelope.packet_id);
         let request = MailboxSubmitRequest {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             friend_submission_secret: target.submission_secret,
             target_inbox_id: target.inbox_id,
             item_kind: MailboxItemKind::PACKET,
@@ -498,7 +498,7 @@ impl<'app> DeliveryRetry<'app> {
             return false;
         }
         let intent = MailboxRefreshIntent {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             target_inbox_id: target.inbox_id,
             item_kind: MailboxItemKind::PACKET,
             item_id: mailbox_packet_item_id(envelope.packet_id),
@@ -522,7 +522,7 @@ impl<'app> DeliveryRetry<'app> {
         let Ok(command) = target
             .sender
             .sign_mailbox_device_command(MailboxDeviceCommandUnsigned {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 operation: MailboxOperation::REFRESH,
                 request_id: MailboxRequestId::from_bytes(request_id),
                 account_id: envelope.from_account,
@@ -569,7 +569,7 @@ impl<'app> DeliveryRetry<'app> {
             return false;
         }
         let intent = MailboxDeleteIntent {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             target_inbox_id: copy.mailbox_inbox_id,
             item_kind: MailboxItemKind::PACKET,
             item_id: mailbox_packet_item_id(envelope.packet_id),
@@ -589,7 +589,7 @@ impl<'app> DeliveryRetry<'app> {
         let Ok(command) = target
             .sender
             .sign_mailbox_device_command(MailboxDeviceCommandUnsigned {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 operation: MailboxOperation::DELETE,
                 request_id: MailboxRequestId::from_bytes(request_id),
                 account_id: envelope.from_account,

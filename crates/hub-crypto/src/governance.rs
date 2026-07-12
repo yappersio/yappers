@@ -16,7 +16,7 @@ use hub_core::{
     },
     ids::{DeviceId, MailboxInboxId, OperationId},
     manifest::{ManifestGovernanceProofV1, TransportBindingV1},
-    wire::{GovernanceActionKindV1, SparseMerkleRootV1, WireVersionV1},
+    wire::{GovernanceActionKindV1, SparseMerkleRootV1, WireVersion},
 };
 
 use crate::{
@@ -35,7 +35,7 @@ impl RootSigningKey {
         logical_height: u64,
     ) -> Result<RootGovernanceEnvelopeV1, CryptoError> {
         let payload = DeviceAuthorizedPayloadV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             device_id: device.device_id(),
             device_generation: device.generation(),
             signing_public_key: device.signing_key().public_key(),
@@ -69,7 +69,7 @@ impl RootSigningKey {
         logical_height: u64,
     ) -> Result<RootGovernanceEnvelopeV1, CryptoError> {
         let payload = DeviceRevokedPayloadV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             device_id,
             device_generation,
             frozen_seq,
@@ -98,7 +98,7 @@ impl RootSigningKey {
         logical_height: u64,
     ) -> Result<RootGovernanceEnvelopeV1, CryptoError> {
         let payload = DeviceRevokedWithLanesPayloadV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             device_id,
             device_generation,
             frozen_seq,
@@ -116,7 +116,7 @@ impl RootSigningKey {
         )
     }
 
-    fn sign_action<T: hub_core::codec::CanonicalBodyV1>(
+    fn sign_action<T: hub_core::codec::CanonicalBody>(
         &self,
         action_kind: GovernanceActionKindV1,
         payload: &T,
@@ -128,7 +128,7 @@ impl RootSigningKey {
         )
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
         let id_body = GovernanceOpIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id: self.account_id(),
             parents,
             logical_height,
@@ -139,7 +139,7 @@ impl RootSigningKey {
         let governance_op_id = derive_governance_op_id(&id_body)
             .map_err(|_| CryptoError::CanonicalTranscriptFailed)?;
         self.sign_governance(RootGovernanceUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             governance_op_id,
             id_body,
         })

@@ -5,27 +5,27 @@ use serde::{Deserialize, Serialize};
 use crate::{
     bounded::{BoundedBytes, BoundedString},
     codec::{
-        CanonicalBodyV2, CanonicalShapeError, WireBodyV2, decode_canonical_body,
-        encode_canonical_body, private,
+        CanonicalBody, CanonicalShapeError, WireBody, decode_canonical_body, encode_canonical_body,
+        private,
     },
     hub_card::HubCardV1,
     ids::{AccountId, FriendRequestId},
     limits::{
-        DEVICE_SYNC_BODY_BYTES, DISPLAY_NAME_BYTES, INLINE_PLAINTEXT_PAYLOAD_BYTES,
-        V2_FRIEND_REQUEST_BODY_BYTES, V2_INLINE_HUB_CARD_BYTES, V2_PACKET_BODY_BYTES,
-        V2_RECEIPT_BODY_BYTES, V2_SMALL_AVATAR_BYTES,
+        DEVICE_SYNC_CONTROL_BODY_BYTES, DISPLAY_NAME_BYTES, FRIEND_REQUEST_BODY_BYTES,
+        FRIEND_SMALL_AVATAR_BYTES, INLINE_HUB_CARD_BYTES, INLINE_PLAINTEXT_PAYLOAD_BYTES,
+        PACKET_BODY_BYTES, RECEIPT_CARRIER_BODY_BYTES,
     },
     manifest::{ManifestGovernanceProofV1, ManifestProofBytesV1},
-    message::MessageTypeV2,
+    message::MessageType,
     packet::PacketEnvelopeV1,
     receipt::ReceiptV1,
     relationship::{
         RelationshipContactAcceptedV1, RelationshipContactRemovedV1,
         RelationshipContactRequestedV1, RelationshipRequestWithdrawnV1, SignedRelationshipEventV1,
     },
-    relationship_proof::RelationshipLaneProofCarrierV2,
+    relationship_proof::RelationshipLaneProofCarrier,
     wire::{
-        FriendDecisionKind, PacketKindV1, PayloadClassV1, RelationshipEventKindV1, WireVersionV1,
+        FriendDecisionKind, PacketKindV1, PayloadClassV1, RelationshipEventKindV1, WireVersion,
     },
 };
 
@@ -34,40 +34,40 @@ pub const FRIEND_DECISION_CONTENT_TYPE: &str = "application/vnd.hub.friend-decis
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FriendRequestBody {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub sender_manifest_governance_proof: ManifestProofBytesV1,
     pub packet: PacketEnvelopeV1,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FriendDecisionBody {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub sender_manifest_governance_proof: ManifestProofBytesV1,
     pub packet: PacketEnvelopeV1,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FriendPacketBody {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub sender_manifest_governance_proof: ManifestProofBytesV1,
     pub packet: PacketEnvelopeV1,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReceiptBody {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub receiver_manifest_governance_proof: ManifestProofBytesV1,
     pub receipt: ReceiptV1,
 }
 
 pub type FriendDisplayName = BoundedString<DISPLAY_NAME_BYTES>;
-pub type FriendSmallAvatar = BoundedBytes<V2_SMALL_AVATAR_BYTES>;
+pub type FriendSmallAvatar = BoundedBytes<FRIEND_SMALL_AVATAR_BYTES>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FriendRequestPayload {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub request_id: FriendRequestId,
-    pub proof: RelationshipLaneProofCarrierV2,
+    pub proof: RelationshipLaneProofCarrier,
     pub return_hub_card: HubCardV1,
     pub display_name: FriendDisplayName,
     pub small_avatar: Option<FriendSmallAvatar>,
@@ -75,10 +75,10 @@ pub struct FriendRequestPayload {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FriendDecisionPayload {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub request_id: FriendRequestId,
     pub decision_kind: FriendDecisionKind,
-    pub proof: RelationshipLaneProofCarrierV2,
+    pub proof: RelationshipLaneProofCarrier,
     pub return_hub_card: HubCardV1,
 }
 
@@ -296,19 +296,19 @@ impl FriendDecisionPayload {
 }
 
 fn validate_common<'a>(
-    proof: &'a RelationshipLaneProofCarrierV2,
+    proof: &'a RelationshipLaneProofCarrier,
     card: &HubCardV1,
 ) -> Result<&'a SignedRelationshipEventV1, FriendPayloadError> {
     let target = selected_target(proof)?;
     let card_bytes = encode_canonical_body(card).map_err(|_| FriendPayloadError::InvalidHubCard)?;
-    if card_bytes.len() > V2_INLINE_HUB_CARD_BYTES {
+    if card_bytes.len() > INLINE_HUB_CARD_BYTES {
         return Err(FriendPayloadError::HubCardTooLarge);
     }
     Ok(target)
 }
 
 fn selected_target(
-    proof: &RelationshipLaneProofCarrierV2,
+    proof: &RelationshipLaneProofCarrier,
 ) -> Result<&SignedRelationshipEventV1, FriendPayloadError> {
     proof
         .validate_shape()
@@ -364,8 +364,8 @@ pub enum FriendPayloadError {
 
 macro_rules! canonical_payload {
     ($type:ty, $name:literal, $validator:expr) => {
-        impl private::SealedV2 for $type {}
-        impl CanonicalBodyV2 for $type {
+        impl private::Sealed for $type {}
+        impl CanonicalBody for $type {
             const BODY_NAME: &'static str = $name;
             const MAX_BODY_BYTES: usize = INLINE_PLAINTEXT_PAYLOAD_BYTES;
 
@@ -378,8 +378,8 @@ macro_rules! canonical_payload {
 
 macro_rules! canonical_outer {
     ($type:ty, $name:literal, $max:expr, $message:expr, $validator:expr) => {
-        impl private::SealedV2 for $type {}
-        impl CanonicalBodyV2 for $type {
+        impl private::Sealed for $type {}
+        impl CanonicalBody for $type {
             const BODY_NAME: &'static str = $name;
             const MAX_BODY_BYTES: usize = $max;
 
@@ -387,8 +387,8 @@ macro_rules! canonical_outer {
                 ($validator)(self).map_err(|_| CanonicalShapeError::new(concat!("invalid ", $name)))
             }
         }
-        impl WireBodyV2 for $type {
-            const MESSAGE_TYPE: MessageTypeV2 = $message;
+        impl WireBody for $type {
+            const MESSAGE_TYPE: MessageType = $message;
         }
     };
 }
@@ -396,29 +396,29 @@ macro_rules! canonical_outer {
 canonical_outer!(
     FriendRequestBody,
     "friend-request-body-v1",
-    V2_FRIEND_REQUEST_BODY_BYTES,
-    MessageTypeV2::FriendRequest,
+    FRIEND_REQUEST_BODY_BYTES,
+    MessageType::FriendRequest,
     FriendRequestBody::validate_shape
 );
 canonical_outer!(
     FriendDecisionBody,
     "friend-decision-body-v1",
-    DEVICE_SYNC_BODY_BYTES,
-    MessageTypeV2::FriendDecision,
+    DEVICE_SYNC_CONTROL_BODY_BYTES,
+    MessageType::FriendDecision,
     FriendDecisionBody::validate_shape
 );
 canonical_outer!(
     FriendPacketBody,
     "friend-packet-body-v1",
-    V2_PACKET_BODY_BYTES,
-    MessageTypeV2::Packet,
+    PACKET_BODY_BYTES,
+    MessageType::Packet,
     FriendPacketBody::validate_shape
 );
 canonical_outer!(
     ReceiptBody,
     "receipt-body-v1",
-    V2_RECEIPT_BODY_BYTES,
-    MessageTypeV2::Receipt,
+    RECEIPT_CARRIER_BODY_BYTES,
+    MessageType::Receipt,
     ReceiptBody::validate_shape
 );
 

@@ -3,7 +3,7 @@ use hub_core::{
     governance::{GovernanceRefsV1, RootGovernanceEnvelopeV1},
     ids::{AccountId, DeviceId, GovernanceOpId, IrohEndpointId, MailboxInboxId, OperationId},
     manifest::{DirectAddressesV1, RelayUrlsV1, TransportBindingUnsignedV1},
-    wire::{Ed25519SignatureV1, SparseMerkleRootV1, WireVersionV1},
+    wire::{Ed25519SignatureV1, SparseMerkleRootV1, WireVersion},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
 #[path = "../src/error.rs"]
@@ -722,7 +722,7 @@ impl Fixture {
         };
         let binding = device
             .sign_transport_binding(TransportBindingUnsignedV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 account_id: self.account(),
                 device_id: device.device_id(),
                 device_generation: device.generation(),

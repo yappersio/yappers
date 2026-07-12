@@ -1,6 +1,6 @@
 //! Durable source-chain, document, inbox, and outbox storage.
 
-mod account_view_v2;
+mod account_view;
 mod activity;
 mod backup;
 mod data_dir;
@@ -63,8 +63,8 @@ pub use peer_governance::{
     PeerGovernanceRepository, PeerGovernanceSnapshot, PeerGovernanceStoreError,
 };
 pub use peer_governance_refresh::{
-    PeerGovernanceRefreshRepository, PeerGovernanceRefreshStateV2, PeerGovernanceRefreshStoreError,
-    PeerGovernanceRefreshV2,
+    PeerGovernanceRefresh, PeerGovernanceRefreshRepository, PeerGovernanceRefreshState,
+    PeerGovernanceRefreshStoreError,
 };
 pub use relationship::{
     AuthoredRelationshipPublication, MAX_LANE_QUARANTINE_PER_ACCOUNT,
@@ -96,10 +96,10 @@ pub use transport_binding::{
 pub use vault::{VaultAccessError, VaultKey, VaultRepository, VaultSnapshot};
 
 pub const CRATE_ROLE: &str = "durable logs, documents, inbox, and outbox boundary";
-pub use account_view_v2::{
-    AccountViewCheckpointStoreError, AccountViewDocumentEvidenceV2, AccountViewEvidenceStoreError,
-    AccountViewPeerGovernanceEvidenceV2, AccountViewRelationshipReservationV2,
-    AccountViewSourceChainEvidenceV2, AccountViewV2Repository, UntrustedAccountViewEvidenceV2,
+pub use account_view::{
+    AccountViewCheckpointStoreError, AccountViewDocumentEvidence, AccountViewEvidenceStoreError,
+    AccountViewPeerGovernanceEvidence, AccountViewRelationshipReservation, AccountViewRepository,
+    AccountViewSourceChainEvidence, UntrustedAccountViewEvidence,
 };
 pub use activity::{
     ActivityRecord, ActivityRepository, ActivityStoreError, MAX_ACTIVITY_BYTES,

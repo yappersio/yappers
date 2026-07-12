@@ -1,15 +1,15 @@
 use hub_core::{
     limits::CONTENT_TYPE_ASCII_BYTES,
     wire::{
-        CapabilitySecretV1, ContactStateV2, ContentTypeError, ContentTypeV1,
-        DescriptorCarrierKindV1, DeviceCatalogKindV2, DeviceOperationKindV1, DeviceSyncCarrierKind,
-        DeviceSyncErrorCode, DeviceSyncRecordKind, DocumentKindV1, Ed25519PublicKeyV1,
-        Ed25519SignatureV1, FriendDecisionKind, FriendSubmissionSecretV1, GovernanceActionKindV1,
-        HpkeEncapsulationV1, KeyWrapSuiteV1, MailboxBlockAction, MailboxCommandCarrierKind,
-        MailboxItemKind, MailboxOperation, MailboxOutcome, MailboxPayloadHash, MailboxRecordRole,
-        PacketKindV1, PacketNonceV1, PairingCarrierKindV1, PayloadClassV1, PeerGovernanceKindV2,
-        PrivateRelationshipPolicyKindV2, ReceiptStatusV1, RelationshipEventKindV1, ScopeKindV1,
-        SparseMerkleRootV1, SparseMerkleSiblingKindV1, WireVersionV1, WrappedKeyCiphertextV1,
+        CapabilitySecretV1, ContactState, ContentTypeError, ContentTypeV1, DescriptorCarrierKindV1,
+        DeviceCatalogKind, DeviceOperationKindV1, DeviceSyncCarrierKind, DeviceSyncErrorCode,
+        DeviceSyncRecordKind, DocumentKindV1, Ed25519PublicKeyV1, Ed25519SignatureV1,
+        FriendDecisionKind, FriendSubmissionSecretV1, GovernanceActionKindV1, HpkeEncapsulationV1,
+        KeyWrapSuiteV1, MailboxBlockAction, MailboxCommandCarrierKind, MailboxItemKind,
+        MailboxOperation, MailboxOutcome, MailboxPayloadHash, MailboxRecordRole, PacketKindV1,
+        PacketNonceV1, PairingCarrierKindV1, PayloadClassV1, PeerGovernanceKind,
+        PrivateRelationshipPolicyCode, ReceiptStatusV1, RelationshipEventKindV1, ScopeKindV1,
+        SparseMerkleRootV1, SparseMerkleSiblingKindV1, WireVersion, WrappedKeyCiphertextV1,
         X25519PublicKeyV1, derive_capability_id, derive_encryption_key_id,
     },
 };
@@ -59,13 +59,13 @@ fn raw_key_and_capability_ids_use_separate_domains() {
 
 #[test]
 fn wire_version_is_exact_and_rejects_other_codes() {
-    assert_eq!(WireVersionV1::new().code(), 1);
-    assert_eq!(postcard::to_allocvec(&WireVersionV1::new()).unwrap(), [1]);
+    assert_eq!(WireVersion::new().code(), 1);
+    assert_eq!(postcard::to_allocvec(&WireVersion::new()).unwrap(), [1]);
     assert_eq!(
-        postcard::from_bytes::<WireVersionV1>(&[1]).unwrap(),
-        WireVersionV1::new()
+        postcard::from_bytes::<WireVersion>(&[1]).unwrap(),
+        WireVersion::new()
     );
-    assert!(postcard::from_bytes::<WireVersionV1>(&[2]).is_err());
+    assert!(postcard::from_bytes::<WireVersion>(&[2]).is_err());
 }
 
 #[test]
@@ -146,19 +146,19 @@ fn closed_u16_registries_accept_only_frozen_codes() {
         SparseMerkleSiblingKindV1::VALUE => 1,
         SparseMerkleSiblingKindV1::MERGE_WITH_ZERO => 2,
     ]);
-    assert_registry!(PrivateRelationshipPolicyKindV2, [
-        PrivateRelationshipPolicyKindV2::IGNORE => 1,
-        PrivateRelationshipPolicyKindV2::BLOCK => 2,
-        PrivateRelationshipPolicyKindV2::UNBLOCK => 3,
-        PrivateRelationshipPolicyKindV2::EXPIRE => 4,
-        PrivateRelationshipPolicyKindV2::LANE_OVERFLOW => 5,
-        PrivateRelationshipPolicyKindV2::SELECTOR_OVERFLOW => 6,
+    assert_registry!(PrivateRelationshipPolicyCode, [
+        PrivateRelationshipPolicyCode::IGNORE => 1,
+        PrivateRelationshipPolicyCode::BLOCK => 2,
+        PrivateRelationshipPolicyCode::UNBLOCK => 3,
+        PrivateRelationshipPolicyCode::EXPIRE => 4,
+        PrivateRelationshipPolicyCode::LANE_OVERFLOW => 5,
+        PrivateRelationshipPolicyCode::SELECTOR_OVERFLOW => 6,
     ]);
-    assert_registry!(ContactStateV2, [
-        ContactStateV2::PENDING => 1,
-        ContactStateV2::IGNORED => 2,
-        ContactStateV2::ACCEPTED => 3,
-        ContactStateV2::BLOCKED => 4,
+    assert_registry!(ContactState, [
+        ContactState::PENDING => 1,
+        ContactState::IGNORED => 2,
+        ContactState::ACCEPTED => 3,
+        ContactState::BLOCKED => 4,
     ]);
     assert_registry!(DeviceOperationKindV1, [
         DeviceOperationKindV1::DOMAIN_OPERATION => 1,
@@ -192,13 +192,13 @@ fn closed_u16_registries_accept_only_frozen_codes() {
         DeviceSyncRecordKind::SESSION_CLOSE => 3,
         DeviceSyncRecordKind::SESSION_ERROR => 4,
     ]);
-    assert_registry!(DeviceCatalogKindV2, [
-        DeviceCatalogKindV2::REQUEST => 1,
-        DeviceCatalogKindV2::PAGE => 2,
+    assert_registry!(DeviceCatalogKind, [
+        DeviceCatalogKind::REQUEST => 1,
+        DeviceCatalogKind::PAGE => 2,
     ]);
-    assert_registry!(PeerGovernanceKindV2, [
-        PeerGovernanceKindV2::REQUEST => 1,
-        PeerGovernanceKindV2::PAGE => 2,
+    assert_registry!(PeerGovernanceKind, [
+        PeerGovernanceKind::REQUEST => 1,
+        PeerGovernanceKind::PAGE => 2,
     ]);
     assert_registry!(DeviceSyncErrorCode, [
         DeviceSyncErrorCode::INVALID_OPEN => 1,

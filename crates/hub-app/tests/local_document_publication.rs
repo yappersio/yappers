@@ -12,7 +12,7 @@ use hub_core::{
         derive_operation_id, derive_scope_id,
     },
     ids::{AccountId, ManifestId},
-    wire::{DeviceOperationKindV1, DocumentKindV1, WireVersionV1},
+    wire::{DeviceOperationKindV1, DocumentKindV1, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource};
 use hub_store::{SourceSelector, Store};
@@ -36,7 +36,7 @@ fn descriptor() -> AccountDocumentDescriptor {
     AccountDocumentDescriptor::new(
         account_id,
         DocumentIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             scope_id: derive_scope_id(&ScopeIdBodyV1::account(account_id)).unwrap(),
             document_kind: DocumentKindV1::ACCOUNT_CORE,
             partition: 0,
@@ -51,7 +51,7 @@ fn other_descriptor() -> AccountDocumentDescriptor {
     AccountDocumentDescriptor::new(
         account_id,
         DocumentIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             scope_id: derive_scope_id(&ScopeIdBodyV1::account(account_id)).unwrap(),
             document_kind: DocumentKindV1::NOTE,
             partition: 1,
@@ -68,7 +68,7 @@ fn operation(
     previous_operation_id: Option<hub_core::ids::OperationId>,
 ) -> hub_core::governance::SignedOpV1 {
     let id_body = OperationIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id: descriptor.account_id,
         scope_id: descriptor.body.scope_id,
         document_id: descriptor.document_id,
@@ -84,7 +84,7 @@ fn operation(
     };
     device
         .sign_operation(SignedOpUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             operation_id: derive_operation_id(&id_body).unwrap(),
             id_body,
         })

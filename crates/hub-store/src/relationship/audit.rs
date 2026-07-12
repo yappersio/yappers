@@ -298,7 +298,7 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
         ));
     }
     let documents = read
-        .open_table(schema::DOCUMENTS_V2)
+        .open_table(schema::DOCUMENTS)
         .map_err(StoreError::from)?;
     let relationship_documents = relationship_document_inventory(&read)?;
     for ((local_account, document_id), document) in &relationship_documents {

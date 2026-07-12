@@ -3,18 +3,18 @@ use std::collections::BTreeSet;
 use hub_core::{
     governance::RootGovernanceEnvelopeV1,
     ids::{
-        AccountId, DeviceId, GovernanceOpId, ManifestId, PeerGovernanceClosureIdV2,
-        PeerGovernanceRequestIdV2,
+        AccountId, DeviceId, GovernanceOpId, ManifestId, PeerGovernanceClosureId,
+        PeerGovernanceRequestId,
     },
     peer_governance::{
         PeerGovernanceEvidenceEntryV1, PeerGovernanceEvidenceSetHashBodyV1,
         derive_peer_governance_envelope_digest, derive_peer_governance_evidence_set_hash,
     },
-    peer_governance_v2::{
-        PeerGovernanceClosureIdBodyV2, PeerGovernancePageV2, PeerGovernanceRequestV2,
+    peer_governance_exchange::{
+        PeerGovernanceClosureIdBody, PeerGovernancePage, PeerGovernanceRequest,
         derive_peer_governance_closure_id,
     },
-    wire::WireVersionV2,
+    wire::WireVersion,
 };
 use hub_crypto::verify_governance_operation_crypto;
 use hub_viewbase::validate_complete_governance;
@@ -43,9 +43,9 @@ const MAX_STAGED_BYTES_PER_DIRECTORY: u64 = 1024 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct PeerGovernanceRefreshStateV2(u16);
+pub struct PeerGovernanceRefreshState(u16);
 
-impl PeerGovernanceRefreshStateV2 {
+impl PeerGovernanceRefreshState {
     pub const RECEIVING: Self = Self(1);
     pub const VALIDATING: Self = Self(2);
 
@@ -55,23 +55,23 @@ impl PeerGovernanceRefreshStateV2 {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PeerGovernanceRefreshV2 {
-    pub version: WireVersionV2,
+pub struct PeerGovernanceRefresh {
+    pub version: WireVersion,
     pub local_account: AccountId,
     pub peer_account: AccountId,
-    pub request: PeerGovernanceRequestV2,
+    pub request: PeerGovernanceRequest,
     pub responder_device_id: Option<DeviceId>,
     pub responder_device_generation: Option<u32>,
     pub responder_manifest_id: Option<ManifestId>,
-    pub closure_id: Option<PeerGovernanceClosureIdV2>,
+    pub closure_id: Option<PeerGovernanceClosureId>,
     pub next_page_index: u32,
     pub last_cursor: Option<GovernanceOpId>,
     pub staged_record_count: u64,
     pub staged_bytes: u64,
-    pub state: PeerGovernanceRefreshStateV2,
+    pub state: PeerGovernanceRefreshState,
 }
 
-impl PeerGovernanceRefreshV2 {
+impl PeerGovernanceRefresh {
     fn validate(&self) -> Result<(), PeerGovernanceRefreshStoreError> {
         let request = &self.request.unsigned;
         self.request
@@ -103,7 +103,7 @@ impl PeerGovernanceRefreshV2 {
                 || self.last_cursor.is_some()
                 || self.staged_record_count != 0
                 || self.staged_bytes != 0
-                || self.state != PeerGovernanceRefreshStateV2::RECEIVING
+                || self.state != PeerGovernanceRefreshState::RECEIVING
             {
                 return Err(PeerGovernanceRefreshStoreError::Corrupt);
             }
@@ -128,8 +128,8 @@ impl<'store> PeerGovernanceRefreshRepository<'store> {
 
     pub fn begin(
         &self,
-        request: PeerGovernanceRequestV2,
-    ) -> Result<PeerGovernanceRefreshV2, PeerGovernanceRefreshStoreError> {
+        request: PeerGovernanceRequest,
+    ) -> Result<PeerGovernanceRefresh, PeerGovernanceRefreshStoreError> {
         request
             .validate_shape()
             .map_err(|_| PeerGovernanceRefreshStoreError::InvalidRequest)?;
@@ -160,8 +160,8 @@ impl<'store> PeerGovernanceRefreshRepository<'store> {
         }
 
         mark_refresh_required_in_write(&write, local, peer)?;
-        let marker = PeerGovernanceRefreshV2 {
-            version: WireVersionV2::new(),
+        let marker = PeerGovernanceRefresh {
+            version: WireVersion::new(),
             local_account: local,
             peer_account: peer,
             request,
@@ -173,7 +173,7 @@ impl<'store> PeerGovernanceRefreshRepository<'store> {
             last_cursor: None,
             staged_record_count: 0,
             staged_bytes: 0,
-            state: PeerGovernanceRefreshStateV2::RECEIVING,
+            state: PeerGovernanceRefreshState::RECEIVING,
         };
         put_marker(&write, &marker)?;
         persist_usage(&write, &account_usage, &directory_usage)?;
@@ -183,8 +183,8 @@ impl<'store> PeerGovernanceRefreshRepository<'store> {
 
     pub fn stage_page(
         &self,
-        page: &PeerGovernancePageV2,
-    ) -> Result<PeerGovernanceRefreshV2, PeerGovernanceRefreshStoreError> {
+        page: &PeerGovernancePage,
+    ) -> Result<PeerGovernanceRefresh, PeerGovernanceRefreshStoreError> {
         page.validate_shape()
             .map_err(|_| PeerGovernanceRefreshStoreError::InvalidPage)?;
         let local = page.unsigned.local_account;
@@ -256,9 +256,9 @@ impl<'store> PeerGovernanceRefreshRepository<'store> {
             .last()
             .map(|envelope| envelope.unsigned.governance_op_id);
         marker.state = if page.unsigned.complete {
-            PeerGovernanceRefreshStateV2::VALIDATING
+            PeerGovernanceRefreshState::VALIDATING
         } else {
-            PeerGovernanceRefreshStateV2::RECEIVING
+            PeerGovernanceRefreshState::RECEIVING
         };
         marker.validate()?;
         put_marker(&write, &marker)?;
@@ -271,7 +271,7 @@ impl<'store> PeerGovernanceRefreshRepository<'store> {
         &self,
         local: AccountId,
         peer: AccountId,
-        closure: &PeerGovernanceClosureIdBodyV2,
+        closure: &PeerGovernanceClosureIdBody,
     ) -> Result<ManifestId, PeerGovernanceRefreshStoreError> {
         closure
             .validate_shape()
@@ -284,7 +284,7 @@ impl<'store> PeerGovernanceRefreshRepository<'store> {
         durable(&mut write)?;
         let marker = marker_in_write(&write, local, peer)?
             .ok_or(PeerGovernanceRefreshStoreError::RefreshNotFound)?;
-        if marker.state != PeerGovernanceRefreshStateV2::VALIDATING
+        if marker.state != PeerGovernanceRefreshState::VALIDATING
             || closure.local_account != local
             || closure.peer_account != peer
             || closure.target_manifest_id != marker.request.unsigned.target_manifest_id
@@ -361,7 +361,7 @@ impl<'store> PeerGovernanceRefreshRepository<'store> {
         &self,
         local: AccountId,
         peer: AccountId,
-    ) -> Result<Option<PeerGovernanceRefreshV2>, PeerGovernanceRefreshStoreError> {
+    ) -> Result<Option<PeerGovernanceRefresh>, PeerGovernanceRefreshStoreError> {
         let read = self
             .store
             .database()
@@ -396,12 +396,12 @@ impl<'store> PeerGovernanceRefreshRepository<'store> {
 }
 
 fn validate_page_continuity(
-    marker: &PeerGovernanceRefreshV2,
-    page: &PeerGovernancePageV2,
+    marker: &PeerGovernanceRefresh,
+    page: &PeerGovernancePage,
 ) -> Result<(), PeerGovernanceRefreshStoreError> {
     let request = &marker.request;
     let unsigned = &page.unsigned;
-    if marker.state != PeerGovernanceRefreshStateV2::RECEIVING
+    if marker.state != PeerGovernanceRefreshState::RECEIVING
         || unsigned.request_id != request.request_id
         || unsigned.request_nonce != request.unsigned.request_nonce
         || unsigned.local_account != marker.local_account

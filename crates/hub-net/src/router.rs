@@ -6,8 +6,8 @@ use std::{
 };
 
 use hub_core::{
-    ALPN_DEVICE_CATALOG_V2, ALPN_DEVICE_SYNC, ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST,
-    ALPN_MAILBOX, ALPN_PAIRING, ALPN_PEER_GOVERNANCE_V2,
+    ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC, ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_MAILBOX,
+    ALPN_PAIRING, ALPN_PEER_GOVERNANCE,
 };
 use iroh::{
     Endpoint,
@@ -31,8 +31,8 @@ pub enum HubProtocol {
     DeviceSync,
     Pairing,
     Mailbox,
-    DeviceCatalogV2,
-    PeerGovernanceV2,
+    DeviceCatalog,
+    PeerGovernance,
 }
 
 impl HubProtocol {
@@ -44,8 +44,8 @@ impl HubProtocol {
             Self::DeviceSync => ALPN_DEVICE_SYNC,
             Self::Pairing => ALPN_PAIRING,
             Self::Mailbox => ALPN_MAILBOX,
-            Self::DeviceCatalogV2 => ALPN_DEVICE_CATALOG_V2,
-            Self::PeerGovernanceV2 => ALPN_PEER_GOVERNANCE_V2,
+            Self::DeviceCatalog => ALPN_DEVICE_CATALOG,
+            Self::PeerGovernance => ALPN_PEER_GOVERNANCE,
         }
     }
 
@@ -57,8 +57,8 @@ impl HubProtocol {
             Self::DeviceSync => "device-sync",
             Self::Pairing => "pairing",
             Self::Mailbox => "mailbox",
-            Self::DeviceCatalogV2 => "device-catalog-v2",
-            Self::PeerGovernanceV2 => "peer-governance-v2",
+            Self::DeviceCatalog => "device-catalog",
+            Self::PeerGovernance => "peer-governance",
         }
     }
 }

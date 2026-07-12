@@ -1,10 +1,6 @@
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
-    codec::{encode_canonical_body, encode_canonical_body_v2},
-    domain::{
-        AccountOperationBodyV1, AccountOperationPayloadV1, ContactBlockedV1,
-        OperationCausalParentsV1,
-    },
+    codec::encode_canonical_body,
     governance::{
         DomainOperationPayloadV1, OperationIdBodyV1, SignedOpUnsignedV1, SignedOpV1,
         derive_operation_id,
@@ -18,21 +14,20 @@ use hub_core::{
         RelationshipEventUnsignedV1, SignedRelationshipEventV1, derive_relationship_event_id,
     },
     relationship_policy::{
-        ContactBlockedV2, ContactUnblockedV2, PrivateOperationParentsV2,
-        PrivateRelationshipParentsV2, PrivateRelationshipPolicyBodyV2,
-        PrivateRelationshipPolicyPayloadV2, RelationshipLaneOverflowWitnessBodyV1,
-        RelationshipLaneOverflowWitnessHashV1, RelationshipLaneOverflowedV2, RequestIgnoredV2,
-        derive_relationship_lane_overflow_witness_hash,
+        ContactBlocked, ContactUnblocked, PrivateOperationParents, PrivateRelationshipParents,
+        PrivateRelationshipPolicyBody, PrivateRelationshipPolicyPayload,
+        RelationshipLaneOverflowWitnessBodyV1, RelationshipLaneOverflowWitnessHashV1,
+        RelationshipLaneOverflowed, RequestIgnored, derive_relationship_lane_overflow_witness_hash,
     },
-    view::RelationshipEventProvenanceV2,
+    view::RelationshipEventProvenance,
     wire::{
-        AccountOperationKindV1, DeviceOperationKindV1, Ed25519SignatureV1,
-        PrivateRelationshipPolicyKindV2, RelationshipEventKindV1, WireVersionV1, WireVersionV2,
+        DeviceOperationKindV1, Ed25519SignatureV1, PrivateRelationshipPolicyCode,
+        RelationshipEventKindV1, WireVersion,
     },
 };
 
 use crate::{
-    relationship_direction::{AcceptedRelationshipEventV2, RelationshipDirectionReduction},
+    relationship_direction::{AcceptedRelationshipEvent, RelationshipDirectionReduction},
     relationship_pair::{
         RelationshipPairInput, RelationshipPairReduction, reduce_relationship_pair,
     },
@@ -45,16 +40,16 @@ use crate::{
 };
 
 #[test]
-fn relationship_private_schema_two_block_is_accepted() {
+fn relationship_private_block_is_accepted() {
     let local = account(1);
     let peer = account(2);
     let pair = empty_pair(local, peer);
-    let block = v2_policy(
+    let block = policy(
         local,
         1,
-        PrivateRelationshipPolicyKindV2::BLOCK,
-        encode_canonical_body_v2(&ContactBlockedV2 {
-            version: WireVersionV2::new(),
+        PrivateRelationshipPolicyCode::BLOCK,
+        encode_canonical_body(&ContactBlocked {
+            version: WireVersion::new(),
             peer_account: peer,
             request_id: None,
         })
@@ -108,12 +103,12 @@ fn relationship_private_inbound_request_can_be_ignored() {
     let request_id = FriendRequestId::from_bytes([7; 16]);
     let request_event_id = request.unsigned.event_id;
     let pair = pair_with_inbound_request(local, peer, request);
-    let ignore = v2_policy(
+    let ignore = policy(
         local,
         1,
-        PrivateRelationshipPolicyKindV2::IGNORE,
-        encode_canonical_body_v2(&RequestIgnoredV2 {
-            version: WireVersionV2::new(),
+        PrivateRelationshipPolicyCode::IGNORE,
+        encode_canonical_body(&RequestIgnored {
+            version: WireVersion::new(),
             request_id,
             peer_account: peer,
             requested_event_id: request_event_id,
@@ -142,12 +137,12 @@ fn relationship_private_missing_relationship_parent_is_buffered() {
     let peer = account(2);
     let pair = empty_pair(local, peer);
     let missing = RelationshipEventId::from_bytes([9; 32]);
-    let ignore = v2_policy(
+    let ignore = policy(
         local,
         1,
-        PrivateRelationshipPolicyKindV2::IGNORE,
-        encode_canonical_body_v2(&RequestIgnoredV2 {
-            version: WireVersionV2::new(),
+        PrivateRelationshipPolicyCode::IGNORE,
+        encode_canonical_body(&RequestIgnored {
+            version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([9; 16]),
             peer_account: peer,
             requested_event_id: missing,
@@ -165,22 +160,6 @@ fn relationship_private_missing_relationship_parent_is_buffered() {
     );
     assert!(result.accepted().is_empty());
     assert!(result.rejected().is_empty());
-}
-
-#[test]
-fn relationship_private_legacy_v1_block_is_accepted() {
-    let local = account(1);
-    let peer = account(2);
-    let pair = empty_pair(local, peer);
-    let block = legacy_block(local, peer, 1);
-
-    let result = reduce(local, peer, &[&block], &pair);
-
-    assert_eq!(result.accepted().len(), 1);
-    assert_eq!(
-        result.accepted()[0].kind,
-        PrivateRelationshipPolicyKind::LegacyBlock
-    );
 }
 
 #[test]
@@ -228,11 +207,11 @@ fn relationship_private_signed_overflow_needs_no_local_witness() {
 }
 
 #[test]
-fn relationship_private_malformed_schema_two_policy_is_visible_unscoped() {
+fn relationship_private_malformed_policy_is_visible_unscoped() {
     let local = account(1);
     let peer = account(2);
     let pair = empty_pair(local, peer);
-    let malformed = source_operation(local, 1, 2, vec![0xff]);
+    let malformed = source_operation(local, 1, 1, vec![0xff]);
 
     let result = reduce(local, peer, &[&malformed], &pair);
 
@@ -268,12 +247,12 @@ fn relationship_private_unrelated_peers_do_not_consume_pair_quota() {
         .map(|index| {
             let mut request_bytes = [0_u8; 16];
             request_bytes[..8].copy_from_slice(&index.to_be_bytes());
-            v2_policy(
+            policy(
                 local,
                 1,
-                PrivateRelationshipPolicyKindV2::BLOCK,
-                encode_canonical_body_v2(&ContactBlockedV2 {
-                    version: WireVersionV2::new(),
+                PrivateRelationshipPolicyCode::BLOCK,
+                encode_canonical_body(&ContactBlocked {
+                    version: WireVersion::new(),
                     peer_account: unrelated_peer,
                     request_id: Some(FriendRequestId::from_bytes(request_bytes)),
                 })
@@ -308,12 +287,12 @@ fn reduce(
 }
 
 fn block(local: AccountId, peer: AccountId, marker: u8) -> AcceptedSourceOperation {
-    v2_policy(
+    policy(
         local,
         marker,
-        PrivateRelationshipPolicyKindV2::BLOCK,
-        encode_canonical_body_v2(&ContactBlockedV2 {
-            version: WireVersionV2::new(),
+        PrivateRelationshipPolicyCode::BLOCK,
+        encode_canonical_body(&ContactBlocked {
+            version: WireVersion::new(),
             peer_account: peer,
             request_id: None,
         })
@@ -330,12 +309,12 @@ fn unblock(
     blocked_operation_id: OperationId,
     operation_parents: Vec<OperationId>,
 ) -> AcceptedSourceOperation {
-    v2_policy(
+    policy(
         local,
         marker,
-        PrivateRelationshipPolicyKindV2::UNBLOCK,
-        encode_canonical_body_v2(&ContactUnblockedV2 {
-            version: WireVersionV2::new(),
+        PrivateRelationshipPolicyCode::UNBLOCK,
+        encode_canonical_body(&ContactUnblocked {
+            version: WireVersion::new(),
             peer_account: peer,
             blocked_operation_id,
         })
@@ -353,12 +332,12 @@ fn lane_overflow(
     witness_hash: RelationshipLaneOverflowWitnessHashV1,
     marker: u8,
 ) -> AcceptedSourceOperation {
-    v2_policy(
+    policy(
         local,
         marker,
-        PrivateRelationshipPolicyKindV2::LANE_OVERFLOW,
-        encode_canonical_body_v2(&RelationshipLaneOverflowedV2 {
-            version: WireVersionV2::new(),
+        PrivateRelationshipPolicyCode::LANE_OVERFLOW,
+        encode_canonical_body(&RelationshipLaneOverflowed {
+            version: WireVersion::new(),
             event_account: peer,
             peer_account: local,
             device_id,
@@ -371,45 +350,22 @@ fn lane_overflow(
     )
 }
 
-fn v2_policy(
+fn policy(
     local: AccountId,
     marker: u8,
-    policy_kind: PrivateRelationshipPolicyKindV2,
+    policy_kind: PrivateRelationshipPolicyCode,
     body: Vec<u8>,
     mut operation_parents: Vec<OperationId>,
     mut relationship_parents: Vec<RelationshipEventId>,
 ) -> AcceptedSourceOperation {
     operation_parents.sort_unstable();
     relationship_parents.sort_unstable();
-    let payload = PrivateRelationshipPolicyPayloadV2 {
-        version: WireVersionV2::new(),
+    let payload = PrivateRelationshipPolicyPayload {
+        version: WireVersion::new(),
         policy_kind,
-        operation_parents: PrivateOperationParentsV2::new(operation_parents).unwrap(),
-        relationship_parents: PrivateRelationshipParentsV2::new(relationship_parents).unwrap(),
-        body: PrivateRelationshipPolicyBodyV2::new(body).unwrap(),
-    };
-    source_operation(
-        local,
-        marker,
-        2,
-        encode_canonical_body_v2(&payload).unwrap(),
-    )
-}
-
-fn legacy_block(local: AccountId, peer: AccountId, marker: u8) -> AcceptedSourceOperation {
-    let payload = AccountOperationPayloadV1 {
-        version: WireVersionV1::new(),
-        operation_kind: AccountOperationKindV1::CONTACT_BLOCKED,
-        causal_parents: OperationCausalParentsV1::new(vec![]).unwrap(),
-        operation_body: AccountOperationBodyV1::new(
-            encode_canonical_body(&ContactBlockedV1 {
-                version: WireVersionV1::new(),
-                peer_account: peer,
-                request_id: None,
-            })
-            .unwrap(),
-        )
-        .unwrap(),
+        operation_parents: PrivateOperationParents::new(operation_parents).unwrap(),
+        relationship_parents: PrivateRelationshipParents::new(relationship_parents).unwrap(),
+        body: PrivateRelationshipPolicyBody::new(body).unwrap(),
     };
     source_operation(local, marker, 1, encode_canonical_body(&payload).unwrap())
 }
@@ -421,7 +377,7 @@ fn source_operation(
     payload: Vec<u8>,
 ) -> AcceptedSourceOperation {
     let id_body = OperationIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id,
         scope_id: ScopeId::from_bytes([10; 32]),
         document_id: DocumentId::from_bytes([11; 32]),
@@ -437,9 +393,9 @@ fn source_operation(
     };
     let operation_id = derive_operation_id(&id_body).unwrap();
     AcceptedSourceOperation::new(SignedOpV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         unsigned: SignedOpUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             operation_id,
             id_body,
         },
@@ -472,15 +428,15 @@ fn pair(
     let accepted = inbound
         .into_iter()
         .map(|event| {
-            let provenance = RelationshipEventProvenanceV2 {
-                version: WireVersionV2::new(),
+            let provenance = RelationshipEventProvenance {
+                version: WireVersion::new(),
                 event_id: event.unsigned.event_id,
                 event_account: peer,
                 author_manifest_id: event.unsigned.id_body.author_manifest_id,
                 governance_heads: BoundedVec::new(vec![]).unwrap(),
                 freeze_governance_ids: BoundedVec::new(vec![]).unwrap(),
             };
-            AcceptedRelationshipEventV2::from_test(event, provenance)
+            AcceptedRelationshipEvent::from_test(event, provenance)
         })
         .collect();
     let peer_direction = RelationshipDirectionReduction::from_test(peer, local, accepted);
@@ -495,12 +451,12 @@ fn pair(
 
 fn requested(author: AccountId, peer: AccountId, marker: u8) -> SignedRelationshipEventV1 {
     let body = RelationshipContactRequestedV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([marker; 16]),
         peer_account: peer,
     };
     let id_body = RelationshipEventIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id: author,
         peer_account: peer,
         author_device_id: DeviceId::from_bytes([marker; 32]),
@@ -515,9 +471,9 @@ fn requested(author: AccountId, peer: AccountId, marker: u8) -> SignedRelationsh
     };
     let event_id = derive_relationship_event_id(&id_body).unwrap();
     SignedRelationshipEventV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         unsigned: RelationshipEventUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             event_id,
             id_body,
         },

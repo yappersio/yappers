@@ -1,9 +1,6 @@
 use hub_core::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
-    codec::{
-        decode_canonical_body, decode_v1_frame, decode_v2_frame, encode_canonical_body,
-        encode_v1_frame, encode_v2_frame,
-    },
+    codec::{decode_canonical_body, decode_wire_frame, encode_canonical_body, encode_wire_frame},
     friend::{
         FRIEND_DECISION_CONTENT_TYPE, FRIEND_REQUEST_CONTENT_TYPE, FriendCarrierError,
         FriendPacketBody, FriendRequestBody,
@@ -21,7 +18,7 @@ use hub_core::{
     wire::{
         ContentTypeV1, Ed25519PublicKeyV1, Ed25519SignatureV1, FriendSubmissionSecretV1,
         HpkeEncapsulationV1, KeyWrapSuiteV1, PacketKindV1, PacketNonceV1, PayloadClassV1,
-        WireVersionV1, WrappedKeyCiphertextV1, X25519PublicKeyV1,
+        WireVersion, WrappedKeyCiphertextV1, X25519PublicKeyV1,
     },
 };
 
@@ -35,9 +32,9 @@ fn string<const N: usize>(value: &str) -> BoundedString<N> {
 
 fn binding(account_id: AccountId, device_id: DeviceId) -> TransportBindingV1 {
     TransportBindingV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         unsigned: TransportBindingUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id,
             device_id,
             device_generation: 1,
@@ -57,7 +54,7 @@ fn proof(
     mailbox_inbox_id: MailboxInboxId,
 ) -> ManifestGovernanceProofV1 {
     let id_body = ManifestIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id,
         generation: 1,
         governance_heads: BoundedVec::<GovernanceOpId, 32>::new(Vec::new()).unwrap(),
@@ -72,9 +69,9 @@ fn proof(
         mailbox_inbox_id,
     };
     ManifestGovernanceProofV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         manifest: DeviceManifestV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             manifest_id: derive_manifest_id(&id_body).unwrap(),
             id_body,
         },
@@ -93,9 +90,9 @@ fn hub_card() -> HubCardV1 {
     let proof_bytes = ManifestProofBytesV1::new(encode_canonical_body(&proof).unwrap()).unwrap();
 
     HubCardV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         unsigned: HubCardUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id,
             rotation_epoch: 0,
             signer_device_id: device_id,
@@ -137,7 +134,7 @@ fn packet(
         "application/octet-stream"
     };
     let packet_aad = PacketAadV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         delivery_id: DeliveryId::from_bytes([11; 16]),
         delivery_revision: 0,
         from_account: card.unsigned.account_id,
@@ -166,7 +163,7 @@ fn packet(
     .unwrap();
     let ciphertext = BoundedBytes::new(vec![19; 32]).unwrap();
     let packet_id = derive_packet_id(&PacketIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         packet_aad: packet_aad.clone(),
         recipient_key_slots: slots.clone(),
         ciphertext: ciphertext.clone(),
@@ -215,8 +212,8 @@ fn friend_packet(card: &HubCardV1, kind: PacketKindV1) -> PacketEnvelopeV1 {
 #[test]
 fn hub_card_round_trips_as_wire_body() {
     let card = hub_card();
-    let frame = encode_v1_frame(&card).unwrap();
-    assert_eq!(decode_v1_frame::<HubCardV1>(&frame).unwrap(), card);
+    let frame = encode_wire_frame(&card).unwrap();
+    assert_eq!(decode_wire_frame::<HubCardV1>(&frame).unwrap(), card);
 }
 
 #[test]
@@ -290,22 +287,22 @@ fn friend_request_and_generic_packet_round_trip() {
     let card = hub_card();
     let proof = card.unsigned.inline_manifest_proof.clone().unwrap();
     let request = FriendRequestBody {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         sender_manifest_governance_proof: proof.clone(),
         packet: friend_packet(&card, PacketKindV1::FRIEND_REQUEST),
     };
     let generic = FriendPacketBody {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         sender_manifest_governance_proof: proof,
         packet: friend_packet(&card, PacketKindV1::GENERIC),
     };
 
     assert_eq!(
-        decode_v2_frame::<FriendRequestBody>(&encode_v2_frame(&request).unwrap()).unwrap(),
+        decode_wire_frame::<FriendRequestBody>(&encode_wire_frame(&request).unwrap()).unwrap(),
         request
     );
     assert_eq!(
-        decode_v2_frame::<FriendPacketBody>(&encode_v2_frame(&generic).unwrap()).unwrap(),
+        decode_wire_frame::<FriendPacketBody>(&encode_wire_frame(&generic).unwrap()).unwrap(),
         generic
     );
 }
@@ -314,7 +311,7 @@ fn friend_request_and_generic_packet_round_trip() {
 fn friend_request_rejects_wrong_packet_role() {
     let card = hub_card();
     let request = FriendRequestBody {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         sender_manifest_governance_proof: card.unsigned.inline_manifest_proof.clone().unwrap(),
         packet: packet(
             &card,

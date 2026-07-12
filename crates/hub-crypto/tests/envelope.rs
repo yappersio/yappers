@@ -10,7 +10,7 @@ use hub_core::{
     packet::PacketCiphertextV1,
     wire::{
         ContentTypeV1, Ed25519SignatureV1, HpkeEncapsulationV1, PacketKindV1, PacketNonceV1,
-        PayloadClassV1, WireVersionV1, WrappedKeyCiphertextV1, X25519PublicKeyV1,
+        PayloadClassV1, WireVersion, WrappedKeyCiphertextV1, X25519PublicKeyV1,
     },
 };
 use hub_crypto::{
@@ -478,7 +478,7 @@ fn manifest(
         .map(|device| {
             let binding = device
                 .sign_transport_binding(TransportBindingUnsignedV1 {
-                    version: WireVersionV1::new(),
+                    version: WireVersion::new(),
                     account_id,
                     device_id: device.device_id(),
                     device_generation: device.generation(),
@@ -499,7 +499,7 @@ fn manifest(
         .collect();
     entries.sort_unstable_by_key(|entry| entry.device_id);
     let id_body = ManifestIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id,
         generation,
         governance_heads: GovernanceRefsV1::new(Vec::new()).unwrap(),
@@ -507,7 +507,7 @@ fn manifest(
         mailbox_inbox_id: MailboxInboxId::from_bytes([generation as u8; 32]),
     };
     DeviceManifestV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         manifest_id: derive_manifest_id(&id_body).unwrap(),
         id_body,
     }

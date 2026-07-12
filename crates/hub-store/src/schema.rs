@@ -52,8 +52,8 @@ pub(crate) const LEGACY_DOCUMENTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("documents_v1");
 pub(crate) const LEGACY_CHECKPOINTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("checkpoints_v1");
-pub(crate) const DOCUMENTS_V2: TableDefinition<&[u8], &[u8]> = TableDefinition::new("documents_v2");
-pub(crate) const CHECKPOINTS_V2: TableDefinition<&[u8], &[u8]> =
+pub(crate) const DOCUMENTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("documents_v2");
+pub(crate) const CHECKPOINTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("checkpoints_v2");
 pub(crate) const PEER_SYNC_STATES_V1: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("peer_sync_states_v1");
@@ -90,7 +90,7 @@ pub(crate) const RELATIONSHIP_EVENT_PUBLICATION: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("relationship_event_publication");
 pub(crate) const RELATIONSHIP_STAGING: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("relationship_staging");
-pub(crate) const ACCOUNT_VIEW_V2_CHECKPOINTS: TableDefinition<&[u8], &[u8]> =
+pub(crate) const ACCOUNT_VIEW_CHECKPOINTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("account_view_v2_checkpoints");
 pub(crate) const PEER_GOVERNANCE_EVIDENCE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("peer_governance_evidence");
@@ -118,7 +118,7 @@ pub(crate) const V12_TABLES: [TableDefinition<&[u8], &[u8]>; 19] = [
     RELATIONSHIP_PUBLICATION,
     RELATIONSHIP_EVENT_PUBLICATION,
     RELATIONSHIP_STAGING,
-    ACCOUNT_VIEW_V2_CHECKPOINTS,
+    ACCOUNT_VIEW_CHECKPOINTS,
     PEER_GOVERNANCE_EVIDENCE,
     PEER_GOVERNANCE_FRONTIER,
     PEER_GOVERNANCE_REFRESH,

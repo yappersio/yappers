@@ -1,4 +1,4 @@
-//! Canonical Postcard boundary for explicit V1 body structs.
+//! Canonical Postcard boundary for explicit Hub wire bodies.
 
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -7,30 +7,25 @@ use crate::{
     message::MessageType,
 };
 
-mod v2;
-
-pub use v2::*;
-
 pub(crate) mod private {
     pub trait Sealed {}
-    pub trait SealedV2 {}
 }
 
-/// Marker implemented only by explicit V1 canonical bodies owned by `hub-core`.
+/// Marker implemented only by explicit canonical bodies owned by `hub-core`.
 ///
 /// ```compile_fail
-/// use hub_core::{codec::WireBodyV1, message::MessageType};
+/// use hub_core::{codec::WireBody, message::MessageType};
 /// use serde::{Deserialize, Serialize};
 ///
 /// #[derive(Serialize, Deserialize)]
 /// struct ExternalBody;
 ///
-/// impl WireBodyV1 for ExternalBody {
+/// impl WireBody for ExternalBody {
 ///     const MESSAGE_TYPE: MessageType = MessageType::Receipt;
 /// }
 /// ```
 #[allow(private_bounds)]
-pub trait CanonicalBodyV1: private::Sealed + Serialize + DeserializeOwned {
+pub trait CanonicalBody: private::Sealed + Serialize + DeserializeOwned {
     const BODY_NAME: &'static str;
     const MAX_BODY_BYTES: usize;
 
@@ -39,17 +34,17 @@ pub trait CanonicalBodyV1: private::Sealed + Serialize + DeserializeOwned {
     }
 }
 
-/// Canonical body that may appear directly after a V1 frame header.
+/// Canonical body that may appear directly after a Hub frame header.
 #[allow(private_bounds)]
-pub trait WireBodyV1: CanonicalBodyV1 {
+pub trait WireBody: CanonicalBody {
     const MESSAGE_TYPE: MessageType;
 }
 
-pub fn encode_canonical_body<T: CanonicalBodyV1>(value: &T) -> Result<Vec<u8>, CanonicalWireError> {
+pub fn encode_canonical_body<T: CanonicalBody>(value: &T) -> Result<Vec<u8>, CanonicalWireError> {
     encode_canonical_body_with_limit(value, T::MAX_BODY_BYTES)
 }
 
-fn encode_canonical_body_with_limit<T: CanonicalBodyV1>(
+fn encode_canonical_body_with_limit<T: CanonicalBody>(
     value: &T,
     max_body_bytes: usize,
 ) -> Result<Vec<u8>, CanonicalWireError> {
@@ -76,7 +71,7 @@ fn encode_canonical_body_with_limit<T: CanonicalBodyV1>(
     Ok(encoded)
 }
 
-pub fn decode_canonical_body<T: CanonicalBodyV1>(bytes: &[u8]) -> Result<T, CanonicalWireError> {
+pub fn decode_canonical_body<T: CanonicalBody>(bytes: &[u8]) -> Result<T, CanonicalWireError> {
     validate_canonical_body_len::<T>(bytes.len())?;
 
     let (value, remainder) =
@@ -102,12 +97,12 @@ pub fn decode_canonical_body<T: CanonicalBodyV1>(bytes: &[u8]) -> Result<T, Cano
     Ok(value)
 }
 
-pub fn encode_v1_frame<T: WireBodyV1>(value: &T) -> Result<Vec<u8>, CanonicalWireError> {
+pub fn encode_wire_frame<T: WireBody>(value: &T) -> Result<Vec<u8>, CanonicalWireError> {
     let body = encode_canonical_body(value)?;
     encode_frame(T::MESSAGE_TYPE, &body).map_err(CanonicalWireError::Frame)
 }
 
-pub fn decode_v1_frame<T: WireBodyV1>(bytes: &[u8]) -> Result<T, CanonicalWireError> {
+pub fn decode_wire_frame<T: WireBody>(bytes: &[u8]) -> Result<T, CanonicalWireError> {
     let frame = decode_frame(bytes).map_err(CanonicalWireError::Frame)?;
     if frame.header.message_type() != T::MESSAGE_TYPE {
         return Err(CanonicalWireError::UnexpectedMessageType {
@@ -118,13 +113,11 @@ pub fn decode_v1_frame<T: WireBodyV1>(bytes: &[u8]) -> Result<T, CanonicalWireEr
     decode_canonical_body(frame.body)
 }
 
-fn validate_canonical_body_len<T: CanonicalBodyV1>(
-    actual: usize,
-) -> Result<(), CanonicalWireError> {
+fn validate_canonical_body_len<T: CanonicalBody>(actual: usize) -> Result<(), CanonicalWireError> {
     validate_canonical_body_len_with_limit::<T>(actual, T::MAX_BODY_BYTES)
 }
 
-fn validate_canonical_body_len_with_limit<T: CanonicalBodyV1>(
+fn validate_canonical_body_len_with_limit<T: CanonicalBody>(
     actual: usize,
     max_body_bytes: usize,
 ) -> Result<(), CanonicalWireError> {
@@ -146,24 +139,22 @@ pub enum CanonicalWireError {
         actual: usize,
         max: usize,
     },
-    #[error("failed to encode canonical V1 body: {0}")]
+    #[error("failed to encode canonical body: {0}")]
     Encode(postcard::Error),
-    #[error("failed to decode V1 body: {0}")]
+    #[error("failed to decode canonical body: {0}")]
     Decode(postcard::Error),
     #[error("canonical {body_name} shape is invalid: {error}")]
     InvalidShape {
         body_name: &'static str,
         error: CanonicalShapeError,
     },
-    #[error(
-        "V1 body encoded length changed between measurement and write: {measured} != {written}"
-    )]
+    #[error("body encoded length changed between measurement and write: {measured} != {written}")]
     InconsistentEncodedLength { measured: usize, written: usize },
-    #[error("V1 body has trailing bytes: {actual}")]
+    #[error("body has trailing bytes: {actual}")]
     TrailingBytes { actual: usize },
-    #[error("V1 body uses a non-canonical encoding")]
+    #[error("body uses a non-canonical encoding")]
     NonCanonical,
-    #[error("unexpected V1 message type: expected {expected:?}, got {actual:?}")]
+    #[error("unexpected message type: expected {expected:?}, got {actual:?}")]
     UnexpectedMessageType {
         expected: MessageType,
         actual: MessageType,
@@ -203,7 +194,7 @@ mod tests {
         manifest::{ActiveDevicesV1, DeviceManifestV1, ManifestIdBodyV1, derive_manifest_id},
         message::MessageType,
         view::{AccountViewIdBodyV1, AccountViewSnapshotV1, derive_account_view_id},
-        wire::WireVersionV1,
+        wire::WireVersion,
     };
 
     #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -214,12 +205,12 @@ mod tests {
 
     impl private::Sealed for TestReceiptBody {}
 
-    impl CanonicalBodyV1 for TestReceiptBody {
+    impl CanonicalBody for TestReceiptBody {
         const BODY_NAME: &'static str = "test-receipt";
         const MAX_BODY_BYTES: usize = RECEIPT_BODY_BYTES;
     }
 
-    impl WireBodyV1 for TestReceiptBody {
+    impl WireBody for TestReceiptBody {
         const MESSAGE_TYPE: MessageType = MessageType::Receipt;
     }
 
@@ -228,12 +219,12 @@ mod tests {
 
     impl private::Sealed for TestReceiptBytes {}
 
-    impl CanonicalBodyV1 for TestReceiptBytes {
+    impl CanonicalBody for TestReceiptBytes {
         const BODY_NAME: &'static str = "test-receipt-bytes";
         const MAX_BODY_BYTES: usize = RECEIPT_BODY_BYTES;
     }
 
-    impl WireBodyV1 for TestReceiptBytes {
+    impl WireBody for TestReceiptBytes {
         const MESSAGE_TYPE: MessageType = MessageType::Receipt;
     }
 
@@ -250,8 +241,8 @@ mod tests {
             value
         );
 
-        let frame = encode_v1_frame(&value).unwrap();
-        assert_eq!(decode_v1_frame::<TestReceiptBody>(&frame).unwrap(), value);
+        let frame = encode_wire_frame(&value).unwrap();
+        assert_eq!(decode_wire_frame::<TestReceiptBody>(&frame).unwrap(), value);
     }
 
     #[test]
@@ -293,11 +284,11 @@ mod tests {
             sequence: 1,
             payload: BoundedBytes::new(vec![]).unwrap(),
         };
-        let mut frame = encode_v1_frame(&value).unwrap();
+        let mut frame = encode_wire_frame(&value).unwrap();
         frame[6..8].copy_from_slice(&MessageType::Packet.code().to_be_bytes());
 
         assert!(matches!(
-            decode_v1_frame::<TestReceiptBody>(&frame),
+            decode_wire_frame::<TestReceiptBody>(&frame),
             Err(CanonicalWireError::UnexpectedMessageType {
                 expected: MessageType::Receipt,
                 actual: MessageType::Packet,
@@ -349,7 +340,7 @@ mod tests {
     fn account_view_snapshot_full_encoder_enforces_injected_limit_and_public_constant() {
         let account_id = AccountId::from_bytes([1; 32]);
         let manifest_body = ManifestIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id,
             generation: 1,
             governance_heads: GovernanceRefsV1::new(Vec::new()).unwrap(),
@@ -357,10 +348,10 @@ mod tests {
             mailbox_inbox_id: MailboxInboxId::from_bytes([2; 32]),
         };
         let id_body = AccountViewIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id,
             manifest: DeviceManifestV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 manifest_id: derive_manifest_id(&manifest_body).unwrap(),
                 id_body: manifest_body,
             },
@@ -370,7 +361,7 @@ mod tests {
             activity: BoundedVec::new(Vec::new()).unwrap(),
         };
         let snapshot = AccountViewSnapshotV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             view_id: derive_account_view_id(&id_body).unwrap(),
             id_body,
         };

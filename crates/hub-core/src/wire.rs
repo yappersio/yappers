@@ -1,4 +1,4 @@
-//! Common validated primitives used by V1 wire bodies.
+//! Common validated primitives used by Hub wire bodies.
 
 use std::fmt;
 
@@ -198,13 +198,13 @@ secret_wire_bytes!(
     32
 );
 fixed_wire_bytes!(
-    /// Per-stream correlation nonce for a signed V2 device-catalog request.
-    CatalogRequestNonceV2,
+    /// Per-stream correlation nonce for a signed device-catalog request.
+    CatalogRequestNonce,
     32
 );
 fixed_wire_bytes!(
-    /// Per-stream correlation nonce for a signed V2 peer-governance request.
-    PeerGovernanceRequestNonceV2,
+    /// Per-stream correlation nonce for a signed peer-governance request.
+    PeerGovernanceRequestNonce,
     32
 );
 fixed_wire_bytes!(
@@ -234,11 +234,11 @@ pub fn derive_capability_id(secret: &CapabilitySecretV1) -> CapabilityId {
     ))
 }
 
-/// Frozen V1 protocol version field.
+/// Current Hub protocol version field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct WireVersionV1(u16);
+pub struct WireVersion(u16);
 
-impl WireVersionV1 {
+impl WireVersion {
     pub const CODE: u16 = 1;
 
     #[must_use]
@@ -252,13 +252,13 @@ impl WireVersionV1 {
     }
 }
 
-impl Default for WireVersionV1 {
+impl Default for WireVersion {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl Serialize for WireVersionV1 {
+impl Serialize for WireVersion {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
@@ -267,66 +267,14 @@ impl Serialize for WireVersionV1 {
     }
 }
 
-impl<'de> Deserialize<'de> for WireVersionV1 {
+impl<'de> Deserialize<'de> for WireVersion {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: Deserializer<'de>,
     {
         let code = u16::deserialize(deserializer)?;
         if code != Self::CODE {
-            return Err(de::Error::custom(UnknownWireCode::new(
-                "WireVersionV1",
-                code,
-            )));
-        }
-        Ok(Self::new())
-    }
-}
-
-/// Exact V2 protocol version field.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct WireVersionV2(u16);
-
-impl WireVersionV2 {
-    pub const CODE: u16 = 2;
-
-    #[must_use]
-    pub const fn new() -> Self {
-        Self(Self::CODE)
-    }
-
-    #[must_use]
-    pub const fn code(self) -> u16 {
-        self.0
-    }
-}
-
-impl Default for WireVersionV2 {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Serialize for WireVersionV2 {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_u16(self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for WireVersionV2 {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let code = u16::deserialize(deserializer)?;
-        if code != Self::CODE {
-            return Err(de::Error::custom(UnknownWireCode::new(
-                "WireVersionV2",
-                code,
-            )));
+            return Err(de::Error::custom(UnknownWireCode::new("WireVersion", code)));
         }
         Ok(Self::new())
     }
@@ -557,7 +505,7 @@ closed_u16_registry!(
 );
 closed_u16_registry!(
     /// Private account policy and denial-only overflow registry.
-    PrivateRelationshipPolicyKindV2 {
+    PrivateRelationshipPolicyCode {
         IGNORE = 1,
         BLOCK = 2,
         UNBLOCK = 3,
@@ -604,8 +552,8 @@ closed_u16_registry!(
     }
 );
 closed_u16_registry!(
-    /// V2 relationship-lane contact-state registry.
-    ContactStateV2 {
+    /// relationship-lane contact-state registry.
+    ContactState {
         PENDING = 1,
         IGNORED = 2,
         ACCEPTED = 3,
@@ -625,15 +573,15 @@ closed_u16_registry!(
     }
 );
 closed_u16_registry!(
-    /// V2 account and relationship document descriptor registry.
-    SyncDocumentDescriptorKindV2 {
+    /// account and relationship document descriptor registry.
+    SyncDocumentDescriptorKind {
         ACCOUNT_V1 = 1,
         RELATIONSHIP_V1 = 2,
     }
 );
 closed_u16_registry!(
-    /// V2 relationship-lane proof carrier registry.
-    RelationshipLaneProofKindV2 {
+    /// relationship-lane proof carrier registry.
+    RelationshipLaneProofKind {
         ACTIVE = 1,
         FROZEN = 2,
     }
@@ -680,15 +628,15 @@ closed_u16_registry!(
     }
 );
 closed_u16_registry!(
-    /// V2 device-catalog request/page registry.
-    DeviceCatalogKindV2 {
+    /// device-catalog request/page registry.
+    DeviceCatalogKind {
         REQUEST = 1,
         PAGE = 2,
     }
 );
 closed_u16_registry!(
-    /// V2 peer-governance request/page registry.
-    PeerGovernanceKindV2 {
+    /// peer-governance request/page registry.
+    PeerGovernanceKind {
         REQUEST = 1,
         PAGE = 2,
     }

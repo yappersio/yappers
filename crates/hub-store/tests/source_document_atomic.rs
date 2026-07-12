@@ -4,7 +4,7 @@ mod source_support;
 use hub_core::{
     governance::DocumentIdBodyV1,
     ids::{DocumentId, ScopeId},
-    wire::{DocumentKindV1, WireVersionV1},
+    wire::{DocumentKindV1, WireVersion},
 };
 use hub_store::{
     DocumentDescriptor, DocumentStoreError, SourceAppendOutcome, SourceStoreError, Store,
@@ -47,7 +47,7 @@ fn failed_new_document_validation_rolls_back_source_append() {
     let descriptor = DocumentDescriptor {
         account_id: author.account_id(),
         id_body: DocumentIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             scope_id: ScopeId::from_bytes([2; 32]),
             document_kind: DocumentKindV1::ACCOUNT_CORE,
             partition: 0,

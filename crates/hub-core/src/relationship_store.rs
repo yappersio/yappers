@@ -7,16 +7,16 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use crate::{
     bounded::{BoundedVec, LimitError},
     codec::{
-        CanonicalBodyV1, CanonicalShapeError, CanonicalWireError, encode_canonical_body, private,
+        CanonicalBody, CanonicalShapeError, CanonicalWireError, encode_canonical_body, private,
     },
-    document_v2::{RelationshipDocumentIdBodyV1, derive_relationship_document_id},
+    document::{RelationshipDocumentIdBodyV1, derive_relationship_document_id},
     ids::{AccountId, DeviceId, DocumentId, OperationId, RelationshipEventId},
     limits::{RELATIONSHIP_LANE_EVENTS, SIGNED_OP_DOMAIN_PAYLOAD_BYTES},
     relationship::SignedRelationshipEventV1,
     relationship_policy::{
         RelationshipLaneOverflowWitnessHashV1, RelationshipSelectorOverflowWitnessHashV1,
     },
-    wire::WireVersionV1,
+    wire::WireVersion,
 };
 
 const SIGNED_EVENT_DIGEST_CONTEXT: &str = "hub.relationship-signed-event-digest.v1";
@@ -84,7 +84,7 @@ pub struct RelationshipLaneEventSetEntryV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelationshipLaneEventSetHashBodyV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub event_account: AccountId,
     pub peer_account: AccountId,
     pub device_id: DeviceId,
@@ -148,7 +148,7 @@ impl UnknownRelationshipLaneReductionOutcome {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelationshipLaneReductionV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub local_account: AccountId,
     pub event_account: AccountId,
     pub peer_account: AccountId,
@@ -241,7 +241,7 @@ closed_u16!(
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelationshipLaneQuarantineV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub local_account: AccountId,
     pub event_account: AccountId,
     pub peer_account: AccountId,
@@ -254,7 +254,7 @@ pub struct RelationshipLaneQuarantineV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelationshipSelectorQuarantineV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub local_account: AccountId,
     pub event_account: AccountId,
     pub peer_account: AccountId,
@@ -265,7 +265,7 @@ pub struct RelationshipSelectorQuarantineV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelationshipPeerHoldV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub local_account: AccountId,
     pub document_id: DocumentId,
     pub peer_account: AccountId,
@@ -274,7 +274,7 @@ pub struct RelationshipPeerHoldV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelationshipPeerSafetyGateV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub local_account: AccountId,
     pub document_id: DocumentId,
     pub peer_account: AccountId,
@@ -284,7 +284,7 @@ pub struct RelationshipPeerSafetyGateV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelationshipQuarantineEntryV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub kind: RelationshipQuarantineEntryKindV1,
     pub lane: Option<RelationshipLaneQuarantineV1>,
     pub selector: Option<RelationshipSelectorQuarantineV1>,
@@ -293,14 +293,14 @@ pub struct RelationshipQuarantineEntryV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelationshipQuarantineSetHashBodyV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub local_account: AccountId,
     pub entries: RelationshipQuarantineEntriesV1,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelationshipQuarantineFrontierV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub local_account: AccountId,
     pub revision: u64,
     pub set_hash: RelationshipQuarantineSetHashV1,
@@ -327,7 +327,7 @@ impl RelationshipLaneEventSetHashBodyV1 {
         entries: RelationshipLaneEventSetEntriesV1,
     ) -> Result<Self, RelationshipStoreShapeError> {
         let body = Self {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             event_account,
             peer_account,
             device_id,
@@ -397,7 +397,7 @@ impl RelationshipLaneReductionV1 {
         raw_heads: RelationshipLaneRawHeadsV1,
     ) -> Result<Self, RelationshipStoreShapeError> {
         let reduction = Self {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             local_account,
             event_account,
             peer_account,
@@ -447,7 +447,7 @@ impl RelationshipLaneQuarantineV1 {
         overflow_operation_id: Option<OperationId>,
     ) -> Result<Self, RelationshipStoreShapeError> {
         let value = Self {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             local_account,
             event_account,
             peer_account,
@@ -480,7 +480,7 @@ impl RelationshipSelectorQuarantineV1 {
         overflow_operation_id: Option<OperationId>,
     ) -> Result<Self, RelationshipStoreShapeError> {
         let value = Self {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             local_account,
             event_account,
             peer_account,
@@ -506,7 +506,7 @@ impl RelationshipPeerHoldV1 {
         reason: RelationshipPeerHoldReasonV1,
     ) -> Result<Self, RelationshipStoreShapeError> {
         let value = Self {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             local_account,
             document_id,
             peer_account,
@@ -534,7 +534,7 @@ impl RelationshipPeerSafetyGateV1 {
         hold: Option<RelationshipPeerHoldV1>,
     ) -> Result<Self, RelationshipStoreShapeError> {
         let value = Self {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             local_account,
             document_id,
             peer_account,
@@ -571,7 +571,7 @@ impl RelationshipQuarantineEntryV1 {
     #[must_use]
     pub fn lane(value: RelationshipLaneQuarantineV1) -> Self {
         Self {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             kind: RelationshipQuarantineEntryKindV1::LANE,
             lane: Some(value),
             selector: None,
@@ -582,7 +582,7 @@ impl RelationshipQuarantineEntryV1 {
     #[must_use]
     pub fn selector(value: RelationshipSelectorQuarantineV1) -> Self {
         Self {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             kind: RelationshipQuarantineEntryKindV1::SELECTOR,
             lane: None,
             selector: Some(value),
@@ -593,7 +593,7 @@ impl RelationshipQuarantineEntryV1 {
     #[must_use]
     pub fn peer_gate(value: RelationshipPeerSafetyGateV1) -> Self {
         Self {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             kind: RelationshipQuarantineEntryKindV1::PEER_GATE,
             lane: None,
             selector: None,
@@ -646,7 +646,7 @@ impl RelationshipQuarantineSetHashBodyV1 {
         entries: RelationshipQuarantineEntriesV1,
     ) -> Result<Self, RelationshipStoreShapeError> {
         let value = Self {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             local_account,
             entries,
         };
@@ -707,7 +707,7 @@ impl RelationshipQuarantineFrontierV1 {
         peer_gate_count: u32,
     ) -> Result<Self, RelationshipStoreShapeError> {
         let value = Self {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             local_account,
             revision,
             set_hash,
@@ -727,7 +727,7 @@ impl RelationshipQuarantineFrontierV1 {
         )
         .expect("an empty quarantine set has valid shape");
         Ok(Self {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             local_account,
             revision: 0,
             set_hash: derive_relationship_quarantine_set_hash(&body)?,
@@ -839,7 +839,7 @@ fn validate_relationship_document_selector(
     peer_account: AccountId,
 ) -> Result<(), RelationshipStoreShapeError> {
     let body = RelationshipDocumentIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         owner_account: local_account,
         peer_account,
         generation: 1,
@@ -975,7 +975,7 @@ pub enum RelationshipStoreBuildError {
 macro_rules! canonical_body {
     ($type:ty, $name:literal, $max:expr, $validator:expr) => {
         impl private::Sealed for $type {}
-        impl CanonicalBodyV1 for $type {
+        impl CanonicalBody for $type {
             const BODY_NAME: &'static str = $name;
             const MAX_BODY_BYTES: usize = $max;
 

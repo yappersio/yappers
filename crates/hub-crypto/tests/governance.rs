@@ -11,7 +11,7 @@ use hub_core::{
         ManifestIdBodyV1, RelayUrlsV1, TransportBindingUnsignedV1, derive_manifest_id,
     },
     wire::{
-        Ed25519SignatureV1, GovernanceActionKindV1, SparseMerkleRootV1, WireVersionV1,
+        Ed25519SignatureV1, GovernanceActionKindV1, SparseMerkleRootV1, WireVersion,
         X25519PublicKeyV1,
     },
 };
@@ -213,7 +213,7 @@ impl Fixture {
         let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
         let binding = device
             .sign_transport_binding(TransportBindingUnsignedV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 account_id: root.account_id(),
                 device_id: device.device_id(),
                 device_generation: device.generation(),
@@ -245,7 +245,7 @@ impl Fixture {
             .sign_manifest_checkpoint(checkpoint_unsigned(&manifest))
             .unwrap();
         let proof = ManifestGovernanceProofV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             manifest,
             governance_operations: GovernanceProofOperationsV1::new(vec![authorize]).unwrap(),
             checkpoint: Some(checkpoint),
@@ -270,7 +270,7 @@ fn manifest(
     authorize_id: hub_core::ids::GovernanceOpId,
 ) -> DeviceManifestV1 {
     let id_body = ManifestIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id: root.account_id(),
         generation: 1,
         governance_heads: GovernanceRefsV1::new(vec![authorize_id]).unwrap(),
@@ -285,7 +285,7 @@ fn manifest(
         mailbox_inbox_id,
     };
     DeviceManifestV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         manifest_id: derive_manifest_id(&id_body).unwrap(),
         id_body,
     }
@@ -293,7 +293,7 @@ fn manifest(
 
 fn checkpoint_unsigned(manifest: &DeviceManifestV1) -> DeviceManifestCheckpointUnsignedV1 {
     DeviceManifestCheckpointUnsignedV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id: manifest.id_body.account_id,
         manifest_id: manifest.manifest_id,
         manifest_generation: manifest.id_body.generation,
@@ -306,7 +306,7 @@ fn sign_authorize_payload(
     payload: DeviceAuthorizedPayloadV1,
 ) -> hub_core::governance::RootGovernanceEnvelopeV1 {
     let id_body = GovernanceOpIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id: root.account_id(),
         parents: GovernanceRefsV1::new(Vec::new()).unwrap(),
         logical_height: 0,
@@ -316,7 +316,7 @@ fn sign_authorize_payload(
             .unwrap(),
     };
     root.sign_governance(RootGovernanceUnsignedV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         governance_op_id: derive_governance_op_id(&id_body).unwrap(),
         id_body,
     })

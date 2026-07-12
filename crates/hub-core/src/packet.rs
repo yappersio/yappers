@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{
-        CanonicalBodyV1, CanonicalShapeError, CanonicalWireError, WireBodyV1,
-        encode_canonical_body, private,
+        CanonicalBody, CanonicalShapeError, CanonicalWireError, WireBody, encode_canonical_body,
+        private,
     },
     domains::IdentifierDomain,
     ids::{AccountId, DeliveryId, DeviceId, EncryptionKeyId, ManifestId, PacketId},
@@ -17,7 +17,7 @@ use crate::{
     message::MessageType,
     wire::{
         ContentTypeV1, DescriptorCarrierKindV1, Ed25519SignatureV1, HpkeEncapsulationV1,
-        KeyWrapSuiteV1, PacketKindV1, PacketNonceV1, PayloadClassV1, WireVersionV1,
+        KeyWrapSuiteV1, PacketKindV1, PacketNonceV1, PayloadClassV1, WireVersion,
         WrappedKeyCiphertextV1,
     },
 };
@@ -28,7 +28,7 @@ pub type DescriptorBytesV1 = BoundedBytes<INLINE_PLAINTEXT_PAYLOAD_BYTES>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PacketAadV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub delivery_id: DeliveryId,
     pub delivery_revision: u32,
     pub from_account: AccountId,
@@ -59,7 +59,7 @@ pub struct RecipientKeySlotV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeySlotAadV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub packet_aad: PacketAadV1,
     pub target_device: DeviceId,
     pub target_device_generation: u32,
@@ -68,7 +68,7 @@ pub struct KeySlotAadV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PacketIdBodyV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub packet_aad: PacketAadV1,
     pub recipient_key_slots: RecipientKeySlotsV1,
     pub ciphertext: PacketCiphertextV1,
@@ -76,14 +76,14 @@ pub struct PacketIdBodyV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PacketSignableV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub packet_id: PacketId,
     pub packet_id_body: PacketIdBodyV1,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PacketEnvelopeV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub delivery_id: DeliveryId,
     pub delivery_revision: u32,
     pub from_account: AccountId,
@@ -109,7 +109,7 @@ pub struct PacketEnvelopeV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PayloadDescriptorV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub descriptor_kind: DescriptorCarrierKindV1,
     pub schema_version: u16,
     pub descriptor_bytes: DescriptorBytesV1,
@@ -149,7 +149,7 @@ impl KeySlotAadV1 {
     #[must_use]
     pub fn from_packet_and_slot(packet_aad: PacketAadV1, slot: &RecipientKeySlotV1) -> Self {
         Self {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             packet_aad,
             target_device: slot.target_device,
             target_device_generation: slot.target_device_generation,
@@ -311,7 +311,7 @@ macro_rules! canonical_body {
     ($type:ty, $name:literal, $validator:expr) => {
         impl private::Sealed for $type {}
 
-        impl CanonicalBodyV1 for $type {
+        impl CanonicalBody for $type {
             const BODY_NAME: &'static str = $name;
             const MAX_BODY_BYTES: usize = PACKET_BODY_BYTES;
 
@@ -349,6 +349,6 @@ canonical_body!(
     PayloadDescriptorV1::validate_shape
 );
 
-impl WireBodyV1 for PacketEnvelopeV1 {
+impl WireBody for PacketEnvelopeV1 {
     const MESSAGE_TYPE: MessageType = MessageType::Packet;
 }

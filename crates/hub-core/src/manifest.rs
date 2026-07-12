@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
-    codec::{CanonicalBodyV1, CanonicalShapeError, CanonicalWireError, WireBodyV1, private},
+    codec::{CanonicalBody, CanonicalShapeError, CanonicalWireError, WireBody, private},
     domains::IdentifierDomain,
     governance::{GovernanceRefsV1, RootGovernanceEnvelopeV1},
     ids::{AccountId, DeviceId, IrohEndpointId, MailboxInboxId, ManifestId},
@@ -14,7 +14,7 @@ use crate::{
         MANIFEST_PROOF_OPERATIONS, RELAY_URL_BYTES, RELAY_URLS,
     },
     message::MessageType,
-    wire::{Ed25519PublicKeyV1, Ed25519SignatureV1, WireVersionV1, X25519PublicKeyV1},
+    wire::{Ed25519PublicKeyV1, Ed25519SignatureV1, WireVersion, X25519PublicKeyV1},
 };
 
 pub type DirectAddressesV1 =
@@ -27,7 +27,7 @@ pub type GovernanceProofOperationsV1 =
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransportBindingUnsignedV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub account_id: AccountId,
     pub device_id: DeviceId,
     pub device_generation: u32,
@@ -39,7 +39,7 @@ pub struct TransportBindingUnsignedV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransportBindingV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub unsigned: TransportBindingUnsignedV1,
     pub device_signature: Ed25519SignatureV1,
 }
@@ -55,7 +55,7 @@ pub struct ActiveDeviceEntryV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ManifestIdBodyV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub account_id: AccountId,
     pub generation: u32,
     pub governance_heads: GovernanceRefsV1,
@@ -65,14 +65,14 @@ pub struct ManifestIdBodyV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceManifestV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub manifest_id: ManifestId,
     pub id_body: ManifestIdBodyV1,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceManifestCheckpointUnsignedV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub account_id: AccountId,
     pub manifest_id: ManifestId,
     pub manifest_generation: u32,
@@ -81,14 +81,14 @@ pub struct DeviceManifestCheckpointUnsignedV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceManifestCheckpointV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub unsigned: DeviceManifestCheckpointUnsignedV1,
     pub root_signature: Ed25519SignatureV1,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ManifestGovernanceProofV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub manifest: DeviceManifestV1,
     pub governance_operations: GovernanceProofOperationsV1,
     pub checkpoint: Option<DeviceManifestCheckpointV1>,
@@ -281,7 +281,7 @@ macro_rules! canonical_body {
     ($type:ty, $name:literal, $max:expr) => {
         impl private::Sealed for $type {}
 
-        impl CanonicalBodyV1 for $type {
+        impl CanonicalBody for $type {
             const BODY_NAME: &'static str = $name;
             const MAX_BODY_BYTES: usize = $max;
         }
@@ -289,7 +289,7 @@ macro_rules! canonical_body {
     ($type:ty, $name:literal, $max:expr, $validator:expr) => {
         impl private::Sealed for $type {}
 
-        impl CanonicalBodyV1 for $type {
+        impl CanonicalBody for $type {
             const BODY_NAME: &'static str = $name;
             const MAX_BODY_BYTES: usize = $max;
 
@@ -343,10 +343,10 @@ canonical_body!(
     ManifestGovernanceProofV1::validate_shape
 );
 
-impl WireBodyV1 for TransportBindingV1 {
+impl WireBody for TransportBindingV1 {
     const MESSAGE_TYPE: MessageType = MessageType::TransportBinding;
 }
 
-impl WireBodyV1 for DeviceManifestV1 {
+impl WireBody for DeviceManifestV1 {
     const MESSAGE_TYPE: MessageType = MessageType::DeviceManifest;
 }

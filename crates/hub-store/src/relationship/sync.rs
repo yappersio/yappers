@@ -146,7 +146,7 @@ impl RelationshipRepository<'_> {
             descriptor.document_id,
             &peer_states,
         )?;
-        crate::account_view_v2::invalidate_in_write(&write, descriptor.account_id())?;
+        crate::account_view::invalidate_in_write(&write, descriptor.account_id())?;
         write.commit().map_err(StoreError::from)?;
         let peer_state = peer_states
             .into_iter()
@@ -162,7 +162,7 @@ impl RelationshipRepository<'_> {
 }
 
 fn validate_reduction_coverage(
-    descriptor: &hub_core::document_v2::RelationshipDocumentIdBodyV1,
+    descriptor: &hub_core::document::RelationshipDocumentIdBodyV1,
     records: &[RelationshipDocumentRecordV1],
     reductions: &[RelationshipLaneReduction],
 ) -> Result<(), RelationshipStoreError> {

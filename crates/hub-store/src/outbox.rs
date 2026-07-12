@@ -238,9 +238,9 @@ mod tests {
             let mut receipts = write.open_table(schema::OUTBOX_RECEIPTS).unwrap();
             let delivered_id = DeliveryId::from_bytes(0_u128.to_be_bytes());
             let receipt = ReceiptV1 {
-                version: hub_core::wire::WireVersionV1::new(),
+                version: hub_core::wire::WireVersion::new(),
                 unsigned: hub_core::receipt::ReceiptUnsignedV1 {
-                    version: hub_core::wire::WireVersionV1::new(),
+                    version: hub_core::wire::WireVersion::new(),
                     delivery_id: delivered_id,
                     delivery_revision: 0,
                     packet_id: PacketId::from_bytes([4; 32]),

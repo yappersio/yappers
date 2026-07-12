@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use hub_core::{
-    codec::{CanonicalWireErrorV2, decode_canonical_body_v2},
+    codec::{CanonicalWireError, decode_canonical_body},
     device_sync::DeviceSyncBody,
     frame::{FrameError, decode_frame},
 };
@@ -37,7 +37,7 @@ fn checked_in_error_vectors_fail_closed() {
         let actual = match decoder {
             "frame" => classify_frame(decode_frame(&bytes).unwrap_err()),
             "device_sync" => {
-                classify_body(decode_canonical_body_v2::<DeviceSyncBody>(&bytes).unwrap_err())
+                classify_body(decode_canonical_body::<DeviceSyncBody>(&bytes).unwrap_err())
             }
             other => panic!("unknown decoder {other} in {name}"),
         };
@@ -80,16 +80,16 @@ fn classify_frame(error: FrameError) -> &'static str {
     }
 }
 
-fn classify_body(error: CanonicalWireErrorV2) -> &'static str {
+fn classify_body(error: CanonicalWireError) -> &'static str {
     match error {
-        CanonicalWireErrorV2::BodyTooLarge { .. } => "BODY_TOO_LARGE",
-        CanonicalWireErrorV2::Encode(_) => "ENCODE",
-        CanonicalWireErrorV2::Decode(_) => "DECODE",
-        CanonicalWireErrorV2::InvalidShape { .. } => "INVALID_SHAPE",
-        CanonicalWireErrorV2::InconsistentEncodedLength { .. } => "INCONSISTENT_LENGTH",
-        CanonicalWireErrorV2::TrailingBytes { .. } => "TRAILING_BYTES",
-        CanonicalWireErrorV2::NonCanonical => "NON_CANONICAL",
-        CanonicalWireErrorV2::UnexpectedMessageType { .. } => "UNEXPECTED_MESSAGE_TYPE",
-        CanonicalWireErrorV2::Frame(_) => "FRAME",
+        CanonicalWireError::BodyTooLarge { .. } => "BODY_TOO_LARGE",
+        CanonicalWireError::Encode(_) => "ENCODE",
+        CanonicalWireError::Decode(_) => "DECODE",
+        CanonicalWireError::InvalidShape { .. } => "INVALID_SHAPE",
+        CanonicalWireError::InconsistentEncodedLength { .. } => "INCONSISTENT_LENGTH",
+        CanonicalWireError::TrailingBytes { .. } => "TRAILING_BYTES",
+        CanonicalWireError::NonCanonical => "NON_CANONICAL",
+        CanonicalWireError::UnexpectedMessageType { .. } => "UNEXPECTED_MESSAGE_TYPE",
+        CanonicalWireError::Frame(_) => "FRAME",
     }
 }

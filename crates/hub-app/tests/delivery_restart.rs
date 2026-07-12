@@ -7,7 +7,7 @@ use hub_core::{
         ManifestIdBodyV1, RelayUrlsV1, TransportBindingUnsignedV1, derive_manifest_id,
     },
     receipt::ReceiptUnsignedV1,
-    wire::{ContentTypeV1, PacketKindV1, PayloadClassV1, ReceiptStatusV1, WireVersionV1},
+    wire::{ContentTypeV1, PacketKindV1, PayloadClassV1, ReceiptStatusV1, WireVersion},
 };
 use hub_crypto::{
     DeviceKeyBundle, EntropyError, EntropySource, PacketMetadataV1, encrypt_packet_with_nonce,
@@ -72,7 +72,7 @@ fn repository_delivery_and_verified_receipt_survive_restart() {
         .unwrap();
     let receipt = recipient
         .sign_receipt(ReceiptUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             delivery_id: queued.envelope.delivery_id,
             delivery_revision: queued.envelope.delivery_revision,
             packet_id: queued.envelope.packet_id,
@@ -110,7 +110,7 @@ fn repository_delivery_and_verified_receipt_survive_restart() {
 fn manifest(account_id: AccountId, device: &DeviceKeyBundle) -> DeviceManifestV1 {
     let transport_binding = device
         .sign_transport_binding(TransportBindingUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id,
             device_id: device.device_id(),
             device_generation: device.generation(),
@@ -121,7 +121,7 @@ fn manifest(account_id: AccountId, device: &DeviceKeyBundle) -> DeviceManifestV1
         })
         .unwrap();
     let id_body = ManifestIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id,
         generation: 1,
         governance_heads: GovernanceRefsV1::new(Vec::new()).unwrap(),
@@ -136,7 +136,7 @@ fn manifest(account_id: AccountId, device: &DeviceKeyBundle) -> DeviceManifestV1
         mailbox_inbox_id: MailboxInboxId::from_bytes([5; 32]),
     };
     DeviceManifestV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         manifest_id: derive_manifest_id(&id_body).unwrap(),
         id_body,
     }

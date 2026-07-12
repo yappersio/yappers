@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, fmt::Write as _};
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
-    document_v2::{RelationshipDocumentIdBodyV1, derive_relationship_document_id},
+    document::{RelationshipDocumentIdBodyV1, derive_relationship_document_id},
     ids::{
         AccountId, DeliveryId, DeviceId, FriendRequestId, GovernanceOpId, ManifestId, PacketId,
         RelationshipFreezeEvidenceId,
@@ -13,7 +13,7 @@ use hub_core::{
         RelationshipLaneEventsV1, RelationshipLaneProofV1, SignedRelationshipEventV1,
         derive_relationship_event_id,
     },
-    relationship_proof::RelationshipLaneProofCarrierV2,
+    relationship_proof::RelationshipLaneProofCarrier,
     relationship_publication::{
         RelationshipDocumentRecordKindV1, RelationshipDocumentRecordV1,
         RelationshipDocumentRecordsV1, RelationshipEventPublicationV1,
@@ -26,10 +26,11 @@ use hub_core::{
         RelationshipLaneFreezeOpeningsV1, RelationshipLaneHeadV1, RelationshipLaneMapV1,
         derive_relationship_lane_map_key,
     },
-    wire::{Ed25519SignatureV1, RelationshipEventKindV1, WireVersionV1},
+    wire::{Ed25519SignatureV1, RelationshipEventKindV1, WireVersion},
 };
 
-const GOLDEN: &str = include_str!("../../../testdata/wire-v2/relationship-publication-vectors.txt");
+const GOLDEN: &str =
+    include_str!("../../../testdata/wire-protocol/relationship-publication-vectors.txt");
 
 fn account(marker: u8) -> AccountId {
     AccountId::from_bytes([marker; 32])
@@ -37,12 +38,12 @@ fn account(marker: u8) -> AccountId {
 
 fn event() -> SignedRelationshipEventV1 {
     let selected = RelationshipContactRequestedV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([3; 16]),
         peer_account: account(2),
     };
     let id_body = RelationshipEventIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id: account(1),
         peer_account: account(2),
         author_device_id: DeviceId::from_bytes([4; 32]),
@@ -57,9 +58,9 @@ fn event() -> SignedRelationshipEventV1 {
     };
     let event_id = derive_relationship_event_id(&id_body).unwrap();
     SignedRelationshipEventV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         unsigned: RelationshipEventUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             event_id,
             id_body,
         },
@@ -71,13 +72,13 @@ fn staging() -> RelationshipStagingV1 {
     let event = event();
     let target_event_id = event.unsigned.event_id;
     let descriptor = RelationshipDocumentIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         owner_account: account(1),
         peer_account: account(2),
         generation: 1,
     };
-    let proof = RelationshipLaneProofCarrierV2::active(RelationshipLaneProofV1 {
-        version: WireVersionV1::new(),
+    let proof = RelationshipLaneProofCarrier::active(RelationshipLaneProofV1 {
+        version: WireVersion::new(),
         target_event_id,
         events: RelationshipLaneEventsV1::new(vec![event.clone()]).unwrap(),
     });
@@ -86,7 +87,7 @@ fn staging() -> RelationshipStagingV1 {
     ])
     .unwrap();
     let body = RelationshipStagingHashBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         local_account: account(1),
         packet_id: PacketId::from_bytes([7; 32]),
         delivery_id: DeliveryId::from_bytes([8; 16]),
@@ -117,13 +118,13 @@ fn frozen_staging() -> RelationshipStagingV1 {
     let event = event();
     let target_event_id = event.unsigned.event_id;
     let descriptor = RelationshipDocumentIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         owner_account: account(1),
         peer_account: account(2),
         generation: 1,
     };
     let head = RelationshipLaneHeadV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id: account(1),
         device_id: event.unsigned.id_body.author_device_id,
         device_generation: 1,
@@ -134,14 +135,14 @@ fn frozen_staging() -> RelationshipStagingV1 {
     let map = RelationshipLaneMapV1::from_heads(std::slice::from_ref(&head)).unwrap();
     let map_key = derive_relationship_lane_map_key(&head.key_body()).unwrap();
     let opening = RelationshipLaneFreezeOpeningV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         revoke_governance_op_id: GovernanceOpId::from_bytes([9; 32]),
         map_key,
         lane_head: head,
         proof: map.opening(map_key).unwrap(),
     };
-    let proof = RelationshipLaneProofCarrierV2::frozen(FrozenRelationshipLaneProofV1 {
-        version: WireVersionV1::new(),
+    let proof = RelationshipLaneProofCarrier::frozen(FrozenRelationshipLaneProofV1 {
+        version: WireVersion::new(),
         target_event_id,
         events: RelationshipLaneEventsV1::new(vec![event.clone()]).unwrap(),
         freeze_openings: RelationshipLaneFreezeOpeningsV1::new(vec![opening.clone()]).unwrap(),
@@ -152,7 +153,7 @@ fn frozen_staging() -> RelationshipStagingV1 {
     ])
     .unwrap();
     let body = RelationshipStagingHashBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         local_account: account(1),
         packet_id: PacketId::from_bytes([10; 32]),
         delivery_id: DeliveryId::from_bytes([11; 16]),
@@ -214,7 +215,7 @@ fn staging_hash_and_proof_record_mismatch_fail_closed() {
     let mut record_tampered = staging();
     record_tampered.records =
         RelationshipDocumentRecordsV1::new(vec![RelationshipDocumentRecordV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             record_kind: RelationshipDocumentRecordKindV1::RELATIONSHIP_EVENT,
             event_id: Some(record_tampered.target_event_id),
             freeze_evidence_id: None,
@@ -239,7 +240,7 @@ fn publication_states_are_closed_and_revision_bound() {
     let proof_hash = derive_relationship_proof_hash(&staged.proof).unwrap();
     let document_id = derive_relationship_document_id(&staged.relationship_descriptor).unwrap();
     let mut marker = RelationshipPublicationV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         local_account: staged.local_account,
         packet_id: staged.packet_id,
         delivery_id: staged.delivery_id,
@@ -258,7 +259,7 @@ fn publication_states_are_closed_and_revision_bound() {
     assert!(RelationshipPublicationStateV1::from_code(3).is_err());
 
     let provenance = RelationshipEventPublicationV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         local_account: staged.local_account,
         target_event_id: staged.target_event_id,
         first_packet_id: staged.packet_id,
@@ -325,15 +326,15 @@ fn relationship_publication_hash_vectors_are_exact() {
             .unwrap()
             .into_bytes(),
         [
-            46, 68, 107, 203, 94, 122, 64, 23, 248, 185, 184, 136, 115, 252, 198, 58, 243, 107, 74,
-            248, 27, 208, 235, 52, 97, 250, 114, 24, 164, 162, 126, 231,
+            242, 244, 149, 157, 206, 216, 110, 194, 3, 65, 5, 251, 189, 255, 45, 144, 249, 105,
+            211, 118, 132, 87, 96, 234, 45, 69, 34, 32, 108, 99, 82, 125,
         ]
     );
     assert_eq!(
         value.staging_hash.into_bytes(),
         [
-            7, 168, 122, 184, 229, 141, 33, 49, 166, 210, 44, 238, 244, 200, 113, 252, 194, 155, 5,
-            116, 251, 176, 101, 32, 61, 211, 111, 225, 141, 243, 17, 87,
+            149, 84, 22, 57, 244, 223, 248, 167, 254, 101, 234, 193, 6, 173, 107, 96, 80, 75, 248,
+            94, 95, 83, 239, 14, 115, 188, 23, 58, 155, 37, 64, 0,
         ]
     );
 }
@@ -355,7 +356,7 @@ fn checked_in_relationship_publication_records_are_exact() {
 #[test]
 #[ignore = "manual relationship publication fixture regeneration"]
 fn print_relationship_publication_record_vectors() {
-    let mut output = String::from("# Hub V2 relationship publication persisted vectors.\n");
+    let mut output = String::from("# Hub relationship publication persisted vectors.\n");
     for (name, bytes) in persisted_vectors() {
         write!(output, "{name}=").unwrap();
         for byte in bytes {
@@ -373,7 +374,7 @@ fn print_relationship_publication_record_vectors() {
 fn persisted_vectors() -> Vec<(&'static str, Vec<u8>)> {
     let staged = frozen_staging();
     let marker = RelationshipPublicationV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         local_account: staged.local_account,
         packet_id: staged.packet_id,
         delivery_id: staged.delivery_id,
@@ -385,7 +386,7 @@ fn persisted_vectors() -> Vec<(&'static str, Vec<u8>)> {
         published_document_revision: 0,
     };
     let provenance = RelationshipEventPublicationV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         local_account: staged.local_account,
         target_event_id: staged.target_event_id,
         first_packet_id: staged.packet_id,

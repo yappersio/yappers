@@ -5,43 +5,43 @@ use std::{
 };
 
 use hub_core::{
-    frame::{FRAME_HEADER_LEN, FrameError, FrameHeader, FrameHeaderV2},
-    limits::RECEIPT_BODY_BYTES,
-    message::{MessageType, MessageTypeV2},
+    frame::{FRAME_HEADER_LEN, FrameError, FrameHeader},
+    limits::RECEIPT_CARRIER_BODY_BYTES,
+    message::MessageType,
 };
 use hub_net::{
     EndpointConfig, EndpointMode, FrameIoError, HubConnection, HubProtocol, HubProtocolHandler,
-    HubRouterBuilder, OwnedFrame, OwnedFrameV2, read_frame, read_frame_v2, write_frame,
+    HubRouterBuilder, OwnedFrame, read_frame, write_frame,
 };
 use iroh::{SecretKey, protocol::AcceptError};
 use tokio::{sync::oneshot, time::timeout};
 
 type ReadResults = Vec<Result<OwnedFrame, FrameIoError>>;
-type ReadResultV2 = Result<OwnedFrameV2, FrameIoError>;
+type FriendReadResult = Result<OwnedFrame, FrameIoError>;
 
 struct FrameReader {
     sender: Arc<Mutex<Option<oneshot::Sender<ReadResults>>>>,
 }
 
-struct FrameReaderV2 {
-    sender: Arc<Mutex<Option<oneshot::Sender<ReadResultV2>>>>,
+struct FriendFrameReader {
+    sender: Arc<Mutex<Option<oneshot::Sender<FriendReadResult>>>>,
 }
 
-impl fmt::Debug for FrameReaderV2 {
+impl fmt::Debug for FriendFrameReader {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.debug_struct("FrameReaderV2").finish()
+        formatter.debug_struct("FriendFrameReader").finish()
     }
 }
 
-impl HubProtocolHandler for FrameReaderV2 {
+impl HubProtocolHandler for FriendFrameReader {
     async fn accept(&self, connection: HubConnection) -> Result<(), AcceptError> {
         let mut stream = connection
             .accept_bi()
             .await
             .map_err(AcceptError::from_err)?;
-        let result = read_frame_v2(
+        let result = read_frame(
             stream.recv_mut(),
-            &[MessageTypeV2::FriendRequest],
+            &[MessageType::FriendRequest],
             Duration::from_secs(1),
         )
         .await;
@@ -128,7 +128,7 @@ async fn frame_io_bounds_type_size_and_deadline_before_body_work() {
         connection.open_bi().await.expect("oversized stream");
     let mut oversized_header = FrameHeader::new(MessageType::Receipt, 0).unwrap().encode();
     oversized_header[12..FRAME_HEADER_LEN]
-        .copy_from_slice(&((RECEIPT_BODY_BYTES + 1) as u32).to_be_bytes());
+        .copy_from_slice(&((RECEIPT_CARRIER_BODY_BYTES + 1) as u32).to_be_bytes());
     oversized_send
         .write_all(&oversized_header)
         .await
@@ -159,8 +159,8 @@ async fn frame_io_bounds_type_size_and_deadline_before_body_work() {
         Err(FrameIoError::Frame(FrameError::BodyTooLarge {
             message_type: MessageType::Receipt,
             actual,
-            max: RECEIPT_BODY_BYTES,
-        })) if actual == RECEIPT_BODY_BYTES + 1
+            max: RECEIPT_CARRIER_BODY_BYTES,
+        })) if actual == RECEIPT_CARRIER_BODY_BYTES + 1
     ));
     assert!(matches!(results[3], Err(FrameIoError::ReadTimeout)));
 
@@ -170,7 +170,7 @@ async fn frame_io_bounds_type_size_and_deadline_before_body_work() {
 }
 
 #[tokio::test]
-async fn v2_frame_io_reads_exact_registered_type() {
+async fn frame_io_reads_exact_registered_type() {
     let server = EndpointConfig::new(SecretKey::from_bytes(&[41; 32]), EndpointMode::LocalOnly)
         .bind()
         .await
@@ -179,7 +179,7 @@ async fn v2_frame_io_reads_exact_registered_type() {
     let router = HubRouterBuilder::new(server)
         .accept_handler(
             HubProtocol::FriendRequest,
-            FrameReaderV2 {
+            FriendFrameReader {
                 sender: Arc::new(Mutex::new(Some(sender))),
             },
         )
@@ -195,9 +195,9 @@ async fn v2_frame_io_reads_exact_registered_type() {
         .await
         .unwrap();
     let (mut send, _recv) = connection.open_bi().await.unwrap();
-    let body = b"v2-body";
+    let body = b"friend-body";
     send.write_all(
-        &FrameHeaderV2::new(MessageTypeV2::FriendRequest, body.len())
+        &FrameHeader::new(MessageType::FriendRequest, body.len())
             .unwrap()
             .encode(),
     )
@@ -211,7 +211,7 @@ async fn v2_frame_io_reads_exact_registered_type() {
         .unwrap()
         .unwrap()
         .unwrap();
-    assert_eq!(frame.header().message_type(), MessageTypeV2::FriendRequest);
+    assert_eq!(frame.header().message_type(), MessageType::FriendRequest);
     assert_eq!(frame.body(), body);
     connection.close(0u8.into(), b"done");
     client.close().await;

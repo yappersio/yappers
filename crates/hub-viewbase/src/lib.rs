@@ -1,6 +1,6 @@
 //! Pure deterministic validation and trusted-view reduction.
 
-pub mod account_v2;
+pub mod account;
 pub mod activity;
 pub mod contacts;
 pub mod domain;
@@ -23,10 +23,10 @@ mod relationship_private_tests;
 #[cfg(test)]
 mod relationship_projection_tests;
 
-pub use account_v2::{
-    AccountRelationshipViewV2, AccountViewV2BuildError, BuiltAccountViewV2,
-    ValidatedAccountViewCheckpointV2, build_account_view_v2, prepare_account_view_checkpoint_v2,
-    project_account_relationship_v2,
+pub use account::{
+    AccountRelationshipView, AccountViewBuildError, BuiltAccountView,
+    ValidatedAccountViewCheckpoint, build_account_view, prepare_account_view_checkpoint,
+    project_account_relationship,
 };
 pub use activity::{
     ActivityProjection, ActivityRejectionReason, MAX_ACTIVITY_PER_DEVICE, MAX_ACTIVITY_VIEWS,
@@ -68,7 +68,7 @@ pub use reducer::{
     reduce_account,
 };
 pub use relationship_direction::{
-    AcceptedRelationshipEventV2, RelationshipDirectionInput, RelationshipDirectionQuarantine,
+    AcceptedRelationshipEvent, RelationshipDirectionInput, RelationshipDirectionQuarantine,
     RelationshipDirectionReduceError, RelationshipDirectionReduction,
     reduce_relationship_direction,
 };

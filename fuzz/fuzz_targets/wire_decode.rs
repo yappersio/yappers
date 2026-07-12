@@ -2,9 +2,8 @@
 
 use hub_core::{
     codec::{
-        CanonicalBodyV1, CanonicalBodyV2, WireBodyV1, WireBodyV2, decode_canonical_body,
-        decode_canonical_body_v2, decode_v1_frame, decode_v2_frame, encode_canonical_body,
-        encode_canonical_body_v2, encode_v1_frame, encode_v2_frame,
+        CanonicalBody, WireBody, decode_canonical_body, decode_wire_frame, encode_canonical_body,
+        encode_wire_frame,
     },
     control::{MailboxCommand, PairingBodyV1},
     device_sync::DeviceSyncBody,
@@ -42,7 +41,7 @@ fn exercise(data: &[u8]) {
         let _ = FriendCodeV1::parse(text);
     }
 
-    decode_body_v2::<DeviceSyncBody>(data);
+    decode_body::<DeviceSyncBody>(data);
     decode_body::<PairingBodyV1>(data);
     decode_body::<MailboxCommand>(data);
     decode_body::<DeviceAuthorizedPayloadV1>(data);
@@ -73,7 +72,7 @@ fn exercise(data: &[u8]) {
     decode_body::<ReceiptUnsignedV1>(data);
     decode_body::<ReceiptV1>(data);
 
-    decode_wire_v2::<DeviceSyncBody>(data);
+    decode_wire::<DeviceSyncBody>(data);
     decode_wire::<PairingBodyV1>(data);
     decode_wire::<MailboxCommand>(data);
     decode_wire::<RootGovernanceEnvelopeV1>(data);
@@ -85,30 +84,16 @@ fn exercise(data: &[u8]) {
     decode_wire::<ReceiptV1>(data);
 }
 
-fn decode_body<T: CanonicalBodyV1>(data: &[u8]) {
+fn decode_body<T: CanonicalBody>(data: &[u8]) {
     if let Ok(value) = decode_canonical_body::<T>(data) {
         let encoded = encode_canonical_body(&value).expect("decoded body must re-encode");
         assert_eq!(encoded, data, "canonical body changed after decoding");
     }
 }
 
-fn decode_wire<T: WireBodyV1>(data: &[u8]) {
-    if let Ok(value) = decode_v1_frame::<T>(data) {
-        let encoded = encode_v1_frame(&value).expect("decoded frame must re-encode");
-        assert_eq!(encoded, data, "canonical frame changed after decoding");
-    }
-}
-
-fn decode_body_v2<T: CanonicalBodyV2>(data: &[u8]) {
-    if let Ok(value) = decode_canonical_body_v2::<T>(data) {
-        let encoded = encode_canonical_body_v2(&value).expect("decoded body must re-encode");
-        assert_eq!(encoded, data, "canonical body changed after decoding");
-    }
-}
-
-fn decode_wire_v2<T: WireBodyV2>(data: &[u8]) {
-    if let Ok(value) = decode_v2_frame::<T>(data) {
-        let encoded = encode_v2_frame(&value).expect("decoded frame must re-encode");
+fn decode_wire<T: WireBody>(data: &[u8]) {
+    if let Ok(value) = decode_wire_frame::<T>(data) {
+        let encoded = encode_wire_frame(&value).expect("decoded frame must re-encode");
         assert_eq!(encoded, data, "canonical frame changed after decoding");
     }
 }

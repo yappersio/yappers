@@ -3,16 +3,16 @@ use std::{future::Future, sync::Arc};
 use hub_core::{
     device_sync::SyncBudget,
     device_sync::{DeviceSyncBody, DeviceSyncError, DeviceSyncRecord, SyncOpen, SyncSessionClose},
-    document_v2::SyncDocumentDescriptorV2,
+    document::SyncDocumentDescriptor,
     ids::DeviceId,
-    message::MessageTypeV2,
-    wire::{DeviceSyncRecordKind, WireVersionV1},
+    message::MessageType,
+    wire::{DeviceSyncRecordKind, WireVersion},
 };
 use hub_crypto::DeviceKeyBundle;
 use hub_net::{
     AuthenticatedTransportPeer, FrameIoError, HubBiStream, HubConnectError, HubConnection,
     HubDialer, HubProtocol, HubProtocolHandler, HubStreamError, IrohEndpoint, IrohEndpointAddr,
-    ProtocolAcceptError, ProtocolLimits, read_frame_v2, write_v2_frame,
+    ProtocolAcceptError, ProtocolLimits, read_frame, write_wire_body,
 };
 use hub_store::RelationshipDocumentDescriptor;
 use tokio::time::timeout;
@@ -429,7 +429,7 @@ async fn write_next_turn(
         }
         None => (
             DeviceSyncRecord::from_session_close(&SyncSessionClose {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
             })?,
             true,
         ),
@@ -468,9 +468,9 @@ async fn read_record(
     stream: &mut HubBiStream,
     limits: ProtocolLimits,
 ) -> Result<DeviceSyncRecord, DeviceSyncNetworkError> {
-    Ok(read_frame_v2(
+    Ok(read_frame(
         stream.recv_mut(),
-        &[MessageTypeV2::DeviceSync],
+        &[MessageType::DeviceSync],
         limits.frame_read_timeout,
     )
     .await?
@@ -484,7 +484,7 @@ async fn write_record(
     limits: ProtocolLimits,
 ) -> Result<(), DeviceSyncNetworkError> {
     let carrier = DeviceSyncBody::from_record(record)?;
-    write_v2_frame(stream.send_mut(), &carrier, limits.frame_write_timeout).await?;
+    write_wire_body(stream.send_mut(), &carrier, limits.frame_write_timeout).await?;
     Ok(())
 }
 
@@ -526,13 +526,13 @@ impl SelectedDocument {
         }
     }
 
-    fn wire_descriptor(&self) -> SyncDocumentDescriptorV2 {
+    fn wire_descriptor(&self) -> SyncDocumentDescriptor {
         match self {
             Self::Account(descriptor) => {
-                SyncDocumentDescriptorV2::account_v1(descriptor.body.clone())
+                SyncDocumentDescriptor::account_v1(descriptor.body.clone())
             }
             Self::Relationship(descriptor) => {
-                SyncDocumentDescriptorV2::relationship_v1(descriptor.id_body.clone())
+                SyncDocumentDescriptor::relationship_v1(descriptor.id_body.clone())
             }
         }
     }

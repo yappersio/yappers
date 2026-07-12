@@ -13,7 +13,7 @@ use hub_core::{
         RelationshipLaneFreezeOpeningsV1, RelationshipLaneHeadV1, RelationshipLaneMapV1,
         derive_relationship_lane_map_key, derive_relationship_lane_map_value,
     },
-    wire::{Ed25519SignatureV1, RelationshipEventKindV1, WireVersionV1},
+    wire::{Ed25519SignatureV1, RelationshipEventKindV1, WireVersion},
 };
 
 const GOLDEN: &str = include_str!("../../../testdata/wire-v1/relationship-smt-vectors.txt");
@@ -95,14 +95,14 @@ fn frozen_vectors() -> Vec<(&'static str, Vec<u8>)> {
     let map = RelationshipLaneMapV1::from_heads(std::slice::from_ref(&lane_head)).unwrap();
     let map_key = derive_relationship_lane_map_key(&lane_head.key_body()).unwrap();
     let opening = RelationshipLaneFreezeOpeningV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         revoke_governance_op_id: GovernanceOpId::from_bytes([9; 32]),
         map_key,
         lane_head,
         proof: map.opening(map_key).unwrap(),
     };
     let frozen = FrozenRelationshipLaneProofV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         target_event_id: first.unsigned.event_id,
         events: RelationshipLaneEventsV1::new(vec![first, second]).unwrap(),
         freeze_openings: RelationshipLaneFreezeOpeningsV1::new(vec![opening.clone()]).unwrap(),
@@ -119,12 +119,12 @@ fn event(
     created_at_ms: u64,
 ) -> SignedRelationshipEventV1 {
     let selected = RelationshipContactRequestedV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([6; 16]),
         peer_account: AccountId::from_bytes([2; 32]),
     };
     let id_body = RelationshipEventIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id: AccountId::from_bytes([1; 32]),
         peer_account: AccountId::from_bytes([2; 32]),
         author_device_id: DeviceId::from_bytes([3; 32]),
@@ -139,9 +139,9 @@ fn event(
     };
     let event_id = derive_relationship_event_id(&id_body).unwrap();
     SignedRelationshipEventV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         unsigned: RelationshipEventUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             event_id,
             id_body,
         },
@@ -152,7 +152,7 @@ fn event(
 fn head_from_event(event: &SignedRelationshipEventV1) -> RelationshipLaneHeadV1 {
     let body = &event.unsigned.id_body;
     RelationshipLaneHeadV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id: body.account_id,
         device_id: body.author_device_id,
         device_generation: body.author_device_generation,
@@ -168,7 +168,7 @@ fn head(index: u32) -> RelationshipLaneHeadV1 {
     let mut event = [0xa5; 32];
     event[..4].copy_from_slice(&index.to_le_bytes());
     RelationshipLaneHeadV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id: AccountId::from_bytes([1; 32]),
         device_id: DeviceId::from_bytes(device),
         device_generation: 1,

@@ -1,12 +1,11 @@
-//! Private V2 relationship policies and deterministic overflow witnesses.
+//! Private relationship policies and deterministic overflow witnesses.
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{
-        CanonicalBodyV1, CanonicalBodyV2, CanonicalShapeError, decode_canonical_body_v2,
-        encode_canonical_body, private,
+        CanonicalBody, CanonicalShapeError, decode_canonical_body, encode_canonical_body, private,
     },
     domains::IdentifierDomain,
     ids::{AccountId, DeviceId, FriendRequestId, OperationId, RelationshipEventId},
@@ -15,7 +14,7 @@ use crate::{
         RELATIONSHIP_LANE_OVERFLOW_EVENTS, RELATIONSHIP_SELECTOR_OVERFLOW_SELECTORS,
         SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
     },
-    wire::{PrivateRelationshipPolicyKindV2, WireVersionV1, WireVersionV2},
+    wire::{PrivateRelationshipPolicyCode, WireVersion},
 };
 
 macro_rules! fixed_hash {
@@ -48,49 +47,48 @@ macro_rules! fixed_hash {
 fixed_hash!(RelationshipLaneOverflowWitnessHashV1);
 fixed_hash!(RelationshipSelectorOverflowWitnessHashV1);
 
-pub type PrivateOperationParentsV2 = BoundedVec<OperationId, RELATIONSHIP_CAUSAL_PARENTS>;
-pub type PrivateRelationshipParentsV2 =
-    BoundedVec<RelationshipEventId, RELATIONSHIP_CAUSAL_PARENTS>;
-pub type PrivateRelationshipPolicyBodyV2 = BoundedBytes<PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES>;
+pub type PrivateOperationParents = BoundedVec<OperationId, RELATIONSHIP_CAUSAL_PARENTS>;
+pub type PrivateRelationshipParents = BoundedVec<RelationshipEventId, RELATIONSHIP_CAUSAL_PARENTS>;
+pub type PrivateRelationshipPolicyBody = BoundedBytes<PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES>;
 pub type RelationshipLaneOverflowEventIdsV1 =
     BoundedVec<RelationshipEventId, RELATIONSHIP_LANE_OVERFLOW_EVENTS>;
 pub type RelationshipSelectorOverflowSelectorsV1 =
     BoundedVec<RelationshipLaneAuthorSelectorV1, RELATIONSHIP_SELECTOR_OVERFLOW_SELECTORS>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PrivateRelationshipPolicyPayloadV2 {
-    pub version: WireVersionV2,
-    pub policy_kind: PrivateRelationshipPolicyKindV2,
-    pub operation_parents: PrivateOperationParentsV2,
-    pub relationship_parents: PrivateRelationshipParentsV2,
-    pub body: PrivateRelationshipPolicyBodyV2,
+pub struct PrivateRelationshipPolicyPayload {
+    pub version: WireVersion,
+    pub policy_kind: PrivateRelationshipPolicyCode,
+    pub operation_parents: PrivateOperationParents,
+    pub relationship_parents: PrivateRelationshipParents,
+    pub body: PrivateRelationshipPolicyBody,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RequestIgnoredV2 {
-    pub version: WireVersionV2,
+pub struct RequestIgnored {
+    pub version: WireVersion,
     pub request_id: FriendRequestId,
     pub peer_account: AccountId,
     pub requested_event_id: RelationshipEventId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ContactBlockedV2 {
-    pub version: WireVersionV2,
+pub struct ContactBlocked {
+    pub version: WireVersion,
     pub peer_account: AccountId,
     pub request_id: Option<FriendRequestId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ContactUnblockedV2 {
-    pub version: WireVersionV2,
+pub struct ContactUnblocked {
+    pub version: WireVersion,
     pub peer_account: AccountId,
     pub blocked_operation_id: OperationId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RequestExpiredV2 {
-    pub version: WireVersionV2,
+pub struct RequestExpired {
+    pub version: WireVersion,
     pub request_id: FriendRequestId,
     pub peer_account: AccountId,
     pub requested_event_id: RelationshipEventId,
@@ -98,8 +96,8 @@ pub struct RequestExpiredV2 {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RelationshipLaneOverflowedV2 {
-    pub version: WireVersionV2,
+pub struct RelationshipLaneOverflowed {
+    pub version: WireVersion,
     pub event_account: AccountId,
     pub peer_account: AccountId,
     pub device_id: DeviceId,
@@ -108,8 +106,8 @@ pub struct RelationshipLaneOverflowedV2 {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RelationshipSelectorOverflowedV2 {
-    pub version: WireVersionV2,
+pub struct RelationshipSelectorOverflowed {
+    pub version: WireVersion,
     pub event_account: AccountId,
     pub peer_account: AccountId,
     pub witness_hash: RelationshipSelectorOverflowWitnessHashV1,
@@ -123,7 +121,7 @@ pub struct RelationshipLaneAuthorSelectorV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelationshipLaneOverflowWitnessBodyV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub event_account: AccountId,
     pub peer_account: AccountId,
     pub device_id: DeviceId,
@@ -133,13 +131,13 @@ pub struct RelationshipLaneOverflowWitnessBodyV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelationshipSelectorOverflowWitnessBodyV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub event_account: AccountId,
     pub peer_account: AccountId,
     pub selectors: RelationshipSelectorOverflowSelectorsV1,
 }
 
-impl PrivateRelationshipPolicyPayloadV2 {
+impl PrivateRelationshipPolicyPayload {
     pub fn validate_shape(&self) -> Result<(), RelationshipPolicyError> {
         if !strictly_sorted(self.operation_parents.as_slice())
             || !strictly_sorted(self.relationship_parents.as_slice())
@@ -147,32 +145,32 @@ impl PrivateRelationshipPolicyPayloadV2 {
             return Err(RelationshipPolicyError::ParentsNotSortedUnique);
         }
         let bytes = self.body.as_slice();
-        if self.policy_kind == PrivateRelationshipPolicyKindV2::IGNORE {
-            let body = decode_canonical_body_v2::<RequestIgnoredV2>(bytes)
+        if self.policy_kind == PrivateRelationshipPolicyCode::IGNORE {
+            let body = decode_canonical_body::<RequestIgnored>(bytes)
                 .map_err(|_| RelationshipPolicyError::InvalidSelectedBody)?;
             require_relationship_parent(self, body.requested_event_id)
-        } else if self.policy_kind == PrivateRelationshipPolicyKindV2::BLOCK {
-            decode_canonical_body_v2::<ContactBlockedV2>(bytes)
+        } else if self.policy_kind == PrivateRelationshipPolicyCode::BLOCK {
+            decode_canonical_body::<ContactBlocked>(bytes)
                 .map(|_| ())
                 .map_err(|_| RelationshipPolicyError::InvalidSelectedBody)
-        } else if self.policy_kind == PrivateRelationshipPolicyKindV2::UNBLOCK {
-            let body = decode_canonical_body_v2::<ContactUnblockedV2>(bytes)
+        } else if self.policy_kind == PrivateRelationshipPolicyCode::UNBLOCK {
+            let body = decode_canonical_body::<ContactUnblocked>(bytes)
                 .map_err(|_| RelationshipPolicyError::InvalidSelectedBody)?;
             require_operation_parent(self, body.blocked_operation_id)
-        } else if self.policy_kind == PrivateRelationshipPolicyKindV2::EXPIRE {
-            let body = decode_canonical_body_v2::<RequestExpiredV2>(bytes)
+        } else if self.policy_kind == PrivateRelationshipPolicyCode::EXPIRE {
+            let body = decode_canonical_body::<RequestExpired>(bytes)
                 .map_err(|_| RelationshipPolicyError::InvalidSelectedBody)?;
             require_relationship_parent(self, body.requested_event_id)?;
             if let Some(operation_id) = body.ignored_operation_id {
                 require_operation_parent(self, operation_id)?;
             }
             Ok(())
-        } else if self.policy_kind == PrivateRelationshipPolicyKindV2::LANE_OVERFLOW {
-            decode_canonical_body_v2::<RelationshipLaneOverflowedV2>(bytes)
+        } else if self.policy_kind == PrivateRelationshipPolicyCode::LANE_OVERFLOW {
+            decode_canonical_body::<RelationshipLaneOverflowed>(bytes)
                 .map(|_| ())
                 .map_err(|_| RelationshipPolicyError::InvalidSelectedBody)
         } else {
-            decode_canonical_body_v2::<RelationshipSelectorOverflowedV2>(bytes)
+            decode_canonical_body::<RelationshipSelectorOverflowed>(bytes)
                 .map(|_| ())
                 .map_err(|_| RelationshipPolicyError::InvalidSelectedBody)
         }
@@ -204,7 +202,7 @@ impl RelationshipLaneOverflowWitnessBodyV1 {
         }
         ids.truncate(RELATIONSHIP_LANE_OVERFLOW_EVENTS);
         let body = Self {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             event_account,
             peer_account,
             device_id,
@@ -261,7 +259,7 @@ impl RelationshipSelectorOverflowWitnessBodyV1 {
         }
         selectors.truncate(RELATIONSHIP_SELECTOR_OVERFLOW_SELECTORS);
         let body = Self {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             event_account,
             peer_account,
             selectors: RelationshipSelectorOverflowSelectorsV1::new(selectors)
@@ -299,7 +297,7 @@ impl RelationshipSelectorOverflowWitnessBodyV1 {
     }
 }
 
-impl RelationshipLaneOverflowedV2 {
+impl RelationshipLaneOverflowed {
     fn validate_shape(&self) -> Result<(), RelationshipPolicyError> {
         validate_pair(self.event_account, self.peer_account)?;
         if self.device_generation == 0 {
@@ -312,7 +310,7 @@ impl RelationshipLaneOverflowedV2 {
     }
 }
 
-impl RelationshipSelectorOverflowedV2 {
+impl RelationshipSelectorOverflowed {
     fn validate_shape(&self) -> Result<(), RelationshipPolicyError> {
         validate_pair(self.event_account, self.peer_account)?;
         if self.witness_hash.is_zero() {
@@ -353,7 +351,7 @@ pub fn derive_relationship_selector_overflow_witness_hash(
 }
 
 fn require_operation_parent(
-    payload: &PrivateRelationshipPolicyPayloadV2,
+    payload: &PrivateRelationshipPolicyPayload,
     id: OperationId,
 ) -> Result<(), RelationshipPolicyError> {
     payload
@@ -365,7 +363,7 @@ fn require_operation_parent(
 }
 
 fn require_relationship_parent(
-    payload: &PrivateRelationshipPolicyPayloadV2,
+    payload: &PrivateRelationshipPolicyPayload,
     id: RelationshipEventId,
 ) -> Result<(), RelationshipPolicyError> {
     payload
@@ -413,10 +411,10 @@ pub enum RelationshipPolicyError {
     WitnessNotSmallestCandidateSet,
 }
 
-macro_rules! canonical_v2 {
+macro_rules! canonical {
     ($type:ty, $name:literal, $max:expr $(, $validator:expr)?) => {
-        impl private::SealedV2 for $type {}
-        impl CanonicalBodyV2 for $type {
+        impl private::Sealed for $type {}
+        impl CanonicalBody for $type {
             const BODY_NAME: &'static str = $name;
             const MAX_BODY_BYTES: usize = $max;
             $(fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -426,49 +424,49 @@ macro_rules! canonical_v2 {
     };
 }
 
-canonical_v2!(
-    PrivateRelationshipPolicyPayloadV2,
-    "private-relationship-policy-v2",
+canonical!(
+    PrivateRelationshipPolicyPayload,
+    "private-relationship-policy-v1",
     SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
-    PrivateRelationshipPolicyPayloadV2::validate_shape
+    PrivateRelationshipPolicyPayload::validate_shape
 );
-canonical_v2!(
-    RequestIgnoredV2,
-    "request-ignored-v2",
+canonical!(
+    RequestIgnored,
+    "request-ignored-v1",
     PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES
 );
-canonical_v2!(
-    ContactBlockedV2,
-    "contact-blocked-v2",
+canonical!(
+    ContactBlocked,
+    "contact-blocked-v1",
     PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES
 );
-canonical_v2!(
-    ContactUnblockedV2,
-    "contact-unblocked-v2",
+canonical!(
+    ContactUnblocked,
+    "contact-unblocked-v1",
     PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES
 );
-canonical_v2!(
-    RequestExpiredV2,
-    "request-expired-v2",
+canonical!(
+    RequestExpired,
+    "request-expired-v1",
     PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES
 );
-canonical_v2!(
-    RelationshipLaneOverflowedV2,
-    "relationship-lane-overflowed-v2",
+canonical!(
+    RelationshipLaneOverflowed,
+    "relationship-lane-overflowed-v1",
     PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES,
-    RelationshipLaneOverflowedV2::validate_shape
+    RelationshipLaneOverflowed::validate_shape
 );
-canonical_v2!(
-    RelationshipSelectorOverflowedV2,
-    "relationship-selector-overflowed-v2",
+canonical!(
+    RelationshipSelectorOverflowed,
+    "relationship-selector-overflowed-v1",
     PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES,
-    RelationshipSelectorOverflowedV2::validate_shape
+    RelationshipSelectorOverflowed::validate_shape
 );
 
 macro_rules! canonical_v1 {
     ($type:ty, $name:literal, $validator:expr) => {
         impl private::Sealed for $type {}
-        impl CanonicalBodyV1 for $type {
+        impl CanonicalBody for $type {
             const BODY_NAME: &'static str = $name;
             const MAX_BODY_BYTES: usize = SIGNED_OP_DOMAIN_PAYLOAD_BYTES;
             fn validate_shape(&self) -> Result<(), CanonicalShapeError> {

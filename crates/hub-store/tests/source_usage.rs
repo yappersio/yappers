@@ -9,7 +9,7 @@ use hub_core::{
     governance::{OperationIdBodyV1, SignedOpUnsignedV1, SignedOpV1, derive_operation_id},
     ids::{AccountId, DeviceId, DocumentId, ManifestId, OperationId, ScopeId},
     limits::SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
-    wire::{DeviceOperationKindV1, Ed25519SignatureV1, WireVersionV1},
+    wire::{DeviceOperationKindV1, Ed25519SignatureV1, WireVersion},
 };
 use hub_store::{CURRENT_SCHEMA_VERSION, MAX_SOURCE_PAGE_BYTES, SourceSelector, Store, StoreError};
 use migration_support::remove_v12_tables;
@@ -32,7 +32,7 @@ fn legacy_operation(
     payload_bytes: usize,
 ) -> SignedOpV1 {
     let id_body = OperationIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id: selector.account_id,
         scope_id: ScopeId::from_bytes([2; 32]),
         document_id: DocumentId::from_bytes([3; 32]),
@@ -47,9 +47,9 @@ fn legacy_operation(
         payload: BoundedBytes::new(vec![marker; payload_bytes]).unwrap(),
     };
     SignedOpV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         unsigned: SignedOpUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             operation_id: derive_operation_id(&id_body).unwrap(),
             id_body,
         },

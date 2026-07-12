@@ -3,12 +3,13 @@
 //! Signed and persisted wire types intentionally begin in Phase 01. Phase 00
 //! keeps only stable crate boundaries and protocol names.
 
+pub mod account_view;
 pub mod bounded;
 pub mod codec;
 pub mod control;
-pub mod device_catalog_v2;
+pub mod device_catalog;
 pub mod device_sync;
-pub mod document_v2;
+pub mod document;
 pub mod domain;
 pub mod domains;
 pub mod frame;
@@ -23,7 +24,7 @@ pub mod manifest;
 pub mod message;
 pub mod packet;
 pub mod peer_governance;
-pub mod peer_governance_v2;
+pub mod peer_governance_exchange;
 pub mod receipt;
 pub mod relationship;
 pub mod relationship_policy;
@@ -32,7 +33,6 @@ pub mod relationship_publication;
 pub mod relationship_smt;
 pub mod relationship_store;
 pub mod view;
-pub mod view_v2;
 pub mod wire;
 
 pub const CRATE_ROLE: &str = "protocol vocabulary and domain boundaries";
@@ -43,15 +43,15 @@ pub const ALPN_DEVICE_SYNC: &[u8] = b"/hub/device-sync/1";
 pub const ALPN_PAIRING: &[u8] = b"/hub/pairing/1";
 pub const ALPN_MAILBOX: &[u8] = b"/hub/mailbox/1";
 
-pub const MVP_ALPNS: [&[u8]; 5] = [
+pub const ALPN_DEVICE_CATALOG: &[u8] = b"/hub/device-catalog/1";
+pub const ALPN_PEER_GOVERNANCE: &[u8] = b"/hub/peer-governance/1";
+
+pub const MVP_ALPNS: [&[u8]; 7] = [
     ALPN_FRIEND_REQUEST,
     ALPN_FRIEND_PACKET,
     ALPN_DEVICE_SYNC,
     ALPN_PAIRING,
     ALPN_MAILBOX,
+    ALPN_DEVICE_CATALOG,
+    ALPN_PEER_GOVERNANCE,
 ];
-
-pub const ALPN_DEVICE_CATALOG_V2: &[u8] = b"/hub/device-catalog/2";
-pub const ALPN_PEER_GOVERNANCE_V2: &[u8] = b"/hub/peer-governance/2";
-
-pub const MVP_ALPNS_V2: [&[u8]; 2] = [ALPN_DEVICE_CATALOG_V2, ALPN_PEER_GOVERNANCE_V2];

@@ -9,7 +9,7 @@ use hub_core::{
     },
     packet::{PacketEnvelopeV1, derive_packet_id},
     receipt::ReceiptUnsignedV1,
-    wire::{ReceiptStatusV1, WireVersionV1},
+    wire::{ReceiptStatusV1, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, verify_receipt_for_manifest};
 use hub_store::{OutboxMailboxCopyState, OutboxState, OutboxStoreError, SenderSelector, Store};
@@ -578,7 +578,7 @@ fn signed_receipt(
     let alternate_manifest = manifest(recipient(), device, 2);
     device
         .sign_receipt(ReceiptUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             delivery_id: envelope.delivery_id,
             delivery_revision: if invalid == InvalidReceipt::Revision {
                 envelope.delivery_revision + 1
@@ -624,7 +624,7 @@ fn packet_for_manifest(
 fn manifest(account_id: AccountId, device: &DeviceKeyBundle, generation: u32) -> DeviceManifestV1 {
     let transport_binding = device
         .sign_transport_binding(TransportBindingUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id,
             device_id: device.device_id(),
             device_generation: device.generation(),
@@ -635,7 +635,7 @@ fn manifest(account_id: AccountId, device: &DeviceKeyBundle, generation: u32) ->
         })
         .unwrap();
     let id_body = ManifestIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id,
         generation,
         governance_heads: GovernanceRefsV1::new(Vec::new()).unwrap(),
@@ -650,7 +650,7 @@ fn manifest(account_id: AccountId, device: &DeviceKeyBundle, generation: u32) ->
         mailbox_inbox_id: MailboxInboxId::from_bytes([5; 32]),
     };
     DeviceManifestV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         manifest_id: derive_manifest_id(&id_body).unwrap(),
         id_body,
     }

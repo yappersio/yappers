@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use hub_core::{
-    codec::{CanonicalBodyV1, encode_canonical_body},
+    codec::{CanonicalBody, encode_canonical_body},
     friend::{FriendDecisionBody, FriendPacketBody, FriendRequestBody, ReceiptBody},
     ids::{AccountId, IrohEndpointId, MailboxRequestId, ManifestId},
     limits::{ALLOWED_CLOCK_SKEW_MS, DEFAULT_MAILBOX_COPY_TTL_MS},
@@ -12,7 +12,7 @@ use hub_core::{
         derive_mailbox_receipt_item_id,
     },
     manifest::ManifestProofBytesV1,
-    wire::{MailboxItemKind, MailboxOperation, MailboxOutcome, PacketKindV1, WireVersionV1},
+    wire::{MailboxItemKind, MailboxOperation, MailboxOutcome, PacketKindV1, WireVersion},
 };
 use hub_crypto::DeviceKeyBundle;
 use hub_net::{
@@ -182,7 +182,7 @@ impl MailboxInbox {
             return MailboxPollAttempt::failed(empty, error);
         }
         let fetch_intent = MailboxFetchIntent {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             max_items,
             lease_duration_ms: MAX_MAILBOX_LEASE_MS,
         };
@@ -238,7 +238,7 @@ impl MailboxInbox {
             return MailboxPollAttempt::failed(report, MailboxInboxError::InvalidFetchResult);
         };
         let ack_intent = MailboxLeaseAckIntent {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             lease_id,
             item_ids: match MailboxLeaseItemIds::new(acknowledged.clone()) {
                 Ok(item_ids) => item_ids,
@@ -279,7 +279,7 @@ impl MailboxInbox {
                     PacketKindV1::FRIEND_REQUEST => self
                         .friend_control
                         .receive_from_mailbox(FriendControlBody::Request(FriendRequestBody {
-                            version: WireVersionV1::new(),
+                            version: WireVersion::new(),
                             sender_manifest_governance_proof: frame.header.manifest_proof.clone(),
                             packet: packet.clone(),
                         }))
@@ -287,7 +287,7 @@ impl MailboxInbox {
                     PacketKindV1::FRIEND_DECISION => self
                         .friend_control
                         .receive_from_mailbox(FriendControlBody::Decision(FriendDecisionBody {
-                            version: WireVersionV1::new(),
+                            version: WireVersion::new(),
                             sender_manifest_governance_proof: frame.header.manifest_proof.clone(),
                             packet: packet.clone(),
                         }))
@@ -295,7 +295,7 @@ impl MailboxInbox {
                     PacketKindV1::GENERIC => self
                         .friend_packet
                         .receive_from_mailbox(FriendPacketBody {
-                            version: WireVersionV1::new(),
+                            version: WireVersion::new(),
                             sender_manifest_governance_proof: frame.header.manifest_proof.clone(),
                             packet: packet.clone(),
                         })
@@ -308,7 +308,7 @@ impl MailboxInbox {
             MailboxItemFrame::Receipt(receipt) => {
                 self.app.deliveries().apply_receipt_body(
                     &ReceiptBody {
-                        version: WireVersionV1::new(),
+                        version: WireVersion::new(),
                         receiver_manifest_governance_proof: frame.header.manifest_proof.clone(),
                         receipt: receipt.clone(),
                     },
@@ -346,7 +346,7 @@ impl MailboxInbox {
             .checked_add(DEFAULT_MAILBOX_COPY_TTL_MS)
             .ok_or(MailboxInboxError::ClockOverflow)?;
         let request = MailboxSubmitRequest {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             friend_submission_secret: card.unsigned.friend_submission_secret,
             target_inbox_id: card.unsigned.mailbox_inbox_id,
             item_kind: MailboxItemKind::RECEIPT,
@@ -369,7 +369,7 @@ impl MailboxInbox {
         Ok(response.outcome == MailboxOutcome::ACCEPTED)
     }
 
-    fn authorized_request<T: CanonicalBodyV1>(
+    fn authorized_request<T: CanonicalBody>(
         &self,
         operation: MailboxOperation,
         request_id: MailboxRequestId,
@@ -383,7 +383,7 @@ impl MailboxInbox {
         let command = self
             .recipient
             .sign_mailbox_device_command(MailboxDeviceCommandUnsigned {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 operation,
                 request_id,
                 account_id: self.account_id,

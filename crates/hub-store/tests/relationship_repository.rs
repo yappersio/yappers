@@ -1,11 +1,12 @@
 use hub_core::{
-    bounded::BoundedBytes,
-    codec::{
-        decode_canonical_body, decode_canonical_body_v2, encode_canonical_body,
-        encode_canonical_body_v2,
+    account_view::{
+        AccountDocumentFrontier, AccountDocumentFrontiers, AccountEvidenceFrontier,
+        AccountGovernanceHeads, AccountPeerGovernanceFrontiers, AccountViewCheckpoint,
     },
+    bounded::BoundedBytes,
+    codec::{decode_canonical_body, encode_canonical_body},
     device_sync::SyncHeads,
-    document_v2::RelationshipDocumentIdBodyV1,
+    document::RelationshipDocumentIdBodyV1,
     friend::{FRIEND_REQUEST_CONTENT_TYPE, FriendDisplayName, FriendRequestPayload},
     governance::{DocumentIdBodyV1, ScopeIdBodyV1, derive_scope_id},
     governance::{GovernanceRefsV1, RootGovernanceEnvelopeV1},
@@ -20,7 +21,7 @@ use hub_core::{
         RelationshipCausalParentsV1, RelationshipContactRequestedV1, RelationshipEventIdBodyV1,
         RelationshipEventUnsignedV1, SignedRelationshipEventV1, derive_relationship_event_id,
     },
-    relationship_proof::RelationshipLaneProofCarrierV2,
+    relationship_proof::RelationshipLaneProofCarrier,
     relationship_publication::{
         RelationshipDocumentRecordV1, RelationshipDocumentRecordsV1,
         RelationshipGovernanceEvidenceV1, RelationshipPublicationStateV1,
@@ -32,13 +33,9 @@ use hub_core::{
         RelationshipQuarantineEntryV1, RelationshipQuarantineFrontierV1,
         RelationshipQuarantineSetHashBodyV1, derive_relationship_quarantine_set_hash,
     },
-    view_v2::{
-        AccountDocumentFrontierV2, AccountDocumentFrontiersV2, AccountEvidenceFrontierV2,
-        AccountGovernanceHeadsV2, AccountPeerGovernanceFrontiersV2, AccountViewCheckpointV2,
-    },
     wire::{
         ContentTypeV1, DocumentKindV1, FriendSubmissionSecretV1, PacketKindV1, PayloadClassV1,
-        ReceiptStatusV1, RelationshipEventKindV1, WireVersionV1, WireVersionV2,
+        ReceiptStatusV1, RelationshipEventKindV1, WireVersion,
     },
 };
 use hub_crypto::{
@@ -49,16 +46,16 @@ use hub_crypto::{
 use hub_store::{
     AccountViewCheckpointStoreError, CURRENT_SCHEMA_VERSION, DocumentDescriptor,
     InboxReceiveContext, InboxReceiveKind, RelationshipStoreError, SenderSelector, Store,
-    UntrustedAccountViewEvidenceV2,
+    UntrustedAccountViewEvidence,
 };
 use hub_viewbase::{
     AccountReducerInput, CompleteGovernance, DocumentCatalog, ExternalContactEvidenceCatalog,
     ManifestCatalog, PrivateRelationshipPolicyInput, RelationshipDirectionInput,
     RelationshipDirectionQuarantine, RelationshipDocumentBaseline, RelationshipLaneInput,
     RelationshipLaneQuarantine, RelationshipLaneReduction, RelationshipLaneSelector,
-    RelationshipPairInput, ValidatedAccountViewCheckpointV2, build_account_view_v2,
-    prepare_account_view_checkpoint_v2, prepare_relationship_document_publication,
-    project_account_relationship_v2, reduce_account, reduce_private_relationship_policies,
+    RelationshipPairInput, ValidatedAccountViewCheckpoint, build_account_view,
+    prepare_account_view_checkpoint, prepare_relationship_document_publication,
+    project_account_relationship, reduce_account, reduce_private_relationship_policies,
     reduce_relationship_direction, reduce_relationship_lane, reduce_relationship_pair,
     validate_complete_governance,
 };
@@ -173,7 +170,7 @@ fn authored_relationship_publication_is_atomic_restart_safe_and_idempotent() {
     );
     assert!(
         store
-            .account_views_v2()
+            .account_views()
             .load_current_checkpoint(fixture.account())
             .unwrap()
             .is_none()
@@ -618,7 +615,7 @@ fn staged_relationship_publishes_document_and_lane_atomically() {
     assert_eq!(published.marker.published_document_revision, 1);
     assert_eq!(published.document.revision, 1);
     let view_candidate = store
-        .account_views_v2()
+        .account_views()
         .load_publication_candidate(fixture.peer, packet_id)
         .unwrap();
     assert_eq!(view_candidate.publication(), Some(&published.marker));
@@ -706,7 +703,7 @@ fn validated_account_view_checkpoint_releases_publication_gate_and_survives_rest
     fixture.persist_account_view_evidence(&store, true);
     let (event, reduction, packet_id) = fixture.publish_staged_relationship(&store, 141);
     let candidate = store
-        .account_views_v2()
+        .account_views()
         .load_publication_candidate(fixture.peer, packet_id)
         .unwrap();
     let checkpoint = fixture.validated_checkpoint(&candidate, &reduction);
@@ -722,7 +719,7 @@ fn validated_account_view_checkpoint_releases_publication_gate_and_survives_rest
     );
 
     store
-        .account_views_v2()
+        .account_views()
         .publish_validated_checkpoint(&candidate, &checkpoint)
         .unwrap();
 
@@ -751,7 +748,7 @@ fn validated_account_view_checkpoint_releases_publication_gate_and_survives_rest
     );
     assert!(
         store
-            .account_views_v2()
+            .account_views()
             .load_publication_candidate(fixture.peer, packet_id)
             .is_err()
     );
@@ -777,7 +774,7 @@ fn validated_account_view_checkpoint_releases_publication_gate_and_survives_rest
     );
     assert_eq!(
         reopened
-            .account_views_v2()
+            .account_views()
             .load_current_checkpoint(fixture.peer)
             .unwrap(),
         Some(expected.clone())
@@ -795,7 +792,7 @@ fn validated_account_view_checkpoint_releases_publication_gate_and_survives_rest
         .get(fixture.peer.as_bytes().as_slice())
         .unwrap()
         .unwrap();
-    let decoded = decode_canonical_body_v2::<AccountViewCheckpointV2>(stored.value()).unwrap();
+    let decoded = decode_canonical_body::<AccountViewCheckpoint>(stored.value()).unwrap();
     assert_eq!(decoded, expected);
     assert_eq!(decoded.snapshot.id_body.relationship_heads.len(), 1);
     assert_eq!(
@@ -814,7 +811,7 @@ fn validated_account_view_checkpoint_releases_publication_gate_and_survives_rest
             "account_view_v2_checkpoints",
         ))
         .unwrap();
-    let mut corrupt = encode_canonical_body_v2(&expected).unwrap();
+    let mut corrupt = encode_canonical_body(&expected).unwrap();
     *corrupt.last_mut().unwrap() ^= 1;
     checkpoints
         .insert(fixture.peer.as_bytes().as_slice(), corrupt.as_slice())
@@ -833,7 +830,7 @@ fn stale_manifest_candidate_keeps_publication_marker_and_gate() {
     fixture.persist_account_view_evidence(&store, false);
     let (_event, reduction, packet_id) = fixture.publish_staged_relationship(&store, 142);
     let candidate = store
-        .account_views_v2()
+        .account_views()
         .load_publication_candidate(fixture.peer, packet_id)
         .unwrap();
     let checkpoint = fixture.validated_checkpoint(&candidate, &reduction);
@@ -850,7 +847,7 @@ fn stale_manifest_candidate_keeps_publication_marker_and_gate() {
         .unwrap();
     assert!(matches!(
         store
-            .account_views_v2()
+            .account_views()
             .publish_validated_checkpoint(&candidate, &checkpoint),
         Err(AccountViewCheckpointStoreError::CandidateChanged)
     ));
@@ -998,7 +995,7 @@ fn wrong_checkpoint_evidence_token_preserves_publication_gate() {
     fixture.persist_account_view_evidence(&store, true);
     let (_event, reduction, packet_id) = fixture.publish_staged_relationship(&store, 144);
     let candidate = store
-        .account_views_v2()
+        .account_views()
         .load_publication_candidate(fixture.peer, packet_id)
         .unwrap();
     let gated_frontier = candidate.quarantine_frontier().clone();
@@ -1008,7 +1005,7 @@ fn wrong_checkpoint_evidence_token_preserves_publication_gate() {
 
     assert!(matches!(
         store
-            .account_views_v2()
+            .account_views()
             .publish_validated_checkpoint(&candidate, &checkpoint),
         Err(AccountViewCheckpointStoreError::CandidateMismatch)
     ));
@@ -1650,7 +1647,7 @@ fn relationship_reservation_requires_the_published_account_document_reserve() {
         let descriptor = DocumentDescriptor::new(
             fixture.account(),
             DocumentIdBodyV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 scope_id: derive_scope_id(&ScopeIdBodyV1::account(fixture.account())).unwrap(),
                 document_kind: DocumentKindV1::NOTE,
                 partition,
@@ -1746,7 +1743,7 @@ impl Fixture {
         let device = DeviceKeyBundle::generate(1, &mut ScriptEntropy::new()).unwrap();
         let binding = device
             .sign_transport_binding(TransportBindingUnsignedV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 account_id: root.account_id(),
                 device_id: device.device_id(),
                 device_generation: 1,
@@ -1781,7 +1778,7 @@ impl Fixture {
         .unwrap();
         let alternate_binding = alternate
             .sign_transport_binding(TransportBindingUnsignedV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 account_id: root.account_id(),
                 device_id: alternate.device_id(),
                 device_generation: 1,
@@ -1822,7 +1819,7 @@ impl Fixture {
         .unwrap();
         let peer_binding = peer_device
             .sign_transport_binding(TransportBindingUnsignedV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 account_id: peer_root.account_id(),
                 device_id: peer_device.device_id(),
                 device_generation: 1,
@@ -1903,12 +1900,12 @@ impl Fixture {
         marker: u8,
     ) -> SignedRelationshipEventV1 {
         let payload = RelationshipContactRequestedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([marker; 16]),
             peer_account: self.peer,
         };
         let id_body = RelationshipEventIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id: self.account(),
             peer_account: self.peer,
             author_device_id: self.device.device_id(),
@@ -1924,7 +1921,7 @@ impl Fixture {
         let event_id = derive_relationship_event_id(&id_body).unwrap();
         self.device
             .sign_relationship_event(RelationshipEventUnsignedV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 event_id,
                 id_body,
             })
@@ -1981,7 +1978,7 @@ impl Fixture {
         let card = self
             .device
             .sign_hub_card(HubCardUnsignedV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 account_id: self.account(),
                 rotation_epoch: 1,
                 signer_device_id: self.device.device_id(),
@@ -1999,14 +1996,14 @@ impl Fixture {
             })
             .unwrap();
         let payload = FriendRequestPayload {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             request_id: selected.request_id,
             proof: self.proof(event),
             return_hub_card: card,
             display_name: FriendDisplayName::new("Sender".to_owned()).unwrap(),
             small_avatar: None,
         };
-        let plaintext = encode_canonical_body_v2(&payload).unwrap();
+        let plaintext = encode_canonical_body(&payload).unwrap();
         let envelope = encrypt_packet(
             &self.device,
             sender_manifest,
@@ -2036,9 +2033,9 @@ impl Fixture {
         .unwrap()
     }
 
-    fn proof(&self, event: &SignedRelationshipEventV1) -> RelationshipLaneProofCarrierV2 {
-        RelationshipLaneProofCarrierV2::active(hub_core::relationship::RelationshipLaneProofV1 {
-            version: WireVersionV1::new(),
+    fn proof(&self, event: &SignedRelationshipEventV1) -> RelationshipLaneProofCarrier {
+        RelationshipLaneProofCarrier::active(hub_core::relationship::RelationshipLaneProofV1 {
+            version: WireVersion::new(),
             target_event_id: event.unsigned.event_id,
             events: hub_core::relationship::RelationshipLaneEventsV1::new(vec![event.clone()])
                 .unwrap(),
@@ -2061,7 +2058,7 @@ impl Fixture {
     ) -> RelationshipStagingV1 {
         let envelope = packet.envelope();
         let descriptor = RelationshipDocumentIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             owner_account: self.peer,
             peer_account: self.account(),
             generation: 1,
@@ -2072,7 +2069,7 @@ impl Fixture {
         ])
         .unwrap();
         let body = RelationshipStagingHashBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             local_account: self.peer,
             packet_id: envelope.packet_id,
             delivery_id: envelope.delivery_id,
@@ -2181,18 +2178,18 @@ impl Fixture {
 
     fn validated_checkpoint(
         &self,
-        candidate: &UntrustedAccountViewEvidenceV2,
+        candidate: &UntrustedAccountViewEvidence,
         peer_lane: &RelationshipLaneReduction,
-    ) -> ValidatedAccountViewCheckpointV2 {
+    ) -> ValidatedAccountViewCheckpoint {
         self.validated_checkpoint_with_token(candidate, peer_lane, candidate.evidence_token())
     }
 
     fn validated_checkpoint_with_token(
         &self,
-        candidate: &UntrustedAccountViewEvidenceV2,
+        candidate: &UntrustedAccountViewEvidence,
         peer_lane: &RelationshipLaneReduction,
         evidence_token: [u8; 32],
-    ) -> ValidatedAccountViewCheckpointV2 {
+    ) -> ValidatedAccountViewCheckpoint {
         let local_governance =
             validate_complete_governance(candidate.account_id(), candidate.governance()).unwrap();
         let documents = DocumentCatalog::new(candidate.account_id(), &[]).unwrap();
@@ -2236,8 +2233,8 @@ impl Fixture {
                 public_pair: &pair,
             })
             .unwrap();
-        let relationship = project_account_relationship_v2(&pair, &private_policies).unwrap();
-        let built = build_account_view_v2(&base, &[relationship], evidence_token).unwrap();
+        let relationship = project_account_relationship(&pair, &private_policies).unwrap();
+        let built = build_account_view(&base, &[relationship], evidence_token).unwrap();
 
         assert_eq!(candidate.quarantine_frontier().lane_count, 0);
         assert_eq!(candidate.quarantine_frontier().selector_count, 0);
@@ -2248,7 +2245,7 @@ impl Fixture {
         let document_frontiers = candidate
             .documents()
             .iter()
-            .map(|document| AccountDocumentFrontierV2 {
+            .map(|document| AccountDocumentFrontier {
                 document_id: document.document_id,
                 descriptor: document.descriptor.clone(),
                 revision: document.revision,
@@ -2260,19 +2257,17 @@ impl Fixture {
             .iter()
             .map(|peer| peer.frontier.clone().unwrap())
             .collect();
-        let frontier = AccountEvidenceFrontierV2 {
-            version: WireVersionV2::new(),
+        let frontier = AccountEvidenceFrontier {
+            version: WireVersion::new(),
             account_id: candidate.account_id(),
-            governance_heads: AccountGovernanceHeadsV2::new(
-                candidate.governance_frontier().to_vec(),
-            )
-            .unwrap(),
+            governance_heads: AccountGovernanceHeads::new(candidate.governance_frontier().to_vec())
+                .unwrap(),
             source_heads: base.snapshot().id_body.source_heads.clone(),
             quarantine: next_quarantine,
-            documents: AccountDocumentFrontiersV2::new(document_frontiers).unwrap(),
-            peer_governance: AccountPeerGovernanceFrontiersV2::new(peer_frontiers).unwrap(),
+            documents: AccountDocumentFrontiers::new(document_frontiers).unwrap(),
+            peer_governance: AccountPeerGovernanceFrontiers::new(peer_frontiers).unwrap(),
         };
-        prepare_account_view_checkpoint_v2(&built, frontier).unwrap()
+        prepare_account_view_checkpoint(&built, frontier).unwrap()
     }
 
     fn verified_receipt(&self, context: InboxReceiveContext<'_>) -> VerifiedReceiptV1 {
@@ -2282,7 +2277,7 @@ impl Fixture {
     fn receipt(&self, context: InboxReceiveContext<'_>) -> ReceiptV1 {
         self.peer_device
             .sign_receipt(ReceiptUnsignedV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 delivery_id: context.envelope.delivery_id,
                 delivery_revision: context.envelope.delivery_revision,
                 packet_id: context.envelope.packet_id,

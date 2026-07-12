@@ -17,7 +17,7 @@ use hub_core::{
     },
     wire::{
         Ed25519SignatureV1, RelationshipEventKindV1, SparseMerkleRootV1, SparseMerkleSiblingKindV1,
-        WireVersionV1,
+        WireVersion,
     },
 };
 
@@ -39,7 +39,7 @@ fn event_id(index: u32) -> RelationshipEventId {
 
 fn head(index: u32) -> RelationshipLaneHeadV1 {
     RelationshipLaneHeadV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id: account(1),
         device_id: device(index),
         device_generation: 1,
@@ -55,12 +55,12 @@ fn relationship_event(
     created_at_ms: u64,
 ) -> SignedRelationshipEventV1 {
     let selected = RelationshipContactRequestedV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([7; 16]),
         peer_account: account(2),
     };
     let id_body = RelationshipEventIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id: account(1),
         peer_account: account(2),
         author_device_id: device(500),
@@ -75,9 +75,9 @@ fn relationship_event(
     };
     let derived = derive_relationship_event_id(&id_body).unwrap();
     SignedRelationshipEventV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         unsigned: RelationshipEventUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             event_id: derived,
             id_body,
         },
@@ -211,7 +211,7 @@ fn duplicate_key_and_invalid_key_or_head_selectors_fail_closed() {
     ));
 
     let invalid_key = RelationshipLaneMapKeyBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id: account(1),
         device_id: device(1),
         device_generation: 0,
@@ -281,7 +281,7 @@ fn malformed_bitmap_path_zero_and_reversed_siblings_are_rejected() {
         .unwrap();
     mismatch_bitmap[clear_height / 8] &= !(1 << (clear_height % 8));
     let mismatch = SparseMerkleOpeningProofV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         leaf_bitmap: SparseMerkleBitmapV1::from_bytes(mismatch_bitmap),
         siblings: proof.siblings.clone(),
     };
@@ -293,7 +293,7 @@ fn malformed_bitmap_path_zero_and_reversed_siblings_are_rejected() {
     let mut zero_siblings = proof.siblings.as_slice().to_vec();
     zero_siblings[0].node = SparseMerkleHashV1::from_bytes([0; 32]);
     let explicit_zero = SparseMerkleOpeningProofV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         leaf_bitmap: proof.leaf_bitmap,
         siblings: SparseMerkleSiblingsV1::new(zero_siblings).unwrap(),
     };
@@ -308,12 +308,12 @@ fn malformed_bitmap_path_zero_and_reversed_siblings_are_rejected() {
     );
 
     let invalid_shape = SparseMerkleOpeningProofV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         leaf_bitmap: SparseMerkleBitmapV1::from_bytes([u8::MAX; 32]),
         siblings: SparseMerkleSiblingsV1::new(
             (0..256)
                 .map(|_| SparseMerkleSiblingV1 {
-                    version: WireVersionV1::new(),
+                    version: WireVersion::new(),
                     sibling_kind: SparseMerkleSiblingKindV1::VALUE,
                     node: SparseMerkleHashV1::from_bytes([1; 32]),
                     zero_bits: SparseMerkleHashV1::from_bytes([1; 32]),
@@ -331,10 +331,10 @@ fn malformed_bitmap_path_zero_and_reversed_siblings_are_rejected() {
     let mut height_five = [0; 32];
     height_five[0] = 1 << 5;
     let invalid_merge = SparseMerkleOpeningProofV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         leaf_bitmap: SparseMerkleBitmapV1::from_bytes(height_five),
         siblings: SparseMerkleSiblingsV1::new(vec![SparseMerkleSiblingV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             sibling_kind: SparseMerkleSiblingKindV1::MERGE_WITH_ZERO,
             node: SparseMerkleHashV1::from_bytes([1; 32]),
             zero_bits: SparseMerkleHashV1::from_bytes([0; 32]),
@@ -351,7 +351,7 @@ fn malformed_bitmap_path_zero_and_reversed_siblings_are_rejected() {
     reversed_siblings.reverse();
     assert_ne!(reversed_siblings, proof.siblings.as_slice());
     let reversed = SparseMerkleOpeningProofV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         leaf_bitmap: proof.leaf_bitmap,
         siblings: SparseMerkleSiblingsV1::new(reversed_siblings).unwrap(),
     };
@@ -381,7 +381,7 @@ fn frozen_proof_binds_openings_and_common_prefix() {
     let second = relationship_event(2, Some(first.unsigned.event_id), 11);
     let fork = relationship_event(2, Some(first.unsigned.event_id), 12);
     let lane_head = RelationshipLaneHeadV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id: account(1),
         device_id: device(500),
         device_generation: 3,
@@ -391,7 +391,7 @@ fn frozen_proof_binds_openings_and_common_prefix() {
     };
     let map = RelationshipLaneMapV1::from_heads(std::slice::from_ref(&lane_head)).unwrap();
     let opening = RelationshipLaneFreezeOpeningV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         revoke_governance_op_id: GovernanceOpId::from_bytes([1; 32]),
         map_key: key(&lane_head),
         lane_head,
@@ -404,7 +404,7 @@ fn frozen_proof_binds_openings_and_common_prefix() {
     );
 
     let frozen = FrozenRelationshipLaneProofV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         target_event_id: first.unsigned.event_id,
         events: hub_core::relationship::RelationshipLaneEventsV1::new(vec![
             first.clone(),
@@ -422,7 +422,7 @@ fn frozen_proof_binds_openings_and_common_prefix() {
     let fork_map = RelationshipLaneMapV1::from_heads(std::slice::from_ref(&fork_head)).unwrap();
     let fork_key = key(&fork_head);
     let fork_opening = RelationshipLaneFreezeOpeningV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         revoke_governance_op_id: GovernanceOpId::from_bytes([2; 32]),
         map_key: fork_key,
         lane_head: fork_head,
@@ -470,7 +470,7 @@ fn frozen_proof_binds_openings_and_common_prefix() {
 fn head_for_event(event: &SignedRelationshipEventV1) -> RelationshipLaneHeadV1 {
     let body = &event.unsigned.id_body;
     RelationshipLaneHeadV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id: body.account_id,
         device_id: body.author_device_id,
         device_generation: body.author_device_generation,
@@ -486,14 +486,14 @@ fn lane_head_validates_exact_event() {
     let peer = account(2);
     let author = device(500);
     let selected = RelationshipContactRequestedV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([7; 16]),
         peer_account: peer,
     };
     let event_body: RelationshipEventBodyV1 =
         BoundedBytes::new(encode_canonical_body(&selected).unwrap()).unwrap();
     let id_body = RelationshipEventIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id: owner,
         peer_account: peer,
         author_device_id: author,
@@ -508,16 +508,16 @@ fn lane_head_validates_exact_event() {
     };
     let exact_event_id = derive_relationship_event_id(&id_body).unwrap();
     let event = SignedRelationshipEventV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         unsigned: RelationshipEventUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             event_id: exact_event_id,
             id_body,
         },
         device_signature: Ed25519SignatureV1::from_bytes([9; 64]),
     };
     let exact_head = RelationshipLaneHeadV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id: owner,
         device_id: author,
         device_generation: 3,

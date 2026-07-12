@@ -11,7 +11,7 @@ use hub_core::{
         ACCOUNT_OPERATION_BODY_BYTES, ACCOUNT_OPERATION_CAUSAL_REFS, PROFILE_SMALL_AVATAR_BYTES,
         SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
     },
-    wire::{AccountOperationKindV1, ActivityDirectionV1, PacketKindV1, WireVersionV1},
+    wire::{AccountOperationKindV1, ActivityDirectionV1, PacketKindV1, WireVersion},
 };
 use serde::Serialize;
 
@@ -27,19 +27,19 @@ fn request(marker: u8) -> FriendRequestId {
     FriendRequestId::from_bytes([marker; 16])
 }
 
-fn carrier<T: hub_core::codec::CanonicalBodyV1>(
+fn carrier<T: hub_core::codec::CanonicalBody>(
     kind: AccountOperationKindV1,
     body: &T,
 ) -> AccountOperationPayloadV1 {
     AccountOperationPayloadV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         operation_kind: kind,
         causal_parents: BoundedVec::new(Vec::new()).unwrap(),
         operation_body: BoundedBytes::new(encode_canonical_body(body).unwrap()).unwrap(),
     }
 }
 
-fn assert_carrier_roundtrip<T: hub_core::codec::CanonicalBodyV1>(
+fn assert_carrier_roundtrip<T: hub_core::codec::CanonicalBody>(
     kind: AccountOperationKindV1,
     body: T,
 ) {
@@ -86,7 +86,7 @@ fn every_kind_accepts_its_selected_canonical_body() {
     assert_carrier_roundtrip(
         AccountOperationKindV1::PROFILE_SET,
         ProfileSetV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             revision: 1,
             profile_parents: BoundedVec::new(Vec::new()).unwrap(),
             display_name: BoundedString::new("Hub User".to_owned()).unwrap(),
@@ -98,7 +98,7 @@ fn every_kind_accepts_its_selected_canonical_body() {
     assert_carrier_roundtrip(
         AccountOperationKindV1::CONTACT_REQUESTED,
         ContactRequestedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             request_id,
             peer_account: peer,
         },
@@ -106,7 +106,7 @@ fn every_kind_accepts_its_selected_canonical_body() {
     assert_carrier_roundtrip(
         AccountOperationKindV1::CONTACT_ACCEPTED,
         ContactAcceptedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             request_id,
             peer_account: peer,
             requested_operation_id: reference,
@@ -115,7 +115,7 @@ fn every_kind_accepts_its_selected_canonical_body() {
     assert_carrier_roundtrip(
         AccountOperationKindV1::REQUEST_IGNORED,
         RequestIgnoredV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             request_id,
             peer_account: peer,
             requested_operation_id: reference,
@@ -124,7 +124,7 @@ fn every_kind_accepts_its_selected_canonical_body() {
     assert_carrier_roundtrip(
         AccountOperationKindV1::CONTACT_BLOCKED,
         ContactBlockedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             peer_account: peer,
             request_id: Some(request_id),
         },
@@ -132,7 +132,7 @@ fn every_kind_accepts_its_selected_canonical_body() {
     assert_carrier_roundtrip(
         AccountOperationKindV1::CONTACT_UNBLOCKED,
         ContactUnblockedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             peer_account: peer,
             blocked_operation_id: reference,
         },
@@ -140,7 +140,7 @@ fn every_kind_accepts_its_selected_canonical_body() {
     assert_carrier_roundtrip(
         AccountOperationKindV1::REQUEST_WITHDRAWN,
         RequestWithdrawnV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             request_id,
             peer_account: peer,
             requested_operation_id: reference,
@@ -149,7 +149,7 @@ fn every_kind_accepts_its_selected_canonical_body() {
     assert_carrier_roundtrip(
         AccountOperationKindV1::REQUEST_EXPIRED,
         RequestExpiredV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             request_id,
             peer_account: peer,
             requested_operation_id: reference,
@@ -159,7 +159,7 @@ fn every_kind_accepts_its_selected_canonical_body() {
     assert_carrier_roundtrip(
         AccountOperationKindV1::CONTACT_REMOVED,
         ContactRemovedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             request_id,
             peer_account: peer,
             accepted_operation_id: reference,
@@ -168,7 +168,7 @@ fn every_kind_accepts_its_selected_canonical_body() {
     assert_carrier_roundtrip(
         AccountOperationKindV1::ACTIVITY_PACKET,
         PacketActivityV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             direction: ActivityDirectionV1::SENT,
             peer_account: peer,
             delivery_id: DeliveryId::from_bytes([11; 16]),
@@ -183,7 +183,7 @@ fn every_kind_accepts_its_selected_canonical_body() {
 #[test]
 fn carrier_rejects_unknown_kind_and_wrong_selected_body() {
     let requested = ContactRequestedV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         request_id: request(1),
         peer_account: account(2),
     };
@@ -205,7 +205,7 @@ fn carrier_rejects_unknown_kind_and_wrong_selected_body() {
 #[test]
 fn causal_and_profile_parents_must_be_strictly_sorted_and_unique() {
     let requested = ContactRequestedV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         request_id: request(1),
         peer_account: account(2),
     };
@@ -216,7 +216,7 @@ fn causal_and_profile_parents_must_be_strictly_sorted_and_unique() {
     assert!(encode_canonical_body(&outer).is_err());
 
     let profile = ProfileSetV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         revision: 1,
         profile_parents: BoundedVec::new(vec![operation_id(2), operation_id(1)]).unwrap(),
         display_name: BoundedString::new(String::new()).unwrap(),
@@ -230,7 +230,7 @@ fn causal_and_profile_parents_must_be_strictly_sorted_and_unique() {
 #[test]
 fn profile_revision_and_activity_bytes_must_be_nonzero() {
     let profile = ProfileSetV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         revision: 0,
         profile_parents: BoundedVec::new(Vec::new()).unwrap(),
         display_name: BoundedString::new(String::new()).unwrap(),
@@ -241,7 +241,7 @@ fn profile_revision_and_activity_bytes_must_be_nonzero() {
     assert!(encode_canonical_body(&profile).is_err());
 
     let activity = PacketActivityV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         direction: ActivityDirectionV1::RECEIVED,
         peer_account: account(1),
         delivery_id: DeliveryId::from_bytes([2; 16]),
@@ -259,7 +259,7 @@ fn maximal_profile_fills_the_exact_account_payload_budget() {
         .map(|index| operation_id(index as u8))
         .collect();
     let profile = ProfileSetV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         revision: u64::MAX,
         profile_parents: BoundedVec::new(profile_parents).unwrap(),
         display_name: BoundedString::new("d".repeat(128)).unwrap(),
@@ -272,7 +272,7 @@ fn maximal_profile_fills_the_exact_account_payload_budget() {
 
     let causal_parents = (32..64).map(|index| operation_id(index as u8)).collect();
     let payload = AccountOperationPayloadV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         operation_kind: AccountOperationKindV1::PROFILE_SET,
         causal_parents: BoundedVec::new(causal_parents).unwrap(),
         operation_body: AccountOperationBodyV1::new(profile_bytes).unwrap(),
@@ -294,13 +294,13 @@ fn maximal_profile_fills_the_exact_account_payload_budget() {
 fn account_payload_wire_order_is_explicit_not_a_serde_enum() {
     #[derive(Serialize)]
     struct Prefix<'a> {
-        version: WireVersionV1,
+        version: WireVersion,
         operation_kind: AccountOperationKindV1,
         causal_parents: &'a BoundedVec<OperationId, ACCOUNT_OPERATION_CAUSAL_REFS>,
     }
 
     let requested = ContactRequestedV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         request_id: request(1),
         peer_account: account(2),
     };

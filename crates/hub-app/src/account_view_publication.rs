@@ -1,9 +1,13 @@
 use std::collections::{BTreeMap, HashSet};
 
 use hub_core::{
+    account_view::{
+        AccountDocumentFrontier, AccountDocumentFrontiers, AccountEvidenceFrontier,
+        AccountGovernanceHeads, AccountPeerGovernanceFrontiers,
+    },
     bounded::BoundedVec,
     codec::{decode_canonical_body, encode_canonical_body},
-    document_v2::RelationshipDocumentIdBodyV1,
+    document::RelationshipDocumentIdBodyV1,
     governance::SignedOpV1,
     ids::{AccountId, PacketId},
     peer_governance::{
@@ -18,25 +22,21 @@ use hub_core::{
         RelationshipQuarantineFrontierV1, RelationshipQuarantineSetHashBodyV1,
         derive_relationship_quarantine_set_hash,
     },
-    view_v2::{
-        AccountDocumentFrontierV2, AccountDocumentFrontiersV2, AccountEvidenceFrontierV2,
-        AccountGovernanceHeadsV2, AccountPeerGovernanceFrontiersV2,
-    },
-    wire::{SyncDocumentDescriptorKindV2, WireVersionV2},
+    wire::{SyncDocumentDescriptorKind, WireVersion},
 };
 use hub_store::{
-    AccountViewCheckpointStoreError, AccountViewDocumentEvidenceV2, AccountViewEvidenceStoreError,
-    AccountViewPeerGovernanceEvidenceV2, Store, UntrustedAccountViewEvidenceV2,
+    AccountViewCheckpointStoreError, AccountViewDocumentEvidence, AccountViewEvidenceStoreError,
+    AccountViewPeerGovernanceEvidence, Store, UntrustedAccountViewEvidence,
 };
 use hub_viewbase::{
-    AccountReducerInput, AccountRelationshipViewV2, AccountViewV2BuildError, CompleteGovernance,
+    AccountReducerInput, AccountRelationshipView, AccountViewBuildError, CompleteGovernance,
     CompleteGovernanceError, DocumentCatalog, DocumentCatalogError, ExternalContactEvidenceCatalog,
     ManifestCatalog, ManifestCatalogError, PrivateRelationshipPolicyInput,
     RelationshipDirectionInput, RelationshipDirectionQuarantine, RelationshipDocument,
     RelationshipDocumentError, RelationshipLaneInput, RelationshipLaneQuarantine,
     RelationshipLaneReduction, RelationshipLaneSelector, RelationshipPairInput, SourceReduceError,
-    SourceReduction, ValidatedAccountViewCheckpointV2, build_account_view_v2,
-    prepare_account_view_checkpoint_v2, project_account_relationship_v2, reduce_account,
+    SourceReduction, ValidatedAccountViewCheckpoint, build_account_view,
+    prepare_account_view_checkpoint, project_account_relationship, reduce_account,
     reduce_private_relationship_policies, reduce_relationship_direction, reduce_relationship_lane,
     reduce_relationship_pair, reduce_source_generation, validate_complete_governance,
 };
@@ -44,50 +44,50 @@ use hub_viewbase::{
 use crate::HubApp;
 use crate::sync::{AccountDocumentDescriptor, DocumentError, DocumentLimits, SignedOpDocument};
 
-pub(crate) struct PreparedAccountViewPublicationV2 {
-    pub(crate) evidence: UntrustedAccountViewEvidenceV2,
-    pub(crate) checkpoint: ValidatedAccountViewCheckpointV2,
+pub(crate) struct PreparedAccountViewPublication {
+    pub(crate) evidence: UntrustedAccountViewEvidence,
+    pub(crate) checkpoint: ValidatedAccountViewCheckpoint,
 }
 
 impl HubApp {
-    pub fn rebuild_account_view_v2(
+    pub fn rebuild_account_view(
         &self,
         account_id: AccountId,
-    ) -> Result<hub_core::view_v2::AccountViewCheckpointV2, RebuildAccountViewV2Error> {
-        let prepared = prepare_rebuilt_account_view_v2(self.store(), account_id)?;
+    ) -> Result<hub_core::account_view::AccountViewCheckpoint, RebuildAccountViewError> {
+        let prepared = prepare_rebuilt_account_view(self.store(), account_id)?;
         let checkpoint = prepared.checkpoint.checkpoint().clone();
         self.store()
-            .account_views_v2()
+            .account_views()
             .publish_rebuilt_checkpoint(&prepared.evidence, &prepared.checkpoint)?;
         Ok(checkpoint)
     }
 }
 
-pub(crate) fn prepare_account_view_publication_v2(
+pub(crate) fn prepare_account_view_publication(
     store: &Store,
     account_id: AccountId,
     packet_id: PacketId,
-) -> Result<PreparedAccountViewPublicationV2, AccountViewPublicationError> {
+) -> Result<PreparedAccountViewPublication, AccountViewPublicationError> {
     let evidence = store
-        .account_views_v2()
+        .account_views()
         .load_publication_candidate(account_id, packet_id)?;
     prepare_account_view_from_evidence(evidence, true)
 }
 
-pub(crate) fn prepare_rebuilt_account_view_v2(
+pub(crate) fn prepare_rebuilt_account_view(
     store: &Store,
     account_id: AccountId,
-) -> Result<PreparedAccountViewPublicationV2, AccountViewPublicationError> {
+) -> Result<PreparedAccountViewPublication, AccountViewPublicationError> {
     let evidence = store
-        .account_views_v2()
+        .account_views()
         .load_checkpoint_candidate(account_id)?;
     prepare_account_view_from_evidence(evidence, false)
 }
 
 fn prepare_account_view_from_evidence(
-    evidence: UntrustedAccountViewEvidenceV2,
+    evidence: UntrustedAccountViewEvidence,
     finalize_publication: bool,
-) -> Result<PreparedAccountViewPublicationV2, AccountViewPublicationError> {
+) -> Result<PreparedAccountViewPublication, AccountViewPublicationError> {
     let account_id = evidence.account_id();
     let local_governance = validate_complete_governance(account_id, evidence.governance())?;
     if local_governance.reduction().governance_heads != evidence.governance_frontier() {
@@ -123,14 +123,14 @@ fn prepare_account_view_from_evidence(
         &peer_contexts,
         &accepted_source_operations,
     )?;
-    let built = build_account_view_v2(&base, &relationships, evidence.evidence_token())?;
+    let built = build_account_view(&base, &relationships, evidence.evidence_token())?;
     let frontier = build_evidence_frontier(
         &evidence,
         built.snapshot().id_body.source_heads.clone(),
         finalize_publication,
     )?;
-    let checkpoint = prepare_account_view_checkpoint_v2(&built, frontier)?;
-    Ok(PreparedAccountViewPublicationV2 {
+    let checkpoint = prepare_account_view_checkpoint(&built, frontier)?;
+    Ok(PreparedAccountViewPublication {
         evidence,
         checkpoint,
     })
@@ -140,7 +140,7 @@ fn reduce_local_account_evidence(
     account_id: AccountId,
     governance: &CompleteGovernance,
     manifests: &ManifestCatalog,
-    evidence: &UntrustedAccountViewEvidenceV2,
+    evidence: &UntrustedAccountViewEvidence,
 ) -> Result<
     (
         Vec<SourceReduction>,
@@ -163,7 +163,7 @@ fn reduce_local_account_evidence(
     }
     let mut descriptors = Vec::new();
     for document in evidence.documents().iter().filter(|document| {
-        document.descriptor.descriptor_kind == SyncDocumentDescriptorKindV2::ACCOUNT_V1
+        document.descriptor.descriptor_kind == SyncDocumentDescriptorKind::ACCOUNT_V1
     }) {
         let body = document
             .descriptor
@@ -216,7 +216,7 @@ struct PeerContext {
 }
 
 fn build_peer_contexts(
-    peers: &[AccountViewPeerGovernanceEvidenceV2],
+    peers: &[AccountViewPeerGovernanceEvidence],
 ) -> Result<BTreeMap<AccountId, PeerContext>, AccountViewPublicationError> {
     let mut contexts = BTreeMap::new();
     for peer in peers.iter().filter(|peer| peer.frontier.is_some()) {
@@ -264,7 +264,7 @@ pub(crate) fn validate_synced_relationship_records(
     local_account: AccountId,
     descriptor: &RelationshipDocumentIdBodyV1,
     records: &[RelationshipDocumentRecordV1],
-    evidence: &UntrustedAccountViewEvidenceV2,
+    evidence: &UntrustedAccountViewEvidence,
 ) -> Result<Vec<RelationshipLaneReduction>, AccountViewPublicationError> {
     if evidence.account_id() != local_account
         || descriptor.owner_account != local_account
@@ -362,7 +362,7 @@ enum MissingPeerAuthority {
 fn reduce_relationship_lanes(
     local_account: AccountId,
     peer_account: AccountId,
-    evidence: &UntrustedAccountViewEvidenceV2,
+    evidence: &UntrustedAccountViewEvidence,
     local_governance: &CompleteGovernance,
     local_manifests: &ManifestCatalog,
     peers: &BTreeMap<AccountId, PeerContext>,
@@ -411,12 +411,12 @@ fn reduce_relationship_lanes(
 
 fn reduce_relationships(
     local_account: AccountId,
-    evidence: &UntrustedAccountViewEvidenceV2,
+    evidence: &UntrustedAccountViewEvidence,
     local_governance: &CompleteGovernance,
     local_manifests: &ManifestCatalog,
     peers: &BTreeMap<AccountId, PeerContext>,
     source_operations: &[&hub_viewbase::AcceptedSourceOperation],
-) -> Result<Vec<AccountRelationshipViewV2>, AccountViewPublicationError> {
+) -> Result<Vec<AccountRelationshipView>, AccountViewPublicationError> {
     let documents = evidence
         .documents()
         .iter()
@@ -480,13 +480,13 @@ fn reduce_relationships(
             source_operations,
             public_pair: &pair,
         })?;
-        views.push(project_account_relationship_v2(&pair, &policies)?);
+        views.push(project_account_relationship(&pair, &policies)?);
     }
     Ok(views)
 }
 
 fn relationship_records(
-    document: &AccountViewDocumentEvidenceV2,
+    document: &AccountViewDocumentEvidence,
 ) -> Result<
     Vec<hub_core::relationship_publication::RelationshipDocumentRecordV1>,
     AccountViewPublicationError,
@@ -504,7 +504,7 @@ fn relationship_records(
 }
 
 fn direction_quarantine(
-    evidence: &UntrustedAccountViewEvidenceV2,
+    evidence: &UntrustedAccountViewEvidence,
     event_account: AccountId,
     peer_account: AccountId,
 ) -> Result<RelationshipDirectionQuarantine, AccountViewPublicationError> {
@@ -522,15 +522,15 @@ fn direction_quarantine(
 }
 
 fn build_evidence_frontier(
-    evidence: &UntrustedAccountViewEvidenceV2,
+    evidence: &UntrustedAccountViewEvidence,
     source_heads: hub_core::view::TrustedSourceHeadsV1,
     finalize_publication: bool,
-) -> Result<AccountEvidenceFrontierV2, AccountViewPublicationError> {
-    let governance_heads = AccountGovernanceHeadsV2::new(evidence.governance_frontier().to_vec())?;
+) -> Result<AccountEvidenceFrontier, AccountViewPublicationError> {
+    let governance_heads = AccountGovernanceHeads::new(evidence.governance_frontier().to_vec())?;
     let documents = evidence
         .documents()
         .iter()
-        .map(|document| AccountDocumentFrontierV2 {
+        .map(|document| AccountDocumentFrontier {
             document_id: document.document_id,
             descriptor: document.descriptor.clone(),
             revision: document.revision,
@@ -548,8 +548,8 @@ fn build_evidence_frontier(
             )
         })
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(AccountEvidenceFrontierV2 {
-        version: WireVersionV2::new(),
+    Ok(AccountEvidenceFrontier {
+        version: WireVersion::new(),
         account_id: evidence.account_id(),
         governance_heads,
         source_heads,
@@ -558,8 +558,8 @@ fn build_evidence_frontier(
         } else {
             evidence.quarantine_frontier().clone()
         },
-        documents: AccountDocumentFrontiersV2::new(documents)?,
-        peer_governance: AccountPeerGovernanceFrontiersV2::new(peer_governance)?,
+        documents: AccountDocumentFrontiers::new(documents)?,
+        peer_governance: AccountPeerGovernanceFrontiers::new(peer_governance)?,
     })
 }
 
@@ -569,7 +569,7 @@ fn empty_peer_frontier(
 ) -> Result<PeerGovernanceFrontierV1, AccountViewPublicationError> {
     let body = PeerGovernanceEvidenceSetHashBodyV1::new(local, peer, Vec::new())?;
     Ok(PeerGovernanceFrontierV1 {
-        version: hub_core::wire::WireVersionV1::new(),
+        version: hub_core::wire::WireVersion::new(),
         local_account: local,
         peer_account: peer,
         revision: 0,
@@ -581,7 +581,7 @@ fn empty_peer_frontier(
 }
 
 fn synthetic_quarantine_frontier(
-    evidence: &UntrustedAccountViewEvidenceV2,
+    evidence: &UntrustedAccountViewEvidence,
 ) -> Result<RelationshipQuarantineFrontierV1, AccountViewPublicationError> {
     let publication = evidence
         .publication()
@@ -664,7 +664,7 @@ pub enum AccountViewPublicationError {
     #[error(transparent)]
     RelationshipDocument(#[from] RelationshipDocumentError),
     #[error(transparent)]
-    View(#[from] AccountViewV2BuildError),
+    View(#[from] AccountViewBuildError),
     #[error(transparent)]
     Canonical(#[from] hub_core::codec::CanonicalWireError),
     #[error(transparent)]
@@ -690,14 +690,14 @@ pub enum AccountViewPublicationError {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub enum RebuildAccountViewV2Error {
+pub enum RebuildAccountViewError {
     #[error(transparent)]
     Prepare(Box<AccountViewPublicationError>),
     #[error(transparent)]
     Store(#[from] AccountViewCheckpointStoreError),
 }
 
-impl From<AccountViewPublicationError> for RebuildAccountViewV2Error {
+impl From<AccountViewPublicationError> for RebuildAccountViewError {
     fn from(error: AccountViewPublicationError) -> Self {
         Self::Prepare(Box::new(error))
     }

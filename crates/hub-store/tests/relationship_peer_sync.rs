@@ -1,7 +1,7 @@
 use hub_core::{
-    document_v2::RelationshipDocumentIdBodyV1,
+    document::RelationshipDocumentIdBodyV1,
     ids::{AccountId, DeviceId, DocumentId},
-    wire::WireVersionV1,
+    wire::WireVersion,
 };
 use hub_store::{DocumentStoreError, PeerSyncKey, RelationshipDocumentDescriptor, Store};
 
@@ -10,7 +10,7 @@ fn relationship_peer_state_rejects_wrong_document_scope() {
     let temp = tempfile::tempdir().unwrap();
     let owner = AccountId::from_bytes([11; 32]);
     let descriptor = RelationshipDocumentDescriptor::new(RelationshipDocumentIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         owner_account: owner,
         peer_account: AccountId::from_bytes([12; 32]),
         generation: 1,

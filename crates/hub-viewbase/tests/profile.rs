@@ -93,7 +93,7 @@ use hub_core::{
     },
     governance::{DomainOperationPayloadV1, OperationIdBodyV1, SignedOpUnsignedV1, SignedOpV1},
     ids::{AccountId, DeviceId, DocumentId, ManifestId, OperationId, ScopeId},
-    wire::{AccountOperationKindV1, DeviceOperationKindV1, Ed25519SignatureV1, WireVersionV1},
+    wire::{AccountOperationKindV1, DeviceOperationKindV1, Ed25519SignatureV1, WireVersion},
 };
 use profile::{
     ProfileBufferReason, ProfileLimits, ProfileReduceError, ProfileReduction,
@@ -522,7 +522,7 @@ fn operation(
 ) -> DecodedDomainOperation {
     let causal_parents = ids(causal_parents);
     let profile = ProfileSetV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         revision,
         profile_parents: OperationCausalParentsV1::new(ids(profile_parents)).unwrap(),
         display_name: BoundedString::new(display_name.to_owned()).unwrap(),
@@ -531,7 +531,7 @@ fn operation(
         small_avatar: None,
     };
     let payload = AccountOperationPayloadV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         operation_kind: AccountOperationKindV1::PROFILE_SET,
         causal_parents: OperationCausalParentsV1::new(causal_parents).unwrap(),
         operation_body: AccountOperationBodyV1::new(Vec::new()).unwrap(),
@@ -554,7 +554,7 @@ fn other_operation(
     causal_parents: &[u32],
 ) -> DecodedDomainOperation {
     let payload = AccountOperationPayloadV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         operation_kind: AccountOperationKindV1::CONTACT_REQUESTED,
         causal_parents: OperationCausalParentsV1::new(ids(causal_parents)).unwrap(),
         operation_body: AccountOperationBodyV1::new(Vec::new()).unwrap(),
@@ -579,12 +579,12 @@ fn decoded_operation(
 ) -> DecodedDomainOperation {
     DecodedDomainOperation::new(
         SignedOpV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             unsigned: SignedOpUnsignedV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 operation_id: id(operation_id),
                 id_body: OperationIdBodyV1 {
-                    version: WireVersionV1::new(),
+                    version: WireVersion::new(),
                     account_id: owner,
                     scope_id: ScopeId::from_bytes([2; 32]),
                     document_id: DocumentId::from_bytes([3; 32]),

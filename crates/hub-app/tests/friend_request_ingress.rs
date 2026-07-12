@@ -13,7 +13,7 @@ use hub_app::{
 };
 use hub_core::{
     bounded::BoundedBytes,
-    codec::{encode_canonical_body, encode_canonical_body_v2},
+    codec::encode_canonical_body,
     friend::{
         FRIEND_REQUEST_CONTENT_TYPE, FriendDisplayName, FriendPacketBody, FriendRequestBody,
         FriendRequestPayload, ReceiptBody,
@@ -25,16 +25,16 @@ use hub_core::{
         DirectAddressesV1, GovernanceProofOperationsV1, ManifestGovernanceProofV1,
         ManifestProofBytesV1, RelayUrlsV1, TransportBindingUnsignedV1,
     },
-    message::MessageTypeV2,
+    message::MessageType,
     relationship::{
         RelationshipCausalParentsV1, RelationshipContactRequestedV1, RelationshipEventIdBodyV1,
         RelationshipEventUnsignedV1, RelationshipLaneEventsV1, RelationshipLaneProofV1,
         derive_relationship_event_id,
     },
-    relationship_proof::RelationshipLaneProofCarrierV2,
+    relationship_proof::RelationshipLaneProofCarrier,
     wire::{
         ContentTypeV1, FriendSubmissionSecretV1, PacketKindV1, PayloadClassV1,
-        RelationshipEventKindV1, WireVersionV1,
+        RelationshipEventKindV1, WireVersion,
     },
 };
 use hub_crypto::{
@@ -45,7 +45,7 @@ use hub_net::{
     AuthenticatedTransportPeer, EndpointConfig, EndpointMode, FriendControlBody,
     FriendPacketClient, FriendPacketHandler, FriendPacketService, FriendPacketServiceError,
     FriendRequestClient, FriendRequestHandler, HubDialer, HubProtocol, HubRouterBuilder,
-    ProtocolLimits, read_frame_v2, write_v2_frame,
+    ProtocolLimits, read_frame, write_wire_body,
 };
 use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 use iroh::SecretKey;
@@ -82,7 +82,7 @@ impl AccountFixture {
         let endpoint = SecretKey::from_bytes(&[marker.wrapping_add(20); 32]).public();
         let binding = device
             .sign_transport_binding(TransportBindingUnsignedV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 account_id: root.account_id(),
                 device_id: device.device_id(),
                 device_generation: device.generation(),
@@ -109,7 +109,7 @@ impl AccountFixture {
             root,
             device,
             proof: ManifestGovernanceProofV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 manifest,
                 governance_operations: GovernanceProofOperationsV1::new(vec![authorize]).unwrap(),
                 checkpoint: None,
@@ -126,7 +126,7 @@ impl AccountFixture {
         let entry = &self.proof.manifest.id_body.active_devices.as_slice()[0];
         self.device
             .sign_hub_card(HubCardUnsignedV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 account_id: self.root.account_id(),
                 rotation_epoch: 1,
                 signer_device_id: self.device.device_id(),
@@ -149,12 +149,12 @@ impl AccountFixture {
 fn request_body(sender: &AccountFixture, receiver: &AccountFixture) -> FriendRequestBody {
     let request_id = FriendRequestId::from_bytes([41; 16]);
     let event_body = RelationshipContactRequestedV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         request_id,
         peer_account: receiver.root.account_id(),
     };
     let id_body = RelationshipEventIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id: sender.root.account_id(),
         peer_account: receiver.root.account_id(),
         author_device_id: sender.device.device_id(),
@@ -170,25 +170,25 @@ fn request_body(sender: &AccountFixture, receiver: &AccountFixture) -> FriendReq
     let event = sender
         .device
         .sign_relationship_event(RelationshipEventUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             event_id: derive_relationship_event_id(&id_body).unwrap(),
             id_body,
         })
         .unwrap();
-    let proof = RelationshipLaneProofCarrierV2::active(RelationshipLaneProofV1 {
-        version: WireVersionV1::new(),
+    let proof = RelationshipLaneProofCarrier::active(RelationshipLaneProofV1 {
+        version: WireVersion::new(),
         target_event_id: event.unsigned.event_id,
         events: RelationshipLaneEventsV1::new(vec![event]).unwrap(),
     });
     let payload = FriendRequestPayload {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         request_id,
         proof,
         return_hub_card: sender.card(),
         display_name: FriendDisplayName::new("Sender".to_owned()).unwrap(),
         small_avatar: None,
     };
-    let plaintext = encode_canonical_body_v2(&payload).unwrap();
+    let plaintext = encode_canonical_body(&payload).unwrap();
     let packet = encrypt_packet(
         &sender.device,
         &sender.proof.manifest,
@@ -209,7 +209,7 @@ fn request_body(sender: &AccountFixture, receiver: &AccountFixture) -> FriendReq
     )
     .unwrap();
     FriendRequestBody {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         sender_manifest_governance_proof: sender.proof_bytes(),
         packet,
     }
@@ -236,7 +236,7 @@ fn generic_body(sender: &AccountFixture, receiver: &AccountFixture) -> FriendPac
     )
     .unwrap();
     FriendPacketBody {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         sender_manifest_governance_proof: sender.proof_bytes(),
         packet,
     }
@@ -294,8 +294,7 @@ fn install_local_account(app: &HubApp, account: &AccountFixture) {
         .unwrap();
     app.persist_validated_manifest(&catalog, account.proof.manifest.manifest_id)
         .unwrap();
-    app.rebuild_account_view_v2(account.root.account_id())
-        .unwrap();
+    app.rebuild_account_view(account.root.account_id()).unwrap();
 }
 
 #[test]
@@ -402,13 +401,13 @@ async fn friend_request_ingress_runs_over_two_local_iroh_nodes() {
     let mut stream = connection.open_bi().await.unwrap();
     let limits = ProtocolLimits::for_protocol(HubProtocol::FriendRequest);
 
-    write_v2_frame(stream.send_mut(), &body, limits.frame_write_timeout)
+    write_wire_body(stream.send_mut(), &body, limits.frame_write_timeout)
         .await
         .unwrap();
     stream.send_mut().finish().unwrap();
-    let frame = read_frame_v2(
+    let frame = read_frame(
         stream.recv_mut(),
-        &[MessageTypeV2::Receipt],
+        &[MessageType::Receipt],
         limits.frame_read_timeout,
     )
     .await
@@ -541,7 +540,7 @@ fn marker_free_account_view_rebuild_survives_restart() {
     app.persist_validated_manifest(&catalog, account.proof.manifest.manifest_id)
         .unwrap();
 
-    let checkpoint = app.rebuild_account_view_v2(account_id).unwrap();
+    let checkpoint = app.rebuild_account_view(account_id).unwrap();
     assert_eq!(checkpoint.account_id, account_id);
     assert!(checkpoint.snapshot.id_body.contacts.is_empty());
     drop(app);
@@ -550,7 +549,7 @@ fn marker_free_account_view_rebuild_survives_restart() {
     assert_eq!(
         reopened
             .store()
-            .account_views_v2()
+            .account_views()
             .load_current_checkpoint(account_id)
             .unwrap(),
         Some(checkpoint)
@@ -584,13 +583,13 @@ fn accept_publishes_relationship_and_decision_outbox_atomically() {
         .unwrap();
     let pending = app
         .store()
-        .account_views_v2()
+        .account_views()
         .load_current_checkpoint(receiver_account)
         .unwrap()
         .unwrap();
     assert_eq!(
         pending.snapshot.id_body.contacts.as_slice()[0].state,
-        hub_core::wire::ContactStateV2::PENDING
+        hub_core::wire::ContactState::PENDING
     );
 
     let accepted = app
@@ -608,7 +607,7 @@ fn accept_publishes_relationship_and_decision_outbox_atomically() {
 
     assert_eq!(
         accepted.checkpoint.snapshot.id_body.contacts.as_slice()[0].state,
-        hub_core::wire::ContactStateV2::ACCEPTED
+        hub_core::wire::ContactState::ACCEPTED
     );
     assert_eq!(
         accepted.delivery.envelope.kind,
@@ -622,7 +621,7 @@ fn accept_publishes_relationship_and_decision_outbox_atomically() {
     assert_eq!(
         reopened
             .store()
-            .account_views_v2()
+            .account_views()
             .load_current_checkpoint(receiver_account)
             .unwrap()
             .unwrap()
@@ -631,7 +630,7 @@ fn accept_publishes_relationship_and_decision_outbox_atomically() {
             .contacts
             .as_slice()[0]
             .state,
-        hub_core::wire::ContactStateV2::ACCEPTED
+        hub_core::wire::ContactState::ACCEPTED
     );
     assert_eq!(
         reopened
@@ -679,7 +678,7 @@ fn authored_request_accept_and_receipts_converge_both_accounts() {
         .unwrap();
     assert_eq!(
         authored.checkpoint.snapshot.id_body.contacts.as_slice()[0].state,
-        hub_core::wire::ContactStateV2::PENDING
+        hub_core::wire::ContactState::PENDING
     );
     let receiver_ingress = FriendRequestIngress::with_clock(
         Arc::clone(&receiver_app),
@@ -742,7 +741,7 @@ fn authored_request_accept_and_receipts_converge_both_accounts() {
     ] {
         let checkpoint = app
             .store()
-            .account_views_v2()
+            .account_views()
             .load_current_checkpoint(account)
             .unwrap()
             .unwrap();
@@ -754,7 +753,7 @@ fn authored_request_accept_and_receipts_converge_both_accounts() {
             .iter()
             .find(|contact| contact.peer_account == peer)
             .unwrap();
-        assert_eq!(contact.state, hub_core::wire::ContactStateV2::ACCEPTED);
+        assert_eq!(contact.state, hub_core::wire::ContactState::ACCEPTED);
         assert_eq!(contact.request_id, Some(authored.request_id));
         assert!(
             app.deliveries()
@@ -1021,7 +1020,7 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
     ] {
         let checkpoint = app
             .store()
-            .account_views_v2()
+            .account_views()
             .load_current_checkpoint(account)
             .unwrap()
             .unwrap();
@@ -1034,7 +1033,7 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
                 .iter()
                 .any(|contact| {
                     contact.peer_account == peer
-                        && contact.state == hub_core::wire::ContactStateV2::ACCEPTED
+                        && contact.state == hub_core::wire::ContactState::ACCEPTED
                 })
         );
         assert!(

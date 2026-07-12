@@ -16,7 +16,7 @@ use hub_core::{
     codec::encode_canonical_body,
     device_sync::{AutomergeMessageBytes, SyncBudget},
     device_sync::{AutomergeSyncMessage, SyncOpen},
-    document_v2::SyncDocumentDescriptorV2,
+    document::SyncDocumentDescriptor,
     domain::{
         AccountOperationBodyV1, AccountOperationPayloadV1, OperationCausalParentsV1,
         PacketActivityV1,
@@ -31,7 +31,7 @@ use hub_core::{
     manifest::{DirectAddressesV1, RelayUrlsV1, TransportBindingUnsignedV1},
     wire::{
         AccountOperationKindV1, ActivityDirectionV1, DeviceOperationKindV1, DocumentKindV1,
-        Ed25519SignatureV1, PacketKindV1, WireVersionV1,
+        Ed25519SignatureV1, PacketKindV1, WireVersion,
     },
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
@@ -737,7 +737,7 @@ fn causal_overwrite_sync_rolls_back_document_and_peer_state() {
         .unwrap()
         .encode();
     let initial = AutomergeSyncMessage {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         message: AutomergeMessageBytes::new(initial).unwrap(),
     };
     let mut session = open_session_a(&fixture, SyncBudget::profile_maximum());
@@ -757,7 +757,7 @@ fn causal_overwrite_sync_rolls_back_document_and_peer_state() {
         .unwrap()
         .encode();
     let hostile = AutomergeSyncMessage {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         message: AutomergeMessageBytes::new(hostile).unwrap(),
     };
     session.receive_message(&hostile).unwrap();
@@ -780,7 +780,7 @@ fn causal_overwrite_sync_rolls_back_document_and_peer_state() {
         .unwrap()
         .encode();
     let overwrite = AutomergeSyncMessage {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         message: AutomergeMessageBytes::new(overwrite).unwrap(),
     };
     let peer_key = PeerSyncKey::new(
@@ -855,7 +855,7 @@ fn message_and_duration_budgets_fail_without_durable_state() {
         .unwrap()
         .encode();
     let incoming = AutomergeSyncMessage {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         message: AutomergeMessageBytes::new(encoded).unwrap(),
     };
     let mut tiny_message = SyncBudget::profile_maximum();
@@ -927,7 +927,7 @@ fn rejected_change_consumes_change_budget() {
         .unwrap()
         .encode();
     let initial = AutomergeSyncMessage {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         message: AutomergeMessageBytes::new(initial).unwrap(),
     };
     let mut budget = SyncBudget::profile_maximum();
@@ -949,7 +949,7 @@ fn rejected_change_consumes_change_budget() {
         .unwrap()
         .encode();
     let rejected = AutomergeSyncMessage {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         message: AutomergeMessageBytes::new(rejected).unwrap(),
     };
     assert!(matches!(
@@ -982,7 +982,7 @@ fn concurrent_same_peer_session_rejects_stale_peer_revision() {
         .unwrap()
         .encode();
     let incoming = AutomergeSyncMessage {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         message: AutomergeMessageBytes::new(initial).unwrap(),
     };
     first.receive_message(&incoming).unwrap();
@@ -1218,10 +1218,10 @@ fn sync_open(
     device_generation: u32,
 ) -> SyncOpen {
     SyncOpen {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id: descriptor.account_id,
         document_id: descriptor.document_id,
-        document: SyncDocumentDescriptorV2::account_v1(descriptor.body.clone()),
+        document: SyncDocumentDescriptor::account_v1(descriptor.body.clone()),
         manifest_id,
         device_id,
         device_generation,
@@ -1236,7 +1236,7 @@ fn signed_operation(
     manifest_id: ManifestId,
 ) -> SignedOpV1 {
     let id_body = OperationIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id: descriptor.account_id,
         scope_id: descriptor.body.scope_id,
         document_id: descriptor.document_id,
@@ -1252,7 +1252,7 @@ fn signed_operation(
     };
     device
         .sign_operation(SignedOpUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             operation_id: derive_operation_id(&id_body).unwrap(),
             id_body,
         })
@@ -1267,7 +1267,7 @@ fn opaque_operation(
     previous_operation_id: Option<OperationId>,
 ) -> SignedOpV1 {
     let id_body = OperationIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id: descriptor.account_id,
         scope_id: descriptor.body.scope_id,
         document_id: descriptor.document_id,
@@ -1283,7 +1283,7 @@ fn opaque_operation(
     };
     device
         .sign_operation(SignedOpUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             operation_id: derive_operation_id(&id_body).unwrap(),
             id_body,
         })
@@ -1298,7 +1298,7 @@ fn activity_operation(
     previous_operation_id: OperationId,
 ) -> SignedOpV1 {
     let activity = PacketActivityV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         direction: ActivityDirectionV1::SENT,
         peer_account: AccountId::from_bytes([44; 32]),
         delivery_id: DeliveryId::from_bytes([45; 16]),
@@ -1308,14 +1308,14 @@ fn activity_operation(
         byte_count: 42,
     };
     let payload = AccountOperationPayloadV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         operation_kind: AccountOperationKindV1::ACTIVITY_PACKET,
         causal_parents: OperationCausalParentsV1::new(Vec::new()).unwrap(),
         operation_body: AccountOperationBodyV1::new(encode_canonical_body(&activity).unwrap())
             .unwrap(),
     };
     let id_body = OperationIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id: descriptor.account_id,
         scope_id: descriptor.body.scope_id,
         document_id: descriptor.document_id,
@@ -1331,7 +1331,7 @@ fn activity_operation(
     };
     device
         .sign_operation(SignedOpUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             operation_id: derive_operation_id(&id_body).unwrap(),
             id_body,
         })
@@ -1351,7 +1351,7 @@ fn account_core_descriptor(account_id: AccountId) -> AccountDocumentDescriptor {
     AccountDocumentDescriptor::new(
         account_id,
         DocumentIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             scope_id: derive_scope_id(&ScopeIdBodyV1::account(account_id)).unwrap(),
             document_kind: DocumentKindV1::ACCOUNT_CORE,
             partition: 0,
@@ -1372,7 +1372,7 @@ fn transport_binding(
 ) -> hub_core::manifest::TransportBindingV1 {
     device
         .sign_transport_binding(TransportBindingUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id,
             device_id: device.device_id(),
             device_generation: device.generation(),

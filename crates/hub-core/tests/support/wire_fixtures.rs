@@ -1,9 +1,6 @@
 use hub_core::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
-    codec::{
-        CanonicalBodyV1, CanonicalBodyV2, WireBodyV1, WireBodyV2, encode_canonical_body,
-        encode_canonical_body_v2, encode_v1_frame, encode_v2_frame,
-    },
+    codec::{CanonicalBody, WireBody, encode_canonical_body, encode_wire_frame},
     domain::{
         AccountOperationPayloadV1, ContactAcceptedV1, ContactBlockedV1, ContactRemovedV1,
         ContactRequestedV1, ContactUnblockedV1, PacketActivityV1, ProfileSetV1, RequestExpiredV1,
@@ -17,7 +14,7 @@ use hub_core::{
     manifest::derive_manifest_id,
     packet::derive_packet_id,
     wire::{
-        AccountOperationKindV1, ActivityDirectionV1, PacketKindV1, WireVersionV1,
+        AccountOperationKindV1, ActivityDirectionV1, PacketKindV1, WireVersion,
         derive_capability_id, derive_encryption_key_id,
     },
 };
@@ -50,14 +47,14 @@ pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
         "BODY_DEVICE_REVOKED_PAYLOAD",
         &graph.device_revoked,
     );
-    body_v2(&mut vectors, "BODY_DEVICE_SYNC", &graph.device_sync);
-    body_v2(&mut vectors, "BODY_FRIEND_REQUEST", &graph.friend_request);
-    body_v2(
+    body(&mut vectors, "BODY_DEVICE_SYNC", &graph.device_sync);
+    body(&mut vectors, "BODY_FRIEND_REQUEST", &graph.friend_request);
+    body(
         &mut vectors,
         "BODY_FRIEND_REQUEST_PAYLOAD",
         &graph.friend_request_payload,
     );
-    body_v2(
+    body(
         &mut vectors,
         "BODY_DEVICE_SYNC_RECORD",
         &graph.device_sync_record,
@@ -107,7 +104,7 @@ pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
     );
     body(&mut vectors, "BODY_SCOPE_ID", &graph.scope_id_body);
     body(&mut vectors, "BODY_SIGNED_OP", &graph.signed_op);
-    body_v2(&mut vectors, "BODY_SYNC_OPEN", &graph.sync_open);
+    body(&mut vectors, "BODY_SYNC_OPEN", &graph.sync_open);
     body(
         &mut vectors,
         "BODY_SIGNED_OP_UNSIGNED",
@@ -125,8 +122,8 @@ pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
     );
 
     frame(&mut vectors, "FRAME_DEVICE_MANIFEST", &graph.manifest);
-    frame_v2(&mut vectors, "FRAME_DEVICE_SYNC", &graph.device_sync);
-    frame_v2(&mut vectors, "FRAME_FRIEND_REQUEST", &graph.friend_request);
+    frame(&mut vectors, "FRAME_DEVICE_SYNC", &graph.device_sync);
+    frame(&mut vectors, "FRAME_FRIEND_REQUEST", &graph.friend_request);
     frame(&mut vectors, "FRAME_HUB_CARD", &graph.hub_card);
     frame(
         &mut vectors,
@@ -283,7 +280,7 @@ pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
 }
 
 fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
-    let version = WireVersionV1::new();
+    let version = WireVersion::new();
     let peer_account = AccountId::from_bytes([31; 32]);
     let request_id = FriendRequestId::from_bytes([32; 16]);
     let requested_operation_id = OperationId::from_bytes([33; 32]);
@@ -448,7 +445,7 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
     );
 }
 
-fn domain_body_and_payload<T: CanonicalBodyV1>(
+fn domain_body_and_payload<T: CanonicalBody>(
     vectors: &mut Vec<(&'static str, Vec<u8>)>,
     body_name: &'static str,
     payload_name: &'static str,
@@ -458,7 +455,7 @@ fn domain_body_and_payload<T: CanonicalBodyV1>(
 ) {
     body(vectors, body_name, value);
     let payload = AccountOperationPayloadV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         operation_kind,
         causal_parents,
         operation_body: BoundedBytes::new(
@@ -482,7 +479,7 @@ fn operation_parents<const N: usize>(
     BoundedVec::new(values).expect("fixture operation parents must fit")
 }
 
-fn body<T: CanonicalBodyV1>(
+fn body<T: CanonicalBody>(
     vectors: &mut Vec<(&'static str, Vec<u8>)>,
     name: &'static str,
     value: &T,
@@ -492,33 +489,13 @@ fn body<T: CanonicalBodyV1>(
     vectors.push((name, bytes));
 }
 
-fn frame<T: WireBodyV1>(vectors: &mut Vec<(&'static str, Vec<u8>)>, name: &'static str, value: &T) {
+fn frame<T: WireBody>(vectors: &mut Vec<(&'static str, Vec<u8>)>, name: &'static str, value: &T) {
     let bytes =
-        encode_v1_frame(value).unwrap_or_else(|error| panic!("failed to frame {name}: {error}"));
+        encode_wire_frame(value).unwrap_or_else(|error| panic!("failed to frame {name}: {error}"));
     vectors.push((name, bytes));
 }
 
-fn body_v2<T: CanonicalBodyV2>(
-    vectors: &mut Vec<(&'static str, Vec<u8>)>,
-    name: &'static str,
-    value: &T,
-) {
-    let bytes = encode_canonical_body_v2(value)
-        .unwrap_or_else(|error| panic!("failed to encode {name}: {error}"));
-    vectors.push((name, bytes));
-}
-
-fn frame_v2<T: WireBodyV2>(
-    vectors: &mut Vec<(&'static str, Vec<u8>)>,
-    name: &'static str,
-    value: &T,
-) {
-    let bytes =
-        encode_v2_frame(value).unwrap_or_else(|error| panic!("failed to frame {name}: {error}"));
-    vectors.push((name, bytes));
-}
-
-fn signature<T: CanonicalBodyV1>(
+fn signature<T: CanonicalBody>(
     vectors: &mut Vec<(&'static str, Vec<u8>)>,
     name: &'static str,
     domain: SignatureDomain,
@@ -531,7 +508,7 @@ fn signature<T: CanonicalBodyV1>(
     vectors.push((name, bytes));
 }
 
-fn aad<T: CanonicalBodyV1>(
+fn aad<T: CanonicalBody>(
     vectors: &mut Vec<(&'static str, Vec<u8>)>,
     name: &'static str,
     domain: AadDomain,

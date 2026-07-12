@@ -28,8 +28,8 @@ use hub_core::{
         ManifestProofBytesV1, RelayUrlsV1, TransportBindingUnsignedV1,
     },
     wire::{
-        ContactStateV2, ContentTypeV1, FriendSubmissionSecretV1, MailboxOperation, MailboxOutcome,
-        WireVersionV1,
+        ContactState, ContentTypeV1, FriendSubmissionSecretV1, MailboxOperation, MailboxOutcome,
+        WireVersion,
     },
 };
 use hub_crypto::{
@@ -62,7 +62,7 @@ impl AccountFixture {
         let endpoint_secret = IrohSecretKey::from_bytes(&endpoint_secret);
         let endpoint_id = endpoint_secret.public();
         let binding = device.sign_transport_binding(TransportBindingUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id: root.account_id(),
             device_id: device.device_id(),
             device_generation: device.generation(),
@@ -83,7 +83,7 @@ impl AccountFixture {
         let governance =
             validate_complete_governance(root.account_id(), std::slice::from_ref(&authorize))?;
         let proof = ManifestGovernanceProofV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             manifest: governance.authority_snapshot()?.manifest().clone(),
             governance_operations: GovernanceProofOperationsV1::new(vec![authorize])?,
             checkpoint: None,
@@ -113,7 +113,7 @@ impl AccountFixture {
             .map(|address| BoundedString::new(address.to_string()))
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(self.device.sign_hub_card(HubCardUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id: self.root.account_id(),
             rotation_epoch: 1,
             signer_device_id: self.device.device_id(),
@@ -138,7 +138,7 @@ impl AccountFixture {
         issued_at_ms: u64,
     ) -> Result<MailboxAuthorizedRequest> {
         let intent = MailboxResolverUpdateIntent {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             hub_card_hash: derive_mailbox_payload_hash(&encode_canonical_body(card)?),
         };
         let payload = encode_canonical_body(&intent)?;
@@ -146,7 +146,7 @@ impl AccountFixture {
         let command = self
             .device
             .sign_mailbox_device_command(MailboxDeviceCommandUnsigned {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 operation: MailboxOperation::RESOLVER_UPDATE,
                 request_id: hub_core::ids::MailboxRequestId::from_bytes([marker; 16]),
                 account_id: self.root.account_id(),
@@ -479,7 +479,7 @@ pub async fn run(data_root: &Path) -> Result<()> {
             mailbox_addr.clone(),
             hub_core::ids::MailboxRequestId::from_bytes([43; 16]),
             &MailboxResolveRequest {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 friend_submission_secret: node_a_card.unsigned.friend_submission_secret,
             },
         )
@@ -567,7 +567,7 @@ fn install_local_account(app: &HubApp, account: &AccountFixture) -> Result<()> {
         account.proof.governance_operations.as_slice(),
     )?;
     app.persist_validated_manifest(&catalog, account.proof.manifest.manifest_id)?;
-    app.rebuild_account_view_v2(account.root.account_id())?;
+    app.rebuild_account_view(account.root.account_id())?;
     Ok(())
 }
 
@@ -590,7 +590,7 @@ fn pending_count(app: &HubApp) -> Result<usize> {
 fn contact_is_accepted(app: &HubApp, local: AccountId, peer: AccountId) -> Result<bool> {
     let checkpoint = app
         .store()
-        .account_views_v2()
+        .account_views()
         .load_current_checkpoint(local)?
         .ok_or_else(|| io::Error::other("account checkpoint missing"))?;
     Ok(checkpoint
@@ -599,7 +599,7 @@ fn contact_is_accepted(app: &HubApp, local: AccountId, peer: AccountId) -> Resul
         .contacts
         .as_slice()
         .iter()
-        .any(|contact| contact.peer_account == peer && contact.state == ContactStateV2::ACCEPTED))
+        .any(|contact| contact.peer_account == peer && contact.state == ContactState::ACCEPTED))
 }
 
 fn require(condition: bool, message: &'static str) -> Result<()> {

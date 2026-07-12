@@ -1,7 +1,7 @@
 use std::{path::Path, sync::Arc, time::Duration};
 
 use hub_app::{
-    DeviceCatalogIngressV2, HubApp, PeerGovernanceIngressV2, SyncAuthorityStateError,
+    DeviceCatalogIngress, HubApp, PeerGovernanceIngress, SyncAuthorityStateError,
     sync::{
         AccountDocumentDescriptor, AuthorizedPeerError, DeviceSyncClient, DeviceSyncHandler,
         DeviceSyncNetworkError, DeviceSyncRuntimeConfig, DeviceSyncTarget, DocumentActor,
@@ -12,8 +12,8 @@ use hub_core::{
     bounded::BoundedBytes,
     codec::encode_canonical_body,
     device_sync::{DeviceSyncBody, DeviceSyncRecord, SyncOpen},
-    document_v2::RelationshipDocumentIdBodyV1,
-    document_v2::SyncDocumentDescriptorV2,
+    document::RelationshipDocumentIdBodyV1,
+    document::SyncDocumentDescriptor,
     governance::{
         DocumentIdBodyV1, GovernanceRefsV1, OperationIdBodyV1, ScopeIdBodyV1, SignedOpUnsignedV1,
         SignedOpV1, derive_operation_id, derive_scope_id,
@@ -23,19 +23,19 @@ use hub_core::{
         DirectAddressesV1, GovernanceProofOperationsV1, ManifestGovernanceProofV1,
         ManifestProofBytesV1, RelayUrlsV1, TransportBindingUnsignedV1,
     },
-    message::MessageTypeV2,
+    message::MessageType,
     relationship::{
         RelationshipCausalParentsV1, RelationshipContactRequestedV1, RelationshipEventIdBodyV1,
         RelationshipEventUnsignedV1, SignedRelationshipEventV1, derive_relationship_event_id,
     },
     relationship_publication::RelationshipDocumentRecordV1,
-    wire::{DeviceOperationKindV1, DocumentKindV1, RelationshipEventKindV1, WireVersionV1},
+    wire::{DeviceOperationKindV1, DocumentKindV1, RelationshipEventKindV1, WireVersion},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
 use hub_net::{
-    DeviceCatalogHandlerV2, EndpointConfig, EndpointMode, HubBiStream, HubConnection, HubDialer,
-    HubProtocol, HubRouterBuilder, IrohEndpoint, IrohSecretKey, PeerGovernanceHandlerV2,
-    ProtocolLimits, read_frame_v2, write_v2_frame,
+    DeviceCatalogHandler, EndpointConfig, EndpointMode, HubBiStream, HubConnection, HubDialer,
+    HubProtocol, HubRouterBuilder, IrohEndpoint, IrohSecretKey, PeerGovernanceHandler,
+    ProtocolLimits, read_frame, write_wire_body,
 };
 use hub_store::{
     DocumentSnapshot, PeerSyncKey, PeerSyncStateSnapshot, RelationshipDocumentDescriptor, Store,
@@ -129,7 +129,7 @@ async fn relationship_document_sync_commits_lane_rows_and_survives_restart() {
     let account_id = fixture.descriptor.account_id;
     let peer_account = AccountId::from_bytes([201; 32]);
     let relationship = RelationshipDocumentDescriptor::new(RelationshipDocumentIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         owner_account: account_id,
         peer_account,
         generation: 1,
@@ -283,7 +283,7 @@ async fn signed_device_catalog_fetches_current_account_descriptors() {
         .unwrap();
     let proof_a = manifest_proof(&fixture.app_a, fixture.descriptor.account_id);
     let proof_b = manifest_proof(&fixture.app_b, fixture.descriptor.account_id);
-    let ingress = DeviceCatalogIngressV2::new(
+    let ingress = DeviceCatalogIngress::new(
         Arc::clone(&fixture.app_b),
         Arc::clone(&fixture.device_b),
         proof_b,
@@ -291,8 +291,8 @@ async fn signed_device_catalog_fetches_current_account_descriptors() {
     .unwrap();
     let router = HubRouterBuilder::new(fixture.endpoint_b)
         .accept_handler(
-            HubProtocol::DeviceCatalogV2,
-            DeviceCatalogHandlerV2::new(ingress),
+            HubProtocol::DeviceCatalog,
+            DeviceCatalogHandler::new(ingress),
         )
         .unwrap()
         .spawn()
@@ -316,7 +316,7 @@ async fn signed_device_catalog_fetches_current_account_descriptors() {
         .unwrap();
     assert_eq!(
         fetched.descriptors,
-        vec![SyncDocumentDescriptorV2::account_v1(
+        vec![SyncDocumentDescriptor::account_v1(
             fixture.descriptor.body.clone()
         )]
     );
@@ -368,7 +368,7 @@ async fn signed_peer_governance_refresh_promotes_verified_closure() {
             std::slice::from_ref(&peer_authorize),
         )
         .unwrap();
-    let ingress = PeerGovernanceIngressV2::new(
+    let ingress = PeerGovernanceIngress::new(
         Arc::clone(&fixture.app_b),
         Arc::clone(&fixture.device_b),
         proof_b,
@@ -376,8 +376,8 @@ async fn signed_peer_governance_refresh_promotes_verified_closure() {
     .unwrap();
     let router = HubRouterBuilder::new(fixture.endpoint_b)
         .accept_handler(
-            HubProtocol::PeerGovernanceV2,
-            PeerGovernanceHandlerV2::new(ingress),
+            HubProtocol::PeerGovernance,
+            PeerGovernanceHandler::new(ingress),
         )
         .unwrap()
         .spawn()
@@ -512,7 +512,7 @@ async fn responder_rejects_wrong_manifest_and_second_open_without_commit() {
         .expect("build A sync open");
     assert_eq!(
         wrong_manifest.document,
-        SyncDocumentDescriptorV2::account_v1(fixture.descriptor.body.clone())
+        SyncDocumentDescriptor::account_v1(fixture.descriptor.body.clone())
     );
     wrong_manifest.manifest_id = ManifestId::from_bytes([112; 32]);
     let (wrong_connection, mut wrong_stream) =
@@ -975,14 +975,14 @@ fn endpoint_id(secret: &IrohSecretKey) -> IrohEndpointId {
 }
 
 fn manifest_proof(app: &HubApp, account_id: AccountId) -> ManifestProofBytesV1 {
-    let checkpoint = app.rebuild_account_view_v2(account_id).unwrap();
+    let checkpoint = app.rebuild_account_view(account_id).unwrap();
     let page = app
         .store()
         .governance()
         .load_page(account_id, None, 512)
         .unwrap();
     let proof = ManifestGovernanceProofV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         manifest: checkpoint.snapshot.id_body.manifest,
         governance_operations: GovernanceProofOperationsV1::new(page.operations).unwrap(),
         checkpoint: None,
@@ -1006,7 +1006,7 @@ fn transport_binding_at_generation(
 ) -> hub_core::manifest::TransportBindingV1 {
     device
         .sign_transport_binding(TransportBindingUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id,
             device_id: device.device_id(),
             device_generation: device.generation(),
@@ -1024,7 +1024,7 @@ fn signed_operation(
     manifest_id: ManifestId,
 ) -> SignedOpV1 {
     let id_body = OperationIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id: descriptor.account_id,
         scope_id: descriptor.body.scope_id,
         document_id: descriptor.document_id,
@@ -1040,7 +1040,7 @@ fn signed_operation(
     };
     device
         .sign_operation(SignedOpUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             operation_id: derive_operation_id(&id_body).expect("derive operation id"),
             id_body,
         })
@@ -1056,12 +1056,12 @@ fn relationship_event(
     previous_event_id: Option<hub_core::ids::RelationshipEventId>,
 ) -> SignedRelationshipEventV1 {
     let selected = RelationshipContactRequestedV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([lane_seq as u8; 16]),
         peer_account,
     };
     let id_body = RelationshipEventIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id,
         peer_account,
         author_device_id: device.device_id(),
@@ -1076,7 +1076,7 @@ fn relationship_event(
     };
     device
         .sign_relationship_event(RelationshipEventUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             event_id: derive_relationship_event_id(&id_body).unwrap(),
             id_body,
         })
@@ -1097,7 +1097,7 @@ fn account_core_descriptor(account_id: AccountId) -> AccountDocumentDescriptor {
     AccountDocumentDescriptor::new(
         account_id,
         DocumentIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             scope_id: derive_scope_id(&ScopeIdBodyV1::account(account_id))
                 .expect("derive account scope"),
             document_kind: DocumentKindV1::ACCOUNT_CORE,
@@ -1175,7 +1175,7 @@ async fn scripted_connection(
 
 async fn write_sync_record(stream: &mut HubBiStream, record: &DeviceSyncRecord) {
     let carrier = DeviceSyncBody::from_record(record).expect("wrap scripted sync record");
-    write_v2_frame(
+    write_wire_body(
         stream.send_mut(),
         &carrier,
         ProtocolLimits::for_protocol(HubProtocol::DeviceSync).frame_write_timeout,
@@ -1187,9 +1187,9 @@ async fn write_sync_record(stream: &mut HubBiStream, record: &DeviceSyncRecord) 
 async fn read_sync_record(
     stream: &mut HubBiStream,
 ) -> Result<DeviceSyncRecord, Box<dyn std::error::Error>> {
-    let frame = read_frame_v2(
+    let frame = read_frame(
         stream.recv_mut(),
-        &[MessageTypeV2::DeviceSync],
+        &[MessageType::DeviceSync],
         ProtocolLimits::for_protocol(HubProtocol::DeviceSync).frame_read_timeout,
     )
     .await?;

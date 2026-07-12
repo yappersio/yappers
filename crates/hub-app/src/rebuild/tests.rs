@@ -10,7 +10,7 @@ use hub_core::{
     },
     ids::{IrohEndpointId, MailboxInboxId, OperationId},
     manifest::{DirectAddressesV1, RelayUrlsV1, TransportBindingUnsignedV1},
-    wire::{AccountOperationKindV1, DeviceOperationKindV1, DocumentKindV1, WireVersionV1},
+    wire::{AccountOperationKindV1, DeviceOperationKindV1, DocumentKindV1, WireVersion},
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, LocallyAuthoredSourceOperation,
@@ -421,7 +421,7 @@ fn profile_operation(
 ) -> SignedOpV1 {
     let parents = previous_operation_id.into_iter().collect::<Vec<_>>();
     let profile = ProfileSetV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         revision: source_seq,
         profile_parents: OperationCausalParentsV1::new(parents.clone()).expect("profile parents"),
         display_name: BoundedString::new(display_name.to_owned()).expect("display name"),
@@ -430,7 +430,7 @@ fn profile_operation(
         small_avatar: None,
     };
     let payload = AccountOperationPayloadV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         operation_kind: AccountOperationKindV1::PROFILE_SET,
         causal_parents: OperationCausalParentsV1::new(parents).expect("causal parents"),
         operation_body: AccountOperationBodyV1::new(
@@ -439,7 +439,7 @@ fn profile_operation(
         .expect("bounded profile body"),
     };
     let id_body = OperationIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id,
         scope_id: document.scope_id,
         document_id: derive_document_id(document).expect("document id"),
@@ -457,7 +457,7 @@ fn profile_operation(
         .expect("bounded domain payload"),
     };
     let unsigned = SignedOpUnsignedV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         operation_id: derive_operation_id(&id_body).expect("operation id"),
         id_body,
     };
@@ -466,7 +466,7 @@ fn profile_operation(
 
 fn account_core_document(account_id: AccountId) -> DocumentIdBodyV1 {
     DocumentIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         scope_id: derive_scope_id(&ScopeIdBodyV1::account(account_id)).expect("scope id"),
         document_kind: DocumentKindV1::ACCOUNT_CORE,
         partition: 0,
@@ -481,7 +481,7 @@ fn transport_binding(
 ) -> hub_core::manifest::TransportBindingV1 {
     device
         .sign_transport_binding(TransportBindingUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id,
             device_id: device.device_id(),
             device_generation: device.generation(),

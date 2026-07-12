@@ -4,7 +4,7 @@ use hub_core::{
     bounded::BoundedBytes,
     governance::{OperationIdBodyV1, SignedOpUnsignedV1, derive_operation_id},
     ids::{AccountId, DocumentId, ManifestId, OperationId, ScopeId},
-    wire::{DeviceOperationKindV1, WireVersionV1},
+    wire::{DeviceOperationKindV1, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource, LocallyAuthoredSourceOperation};
 use hub_store::SourceSelector;
@@ -68,7 +68,7 @@ impl LocalSourceAuthor {
         payload_bytes: usize,
     ) -> LocallyAuthoredSourceOperation {
         let id_body = OperationIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id: self.account_id,
             scope_id: ScopeId::from_bytes([2; 32]),
             document_id: DocumentId::from_bytes([3; 32]),
@@ -85,7 +85,7 @@ impl LocalSourceAuthor {
         let signed = self
             .keys
             .sign_operation(SignedOpUnsignedV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 operation_id: derive_operation_id(&id_body).expect("operation id"),
                 id_body,
             })

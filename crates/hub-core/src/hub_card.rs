@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::BoundedVec,
-    codec::{CanonicalBodyV1, CanonicalShapeError, WireBodyV1, decode_canonical_body, private},
+    codec::{CanonicalBody, CanonicalShapeError, WireBody, decode_canonical_body, private},
     ids::{AccountId, DeviceId, IrohEndpointId, MailboxInboxId, ManifestId},
     limits::HUB_CARD_NETWORK_BODY_BYTES,
     manifest::{
@@ -12,12 +12,12 @@ use crate::{
         TransportBindingV1,
     },
     message::MessageType,
-    wire::{Ed25519PublicKeyV1, Ed25519SignatureV1, FriendSubmissionSecretV1, WireVersionV1},
+    wire::{Ed25519PublicKeyV1, Ed25519SignatureV1, FriendSubmissionSecretV1, WireVersion},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HubCardUnsignedV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub account_id: AccountId,
     pub rotation_epoch: u32,
     pub signer_device_id: DeviceId,
@@ -36,7 +36,7 @@ pub struct HubCardUnsignedV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HubCardV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub unsigned: HubCardUnsignedV1,
     pub device_signature: Ed25519SignatureV1,
 }
@@ -162,7 +162,7 @@ pub enum HubCardShapeError {
 
 impl private::Sealed for HubCardUnsignedV1 {}
 
-impl CanonicalBodyV1 for HubCardUnsignedV1 {
+impl CanonicalBody for HubCardUnsignedV1 {
     const BODY_NAME: &'static str = "hub-card-unsigned-v1";
     const MAX_BODY_BYTES: usize = HUB_CARD_NETWORK_BODY_BYTES;
 
@@ -174,7 +174,7 @@ impl CanonicalBodyV1 for HubCardUnsignedV1 {
 
 impl private::Sealed for HubCardV1 {}
 
-impl CanonicalBodyV1 for HubCardV1 {
+impl CanonicalBody for HubCardV1 {
     const BODY_NAME: &'static str = "hub-card-v1";
     const MAX_BODY_BYTES: usize = HUB_CARD_NETWORK_BODY_BYTES;
 
@@ -183,6 +183,6 @@ impl CanonicalBodyV1 for HubCardV1 {
     }
 }
 
-impl WireBodyV1 for HubCardV1 {
+impl WireBody for HubCardV1 {
     const MESSAGE_TYPE: MessageType = MessageType::HubCard;
 }

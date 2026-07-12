@@ -5,7 +5,7 @@ use hub_core::{
         derive_operation_id, derive_scope_id,
     },
     ids::{AccountId, ManifestId},
-    wire::{DeviceOperationKindV1, DocumentKindV1, WireVersionV1},
+    wire::{DeviceOperationKindV1, DocumentKindV1, WireVersion},
 };
 use hub_crypto::{CryptoError, DeviceKeyBundle, EntropyError, EntropySource};
 
@@ -169,7 +169,7 @@ fn signed_operation(
     let scope_body = ScopeIdBodyV1::account(account_id);
     let scope_id = derive_scope_id(&scope_body).unwrap();
     let document_body = DocumentIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         scope_id,
         document_kind: DocumentKindV1::ACCOUNT_CORE,
         partition: 0,
@@ -177,7 +177,7 @@ fn signed_operation(
     };
     let document_id = derive_document_id(&document_body).unwrap();
     let id_body = OperationIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id,
         scope_id,
         document_id,
@@ -193,7 +193,7 @@ fn signed_operation(
     };
     device
         .sign_operation(SignedOpUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             operation_id: derive_operation_id(&id_body).unwrap(),
             id_body,
         })

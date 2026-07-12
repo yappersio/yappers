@@ -1,10 +1,10 @@
 use hub_core::{
-    codec::{CanonicalWireError, decode_canonical_body_v2, encode_canonical_body},
+    account_view::AccountViewCheckpoint,
+    codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     ids::{AccountId, DeliveryId, DeviceId, PacketId},
     packet::PacketEnvelopeV1,
     receipt::ReceiptV1,
-    view_v2::AccountViewCheckpointV2,
-    wire::ContactStateV2,
+    wire::ContactState,
 };
 use hub_crypto::{CryptoError, VerifiedPacketV1, VerifiedReceiptV1};
 use redb::{ReadableDatabase, ReadableTable, WriteTransaction};
@@ -115,13 +115,13 @@ fn require_accepted_contact(
     peer_account: AccountId,
 ) -> Result<(), InboxStoreError> {
     let checkpoints = write
-        .open_table(schema::ACCOUNT_VIEW_V2_CHECKPOINTS)
+        .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
         .map_err(StoreError::from)?;
     let checkpoint = checkpoints
         .get(local_account.as_bytes().as_slice())
         .map_err(StoreError::from)?
         .ok_or(InboxStoreError::AccountViewUnavailable)?;
-    let checkpoint = decode_canonical_body_v2::<AccountViewCheckpointV2>(checkpoint.value())
+    let checkpoint = decode_canonical_body::<AccountViewCheckpoint>(checkpoint.value())
         .map_err(|_| InboxStoreError::InvalidAccountView)?;
     checkpoint
         .validate_integrity()
@@ -137,7 +137,7 @@ fn require_accepted_contact(
         .binary_search_by_key(&peer_account, |contact| contact.peer_account)
         .ok()
         .is_some_and(|index| {
-            checkpoint.snapshot.id_body.contacts.as_slice()[index].state == ContactStateV2::ACCEPTED
+            checkpoint.snapshot.id_body.contacts.as_slice()[index].state == ContactState::ACCEPTED
         });
     if !accepted {
         return Err(InboxStoreError::ContactNotAccepted);

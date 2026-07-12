@@ -1,8 +1,8 @@
 use hub_core::{
     bounded::BoundedBytes,
     codec::{
-        CanonicalWireError, decode_canonical_body, decode_v1_frame, encode_canonical_body,
-        encode_v1_frame,
+        CanonicalWireError, decode_canonical_body, decode_wire_frame, encode_canonical_body,
+        encode_wire_frame,
     },
     control::{ControlPayloadV1, MailboxCommand, PairingBodyV1},
     ids::{AccountId, DeliveryId, DeviceId, ManifestId, PacketId, PairingSessionId},
@@ -11,15 +11,15 @@ use hub_core::{
     receipt::{ReceiptUnsignedV1, ReceiptV1},
     wire::{
         Ed25519SignatureV1, MailboxCommandCarrierKind, PairingCarrierKindV1, ReceiptStatusV1,
-        WireVersionV1,
+        WireVersion,
     },
 };
 
 fn receipt(generation: u32, sequence: u64) -> ReceiptV1 {
     ReceiptV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         unsigned: ReceiptUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             delivery_id: DeliveryId::from_bytes([1; 16]),
             delivery_revision: 3,
             packet_id: PacketId::from_bytes([2; 32]),
@@ -42,7 +42,7 @@ fn payload(bytes: Vec<u8>) -> ControlPayloadV1 {
 
 fn pairing(schema_version: u16, expires_at_ms: u64) -> PairingBodyV1 {
     PairingBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         control_kind: PairingCarrierKindV1::OPAQUE_PAYLOAD,
         session_id: PairingSessionId::from_bytes([8; 16]),
         expires_at_ms,
@@ -53,7 +53,7 @@ fn pairing(schema_version: u16, expires_at_ms: u64) -> PairingBodyV1 {
 
 fn mailbox(schema_version: u16) -> MailboxCommand {
     MailboxCommand {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         command_kind: MailboxCommandCarrierKind::OPAQUE_PAYLOAD,
         schema_version,
         payload: payload(vec![11, 12]),
@@ -66,8 +66,8 @@ fn receipt_round_trips_with_exact_message_type() {
     let body = encode_canonical_body(&value).unwrap();
     assert_eq!(decode_canonical_body::<ReceiptV1>(&body).unwrap(), value);
 
-    let frame = encode_v1_frame(&value).unwrap();
-    assert_eq!(decode_v1_frame::<ReceiptV1>(&frame).unwrap(), value);
+    let frame = encode_wire_frame(&value).unwrap();
+    assert_eq!(decode_wire_frame::<ReceiptV1>(&frame).unwrap(), value);
     assert_eq!(MessageType::Receipt.code(), 0x0009);
 }
 
@@ -94,11 +94,11 @@ fn control_carriers_round_trip_with_exact_message_types() {
     let mailbox = mailbox(1);
 
     assert_eq!(
-        decode_v1_frame::<PairingBodyV1>(&encode_v1_frame(&pair).unwrap()).unwrap(),
+        decode_wire_frame::<PairingBodyV1>(&encode_wire_frame(&pair).unwrap()).unwrap(),
         pair
     );
     assert_eq!(
-        decode_v1_frame::<MailboxCommand>(&encode_v1_frame(&mailbox).unwrap()).unwrap(),
+        decode_wire_frame::<MailboxCommand>(&encode_wire_frame(&mailbox).unwrap()).unwrap(),
         mailbox
     );
     assert_eq!(MessageType::Pairing.code(), 0x000b);

@@ -1,26 +1,16 @@
 //! Closed transcript-domain registries from ADR 0001.
 
-use crate::{
-    limits::{max_body_bytes, max_body_bytes_v2},
-    message::{MessageType, MessageTypeV2},
-};
+use crate::{limits::max_body_bytes, message::MessageType};
 
 const TRANSCRIPT_MAGIC: &[u8; 8] = b"HUBSIG\0\0";
-const WIRE_VERSION_V1: u16 = 1;
-const WIRE_VERSION_V2: u16 = 2;
+const WIRE_VERSION: u16 = 1;
 
-/// Error returned when a body cannot be represented by the V1 transcript.
+/// Error returned when a body cannot be represented by a Hub transcript.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum TranscriptError {
     #[error("canonical body is too large for {message_type:?}: {actual} > {max}")]
     BodyTooLarge {
         message_type: MessageType,
-        actual: usize,
-        max: usize,
-    },
-    #[error("canonical V2 body is too large for {message_type:?}: {actual} > {max}")]
-    BodyTooLargeV2 {
-        message_type: MessageTypeV2,
         actual: usize,
         max: usize,
     },
@@ -41,38 +31,13 @@ pub enum SignatureDomain {
     MailboxCommand,
     PairingControl,
     RelationshipEvent,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum SignatureDomainV2 {
     DeviceCatalogRequest,
     DeviceCatalogPage,
     PeerGovernanceRequest,
     PeerGovernancePage,
 }
 
-impl SignatureDomainV2 {
-    #[must_use]
-    pub const fn as_bytes(self) -> &'static [u8] {
-        match self {
-            Self::DeviceCatalogRequest => b"hub.device-catalog-request.v2",
-            Self::DeviceCatalogPage => b"hub.device-catalog-page.v2",
-            Self::PeerGovernanceRequest => b"hub.peer-governance-request.v2",
-            Self::PeerGovernancePage => b"hub.peer-governance-page.v2",
-        }
-    }
-
-    #[must_use]
-    pub const fn message_type(self) -> MessageTypeV2 {
-        match self {
-            Self::DeviceCatalogRequest | Self::DeviceCatalogPage => MessageTypeV2::DeviceCatalog,
-            Self::PeerGovernanceRequest | Self::PeerGovernancePage => MessageTypeV2::PeerGovernance,
-        }
-    }
-}
-
 impl SignatureDomain {
-    /// Exact lowercase ASCII domain bytes, without a terminator.
     #[must_use]
     pub const fn as_bytes(self) -> &'static [u8] {
         match self {
@@ -86,6 +51,10 @@ impl SignatureDomain {
             Self::MailboxCommand => b"hub.mailbox-command.v1",
             Self::PairingControl => b"hub.pairing-control.v1",
             Self::RelationshipEvent => b"hub.relationship-event-signature.v1",
+            Self::DeviceCatalogRequest => b"hub.device-catalog-request.v1",
+            Self::DeviceCatalogPage => b"hub.device-catalog-page.v1",
+            Self::PeerGovernanceRequest => b"hub.peer-governance-request.v1",
+            Self::PeerGovernancePage => b"hub.peer-governance-page.v1",
         }
     }
 
@@ -103,6 +72,8 @@ impl SignatureDomain {
             Self::MailboxCommand => MessageType::MailboxCommand,
             Self::PairingControl => MessageType::Pairing,
             Self::RelationshipEvent => MessageType::DeviceOperation,
+            Self::DeviceCatalogRequest | Self::DeviceCatalogPage => MessageType::DeviceCatalog,
+            Self::PeerGovernanceRequest | Self::PeerGovernancePage => MessageType::PeerGovernance,
         }
     }
 }
@@ -125,7 +96,7 @@ pub enum IdentifierDomain {
     Operation,
     GovernanceOperation,
     AccountView,
-    AccountViewV2,
+    AccountViewCheckpoint,
     Packet,
     Capability,
     RelationshipEvent,
@@ -149,7 +120,7 @@ impl IdentifierDomain {
             Self::Operation => "hub.operation-id.v1",
             Self::GovernanceOperation => "hub.governance-operation-id.v1",
             Self::AccountView => "hub.account-view-id.v1",
-            Self::AccountViewV2 => "hub.account-view-id.v2",
+            Self::AccountViewCheckpoint => "hub.account-view-checkpoint-id.v1",
             Self::Packet => "hub.packet-id.v1",
             Self::Capability => "hub.capability-id.v1",
             Self::RelationshipEvent => "hub.relationship-event-id.v1",
@@ -181,7 +152,7 @@ impl AadDomain {
     }
 }
 
-/// Builds exact V1 bytes signed by root and device keys.
+/// Builds exact bytes signed by root and device keys.
 pub fn signature_preimage(
     domain: SignatureDomain,
     canonical_unsigned_body: &[u8],
@@ -193,40 +164,7 @@ pub fn signature_preimage(
     )
 }
 
-pub fn signature_preimage_v2(
-    domain: SignatureDomainV2,
-    canonical_unsigned_body: &[u8],
-) -> Result<Vec<u8>, TranscriptError> {
-    let max = max_body_bytes_v2(domain.message_type());
-    if canonical_unsigned_body.len() > max {
-        return Err(TranscriptError::BodyTooLargeV2 {
-            message_type: domain.message_type(),
-            actual: canonical_unsigned_body.len(),
-            max,
-        });
-    }
-    let domain_bytes = domain.as_bytes();
-    let domain_len = u16::try_from(domain_bytes.len()).expect("closed V2 domain fits u16");
-    let body_len = u32::try_from(canonical_unsigned_body.len()).expect("V2 body limit fits u32");
-    let capacity = TRANSCRIPT_MAGIC
-        .len()
-        .checked_add(2)
-        .and_then(|value| value.checked_add(domain_bytes.len()))
-        .and_then(|value| value.checked_add(2 + 2 + 4))
-        .and_then(|value| value.checked_add(canonical_unsigned_body.len()))
-        .ok_or(TranscriptError::CapacityOverflow)?;
-    let mut output = Vec::with_capacity(capacity);
-    output.extend_from_slice(TRANSCRIPT_MAGIC);
-    output.extend_from_slice(&domain_len.to_be_bytes());
-    output.extend_from_slice(domain_bytes);
-    output.extend_from_slice(&WIRE_VERSION_V2.to_be_bytes());
-    output.extend_from_slice(&domain.message_type().code().to_be_bytes());
-    output.extend_from_slice(&body_len.to_be_bytes());
-    output.extend_from_slice(canonical_unsigned_body);
-    Ok(output)
-}
-
-/// Builds exact V1 AAD transcript bytes for packet encryption.
+/// Builds exact AAD transcript bytes for packet encryption.
 pub fn aad_transcript(
     domain: AadDomain,
     canonical_aad_body: &[u8],
@@ -248,8 +186,8 @@ fn transcript(
         });
     }
 
-    let domain_len = u16::try_from(domain.len()).expect("closed V1 domain fits u16");
-    let body_len = u32::try_from(body.len()).expect("V1 body limit fits u32");
+    let domain_len = u16::try_from(domain.len()).expect("closed domain fits u16");
+    let body_len = u32::try_from(body.len()).expect("body limit fits u32");
     let capacity = TRANSCRIPT_MAGIC
         .len()
         .checked_add(2)
@@ -262,7 +200,7 @@ fn transcript(
     output.extend_from_slice(TRANSCRIPT_MAGIC);
     output.extend_from_slice(&domain_len.to_be_bytes());
     output.extend_from_slice(domain);
-    output.extend_from_slice(&WIRE_VERSION_V1.to_be_bytes());
+    output.extend_from_slice(&WIRE_VERSION.to_be_bytes());
     output.extend_from_slice(&message_type.code().to_be_bytes());
     output.extend_from_slice(&body_len.to_be_bytes());
     output.extend_from_slice(body);

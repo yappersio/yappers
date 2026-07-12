@@ -9,7 +9,7 @@ use hub_core::{
         ManifestIdBodyV1, ManifestProofBytesV1, RelayUrlsV1, TransportBindingUnsignedV1,
         TransportBindingV1, derive_manifest_id,
     },
-    wire::{Ed25519SignatureV1, FriendSubmissionSecretV1, WireVersionV1},
+    wire::{Ed25519SignatureV1, FriendSubmissionSecretV1, WireVersion},
 };
 use hub_crypto::{
     AccountMnemonic, CryptoError, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey,
@@ -54,7 +54,7 @@ impl Fixture {
             )
             .unwrap();
         let id_body = ManifestIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id: root.account_id(),
             generation: 1,
             governance_heads: GovernanceRefsV1::new(vec![authorize.unsigned.governance_op_id])
@@ -70,13 +70,13 @@ impl Fixture {
             mailbox_inbox_id: mailbox,
         };
         let manifest = DeviceManifestV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             manifest_id: derive_manifest_id(&id_body).unwrap(),
             id_body,
         };
         let checkpoint = root
             .sign_manifest_checkpoint(DeviceManifestCheckpointUnsignedV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 account_id: root.account_id(),
                 manifest_id: manifest.manifest_id,
                 manifest_generation: manifest.id_body.generation,
@@ -84,7 +84,7 @@ impl Fixture {
             })
             .unwrap();
         let proof = ManifestGovernanceProofV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             manifest,
             governance_operations: GovernanceProofOperationsV1::new(vec![authorize]).unwrap(),
             checkpoint: Some(checkpoint),
@@ -98,7 +98,7 @@ impl Fixture {
 
     fn unsigned(&self, transport_binding: TransportBindingV1) -> HubCardUnsignedV1 {
         HubCardUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id: self.root.account_id(),
             rotation_epoch: 3,
             signer_device_id: self.device.device_id(),
@@ -252,7 +252,7 @@ fn binding(
 ) -> TransportBindingV1 {
     device
         .sign_transport_binding(TransportBindingUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id,
             device_id: device.device_id(),
             device_generation: device.generation(),

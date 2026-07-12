@@ -1,8 +1,8 @@
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec, LimitError},
     codec::{
-        CanonicalWireError, decode_canonical_body, decode_v1_frame, encode_canonical_body,
-        encode_v1_frame,
+        CanonicalWireError, decode_canonical_body, decode_wire_frame, encode_canonical_body,
+        encode_wire_frame,
     },
     ids::{AccountId, DeliveryId, DeviceId, EncryptionKeyId, ManifestId, PacketId},
     limits::RECIPIENT_SLOTS,
@@ -12,7 +12,7 @@ use hub_core::{
     },
     wire::{
         ContentTypeV1, DescriptorCarrierKindV1, Ed25519SignatureV1, HpkeEncapsulationV1,
-        KeyWrapSuiteV1, PacketKindV1, PacketNonceV1, PayloadClassV1, WireVersionV1,
+        KeyWrapSuiteV1, PacketKindV1, PacketNonceV1, PayloadClassV1, WireVersion,
         WrappedKeyCiphertextV1,
     },
 };
@@ -33,7 +33,7 @@ fn slot(device: u8, generation: u32, key: u8) -> RecipientKeySlotV1 {
 
 fn aad() -> PacketAadV1 {
     PacketAadV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         delivery_id: DeliveryId::from_bytes([1; 16]),
         delivery_revision: 2,
         from_account: AccountId::from_bytes(bytes32(3)),
@@ -56,7 +56,7 @@ fn aad() -> PacketAadV1 {
 
 fn id_body() -> PacketIdBodyV1 {
     PacketIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         packet_aad: aad(),
         recipient_key_slots: BoundedVec::new(vec![slot(20, 1, 30), slot(21, 1, 31)]).unwrap(),
         ciphertext: BoundedBytes::new(vec![40; 16]).unwrap(),
@@ -99,7 +99,7 @@ fn flat_envelope_converts_losslessly_to_signature_bodies() {
     let expected_aad = aad();
     let expected_body = id_body();
     let expected_signable = PacketSignableV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         packet_id: value.packet_id,
         packet_id_body: expected_body.clone(),
     };
@@ -119,7 +119,7 @@ fn packet_bodies_and_frame_round_trip() {
     );
     let signable = value.packet_signable();
     let descriptor = PayloadDescriptorV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         descriptor_kind: DescriptorCarrierKindV1::OPAQUE_DESCRIPTOR,
         schema_version: 1,
         descriptor_bytes: BoundedBytes::new(vec![60, 61]).unwrap(),
@@ -149,8 +149,11 @@ fn packet_bodies_and_frame_round_trip() {
         descriptor
     );
 
-    let frame = encode_v1_frame(&value).unwrap();
-    assert_eq!(decode_v1_frame::<PacketEnvelopeV1>(&frame).unwrap(), value);
+    let frame = encode_wire_frame(&value).unwrap();
+    assert_eq!(
+        decode_wire_frame::<PacketEnvelopeV1>(&frame).unwrap(),
+        value
+    );
 }
 
 #[test]

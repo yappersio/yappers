@@ -1,0 +1,68 @@
+use hub_core::{
+    ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC, ALPN_PEER_GOVERNANCE, MVP_ALPNS,
+    limits::{
+        ABSOLUTE_FRAME_BODY_BYTES, DEVICE_CATALOG_BODY_BYTES, DEVICE_SYNC_CONTROL_BODY_BYTES,
+        FRIEND_REQUEST_BODY_BYTES, HEADER_BYTES, PACKET_BODY_BYTES, PEER_GOVERNANCE_BODY_BYTES,
+        RECEIPT_CARRIER_BODY_BYTES, max_body_bytes,
+    },
+    message::MessageType,
+    wire::WireVersion,
+};
+
+#[test]
+fn message_registry_is_exact_and_closed() {
+    let registered = [
+        (MessageType::RootGovernance, 0x0001),
+        (MessageType::DeviceOperation, 0x0002),
+        (MessageType::TransportBinding, 0x0003),
+        (MessageType::DeviceManifest, 0x0004),
+        (MessageType::HubCard, 0x0005),
+        (MessageType::FriendRequest, 0x0006),
+        (MessageType::FriendDecision, 0x0007),
+        (MessageType::Packet, 0x0008),
+        (MessageType::Receipt, 0x0009),
+        (MessageType::DeviceSync, 0x000a),
+        (MessageType::Pairing, 0x000b),
+        (MessageType::MailboxCommand, 0x000c),
+        (MessageType::DeviceCatalog, 0x000d),
+        (MessageType::PeerGovernance, 0x000e),
+    ];
+    for (message_type, code) in registered {
+        assert_eq!(message_type.code(), code);
+        assert_eq!(MessageType::from_code(code), Some(message_type));
+    }
+    for code in [0, 0x000f, u16::MAX] {
+        assert_eq!(MessageType::from_code(code), None);
+    }
+}
+
+#[test]
+fn wire_version_accepts_only_one() {
+    assert_eq!(WireVersion::new().code(), 1);
+    assert_eq!(postcard::to_allocvec(&WireVersion::new()).unwrap(), [1]);
+    assert_eq!(
+        postcard::from_bytes::<WireVersion>(&[1]).unwrap(),
+        WireVersion::new()
+    );
+    for encoded in [[0], [2], [3]] {
+        assert!(postcard::from_bytes::<WireVersion>(&encoded).is_err());
+    }
+}
+
+#[test]
+fn limits_and_alpns_are_exact() {
+    assert_eq!(HEADER_BYTES, 16);
+    assert_eq!(ABSOLUTE_FRAME_BODY_BYTES, 1_048_576);
+    assert_eq!(FRIEND_REQUEST_BODY_BYTES, 524_288);
+    assert_eq!(PACKET_BODY_BYTES, 1_048_576);
+    assert_eq!(RECEIPT_CARRIER_BODY_BYTES, 131_072);
+    assert_eq!(DEVICE_SYNC_CONTROL_BODY_BYTES, 262_144);
+    assert_eq!(DEVICE_CATALOG_BODY_BYTES, 262_144);
+    assert_eq!(PEER_GOVERNANCE_BODY_BYTES, 262_144);
+    assert_eq!(max_body_bytes(MessageType::Receipt), 131_072);
+
+    assert_eq!(ALPN_DEVICE_SYNC, b"/hub/device-sync/1");
+    assert_eq!(ALPN_DEVICE_CATALOG, b"/hub/device-catalog/1");
+    assert_eq!(ALPN_PEER_GOVERNANCE, b"/hub/peer-governance/1");
+    assert_eq!(MVP_ALPNS.len(), 7);
+}

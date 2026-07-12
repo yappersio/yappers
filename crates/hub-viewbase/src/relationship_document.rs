@@ -7,7 +7,7 @@ use automerge::{
     transaction::Transactable,
 };
 use hub_core::{
-    document_v2::RelationshipDocumentIdBodyV1,
+    document::RelationshipDocumentIdBodyV1,
     relationship_publication::{
         RelationshipDocumentRecordKindV1, RelationshipDocumentRecordV1,
         RelationshipPublicationError,
@@ -826,7 +826,7 @@ mod tests {
     use hub_core::{
         bounded::{BoundedBytes, BoundedVec},
         codec::encode_canonical_body,
-        document_v2::RelationshipDocumentIdBodyV1,
+        document::RelationshipDocumentIdBodyV1,
         ids::{
             AccountId, DeviceId, FriendRequestId, GovernanceOpId, ManifestId, RelationshipEventId,
         },
@@ -839,12 +839,12 @@ mod tests {
             RelationshipLaneFreezeOpeningV1, RelationshipLaneHeadV1, RelationshipLaneMapV1,
             derive_relationship_lane_map_key,
         },
-        wire::{Ed25519SignatureV1, RelationshipEventKindV1, WireVersionV1},
+        wire::{Ed25519SignatureV1, RelationshipEventKindV1, WireVersion},
     };
 
     fn descriptor() -> RelationshipDocumentIdBodyV1 {
         RelationshipDocumentIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             owner_account: AccountId::from_bytes([1; 32]),
             peer_account: AccountId::from_bytes([2; 32]),
             generation: 1,
@@ -858,12 +858,12 @@ mod tests {
     fn event_with_parents(sequence: u16, parent_count: usize) -> SignedRelationshipEventV1 {
         let descriptor = descriptor();
         let body = RelationshipContactRequestedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([sequence as u8; 16]),
             peer_account: descriptor.peer_account,
         };
         let id_body = RelationshipEventIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id: descriptor.owner_account,
             peer_account: descriptor.peer_account,
             author_device_id: DeviceId::from_bytes([3; 32]),
@@ -888,9 +888,9 @@ mod tests {
         };
         let event_id = derive_relationship_event_id(&id_body).unwrap();
         SignedRelationshipEventV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             unsigned: RelationshipEventUnsignedV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 event_id,
                 id_body,
             },
@@ -906,7 +906,7 @@ mod tests {
         let event = event(sequence);
         let body = &event.unsigned.id_body;
         let head = RelationshipLaneHeadV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id: body.account_id,
             device_id: body.author_device_id,
             device_generation: body.author_device_generation,
@@ -917,7 +917,7 @@ mod tests {
         let key = derive_relationship_lane_map_key(&head.key_body()).unwrap();
         let map = RelationshipLaneMapV1::from_heads(std::slice::from_ref(&head)).unwrap();
         let opening = RelationshipLaneFreezeOpeningV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             revoke_governance_op_id: GovernanceOpId::from_bytes([6; 32]),
             map_key: key,
             lane_head: head,

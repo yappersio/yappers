@@ -18,7 +18,7 @@ use hub_core::{
         RelationshipContactRequestedV1, RelationshipEventIdBodyV1, RelationshipEventUnsignedV1,
         derive_relationship_event_id,
     },
-    wire::{GovernanceActionKindV1, ReceiptStatusV1, RelationshipEventKindV1, WireVersionV1},
+    wire::{GovernanceActionKindV1, ReceiptStatusV1, RelationshipEventKindV1, WireVersion},
 };
 use hub_crypto::{
     AccountMnemonic, CryptoError, DeviceKeyBundle, EntropyError, EntropySource,
@@ -43,12 +43,12 @@ fn relationship_event_signature_is_device_and_domain_bound() {
     let account_id = AccountId::from_bytes([1; 32]);
     let peer_account = AccountId::from_bytes([2; 32]);
     let selected = RelationshipContactRequestedV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([3; 16]),
         peer_account,
     };
     let id_body = RelationshipEventIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id,
         peer_account,
         author_device_id: device.device_id(),
@@ -64,7 +64,7 @@ fn relationship_event_signature_is_device_and_domain_bound() {
     let event_id = derive_relationship_event_id(&id_body).unwrap();
     let event = device
         .sign_relationship_event(RelationshipEventUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             event_id,
             id_body,
         })
@@ -204,7 +204,7 @@ fn receipt_signature_is_bound_to_the_referenced_manifest_device() {
     let receiver = AccountId::from_bytes([2; 32]);
     let manifest = manifest(receiver, &device);
     let unsigned = ReceiptUnsignedV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         delivery_id: DeliveryId::from_bytes([3; 16]),
         delivery_revision: 0,
         packet_id: PacketId::from_bytes([4; 32]),
@@ -248,7 +248,7 @@ fn manifest(account_id: AccountId, device: &DeviceKeyBundle) -> DeviceManifestV1
         ))
         .unwrap();
     let id_body = ManifestIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id,
         generation: 1,
         governance_heads: GovernanceRefsV1::new(Vec::new()).unwrap(),
@@ -263,7 +263,7 @@ fn manifest(account_id: AccountId, device: &DeviceKeyBundle) -> DeviceManifestV1
         mailbox_inbox_id: MailboxInboxId::from_bytes([5; 32]),
     };
     DeviceManifestV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         manifest_id: derive_manifest_id(&id_body).unwrap(),
         id_body,
     }
@@ -271,14 +271,14 @@ fn manifest(account_id: AccountId, device: &DeviceKeyBundle) -> DeviceManifestV1
 
 fn governance_unsigned(account_id: hub_core::ids::AccountId) -> RootGovernanceUnsignedV1 {
     let payload = DeviceRevokedPayloadV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         device_id: DeviceId::from_bytes([9; 32]),
         device_generation: 1,
         frozen_seq: 0,
         frozen_head: None,
     };
     let id_body = GovernanceOpIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id,
         parents: GovernanceRefsV1::new(Vec::new()).unwrap(),
         logical_height: 0,
@@ -288,7 +288,7 @@ fn governance_unsigned(account_id: hub_core::ids::AccountId) -> RootGovernanceUn
             .unwrap(),
     };
     RootGovernanceUnsignedV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         governance_op_id: derive_governance_op_id(&id_body).unwrap(),
         id_body,
     }
@@ -301,7 +301,7 @@ fn binding_unsigned(
     endpoint_id: IrohEndpointId,
 ) -> TransportBindingUnsignedV1 {
     TransportBindingUnsignedV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id,
         device_id,
         device_generation,

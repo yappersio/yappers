@@ -9,7 +9,7 @@ use hub_core::{
         PeerGovernanceEvidenceSetHashBodyV1, PeerGovernanceFrontierV1,
         derive_peer_governance_envelope_digest, derive_peer_governance_evidence_set_hash,
     },
-    wire::WireVersionV1,
+    wire::WireVersion,
 };
 use hub_crypto::verify_governance_operation_crypto;
 use hub_viewbase::validate_complete_governance;
@@ -428,7 +428,7 @@ fn build_frontier(
     let body = PeerGovernanceEvidenceSetHashBodyV1::new(local_account, peer_account, entries)
         .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?;
     let frontier = PeerGovernanceFrontierV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         local_account,
         peer_account,
         revision,
@@ -648,7 +648,7 @@ pub(crate) fn account_snapshot_in_read(
             frontier,
             operations: union.into_values().collect(),
         });
-        if snapshots.len() > hub_core::limits::ACCOUNT_PEER_GOVERNANCE_FRONTIERS_V2 {
+        if snapshots.len() > hub_core::limits::ACCOUNT_PEER_GOVERNANCE_FRONTIERS_ {
             return Err(PeerGovernanceStoreError::QuotaExceeded);
         }
     }

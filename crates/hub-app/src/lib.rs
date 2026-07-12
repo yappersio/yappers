@@ -24,7 +24,7 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
-pub use account_view_publication::{AccountViewPublicationError, RebuildAccountViewV2Error};
+pub use account_view_publication::{AccountViewPublicationError, RebuildAccountViewError};
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};
 pub use delivery_retry::{
     DeliveryCancelReport, DeliveryMailboxDeleteTarget, DeliveryMailboxTarget, DeliveryRetry,
@@ -36,7 +36,7 @@ pub use delivery_retry_runtime::{
     DeliveryRetryTrigger,
 };
 pub use device_catalog::{
-    DeviceCatalogError, DeviceCatalogIngressV2, DeviceCatalogUseCases, FetchedDeviceCatalog,
+    DeviceCatalogError, DeviceCatalogIngress, DeviceCatalogUseCases, FetchedDeviceCatalog,
     PeerGovernanceRefreshRequirement,
 };
 pub use friend_ingress::{FriendIngressError, FriendRequestIngress};
@@ -58,8 +58,7 @@ pub use mailbox_poll_runtime::{
     MailboxPollRuntimeOutcome, MailboxPollRuntimeSnapshot, MailboxPollTrigger,
 };
 pub use peer_governance::{
-    PeerGovernanceError, PeerGovernanceIngressV2, PeerGovernanceRefreshResult,
-    PeerGovernanceUseCases,
+    PeerGovernanceError, PeerGovernanceIngress, PeerGovernanceRefreshResult, PeerGovernanceUseCases,
 };
 pub use rebuild::{
     AccountRebuildError, DeferredPersistedSource, DeferredPersistedSourceReason,

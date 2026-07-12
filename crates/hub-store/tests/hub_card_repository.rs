@@ -7,7 +7,7 @@ use hub_core::{
         DirectAddressesV1, GovernanceProofOperationsV1, ManifestGovernanceProofV1,
         ManifestProofBytesV1, RelayUrlsV1, TransportBindingUnsignedV1, TransportBindingV1,
     },
-    wire::{FriendSubmissionSecretV1, WireVersionV1},
+    wire::{FriendSubmissionSecretV1, WireVersion},
 };
 use hub_crypto::{
     AccountMnemonic, CryptographicallyVerifiedHubCardV1, DeviceKeyBundle, EntropyError,
@@ -98,7 +98,7 @@ impl Fixture {
         let mut sorted = operations.to_vec();
         sorted.sort_by_key(|operation| operation.unsigned.governance_op_id);
         ManifestGovernanceProofV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             manifest: reduction.manifest.unwrap(),
             governance_operations: GovernanceProofOperationsV1::new(sorted).unwrap(),
             checkpoint: None,
@@ -134,7 +134,7 @@ impl Fixture {
     ) -> (ValidatedManifest, CryptographicallyVerifiedHubCardV1) {
         let card = signer
             .sign_hub_card(HubCardUnsignedV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 account_id: self.root.account_id(),
                 rotation_epoch,
                 signer_device_id: signer.device_id(),
@@ -933,7 +933,7 @@ fn binding(
 ) -> TransportBindingV1 {
     device
         .sign_transport_binding(TransportBindingUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id,
             device_id: device.device_id(),
             device_generation: device.generation(),

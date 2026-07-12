@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use hub_core::{
     bounded::BoundedBytes,
-    codec::{decode_canonical_body, encode_canonical_body, encode_canonical_body_v2},
-    document_v2::RelationshipDocumentIdBodyV1,
+    codec::{decode_canonical_body, encode_canonical_body},
+    document::RelationshipDocumentIdBodyV1,
     friend::{
         FRIEND_DECISION_CONTENT_TYPE, FRIEND_REQUEST_CONTENT_TYPE, FriendDecisionBody,
         FriendDecisionPayload, FriendDisplayName, FriendRequestBody, FriendRequestPayload,
@@ -17,11 +17,11 @@ use hub_core::{
         RelationshipEventIdBodyV1, RelationshipEventUnsignedV1, RelationshipLaneEventsV1,
         RelationshipLaneProofV1, SignedRelationshipEventV1, derive_relationship_event_id,
     },
-    relationship_proof::RelationshipLaneProofCarrierV2,
+    relationship_proof::RelationshipLaneProofCarrier,
     relationship_publication::RelationshipDocumentRecordV1,
     wire::{
-        ContactStateV2, ContentTypeV1, FriendDecisionKind, PacketKindV1, PayloadClassV1,
-        RelationshipEventKindV1, WireVersionV1,
+        ContactState, ContentTypeV1, FriendDecisionKind, PacketKindV1, PayloadClassV1,
+        RelationshipEventKindV1, WireVersion,
     },
 };
 use hub_crypto::{
@@ -34,7 +34,7 @@ use hub_viewbase::{
 };
 
 use crate::{
-    HubApp, RebuildAccountViewV2Error,
+    HubApp, RebuildAccountViewError,
     friend_ingress::{ValidatedManifestProof, validate_manifest_proof},
 };
 
@@ -91,12 +91,12 @@ impl<'app> FriendRequestAuthoring<'app> {
         entropy.fill(&mut request_id_bytes)?;
         let request_id = FriendRequestId::from_bytes(request_id_bytes);
         let selected = RelationshipContactRequestedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             request_id,
             peer_account,
         };
         let id_body = RelationshipEventIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id: local_account,
             peer_account,
             author_device_id: device.device_id(),
@@ -110,7 +110,7 @@ impl<'app> FriendRequestAuthoring<'app> {
             event_body: BoundedBytes::new(encode_canonical_body(&selected)?)?,
         };
         let event = device.sign_relationship_event(RelationshipEventUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             event_id: derive_relationship_event_id(&id_body)?,
             id_body,
         })?;
@@ -124,20 +124,20 @@ impl<'app> FriendRequestAuthoring<'app> {
             quarantine: RelationshipLaneQuarantine::default(),
         })?;
         require_accepted_event(&reduction, &event)?;
-        let proof = RelationshipLaneProofCarrierV2::active(RelationshipLaneProofV1 {
-            version: WireVersionV1::new(),
+        let proof = RelationshipLaneProofCarrier::active(RelationshipLaneProofV1 {
+            version: WireVersion::new(),
             target_event_id: event.unsigned.event_id,
             events: RelationshipLaneEventsV1::new(reduction.verified_events().to_vec())?,
         });
         let payload = FriendRequestPayload {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             request_id,
             proof,
             return_hub_card: local_hub_card.clone(),
             display_name,
             small_avatar,
         };
-        let plaintext = encode_canonical_body_v2(&payload)?;
+        let plaintext = encode_canonical_body(&payload)?;
         let record = RelationshipDocumentRecordV1::relationship_event(&event)?;
         let sender = SenderSelector {
             account_id: local_account,
@@ -181,17 +181,17 @@ impl<'app> FriendRequestAuthoring<'app> {
                 &reduction,
                 std::slice::from_ref(&record),
             )?;
-        let checkpoint = self.app.rebuild_account_view_v2(local_account)?;
+        let checkpoint = self.app.rebuild_account_view(local_account)?;
         require_contact_state(
             &checkpoint,
             peer_account,
             request_id,
-            ContactStateV2::PENDING,
+            ContactState::PENDING,
             delivery.envelope.delivery_id,
         )?;
         Ok(AuthoredFriendRequest {
             request: FriendRequestBody {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 sender_manifest_governance_proof: local_manifest_proof,
                 packet: delivery.envelope.clone(),
             },
@@ -238,13 +238,13 @@ impl<'app> FriendRequestAuthoring<'app> {
             .max_by_key(|event| event.unsigned.id_body.lane_seq);
         let lane_seq = next_lane_seq(previous)?;
         let selected = RelationshipContactAcceptedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             request_id,
             peer_account,
             requested_event_id: requested_event.unsigned.event_id,
         };
         let id_body = RelationshipEventIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id: local_account,
             peer_account,
             author_device_id: device.device_id(),
@@ -260,7 +260,7 @@ impl<'app> FriendRequestAuthoring<'app> {
             event_body: BoundedBytes::new(encode_canonical_body(&selected)?)?,
         };
         let event = device.sign_relationship_event(RelationshipEventUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             event_id: derive_relationship_event_id(&id_body)?,
             id_body,
         })?;
@@ -274,19 +274,19 @@ impl<'app> FriendRequestAuthoring<'app> {
             quarantine: RelationshipLaneQuarantine::default(),
         })?;
         require_accepted_event(&reduction, &event)?;
-        let proof = RelationshipLaneProofCarrierV2::active(RelationshipLaneProofV1 {
-            version: WireVersionV1::new(),
+        let proof = RelationshipLaneProofCarrier::active(RelationshipLaneProofV1 {
+            version: WireVersion::new(),
             target_event_id: event.unsigned.event_id,
             events: RelationshipLaneEventsV1::new(reduction.verified_events().to_vec())?,
         });
         let payload = FriendDecisionPayload {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             request_id,
             decision_kind: FriendDecisionKind::ACCEPTED,
             proof,
             return_hub_card: local_hub_card.clone(),
         };
-        let plaintext = encode_canonical_body_v2(&payload)?;
+        let plaintext = encode_canonical_body(&payload)?;
         let peer_route = self
             .app
             .store()
@@ -337,17 +337,17 @@ impl<'app> FriendRequestAuthoring<'app> {
                 &reduction,
                 &records,
             )?;
-        let checkpoint = self.app.rebuild_account_view_v2(local_account)?;
+        let checkpoint = self.app.rebuild_account_view(local_account)?;
         require_contact_state(
             &checkpoint,
             peer_account,
             request_id,
-            ContactStateV2::ACCEPTED,
+            ContactState::ACCEPTED,
             delivery.envelope.delivery_id,
         )?;
         Ok(AcceptedFriendRequest {
             decision: FriendDecisionBody {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 sender_manifest_governance_proof: local_manifest_proof,
                 packet: delivery.envelope.clone(),
             },
@@ -366,7 +366,7 @@ impl<'app> FriendRequestAuthoring<'app> {
         let checkpoint = self
             .app
             .store()
-            .account_views_v2()
+            .account_views()
             .load_current_checkpoint(local_account)?
             .ok_or(AcceptFriendRequestError::AccountViewUnavailable)?;
         let contact = checkpoint
@@ -378,7 +378,7 @@ impl<'app> FriendRequestAuthoring<'app> {
             .ok()
             .map(|index| &checkpoint.snapshot.id_body.contacts.as_slice()[index])
             .filter(|contact| {
-                contact.state == ContactStateV2::PENDING && contact.request_id == Some(request_id)
+                contact.state == ContactState::PENDING && contact.request_id == Some(request_id)
             })
             .ok_or(AcceptFriendRequestError::PendingRequestUnavailable)?;
         let requested_event_id = contact
@@ -387,7 +387,7 @@ impl<'app> FriendRequestAuthoring<'app> {
             .ok_or(AcceptFriendRequestError::PendingRequestUnavailable)?
             .event_id;
         let descriptor_body = RelationshipDocumentIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             owner_account: local_account,
             peer_account,
             generation: 1,
@@ -453,10 +453,10 @@ fn require_accepted_event(
 }
 
 fn require_contact_state(
-    checkpoint: &hub_core::view_v2::AccountViewCheckpointV2,
+    checkpoint: &hub_core::account_view::AccountViewCheckpoint,
     peer_account: AccountId,
     request_id: FriendRequestId,
-    state: ContactStateV2,
+    state: ContactState,
     delivery_id: hub_core::ids::DeliveryId,
 ) -> Result<(), AcceptFriendRequestError> {
     let contact = checkpoint
@@ -503,7 +503,7 @@ pub struct AcceptedFriendRequest {
     pub decision: FriendDecisionBody,
     pub event: SignedRelationshipEventV1,
     pub delivery: OutboxDelivery,
-    pub checkpoint: hub_core::view_v2::AccountViewCheckpointV2,
+    pub checkpoint: hub_core::account_view::AccountViewCheckpoint,
 }
 
 #[derive(Clone, Debug)]
@@ -512,7 +512,7 @@ pub struct AuthoredFriendRequest {
     pub request_id: FriendRequestId,
     pub event: SignedRelationshipEventV1,
     pub delivery: OutboxDelivery,
-    pub checkpoint: hub_core::view_v2::AccountViewCheckpointV2,
+    pub checkpoint: hub_core::account_view::AccountViewCheckpoint,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -523,8 +523,6 @@ pub enum AcceptFriendRequestError {
     Crypto(#[from] hub_crypto::CryptoError),
     #[error(transparent)]
     Canonical(#[from] hub_core::codec::CanonicalWireError),
-    #[error(transparent)]
-    CanonicalV2(#[from] hub_core::codec::CanonicalWireErrorV2),
     #[error(transparent)]
     Limit(#[from] hub_core::bounded::LimitError),
     #[error(transparent)]
@@ -542,7 +540,7 @@ pub enum AcceptFriendRequestError {
     #[error(transparent)]
     AccountView(#[from] hub_store::AccountViewCheckpointStoreError),
     #[error(transparent)]
-    Rebuild(#[from] RebuildAccountViewV2Error),
+    Rebuild(#[from] RebuildAccountViewError),
     #[error(transparent)]
     ImportHubCard(#[from] crate::ImportHubCardError),
     #[error(transparent)]

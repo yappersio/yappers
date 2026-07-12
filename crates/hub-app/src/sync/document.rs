@@ -12,7 +12,7 @@ use hub_core::{
         DocumentIdBodyV1, ScopeIdBodyV1, SignedOpV1, derive_document_id, derive_scope_id,
     },
     ids::{AccountId, DeviceId, DocumentId, OperationId},
-    wire::{DocumentKindV1, WireVersionV1},
+    wire::{DocumentKindV1, WireVersion},
 };
 
 const OPERATION_KEY_PREFIX: &str = "v1/op/";
@@ -66,7 +66,7 @@ impl AccountDocumentDescriptor {
         Self::new(
             account_id,
             DocumentIdBodyV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 scope_id,
                 document_kind,
                 partition,
@@ -89,7 +89,7 @@ impl AccountDocumentDescriptor {
 
     pub fn validate(&self) -> Result<(), DocumentError> {
         encode_canonical_body(&self.body).map_err(|_| DocumentError::InvalidDescriptor)?;
-        if self.body.version != WireVersionV1::new() || self.body.generation == 0 {
+        if self.body.version != WireVersion::new() || self.body.generation == 0 {
             return Err(DocumentError::InvalidDescriptor);
         }
         if self.body.document_kind == DocumentKindV1::ACCOUNT_CORE
@@ -880,7 +880,7 @@ mod tests {
             derive_scope_id,
         },
         ids::{AccountId, ManifestId},
-        wire::{DeviceOperationKindV1, DocumentKindV1, Ed25519SignatureV1, WireVersionV1},
+        wire::{DeviceOperationKindV1, DocumentKindV1, Ed25519SignatureV1, WireVersion},
     };
 
     fn descriptor() -> AccountDocumentDescriptor {
@@ -888,7 +888,7 @@ mod tests {
         AccountDocumentDescriptor::new(
             account_id,
             DocumentIdBodyV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 scope_id: derive_scope_id(&ScopeIdBodyV1::account(account_id)).unwrap(),
                 document_kind: DocumentKindV1::ACCOUNT_CORE,
                 partition: 0,
@@ -904,7 +904,7 @@ mod tests {
 
     fn operation(descriptor: &AccountDocumentDescriptor, byte: u8) -> SignedOpV1 {
         let id_body = OperationIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id: AccountId::from_bytes([1; 32]),
             scope_id: descriptor.body.scope_id,
             document_id: descriptor.document_id,
@@ -920,9 +920,9 @@ mod tests {
         };
         let operation_id = derive_operation_id(&id_body).unwrap();
         SignedOpV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             unsigned: SignedOpUnsignedV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 operation_id,
                 id_body,
             },
@@ -1117,7 +1117,7 @@ mod tests {
         let other_descriptor = AccountDocumentDescriptor::new(
             AccountId::from_bytes([2; 32]),
             DocumentIdBodyV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 scope_id: derive_scope_id(&ScopeIdBodyV1::account(AccountId::from_bytes([2; 32])))
                     .unwrap(),
                 document_kind: DocumentKindV1::ACCOUNT_CORE,

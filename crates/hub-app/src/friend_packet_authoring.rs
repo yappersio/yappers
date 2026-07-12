@@ -4,7 +4,7 @@ use hub_core::{
     friend::FriendPacketBody,
     ids::AccountId,
     manifest::ManifestProofBytesV1,
-    wire::{ContactStateV2, ContentTypeV1, PacketKindV1, PayloadClassV1, WireVersionV1},
+    wire::{ContactState, ContentTypeV1, PacketKindV1, PayloadClassV1, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, PacketMetadataV1, encrypt_packet_with_nonce};
 use hub_store::{OutboxDelivery, SenderSelector};
@@ -74,7 +74,7 @@ impl<'app> FriendPacketAuthoring<'app> {
         )?;
         Ok(AuthoredFriendPacket {
             packet: FriendPacketBody {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 sender_manifest_governance_proof: local_manifest_proof,
                 packet: delivery.envelope.clone(),
             },
@@ -111,7 +111,7 @@ fn require_accepted_contact(
 ) -> Result<(), FriendPacketAuthoringError> {
     let checkpoint = app
         .store()
-        .account_views_v2()
+        .account_views()
         .load_current_checkpoint(local_account)?
         .ok_or(FriendPacketAuthoringError::AccountViewUnavailable)?;
     let accepted = checkpoint
@@ -122,7 +122,7 @@ fn require_accepted_contact(
         .binary_search_by_key(&peer_account, |contact| contact.peer_account)
         .ok()
         .is_some_and(|index| {
-            checkpoint.snapshot.id_body.contacts.as_slice()[index].state == ContactStateV2::ACCEPTED
+            checkpoint.snapshot.id_body.contacts.as_slice()[index].state == ContactState::ACCEPTED
         });
     if accepted {
         Ok(())

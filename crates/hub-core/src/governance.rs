@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::{BoundedBytes, BoundedVec},
-    codec::{CanonicalBodyV1, CanonicalShapeError, CanonicalWireError, WireBodyV1, private},
+    codec::{CanonicalBody, CanonicalShapeError, CanonicalWireError, WireBody, private},
     domains::IdentifierDomain,
     ids::{
         AccountId, DeviceId, DocumentId, GovernanceOpId, MailboxInboxId, ManifestId, OperationId,
@@ -17,7 +17,7 @@ use crate::{
     message::MessageType,
     wire::{
         DeviceOperationKindV1, Ed25519PublicKeyV1, Ed25519SignatureV1, GovernanceActionKindV1,
-        ScopeKindV1, SparseMerkleRootV1, WireVersionV1, X25519PublicKeyV1,
+        ScopeKindV1, SparseMerkleRootV1, WireVersion, X25519PublicKeyV1,
     },
 };
 
@@ -27,7 +27,7 @@ pub type GovernanceActionPayloadV1 = BoundedBytes<SIGNED_OP_DOMAIN_PAYLOAD_BYTES
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceAuthorizedPayloadV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub device_id: DeviceId,
     pub device_generation: u32,
     pub signing_public_key: Ed25519PublicKeyV1,
@@ -38,7 +38,7 @@ pub struct DeviceAuthorizedPayloadV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceRevokedPayloadV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub device_id: DeviceId,
     pub device_generation: u32,
     pub frozen_seq: u64,
@@ -47,7 +47,7 @@ pub struct DeviceRevokedPayloadV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceRevokedWithLanesPayloadV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub device_id: DeviceId,
     pub device_generation: u32,
     pub frozen_seq: u64,
@@ -57,7 +57,7 @@ pub struct DeviceRevokedWithLanesPayloadV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GovernanceOpIdBodyV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub account_id: AccountId,
     pub parents: GovernanceRefsV1,
     pub logical_height: u64,
@@ -68,21 +68,21 @@ pub struct GovernanceOpIdBodyV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RootGovernanceUnsignedV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub governance_op_id: GovernanceOpId,
     pub id_body: GovernanceOpIdBodyV1,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RootGovernanceEnvelopeV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub unsigned: RootGovernanceUnsignedV1,
     pub root_signature: Ed25519SignatureV1,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScopeIdBodyV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub scope_kind: ScopeKindV1,
     pub authority_id: [u8; 32],
     pub scope_nonce: [u8; 16],
@@ -90,7 +90,7 @@ pub struct ScopeIdBodyV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocumentIdBodyV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub scope_id: ScopeId,
     pub document_kind: crate::wire::DocumentKindV1,
     pub partition: u32,
@@ -99,7 +99,7 @@ pub struct DocumentIdBodyV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OperationIdBodyV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub account_id: AccountId,
     pub scope_id: ScopeId,
     pub document_id: DocumentId,
@@ -116,14 +116,14 @@ pub struct OperationIdBodyV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedOpUnsignedV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub operation_id: OperationId,
     pub id_body: OperationIdBodyV1,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedOpV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub unsigned: SignedOpUnsignedV1,
     pub device_signature: Ed25519SignatureV1,
 }
@@ -216,7 +216,7 @@ impl ScopeIdBodyV1 {
     #[must_use]
     pub fn account(account_id: AccountId) -> Self {
         Self {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             scope_kind: ScopeKindV1::ACCOUNT,
             authority_id: account_id.into_bytes(),
             scope_nonce: [0; 16],
@@ -351,7 +351,7 @@ macro_rules! canonical_body {
     ($type:ty, $name:literal, $max:expr) => {
         impl private::Sealed for $type {}
 
-        impl CanonicalBodyV1 for $type {
+        impl CanonicalBody for $type {
             const BODY_NAME: &'static str = $name;
             const MAX_BODY_BYTES: usize = $max;
         }
@@ -359,7 +359,7 @@ macro_rules! canonical_body {
     ($type:ty, $name:literal, $max:expr, $validator:expr) => {
         impl private::Sealed for $type {}
 
-        impl CanonicalBodyV1 for $type {
+        impl CanonicalBody for $type {
             const BODY_NAME: &'static str = $name;
             const MAX_BODY_BYTES: usize = $max;
 
@@ -432,10 +432,10 @@ canonical_body!(
     SignedOpV1::validate_integrity
 );
 
-impl WireBodyV1 for RootGovernanceEnvelopeV1 {
+impl WireBody for RootGovernanceEnvelopeV1 {
     const MESSAGE_TYPE: MessageType = MessageType::RootGovernance;
 }
 
-impl WireBodyV1 for SignedOpV1 {
+impl WireBody for SignedOpV1 {
     const MESSAGE_TYPE: MessageType = MessageType::DeviceOperation;
 }

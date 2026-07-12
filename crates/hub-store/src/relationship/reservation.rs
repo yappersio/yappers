@@ -1,8 +1,8 @@
 use hub_core::{
-    document_v2::RelationshipDocumentIdBodyV1,
+    document::RelationshipDocumentIdBodyV1,
     ids::{AccountId, DocumentId},
     relationship_store::{RelationshipPeerHoldV1, RelationshipPeerSafetyGateV1},
-    wire::WireVersionV1,
+    wire::WireVersion,
 };
 use redb::ReadableTable;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
@@ -47,7 +47,7 @@ impl<'de> Deserialize<'de> for RelationshipPeerReservationStateV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct RelationshipPeerReservationV1 {
-    pub(super) version: WireVersionV1,
+    pub(super) version: WireVersion,
     pub(super) local_account: AccountId,
     pub(crate) document_id: DocumentId,
     pub(super) descriptor: RelationshipDocumentIdBodyV1,
@@ -100,7 +100,7 @@ pub(crate) fn account_snapshot_in_read(
             publication_gate_count: reservation.publication_gate_count,
             hold: reservation.hold,
         });
-        if snapshots.len() > hub_core::limits::ACCOUNT_PEER_GOVERNANCE_FRONTIERS_V2 {
+        if snapshots.len() > hub_core::limits::ACCOUNT_PEER_GOVERNANCE_FRONTIERS_ {
             return Err(RelationshipStoreError::PeerQuotaExceeded);
         }
     }
@@ -142,7 +142,7 @@ pub(crate) fn install_materialized_for_test(
     write: &redb::WriteTransaction,
     descriptor: &RelationshipDocumentIdBodyV1,
 ) {
-    let document_id = hub_core::document_v2::derive_relationship_document_id(descriptor).unwrap();
+    let document_id = hub_core::document::derive_relationship_document_id(descriptor).unwrap();
     let mut reservation = RelationshipPeerReservationV1::reserved(
         descriptor.owner_account,
         document_id,
@@ -193,7 +193,7 @@ where
             publication_gate_count: reservation.publication_gate_count,
             hold: reservation.hold,
         });
-        if snapshots.len() > hub_core::limits::ACCOUNT_PEER_GOVERNANCE_FRONTIERS_V2 {
+        if snapshots.len() > hub_core::limits::ACCOUNT_PEER_GOVERNANCE_FRONTIERS_ {
             return Err(RelationshipStoreError::PeerQuotaExceeded);
         }
     }
@@ -207,7 +207,7 @@ impl RelationshipPeerReservationV1 {
         descriptor: RelationshipDocumentIdBodyV1,
     ) -> Self {
         Self {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             local_account,
             document_id,
             descriptor,
@@ -220,7 +220,7 @@ impl RelationshipPeerReservationV1 {
     pub(super) fn validate(&self) -> Result<(), RelationshipStoreError> {
         if self.descriptor.owner_account != self.local_account
             || self.descriptor.validate_shape().is_err()
-            || hub_core::document_v2::derive_relationship_document_id(&self.descriptor).ok()
+            || hub_core::document::derive_relationship_document_id(&self.descriptor).ok()
                 != Some(self.document_id)
         {
             return Err(RelationshipStoreError::Corrupt(

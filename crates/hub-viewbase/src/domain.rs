@@ -352,7 +352,7 @@ fn decode_one(
     })
 }
 
-fn decode_selected<T: hub_core::codec::CanonicalBodyV1>(bytes: &[u8]) -> Result<T, DecodeFailure> {
+fn decode_selected<T: hub_core::codec::CanonicalBody>(bytes: &[u8]) -> Result<T, DecodeFailure> {
     decode_canonical_body(bytes)
         .map_err(|_| DecodeFailure::Rejected(DomainOperationRejectionReason::InvalidPayload))
 }
@@ -382,7 +382,7 @@ fn validate_document_placement(
         }
     } else {
         let account_core = DocumentIdBodyV1 {
-            version: hub_core::wire::WireVersionV1::new(),
+            version: hub_core::wire::WireVersion::new(),
             scope_id,
             document_kind: DocumentKindV1::ACCOUNT_CORE,
             partition: 0,
@@ -411,7 +411,7 @@ mod tests {
             derive_operation_id,
         },
         ids::{DeviceId, ManifestId, ScopeId},
-        wire::{Ed25519SignatureV1, WireVersionV1},
+        wire::{Ed25519SignatureV1, WireVersion},
     };
 
     use super::*;
@@ -438,7 +438,7 @@ mod tests {
 
     fn descriptor(kind: DocumentKindV1, partition: u32) -> DocumentIdBodyV1 {
         DocumentIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             scope_id: scope_id(),
             document_kind: kind,
             partition,
@@ -448,7 +448,7 @@ mod tests {
 
     fn profile() -> ProfileSetV1 {
         ProfileSetV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             revision: 1,
             profile_parents: OperationCausalParentsV1::new(Vec::new()).unwrap(),
             display_name: BoundedString::new("alice".to_owned()).unwrap(),
@@ -464,13 +464,13 @@ mod tests {
         body: Vec<u8>,
     ) -> AcceptedSourceOperation {
         let payload = AccountOperationPayloadV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             operation_kind: kind,
             causal_parents: OperationCausalParentsV1::new(Vec::new()).unwrap(),
             operation_body: AccountOperationBodyV1::new(body).unwrap(),
         };
         let id_body = OperationIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id: account(),
             scope_id: scope_id(),
             document_id,
@@ -487,9 +487,9 @@ mod tests {
         };
         let operation_id = derive_operation_id(&id_body).unwrap();
         AcceptedSourceOperation::new(SignedOpV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             unsigned: SignedOpUnsignedV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 operation_id,
                 id_body,
             },
@@ -522,7 +522,7 @@ mod tests {
         let activity = descriptor(DocumentKindV1::ACTIVITY, 202607);
         let document_id = derive_document_id(&activity).unwrap();
         let body = PacketActivityV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             direction: hub_core::wire::ActivityDirectionV1::SENT,
             peer_account: AccountId::from_bytes([9; 32]),
             delivery_id: hub_core::ids::DeliveryId::from_bytes([5; 16]),

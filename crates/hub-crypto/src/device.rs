@@ -213,8 +213,8 @@ impl DeviceKeyBundle {
 
     pub fn sign_catalog_request(
         &self,
-        unsigned: hub_core::device_catalog_v2::CatalogRequestUnsignedV2,
-    ) -> Result<hub_core::device_catalog_v2::CatalogRequestV2, CryptoError> {
+        unsigned: hub_core::device_catalog::CatalogRequestUnsigned,
+    ) -> Result<hub_core::device_catalog::CatalogRequest, CryptoError> {
         if unsigned.requester_device_id != self.device_id
             || unsigned.requester_device_generation != self.generation
         {
@@ -225,8 +225,8 @@ impl DeviceKeyBundle {
 
     pub fn sign_catalog_page(
         &self,
-        unsigned: hub_core::device_catalog_v2::CatalogPageUnsignedV2,
-    ) -> Result<hub_core::device_catalog_v2::CatalogPageV2, CryptoError> {
+        unsigned: hub_core::device_catalog::CatalogPageUnsigned,
+    ) -> Result<hub_core::device_catalog::CatalogPage, CryptoError> {
         if unsigned.responder_device_id != self.device_id
             || unsigned.responder_device_generation != self.generation
         {
@@ -237,8 +237,8 @@ impl DeviceKeyBundle {
 
     pub fn sign_peer_governance_request(
         &self,
-        unsigned: hub_core::peer_governance_v2::PeerGovernanceRequestUnsignedV2,
-    ) -> Result<hub_core::peer_governance_v2::PeerGovernanceRequestV2, CryptoError> {
+        unsigned: hub_core::peer_governance_exchange::PeerGovernanceRequestUnsigned,
+    ) -> Result<hub_core::peer_governance_exchange::PeerGovernanceRequest, CryptoError> {
         if unsigned.requester_device_id != self.device_id
             || unsigned.requester_device_generation != self.generation
         {
@@ -249,8 +249,8 @@ impl DeviceKeyBundle {
 
     pub fn sign_peer_governance_page(
         &self,
-        unsigned: hub_core::peer_governance_v2::PeerGovernancePageUnsignedV2,
-    ) -> Result<hub_core::peer_governance_v2::PeerGovernancePageV2, CryptoError> {
+        unsigned: hub_core::peer_governance_exchange::PeerGovernancePageUnsigned,
+    ) -> Result<hub_core::peer_governance_exchange::PeerGovernancePage, CryptoError> {
         if unsigned.responder_device_id != self.device_id
             || unsigned.responder_device_generation != self.generation
         {

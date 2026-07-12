@@ -9,7 +9,7 @@ use hub_viewbase::{
 };
 
 use crate::account_view_publication::{
-    AccountViewPublicationError, prepare_account_view_publication_v2,
+    AccountViewPublicationError, prepare_account_view_publication,
 };
 
 pub(crate) fn publish_staged_relationship(
@@ -58,11 +58,11 @@ fn finalize_account_view(
         .relationships()
         .load_published_publication(local_account, packet_id)?
         .ok_or(RelationshipPublicationError::PublicationChanged)?;
-    let result = prepare_account_view_publication_v2(store, local_account, packet_id)
+    let result = prepare_account_view_publication(store, local_account, packet_id)
         .map_err(RelationshipPublicationError::from)
         .and_then(|prepared| {
             store
-                .account_views_v2()
+                .account_views()
                 .publish_validated_checkpoint(&prepared.evidence, &prepared.checkpoint)
                 .map_err(RelationshipPublicationError::from)
         });

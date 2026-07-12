@@ -6,7 +6,7 @@ use hub_core::{
         ActiveDevicesV1, DeviceManifestCheckpointUnsignedV1, DeviceManifestV1, DirectAddressesV1,
         RelayUrlsV1, TransportBindingUnsignedV1, derive_manifest_id,
     },
-    wire::WireVersionV1,
+    wire::WireVersion,
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
 #[path = "../src/error.rs"]
@@ -205,7 +205,7 @@ fn previously_trusted_checkpoint_supplies_missing_prefix() {
     let checkpoint = fixture
         .root
         .sign_manifest_checkpoint(DeviceManifestCheckpointUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id: fixture.root.account_id(),
             manifest_id: historical.manifest_id,
             manifest_generation: historical.id_body.generation,
@@ -416,7 +416,7 @@ impl Fixture {
         .unwrap();
         let binding = device
             .sign_transport_binding(TransportBindingUnsignedV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 account_id: self.root.account_id(),
                 device_id: device.device_id(),
                 device_generation: device.generation(),

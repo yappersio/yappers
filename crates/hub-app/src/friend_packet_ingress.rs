@@ -7,7 +7,7 @@ use hub_core::{
     friend::{FriendPacketBody, ReceiptBody},
     manifest::{DeviceManifestV1, ManifestProofBytesV1},
     receipt::ReceiptUnsignedV1,
-    wire::{ReceiptStatusV1, WireVersionV1},
+    wire::{ReceiptStatusV1, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, decrypt_verified_packet, verify_receipt_for_manifest};
 use hub_net::{AuthenticatedTransportPeer, FriendPacketService, FriendPacketServiceError};
@@ -130,7 +130,7 @@ impl FriendPacketIngress {
             &verified_packet,
             |context| {
                 let receipt = self.recipient.sign_receipt(ReceiptUnsignedV1 {
-                    version: WireVersionV1::new(),
+                    version: WireVersion::new(),
                     delivery_id: context.envelope.delivery_id,
                     delivery_revision: context.envelope.delivery_revision,
                     packet_id: context.envelope.packet_id,
@@ -147,7 +147,7 @@ impl FriendPacketIngress {
             },
         )?;
         let receipt = ReceiptBody {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             receiver_manifest_governance_proof: self.recipient_proof_bytes.clone(),
             receipt: outcome.receipt,
         };

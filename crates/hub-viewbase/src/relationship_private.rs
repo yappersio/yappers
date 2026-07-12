@@ -1,15 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
-    codec::{decode_canonical_body, decode_canonical_body_v2},
-    domain::{AccountOperationPayloadV1, ContactBlockedV1},
+    codec::decode_canonical_body,
     ids::{AccountId, DeviceId, FriendRequestId, OperationId, RelationshipEventId},
     relationship_policy::{
-        ContactBlockedV2, ContactUnblockedV2, PrivateRelationshipPolicyPayloadV2,
-        RelationshipLaneOverflowedV2, RelationshipSelectorOverflowedV2, RequestExpiredV2,
-        RequestIgnoredV2,
+        ContactBlocked, ContactUnblocked, PrivateRelationshipPolicyPayload,
+        RelationshipLaneOverflowed, RelationshipSelectorOverflowed, RequestExpired, RequestIgnored,
     },
-    wire::{AccountOperationKindV1, DeviceOperationKindV1, PrivateRelationshipPolicyKindV2},
+    wire::{DeviceOperationKindV1, PrivateRelationshipPolicyCode},
 };
 
 use crate::{
@@ -38,13 +36,12 @@ pub enum PrivateRelationshipPolicyKind {
     Expire,
     LaneOverflow,
     SelectorOverflow,
-    LegacyBlock,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PrivateRelationshipOverflowPolicy {
-    Lane(RelationshipLaneOverflowedV2),
-    Selector(RelationshipSelectorOverflowedV2),
+    Lane(RelationshipLaneOverflowed),
+    Selector(RelationshipSelectorOverflowed),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,7 +128,7 @@ impl PrivateRelationshipPolicyReduction {
         &self.rejected
     }
 
-    /// Malformed schema-two policies whose peer cannot be decoded safely.
+    /// Malformed policies whose peer cannot be decoded safely.
     #[must_use]
     pub fn unscoped_rejected(&self) -> &[RejectedPrivateRelationshipPolicy] {
         &self.unscoped_rejected
@@ -161,13 +158,12 @@ pub enum PrivateRelationshipPolicyReduceError {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum PolicyBody {
-    Ignore(RequestIgnoredV2),
-    Block(ContactBlockedV2),
-    Unblock(ContactUnblockedV2),
-    Expire(RequestExpiredV2),
-    LaneOverflow(RelationshipLaneOverflowedV2),
-    SelectorOverflow(RelationshipSelectorOverflowedV2),
-    LegacyBlock(ContactBlockedV1),
+    Ignore(RequestIgnored),
+    Block(ContactBlocked),
+    Unblock(ContactUnblocked),
+    Expire(RequestExpired),
+    LaneOverflow(RelationshipLaneOverflowed),
+    SelectorOverflow(RelationshipSelectorOverflowed),
 }
 
 impl PolicyBody {
@@ -185,7 +181,6 @@ impl PolicyBody {
                 (body.event_account, body.peer_account) == (local_account, peer_account)
                     || (body.event_account, body.peer_account) == (peer_account, local_account)
             }
-            Self::LegacyBlock(body) => body.peer_account == peer_account,
         }
     }
 
@@ -238,13 +233,6 @@ impl PolicyBody {
                 None,
                 None,
                 Some(PrivateRelationshipOverflowPolicy::Selector(body.clone())),
-            ),
-            Self::LegacyBlock(body) => (
-                PrivateRelationshipPolicyKind::LegacyBlock,
-                body.request_id,
-                None,
-                None,
-                None,
             ),
         };
         AcceptedPrivateRelationshipPolicy {
@@ -531,13 +519,12 @@ fn decode_candidate(
     if id_body.carrier_kind != DeviceOperationKindV1::DOMAIN_OPERATION {
         return None;
     }
-    if id_body.schema_version == 2 {
-        if id_body.account_id != local_account {
-            return Some(Err(PrivateRelationshipPolicyRejectionReason::WrongAccount));
-        }
-        let payload = match decode_canonical_body_v2::<PrivateRelationshipPolicyPayloadV2>(
-            id_body.payload.as_slice(),
-        ) {
+    if id_body.schema_version != 1 || id_body.account_id != local_account {
+        return None;
+    }
+    let payload =
+        match decode_canonical_body::<PrivateRelationshipPolicyPayload>(id_body.payload.as_slice())
+        {
             Ok(payload) => payload,
             Err(_) => {
                 return Some(Err(
@@ -545,77 +532,54 @@ fn decode_candidate(
                 ));
             }
         };
-        let body = match decode_v2_body(&payload) {
-            Ok(body) => body,
-            Err(reason) => return Some(Err(reason)),
-        };
-        let initial_rejection = payload
-            .operation_parents
-            .as_slice()
-            .contains(&operation.unsigned.operation_id)
-            .then_some(PrivateRelationshipPolicyRejectionReason::SelfOperationParent);
-        return Some(Ok(Candidate {
-            operation_id: operation.unsigned.operation_id,
-            operation_parents: payload.operation_parents.into_inner(),
-            relationship_parents: payload.relationship_parents.into_inner(),
-            body,
-            source_device_id: id_body.author_device_id,
-            source_device_generation: id_body.author_device_generation,
-            source_seq: id_body.source_seq,
-            initial_rejection,
-        }));
-    }
-    if id_body.schema_version != 1 || id_body.account_id != local_account {
-        return None;
-    }
-    let payload =
-        decode_canonical_body::<AccountOperationPayloadV1>(id_body.payload.as_slice()).ok()?;
-    if payload.operation_kind != AccountOperationKindV1::CONTACT_BLOCKED {
-        return None;
-    }
-    Some(
-        decode_canonical_body::<ContactBlockedV1>(payload.operation_body.as_slice())
-            .map(|body| Candidate {
-                operation_id: operation.unsigned.operation_id,
-                operation_parents: Vec::new(),
-                relationship_parents: Vec::new(),
-                body: PolicyBody::LegacyBlock(body),
-                source_device_id: id_body.author_device_id,
-                source_device_generation: id_body.author_device_generation,
-                source_seq: id_body.source_seq,
-                initial_rejection: None,
-            })
-            .map_err(|_| PrivateRelationshipPolicyRejectionReason::InvalidPayload),
-    )
+    let body = match decode_policy_body(&payload) {
+        Ok(body) => body,
+        Err(reason) => return Some(Err(reason)),
+    };
+    let initial_rejection = payload
+        .operation_parents
+        .as_slice()
+        .contains(&operation.unsigned.operation_id)
+        .then_some(PrivateRelationshipPolicyRejectionReason::SelfOperationParent);
+    Some(Ok(Candidate {
+        operation_id: operation.unsigned.operation_id,
+        operation_parents: payload.operation_parents.into_inner(),
+        relationship_parents: payload.relationship_parents.into_inner(),
+        body,
+        source_device_id: id_body.author_device_id,
+        source_device_generation: id_body.author_device_generation,
+        source_seq: id_body.source_seq,
+        initial_rejection,
+    }))
 }
 
-fn decode_v2_body(
-    payload: &PrivateRelationshipPolicyPayloadV2,
+fn decode_policy_body(
+    payload: &PrivateRelationshipPolicyPayload,
 ) -> Result<PolicyBody, PrivateRelationshipPolicyRejectionReason> {
     let bytes = payload.body.as_slice();
     let invalid = |_| PrivateRelationshipPolicyRejectionReason::InvalidPayload;
-    if payload.policy_kind == PrivateRelationshipPolicyKindV2::IGNORE {
-        decode_canonical_body_v2(bytes)
+    if payload.policy_kind == PrivateRelationshipPolicyCode::IGNORE {
+        decode_canonical_body(bytes)
             .map(PolicyBody::Ignore)
             .map_err(invalid)
-    } else if payload.policy_kind == PrivateRelationshipPolicyKindV2::BLOCK {
-        decode_canonical_body_v2(bytes)
+    } else if payload.policy_kind == PrivateRelationshipPolicyCode::BLOCK {
+        decode_canonical_body(bytes)
             .map(PolicyBody::Block)
             .map_err(invalid)
-    } else if payload.policy_kind == PrivateRelationshipPolicyKindV2::UNBLOCK {
-        decode_canonical_body_v2(bytes)
+    } else if payload.policy_kind == PrivateRelationshipPolicyCode::UNBLOCK {
+        decode_canonical_body(bytes)
             .map(PolicyBody::Unblock)
             .map_err(invalid)
-    } else if payload.policy_kind == PrivateRelationshipPolicyKindV2::EXPIRE {
-        decode_canonical_body_v2(bytes)
+    } else if payload.policy_kind == PrivateRelationshipPolicyCode::EXPIRE {
+        decode_canonical_body(bytes)
             .map(PolicyBody::Expire)
             .map_err(invalid)
-    } else if payload.policy_kind == PrivateRelationshipPolicyKindV2::LANE_OVERFLOW {
-        decode_canonical_body_v2(bytes)
+    } else if payload.policy_kind == PrivateRelationshipPolicyCode::LANE_OVERFLOW {
+        decode_canonical_body(bytes)
             .map(PolicyBody::LaneOverflow)
             .map_err(invalid)
     } else {
-        decode_canonical_body_v2(bytes)
+        decode_canonical_body(bytes)
             .map(PolicyBody::SelectorOverflow)
             .map_err(invalid)
     }
@@ -766,14 +730,11 @@ fn validate_selected_body(
             input.peer_account,
             input.public_pair,
         ),
-        PolicyBody::Block(_) | PolicyBody::LegacyBlock(_) => Status::Accepted,
+        PolicyBody::Block(_) => Status::Accepted,
         PolicyBody::Unblock(body) => match candidates.get(&body.blocked_operation_id) {
             Some(parent)
                 if statuses.get(&body.blocked_operation_id) == Some(&Status::Accepted)
-                    && matches!(
-                        parent.body,
-                        PolicyBody::Block(_) | PolicyBody::LegacyBlock(_)
-                    ) =>
+                    && matches!(parent.body, PolicyBody::Block(_)) =>
             {
                 Status::Accepted
             }

@@ -1,6 +1,6 @@
 //! Frozen numeric limits for explicit wire protocol profiles.
 
-use crate::message::{MessageType, MessageTypeV2};
+use crate::message::MessageType;
 
 pub const HEADER_BYTES: usize = 16;
 pub const ABSOLUTE_FRAME_BODY_BYTES: usize = 1_048_576;
@@ -11,6 +11,7 @@ pub const DEVICE_SYNC_CONTROL_BODY_BYTES: usize = 262_144;
 pub const GOVERNANCE_SIGNED_OP_BODY_BYTES: usize = 131_072;
 pub const HUB_CARD_NETWORK_BODY_BYTES: usize = 131_072;
 pub const RECEIPT_BODY_BYTES: usize = 16_384;
+pub const RECEIPT_CARRIER_BODY_BYTES: usize = 131_072;
 pub const QR_HUB_CARD_PAYLOAD_BYTES: usize = 2_048;
 pub const INLINE_PLAINTEXT_PAYLOAD_BYTES: usize = 262_144;
 pub const PAYLOAD_CIPHERTEXT_BYTES: usize = 262_160;
@@ -27,27 +28,21 @@ pub const RELATIONSHIP_LANE_PROOF_BYTES: usize = 98_304;
 pub const SPARSE_MERKLE_OPENING_BYTES: usize = 20_480;
 pub const RELATIONSHIP_FREEZE_OPENING_BYTES: usize = 21_504;
 pub const FROZEN_RELATIONSHIP_LANE_PROOF_BYTES: usize = 196_608;
-pub const RELATIONSHIP_LANE_PROOF_CARRIER_V2_BYTES: usize = 196_608;
+pub const RELATIONSHIP_LANE_PROOF_CARRIER_BYTES: usize = 196_608;
 pub const RELATIONSHIP_DOCUMENT_RECORD_BYTES: usize = 9_728;
 pub const RELATIONSHIP_STAGING_BYTES: usize = 524_288;
 pub const PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES: usize = 512;
 pub const TRUSTED_RELATIONSHIP_LANE_HEAD_BYTES: usize = 256;
 pub const RELATIONSHIP_EVENT_PROVENANCE_BYTES: usize = 2_048;
-pub const CONTACT_VIEW_V2_BYTES: usize = 4_096;
-pub const DOCUMENT_DESCRIPTOR_V2_BYTES: usize = 1_024;
-pub const ACCOUNT_EVIDENCE_FRONTIER_V2_BYTES: usize = 8_388_608;
-pub const ACCOUNT_VIEW_CHECKPOINT_V2_BYTES: usize = 33_554_432;
+pub const CONTACT_VIEW_BYTES: usize = 4_096;
+pub const DOCUMENT_DESCRIPTOR_BYTES: usize = 1_024;
+pub const ACCOUNT_EVIDENCE_FRONTIER_BYTES: usize = 8_388_608;
+pub const ACCOUNT_VIEW_CHECKPOINT_BYTES: usize = 33_554_432;
 
-pub const V2_HEADER_BYTES: usize = 16;
-pub const V2_ABSOLUTE_FRAME_BODY_BYTES: usize = 1_048_576;
-pub const V2_FRIEND_REQUEST_BODY_BYTES: usize = 524_288;
-pub const V2_PACKET_BODY_BYTES: usize = 1_048_576;
-pub const V2_RECEIPT_BODY_BYTES: usize = 131_072;
-pub const DEVICE_SYNC_BODY_BYTES: usize = 262_144;
-pub const V2_DEVICE_CATALOG_BODY_BYTES: usize = 262_144;
-pub const V2_PEER_GOVERNANCE_BODY_BYTES: usize = 262_144;
-pub const V2_INLINE_HUB_CARD_BYTES: usize = 65_536;
-pub const V2_SMALL_AVATAR_BYTES: usize = 32_768;
+pub const DEVICE_CATALOG_BODY_BYTES: usize = 262_144;
+pub const PEER_GOVERNANCE_BODY_BYTES: usize = 262_144;
+pub const INLINE_HUB_CARD_BYTES: usize = 65_536;
+pub const FRIEND_SMALL_AVATAR_BYTES: usize = 32_768;
 
 pub const ACTIVE_DEVICES: usize = 32;
 pub const RECIPIENT_SLOTS: usize = ACTIVE_DEVICES;
@@ -72,9 +67,9 @@ pub const RELATIONSHIP_STAGING_GOVERNANCE: usize = 512;
 pub const RELATIONSHIP_LANE_OVERFLOW_EVENTS: usize = 65;
 pub const RELATIONSHIP_SELECTOR_OVERFLOW_SELECTORS: usize = 33;
 pub const TRUSTED_RELATIONSHIP_LANE_HEADS: usize = 32_768;
-pub const CONTACT_VIEWS_V2: usize = 512;
-pub const ACCOUNT_DOCUMENT_FRONTIERS_V2: usize = 1_024;
-pub const ACCOUNT_PEER_GOVERNANCE_FRONTIERS_V2: usize = 512;
+pub const RELATIONSHIP_CONTACT_VIEWS: usize = 512;
+pub const ACCOUNT_DOCUMENT_FRONTIERS_: usize = 1_024;
+pub const ACCOUNT_PEER_GOVERNANCE_FRONTIERS_: usize = 512;
 pub const DISPLAY_NAME_BYTES: usize = 128;
 pub const ABOUT_STATUS_BYTES: usize = 4_096;
 pub const SMALL_AVATAR_BYTES: usize = 65_536;
@@ -107,7 +102,7 @@ pub const FRIEND_CODE_CHECKSUM_BYTES: usize = 2;
 pub const FRIEND_CODE_ZBASE32_CHARS: usize = 31;
 pub const FRIEND_CODE_VISIBLE_CHARS: usize = 43;
 
-/// Maximum canonical body size accepted for a registered V1 message type.
+/// Maximum canonical body size accepted for a registered message type.
 #[must_use]
 pub const fn max_body_bytes(message_type: MessageType) -> usize {
     match message_type {
@@ -118,37 +113,13 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         MessageType::HubCard => HUB_CARD_NETWORK_BODY_BYTES,
         MessageType::FriendRequest => FRIEND_REQUEST_BODY_BYTES,
         MessageType::Packet => PACKET_BODY_BYTES,
-        MessageType::Receipt => RECEIPT_BODY_BYTES,
+        MessageType::Receipt => RECEIPT_CARRIER_BODY_BYTES,
+        MessageType::DeviceCatalog => DEVICE_CATALOG_BODY_BYTES,
+        MessageType::PeerGovernance => PEER_GOVERNANCE_BODY_BYTES,
         MessageType::TransportBinding
         | MessageType::FriendDecision
+        | MessageType::DeviceSync
         | MessageType::Pairing
         | MessageType::MailboxCommand => DEVICE_SYNC_CONTROL_BODY_BYTES,
-    }
-}
-
-/// Maximum canonical body size accepted for a registered V2 message type.
-#[must_use]
-pub const fn max_body_bytes_v2(message_type: MessageTypeV2) -> usize {
-    let type_max = match message_type {
-        MessageTypeV2::RootGovernance | MessageTypeV2::DeviceOperation => {
-            GOVERNANCE_SIGNED_OP_BODY_BYTES
-        }
-        MessageTypeV2::DeviceManifest => DEVICE_MANIFEST_BODY_BYTES,
-        MessageTypeV2::HubCard => HUB_CARD_NETWORK_BODY_BYTES,
-        MessageTypeV2::FriendRequest => V2_FRIEND_REQUEST_BODY_BYTES,
-        MessageTypeV2::Packet => V2_PACKET_BODY_BYTES,
-        MessageTypeV2::Receipt => V2_RECEIPT_BODY_BYTES,
-        MessageTypeV2::DeviceCatalog => V2_DEVICE_CATALOG_BODY_BYTES,
-        MessageTypeV2::PeerGovernance => V2_PEER_GOVERNANCE_BODY_BYTES,
-        MessageTypeV2::TransportBinding
-        | MessageTypeV2::FriendDecision
-        | MessageTypeV2::DeviceSync
-        | MessageTypeV2::Pairing
-        | MessageTypeV2::MailboxCommand => DEVICE_SYNC_BODY_BYTES,
-    };
-    if type_max < V2_ABSOLUTE_FRAME_BODY_BYTES {
-        type_max
-    } else {
-        V2_ABSOLUTE_FRAME_BODY_BYTES
     }
 }

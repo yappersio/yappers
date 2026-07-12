@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{
-        CanonicalBodyV1, CanonicalShapeError, CanonicalWireError, decode_canonical_body,
+        CanonicalBody, CanonicalShapeError, CanonicalWireError, decode_canonical_body,
         encode_canonical_body, private,
     },
     domains::IdentifierDomain,
@@ -14,7 +14,7 @@ use crate::{
         RELATIONSHIP_CAUSAL_PARENTS, RELATIONSHIP_EVENT_BODY_BYTES, RELATIONSHIP_LANE_EVENTS,
         RELATIONSHIP_LANE_PROOF_BYTES, SIGNED_RELATIONSHIP_EVENT_BYTES,
     },
-    wire::{Ed25519SignatureV1, RelationshipEventKindV1, WireVersionV1},
+    wire::{Ed25519SignatureV1, RelationshipEventKindV1, WireVersion},
 };
 
 pub type RelationshipCausalParentsV1 = BoundedVec<RelationshipEventId, RELATIONSHIP_CAUSAL_PARENTS>;
@@ -23,14 +23,14 @@ pub type RelationshipLaneEventsV1 = BoundedVec<SignedRelationshipEventV1, RELATI
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelationshipContactRequestedV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub request_id: FriendRequestId,
     pub peer_account: AccountId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelationshipContactAcceptedV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub request_id: FriendRequestId,
     pub peer_account: AccountId,
     pub requested_event_id: RelationshipEventId,
@@ -38,7 +38,7 @@ pub struct RelationshipContactAcceptedV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelationshipRequestWithdrawnV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub request_id: FriendRequestId,
     pub peer_account: AccountId,
     pub requested_event_id: RelationshipEventId,
@@ -46,7 +46,7 @@ pub struct RelationshipRequestWithdrawnV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelationshipContactRemovedV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub request_id: FriendRequestId,
     pub peer_account: AccountId,
     pub accepted_event_id: RelationshipEventId,
@@ -54,7 +54,7 @@ pub struct RelationshipContactRemovedV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelationshipEventIdBodyV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub account_id: AccountId,
     pub peer_account: AccountId,
     pub author_device_id: DeviceId,
@@ -70,21 +70,21 @@ pub struct RelationshipEventIdBodyV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelationshipEventUnsignedV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub event_id: RelationshipEventId,
     pub id_body: RelationshipEventIdBodyV1,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedRelationshipEventV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub unsigned: RelationshipEventUnsignedV1,
     pub device_signature: Ed25519SignatureV1,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelationshipLaneProofV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub target_event_id: RelationshipEventId,
     pub events: RelationshipLaneEventsV1,
 }
@@ -232,7 +232,7 @@ pub fn derive_relationship_event_id(
     )))
 }
 
-fn decode_selected<T: CanonicalBodyV1>(
+fn decode_selected<T: CanonicalBody>(
     bytes: &RelationshipEventBodyV1,
 ) -> Result<T, RelationshipShapeError> {
     decode_canonical_body(bytes.as_slice()).map_err(|_| RelationshipShapeError::InvalidEventBody)
@@ -299,7 +299,7 @@ macro_rules! canonical_body {
     ($type:ty, $name:literal, $max:expr) => {
         impl private::Sealed for $type {}
 
-        impl CanonicalBodyV1 for $type {
+        impl CanonicalBody for $type {
             const BODY_NAME: &'static str = $name;
             const MAX_BODY_BYTES: usize = $max;
         }
@@ -307,7 +307,7 @@ macro_rules! canonical_body {
     ($type:ty, $name:literal, $max:expr, $validator:expr) => {
         impl private::Sealed for $type {}
 
-        impl CanonicalBodyV1 for $type {
+        impl CanonicalBody for $type {
             const BODY_NAME: &'static str = $name;
             const MAX_BODY_BYTES: usize = $max;
 

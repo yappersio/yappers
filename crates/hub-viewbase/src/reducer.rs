@@ -7,7 +7,7 @@ use hub_core::{
         AccountViewIdBodyV1, AccountViewSnapshotV1, ActivityViewsV1, ContactViewsV1,
         TrustedSourceHeadV1, TrustedSourceHeadsV1, derive_account_view_id,
     },
-    wire::WireVersionV1,
+    wire::WireVersion,
 };
 
 use crate::{
@@ -190,7 +190,7 @@ fn reduce_account_with_limits(
     )?;
     let activity = project_activity(input.account_id, &domain.decoded);
     let id_body = AccountViewIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id: input.account_id,
         manifest,
         source_heads: TrustedSourceHeadsV1::new(source_heads)
@@ -202,7 +202,7 @@ fn reduce_account_with_limits(
             .map_err(|_| AccountReduceError::SnapshotLimit)?,
     };
     let snapshot = AccountViewSnapshotV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         view_id: derive_account_view_id(&id_body)
             .map_err(|_| AccountReduceError::ViewIdEncoding)?,
         id_body,
@@ -326,12 +326,12 @@ mod tests {
         },
         ids::{DeviceId, DocumentId, MailboxInboxId, ManifestId, ScopeId},
         manifest::{ActiveDevicesV1, ManifestIdBodyV1, derive_manifest_id},
-        wire::{DeviceOperationKindV1, Ed25519SignatureV1, WireVersionV1},
+        wire::{DeviceOperationKindV1, Ed25519SignatureV1, WireVersion},
     };
 
     fn fixture_manifest(account_id: AccountId) -> hub_core::manifest::DeviceManifestV1 {
         let id_body = ManifestIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id,
             generation: 1,
             governance_heads: hub_core::governance::GovernanceRefsV1::new(Vec::new()).unwrap(),
@@ -339,7 +339,7 @@ mod tests {
             mailbox_inbox_id: MailboxInboxId::from_bytes([9; 32]),
         };
         hub_core::manifest::DeviceManifestV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             manifest_id: derive_manifest_id(&id_body).unwrap(),
             id_body,
         }
@@ -351,7 +351,7 @@ mod tests {
         manifest_id: ManifestId,
     ) -> SignedOpV1 {
         let id_body = OperationIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id,
             scope_id: ScopeId::from_bytes([1; 32]),
             document_id: DocumentId::from_bytes([2; 32]),
@@ -366,9 +366,9 @@ mod tests {
             payload: DomainOperationPayloadV1::new(Vec::new()).unwrap(),
         };
         SignedOpV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             unsigned: SignedOpUnsignedV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 operation_id: derive_operation_id(&id_body).unwrap(),
                 id_body,
             },

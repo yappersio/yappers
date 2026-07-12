@@ -2,7 +2,7 @@ use hub_core::{
     codec::encode_canonical_body,
     governance::{DocumentIdBodyV1, ScopeIdBodyV1, derive_scope_id},
     ids::{AccountId, DocumentId, ScopeId},
-    wire::{DocumentKindV1, WireVersionV1},
+    wire::{DocumentKindV1, WireVersion},
 };
 use hub_store::{
     CURRENT_SCHEMA_VERSION, CheckpointKind, DocumentDescriptor, DocumentStoreError,
@@ -16,7 +16,7 @@ fn descriptor(account: u8, partition: u32) -> DocumentDescriptor {
     DocumentDescriptor::new(
         account_id,
         DocumentIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             scope_id: derive_scope_id(&ScopeIdBodyV1::account(account_id)).unwrap(),
             document_kind: DocumentKindV1::NOTE,
             partition,
@@ -35,7 +35,7 @@ fn descriptor_for(
     DocumentDescriptor::new(
         account_id,
         DocumentIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             scope_id: derive_scope_id(&ScopeIdBodyV1::account(account_id)).unwrap(),
             document_kind: kind,
             partition,
@@ -161,7 +161,7 @@ fn registry_is_account_scoped_and_paginated() {
 fn descriptor_scope_id_and_generation_fail_closed() {
     let account_id = AccountId::from_bytes([1; 32]);
     let mut body = DocumentIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         scope_id: ScopeId::from_bytes([2; 32]),
         document_kind: DocumentKindV1::ACCOUNT_CORE,
         partition: 1,
@@ -189,7 +189,7 @@ fn descriptor_scope_id_and_generation_fail_closed() {
     ));
 
     let activity = DocumentIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         scope_id: derive_scope_id(&ScopeIdBodyV1::account(account_id)).unwrap(),
         document_kind: DocumentKindV1::ACTIVITY,
         partition: 202607,

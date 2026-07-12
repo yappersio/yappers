@@ -8,7 +8,7 @@ use hub_core::{
         ManifestIdBodyV1, RelayUrlsV1, TransportBindingUnsignedV1, TransportBindingV1,
         derive_manifest_id,
     },
-    wire::{Ed25519PublicKeyV1, Ed25519SignatureV1, WireVersionV1, X25519PublicKeyV1},
+    wire::{Ed25519PublicKeyV1, Ed25519SignatureV1, WireVersion, X25519PublicKeyV1},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
 use hub_store::{
@@ -26,7 +26,7 @@ const MNEMONIC_B: &str =
 
 fn manifest(account_id: AccountId, generation: u32) -> DeviceManifestV1 {
     let id_body = ManifestIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id,
         generation,
         governance_heads: GovernanceRefsV1::new(Vec::new()).expect("governance heads"),
@@ -34,7 +34,7 @@ fn manifest(account_id: AccountId, generation: u32) -> DeviceManifestV1 {
         mailbox_inbox_id: MailboxInboxId::from_bytes([generation as u8; 32]),
     };
     DeviceManifestV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         manifest_id: derive_manifest_id(&id_body).expect("manifest id"),
         id_body,
     }
@@ -549,9 +549,9 @@ fn large_manifest(account_id: AccountId, generation: u32) -> DeviceManifestV1 {
                 signing_public_key: Ed25519PublicKeyV1::from_bytes([marker; 32]),
                 encryption_public_key: X25519PublicKeyV1::from_bytes([marker.wrapping_add(64); 32]),
                 transport_binding: TransportBindingV1 {
-                    version: WireVersionV1::new(),
+                    version: WireVersion::new(),
                     unsigned: TransportBindingUnsignedV1 {
-                        version: WireVersionV1::new(),
+                        version: WireVersion::new(),
                         account_id,
                         device_id,
                         device_generation: 1,
@@ -569,7 +569,7 @@ fn large_manifest(account_id: AccountId, generation: u32) -> DeviceManifestV1 {
         })
         .collect();
     let id_body = ManifestIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id,
         generation,
         governance_heads: GovernanceRefsV1::new(Vec::new()).expect("governance heads"),
@@ -583,7 +583,7 @@ fn large_manifest(account_id: AccountId, generation: u32) -> DeviceManifestV1 {
         ),
     };
     DeviceManifestV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         manifest_id: derive_manifest_id(&id_body).expect("manifest id"),
         id_body,
     }
@@ -608,7 +608,7 @@ fn validated_manifest(mnemonic: &str, marker: u8) -> ValidatedManifest {
     .expect("device");
     let binding = device
         .sign_transport_binding(TransportBindingUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id: root.account_id(),
             device_id: device.device_id(),
             device_generation: device.generation(),

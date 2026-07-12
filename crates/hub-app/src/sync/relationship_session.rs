@@ -7,7 +7,7 @@ use automerge::sync::{Capability, MessageVersion, State};
 use hub_core::{
     device_sync::{AutomergeMessageBytes, SyncBudget},
     device_sync::{AutomergeSyncMessage, SyncOpen},
-    wire::WireVersionV1,
+    wire::WireVersion,
 };
 use hub_store::{
     PeerSyncKey, PeerSyncStateSnapshot, PeerSyncStateUpdate, RelationshipDocumentDescriptor,
@@ -114,7 +114,7 @@ impl<'app> RelationshipSyncSession<'app> {
             .map_err(|_| RelationshipSyncSessionError::MessageBytesExceeded)?;
         self.peer_state = candidate_state;
         Ok(Some(AutomergeSyncMessage {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             message,
         }))
     }

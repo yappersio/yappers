@@ -19,7 +19,7 @@ use hub_core::{
     },
     ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId, OperationId},
     manifest::{DirectAddressesV1, RelayUrlsV1, TransportBindingUnsignedV1},
-    wire::{AccountOperationKindV1, DeviceOperationKindV1, DocumentKindV1, WireVersionV1},
+    wire::{AccountOperationKindV1, DeviceOperationKindV1, DocumentKindV1, WireVersion},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
 use hub_store::PeerSyncKey;
@@ -461,7 +461,7 @@ fn profile_operation(
     created_at_ms: u64,
 ) -> SignedOpV1 {
     let profile = ProfileSetV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         revision: 1,
         profile_parents: OperationCausalParentsV1::new(Vec::new()).unwrap(),
         display_name: BoundedString::new(display_name.to_owned()).unwrap(),
@@ -470,14 +470,14 @@ fn profile_operation(
         small_avatar: None,
     };
     let payload = AccountOperationPayloadV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         operation_kind: AccountOperationKindV1::PROFILE_SET,
         causal_parents: OperationCausalParentsV1::new(Vec::new()).unwrap(),
         operation_body: AccountOperationBodyV1::new(encode_canonical_body(&profile).unwrap())
             .unwrap(),
     };
     let id_body = OperationIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id: descriptor.account_id,
         scope_id: descriptor.body.scope_id,
         document_id: descriptor.document_id,
@@ -493,7 +493,7 @@ fn profile_operation(
     };
     device
         .sign_operation(SignedOpUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             operation_id: derive_operation_id(&id_body).unwrap(),
             id_body,
         })
@@ -504,7 +504,7 @@ fn account_core_descriptor(account_id: AccountId) -> AccountDocumentDescriptor {
     AccountDocumentDescriptor::new(
         account_id,
         DocumentIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             scope_id: derive_scope_id(&ScopeIdBodyV1::account(account_id)).unwrap(),
             document_kind: DocumentKindV1::ACCOUNT_CORE,
             partition: 0,
@@ -525,7 +525,7 @@ fn transport_binding(
 ) -> hub_core::manifest::TransportBindingV1 {
     device
         .sign_transport_binding(TransportBindingUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id,
             device_id: device.device_id(),
             device_generation: device.generation(),

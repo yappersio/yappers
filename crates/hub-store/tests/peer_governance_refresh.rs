@@ -7,11 +7,11 @@ use hub_core::{
         PeerGovernanceEvidenceEntryV1, PeerGovernanceEvidenceSetHashBodyV1,
         derive_peer_governance_envelope_digest, derive_peer_governance_evidence_set_hash,
     },
-    peer_governance_v2::{
-        PeerGovernanceClosureIdBodyV2, PeerGovernancePageUnsignedV2,
-        PeerGovernanceRequestUnsignedV2, derive_peer_governance_closure_id,
+    peer_governance_exchange::{
+        PeerGovernanceClosureIdBody, PeerGovernancePageUnsigned, PeerGovernanceRequestUnsigned,
+        derive_peer_governance_closure_id,
     },
-    wire::{PeerGovernanceRequestNonceV2, WireVersionV1, WireVersionV2},
+    wire::{PeerGovernanceRequestNonce, WireVersion},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
 use hub_store::{PeerGovernanceRefreshStoreError, PeerGovernanceStoreError, Store};
@@ -52,7 +52,7 @@ fn peer_closure() -> (
     .unwrap();
     let binding = device
         .sign_transport_binding(TransportBindingUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id: root.account_id(),
             device_id: device.device_id(),
             device_generation: 1,
@@ -95,8 +95,8 @@ fn staged_refresh_is_non_authoritative_and_promotes_after_restart() {
     )
     .unwrap();
     let request = requester
-        .sign_peer_governance_request(PeerGovernanceRequestUnsignedV2 {
-            version: WireVersionV2::new(),
+        .sign_peer_governance_request(PeerGovernanceRequestUnsigned {
+            version: WireVersion::new(),
             local_account,
             peer_account,
             target_manifest_id,
@@ -107,7 +107,7 @@ fn staged_refresh_is_non_authoritative_and_promotes_after_restart() {
             requester_manifest_id: ManifestId::from_bytes([14; 32]),
             initiator_endpoint_id: IrohEndpointId::from_bytes([15; 32]),
             responder_endpoint_id: IrohEndpointId::from_bytes([16; 32]),
-            request_nonce: PeerGovernanceRequestNonceV2::from_bytes([17; 32]),
+            request_nonce: PeerGovernanceRequestNonce::from_bytes([17; 32]),
             limit: 16,
         })
         .unwrap();
@@ -115,8 +115,8 @@ fn staged_refresh_is_non_authoritative_and_promotes_after_restart() {
         governance_op_id: authorize.unsigned.governance_op_id,
         envelope_digest: derive_peer_governance_envelope_digest(&authorize).unwrap(),
     };
-    let closure = PeerGovernanceClosureIdBodyV2 {
-        version: WireVersionV2::new(),
+    let closure = PeerGovernanceClosureIdBody {
+        version: WireVersion::new(),
         local_account,
         peer_account,
         target_manifest_id,
@@ -129,8 +129,8 @@ fn staged_refresh_is_non_authoritative_and_promotes_after_restart() {
         record_count: 1,
     };
     let page = responder
-        .sign_peer_governance_page(PeerGovernancePageUnsignedV2 {
-            version: WireVersionV2::new(),
+        .sign_peer_governance_page(PeerGovernancePageUnsigned {
+            version: WireVersion::new(),
             request_id: request.request_id,
             request_nonce: request.unsigned.request_nonce,
             local_account,
@@ -234,8 +234,8 @@ fn begin_refresh_survives_restart_before_first_page() {
     )
     .unwrap();
     let request = requester
-        .sign_peer_governance_request(PeerGovernanceRequestUnsignedV2 {
-            version: WireVersionV2::new(),
+        .sign_peer_governance_request(PeerGovernanceRequestUnsigned {
+            version: WireVersion::new(),
             local_account,
             peer_account,
             target_manifest_id,
@@ -246,7 +246,7 @@ fn begin_refresh_survives_restart_before_first_page() {
             requester_manifest_id: ManifestId::from_bytes([25; 32]),
             initiator_endpoint_id: IrohEndpointId::from_bytes([26; 32]),
             responder_endpoint_id: IrohEndpointId::from_bytes([27; 32]),
-            request_nonce: PeerGovernanceRequestNonceV2::from_bytes([28; 32]),
+            request_nonce: PeerGovernanceRequestNonce::from_bytes([28; 32]),
             limit: 16,
         })
         .unwrap();
@@ -277,8 +277,8 @@ fn begin_refresh_marks_existing_frontier_fail_closed() {
     )
     .unwrap();
     let request = requester
-        .sign_peer_governance_request(PeerGovernanceRequestUnsignedV2 {
-            version: WireVersionV2::new(),
+        .sign_peer_governance_request(PeerGovernanceRequestUnsigned {
+            version: WireVersion::new(),
             local_account,
             peer_account,
             target_manifest_id,
@@ -289,7 +289,7 @@ fn begin_refresh_marks_existing_frontier_fail_closed() {
             requester_manifest_id: ManifestId::from_bytes([35; 32]),
             initiator_endpoint_id: IrohEndpointId::from_bytes([36; 32]),
             responder_endpoint_id: IrohEndpointId::from_bytes([37; 32]),
-            request_nonce: PeerGovernanceRequestNonceV2::from_bytes([38; 32]),
+            request_nonce: PeerGovernanceRequestNonce::from_bytes([38; 32]),
             limit: 16,
         })
         .unwrap();

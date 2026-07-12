@@ -7,11 +7,11 @@ use hub_core::{
         RelationshipContactAcceptedV1, RelationshipContactRemovedV1,
         RelationshipContactRequestedV1, RelationshipRequestWithdrawnV1,
     },
-    view::{ContactViewV2, RelationshipEventProvenanceV2, TrustedRelationshipLaneHeadV1},
-    wire::{ContactStateV2, RelationshipEventKindV1, WireVersionV2},
+    view::{ContactView, RelationshipEventProvenance, TrustedRelationshipLaneHeadV1},
+    wire::{ContactState, RelationshipEventKindV1, WireVersion},
 };
 
-use crate::relationship_direction::{AcceptedRelationshipEventV2, RelationshipDirectionReduction};
+use crate::relationship_direction::{AcceptedRelationshipEvent, RelationshipDirectionReduction};
 
 pub const MAX_RELATIONSHIP_PAIR_EVENTS: usize = 4_096;
 pub const MAX_RELATIONSHIP_PAIR_CAUSAL_EDGES: usize = 135_168;
@@ -44,7 +44,7 @@ pub struct AcceptedPairRelationshipEvent {
     pub request_id: FriendRequestId,
     pub referenced_event_id: Option<RelationshipEventId>,
     pub causal_parents: Vec<RelationshipEventId>,
-    pub provenance: RelationshipEventProvenanceV2,
+    pub provenance: RelationshipEventProvenance,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,7 +78,7 @@ pub struct RejectedPairRelationshipEvent {
 pub struct RelationshipPairReduction {
     local_account: AccountId,
     peer_account: AccountId,
-    contact: Option<ContactViewV2>,
+    contact: Option<ContactView>,
     relationship_heads: Vec<TrustedRelationshipLaneHeadV1>,
     accepted: Vec<AcceptedPairRelationshipEvent>,
     buffered: Vec<BufferedPairRelationshipEvent>,
@@ -97,7 +97,7 @@ impl RelationshipPairReduction {
     }
 
     #[must_use]
-    pub fn contact(&self) -> Option<&ContactViewV2> {
+    pub fn contact(&self) -> Option<&ContactView> {
         self.contact.as_ref()
     }
 
@@ -224,7 +224,7 @@ impl PublicBody {
 
 #[derive(Clone)]
 struct IndexedEvent {
-    accepted: AcceptedRelationshipEventV2,
+    accepted: AcceptedRelationshipEvent,
     body: PublicBody,
     edges: Vec<RelationshipEventId>,
 }
@@ -617,7 +617,7 @@ fn project_contact(
     events: &BTreeMap<RelationshipEventId, IndexedEvent>,
     statuses: &BTreeMap<RelationshipEventId, EventStatus>,
     traversal_steps: &mut usize,
-) -> Result<Option<ContactViewV2>, RelationshipPairReduceError> {
+) -> Result<Option<ContactView>, RelationshipPairReduceError> {
     let mut requests = BTreeMap::<RequestKey, Vec<RequestEvent>>::new();
     for (event_id, status) in statuses {
         if *status != EventStatus::Accepted {
@@ -710,7 +710,7 @@ fn project_contact(
         RelationshipEventId,
         FriendRequestId,
         AccountId,
-        ContactViewV2,
+        ContactView,
     )> = None;
     for (key, request_events) in requests {
         let frontier = frontier_ids(
@@ -780,12 +780,12 @@ fn request_view(
     request_id: FriendRequestId,
     event: RequestEvent,
     events: &BTreeMap<RelationshipEventId, IndexedEvent>,
-) -> Option<ContactViewV2> {
+) -> Option<ContactView> {
     match event {
-        RequestEvent::Pending { event_id } => Some(ContactViewV2 {
-            version: WireVersionV2::new(),
+        RequestEvent::Pending { event_id } => Some(ContactView {
+            version: WireVersion::new(),
             peer_account,
-            state: ContactStateV2::PENDING,
+            state: ContactState::PENDING,
             request_id: Some(request_id),
             requested: Some(events[&event_id].accepted.provenance().clone()),
             accepted: None,
@@ -794,10 +794,10 @@ fn request_view(
         RequestEvent::Accepted {
             event_id,
             requested,
-        } => Some(ContactViewV2 {
-            version: WireVersionV2::new(),
+        } => Some(ContactView {
+            version: WireVersion::new(),
             peer_account,
-            state: ContactStateV2::ACCEPTED,
+            state: ContactState::ACCEPTED,
             request_id: Some(request_id),
             requested: Some(events[&requested].accepted.provenance().clone()),
             accepted: Some(events[&event_id].accepted.provenance().clone()),
@@ -884,13 +884,13 @@ mod tests {
             RelationshipCausalParentsV1, RelationshipEventIdBodyV1, RelationshipEventUnsignedV1,
             SignedRelationshipEventV1, derive_relationship_event_id,
         },
-        view::RelationshipEventProvenanceV2,
-        wire::{Ed25519SignatureV1, WireVersionV1},
+        view::RelationshipEventProvenance,
+        wire::{Ed25519SignatureV1, WireVersion},
     };
 
     use super::*;
     use crate::relationship_direction::{
-        AcceptedRelationshipEventV2, RelationshipDirectionReduction,
+        AcceptedRelationshipEvent, RelationshipDirectionReduction,
     };
 
     #[test]
@@ -906,7 +906,7 @@ mod tests {
             direction(peer, local, vec![first_request.clone()]),
         );
         let contact = result.contact().unwrap();
-        assert_eq!(contact.state, ContactStateV2::ACCEPTED);
+        assert_eq!(contact.state, ContactState::ACCEPTED);
         assert_eq!(
             contact.requested.as_ref().unwrap().event_id,
             event_id(&first_request)
@@ -931,7 +931,7 @@ mod tests {
             direction(local, peer, vec![]),
             direction(peer, local, vec![first_request.clone()]),
         );
-        assert_eq!(pending.contact().unwrap().state, ContactStateV2::PENDING);
+        assert_eq!(pending.contact().unwrap().state, ContactState::PENDING);
 
         let missing_request = requested(peer, local, 9);
         let orphan = accepted(local, peer, &missing_request, 2);
@@ -956,7 +956,7 @@ mod tests {
             direction(local, peer, vec![]),
             direction(peer, local, vec![first_request.clone(), forged.clone()]),
         );
-        assert_eq!(rejected.contact().unwrap().state, ContactStateV2::PENDING);
+        assert_eq!(rejected.contact().unwrap().state, ContactState::PENDING);
         assert!(rejected.rejected().iter().any(|event| {
             event.event_id == event_id(&forged)
                 && matches!(
@@ -1061,15 +1061,15 @@ mod tests {
         let accepted = events
             .into_iter()
             .map(|event| {
-                let provenance = RelationshipEventProvenanceV2 {
-                    version: WireVersionV2::new(),
+                let provenance = RelationshipEventProvenance {
+                    version: WireVersion::new(),
                     event_id: event.unsigned.event_id,
                     event_account,
                     author_manifest_id: event.unsigned.id_body.author_manifest_id,
                     governance_heads: BoundedVec::new(Vec::new()).unwrap(),
                     freeze_governance_ids: BoundedVec::new(Vec::new()).unwrap(),
                 };
-                AcceptedRelationshipEventV2::from_test(event, provenance)
+                AcceptedRelationshipEvent::from_test(event, provenance)
             })
             .collect();
         RelationshipDirectionReduction::from_test(event_account, peer_account, accepted)
@@ -1077,7 +1077,7 @@ mod tests {
 
     fn requested(author: AccountId, peer: AccountId, marker: u8) -> SignedRelationshipEventV1 {
         let selected = RelationshipContactRequestedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([marker; 16]),
             peer_account: peer,
         };
@@ -1098,7 +1098,7 @@ mod tests {
         marker: u8,
     ) -> SignedRelationshipEventV1 {
         let selected = RelationshipContactAcceptedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             request_id: request_id(request),
             peer_account: peer,
             requested_event_id: event_id(request),
@@ -1120,7 +1120,7 @@ mod tests {
         marker: u8,
     ) -> SignedRelationshipEventV1 {
         let selected = RelationshipRequestWithdrawnV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             request_id: request_id(request),
             peer_account: peer,
             requested_event_id: event_id(request),
@@ -1142,7 +1142,7 @@ mod tests {
         marker: u8,
     ) -> SignedRelationshipEventV1 {
         let selected = RelationshipContactRemovedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             request_id: request_id(acceptance),
             peer_account: peer,
             accepted_event_id: event_id(acceptance),
@@ -1166,7 +1166,7 @@ mod tests {
         parents: Vec<RelationshipEventId>,
     ) -> SignedRelationshipEventV1 {
         let id_body = RelationshipEventIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id: author,
             peer_account: peer,
             author_device_id: DeviceId::from_bytes([marker; 32]),
@@ -1181,9 +1181,9 @@ mod tests {
         };
         let event_id = derive_relationship_event_id(&id_body).unwrap();
         SignedRelationshipEventV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             unsigned: RelationshipEventUnsignedV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 event_id,
                 id_body,
             },

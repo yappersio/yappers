@@ -401,7 +401,7 @@ fn invalidate_account_view_checkpoints(
     write: &redb::WriteTransaction,
 ) -> Result<(), ManifestStoreError> {
     let mut checkpoints = write
-        .open_table(schema::ACCOUNT_VIEW_V2_CHECKPOINTS)
+        .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
         .map_err(StoreError::from)?;
     let keys = checkpoints
         .iter()
@@ -687,7 +687,7 @@ mod tests {
         governance::GovernanceRefsV1,
         ids::MailboxInboxId,
         manifest::{ActiveDevicesV1, ManifestIdBodyV1, derive_manifest_id},
-        wire::WireVersionV1,
+        wire::WireVersion,
     };
 
     use super::*;
@@ -834,7 +834,7 @@ mod tests {
 
     fn test_manifest(account_id: AccountId, generation: u32) -> DeviceManifestV1 {
         let id_body = ManifestIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id,
             generation,
             governance_heads: GovernanceRefsV1::new(Vec::new()).expect("governance heads"),
@@ -842,7 +842,7 @@ mod tests {
             mailbox_inbox_id: MailboxInboxId::from_bytes([generation as u8; 32]),
         };
         DeviceManifestV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             manifest_id: derive_manifest_id(&id_body).expect("manifest id"),
             id_body,
         }

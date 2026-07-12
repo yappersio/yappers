@@ -19,7 +19,7 @@ use hub_core::{
     view::derive_account_view_id,
     wire::{
         AccountOperationKindV1, ActivityDirectionV1, ContactStateV1, DeviceOperationKindV1,
-        DocumentKindV1, PacketKindV1, WireVersionV1,
+        DocumentKindV1, PacketKindV1, WireVersion,
     },
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
@@ -666,7 +666,7 @@ impl Fixture {
             Some(first_id),
             2,
             &[first_id],
-            "alice-v2",
+            "alice-updated",
         );
         let second_id = operation_id(&device_a_second);
         let device_b = self.profile_operation(&self.device_b, 1, None, 3, &[second_id], "alice-v3");
@@ -687,7 +687,7 @@ impl Fixture {
         display_name: &str,
     ) -> SignedOpV1 {
         let profile = ProfileSetV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             revision,
             profile_parents: OperationCausalParentsV1::new(profile_parents.to_vec()).unwrap(),
             display_name: BoundedString::new(display_name.to_owned()).unwrap(),
@@ -716,7 +716,7 @@ impl Fixture {
         peer_account: AccountId,
     ) -> SignedOpV1 {
         let body = ContactRequestedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             request_id,
             peer_account,
         };
@@ -743,7 +743,7 @@ impl Fixture {
         requested_operation_id: OperationId,
     ) -> SignedOpV1 {
         let body = ContactAcceptedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             request_id,
             peer_account,
             requested_operation_id,
@@ -769,7 +769,7 @@ impl Fixture {
         request_id: Option<FriendRequestId>,
     ) -> SignedOpV1 {
         let body = ContactBlockedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             peer_account,
             request_id,
         };
@@ -794,7 +794,7 @@ impl Fixture {
         blocked_operation_id: OperationId,
     ) -> SignedOpV1 {
         let body = ContactUnblockedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             peer_account,
             blocked_operation_id,
         };
@@ -820,7 +820,7 @@ impl Fixture {
         let document_id =
             derive_document_id(&self.document_descriptor(DocumentKindV1::ACCOUNT_CORE, 0)).unwrap();
         let id_body = OperationIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id: self.account_id,
             scope_id,
             document_id,
@@ -836,7 +836,7 @@ impl Fixture {
         };
         device
             .sign_operation(SignedOpUnsignedV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 operation_id: derive_operation_id(&id_body).unwrap(),
                 id_body,
             })
@@ -851,7 +851,7 @@ impl Fixture {
         peer_account: AccountId,
     ) -> SignedOpV1 {
         let body = PacketActivityV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             direction: ActivityDirectionV1::SENT,
             peer_account,
             delivery_id: DeliveryId::from_bytes([4; 16]),
@@ -885,7 +885,7 @@ impl Fixture {
         partition: u32,
     ) -> SignedOpV1 {
         let payload = AccountOperationPayloadV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             operation_kind,
             causal_parents: OperationCausalParentsV1::new(causal_parents.to_vec()).unwrap(),
             operation_body: AccountOperationBodyV1::new(operation_body).unwrap(),
@@ -894,7 +894,7 @@ impl Fixture {
         let document_id =
             derive_document_id(&self.document_descriptor(document_kind, partition)).unwrap();
         let id_body = OperationIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id: self.account_id,
             scope_id,
             document_id,
@@ -910,7 +910,7 @@ impl Fixture {
                 .unwrap(),
         };
         let unsigned = SignedOpUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             operation_id: derive_operation_id(&id_body).unwrap(),
             id_body,
         };
@@ -923,7 +923,7 @@ impl Fixture {
         partition: u32,
     ) -> DocumentIdBodyV1 {
         DocumentIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             scope_id: derive_scope_id(&ScopeIdBodyV1::account(self.account_id)).unwrap(),
             document_kind,
             partition,
@@ -998,7 +998,7 @@ fn transport_binding(
 ) -> hub_core::manifest::TransportBindingV1 {
     device
         .sign_transport_binding(TransportBindingUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id,
             device_id: device.device_id(),
             device_generation: device.generation(),

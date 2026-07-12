@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
-    codec::{decode_canonical_body, decode_canonical_body_v2, encode_canonical_body},
+    codec::{decode_canonical_body, encode_canonical_body},
     friend::{
         FRIEND_DECISION_CONTENT_TYPE, FRIEND_REQUEST_CONTENT_TYPE, FriendDecisionPayload,
         FriendRequestPayload,
@@ -15,7 +15,7 @@ use hub_core::{
         RelationshipStagingV1, derive_relationship_proof_hash,
     },
     relationship_store::RelationshipQuarantineFrontierV1,
-    wire::{PacketKindV1, PayloadClassV1, RelationshipEventKindV1, WireVersionV1},
+    wire::{PacketKindV1, PayloadClassV1, RelationshipEventKindV1, WireVersion},
 };
 use hub_crypto::{
     VerifiedPacketV1, VerifiedReceiptV1, verify_governance_operation_crypto, verify_hub_card,
@@ -646,14 +646,14 @@ fn validate_admission(
     }
 
     let (payload_proof, return_hub_card) = if envelope.kind == PacketKindV1::FRIEND_REQUEST {
-        let payload = decode_canonical_body_v2::<FriendRequestPayload>(plaintext)
+        let payload = decode_canonical_body::<FriendRequestPayload>(plaintext)
             .map_err(|_| RelationshipStoreError::StagingPacketMismatch)?;
         payload
             .validate_for_accounts(envelope.from_account, envelope.to_account)
             .map_err(|_| RelationshipStoreError::StagingPacketMismatch)?;
         (payload.proof, payload.return_hub_card)
     } else {
-        let payload = decode_canonical_body_v2::<FriendDecisionPayload>(plaintext)
+        let payload = decode_canonical_body::<FriendDecisionPayload>(plaintext)
             .map_err(|_| RelationshipStoreError::StagingPacketMismatch)?;
         payload
             .validate_for_accounts(envelope.from_account, envelope.to_account)
@@ -764,7 +764,7 @@ fn validate_staged_marker(
         .validate_shape()
         .map_err(|_| RelationshipStoreError::Corrupt("relationship staging is invalid"))?;
     let document_id =
-        hub_core::document_v2::derive_relationship_document_id(&staging.relationship_descriptor)
+        hub_core::document::derive_relationship_document_id(&staging.relationship_descriptor)
             .map_err(|_| {
                 RelationshipStoreError::Corrupt("relationship staging descriptor is invalid")
             })?;
@@ -1005,7 +1005,7 @@ pub(crate) fn publish_authored_relationship_in_write(
         )
         .map_err(StoreError::from)?;
     persist_usage(write, &account_usage, &directory_usage)?;
-    crate::account_view_v2::invalidate_in_write(write, local_account)?;
+    crate::account_view::invalidate_in_write(write, local_account)?;
     if quarantine::validate_frontier_in_write(write, local_account)? != frontier {
         return Err(RelationshipStoreError::PublicationCasConflict);
     }
@@ -1104,12 +1104,12 @@ fn stage_in_write(
     let staging_bytes = encode_canonical_body(staging)
         .map_err(|_| RelationshipStoreError::InvalidStagingAuthority)?;
     let document_id =
-        hub_core::document_v2::derive_relationship_document_id(&staging.relationship_descriptor)
+        hub_core::document::derive_relationship_document_id(&staging.relationship_descriptor)
             .map_err(|_| RelationshipStoreError::InvalidStagingAuthority)?;
     let proof_hash = derive_relationship_proof_hash(&staging.proof)
         .map_err(|_| RelationshipStoreError::InvalidStagingAuthority)?;
     let marker = RelationshipPublicationV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         local_account: staging.local_account,
         packet_id: staging.packet_id,
         delivery_id: staging.delivery_id,
@@ -1159,7 +1159,7 @@ fn stage_in_write(
     };
     if created_peer_reservation {
         let documents = write
-            .open_table(schema::DOCUMENTS_V2)
+            .open_table(schema::DOCUMENTS)
             .map_err(StoreError::from)?;
         if account_v1_document_count(staging.local_account, &documents)?
             > MAX_ACCOUNT_DOCUMENTS_WITH_RELATIONSHIPS
@@ -1203,7 +1203,7 @@ fn stage_in_write(
 
     let event_key = keys::event_key(staging.local_account, staging.target_event_id);
     let event_publication = RelationshipEventPublicationV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         local_account: staging.local_account,
         target_event_id: staging.target_event_id,
         first_packet_id: staging.packet_id,
@@ -1708,10 +1708,11 @@ pub(super) fn audit_publications(
             let (stage, bytes) = stage.ok_or(RelationshipStoreError::Corrupt(
                 "staged relationship publication has no staging row",
             ))?;
-            let document_id = hub_core::document_v2::derive_relationship_document_id(
-                &stage.relationship_descriptor,
-            )
-            .map_err(|_| RelationshipStoreError::Corrupt("staging descriptor is invalid"))?;
+            let document_id =
+                hub_core::document::derive_relationship_document_id(&stage.relationship_descriptor)
+                    .map_err(|_| {
+                        RelationshipStoreError::Corrupt("staging descriptor is invalid")
+                    })?;
             let proof_hash = derive_relationship_proof_hash(&stage.proof)
                 .map_err(|_| RelationshipStoreError::Corrupt("staging proof is invalid"))?;
             if stage.local_account != marker.local_account

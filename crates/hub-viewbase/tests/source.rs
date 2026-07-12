@@ -27,7 +27,7 @@ use hub_core::{
         ActiveDeviceEntryV1, ActiveDevicesV1, DeviceManifestV1, DirectAddressesV1,
         ManifestIdBodyV1, RelayUrlsV1, TransportBindingUnsignedV1, derive_manifest_id,
     },
-    wire::{DeviceOperationKindV1, Ed25519SignatureV1, WireVersionV1},
+    wire::{DeviceOperationKindV1, Ed25519SignatureV1, WireVersion},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
 use hub_viewbase::{
@@ -375,7 +375,7 @@ fn public_source_api_rejects_manifest_from_an_unaccepted_governance_branch() {
     let peer = DeviceKeyBundle::generate(1, &mut peer_entropy).unwrap();
     let peer_binding = peer
         .sign_transport_binding(TransportBindingUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id: fixture.root.account_id(),
             device_id: peer.device_id(),
             device_generation: 1,
@@ -472,7 +472,7 @@ fn public_source_api_rejects_wrong_account_and_invalid_signature() {
     let wrong_account = fixture
         .device
         .sign_operation(SignedOpUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             operation_id: derive_operation_id(&wrong_body).unwrap(),
             id_body: wrong_body,
         })
@@ -564,7 +564,7 @@ impl Fixture {
         let device = DeviceKeyBundle::generate(1, &mut ScriptEntropy::new()).unwrap();
         let binding = device
             .sign_transport_binding(TransportBindingUnsignedV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 account_id,
                 device_id: device.device_id(),
                 device_generation: device.generation(),
@@ -575,7 +575,7 @@ impl Fixture {
             })
             .unwrap();
         let id_body = ManifestIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id,
             generation: 1,
             governance_heads: GovernanceRefsV1::new(Vec::new()).unwrap(),
@@ -590,7 +590,7 @@ impl Fixture {
             mailbox_inbox_id: MailboxInboxId::from_bytes([9; 32]),
         };
         let manifest = DeviceManifestV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             manifest_id: derive_manifest_id(&id_body).unwrap(),
             id_body,
         };
@@ -625,7 +625,7 @@ impl Fixture {
         marker: u8,
     ) -> SignedOpV1 {
         let id_body = OperationIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id: self.account_id,
             scope_id: ScopeId::from_bytes([20; 32]),
             document_id: DocumentId::from_bytes([21; 32]),
@@ -640,7 +640,7 @@ impl Fixture {
             payload: DomainOperationPayloadV1::new(vec![marker]).unwrap(),
         };
         let unsigned = SignedOpUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             operation_id: derive_operation_id(&id_body).unwrap(),
             id_body,
         };
@@ -703,7 +703,7 @@ impl TrustedFixture {
         let device = DeviceKeyBundle::generate(1, &mut ScriptEntropy::new()).unwrap();
         let binding = device
             .sign_transport_binding(TransportBindingUnsignedV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 account_id: root.account_id(),
                 device_id: device.device_id(),
                 device_generation: 1,
@@ -751,7 +751,7 @@ impl TrustedFixture {
         let peer = DeviceKeyBundle::generate(1, &mut peer_entropy).unwrap();
         let peer_binding = peer
             .sign_transport_binding(TransportBindingUnsignedV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 account_id: self.root.account_id(),
                 device_id: peer.device_id(),
                 device_generation: 1,
@@ -812,7 +812,7 @@ impl TrustedFixture {
         marker: u8,
     ) -> SignedOpV1 {
         let id_body = OperationIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id: self.root.account_id(),
             scope_id: ScopeId::from_bytes([20; 32]),
             document_id: DocumentId::from_bytes([21; 32]),
@@ -828,7 +828,7 @@ impl TrustedFixture {
         };
         self.device
             .sign_operation(SignedOpUnsignedV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 operation_id: derive_operation_id(&id_body).unwrap(),
                 id_body,
             })

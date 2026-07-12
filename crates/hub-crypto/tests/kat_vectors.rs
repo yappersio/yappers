@@ -7,7 +7,7 @@ use hub_core::{
         DirectAddressesV1, ManifestIdBodyV1, RelayUrlsV1, TransportBindingUnsignedV1,
         TransportBindingV1, derive_manifest_id,
     },
-    wire::{ContentTypeV1, PacketKindV1, PayloadClassV1, WireVersionV1},
+    wire::{ContentTypeV1, PacketKindV1, PayloadClassV1, WireVersion},
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, PacketMetadataV1,
@@ -73,7 +73,7 @@ fn build_vectors() -> Vec<(&'static str, Vec<u8>)> {
     );
     let checkpoint_a = root_a
         .sign_manifest_checkpoint(DeviceManifestCheckpointUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id: root_a.account_id(),
             manifest_id: manifest_a.manifest_id,
             manifest_generation: manifest_a.id_body.generation,
@@ -142,7 +142,7 @@ fn binding(
 ) -> TransportBindingV1 {
     device
         .sign_transport_binding(TransportBindingUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id: root.account_id(),
             device_id: device.device_id(),
             device_generation: device.generation(),
@@ -162,7 +162,7 @@ fn manifest(
     governance_heads: GovernanceRefsV1,
 ) -> DeviceManifestV1 {
     let id_body = ManifestIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id,
         generation: 1,
         governance_heads,
@@ -177,7 +177,7 @@ fn manifest(
         mailbox_inbox_id,
     };
     DeviceManifestV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         manifest_id: derive_manifest_id(&id_body).unwrap(),
         id_body,
     }

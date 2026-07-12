@@ -3,16 +3,16 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    codec::{CanonicalBodyV1, CanonicalShapeError, WireBodyV1, private},
+    codec::{CanonicalBody, CanonicalShapeError, WireBody, private},
     ids::{AccountId, DeliveryId, DeviceId, ManifestId, PacketId},
     limits::RECEIPT_BODY_BYTES,
     message::MessageType,
-    wire::{Ed25519SignatureV1, ReceiptStatusV1, WireVersionV1},
+    wire::{Ed25519SignatureV1, ReceiptStatusV1, WireVersion},
 };
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReceiptUnsignedV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub delivery_id: DeliveryId,
     pub delivery_revision: u32,
     pub packet_id: PacketId,
@@ -28,7 +28,7 @@ pub struct ReceiptUnsignedV1 {
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReceiptV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub unsigned: ReceiptUnsignedV1,
     pub device_signature: Ed25519SignatureV1,
 }
@@ -79,7 +79,7 @@ pub enum ReceiptShapeError {
 
 impl private::Sealed for ReceiptUnsignedV1 {}
 
-impl CanonicalBodyV1 for ReceiptUnsignedV1 {
+impl CanonicalBody for ReceiptUnsignedV1 {
     const BODY_NAME: &'static str = "receipt-unsigned-v1";
     const MAX_BODY_BYTES: usize = RECEIPT_BODY_BYTES;
 
@@ -91,7 +91,7 @@ impl CanonicalBodyV1 for ReceiptUnsignedV1 {
 
 impl private::Sealed for ReceiptV1 {}
 
-impl CanonicalBodyV1 for ReceiptV1 {
+impl CanonicalBody for ReceiptV1 {
     const BODY_NAME: &'static str = "receipt-v1";
     const MAX_BODY_BYTES: usize = RECEIPT_BODY_BYTES;
 
@@ -100,6 +100,6 @@ impl CanonicalBodyV1 for ReceiptV1 {
     }
 }
 
-impl WireBodyV1 for ReceiptV1 {
+impl WireBody for ReceiptV1 {
     const MESSAGE_TYPE: MessageType = MessageType::Receipt;
 }

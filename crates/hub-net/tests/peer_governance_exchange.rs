@@ -1,0 +1,138 @@
+use hub_core::{
+    bounded::{BoundedBytes, BoundedVec},
+    codec::encode_canonical_body,
+    governance::{
+        DeviceRevokedPayloadV1, GovernanceOpIdBodyV1, RootGovernanceEnvelopeV1,
+        RootGovernanceUnsignedV1, derive_governance_op_id,
+    },
+    ids::{
+        AccountId, DeviceId, GovernanceOpId, IrohEndpointId, ManifestId, PeerGovernanceClosureId,
+    },
+    peer_governance_exchange::{
+        PeerGovernancePage, PeerGovernancePageUnsigned, PeerGovernanceRequest,
+        PeerGovernanceRequestUnsigned, derive_peer_governance_page_id,
+        derive_peer_governance_request_id,
+    },
+    wire::{Ed25519SignatureV1, GovernanceActionKindV1, PeerGovernanceRequestNonce, WireVersion},
+};
+use hub_net::{
+    AuthenticatedTransportPeer, EndpointConfig, EndpointMode, HubProtocol, HubRouterBuilder,
+    PeerGovernanceClient, PeerGovernanceHandler, PeerGovernanceService, PeerGovernanceServiceError,
+};
+use iroh::SecretKey;
+
+fn envelope(peer_account: AccountId) -> RootGovernanceEnvelopeV1 {
+    let revoked = DeviceRevokedPayloadV1 {
+        version: WireVersion::new(),
+        device_id: DeviceId::from_bytes([8; 32]),
+        device_generation: 1,
+        frozen_seq: 0,
+        frozen_head: None,
+    };
+    let id_body = GovernanceOpIdBodyV1 {
+        version: WireVersion::new(),
+        account_id: peer_account,
+        parents: BoundedVec::new(Vec::new()).unwrap(),
+        logical_height: 0,
+        action_kind: GovernanceActionKindV1::REVOKE,
+        action_schema_version: 1,
+        action_payload: BoundedBytes::new(encode_canonical_body(&revoked).unwrap()).unwrap(),
+    };
+    RootGovernanceEnvelopeV1 {
+        version: WireVersion::new(),
+        unsigned: RootGovernanceUnsignedV1 {
+            version: WireVersion::new(),
+            governance_op_id: derive_governance_op_id(&id_body).unwrap(),
+            id_body,
+        },
+        root_signature: Ed25519SignatureV1::from_bytes([9; 64]),
+    }
+}
+
+#[derive(Debug)]
+struct OnePageService;
+
+impl PeerGovernanceService for OnePageService {
+    async fn handle(
+        &self,
+        _peer: AuthenticatedTransportPeer,
+        request: PeerGovernanceRequest,
+    ) -> Result<Vec<PeerGovernancePage>, PeerGovernanceServiceError> {
+        let unsigned = PeerGovernancePageUnsigned {
+            version: WireVersion::new(),
+            request_id: request.request_id,
+            request_nonce: request.unsigned.request_nonce,
+            local_account: request.unsigned.local_account,
+            peer_account: request.unsigned.peer_account,
+            target_manifest_id: request.unsigned.target_manifest_id,
+            responder_device_id: DeviceId::from_bytes([10; 32]),
+            responder_device_generation: 1,
+            responder_manifest_id: ManifestId::from_bytes([11; 32]),
+            initiator_endpoint_id: request.unsigned.initiator_endpoint_id,
+            responder_endpoint_id: request.unsigned.responder_endpoint_id,
+            closure_id: PeerGovernanceClosureId::from_bytes([12; 32]),
+            page_index: 0,
+            envelopes: BoundedVec::new(vec![envelope(request.unsigned.peer_account)]).unwrap(),
+            next_cursor: None,
+            complete: true,
+        };
+        Ok(vec![PeerGovernancePage {
+            version: WireVersion::new(),
+            page_id: derive_peer_governance_page_id(&unsigned).unwrap(),
+            unsigned,
+            responder_signature: Ed25519SignatureV1::from_bytes([13; 64]),
+        }])
+    }
+}
+
+#[tokio::test]
+async fn peer_governance_client_reads_terminal_page_over_alpn() {
+    let server_key = SecretKey::from_bytes(&[51; 32]);
+    let client_key = SecretKey::from_bytes(&[52; 32]);
+    let server = EndpointConfig::new(server_key.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(
+            HubProtocol::PeerGovernance,
+            PeerGovernanceHandler::new(OnePageService),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(client_key.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let unsigned = PeerGovernanceRequestUnsigned {
+        version: WireVersion::new(),
+        local_account: AccountId::from_bytes([1; 32]),
+        peer_account: AccountId::from_bytes([2; 32]),
+        target_manifest_id: ManifestId::from_bytes([3; 32]),
+        target_governance_op_ids: BoundedVec::new(vec![GovernanceOpId::from_bytes([4; 32])])
+            .unwrap(),
+        requester_device_id: DeviceId::from_bytes([5; 32]),
+        requester_device_generation: 1,
+        requester_manifest_id: ManifestId::from_bytes([6; 32]),
+        initiator_endpoint_id: IrohEndpointId::from_bytes(*client_key.public().as_bytes()),
+        responder_endpoint_id: IrohEndpointId::from_bytes(*server_key.public().as_bytes()),
+        request_nonce: PeerGovernanceRequestNonce::from_bytes([7; 32]),
+        limit: 16,
+    };
+    let request = PeerGovernanceRequest {
+        version: WireVersion::new(),
+        request_id: derive_peer_governance_request_id(&unsigned).unwrap(),
+        unsigned,
+        requester_signature: Ed25519SignatureV1::from_bytes([14; 64]),
+    };
+    let pages = PeerGovernanceClient::new()
+        .fetch(&client, router.endpoint().addr(), &request)
+        .await
+        .unwrap();
+    assert_eq!(pages.len(), 1);
+    assert!(pages[0].unsigned.complete);
+
+    client.close().await;
+    router.shutdown().await.unwrap();
+}

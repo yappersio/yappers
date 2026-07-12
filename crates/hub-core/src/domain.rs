@@ -4,13 +4,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
-    codec::{CanonicalBodyV1, CanonicalShapeError, decode_canonical_body, private},
+    codec::{CanonicalBody, CanonicalShapeError, decode_canonical_body, private},
     ids::{AccountId, DeliveryId, FriendRequestId, OperationId, PacketId},
     limits::{
         ABOUT_STATUS_BYTES, ACCOUNT_OPERATION_BODY_BYTES, ACCOUNT_OPERATION_CAUSAL_REFS,
         DISPLAY_NAME_BYTES, PROFILE_SMALL_AVATAR_BYTES, SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
     },
-    wire::{AccountOperationKindV1, ActivityDirectionV1, PacketKindV1, WireVersionV1},
+    wire::{AccountOperationKindV1, ActivityDirectionV1, PacketKindV1, WireVersion},
 };
 
 pub type OperationCausalParentsV1 = BoundedVec<OperationId, ACCOUNT_OPERATION_CAUSAL_REFS>;
@@ -29,7 +29,7 @@ pub type ProfileSmallAvatarV1 = BoundedBytes<PROFILE_SMALL_AVATAR_BYTES>;
 /// reducer additionally verifies that `causal_parents` excludes that id.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountOperationPayloadV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub operation_kind: AccountOperationKindV1,
     pub causal_parents: OperationCausalParentsV1,
     pub operation_body: AccountOperationBodyV1,
@@ -37,7 +37,7 @@ pub struct AccountOperationPayloadV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileSetV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub revision: u64,
     pub profile_parents: OperationCausalParentsV1,
     pub display_name: ProfileDisplayNameV1,
@@ -49,7 +49,7 @@ pub struct ProfileSetV1 {
 /// The reducer verifies that `peer_account` differs from the owning account.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContactRequestedV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub request_id: FriendRequestId,
     pub peer_account: AccountId,
 }
@@ -57,7 +57,7 @@ pub struct ContactRequestedV1 {
 /// The reducer validates every referenced operation's owner, peer, request and kind.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContactAcceptedV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub request_id: FriendRequestId,
     pub peer_account: AccountId,
     pub requested_operation_id: OperationId,
@@ -65,7 +65,7 @@ pub struct ContactAcceptedV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestIgnoredV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub request_id: FriendRequestId,
     pub peer_account: AccountId,
     pub requested_operation_id: OperationId,
@@ -73,21 +73,21 @@ pub struct RequestIgnoredV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContactBlockedV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub peer_account: AccountId,
     pub request_id: Option<FriendRequestId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContactUnblockedV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub peer_account: AccountId,
     pub blocked_operation_id: OperationId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestWithdrawnV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub request_id: FriendRequestId,
     pub peer_account: AccountId,
     pub requested_operation_id: OperationId,
@@ -95,7 +95,7 @@ pub struct RequestWithdrawnV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestExpiredV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub request_id: FriendRequestId,
     pub peer_account: AccountId,
     pub requested_operation_id: OperationId,
@@ -104,7 +104,7 @@ pub struct RequestExpiredV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContactRemovedV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub request_id: FriendRequestId,
     pub peer_account: AccountId,
     pub accepted_operation_id: OperationId,
@@ -114,7 +114,7 @@ pub struct ContactRemovedV1 {
 /// The reducer verifies that `peer_account` differs from the owning account.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PacketActivityV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub direction: ActivityDirectionV1,
     pub peer_account: AccountId,
     pub delivery_id: DeliveryId,
@@ -157,7 +157,7 @@ fn strictly_sorted<T: Ord>(values: &[T]) -> bool {
 }
 
 impl private::Sealed for AccountOperationPayloadV1 {}
-impl CanonicalBodyV1 for AccountOperationPayloadV1 {
+impl CanonicalBody for AccountOperationPayloadV1 {
     const BODY_NAME: &'static str = "account-operation-payload-v1";
     const MAX_BODY_BYTES: usize = SIGNED_OP_DOMAIN_PAYLOAD_BYTES;
 
@@ -172,7 +172,7 @@ impl CanonicalBodyV1 for AccountOperationPayloadV1 {
 }
 
 impl private::Sealed for ProfileSetV1 {}
-impl CanonicalBodyV1 for ProfileSetV1 {
+impl CanonicalBody for ProfileSetV1 {
     const BODY_NAME: &'static str = "profile-set-v1";
     const MAX_BODY_BYTES: usize = ACCOUNT_OPERATION_BODY_BYTES;
 
@@ -193,7 +193,7 @@ macro_rules! canonical_domain_body {
     ($($type:ty => $name:literal),+ $(,)?) => {
         $(
             impl private::Sealed for $type {}
-            impl CanonicalBodyV1 for $type {
+            impl CanonicalBody for $type {
                 const BODY_NAME: &'static str = $name;
                 const MAX_BODY_BYTES: usize = ACCOUNT_OPERATION_BODY_BYTES;
             }
@@ -213,7 +213,7 @@ canonical_domain_body!(
 );
 
 impl private::Sealed for PacketActivityV1 {}
-impl CanonicalBodyV1 for PacketActivityV1 {
+impl CanonicalBody for PacketActivityV1 {
     const BODY_NAME: &'static str = "packet-activity-v1";
     const MAX_BODY_BYTES: usize = ACCOUNT_OPERATION_BODY_BYTES;
 

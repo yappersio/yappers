@@ -461,7 +461,7 @@ impl<'store> LocalSourceRepository<'store> {
             })
             .transpose()?;
         if matches!(outcome, SourceAppendOutcome::Inserted(_)) {
-            crate::account_view_v2::invalidate_in_write(&write, body.account_id)?;
+            crate::account_view::invalidate_in_write(&write, body.account_id)?;
         }
         write.commit().map_err(StoreError::from)?;
         Ok((outcome, document))
@@ -1346,7 +1346,7 @@ mod tests {
         bounded::BoundedBytes,
         governance::{OperationIdBodyV1, SignedOpUnsignedV1, derive_operation_id},
         ids::{DocumentId, ManifestId, ScopeId},
-        wire::{DeviceOperationKindV1, Ed25519SignatureV1, WireVersionV1},
+        wire::{DeviceOperationKindV1, Ed25519SignatureV1, WireVersion},
     };
 
     use super::*;
@@ -1357,7 +1357,7 @@ mod tests {
 
     fn operation_for_device(device: u8, seq: u64, previous: Option<OperationId>) -> SignedOpV1 {
         let id_body = OperationIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id: AccountId::from_bytes([1; 32]),
             scope_id: ScopeId::from_bytes([2; 32]),
             document_id: DocumentId::from_bytes([3; 32]),
@@ -1372,9 +1372,9 @@ mod tests {
             payload: BoundedBytes::new(vec![1]).unwrap(),
         };
         SignedOpV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             unsigned: SignedOpUnsignedV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 operation_id: derive_operation_id(&id_body).unwrap(),
                 id_body,
             },

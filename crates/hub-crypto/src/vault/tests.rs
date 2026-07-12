@@ -1,7 +1,7 @@
 use hub_core::{
     ids::{AccountId, IrohEndpointId},
     manifest::{DirectAddressesV1, RelayUrlsV1, TransportBindingUnsignedV1},
-    wire::WireVersionV1,
+    wire::WireVersion,
 };
 
 use super::*;
@@ -100,7 +100,7 @@ fn password_root_and_device_records_round_trip_with_explicit_lock_sessions() {
     let binding = device_session
         .device()
         .sign_transport_binding(TransportBindingUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id,
             device_id: device_session.device().device_id(),
             device_generation: device_session.device().generation(),

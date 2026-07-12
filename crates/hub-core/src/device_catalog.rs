@@ -1,0 +1,373 @@
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    bounded::{BoundedBytes, BoundedVec, LimitError},
+    codec::{
+        CanonicalBody, CanonicalShapeError, CanonicalWireError, WireBody, decode_canonical_body,
+        encode_canonical_body, private,
+    },
+    document::SyncDocumentDescriptor,
+    ids::{
+        AccountId, CatalogId, CatalogPageId, CatalogRequestId, DeviceId, DocumentId,
+        IrohEndpointId, ManifestId, PeerGovernanceEvidenceSetHashV1,
+    },
+    limits::{CONTROL_PAYLOAD_BYTES, DEVICE_CATALOG_BODY_BYTES},
+    message::MessageType,
+    wire::{CatalogRequestNonce, DeviceCatalogKind, Ed25519SignatureV1, WireVersion},
+};
+
+pub const MAX_CATALOG_DESCRIPTORS: usize = 1_024;
+pub const MAX_CATALOG_PAGE_DESCRIPTORS: usize = 256;
+pub const MAX_PEER_GOVERNANCE_SUMMARIES: usize = 512;
+pub const MAX_CATALOG_SELECTED_BODY_BYTES: usize = 262_000;
+
+pub type CatalogDescriptors = BoundedVec<SyncDocumentDescriptor, MAX_CATALOG_DESCRIPTORS>;
+pub type CatalogPageDescriptors = BoundedVec<SyncDocumentDescriptor, MAX_CATALOG_PAGE_DESCRIPTORS>;
+pub type PeerGovernanceSummaries = BoundedVec<PeerGovernanceSummary, MAX_PEER_GOVERNANCE_SUMMARIES>;
+pub type DeviceCatalogPayload = BoundedBytes<CONTROL_PAYLOAD_BYTES>;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerGovernanceSummary {
+    pub version: WireVersion,
+    pub peer_account: AccountId,
+    pub evidence_set_hash: PeerGovernanceEvidenceSetHashV1,
+    pub record_count: u64,
+    pub canonical_bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogRequestUnsigned {
+    pub version: WireVersion,
+    pub account_id: AccountId,
+    pub requester_device_id: DeviceId,
+    pub requester_device_generation: u32,
+    pub requester_manifest_id: ManifestId,
+    pub initiator_endpoint_id: IrohEndpointId,
+    pub responder_endpoint_id: IrohEndpointId,
+    pub request_nonce: CatalogRequestNonce,
+    pub peer_governance_summaries: PeerGovernanceSummaries,
+    pub limit: u16,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogRequest {
+    pub version: WireVersion,
+    pub request_id: CatalogRequestId,
+    pub unsigned: CatalogRequestUnsigned,
+    pub device_signature: Ed25519SignatureV1,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogIdBody {
+    pub version: WireVersion,
+    pub account_id: AccountId,
+    pub descriptors: CatalogDescriptors,
+    pub peer_governance_summaries: PeerGovernanceSummaries,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogPageUnsigned {
+    pub version: WireVersion,
+    pub request_id: CatalogRequestId,
+    pub request_nonce: CatalogRequestNonce,
+    pub account_id: AccountId,
+    pub responder_device_id: DeviceId,
+    pub responder_device_generation: u32,
+    pub responder_manifest_id: ManifestId,
+    pub initiator_endpoint_id: IrohEndpointId,
+    pub responder_endpoint_id: IrohEndpointId,
+    pub catalog_id: CatalogId,
+    pub page_index: u32,
+    pub descriptors: CatalogPageDescriptors,
+    pub peer_governance_summaries: PeerGovernanceSummaries,
+    pub next_cursor: Option<DocumentId>,
+    pub complete: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogPage {
+    pub version: WireVersion,
+    pub page_id: CatalogPageId,
+    pub unsigned: CatalogPageUnsigned,
+    pub responder_signature: Ed25519SignatureV1,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceCatalogBody {
+    pub version: WireVersion,
+    pub kind: DeviceCatalogKind,
+    pub schema_version: u16,
+    pub payload: DeviceCatalogPayload,
+}
+
+impl CatalogRequestUnsigned {
+    pub fn validate_shape(&self) -> Result<(), DeviceCatalogShapeError> {
+        if self.requester_device_generation == 0 || !(1..=256).contains(&self.limit) {
+            return Err(DeviceCatalogShapeError::InvalidRequest);
+        }
+        validate_summaries(self.peer_governance_summaries.as_slice())
+    }
+}
+
+impl CatalogRequest {
+    pub fn validate_shape(&self) -> Result<(), DeviceCatalogShapeError> {
+        self.unsigned.validate_shape()?;
+        if derive_catalog_request_id(&self.unsigned)? != self.request_id {
+            return Err(DeviceCatalogShapeError::IdentifierMismatch);
+        }
+        Ok(())
+    }
+}
+
+impl CatalogIdBody {
+    pub fn validate_shape(&self) -> Result<(), DeviceCatalogShapeError> {
+        validate_descriptors(self.descriptors.as_slice())?;
+        validate_summaries(self.peer_governance_summaries.as_slice())
+    }
+}
+
+impl CatalogPageUnsigned {
+    pub fn validate_shape(&self) -> Result<(), DeviceCatalogShapeError> {
+        if self.responder_device_generation == 0 {
+            return Err(DeviceCatalogShapeError::InvalidPage);
+        }
+        validate_descriptors(self.descriptors.as_slice())?;
+        validate_summaries(self.peer_governance_summaries.as_slice())?;
+        if self.page_index > 0 && !self.peer_governance_summaries.is_empty() {
+            return Err(DeviceCatalogShapeError::InvalidPage);
+        }
+        let last = self
+            .descriptors
+            .as_slice()
+            .last()
+            .map(SyncDocumentDescriptor::derive_document_id)
+            .transpose()
+            .map_err(|_| DeviceCatalogShapeError::InvalidDescriptor)?;
+        if self.complete {
+            if self.next_cursor.is_some() || (self.descriptors.is_empty() && self.page_index != 0) {
+                return Err(DeviceCatalogShapeError::InvalidCursor);
+            }
+        } else if last.is_none() || self.next_cursor != last {
+            return Err(DeviceCatalogShapeError::InvalidCursor);
+        }
+        Ok(())
+    }
+}
+
+impl CatalogPage {
+    pub fn validate_shape(&self) -> Result<(), DeviceCatalogShapeError> {
+        self.unsigned.validate_shape()?;
+        if derive_catalog_page_id(&self.unsigned)? != self.page_id {
+            return Err(DeviceCatalogShapeError::IdentifierMismatch);
+        }
+        Ok(())
+    }
+}
+
+impl DeviceCatalogBody {
+    pub fn from_request(request: &CatalogRequest) -> Result<Self, DeviceCatalogError> {
+        Self::from_selected(DeviceCatalogKind::REQUEST, request)
+    }
+
+    pub fn from_page(page: &CatalogPage) -> Result<Self, DeviceCatalogError> {
+        Self::from_selected(DeviceCatalogKind::PAGE, page)
+    }
+
+    fn from_selected<T: CanonicalBody>(
+        kind: DeviceCatalogKind,
+        selected: &T,
+    ) -> Result<Self, DeviceCatalogError> {
+        Ok(Self {
+            version: WireVersion::new(),
+            kind,
+            schema_version: 1,
+            payload: DeviceCatalogPayload::new(encode_canonical_body(selected)?)?,
+        })
+    }
+
+    pub fn decode_request(&self) -> Result<CatalogRequest, DeviceCatalogError> {
+        self.decode_selected(DeviceCatalogKind::REQUEST)
+    }
+
+    pub fn decode_page(&self) -> Result<CatalogPage, DeviceCatalogError> {
+        self.decode_selected(DeviceCatalogKind::PAGE)
+    }
+
+    fn decode_selected<T: CanonicalBody>(
+        &self,
+        expected: DeviceCatalogKind,
+    ) -> Result<T, DeviceCatalogError> {
+        if self.schema_version != 1 || self.kind != expected {
+            return Err(DeviceCatalogError::UnexpectedKind);
+        }
+        Ok(decode_canonical_body(self.payload.as_slice())?)
+    }
+
+    pub fn validate_shape(&self) -> Result<(), DeviceCatalogShapeError> {
+        if self.schema_version != 1 {
+            return Err(DeviceCatalogShapeError::UnsupportedVersion);
+        }
+        let valid = match self.kind {
+            DeviceCatalogKind::REQUEST => {
+                decode_canonical_body::<CatalogRequest>(self.payload.as_slice()).is_ok()
+            }
+            DeviceCatalogKind::PAGE => {
+                decode_canonical_body::<CatalogPage>(self.payload.as_slice()).is_ok()
+            }
+            _ => false,
+        };
+        if valid {
+            Ok(())
+        } else {
+            Err(DeviceCatalogShapeError::InvalidSelectedPayload)
+        }
+    }
+}
+
+pub fn derive_catalog_request_id(
+    unsigned: &CatalogRequestUnsigned,
+) -> Result<CatalogRequestId, DeviceCatalogShapeError> {
+    let bytes =
+        encode_canonical_body(unsigned).map_err(|_| DeviceCatalogShapeError::InvalidRequest)?;
+    Ok(CatalogRequestId::from_bytes(blake3::derive_key(
+        "hub.device-catalog-request-id.v1",
+        &bytes,
+    )))
+}
+
+pub fn derive_catalog_id(body: &CatalogIdBody) -> Result<CatalogId, DeviceCatalogShapeError> {
+    let bytes = encode_canonical_body(body).map_err(|_| DeviceCatalogShapeError::InvalidCatalog)?;
+    Ok(CatalogId::from_bytes(blake3::derive_key(
+        "hub.device-catalog-id.v1",
+        &bytes,
+    )))
+}
+
+pub fn derive_catalog_page_id(
+    unsigned: &CatalogPageUnsigned,
+) -> Result<CatalogPageId, DeviceCatalogShapeError> {
+    let bytes =
+        encode_canonical_body(unsigned).map_err(|_| DeviceCatalogShapeError::InvalidPage)?;
+    Ok(CatalogPageId::from_bytes(blake3::derive_key(
+        "hub.device-catalog-page-id.v1",
+        &bytes,
+    )))
+}
+
+fn validate_descriptors(
+    descriptors: &[SyncDocumentDescriptor],
+) -> Result<(), DeviceCatalogShapeError> {
+    let ids = descriptors
+        .iter()
+        .map(SyncDocumentDescriptor::derive_document_id)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| DeviceCatalogShapeError::InvalidDescriptor)?;
+    if ids.windows(2).any(|pair| pair[0] >= pair[1]) {
+        return Err(DeviceCatalogShapeError::DescriptorsNotSortedUnique);
+    }
+    Ok(())
+}
+
+fn validate_summaries(summaries: &[PeerGovernanceSummary]) -> Result<(), DeviceCatalogShapeError> {
+    if summaries
+        .windows(2)
+        .any(|pair| pair[0].peer_account >= pair[1].peer_account)
+    {
+        return Err(DeviceCatalogShapeError::SummariesNotSortedUnique);
+    }
+    Ok(())
+}
+
+macro_rules! canonical {
+    ($type:ty, $name:literal, $max:expr, $validator:expr) => {
+        impl private::Sealed for $type {}
+        impl CanonicalBody for $type {
+            const BODY_NAME: &'static str = $name;
+            const MAX_BODY_BYTES: usize = $max;
+            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+                ($validator)(self).map_err(|_| CanonicalShapeError::new(concat!("invalid ", $name)))
+            }
+        }
+    };
+}
+
+canonical!(
+    PeerGovernanceSummary,
+    "peer-governance-summary-v1",
+    128,
+    |_| Ok::<(), DeviceCatalogShapeError>(())
+);
+canonical!(
+    CatalogRequestUnsigned,
+    "catalog-request-unsigned-v1",
+    MAX_CATALOG_SELECTED_BODY_BYTES,
+    CatalogRequestUnsigned::validate_shape
+);
+canonical!(
+    CatalogRequest,
+    "catalog-request-v1",
+    MAX_CATALOG_SELECTED_BODY_BYTES,
+    CatalogRequest::validate_shape
+);
+canonical!(
+    CatalogIdBody,
+    "catalog-id-body-v1",
+    MAX_CATALOG_SELECTED_BODY_BYTES,
+    CatalogIdBody::validate_shape
+);
+canonical!(
+    CatalogPageUnsigned,
+    "catalog-page-unsigned-v1",
+    MAX_CATALOG_SELECTED_BODY_BYTES,
+    CatalogPageUnsigned::validate_shape
+);
+canonical!(
+    CatalogPage,
+    "catalog-page-v1",
+    MAX_CATALOG_SELECTED_BODY_BYTES,
+    CatalogPage::validate_shape
+);
+canonical!(
+    DeviceCatalogBody,
+    "device-catalog-body-v1",
+    DEVICE_CATALOG_BODY_BYTES,
+    DeviceCatalogBody::validate_shape
+);
+
+impl WireBody for DeviceCatalogBody {
+    const MESSAGE_TYPE: MessageType = MessageType::DeviceCatalog;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum DeviceCatalogShapeError {
+    #[error("device catalog schema version is unsupported")]
+    UnsupportedVersion,
+    #[error("device catalog request is invalid")]
+    InvalidRequest,
+    #[error("device catalog snapshot is invalid")]
+    InvalidCatalog,
+    #[error("device catalog page is invalid")]
+    InvalidPage,
+    #[error("device catalog descriptor is invalid")]
+    InvalidDescriptor,
+    #[error("device catalog descriptors are not strictly id-sorted and unique")]
+    DescriptorsNotSortedUnique,
+    #[error("peer governance summaries are not strictly peer-sorted and unique")]
+    SummariesNotSortedUnique,
+    #[error("device catalog page cursor or completion marker is invalid")]
+    InvalidCursor,
+    #[error("device catalog derived identifier mismatches its body")]
+    IdentifierMismatch,
+    #[error("device catalog selected payload is invalid")]
+    InvalidSelectedPayload,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum DeviceCatalogError {
+    #[error(transparent)]
+    Canonical(#[from] CanonicalWireError),
+    #[error(transparent)]
+    PayloadLimit(#[from] LimitError),
+    #[error("unexpected device catalog body kind")]
+    UnexpectedKind,
+}

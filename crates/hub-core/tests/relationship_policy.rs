@@ -1,20 +1,18 @@
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
-    codec::{
-        CanonicalBodyV2, decode_canonical_body_v2, encode_canonical_body, encode_canonical_body_v2,
-    },
+    codec::{CanonicalBody, decode_canonical_body, encode_canonical_body},
     domains::IdentifierDomain,
     ids::{AccountId, DeviceId, FriendRequestId, OperationId, RelationshipEventId},
     relationship_policy::{
-        ContactBlockedV2, ContactUnblockedV2, PrivateRelationshipPolicyPayloadV2,
+        ContactBlocked, ContactUnblocked, PrivateRelationshipPolicyPayload,
         RelationshipLaneAuthorSelectorV1, RelationshipLaneOverflowWitnessBodyV1,
-        RelationshipLaneOverflowWitnessHashV1, RelationshipLaneOverflowedV2,
-        RelationshipPolicyError, RelationshipSelectorOverflowWitnessBodyV1,
-        RelationshipSelectorOverflowWitnessHashV1, RelationshipSelectorOverflowedV2,
-        RequestExpiredV2, RequestIgnoredV2, derive_relationship_lane_overflow_witness_hash,
+        RelationshipLaneOverflowWitnessHashV1, RelationshipLaneOverflowed, RelationshipPolicyError,
+        RelationshipSelectorOverflowWitnessBodyV1, RelationshipSelectorOverflowWitnessHashV1,
+        RelationshipSelectorOverflowed, RequestExpired, RequestIgnored,
+        derive_relationship_lane_overflow_witness_hash,
         derive_relationship_selector_overflow_witness_hash,
     },
-    wire::{PrivateRelationshipPolicyKindV2, WireVersionV1, WireVersionV2},
+    wire::{PrivateRelationshipPolicyCode, WireVersion},
 };
 
 fn account(marker: u8) -> AccountId {
@@ -29,27 +27,27 @@ fn event(marker: u8) -> RelationshipEventId {
     RelationshipEventId::from_bytes([marker; 32])
 }
 
-fn payload<T: CanonicalBodyV2>(
-    kind: PrivateRelationshipPolicyKindV2,
+fn payload<T: CanonicalBody>(
+    kind: PrivateRelationshipPolicyCode,
     body: &T,
     operations: Vec<OperationId>,
     relationships: Vec<RelationshipEventId>,
-) -> PrivateRelationshipPolicyPayloadV2 {
-    PrivateRelationshipPolicyPayloadV2 {
-        version: WireVersionV2::new(),
+) -> PrivateRelationshipPolicyPayload {
+    PrivateRelationshipPolicyPayload {
+        version: WireVersion::new(),
         policy_kind: kind,
         operation_parents: BoundedVec::new(operations).unwrap(),
         relationship_parents: BoundedVec::new(relationships).unwrap(),
-        body: BoundedBytes::new(encode_canonical_body_v2(body).unwrap()).unwrap(),
+        body: BoundedBytes::new(encode_canonical_body(body).unwrap()).unwrap(),
     }
 }
 
 #[test]
 fn all_six_policy_kinds_round_trip_with_typed_parents() {
     let ignored = payload(
-        PrivateRelationshipPolicyKindV2::IGNORE,
-        &RequestIgnoredV2 {
-            version: WireVersionV2::new(),
+        PrivateRelationshipPolicyCode::IGNORE,
+        &RequestIgnored {
+            version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([1; 16]),
             peer_account: account(2),
             requested_event_id: event(3),
@@ -58,9 +56,9 @@ fn all_six_policy_kinds_round_trip_with_typed_parents() {
         vec![event(3)],
     );
     let blocked = payload(
-        PrivateRelationshipPolicyKindV2::BLOCK,
-        &ContactBlockedV2 {
-            version: WireVersionV2::new(),
+        PrivateRelationshipPolicyCode::BLOCK,
+        &ContactBlocked {
+            version: WireVersion::new(),
             peer_account: account(2),
             request_id: None,
         },
@@ -68,9 +66,9 @@ fn all_six_policy_kinds_round_trip_with_typed_parents() {
         vec![],
     );
     let unblocked = payload(
-        PrivateRelationshipPolicyKindV2::UNBLOCK,
-        &ContactUnblockedV2 {
-            version: WireVersionV2::new(),
+        PrivateRelationshipPolicyCode::UNBLOCK,
+        &ContactUnblocked {
+            version: WireVersion::new(),
             peer_account: account(2),
             blocked_operation_id: operation(4),
         },
@@ -78,9 +76,9 @@ fn all_six_policy_kinds_round_trip_with_typed_parents() {
         vec![],
     );
     let expired = payload(
-        PrivateRelationshipPolicyKindV2::EXPIRE,
-        &RequestExpiredV2 {
-            version: WireVersionV2::new(),
+        PrivateRelationshipPolicyCode::EXPIRE,
+        &RequestExpired {
+            version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([1; 16]),
             peer_account: account(2),
             requested_event_id: event(3),
@@ -90,9 +88,9 @@ fn all_six_policy_kinds_round_trip_with_typed_parents() {
         vec![event(3)],
     );
     let lane = payload(
-        PrivateRelationshipPolicyKindV2::LANE_OVERFLOW,
-        &RelationshipLaneOverflowedV2 {
-            version: WireVersionV2::new(),
+        PrivateRelationshipPolicyCode::LANE_OVERFLOW,
+        &RelationshipLaneOverflowed {
+            version: WireVersion::new(),
             event_account: account(1),
             peer_account: account(2),
             device_id: DeviceId::from_bytes([5; 32]),
@@ -103,9 +101,9 @@ fn all_six_policy_kinds_round_trip_with_typed_parents() {
         vec![],
     );
     let selectors = payload(
-        PrivateRelationshipPolicyKindV2::SELECTOR_OVERFLOW,
-        &RelationshipSelectorOverflowedV2 {
-            version: WireVersionV2::new(),
+        PrivateRelationshipPolicyCode::SELECTOR_OVERFLOW,
+        &RelationshipSelectorOverflowed {
+            version: WireVersion::new(),
             event_account: account(1),
             peer_account: account(2),
             witness_hash: RelationshipSelectorOverflowWitnessHashV1::from_bytes([7; 32]),
@@ -115,9 +113,9 @@ fn all_six_policy_kinds_round_trip_with_typed_parents() {
     );
 
     for value in [ignored, blocked, unblocked, expired, lane, selectors] {
-        let encoded = encode_canonical_body_v2(&value).unwrap();
+        let encoded = encode_canonical_body(&value).unwrap();
         assert_eq!(
-            decode_canonical_body_v2::<PrivateRelationshipPolicyPayloadV2>(&encoded).unwrap(),
+            decode_canonical_body::<PrivateRelationshipPolicyPayload>(&encoded).unwrap(),
             value
         );
     }
@@ -125,14 +123,14 @@ fn all_six_policy_kinds_round_trip_with_typed_parents() {
 
 #[test]
 fn policy_rejects_missing_unsorted_and_wrong_typed_evidence() {
-    let ignored_body = RequestIgnoredV2 {
-        version: WireVersionV2::new(),
+    let ignored_body = RequestIgnored {
+        version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([1; 16]),
         peer_account: account(2),
         requested_event_id: event(3),
     };
     let missing = payload(
-        PrivateRelationshipPolicyKindV2::IGNORE,
+        PrivateRelationshipPolicyCode::IGNORE,
         &ignored_body,
         vec![],
         vec![],
@@ -143,7 +141,7 @@ fn policy_rejects_missing_unsorted_and_wrong_typed_evidence() {
     );
 
     let mut unsorted = payload(
-        PrivateRelationshipPolicyKindV2::IGNORE,
+        PrivateRelationshipPolicyCode::IGNORE,
         &ignored_body,
         vec![],
         vec![event(3)],
@@ -155,7 +153,7 @@ fn policy_rejects_missing_unsorted_and_wrong_typed_evidence() {
     );
 
     let mut wrong = payload(
-        PrivateRelationshipPolicyKindV2::BLOCK,
+        PrivateRelationshipPolicyCode::BLOCK,
         &ignored_body,
         vec![],
         vec![event(3)],
@@ -164,27 +162,27 @@ fn policy_rejects_missing_unsorted_and_wrong_typed_evidence() {
         wrong.validate_shape(),
         Err(RelationshipPolicyError::InvalidSelectedBody)
     );
-    wrong.policy_kind = PrivateRelationshipPolicyKindV2::IGNORE;
+    wrong.policy_kind = PrivateRelationshipPolicyCode::IGNORE;
     assert_eq!(wrong.validate_shape(), Ok(()));
 }
 
 #[test]
 fn policy_payload_accepts_both_parent_vectors_at_boundary() {
     let value = payload(
-        PrivateRelationshipPolicyKindV2::BLOCK,
-        &ContactBlockedV2 {
-            version: WireVersionV2::new(),
+        PrivateRelationshipPolicyCode::BLOCK,
+        &ContactBlocked {
+            version: WireVersion::new(),
             peer_account: account(2),
             request_id: None,
         },
         (1..=32).map(operation).collect(),
         (1..=32).map(event).collect(),
     );
-    let encoded = encode_canonical_body_v2(&value).unwrap();
+    let encoded = encode_canonical_body(&value).unwrap();
     assert!(encoded.len() > 512);
     assert!(encoded.len() <= 65_536);
     assert_eq!(
-        decode_canonical_body_v2::<PrivateRelationshipPolicyPayloadV2>(&encoded).unwrap(),
+        decode_canonical_body::<PrivateRelationshipPolicyPayload>(&encoded).unwrap(),
         value
     );
 }
@@ -249,7 +247,7 @@ fn overflow_witnesses_require_exact_deterministic_sets() {
         Err(RelationshipPolicyError::WitnessNotSmallestCandidateSet)
     );
     let invalid = RelationshipSelectorOverflowWitnessBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         event_account: account(1),
         peer_account: account(2),
         selectors: BoundedVec::new(

@@ -4,7 +4,7 @@ use hub_core::{
     packet::{PacketAadV1, PacketEnvelopeV1, PacketIdBodyV1, RecipientKeySlotV1, derive_packet_id},
     wire::{
         ContentTypeV1, Ed25519SignatureV1, HpkeEncapsulationV1, KeyWrapSuiteV1, PacketKindV1,
-        PayloadClassV1, WireVersionV1, WrappedKeyCiphertextV1,
+        PayloadClassV1, WireVersion, WrappedKeyCiphertextV1,
     },
 };
 use hub_crypto::{CryptoError, EntropyError, EntropySource};
@@ -67,7 +67,7 @@ pub(crate) fn build_envelope(
     _entropy: &mut impl EntropySource,
 ) -> Result<PacketEnvelopeV1, CryptoError> {
     let packet_aad = PacketAadV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         delivery_id: allocation.delivery_id,
         delivery_revision: allocation.delivery_revision,
         from_account: sender().account_id,
@@ -96,7 +96,7 @@ pub(crate) fn build_envelope(
     .unwrap();
     let ciphertext = BoundedBytes::new(vec![10; 16]).unwrap();
     let packet_id = derive_packet_id(&PacketIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         packet_aad: packet_aad.clone(),
         recipient_key_slots: slots.clone(),
         ciphertext: ciphertext.clone(),

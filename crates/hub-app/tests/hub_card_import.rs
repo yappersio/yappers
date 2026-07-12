@@ -10,7 +10,7 @@ use hub_core::{
         ManifestProofBytesV1, RelayUrlsV1, TransportBindingUnsignedV1, TransportBindingV1,
         derive_manifest_id,
     },
-    wire::{Ed25519SignatureV1, FriendSubmissionSecretV1, WireVersionV1},
+    wire::{Ed25519SignatureV1, FriendSubmissionSecretV1, WireVersion},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
 use hub_store::{HubCardPutOutcome, HubCardStoreError};
@@ -46,7 +46,7 @@ impl Fixture {
         let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(70)).unwrap();
         let binding = device
             .sign_transport_binding(TransportBindingUnsignedV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 account_id: root.account_id(),
                 device_id: device.device_id(),
                 device_generation: device.generation(),
@@ -77,7 +77,7 @@ impl Fixture {
 
     fn proof(&self, mailbox: MailboxInboxId) -> ManifestGovernanceProofV1 {
         let id_body = ManifestIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id: self.root.account_id(),
             generation: 1,
             governance_heads: GovernanceRefsV1::new(vec![self.authorize.unsigned.governance_op_id])
@@ -93,9 +93,9 @@ impl Fixture {
             mailbox_inbox_id: mailbox,
         };
         ManifestGovernanceProofV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             manifest: DeviceManifestV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 manifest_id: derive_manifest_id(&id_body).unwrap(),
                 id_body,
             },
@@ -125,7 +125,7 @@ impl Fixture {
     ) -> HubCardV1 {
         self.device
             .sign_hub_card(HubCardUnsignedV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 account_id: self.root.account_id(),
                 rotation_epoch,
                 signer_device_id: self.device.device_id(),

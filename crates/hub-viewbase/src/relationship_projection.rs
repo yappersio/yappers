@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use hub_core::{
     ids::{AccountId, DeviceId, FriendRequestId, OperationId, RelationshipEventId},
-    view::ContactViewV2,
-    wire::{ContactStateV2, WireVersionV2},
+    view::ContactView,
+    wire::{ContactState, WireVersion},
 };
 
 use crate::{
@@ -42,7 +42,7 @@ pub struct DeniedRelationshipDirection {
 pub struct RelationshipContactProjection {
     local_account: AccountId,
     peer_account: AccountId,
-    contact: Option<ContactViewV2>,
+    contact: Option<ContactView>,
     denied_lanes: Vec<DeniedRelationshipLane>,
     denied_directions: Vec<DeniedRelationshipDirection>,
 }
@@ -59,7 +59,7 @@ impl RelationshipContactProjection {
     }
 
     #[must_use]
-    pub fn contact(&self) -> Option<&ContactViewV2> {
+    pub fn contact(&self) -> Option<&ContactView> {
         self.contact.as_ref()
     }
 
@@ -180,10 +180,10 @@ pub fn project_relationship_contact(
 
     let mut traversal_steps = 0_usize;
     let contact = match winning_active_block(&private, &parents, &inert, &mut traversal_steps)? {
-        Some(block) => Some(ContactViewV2 {
-            version: WireVersionV2::new(),
+        Some(block) => Some(ContactView {
+            version: WireVersion::new(),
             peer_account,
-            state: ContactStateV2::BLOCKED,
+            state: ContactState::BLOCKED,
             request_id: None,
             requested: None,
             accepted: None,
@@ -373,11 +373,7 @@ fn winning_active_block(
         .values()
         .filter(|policy| {
             !inert.contains(&NodeId::Private(policy.operation_id))
-                && matches!(
-                    policy.kind,
-                    PrivateRelationshipPolicyKind::Block
-                        | PrivateRelationshipPolicyKind::LegacyBlock
-                )
+                && matches!(policy.kind, PrivateRelationshipPolicyKind::Block)
         })
         .map(|policy| policy.operation_id)
         .collect();
@@ -448,24 +444,19 @@ fn block_ancestors(
             .into_iter()
             .flatten()
             .any(|child| {
-                matches!(
-                    private[child].kind,
-                    PrivateRelationshipPolicyKind::Block
-                        | PrivateRelationshipPolicyKind::LegacyBlock
-                ) || has_block_descendant.get(child).copied().unwrap_or(false)
+                matches!(private[child].kind, PrivateRelationshipPolicyKind::Block)
+                    || has_block_descendant.get(child).copied().unwrap_or(false)
             });
         has_block_descendant.insert(operation_id, has_descendant);
     }
     Ok(private
         .values()
         .filter(|policy| {
-            matches!(
-                policy.kind,
-                PrivateRelationshipPolicyKind::Block | PrivateRelationshipPolicyKind::LegacyBlock
-            ) && has_block_descendant
-                .get(&policy.operation_id)
-                .copied()
-                .unwrap_or(false)
+            matches!(policy.kind, PrivateRelationshipPolicyKind::Block)
+                && has_block_descendant
+                    .get(&policy.operation_id)
+                    .copied()
+                    .unwrap_or(false)
         })
         .map(|policy| policy.operation_id)
         .collect())
@@ -478,7 +469,7 @@ fn project_request_contact(
     parents: &BTreeMap<NodeId, Vec<NodeId>>,
     inert: &BTreeSet<NodeId>,
     traversal_steps: &mut usize,
-) -> Result<Option<ContactViewV2>, RelationshipContactProjectionError> {
+) -> Result<Option<ContactView>, RelationshipContactProjectionError> {
     let mut requests = BTreeMap::<RequestKey, Vec<RequestEvent>>::new();
     for event in public.values() {
         if inert.contains(&NodeId::Public(event.event_id)) {
@@ -586,7 +577,7 @@ fn project_request_contact(
         }
     }
 
-    let mut winner: Option<(u8, [u8; 32], RelationshipEventId, RequestKey, ContactViewV2)> = None;
+    let mut winner: Option<(u8, [u8; 32], RelationshipEventId, RequestKey, ContactView)> = None;
     for (key, events) in requests {
         let frontier = frontier_nodes(
             events.iter().map(|event| event.node()),
@@ -645,12 +636,12 @@ fn request_view(
     key: RequestKey,
     event: RequestEvent,
     public: &BTreeMap<RelationshipEventId, &AcceptedPairRelationshipEvent>,
-) -> Option<ContactViewV2> {
+) -> Option<ContactView> {
     match event {
-        RequestEvent::Pending { requested } => Some(ContactViewV2 {
-            version: WireVersionV2::new(),
+        RequestEvent::Pending { requested } => Some(ContactView {
+            version: WireVersion::new(),
             peer_account,
-            state: ContactStateV2::PENDING,
+            state: ContactState::PENDING,
             request_id: Some(key.request_id),
             requested: Some(public.get(&requested)?.provenance.clone()),
             accepted: None,
@@ -659,10 +650,10 @@ fn request_view(
         RequestEvent::Ignored {
             operation_id,
             requested,
-        } => Some(ContactViewV2 {
-            version: WireVersionV2::new(),
+        } => Some(ContactView {
+            version: WireVersion::new(),
             peer_account,
-            state: ContactStateV2::IGNORED,
+            state: ContactState::IGNORED,
             request_id: Some(key.request_id),
             requested: Some(public.get(&requested)?.provenance.clone()),
             accepted: None,
@@ -671,10 +662,10 @@ fn request_view(
         RequestEvent::Accepted {
             event_id,
             requested,
-        } => Some(ContactViewV2 {
-            version: WireVersionV2::new(),
+        } => Some(ContactView {
+            version: WireVersion::new(),
             peer_account,
-            state: ContactStateV2::ACCEPTED,
+            state: ContactState::ACCEPTED,
             request_id: Some(key.request_id),
             requested: Some(public.get(&requested)?.provenance.clone()),
             accepted: Some(public.get(&event_id)?.provenance.clone()),

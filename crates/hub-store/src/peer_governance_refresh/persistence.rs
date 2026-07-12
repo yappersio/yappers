@@ -2,7 +2,7 @@ pub(super) fn marker_in_write(
     write: &WriteTransaction,
     local: AccountId,
     peer: AccountId,
-) -> Result<Option<PeerGovernanceRefreshV2>, PeerGovernanceRefreshStoreError> {
+) -> Result<Option<PeerGovernanceRefresh>, PeerGovernanceRefreshStoreError> {
     write
         .open_table(schema::PEER_GOVERNANCE_REFRESH)
         .map_err(StoreError::from)?
@@ -27,7 +27,7 @@ pub(crate) fn refresh_exists_in_write(
 
 pub(super) fn put_marker(
     write: &WriteTransaction,
-    marker: &PeerGovernanceRefreshV2,
+    marker: &PeerGovernanceRefresh,
 ) -> Result<(), PeerGovernanceRefreshStoreError> {
     marker.validate()?;
     write
@@ -43,15 +43,15 @@ pub(super) fn put_marker(
 
 pub(super) fn decode_marker(
     bytes: &[u8],
-) -> Result<PeerGovernanceRefreshV2, PeerGovernanceRefreshStoreError> {
-    let marker: PeerGovernanceRefreshV2 = decode_exact(bytes)?;
+) -> Result<PeerGovernanceRefresh, PeerGovernanceRefreshStoreError> {
+    let marker: PeerGovernanceRefresh = decode_exact(bytes)?;
     marker.validate()?;
     Ok(marker)
 }
 
 pub(super) fn load_staging(
     write: &WriteTransaction,
-    marker: &PeerGovernanceRefreshV2,
+    marker: &PeerGovernanceRefresh,
 ) -> Result<Vec<RootGovernanceEnvelopeV1>, PeerGovernanceRefreshStoreError> {
     let table = write
         .open_table(schema::PEER_GOVERNANCE_STAGING)
@@ -93,7 +93,7 @@ pub(super) fn load_staging(
 
 pub(super) fn remove_staging(
     write: &WriteTransaction,
-    marker: &PeerGovernanceRefreshV2,
+    marker: &PeerGovernanceRefresh,
     account: &mut v12_usage::PeerGovernanceUsageV1,
     directory: &mut v12_usage::PeerGovernanceDirectoryUsageV1,
 ) -> Result<(), PeerGovernanceRefreshStoreError> {
@@ -275,7 +275,7 @@ pub(super) fn decode_refresh_key(
 pub(super) fn staging_key(
     local: AccountId,
     peer: AccountId,
-    request: PeerGovernanceRequestIdV2,
+    request: PeerGovernanceRequestId,
     operation: GovernanceOpId,
 ) -> [u8; STAGING_KEY_BYTES] {
     let mut key = [0_u8; STAGING_KEY_BYTES];
@@ -289,7 +289,7 @@ pub(super) fn staging_key(
 pub(super) fn staging_range(
     local: AccountId,
     peer: AccountId,
-    request: PeerGovernanceRequestIdV2,
+    request: PeerGovernanceRequestId,
 ) -> ([u8; STAGING_KEY_BYTES], [u8; STAGING_KEY_BYTES]) {
     (
         staging_key(local, peer, request, GovernanceOpId::from_bytes([0; 32])),
@@ -303,7 +303,7 @@ pub(super) fn decode_staging_key(
     (
         AccountId,
         AccountId,
-        PeerGovernanceRequestIdV2,
+        PeerGovernanceRequestId,
         GovernanceOpId,
     ),
     PeerGovernanceRefreshStoreError,
@@ -319,7 +319,7 @@ pub(super) fn decode_staging_key(
     Ok((
         local,
         peer,
-        PeerGovernanceRequestIdV2::from_bytes(key[64..96].try_into().expect("request")),
+        PeerGovernanceRequestId::from_bytes(key[64..96].try_into().expect("request")),
         GovernanceOpId::from_bytes(key[96..].try_into().expect("operation")),
     ))
 }

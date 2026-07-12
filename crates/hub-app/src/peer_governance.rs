@@ -12,33 +12,33 @@ use hub_core::{
         PeerGovernanceEvidenceEntryV1, PeerGovernanceEvidenceSetHashBodyV1,
         derive_peer_governance_envelope_digest, derive_peer_governance_evidence_set_hash,
     },
-    peer_governance_v2::{
-        PeerGovernanceBodyV2, PeerGovernanceClosureIdBodyV2, PeerGovernancePageUnsignedV2,
-        PeerGovernancePageV2, PeerGovernanceRequestUnsignedV2, PeerGovernanceRequestV2,
-        PeerGovernanceTargetsV2, derive_peer_governance_closure_id,
+    peer_governance_exchange::{
+        PeerGovernanceBody, PeerGovernanceClosureIdBody, PeerGovernancePage,
+        PeerGovernancePageUnsigned, PeerGovernanceRequest, PeerGovernanceRequestUnsigned,
+        PeerGovernanceTargets, derive_peer_governance_closure_id,
     },
-    wire::{GovernanceActionKindV1, PeerGovernanceRequestNonceV2, WireVersionV2},
+    wire::{GovernanceActionKindV1, PeerGovernanceRequestNonce, WireVersion},
 };
 use hub_crypto::{
     DeviceKeyBundle, EntropySource, verify_peer_governance_page_signature,
     verify_peer_governance_request_signature,
 };
 use hub_net::{
-    AuthenticatedTransportPeer, IrohEndpoint, IrohEndpointAddr, PeerGovernanceClientV2,
-    PeerGovernanceServiceError, PeerGovernanceServiceV2,
+    AuthenticatedTransportPeer, IrohEndpoint, IrohEndpointAddr, PeerGovernanceClient,
+    PeerGovernanceService, PeerGovernanceServiceError,
 };
 use hub_store::PeerGovernanceSnapshot;
 use hub_viewbase::validate_complete_governance;
 
 use crate::{HubApp, friend_ingress::validate_manifest_proof};
 
-pub struct PeerGovernanceIngressV2 {
+pub struct PeerGovernanceIngress {
     app: Arc<HubApp>,
     local_device: Arc<DeviceKeyBundle>,
     local_manifest: DeviceManifestV1,
 }
 
-impl PeerGovernanceIngressV2 {
+impl PeerGovernanceIngress {
     pub fn new(
         app: Arc<HubApp>,
         local_device: Arc<DeviceKeyBundle>,
@@ -56,8 +56,8 @@ impl PeerGovernanceIngressV2 {
     fn pages(
         &self,
         peer: AuthenticatedTransportPeer,
-        request: &PeerGovernanceRequestV2,
-    ) -> Result<Vec<PeerGovernancePageV2>, PeerGovernanceError> {
+        request: &PeerGovernanceRequest,
+    ) -> Result<Vec<PeerGovernancePage>, PeerGovernanceError> {
         let unsigned = &request.unsigned;
         let current_manifest = current_manifest(&self.app, unsigned.local_account)?;
         if current_manifest.manifest_id != self.local_manifest.manifest_id
@@ -105,22 +105,22 @@ impl PeerGovernanceIngressV2 {
     }
 }
 
-impl std::fmt::Debug for PeerGovernanceIngressV2 {
+impl std::fmt::Debug for PeerGovernanceIngress {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("PeerGovernanceIngressV2")
+            .debug_struct("PeerGovernanceIngress")
             .field("account_id", &self.local_manifest.id_body.account_id)
             .field("device_id", &self.local_device.device_id())
             .finish_non_exhaustive()
     }
 }
 
-impl PeerGovernanceServiceV2 for PeerGovernanceIngressV2 {
+impl PeerGovernanceService for PeerGovernanceIngress {
     async fn handle(
         &self,
         peer: AuthenticatedTransportPeer,
-        request: PeerGovernanceRequestV2,
-    ) -> Result<Vec<PeerGovernancePageV2>, PeerGovernanceServiceError> {
+        request: PeerGovernanceRequest,
+    ) -> Result<Vec<PeerGovernancePage>, PeerGovernanceServiceError> {
         self.pages(peer, &request)
             .map_err(|_| PeerGovernanceServiceError::Rejected)
     }
@@ -128,14 +128,14 @@ impl PeerGovernanceServiceV2 for PeerGovernanceIngressV2 {
 
 pub struct PeerGovernanceUseCases<'app> {
     app: &'app HubApp,
-    client: PeerGovernanceClientV2,
+    client: PeerGovernanceClient,
 }
 
 impl<'app> PeerGovernanceUseCases<'app> {
     pub(crate) fn new(app: &'app HubApp) -> Self {
         Self {
             app,
-            client: PeerGovernanceClientV2::new(),
+            client: PeerGovernanceClient::new(),
         }
     }
 
@@ -177,21 +177,20 @@ impl<'app> PeerGovernanceUseCases<'app> {
         }
         let mut nonce = [0_u8; 32];
         entropy.fill(&mut nonce)?;
-        let request =
-            local_device.sign_peer_governance_request(PeerGovernanceRequestUnsignedV2 {
-                version: WireVersionV2::new(),
-                local_account: current_manifest.id_body.account_id,
-                peer_account,
-                target_manifest_id,
-                target_governance_op_ids: PeerGovernanceTargetsV2::new(target_governance_op_ids)?,
-                requester_device_id: local_device.device_id(),
-                requester_device_generation: local_device.generation(),
-                requester_manifest_id: current_manifest.manifest_id,
-                initiator_endpoint_id: requester.transport_binding.unsigned.iroh_endpoint_id,
-                responder_endpoint_id: destination_id,
-                request_nonce: PeerGovernanceRequestNonceV2::from_bytes(nonce),
-                limit: 512,
-            })?;
+        let request = local_device.sign_peer_governance_request(PeerGovernanceRequestUnsigned {
+            version: WireVersion::new(),
+            local_account: current_manifest.id_body.account_id,
+            peer_account,
+            target_manifest_id,
+            target_governance_op_ids: PeerGovernanceTargets::new(target_governance_op_ids)?,
+            requester_device_id: local_device.device_id(),
+            requester_device_generation: local_device.generation(),
+            requester_manifest_id: current_manifest.manifest_id,
+            initiator_endpoint_id: requester.transport_binding.unsigned.iroh_endpoint_id,
+            responder_endpoint_id: destination_id,
+            request_nonce: PeerGovernanceRequestNonce::from_bytes(nonce),
+            limit: 512,
+        })?;
         self.app
             .store()
             .peer_governance_refresh()
@@ -240,7 +239,7 @@ impl<'app> PeerGovernanceUseCases<'app> {
 }
 
 fn select_closure(
-    request: &PeerGovernanceRequestV2,
+    request: &PeerGovernanceRequest,
     snapshot: &PeerGovernanceSnapshot,
 ) -> Result<Vec<RootGovernanceEnvelopeV1>, PeerGovernanceError> {
     let by_id = snapshot
@@ -288,9 +287,9 @@ fn select_closure(
 }
 
 fn closure_body(
-    request: &PeerGovernanceRequestV2,
+    request: &PeerGovernanceRequest,
     operations: &[RootGovernanceEnvelopeV1],
-) -> Result<PeerGovernanceClosureIdBodyV2, PeerGovernanceError> {
+) -> Result<PeerGovernanceClosureIdBody, PeerGovernanceError> {
     let entries = operations
         .iter()
         .map(|operation| {
@@ -305,8 +304,8 @@ fn closure_body(
         request.unsigned.peer_account,
         entries,
     )?;
-    Ok(PeerGovernanceClosureIdBodyV2 {
-        version: WireVersionV2::new(),
+    Ok(PeerGovernanceClosureIdBody {
+        version: WireVersion::new(),
         local_account: request.unsigned.local_account,
         peer_account: request.unsigned.peer_account,
         target_manifest_id: request.unsigned.target_manifest_id,
@@ -318,12 +317,12 @@ fn closure_body(
 }
 
 fn paginate(
-    request: &PeerGovernanceRequestV2,
+    request: &PeerGovernanceRequest,
     manifest: &DeviceManifestV1,
     local_device: &DeviceKeyBundle,
-    closure_id: hub_core::ids::PeerGovernanceClosureIdV2,
+    closure_id: hub_core::ids::PeerGovernanceClosureId,
     operations: &[RootGovernanceEnvelopeV1],
-) -> Result<Vec<PeerGovernancePageV2>, PeerGovernanceError> {
+) -> Result<Vec<PeerGovernancePage>, PeerGovernanceError> {
     let limit = usize::from(request.unsigned.limit);
     let mut pages = Vec::new();
     let mut start = 0;
@@ -333,8 +332,8 @@ fn paginate(
         for end in (start + 1..=maximum).rev() {
             let complete = end == operations.len();
             let envelopes = operations[start..end].to_vec();
-            let page = local_device.sign_peer_governance_page(PeerGovernancePageUnsignedV2 {
-                version: WireVersionV2::new(),
+            let page = local_device.sign_peer_governance_page(PeerGovernancePageUnsigned {
+                version: WireVersion::new(),
                 request_id: request.request_id,
                 request_nonce: request.unsigned.request_nonce,
                 local_account: request.unsigned.local_account,
@@ -358,7 +357,7 @@ fn paginate(
                 envelopes: BoundedVec::new(envelopes)?,
                 complete,
             })?;
-            if PeerGovernanceBodyV2::from_page(&page).is_ok() {
+            if PeerGovernanceBody::from_page(&page).is_ok() {
                 selected = Some((end, page));
                 break;
             }
@@ -433,7 +432,7 @@ pub enum PeerGovernanceError {
     #[error(transparent)]
     Limit(#[from] hub_core::bounded::LimitError),
     #[error(transparent)]
-    Shape(#[from] hub_core::peer_governance_v2::PeerGovernanceV2ShapeError),
+    Shape(#[from] hub_core::peer_governance_exchange::PeerGovernanceExchangeShapeError),
     #[error(transparent)]
     PeerShape(#[from] hub_core::peer_governance::PeerGovernanceError),
     #[error(transparent)]

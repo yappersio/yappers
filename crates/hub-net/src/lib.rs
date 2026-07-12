@@ -11,8 +11,8 @@ pub mod resources;
 pub mod router;
 
 use hub_core::{
-    ALPN_DEVICE_CATALOG_V2, ALPN_DEVICE_SYNC, ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST,
-    ALPN_MAILBOX, ALPN_PAIRING, ALPN_PEER_GOVERNANCE_V2, MVP_ALPNS, MVP_ALPNS_V2,
+    ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC, ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_MAILBOX,
+    ALPN_PAIRING, ALPN_PEER_GOVERNANCE, MVP_ALPNS,
 };
 
 pub type IrohEndpoint = iroh::Endpoint;
@@ -24,19 +24,18 @@ pub type ProtocolAcceptError = iroh::protocol::AcceptError;
 pub use authenticated_peer::AuthenticatedTransportPeer;
 pub use endpoint::{EndpointConfig, EndpointHintError, EndpointMode, endpoint_addr_from_hints};
 pub use frame_io::{
-    FrameIoError, OwnedFrame, OwnedFrameV2, read_frame, read_frame_v2, read_v1_frame, write_frame,
-    write_v1_frame, write_v2_frame,
+    FrameIoError, OwnedFrame, read_frame, read_wire_body, write_frame, write_wire_body,
 };
 pub use protocols::{
-    DeviceCatalogClientError, DeviceCatalogClientV2, DeviceCatalogHandlerV2,
-    DeviceCatalogServiceError, DeviceCatalogServiceV2, FriendControlBody, FriendPacketClient,
-    FriendPacketClientError, FriendPacketHandler, FriendPacketService, FriendPacketServiceError,
-    FriendRequestClient, FriendRequestClientError, FriendRequestHandler, FriendRequestService,
+    DeviceCatalogClient, DeviceCatalogClientError, DeviceCatalogHandler, DeviceCatalogService,
+    DeviceCatalogServiceError, FriendControlBody, FriendPacketClient, FriendPacketClientError,
+    FriendPacketHandler, FriendPacketService, FriendPacketServiceError, FriendRequestClient,
+    FriendRequestClientError, FriendRequestHandler, FriendRequestService,
     FriendRequestServiceError, MailboxClient, MailboxClientError, MailboxFetchFrame,
     MailboxFetchFrames, MailboxItemFrame, MailboxPeer, MailboxProtocolHandler,
     MailboxProtocolRequest, MailboxProtocolResponse, MailboxProtocolService,
-    MailboxProtocolServiceError, PeerGovernanceClientError, PeerGovernanceClientV2,
-    PeerGovernanceHandlerV2, PeerGovernanceServiceError, PeerGovernanceServiceV2,
+    MailboxProtocolServiceError, PeerGovernanceClient, PeerGovernanceClientError,
+    PeerGovernanceHandler, PeerGovernanceService, PeerGovernanceServiceError,
     UnverifiedMailboxFetchResult, UnverifiedMailboxResolveResult,
 };
 pub use resources::{
@@ -52,11 +51,6 @@ pub fn hub_alpns() -> impl ExactSizeIterator<Item = &'static [u8]> {
 }
 
 #[must_use]
-pub fn hub_alpns_v2() -> impl ExactSizeIterator<Item = &'static [u8]> {
-    MVP_ALPNS_V2.into_iter()
-}
-
-#[must_use]
 pub fn alpn_label(alpn: &[u8]) -> Option<&'static str> {
     match alpn {
         ALPN_FRIEND_REQUEST => Some("friend-request"),
@@ -64,8 +58,8 @@ pub fn alpn_label(alpn: &[u8]) -> Option<&'static str> {
         ALPN_DEVICE_SYNC => Some("device-sync"),
         ALPN_PAIRING => Some("pairing"),
         ALPN_MAILBOX => Some("mailbox"),
-        ALPN_DEVICE_CATALOG_V2 => Some("device-catalog-v2"),
-        ALPN_PEER_GOVERNANCE_V2 => Some("peer-governance-v2"),
+        ALPN_DEVICE_CATALOG => Some("device-catalog"),
+        ALPN_PEER_GOVERNANCE => Some("peer-governance"),
         _ => None,
     }
 }

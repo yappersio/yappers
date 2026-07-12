@@ -4,10 +4,10 @@ use hub_core::{
     bounded::BoundedVec,
     device_sync::SyncBudget,
     device_sync::{SyncOpen, SyncOpenShapeError},
-    document_v2::SyncDocumentDescriptorV2,
+    document::SyncDocumentDescriptor,
     ids::{AccountId, DeviceId, GovernanceOpId, IrohEndpointId, ManifestId},
     manifest::{DeviceManifestV1, TransportBindingV1},
-    wire::WireVersionV1,
+    wire::WireVersion,
 };
 
 use super::AccountDocumentDescriptor;
@@ -135,7 +135,7 @@ impl AccountAuthorityOwner {
             local_device_generation,
             descriptor.account_id,
             descriptor.document_id,
-            SyncDocumentDescriptorV2::account_v1(descriptor.body.clone()),
+            SyncDocumentDescriptor::account_v1(descriptor.body.clone()),
             advertised_heads,
             budget,
         )
@@ -148,7 +148,7 @@ impl AccountAuthorityOwner {
         local_device_generation: u32,
         account_id: AccountId,
         document_id: hub_core::ids::DocumentId,
-        document: SyncDocumentDescriptorV2,
+        document: SyncDocumentDescriptor,
         advertised_heads: Vec<[u8; 32]>,
         budget: SyncBudget,
     ) -> Result<SyncOpen, AuthorizedPeerError> {
@@ -167,7 +167,7 @@ impl AccountAuthorityOwner {
         let advertised_heads = BoundedVec::new(advertised_heads)
             .map_err(|_| AuthorizedPeerError::InvalidAdvertisedHeads)?;
         let open = SyncOpen {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id,
             document_id,
             document,
@@ -197,7 +197,7 @@ impl AccountAuthorityOwner {
             open,
             descriptor.account_id,
             descriptor.document_id,
-            &SyncDocumentDescriptorV2::account_v1(descriptor.body.clone()),
+            &SyncDocumentDescriptor::account_v1(descriptor.body.clone()),
             local_budget,
         )
     }
@@ -208,7 +208,7 @@ impl AccountAuthorityOwner {
         open: &SyncOpen,
         account_id: AccountId,
         document_id: hub_core::ids::DocumentId,
-        document: &SyncDocumentDescriptorV2,
+        document: &SyncDocumentDescriptor,
         local_budget: SyncBudget,
     ) -> Result<NegotiatedSyncBudget, AuthorizedPeerError> {
         self.revalidate(context)?;
@@ -452,7 +452,7 @@ pub enum AuthorizedPeerError {
     InvalidOpen(SyncOpenShapeError),
     #[error("local sync budget is invalid: {0}")]
     InvalidLocalBudget(hub_core::device_sync::SyncOpenShapeError),
-    #[error("local persisted document heads exceed the V2 sync-open limit")]
+    #[error("local persisted document heads exceed the sync-open limit")]
     InvalidAdvertisedHeads,
 }
 
@@ -467,8 +467,7 @@ mod tests {
             TransportBindingUnsignedV1, TransportBindingV1, derive_manifest_id,
         },
         wire::{
-            DocumentKindV1, Ed25519PublicKeyV1, Ed25519SignatureV1, WireVersionV1,
-            X25519PublicKeyV1,
+            DocumentKindV1, Ed25519PublicKeyV1, Ed25519SignatureV1, WireVersion, X25519PublicKeyV1,
         },
     };
 
@@ -479,7 +478,7 @@ mod tests {
         AccountDocumentDescriptor::new(
             account_id,
             DocumentIdBodyV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 scope_id: derive_scope_id(&ScopeIdBodyV1::account(account_id)).unwrap(),
                 document_kind: DocumentKindV1::ACCOUNT_CORE,
                 partition: 0,
@@ -499,9 +498,9 @@ mod tests {
                 signing_public_key: Ed25519PublicKeyV1::from_bytes([6; 32]),
                 encryption_public_key: X25519PublicKeyV1::from_bytes([7; 32]),
                 transport_binding: TransportBindingV1 {
-                    version: WireVersionV1::new(),
+                    version: WireVersion::new(),
                     unsigned: TransportBindingUnsignedV1 {
-                        version: WireVersionV1::new(),
+                        version: WireVersion::new(),
                         account_id,
                         device_id,
                         device_generation: 4,
@@ -516,7 +515,7 @@ mod tests {
             .into_iter()
             .collect();
         let id_body = ManifestIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id,
             generation,
             governance_heads: BoundedVec::new(Vec::new()).unwrap(),
@@ -524,7 +523,7 @@ mod tests {
             mailbox_inbox_id: MailboxInboxId::from_bytes([9; 32]),
         };
         DeviceManifestV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             manifest_id: derive_manifest_id(&id_body).unwrap(),
             id_body,
         }
@@ -554,10 +553,10 @@ mod tests {
     fn open(manifest_id: ManifestId) -> SyncOpen {
         let descriptor = descriptor();
         SyncOpen {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id: descriptor.account_id,
             document_id: descriptor.document_id,
-            document: SyncDocumentDescriptorV2::account_v1(descriptor.body),
+            document: SyncDocumentDescriptor::account_v1(descriptor.body),
             manifest_id,
             device_id: DeviceId::from_bytes([3; 32]),
             device_generation: 4,

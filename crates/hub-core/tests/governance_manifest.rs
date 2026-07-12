@@ -1,8 +1,8 @@
 use hub_core::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
     codec::{
-        CanonicalWireError, decode_canonical_body, decode_v1_frame, encode_canonical_body,
-        encode_v1_frame,
+        CanonicalWireError, decode_canonical_body, decode_wire_frame, encode_canonical_body,
+        encode_wire_frame,
     },
     frame::encode_frame,
     governance::{
@@ -22,7 +22,7 @@ use hub_core::{
     message::MessageType,
     wire::{
         DeviceOperationKindV1, DocumentKindV1, Ed25519PublicKeyV1, Ed25519SignatureV1,
-        GovernanceActionKindV1, SparseMerkleRootV1, WireVersionV1, X25519PublicKeyV1,
+        GovernanceActionKindV1, SparseMerkleRootV1, WireVersion, X25519PublicKeyV1,
     },
 };
 
@@ -32,9 +32,9 @@ fn bytes32(value: u8) -> [u8; 32] {
 
 fn binding(account_id: AccountId, device_id: DeviceId) -> TransportBindingV1 {
     TransportBindingV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         unsigned: TransportBindingUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id,
             device_id,
             device_generation: 1,
@@ -57,7 +57,7 @@ fn binding(account_id: AccountId, device_id: DeviceId) -> TransportBindingV1 {
 
 fn root_envelope(account_id: AccountId, device_id: DeviceId) -> RootGovernanceEnvelopeV1 {
     let authorized = DeviceAuthorizedPayloadV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         device_id,
         device_generation: 1,
         signing_public_key: Ed25519PublicKeyV1::from_bytes(bytes32(5)),
@@ -66,7 +66,7 @@ fn root_envelope(account_id: AccountId, device_id: DeviceId) -> RootGovernanceEn
         mailbox_inbox_id: MailboxInboxId::from_bytes(bytes32(14)),
     };
     let id_body = GovernanceOpIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id,
         parents: BoundedVec::new(Vec::new()).unwrap(),
         logical_height: 0,
@@ -75,9 +75,9 @@ fn root_envelope(account_id: AccountId, device_id: DeviceId) -> RootGovernanceEn
         action_payload: BoundedBytes::new(encode_canonical_body(&authorized).unwrap()).unwrap(),
     };
     RootGovernanceEnvelopeV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         unsigned: RootGovernanceUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             governance_op_id: derive_governance_op_id(&id_body).unwrap(),
             id_body,
         },
@@ -87,7 +87,7 @@ fn root_envelope(account_id: AccountId, device_id: DeviceId) -> RootGovernanceEn
 
 fn signed_op(account_id: AccountId, device_id: DeviceId) -> SignedOpV1 {
     let id_body = OperationIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id,
         scope_id: ScopeId::from_bytes(bytes32(10)),
         document_id: DocumentId::from_bytes(bytes32(11)),
@@ -102,9 +102,9 @@ fn signed_op(account_id: AccountId, device_id: DeviceId) -> SignedOpV1 {
         payload: BoundedBytes::new(vec![1, 2, 3]).unwrap(),
     };
     SignedOpV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         unsigned: SignedOpUnsignedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             operation_id: derive_operation_id(&id_body).unwrap(),
             id_body,
         },
@@ -121,7 +121,7 @@ fn manifest(account_id: AccountId, device_id: DeviceId) -> DeviceManifestV1 {
         transport_binding: binding(account_id, device_id),
     };
     let id_body = ManifestIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         account_id,
         generation: 1,
         governance_heads: BoundedVec::new(vec![
@@ -133,7 +133,7 @@ fn manifest(account_id: AccountId, device_id: DeviceId) -> DeviceManifestV1 {
         mailbox_inbox_id: MailboxInboxId::from_bytes(bytes32(10)),
     };
     DeviceManifestV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         manifest_id: derive_manifest_id(&id_body).unwrap(),
         id_body,
     }
@@ -150,7 +150,7 @@ fn account_scope_body_has_frozen_shape_and_round_trips() {
     );
     let scope_id = derive_scope_id(&body).unwrap();
     let document = hub_core::governance::DocumentIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         scope_id,
         document_kind: DocumentKindV1::ACCOUNT_CORE,
         partition: 0,
@@ -164,16 +164,16 @@ fn governance_and_signed_op_use_derived_ids_and_separate_messages() {
     let account_id = AccountId::from_bytes(bytes32(1));
     let device_id = DeviceId::from_bytes(bytes32(2));
     let root = root_envelope(account_id, device_id);
-    let root_frame = encode_v1_frame(&root).unwrap();
+    let root_frame = encode_wire_frame(&root).unwrap();
     assert_eq!(
-        decode_v1_frame::<RootGovernanceEnvelopeV1>(&root_frame).unwrap(),
+        decode_wire_frame::<RootGovernanceEnvelopeV1>(&root_frame).unwrap(),
         root
     );
 
     let operation = signed_op(account_id, device_id);
-    let operation_frame = encode_v1_frame(&operation).unwrap();
+    let operation_frame = encode_wire_frame(&operation).unwrap();
     assert_eq!(
-        decode_v1_frame::<SignedOpV1>(&operation_frame).unwrap(),
+        decode_wire_frame::<SignedOpV1>(&operation_frame).unwrap(),
         operation
     );
 }
@@ -181,7 +181,7 @@ fn governance_and_signed_op_use_derived_ids_and_separate_messages() {
 #[test]
 fn strict_freeze_rejects_mixed_empty_state_and_zero_generation() {
     let mut revoked = DeviceRevokedPayloadV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         device_id: DeviceId::from_bytes(bytes32(1)),
         device_generation: 1,
         frozen_seq: 0,
@@ -197,7 +197,7 @@ fn strict_freeze_rejects_mixed_empty_state_and_zero_generation() {
 #[test]
 fn code_three_freezes_source_and_commits_lane_map() {
     let payload = DeviceRevokedWithLanesPayloadV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         device_id: DeviceId::from_bytes(bytes32(1)),
         device_generation: 2,
         frozen_seq: 7,
@@ -217,7 +217,7 @@ fn code_three_freezes_source_and_commits_lane_map() {
 
     root.unsigned.id_body.action_payload = BoundedBytes::new(
         encode_canonical_body(&DeviceRevokedPayloadV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             device_id: payload.device_id,
             device_generation: payload.device_generation,
             frozen_seq: payload.frozen_seq,
@@ -258,8 +258,11 @@ fn manifest_round_trips_with_derived_id() {
         AccountId::from_bytes(bytes32(1)),
         DeviceId::from_bytes(bytes32(2)),
     );
-    let frame = encode_v1_frame(&value).unwrap();
-    assert_eq!(decode_v1_frame::<DeviceManifestV1>(&frame).unwrap(), value);
+    let frame = encode_wire_frame(&value).unwrap();
+    assert_eq!(
+        decode_wire_frame::<DeviceManifestV1>(&frame).unwrap(),
+        value
+    );
 }
 
 #[test]
@@ -276,7 +279,7 @@ fn decoder_rejects_unsorted_manifest_and_mismatched_id() {
     let body = postcard::to_allocvec(&unsorted).unwrap();
     let frame = encode_frame(MessageType::DeviceManifest, &body).unwrap();
     assert!(matches!(
-        decode_v1_frame::<DeviceManifestV1>(&frame),
+        decode_wire_frame::<DeviceManifestV1>(&frame),
         Err(CanonicalWireError::InvalidShape { .. })
     ));
 
@@ -288,7 +291,7 @@ fn decoder_rejects_unsorted_manifest_and_mismatched_id() {
     let body = postcard::to_allocvec(&wrong_id).unwrap();
     let frame = encode_frame(MessageType::DeviceManifest, &body).unwrap();
     assert!(matches!(
-        decode_v1_frame::<DeviceManifestV1>(&frame),
+        decode_wire_frame::<DeviceManifestV1>(&frame),
         Err(CanonicalWireError::InvalidShape { .. })
     ));
 }
@@ -310,7 +313,7 @@ fn manifest_proof_is_bounded_and_rejects_duplicate_operations() {
     let device_id = DeviceId::from_bytes(bytes32(2));
     let root = root_envelope(account_id, device_id);
     let proof = ManifestGovernanceProofV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         manifest: manifest(account_id, device_id),
         governance_operations: BoundedVec::new(vec![root.clone()]).unwrap(),
         checkpoint: None,
@@ -324,7 +327,7 @@ fn manifest_proof_is_bounded_and_rejects_duplicate_operations() {
     );
 
     let duplicate = ManifestGovernanceProofV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         manifest: manifest(account_id, device_id),
         governance_operations: BoundedVec::new(vec![root.clone(), root]).unwrap(),
         checkpoint: None,
@@ -390,7 +393,7 @@ fn canonical_identifier_vectors_are_frozen() {
     let scope = ScopeIdBodyV1::account(account_id);
     let scope_id = derive_scope_id(&scope).unwrap();
     let document = hub_core::governance::DocumentIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         scope_id,
         document_kind: DocumentKindV1::ACCOUNT_CORE,
         partition: 0,

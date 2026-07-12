@@ -5,21 +5,21 @@ use serde::{Deserialize, Serialize};
 use crate::{
     bounded::BoundedBytes,
     codec::{
-        CanonicalBodyV1, CanonicalShapeError, WireBodyV1, decode_canonical_body,
-        encode_canonical_body, private,
+        CanonicalBody, CanonicalShapeError, WireBody, decode_canonical_body, encode_canonical_body,
+        private,
     },
     ids::PairingSessionId,
     limits::{CONTROL_PAYLOAD_BYTES, DEVICE_SYNC_CONTROL_BODY_BYTES},
     mailbox::{MailboxError, MailboxRecord},
     message::MessageType,
-    wire::{MailboxCommandCarrierKind, PairingCarrierKindV1, WireVersionV1},
+    wire::{MailboxCommandCarrierKind, PairingCarrierKindV1, WireVersion},
 };
 
 pub type ControlPayloadV1 = BoundedBytes<CONTROL_PAYLOAD_BYTES>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairingBodyV1 {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub control_kind: PairingCarrierKindV1,
     pub session_id: PairingSessionId,
     pub expires_at_ms: u64,
@@ -29,7 +29,7 @@ pub struct PairingBodyV1 {
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MailboxCommand {
-    pub version: WireVersionV1,
+    pub version: WireVersion,
     pub command_kind: MailboxCommandCarrierKind,
     pub schema_version: u16,
     pub payload: ControlPayloadV1,
@@ -58,7 +58,7 @@ impl PairingBodyV1 {
 impl MailboxCommand {
     pub fn from_record(record: &MailboxRecord) -> Result<Self, MailboxError> {
         Ok(Self {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             command_kind: MailboxCommandCarrierKind::OPAQUE_PAYLOAD,
             schema_version: 1,
             payload: ControlPayloadV1::new(encode_canonical_body(record)?)?,
@@ -101,7 +101,7 @@ macro_rules! canonical_control_body {
     ($type:ty, $name:literal, $message_type:expr, $validator:path) => {
         impl private::Sealed for $type {}
 
-        impl CanonicalBodyV1 for $type {
+        impl CanonicalBody for $type {
             const BODY_NAME: &'static str = $name;
             const MAX_BODY_BYTES: usize = DEVICE_SYNC_CONTROL_BODY_BYTES;
 
@@ -110,7 +110,7 @@ macro_rules! canonical_control_body {
             }
         }
 
-        impl WireBodyV1 for $type {
+        impl WireBody for $type {
             const MESSAGE_TYPE: MessageType = $message_type;
         }
     };

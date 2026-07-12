@@ -1,61 +1,61 @@
 use std::{future::Future, time::Duration};
 
 use hub_core::{
-    ids::{DeviceId, GovernanceOpId, ManifestId, PeerGovernanceClosureIdV2},
-    message::MessageTypeV2,
+    ids::{DeviceId, GovernanceOpId, ManifestId, PeerGovernanceClosureId},
+    message::MessageType,
     peer_governance::MAX_PEER_GOVERNANCE_RECORDS,
-    peer_governance_v2::{PeerGovernanceBodyV2, PeerGovernancePageV2, PeerGovernanceRequestV2},
+    peer_governance_exchange::{PeerGovernanceBody, PeerGovernancePage, PeerGovernanceRequest},
 };
 use iroh::protocol::AcceptError;
 
 use crate::{
     AuthenticatedTransportPeer, FrameIoError, HubConnectError, HubConnection, HubDialer,
     HubProtocol, HubProtocolHandler, HubStreamError, IrohEndpoint, IrohEndpointAddr,
-    ProtocolLimits, read_frame_v2, write_v2_frame,
+    ProtocolLimits, read_frame, write_wire_body,
 };
 
 const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_PEER_GOVERNANCE_PAGES: usize = MAX_PEER_GOVERNANCE_RECORDS;
 
-pub trait PeerGovernanceServiceV2: Send + Sync + std::fmt::Debug + 'static {
+pub trait PeerGovernanceService: Send + Sync + std::fmt::Debug + 'static {
     fn handle(
         &self,
         peer: AuthenticatedTransportPeer,
-        request: PeerGovernanceRequestV2,
-    ) -> impl Future<Output = Result<Vec<PeerGovernancePageV2>, PeerGovernanceServiceError>> + Send;
+        request: PeerGovernanceRequest,
+    ) -> impl Future<Output = Result<Vec<PeerGovernancePage>, PeerGovernanceServiceError>> + Send;
 }
 
 #[derive(Debug)]
-pub struct PeerGovernanceHandlerV2<S> {
+pub struct PeerGovernanceHandler<S> {
     service: S,
     limits: ProtocolLimits,
 }
 
-impl<S> PeerGovernanceHandlerV2<S> {
+impl<S> PeerGovernanceHandler<S> {
     #[must_use]
     pub fn new(service: S) -> Self {
         Self {
             service,
-            limits: ProtocolLimits::for_protocol(HubProtocol::PeerGovernanceV2),
+            limits: ProtocolLimits::for_protocol(HubProtocol::PeerGovernance),
         }
     }
 }
 
-impl<S: PeerGovernanceServiceV2> HubProtocolHandler for PeerGovernanceHandlerV2<S> {
+impl<S: PeerGovernanceService> HubProtocolHandler for PeerGovernanceHandler<S> {
     async fn accept(&self, connection: HubConnection) -> Result<(), AcceptError> {
         let peer = AuthenticatedTransportPeer::from_connection(&connection);
         let mut stream = connection
             .accept_bi()
             .await
             .map_err(AcceptError::from_err)?;
-        let request = read_frame_v2(
+        let request = read_frame(
             stream.recv_mut(),
-            &[MessageTypeV2::PeerGovernance],
+            &[MessageType::PeerGovernance],
             self.limits.frame_read_timeout,
         )
         .await
         .map_err(AcceptError::from_err)?
-        .decode::<PeerGovernanceBodyV2>()
+        .decode::<PeerGovernanceBody>()
         .map_err(AcceptError::from_err)?
         .decode_request()
         .map_err(AcceptError::from_err)?;
@@ -66,8 +66,8 @@ impl<S: PeerGovernanceServiceV2> HubProtocolHandler for PeerGovernanceHandlerV2<
             .map_err(AcceptError::from_err)?;
         validate_pages(&request, &pages).map_err(AcceptError::from_err)?;
         for page in pages {
-            let body = PeerGovernanceBodyV2::from_page(&page).map_err(AcceptError::from_err)?;
-            write_v2_frame(stream.send_mut(), &body, self.limits.frame_write_timeout)
+            let body = PeerGovernanceBody::from_page(&page).map_err(AcceptError::from_err)?;
+            write_wire_body(stream.send_mut(), &body, self.limits.frame_write_timeout)
                 .await
                 .map_err(AcceptError::from_err)?;
         }
@@ -79,15 +79,15 @@ impl<S: PeerGovernanceServiceV2> HubProtocolHandler for PeerGovernanceHandlerV2<
 }
 
 #[derive(Clone, Debug)]
-pub struct PeerGovernanceClientV2 {
+pub struct PeerGovernanceClient {
     dialer: HubDialer,
 }
 
-impl PeerGovernanceClientV2 {
+impl PeerGovernanceClient {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            dialer: HubDialer::new(HubProtocol::PeerGovernanceV2),
+            dialer: HubDialer::new(HubProtocol::PeerGovernance),
         }
     }
 
@@ -95,8 +95,8 @@ impl PeerGovernanceClientV2 {
         &self,
         endpoint: &IrohEndpoint,
         destination: IrohEndpointAddr,
-        request: &PeerGovernanceRequestV2,
-    ) -> Result<Vec<PeerGovernancePageV2>, PeerGovernanceClientError> {
+        request: &PeerGovernanceRequest,
+    ) -> Result<Vec<PeerGovernancePage>, PeerGovernanceClientError> {
         let connection = self.dialer.connect(endpoint, destination).await?;
         let result = match tokio::time::timeout(
             self.dialer.limits().connection_timeout,
@@ -112,7 +112,7 @@ impl PeerGovernanceClientV2 {
     }
 }
 
-impl Default for PeerGovernanceClientV2 {
+impl Default for PeerGovernanceClient {
     fn default() -> Self {
         Self::new()
     }
@@ -120,24 +120,24 @@ impl Default for PeerGovernanceClientV2 {
 
 async fn exchange_governance(
     connection: &HubConnection,
-    request: &PeerGovernanceRequestV2,
+    request: &PeerGovernanceRequest,
     limits: ProtocolLimits,
-) -> Result<Vec<PeerGovernancePageV2>, PeerGovernanceClientError> {
+) -> Result<Vec<PeerGovernancePage>, PeerGovernanceClientError> {
     let mut stream = connection.open_bi().await?;
-    let request_body = PeerGovernanceBodyV2::from_request(request)?;
-    write_v2_frame(stream.send_mut(), &request_body, limits.frame_write_timeout).await?;
+    let request_body = PeerGovernanceBody::from_request(request)?;
+    write_wire_body(stream.send_mut(), &request_body, limits.frame_write_timeout).await?;
     let mut pages = Vec::new();
     loop {
         if pages.len() == MAX_PEER_GOVERNANCE_PAGES {
             return Err(PeerGovernanceClientError::InvalidPagination);
         }
-        let page = read_frame_v2(
+        let page = read_frame(
             stream.recv_mut(),
-            &[MessageTypeV2::PeerGovernance],
+            &[MessageType::PeerGovernance],
             limits.frame_read_timeout,
         )
         .await?
-        .decode::<PeerGovernanceBodyV2>()?
+        .decode::<PeerGovernanceBody>()?
         .decode_page()?;
         let complete = page.unsigned.complete;
         pages.push(page);
@@ -152,8 +152,8 @@ async fn exchange_governance(
 }
 
 fn validate_pages(
-    request: &PeerGovernanceRequestV2,
-    pages: &[PeerGovernancePageV2],
+    request: &PeerGovernanceRequest,
+    pages: &[PeerGovernancePage],
 ) -> Result<(), PeerGovernanceServiceError> {
     if pages.is_empty() || pages.len() > MAX_PEER_GOVERNANCE_PAGES {
         return Err(PeerGovernanceServiceError::InvalidPagination);
@@ -167,10 +167,10 @@ fn validate_pages(
 }
 
 fn validate_page_sequence(
-    request: &PeerGovernanceRequestV2,
-    pages: &[PeerGovernancePageV2],
+    request: &PeerGovernanceRequest,
+    pages: &[PeerGovernancePage],
 ) -> Result<(), ()> {
-    let mut closure_id: Option<PeerGovernanceClosureIdV2> = None;
+    let mut closure_id: Option<PeerGovernanceClosureId> = None;
     let mut responder_selector: Option<(DeviceId, u32, ManifestId)> = None;
     let mut prior_cursor: Option<GovernanceOpId> = None;
     for (index, page) in pages.iter().enumerate() {
@@ -230,7 +230,7 @@ pub enum PeerGovernanceClientError {
     #[error(transparent)]
     Frame(#[from] FrameIoError),
     #[error(transparent)]
-    Body(#[from] hub_core::peer_governance_v2::PeerGovernanceV2Error),
+    Body(#[from] hub_core::peer_governance_exchange::PeerGovernanceExchangeError),
     #[error("peer-governance exchange deadline elapsed")]
     Timeout,
     #[error("peer-governance response pagination is invalid")]

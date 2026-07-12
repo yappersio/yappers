@@ -1,14 +1,10 @@
 use crate::{limits::max_body_bytes, message::MessageType};
 
-mod v2;
-
-pub use v2::*;
-
 pub use crate::limits::HEADER_BYTES as FRAME_HEADER_LEN;
 
 pub const FRAME_MAGIC: [u8; 4] = *b"HUB\0";
-pub const WIRE_VERSION_V1: u16 = 1;
-pub const V1_FLAGS: u32 = 0;
+pub const WIRE_VERSION: u16 = 1;
+pub const FRAME_FLAGS: u32 = 0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrameHeader {
@@ -33,9 +29,9 @@ impl FrameHeader {
             .map_err(|_| FrameError::BodyLengthOverflow { actual: body_len })?;
 
         Ok(Self {
-            wire_version: WIRE_VERSION_V1,
+            wire_version: WIRE_VERSION,
             message_type,
-            flags: V1_FLAGS,
+            flags: FRAME_FLAGS,
             body_len,
         })
     }
@@ -52,7 +48,7 @@ impl FrameHeader {
         }
 
         let wire_version = u16::from_be_bytes([bytes[4], bytes[5]]);
-        if wire_version != WIRE_VERSION_V1 {
+        if wire_version != WIRE_VERSION {
             return Err(FrameError::UnsupportedVersion(wire_version));
         }
 
@@ -61,7 +57,7 @@ impl FrameHeader {
             .ok_or(FrameError::UnknownMessageType(message_code))?;
 
         let flags = u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
-        if flags != V1_FLAGS {
+        if flags != FRAME_FLAGS {
             return Err(FrameError::UnsupportedFlags(flags));
         }
 
@@ -154,7 +150,7 @@ pub enum FrameError {
     UnsupportedVersion(u16),
     #[error("message type is unknown: {0}")]
     UnknownMessageType(u16),
-    #[error("V1 frame flags are unsupported: {0:#010x}")]
+    #[error("frame flags are unsupported: {0:#010x}")]
     UnsupportedFlags(u32),
     #[error("frame body is too large for {message_type:?}: {actual} > {max}")]
     BodyTooLarge {

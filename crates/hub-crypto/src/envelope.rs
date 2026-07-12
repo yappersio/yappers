@@ -12,7 +12,7 @@ use hub_core::{
     },
     wire::{
         ContentTypeV1, HpkeEncapsulationV1, KeyWrapSuiteV1, PacketKindV1, PacketNonceV1,
-        PayloadClassV1, WireVersionV1, WrappedKeyCiphertextV1,
+        PayloadClassV1, WireVersion, WrappedKeyCiphertextV1,
     },
 };
 use zeroize::Zeroizing;
@@ -131,7 +131,7 @@ fn encrypt_packet_prevalidated(
     entropy: &mut impl EntropySource,
 ) -> Result<PacketEnvelopeV1, CryptoError> {
     let packet_aad = PacketAadV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         delivery_id: metadata.delivery_id,
         delivery_revision: metadata.delivery_revision,
         from_account: sender_manifest.id_body.account_id,
@@ -172,7 +172,7 @@ fn encrypt_packet_prevalidated(
         entropy,
     )?;
     let packet_id_body = PacketIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         packet_aad: packet_aad.clone(),
         recipient_key_slots: recipient_key_slots.clone(),
         ciphertext: ciphertext.clone(),
@@ -180,7 +180,7 @@ fn encrypt_packet_prevalidated(
     let packet_id =
         derive_packet_id(&packet_id_body).map_err(|_| CryptoError::CanonicalTranscriptFailed)?;
     let signable = PacketSignableV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         packet_id,
         packet_id_body,
     };
@@ -415,7 +415,7 @@ fn build_recipient_slots(
         let encryption_key_id =
             hub_core::wire::derive_encryption_key_id(&target.encryption_public_key);
         let key_slot_aad = KeySlotAadV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             packet_aad: packet_aad.clone(),
             target_device: target.device_id,
             target_device_generation: target.device_generation,
@@ -446,7 +446,7 @@ fn build_recipient_slots(
     BoundedVec::new(slots).map_err(|_| CryptoError::TooManyRecipients)
 }
 
-fn canonical_aad<T: hub_core::codec::CanonicalBodyV1>(
+fn canonical_aad<T: hub_core::codec::CanonicalBody>(
     domain: AadDomain,
     body: &T,
 ) -> Result<Vec<u8>, CryptoError> {

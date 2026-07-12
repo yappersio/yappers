@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
-    document_v2::{RelationshipDocumentIdBodyV1, derive_relationship_document_id},
+    document::{RelationshipDocumentIdBodyV1, derive_relationship_document_id},
     ids::{AccountId, DocumentId, RelationshipEventId},
     relationship::SignedRelationshipEventV1,
     relationship_store::RelationshipLaneReductionV1,
-    wire::WireVersionV1,
+    wire::WireVersion,
 };
 use hub_viewbase::{RelationshipLaneReduction, RelationshipLaneSelector};
 use redb::{ReadableDatabase, ReadableTable};
@@ -256,7 +256,7 @@ pub(super) fn append_verified_lane_in_write(
     };
     if created_peer_reservation {
         let documents = write
-            .open_table(schema::DOCUMENTS_V2)
+            .open_table(schema::DOCUMENTS)
             .map_err(StoreError::from)?;
         if account_v1_document_count(local_account, &documents)?
             > MAX_ACCOUNT_DOCUMENTS_WITH_RELATIONSHIPS
@@ -471,7 +471,7 @@ pub(super) fn relationship_document_for_pair(
         return Err(RelationshipStoreError::LocalAccountOutsideSelector);
     };
     let descriptor = RelationshipDocumentIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         owner_account: local_account,
         peer_account,
         generation: 1,

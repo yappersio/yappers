@@ -1,13 +1,13 @@
 use hub_core::domains::{
-    AadDomain, IdentifierDomain, SignatureDomain, SignatureDomainV2, TranscriptError,
-    aad_transcript, signature_preimage, signature_preimage_v2,
+    AadDomain, IdentifierDomain, SignatureDomain, TranscriptError, aad_transcript,
+    signature_preimage,
 };
 use hub_core::ids::{
     AccountId, DeliveryId, DeviceId, MailboxItemId, MailboxLeaseId, MailboxRequestId,
     PairingSessionId, RelationshipEventId,
 };
 use hub_core::limits;
-use hub_core::message::{MessageType, MessageTypeV2};
+use hub_core::message::MessageType;
 
 #[test]
 fn fixed_ids_preserve_exact_bytes_and_postcard_shape() {
@@ -45,8 +45,11 @@ fn message_codes_are_explicit_and_closed() {
         (MessageType::FriendDecision, 0x0007),
         (MessageType::Packet, 0x0008),
         (MessageType::Receipt, 0x0009),
+        (MessageType::DeviceSync, 0x000a),
         (MessageType::Pairing, 0x000b),
         (MessageType::MailboxCommand, 0x000c),
+        (MessageType::DeviceCatalog, 0x000d),
+        (MessageType::PeerGovernance, 0x000e),
     ];
 
     for (message_type, code) in registered {
@@ -54,11 +57,10 @@ fn message_codes_are_explicit_and_closed() {
         assert_eq!(MessageType::from_code(code), Some(message_type));
     }
     assert_eq!(MessageType::from_code(0), None);
-    assert_eq!(MessageType::from_code(0x000a), None);
-    assert_eq!(MessageType::from_code(0x000d), None);
+    assert_eq!(MessageType::from_code(0x000f), None);
     assert_eq!(MessageType::from_code(u16::MAX), None);
 
-    let invalid_postcard_code = [0x0d];
+    let invalid_postcard_code = [0x0f];
     assert!(postcard::from_bytes::<MessageType>(&invalid_postcard_code).is_err());
 }
 
@@ -84,43 +86,43 @@ fn signature_preimage_matches_exact_v1_transcript() {
 }
 
 #[test]
-fn signature_preimage_v2_binds_catalog_domain_version_and_message() {
-    let domain = SignatureDomainV2::DeviceCatalogRequest;
+fn signature_preimage_binds_catalog_domain_version_and_message() {
+    let domain = SignatureDomain::DeviceCatalogRequest;
     let body = [0xaa, 0xbb];
-    let actual = signature_preimage_v2(domain, &body).unwrap();
-    let domain_bytes = b"hub.device-catalog-request.v2";
+    let actual = signature_preimage(domain, &body).unwrap();
+    let domain_bytes = b"hub.device-catalog-request.v1";
     let domain_start = 10;
     let version_start = domain_start + domain_bytes.len();
     assert_eq!(&actual[..8], b"HUBSIG\0\0");
     assert_eq!(&actual[8..10], &(domain_bytes.len() as u16).to_be_bytes());
     assert_eq!(&actual[domain_start..version_start], domain_bytes);
-    assert_eq!(&actual[version_start..version_start + 2], &[0, 2]);
+    assert_eq!(&actual[version_start..version_start + 2], &[0, 1]);
     assert_eq!(&actual[version_start + 2..version_start + 4], &[0, 0x0d]);
     assert_eq!(&actual[version_start + 4..version_start + 8], &[0, 0, 0, 2]);
     assert_eq!(&actual[version_start + 8..], &body);
-    assert_eq!(domain.message_type(), MessageTypeV2::DeviceCatalog);
+    assert_eq!(domain.message_type(), MessageType::DeviceCatalog);
 }
 
 #[test]
-fn signature_preimage_v2_binds_peer_governance_domain_and_message() {
+fn signature_preimage_binds_peer_governance_domain_and_message() {
     let body = [0xcc];
     for (domain, domain_bytes) in [
         (
-            SignatureDomainV2::PeerGovernanceRequest,
-            b"hub.peer-governance-request.v2".as_slice(),
+            SignatureDomain::PeerGovernanceRequest,
+            b"hub.peer-governance-request.v1".as_slice(),
         ),
         (
-            SignatureDomainV2::PeerGovernancePage,
-            b"hub.peer-governance-page.v2".as_slice(),
+            SignatureDomain::PeerGovernancePage,
+            b"hub.peer-governance-page.v1".as_slice(),
         ),
     ] {
-        let actual = signature_preimage_v2(domain, &body).unwrap();
+        let actual = signature_preimage(domain, &body).unwrap();
         let domain_start = 10;
         let version_start = domain_start + domain_bytes.len();
         assert_eq!(&actual[domain_start..version_start], domain_bytes);
-        assert_eq!(&actual[version_start..version_start + 2], &[0, 2]);
+        assert_eq!(&actual[version_start..version_start + 2], &[0, 1]);
         assert_eq!(&actual[version_start + 2..version_start + 4], &[0, 0x0e]);
-        assert_eq!(domain.message_type(), MessageTypeV2::PeerGovernance);
+        assert_eq!(domain.message_type(), MessageType::PeerGovernance);
     }
 }
 
@@ -259,14 +261,14 @@ fn identifier_domain_registry_is_exact() {
 
 #[test]
 fn transcript_rejects_body_above_message_limit() {
-    let body = vec![0_u8; limits::RECEIPT_BODY_BYTES + 1];
+    let body = vec![0_u8; limits::RECEIPT_CARRIER_BODY_BYTES + 1];
 
     assert_eq!(
         signature_preimage(SignatureDomain::Receipt, &body),
         Err(TranscriptError::BodyTooLarge {
             message_type: MessageType::Receipt,
-            actual: limits::RECEIPT_BODY_BYTES + 1,
-            max: limits::RECEIPT_BODY_BYTES,
+            actual: limits::RECEIPT_CARRIER_BODY_BYTES + 1,
+            max: limits::RECEIPT_CARRIER_BODY_BYTES,
         })
     );
 }
@@ -306,5 +308,5 @@ fn key_v1_limits_and_type_profiles_are_exact() {
     );
     assert_eq!(limits::max_body_bytes(MessageType::FriendDecision), 262_144);
     assert_eq!(limits::max_body_bytes(MessageType::Packet), 1_048_576);
-    assert_eq!(limits::max_body_bytes(MessageType::Receipt), 16_384);
+    assert_eq!(limits::max_body_bytes(MessageType::Receipt), 131_072);
 }

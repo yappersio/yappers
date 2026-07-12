@@ -2,31 +2,31 @@ use std::sync::Arc;
 
 use hub_core::{
     bounded::BoundedVec,
-    device_catalog_v2::{
-        CatalogIdBodyV2, CatalogPageUnsignedV2, CatalogPageV2, CatalogRequestUnsignedV2,
-        CatalogRequestV2, PeerGovernanceSummariesV2, PeerGovernanceSummaryV2, derive_catalog_id,
+    device_catalog::{
+        CatalogIdBody, CatalogPage, CatalogPageUnsigned, CatalogRequest, CatalogRequestUnsigned,
+        PeerGovernanceSummaries, PeerGovernanceSummary, derive_catalog_id,
     },
     ids::{AccountId, DeviceId, IrohEndpointId},
     manifest::ManifestProofBytesV1,
-    wire::{CatalogRequestNonceV2, WireVersionV2},
+    wire::{CatalogRequestNonce, WireVersion},
 };
 use hub_crypto::{
     DeviceKeyBundle, EntropySource, verify_catalog_page_signature, verify_catalog_request_signature,
 };
 use hub_net::{
-    AuthenticatedTransportPeer, DeviceCatalogClientV2, DeviceCatalogServiceError,
-    DeviceCatalogServiceV2, IrohEndpoint, IrohEndpointAddr,
+    AuthenticatedTransportPeer, DeviceCatalogClient, DeviceCatalogService,
+    DeviceCatalogServiceError, IrohEndpoint, IrohEndpointAddr,
 };
 
 use crate::{HubApp, friend_ingress::validate_manifest_proof};
 
-pub struct DeviceCatalogIngressV2 {
+pub struct DeviceCatalogIngress {
     app: Arc<HubApp>,
     local_device: Arc<DeviceKeyBundle>,
     local_manifest: hub_core::manifest::DeviceManifestV1,
 }
 
-impl DeviceCatalogIngressV2 {
+impl DeviceCatalogIngress {
     pub fn new(
         app: Arc<HubApp>,
         local_device: Arc<DeviceKeyBundle>,
@@ -44,8 +44,8 @@ impl DeviceCatalogIngressV2 {
     fn pages(
         &self,
         peer: AuthenticatedTransportPeer,
-        request: &CatalogRequestV2,
-    ) -> Result<Vec<CatalogPageV2>, DeviceCatalogError> {
+        request: &CatalogRequest,
+    ) -> Result<Vec<CatalogPage>, DeviceCatalogError> {
         let unsigned = &request.unsigned;
         let (current_manifest, summaries) =
             current_manifest_and_summaries(&self.app, unsigned.account_id)?;
@@ -78,8 +78,8 @@ impl DeviceCatalogIngressV2 {
             .store()
             .documents()
             .catalog_descriptors(unsigned.account_id)?;
-        let catalog_body = CatalogIdBodyV2 {
-            version: WireVersionV2::new(),
+        let catalog_body = CatalogIdBody {
+            version: WireVersion::new(),
             account_id: unsigned.account_id,
             descriptors: BoundedVec::new(descriptors.clone())?,
             peer_governance_summaries: summaries.clone(),
@@ -101,8 +101,8 @@ impl DeviceCatalogIngressV2 {
                         .derive_document_id()
                 })
                 .transpose()?;
-            pages.push(self.local_device.sign_catalog_page(CatalogPageUnsignedV2 {
-                version: WireVersionV2::new(),
+            pages.push(self.local_device.sign_catalog_page(CatalogPageUnsigned {
+                version: WireVersion::new(),
                 request_id: request.request_id,
                 request_nonce: unsigned.request_nonce,
                 account_id: unsigned.account_id,
@@ -128,22 +128,22 @@ impl DeviceCatalogIngressV2 {
     }
 }
 
-impl std::fmt::Debug for DeviceCatalogIngressV2 {
+impl std::fmt::Debug for DeviceCatalogIngress {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("DeviceCatalogIngressV2")
+            .debug_struct("DeviceCatalogIngress")
             .field("account_id", &self.local_manifest.id_body.account_id)
             .field("device_id", &self.local_device.device_id())
             .finish_non_exhaustive()
     }
 }
 
-impl DeviceCatalogServiceV2 for DeviceCatalogIngressV2 {
+impl DeviceCatalogService for DeviceCatalogIngress {
     async fn handle(
         &self,
         peer: AuthenticatedTransportPeer,
-        request: CatalogRequestV2,
-    ) -> Result<Vec<CatalogPageV2>, DeviceCatalogServiceError> {
+        request: CatalogRequest,
+    ) -> Result<Vec<CatalogPage>, DeviceCatalogServiceError> {
         self.pages(peer, &request)
             .map_err(|_| DeviceCatalogServiceError::Rejected)
     }
@@ -151,14 +151,14 @@ impl DeviceCatalogServiceV2 for DeviceCatalogIngressV2 {
 
 pub struct DeviceCatalogUseCases<'app> {
     app: &'app HubApp,
-    client: DeviceCatalogClientV2,
+    client: DeviceCatalogClient,
 }
 
 impl<'app> DeviceCatalogUseCases<'app> {
     pub(crate) fn new(app: &'app HubApp) -> Self {
         Self {
             app,
-            client: DeviceCatalogClientV2::new(),
+            client: DeviceCatalogClient::new(),
         }
     }
 
@@ -196,15 +196,15 @@ impl<'app> DeviceCatalogUseCases<'app> {
         }
         let mut nonce = [0_u8; 32];
         entropy.fill(&mut nonce)?;
-        let request = local_device.sign_catalog_request(CatalogRequestUnsignedV2 {
-            version: WireVersionV2::new(),
+        let request = local_device.sign_catalog_request(CatalogRequestUnsigned {
+            version: WireVersion::new(),
             account_id: current_manifest.id_body.account_id,
             requester_device_id: local_device.device_id(),
             requester_device_generation: local_device.generation(),
             requester_manifest_id: current_manifest.manifest_id,
             initiator_endpoint_id: requester.transport_binding.unsigned.iroh_endpoint_id,
             responder_endpoint_id: destination_id,
-            request_nonce: CatalogRequestNonceV2::from_bytes(nonce),
+            request_nonce: CatalogRequestNonce::from_bytes(nonce),
             peer_governance_summaries: summaries,
             limit: 256,
         })?;
@@ -229,8 +229,8 @@ impl<'app> DeviceCatalogUseCases<'app> {
             request.unsigned.peer_governance_summaries.as_slice(),
             response_summaries.as_slice(),
         );
-        let catalog_body = CatalogIdBodyV2 {
-            version: WireVersionV2::new(),
+        let catalog_body = CatalogIdBody {
+            version: WireVersion::new(),
             account_id: current_manifest.id_body.account_id,
             descriptors: BoundedVec::new(descriptors.clone())?,
             peer_governance_summaries: response_summaries.clone(),
@@ -257,18 +257,18 @@ fn current_manifest_and_summaries(
 ) -> Result<
     (
         hub_core::manifest::DeviceManifestV1,
-        PeerGovernanceSummariesV2,
+        PeerGovernanceSummaries,
     ),
     DeviceCatalogError,
 > {
-    let checkpoint = app.rebuild_account_view_v2(account_id)?;
+    let checkpoint = app.rebuild_account_view(account_id)?;
     let summaries = checkpoint
         .frontier
         .peer_governance
         .as_slice()
         .iter()
-        .map(|frontier| PeerGovernanceSummaryV2 {
-            version: WireVersionV2::new(),
+        .map(|frontier| PeerGovernanceSummary {
+            version: WireVersion::new(),
             peer_account: frontier.peer_account,
             evidence_set_hash: frontier.evidence_set_hash,
             record_count: frontier.record_count,
@@ -310,22 +310,22 @@ fn active_device(
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FetchedDeviceCatalog {
-    pub catalog_id: hub_core::ids::CatalogIdV2,
-    pub descriptors: Vec<hub_core::document_v2::SyncDocumentDescriptorV2>,
-    pub peer_governance_summaries: Vec<PeerGovernanceSummaryV2>,
+    pub catalog_id: hub_core::ids::CatalogId,
+    pub descriptors: Vec<hub_core::document::SyncDocumentDescriptor>,
+    pub peer_governance_summaries: Vec<PeerGovernanceSummary>,
     pub refresh_requirements: Vec<PeerGovernanceRefreshRequirement>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PeerGovernanceRefreshRequirement {
     pub peer_account: AccountId,
-    pub local: Option<PeerGovernanceSummaryV2>,
-    pub remote: Option<PeerGovernanceSummaryV2>,
+    pub local: Option<PeerGovernanceSummary>,
+    pub remote: Option<PeerGovernanceSummary>,
 }
 
 fn plan_refreshes(
-    local: &[PeerGovernanceSummaryV2],
-    remote: &[PeerGovernanceSummaryV2],
+    local: &[PeerGovernanceSummary],
+    remote: &[PeerGovernanceSummary],
 ) -> Vec<PeerGovernanceRefreshRequirement> {
     let mut peers = local
         .iter()
@@ -363,13 +363,13 @@ pub enum DeviceCatalogError {
     #[error(transparent)]
     Limit(#[from] hub_core::bounded::LimitError),
     #[error(transparent)]
-    Shape(#[from] hub_core::device_catalog_v2::DeviceCatalogV2ShapeError),
+    Shape(#[from] hub_core::device_catalog::DeviceCatalogShapeError),
     #[error(transparent)]
-    Descriptor(#[from] hub_core::document_v2::DocumentDescriptorV2Error),
+    Descriptor(#[from] hub_core::document::DocumentDescriptorError),
     #[error(transparent)]
     Store(#[from] hub_store::DocumentStoreError),
     #[error(transparent)]
-    AccountView(#[from] crate::RebuildAccountViewV2Error),
+    AccountView(#[from] crate::RebuildAccountViewError),
     #[error(transparent)]
     Network(#[from] hub_net::DeviceCatalogClientError),
     #[error(transparent)]
@@ -386,9 +386,9 @@ mod tests {
 
     use super::*;
 
-    fn summary(peer: u8, hash: u8) -> PeerGovernanceSummaryV2 {
-        PeerGovernanceSummaryV2 {
-            version: WireVersionV2::new(),
+    fn summary(peer: u8, hash: u8) -> PeerGovernanceSummary {
+        PeerGovernanceSummary {
+            version: WireVersion::new(),
             peer_account: AccountId::from_bytes([peer; 32]),
             evidence_set_hash: PeerGovernanceEvidenceSetHashV1::from_bytes([hash; 32]),
             record_count: 1,

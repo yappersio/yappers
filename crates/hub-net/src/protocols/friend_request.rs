@@ -2,14 +2,14 @@ use std::{future::Future, time::Duration};
 
 use hub_core::{
     friend::{FriendDecisionBody, FriendRequestBody, ReceiptBody},
-    message::MessageTypeV2,
+    message::MessageType,
 };
 use iroh::protocol::AcceptError;
 
 use crate::{
     AuthenticatedTransportPeer, FrameIoError, HubConnectError, HubConnection, HubConnectionEvents,
     HubDialer, HubProtocol, HubProtocolHandler, HubStreamError, IrohEndpoint, IrohEndpointAddr,
-    ProtocolLimits, read_frame_v2, write_v2_frame,
+    ProtocolLimits, read_frame, write_wire_body,
 };
 
 const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
@@ -76,15 +76,15 @@ async fn exchange_friend_control(
     let mut stream = connection.open_bi().await?;
     match body {
         FriendControlBody::Request(body) => {
-            write_v2_frame(stream.send_mut(), body, limits.frame_write_timeout).await?;
+            write_wire_body(stream.send_mut(), body, limits.frame_write_timeout).await?;
         }
         FriendControlBody::Decision(body) => {
-            write_v2_frame(stream.send_mut(), body, limits.frame_write_timeout).await?;
+            write_wire_body(stream.send_mut(), body, limits.frame_write_timeout).await?;
         }
     }
-    let receipt = read_frame_v2(
+    let receipt = read_frame(
         stream.recv_mut(),
-        &[MessageTypeV2::Receipt],
+        &[MessageType::Receipt],
         limits.frame_read_timeout,
     )
     .await?
@@ -136,18 +136,18 @@ impl<S: FriendRequestService> HubProtocolHandler for FriendRequestHandler<S> {
             .accept_bi()
             .await
             .map_err(AcceptError::from_err)?;
-        let frame = read_frame_v2(
+        let frame = read_frame(
             stream.recv_mut(),
-            &[MessageTypeV2::FriendRequest, MessageTypeV2::FriendDecision],
+            &[MessageType::FriendRequest, MessageType::FriendDecision],
             self.limits.frame_read_timeout,
         )
         .await
         .map_err(AcceptError::from_err)?;
         let body = match frame.header().message_type() {
-            MessageTypeV2::FriendRequest => {
+            MessageType::FriendRequest => {
                 FriendControlBody::Request(frame.decode().map_err(AcceptError::from_err)?)
             }
-            MessageTypeV2::FriendDecision => {
+            MessageType::FriendDecision => {
                 FriendControlBody::Decision(frame.decode().map_err(AcceptError::from_err)?)
             }
             _ => {
@@ -161,7 +161,7 @@ impl<S: FriendRequestService> HubProtocolHandler for FriendRequestHandler<S> {
             .handle(peer, body)
             .await
             .map_err(AcceptError::from_err)?;
-        write_v2_frame(stream.send_mut(), &receipt, self.limits.frame_write_timeout)
+        write_wire_body(stream.send_mut(), &receipt, self.limits.frame_write_timeout)
             .await
             .map_err(AcceptError::from_err)?;
         stream

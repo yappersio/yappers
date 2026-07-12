@@ -3,7 +3,7 @@ use hub_core::{
     codec::encode_canonical_body,
     control::{MailboxCommand, PairingBodyV1},
     device_sync::{DeviceSyncBody, DeviceSyncRecord, SyncBudget, SyncHeads, SyncOpen},
-    document_v2::SyncDocumentDescriptorV2,
+    document::SyncDocumentDescriptor,
     friend::{
         FRIEND_REQUEST_CONTENT_TYPE, FriendDisplayName, FriendRequestBody, FriendRequestPayload,
     },
@@ -33,13 +33,13 @@ use hub_core::{
         RelationshipEventIdBodyV1, RelationshipEventUnsignedV1, RelationshipLaneEventsV1,
         RelationshipLaneProofV1, SignedRelationshipEventV1, derive_relationship_event_id,
     },
-    relationship_proof::RelationshipLaneProofCarrierV2,
+    relationship_proof::RelationshipLaneProofCarrier,
     wire::{
         CapabilitySecretV1, ContentTypeV1, DescriptorCarrierKindV1, DeviceOperationKindV1,
         DocumentKindV1, Ed25519PublicKeyV1, Ed25519SignatureV1, FriendSubmissionSecretV1,
         GovernanceActionKindV1, HpkeEncapsulationV1, KeyWrapSuiteV1, MailboxCommandCarrierKind,
         PacketKindV1, PacketNonceV1, PairingCarrierKindV1, PayloadClassV1, ReceiptStatusV1,
-        RelationshipEventKindV1, WireVersionV1, WrappedKeyCiphertextV1, X25519PublicKeyV1,
+        RelationshipEventKindV1, WireVersion, WrappedKeyCiphertextV1, X25519PublicKeyV1,
         derive_encryption_key_id,
     },
 };
@@ -85,7 +85,7 @@ pub(super) struct FixtureGraph {
 
 impl FixtureGraph {
     pub(super) fn new() -> Self {
-        let version = WireVersionV1::new();
+        let version = WireVersion::new();
         let account_id = AccountId::from_bytes(bytes32(1));
         let device_id = DeviceId::from_bytes(bytes32(2));
         let signing_public_key = Ed25519PublicKeyV1::from_bytes(bytes32(3));
@@ -366,7 +366,7 @@ impl FixtureGraph {
         let friend_request_payload = FriendRequestPayload {
             version,
             request_id,
-            proof: RelationshipLaneProofCarrierV2::active(RelationshipLaneProofV1 {
+            proof: RelationshipLaneProofCarrier::active(RelationshipLaneProofV1 {
                 version,
                 target_event_id: requested_event_id,
                 events: RelationshipLaneEventsV1::new(vec![requested_event])
@@ -382,7 +382,7 @@ impl FixtureGraph {
             version,
             account_id,
             document_id: derive_document_id(&document_id_body).expect("fixture document id"),
-            document: SyncDocumentDescriptorV2::account_v1(document_id_body.clone()),
+            document: SyncDocumentDescriptor::account_v1(document_id_body.clone()),
             manifest_id: manifest.manifest_id,
             device_id,
             device_generation: 1,
@@ -465,7 +465,7 @@ fn build_packet(
     recipient_slot: &RecipientKeySlotV1,
 ) -> PacketEnvelopeV1 {
     let packet_aad = PacketAadV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         delivery_id: DeliveryId::from_bytes([marker; 16]),
         delivery_revision: 1,
         from_account: route.from_account,
@@ -490,7 +490,7 @@ fn build_packet(
     let ciphertext =
         BoundedBytes::new(vec![marker; 16]).expect("fixture packet ciphertext must fit");
     let packet_id = derive_packet_id(&PacketIdBodyV1 {
-        version: WireVersionV1::new(),
+        version: WireVersion::new(),
         packet_aad: packet_aad.clone(),
         recipient_key_slots: recipient_key_slots.clone(),
         ciphertext: ciphertext.clone(),

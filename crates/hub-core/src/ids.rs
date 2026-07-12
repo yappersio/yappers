@@ -120,8 +120,8 @@ fixed_id!(
     32
 );
 fixed_id!(
-    /// Domain-separated identity of one deterministic V2 account view.
-    AccountViewIdV2,
+    /// Domain-separated identity of one deterministic account view.
+    AccountViewCheckpointId,
     32
 );
 fixed_id!(
@@ -165,32 +165,32 @@ fixed_id!(
     32
 );
 fixed_id!(
-    /// Domain-separated identity of one signed V2 catalog request.
-    CatalogRequestIdV2,
+    /// Domain-separated identity of one signed catalog request.
+    CatalogRequestId,
     32
 );
 fixed_id!(
-    /// Domain-separated identity of one complete V2 device catalog snapshot.
-    CatalogIdV2,
+    /// Domain-separated identity of one complete device catalog snapshot.
+    CatalogId,
     32
 );
 fixed_id!(
-    /// Domain-separated identity of one signed V2 catalog page.
-    CatalogPageIdV2,
+    /// Domain-separated identity of one signed catalog page.
+    CatalogPageId,
     32
 );
 fixed_id!(
-    /// Domain-separated identity of one signed V2 peer-governance request.
-    PeerGovernanceRequestIdV2,
+    /// Domain-separated identity of one signed peer-governance request.
+    PeerGovernanceRequestId,
     32
 );
 fixed_id!(
-    /// Domain-separated identity of one complete V2 peer-governance closure.
-    PeerGovernanceClosureIdV2,
+    /// Domain-separated identity of one complete peer-governance closure.
+    PeerGovernanceClosureId,
     32
 );
 fixed_id!(
-    /// Domain-separated identity of one signed V2 peer-governance page.
-    PeerGovernancePageIdV2,
+    /// Domain-separated identity of one signed peer-governance page.
+    PeerGovernancePageId,
     32
 );

@@ -16,7 +16,7 @@ use hub_core::{
         RelationshipLaneFreezeOpeningV1, RelationshipLaneHeadV1, RelationshipLaneMapV1,
         derive_relationship_lane_map_key,
     },
-    wire::{Ed25519SignatureV1, RelationshipEventKindV1, WireVersionV1},
+    wire::{Ed25519SignatureV1, RelationshipEventKindV1, WireVersion},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
 use hub_viewbase::{
@@ -511,7 +511,7 @@ impl Fixture {
         let device = DeviceKeyBundle::generate(1, &mut ScriptEntropy::new()).unwrap();
         let binding = device
             .sign_transport_binding(TransportBindingUnsignedV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 account_id: root.account_id(),
                 device_id: device.device_id(),
                 device_generation: 1,
@@ -596,12 +596,12 @@ impl Fixture {
         marker: u8,
     ) -> SignedRelationshipEventV1 {
         let selected = RelationshipContactRequestedV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([marker; 16]),
             peer_account: peer,
         };
         let body = RelationshipEventIdBodyV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id: self.root.account_id(),
             peer_account: peer,
             author_device_id: self.device.device_id(),
@@ -617,7 +617,7 @@ impl Fixture {
         let event_id = derive_relationship_event_id(&body).unwrap();
         self.device
             .sign_relationship_event(RelationshipEventUnsignedV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 event_id,
                 id_body: body,
             })
@@ -640,7 +640,7 @@ impl Fixture {
 
     fn head(&self, event: &SignedRelationshipEventV1) -> RelationshipLaneHeadV1 {
         RelationshipLaneHeadV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             account_id: self.root.account_id(),
             device_id: self.device.device_id(),
             device_generation: 1,
@@ -677,7 +677,7 @@ impl Fixture {
         .unwrap();
         let binding = alternate
             .sign_transport_binding(TransportBindingUnsignedV1 {
-                version: WireVersionV1::new(),
+                version: WireVersion::new(),
                 account_id: self.root.account_id(),
                 device_id: alternate.device_id(),
                 device_generation: 1,
@@ -755,7 +755,7 @@ impl Fixture {
             .unwrap();
         let key = derive_relationship_lane_map_key(&head.key_body()).unwrap();
         let opening = RelationshipLaneFreezeOpeningV1 {
-            version: WireVersionV1::new(),
+            version: WireVersion::new(),
             revoke_governance_op_id: governance_id(&revoke),
             map_key: key,
             lane_head: head.clone(),
