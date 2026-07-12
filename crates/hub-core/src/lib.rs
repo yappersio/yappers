@@ -24,6 +24,7 @@ pub mod manifest;
 pub mod message;
 pub mod packet;
 pub mod peer_governance;
+pub mod peer_governance_v2;
 pub mod receipt;
 pub mod relationship;
 pub mod relationship_policy;

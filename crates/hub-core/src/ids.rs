@@ -164,3 +164,18 @@ fixed_id!(
     CatalogPageIdV2,
     32
 );
+fixed_id!(
+    /// Domain-separated identity of one signed V2 peer-governance request.
+    PeerGovernanceRequestIdV2,
+    32
+);
+fixed_id!(
+    /// Domain-separated identity of one complete V2 peer-governance closure.
+    PeerGovernanceClosureIdV2,
+    32
+);
+fixed_id!(
+    /// Domain-separated identity of one signed V2 peer-governance page.
+    PeerGovernancePageIdV2,
+    32
+);
