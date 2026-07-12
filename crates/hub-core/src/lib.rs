@@ -30,6 +30,7 @@ pub mod relationship_publication;
 pub mod relationship_smt;
 pub mod relationship_store;
 pub mod view;
+pub mod view_v2;
 pub mod wire;
 
 pub const CRATE_ROLE: &str = "protocol vocabulary and domain boundaries";

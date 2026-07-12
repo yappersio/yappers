@@ -119,7 +119,7 @@ pub struct AccountViewSnapshotV1 {
 }
 
 impl TrustedSourceHeadV1 {
-    fn validate_shape(&self) -> Result<(), ViewShapeError> {
+    pub(crate) fn validate_shape(&self) -> Result<(), ViewShapeError> {
         if self.device_generation == 0 || self.source_seq == 0 {
             return Err(ViewShapeError::InvalidSourceHead);
         }
@@ -128,7 +128,7 @@ impl TrustedSourceHeadV1 {
 }
 
 impl ProfileViewV1 {
-    fn validate_shape(&self) -> Result<(), ViewShapeError> {
+    pub(crate) fn validate_shape(&self) -> Result<(), ViewShapeError> {
         if self.revision == 0 {
             return Err(ViewShapeError::InvalidProfileRevision);
         }
@@ -163,7 +163,7 @@ impl ContactViewV1 {
 }
 
 impl ActivityViewV1 {
-    fn validate_shape(&self) -> Result<(), ViewShapeError> {
+    pub(crate) fn validate_shape(&self) -> Result<(), ViewShapeError> {
         if self.author_device_generation == 0 || self.source_seq == 0 {
             return Err(ViewShapeError::InvalidActivitySelector);
         }
