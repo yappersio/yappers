@@ -452,7 +452,9 @@ async fn read_record(
 
 fn map_response_frame_error(error: FrameIoError) -> MailboxClientError {
     match error {
-        FrameIoError::UnexpectedMessageType { .. }
+        FrameIoError::ReadHeader(iroh::endpoint::ReadExactError::FinishedEarly(_))
+        | FrameIoError::ReadBody(iroh::endpoint::ReadExactError::FinishedEarly(_))
+        | FrameIoError::UnexpectedMessageType { .. }
         | FrameIoError::Frame(_)
         | FrameIoError::Canonical(_) => MailboxClientError::InvalidResponse,
         error => MailboxClientError::Frame(error),
