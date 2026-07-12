@@ -611,6 +611,33 @@ closed_u16_registry!(
     }
 );
 closed_u16_registry!(
+    /// V2 device-sync outer-carrier registry.
+    DeviceSyncCarrierKindV2 { OPAQUE_PAYLOAD = 1 }
+);
+closed_u16_registry!(
+    /// V2 device-sync inner-record registry.
+    DeviceSyncRecordKindV2 {
+        SYNC_OPEN = 1,
+        AUTOMERGE_MESSAGE = 2,
+        SESSION_CLOSE = 3,
+        SESSION_ERROR = 4,
+    }
+);
+closed_u16_registry!(
+    /// V2 device-catalog request/page registry.
+    DeviceCatalogKindV2 {
+        REQUEST = 1,
+        PAGE = 2,
+    }
+);
+closed_u16_registry!(
+    /// V2 peer-governance request/page registry.
+    PeerGovernanceKindV2 {
+        REQUEST = 1,
+        PAGE = 2,
+    }
+);
+closed_u16_registry!(
     /// Device-sync session error registry.
     DeviceSyncErrorCodeV1 {
         INVALID_OPEN = 1,

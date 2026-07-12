@@ -2,14 +2,15 @@ use hub_core::{
     limits::CONTENT_TYPE_ASCII_BYTES,
     wire::{
         CapabilitySecretV1, ContactStateV2, ContentTypeError, ContentTypeV1,
-        DescriptorCarrierKindV1, DeviceOperationKindV1, DeviceSyncCarrierKindV1,
-        DeviceSyncErrorCodeV1, DeviceSyncRecordKindV1, DocumentKindV1, Ed25519PublicKeyV1,
+        DescriptorCarrierKindV1, DeviceCatalogKindV2, DeviceOperationKindV1,
+        DeviceSyncCarrierKindV1, DeviceSyncCarrierKindV2, DeviceSyncErrorCodeV1,
+        DeviceSyncRecordKindV1, DeviceSyncRecordKindV2, DocumentKindV1, Ed25519PublicKeyV1,
         Ed25519SignatureV1, FriendDecisionKindV1, FriendSubmissionSecretV1, GovernanceActionKindV1,
         HpkeEncapsulationV1, KeyWrapSuiteV1, MailboxCommandCarrierKindV1, PacketKindV1,
-        PacketNonceV1, PairingCarrierKindV1, PayloadClassV1, PrivateRelationshipPolicyKindV2,
-        ReceiptStatusV1, RelationshipEventKindV1, ScopeKindV1, SparseMerkleRootV1,
-        SparseMerkleSiblingKindV1, WireVersionV1, WrappedKeyCiphertextV1, X25519PublicKeyV1,
-        derive_capability_id, derive_encryption_key_id,
+        PacketNonceV1, PairingCarrierKindV1, PayloadClassV1, PeerGovernanceKindV2,
+        PrivateRelationshipPolicyKindV2, ReceiptStatusV1, RelationshipEventKindV1, ScopeKindV1,
+        SparseMerkleRootV1, SparseMerkleSiblingKindV1, WireVersionV1, WrappedKeyCiphertextV1,
+        X25519PublicKeyV1, derive_capability_id, derive_encryption_key_id,
     },
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -190,6 +191,21 @@ fn closed_u16_registries_accept_only_frozen_codes() {
         DeviceSyncRecordKindV1::AUTOMERGE_MESSAGE => 2,
         DeviceSyncRecordKindV1::SESSION_CLOSE => 3,
         DeviceSyncRecordKindV1::SESSION_ERROR => 4,
+    ]);
+    assert_registry!(DeviceSyncCarrierKindV2, [DeviceSyncCarrierKindV2::OPAQUE_PAYLOAD => 1]);
+    assert_registry!(DeviceSyncRecordKindV2, [
+        DeviceSyncRecordKindV2::SYNC_OPEN => 1,
+        DeviceSyncRecordKindV2::AUTOMERGE_MESSAGE => 2,
+        DeviceSyncRecordKindV2::SESSION_CLOSE => 3,
+        DeviceSyncRecordKindV2::SESSION_ERROR => 4,
+    ]);
+    assert_registry!(DeviceCatalogKindV2, [
+        DeviceCatalogKindV2::REQUEST => 1,
+        DeviceCatalogKindV2::PAGE => 2,
+    ]);
+    assert_registry!(PeerGovernanceKindV2, [
+        PeerGovernanceKindV2::REQUEST => 1,
+        PeerGovernanceKindV2::PAGE => 2,
     ]);
     assert_registry!(DeviceSyncErrorCodeV1, [
         DeviceSyncErrorCodeV1::INVALID_OPEN => 1,
