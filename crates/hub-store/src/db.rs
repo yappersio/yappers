@@ -121,6 +121,11 @@ impl Store {
     }
 
     #[must_use]
+    pub fn peer_governance(&self) -> crate::PeerGovernanceRepository<'_> {
+        crate::PeerGovernanceRepository::new(self)
+    }
+
+    #[must_use]
     pub fn relationships(&self) -> crate::RelationshipRepository<'_> {
         crate::RelationshipRepository::new(self)
     }

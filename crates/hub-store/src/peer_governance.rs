@@ -17,7 +17,7 @@ use redb::{
     ReadTransaction, ReadableDatabase, ReadableTable, ReadableTableMetadata, WriteTransaction,
 };
 
-use crate::{StoreError, schema, v12_usage};
+use crate::{Store, StoreError, schema, v12_usage};
 
 const EVIDENCE_KEY_BYTES: usize = 96;
 const FRONTIER_KEY_BYTES: usize = 64;
@@ -29,6 +29,61 @@ const MAX_BYTES_PER_DIRECTORY: u64 = 1024 * 1024 * 1024;
 pub(crate) struct PeerGovernanceReadSnapshot {
     pub(crate) frontier: PeerGovernanceFrontierV1,
     pub(crate) operations: Vec<RootGovernanceEnvelopeV1>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeerGovernanceSnapshot {
+    pub frontier: PeerGovernanceFrontierV1,
+    pub operations: Vec<RootGovernanceEnvelopeV1>,
+}
+
+pub struct PeerGovernanceRepository<'store> {
+    store: &'store Store,
+}
+
+impl<'store> PeerGovernanceRepository<'store> {
+    pub(crate) const fn new(store: &'store Store) -> Self {
+        Self { store }
+    }
+
+    pub fn snapshot(
+        &self,
+        local_account: AccountId,
+        peer_account: AccountId,
+    ) -> Result<Option<PeerGovernanceSnapshot>, PeerGovernanceStoreError> {
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        pair_snapshot_in_read(&read, local_account, peer_account).map(|snapshot| {
+            snapshot.map(|snapshot| PeerGovernanceSnapshot {
+                frontier: snapshot.frontier,
+                operations: snapshot.operations,
+            })
+        })
+    }
+
+    pub fn merge_verified_closure(
+        &self,
+        local_account: AccountId,
+        peer_account: AccountId,
+        governance: &[RootGovernanceEnvelopeV1],
+    ) -> Result<PeerGovernanceFrontierV1, PeerGovernanceStoreError> {
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        write
+            .set_durability(redb::Durability::Immediate)
+            .map_err(StoreError::from)?;
+        write.set_two_phase_commit(true);
+        write.set_quick_repair(true);
+        let frontier = merge_in_write(&write, local_account, peer_account, governance)?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(frontier)
+    }
 }
 
 pub(crate) fn merge_in_write(
@@ -164,6 +219,33 @@ pub(crate) fn pair_snapshot_in_write(
 ) -> Result<Option<PeerGovernanceReadSnapshot>, PeerGovernanceStoreError> {
     let operations = load_pair_in_write(write, local_account, peer_account)?;
     let frontier = load_frontier_in_write(write, local_account, peer_account)?;
+    match (frontier, operations.is_empty()) {
+        (None, true) => Ok(None),
+        (Some(frontier), false) => {
+            if frontier
+                != build_frontier(local_account, peer_account, frontier.revision, &operations)?
+            {
+                return Err(PeerGovernanceStoreError::Corrupt);
+            }
+            Ok(Some(PeerGovernanceReadSnapshot {
+                frontier,
+                operations: operations.into_values().collect(),
+            }))
+        }
+        _ => Err(PeerGovernanceStoreError::Corrupt),
+    }
+}
+
+fn pair_snapshot_in_read(
+    read: &ReadTransaction,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<Option<PeerGovernanceReadSnapshot>, PeerGovernanceStoreError> {
+    let evidence = read
+        .open_table(schema::PEER_GOVERNANCE_EVIDENCE)
+        .map_err(StoreError::from)?;
+    let operations = load_pair(&evidence, local_account, peer_account)?;
+    let frontier = frontier_in_read(read, local_account, peer_account)?;
     match (frontier, operations.is_empty()) {
         (None, true) => Ok(None),
         (Some(frontier), false) => {
@@ -723,7 +805,7 @@ fn frontier_key(local: AccountId, peer: AccountId) -> [u8; FRONTIER_KEY_BYTES] {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum PeerGovernanceStoreError {
+pub enum PeerGovernanceStoreError {
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error("peer-governance evidence is invalid")]

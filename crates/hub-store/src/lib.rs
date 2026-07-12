@@ -57,6 +57,9 @@ pub use outbox::{
     OutboxAllocation, OutboxAttempt, OutboxDelivery, OutboxRepository, OutboxState, OutboxStatus,
     OutboxStoreError, SenderSelector,
 };
+pub use peer_governance::{
+    PeerGovernanceRepository, PeerGovernanceSnapshot, PeerGovernanceStoreError,
+};
 pub use relationship::{
     AuthoredRelationshipPublication, MAX_LANE_QUARANTINE_PER_ACCOUNT,
     MAX_LANE_QUARANTINE_PER_DIRECTORY, MAX_RELATIONSHIP_EVENT_BYTES_PER_ACCOUNT,
