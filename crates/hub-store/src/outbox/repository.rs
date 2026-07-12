@@ -810,6 +810,30 @@ impl<'store> OutboxRepository<'store> {
                 .to_vec();
             let mut meta = decode_meta(&meta_bytes)?;
             if meta.state != OutboxState::Pending {
+                if meta.state == OutboxState::Delivered {
+                    let archive_key = receipt_key(
+                        unsigned.delivery_id,
+                        unsigned.delivery_revision,
+                        unsigned.packet_id,
+                    );
+                    let archived = receipts
+                        .get(archive_key.as_slice())
+                        .map_err(StoreError::from)?;
+                    if archived.is_some()
+                        && unsigned.status == ReceiptStatusV1::RECEIVED
+                        && unsigned.delivery_revision <= meta.active_revision
+                        && unsigned.sender_account == meta.sender.account_id
+                        && unsigned.receiver_account == meta.to_account
+                    {
+                        return Ok(OutboxStatus {
+                            state: meta.state,
+                            attempt_count: meta.attempt_count,
+                            next_retry_at_ms: meta.next_retry_at_ms,
+                            last_attempt_at_ms: meta.last_attempt_at_ms,
+                            terminal_at_ms: meta.terminal_at_ms,
+                        });
+                    }
+                }
                 return Err(OutboxStoreError::NotPending);
             }
             if unsigned.status != ReceiptStatusV1::RECEIVED

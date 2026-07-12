@@ -352,6 +352,28 @@ fn receipt_state_binding() {
     let delivered = store.outbox().apply_receipt(verified, 4_000).unwrap();
     assert_eq!(delivered.state, OutboxState::Delivered);
     assert_eq!(delivered.terminal_at_ms, Some(4_000));
+    let replay = verify_receipt_for_manifest(&receipt, &recipient_manifest).unwrap();
+    assert_eq!(
+        store.outbox().apply_receipt(replay, 5_000).unwrap(),
+        delivered
+    );
+    let semantic_replay = device
+        .sign_receipt(ReceiptUnsignedV1 {
+            receipt_seq: 2,
+            received_at_ms: 2_500,
+            ..receipt.unsigned.clone()
+        })
+        .unwrap();
+    assert_ne!(semantic_replay, receipt);
+    let semantic_replay =
+        verify_receipt_for_manifest(&semantic_replay, &recipient_manifest).unwrap();
+    assert_eq!(
+        store
+            .outbox()
+            .apply_receipt(semantic_replay, 5_100)
+            .unwrap(),
+        delivered
+    );
     assert_eq!(
         store.outbox().get(queued.envelope.delivery_id).unwrap(),
         None
