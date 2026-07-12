@@ -18,8 +18,9 @@ use crate::{
     CryptoError, EntropySource,
     provider::{HpkeRecipientSecret, SigningSecret},
     signing::{
-        sign_device_operation, sign_hub_card, sign_packet, sign_receipt, sign_relationship_event,
-        sign_transport_binding, verify_device_operation, verify_transport_binding,
+        sign_catalog_page, sign_catalog_request, sign_device_operation, sign_hub_card, sign_packet,
+        sign_receipt, sign_relationship_event, sign_transport_binding, verify_device_operation,
+        verify_transport_binding,
     },
 };
 
@@ -207,6 +208,30 @@ impl DeviceKeyBundle {
             return Err(CryptoError::SigningIdentityMismatch);
         }
         sign_relationship_event(&self.signing_key.0, unsigned)
+    }
+
+    pub fn sign_catalog_request(
+        &self,
+        unsigned: hub_core::device_catalog_v2::CatalogRequestUnsignedV2,
+    ) -> Result<hub_core::device_catalog_v2::CatalogRequestV2, CryptoError> {
+        if unsigned.requester_device_id != self.device_id
+            || unsigned.requester_device_generation != self.generation
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        sign_catalog_request(&self.signing_key.0, unsigned)
+    }
+
+    pub fn sign_catalog_page(
+        &self,
+        unsigned: hub_core::device_catalog_v2::CatalogPageUnsignedV2,
+    ) -> Result<hub_core::device_catalog_v2::CatalogPageV2, CryptoError> {
+        if unsigned.responder_device_id != self.device_id
+            || unsigned.responder_device_generation != self.generation
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        sign_catalog_page(&self.signing_key.0, unsigned)
     }
 
     /// Proves that `operation` was signed by this exact local device key bundle.

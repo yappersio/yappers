@@ -1,10 +1,10 @@
 use hub_core::domains::{
-    AadDomain, IdentifierDomain, SignatureDomain, TranscriptError, aad_transcript,
-    signature_preimage,
+    AadDomain, IdentifierDomain, SignatureDomain, SignatureDomainV2, TranscriptError,
+    aad_transcript, signature_preimage, signature_preimage_v2,
 };
 use hub_core::ids::{AccountId, DeliveryId, DeviceId, PairingSessionId, RelationshipEventId};
 use hub_core::limits;
-use hub_core::message::MessageType;
+use hub_core::message::{MessageType, MessageTypeV2};
 
 #[test]
 fn fixed_ids_preserve_exact_bytes_and_postcard_shape() {
@@ -75,6 +75,24 @@ fn signature_preimage_matches_exact_v1_transcript() {
         SignatureDomain::RootGovernance.as_bytes(),
         b"hub.root-governance.v1"
     );
+}
+
+#[test]
+fn signature_preimage_v2_binds_catalog_domain_version_and_message() {
+    let domain = SignatureDomainV2::DeviceCatalogRequest;
+    let body = [0xaa, 0xbb];
+    let actual = signature_preimage_v2(domain, &body).unwrap();
+    let domain_bytes = b"hub.device-catalog-request.v2";
+    let domain_start = 10;
+    let version_start = domain_start + domain_bytes.len();
+    assert_eq!(&actual[..8], b"HUBSIG\0\0");
+    assert_eq!(&actual[8..10], &(domain_bytes.len() as u16).to_be_bytes());
+    assert_eq!(&actual[domain_start..version_start], domain_bytes);
+    assert_eq!(&actual[version_start..version_start + 2], &[0, 2]);
+    assert_eq!(&actual[version_start + 2..version_start + 4], &[0, 0x0d]);
+    assert_eq!(&actual[version_start + 4..version_start + 8], &[0, 0, 0, 2]);
+    assert_eq!(&actual[version_start + 8..], &body);
+    assert_eq!(domain.message_type(), MessageTypeV2::DeviceCatalog);
 }
 
 #[test]

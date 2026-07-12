@@ -1,9 +1,13 @@
 //! Closed transcript-domain registries from ADR 0001.
 
-use crate::{limits::max_body_bytes, message::MessageType};
+use crate::{
+    limits::{max_body_bytes, max_body_bytes_v2},
+    message::{MessageType, MessageTypeV2},
+};
 
 const TRANSCRIPT_MAGIC: &[u8; 8] = b"HUBSIG\0\0";
 const WIRE_VERSION_V1: u16 = 1;
+const WIRE_VERSION_V2: u16 = 2;
 
 /// Error returned when a body cannot be represented by the V1 transcript.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -11,6 +15,12 @@ pub enum TranscriptError {
     #[error("canonical body is too large for {message_type:?}: {actual} > {max}")]
     BodyTooLarge {
         message_type: MessageType,
+        actual: usize,
+        max: usize,
+    },
+    #[error("canonical V2 body is too large for {message_type:?}: {actual} > {max}")]
+    BodyTooLargeV2 {
+        message_type: MessageTypeV2,
         actual: usize,
         max: usize,
     },
@@ -32,6 +42,34 @@ pub enum SignatureDomain {
     PairingControl,
     DeviceSync,
     RelationshipEvent,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SignatureDomainV2 {
+    DeviceCatalogRequest,
+    DeviceCatalogPage,
+    PeerGovernanceRequest,
+    PeerGovernancePage,
+}
+
+impl SignatureDomainV2 {
+    #[must_use]
+    pub const fn as_bytes(self) -> &'static [u8] {
+        match self {
+            Self::DeviceCatalogRequest => b"hub.device-catalog-request.v2",
+            Self::DeviceCatalogPage => b"hub.device-catalog-page.v2",
+            Self::PeerGovernanceRequest => b"hub.peer-governance-request.v2",
+            Self::PeerGovernancePage => b"hub.peer-governance-page.v2",
+        }
+    }
+
+    #[must_use]
+    pub const fn message_type(self) -> MessageTypeV2 {
+        match self {
+            Self::DeviceCatalogRequest | Self::DeviceCatalogPage => MessageTypeV2::DeviceCatalog,
+            Self::PeerGovernanceRequest | Self::PeerGovernancePage => MessageTypeV2::PeerGovernance,
+        }
+    }
 }
 
 impl SignatureDomain {
@@ -156,6 +194,39 @@ pub fn signature_preimage(
         domain.message_type(),
         canonical_unsigned_body,
     )
+}
+
+pub fn signature_preimage_v2(
+    domain: SignatureDomainV2,
+    canonical_unsigned_body: &[u8],
+) -> Result<Vec<u8>, TranscriptError> {
+    let max = max_body_bytes_v2(domain.message_type());
+    if canonical_unsigned_body.len() > max {
+        return Err(TranscriptError::BodyTooLargeV2 {
+            message_type: domain.message_type(),
+            actual: canonical_unsigned_body.len(),
+            max,
+        });
+    }
+    let domain_bytes = domain.as_bytes();
+    let domain_len = u16::try_from(domain_bytes.len()).expect("closed V2 domain fits u16");
+    let body_len = u32::try_from(canonical_unsigned_body.len()).expect("V2 body limit fits u32");
+    let capacity = TRANSCRIPT_MAGIC
+        .len()
+        .checked_add(2)
+        .and_then(|value| value.checked_add(domain_bytes.len()))
+        .and_then(|value| value.checked_add(2 + 2 + 4))
+        .and_then(|value| value.checked_add(canonical_unsigned_body.len()))
+        .ok_or(TranscriptError::CapacityOverflow)?;
+    let mut output = Vec::with_capacity(capacity);
+    output.extend_from_slice(TRANSCRIPT_MAGIC);
+    output.extend_from_slice(&domain_len.to_be_bytes());
+    output.extend_from_slice(domain_bytes);
+    output.extend_from_slice(&WIRE_VERSION_V2.to_be_bytes());
+    output.extend_from_slice(&domain.message_type().code().to_be_bytes());
+    output.extend_from_slice(&body_len.to_be_bytes());
+    output.extend_from_slice(canonical_unsigned_body);
+    Ok(output)
 }
 
 /// Builds exact V1 AAD transcript bytes for packet encryption.
