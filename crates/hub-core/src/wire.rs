@@ -182,6 +182,11 @@ fixed_wire_bytes!(
     HpkeEncapsulation,
     32
 );
+secret_wire_bytes!(
+    /// Fixed ciphertext carrying one encrypted pairing confirmation.
+    PairingConfirmationCiphertext,
+    48
+);
 fixed_wire_bytes!(
     /// HPKE-wrapped packet key ciphertext bytes.
     WrappedKeyCiphertext,
@@ -664,6 +669,13 @@ closed_u16_registry!(
 closed_u16_registry!(
     /// Pairing authentication-mode registry.
     PairingMode { QR = 1 }
+);
+closed_u16_registry!(
+    /// Sender role for an encrypted pairing confirmation.
+    PairingConfirmationRole {
+        APPROVER = 1,
+        INITIATOR = 2,
+    }
 );
 closed_u16_registry!(
     /// Mailbox-command outer-carrier registry.

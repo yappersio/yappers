@@ -11,12 +11,15 @@ use crate::{
     codec::{CanonicalBody, CanonicalShapeError, decode_canonical_body, private},
     ids::{AccountId, DeviceId, IrohEndpointId, ManifestId, PairingSessionId},
     limits::{
-        DIRECT_ADDRESS_STRING_BYTES, PAIRING_APPROVER_CHALLENGE_BYTES, PAIRING_DIRECT_ADDRESSES,
-        PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES, PAIRING_QR_PAYLOAD_BYTES, PAIRING_RELAY_URLS,
-        PAIRING_SESSION_OFFER_BYTES, RELAY_URL_BYTES,
+        DIRECT_ADDRESS_STRING_BYTES, PAIRING_APPROVER_CHALLENGE_BYTES, PAIRING_CONFIRMATION_BYTES,
+        PAIRING_DIRECT_ADDRESSES, PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES,
+        PAIRING_QR_PAYLOAD_BYTES, PAIRING_RELAY_URLS, PAIRING_SESSION_OFFER_BYTES, RELAY_URL_BYTES,
     },
     manifest::{ManifestGovernanceProof, ManifestProofBytes},
-    wire::{Ed25519PublicKey, PairingMode, PairingNonce, WireVersion, X25519PublicKey},
+    wire::{
+        Ed25519PublicKey, HpkeEncapsulation, PairingConfirmationCiphertext,
+        PairingConfirmationRole, PairingMode, PairingNonce, WireVersion, X25519PublicKey,
+    },
 };
 
 pub const PAIRING_SESSION_SECRET_BYTES: usize = 32;
@@ -91,6 +94,14 @@ pub struct PairingPreAuthorizationTranscript {
     pub challenge: PairingApproverChallenge,
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairingConfirmation {
+    pub version: WireVersion,
+    pub role: PairingConfirmationRole,
+    pub encapsulation: HpkeEncapsulation,
+    pub ciphertext: PairingConfirmationCiphertext,
+}
+
 impl std::fmt::Debug for PairingSessionOffer {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -131,6 +142,17 @@ impl std::fmt::Debug for PairingPreAuthorizationTranscript {
             .debug_struct("PairingPreAuthorizationTranscript")
             .field("mode", &self.offer.mode)
             .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for PairingConfirmation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PairingConfirmation")
+            .field("role", &self.role)
+            .field("encapsulation", &"[REDACTED]")
+            .field("ciphertext", &"[REDACTED]")
+            .finish()
     }
 }
 
@@ -274,6 +296,18 @@ impl PairingPreAuthorizationTranscript {
     }
 }
 
+impl PairingConfirmation {
+    pub fn validate_shape(&self) -> Result<(), PairingShapeError> {
+        if all_zero(self.encapsulation.as_bytes()) {
+            return Err(PairingShapeError::ZeroConfirmationEncapsulation);
+        }
+        if all_zero(self.ciphertext.as_bytes()) {
+            return Err(PairingShapeError::ZeroConfirmationCiphertext);
+        }
+        Ok(())
+    }
+}
+
 fn validate_routes(
     direct_addresses: &PairingDirectAddresses,
     relay_urls: &PairingRelayUrls,
@@ -374,6 +408,10 @@ pub enum PairingShapeError {
     TranscriptSessionMismatch,
     #[error("pairing initiator must not reuse an active device identity or key")]
     TranscriptActiveDeviceReuse,
+    #[error("pairing confirmation HPKE encapsulation must not be zero")]
+    ZeroConfirmationEncapsulation,
+    #[error("pairing confirmation ciphertext must not be zero")]
+    ZeroConfirmationCiphertext,
     #[error("pairing offer must contain at least one route")]
     MissingRoute,
     #[error("pairing direct addresses must be nonempty, sorted, and unique")]
@@ -427,5 +465,17 @@ impl CanonicalBody for PairingPreAuthorizationTranscript {
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_shape()
             .map_err(|_| CanonicalShapeError::new("invalid pairing pre-authorization transcript"))
+    }
+}
+
+impl private::Sealed for PairingConfirmation {}
+
+impl CanonicalBody for PairingConfirmation {
+    const BODY_NAME: &'static str = "pairing-confirmation-v1";
+    const MAX_BODY_BYTES: usize = PAIRING_CONFIRMATION_BYTES;
+
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        self.validate_shape()
+            .map_err(|_| CanonicalShapeError::new("invalid pairing confirmation"))
     }
 }

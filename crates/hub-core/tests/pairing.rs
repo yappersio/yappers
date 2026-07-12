@@ -2,25 +2,27 @@ use std::{collections::BTreeMap, fmt::Write as _};
 
 use hub_core::{
     bounded::{BoundedString, BoundedVec},
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::{CanonicalBody, CanonicalWireError, decode_canonical_body, encode_canonical_body},
     ids::{AccountId, DeviceId, IrohEndpointId, MailboxInboxId, PairingSessionId},
     limits::{
-        DIRECT_ADDRESS_STRING_BYTES, PAIRING_APPROVER_CHALLENGE_BYTES, PAIRING_DIRECT_ADDRESSES,
-        PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES, PAIRING_QR_PAYLOAD_BYTES,
-        PAIRING_QR_VISIBLE_CHARS, PAIRING_QR_ZBASE32_CHARS, PAIRING_RELAY_URLS,
-        PAIRING_SESSION_CONTROL_TTL_MS, PAIRING_SESSION_OFFER_BYTES, RELAY_URL_BYTES,
+        DIRECT_ADDRESS_STRING_BYTES, PAIRING_APPROVER_CHALLENGE_BYTES, PAIRING_CONFIRMATION_BYTES,
+        PAIRING_DIRECT_ADDRESSES, PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES,
+        PAIRING_QR_PAYLOAD_BYTES, PAIRING_QR_VISIBLE_CHARS, PAIRING_QR_ZBASE32_CHARS,
+        PAIRING_RELAY_URLS, PAIRING_SESSION_CONTROL_TTL_MS, PAIRING_SESSION_OFFER_BYTES,
+        RELAY_URL_BYTES,
     },
     manifest::{
         ActiveDeviceEntry, DeviceManifest, ManifestGovernanceProof, ManifestIdBody,
         ManifestProofBytes, TransportBinding, TransportBindingUnsigned, derive_manifest_id,
     },
     pairing::{
-        PAIRING_SESSION_SECRET_BYTES, PairingApproverChallenge, PairingDirectAddresses,
-        PairingPreAuthorizationTranscript, PairingQrPayload, PairingRelayUrls, PairingSessionOffer,
-        PairingSessionSecret, PairingShapeError,
+        PAIRING_SESSION_SECRET_BYTES, PairingApproverChallenge, PairingConfirmation,
+        PairingDirectAddresses, PairingPreAuthorizationTranscript, PairingQrPayload,
+        PairingRelayUrls, PairingSessionOffer, PairingSessionSecret, PairingShapeError,
     },
     wire::{
-        Ed25519PublicKey, Ed25519Signature, PairingMode, PairingNonce, WireVersion, X25519PublicKey,
+        Ed25519PublicKey, Ed25519Signature, HpkeEncapsulation, PairingConfirmationCiphertext,
+        PairingConfirmationRole, PairingMode, PairingNonce, WireVersion, X25519PublicKey,
     },
 };
 use zeroize::ZeroizeOnDrop;
@@ -71,6 +73,63 @@ fn pairing_public_transcript_round_trips_with_redacted_debug() {
     );
     assert!(transcript_bytes.len() <= PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES);
     assert!(!format!("{transcript:?}").contains("127.0.0.1"));
+}
+
+#[test]
+fn pairing_confirmation_round_trips_with_redacted_debug() {
+    let value = confirmation();
+    let encoded = encode_canonical_body(&value).unwrap();
+    assert_eq!(
+        decode_canonical_body::<PairingConfirmation>(&encoded).unwrap(),
+        value
+    );
+    assert!(encoded.len() <= PAIRING_CONFIRMATION_BYTES);
+
+    let debug = format!("{value:?}");
+    assert!(debug.contains("[REDACTED]"));
+    assert!(!debug.contains("15, 15"));
+    assert!(!debug.contains("16, 16"));
+    assert_eq!(
+        format!(
+            "{:?}",
+            PairingConfirmationCiphertext::from_bytes([0xab; 48])
+        ),
+        "PairingConfirmationCiphertext([REDACTED])"
+    );
+}
+
+#[test]
+fn pairing_confirmation_rejects_zero_fields_and_bytes_above_cap() {
+    let mut value = confirmation();
+    value.encapsulation = HpkeEncapsulation::from_bytes([0; 32]);
+    assert_eq!(
+        value.validate_shape(),
+        Err(PairingShapeError::ZeroConfirmationEncapsulation)
+    );
+
+    let mut value = confirmation();
+    value.ciphertext = PairingConfirmationCiphertext::from_bytes([0; 48]);
+    assert_eq!(
+        value.validate_shape(),
+        Err(PairingShapeError::ZeroConfirmationCiphertext)
+    );
+
+    assert_eq!(PairingConfirmation::MAX_BODY_BYTES, 96);
+    assert_eq!(PairingConfirmationCiphertext::BYTE_LEN, 48);
+    let oversized = vec![0; PAIRING_CONFIRMATION_BYTES + 1];
+    assert!(matches!(
+        decode_canonical_body::<PairingConfirmation>(&oversized),
+        Err(CanonicalWireError::BodyTooLarge {
+            body_name: "pairing-confirmation-v1",
+            actual: 97,
+            max: 96,
+        })
+    ));
+
+    assert_eq!(PairingConfirmationRole::APPROVER.code(), 1);
+    assert_eq!(PairingConfirmationRole::INITIATOR.code(), 2);
+    assert!(PairingConfirmationRole::from_code(0).is_err());
+    assert!(PairingConfirmationRole::from_code(3).is_err());
 }
 
 #[test]
@@ -180,6 +239,7 @@ fn pairing_limits_and_secret_ownership_are_explicit() {
     assert_eq!(PAIRING_QR_PAYLOAD_BYTES, 1_024);
     assert_eq!(PAIRING_APPROVER_CHALLENGE_BYTES, 65_792);
     assert_eq!(PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES, 66_800);
+    assert_eq!(PAIRING_CONFIRMATION_BYTES, 96);
     assert_eq!(PAIRING_QR_ZBASE32_CHARS, 1_639);
     assert_eq!(PAIRING_QR_VISIBLE_CHARS, 1_647);
     assert!(
@@ -266,6 +326,10 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
         (
             "pre-authorization-transcript",
             encode_canonical_body(&transcript()).unwrap(),
+        ),
+        (
+            "confirmation",
+            encode_canonical_body(&confirmation()).unwrap(),
         ),
         (
             "session-ttl-ms",
@@ -366,6 +430,15 @@ fn transcript() -> PairingPreAuthorizationTranscript {
         version: WireVersion::new(),
         offer: offer(),
         challenge: challenge(),
+    }
+}
+
+fn confirmation() -> PairingConfirmation {
+    PairingConfirmation {
+        version: WireVersion::new(),
+        role: PairingConfirmationRole::APPROVER,
+        encapsulation: HpkeEncapsulation::from_bytes([15; 32]),
+        ciphertext: PairingConfirmationCiphertext::from_bytes([16; 48]),
     }
 }
 
