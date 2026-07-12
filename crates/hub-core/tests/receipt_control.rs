@@ -4,21 +4,20 @@ use hub_core::{
         CanonicalWireError, decode_canonical_body, decode_wire_frame, encode_canonical_body,
         encode_wire_frame,
     },
-    control::{ControlPayloadV1, MailboxCommand, PairingBodyV1},
+    control::{ControlPayload, MailboxCommand, PairingBody},
     ids::{AccountId, DeliveryId, DeviceId, ManifestId, PacketId, PairingSessionId},
     limits::CONTROL_PAYLOAD_BYTES,
     message::MessageType,
-    receipt::{ReceiptUnsignedV1, ReceiptV1},
+    receipt::{Receipt, ReceiptUnsigned},
     wire::{
-        Ed25519SignatureV1, MailboxCommandCarrierKind, PairingCarrierKindV1, ReceiptStatusV1,
-        WireVersion,
+        Ed25519Signature, MailboxCommandCarrierKind, PairingCarrierKind, ReceiptStatus, WireVersion,
     },
 };
 
-fn receipt(generation: u32, sequence: u64) -> ReceiptV1 {
-    ReceiptV1 {
+fn receipt(generation: u32, sequence: u64) -> Receipt {
+    Receipt {
         version: WireVersion::new(),
-        unsigned: ReceiptUnsignedV1 {
+        unsigned: ReceiptUnsigned {
             version: WireVersion::new(),
             delivery_id: DeliveryId::from_bytes([1; 16]),
             delivery_revision: 3,
@@ -29,21 +28,21 @@ fn receipt(generation: u32, sequence: u64) -> ReceiptV1 {
             receiving_device_generation: generation,
             recipient_manifest_id: ManifestId::from_bytes([6; 32]),
             receipt_seq: sequence,
-            status: ReceiptStatusV1::RECEIVED,
+            status: ReceiptStatus::RECEIVED,
             received_at_ms: 1_700_000_000_000,
         },
-        device_signature: Ed25519SignatureV1::from_bytes([7; 64]),
+        device_signature: Ed25519Signature::from_bytes([7; 64]),
     }
 }
 
-fn payload(bytes: Vec<u8>) -> ControlPayloadV1 {
+fn payload(bytes: Vec<u8>) -> ControlPayload {
     BoundedBytes::new(bytes).unwrap()
 }
 
-fn pairing(schema_version: u16, expires_at_ms: u64) -> PairingBodyV1 {
-    PairingBodyV1 {
+fn pairing(schema_version: u16, expires_at_ms: u64) -> PairingBody {
+    PairingBody {
         version: WireVersion::new(),
-        control_kind: PairingCarrierKindV1::OPAQUE_PAYLOAD,
+        control_kind: PairingCarrierKind::OPAQUE_PAYLOAD,
         session_id: PairingSessionId::from_bytes([8; 16]),
         expires_at_ms,
         schema_version,
@@ -64,10 +63,10 @@ fn mailbox(schema_version: u16) -> MailboxCommand {
 fn receipt_round_trips_with_exact_message_type() {
     let value = receipt(2, 4);
     let body = encode_canonical_body(&value).unwrap();
-    assert_eq!(decode_canonical_body::<ReceiptV1>(&body).unwrap(), value);
+    assert_eq!(decode_canonical_body::<Receipt>(&body).unwrap(), value);
 
     let frame = encode_wire_frame(&value).unwrap();
-    assert_eq!(decode_wire_frame::<ReceiptV1>(&frame).unwrap(), value);
+    assert_eq!(decode_wire_frame::<Receipt>(&frame).unwrap(), value);
     assert_eq!(MessageType::Receipt.code(), 0x0009);
 }
 
@@ -76,7 +75,7 @@ fn receipt_rejects_wrong_version_and_zero_sequence_or_generation() {
     let mut wrong_version = encode_canonical_body(&receipt(1, 1)).unwrap();
     wrong_version[0] = 2;
     assert!(matches!(
-        decode_canonical_body::<ReceiptV1>(&wrong_version),
+        decode_canonical_body::<Receipt>(&wrong_version),
         Err(CanonicalWireError::Decode(_))
     ));
 
@@ -94,7 +93,7 @@ fn control_carriers_round_trip_with_exact_message_types() {
     let mailbox = mailbox(1);
 
     assert_eq!(
-        decode_wire_frame::<PairingBodyV1>(&encode_wire_frame(&pair).unwrap()).unwrap(),
+        decode_wire_frame::<PairingBody>(&encode_wire_frame(&pair).unwrap()).unwrap(),
         pair
     );
     assert_eq!(

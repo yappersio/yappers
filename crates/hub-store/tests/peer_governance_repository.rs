@@ -1,7 +1,7 @@
 use hub_core::{
-    governance::GovernanceRefsV1,
+    governance::GovernanceRefs,
     ids::{AccountId, IrohEndpointId, MailboxInboxId},
-    manifest::{DirectAddressesV1, RelayUrlsV1, TransportBindingUnsignedV1},
+    manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
     wire::WireVersion,
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
@@ -38,15 +38,15 @@ fn verified_peer_closure_round_trips_across_restart() {
     )
     .unwrap();
     let binding = peer_device
-        .sign_transport_binding(TransportBindingUnsignedV1 {
+        .sign_transport_binding(TransportBindingUnsigned {
             version: WireVersion::new(),
             account_id: peer_root.account_id(),
             device_id: peer_device.device_id(),
             device_generation: 1,
             iroh_endpoint_id: IrohEndpointId::from_bytes([4; 32]),
             addressing_generation: 1,
-            direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
         })
         .unwrap();
     let authorize = peer_root
@@ -54,7 +54,7 @@ fn verified_peer_closure_round_trips_across_restart() {
             &peer_device,
             binding,
             MailboxInboxId::from_bytes([5; 32]),
-            GovernanceRefsV1::new(Vec::new()).unwrap(),
+            GovernanceRefs::new(Vec::new()).unwrap(),
             0,
         )
         .unwrap();
@@ -82,7 +82,7 @@ fn verified_peer_closure_round_trips_across_restart() {
     assert_eq!(snapshot.operations, vec![authorize.clone()]);
 
     let mut tampered = authorize;
-    tampered.root_signature = hub_core::wire::Ed25519SignatureV1::from_bytes([0; 64]);
+    tampered.root_signature = hub_core::wire::Ed25519Signature::from_bytes([0; 64]);
     assert!(matches!(
         reopened.peer_governance().merge_verified_closure(
             local_account,

@@ -8,11 +8,11 @@ use hub_app::{
 use hub_core::{
     bounded::BoundedBytes,
     governance::{
-        DocumentIdBodyV1, OperationIdBodyV1, ScopeIdBodyV1, SignedOpUnsignedV1,
-        derive_operation_id, derive_scope_id,
+        DocumentIdBody, OperationIdBody, ScopeIdBody, SignedOpUnsigned, derive_operation_id,
+        derive_scope_id,
     },
     ids::{AccountId, ManifestId},
-    wire::{DeviceOperationKindV1, DocumentKindV1, WireVersion},
+    wire::{DeviceOperationKind, DocumentKind, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource};
 use hub_store::{SourceSelector, Store};
@@ -35,10 +35,10 @@ fn descriptor() -> AccountDocumentDescriptor {
     let account_id = AccountId::from_bytes([7; 32]);
     AccountDocumentDescriptor::new(
         account_id,
-        DocumentIdBodyV1 {
+        DocumentIdBody {
             version: WireVersion::new(),
-            scope_id: derive_scope_id(&ScopeIdBodyV1::account(account_id)).unwrap(),
-            document_kind: DocumentKindV1::ACCOUNT_CORE,
+            scope_id: derive_scope_id(&ScopeIdBody::account(account_id)).unwrap(),
+            document_kind: DocumentKind::ACCOUNT_CORE,
             partition: 0,
             generation: 1,
         },
@@ -50,10 +50,10 @@ fn other_descriptor() -> AccountDocumentDescriptor {
     let account_id = AccountId::from_bytes([7; 32]);
     AccountDocumentDescriptor::new(
         account_id,
-        DocumentIdBodyV1 {
+        DocumentIdBody {
             version: WireVersion::new(),
-            scope_id: derive_scope_id(&ScopeIdBodyV1::account(account_id)).unwrap(),
-            document_kind: DocumentKindV1::NOTE,
+            scope_id: derive_scope_id(&ScopeIdBody::account(account_id)).unwrap(),
+            document_kind: DocumentKind::NOTE,
             partition: 1,
             generation: 1,
         },
@@ -66,8 +66,8 @@ fn operation(
     descriptor: &AccountDocumentDescriptor,
     source_seq: u64,
     previous_operation_id: Option<hub_core::ids::OperationId>,
-) -> hub_core::governance::SignedOpV1 {
-    let id_body = OperationIdBodyV1 {
+) -> hub_core::governance::SignedOp {
+    let id_body = OperationIdBody {
         version: WireVersion::new(),
         account_id: descriptor.account_id,
         scope_id: descriptor.body.scope_id,
@@ -78,12 +78,12 @@ fn operation(
         source_seq,
         previous_operation_id,
         created_at_ms: source_seq,
-        carrier_kind: DeviceOperationKindV1::DOMAIN_OPERATION,
+        carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
         schema_version: 1,
         payload: BoundedBytes::new(vec![source_seq as u8]).unwrap(),
     };
     device
-        .sign_operation(SignedOpUnsignedV1 {
+        .sign_operation(SignedOpUnsigned {
             version: WireVersion::new(),
             operation_id: derive_operation_id(&id_body).unwrap(),
             id_body,

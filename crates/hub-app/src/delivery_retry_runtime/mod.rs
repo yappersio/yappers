@@ -1,6 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
-use hub_core::{ids::AccountId, manifest::ManifestProofBytesV1};
+use hub_core::{ids::AccountId, manifest::ManifestProofBytes};
 use hub_net::{HubConnectionEvents, IrohEndpoint, IrohEndpointAddr};
 use tokio::{
     sync::{mpsc, oneshot, watch},
@@ -20,7 +20,7 @@ pub struct DeliveryRetryRoute {
     peer_account: AccountId,
     destination: IrohEndpointAddr,
     mailbox: Option<DeliveryMailboxTarget>,
-    local_manifest_proof: ManifestProofBytesV1,
+    local_manifest_proof: ManifestProofBytes,
 }
 
 impl DeliveryRetryRoute {
@@ -29,7 +29,7 @@ impl DeliveryRetryRoute {
         local_account: AccountId,
         peer_account: AccountId,
         destination: IrohEndpointAddr,
-        local_manifest_proof: ManifestProofBytesV1,
+        local_manifest_proof: ManifestProofBytes,
     ) -> Result<Self, DeliveryRetryRuntimeError> {
         if local_account == peer_account {
             return Err(DeliveryRetryRuntimeError::InvalidRoute);

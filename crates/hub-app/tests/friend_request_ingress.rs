@@ -18,28 +18,28 @@ use hub_core::{
         FRIEND_REQUEST_CONTENT_TYPE, FriendDisplayName, FriendPacketBody, FriendRequestBody,
         FriendRequestPayload, ReceiptBody,
     },
-    governance::GovernanceRefsV1,
-    hub_card::HubCardUnsignedV1,
+    governance::GovernanceRefs,
+    hub_card::HubCardUnsigned,
     ids::{DeliveryId, FriendRequestId, IrohEndpointId, MailboxInboxId},
     manifest::{
-        DirectAddressesV1, GovernanceProofOperationsV1, ManifestGovernanceProofV1,
-        ManifestProofBytesV1, RelayUrlsV1, TransportBindingUnsignedV1,
+        DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
+        RelayUrls, TransportBindingUnsigned,
     },
     message::MessageType,
     relationship::{
-        RelationshipCausalParentsV1, RelationshipContactRequestedV1, RelationshipEventIdBodyV1,
-        RelationshipEventUnsignedV1, RelationshipLaneEventsV1, RelationshipLaneProofV1,
+        RelationshipCausalParents, RelationshipContactRequested, RelationshipEventIdBody,
+        RelationshipEventUnsigned, RelationshipLaneEvents, RelationshipLaneProof,
         derive_relationship_event_id,
     },
     relationship_proof::RelationshipLaneProofCarrier,
     wire::{
-        ContentTypeV1, FriendSubmissionSecretV1, PacketKindV1, PayloadClassV1,
-        RelationshipEventKindV1, WireVersion,
+        ContentType, FriendSubmissionSecret, PacketKind, PayloadClass, RelationshipEventKind,
+        WireVersion,
     },
 };
 use hub_crypto::{
-    AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, PacketMetadataV1,
-    RootSigningKey, encrypt_packet, verify_receipt_for_manifest,
+    AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, PacketMetadata, RootSigningKey,
+    encrypt_packet, verify_receipt_for_manifest,
 };
 use hub_net::{
     AuthenticatedTransportPeer, EndpointConfig, EndpointMode, FriendControlBody,
@@ -68,7 +68,7 @@ impl EntropySource for PatternEntropy {
 struct AccountFixture {
     root: RootSigningKey,
     device: DeviceKeyBundle,
-    proof: ManifestGovernanceProofV1,
+    proof: ManifestGovernanceProof,
     endpoint: iroh::EndpointId,
 }
 
@@ -81,15 +81,15 @@ impl AccountFixture {
         let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(marker)).unwrap();
         let endpoint = SecretKey::from_bytes(&[marker.wrapping_add(20); 32]).public();
         let binding = device
-            .sign_transport_binding(TransportBindingUnsignedV1 {
+            .sign_transport_binding(TransportBindingUnsigned {
                 version: WireVersion::new(),
                 account_id: root.account_id(),
                 device_id: device.device_id(),
                 device_generation: device.generation(),
                 iroh_endpoint_id: IrohEndpointId::from_bytes(*endpoint.as_bytes()),
                 addressing_generation: 1,
-                direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
-                relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
             })
             .unwrap();
         let authorize = root
@@ -97,7 +97,7 @@ impl AccountFixture {
                 &device,
                 binding,
                 MailboxInboxId::from_bytes([marker.wrapping_add(1); 32]),
-                GovernanceRefsV1::new(Vec::new()).unwrap(),
+                GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
             .unwrap();
@@ -108,24 +108,24 @@ impl AccountFixture {
         Self {
             root,
             device,
-            proof: ManifestGovernanceProofV1 {
+            proof: ManifestGovernanceProof {
                 version: WireVersion::new(),
                 manifest,
-                governance_operations: GovernanceProofOperationsV1::new(vec![authorize]).unwrap(),
+                governance_operations: GovernanceProofOperations::new(vec![authorize]).unwrap(),
                 checkpoint: None,
             },
             endpoint,
         }
     }
 
-    fn proof_bytes(&self) -> ManifestProofBytesV1 {
-        ManifestProofBytesV1::new(encode_canonical_body(&self.proof).unwrap()).unwrap()
+    fn proof_bytes(&self) -> ManifestProofBytes {
+        ManifestProofBytes::new(encode_canonical_body(&self.proof).unwrap()).unwrap()
     }
 
-    fn card(&self) -> hub_core::hub_card::HubCardV1 {
+    fn card(&self) -> hub_core::hub_card::HubCard {
         let entry = &self.proof.manifest.id_body.active_devices.as_slice()[0];
         self.device
-            .sign_hub_card(HubCardUnsignedV1 {
+            .sign_hub_card(HubCardUnsigned {
                 version: WireVersion::new(),
                 account_id: self.root.account_id(),
                 rotation_epoch: 1,
@@ -137,10 +137,10 @@ impl AccountFixture {
                 manifest_generation: self.proof.manifest.id_body.generation,
                 inline_manifest_proof: Some(self.proof_bytes()),
                 mailbox_service_endpoint_id: IrohEndpointId::from_bytes([90; 32]),
-                mailbox_service_direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
-                mailbox_service_relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+                mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
                 mailbox_inbox_id: self.proof.manifest.id_body.mailbox_inbox_id,
-                friend_submission_secret: FriendSubmissionSecretV1::from_bytes([91; 16]),
+                friend_submission_secret: FriendSubmissionSecret::from_bytes([91; 16]),
             })
             .unwrap()
     }
@@ -148,12 +148,12 @@ impl AccountFixture {
 
 fn request_body(sender: &AccountFixture, receiver: &AccountFixture) -> FriendRequestBody {
     let request_id = FriendRequestId::from_bytes([41; 16]);
-    let event_body = RelationshipContactRequestedV1 {
+    let event_body = RelationshipContactRequested {
         version: WireVersion::new(),
         request_id,
         peer_account: receiver.root.account_id(),
     };
-    let id_body = RelationshipEventIdBodyV1 {
+    let id_body = RelationshipEventIdBody {
         version: WireVersion::new(),
         account_id: sender.root.account_id(),
         peer_account: receiver.root.account_id(),
@@ -162,23 +162,23 @@ fn request_body(sender: &AccountFixture, receiver: &AccountFixture) -> FriendReq
         author_manifest_id: sender.proof.manifest.manifest_id,
         lane_seq: 1,
         previous_event_id: None,
-        causal_parents: RelationshipCausalParentsV1::new(Vec::new()).unwrap(),
+        causal_parents: RelationshipCausalParents::new(Vec::new()).unwrap(),
         created_at_ms: 1_000,
-        event_kind: RelationshipEventKindV1::CONTACT_REQUESTED,
+        event_kind: RelationshipEventKind::CONTACT_REQUESTED,
         event_body: BoundedBytes::new(encode_canonical_body(&event_body).unwrap()).unwrap(),
     };
     let event = sender
         .device
-        .sign_relationship_event(RelationshipEventUnsignedV1 {
+        .sign_relationship_event(RelationshipEventUnsigned {
             version: WireVersion::new(),
             event_id: derive_relationship_event_id(&id_body).unwrap(),
             id_body,
         })
         .unwrap();
-    let proof = RelationshipLaneProofCarrier::active(RelationshipLaneProofV1 {
+    let proof = RelationshipLaneProofCarrier::active(RelationshipLaneProof {
         version: WireVersion::new(),
         target_event_id: event.unsigned.event_id,
-        events: RelationshipLaneEventsV1::new(vec![event]).unwrap(),
+        events: RelationshipLaneEvents::new(vec![event]).unwrap(),
     });
     let payload = FriendRequestPayload {
         version: WireVersion::new(),
@@ -193,16 +193,16 @@ fn request_body(sender: &AccountFixture, receiver: &AccountFixture) -> FriendReq
         &sender.device,
         &sender.proof.manifest,
         &receiver.proof.manifest,
-        PacketMetadataV1 {
+        PacketMetadata {
             delivery_id: DeliveryId::from_bytes([42; 16]),
             delivery_revision: 0,
             packet_seq: 1,
             created_at_ms: 1_000,
             expires_at_ms: None,
-            kind: PacketKindV1::FRIEND_REQUEST,
-            content_type: ContentTypeV1::new(FRIEND_REQUEST_CONTENT_TYPE.to_owned()).unwrap(),
+            kind: PacketKind::FRIEND_REQUEST,
+            content_type: ContentType::new(FRIEND_REQUEST_CONTENT_TYPE.to_owned()).unwrap(),
             schema_version: 1,
-            payload_class: PayloadClassV1::INLINE,
+            payload_class: PayloadClass::INLINE,
         },
         &plaintext,
         &mut PatternEntropy(50),
@@ -220,16 +220,16 @@ fn generic_body(sender: &AccountFixture, receiver: &AccountFixture) -> FriendPac
         &sender.device,
         &sender.proof.manifest,
         &receiver.proof.manifest,
-        PacketMetadataV1 {
+        PacketMetadata {
             delivery_id: DeliveryId::from_bytes([61; 16]),
             delivery_revision: 0,
             packet_seq: 2,
             created_at_ms: 1_100,
             expires_at_ms: None,
-            kind: PacketKindV1::GENERIC,
-            content_type: ContentTypeV1::new("application/octet-stream".to_owned()).unwrap(),
+            kind: PacketKind::GENERIC,
+            content_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
             schema_version: 1,
-            payload_class: PayloadClassV1::INLINE,
+            payload_class: PayloadClass::INLINE,
         },
         b"opaque generic bytes",
         &mut PatternEntropy(62),
@@ -502,7 +502,7 @@ fn generic_friend_packet_authoring_requires_accepted_contact() {
             Arc::new(sender.device),
             sender_proof.clone(),
             receiver.root.account_id(),
-            ContentTypeV1::new("application/octet-stream".to_owned()).unwrap(),
+            ContentType::new("application/octet-stream".to_owned()).unwrap(),
             b"must not enqueue",
             1_500,
             &mut PatternEntropy(130),
@@ -609,10 +609,7 @@ fn accept_publishes_relationship_and_decision_outbox_atomically() {
         accepted.checkpoint.snapshot.id_body.contacts.as_slice()[0].state,
         hub_core::wire::ContactState::ACCEPTED
     );
-    assert_eq!(
-        accepted.delivery.envelope.kind,
-        PacketKindV1::FRIEND_DECISION
-    );
+    assert_eq!(accepted.delivery.envelope.kind, PacketKind::FRIEND_DECISION);
     assert_eq!(app.deliveries().pending_due(2_500, 10).unwrap().len(), 1);
     drop(ingress);
     drop(app);
@@ -894,7 +891,7 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
             sender_device,
             sender_proof.clone(),
             receiver_account,
-            ContentTypeV1::new("application/octet-stream".to_owned()).unwrap(),
+            ContentType::new("application/octet-stream".to_owned()).unwrap(),
             b"opaque generic bytes",
             3_200,
             &mut PatternEntropy(120),

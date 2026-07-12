@@ -18,13 +18,13 @@ const THROTTLE_MAGIC: &[u8; 8] = b"HUBTHR1\0";
 const MAX_THROTTLE_BYTES: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PasswordKdfParamsV1 {
+pub struct PasswordKdfParams {
     pub(super) memory_kib: u32,
     pub(super) iterations: u32,
     pub(super) parallelism: u32,
 }
 
-impl PasswordKdfParamsV1 {
+impl PasswordKdfParams {
     pub const CURRENT: Self = Self {
         memory_kib: CURRENT_MEMORY_KIB,
         iterations: CURRENT_ITERATIONS,
@@ -91,20 +91,20 @@ impl fmt::Debug for VaultPassword {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct UnlockThrottleV1 {
+pub struct UnlockThrottle {
     version: u16,
     consecutive_failures: u32,
     retry_not_before_ms: u64,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
-struct UnlockThrottleWireV1 {
+struct UnlockThrottleWire {
     version: u16,
     consecutive_failures: u32,
     retry_not_before_ms: u64,
 }
 
-impl Default for UnlockThrottleV1 {
+impl Default for UnlockThrottle {
     fn default() -> Self {
         Self {
             version: 1,
@@ -114,7 +114,7 @@ impl Default for UnlockThrottleV1 {
     }
 }
 
-impl UnlockThrottleV1 {
+impl UnlockThrottle {
     #[must_use]
     pub fn consecutive_failures(self) -> u32 {
         self.consecutive_failures
@@ -142,7 +142,7 @@ impl UnlockThrottleV1 {
         if self.version != 1 {
             return Err(VaultError::InvalidRecord);
         }
-        let wire = UnlockThrottleWireV1::from(self);
+        let wire = UnlockThrottleWire::from(self);
         let body = postcard::to_allocvec(&wire).map_err(|_| VaultError::InvalidRecord)?;
         let mut encoded = Vec::with_capacity(THROTTLE_MAGIC.len() + body.len());
         encoded.extend_from_slice(THROTTLE_MAGIC);
@@ -155,7 +155,7 @@ impl UnlockThrottleV1 {
             return Err(VaultError::InvalidRecord);
         }
         let body = &encoded[THROTTLE_MAGIC.len()..];
-        let (wire, trailing) = postcard::take_from_bytes::<UnlockThrottleWireV1>(body)
+        let (wire, trailing) = postcard::take_from_bytes::<UnlockThrottleWire>(body)
             .map_err(|_| VaultError::InvalidRecord)?;
         if !trailing.is_empty() || wire.version != 1 {
             return Err(VaultError::InvalidRecord);
@@ -184,8 +184,8 @@ impl UnlockThrottleV1 {
     }
 }
 
-impl From<UnlockThrottleV1> for UnlockThrottleWireV1 {
-    fn from(state: UnlockThrottleV1) -> Self {
+impl From<UnlockThrottle> for UnlockThrottleWire {
+    fn from(state: UnlockThrottle) -> Self {
         Self {
             version: state.version,
             consecutive_failures: state.consecutive_failures,
@@ -194,8 +194,8 @@ impl From<UnlockThrottleV1> for UnlockThrottleWireV1 {
     }
 }
 
-impl From<UnlockThrottleWireV1> for UnlockThrottleV1 {
-    fn from(state: UnlockThrottleWireV1) -> Self {
+impl From<UnlockThrottleWire> for UnlockThrottle {
+    fn from(state: UnlockThrottleWire) -> Self {
         Self {
             version: state.version,
             consecutive_failures: state.consecutive_failures,

@@ -33,8 +33,8 @@ mod dpapi {
     }
 }
 
-pub use record::{VaultProtectorKindV1, VaultRecordKindV1, VaultRecordV1};
+pub use record::{VaultProtectorKind, VaultRecord, VaultRecordKind};
 pub use types::{
-    DeviceVaultSession, PasswordKdfParamsV1, RootVaultSession, UnlockThrottleV1, VaultCapabilities,
+    DeviceVaultSession, PasswordKdfParams, RootVaultSession, UnlockThrottle, VaultCapabilities,
     VaultError, VaultPassword, vault_capabilities,
 };

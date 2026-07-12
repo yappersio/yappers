@@ -4,7 +4,7 @@ use hub_core::{
     bounded::BoundedVec,
     codec::{decode_canonical_body, encode_canonical_body},
     control::MailboxCommand,
-    hub_card::HubCardV1,
+    hub_card::HubCard,
     ids::{MailboxItemId, MailboxRequestId},
     mailbox::{
         DecodedMailboxIntent, DecodedMailboxRecord, MAX_MAILBOX_FETCH_ITEMS,
@@ -12,11 +12,11 @@ use hub_core::{
         MailboxRecord, MailboxResolveRequest, MailboxResolveResponse, MailboxSubmitRequest,
         derive_mailbox_payload_hash, derive_mailbox_receipt_item_id, mailbox_packet_item_id,
     },
-    manifest::ManifestGovernanceProofV1,
-    packet::PacketEnvelopeV1,
-    receipt::ReceiptV1,
+    manifest::ManifestGovernanceProof,
+    packet::PacketEnvelope,
+    receipt::Receipt,
     wire::{
-        FriendSubmissionSecretV1, MailboxItemKind, MailboxOperation, MailboxOutcome,
+        FriendSubmissionSecret, MailboxItemKind, MailboxOperation, MailboxOutcome,
         MailboxRecordRole,
     },
 };
@@ -37,8 +37,8 @@ const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum MailboxItemFrame {
-    Packet(PacketEnvelopeV1),
-    Receipt(ReceiptV1),
+    Packet(PacketEnvelope),
+    Receipt(Receipt),
 }
 
 impl fmt::Debug for MailboxItemFrame {
@@ -77,7 +77,7 @@ pub enum MailboxProtocolRequest {
     ResolverUpdate {
         request_id: MailboxRequestId,
         request: Box<MailboxAuthorizedRequest>,
-        card: Box<HubCardV1>,
+        card: Box<HubCard>,
     },
     Submit {
         request_id: MailboxRequestId,
@@ -144,7 +144,7 @@ pub enum MailboxProtocolResponse {
     Resolve {
         request_id: MailboxRequestId,
         response: MailboxResolveResponse,
-        card: Option<Box<HubCardV1>>,
+        card: Option<Box<HubCard>>,
     },
     Outcome {
         operation: MailboxOperation,
@@ -461,7 +461,7 @@ async fn write_record(
 
 #[derive(Clone, Copy)]
 enum ResponseExpectation {
-    Resolve(MailboxRequestId, FriendSubmissionSecretV1),
+    Resolve(MailboxRequestId, FriendSubmissionSecret),
     Fetch(MailboxRequestId, u16),
     Outcome(MailboxOperation, MailboxRequestId),
 }
@@ -529,7 +529,7 @@ fn validate_response(
                     .as_ref()
                     .ok_or(MailboxProtocolServiceError::InvalidResponse)
                     .and_then(|proof| {
-                        decode_canonical_body::<ManifestGovernanceProofV1>(proof.as_slice())
+                        decode_canonical_body::<ManifestGovernanceProof>(proof.as_slice())
                             .map_err(|_| MailboxProtocolServiceError::InvalidResponse)
                     })?;
                 if card.unsigned.friend_submission_secret != expected_secret

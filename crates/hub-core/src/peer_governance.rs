@@ -5,54 +5,52 @@ use crate::{
     codec::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, encode_canonical_body, private,
     },
-    governance::RootGovernanceEnvelopeV1,
-    ids::{
-        AccountId, GovernanceOpId, PeerGovernanceEnvelopeDigestV1, PeerGovernanceEvidenceSetHashV1,
-    },
+    governance::RootGovernanceEnvelope,
+    ids::{AccountId, GovernanceOpId, PeerGovernanceEnvelopeDigest, PeerGovernanceEvidenceSetHash},
     wire::WireVersion,
 };
 
 pub const MAX_PEER_GOVERNANCE_RECORDS: usize = 100_000;
-pub type PeerGovernanceEvidenceEntriesV1 =
-    BoundedVec<PeerGovernanceEvidenceEntryV1, MAX_PEER_GOVERNANCE_RECORDS>;
+pub type PeerGovernanceEvidenceEntries =
+    BoundedVec<PeerGovernanceEvidenceEntry, MAX_PEER_GOVERNANCE_RECORDS>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PeerGovernanceEvidenceEntryV1 {
+pub struct PeerGovernanceEvidenceEntry {
     pub governance_op_id: GovernanceOpId,
-    pub envelope_digest: PeerGovernanceEnvelopeDigestV1,
+    pub envelope_digest: PeerGovernanceEnvelopeDigest,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PeerGovernanceEvidenceSetHashBodyV1 {
+pub struct PeerGovernanceEvidenceSetHashBody {
     pub version: WireVersion,
     pub local_account: AccountId,
     pub peer_account: AccountId,
-    pub entries: PeerGovernanceEvidenceEntriesV1,
+    pub entries: PeerGovernanceEvidenceEntries,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PeerGovernanceFrontierV1 {
+pub struct PeerGovernanceFrontier {
     pub version: WireVersion,
     pub local_account: AccountId,
     pub peer_account: AccountId,
     pub revision: u64,
-    pub evidence_set_hash: PeerGovernanceEvidenceSetHashV1,
+    pub evidence_set_hash: PeerGovernanceEvidenceSetHash,
     pub record_count: u64,
     pub canonical_bytes: u64,
     pub refresh_required: bool,
 }
 
-impl PeerGovernanceEvidenceSetHashBodyV1 {
+impl PeerGovernanceEvidenceSetHashBody {
     pub fn new(
         local_account: AccountId,
         peer_account: AccountId,
-        entries: Vec<PeerGovernanceEvidenceEntryV1>,
+        entries: Vec<PeerGovernanceEvidenceEntry>,
     ) -> Result<Self, PeerGovernanceError> {
         let body = Self {
             version: WireVersion::new(),
             local_account,
             peer_account,
-            entries: PeerGovernanceEvidenceEntriesV1::new(entries)?,
+            entries: PeerGovernanceEvidenceEntries::new(entries)?,
         };
         body.validate_shape()?;
         Ok(body)
@@ -72,7 +70,7 @@ impl PeerGovernanceEvidenceSetHashBodyV1 {
     }
 }
 
-impl PeerGovernanceFrontierV1 {
+impl PeerGovernanceFrontier {
     pub fn validate_shape(&self) -> Result<(), PeerGovernanceError> {
         if self.local_account == self.peer_account
             || self.record_count > MAX_PEER_GOVERNANCE_RECORDS as u64
@@ -87,19 +85,19 @@ impl PeerGovernanceFrontierV1 {
 }
 
 pub fn derive_peer_governance_envelope_digest(
-    envelope: &RootGovernanceEnvelopeV1,
-) -> Result<PeerGovernanceEnvelopeDigestV1, CanonicalWireError> {
+    envelope: &RootGovernanceEnvelope,
+) -> Result<PeerGovernanceEnvelopeDigest, CanonicalWireError> {
     let bytes = encode_canonical_body(envelope)?;
-    Ok(PeerGovernanceEnvelopeDigestV1::from_bytes(
+    Ok(PeerGovernanceEnvelopeDigest::from_bytes(
         blake3::derive_key("hub.peer-governance-envelope-digest.v1", &bytes),
     ))
 }
 
 pub fn derive_peer_governance_evidence_set_hash(
-    body: &PeerGovernanceEvidenceSetHashBodyV1,
-) -> Result<PeerGovernanceEvidenceSetHashV1, CanonicalWireError> {
+    body: &PeerGovernanceEvidenceSetHashBody,
+) -> Result<PeerGovernanceEvidenceSetHash, CanonicalWireError> {
     let bytes = encode_canonical_body(body)?;
-    Ok(PeerGovernanceEvidenceSetHashV1::from_bytes(
+    Ok(PeerGovernanceEvidenceSetHash::from_bytes(
         blake3::derive_key("hub.peer-governance-evidence-set.v1", &bytes),
     ))
 }
@@ -129,16 +127,16 @@ macro_rules! canonical_body {
 }
 
 canonical_body!(
-    PeerGovernanceEvidenceSetHashBodyV1,
+    PeerGovernanceEvidenceSetHashBody,
     "peer-governance-evidence-set-hash-body-v1",
     7 * 1024 * 1024,
-    PeerGovernanceEvidenceSetHashBodyV1::validate_shape
+    PeerGovernanceEvidenceSetHashBody::validate_shape
 );
 canonical_body!(
-    PeerGovernanceFrontierV1,
+    PeerGovernanceFrontier,
     "peer-governance-frontier-v1",
     256,
-    PeerGovernanceFrontierV1::validate_shape
+    PeerGovernanceFrontier::validate_shape
 );
 
 #[cfg(test)]
@@ -147,17 +145,17 @@ mod tests {
 
     #[test]
     fn evidence_set_hash_and_frontier_encoding_are_stable() {
-        let body = PeerGovernanceEvidenceSetHashBodyV1::new(
+        let body = PeerGovernanceEvidenceSetHashBody::new(
             AccountId::from_bytes([1; 32]),
             AccountId::from_bytes([2; 32]),
-            vec![PeerGovernanceEvidenceEntryV1 {
+            vec![PeerGovernanceEvidenceEntry {
                 governance_op_id: GovernanceOpId::from_bytes([3; 32]),
-                envelope_digest: PeerGovernanceEnvelopeDigestV1::from_bytes([4; 32]),
+                envelope_digest: PeerGovernanceEnvelopeDigest::from_bytes([4; 32]),
             }],
         )
         .unwrap();
         let hash = derive_peer_governance_evidence_set_hash(&body).unwrap();
-        let frontier = PeerGovernanceFrontierV1 {
+        let frontier = PeerGovernanceFrontier {
             version: WireVersion::new(),
             local_account: body.local_account,
             peer_account: body.peer_account,

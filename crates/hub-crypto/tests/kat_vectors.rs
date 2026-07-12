@@ -1,17 +1,17 @@
 use hub_core::{
     codec::encode_canonical_body,
-    governance::GovernanceRefsV1,
+    governance::GovernanceRefs,
     ids::{AccountId, DeliveryId, IrohEndpointId, MailboxInboxId},
     manifest::{
-        ActiveDeviceEntryV1, ActiveDevicesV1, DeviceManifestCheckpointUnsignedV1, DeviceManifestV1,
-        DirectAddressesV1, ManifestIdBodyV1, RelayUrlsV1, TransportBindingUnsignedV1,
-        TransportBindingV1, derive_manifest_id,
+        ActiveDeviceEntry, ActiveDevices, DeviceManifest, DeviceManifestCheckpointUnsigned,
+        DirectAddresses, ManifestIdBody, RelayUrls, TransportBinding, TransportBindingUnsigned,
+        derive_manifest_id,
     },
-    wire::{ContentTypeV1, PacketKindV1, PayloadClassV1, WireVersion},
+    wire::{ContentType, PacketKind, PayloadClass, WireVersion},
 };
 use hub_crypto::{
-    AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, PacketMetadataV1,
-    RootSigningKey, encrypt_packet,
+    AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, PacketMetadata, RootSigningKey,
+    encrypt_packet,
 };
 
 const HUB_VECTOR: &str = include_str!("../../../testdata/crypto-v1/hub-protocol-crypto-v1.txt");
@@ -60,7 +60,7 @@ fn build_vectors() -> Vec<(&'static str, Vec<u8>)> {
             &device_a,
             binding_a.clone(),
             mailbox_a,
-            GovernanceRefsV1::new(Vec::new()).unwrap(),
+            GovernanceRefs::new(Vec::new()).unwrap(),
             0,
         )
         .unwrap();
@@ -69,10 +69,10 @@ fn build_vectors() -> Vec<(&'static str, Vec<u8>)> {
         &device_a,
         binding_a.clone(),
         mailbox_a,
-        GovernanceRefsV1::new(vec![authorize_a.unsigned.governance_op_id]).unwrap(),
+        GovernanceRefs::new(vec![authorize_a.unsigned.governance_op_id]).unwrap(),
     );
     let checkpoint_a = root_a
-        .sign_manifest_checkpoint(DeviceManifestCheckpointUnsignedV1 {
+        .sign_manifest_checkpoint(DeviceManifestCheckpointUnsigned {
             version: WireVersion::new(),
             account_id: root_a.account_id(),
             manifest_id: manifest_a.manifest_id,
@@ -85,22 +85,22 @@ fn build_vectors() -> Vec<(&'static str, Vec<u8>)> {
         &device_b,
         binding_b,
         MailboxInboxId::from_bytes([0x41; 32]),
-        GovernanceRefsV1::new(Vec::new()).unwrap(),
+        GovernanceRefs::new(Vec::new()).unwrap(),
     );
     let packet = encrypt_packet(
         &device_a,
         &manifest_a,
         &manifest_b,
-        PacketMetadataV1 {
+        PacketMetadata {
             delivery_id: DeliveryId::from_bytes([0x44; 16]),
             delivery_revision: 0,
             packet_seq: 1,
             created_at_ms: 1_700_000_000_000,
             expires_at_ms: Some(1_700_000_060_000),
-            kind: PacketKindV1::GENERIC,
-            content_type: ContentTypeV1::new("application/octet-stream".to_owned()).unwrap(),
+            kind: PacketKind::GENERIC,
+            content_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
             schema_version: 1,
-            payload_class: PayloadClassV1::INLINE,
+            payload_class: PayloadClass::INLINE,
         },
         b"hub-kat-payload",
         &mut PatternEntropy(0x70),
@@ -135,21 +135,17 @@ fn root(phrase: &str) -> RootSigningKey {
         .unwrap()
 }
 
-fn binding(
-    root: &RootSigningKey,
-    device: &DeviceKeyBundle,
-    endpoint_byte: u8,
-) -> TransportBindingV1 {
+fn binding(root: &RootSigningKey, device: &DeviceKeyBundle, endpoint_byte: u8) -> TransportBinding {
     device
-        .sign_transport_binding(TransportBindingUnsignedV1 {
+        .sign_transport_binding(TransportBindingUnsigned {
             version: WireVersion::new(),
             account_id: root.account_id(),
             device_id: device.device_id(),
             device_generation: device.generation(),
             iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint_byte; 32]),
             addressing_generation: 1,
-            direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
         })
         .unwrap()
 }
@@ -157,16 +153,16 @@ fn binding(
 fn manifest(
     account_id: AccountId,
     device: &DeviceKeyBundle,
-    transport_binding: TransportBindingV1,
+    transport_binding: TransportBinding,
     mailbox_inbox_id: MailboxInboxId,
-    governance_heads: GovernanceRefsV1,
-) -> DeviceManifestV1 {
-    let id_body = ManifestIdBodyV1 {
+    governance_heads: GovernanceRefs,
+) -> DeviceManifest {
+    let id_body = ManifestIdBody {
         version: WireVersion::new(),
         account_id,
         generation: 1,
         governance_heads,
-        active_devices: ActiveDevicesV1::new(vec![ActiveDeviceEntryV1 {
+        active_devices: ActiveDevices::new(vec![ActiveDeviceEntry {
             device_id: device.device_id(),
             device_generation: device.generation(),
             signing_public_key: device.signing_key().public_key(),
@@ -176,7 +172,7 @@ fn manifest(
         .unwrap(),
         mailbox_inbox_id,
     };
-    DeviceManifestV1 {
+    DeviceManifest {
         version: WireVersion::new(),
         manifest_id: derive_manifest_id(&id_body).unwrap(),
         id_body,

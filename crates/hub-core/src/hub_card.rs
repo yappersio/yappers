@@ -8,40 +8,39 @@ use crate::{
     ids::{AccountId, DeviceId, IrohEndpointId, MailboxInboxId, ManifestId},
     limits::HUB_CARD_NETWORK_BODY_BYTES,
     manifest::{
-        DirectAddressesV1, ManifestGovernanceProofV1, ManifestProofBytesV1, RelayUrlsV1,
-        TransportBindingV1,
+        DirectAddresses, ManifestGovernanceProof, ManifestProofBytes, RelayUrls, TransportBinding,
     },
     message::MessageType,
-    wire::{Ed25519PublicKeyV1, Ed25519SignatureV1, FriendSubmissionSecretV1, WireVersion},
+    wire::{Ed25519PublicKey, Ed25519Signature, FriendSubmissionSecret, WireVersion},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HubCardUnsignedV1 {
+pub struct HubCardUnsigned {
     pub version: WireVersion,
     pub account_id: AccountId,
     pub rotation_epoch: u32,
     pub signer_device_id: DeviceId,
     pub signer_device_generation: u32,
-    pub signer_public_key: Ed25519PublicKeyV1,
-    pub transport_binding: TransportBindingV1,
+    pub signer_public_key: Ed25519PublicKey,
+    pub transport_binding: TransportBinding,
     pub manifest_id: ManifestId,
     pub manifest_generation: u32,
-    pub inline_manifest_proof: Option<ManifestProofBytesV1>,
+    pub inline_manifest_proof: Option<ManifestProofBytes>,
     pub mailbox_service_endpoint_id: IrohEndpointId,
-    pub mailbox_service_direct_addresses: DirectAddressesV1,
-    pub mailbox_service_relay_urls: RelayUrlsV1,
+    pub mailbox_service_direct_addresses: DirectAddresses,
+    pub mailbox_service_relay_urls: RelayUrls,
     pub mailbox_inbox_id: MailboxInboxId,
-    pub friend_submission_secret: FriendSubmissionSecretV1,
+    pub friend_submission_secret: FriendSubmissionSecret,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HubCardV1 {
+pub struct HubCard {
     pub version: WireVersion,
-    pub unsigned: HubCardUnsignedV1,
-    pub device_signature: Ed25519SignatureV1,
+    pub unsigned: HubCardUnsigned,
+    pub device_signature: Ed25519Signature,
 }
 
-impl HubCardUnsignedV1 {
+impl HubCardUnsigned {
     pub fn validate_shape(&self) -> Result<(), HubCardShapeError> {
         self.transport_binding
             .unsigned
@@ -61,7 +60,7 @@ impl HubCardUnsignedV1 {
         }
 
         if let Some(proof_bytes) = &self.inline_manifest_proof {
-            let proof = decode_canonical_body::<ManifestGovernanceProofV1>(proof_bytes.as_slice())
+            let proof = decode_canonical_body::<ManifestGovernanceProof>(proof_bytes.as_slice())
                 .map_err(|_| HubCardShapeError::InvalidManifestProof)?;
             let manifest = &proof.manifest;
             if manifest.manifest_id != self.manifest_id
@@ -113,7 +112,7 @@ impl HubCardUnsignedV1 {
     }
 }
 
-impl HubCardV1 {
+impl HubCard {
     pub fn validate_shape(&self) -> Result<(), HubCardShapeError> {
         self.unsigned.validate_shape()
     }
@@ -160,29 +159,29 @@ pub enum HubCardShapeError {
     TransportEndpointAlias,
 }
 
-impl private::Sealed for HubCardUnsignedV1 {}
+impl private::Sealed for HubCardUnsigned {}
 
-impl CanonicalBody for HubCardUnsignedV1 {
+impl CanonicalBody for HubCardUnsigned {
     const BODY_NAME: &'static str = "hub-card-unsigned-v1";
     const MAX_BODY_BYTES: usize = HUB_CARD_NETWORK_BODY_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        HubCardUnsignedV1::validate_shape(self)
+        HubCardUnsigned::validate_shape(self)
             .map_err(|_| CanonicalShapeError::new("invalid hub-card-unsigned-v1"))
     }
 }
 
-impl private::Sealed for HubCardV1 {}
+impl private::Sealed for HubCard {}
 
-impl CanonicalBody for HubCardV1 {
+impl CanonicalBody for HubCard {
     const BODY_NAME: &'static str = "hub-card-v1";
     const MAX_BODY_BYTES: usize = HUB_CARD_NETWORK_BODY_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        HubCardV1::validate_shape(self).map_err(|_| CanonicalShapeError::new("invalid hub-card-v1"))
+        HubCard::validate_shape(self).map_err(|_| CanonicalShapeError::new("invalid hub-card-v1"))
     }
 }
 
-impl WireBody for HubCardV1 {
+impl WireBody for HubCard {
     const MESSAGE_TYPE: MessageType = MessageType::HubCard;
 }

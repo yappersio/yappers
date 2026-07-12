@@ -1,20 +1,20 @@
 use hub_core::{
     bounded::BoundedVec,
-    governance::GovernanceRefsV1,
+    governance::GovernanceRefs,
     ids::{AccountId, DeliveryId, DeviceId, IrohEndpointId, MailboxInboxId, PacketId},
     limits::INLINE_PLAINTEXT_PAYLOAD_BYTES,
     manifest::{
-        ActiveDeviceEntryV1, ActiveDevicesV1, DeviceManifestV1, DirectAddressesV1,
-        ManifestIdBodyV1, RelayUrlsV1, TransportBindingUnsignedV1, derive_manifest_id,
+        ActiveDeviceEntry, ActiveDevices, DeviceManifest, DirectAddresses, ManifestIdBody,
+        RelayUrls, TransportBindingUnsigned, derive_manifest_id,
     },
-    packet::PacketCiphertextV1,
+    packet::PacketCiphertext,
     wire::{
-        ContentTypeV1, Ed25519SignatureV1, HpkeEncapsulationV1, PacketKindV1, PacketNonceV1,
-        PayloadClassV1, WireVersion, WrappedKeyCiphertextV1, X25519PublicKeyV1,
+        ContentType, Ed25519Signature, HpkeEncapsulation, PacketKind, PacketNonce, PayloadClass,
+        WireVersion, WrappedKeyCiphertext, X25519PublicKey,
     },
 };
 use hub_crypto::{
-    CryptoError, DeviceKeyBundle, EntropyError, EntropySource, PacketMetadataV1, decrypt_packet,
+    CryptoError, DeviceKeyBundle, EntropyError, EntropySource, PacketMetadata, decrypt_packet,
     decrypt_verified_packet, encrypt_packet, encrypt_packet_with_nonce,
 };
 
@@ -207,7 +207,7 @@ fn manifest_context_and_signature_are_checked_before_decryption() {
     let mut tampered = envelope;
     let mut signature = tampered.device_signature.into_bytes();
     signature[0] ^= 1;
-    tampered.device_signature = Ed25519SignatureV1::from_bytes(signature);
+    tampered.device_signature = Ed25519Signature::from_bytes(signature);
     assert_eq!(
         decrypt_packet(&recipient, &recipient_manifest, &sender_manifest, &tampered,).unwrap_err(),
         CryptoError::InvalidSignature
@@ -328,7 +328,7 @@ fn store_allocated_nonce_is_used_exactly() {
     let recipient = device(1, 20);
     let sender_manifest = manifest(AccountId::from_bytes([1; 32]), 1, &[&sender]);
     let recipient_manifest = manifest(AccountId::from_bytes([2; 32]), 1, &[&recipient]);
-    let nonce = PacketNonceV1::from_bytes([0x5a; 24]);
+    let nonce = PacketNonce::from_bytes([0x5a; 24]);
     let mut entropy = PatternEntropy::new(70);
 
     let envelope = encrypt_packet_with_nonce(
@@ -353,7 +353,7 @@ fn low_order_manifest_recipient_key_is_rejected() {
     let sender_manifest = manifest(AccountId::from_bytes([1; 32]), 1, &[&sender]);
     let recipient_manifest = with_encryption_key(
         manifest(AccountId::from_bytes([2; 32]), 1, &[&recipient]),
-        X25519PublicKeyV1::from_bytes([0; 32]),
+        X25519PublicKey::from_bytes([0; 32]),
     );
     let mut entropy = PatternEntropy::new(100);
 
@@ -406,7 +406,7 @@ fn packet_id_rejects_every_signed_ciphertext_component_tamper() {
     let mut wrong_ciphertext = envelope.clone();
     let mut ciphertext = wrong_ciphertext.ciphertext.as_slice().to_vec();
     ciphertext[0] ^= 1;
-    wrong_ciphertext.ciphertext = PacketCiphertextV1::new(ciphertext).unwrap();
+    wrong_ciphertext.ciphertext = PacketCiphertext::new(ciphertext).unwrap();
     variants.push(wrong_ciphertext);
 
     let mut wrong_selector = envelope.clone();
@@ -421,7 +421,7 @@ fn packet_id_rejects_every_signed_ciphertext_component_tamper() {
         .into_bytes();
     encapsulation[0] ^= 1;
     let mut slots = wrong_encapsulation.recipient_key_slots.into_inner();
-    slots[0].hpke_enc = HpkeEncapsulationV1::from_bytes(encapsulation);
+    slots[0].hpke_enc = HpkeEncapsulation::from_bytes(encapsulation);
     wrong_encapsulation.recipient_key_slots = BoundedVec::new(slots).unwrap();
     variants.push(wrong_encapsulation);
 
@@ -431,7 +431,7 @@ fn packet_id_rejects_every_signed_ciphertext_component_tamper() {
         .into_bytes();
     wrapped_key[0] ^= 1;
     let mut slots = wrong_wrapped_key.recipient_key_slots.into_inner();
-    slots[0].wrapped_key_ciphertext = WrappedKeyCiphertextV1::from_bytes(wrapped_key);
+    slots[0].wrapped_key_ciphertext = WrappedKeyCiphertext::from_bytes(wrapped_key);
     wrong_wrapped_key.recipient_key_slots = BoundedVec::new(slots).unwrap();
     variants.push(wrong_wrapped_key);
 
@@ -454,17 +454,17 @@ fn device(generation: u32, seed: u8) -> DeviceKeyBundle {
     DeviceKeyBundle::generate(generation, &mut PatternEntropy::new(seed)).unwrap()
 }
 
-fn metadata(packet_seq: u64) -> PacketMetadataV1 {
-    PacketMetadataV1 {
+fn metadata(packet_seq: u64) -> PacketMetadata {
+    PacketMetadata {
         delivery_id: DeliveryId::from_bytes([1; 16]),
         delivery_revision: 0,
         packet_seq,
         created_at_ms: 1_000,
         expires_at_ms: Some(2_000),
-        kind: PacketKindV1::GENERIC,
-        content_type: ContentTypeV1::new("application/octet-stream".to_owned()).unwrap(),
+        kind: PacketKind::GENERIC,
+        content_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
         schema_version: 1,
-        payload_class: PayloadClassV1::INLINE,
+        payload_class: PayloadClass::INLINE,
     }
 }
 
@@ -472,23 +472,23 @@ fn manifest(
     account_id: AccountId,
     generation: u32,
     devices: &[&DeviceKeyBundle],
-) -> DeviceManifestV1 {
+) -> DeviceManifest {
     let mut entries: Vec<_> = devices
         .iter()
         .map(|device| {
             let binding = device
-                .sign_transport_binding(TransportBindingUnsignedV1 {
+                .sign_transport_binding(TransportBindingUnsigned {
                     version: WireVersion::new(),
                     account_id,
                     device_id: device.device_id(),
                     device_generation: device.generation(),
                     iroh_endpoint_id: IrohEndpointId::from_bytes(*device.device_id().as_bytes()),
                     addressing_generation: 1,
-                    direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
-                    relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+                    direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                    relay_urls: RelayUrls::new(Vec::new()).unwrap(),
                 })
                 .unwrap();
-            ActiveDeviceEntryV1 {
+            ActiveDeviceEntry {
                 device_id: device.device_id(),
                 device_generation: device.generation(),
                 signing_public_key: device.signing_key().public_key(),
@@ -498,15 +498,15 @@ fn manifest(
         })
         .collect();
     entries.sort_unstable_by_key(|entry| entry.device_id);
-    let id_body = ManifestIdBodyV1 {
+    let id_body = ManifestIdBody {
         version: WireVersion::new(),
         account_id,
         generation,
-        governance_heads: GovernanceRefsV1::new(Vec::new()).unwrap(),
-        active_devices: ActiveDevicesV1::new(entries).unwrap(),
+        governance_heads: GovernanceRefs::new(Vec::new()).unwrap(),
+        active_devices: ActiveDevices::new(entries).unwrap(),
         mailbox_inbox_id: MailboxInboxId::from_bytes([generation as u8; 32]),
     };
-    DeviceManifestV1 {
+    DeviceManifest {
         version: WireVersion::new(),
         manifest_id: derive_manifest_id(&id_body).unwrap(),
         id_body,
@@ -514,12 +514,12 @@ fn manifest(
 }
 
 fn with_encryption_key(
-    mut manifest: DeviceManifestV1,
-    encryption_public_key: X25519PublicKeyV1,
-) -> DeviceManifestV1 {
+    mut manifest: DeviceManifest,
+    encryption_public_key: X25519PublicKey,
+) -> DeviceManifest {
     let mut entries = manifest.id_body.active_devices.into_inner();
     entries[0].encryption_public_key = encryption_public_key;
-    manifest.id_body.active_devices = ActiveDevicesV1::new(entries).unwrap();
+    manifest.id_body.active_devices = ActiveDevices::new(entries).unwrap();
     manifest.manifest_id = derive_manifest_id(&manifest.id_body).unwrap();
     manifest
 }

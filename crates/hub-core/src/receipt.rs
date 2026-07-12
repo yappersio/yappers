@@ -7,11 +7,11 @@ use crate::{
     ids::{AccountId, DeliveryId, DeviceId, ManifestId, PacketId},
     limits::RECEIPT_BODY_BYTES,
     message::MessageType,
-    wire::{Ed25519SignatureV1, ReceiptStatusV1, WireVersion},
+    wire::{Ed25519Signature, ReceiptStatus, WireVersion},
 };
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReceiptUnsignedV1 {
+pub struct ReceiptUnsigned {
     pub version: WireVersion,
     pub delivery_id: DeliveryId,
     pub delivery_revision: u32,
@@ -22,36 +22,36 @@ pub struct ReceiptUnsignedV1 {
     pub receiving_device_generation: u32,
     pub recipient_manifest_id: ManifestId,
     pub receipt_seq: u64,
-    pub status: ReceiptStatusV1,
+    pub status: ReceiptStatus,
     pub received_at_ms: u64,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReceiptV1 {
+pub struct Receipt {
     pub version: WireVersion,
-    pub unsigned: ReceiptUnsignedV1,
-    pub device_signature: Ed25519SignatureV1,
+    pub unsigned: ReceiptUnsigned,
+    pub device_signature: Ed25519Signature,
 }
 
-impl std::fmt::Debug for ReceiptUnsignedV1 {
+impl std::fmt::Debug for ReceiptUnsigned {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("ReceiptUnsignedV1")
+            .debug_struct("ReceiptUnsigned")
             .field("status", &self.status)
             .finish_non_exhaustive()
     }
 }
 
-impl std::fmt::Debug for ReceiptV1 {
+impl std::fmt::Debug for Receipt {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("ReceiptV1")
+            .debug_struct("Receipt")
             .field("status", &self.unsigned.status)
             .finish_non_exhaustive()
     }
 }
 
-impl ReceiptUnsignedV1 {
+impl ReceiptUnsigned {
     pub fn validate_shape(&self) -> Result<(), ReceiptShapeError> {
         if self.receiving_device_generation == 0 {
             return Err(ReceiptShapeError::ZeroReceivingDeviceGeneration);
@@ -63,7 +63,7 @@ impl ReceiptUnsignedV1 {
     }
 }
 
-impl ReceiptV1 {
+impl Receipt {
     pub fn validate_shape(&self) -> Result<(), ReceiptShapeError> {
         self.unsigned.validate_shape()
     }
@@ -77,29 +77,29 @@ pub enum ReceiptShapeError {
     ZeroReceiptSequence,
 }
 
-impl private::Sealed for ReceiptUnsignedV1 {}
+impl private::Sealed for ReceiptUnsigned {}
 
-impl CanonicalBody for ReceiptUnsignedV1 {
+impl CanonicalBody for ReceiptUnsigned {
     const BODY_NAME: &'static str = "receipt-unsigned-v1";
     const MAX_BODY_BYTES: usize = RECEIPT_BODY_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        ReceiptUnsignedV1::validate_shape(self)
+        ReceiptUnsigned::validate_shape(self)
             .map_err(|_| CanonicalShapeError::new("invalid receipt-unsigned-v1"))
     }
 }
 
-impl private::Sealed for ReceiptV1 {}
+impl private::Sealed for Receipt {}
 
-impl CanonicalBody for ReceiptV1 {
+impl CanonicalBody for Receipt {
     const BODY_NAME: &'static str = "receipt-v1";
     const MAX_BODY_BYTES: usize = RECEIPT_BODY_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        ReceiptV1::validate_shape(self).map_err(|_| CanonicalShapeError::new("invalid receipt-v1"))
+        Receipt::validate_shape(self).map_err(|_| CanonicalShapeError::new("invalid receipt-v1"))
     }
 }
 
-impl WireBody for ReceiptV1 {
+impl WireBody for Receipt {
     const MESSAGE_TYPE: MessageType = MessageType::Receipt;
 }

@@ -6,8 +6,8 @@ use crate::{
     codec::{CanonicalBody, CanonicalShapeError, encode_canonical_body, private},
     ids::RelationshipEventId,
     limits::RELATIONSHIP_LANE_PROOF_CARRIER_BYTES,
-    relationship::RelationshipLaneProofV1,
-    relationship_smt::FrozenRelationshipLaneProofV1,
+    relationship::RelationshipLaneProof,
+    relationship_smt::FrozenRelationshipLaneProof,
     wire::{RelationshipLaneProofKind, WireVersion},
 };
 
@@ -15,13 +15,13 @@ use crate::{
 pub struct RelationshipLaneProofCarrier {
     pub version: WireVersion,
     pub proof_kind: RelationshipLaneProofKind,
-    pub active: Option<RelationshipLaneProofV1>,
-    pub frozen: Option<FrozenRelationshipLaneProofV1>,
+    pub active: Option<RelationshipLaneProof>,
+    pub frozen: Option<FrozenRelationshipLaneProof>,
 }
 
 impl RelationshipLaneProofCarrier {
     #[must_use]
-    pub fn active(proof: RelationshipLaneProofV1) -> Self {
+    pub fn active(proof: RelationshipLaneProof) -> Self {
         Self {
             version: WireVersion::new(),
             proof_kind: RelationshipLaneProofKind::ACTIVE,
@@ -31,7 +31,7 @@ impl RelationshipLaneProofCarrier {
     }
 
     #[must_use]
-    pub fn frozen(proof: FrozenRelationshipLaneProofV1) -> Self {
+    pub fn frozen(proof: FrozenRelationshipLaneProof) -> Self {
         Self {
             version: WireVersion::new(),
             proof_kind: RelationshipLaneProofKind::FROZEN,

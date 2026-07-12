@@ -18,20 +18,19 @@ use hub_core::{
     device_sync::{AutomergeSyncMessage, SyncOpen},
     document::SyncDocumentDescriptor,
     domain::{
-        AccountOperationBodyV1, AccountOperationPayloadV1, OperationCausalParentsV1,
-        PacketActivityV1,
+        AccountOperationBody, AccountOperationPayload, OperationCausalParents, PacketActivity,
     },
     governance::{
-        DocumentIdBodyV1, GovernanceRefsV1, OperationIdBodyV1, ScopeIdBodyV1, SignedOpUnsignedV1,
-        SignedOpV1, derive_operation_id, derive_scope_id,
+        DocumentIdBody, GovernanceRefs, OperationIdBody, ScopeIdBody, SignedOp, SignedOpUnsigned,
+        derive_operation_id, derive_scope_id,
     },
     ids::{
         AccountId, DeliveryId, IrohEndpointId, MailboxInboxId, ManifestId, OperationId, PacketId,
     },
-    manifest::{DirectAddressesV1, RelayUrlsV1, TransportBindingUnsignedV1},
+    manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
     wire::{
-        AccountOperationKindV1, ActivityDirectionV1, DeviceOperationKindV1, DocumentKindV1,
-        Ed25519SignatureV1, PacketKindV1, WireVersion,
+        AccountOperationKind, ActivityDirection, DeviceOperationKind, DocumentKind,
+        Ed25519Signature, PacketKind, WireVersion,
     },
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
@@ -66,7 +65,7 @@ fn fixture(path_a: &std::path::Path, path_b: &std::path::Path) -> Fixture {
             &device_a,
             transport_binding(account_id, &device_a, 11),
             mailbox,
-            GovernanceRefsV1::new(Vec::new()).unwrap(),
+            GovernanceRefs::new(Vec::new()).unwrap(),
             0,
         )
         .unwrap();
@@ -75,7 +74,7 @@ fn fixture(path_a: &std::path::Path, path_b: &std::path::Path) -> Fixture {
             &device_b,
             transport_binding(account_id, &device_b, 12),
             mailbox,
-            GovernanceRefsV1::new(vec![authorize_a.unsigned.governance_op_id]).unwrap(),
+            GovernanceRefs::new(vec![authorize_a.unsigned.governance_op_id]).unwrap(),
             1,
         )
         .unwrap();
@@ -174,7 +173,7 @@ fn automerge_unsigned_op_has_no_effect() {
         .unwrap();
 
     let mut invalid_variant = operation;
-    invalid_variant.device_signature = Ed25519SignatureV1::from_bytes([77; 64]);
+    invalid_variant.device_signature = Ed25519Signature::from_bytes([77; 64]);
     let unauthorized_device = device(3);
     let unauthorized_operation = signed_operation(
         &unauthorized_device,
@@ -724,7 +723,7 @@ fn causal_overwrite_sync_rolls_back_document_and_peer_state() {
     let key = operation_key(operation.unsigned.operation_id);
     let bytes = encode_canonical_body(&operation).unwrap();
     let mut overwrite = operation.clone();
-    overwrite.device_signature = Ed25519SignatureV1::from_bytes([99; 64]);
+    overwrite.device_signature = Ed25519Signature::from_bytes([99; 64]);
     let overwrite_bytes = encode_canonical_body(&overwrite).unwrap();
     remote
         .put(ROOT, key.as_str(), ScalarValue::Bytes(bytes.clone()))
@@ -1069,7 +1068,7 @@ fn exchange_document(fixture: &Fixture, descriptor: &AccountDocumentDescriptor) 
     exchange_until_idle(&mut session_a, &mut session_b);
 }
 
-fn append_remote_history(fixture: &Fixture, operation: &SignedOpV1) {
+fn append_remote_history(fixture: &Fixture, operation: &SignedOp) {
     let mut persisted = DocumentRegistry::new(fixture.app_b.store())
         .load_or_create(
             fixture.descriptor.clone(),
@@ -1221,7 +1220,7 @@ fn sync_open(
         version: WireVersion::new(),
         account_id: descriptor.account_id,
         document_id: descriptor.document_id,
-        document: SyncDocumentDescriptor::account_v1(descriptor.body.clone()),
+        document: SyncDocumentDescriptor::account(descriptor.body.clone()),
         manifest_id,
         device_id,
         device_generation,
@@ -1234,8 +1233,8 @@ fn signed_operation(
     device: &DeviceKeyBundle,
     descriptor: &AccountDocumentDescriptor,
     manifest_id: ManifestId,
-) -> SignedOpV1 {
-    let id_body = OperationIdBodyV1 {
+) -> SignedOp {
+    let id_body = OperationIdBody {
         version: WireVersion::new(),
         account_id: descriptor.account_id,
         scope_id: descriptor.body.scope_id,
@@ -1246,12 +1245,12 @@ fn signed_operation(
         source_seq: 1,
         previous_operation_id: None,
         created_at_ms: 1,
-        carrier_kind: DeviceOperationKindV1::DOMAIN_OPERATION,
+        carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
         schema_version: 1,
         payload: BoundedBytes::new(vec![1]).unwrap(),
     };
     device
-        .sign_operation(SignedOpUnsignedV1 {
+        .sign_operation(SignedOpUnsigned {
             version: WireVersion::new(),
             operation_id: derive_operation_id(&id_body).unwrap(),
             id_body,
@@ -1265,8 +1264,8 @@ fn opaque_operation(
     manifest_id: ManifestId,
     source_seq: u64,
     previous_operation_id: Option<OperationId>,
-) -> SignedOpV1 {
-    let id_body = OperationIdBodyV1 {
+) -> SignedOp {
+    let id_body = OperationIdBody {
         version: WireVersion::new(),
         account_id: descriptor.account_id,
         scope_id: descriptor.body.scope_id,
@@ -1277,12 +1276,12 @@ fn opaque_operation(
         source_seq,
         previous_operation_id,
         created_at_ms: source_seq,
-        carrier_kind: DeviceOperationKindV1::DOMAIN_OPERATION,
+        carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
         schema_version: 1,
         payload: BoundedBytes::new(vec![1]).unwrap(),
     };
     device
-        .sign_operation(SignedOpUnsignedV1 {
+        .sign_operation(SignedOpUnsigned {
             version: WireVersion::new(),
             operation_id: derive_operation_id(&id_body).unwrap(),
             id_body,
@@ -1296,25 +1295,25 @@ fn activity_operation(
     manifest_id: ManifestId,
     source_seq: u64,
     previous_operation_id: OperationId,
-) -> SignedOpV1 {
-    let activity = PacketActivityV1 {
+) -> SignedOp {
+    let activity = PacketActivity {
         version: WireVersion::new(),
-        direction: ActivityDirectionV1::SENT,
+        direction: ActivityDirection::SENT,
         peer_account: AccountId::from_bytes([44; 32]),
         delivery_id: DeliveryId::from_bytes([45; 16]),
         packet_id: PacketId::from_bytes([46; 32]),
         delivery_revision: 1,
-        packet_kind: PacketKindV1::GENERIC,
+        packet_kind: PacketKind::GENERIC,
         byte_count: 42,
     };
-    let payload = AccountOperationPayloadV1 {
+    let payload = AccountOperationPayload {
         version: WireVersion::new(),
-        operation_kind: AccountOperationKindV1::ACTIVITY_PACKET,
-        causal_parents: OperationCausalParentsV1::new(Vec::new()).unwrap(),
-        operation_body: AccountOperationBodyV1::new(encode_canonical_body(&activity).unwrap())
+        operation_kind: AccountOperationKind::ACTIVITY_PACKET,
+        causal_parents: OperationCausalParents::new(Vec::new()).unwrap(),
+        operation_body: AccountOperationBody::new(encode_canonical_body(&activity).unwrap())
             .unwrap(),
     };
-    let id_body = OperationIdBodyV1 {
+    let id_body = OperationIdBody {
         version: WireVersion::new(),
         account_id: descriptor.account_id,
         scope_id: descriptor.body.scope_id,
@@ -1325,12 +1324,12 @@ fn activity_operation(
         source_seq,
         previous_operation_id: Some(previous_operation_id),
         created_at_ms: 1_782_864_000_000 + source_seq,
-        carrier_kind: DeviceOperationKindV1::DOMAIN_OPERATION,
+        carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
         schema_version: 1,
         payload: BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap(),
     };
     device
-        .sign_operation(SignedOpUnsignedV1 {
+        .sign_operation(SignedOpUnsigned {
             version: WireVersion::new(),
             operation_id: derive_operation_id(&id_body).unwrap(),
             id_body,
@@ -1350,10 +1349,10 @@ fn operation_key(operation_id: OperationId) -> String {
 fn account_core_descriptor(account_id: AccountId) -> AccountDocumentDescriptor {
     AccountDocumentDescriptor::new(
         account_id,
-        DocumentIdBodyV1 {
+        DocumentIdBody {
             version: WireVersion::new(),
-            scope_id: derive_scope_id(&ScopeIdBodyV1::account(account_id)).unwrap(),
-            document_kind: DocumentKindV1::ACCOUNT_CORE,
+            scope_id: derive_scope_id(&ScopeIdBody::account(account_id)).unwrap(),
+            document_kind: DocumentKind::ACCOUNT_CORE,
             partition: 0,
             generation: 1,
         },
@@ -1369,17 +1368,17 @@ fn transport_binding(
     account_id: AccountId,
     device: &DeviceKeyBundle,
     endpoint_byte: u8,
-) -> hub_core::manifest::TransportBindingV1 {
+) -> hub_core::manifest::TransportBinding {
     device
-        .sign_transport_binding(TransportBindingUnsignedV1 {
+        .sign_transport_binding(TransportBindingUnsigned {
             version: WireVersion::new(),
             account_id,
             device_id: device.device_id(),
             device_generation: device.generation(),
             iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint_byte; 32]),
             addressing_generation: 1,
-            direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
         })
         .unwrap()
 }

@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use hub_core::{
     ids::{RelationshipEventId, RelationshipFreezeEvidenceId},
-    peer_governance::PeerGovernanceFrontierV1,
-    relationship_publication::{RelationshipDocumentRecordKindV1, RelationshipDocumentRecordV1},
+    peer_governance::PeerGovernanceFrontier,
+    relationship_publication::{RelationshipDocumentRecord, RelationshipDocumentRecordKind},
 };
 use hub_viewbase::{RelationshipDocument, RelationshipLaneReduction};
 use redb::ReadableTable;
@@ -41,7 +41,7 @@ impl RelationshipRepository<'_> {
         descriptor: &RelationshipDocumentDescriptor,
         expected_revision: Option<u64>,
         expected_authority: &PeerCommitAuthority,
-        expected_peer_frontier: Option<&PeerGovernanceFrontierV1>,
+        expected_peer_frontier: Option<&PeerGovernanceFrontier>,
         candidate: &mut RelationshipDocument,
         reductions: &[RelationshipLaneReduction],
         peer_update: &PeerSyncStateUpdate,
@@ -162,8 +162,8 @@ impl RelationshipRepository<'_> {
 }
 
 fn validate_reduction_coverage(
-    descriptor: &hub_core::document::RelationshipDocumentIdBodyV1,
-    records: &[RelationshipDocumentRecordV1],
+    descriptor: &hub_core::document::RelationshipDocumentIdBody,
+    records: &[RelationshipDocumentRecord],
     reductions: &[RelationshipLaneReduction],
 ) -> Result<(), RelationshipStoreError> {
     let actual = index_records(records)?;
@@ -185,13 +185,13 @@ fn validate_reduction_coverage(
         previous_selector = Some(selector);
         for event in reduction.verified_events() {
             expected_records.push(
-                RelationshipDocumentRecordV1::relationship_event(event)
+                RelationshipDocumentRecord::relationship_event(event)
                     .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?,
             );
         }
         for opening in reduction.verified_freeze_openings() {
             expected_records.push(
-                RelationshipDocumentRecordV1::freeze_opening(descriptor, opening)
+                RelationshipDocumentRecord::freeze_opening(descriptor, opening)
                     .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?,
             );
         }
@@ -203,24 +203,24 @@ fn validate_reduction_coverage(
 }
 
 type IndexedRecords = (
-    BTreeMap<RelationshipEventId, RelationshipDocumentRecordV1>,
-    BTreeMap<RelationshipFreezeEvidenceId, RelationshipDocumentRecordV1>,
+    BTreeMap<RelationshipEventId, RelationshipDocumentRecord>,
+    BTreeMap<RelationshipFreezeEvidenceId, RelationshipDocumentRecord>,
 );
 
 fn index_records(
-    records: &[RelationshipDocumentRecordV1],
+    records: &[RelationshipDocumentRecord],
 ) -> Result<IndexedRecords, RelationshipStoreError> {
     let mut events = BTreeMap::new();
     let mut freezes = BTreeMap::new();
     for record in records {
-        if record.record_kind == RelationshipDocumentRecordKindV1::RELATIONSHIP_EVENT {
+        if record.record_kind == RelationshipDocumentRecordKind::RELATIONSHIP_EVENT {
             let id = record
                 .event_id
                 .ok_or(RelationshipStoreError::InvalidDocumentPublication)?;
             if events.insert(id, record.clone()).is_some() {
                 return Err(RelationshipStoreError::InvalidDocumentPublication);
             }
-        } else if record.record_kind == RelationshipDocumentRecordKindV1::FREEZE_OPENING {
+        } else if record.record_kind == RelationshipDocumentRecordKind::FREEZE_OPENING {
             let id = record
                 .freeze_evidence_id
                 .ok_or(RelationshipStoreError::InvalidDocumentPublication)?;
@@ -235,8 +235,8 @@ fn index_records(
 }
 
 fn records_are_subset(
-    previous: &[RelationshipDocumentRecordV1],
-    next: &[RelationshipDocumentRecordV1],
+    previous: &[RelationshipDocumentRecord],
+    next: &[RelationshipDocumentRecord],
 ) -> Result<bool, RelationshipStoreError> {
     let (previous_events, previous_freezes) = index_records(previous)?;
     let (next_events, next_freezes) = index_records(next)?;
@@ -259,8 +259,8 @@ fn pair_matches(
 
 #[allow(clippy::too_many_arguments)]
 fn apply_document_usage(
-    account: &mut crate::v12_usage::RelationshipUsageV1,
-    directory: &mut crate::v12_usage::RelationshipDirectoryUsageV1,
+    account: &mut crate::v12_usage::RelationshipUsage,
+    directory: &mut crate::v12_usage::RelationshipDirectoryUsage,
     previous_records: usize,
     next_records: usize,
     previous_bytes: usize,

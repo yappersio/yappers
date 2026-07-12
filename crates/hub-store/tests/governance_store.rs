@@ -2,9 +2,9 @@ use std::sync::{Arc, Barrier};
 
 use hub_core::{
     codec::encode_canonical_body,
-    governance::{GovernanceRefsV1, RootGovernanceEnvelopeV1},
+    governance::{GovernanceRefs, RootGovernanceEnvelope},
     ids::{DeviceId, GovernanceOpId},
-    wire::Ed25519SignatureV1,
+    wire::Ed25519Signature,
 };
 use hub_crypto::{AccountMnemonic, RootSigningKey};
 use hub_store::{GovernanceStoreError, Store};
@@ -25,19 +25,19 @@ fn operation(
     marker: u8,
     parents: Vec<GovernanceOpId>,
     logical_height: u64,
-) -> RootGovernanceEnvelopeV1 {
+) -> RootGovernanceEnvelope {
     root.revoke_device(
         DeviceId::from_bytes([marker; 32]),
         1,
         0,
         None,
-        GovernanceRefsV1::new(parents).expect("bounded parents"),
+        GovernanceRefs::new(parents).expect("bounded parents"),
         logical_height,
     )
     .expect("governance operation")
 }
 
-fn id(operation: &RootGovernanceEnvelopeV1) -> GovernanceOpId {
+fn id(operation: &RootGovernanceEnvelope) -> GovernanceOpId {
     operation.unsigned.governance_op_id
 }
 
@@ -175,7 +175,7 @@ fn invalid_root_signature_rejects_without_mutation() {
     let root = root();
     let account_id = root.account_id();
     let mut invalid = operation(&root, 70, vec![], 0);
-    invalid.root_signature = Ed25519SignatureV1::from_bytes([0; 64]);
+    invalid.root_signature = Ed25519Signature::from_bytes([0; 64]);
     let operation_id = id(&invalid);
     let store = Store::open(Some(temp.path())).expect("store");
 
@@ -204,7 +204,7 @@ fn paged_load_rejects_corrupt_persisted_root_signature() {
     let database_path = store.database_path();
     drop(store);
 
-    operation.root_signature = Ed25519SignatureV1::from_bytes([0; 64]);
+    operation.root_signature = Ed25519Signature::from_bytes([0; 64]);
     let canonical = encode_canonical_body(&operation).expect("canonical");
     let mut encoded = Vec::with_capacity(6 + canonical.len());
     encoded.extend_from_slice(&1_u16.to_be_bytes());
@@ -287,7 +287,7 @@ fn continuation_verifies_each_loaded_operation_signature() {
     let mut ordered = [first, second];
     ordered.sort_by_key(id);
     let mut corrupt = ordered[1].clone();
-    corrupt.root_signature = Ed25519SignatureV1::from_bytes([0; 64]);
+    corrupt.root_signature = Ed25519Signature::from_bytes([0; 64]);
     let corrupt_id = id(&corrupt);
     let canonical = encode_canonical_body(&corrupt).expect("canonical");
     let mut encoded = Vec::with_capacity(6 + canonical.len());

@@ -7,26 +7,26 @@ use hub_core::{
         derive_catalog_request_id,
     },
     document::SyncDocumentDescriptor,
-    governance::{DocumentIdBodyV1, ScopeIdBodyV1, derive_scope_id},
+    governance::{DocumentIdBody, ScopeIdBody, derive_scope_id},
     ids::{
         AccountId, CatalogPageId, CatalogRequestId, DeviceId, IrohEndpointId, ManifestId,
-        PeerGovernanceEvidenceSetHashV1,
+        PeerGovernanceEvidenceSetHash,
     },
-    wire::{CatalogRequestNonce, DocumentKindV1, Ed25519SignatureV1, WireVersion},
+    wire::{CatalogRequestNonce, DocumentKind, Ed25519Signature, WireVersion},
 };
 
 fn descriptors(account: AccountId) -> Vec<SyncDocumentDescriptor> {
-    let scope = derive_scope_id(&ScopeIdBodyV1::account(account)).unwrap();
+    let scope = derive_scope_id(&ScopeIdBody::account(account)).unwrap();
     let mut values = [0_u32, 2]
         .into_iter()
         .map(|partition| {
-            SyncDocumentDescriptor::account_v1(DocumentIdBodyV1 {
+            SyncDocumentDescriptor::account(DocumentIdBody {
                 version: WireVersion::new(),
                 scope_id: scope,
                 document_kind: if partition == 0 {
-                    DocumentKindV1::ACCOUNT_CORE
+                    DocumentKind::ACCOUNT_CORE
                 } else {
-                    DocumentKindV1::NOTE
+                    DocumentKind::NOTE
                 },
                 partition,
                 generation: 1,
@@ -41,7 +41,7 @@ fn summary() -> PeerGovernanceSummary {
     PeerGovernanceSummary {
         version: WireVersion::new(),
         peer_account: AccountId::from_bytes([9; 32]),
-        evidence_set_hash: PeerGovernanceEvidenceSetHashV1::from_bytes([8; 32]),
+        evidence_set_hash: PeerGovernanceEvidenceSetHash::from_bytes([8; 32]),
         record_count: 2,
         canonical_bytes: 200,
     }
@@ -64,7 +64,7 @@ fn request() -> CatalogRequest {
         version: WireVersion::new(),
         request_id: derive_catalog_request_id(&unsigned).unwrap(),
         unsigned,
-        device_signature: Ed25519SignatureV1::from_bytes([7; 64]),
+        device_signature: Ed25519Signature::from_bytes([7; 64]),
     }
 }
 
@@ -97,7 +97,7 @@ fn page(request: &CatalogRequest, complete: bool) -> CatalogPage {
         version: WireVersion::new(),
         page_id: derive_catalog_page_id(&unsigned).unwrap(),
         unsigned,
-        responder_signature: Ed25519SignatureV1::from_bytes([12; 64]),
+        responder_signature: Ed25519Signature::from_bytes([12; 64]),
     }
 }
 

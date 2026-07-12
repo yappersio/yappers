@@ -50,7 +50,7 @@ impl HubApp {
                     local_device.generation(),
                     account_id,
                     descriptor.document_id,
-                    SyncDocumentDescriptor::relationship_v1(descriptor.id_body.clone()),
+                    SyncDocumentDescriptor::relationship(descriptor.id_body.clone()),
                     advertised_heads,
                     budget,
                 )
@@ -91,7 +91,7 @@ impl HubApp {
                 open,
                 account_id,
                 descriptor.document_id,
-                &SyncDocumentDescriptor::relationship_v1(descriptor.id_body.clone()),
+                &SyncDocumentDescriptor::relationship(descriptor.id_body.clone()),
                 local_budget,
             )?
         };

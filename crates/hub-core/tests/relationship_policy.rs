@@ -5,9 +5,9 @@ use hub_core::{
     ids::{AccountId, DeviceId, FriendRequestId, OperationId, RelationshipEventId},
     relationship_policy::{
         ContactBlocked, ContactUnblocked, PrivateRelationshipPolicyPayload,
-        RelationshipLaneAuthorSelectorV1, RelationshipLaneOverflowWitnessBodyV1,
-        RelationshipLaneOverflowWitnessHashV1, RelationshipLaneOverflowed, RelationshipPolicyError,
-        RelationshipSelectorOverflowWitnessBodyV1, RelationshipSelectorOverflowWitnessHashV1,
+        RelationshipLaneAuthorSelector, RelationshipLaneOverflowWitnessBody,
+        RelationshipLaneOverflowWitnessHash, RelationshipLaneOverflowed, RelationshipPolicyError,
+        RelationshipSelectorOverflowWitnessBody, RelationshipSelectorOverflowWitnessHash,
         RelationshipSelectorOverflowed, RequestExpired, RequestIgnored,
         derive_relationship_lane_overflow_witness_hash,
         derive_relationship_selector_overflow_witness_hash,
@@ -95,7 +95,7 @@ fn all_six_policy_kinds_round_trip_with_typed_parents() {
             peer_account: account(2),
             device_id: DeviceId::from_bytes([5; 32]),
             device_generation: 1,
-            witness_hash: RelationshipLaneOverflowWitnessHashV1::from_bytes([6; 32]),
+            witness_hash: RelationshipLaneOverflowWitnessHash::from_bytes([6; 32]),
         },
         vec![],
         vec![],
@@ -106,7 +106,7 @@ fn all_six_policy_kinds_round_trip_with_typed_parents() {
             version: WireVersion::new(),
             event_account: account(1),
             peer_account: account(2),
-            witness_hash: RelationshipSelectorOverflowWitnessHashV1::from_bytes([7; 32]),
+            witness_hash: RelationshipSelectorOverflowWitnessHash::from_bytes([7; 32]),
         },
         vec![],
         vec![],
@@ -191,7 +191,7 @@ fn policy_payload_accepts_both_parent_vectors_at_boundary() {
 fn overflow_witnesses_require_exact_deterministic_sets() {
     let mut lane_candidates = (1..=70).map(event).collect::<Vec<_>>();
     lane_candidates.reverse();
-    let lane = RelationshipLaneOverflowWitnessBodyV1::from_candidate(
+    let lane = RelationshipLaneOverflowWitnessBody::from_candidate(
         account(1),
         account(2),
         DeviceId::from_bytes([3; 32]),
@@ -215,13 +215,13 @@ fn overflow_witnesses_require_exact_deterministic_sets() {
     );
 
     let mut selector_candidates = (1..=40)
-        .map(|marker| RelationshipLaneAuthorSelectorV1 {
+        .map(|marker| RelationshipLaneAuthorSelector {
             device_id: DeviceId::from_bytes([marker; 32]),
             device_generation: 1,
         })
         .collect::<Vec<_>>();
     selector_candidates.reverse();
-    let selectors = RelationshipSelectorOverflowWitnessBodyV1::from_candidate(
+    let selectors = RelationshipSelectorOverflowWitnessBody::from_candidate(
         account(1),
         account(2),
         &selector_candidates,
@@ -246,13 +246,13 @@ fn overflow_witnesses_require_exact_deterministic_sets() {
         not_smallest.validate_candidate(&lane_candidates),
         Err(RelationshipPolicyError::WitnessNotSmallestCandidateSet)
     );
-    let invalid = RelationshipSelectorOverflowWitnessBodyV1 {
+    let invalid = RelationshipSelectorOverflowWitnessBody {
         version: WireVersion::new(),
         event_account: account(1),
         peer_account: account(2),
         selectors: BoundedVec::new(
             (1..=33)
-                .map(|marker| RelationshipLaneAuthorSelectorV1 {
+                .map(|marker| RelationshipLaneAuthorSelector {
                     device_id: DeviceId::from_bytes([marker; 32]),
                     device_generation: u32::from(marker != 1),
                 })

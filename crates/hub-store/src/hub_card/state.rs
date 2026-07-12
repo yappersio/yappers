@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
-    hub_card::HubCardV1,
+    hub_card::HubCard,
     ids::{AccountId, DeviceId},
-    manifest::{ManifestGovernanceProofV1, TransportBindingV1},
+    manifest::{ManifestGovernanceProof, TransportBinding},
 };
 
 use super::{CardAuthority, HubCardSnapshot, HubCardStoreError, StoredCard};
@@ -16,7 +16,7 @@ pub(super) enum ProposedEvaluation {
 
 pub(super) fn evaluate_proposed(
     existing: &[StoredCard],
-    proposed: &HubCardV1,
+    proposed: &HubCard,
     proposed_authority: &CardAuthority,
 ) -> ProposedEvaluation {
     if existing.is_empty() {
@@ -132,7 +132,7 @@ pub(super) fn evaluate_proposed(
 
 pub(super) fn stale_route_keys(
     existing: &[StoredCard],
-    proposed: &HubCardV1,
+    proposed: &HubCard,
     proposed_authority: &CardAuthority,
 ) -> Vec<Vec<u8>> {
     existing
@@ -246,7 +246,7 @@ pub(super) fn current_snapshot(
         cards.push(current[0].card.clone());
     }
     let manifest = &maximal[0].authority.proof.manifest;
-    let mut transport_bindings = Vec::<TransportBindingV1>::new();
+    let mut transport_bindings = Vec::<TransportBinding>::new();
     for entry in manifest.id_body.active_devices.as_slice() {
         let routes = stored
             .iter()
@@ -319,7 +319,7 @@ pub(super) enum ManifestRelation {
 
 pub(super) fn manifest_relation(
     existing: &StoredCard,
-    proposed: &HubCardV1,
+    proposed: &HubCard,
     proposed_authority: &CardAuthority,
 ) -> ManifestRelation {
     if existing.card.unsigned.manifest_id == proposed.unsigned.manifest_id {
@@ -351,7 +351,7 @@ pub(super) fn manifest_relation(
 }
 
 pub(super) fn reachable_governance(
-    proof: &ManifestGovernanceProofV1,
+    proof: &ManifestGovernanceProof,
 ) -> Option<BTreeSet<hub_core::ids::GovernanceOpId>> {
     let operations = proof
         .governance_operations
@@ -371,12 +371,12 @@ pub(super) fn reachable_governance(
     Some(reachable)
 }
 
-fn same_signer(left: &HubCardV1, right: &HubCardV1) -> bool {
+fn same_signer(left: &HubCard, right: &HubCard) -> bool {
     left.unsigned.signer_device_id == right.unsigned.signer_device_id
         && left.unsigned.signer_device_generation == right.unsigned.signer_device_generation
 }
 
-fn same_account_route(left: &HubCardV1, right: &HubCardV1) -> bool {
+fn same_account_route(left: &HubCard, right: &HubCard) -> bool {
     left.unsigned.mailbox_service_endpoint_id == right.unsigned.mailbox_service_endpoint_id
         && left.unsigned.mailbox_service_direct_addresses
             == right.unsigned.mailbox_service_direct_addresses
@@ -385,7 +385,7 @@ fn same_account_route(left: &HubCardV1, right: &HubCardV1) -> bool {
         && left.unsigned.friend_submission_secret == right.unsigned.friend_submission_secret
 }
 
-fn signer_active_in(stored: &StoredCard, proof: &ManifestGovernanceProofV1) -> bool {
+fn signer_active_in(stored: &StoredCard, proof: &ManifestGovernanceProof) -> bool {
     proof
         .manifest
         .id_body

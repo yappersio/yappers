@@ -8,10 +8,10 @@ use std::collections::BTreeMap;
 
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
-    document::{PersistedDocumentDescriptor, RelationshipDocumentIdBodyV1, SyncDocumentDescriptor},
-    governance::{DocumentIdBodyV1, ScopeIdBodyV1, derive_document_id, derive_scope_id},
+    document::{PersistedDocumentDescriptor, RelationshipDocumentIdBody, SyncDocumentDescriptor},
+    governance::{DocumentIdBody, ScopeIdBody, derive_document_id, derive_scope_id},
     ids::{AccountId, DocumentId, GovernanceOpId},
-    wire::{DocumentKindV1, WireVersion},
+    wire::{DocumentKind, WireVersion},
 };
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 
@@ -46,15 +46,12 @@ pub type DocumentHead = [u8; 32];
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocumentDescriptor {
     pub account_id: AccountId,
-    pub id_body: DocumentIdBodyV1,
+    pub id_body: DocumentIdBody,
     pub document_id: DocumentId,
 }
 
 impl DocumentDescriptor {
-    pub fn new(
-        account_id: AccountId,
-        id_body: DocumentIdBodyV1,
-    ) -> Result<Self, DocumentStoreError> {
+    pub fn new(account_id: AccountId, id_body: DocumentIdBody) -> Result<Self, DocumentStoreError> {
         validate_id_body(&id_body)?;
         let document_id =
             derive_document_id(&id_body).map_err(|_| DocumentStoreError::InvalidDescriptor)?;
@@ -78,12 +75,12 @@ pub struct DocumentSnapshot {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RelationshipDocumentDescriptor {
-    pub id_body: RelationshipDocumentIdBodyV1,
+    pub id_body: RelationshipDocumentIdBody,
     pub document_id: DocumentId,
 }
 
 impl RelationshipDocumentDescriptor {
-    pub fn new(id_body: RelationshipDocumentIdBodyV1) -> Result<Self, DocumentStoreError> {
+    pub fn new(id_body: RelationshipDocumentIdBody) -> Result<Self, DocumentStoreError> {
         id_body
             .validate_shape()
             .map_err(|_| DocumentStoreError::InvalidDescriptor)?;
@@ -315,7 +312,7 @@ impl<'store> DocumentRepository<'store> {
             .transpose()?;
         let encoded_peer_key = peer_state::encode_key(peer_key);
         let peer_state = read
-            .open_table(schema::PEER_SYNC_STATES_V1)
+            .open_table(schema::PEER_SYNC_STATES)
             .map_err(StoreError::from)?
             .get(encoded_peer_key.as_slice())
             .map_err(StoreError::from)?
@@ -346,7 +343,7 @@ impl<'store> DocumentRepository<'store> {
         let document = load_relationship_document_in_read(&read, descriptor)?;
         let encoded_peer_key = peer_state::encode_key(peer_key);
         let peer_state = read
-            .open_table(schema::PEER_SYNC_STATES_V1)
+            .open_table(schema::PEER_SYNC_STATES)
             .map_err(StoreError::from)?
             .get(encoded_peer_key.as_slice())
             .map_err(StoreError::from)?
@@ -624,7 +621,7 @@ impl<'store> DocumentRepository<'store> {
             .begin_read()
             .map_err(StoreError::from)?;
         let states = read
-            .open_table(schema::PEER_SYNC_STATES_V1)
+            .open_table(schema::PEER_SYNC_STATES)
             .map_err(StoreError::from)?;
         let encoded_key = peer_state::encode_key(key);
         let value = states
@@ -679,7 +676,7 @@ impl<'store> DocumentRepository<'store> {
                 continue;
             }
             let stored = decode_stored_document(account_id, document_id, value.value())?;
-            if stored.descriptor.account_v1.is_none() {
+            if stored.descriptor.account.is_none() {
                 continue;
             }
             if summaries.len() == max_records {
@@ -970,7 +967,7 @@ pub(crate) fn replace_relationship_document_in_transaction(
         .unwrap_or(0)
         .checked_add(1)
         .ok_or(DocumentStoreError::RevisionExhausted)?;
-    let persisted = PersistedDocumentDescriptor::relationship_v1(descriptor.id_body.clone());
+    let persisted = PersistedDocumentDescriptor::relationship(descriptor.id_body.clone());
     let encoded = encode_persisted_document(
         account_id,
         descriptor.document_id,
@@ -1044,7 +1041,7 @@ pub(crate) fn audit_documents(database: &redb::Database) -> Result<(), StoreErro
     let read = database.begin_read()?;
     let documents = read.open_table(schema::DOCUMENTS)?;
     let checkpoints = read.open_table(schema::CHECKPOINTS)?;
-    let peer_states = read.open_table(schema::PEER_SYNC_STATES_V1)?;
+    let peer_states = read.open_table(schema::PEER_SYNC_STATES)?;
     if documents.len()? > MAX_DOCUMENTS_TOTAL as u64 {
         return Err(StoreError::Corrupt("document total quota exceeded"));
     }
@@ -1120,7 +1117,7 @@ pub(crate) fn relationship_document_inventory(
         let (key, value) = entry.map_err(StoreError::from)?;
         let (account_id, document_id) = decode_document_key(key.value())?;
         let stored = decode_stored_document(account_id, document_id, value.value())?;
-        if stored.descriptor.relationship_v1.is_none() {
+        if stored.descriptor.relationship.is_none() {
             continue;
         }
         let snapshot = relationship_snapshot(stored)?;
@@ -1180,10 +1177,10 @@ where
         let (key, value) = entry.map_err(StoreError::from)?;
         let (_, document_id) = decode_document_key(key.value())?;
         let stored = decode_stored_document(account_id, document_id, value.value())?;
-        let descriptor = if let Some(body) = stored.descriptor.account_v1 {
-            SyncDocumentDescriptor::account_v1(body)
+        let descriptor = if let Some(body) = stored.descriptor.account {
+            SyncDocumentDescriptor::account(body)
         } else {
-            SyncDocumentDescriptor::relationship_v1(stored.descriptor.relationship_v1.ok_or(
+            SyncDocumentDescriptor::relationship(stored.descriptor.relationship.ok_or(
                 DocumentStoreError::Corrupt("stored document descriptor has no selected body"),
             )?)
         };
@@ -1201,7 +1198,7 @@ where
     Ok(snapshots)
 }
 
-pub(crate) fn account_v1_document_count<T>(
+pub(crate) fn account_document_count<T>(
     account_id: AccountId,
     documents: &T,
 ) -> Result<usize, DocumentStoreError>
@@ -1218,7 +1215,7 @@ where
         let (key, value) = entry.map_err(StoreError::from)?;
         let (_, document_id) = decode_document_key(key.value())?;
         let stored = decode_stored_document(account_id, document_id, value.value())?;
-        if stored.descriptor.account_v1.is_some() {
+        if stored.descriptor.account.is_some() {
             count = count
                 .checked_add(1)
                 .ok_or(DocumentStoreError::AccountDocumentQuotaExceeded)?;
@@ -1332,7 +1329,7 @@ fn prepare_peer_updates(
     updates: &[PeerSyncStateUpdate],
 ) -> Result<Vec<PeerSyncStateSnapshot>, DocumentStoreError> {
     let states = write
-        .open_table(schema::PEER_SYNC_STATES_V1)
+        .open_table(schema::PEER_SYNC_STATES)
         .map_err(StoreError::from)?;
     let (start, end) = peer_state::document_range(account_id, document_id);
     let mut existing_count = 0_usize;
@@ -1388,7 +1385,7 @@ fn prepare_merged_peer_update(
     update: &PeerSyncStateUpdate,
 ) -> Result<Vec<PeerSyncStateSnapshot>, DocumentStoreError> {
     let states = write
-        .open_table(schema::PEER_SYNC_STATES_V1)
+        .open_table(schema::PEER_SYNC_STATES)
         .map_err(StoreError::from)?;
     let (start, end) = peer_state::document_range(account_id, document_id);
     let mut merged = BTreeMap::new();
@@ -1471,7 +1468,7 @@ fn remove_peer_states(
     document_id: DocumentId,
 ) -> Result<(), DocumentStoreError> {
     let mut states = write
-        .open_table(schema::PEER_SYNC_STATES_V1)
+        .open_table(schema::PEER_SYNC_STATES)
         .map_err(StoreError::from)?;
     let (start, end) = peer_state::document_range(account_id, document_id);
     let keys = states
@@ -1499,7 +1496,7 @@ fn persist_peer_states(
     peer_states: &[PeerSyncStateSnapshot],
 ) -> Result<(), DocumentStoreError> {
     let mut states = write
-        .open_table(schema::PEER_SYNC_STATES_V1)
+        .open_table(schema::PEER_SYNC_STATES)
         .map_err(StoreError::from)?;
     for state in peer_states {
         let state_key = peer_state::encode_key(state.key);
@@ -1530,7 +1527,7 @@ fn durable_write(write: &mut redb::WriteTransaction) -> Result<(), StoreError> {
 
 fn validate_descriptor(descriptor: &DocumentDescriptor) -> Result<(), DocumentStoreError> {
     validate_id_body(&descriptor.id_body)?;
-    let account_scope = derive_scope_id(&ScopeIdBodyV1::account(descriptor.account_id))
+    let account_scope = derive_scope_id(&ScopeIdBody::account(descriptor.account_id))
         .map_err(|_| DocumentStoreError::InvalidDescriptor)?;
     if descriptor.id_body.scope_id != account_scope {
         return Err(DocumentStoreError::InvalidDescriptor);
@@ -1558,17 +1555,17 @@ fn validate_relationship_descriptor(
     Ok(())
 }
 
-fn validate_id_body(id_body: &DocumentIdBodyV1) -> Result<(), DocumentStoreError> {
+fn validate_id_body(id_body: &DocumentIdBody) -> Result<(), DocumentStoreError> {
     encode_canonical_body(id_body).map_err(|_| DocumentStoreError::InvalidDescriptor)?;
     if id_body.version != WireVersion::new() || id_body.generation == 0 {
         return Err(DocumentStoreError::InvalidDescriptor);
     }
-    if id_body.document_kind == DocumentKindV1::ACCOUNT_CORE
+    if id_body.document_kind == DocumentKind::ACCOUNT_CORE
         && (id_body.partition != 0 || id_body.generation != 1)
     {
         return Err(DocumentStoreError::InvalidDescriptor);
     }
-    if id_body.document_kind == DocumentKindV1::ACTIVITY {
+    if id_body.document_kind == DocumentKind::ACTIVITY {
         let year = id_body.partition / 100;
         let month = id_body.partition % 100;
         if id_body.generation != 1 || !(2000..=9999).contains(&year) || !(1..=12).contains(&month) {
@@ -1715,7 +1712,7 @@ fn encode_document(
     heads: &[DocumentHead],
     bytes: &[u8],
 ) -> Result<Vec<u8>, DocumentStoreError> {
-    let persisted = PersistedDocumentDescriptor::account_v1(descriptor.id_body.clone());
+    let persisted = PersistedDocumentDescriptor::account(descriptor.id_body.clone());
     encode_persisted_document(
         descriptor.account_id,
         descriptor.document_id,
@@ -1840,7 +1837,7 @@ fn decode_stored_document(
             "document descriptor binding is invalid",
         ));
     }
-    match (&persisted.account_v1, &persisted.relationship_v1) {
+    match (&persisted.account, &persisted.relationship) {
         (Some(id_body), None) => validate_descriptor(&DocumentDescriptor {
             account_id,
             id_body: id_body.clone(),
@@ -1872,7 +1869,7 @@ fn account_snapshot(
 ) -> Result<DocumentSnapshot, DocumentStoreError> {
     let id_body = stored
         .descriptor
-        .account_v1
+        .account
         .ok_or(DocumentStoreError::DescriptorConflict)?;
     Ok(DocumentSnapshot {
         descriptor: DocumentDescriptor {
@@ -1891,7 +1888,7 @@ fn relationship_snapshot(
 ) -> Result<RelationshipDocumentSnapshot, DocumentStoreError> {
     let id_body = stored
         .descriptor
-        .relationship_v1
+        .relationship
         .ok_or(DocumentStoreError::DescriptorConflict)?;
     Ok(RelationshipDocumentSnapshot {
         descriptor: RelationshipDocumentDescriptor {
@@ -1953,7 +1950,7 @@ fn decode_legacy_document(
     }
     let descriptor_end = DOCUMENT_HEADER_BYTES + descriptor_len;
     let id_body =
-        decode_canonical_body::<DocumentIdBodyV1>(&encoded[DOCUMENT_HEADER_BYTES..descriptor_end])
+        decode_canonical_body::<DocumentIdBody>(&encoded[DOCUMENT_HEADER_BYTES..descriptor_end])
             .map_err(|_| DocumentStoreError::Corrupt("document descriptor is invalid"))?;
     let descriptor = DocumentDescriptor {
         account_id,
@@ -2197,7 +2194,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(Some(temp.path())).unwrap();
         let account_id = AccountId::from_bytes([91; 32]);
-        let descriptor = RelationshipDocumentDescriptor::new(RelationshipDocumentIdBodyV1 {
+        let descriptor = RelationshipDocumentDescriptor::new(RelationshipDocumentIdBody {
             version: WireVersion::new(),
             owner_account: account_id,
             peer_account: AccountId::from_bytes([92; 32]),
@@ -2209,10 +2206,10 @@ mod tests {
         for partition in 1..=10_000 {
             let candidate = DocumentDescriptor::new(
                 account_id,
-                DocumentIdBodyV1 {
+                DocumentIdBody {
                     version: WireVersion::new(),
-                    scope_id: derive_scope_id(&ScopeIdBodyV1::account(account_id)).unwrap(),
-                    document_kind: DocumentKindV1::NOTE,
+                    scope_id: derive_scope_id(&ScopeIdBody::account(account_id)).unwrap(),
+                    document_kind: DocumentKind::NOTE,
                     partition,
                     generation: 1,
                 },
@@ -2283,7 +2280,7 @@ mod tests {
     fn relationship_peer_state_commits_with_materialized_reservation() {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(Some(temp.path())).unwrap();
-        let descriptor = RelationshipDocumentDescriptor::new(RelationshipDocumentIdBodyV1 {
+        let descriptor = RelationshipDocumentDescriptor::new(RelationshipDocumentIdBody {
             version: WireVersion::new(),
             owner_account: AccountId::from_bytes([81; 32]),
             peer_account: AccountId::from_bytes([82; 32]),

@@ -4,19 +4,19 @@ use hub_core::{
     ids::{AccountId, DeviceId, FriendRequestId, GovernanceOpId, ManifestId, RelationshipEventId},
     limits::{RELATIONSHIP_LANE_MAP_HEADS, SPARSE_MERKLE_OPENING_BYTES},
     relationship::{
-        RelationshipContactRequestedV1, RelationshipEventBodyV1, RelationshipEventIdBodyV1,
-        RelationshipEventUnsignedV1, SignedRelationshipEventV1, derive_relationship_event_id,
+        RelationshipContactRequested, RelationshipEventBody, RelationshipEventIdBody,
+        RelationshipEventUnsigned, SignedRelationshipEvent, derive_relationship_event_id,
     },
     relationship_smt::{
-        FrozenRelationshipLaneProofV1, RelationshipLaneFreezeOpeningV1,
-        RelationshipLaneFreezeOpeningsV1, RelationshipLaneHeadV1, RelationshipLaneMapKeyBodyV1,
-        RelationshipLaneMapKeyV1, RelationshipLaneMapV1, RelationshipLaneMapValueV1,
-        RelationshipSmtError, SparseMerkleBitmapV1, SparseMerkleHashV1, SparseMerkleOpeningProofV1,
-        SparseMerkleSiblingV1, SparseMerkleSiblingsV1, derive_relationship_lane_map_key,
-        derive_relationship_lane_map_value, verify_relationship_lane_opening,
+        FrozenRelationshipLaneProof, RelationshipLaneFreezeOpening, RelationshipLaneFreezeOpenings,
+        RelationshipLaneHead, RelationshipLaneMap, RelationshipLaneMapKey,
+        RelationshipLaneMapKeyBody, RelationshipLaneMapValue, RelationshipSmtError,
+        SparseMerkleBitmap, SparseMerkleHash, SparseMerkleOpeningProof, SparseMerkleSibling,
+        SparseMerkleSiblings, derive_relationship_lane_map_key, derive_relationship_lane_map_value,
+        verify_relationship_lane_opening,
     },
     wire::{
-        Ed25519SignatureV1, RelationshipEventKindV1, SparseMerkleRootV1, SparseMerkleSiblingKindV1,
+        Ed25519Signature, RelationshipEventKind, SparseMerkleRoot, SparseMerkleSiblingKind,
         WireVersion,
     },
 };
@@ -37,8 +37,8 @@ fn event_id(index: u32) -> RelationshipEventId {
     RelationshipEventId::from_bytes(bytes)
 }
 
-fn head(index: u32) -> RelationshipLaneHeadV1 {
-    RelationshipLaneHeadV1 {
+fn head(index: u32) -> RelationshipLaneHead {
+    RelationshipLaneHead {
         version: WireVersion::new(),
         account_id: account(1),
         device_id: device(index),
@@ -53,13 +53,13 @@ fn relationship_event(
     lane_seq: u16,
     previous_event_id: Option<RelationshipEventId>,
     created_at_ms: u64,
-) -> SignedRelationshipEventV1 {
-    let selected = RelationshipContactRequestedV1 {
+) -> SignedRelationshipEvent {
+    let selected = RelationshipContactRequested {
         version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([7; 16]),
         peer_account: account(2),
     };
-    let id_body = RelationshipEventIdBodyV1 {
+    let id_body = RelationshipEventIdBody {
         version: WireVersion::new(),
         account_id: account(1),
         peer_account: account(2),
@@ -70,26 +70,26 @@ fn relationship_event(
         previous_event_id,
         causal_parents: BoundedVec::new(Vec::new()).unwrap(),
         created_at_ms,
-        event_kind: RelationshipEventKindV1::CONTACT_REQUESTED,
+        event_kind: RelationshipEventKind::CONTACT_REQUESTED,
         event_body: BoundedBytes::new(encode_canonical_body(&selected).unwrap()).unwrap(),
     };
     let derived = derive_relationship_event_id(&id_body).unwrap();
-    SignedRelationshipEventV1 {
+    SignedRelationshipEvent {
         version: WireVersion::new(),
-        unsigned: RelationshipEventUnsignedV1 {
+        unsigned: RelationshipEventUnsigned {
             version: WireVersion::new(),
             event_id: derived,
             id_body,
         },
-        device_signature: Ed25519SignatureV1::from_bytes([9; 64]),
+        device_signature: Ed25519Signature::from_bytes([9; 64]),
     }
 }
 
-fn key(head: &RelationshipLaneHeadV1) -> RelationshipLaneMapKeyV1 {
+fn key(head: &RelationshipLaneHead) -> RelationshipLaneMapKey {
     derive_relationship_lane_map_key(&head.key_body()).unwrap()
 }
 
-fn value(head: &RelationshipLaneHeadV1) -> RelationshipLaneMapValueV1 {
+fn value(head: &RelationshipLaneHead) -> RelationshipLaneMapValue {
     derive_relationship_lane_map_value(head).unwrap()
 }
 
@@ -112,11 +112,11 @@ fn fork_height(left: &[u8; 32], right: &[u8; 32]) -> usize {
 
 #[test]
 fn empty_map_has_zero_root_empty_opening_and_valid_non_inclusion() {
-    let map = RelationshipLaneMapV1::from_heads(&[]).unwrap();
+    let map = RelationshipLaneMap::from_heads(&[]).unwrap();
     let missing = key(&head(1));
     let proof = map.opening(missing).unwrap();
 
-    assert_eq!(map.root(), SparseMerkleRootV1::from_bytes([0; 32]));
+    assert_eq!(map.root(), SparseMerkleRoot::from_bytes([0; 32]));
     assert_eq!(proof.leaf_bitmap.as_bytes(), &[0; 32]);
     assert!(proof.siblings.is_empty());
     assert_eq!(
@@ -129,14 +129,14 @@ fn empty_map_has_zero_root_empty_opening_and_valid_non_inclusion() {
 fn one_leaf_supports_inclusion_and_other_key_non_inclusion() {
     let present = head(1);
     let missing = head(2);
-    let map = RelationshipLaneMapV1::from_heads(std::slice::from_ref(&present)).unwrap();
+    let map = RelationshipLaneMap::from_heads(std::slice::from_ref(&present)).unwrap();
     let present_key = key(&present);
     let present_value = value(&present);
     let present_proof = map.opening(present_key).unwrap();
     let missing_key = key(&missing);
     let missing_proof = map.opening(missing_key).unwrap();
 
-    assert_ne!(map.root(), SparseMerkleRootV1::from_bytes([0; 32]));
+    assert_ne!(map.root(), SparseMerkleRoot::from_bytes([0; 32]));
     assert_eq!(
         verify_relationship_lane_opening(
             map.root(),
@@ -157,15 +157,15 @@ fn ten_thousand_heads_are_deterministic_and_next_head_is_rejected() {
     let mut heads = (0..RELATIONSHIP_LANE_MAP_HEADS as u32)
         .map(head)
         .collect::<Vec<_>>();
-    let forward_root = RelationshipLaneMapV1::from_heads(&heads).unwrap().root();
+    let forward_root = RelationshipLaneMap::from_heads(&heads).unwrap().root();
     heads.reverse();
-    let reverse_map = RelationshipLaneMapV1::from_heads(&heads).unwrap();
+    let reverse_map = RelationshipLaneMap::from_heads(&heads).unwrap();
 
     assert_eq!(reverse_map.root(), forward_root);
 
     heads.push(head(RELATIONSHIP_LANE_MAP_HEADS as u32));
     assert!(matches!(
-        RelationshipLaneMapV1::from_heads(&heads),
+        RelationshipLaneMap::from_heads(&heads),
         Err(RelationshipSmtError::TooManyHeads {
             actual: 10_001,
             max: 10_000,
@@ -177,7 +177,7 @@ fn ten_thousand_heads_are_deterministic_and_next_head_is_rejected() {
 fn opening_rejects_wrong_key_value_and_root() {
     let present = head(10);
     let other = head(11);
-    let map = RelationshipLaneMapV1::from_heads(std::slice::from_ref(&present)).unwrap();
+    let map = RelationshipLaneMap::from_heads(std::slice::from_ref(&present)).unwrap();
     let proof = map.opening(key(&present)).unwrap();
 
     assert_eq!(
@@ -190,7 +190,7 @@ fn opening_rejects_wrong_key_value_and_root() {
     );
     assert_eq!(
         verify_relationship_lane_opening(
-            SparseMerkleRootV1::from_bytes(flip_first_byte(map.root().as_bytes())),
+            SparseMerkleRoot::from_bytes(flip_first_byte(map.root().as_bytes())),
             key(&present),
             Some(value(&present)),
             &proof,
@@ -206,11 +206,11 @@ fn duplicate_key_and_invalid_key_or_head_selectors_fail_closed() {
     same_key.lane_seq = 2;
     same_key.event_id = event_id(21);
     assert!(matches!(
-        RelationshipLaneMapV1::from_heads(&[first, same_key]),
+        RelationshipLaneMap::from_heads(&[first, same_key]),
         Err(RelationshipSmtError::DuplicateMapKey)
     ));
 
-    let invalid_key = RelationshipLaneMapKeyBodyV1 {
+    let invalid_key = RelationshipLaneMapKeyBody {
         version: WireVersion::new(),
         account_id: account(1),
         device_id: device(1),
@@ -238,7 +238,7 @@ fn duplicate_key_and_invalid_key_or_head_selectors_fail_closed() {
     );
     invalid_head.lane_seq = 65;
     assert!(matches!(
-        RelationshipLaneMapV1::from_heads(&[invalid_head]),
+        RelationshipLaneMap::from_heads(&[invalid_head]),
         Err(RelationshipSmtError::InvalidLaneSequence)
     ));
 }
@@ -249,7 +249,7 @@ fn bitmap_uses_lsb_first_byte_and_bit_order_with_increasing_path() {
     let right = head(31);
     let left_key = key(&left);
     let right_key = key(&right);
-    let map = RelationshipLaneMapV1::from_heads(&[left.clone(), right]).unwrap();
+    let map = RelationshipLaneMap::from_heads(&[left.clone(), right]).unwrap();
     let proof = map.opening(left_key).unwrap();
     let height = fork_height(left_key.as_bytes(), right_key.as_bytes());
     let mut expected_bitmap = [0_u8; 32];
@@ -266,7 +266,7 @@ fn bitmap_uses_lsb_first_byte_and_bit_order_with_increasing_path() {
 #[test]
 fn malformed_bitmap_path_zero_and_reversed_siblings_are_rejected() {
     let heads = (40..56).map(head).collect::<Vec<_>>();
-    let map = RelationshipLaneMapV1::from_heads(&heads).unwrap();
+    let map = RelationshipLaneMap::from_heads(&heads).unwrap();
     let (target, proof) = heads
         .iter()
         .find_map(|candidate| {
@@ -280,9 +280,9 @@ fn malformed_bitmap_path_zero_and_reversed_siblings_are_rejected() {
         .find(|height| mismatch_bitmap[height / 8] & (1 << (height % 8)) != 0)
         .unwrap();
     mismatch_bitmap[clear_height / 8] &= !(1 << (clear_height % 8));
-    let mismatch = SparseMerkleOpeningProofV1 {
+    let mismatch = SparseMerkleOpeningProof {
         version: WireVersion::new(),
-        leaf_bitmap: SparseMerkleBitmapV1::from_bytes(mismatch_bitmap),
+        leaf_bitmap: SparseMerkleBitmap::from_bytes(mismatch_bitmap),
         siblings: proof.siblings.clone(),
     };
     assert_eq!(
@@ -291,11 +291,11 @@ fn malformed_bitmap_path_zero_and_reversed_siblings_are_rejected() {
     );
 
     let mut zero_siblings = proof.siblings.as_slice().to_vec();
-    zero_siblings[0].node = SparseMerkleHashV1::from_bytes([0; 32]);
-    let explicit_zero = SparseMerkleOpeningProofV1 {
+    zero_siblings[0].node = SparseMerkleHash::from_bytes([0; 32]);
+    let explicit_zero = SparseMerkleOpeningProof {
         version: WireVersion::new(),
         leaf_bitmap: proof.leaf_bitmap,
-        siblings: SparseMerkleSiblingsV1::new(zero_siblings).unwrap(),
+        siblings: SparseMerkleSiblings::new(zero_siblings).unwrap(),
     };
     assert_eq!(
         verify_relationship_lane_opening(
@@ -307,16 +307,16 @@ fn malformed_bitmap_path_zero_and_reversed_siblings_are_rejected() {
         Err(RelationshipSmtError::ZeroSibling)
     );
 
-    let invalid_shape = SparseMerkleOpeningProofV1 {
+    let invalid_shape = SparseMerkleOpeningProof {
         version: WireVersion::new(),
-        leaf_bitmap: SparseMerkleBitmapV1::from_bytes([u8::MAX; 32]),
-        siblings: SparseMerkleSiblingsV1::new(
+        leaf_bitmap: SparseMerkleBitmap::from_bytes([u8::MAX; 32]),
+        siblings: SparseMerkleSiblings::new(
             (0..256)
-                .map(|_| SparseMerkleSiblingV1 {
+                .map(|_| SparseMerkleSibling {
                     version: WireVersion::new(),
-                    sibling_kind: SparseMerkleSiblingKindV1::VALUE,
-                    node: SparseMerkleHashV1::from_bytes([1; 32]),
-                    zero_bits: SparseMerkleHashV1::from_bytes([1; 32]),
+                    sibling_kind: SparseMerkleSiblingKind::VALUE,
+                    node: SparseMerkleHash::from_bytes([1; 32]),
+                    zero_bits: SparseMerkleHash::from_bytes([1; 32]),
                     zero_count: 0,
                 })
                 .collect(),
@@ -330,14 +330,14 @@ fn malformed_bitmap_path_zero_and_reversed_siblings_are_rejected() {
 
     let mut height_five = [0; 32];
     height_five[0] = 1 << 5;
-    let invalid_merge = SparseMerkleOpeningProofV1 {
+    let invalid_merge = SparseMerkleOpeningProof {
         version: WireVersion::new(),
-        leaf_bitmap: SparseMerkleBitmapV1::from_bytes(height_five),
-        siblings: SparseMerkleSiblingsV1::new(vec![SparseMerkleSiblingV1 {
+        leaf_bitmap: SparseMerkleBitmap::from_bytes(height_five),
+        siblings: SparseMerkleSiblings::new(vec![SparseMerkleSibling {
             version: WireVersion::new(),
-            sibling_kind: SparseMerkleSiblingKindV1::MERGE_WITH_ZERO,
-            node: SparseMerkleHashV1::from_bytes([1; 32]),
-            zero_bits: SparseMerkleHashV1::from_bytes([0; 32]),
+            sibling_kind: SparseMerkleSiblingKind::MERGE_WITH_ZERO,
+            node: SparseMerkleHash::from_bytes([1; 32]),
+            zero_bits: SparseMerkleHash::from_bytes([0; 32]),
             zero_count: 6,
         }])
         .unwrap(),
@@ -350,10 +350,10 @@ fn malformed_bitmap_path_zero_and_reversed_siblings_are_rejected() {
     let mut reversed_siblings = proof.siblings.as_slice().to_vec();
     reversed_siblings.reverse();
     assert_ne!(reversed_siblings, proof.siblings.as_slice());
-    let reversed = SparseMerkleOpeningProofV1 {
+    let reversed = SparseMerkleOpeningProof {
         version: WireVersion::new(),
         leaf_bitmap: proof.leaf_bitmap,
-        siblings: SparseMerkleSiblingsV1::new(reversed_siblings).unwrap(),
+        siblings: SparseMerkleSiblings::new(reversed_siblings).unwrap(),
     };
     assert_eq!(
         verify_relationship_lane_opening(map.root(), key(target), Some(value(target)), &reversed),
@@ -364,13 +364,13 @@ fn malformed_bitmap_path_zero_and_reversed_siblings_are_rejected() {
 #[test]
 fn opening_is_canonical_and_within_wire_limit() {
     let heads = (100..356).map(head).collect::<Vec<_>>();
-    let map = RelationshipLaneMapV1::from_heads(&heads).unwrap();
+    let map = RelationshipLaneMap::from_heads(&heads).unwrap();
     let proof = map.opening(key(&heads[127])).unwrap();
     let encoded = encode_canonical_body(&proof).unwrap();
 
     assert!(encoded.len() <= SPARSE_MERKLE_OPENING_BYTES);
     assert_eq!(
-        decode_canonical_body::<SparseMerkleOpeningProofV1>(&encoded).unwrap(),
+        decode_canonical_body::<SparseMerkleOpeningProof>(&encoded).unwrap(),
         proof
     );
 }
@@ -380,7 +380,7 @@ fn frozen_proof_binds_openings_and_common_prefix() {
     let first = relationship_event(1, None, 10);
     let second = relationship_event(2, Some(first.unsigned.event_id), 11);
     let fork = relationship_event(2, Some(first.unsigned.event_id), 12);
-    let lane_head = RelationshipLaneHeadV1 {
+    let lane_head = RelationshipLaneHead {
         version: WireVersion::new(),
         account_id: account(1),
         device_id: device(500),
@@ -389,8 +389,8 @@ fn frozen_proof_binds_openings_and_common_prefix() {
         lane_seq: 2,
         event_id: second.unsigned.event_id,
     };
-    let map = RelationshipLaneMapV1::from_heads(std::slice::from_ref(&lane_head)).unwrap();
-    let opening = RelationshipLaneFreezeOpeningV1 {
+    let map = RelationshipLaneMap::from_heads(std::slice::from_ref(&lane_head)).unwrap();
+    let opening = RelationshipLaneFreezeOpening {
         version: WireVersion::new(),
         revoke_governance_op_id: GovernanceOpId::from_bytes([1; 32]),
         map_key: key(&lane_head),
@@ -399,29 +399,29 @@ fn frozen_proof_binds_openings_and_common_prefix() {
     };
     assert_eq!(opening.verify_membership_for_root(map.root()), Ok(true));
     assert_eq!(
-        opening.verify_membership_for_root(SparseMerkleRootV1::from_bytes([99; 32])),
+        opening.verify_membership_for_root(SparseMerkleRoot::from_bytes([99; 32])),
         Ok(false)
     );
 
-    let frozen = FrozenRelationshipLaneProofV1 {
+    let frozen = FrozenRelationshipLaneProof {
         version: WireVersion::new(),
         target_event_id: first.unsigned.event_id,
-        events: hub_core::relationship::RelationshipLaneEventsV1::new(vec![
+        events: hub_core::relationship::RelationshipLaneEvents::new(vec![
             first.clone(),
             second.clone(),
         ])
         .unwrap(),
-        freeze_openings: RelationshipLaneFreezeOpeningsV1::new(vec![opening.clone()]).unwrap(),
+        freeze_openings: RelationshipLaneFreezeOpenings::new(vec![opening.clone()]).unwrap(),
     };
     assert_eq!(frozen.validate_shape(), Ok(()));
     assert!(encode_canonical_body(&frozen).unwrap().len() <= 196_608);
-    assert!(RelationshipLaneFreezeOpeningsV1::new(vec![opening.clone(); 3]).is_ok());
-    assert!(RelationshipLaneFreezeOpeningsV1::new(vec![opening.clone(); 4]).is_err());
+    assert!(RelationshipLaneFreezeOpenings::new(vec![opening.clone(); 3]).is_ok());
+    assert!(RelationshipLaneFreezeOpenings::new(vec![opening.clone(); 4]).is_err());
 
     let fork_head = head_for_event(&fork);
-    let fork_map = RelationshipLaneMapV1::from_heads(std::slice::from_ref(&fork_head)).unwrap();
+    let fork_map = RelationshipLaneMap::from_heads(std::slice::from_ref(&fork_head)).unwrap();
     let fork_key = key(&fork_head);
-    let fork_opening = RelationshipLaneFreezeOpeningV1 {
+    let fork_opening = RelationshipLaneFreezeOpening {
         version: WireVersion::new(),
         revoke_governance_op_id: GovernanceOpId::from_bytes([2; 32]),
         map_key: fork_key,
@@ -432,9 +432,9 @@ fn frozen_proof_binds_openings_and_common_prefix() {
     forked_events.sort_by_key(|event| (event.unsigned.id_body.lane_seq, event.unsigned.event_id));
     let mut divergent = frozen.clone();
     divergent.events =
-        hub_core::relationship::RelationshipLaneEventsV1::new(forked_events.clone()).unwrap();
+        hub_core::relationship::RelationshipLaneEvents::new(forked_events.clone()).unwrap();
     divergent.freeze_openings =
-        RelationshipLaneFreezeOpeningsV1::new(vec![opening.clone(), fork_opening]).unwrap();
+        RelationshipLaneFreezeOpenings::new(vec![opening.clone(), fork_opening]).unwrap();
     assert_eq!(divergent.validate_shape(), Ok(()));
     divergent.target_event_id = second.unsigned.event_id;
     assert_eq!(
@@ -443,7 +443,7 @@ fn frozen_proof_binds_openings_and_common_prefix() {
     );
 
     let mut no_opening = frozen.clone();
-    no_opening.freeze_openings = RelationshipLaneFreezeOpeningsV1::new(Vec::new()).unwrap();
+    no_opening.freeze_openings = RelationshipLaneFreezeOpenings::new(Vec::new()).unwrap();
     assert_eq!(
         no_opening.validate_shape(),
         Err(RelationshipSmtError::MissingFreezeOpening)
@@ -451,7 +451,7 @@ fn frozen_proof_binds_openings_and_common_prefix() {
 
     let mut outside = frozen;
     outside.target_event_id = fork.unsigned.event_id;
-    outside.events = hub_core::relationship::RelationshipLaneEventsV1::new(forked_events).unwrap();
+    outside.events = hub_core::relationship::RelationshipLaneEvents::new(forked_events).unwrap();
     assert_eq!(
         outside.validate_shape(),
         Err(RelationshipSmtError::TargetOutsideFrozenPrefix)
@@ -460,16 +460,16 @@ fn frozen_proof_binds_openings_and_common_prefix() {
     let mut duplicate = outside;
     duplicate.target_event_id = duplicate.events.as_slice()[0].unsigned.event_id;
     duplicate.freeze_openings =
-        RelationshipLaneFreezeOpeningsV1::new(vec![opening.clone(), opening]).unwrap();
+        RelationshipLaneFreezeOpenings::new(vec![opening.clone(), opening]).unwrap();
     assert_eq!(
         duplicate.validate_shape(),
         Err(RelationshipSmtError::FreezeOpeningsNotSortedUnique)
     );
 }
 
-fn head_for_event(event: &SignedRelationshipEventV1) -> RelationshipLaneHeadV1 {
+fn head_for_event(event: &SignedRelationshipEvent) -> RelationshipLaneHead {
     let body = &event.unsigned.id_body;
-    RelationshipLaneHeadV1 {
+    RelationshipLaneHead {
         version: WireVersion::new(),
         account_id: body.account_id,
         device_id: body.author_device_id,
@@ -485,14 +485,14 @@ fn lane_head_validates_exact_event() {
     let owner = account(1);
     let peer = account(2);
     let author = device(500);
-    let selected = RelationshipContactRequestedV1 {
+    let selected = RelationshipContactRequested {
         version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([7; 16]),
         peer_account: peer,
     };
-    let event_body: RelationshipEventBodyV1 =
+    let event_body: RelationshipEventBody =
         BoundedBytes::new(encode_canonical_body(&selected).unwrap()).unwrap();
-    let id_body = RelationshipEventIdBodyV1 {
+    let id_body = RelationshipEventIdBody {
         version: WireVersion::new(),
         account_id: owner,
         peer_account: peer,
@@ -503,20 +503,20 @@ fn lane_head_validates_exact_event() {
         previous_event_id: None,
         causal_parents: BoundedVec::new(Vec::new()).unwrap(),
         created_at_ms: 1_700_000_000_000,
-        event_kind: RelationshipEventKindV1::CONTACT_REQUESTED,
+        event_kind: RelationshipEventKind::CONTACT_REQUESTED,
         event_body,
     };
     let exact_event_id = derive_relationship_event_id(&id_body).unwrap();
-    let event = SignedRelationshipEventV1 {
+    let event = SignedRelationshipEvent {
         version: WireVersion::new(),
-        unsigned: RelationshipEventUnsignedV1 {
+        unsigned: RelationshipEventUnsigned {
             version: WireVersion::new(),
             event_id: exact_event_id,
             id_body,
         },
-        device_signature: Ed25519SignatureV1::from_bytes([9; 64]),
+        device_signature: Ed25519Signature::from_bytes([9; 64]),
     };
-    let exact_head = RelationshipLaneHeadV1 {
+    let exact_head = RelationshipLaneHead {
         version: WireVersion::new(),
         account_id: owner,
         device_id: author,

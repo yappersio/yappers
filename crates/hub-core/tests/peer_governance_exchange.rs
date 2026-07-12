@@ -2,12 +2,12 @@ use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{decode_canonical_body, encode_canonical_body},
     governance::{
-        DeviceRevokedPayloadV1, GovernanceOpIdBodyV1, RootGovernanceEnvelopeV1,
-        RootGovernanceUnsignedV1, derive_governance_op_id,
+        DeviceRevokedPayload, GovernanceOpIdBody, RootGovernanceEnvelope, RootGovernanceUnsigned,
+        derive_governance_op_id,
     },
     ids::{
         AccountId, DeviceId, GovernanceOpId, IrohEndpointId, ManifestId,
-        PeerGovernanceEvidenceSetHashV1, PeerGovernancePageId, PeerGovernanceRequestId,
+        PeerGovernanceEvidenceSetHash, PeerGovernancePageId, PeerGovernanceRequestId,
     },
     peer_governance_exchange::{
         PeerGovernanceBody, PeerGovernanceClosureIdBody, PeerGovernancePage,
@@ -15,38 +15,38 @@ use hub_core::{
         derive_peer_governance_closure_id, derive_peer_governance_page_id,
         derive_peer_governance_request_id,
     },
-    wire::{Ed25519SignatureV1, GovernanceActionKindV1, PeerGovernanceRequestNonce, WireVersion},
+    wire::{Ed25519Signature, GovernanceActionKind, PeerGovernanceRequestNonce, WireVersion},
 };
 
-fn envelope(peer_account: AccountId, marker: u8) -> RootGovernanceEnvelopeV1 {
-    let revoked = DeviceRevokedPayloadV1 {
+fn envelope(peer_account: AccountId, marker: u8) -> RootGovernanceEnvelope {
+    let revoked = DeviceRevokedPayload {
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([marker; 32]),
         device_generation: 1,
         frozen_seq: 0,
         frozen_head: None,
     };
-    let id_body = GovernanceOpIdBodyV1 {
+    let id_body = GovernanceOpIdBody {
         version: WireVersion::new(),
         account_id: peer_account,
         parents: BoundedVec::new(Vec::new()).unwrap(),
         logical_height: 0,
-        action_kind: GovernanceActionKindV1::REVOKE,
+        action_kind: GovernanceActionKind::REVOKE,
         action_schema_version: 1,
         action_payload: BoundedBytes::new(encode_canonical_body(&revoked).unwrap()).unwrap(),
     };
-    RootGovernanceEnvelopeV1 {
+    RootGovernanceEnvelope {
         version: WireVersion::new(),
-        unsigned: RootGovernanceUnsignedV1 {
+        unsigned: RootGovernanceUnsigned {
             version: WireVersion::new(),
             governance_op_id: derive_governance_op_id(&id_body).unwrap(),
             id_body,
         },
-        root_signature: Ed25519SignatureV1::from_bytes([marker + 10; 64]),
+        root_signature: Ed25519Signature::from_bytes([marker + 10; 64]),
     }
 }
 
-fn closure() -> (PeerGovernanceClosureIdBody, Vec<RootGovernanceEnvelopeV1>) {
+fn closure() -> (PeerGovernanceClosureIdBody, Vec<RootGovernanceEnvelope>) {
     let local_account = AccountId::from_bytes([1; 32]);
     let peer_account = AccountId::from_bytes([2; 32]);
     let mut envelopes = vec![envelope(peer_account, 3), envelope(peer_account, 4)];
@@ -62,7 +62,7 @@ fn closure() -> (PeerGovernanceClosureIdBody, Vec<RootGovernanceEnvelopeV1>) {
             peer_account,
             target_manifest_id: ManifestId::from_bytes([5; 32]),
             target_governance_op_ids: BoundedVec::new(targets).unwrap(),
-            evidence_set_hash: PeerGovernanceEvidenceSetHashV1::from_bytes([6; 32]),
+            evidence_set_hash: PeerGovernanceEvidenceSetHash::from_bytes([6; 32]),
             record_count: 2,
         },
         envelopes,
@@ -88,14 +88,14 @@ fn request(closure: &PeerGovernanceClosureIdBody) -> PeerGovernanceRequest {
         version: WireVersion::new(),
         request_id: derive_peer_governance_request_id(&unsigned).unwrap(),
         unsigned,
-        requester_signature: Ed25519SignatureV1::from_bytes([12; 64]),
+        requester_signature: Ed25519Signature::from_bytes([12; 64]),
     }
 }
 
 fn page(
     request: &PeerGovernanceRequest,
     closure: &PeerGovernanceClosureIdBody,
-    envelopes: Vec<RootGovernanceEnvelopeV1>,
+    envelopes: Vec<RootGovernanceEnvelope>,
     complete: bool,
 ) -> PeerGovernancePage {
     let unsigned = PeerGovernancePageUnsigned {
@@ -120,7 +120,7 @@ fn page(
         version: WireVersion::new(),
         page_id: derive_peer_governance_page_id(&unsigned).unwrap(),
         unsigned,
-        responder_signature: Ed25519SignatureV1::from_bytes([15; 64]),
+        responder_signature: Ed25519Signature::from_bytes([15; 64]),
     }
 }
 

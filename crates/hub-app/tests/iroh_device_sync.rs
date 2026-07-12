@@ -12,24 +12,24 @@ use hub_core::{
     bounded::BoundedBytes,
     codec::encode_canonical_body,
     device_sync::{DeviceSyncBody, DeviceSyncRecord, SyncOpen},
-    document::RelationshipDocumentIdBodyV1,
+    document::RelationshipDocumentIdBody,
     document::SyncDocumentDescriptor,
     governance::{
-        DocumentIdBodyV1, GovernanceRefsV1, OperationIdBodyV1, ScopeIdBodyV1, SignedOpUnsignedV1,
-        SignedOpV1, derive_operation_id, derive_scope_id,
+        DocumentIdBody, GovernanceRefs, OperationIdBody, ScopeIdBody, SignedOp, SignedOpUnsigned,
+        derive_operation_id, derive_scope_id,
     },
     ids::{AccountId, FriendRequestId, IrohEndpointId, MailboxInboxId, ManifestId},
     manifest::{
-        DirectAddressesV1, GovernanceProofOperationsV1, ManifestGovernanceProofV1,
-        ManifestProofBytesV1, RelayUrlsV1, TransportBindingUnsignedV1,
+        DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
+        RelayUrls, TransportBindingUnsigned,
     },
     message::MessageType,
     relationship::{
-        RelationshipCausalParentsV1, RelationshipContactRequestedV1, RelationshipEventIdBodyV1,
-        RelationshipEventUnsignedV1, SignedRelationshipEventV1, derive_relationship_event_id,
+        RelationshipCausalParents, RelationshipContactRequested, RelationshipEventIdBody,
+        RelationshipEventUnsigned, SignedRelationshipEvent, derive_relationship_event_id,
     },
-    relationship_publication::RelationshipDocumentRecordV1,
-    wire::{DeviceOperationKindV1, DocumentKindV1, RelationshipEventKindV1, WireVersion},
+    relationship_publication::RelationshipDocumentRecord,
+    wire::{DeviceOperationKind, DocumentKind, RelationshipEventKind, WireVersion},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
 use hub_net::{
@@ -128,7 +128,7 @@ async fn relationship_document_sync_commits_lane_rows_and_survives_restart() {
     let fixture = Fixture::new(41, true).await;
     let account_id = fixture.descriptor.account_id;
     let peer_account = AccountId::from_bytes([201; 32]);
-    let relationship = RelationshipDocumentDescriptor::new(RelationshipDocumentIdBodyV1 {
+    let relationship = RelationshipDocumentDescriptor::new(RelationshipDocumentIdBody {
         version: WireVersion::new(),
         owner_account: account_id,
         peer_account,
@@ -166,7 +166,7 @@ async fn relationship_document_sync_commits_lane_rows_and_survives_restart() {
         quarantine: RelationshipLaneQuarantine::default(),
     })
     .unwrap();
-    let first_record = RelationshipDocumentRecordV1::relationship_event(&first).unwrap();
+    let first_record = RelationshipDocumentRecord::relationship_event(&first).unwrap();
     for app in [&fixture.app_a, &fixture.app_b] {
         app.store()
             .relationships()
@@ -203,7 +203,7 @@ async fn relationship_document_sync_commits_lane_rows_and_survives_restart() {
             account_id,
             second.unsigned.event_id,
             &second_reduction,
-            &[RelationshipDocumentRecordV1::relationship_event(&second).unwrap()],
+            &[RelationshipDocumentRecord::relationship_event(&second).unwrap()],
         )
         .unwrap();
 
@@ -316,7 +316,7 @@ async fn signed_device_catalog_fetches_current_account_descriptors() {
         .unwrap();
     assert_eq!(
         fetched.descriptors,
-        vec![SyncDocumentDescriptor::account_v1(
+        vec![SyncDocumentDescriptor::account(
             fixture.descriptor.body.clone()
         )]
     );
@@ -343,7 +343,7 @@ async fn signed_peer_governance_refresh_promotes_verified_closure() {
                 IrohEndpointId::from_bytes([121; 32]),
             ),
             MailboxInboxId::from_bytes([122; 32]),
-            GovernanceRefsV1::new(Vec::new()).unwrap(),
+            GovernanceRefs::new(Vec::new()).unwrap(),
             0,
         )
         .unwrap();
@@ -512,7 +512,7 @@ async fn responder_rejects_wrong_manifest_and_second_open_without_commit() {
         .expect("build A sync open");
     assert_eq!(
         wrong_manifest.document,
-        SyncDocumentDescriptor::account_v1(fixture.descriptor.body.clone())
+        SyncDocumentDescriptor::account(fixture.descriptor.body.clone())
     );
     wrong_manifest.manifest_id = ManifestId::from_bytes([112; 32]);
     let (wrong_connection, mut wrong_stream) =
@@ -925,7 +925,7 @@ fn install_accounts(
             device_a,
             transport_binding(account_id, device_a, endpoint_a_id),
             mailbox,
-            GovernanceRefsV1::new(Vec::new()).expect("empty governance refs"),
+            GovernanceRefs::new(Vec::new()).expect("empty governance refs"),
             0,
         )
         .expect("authorize A");
@@ -934,7 +934,7 @@ fn install_accounts(
             device_b,
             transport_binding(account_id, device_b, endpoint_b_id),
             mailbox,
-            GovernanceRefsV1::new(vec![authorize_a.unsigned.governance_op_id])
+            GovernanceRefs::new(vec![authorize_a.unsigned.governance_op_id])
                 .expect("A governance ref"),
             1,
         )
@@ -974,27 +974,27 @@ fn endpoint_id(secret: &IrohSecretKey) -> IrohEndpointId {
     IrohEndpointId::from_bytes(*secret.public().as_bytes())
 }
 
-fn manifest_proof(app: &HubApp, account_id: AccountId) -> ManifestProofBytesV1 {
+fn manifest_proof(app: &HubApp, account_id: AccountId) -> ManifestProofBytes {
     let checkpoint = app.rebuild_account_view(account_id).unwrap();
     let page = app
         .store()
         .governance()
         .load_page(account_id, None, 512)
         .unwrap();
-    let proof = ManifestGovernanceProofV1 {
+    let proof = ManifestGovernanceProof {
         version: WireVersion::new(),
         manifest: checkpoint.snapshot.id_body.manifest,
-        governance_operations: GovernanceProofOperationsV1::new(page.operations).unwrap(),
+        governance_operations: GovernanceProofOperations::new(page.operations).unwrap(),
         checkpoint: None,
     };
-    ManifestProofBytesV1::new(encode_canonical_body(&proof).unwrap()).unwrap()
+    ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap()
 }
 
 fn transport_binding(
     account_id: AccountId,
     device: &DeviceKeyBundle,
     endpoint_id: IrohEndpointId,
-) -> hub_core::manifest::TransportBindingV1 {
+) -> hub_core::manifest::TransportBinding {
     transport_binding_at_generation(account_id, device, endpoint_id, 1)
 }
 
@@ -1003,17 +1003,17 @@ fn transport_binding_at_generation(
     device: &DeviceKeyBundle,
     endpoint_id: IrohEndpointId,
     addressing_generation: u32,
-) -> hub_core::manifest::TransportBindingV1 {
+) -> hub_core::manifest::TransportBinding {
     device
-        .sign_transport_binding(TransportBindingUnsignedV1 {
+        .sign_transport_binding(TransportBindingUnsigned {
             version: WireVersion::new(),
             account_id,
             device_id: device.device_id(),
             device_generation: device.generation(),
             iroh_endpoint_id: endpoint_id,
             addressing_generation,
-            direct_addresses: DirectAddressesV1::new(Vec::new()).expect("empty direct addresses"),
-            relay_urls: RelayUrlsV1::new(Vec::new()).expect("empty relay URLs"),
+            direct_addresses: DirectAddresses::new(Vec::new()).expect("empty direct addresses"),
+            relay_urls: RelayUrls::new(Vec::new()).expect("empty relay URLs"),
         })
         .expect("sign transport binding")
 }
@@ -1022,8 +1022,8 @@ fn signed_operation(
     device: &DeviceKeyBundle,
     descriptor: &AccountDocumentDescriptor,
     manifest_id: ManifestId,
-) -> SignedOpV1 {
-    let id_body = OperationIdBodyV1 {
+) -> SignedOp {
+    let id_body = OperationIdBody {
         version: WireVersion::new(),
         account_id: descriptor.account_id,
         scope_id: descriptor.body.scope_id,
@@ -1034,12 +1034,12 @@ fn signed_operation(
         source_seq: 1,
         previous_operation_id: None,
         created_at_ms: 1,
-        carrier_kind: DeviceOperationKindV1::DOMAIN_OPERATION,
+        carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
         schema_version: 1,
         payload: BoundedBytes::new(vec![1]).expect("bounded operation payload"),
     };
     device
-        .sign_operation(SignedOpUnsignedV1 {
+        .sign_operation(SignedOpUnsigned {
             version: WireVersion::new(),
             operation_id: derive_operation_id(&id_body).expect("derive operation id"),
             id_body,
@@ -1054,13 +1054,13 @@ fn relationship_event(
     manifest_id: ManifestId,
     lane_seq: u16,
     previous_event_id: Option<hub_core::ids::RelationshipEventId>,
-) -> SignedRelationshipEventV1 {
-    let selected = RelationshipContactRequestedV1 {
+) -> SignedRelationshipEvent {
+    let selected = RelationshipContactRequested {
         version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([lane_seq as u8; 16]),
         peer_account,
     };
-    let id_body = RelationshipEventIdBodyV1 {
+    let id_body = RelationshipEventIdBody {
         version: WireVersion::new(),
         account_id,
         peer_account,
@@ -1069,13 +1069,13 @@ fn relationship_event(
         author_manifest_id: manifest_id,
         lane_seq,
         previous_event_id,
-        causal_parents: RelationshipCausalParentsV1::new(Vec::new()).unwrap(),
+        causal_parents: RelationshipCausalParents::new(Vec::new()).unwrap(),
         created_at_ms: u64::from(lane_seq),
-        event_kind: RelationshipEventKindV1::CONTACT_REQUESTED,
+        event_kind: RelationshipEventKind::CONTACT_REQUESTED,
         event_body: BoundedBytes::new(encode_canonical_body(&selected).unwrap()).unwrap(),
     };
     device
-        .sign_relationship_event(RelationshipEventUnsignedV1 {
+        .sign_relationship_event(RelationshipEventUnsigned {
             version: WireVersion::new(),
             event_id: derive_relationship_event_id(&id_body).unwrap(),
             id_body,
@@ -1083,7 +1083,7 @@ fn relationship_event(
         .unwrap()
 }
 
-fn relationship_selector(event: &SignedRelationshipEventV1) -> RelationshipLaneSelector {
+fn relationship_selector(event: &SignedRelationshipEvent) -> RelationshipLaneSelector {
     let body = &event.unsigned.id_body;
     RelationshipLaneSelector {
         event_account: body.account_id,
@@ -1096,11 +1096,11 @@ fn relationship_selector(event: &SignedRelationshipEventV1) -> RelationshipLaneS
 fn account_core_descriptor(account_id: AccountId) -> AccountDocumentDescriptor {
     AccountDocumentDescriptor::new(
         account_id,
-        DocumentIdBodyV1 {
+        DocumentIdBody {
             version: WireVersion::new(),
-            scope_id: derive_scope_id(&ScopeIdBodyV1::account(account_id))
+            scope_id: derive_scope_id(&ScopeIdBody::account(account_id))
                 .expect("derive account scope"),
-            document_kind: DocumentKindV1::ACCOUNT_CORE,
+            document_kind: DocumentKind::ACCOUNT_CORE,
             partition: 0,
             generation: 1,
         },
@@ -1126,7 +1126,7 @@ fn document_operations(
     app: &HubApp,
     descriptor: &AccountDocumentDescriptor,
     device: &DeviceKeyBundle,
-) -> Vec<SignedOpV1> {
+) -> Vec<SignedOp> {
     let mut persisted = DocumentRegistry::new(app.store())
         .load_or_create(
             descriptor.clone(),

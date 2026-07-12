@@ -7,25 +7,23 @@ use hub_core::{
         derive_catalog_page_id, derive_catalog_request_id,
     },
     domains::{SignatureDomain, signature_preimage},
-    governance::{
-        RootGovernanceEnvelopeV1, RootGovernanceUnsignedV1, SignedOpUnsignedV1, SignedOpV1,
-    },
-    hub_card::{HubCardUnsignedV1, HubCardV1},
+    governance::{RootGovernanceEnvelope, RootGovernanceUnsigned, SignedOp, SignedOpUnsigned},
+    hub_card::{HubCard, HubCardUnsigned},
     ids::AccountId,
     mailbox::{MailboxDeviceCommand, MailboxDeviceCommandUnsigned},
     manifest::{
-        DeviceManifestCheckpointUnsignedV1, DeviceManifestCheckpointV1, DeviceManifestV1,
-        TransportBindingUnsignedV1, TransportBindingV1,
+        DeviceManifest, DeviceManifestCheckpoint, DeviceManifestCheckpointUnsigned,
+        TransportBinding, TransportBindingUnsigned,
     },
-    packet::{PacketEnvelopeV1, PacketSignableV1},
+    packet::{PacketEnvelope, PacketSignable},
     peer_governance_exchange::{
         PeerGovernancePage, PeerGovernancePageUnsigned, PeerGovernanceRequest,
         PeerGovernanceRequestUnsigned, derive_peer_governance_page_id,
         derive_peer_governance_request_id,
     },
-    receipt::{ReceiptUnsignedV1, ReceiptV1},
-    relationship::{RelationshipEventUnsignedV1, SignedRelationshipEventV1},
-    wire::{Ed25519PublicKeyV1, Ed25519SignatureV1, WireVersion},
+    receipt::{Receipt, ReceiptUnsigned},
+    relationship::{RelationshipEventUnsigned, SignedRelationshipEvent},
+    wire::{Ed25519PublicKey, Ed25519Signature, WireVersion},
 };
 
 use crate::{
@@ -35,13 +33,13 @@ use crate::{
 
 pub(crate) fn sign_root_governance(
     signing_key: &SigningSecret,
-    unsigned: RootGovernanceUnsignedV1,
-) -> Result<RootGovernanceEnvelopeV1, CryptoError> {
+    unsigned: RootGovernanceUnsigned,
+) -> Result<RootGovernanceEnvelope, CryptoError> {
     unsigned
         .validate_integrity()
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
     let root_signature = sign_canonical(signing_key, SignatureDomain::RootGovernance, &unsigned)?;
-    Ok(RootGovernanceEnvelopeV1 {
+    Ok(RootGovernanceEnvelope {
         version: WireVersion::new(),
         unsigned,
         root_signature,
@@ -50,7 +48,7 @@ pub(crate) fn sign_root_governance(
 
 pub fn verify_root_governance(
     account_id: AccountId,
-    envelope: &RootGovernanceEnvelopeV1,
+    envelope: &RootGovernanceEnvelope,
 ) -> Result<(), CryptoError> {
     if envelope.unsigned.id_body.account_id != account_id {
         return Err(CryptoError::SigningIdentityMismatch);
@@ -59,7 +57,7 @@ pub fn verify_root_governance(
         .validate_integrity()
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
     verify_canonical(
-        Ed25519PublicKeyV1::from_bytes(account_id.into_bytes()),
+        Ed25519PublicKey::from_bytes(account_id.into_bytes()),
         SignatureDomain::RootGovernance,
         &envelope.unsigned,
         envelope.root_signature,
@@ -68,13 +66,13 @@ pub fn verify_root_governance(
 
 pub(crate) fn sign_manifest_checkpoint(
     signing_key: &SigningSecret,
-    unsigned: DeviceManifestCheckpointUnsignedV1,
-) -> Result<DeviceManifestCheckpointV1, CryptoError> {
+    unsigned: DeviceManifestCheckpointUnsigned,
+) -> Result<DeviceManifestCheckpoint, CryptoError> {
     unsigned
         .validate_head_order()
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
     let root_signature = sign_canonical(signing_key, SignatureDomain::DeviceManifest, &unsigned)?;
-    Ok(DeviceManifestCheckpointV1 {
+    Ok(DeviceManifestCheckpoint {
         version: WireVersion::new(),
         unsigned,
         root_signature,
@@ -83,7 +81,7 @@ pub(crate) fn sign_manifest_checkpoint(
 
 pub fn verify_manifest_checkpoint(
     account_id: AccountId,
-    checkpoint: &DeviceManifestCheckpointV1,
+    checkpoint: &DeviceManifestCheckpoint,
 ) -> Result<(), CryptoError> {
     if checkpoint.unsigned.account_id != account_id {
         return Err(CryptoError::SigningIdentityMismatch);
@@ -92,7 +90,7 @@ pub fn verify_manifest_checkpoint(
         .validate_shape()
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
     verify_canonical(
-        Ed25519PublicKeyV1::from_bytes(account_id.into_bytes()),
+        Ed25519PublicKey::from_bytes(account_id.into_bytes()),
         SignatureDomain::DeviceManifest,
         &checkpoint.unsigned,
         checkpoint.root_signature,
@@ -101,14 +99,14 @@ pub fn verify_manifest_checkpoint(
 
 pub(crate) fn sign_device_operation(
     signing_key: &SigningSecret,
-    unsigned: SignedOpUnsignedV1,
-) -> Result<SignedOpV1, CryptoError> {
+    unsigned: SignedOpUnsigned,
+) -> Result<SignedOp, CryptoError> {
     unsigned
         .validate_integrity()
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
     let device_signature =
         sign_canonical(signing_key, SignatureDomain::DeviceOperation, &unsigned)?;
-    Ok(SignedOpV1 {
+    Ok(SignedOp {
         version: WireVersion::new(),
         unsigned,
         device_signature,
@@ -116,8 +114,8 @@ pub(crate) fn sign_device_operation(
 }
 
 pub fn verify_device_operation(
-    signing_public_key: Ed25519PublicKeyV1,
-    operation: &SignedOpV1,
+    signing_public_key: Ed25519PublicKey,
+    operation: &SignedOp,
 ) -> Result<(), CryptoError> {
     operation
         .validate_integrity()
@@ -146,7 +144,7 @@ pub(crate) fn sign_mailbox_device_command(
 }
 
 pub fn verify_mailbox_device_command_signature(
-    signing_public_key: Ed25519PublicKeyV1,
+    signing_public_key: Ed25519PublicKey,
     command: &MailboxDeviceCommand,
 ) -> Result<(), CryptoError> {
     command
@@ -162,14 +160,14 @@ pub fn verify_mailbox_device_command_signature(
 
 pub(crate) fn sign_relationship_event(
     signing_key: &SigningSecret,
-    unsigned: RelationshipEventUnsignedV1,
-) -> Result<SignedRelationshipEventV1, CryptoError> {
+    unsigned: RelationshipEventUnsigned,
+) -> Result<SignedRelationshipEvent, CryptoError> {
     unsigned
         .validate_integrity()
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
     let device_signature =
         sign_canonical(signing_key, SignatureDomain::RelationshipEvent, &unsigned)?;
-    Ok(SignedRelationshipEventV1 {
+    Ok(SignedRelationshipEvent {
         version: WireVersion::new(),
         unsigned,
         device_signature,
@@ -181,8 +179,8 @@ pub(crate) fn sign_relationship_event(
 /// Account, manifest, generation, governance, and lane authority must be
 /// checked by the relationship reducer before this result grants authority.
 pub fn verify_relationship_event_signature(
-    signing_public_key: Ed25519PublicKeyV1,
-    event: &SignedRelationshipEventV1,
+    signing_public_key: Ed25519PublicKey,
+    event: &SignedRelationshipEvent,
 ) -> Result<(), CryptoError> {
     event
         .validate_integrity()
@@ -218,7 +216,7 @@ pub(crate) fn sign_catalog_request(
 }
 
 pub fn verify_catalog_request_signature(
-    signing_public_key: Ed25519PublicKeyV1,
+    signing_public_key: Ed25519PublicKey,
     request: &CatalogRequest,
 ) -> Result<(), CryptoError> {
     request
@@ -252,7 +250,7 @@ pub(crate) fn sign_catalog_page(
 }
 
 pub fn verify_catalog_page_signature(
-    signing_public_key: Ed25519PublicKeyV1,
+    signing_public_key: Ed25519PublicKey,
     page: &CatalogPage,
 ) -> Result<(), CryptoError> {
     page.validate_shape()
@@ -288,7 +286,7 @@ pub(crate) fn sign_peer_governance_request(
 }
 
 pub fn verify_peer_governance_request_signature(
-    signing_public_key: Ed25519PublicKeyV1,
+    signing_public_key: Ed25519PublicKey,
     request: &PeerGovernanceRequest,
 ) -> Result<(), CryptoError> {
     request
@@ -322,7 +320,7 @@ pub(crate) fn sign_peer_governance_page(
 }
 
 pub fn verify_peer_governance_page_signature(
-    signing_public_key: Ed25519PublicKeyV1,
+    signing_public_key: Ed25519PublicKey,
     page: &PeerGovernancePage,
 ) -> Result<(), CryptoError> {
     page.validate_shape()
@@ -337,14 +335,14 @@ pub fn verify_peer_governance_page_signature(
 
 pub(crate) fn sign_transport_binding(
     signing_key: &SigningSecret,
-    unsigned: TransportBindingUnsignedV1,
-) -> Result<TransportBindingV1, CryptoError> {
+    unsigned: TransportBindingUnsigned,
+) -> Result<TransportBinding, CryptoError> {
     unsigned
         .validate_hint_order()
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
     let device_signature =
         sign_canonical(signing_key, SignatureDomain::TransportBinding, &unsigned)?;
-    Ok(TransportBindingV1 {
+    Ok(TransportBinding {
         version: WireVersion::new(),
         unsigned,
         device_signature,
@@ -352,9 +350,9 @@ pub(crate) fn sign_transport_binding(
 }
 
 pub fn verify_transport_binding(
-    signing_public_key: Ed25519PublicKeyV1,
-    binding: &TransportBindingV1,
-) -> Result<VerifiedTransportBindingV1, CryptoError> {
+    signing_public_key: Ed25519PublicKey,
+    binding: &TransportBinding,
+) -> Result<VerifiedTransportBinding, CryptoError> {
     binding
         .unsigned
         .validate_hint_order()
@@ -365,7 +363,7 @@ pub fn verify_transport_binding(
         &binding.unsigned,
         binding.device_signature,
     )?;
-    Ok(VerifiedTransportBindingV1 {
+    Ok(VerifiedTransportBinding {
         signing_public_key,
         binding: binding.clone(),
     })
@@ -373,20 +371,20 @@ pub fn verify_transport_binding(
 
 pub(crate) fn sign_hub_card(
     signing_key: &SigningSecret,
-    unsigned: HubCardUnsignedV1,
-) -> Result<HubCardV1, CryptoError> {
+    unsigned: HubCardUnsigned,
+) -> Result<HubCard, CryptoError> {
     unsigned
         .validate_shape()
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
     let device_signature = sign_canonical(signing_key, SignatureDomain::HubCard, &unsigned)?;
-    Ok(HubCardV1 {
+    Ok(HubCard {
         version: WireVersion::new(),
         unsigned,
         device_signature,
     })
 }
 
-pub(crate) fn verify_hub_card_signature(card: &HubCardV1) -> Result<(), CryptoError> {
+pub(crate) fn verify_hub_card_signature(card: &HubCard) -> Result<(), CryptoError> {
     card.validate_shape()
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
     verify_canonical(
@@ -398,32 +396,32 @@ pub(crate) fn verify_hub_card_signature(card: &HubCardV1) -> Result<(), CryptoEr
 }
 
 #[derive(Clone)]
-pub struct VerifiedTransportBindingV1 {
-    signing_public_key: Ed25519PublicKeyV1,
-    binding: TransportBindingV1,
+pub struct VerifiedTransportBinding {
+    signing_public_key: Ed25519PublicKey,
+    binding: TransportBinding,
 }
 
-impl VerifiedTransportBindingV1 {
+impl VerifiedTransportBinding {
     #[must_use]
-    pub fn binding(&self) -> &TransportBindingV1 {
+    pub fn binding(&self) -> &TransportBinding {
         &self.binding
     }
 
     #[must_use]
-    pub const fn signing_public_key(&self) -> Ed25519PublicKeyV1 {
+    pub const fn signing_public_key(&self) -> Ed25519PublicKey {
         self.signing_public_key
     }
 
     #[must_use]
-    pub fn into_inner(self) -> TransportBindingV1 {
+    pub fn into_inner(self) -> TransportBinding {
         self.binding
     }
 }
 
-impl std::fmt::Debug for VerifiedTransportBindingV1 {
+impl std::fmt::Debug for VerifiedTransportBinding {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("VerifiedTransportBindingV1")
+            .debug_struct("VerifiedTransportBinding")
             .field("signing_public_key", &self.signing_public_key)
             .field("account_id", &self.binding.unsigned.account_id)
             .field("device_id", &self.binding.unsigned.device_id)
@@ -442,8 +440,8 @@ impl std::fmt::Debug for VerifiedTransportBindingV1 {
 
 pub(crate) fn sign_packet(
     signing_key: &SigningSecret,
-    signable: &PacketSignableV1,
-) -> Result<Ed25519SignatureV1, CryptoError> {
+    signable: &PacketSignable,
+) -> Result<Ed25519Signature, CryptoError> {
     signable
         .validate_integrity()
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
@@ -451,8 +449,8 @@ pub(crate) fn sign_packet(
 }
 
 pub fn verify_packet_signature(
-    signing_public_key: Ed25519PublicKeyV1,
-    envelope: &PacketEnvelopeV1,
+    signing_public_key: Ed25519PublicKey,
+    envelope: &PacketEnvelope,
 ) -> Result<(), CryptoError> {
     envelope
         .validate_integrity()
@@ -467,13 +465,13 @@ pub fn verify_packet_signature(
 
 pub(crate) fn sign_receipt(
     signing_key: &SigningSecret,
-    unsigned: ReceiptUnsignedV1,
-) -> Result<ReceiptV1, CryptoError> {
+    unsigned: ReceiptUnsigned,
+) -> Result<Receipt, CryptoError> {
     unsigned
         .validate_shape()
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
     let device_signature = sign_canonical(signing_key, SignatureDomain::Receipt, &unsigned)?;
-    Ok(ReceiptV1 {
+    Ok(Receipt {
         version: WireVersion::new(),
         unsigned,
         device_signature,
@@ -481,24 +479,24 @@ pub(crate) fn sign_receipt(
 }
 
 #[derive(Clone)]
-pub struct VerifiedReceiptV1(ReceiptV1);
+pub struct VerifiedReceipt(Receipt);
 
-impl VerifiedReceiptV1 {
+impl VerifiedReceipt {
     #[must_use]
-    pub fn receipt(&self) -> &ReceiptV1 {
+    pub fn receipt(&self) -> &Receipt {
         &self.0
     }
 
     #[must_use]
-    pub fn into_inner(self) -> ReceiptV1 {
+    pub fn into_inner(self) -> Receipt {
         self.0
     }
 }
 
-impl std::fmt::Debug for VerifiedReceiptV1 {
+impl std::fmt::Debug for VerifiedReceipt {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("VerifiedReceiptV1")
+            .debug_struct("VerifiedReceipt")
             .field("delivery_id", &self.0.unsigned.delivery_id)
             .field("packet_id", &self.0.unsigned.packet_id)
             .field("receiving_device", &self.0.unsigned.receiving_device)
@@ -507,9 +505,9 @@ impl std::fmt::Debug for VerifiedReceiptV1 {
 }
 
 pub fn verify_receipt_for_manifest(
-    receipt: &ReceiptV1,
-    recipient_manifest: &DeviceManifestV1,
-) -> Result<VerifiedReceiptV1, CryptoError> {
+    receipt: &Receipt,
+    recipient_manifest: &DeviceManifest,
+) -> Result<VerifiedReceipt, CryptoError> {
     receipt
         .validate_shape()
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
@@ -537,23 +535,23 @@ pub fn verify_receipt_for_manifest(
         &receipt.unsigned,
         receipt.device_signature,
     )?;
-    Ok(VerifiedReceiptV1(receipt.clone()))
+    Ok(VerifiedReceipt(receipt.clone()))
 }
 
 fn sign_canonical<T: CanonicalBody>(
     signing_key: &SigningSecret,
     domain: SignatureDomain,
     body: &T,
-) -> Result<Ed25519SignatureV1, CryptoError> {
+) -> Result<Ed25519Signature, CryptoError> {
     let preimage = canonical_preimage(domain, body)?;
     Ok(signing_key.sign(&preimage))
 }
 
 fn verify_canonical<T: CanonicalBody>(
-    public_key: Ed25519PublicKeyV1,
+    public_key: Ed25519PublicKey,
     domain: SignatureDomain,
     body: &T,
-    signature: Ed25519SignatureV1,
+    signature: Ed25519Signature,
 ) -> Result<(), CryptoError> {
     let preimage = canonical_preimage(domain, body)?;
     verify_strict(public_key, &preimage, signature)

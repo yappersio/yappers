@@ -6,7 +6,7 @@ use hub_core::{
     device_sync::{SyncOpen, SyncOpenShapeError},
     document::SyncDocumentDescriptor,
     ids::{AccountId, DeviceId, GovernanceOpId, IrohEndpointId, ManifestId},
-    manifest::{DeviceManifestV1, TransportBindingV1},
+    manifest::{DeviceManifest, TransportBinding},
     wire::WireVersion,
 };
 
@@ -23,11 +23,11 @@ pub struct AuthorizedPeerContext {
     addressing_generation: u32,
 }
 
-pub(crate) type CurrentTransportBindings = BTreeMap<(DeviceId, u32), TransportBindingV1>;
+pub(crate) type CurrentTransportBindings = BTreeMap<(DeviceId, u32), TransportBinding>;
 
 pub(crate) struct AccountAuthorityOwner {
     account_id: AccountId,
-    current_manifest: DeviceManifestV1,
+    current_manifest: DeviceManifest,
     current_bindings: CurrentTransportBindings,
     durable_governance_frontier: Vec<GovernanceOpId>,
 }
@@ -73,7 +73,7 @@ impl AccountAuthorityOwner {
     fn install_manifest(
         &mut self,
         account_id: AccountId,
-        manifest: &DeviceManifestV1,
+        manifest: &DeviceManifest,
     ) -> Result<(), AuthorizedPeerError> {
         if account_id != self.account_id || manifest.id_body.account_id != self.account_id {
             return Err(AuthorizedPeerError::CurrentViewInvalid);
@@ -135,7 +135,7 @@ impl AccountAuthorityOwner {
             local_device_generation,
             descriptor.account_id,
             descriptor.document_id,
-            SyncDocumentDescriptor::account_v1(descriptor.body.clone()),
+            SyncDocumentDescriptor::account(descriptor.body.clone()),
             advertised_heads,
             budget,
         )
@@ -197,7 +197,7 @@ impl AccountAuthorityOwner {
             open,
             descriptor.account_id,
             descriptor.document_id,
-            &SyncDocumentDescriptor::account_v1(descriptor.body.clone()),
+            &SyncDocumentDescriptor::account(descriptor.body.clone()),
             local_budget,
         )
     }
@@ -276,13 +276,13 @@ impl AccountAuthorityOwner {
         &self,
         device_id: DeviceId,
         device_generation: u32,
-    ) -> Result<&hub_core::manifest::ActiveDeviceEntryV1, AuthorizedPeerError> {
+    ) -> Result<&hub_core::manifest::ActiveDeviceEntry, AuthorizedPeerError> {
         find_active_peer(&self.current_manifest, device_id, device_generation)
     }
 
     pub(crate) fn install_current_binding(
         &mut self,
-        binding: TransportBindingV1,
+        binding: TransportBinding,
     ) -> Result<(), AuthorizedPeerError> {
         let selector = (
             binding.unsigned.device_id,
@@ -319,7 +319,7 @@ impl AccountAuthorityOwner {
         &self,
         device_id: DeviceId,
         device_generation: u32,
-    ) -> Result<&TransportBindingV1, AuthorizedPeerError> {
+    ) -> Result<&TransportBinding, AuthorizedPeerError> {
         self.current_bindings
             .get(&(device_id, device_generation))
             .ok_or(AuthorizedPeerError::BindingSetIncomplete)
@@ -327,7 +327,7 @@ impl AccountAuthorityOwner {
 }
 
 fn validate_binding_set(
-    manifest: &DeviceManifestV1,
+    manifest: &DeviceManifest,
     bindings: &CurrentTransportBindings,
 ) -> Result<(), AuthorizedPeerError> {
     if bindings.len() != manifest.id_body.active_devices.len() {
@@ -359,10 +359,10 @@ fn validate_binding_set(
 }
 
 fn find_active_peer(
-    manifest: &DeviceManifestV1,
+    manifest: &DeviceManifest,
     peer_device_id: DeviceId,
     peer_device_generation: u32,
-) -> Result<&hub_core::manifest::ActiveDeviceEntryV1, AuthorizedPeerError> {
+) -> Result<&hub_core::manifest::ActiveDeviceEntry, AuthorizedPeerError> {
     manifest
         .id_body
         .active_devices
@@ -460,15 +460,13 @@ pub enum AuthorizedPeerError {
 mod tests {
     use hub_core::{
         bounded::BoundedVec,
-        governance::{DocumentIdBodyV1, ScopeIdBodyV1, derive_scope_id},
+        governance::{DocumentIdBody, ScopeIdBody, derive_scope_id},
         ids::MailboxInboxId,
         manifest::{
-            ActiveDeviceEntryV1, ActiveDevicesV1, DirectAddressesV1, ManifestIdBodyV1, RelayUrlsV1,
-            TransportBindingUnsignedV1, TransportBindingV1, derive_manifest_id,
+            ActiveDeviceEntry, ActiveDevices, DirectAddresses, ManifestIdBody, RelayUrls,
+            TransportBinding, TransportBindingUnsigned, derive_manifest_id,
         },
-        wire::{
-            DocumentKindV1, Ed25519PublicKeyV1, Ed25519SignatureV1, WireVersion, X25519PublicKeyV1,
-        },
+        wire::{DocumentKind, Ed25519PublicKey, Ed25519Signature, WireVersion, X25519PublicKey},
     };
 
     use super::*;
@@ -477,10 +475,10 @@ mod tests {
         let account_id = AccountId::from_bytes([1; 32]);
         AccountDocumentDescriptor::new(
             account_id,
-            DocumentIdBodyV1 {
+            DocumentIdBody {
                 version: WireVersion::new(),
-                scope_id: derive_scope_id(&ScopeIdBodyV1::account(account_id)).unwrap(),
-                document_kind: DocumentKindV1::ACCOUNT_CORE,
+                scope_id: derive_scope_id(&ScopeIdBody::account(account_id)).unwrap(),
+                document_kind: DocumentKind::ACCOUNT_CORE,
                 partition: 0,
                 generation: 1,
             },
@@ -488,48 +486,48 @@ mod tests {
         .unwrap()
     }
 
-    fn manifest(generation: u32, include_peer: bool) -> DeviceManifestV1 {
+    fn manifest(generation: u32, include_peer: bool) -> DeviceManifest {
         let account_id = AccountId::from_bytes([1; 32]);
         let device_id = DeviceId::from_bytes([3; 32]);
         let devices = include_peer
-            .then(|| ActiveDeviceEntryV1 {
+            .then(|| ActiveDeviceEntry {
                 device_id,
                 device_generation: 4,
-                signing_public_key: Ed25519PublicKeyV1::from_bytes([6; 32]),
-                encryption_public_key: X25519PublicKeyV1::from_bytes([7; 32]),
-                transport_binding: TransportBindingV1 {
+                signing_public_key: Ed25519PublicKey::from_bytes([6; 32]),
+                encryption_public_key: X25519PublicKey::from_bytes([7; 32]),
+                transport_binding: TransportBinding {
                     version: WireVersion::new(),
-                    unsigned: TransportBindingUnsignedV1 {
+                    unsigned: TransportBindingUnsigned {
                         version: WireVersion::new(),
                         account_id,
                         device_id,
                         device_generation: 4,
                         iroh_endpoint_id: IrohEndpointId::from_bytes([5; 32]),
                         addressing_generation: 1,
-                        direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
-                        relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+                        direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                        relay_urls: RelayUrls::new(Vec::new()).unwrap(),
                     },
-                    device_signature: Ed25519SignatureV1::from_bytes([8; 64]),
+                    device_signature: Ed25519Signature::from_bytes([8; 64]),
                 },
             })
             .into_iter()
             .collect();
-        let id_body = ManifestIdBodyV1 {
+        let id_body = ManifestIdBody {
             version: WireVersion::new(),
             account_id,
             generation,
             governance_heads: BoundedVec::new(Vec::new()).unwrap(),
-            active_devices: ActiveDevicesV1::new(devices).unwrap(),
+            active_devices: ActiveDevices::new(devices).unwrap(),
             mailbox_inbox_id: MailboxInboxId::from_bytes([9; 32]),
         };
-        DeviceManifestV1 {
+        DeviceManifest {
             version: WireVersion::new(),
             manifest_id: derive_manifest_id(&id_body).unwrap(),
             id_body,
         }
     }
 
-    fn owner(manifest: DeviceManifestV1) -> AccountAuthorityOwner {
+    fn owner(manifest: DeviceManifest) -> AccountAuthorityOwner {
         let current_bindings = manifest
             .id_body
             .active_devices
@@ -556,7 +554,7 @@ mod tests {
             version: WireVersion::new(),
             account_id: descriptor.account_id,
             document_id: descriptor.document_id,
-            document: SyncDocumentDescriptor::account_v1(descriptor.body),
+            document: SyncDocumentDescriptor::account(descriptor.body),
             manifest_id,
             device_id: DeviceId::from_bytes([3; 32]),
             device_generation: 4,
@@ -709,13 +707,13 @@ mod tests {
         let mut second = first.clone();
         second.device_id = DeviceId::from_bytes([13; 32]);
         second.device_generation = 1;
-        second.signing_public_key = Ed25519PublicKeyV1::from_bytes([14; 32]);
-        second.encryption_public_key = X25519PublicKeyV1::from_bytes([15; 32]);
+        second.signing_public_key = Ed25519PublicKey::from_bytes([14; 32]);
+        second.encryption_public_key = X25519PublicKey::from_bytes([15; 32]);
         second.transport_binding.unsigned.device_id = second.device_id;
         second.transport_binding.unsigned.device_generation = second.device_generation;
         second.transport_binding.unsigned.iroh_endpoint_id = IrohEndpointId::from_bytes([16; 32]);
         current_manifest.id_body.active_devices =
-            ActiveDevicesV1::new(vec![first.clone(), second.clone()]).unwrap();
+            ActiveDevices::new(vec![first.clone(), second.clone()]).unwrap();
         current_manifest.manifest_id = derive_manifest_id(&current_manifest.id_body).unwrap();
         let mut selected = CurrentTransportBindings::from([
             (

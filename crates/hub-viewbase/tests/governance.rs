@@ -1,9 +1,9 @@
 use hub_core::{
     bounded::BoundedString,
-    governance::{GovernanceRefsV1, RootGovernanceEnvelopeV1},
+    governance::{GovernanceRefs, RootGovernanceEnvelope},
     ids::{AccountId, DeviceId, GovernanceOpId, IrohEndpointId, MailboxInboxId, OperationId},
-    manifest::{DirectAddressesV1, RelayUrlsV1, TransportBindingUnsignedV1},
-    wire::{Ed25519SignatureV1, SparseMerkleRootV1, WireVersion},
+    manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
+    wire::{Ed25519Signature, SparseMerkleRoot, WireVersion},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
 #[path = "../src/error.rs"]
@@ -24,7 +24,7 @@ const MNEMONIC: &str =
 fn code_three_revoke_preserves_lane_map_commitment() {
     let fixture = Fixture::new();
     let authorize = fixture.authorize(&fixture.device_a, fixture.mailbox, refs([]), 0, 10);
-    let root = SparseMerkleRootV1::from_bytes([77; 32]);
+    let root = SparseMerkleRoot::from_bytes([77; 32]);
     let revoke = fixture.revoke_with_lanes(
         fixture.device_a.device_id(),
         1,
@@ -363,7 +363,7 @@ fn conflict_requires_causally_complete_revoke_or_later_generation() {
     let resolving = fixture.revoke(
         target.device_id(),
         1,
-        GovernanceRefsV1::new(parents).unwrap(),
+        GovernanceRefs::new(parents).unwrap(),
         1,
     );
     let resolved =
@@ -389,7 +389,7 @@ fn semantic_conflict_permutations_converge() {
     let resolving = fixture.revoke(
         target.device_id(),
         1,
-        GovernanceRefsV1::new(parents).unwrap(),
+        GovernanceRefs::new(parents).unwrap(),
         1,
     );
     let operations = [stable, first, second, resolving];
@@ -605,7 +605,7 @@ fn preemptive_revoke_is_noop_when_authorization_descends_from_it() {
     let authorize = fixture.authorize(
         &target,
         fixture.mailbox,
-        GovernanceRefsV1::new(parents).unwrap(),
+        GovernanceRefs::new(parents).unwrap(),
         1,
         11,
     );
@@ -708,20 +708,20 @@ impl Fixture {
         &self,
         device: &DeviceKeyBundle,
         mailbox: MailboxInboxId,
-        parents: GovernanceRefsV1,
+        parents: GovernanceRefs,
         height: u64,
         endpoint_byte: u8,
-    ) -> RootGovernanceEnvelopeV1 {
+    ) -> RootGovernanceEnvelope {
         let direct_addresses = if endpoint_byte.is_multiple_of(2) {
-            DirectAddressesV1::new(Vec::new()).unwrap()
+            DirectAddresses::new(Vec::new()).unwrap()
         } else {
-            DirectAddressesV1::new(vec![
+            DirectAddresses::new(vec![
                 BoundedString::new(format!("127.0.0.1:{}", 4000 + endpoint_byte as u16)).unwrap(),
             ])
             .unwrap()
         };
         let binding = device
-            .sign_transport_binding(TransportBindingUnsignedV1 {
+            .sign_transport_binding(TransportBindingUnsigned {
                 version: WireVersion::new(),
                 account_id: self.account(),
                 device_id: device.device_id(),
@@ -729,7 +729,7 @@ impl Fixture {
                 iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint_byte; 32]),
                 addressing_generation: u32::from(endpoint_byte) + 1,
                 direct_addresses,
-                relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
             })
             .unwrap();
         self.root
@@ -741,9 +741,9 @@ impl Fixture {
         &self,
         device_id: DeviceId,
         generation: u32,
-        parents: GovernanceRefsV1,
+        parents: GovernanceRefs,
         height: u64,
-    ) -> RootGovernanceEnvelopeV1 {
+    ) -> RootGovernanceEnvelope {
         self.revoke_at(device_id, generation, 0, None, parents, height)
     }
 
@@ -753,9 +753,9 @@ impl Fixture {
         generation: u32,
         frozen_seq: u64,
         frozen_head: Option<OperationId>,
-        parents: GovernanceRefsV1,
+        parents: GovernanceRefs,
         height: u64,
-    ) -> RootGovernanceEnvelopeV1 {
+    ) -> RootGovernanceEnvelope {
         self.root
             .revoke_device(
                 device_id,
@@ -775,10 +775,10 @@ impl Fixture {
         generation: u32,
         frozen_seq: u64,
         frozen_head: Option<OperationId>,
-        lane_map_root: SparseMerkleRootV1,
-        parents: GovernanceRefsV1,
+        lane_map_root: SparseMerkleRoot,
+        parents: GovernanceRefs,
         height: u64,
-    ) -> RootGovernanceEnvelopeV1 {
+    ) -> RootGovernanceEnvelope {
         self.root
             .revoke_device_with_lanes(
                 device_id,
@@ -835,18 +835,18 @@ fn device_with_material(
     .unwrap()
 }
 
-fn refs<const N: usize>(ids: [GovernanceOpId; N]) -> GovernanceRefsV1 {
-    GovernanceRefsV1::new(ids.into()).unwrap()
+fn refs<const N: usize>(ids: [GovernanceOpId; N]) -> GovernanceRefs {
+    GovernanceRefs::new(ids.into()).unwrap()
 }
 
-fn id(operation: &RootGovernanceEnvelopeV1) -> GovernanceOpId {
+fn id(operation: &RootGovernanceEnvelope) -> GovernanceOpId {
     operation.unsigned.governance_op_id
 }
 
-fn tamper(signature: Ed25519SignatureV1) -> Ed25519SignatureV1 {
+fn tamper(signature: Ed25519Signature) -> Ed25519Signature {
     let mut bytes = signature.into_bytes();
     bytes[0] ^= 1;
-    Ed25519SignatureV1::from_bytes(bytes)
+    Ed25519Signature::from_bytes(bytes)
 }
 
 fn permutations3() -> [[usize; 3]; 6] {

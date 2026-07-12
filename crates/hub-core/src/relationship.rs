@@ -14,30 +14,22 @@ use crate::{
         RELATIONSHIP_CAUSAL_PARENTS, RELATIONSHIP_EVENT_BODY_BYTES, RELATIONSHIP_LANE_EVENTS,
         RELATIONSHIP_LANE_PROOF_BYTES, SIGNED_RELATIONSHIP_EVENT_BYTES,
     },
-    wire::{Ed25519SignatureV1, RelationshipEventKindV1, WireVersion},
+    wire::{Ed25519Signature, RelationshipEventKind, WireVersion},
 };
 
-pub type RelationshipCausalParentsV1 = BoundedVec<RelationshipEventId, RELATIONSHIP_CAUSAL_PARENTS>;
-pub type RelationshipEventBodyV1 = BoundedBytes<RELATIONSHIP_EVENT_BODY_BYTES>;
-pub type RelationshipLaneEventsV1 = BoundedVec<SignedRelationshipEventV1, RELATIONSHIP_LANE_EVENTS>;
+pub type RelationshipCausalParents = BoundedVec<RelationshipEventId, RELATIONSHIP_CAUSAL_PARENTS>;
+pub type RelationshipEventBody = BoundedBytes<RELATIONSHIP_EVENT_BODY_BYTES>;
+pub type RelationshipLaneEvents = BoundedVec<SignedRelationshipEvent, RELATIONSHIP_LANE_EVENTS>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RelationshipContactRequestedV1 {
+pub struct RelationshipContactRequested {
     pub version: WireVersion,
     pub request_id: FriendRequestId,
     pub peer_account: AccountId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RelationshipContactAcceptedV1 {
-    pub version: WireVersion,
-    pub request_id: FriendRequestId,
-    pub peer_account: AccountId,
-    pub requested_event_id: RelationshipEventId,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RelationshipRequestWithdrawnV1 {
+pub struct RelationshipContactAccepted {
     pub version: WireVersion,
     pub request_id: FriendRequestId,
     pub peer_account: AccountId,
@@ -45,7 +37,15 @@ pub struct RelationshipRequestWithdrawnV1 {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RelationshipContactRemovedV1 {
+pub struct RelationshipRequestWithdrawn {
+    pub version: WireVersion,
+    pub request_id: FriendRequestId,
+    pub peer_account: AccountId,
+    pub requested_event_id: RelationshipEventId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelationshipContactRemoved {
     pub version: WireVersion,
     pub request_id: FriendRequestId,
     pub peer_account: AccountId,
@@ -53,7 +53,7 @@ pub struct RelationshipContactRemovedV1 {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RelationshipEventIdBodyV1 {
+pub struct RelationshipEventIdBody {
     pub version: WireVersion,
     pub account_id: AccountId,
     pub peer_account: AccountId,
@@ -62,34 +62,34 @@ pub struct RelationshipEventIdBodyV1 {
     pub author_manifest_id: ManifestId,
     pub lane_seq: u16,
     pub previous_event_id: Option<RelationshipEventId>,
-    pub causal_parents: RelationshipCausalParentsV1,
+    pub causal_parents: RelationshipCausalParents,
     pub created_at_ms: u64,
-    pub event_kind: RelationshipEventKindV1,
-    pub event_body: RelationshipEventBodyV1,
+    pub event_kind: RelationshipEventKind,
+    pub event_body: RelationshipEventBody,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RelationshipEventUnsignedV1 {
+pub struct RelationshipEventUnsigned {
     pub version: WireVersion,
     pub event_id: RelationshipEventId,
-    pub id_body: RelationshipEventIdBodyV1,
+    pub id_body: RelationshipEventIdBody,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SignedRelationshipEventV1 {
+pub struct SignedRelationshipEvent {
     pub version: WireVersion,
-    pub unsigned: RelationshipEventUnsignedV1,
-    pub device_signature: Ed25519SignatureV1,
+    pub unsigned: RelationshipEventUnsigned,
+    pub device_signature: Ed25519Signature,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RelationshipLaneProofV1 {
+pub struct RelationshipLaneProof {
     pub version: WireVersion,
     pub target_event_id: RelationshipEventId,
-    pub events: RelationshipLaneEventsV1,
+    pub events: RelationshipLaneEvents,
 }
 
-impl RelationshipEventIdBodyV1 {
+impl RelationshipEventIdBody {
     pub fn validate_shape(&self) -> Result<(), RelationshipShapeError> {
         if self.account_id == self.peer_account {
             return Err(RelationshipShapeError::OwnerEqualsPeer);
@@ -111,19 +111,19 @@ impl RelationshipEventIdBodyV1 {
     }
 
     fn validate_selected_body(&self) -> Result<(), RelationshipShapeError> {
-        if self.event_kind == RelationshipEventKindV1::CONTACT_REQUESTED {
-            let body = decode_selected::<RelationshipContactRequestedV1>(&self.event_body)?;
+        if self.event_kind == RelationshipEventKind::CONTACT_REQUESTED {
+            let body = decode_selected::<RelationshipContactRequested>(&self.event_body)?;
             self.validate_nested_peer(body.peer_account)
-        } else if self.event_kind == RelationshipEventKindV1::CONTACT_ACCEPTED {
-            let body = decode_selected::<RelationshipContactAcceptedV1>(&self.event_body)?;
+        } else if self.event_kind == RelationshipEventKind::CONTACT_ACCEPTED {
+            let body = decode_selected::<RelationshipContactAccepted>(&self.event_body)?;
             self.validate_nested_peer(body.peer_account)?;
             self.validate_parent_reference(body.requested_event_id)
-        } else if self.event_kind == RelationshipEventKindV1::REQUEST_WITHDRAWN {
-            let body = decode_selected::<RelationshipRequestWithdrawnV1>(&self.event_body)?;
+        } else if self.event_kind == RelationshipEventKind::REQUEST_WITHDRAWN {
+            let body = decode_selected::<RelationshipRequestWithdrawn>(&self.event_body)?;
             self.validate_nested_peer(body.peer_account)?;
             self.validate_parent_reference(body.requested_event_id)
         } else {
-            let body = decode_selected::<RelationshipContactRemovedV1>(&self.event_body)?;
+            let body = decode_selected::<RelationshipContactRemoved>(&self.event_body)?;
             self.validate_nested_peer(body.peer_account)?;
             self.validate_parent_reference(body.accepted_event_id)
         }
@@ -152,7 +152,7 @@ impl RelationshipEventIdBodyV1 {
     }
 }
 
-impl RelationshipEventUnsignedV1 {
+impl RelationshipEventUnsigned {
     pub fn validate_integrity(&self) -> Result<(), RelationshipShapeError> {
         self.id_body.validate_shape()?;
         let derived = derive_relationship_event_id(&self.id_body)
@@ -164,7 +164,7 @@ impl RelationshipEventUnsignedV1 {
     }
 }
 
-impl SignedRelationshipEventV1 {
+impl SignedRelationshipEvent {
     /// Validates canonical ids and event shape, but not signature authority.
     ///
     /// Callers must verify the signature and manifest/governance authorization
@@ -174,7 +174,7 @@ impl SignedRelationshipEventV1 {
     }
 }
 
-impl RelationshipLaneProofV1 {
+impl RelationshipLaneProof {
     /// Validates canonical carrier shape and predecessor completeness only.
     ///
     /// Forks remain in this evidence carrier by design. Signature verification,
@@ -223,7 +223,7 @@ impl RelationshipLaneProofV1 {
 }
 
 pub fn derive_relationship_event_id(
-    body: &RelationshipEventIdBodyV1,
+    body: &RelationshipEventIdBody,
 ) -> Result<RelationshipEventId, CanonicalWireError> {
     let canonical = encode_canonical_body(body)?;
     Ok(RelationshipEventId::from_bytes(blake3::derive_key(
@@ -233,7 +233,7 @@ pub fn derive_relationship_event_id(
 }
 
 fn decode_selected<T: CanonicalBody>(
-    bytes: &RelationshipEventBodyV1,
+    bytes: &RelationshipEventBody,
 ) -> Result<T, RelationshipShapeError> {
     decode_canonical_body(bytes.as_slice()).map_err(|_| RelationshipShapeError::InvalidEventBody)
 }
@@ -242,11 +242,11 @@ fn is_strictly_sorted<T: Ord>(values: &[T]) -> bool {
     values.windows(2).all(|pair| pair[0] < pair[1])
 }
 
-fn event_sort_key(event: &SignedRelationshipEventV1) -> (u16, RelationshipEventId) {
+fn event_sort_key(event: &SignedRelationshipEvent) -> (u16, RelationshipEventId) {
     (event.unsigned.id_body.lane_seq, event.unsigned.event_id)
 }
 
-fn lane_selector(event: &SignedRelationshipEventV1) -> (AccountId, DeviceId, u32, AccountId) {
+fn lane_selector(event: &SignedRelationshipEvent) -> (AccountId, DeviceId, u32, AccountId) {
     let body = &event.unsigned.id_body;
     (
         body.account_id,
@@ -319,46 +319,46 @@ macro_rules! canonical_body {
 }
 
 canonical_body!(
-    RelationshipContactRequestedV1,
+    RelationshipContactRequested,
     "relationship-contact-requested-v1",
     RELATIONSHIP_EVENT_BODY_BYTES
 );
 canonical_body!(
-    RelationshipContactAcceptedV1,
+    RelationshipContactAccepted,
     "relationship-contact-accepted-v1",
     RELATIONSHIP_EVENT_BODY_BYTES
 );
 canonical_body!(
-    RelationshipRequestWithdrawnV1,
+    RelationshipRequestWithdrawn,
     "relationship-request-withdrawn-v1",
     RELATIONSHIP_EVENT_BODY_BYTES
 );
 canonical_body!(
-    RelationshipContactRemovedV1,
+    RelationshipContactRemoved,
     "relationship-contact-removed-v1",
     RELATIONSHIP_EVENT_BODY_BYTES
 );
 canonical_body!(
-    RelationshipEventIdBodyV1,
+    RelationshipEventIdBody,
     "relationship-event-id-body-v1",
     SIGNED_RELATIONSHIP_EVENT_BYTES,
-    RelationshipEventIdBodyV1::validate_shape
+    RelationshipEventIdBody::validate_shape
 );
 canonical_body!(
-    RelationshipEventUnsignedV1,
+    RelationshipEventUnsigned,
     "relationship-event-unsigned-v1",
     SIGNED_RELATIONSHIP_EVENT_BYTES,
-    RelationshipEventUnsignedV1::validate_integrity
+    RelationshipEventUnsigned::validate_integrity
 );
 canonical_body!(
-    SignedRelationshipEventV1,
+    SignedRelationshipEvent,
     "signed-relationship-event-v1",
     SIGNED_RELATIONSHIP_EVENT_BYTES,
-    SignedRelationshipEventV1::validate_integrity
+    SignedRelationshipEvent::validate_integrity
 );
 canonical_body!(
-    RelationshipLaneProofV1,
+    RelationshipLaneProof,
     "relationship-lane-proof-v1",
     RELATIONSHIP_LANE_PROOF_BYTES,
-    RelationshipLaneProofV1::validate_shape
+    RelationshipLaneProof::validate_shape
 );

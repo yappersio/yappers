@@ -1,9 +1,9 @@
 use hub_core::{
-    governance::GovernanceRefsV1,
-    governance::{DocumentIdBodyV1, ScopeIdBodyV1, derive_scope_id},
+    governance::GovernanceRefs,
+    governance::{DocumentIdBody, ScopeIdBody, derive_scope_id},
     ids::{AccountId, DeviceId, GovernanceOpId, IrohEndpointId, MailboxInboxId},
-    manifest::{DirectAddressesV1, RelayUrlsV1, TransportBindingUnsignedV1},
-    wire::{DocumentKindV1, WireVersion},
+    manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
+    wire::{DocumentKind, WireVersion},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
 use hub_store::{
@@ -43,15 +43,15 @@ fn authorized_document(
     let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(90)).unwrap();
     let endpoint = IrohEndpointId::from_bytes([91; 32]);
     let binding = device
-        .sign_transport_binding(TransportBindingUnsignedV1 {
+        .sign_transport_binding(TransportBindingUnsigned {
             version: WireVersion::new(),
             account_id,
             device_id: device.device_id(),
             device_generation: device.generation(),
             iroh_endpoint_id: endpoint,
             addressing_generation: 1,
-            direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
         })
         .unwrap();
     let authorize = root
@@ -59,7 +59,7 @@ fn authorized_document(
             &device,
             binding,
             MailboxInboxId::from_bytes([92; 32]),
-            GovernanceRefsV1::new(Vec::new()).unwrap(),
+            GovernanceRefs::new(Vec::new()).unwrap(),
             0,
         )
         .unwrap();
@@ -74,10 +74,10 @@ fn authorized_document(
         .unwrap();
     let descriptor = DocumentDescriptor::new(
         account_id,
-        DocumentIdBodyV1 {
+        DocumentIdBody {
             version: WireVersion::new(),
-            scope_id: derive_scope_id(&ScopeIdBodyV1::account(account_id)).unwrap(),
-            document_kind: DocumentKindV1::NOTE,
+            scope_id: derive_scope_id(&ScopeIdBody::account(account_id)).unwrap(),
+            document_kind: DocumentKind::NOTE,
             partition: 1,
             generation: 1,
         },
@@ -111,10 +111,10 @@ fn descriptor(account: u8) -> DocumentDescriptor {
     let account_id = AccountId::from_bytes([account; 32]);
     DocumentDescriptor::new(
         account_id,
-        DocumentIdBodyV1 {
+        DocumentIdBody {
             version: WireVersion::new(),
-            scope_id: derive_scope_id(&ScopeIdBodyV1::account(account_id)).unwrap(),
-            document_kind: DocumentKindV1::NOTE,
+            scope_id: derive_scope_id(&ScopeIdBody::account(account_id)).unwrap(),
+            document_kind: DocumentKind::NOTE,
             partition: 1,
             generation: 1,
         },

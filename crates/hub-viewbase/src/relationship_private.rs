@@ -7,7 +7,7 @@ use hub_core::{
         ContactBlocked, ContactUnblocked, PrivateRelationshipPolicyPayload,
         RelationshipLaneOverflowed, RelationshipSelectorOverflowed, RequestExpired, RequestIgnored,
     },
-    wire::{DeviceOperationKindV1, PrivateRelationshipPolicyCode},
+    wire::{DeviceOperationKind, PrivateRelationshipPolicyCode},
 };
 
 use crate::{
@@ -513,10 +513,10 @@ fn insert_candidate(
 
 fn decode_candidate(
     local_account: AccountId,
-    operation: &hub_core::governance::SignedOpV1,
+    operation: &hub_core::governance::SignedOp,
 ) -> Option<Result<Candidate, PrivateRelationshipPolicyRejectionReason>> {
     let id_body = &operation.unsigned.id_body;
-    if id_body.carrier_kind != DeviceOperationKindV1::DOMAIN_OPERATION {
+    if id_body.carrier_kind != DeviceOperationKind::DOMAIN_OPERATION {
         return None;
     }
     if id_body.schema_version != 1 || id_body.account_id != local_account {

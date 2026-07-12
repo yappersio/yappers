@@ -11,7 +11,7 @@ use hub_core::{
         ACCOUNT_PEER_GOVERNANCE_FRONTIERS_, RELATIONSHIP_CONTACT_VIEWS,
         TRUSTED_RELATIONSHIP_LANE_HEADS,
     },
-    view::{ContactView, TrustedRelationshipLaneHeadV1},
+    view::{ContactView, TrustedRelationshipLaneHead},
     wire::WireVersion,
 };
 
@@ -60,7 +60,7 @@ impl ValidatedAccountViewCheckpoint {
 pub struct AccountRelationshipView {
     local_account: AccountId,
     peer_account: AccountId,
-    relationship_heads: Vec<TrustedRelationshipLaneHeadV1>,
+    relationship_heads: Vec<TrustedRelationshipLaneHead>,
     contact: Option<ContactView>,
 }
 
@@ -228,9 +228,9 @@ pub enum AccountViewBuildError {
 #[cfg(test)]
 mod tests {
     use hub_core::{
-        governance::GovernanceRefsV1,
+        governance::GovernanceRefs,
         ids::{AccountId, MailboxInboxId},
-        manifest::{ActiveDevicesV1, DeviceManifestV1, ManifestIdBodyV1, derive_manifest_id},
+        manifest::{ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id},
         wire::WireVersion,
     };
 
@@ -243,15 +243,15 @@ mod tests {
     #[test]
     fn empty_relationship_aggregate_preserves_trusted_base_fields() {
         let account_id = AccountId::from_bytes([1; 32]);
-        let manifest_body = ManifestIdBodyV1 {
+        let manifest_body = ManifestIdBody {
             version: WireVersion::new(),
             account_id,
             generation: 1,
-            governance_heads: GovernanceRefsV1::new(Vec::new()).unwrap(),
-            active_devices: ActiveDevicesV1::new(Vec::new()).unwrap(),
+            governance_heads: GovernanceRefs::new(Vec::new()).unwrap(),
+            active_devices: ActiveDevices::new(Vec::new()).unwrap(),
             mailbox_inbox_id: MailboxInboxId::from_bytes([2; 32]),
         };
-        let manifest = DeviceManifestV1 {
+        let manifest = DeviceManifest {
             version: WireVersion::new(),
             manifest_id: derive_manifest_id(&manifest_body).unwrap(),
             id_body: manifest_body,

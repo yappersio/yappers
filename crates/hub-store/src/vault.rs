@@ -6,8 +6,8 @@ use std::{
 
 use hub_core::ids::AccountId;
 use hub_crypto::{
-    DeviceVaultSession, EntropySource, RootVaultSession, UnlockThrottleV1, VaultError,
-    VaultPassword, VaultProtectorKindV1, VaultRecordKindV1, VaultRecordV1,
+    DeviceVaultSession, EntropySource, RootVaultSession, UnlockThrottle, VaultError, VaultPassword,
+    VaultProtectorKind, VaultRecord, VaultRecordKind,
 };
 
 use crate::{Store, StoreError, StoreResult};
@@ -23,12 +23,12 @@ const MAX_BUNDLE_BYTES: usize = HEADER_BYTES + MAX_VAULT_RECORD_BYTES + MAX_THRO
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VaultKey {
     pub account_id: AccountId,
-    pub kind: VaultRecordKindV1,
+    pub kind: VaultRecordKind,
 }
 
 impl VaultKey {
     #[must_use]
-    pub const fn new(account_id: AccountId, kind: VaultRecordKindV1) -> Self {
+    pub const fn new(account_id: AccountId, kind: VaultRecordKind) -> Self {
         Self { account_id, kind }
     }
 }
@@ -36,8 +36,8 @@ impl VaultKey {
 #[derive(Clone, Debug)]
 pub struct VaultSnapshot {
     revision: u64,
-    record: VaultRecordV1,
-    throttle: UnlockThrottleV1,
+    record: VaultRecord,
+    throttle: UnlockThrottle,
 }
 
 impl VaultSnapshot {
@@ -52,17 +52,17 @@ impl VaultSnapshot {
     }
 
     #[must_use]
-    pub fn kind(&self) -> VaultRecordKindV1 {
+    pub fn kind(&self) -> VaultRecordKind {
         self.record.kind()
     }
 
     #[must_use]
-    pub fn protector_kind(&self) -> VaultProtectorKindV1 {
+    pub fn protector_kind(&self) -> VaultProtectorKind {
         self.record.protector_kind()
     }
 
     #[must_use]
-    pub const fn throttle(&self) -> UnlockThrottleV1 {
+    pub const fn throttle(&self) -> UnlockThrottle {
         self.throttle
     }
 }
@@ -86,8 +86,8 @@ impl<'store> VaultRepository<'store> {
 
     pub fn create(
         &self,
-        record: &VaultRecordV1,
-        throttle: UnlockThrottleV1,
+        record: &VaultRecord,
+        throttle: UnlockThrottle,
     ) -> StoreResult<VaultSnapshot> {
         let key = VaultKey::new(record.account_id(), record.kind());
         let _guard = self
@@ -216,8 +216,8 @@ impl<'store> VaultRepository<'store> {
 
     fn path(&self, key: VaultKey) -> PathBuf {
         let kind = match key.kind {
-            VaultRecordKindV1::Root => "root",
-            VaultRecordKindV1::Device => "device",
+            VaultRecordKind::Root => "root",
+            VaultRecordKind::Device => "device",
         };
         self.store.data_dir().join(VAULT_DIR).join(format!(
             "{}.{}.vault",
@@ -231,7 +231,7 @@ fn persist_throttle_transition(
     path: &Path,
     key: VaultKey,
     current: &VaultSnapshot,
-    throttle: UnlockThrottleV1,
+    throttle: UnlockThrottle,
 ) -> StoreResult<()> {
     persist_transition(path, key, current, &current.record, throttle)
 }
@@ -240,8 +240,8 @@ fn persist_transition(
     path: &Path,
     key: VaultKey,
     current: &VaultSnapshot,
-    record: &VaultRecordV1,
-    throttle: UnlockThrottleV1,
+    record: &VaultRecord,
+    throttle: UnlockThrottle,
 ) -> StoreResult<()> {
     let current_record = current.record.encode().map_err(StoreError::VaultCodec)?;
     let record_changed = record.encode().map_err(StoreError::VaultCodec)? != current_record;
@@ -273,7 +273,7 @@ fn persist_transition(
     persist_bundle(path, &encode_bundle(key, &next)?)
 }
 
-fn validate_identity(key: VaultKey, record: &VaultRecordV1) -> StoreResult<()> {
+fn validate_identity(key: VaultKey, record: &VaultRecord) -> StoreResult<()> {
     if record.account_id() != key.account_id || record.kind() != key.kind {
         return Err(StoreError::VaultIdentityMismatch);
     }
@@ -365,11 +365,11 @@ fn decode_bundle(key: VaultKey, encoded: &[u8]) -> StoreResult<VaultSnapshot> {
             reason: "vault bundle length mismatch",
         });
     }
-    let record = VaultRecordV1::decode(&encoded[HEADER_BYTES..record_end])
-        .map_err(StoreError::VaultCodec)?;
+    let record =
+        VaultRecord::decode(&encoded[HEADER_BYTES..record_end]).map_err(StoreError::VaultCodec)?;
     validate_identity(key, &record)?;
     let throttle =
-        UnlockThrottleV1::decode(&encoded[record_end..]).map_err(StoreError::VaultCodec)?;
+        UnlockThrottle::decode(&encoded[record_end..]).map_err(StoreError::VaultCodec)?;
     Ok(VaultSnapshot {
         revision,
         record,
@@ -498,21 +498,21 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let mnemonic = AccountMnemonic::import(PHRASE).expect("mnemonic");
         let password = VaultPassword::new("fault password");
-        let old = VaultRecordV1::seal_root_password(&mnemonic, &password, &mut OsEntropy)
+        let old = VaultRecord::seal_root_password(&mnemonic, &password, &mut OsEntropy)
             .expect("old record");
-        let new = VaultRecordV1::seal_root_password(&mnemonic, &password, &mut OsEntropy)
+        let new = VaultRecord::seal_root_password(&mnemonic, &password, &mut OsEntropy)
             .expect("new record");
         let key = VaultKey::new(old.account_id(), old.kind());
         let store = Store::open(Some(temp.path())).expect("store");
         let current = store
             .vault()
-            .create(&old, UnlockThrottleV1::default())
+            .create(&old, UnlockThrottle::default())
             .expect("create");
         let path = store.vault().path(key);
         let replacement = VaultSnapshot {
             revision: 2,
             record: new.clone(),
-            throttle: UnlockThrottleV1::default(),
+            throttle: UnlockThrottle::default(),
         };
         let encoded = encode_bundle(key, &replacement).expect("encode replacement");
 

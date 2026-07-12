@@ -3,16 +3,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use hub_core::{
     codec::decode_canonical_body,
     governance::{
-        DeviceAuthorizedPayloadV1, DeviceRevokedPayloadV1, DeviceRevokedWithLanesPayloadV1,
-        RootGovernanceEnvelopeV1,
+        DeviceAuthorizedPayload, DeviceRevokedPayload, DeviceRevokedWithLanesPayload,
+        RootGovernanceEnvelope,
     },
     ids::{AccountId, DeviceId, GovernanceOpId, MailboxInboxId, OperationId},
     limits::{ACTIVE_DEVICES, GOVERNANCE_HEADS_PARENTS},
     manifest::{
-        ActiveDeviceEntryV1, ActiveDevicesV1, DeviceManifestV1, ManifestIdBodyV1,
-        derive_manifest_id,
+        ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
     },
-    wire::{GovernanceActionKindV1, SparseMerkleRootV1, WireVersion},
+    wire::{GovernanceActionKind, SparseMerkleRoot, WireVersion},
 };
 use hub_crypto::verify_governance_operation_crypto;
 
@@ -59,7 +58,7 @@ pub struct FreezeConstraint {
     pub governance_op_id: GovernanceOpId,
     pub frozen_seq: u64,
     pub frozen_head: Option<OperationId>,
-    pub lane_map_root: Option<SparseMerkleRootV1>,
+    pub lane_map_root: Option<SparseMerkleRoot>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,7 +66,7 @@ pub struct DeviceGenerationState {
     pub device_generation: u32,
     pub authorization_ids: Vec<GovernanceOpId>,
     pub selected_authorization_id: Option<GovernanceOpId>,
-    pub authorization: Option<DeviceAuthorizedPayloadV1>,
+    pub authorization: Option<DeviceAuthorizedPayload>,
     pub conflicting_authorizations: bool,
     pub conflict_resolved: bool,
     pub freezes: Vec<FreezeConstraint>,
@@ -89,7 +88,7 @@ pub struct GovernanceReduction {
     pub governance_heads: Vec<GovernanceOpId>,
     pub mailbox_inbox_id: Option<MailboxInboxId>,
     pub devices: Vec<DeviceGovernanceState>,
-    pub manifest: Result<DeviceManifestV1, ManifestError>,
+    pub manifest: Result<DeviceManifest, ManifestError>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,7 +100,7 @@ pub struct CompleteGovernance {
 /// Store mutations must still compare its heads to the current durable frontier.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GovernanceAuthoritySnapshot {
-    manifest: DeviceManifestV1,
+    manifest: DeviceManifest,
 }
 
 impl CompleteGovernance {
@@ -117,7 +116,7 @@ impl CompleteGovernance {
     }
 
     #[cfg(test)]
-    pub(crate) fn from_test_manifest(account_id: AccountId, manifest: DeviceManifestV1) -> Self {
+    pub(crate) fn from_test_manifest(account_id: AccountId, manifest: DeviceManifest) -> Self {
         Self {
             reduction: GovernanceReduction {
                 account_id,
@@ -135,7 +134,7 @@ impl CompleteGovernance {
 
 impl GovernanceAuthoritySnapshot {
     #[must_use]
-    pub fn manifest(&self) -> &DeviceManifestV1 {
+    pub fn manifest(&self) -> &DeviceManifest {
         &self.manifest
     }
 
@@ -160,14 +159,14 @@ pub enum CompleteGovernanceError {
 
 #[derive(Clone)]
 enum Action {
-    Authorize(Box<DeviceAuthorizedPayloadV1>),
-    Revoke(DeviceRevokedPayloadV1),
-    RevokeWithLanes(DeviceRevokedWithLanesPayloadV1),
+    Authorize(Box<DeviceAuthorizedPayload>),
+    Revoke(DeviceRevokedPayload),
+    RevokeWithLanes(DeviceRevokedWithLanesPayload),
 }
 
 #[derive(Clone)]
 struct Node {
-    envelope: RootGovernanceEnvelopeV1,
+    envelope: RootGovernanceEnvelope,
     action: Action,
 }
 
@@ -176,7 +175,7 @@ struct Revocation {
     governance_op_id: GovernanceOpId,
     frozen_seq: u64,
     frozen_head: Option<OperationId>,
-    lane_map_root: Option<SparseMerkleRootV1>,
+    lane_map_root: Option<SparseMerkleRoot>,
 }
 
 #[derive(Clone)]
@@ -188,14 +187,14 @@ enum DagStatus {
 
 pub fn reduce_governance(
     account_id: AccountId,
-    operations: &[RootGovernanceEnvelopeV1],
+    operations: &[RootGovernanceEnvelope],
 ) -> Result<GovernanceReduction, GovernanceReduceError> {
     reduce_governance_with_limits(account_id, operations, GovernanceLimits::PRODUCTION)
 }
 
 pub(crate) fn reduce_governance_with_limits(
     account_id: AccountId,
-    operations: &[RootGovernanceEnvelopeV1],
+    operations: &[RootGovernanceEnvelope],
     limits: GovernanceLimits,
 ) -> Result<GovernanceReduction, GovernanceReduceError> {
     enforce_governance_operation_limit(operations.len(), limits.max_operations)?;
@@ -278,7 +277,7 @@ fn consume_ancestry_step(
 
 pub fn validate_complete_governance(
     account_id: AccountId,
-    operations: &[RootGovernanceEnvelopeV1],
+    operations: &[RootGovernanceEnvelope],
 ) -> Result<CompleteGovernance, CompleteGovernanceError> {
     let reduction = reduce_governance(account_id, operations)?;
     if !reduction.buffered.is_empty() {
@@ -289,12 +288,12 @@ pub fn validate_complete_governance(
 
 fn validate_and_dedupe(
     account_id: AccountId,
-    operations: &[RootGovernanceEnvelopeV1],
+    operations: &[RootGovernanceEnvelope],
 ) -> (
     BTreeMap<GovernanceOpId, Node>,
     BTreeMap<GovernanceOpId, DagStatus>,
 ) {
-    let mut grouped: BTreeMap<GovernanceOpId, Vec<&RootGovernanceEnvelopeV1>> = BTreeMap::new();
+    let mut grouped: BTreeMap<GovernanceOpId, Vec<&RootGovernanceEnvelope>> = BTreeMap::new();
     for operation in operations {
         grouped
             .entry(operation.unsigned.governance_op_id)
@@ -337,14 +336,14 @@ fn validate_and_dedupe(
     (nodes, statuses)
 }
 
-fn decode_action(operation: &RootGovernanceEnvelopeV1) -> Option<Action> {
+fn decode_action(operation: &RootGovernanceEnvelope) -> Option<Action> {
     let body = &operation.unsigned.id_body;
-    if body.action_kind == GovernanceActionKindV1::AUTHORIZE {
+    if body.action_kind == GovernanceActionKind::AUTHORIZE {
         decode_canonical_body(body.action_payload.as_slice())
             .ok()
             .map(Box::new)
             .map(Action::Authorize)
-    } else if body.action_kind == GovernanceActionKindV1::REVOKE {
+    } else if body.action_kind == GovernanceActionKind::REVOKE {
         decode_canonical_body(body.action_payload.as_slice())
             .ok()
             .map(Action::Revoke)
@@ -508,7 +507,7 @@ fn reduce_devices(
     let mut reachability = Reachability::new(nodes, &accepted, max_ancestry_steps);
     let mut authorizations: BTreeMap<
         (DeviceId, u32),
-        Vec<(GovernanceOpId, DeviceAuthorizedPayloadV1)>,
+        Vec<(GovernanceOpId, DeviceAuthorizedPayload)>,
     > = BTreeMap::new();
     let mut revocations: BTreeMap<(DeviceId, u32), Vec<Revocation>> = BTreeMap::new();
     for id in accepted_ids {
@@ -653,9 +652,9 @@ fn reduce_devices(
 }
 
 fn generation_roots(
-    candidates: &[(GovernanceOpId, DeviceAuthorizedPayloadV1)],
+    candidates: &[(GovernanceOpId, DeviceAuthorizedPayload)],
     reachability: &mut Reachability<'_>,
-) -> Result<Vec<(GovernanceOpId, DeviceAuthorizedPayloadV1)>, GovernanceReduceError> {
+) -> Result<Vec<(GovernanceOpId, DeviceAuthorizedPayload)>, GovernanceReduceError> {
     let candidate_ids: BTreeSet<_> = candidates.iter().map(|(id, _)| *id).collect();
     let mut roots = Vec::new();
     for candidate in candidates {
@@ -756,7 +755,7 @@ fn derive_manifest(
     governance_heads: &[GovernanceOpId],
     mailbox: Option<MailboxInboxId>,
     devices: &[DeviceGovernanceState],
-) -> Result<DeviceManifestV1, ManifestError> {
+) -> Result<DeviceManifest, ManifestError> {
     let mailbox_inbox_id = mailbox.ok_or(ManifestError::MissingMailbox)?;
     if governance_heads.len() > GOVERNANCE_HEADS_PARENTS {
         return Err(ManifestError::TooManyGovernanceHeads {
@@ -781,7 +780,7 @@ fn derive_manifest(
             .authorization
             .as_ref()
             .expect("active generation has authorization");
-        active_devices.push(ActiveDeviceEntryV1 {
+        active_devices.push(ActiveDeviceEntry {
             device_id: device.device_id,
             device_generation: generation_state.device_generation,
             signing_public_key: authorization.signing_public_key,
@@ -814,18 +813,17 @@ fn derive_manifest(
         }
     }
 
-    let id_body = ManifestIdBodyV1 {
+    let id_body = ManifestIdBody {
         version: WireVersion::new(),
         account_id,
         generation,
-        governance_heads: hub_core::governance::GovernanceRefsV1::new(governance_heads.to_vec())
+        governance_heads: hub_core::governance::GovernanceRefs::new(governance_heads.to_vec())
             .map_err(|_| ManifestError::Encoding)?,
-        active_devices: ActiveDevicesV1::new(active_devices)
-            .map_err(|_| ManifestError::Encoding)?,
+        active_devices: ActiveDevices::new(active_devices).map_err(|_| ManifestError::Encoding)?,
         mailbox_inbox_id,
     };
     let manifest_id = derive_manifest_id(&id_body).map_err(|_| ManifestError::Encoding)?;
-    Ok(DeviceManifestV1 {
+    Ok(DeviceManifest {
         version: WireVersion::new(),
         manifest_id,
         id_body,

@@ -1,15 +1,15 @@
 use hub_core::{
     codec::encode_canonical_body,
-    governance::GovernanceRefsV1,
-    hub_card::HubCardUnsignedV1,
+    governance::GovernanceRefs,
+    hub_card::HubCardUnsigned,
     ids::{IrohEndpointId, MailboxInboxId},
     manifest::{
-        ActiveDeviceEntryV1, ActiveDevicesV1, DeviceManifestCheckpointUnsignedV1, DeviceManifestV1,
-        DirectAddressesV1, GovernanceProofOperationsV1, ManifestGovernanceProofV1,
-        ManifestIdBodyV1, ManifestProofBytesV1, RelayUrlsV1, TransportBindingUnsignedV1,
-        TransportBindingV1, derive_manifest_id,
+        ActiveDeviceEntry, ActiveDevices, DeviceManifest, DeviceManifestCheckpointUnsigned,
+        DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestIdBody,
+        ManifestProofBytes, RelayUrls, TransportBinding, TransportBindingUnsigned,
+        derive_manifest_id,
     },
-    wire::{Ed25519SignatureV1, FriendSubmissionSecretV1, WireVersion},
+    wire::{Ed25519Signature, FriendSubmissionSecret, WireVersion},
 };
 use hub_crypto::{
     AccountMnemonic, CryptoError, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey,
@@ -32,7 +32,7 @@ impl EntropySource for PatternEntropy {
 struct Fixture {
     root: RootSigningKey,
     device: DeviceKeyBundle,
-    proof: ManifestGovernanceProofV1,
+    proof: ManifestGovernanceProof,
 }
 
 impl Fixture {
@@ -49,17 +49,17 @@ impl Fixture {
                 &device,
                 binding.clone(),
                 mailbox,
-                GovernanceRefsV1::new(Vec::new()).unwrap(),
+                GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
             .unwrap();
-        let id_body = ManifestIdBodyV1 {
+        let id_body = ManifestIdBody {
             version: WireVersion::new(),
             account_id: root.account_id(),
             generation: 1,
-            governance_heads: GovernanceRefsV1::new(vec![authorize.unsigned.governance_op_id])
+            governance_heads: GovernanceRefs::new(vec![authorize.unsigned.governance_op_id])
                 .unwrap(),
-            active_devices: ActiveDevicesV1::new(vec![ActiveDeviceEntryV1 {
+            active_devices: ActiveDevices::new(vec![ActiveDeviceEntry {
                 device_id: device.device_id(),
                 device_generation: device.generation(),
                 signing_public_key: device.signing_key().public_key(),
@@ -69,13 +69,13 @@ impl Fixture {
             .unwrap(),
             mailbox_inbox_id: mailbox,
         };
-        let manifest = DeviceManifestV1 {
+        let manifest = DeviceManifest {
             version: WireVersion::new(),
             manifest_id: derive_manifest_id(&id_body).unwrap(),
             id_body,
         };
         let checkpoint = root
-            .sign_manifest_checkpoint(DeviceManifestCheckpointUnsignedV1 {
+            .sign_manifest_checkpoint(DeviceManifestCheckpointUnsigned {
                 version: WireVersion::new(),
                 account_id: root.account_id(),
                 manifest_id: manifest.manifest_id,
@@ -83,10 +83,10 @@ impl Fixture {
                 governance_heads: manifest.id_body.governance_heads.clone(),
             })
             .unwrap();
-        let proof = ManifestGovernanceProofV1 {
+        let proof = ManifestGovernanceProof {
             version: WireVersion::new(),
             manifest,
-            governance_operations: GovernanceProofOperationsV1::new(vec![authorize]).unwrap(),
+            governance_operations: GovernanceProofOperations::new(vec![authorize]).unwrap(),
             checkpoint: Some(checkpoint),
         };
         Self {
@@ -96,8 +96,8 @@ impl Fixture {
         }
     }
 
-    fn unsigned(&self, transport_binding: TransportBindingV1) -> HubCardUnsignedV1 {
-        HubCardUnsignedV1 {
+    fn unsigned(&self, transport_binding: TransportBinding) -> HubCardUnsigned {
+        HubCardUnsigned {
             version: WireVersion::new(),
             account_id: self.root.account_id(),
             rotation_epoch: 3,
@@ -108,17 +108,17 @@ impl Fixture {
             manifest_id: self.proof.manifest.manifest_id,
             manifest_generation: self.proof.manifest.id_body.generation,
             inline_manifest_proof: Some(
-                ManifestProofBytesV1::new(encode_canonical_body(&self.proof).unwrap()).unwrap(),
+                ManifestProofBytes::new(encode_canonical_body(&self.proof).unwrap()).unwrap(),
             ),
             mailbox_service_endpoint_id: IrohEndpointId::from_bytes([21; 32]),
-            mailbox_service_direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
-            mailbox_service_relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+            mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+            mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
             mailbox_inbox_id: self.proof.manifest.id_body.mailbox_inbox_id,
-            friend_submission_secret: FriendSubmissionSecretV1::from_bytes([22; 16]),
+            friend_submission_secret: FriendSubmissionSecret::from_bytes([22; 16]),
         }
     }
 
-    fn card(&self) -> hub_core::hub_card::HubCardV1 {
+    fn card(&self) -> hub_core::hub_card::HubCard {
         self.device
             .sign_hub_card(
                 self.unsigned(
@@ -192,9 +192,9 @@ fn hub_card_rejects_tampered_inline_governance_proof() {
     let mut proof = fixture.proof.clone();
     let mut operations = proof.governance_operations.into_inner();
     operations[0].root_signature = tampered(operations[0].root_signature);
-    proof.governance_operations = GovernanceProofOperationsV1::new(operations).unwrap();
+    proof.governance_operations = GovernanceProofOperations::new(operations).unwrap();
     card.unsigned.inline_manifest_proof =
-        Some(ManifestProofBytesV1::new(encode_canonical_body(&proof).unwrap()).unwrap());
+        Some(ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap());
 
     assert_eq!(
         verify_hub_card(&card, &fixture.proof.manifest).unwrap_err(),
@@ -249,23 +249,23 @@ fn binding(
     device: &DeviceKeyBundle,
     endpoint: u8,
     addressing_generation: u32,
-) -> TransportBindingV1 {
+) -> TransportBinding {
     device
-        .sign_transport_binding(TransportBindingUnsignedV1 {
+        .sign_transport_binding(TransportBindingUnsigned {
             version: WireVersion::new(),
             account_id,
             device_id: device.device_id(),
             device_generation: device.generation(),
             iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint; 32]),
             addressing_generation,
-            direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
         })
         .unwrap()
 }
 
-fn tampered(signature: Ed25519SignatureV1) -> Ed25519SignatureV1 {
+fn tampered(signature: Ed25519Signature) -> Ed25519Signature {
     let mut bytes = signature.into_bytes();
     bytes[0] ^= 1;
-    Ed25519SignatureV1::from_bytes(bytes)
+    Ed25519Signature::from_bytes(bytes)
 }

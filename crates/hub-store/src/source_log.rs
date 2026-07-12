@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
-    governance::SignedOpV1,
+    governance::SignedOp,
     ids::{AccountId, DeviceId, OperationId},
 };
 use hub_crypto::LocallyAuthoredSourceOperation;
@@ -41,7 +41,7 @@ pub struct SourceHead {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourcePage {
-    pub operations: Vec<SignedOpV1>,
+    pub operations: Vec<SignedOp>,
     pub encoded_bytes: usize,
     pub next_source_seq: Option<u64>,
     pub chain_head: Option<SourceHead>,
@@ -70,7 +70,7 @@ pub struct SourceCatalogPage {
 pub(crate) struct SourceChainReadSnapshot {
     pub(crate) selector: SourceSelector,
     pub(crate) head: SourceHead,
-    pub(crate) operations: Vec<SignedOpV1>,
+    pub(crate) operations: Vec<SignedOp>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -236,12 +236,12 @@ impl<'store> LocalSourceRepository<'store> {
     /// Raw synchronized or network operations cannot cross this API boundary:
     ///
     /// ```compile_fail
-    /// use hub_core::governance::SignedOpV1;
+    /// use hub_core::governance::SignedOp;
     /// use hub_store::{LocalSourceRepository, SourceHead};
     ///
     /// fn ingest_remote(
     ///     journal: &LocalSourceRepository<'_>,
-    ///     remote: &SignedOpV1,
+    ///     remote: &SignedOp,
     ///     expected: Option<SourceHead>,
     /// ) {
     ///     let _ = journal.append(remote, expected);
@@ -311,7 +311,7 @@ impl<'store> LocalSourceRepository<'store> {
     #[cfg(test)]
     fn append_local_operation(
         &self,
-        operation: &SignedOpV1,
+        operation: &SignedOp,
         expected_head: Option<SourceHead>,
     ) -> Result<SourceHead, SourceStoreError> {
         let (outcome, _) =
@@ -326,7 +326,7 @@ impl<'store> LocalSourceRepository<'store> {
 
     fn append_local_operation_inner(
         &self,
-        operation: &SignedOpV1,
+        operation: &SignedOp,
         expected_head: Option<SourceHead>,
         idempotent: bool,
         new_document: Option<NewDocument<'_>>,
@@ -467,10 +467,7 @@ impl<'store> LocalSourceRepository<'store> {
         Ok((outcome, document))
     }
 
-    pub fn load_chain(
-        &self,
-        selector: SourceSelector,
-    ) -> Result<Vec<SignedOpV1>, SourceStoreError> {
+    pub fn load_chain(&self, selector: SourceSelector) -> Result<Vec<SignedOp>, SourceStoreError> {
         let read = self
             .store
             .database()
@@ -519,7 +516,7 @@ impl<'store> LocalSourceRepository<'store> {
                 || body.previous_operation_id
                     != operations
                         .last()
-                        .map(|op: &SignedOpV1| op.unsigned.operation_id)
+                        .map(|op: &SignedOp| op.unsigned.operation_id)
             {
                 return Err(SourceStoreError::Corrupt(
                     "source log selector or link mismatch",
@@ -1058,7 +1055,7 @@ fn audit_or_rebuild_usage(
 }
 
 fn validate_stored_operation(
-    operation: &SignedOpV1,
+    operation: &SignedOp,
     selector: SourceSelector,
     source_seq: u64,
     expected_previous: Option<OperationId>,
@@ -1271,7 +1268,7 @@ fn encode_value(canonical: &[u8]) -> Result<Vec<u8>, SourceStoreError> {
     Ok(encoded)
 }
 
-fn decode_value(encoded: &[u8]) -> Result<SignedOpV1, SourceStoreError> {
+fn decode_value(encoded: &[u8]) -> Result<SignedOp, SourceStoreError> {
     if encoded.len() < 6 {
         return Err(SourceStoreError::Corrupt(
             "source value header is truncated",
@@ -1344,19 +1341,19 @@ pub enum SourceStoreError {
 mod tests {
     use hub_core::{
         bounded::BoundedBytes,
-        governance::{OperationIdBodyV1, SignedOpUnsignedV1, derive_operation_id},
+        governance::{OperationIdBody, SignedOpUnsigned, derive_operation_id},
         ids::{DocumentId, ManifestId, ScopeId},
-        wire::{DeviceOperationKindV1, Ed25519SignatureV1, WireVersion},
+        wire::{DeviceOperationKind, Ed25519Signature, WireVersion},
     };
 
     use super::*;
 
-    fn operation(seq: u64, previous: Option<OperationId>) -> SignedOpV1 {
+    fn operation(seq: u64, previous: Option<OperationId>) -> SignedOp {
         operation_for_device(4, seq, previous)
     }
 
-    fn operation_for_device(device: u8, seq: u64, previous: Option<OperationId>) -> SignedOpV1 {
-        let id_body = OperationIdBodyV1 {
+    fn operation_for_device(device: u8, seq: u64, previous: Option<OperationId>) -> SignedOp {
+        let id_body = OperationIdBody {
             version: WireVersion::new(),
             account_id: AccountId::from_bytes([1; 32]),
             scope_id: ScopeId::from_bytes([2; 32]),
@@ -1367,18 +1364,18 @@ mod tests {
             source_seq: seq,
             previous_operation_id: previous,
             created_at_ms: seq,
-            carrier_kind: DeviceOperationKindV1::DOMAIN_OPERATION,
+            carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
             schema_version: 1,
             payload: BoundedBytes::new(vec![1]).unwrap(),
         };
-        SignedOpV1 {
+        SignedOp {
             version: WireVersion::new(),
-            unsigned: SignedOpUnsignedV1 {
+            unsigned: SignedOpUnsigned {
                 version: WireVersion::new(),
                 operation_id: derive_operation_id(&id_body).unwrap(),
                 id_body,
             },
-            device_signature: Ed25519SignatureV1::from_bytes([7; 64]),
+            device_signature: Ed25519Signature::from_bytes([7; 64]),
         }
     }
 

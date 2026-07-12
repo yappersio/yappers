@@ -2,23 +2,23 @@ use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::encode_canonical_body,
     governance::{
-        DeviceRevokedPayloadV1, GovernanceActionPayloadV1, GovernanceOpIdBodyV1, GovernanceRefsV1,
-        RootGovernanceUnsignedV1, derive_governance_op_id,
+        DeviceRevokedPayload, GovernanceActionPayload, GovernanceOpIdBody, GovernanceRefs,
+        RootGovernanceUnsigned, derive_governance_op_id,
     },
     ids::{
         AccountId, DeliveryId, DeviceId, FriendRequestId, IrohEndpointId, MailboxInboxId,
         ManifestId, PacketId,
     },
     manifest::{
-        ActiveDeviceEntryV1, ActiveDevicesV1, DeviceManifestV1, DirectAddressesV1,
-        ManifestIdBodyV1, RelayUrlsV1, TransportBindingUnsignedV1, derive_manifest_id,
+        ActiveDeviceEntry, ActiveDevices, DeviceManifest, DirectAddresses, ManifestIdBody,
+        RelayUrls, TransportBindingUnsigned, derive_manifest_id,
     },
-    receipt::ReceiptUnsignedV1,
+    receipt::ReceiptUnsigned,
     relationship::{
-        RelationshipContactRequestedV1, RelationshipEventIdBodyV1, RelationshipEventUnsignedV1,
+        RelationshipContactRequested, RelationshipEventIdBody, RelationshipEventUnsigned,
         derive_relationship_event_id,
     },
-    wire::{GovernanceActionKindV1, ReceiptStatusV1, RelationshipEventKindV1, WireVersion},
+    wire::{GovernanceActionKind, ReceiptStatus, RelationshipEventKind, WireVersion},
 };
 use hub_crypto::{
     AccountMnemonic, CryptoError, DeviceKeyBundle, EntropyError, EntropySource,
@@ -42,12 +42,12 @@ fn relationship_event_signature_is_device_and_domain_bound() {
     let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
     let account_id = AccountId::from_bytes([1; 32]);
     let peer_account = AccountId::from_bytes([2; 32]);
-    let selected = RelationshipContactRequestedV1 {
+    let selected = RelationshipContactRequested {
         version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([3; 16]),
         peer_account,
     };
-    let id_body = RelationshipEventIdBodyV1 {
+    let id_body = RelationshipEventIdBody {
         version: WireVersion::new(),
         account_id,
         peer_account,
@@ -58,12 +58,12 @@ fn relationship_event_signature_is_device_and_domain_bound() {
         previous_event_id: None,
         causal_parents: BoundedVec::new(Vec::new()).unwrap(),
         created_at_ms: 5,
-        event_kind: RelationshipEventKindV1::CONTACT_REQUESTED,
+        event_kind: RelationshipEventKind::CONTACT_REQUESTED,
         event_body: BoundedBytes::new(encode_canonical_body(&selected).unwrap()).unwrap(),
     };
     let event_id = derive_relationship_event_id(&id_body).unwrap();
     let event = device
-        .sign_relationship_event(RelationshipEventUnsignedV1 {
+        .sign_relationship_event(RelationshipEventUnsigned {
             version: WireVersion::new(),
             event_id,
             id_body,
@@ -74,7 +74,7 @@ fn relationship_event_signature_is_device_and_domain_bound() {
     let mut tampered = event;
     let mut signature = tampered.device_signature.into_bytes();
     signature[0] ^= 1;
-    tampered.device_signature = hub_core::wire::Ed25519SignatureV1::from_bytes(signature);
+    tampered.device_signature = hub_core::wire::Ed25519Signature::from_bytes(signature);
     assert_eq!(
         verify_relationship_event_signature(device.signing_key().public_key(), &tampered)
             .unwrap_err(),
@@ -115,7 +115,7 @@ fn root_governance_signature_is_strict_and_account_bound() {
     let mut tampered = envelope.clone();
     let mut signature = tampered.root_signature.into_bytes();
     signature[0] ^= 1;
-    tampered.root_signature = hub_core::wire::Ed25519SignatureV1::from_bytes(signature);
+    tampered.root_signature = hub_core::wire::Ed25519Signature::from_bytes(signature);
     assert_eq!(
         verify_root_governance(root.account_id(), &tampered).unwrap_err(),
         CryptoError::InvalidSignature
@@ -203,7 +203,7 @@ fn receipt_signature_is_bound_to_the_referenced_manifest_device() {
     let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
     let receiver = AccountId::from_bytes([2; 32]);
     let manifest = manifest(receiver, &device);
-    let unsigned = ReceiptUnsignedV1 {
+    let unsigned = ReceiptUnsigned {
         version: WireVersion::new(),
         delivery_id: DeliveryId::from_bytes([3; 16]),
         delivery_revision: 0,
@@ -214,7 +214,7 @@ fn receipt_signature_is_bound_to_the_referenced_manifest_device() {
         receiving_device_generation: device.generation(),
         recipient_manifest_id: manifest.manifest_id,
         receipt_seq: 1,
-        status: ReceiptStatusV1::RECEIVED,
+        status: ReceiptStatus::RECEIVED,
         received_at_ms: 1_000,
     };
     let receipt = device.sign_receipt(unsigned).unwrap();
@@ -231,14 +231,14 @@ fn receipt_signature_is_bound_to_the_referenced_manifest_device() {
     let mut tampered = receipt.clone();
     let mut signature = tampered.device_signature.into_bytes();
     signature[0] ^= 1;
-    tampered.device_signature = hub_core::wire::Ed25519SignatureV1::from_bytes(signature);
+    tampered.device_signature = hub_core::wire::Ed25519Signature::from_bytes(signature);
     assert_eq!(
         verify_receipt_for_manifest(&tampered, &manifest).unwrap_err(),
         CryptoError::InvalidSignature
     );
 }
 
-fn manifest(account_id: AccountId, device: &DeviceKeyBundle) -> DeviceManifestV1 {
+fn manifest(account_id: AccountId, device: &DeviceKeyBundle) -> DeviceManifest {
     let binding = device
         .sign_transport_binding(binding_unsigned(
             account_id,
@@ -247,12 +247,12 @@ fn manifest(account_id: AccountId, device: &DeviceKeyBundle) -> DeviceManifestV1
             IrohEndpointId::from_bytes(*device.device_id().as_bytes()),
         ))
         .unwrap();
-    let id_body = ManifestIdBodyV1 {
+    let id_body = ManifestIdBody {
         version: WireVersion::new(),
         account_id,
         generation: 1,
-        governance_heads: GovernanceRefsV1::new(Vec::new()).unwrap(),
-        active_devices: ActiveDevicesV1::new(vec![ActiveDeviceEntryV1 {
+        governance_heads: GovernanceRefs::new(Vec::new()).unwrap(),
+        active_devices: ActiveDevices::new(vec![ActiveDeviceEntry {
             device_id: device.device_id(),
             device_generation: device.generation(),
             signing_public_key: device.signing_key().public_key(),
@@ -262,32 +262,32 @@ fn manifest(account_id: AccountId, device: &DeviceKeyBundle) -> DeviceManifestV1
         .unwrap(),
         mailbox_inbox_id: MailboxInboxId::from_bytes([5; 32]),
     };
-    DeviceManifestV1 {
+    DeviceManifest {
         version: WireVersion::new(),
         manifest_id: derive_manifest_id(&id_body).unwrap(),
         id_body,
     }
 }
 
-fn governance_unsigned(account_id: hub_core::ids::AccountId) -> RootGovernanceUnsignedV1 {
-    let payload = DeviceRevokedPayloadV1 {
+fn governance_unsigned(account_id: hub_core::ids::AccountId) -> RootGovernanceUnsigned {
+    let payload = DeviceRevokedPayload {
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([9; 32]),
         device_generation: 1,
         frozen_seq: 0,
         frozen_head: None,
     };
-    let id_body = GovernanceOpIdBodyV1 {
+    let id_body = GovernanceOpIdBody {
         version: WireVersion::new(),
         account_id,
-        parents: GovernanceRefsV1::new(Vec::new()).unwrap(),
+        parents: GovernanceRefs::new(Vec::new()).unwrap(),
         logical_height: 0,
-        action_kind: GovernanceActionKindV1::REVOKE,
+        action_kind: GovernanceActionKind::REVOKE,
         action_schema_version: 1,
-        action_payload: GovernanceActionPayloadV1::new(encode_canonical_body(&payload).unwrap())
+        action_payload: GovernanceActionPayload::new(encode_canonical_body(&payload).unwrap())
             .unwrap(),
     };
-    RootGovernanceUnsignedV1 {
+    RootGovernanceUnsigned {
         version: WireVersion::new(),
         governance_op_id: derive_governance_op_id(&id_body).unwrap(),
         id_body,
@@ -299,15 +299,15 @@ fn binding_unsigned(
     device_id: DeviceId,
     device_generation: u32,
     endpoint_id: IrohEndpointId,
-) -> TransportBindingUnsignedV1 {
-    TransportBindingUnsignedV1 {
+) -> TransportBindingUnsigned {
+    TransportBindingUnsigned {
         version: WireVersion::new(),
         account_id,
         device_id,
         device_generation,
         iroh_endpoint_id: endpoint_id,
         addressing_generation: 1,
-        direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
-        relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+        direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+        relay_urls: RelayUrls::new(Vec::new()).unwrap(),
     }
 }

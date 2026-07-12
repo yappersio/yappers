@@ -3,7 +3,7 @@ use std::fmt;
 use hub_core::{
     bounded::BoundedVec,
     control::MailboxCommand,
-    hub_card::HubCardV1,
+    hub_card::HubCard,
     ids::MailboxRequestId,
     mailbox::{
         DecodedMailboxRecord, MAX_MAILBOX_FETCH_ITEMS, MailboxAuthorizedRequest,
@@ -71,7 +71,7 @@ impl MailboxClient {
         endpoint: &IrohEndpoint,
         destination: IrohEndpointAddr,
         request: &MailboxAuthorizedRequest,
-        card: &HubCardV1,
+        card: &HubCard,
     ) -> Result<MailboxOutcomeResponse, MailboxClientError> {
         self.authorized_with_card(endpoint, destination, request, card)
             .await
@@ -166,7 +166,7 @@ impl MailboxClient {
         endpoint: &IrohEndpoint,
         destination: IrohEndpointAddr,
         request: &MailboxAuthorizedRequest,
-        card: &HubCardV1,
+        card: &HubCard,
     ) -> Result<MailboxOutcomeResponse, MailboxClientError> {
         let operation = MailboxOperation::RESOLVER_UPDATE;
         let response = self
@@ -231,7 +231,7 @@ impl Default for MailboxClient {
 #[derive(Clone, PartialEq, Eq)]
 pub struct UnverifiedMailboxResolveResult {
     pub response: MailboxResolveResponse,
-    pub card: Option<Box<HubCardV1>>,
+    pub card: Option<Box<HubCard>>,
 }
 
 #[derive(Clone, PartialEq, Eq)]

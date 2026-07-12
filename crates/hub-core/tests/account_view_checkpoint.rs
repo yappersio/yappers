@@ -10,28 +10,28 @@ use hub_core::{
     device_sync::SyncHeads,
     document::SyncDocumentDescriptor,
     governance::{
-        DocumentIdBodyV1, GovernanceRefsV1, ScopeIdBodyV1, derive_document_id, derive_scope_id,
+        DocumentIdBody, GovernanceRefs, ScopeIdBody, derive_document_id, derive_scope_id,
     },
     ids::{
         AccountId, AccountViewCheckpointId, FriendRequestId, GovernanceOpId, MailboxInboxId,
         ManifestId, RelationshipEventId,
     },
-    manifest::{ActiveDevicesV1, DeviceManifestV1, ManifestIdBodyV1, derive_manifest_id},
-    relationship_store::RelationshipQuarantineFrontierV1,
+    manifest::{ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id},
+    relationship_store::RelationshipQuarantineFrontier,
     view::{ContactView, RelationshipEventProvenance},
-    wire::{ContactState, DocumentKindV1, WireVersion},
+    wire::{ContactState, DocumentKind, WireVersion},
 };
 
-fn manifest(account_id: AccountId) -> DeviceManifestV1 {
-    let id_body = ManifestIdBodyV1 {
+fn manifest(account_id: AccountId) -> DeviceManifest {
+    let id_body = ManifestIdBody {
         version: WireVersion::new(),
         account_id,
         generation: 1,
-        governance_heads: GovernanceRefsV1::new(Vec::new()).unwrap(),
-        active_devices: ActiveDevicesV1::new(Vec::new()).unwrap(),
+        governance_heads: GovernanceRefs::new(Vec::new()).unwrap(),
+        active_devices: ActiveDevices::new(Vec::new()).unwrap(),
         mailbox_inbox_id: MailboxInboxId::from_bytes([2; 32]),
     };
-    DeviceManifestV1 {
+    DeviceManifest {
         version: WireVersion::new(),
         manifest_id: derive_manifest_id(&id_body).unwrap(),
         id_body,
@@ -59,7 +59,7 @@ fn checkpoint_fixture() -> AccountViewCheckpoint {
             account_id,
             governance_heads: AccountGovernanceHeads::new(Vec::new()).unwrap(),
             source_heads,
-            quarantine: RelationshipQuarantineFrontierV1::empty(account_id).unwrap(),
+            quarantine: RelationshipQuarantineFrontier::empty(account_id).unwrap(),
             documents: AccountDocumentFrontiers::new(Vec::new()).unwrap(),
             peer_governance: AccountPeerGovernanceFrontiers::new(Vec::new()).unwrap(),
         },
@@ -108,16 +108,16 @@ fn account_view_checkpoint_rejects_cross_component_mismatch() {
 fn frontier_rejects_foreign_account_document_scope() {
     let local = AccountId::from_bytes([1; 32]);
     let foreign = AccountId::from_bytes([8; 32]);
-    let body = DocumentIdBodyV1 {
+    let body = DocumentIdBody {
         version: WireVersion::new(),
-        scope_id: derive_scope_id(&ScopeIdBodyV1::account(foreign)).unwrap(),
-        document_kind: DocumentKindV1::ACCOUNT_CORE,
+        scope_id: derive_scope_id(&ScopeIdBody::account(foreign)).unwrap(),
+        document_kind: DocumentKind::ACCOUNT_CORE,
         partition: 0,
         generation: 1,
     };
     let frontier = AccountDocumentFrontier {
         document_id: derive_document_id(&body).unwrap(),
-        descriptor: SyncDocumentDescriptor::account_v1(body),
+        descriptor: SyncDocumentDescriptor::account(body),
         revision: 1,
         heads: SyncHeads::new(Vec::new()).unwrap(),
     };

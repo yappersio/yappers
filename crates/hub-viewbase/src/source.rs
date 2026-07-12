@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
     codec::encode_canonical_body,
-    governance::SignedOpV1,
+    governance::SignedOp,
     ids::{AccountId, DeviceId, GovernanceOpId, ManifestId, OperationId},
-    manifest::DeviceManifestV1,
+    manifest::DeviceManifest,
 };
 use hub_crypto::verify_device_operation;
 
@@ -31,27 +31,27 @@ impl SourceLimits {
 
 /// Read-only access to semantically verified historical manifests.
 pub(crate) trait ManifestLookup {
-    fn manifest(&self, manifest_id: ManifestId) -> Option<&DeviceManifestV1>;
+    fn manifest(&self, manifest_id: ManifestId) -> Option<&DeviceManifest>;
 }
 
 impl ManifestLookup for ManifestCatalog {
-    fn manifest(&self, manifest_id: ManifestId) -> Option<&DeviceManifestV1> {
+    fn manifest(&self, manifest_id: ManifestId) -> Option<&DeviceManifest> {
         ManifestCatalog::manifest(self, manifest_id)
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AcceptedSourceOperation {
-    operation: SignedOpV1,
+    operation: SignedOp,
 }
 
 impl AcceptedSourceOperation {
-    pub(crate) fn new(operation: SignedOpV1) -> Self {
+    pub(crate) fn new(operation: SignedOp) -> Self {
         Self { operation }
     }
 
     #[must_use]
-    pub fn operation(&self) -> &SignedOpV1 {
+    pub fn operation(&self) -> &SignedOp {
         &self.operation
     }
 }
@@ -120,7 +120,7 @@ impl SourceReduction {
         account_id: AccountId,
         device_id: DeviceId,
         governance_manifest_id: ManifestId,
-        accepted: Vec<SignedOpV1>,
+        accepted: Vec<SignedOp>,
         buffered: usize,
     ) -> Self {
         Self {
@@ -201,7 +201,7 @@ pub enum SourceReduceError {
 
 #[derive(Clone)]
 enum Status {
-    Valid(Box<SignedOpV1>),
+    Valid(Box<SignedOp>),
     Buffered(SourceBufferReason),
     Rejected(SourceRejectionReason),
 }
@@ -211,7 +211,7 @@ pub fn reduce_source_generation(
     device_id: DeviceId,
     device_generation: u32,
     governance: &crate::governance::CompleteGovernance,
-    operations: &[SignedOpV1],
+    operations: &[SignedOp],
     manifests: &ManifestCatalog,
 ) -> Result<SourceReduction, SourceReduceError> {
     let governance = governance.reduction();
@@ -255,7 +255,7 @@ pub(crate) fn reduce_source_generation_with_lookup(
     account_id: AccountId,
     device_id: DeviceId,
     generation: &DeviceGenerationState,
-    operations: &[SignedOpV1],
+    operations: &[SignedOp],
     manifests: &impl ManifestLookup,
     accepted_governance: Option<&BTreeSet<GovernanceOpId>>,
 ) -> Result<SourceReduction, SourceReduceError> {
@@ -274,7 +274,7 @@ pub(crate) fn reduce_source_generation_with_lookup_and_limits(
     account_id: AccountId,
     device_id: DeviceId,
     generation: &DeviceGenerationState,
-    operations: &[SignedOpV1],
+    operations: &[SignedOp],
     manifests: &impl ManifestLookup,
     accepted_governance: Option<&BTreeSet<GovernanceOpId>>,
     limits: SourceLimits,
@@ -310,7 +310,7 @@ pub(crate) fn reduce_source_generation_with_lookup_and_limits(
 }
 
 pub(crate) fn enforce_input_limits_with_limits(
-    operations: &[SignedOpV1],
+    operations: &[SignedOp],
     max_operations: usize,
     max_canonical_bytes: usize,
 ) -> Result<(), SourceReduceError> {
@@ -344,11 +344,11 @@ fn validate_and_dedupe(
     account_id: AccountId,
     device_id: DeviceId,
     device_generation: u32,
-    operations: &[SignedOpV1],
+    operations: &[SignedOp],
     manifests: &impl ManifestLookup,
     accepted_governance: Option<&BTreeSet<GovernanceOpId>>,
 ) -> BTreeMap<OperationId, Status> {
-    let mut grouped: BTreeMap<OperationId, Vec<&SignedOpV1>> = BTreeMap::new();
+    let mut grouped: BTreeMap<OperationId, Vec<&SignedOp>> = BTreeMap::new();
     for operation in operations {
         grouped
             .entry(operation.unsigned.operation_id)
@@ -407,7 +407,7 @@ fn validate_operation(
     account_id: AccountId,
     device_id: DeviceId,
     device_generation: u32,
-    operation: &SignedOpV1,
+    operation: &SignedOp,
     manifests: &impl ManifestLookup,
     accepted_governance: Option<&BTreeSet<GovernanceOpId>>,
 ) -> Result<(), Status> {

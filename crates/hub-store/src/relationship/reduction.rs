@@ -3,10 +3,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use hub_core::{
     bounded::BoundedVec,
     ids::RelationshipEventId,
-    relationship::SignedRelationshipEventV1,
+    relationship::SignedRelationshipEvent,
     relationship_store::{
-        RelationshipLaneEventSetHashBodyV1, RelationshipLaneReductionOutcomeV1,
-        RelationshipLaneReductionV1, derive_relationship_lane_event_set_hash,
+        RelationshipLaneEventSetHashBody, RelationshipLaneReductionOutcome,
+        StoredRelationshipLaneReduction, derive_relationship_lane_event_set_hash,
     },
 };
 use hub_viewbase::RelationshipLaneSelector;
@@ -33,9 +33,9 @@ impl StructuralReduction {
         &self,
         local_account: hub_core::ids::AccountId,
         selector: RelationshipLaneSelector,
-        events: &BTreeMap<RelationshipEventId, SignedRelationshipEventV1>,
-    ) -> Result<RelationshipLaneReductionV1, RelationshipStoreError> {
-        let event_set = RelationshipLaneEventSetHashBodyV1::from_events(
+        events: &BTreeMap<RelationshipEventId, SignedRelationshipEvent>,
+    ) -> Result<StoredRelationshipLaneReduction, RelationshipStoreError> {
+        let event_set = RelationshipLaneEventSetHashBody::from_events(
             selector.event_account,
             selector.peer_account,
             selector.device_id,
@@ -48,11 +48,11 @@ impl StructuralReduction {
         let raw_heads = BoundedVec::new(self.raw_heads.clone())
             .map_err(|_| RelationshipStoreError::InvalidVerifiedEvent)?;
         let outcome = match self.outcome {
-            StructuralOutcome::Linear => RelationshipLaneReductionOutcomeV1::LINEAR,
-            StructuralOutcome::Forked => RelationshipLaneReductionOutcomeV1::FORKED,
-            StructuralOutcome::Gapped => RelationshipLaneReductionOutcomeV1::GAPPED,
+            StructuralOutcome::Linear => RelationshipLaneReductionOutcome::LINEAR,
+            StructuralOutcome::Forked => RelationshipLaneReductionOutcome::FORKED,
+            StructuralOutcome::Gapped => RelationshipLaneReductionOutcome::GAPPED,
         };
-        RelationshipLaneReductionV1::new(
+        StoredRelationshipLaneReduction::new(
             local_account,
             selector.event_account,
             selector.peer_account,
@@ -70,7 +70,7 @@ impl StructuralReduction {
 
 pub(super) fn reduce(
     selector: RelationshipLaneSelector,
-    events: &BTreeMap<RelationshipEventId, SignedRelationshipEventV1>,
+    events: &BTreeMap<RelationshipEventId, SignedRelationshipEvent>,
 ) -> Result<StructuralReduction, RelationshipStoreError> {
     if events.is_empty() {
         return Err(RelationshipStoreError::EmptyLane);
@@ -143,7 +143,7 @@ pub(super) fn reduce(
 
 fn path_to_root(
     head: RelationshipEventId,
-    events: &BTreeMap<RelationshipEventId, SignedRelationshipEventV1>,
+    events: &BTreeMap<RelationshipEventId, SignedRelationshipEvent>,
 ) -> Option<Vec<RelationshipEventId>> {
     let mut reverse = Vec::new();
     let mut current = head;

@@ -44,16 +44,16 @@ macro_rules! fixed_hash {
     };
 }
 
-fixed_hash!(RelationshipLaneOverflowWitnessHashV1);
-fixed_hash!(RelationshipSelectorOverflowWitnessHashV1);
+fixed_hash!(RelationshipLaneOverflowWitnessHash);
+fixed_hash!(RelationshipSelectorOverflowWitnessHash);
 
 pub type PrivateOperationParents = BoundedVec<OperationId, RELATIONSHIP_CAUSAL_PARENTS>;
 pub type PrivateRelationshipParents = BoundedVec<RelationshipEventId, RELATIONSHIP_CAUSAL_PARENTS>;
 pub type PrivateRelationshipPolicyBody = BoundedBytes<PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES>;
-pub type RelationshipLaneOverflowEventIdsV1 =
+pub type RelationshipLaneOverflowEventIds =
     BoundedVec<RelationshipEventId, RELATIONSHIP_LANE_OVERFLOW_EVENTS>;
-pub type RelationshipSelectorOverflowSelectorsV1 =
-    BoundedVec<RelationshipLaneAuthorSelectorV1, RELATIONSHIP_SELECTOR_OVERFLOW_SELECTORS>;
+pub type RelationshipSelectorOverflowSelectors =
+    BoundedVec<RelationshipLaneAuthorSelector, RELATIONSHIP_SELECTOR_OVERFLOW_SELECTORS>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrivateRelationshipPolicyPayload {
@@ -102,7 +102,7 @@ pub struct RelationshipLaneOverflowed {
     pub peer_account: AccountId,
     pub device_id: DeviceId,
     pub device_generation: u32,
-    pub witness_hash: RelationshipLaneOverflowWitnessHashV1,
+    pub witness_hash: RelationshipLaneOverflowWitnessHash,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,31 +110,31 @@ pub struct RelationshipSelectorOverflowed {
     pub version: WireVersion,
     pub event_account: AccountId,
     pub peer_account: AccountId,
-    pub witness_hash: RelationshipSelectorOverflowWitnessHashV1,
+    pub witness_hash: RelationshipSelectorOverflowWitnessHash,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct RelationshipLaneAuthorSelectorV1 {
+pub struct RelationshipLaneAuthorSelector {
     pub device_id: DeviceId,
     pub device_generation: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RelationshipLaneOverflowWitnessBodyV1 {
+pub struct RelationshipLaneOverflowWitnessBody {
     pub version: WireVersion,
     pub event_account: AccountId,
     pub peer_account: AccountId,
     pub device_id: DeviceId,
     pub device_generation: u32,
-    pub event_ids: RelationshipLaneOverflowEventIdsV1,
+    pub event_ids: RelationshipLaneOverflowEventIds,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RelationshipSelectorOverflowWitnessBodyV1 {
+pub struct RelationshipSelectorOverflowWitnessBody {
     pub version: WireVersion,
     pub event_account: AccountId,
     pub peer_account: AccountId,
-    pub selectors: RelationshipSelectorOverflowSelectorsV1,
+    pub selectors: RelationshipSelectorOverflowSelectors,
 }
 
 impl PrivateRelationshipPolicyPayload {
@@ -177,7 +177,7 @@ impl PrivateRelationshipPolicyPayload {
     }
 }
 
-impl RelationshipLaneAuthorSelectorV1 {
+impl RelationshipLaneAuthorSelector {
     pub fn validate_shape(&self) -> Result<(), RelationshipPolicyError> {
         if self.device_generation == 0 {
             return Err(RelationshipPolicyError::InvalidDeviceGeneration);
@@ -186,7 +186,7 @@ impl RelationshipLaneAuthorSelectorV1 {
     }
 }
 
-impl RelationshipLaneOverflowWitnessBodyV1 {
+impl RelationshipLaneOverflowWitnessBody {
     pub fn from_candidate(
         event_account: AccountId,
         peer_account: AccountId,
@@ -207,7 +207,7 @@ impl RelationshipLaneOverflowWitnessBodyV1 {
             peer_account,
             device_id,
             device_generation,
-            event_ids: RelationshipLaneOverflowEventIdsV1::new(ids)
+            event_ids: RelationshipLaneOverflowEventIds::new(ids)
                 .map_err(|_| RelationshipPolicyError::InvalidLaneWitnessSet)?,
         };
         body.validate_shape()?;
@@ -245,11 +245,11 @@ impl RelationshipLaneOverflowWitnessBodyV1 {
     }
 }
 
-impl RelationshipSelectorOverflowWitnessBodyV1 {
+impl RelationshipSelectorOverflowWitnessBody {
     pub fn from_candidate(
         event_account: AccountId,
         peer_account: AccountId,
-        candidate_selectors: &[RelationshipLaneAuthorSelectorV1],
+        candidate_selectors: &[RelationshipLaneAuthorSelector],
     ) -> Result<Self, RelationshipPolicyError> {
         let mut selectors = candidate_selectors.to_vec();
         selectors.sort_unstable();
@@ -262,7 +262,7 @@ impl RelationshipSelectorOverflowWitnessBodyV1 {
             version: WireVersion::new(),
             event_account,
             peer_account,
-            selectors: RelationshipSelectorOverflowSelectorsV1::new(selectors)
+            selectors: RelationshipSelectorOverflowSelectors::new(selectors)
                 .map_err(|_| RelationshipPolicyError::InvalidSelectorWitnessSet)?,
         };
         body.validate_shape()?;
@@ -271,7 +271,7 @@ impl RelationshipSelectorOverflowWitnessBodyV1 {
 
     pub fn validate_candidate(
         &self,
-        candidate_selectors: &[RelationshipLaneAuthorSelectorV1],
+        candidate_selectors: &[RelationshipLaneAuthorSelector],
     ) -> Result<(), RelationshipPolicyError> {
         let expected =
             Self::from_candidate(self.event_account, self.peer_account, candidate_selectors)?;
@@ -321,11 +321,11 @@ impl RelationshipSelectorOverflowed {
 }
 
 pub fn derive_relationship_lane_overflow_witness_hash(
-    body: &RelationshipLaneOverflowWitnessBodyV1,
-) -> Result<RelationshipLaneOverflowWitnessHashV1, RelationshipPolicyError> {
+    body: &RelationshipLaneOverflowWitnessBody,
+) -> Result<RelationshipLaneOverflowWitnessHash, RelationshipPolicyError> {
     body.validate_shape()?;
     let bytes = encode_canonical_body(body).map_err(|_| RelationshipPolicyError::Encoding)?;
-    let hash = RelationshipLaneOverflowWitnessHashV1::from_bytes(blake3::derive_key(
+    let hash = RelationshipLaneOverflowWitnessHash::from_bytes(blake3::derive_key(
         IdentifierDomain::RelationshipLaneOverflowWitness.as_str(),
         &bytes,
     ));
@@ -336,11 +336,11 @@ pub fn derive_relationship_lane_overflow_witness_hash(
 }
 
 pub fn derive_relationship_selector_overflow_witness_hash(
-    body: &RelationshipSelectorOverflowWitnessBodyV1,
-) -> Result<RelationshipSelectorOverflowWitnessHashV1, RelationshipPolicyError> {
+    body: &RelationshipSelectorOverflowWitnessBody,
+) -> Result<RelationshipSelectorOverflowWitnessHash, RelationshipPolicyError> {
     body.validate_shape()?;
     let bytes = encode_canonical_body(body).map_err(|_| RelationshipPolicyError::Encoding)?;
-    let hash = RelationshipSelectorOverflowWitnessHashV1::from_bytes(blake3::derive_key(
+    let hash = RelationshipSelectorOverflowWitnessHash::from_bytes(blake3::derive_key(
         IdentifierDomain::RelationshipSelectorOverflowWitness.as_str(),
         &bytes,
     ));
@@ -463,7 +463,7 @@ canonical!(
     RelationshipSelectorOverflowed::validate_shape
 );
 
-macro_rules! canonical_v1 {
+macro_rules! canonical_body {
     ($type:ty, $name:literal, $validator:expr) => {
         impl private::Sealed for $type {}
         impl CanonicalBody for $type {
@@ -476,13 +476,13 @@ macro_rules! canonical_v1 {
     };
 }
 
-canonical_v1!(
-    RelationshipLaneOverflowWitnessBodyV1,
+canonical_body!(
+    RelationshipLaneOverflowWitnessBody,
     "relationship-lane-overflow-witness-body-v1",
-    RelationshipLaneOverflowWitnessBodyV1::validate_shape
+    RelationshipLaneOverflowWitnessBody::validate_shape
 );
-canonical_v1!(
-    RelationshipSelectorOverflowWitnessBodyV1,
+canonical_body!(
+    RelationshipSelectorOverflowWitnessBody,
     "relationship-selector-overflow-witness-body-v1",
-    RelationshipSelectorOverflowWitnessBodyV1::validate_shape
+    RelationshipSelectorOverflowWitnessBody::validate_shape
 );

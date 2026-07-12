@@ -3,7 +3,7 @@ mod source_support;
 
 use hub_core::{
     codec::encode_canonical_body,
-    governance::GovernanceRefsV1,
+    governance::GovernanceRefs,
     ids::{AccountId, DeviceId},
 };
 use hub_crypto::{AccountMnemonic, RootSigningKey};
@@ -34,7 +34,7 @@ fn governance_pages_cover_one_account_in_stable_id_order_after_restart() {
             1,
             0,
             None,
-            GovernanceRefsV1::new(Vec::new()).expect("parents"),
+            GovernanceRefs::new(Vec::new()).expect("parents"),
             0,
         )
         .expect("operation a");
@@ -44,7 +44,7 @@ fn governance_pages_cover_one_account_in_stable_id_order_after_restart() {
             1,
             0,
             None,
-            GovernanceRefsV1::new(Vec::new()).expect("parents"),
+            GovernanceRefs::new(Vec::new()).expect("parents"),
             0,
         )
         .expect("operation b");
@@ -54,7 +54,7 @@ fn governance_pages_cover_one_account_in_stable_id_order_after_restart() {
             1,
             0,
             None,
-            GovernanceRefsV1::new(Vec::new()).expect("parents"),
+            GovernanceRefs::new(Vec::new()).expect("parents"),
             0,
         )
         .expect("foreign operation");

@@ -2,12 +2,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
     codec::decode_canonical_body,
-    governance::DeviceRevokedWithLanesPayloadV1,
+    governance::DeviceRevokedWithLanesPayload,
     ids::{AccountId, DocumentId, RelationshipEventId},
-    relationship::SignedRelationshipEventV1,
-    relationship_publication::RelationshipDocumentRecordKindV1,
-    relationship_smt::RelationshipLaneFreezeOpeningV1,
-    wire::GovernanceActionKindV1,
+    relationship::SignedRelationshipEvent,
+    relationship_publication::RelationshipDocumentRecordKind,
+    relationship_smt::RelationshipLaneFreezeOpening,
+    wire::GovernanceActionKind,
 };
 use hub_viewbase::{
     RelationshipDocumentBaseline, RelationshipLaneSelector,
@@ -17,7 +17,7 @@ use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 
 use crate::{
     StoreError,
-    documents::{account_v1_document_count, relationship_document_inventory},
+    documents::{account_document_count, relationship_document_inventory},
     schema, v12_usage,
 };
 
@@ -75,11 +75,11 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
         ));
     }
 
-    let mut account_usage = BTreeMap::<AccountId, v12_usage::RelationshipUsageV1>::new();
+    let mut account_usage = BTreeMap::<AccountId, v12_usage::RelationshipUsage>::new();
     let mut document_usage = BTreeMap::<(AccountId, DocumentId), (u64, u64)>::new();
     let mut document_events = BTreeMap::<
         (AccountId, DocumentId),
-        BTreeMap<RelationshipEventId, SignedRelationshipEventV1>,
+        BTreeMap<RelationshipEventId, SignedRelationshipEvent>,
     >::new();
     let mut event_documents = BTreeSet::new();
     let mut directory_event_count = 0_u64;
@@ -131,7 +131,7 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
             .ok_or(RelationshipStoreError::EventByteQuotaExceeded)?;
         let usage = account_usage
             .entry(local_account)
-            .or_insert_with(|| v12_usage::RelationshipUsageV1::zero(local_account));
+            .or_insert_with(|| v12_usage::RelationshipUsage::zero(local_account));
         usage.event_count = usage
             .event_count
             .checked_add(1)
@@ -187,7 +187,7 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
     let mut current_lane: Option<(
         AccountId,
         RelationshipLaneSelector,
-        BTreeMap<RelationshipEventId, SignedRelationshipEventV1>,
+        BTreeMap<RelationshipEventId, SignedRelationshipEvent>,
     )> = None;
     let mut lane_count = 0_u64;
     let mut direction_selectors = BTreeMap::<(AccountId, AccountId, AccountId), usize>::new();
@@ -283,7 +283,7 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
         }
         let usage = account_usage
             .entry(local_account)
-            .or_insert_with(|| v12_usage::RelationshipUsageV1::zero(local_account));
+            .or_insert_with(|| v12_usage::RelationshipUsage::zero(local_account));
         add_expected_reservation_usage(usage)?;
     }
     let reservation_keys = reservations.keys().copied().collect::<BTreeSet<_>>();
@@ -328,27 +328,24 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
         let metrics = validated.previous_metrics();
         let mut automerge_events = BTreeMap::new();
         for record in validated.records() {
-            if record.record_kind == RelationshipDocumentRecordKindV1::FREEZE_OPENING {
-                let opening = decode_canonical_body::<RelationshipLaneFreezeOpeningV1>(
-                    record.value.as_slice(),
-                )
-                .map_err(|_| {
-                    RelationshipStoreError::Corrupt(
-                        "relationship Automerge freeze record is invalid",
-                    )
-                })?;
+            if record.record_kind == RelationshipDocumentRecordKind::FREEZE_OPENING {
+                let opening =
+                    decode_canonical_body::<RelationshipLaneFreezeOpening>(record.value.as_slice())
+                        .map_err(|_| {
+                            RelationshipStoreError::Corrupt(
+                                "relationship Automerge freeze record is invalid",
+                            )
+                        })?;
                 validate_freeze_governance(&read, *local_account, document, &opening)?;
                 continue;
             }
-            if record.record_kind != RelationshipDocumentRecordKindV1::RELATIONSHIP_EVENT {
+            if record.record_kind != RelationshipDocumentRecordKind::RELATIONSHIP_EVENT {
                 continue;
             }
-            let event = decode_canonical_body::<SignedRelationshipEventV1>(record.value.as_slice())
+            let event = decode_canonical_body::<SignedRelationshipEvent>(record.value.as_slice())
                 .map_err(|_| {
-                    RelationshipStoreError::Corrupt(
-                        "relationship Automerge event record is invalid",
-                    )
-                })?;
+                RelationshipStoreError::Corrupt("relationship Automerge event record is invalid")
+            })?;
             if automerge_events
                 .insert(event.unsigned.event_id, event)
                 .is_some()
@@ -385,7 +382,7 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
         }
         let usage = account_usage
             .entry(*local_account)
-            .or_insert_with(|| v12_usage::RelationshipUsageV1::zero(*local_account));
+            .or_insert_with(|| v12_usage::RelationshipUsage::zero(*local_account));
         usage.materialized_document_count = usage
             .materialized_document_count
             .checked_add(1)
@@ -417,7 +414,7 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
         .map(|(account, _)| *account)
         .collect::<BTreeSet<_>>()
     {
-        if account_v1_document_count(local_account, &documents)?
+        if account_document_count(local_account, &documents)?
             > super::repository::MAX_ACCOUNT_DOCUMENTS_WITH_RELATIONSHIPS
         {
             return Err(RelationshipStoreError::Corrupt(
@@ -426,7 +423,7 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
         }
     }
 
-    let mut expected_directory = v12_usage::RelationshipDirectoryUsageV1::default();
+    let mut expected_directory = v12_usage::RelationshipDirectoryUsage::default();
     expected_directory.event_count = directory_event_count;
     expected_directory.event_bytes = directory_event_bytes;
     expected_directory.peer_reservation_count =
@@ -535,7 +532,7 @@ fn validate_freeze_governance(
     read: &redb::ReadTransaction,
     local_account: AccountId,
     document: &crate::documents::RelationshipDocumentAuditSummary,
-    opening: &RelationshipLaneFreezeOpeningV1,
+    opening: &RelationshipLaneFreezeOpening,
 ) -> Result<(), RelationshipStoreError> {
     let event_account = opening.lane_head.account_id;
     let peer_account = document.descriptor.id_body.peer_account;
@@ -563,12 +560,12 @@ fn validate_freeze_governance(
     .ok_or(RelationshipStoreError::Corrupt(
         "relationship freeze governance operation is missing",
     ))?;
-    if envelope.unsigned.id_body.action_kind != GovernanceActionKindV1::REVOKE_WITH_LANES {
+    if envelope.unsigned.id_body.action_kind != GovernanceActionKind::REVOKE_WITH_LANES {
         return Err(RelationshipStoreError::Corrupt(
             "relationship freeze governance action has no lane map",
         ));
     }
-    let payload = decode_canonical_body::<DeviceRevokedWithLanesPayloadV1>(
+    let payload = decode_canonical_body::<DeviceRevokedWithLanesPayload>(
         envelope.unsigned.id_body.action_payload.as_slice(),
     )
     .map_err(|_| RelationshipStoreError::Corrupt("relationship freeze payload is invalid"))?;
@@ -588,7 +585,7 @@ fn validate_freeze_governance(
 fn verify_lane_reduction<R>(
     local_account: AccountId,
     selector: RelationshipLaneSelector,
-    events: &BTreeMap<RelationshipEventId, SignedRelationshipEventV1>,
+    events: &BTreeMap<RelationshipEventId, SignedRelationshipEvent>,
     reductions: &R,
 ) -> Result<(), RelationshipStoreError>
 where
@@ -613,7 +610,7 @@ where
 }
 
 fn add_expected_reservation_usage(
-    usage: &mut v12_usage::RelationshipUsageV1,
+    usage: &mut v12_usage::RelationshipUsage,
 ) -> Result<(), RelationshipStoreError> {
     usage.peer_reservation_count = usage
         .peer_reservation_count

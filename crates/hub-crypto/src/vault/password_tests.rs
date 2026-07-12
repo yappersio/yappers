@@ -1,7 +1,7 @@
 use argon2::{Algorithm, Argon2, AssociatedData, Block, ParamsBuilder, Version};
 use zeroize::Zeroizing;
 
-use super::PasswordKdfParamsV1;
+use super::PasswordKdfParams;
 
 const ARGON2_VECTOR: &str = include_str!("../../../../testdata/crypto-v1/argon2id-v19-kat.txt");
 
@@ -33,10 +33,10 @@ fn argon2id_v19_reference_kat_and_hub_policy_are_exact() {
         .unwrap();
     assert_eq!(&output[..], decode_hex("output"));
 
-    assert_eq!(PasswordKdfParamsV1::CURRENT.memory_kib(), 65_536);
-    assert_eq!(PasswordKdfParamsV1::CURRENT.iterations(), 3);
-    assert_eq!(PasswordKdfParamsV1::CURRENT.parallelism(), 4);
-    PasswordKdfParamsV1::CURRENT.validate_bounded().unwrap();
+    assert_eq!(PasswordKdfParams::CURRENT.memory_kib(), 65_536);
+    assert_eq!(PasswordKdfParams::CURRENT.iterations(), 3);
+    assert_eq!(PasswordKdfParams::CURRENT.parallelism(), 4);
+    PasswordKdfParams::CURRENT.validate_bounded().unwrap();
 }
 
 fn decimal(name: &str) -> u32 {

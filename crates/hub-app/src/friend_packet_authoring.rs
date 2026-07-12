@@ -3,10 +3,10 @@ use std::sync::Arc;
 use hub_core::{
     friend::FriendPacketBody,
     ids::AccountId,
-    manifest::ManifestProofBytesV1,
-    wire::{ContactState, ContentTypeV1, PacketKindV1, PayloadClassV1, WireVersion},
+    manifest::ManifestProofBytes,
+    wire::{ContactState, ContentType, PacketKind, PayloadClass, WireVersion},
 };
-use hub_crypto::{DeviceKeyBundle, EntropySource, PacketMetadataV1, encrypt_packet_with_nonce};
+use hub_crypto::{DeviceKeyBundle, EntropySource, PacketMetadata, encrypt_packet_with_nonce};
 use hub_store::{OutboxDelivery, SenderSelector};
 
 use crate::{HubApp, friend_ingress::validate_manifest_proof};
@@ -24,9 +24,9 @@ impl<'app> FriendPacketAuthoring<'app> {
     pub fn enqueue<E: EntropySource>(
         &self,
         device: Arc<DeviceKeyBundle>,
-        local_manifest_proof: ManifestProofBytesV1,
+        local_manifest_proof: ManifestProofBytes,
         peer_account: AccountId,
-        content_type: ContentTypeV1,
+        content_type: ContentType,
         payload: &[u8],
         created_at_ms: u64,
         entropy: &mut E,
@@ -55,16 +55,16 @@ impl<'app> FriendPacketAuthoring<'app> {
                     &device,
                     &local.manifest,
                     peer_route.manifest(),
-                    PacketMetadataV1 {
+                    PacketMetadata {
                         delivery_id: allocation.delivery_id,
                         delivery_revision: allocation.delivery_revision,
                         packet_seq: allocation.packet_seq,
                         created_at_ms,
                         expires_at_ms: None,
-                        kind: PacketKindV1::GENERIC,
+                        kind: PacketKind::GENERIC,
                         content_type,
                         schema_version: 1,
-                        payload_class: PayloadClassV1::INLINE,
+                        payload_class: PayloadClass::INLINE,
                     },
                     allocation.nonce,
                     payload,
@@ -84,7 +84,7 @@ impl<'app> FriendPacketAuthoring<'app> {
 }
 
 fn validate_local_device(
-    manifest: &hub_core::manifest::DeviceManifestV1,
+    manifest: &hub_core::manifest::DeviceManifest,
     device: &DeviceKeyBundle,
 ) -> Result<(), FriendPacketAuthoringError> {
     let entry = manifest

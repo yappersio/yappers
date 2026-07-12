@@ -2,15 +2,15 @@ use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::encode_canonical_body,
     governance::{
-        DeviceRevokedPayloadV1, GovernanceOpIdBodyV1, RootGovernanceEnvelopeV1,
-        RootGovernanceUnsignedV1, derive_governance_op_id,
+        DeviceRevokedPayload, GovernanceOpIdBody, RootGovernanceEnvelope, RootGovernanceUnsigned,
+        derive_governance_op_id,
     },
     ids::{
         AccountId, DeviceId, GovernanceOpId, IrohEndpointId, ManifestId, PeerGovernanceClosureId,
         PeerGovernancePageId,
     },
     peer_governance_exchange::{PeerGovernancePageUnsigned, PeerGovernanceRequestUnsigned},
-    wire::{Ed25519SignatureV1, GovernanceActionKindV1, PeerGovernanceRequestNonce, WireVersion},
+    wire::{Ed25519Signature, GovernanceActionKind, PeerGovernanceRequestNonce, WireVersion},
 };
 use hub_crypto::{
     CryptoError, DeviceKeyBundle, EntropyError, EntropySource,
@@ -27,31 +27,31 @@ impl EntropySource for PatternEntropy {
     }
 }
 
-fn envelope(peer_account: AccountId) -> RootGovernanceEnvelopeV1 {
-    let revoked = DeviceRevokedPayloadV1 {
+fn envelope(peer_account: AccountId) -> RootGovernanceEnvelope {
+    let revoked = DeviceRevokedPayload {
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([3; 32]),
         device_generation: 1,
         frozen_seq: 0,
         frozen_head: None,
     };
-    let id_body = GovernanceOpIdBodyV1 {
+    let id_body = GovernanceOpIdBody {
         version: WireVersion::new(),
         account_id: peer_account,
         parents: BoundedVec::new(Vec::new()).unwrap(),
         logical_height: 0,
-        action_kind: GovernanceActionKindV1::REVOKE,
+        action_kind: GovernanceActionKind::REVOKE,
         action_schema_version: 1,
         action_payload: BoundedBytes::new(encode_canonical_body(&revoked).unwrap()).unwrap(),
     };
-    RootGovernanceEnvelopeV1 {
+    RootGovernanceEnvelope {
         version: WireVersion::new(),
-        unsigned: RootGovernanceUnsignedV1 {
+        unsigned: RootGovernanceUnsigned {
             version: WireVersion::new(),
             governance_op_id: derive_governance_op_id(&id_body).unwrap(),
             id_body,
         },
-        root_signature: Ed25519SignatureV1::from_bytes([4; 64]),
+        root_signature: Ed25519Signature::from_bytes([4; 64]),
     }
 }
 

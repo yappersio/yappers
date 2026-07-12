@@ -1,21 +1,21 @@
 mod domain {
     use hub_core::{
-        domain::{AccountOperationPayloadV1, ProfileSetV1},
-        governance::SignedOpV1,
+        domain::{AccountOperationPayload, ProfileSet},
+        governance::SignedOp,
         ids::{AccountId, OperationId},
     };
 
     #[allow(dead_code)]
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub enum DecodedDomainBody {
-        ProfileSet(ProfileSetV1),
+        ProfileSet(ProfileSet),
         Other,
     }
 
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct DecodedDomainOperation {
-        operation: SignedOpV1,
-        payload: AccountOperationPayloadV1,
+        operation: SignedOp,
+        payload: AccountOperationPayload,
         body: DecodedDomainBody,
     }
 
@@ -53,8 +53,8 @@ mod domain {
 
     impl DecodedDomainOperation {
         pub fn new(
-            operation: SignedOpV1,
-            payload: AccountOperationPayloadV1,
+            operation: SignedOp,
+            payload: AccountOperationPayload,
             body: DecodedDomainBody,
         ) -> Self {
             Self {
@@ -64,11 +64,11 @@ mod domain {
             }
         }
 
-        pub fn operation(&self) -> &SignedOpV1 {
+        pub fn operation(&self) -> &SignedOp {
             &self.operation
         }
 
-        pub fn payload(&self) -> &AccountOperationPayloadV1 {
+        pub fn payload(&self) -> &AccountOperationPayload {
             &self.payload
         }
 
@@ -88,12 +88,10 @@ mod profile;
 use domain::{DecodedDomainBody, DecodedDomainOperation};
 use hub_core::{
     bounded::{BoundedBytes, BoundedString},
-    domain::{
-        AccountOperationBodyV1, AccountOperationPayloadV1, OperationCausalParentsV1, ProfileSetV1,
-    },
-    governance::{DomainOperationPayloadV1, OperationIdBodyV1, SignedOpUnsignedV1, SignedOpV1},
+    domain::{AccountOperationBody, AccountOperationPayload, OperationCausalParents, ProfileSet},
+    governance::{DomainOperationPayload, OperationIdBody, SignedOp, SignedOpUnsigned},
     ids::{AccountId, DeviceId, DocumentId, ManifestId, OperationId, ScopeId},
-    wire::{AccountOperationKindV1, DeviceOperationKindV1, Ed25519SignatureV1, WireVersion},
+    wire::{AccountOperationKind, DeviceOperationKind, Ed25519Signature, WireVersion},
 };
 use profile::{
     ProfileBufferReason, ProfileLimits, ProfileReduceError, ProfileReduction,
@@ -521,20 +519,20 @@ fn operation(
     display_name: &str,
 ) -> DecodedDomainOperation {
     let causal_parents = ids(causal_parents);
-    let profile = ProfileSetV1 {
+    let profile = ProfileSet {
         version: WireVersion::new(),
         revision,
-        profile_parents: OperationCausalParentsV1::new(ids(profile_parents)).unwrap(),
+        profile_parents: OperationCausalParents::new(ids(profile_parents)).unwrap(),
         display_name: BoundedString::new(display_name.to_owned()).unwrap(),
         about: None,
         status: None,
         small_avatar: None,
     };
-    let payload = AccountOperationPayloadV1 {
+    let payload = AccountOperationPayload {
         version: WireVersion::new(),
-        operation_kind: AccountOperationKindV1::PROFILE_SET,
-        causal_parents: OperationCausalParentsV1::new(causal_parents).unwrap(),
-        operation_body: AccountOperationBodyV1::new(Vec::new()).unwrap(),
+        operation_kind: AccountOperationKind::PROFILE_SET,
+        causal_parents: OperationCausalParents::new(causal_parents).unwrap(),
+        operation_body: AccountOperationBody::new(Vec::new()).unwrap(),
     };
     decoded_operation(
         operation_id,
@@ -553,11 +551,11 @@ fn other_operation(
     previous: Option<OperationId>,
     causal_parents: &[u32],
 ) -> DecodedDomainOperation {
-    let payload = AccountOperationPayloadV1 {
+    let payload = AccountOperationPayload {
         version: WireVersion::new(),
-        operation_kind: AccountOperationKindV1::CONTACT_REQUESTED,
-        causal_parents: OperationCausalParentsV1::new(ids(causal_parents)).unwrap(),
-        operation_body: AccountOperationBodyV1::new(Vec::new()).unwrap(),
+        operation_kind: AccountOperationKind::CONTACT_REQUESTED,
+        causal_parents: OperationCausalParents::new(ids(causal_parents)).unwrap(),
+        operation_body: AccountOperationBody::new(Vec::new()).unwrap(),
     };
     decoded_operation(
         operation_id,
@@ -574,16 +572,16 @@ fn decoded_operation(
     owner: AccountId,
     source_seq: u64,
     previous: Option<OperationId>,
-    payload: AccountOperationPayloadV1,
+    payload: AccountOperationPayload,
     body: DecodedDomainBody,
 ) -> DecodedDomainOperation {
     DecodedDomainOperation::new(
-        SignedOpV1 {
+        SignedOp {
             version: WireVersion::new(),
-            unsigned: SignedOpUnsignedV1 {
+            unsigned: SignedOpUnsigned {
                 version: WireVersion::new(),
                 operation_id: id(operation_id),
-                id_body: OperationIdBodyV1 {
+                id_body: OperationIdBody {
                     version: WireVersion::new(),
                     account_id: owner,
                     scope_id: ScopeId::from_bytes([2; 32]),
@@ -594,12 +592,12 @@ fn decoded_operation(
                     source_seq,
                     previous_operation_id: previous,
                     created_at_ms: u64::from(operation_id) * 1_000,
-                    carrier_kind: DeviceOperationKindV1::DOMAIN_OPERATION,
+                    carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
                     schema_version: 1,
-                    payload: DomainOperationPayloadV1::new(Vec::new()).unwrap(),
+                    payload: DomainOperationPayload::new(Vec::new()).unwrap(),
                 },
             },
-            device_signature: Ed25519SignatureV1::from_bytes([5; 64]),
+            device_signature: Ed25519Signature::from_bytes([5; 64]),
         },
         payload,
         body,

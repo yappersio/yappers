@@ -6,42 +6,42 @@ use hub_core::{
     bounded::BoundedBytes,
     codec::{decode_canonical_body, encode_canonical_body},
     device_sync::SyncHeads,
-    document::RelationshipDocumentIdBodyV1,
+    document::RelationshipDocumentIdBody,
     friend::{FRIEND_REQUEST_CONTENT_TYPE, FriendDisplayName, FriendRequestPayload},
-    governance::{DocumentIdBodyV1, ScopeIdBodyV1, derive_scope_id},
-    governance::{GovernanceRefsV1, RootGovernanceEnvelopeV1},
-    hub_card::HubCardUnsignedV1,
+    governance::{DocumentIdBody, ScopeIdBody, derive_scope_id},
+    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    hub_card::HubCardUnsigned,
     ids::{
         AccountId, DeliveryId, FriendRequestId, GovernanceOpId, IrohEndpointId, MailboxInboxId,
         ManifestId, RelationshipEventId,
     },
-    manifest::{DeviceManifestV1, DirectAddressesV1, RelayUrlsV1, TransportBindingUnsignedV1},
-    receipt::{ReceiptUnsignedV1, ReceiptV1},
+    manifest::{DeviceManifest, DirectAddresses, RelayUrls, TransportBindingUnsigned},
+    receipt::{Receipt, ReceiptUnsigned},
     relationship::{
-        RelationshipCausalParentsV1, RelationshipContactRequestedV1, RelationshipEventIdBodyV1,
-        RelationshipEventUnsignedV1, SignedRelationshipEventV1, derive_relationship_event_id,
+        RelationshipCausalParents, RelationshipContactRequested, RelationshipEventIdBody,
+        RelationshipEventUnsigned, SignedRelationshipEvent, derive_relationship_event_id,
     },
     relationship_proof::RelationshipLaneProofCarrier,
     relationship_publication::{
-        RelationshipDocumentRecordV1, RelationshipDocumentRecordsV1,
-        RelationshipGovernanceEvidenceV1, RelationshipPublicationStateV1,
-        RelationshipStagingHashBodyV1, RelationshipStagingV1, derive_relationship_staging_hash,
+        RelationshipDocumentRecord, RelationshipDocumentRecords, RelationshipGovernanceEvidence,
+        RelationshipPublicationState, RelationshipStaging, RelationshipStagingHashBody,
+        derive_relationship_staging_hash,
     },
     relationship_store::{
-        RelationshipLaneQuarantineStateV1, RelationshipLaneReductionOutcomeV1,
-        RelationshipPeerHoldReasonV1, RelationshipPeerHoldV1, RelationshipPeerSafetyGateV1,
-        RelationshipQuarantineEntryV1, RelationshipQuarantineFrontierV1,
-        RelationshipQuarantineSetHashBodyV1, derive_relationship_quarantine_set_hash,
+        RelationshipLaneQuarantineState, RelationshipLaneReductionOutcome, RelationshipPeerHold,
+        RelationshipPeerHoldReason, RelationshipPeerSafetyGate, RelationshipQuarantineEntry,
+        RelationshipQuarantineFrontier, RelationshipQuarantineSetHashBody,
+        derive_relationship_quarantine_set_hash,
     },
     wire::{
-        ContentTypeV1, DocumentKindV1, FriendSubmissionSecretV1, PacketKindV1, PayloadClassV1,
-        ReceiptStatusV1, RelationshipEventKindV1, WireVersion,
+        ContentType, DocumentKind, FriendSubmissionSecret, PacketKind, PayloadClass, ReceiptStatus,
+        RelationshipEventKind, WireVersion,
     },
 };
 use hub_crypto::{
-    AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, PacketMetadataV1,
-    VerifiedPacketV1, VerifiedReceiptV1, decrypt_verified_packet, encrypt_packet,
-    encrypt_packet_with_nonce, verify_receipt_for_manifest,
+    AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, PacketMetadata, VerifiedPacket,
+    VerifiedReceipt, decrypt_verified_packet, encrypt_packet, encrypt_packet_with_nonce,
+    verify_receipt_for_manifest,
 };
 use hub_store::{
     AccountViewCheckpointStoreError, CURRENT_SCHEMA_VERSION, DocumentDescriptor,
@@ -99,7 +99,7 @@ fn linear_lane_append_is_idempotent_durable_and_usage_accounted() {
     assert_eq!(lane.events.len(), 2);
     assert_eq!(
         lane.reduction.outcome,
-        RelationshipLaneReductionOutcomeV1::LINEAR
+        RelationshipLaneReductionOutcome::LINEAR
     );
     assert_eq!(lane.reduction.common_seq, 2);
     assert_eq!(lane.reduction.common_head, Some(id(&second)));
@@ -136,7 +136,7 @@ fn authored_relationship_publication_is_atomic_restart_safe_and_idempotent() {
         fixture.event_with_manifest(fixture.initial_sender_manifest.manifest_id, 1, None, 3);
     let reduction =
         fixture.reduce_with_governance(&fixture.initial_governance, std::slice::from_ref(&event));
-    let records = vec![RelationshipDocumentRecordV1::relationship_event(&event).unwrap()];
+    let records = vec![RelationshipDocumentRecord::relationship_event(&event).unwrap()];
 
     let first = store
         .relationships()
@@ -218,7 +218,7 @@ fn authored_relationship_publication_rejects_governance_race_atomically() {
         .governance()
         .append(&next, &[authorize.unsigned.governance_op_id])
         .unwrap();
-    let records = vec![RelationshipDocumentRecordV1::relationship_event(&event).unwrap()];
+    let records = vec![RelationshipDocumentRecord::relationship_event(&event).unwrap()];
 
     assert!(matches!(
         store.relationships().publish_authored_relationship(
@@ -257,7 +257,7 @@ fn authored_relationship_and_outbox_enqueue_commit_together() {
         fixture.event_with_manifest(fixture.initial_sender_manifest.manifest_id, 1, None, 5);
     let reduction =
         fixture.reduce_with_governance(&fixture.initial_governance, std::slice::from_ref(&event));
-    let records = vec![RelationshipDocumentRecordV1::relationship_event(&event).unwrap()];
+    let records = vec![RelationshipDocumentRecord::relationship_event(&event).unwrap()];
     let sender = SenderSelector {
         account_id: fixture.account(),
         device_id: fixture.device.device_id(),
@@ -275,17 +275,17 @@ fn authored_relationship_and_outbox_enqueue_commit_together() {
                     &fixture.device,
                     &fixture.initial_sender_manifest,
                     &fixture.peer_manifest,
-                    PacketMetadataV1 {
+                    PacketMetadata {
                         delivery_id: allocation.delivery_id,
                         delivery_revision: allocation.delivery_revision,
                         packet_seq: allocation.packet_seq,
                         created_at_ms: 3_000,
                         expires_at_ms: None,
-                        kind: PacketKindV1::GENERIC,
-                        content_type: ContentTypeV1::new("application/octet-stream".to_owned())
+                        kind: PacketKind::GENERIC,
+                        content_type: ContentType::new("application/octet-stream".to_owned())
                             .unwrap(),
                         schema_version: 2,
-                        payload_class: PayloadClassV1::INLINE,
+                        payload_class: PayloadClass::INLINE,
                     },
                     allocation.nonce,
                     b"atomic authored packet",
@@ -336,7 +336,7 @@ fn authored_relationship_failure_rolls_back_outbox_allocation() {
         .governance()
         .append(&next, &[authorize.unsigned.governance_op_id])
         .unwrap();
-    let records = vec![RelationshipDocumentRecordV1::relationship_event(&event).unwrap()];
+    let records = vec![RelationshipDocumentRecord::relationship_event(&event).unwrap()];
     let sender = SenderSelector {
         account_id: fixture.account(),
         device_id: fixture.device.device_id(),
@@ -352,17 +352,16 @@ fn authored_relationship_failure_rolls_back_outbox_allocation() {
                 &fixture.device,
                 &fixture.initial_sender_manifest,
                 &fixture.peer_manifest,
-                PacketMetadataV1 {
+                PacketMetadata {
                     delivery_id: allocation.delivery_id,
                     delivery_revision: allocation.delivery_revision,
                     packet_seq: allocation.packet_seq,
                     created_at_ms: 4_000,
                     expires_at_ms: None,
-                    kind: PacketKindV1::GENERIC,
-                    content_type: ContentTypeV1::new("application/octet-stream".to_owned())
-                        .unwrap(),
+                    kind: PacketKind::GENERIC,
+                    content_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
                     schema_version: 2,
-                    payload_class: PayloadClassV1::INLINE,
+                    payload_class: PayloadClass::INLINE,
                 },
                 allocation.nonce,
                 b"must roll back",
@@ -418,7 +417,7 @@ fn fork_candidates_are_preserved_and_arrival_order_converges() {
             .unwrap();
         assert_eq!(
             snapshot.reduction.outcome,
-            RelationshipLaneReductionOutcomeV1::FORKED
+            RelationshipLaneReductionOutcome::FORKED
         );
         assert_eq!(snapshot.reduction.common_seq, 1);
         assert_eq!(snapshot.reduction.common_head, Some(id(&first)));
@@ -448,7 +447,7 @@ fn gapped_lane_is_durable_but_invalid_or_stale_capabilities_cannot_mutate() {
         .unwrap();
     assert_eq!(
         snapshot.reduction.outcome,
-        RelationshipLaneReductionOutcomeV1::GAPPED
+        RelationshipLaneReductionOutcome::GAPPED
     );
 
     let stale = fixture.reduce(std::slice::from_ref(&first));
@@ -459,7 +458,7 @@ fn gapped_lane_is_durable_but_invalid_or_stale_capabilities_cannot_mutate() {
         Err(RelationshipStoreError::StaleLaneReduction)
     ));
     let mut invalid = first;
-    invalid.device_signature = hub_core::wire::Ed25519SignatureV1::from_bytes([0; 64]);
+    invalid.device_signature = hub_core::wire::Ed25519Signature::from_bytes([0; 64]);
     let rejected = fixture.reduce(&[invalid]);
     assert!(rejected.verified_events().is_empty());
     assert!(matches!(
@@ -498,7 +497,7 @@ fn changed_manifest_anchor_is_persisted_as_gapped_not_linear() {
         .unwrap();
     assert_eq!(
         snapshot.reduction.outcome,
-        RelationshipLaneReductionOutcomeV1::GAPPED
+        RelationshipLaneReductionOutcome::GAPPED
     );
     assert_eq!(snapshot.reduction.common_seq, 1);
     assert_eq!(snapshot.reduction.common_head, Some(id(&first)));
@@ -610,7 +609,7 @@ fn staged_relationship_publishes_document_and_lane_atomically() {
         .unwrap();
     assert_eq!(
         published.marker.state,
-        RelationshipPublicationStateV1::PUBLISHED
+        RelationshipPublicationState::PUBLISHED
     );
     assert_eq!(published.marker.published_document_revision, 1);
     assert_eq!(published.document.revision, 1);
@@ -904,19 +903,19 @@ fn terminate_published_with_authority_hold_is_atomic_and_survives_restart() {
             .relationships()
             .terminate_published_with_hold(
                 &published.marker,
-                RelationshipPeerHoldReasonV1::AUTHORITY_CHANGED,
+                RelationshipPeerHoldReason::AUTHORITY_CHANGED,
             )
             .unwrap()
     );
 
-    let hold = RelationshipPeerHoldV1::new(
+    let hold = RelationshipPeerHold::new(
         fixture.peer,
         published.marker.document_id,
         fixture.account(),
-        RelationshipPeerHoldReasonV1::AUTHORITY_CHANGED,
+        RelationshipPeerHoldReason::AUTHORITY_CHANGED,
     )
     .unwrap();
-    let gate = RelationshipPeerSafetyGateV1::new(
+    let gate = RelationshipPeerSafetyGate::new(
         fixture.peer,
         published.marker.document_id,
         fixture.account(),
@@ -924,12 +923,12 @@ fn terminate_published_with_authority_hold_is_atomic_and_survives_restart() {
         Some(hold),
     )
     .unwrap();
-    let hash_body = RelationshipQuarantineSetHashBodyV1::from_entries(
+    let hash_body = RelationshipQuarantineSetHashBody::from_entries(
         fixture.peer,
-        vec![RelationshipQuarantineEntryV1::peer_gate(gate)],
+        vec![RelationshipQuarantineEntry::peer_gate(gate)],
     )
     .unwrap();
-    let expected_frontier = RelationshipQuarantineFrontierV1::new(
+    let expected_frontier = RelationshipQuarantineFrontier::new(
         fixture.peer,
         gated_frontier.revision + 1,
         derive_relationship_quarantine_set_hash(&hash_body).unwrap(),
@@ -1309,7 +1308,7 @@ fn publication_capability_is_bound_to_exact_staged_records() {
         .load_staged_publication(fixture.peer, packet.envelope().packet_id)
         .unwrap()
         .unwrap();
-    let alternate_record = RelationshipDocumentRecordV1::relationship_event(&alternate).unwrap();
+    let alternate_record = RelationshipDocumentRecord::relationship_event(&alternate).unwrap();
     let mismatched = prepare_relationship_document_publication(
         staging.relationship_descriptor.clone(),
         None,
@@ -1501,7 +1500,7 @@ fn lane_overflow_quarantine_is_idempotent_durable_and_denial_only() {
         .unwrap();
     assert_eq!(
         snapshot.record.state,
-        RelationshipLaneQuarantineStateV1::UNPUBLISHED
+        RelationshipLaneQuarantineState::UNPUBLISHED
     );
     let denied = reduce_relationship_lane(RelationshipLaneInput {
         selector: fixture.selector(),
@@ -1646,10 +1645,10 @@ fn relationship_reservation_requires_the_published_account_document_reserve() {
     for partition in 0..=512_u32 {
         let descriptor = DocumentDescriptor::new(
             fixture.account(),
-            DocumentIdBodyV1 {
+            DocumentIdBody {
                 version: WireVersion::new(),
-                scope_id: derive_scope_id(&ScopeIdBodyV1::account(fixture.account())).unwrap(),
-                document_kind: DocumentKindV1::NOTE,
+                scope_id: derive_scope_id(&ScopeIdBody::account(fixture.account())).unwrap(),
+                document_kind: DocumentKind::NOTE,
                 partition,
                 generation: 1,
             },
@@ -1719,12 +1718,12 @@ struct Fixture {
     device: DeviceKeyBundle,
     peer: AccountId,
     peer_device: DeviceKeyBundle,
-    sender_manifest: DeviceManifestV1,
-    initial_sender_manifest: DeviceManifestV1,
-    peer_manifest: DeviceManifestV1,
-    peer_authorize: RootGovernanceEnvelopeV1,
-    sender_governance: RelationshipGovernanceEvidenceV1,
-    initial_sender_governance: RelationshipGovernanceEvidenceV1,
+    sender_manifest: DeviceManifest,
+    initial_sender_manifest: DeviceManifest,
+    peer_manifest: DeviceManifest,
+    peer_authorize: RootGovernanceEnvelope,
+    sender_governance: RelationshipGovernanceEvidence,
+    initial_sender_governance: RelationshipGovernanceEvidence,
     governance: CompleteGovernance,
     initial_governance: CompleteGovernance,
     manifest_id: ManifestId,
@@ -1742,15 +1741,15 @@ impl Fixture {
         .unwrap();
         let device = DeviceKeyBundle::generate(1, &mut ScriptEntropy::new()).unwrap();
         let binding = device
-            .sign_transport_binding(TransportBindingUnsignedV1 {
+            .sign_transport_binding(TransportBindingUnsigned {
                 version: WireVersion::new(),
                 account_id: root.account_id(),
                 device_id: device.device_id(),
                 device_generation: 1,
                 iroh_endpoint_id: IrohEndpointId::from_bytes([8; 32]),
                 addressing_generation: 1,
-                direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
-                relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
             })
             .unwrap();
         let authorize = root
@@ -1767,7 +1766,7 @@ impl Fixture {
                 .unwrap();
         let manifest = initial_governance.reduction().manifest.clone().unwrap();
         let initial_sender_governance =
-            RelationshipGovernanceEvidenceV1::new(vec![authorize.clone()]).unwrap();
+            RelationshipGovernanceEvidence::new(vec![authorize.clone()]).unwrap();
         let alternate = DeviceKeyBundle::generate(
             1,
             &mut ScriptEntropy {
@@ -1777,15 +1776,15 @@ impl Fixture {
         )
         .unwrap();
         let alternate_binding = alternate
-            .sign_transport_binding(TransportBindingUnsignedV1 {
+            .sign_transport_binding(TransportBindingUnsigned {
                 version: WireVersion::new(),
                 account_id: root.account_id(),
                 device_id: alternate.device_id(),
                 device_generation: 1,
                 iroh_endpoint_id: IrohEndpointId::from_bytes([18; 32]),
                 addressing_generation: 1,
-                direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
-                relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
             })
             .unwrap();
         let alternate_authorize = root
@@ -1801,7 +1800,7 @@ impl Fixture {
         let governance = validate_complete_governance(root.account_id(), &operations).unwrap();
         let mut sender_governance = operations.to_vec();
         sender_governance.sort_by_key(|operation| operation.unsigned.governance_op_id);
-        let sender_governance = RelationshipGovernanceEvidenceV1::new(sender_governance).unwrap();
+        let sender_governance = RelationshipGovernanceEvidence::new(sender_governance).unwrap();
         let alternate_manifest = governance.reduction().manifest.clone().unwrap();
         let peer_root = AccountMnemonic::import(
             "legal winner thank year wave sausage worth useful legal winner thank yellow",
@@ -1818,15 +1817,15 @@ impl Fixture {
         )
         .unwrap();
         let peer_binding = peer_device
-            .sign_transport_binding(TransportBindingUnsignedV1 {
+            .sign_transport_binding(TransportBindingUnsigned {
                 version: WireVersion::new(),
                 account_id: peer_root.account_id(),
                 device_id: peer_device.device_id(),
                 device_generation: 1,
                 iroh_endpoint_id: IrohEndpointId::from_bytes([28; 32]),
                 addressing_generation: 1,
-                direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
-                relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
             })
             .unwrap();
         let peer_authorize = peer_root
@@ -1888,7 +1887,7 @@ impl Fixture {
         sequence: u16,
         previous: Option<RelationshipEventId>,
         marker: u8,
-    ) -> SignedRelationshipEventV1 {
+    ) -> SignedRelationshipEvent {
         self.event_with_manifest(self.manifest_id, sequence, previous, marker)
     }
 
@@ -1898,13 +1897,13 @@ impl Fixture {
         sequence: u16,
         previous: Option<RelationshipEventId>,
         marker: u8,
-    ) -> SignedRelationshipEventV1 {
-        let payload = RelationshipContactRequestedV1 {
+    ) -> SignedRelationshipEvent {
+        let payload = RelationshipContactRequested {
             version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([marker; 16]),
             peer_account: self.peer,
         };
-        let id_body = RelationshipEventIdBodyV1 {
+        let id_body = RelationshipEventIdBody {
             version: WireVersion::new(),
             account_id: self.account(),
             peer_account: self.peer,
@@ -1913,14 +1912,14 @@ impl Fixture {
             author_manifest_id: manifest_id,
             lane_seq: sequence,
             previous_event_id: previous,
-            causal_parents: RelationshipCausalParentsV1::new(Vec::new()).unwrap(),
+            causal_parents: RelationshipCausalParents::new(Vec::new()).unwrap(),
             created_at_ms: u64::from(marker),
-            event_kind: RelationshipEventKindV1::CONTACT_REQUESTED,
+            event_kind: RelationshipEventKind::CONTACT_REQUESTED,
             event_body: BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap(),
         };
         let event_id = derive_relationship_event_id(&id_body).unwrap();
         self.device
-            .sign_relationship_event(RelationshipEventUnsignedV1 {
+            .sign_relationship_event(RelationshipEventUnsigned {
                 version: WireVersion::new(),
                 event_id,
                 id_body,
@@ -1928,14 +1927,14 @@ impl Fixture {
             .unwrap()
     }
 
-    fn reduce(&self, events: &[SignedRelationshipEventV1]) -> RelationshipLaneReduction {
+    fn reduce(&self, events: &[SignedRelationshipEvent]) -> RelationshipLaneReduction {
         self.reduce_with_governance(&self.governance, events)
     }
 
     fn reduce_with_governance(
         &self,
         governance: &CompleteGovernance,
-        events: &[SignedRelationshipEventV1],
+        events: &[SignedRelationshipEvent],
     ) -> RelationshipLaneReduction {
         reduce_relationship_lane(RelationshipLaneInput {
             selector: self.selector(),
@@ -1950,21 +1949,21 @@ impl Fixture {
 
     fn relationship_packet(
         &self,
-        event: &SignedRelationshipEventV1,
+        event: &SignedRelationshipEvent,
         sequence: u64,
         marker: u8,
-    ) -> (VerifiedPacketV1, Vec<u8>) {
+    ) -> (VerifiedPacket, Vec<u8>) {
         self.relationship_packet_with_manifest(event, sequence, marker, &self.sender_manifest)
     }
 
     fn relationship_packet_with_manifest(
         &self,
-        event: &SignedRelationshipEventV1,
+        event: &SignedRelationshipEvent,
         sequence: u64,
         marker: u8,
-        sender_manifest: &DeviceManifestV1,
-    ) -> (VerifiedPacketV1, Vec<u8>) {
-        let selected = decode_canonical_body::<RelationshipContactRequestedV1>(
+        sender_manifest: &DeviceManifest,
+    ) -> (VerifiedPacket, Vec<u8>) {
+        let selected = decode_canonical_body::<RelationshipContactRequested>(
             event.unsigned.id_body.event_body.as_slice(),
         )
         .unwrap();
@@ -1977,7 +1976,7 @@ impl Fixture {
             .unwrap();
         let card = self
             .device
-            .sign_hub_card(HubCardUnsignedV1 {
+            .sign_hub_card(HubCardUnsigned {
                 version: WireVersion::new(),
                 account_id: self.account(),
                 rotation_epoch: 1,
@@ -1989,10 +1988,10 @@ impl Fixture {
                 manifest_generation: sender_manifest.id_body.generation,
                 inline_manifest_proof: None,
                 mailbox_service_endpoint_id: IrohEndpointId::from_bytes([50; 32]),
-                mailbox_service_direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
-                mailbox_service_relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+                mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
                 mailbox_inbox_id: sender_manifest.id_body.mailbox_inbox_id,
-                friend_submission_secret: FriendSubmissionSecretV1::from_bytes([marker; 16]),
+                friend_submission_secret: FriendSubmissionSecret::from_bytes([marker; 16]),
             })
             .unwrap();
         let payload = FriendRequestPayload {
@@ -2008,16 +2007,16 @@ impl Fixture {
             &self.device,
             sender_manifest,
             &self.peer_manifest,
-            PacketMetadataV1 {
+            PacketMetadata {
                 delivery_id: DeliveryId::from_bytes([marker; 16]),
                 delivery_revision: 0,
                 packet_seq: sequence,
                 created_at_ms: 1_000 + sequence,
                 expires_at_ms: None,
-                kind: PacketKindV1::FRIEND_REQUEST,
-                content_type: ContentTypeV1::new(FRIEND_REQUEST_CONTENT_TYPE.to_owned()).unwrap(),
+                kind: PacketKind::FRIEND_REQUEST,
+                content_type: ContentType::new(FRIEND_REQUEST_CONTENT_TYPE.to_owned()).unwrap(),
                 schema_version: 1,
-                payload_class: PayloadClassV1::INLINE,
+                payload_class: PayloadClass::INLINE,
             },
             &plaintext,
             &mut PatternEntropy(marker),
@@ -2033,42 +2032,42 @@ impl Fixture {
         .unwrap()
     }
 
-    fn proof(&self, event: &SignedRelationshipEventV1) -> RelationshipLaneProofCarrier {
-        RelationshipLaneProofCarrier::active(hub_core::relationship::RelationshipLaneProofV1 {
+    fn proof(&self, event: &SignedRelationshipEvent) -> RelationshipLaneProofCarrier {
+        RelationshipLaneProofCarrier::active(hub_core::relationship::RelationshipLaneProof {
             version: WireVersion::new(),
             target_event_id: event.unsigned.event_id,
-            events: hub_core::relationship::RelationshipLaneEventsV1::new(vec![event.clone()])
+            events: hub_core::relationship::RelationshipLaneEvents::new(vec![event.clone()])
                 .unwrap(),
         })
     }
 
     fn staging(
         &self,
-        packet: &VerifiedPacketV1,
-        event: &SignedRelationshipEventV1,
-    ) -> RelationshipStagingV1 {
+        packet: &VerifiedPacket,
+        event: &SignedRelationshipEvent,
+    ) -> RelationshipStaging {
         self.staging_with_governance(packet, event, self.sender_governance.clone())
     }
 
     fn staging_with_governance(
         &self,
-        packet: &VerifiedPacketV1,
-        event: &SignedRelationshipEventV1,
-        governance: RelationshipGovernanceEvidenceV1,
-    ) -> RelationshipStagingV1 {
+        packet: &VerifiedPacket,
+        event: &SignedRelationshipEvent,
+        governance: RelationshipGovernanceEvidence,
+    ) -> RelationshipStaging {
         let envelope = packet.envelope();
-        let descriptor = RelationshipDocumentIdBodyV1 {
+        let descriptor = RelationshipDocumentIdBody {
             version: WireVersion::new(),
             owner_account: self.peer,
             peer_account: self.account(),
             generation: 1,
         };
         let proof = self.proof(event);
-        let records = RelationshipDocumentRecordsV1::new(vec![
-            RelationshipDocumentRecordV1::relationship_event(event).unwrap(),
+        let records = RelationshipDocumentRecords::new(vec![
+            RelationshipDocumentRecord::relationship_event(event).unwrap(),
         ])
         .unwrap();
-        let body = RelationshipStagingHashBodyV1 {
+        let body = RelationshipStagingHashBody {
             version: WireVersion::new(),
             local_account: self.peer,
             packet_id: envelope.packet_id,
@@ -2081,7 +2080,7 @@ impl Fixture {
             records,
         };
         let staging_hash = derive_relationship_staging_hash(&body).unwrap();
-        RelationshipStagingV1 {
+        RelationshipStaging {
             version: body.version,
             local_account: body.local_account,
             packet_id: body.packet_id,
@@ -2143,7 +2142,7 @@ impl Fixture {
         store: &Store,
         marker: u8,
     ) -> (
-        SignedRelationshipEventV1,
+        SignedRelationshipEvent,
         RelationshipLaneReduction,
         hub_core::ids::PacketId,
     ) {
@@ -2240,7 +2239,7 @@ impl Fixture {
         assert_eq!(candidate.quarantine_frontier().selector_count, 0);
         assert_eq!(candidate.quarantine_frontier().peer_gate_count, 1);
         let mut next_quarantine =
-            RelationshipQuarantineFrontierV1::empty(candidate.account_id()).unwrap();
+            RelationshipQuarantineFrontier::empty(candidate.account_id()).unwrap();
         next_quarantine.revision = candidate.quarantine_frontier().revision + 1;
         let document_frontiers = candidate
             .documents()
@@ -2270,13 +2269,13 @@ impl Fixture {
         prepare_account_view_checkpoint(&built, frontier).unwrap()
     }
 
-    fn verified_receipt(&self, context: InboxReceiveContext<'_>) -> VerifiedReceiptV1 {
+    fn verified_receipt(&self, context: InboxReceiveContext<'_>) -> VerifiedReceipt {
         verify_receipt_for_manifest(&self.receipt(context), &self.peer_manifest).unwrap()
     }
 
-    fn receipt(&self, context: InboxReceiveContext<'_>) -> ReceiptV1 {
+    fn receipt(&self, context: InboxReceiveContext<'_>) -> Receipt {
         self.peer_device
-            .sign_receipt(ReceiptUnsignedV1 {
+            .sign_receipt(ReceiptUnsigned {
                 version: WireVersion::new(),
                 delivery_id: context.envelope.delivery_id,
                 delivery_revision: context.envelope.delivery_revision,
@@ -2287,7 +2286,7 @@ impl Fixture {
                 receiving_device_generation: self.peer_device.generation(),
                 recipient_manifest_id: context.envelope.recipient_manifest_id,
                 receipt_seq: context.receipt_seq,
-                status: ReceiptStatusV1::RECEIVED,
+                status: ReceiptStatus::RECEIVED,
                 received_at_ms: 2_000 + context.receipt_seq,
             })
             .unwrap()
@@ -2326,15 +2325,15 @@ impl EntropySource for ScriptEntropy {
     }
 }
 
-fn refs<const N: usize>(ids: [GovernanceOpId; N]) -> GovernanceRefsV1 {
-    GovernanceRefsV1::new(ids.into()).unwrap()
+fn refs<const N: usize>(ids: [GovernanceOpId; N]) -> GovernanceRefs {
+    GovernanceRefs::new(ids.into()).unwrap()
 }
 
-fn id(event: &SignedRelationshipEventV1) -> RelationshipEventId {
+fn id(event: &SignedRelationshipEvent) -> RelationshipEventId {
     event.unsigned.event_id
 }
 
-fn overflow_events(fixture: &Fixture) -> Vec<SignedRelationshipEventV1> {
+fn overflow_events(fixture: &Fixture) -> Vec<SignedRelationshipEvent> {
     let mut events = Vec::new();
     for sequence in 1..=63_u16 {
         let previous = events.last().map(id);

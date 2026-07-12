@@ -16,18 +16,18 @@ use governance::DeviceGenerationState;
 use hub_core::{
     codec::encode_canonical_body,
     governance::{
-        DomainOperationPayloadV1, GovernanceRefsV1, OperationIdBodyV1, SignedOpUnsignedV1,
-        SignedOpV1, derive_operation_id,
+        DomainOperationPayload, GovernanceRefs, OperationIdBody, SignedOp, SignedOpUnsigned,
+        derive_operation_id,
     },
     ids::{
         AccountId, DocumentId, GovernanceOpId, IrohEndpointId, MailboxInboxId, ManifestId,
         OperationId, ScopeId,
     },
     manifest::{
-        ActiveDeviceEntryV1, ActiveDevicesV1, DeviceManifestV1, DirectAddressesV1,
-        ManifestIdBodyV1, RelayUrlsV1, TransportBindingUnsignedV1, derive_manifest_id,
+        ActiveDeviceEntry, ActiveDevices, DeviceManifest, DirectAddresses, ManifestIdBody,
+        RelayUrls, TransportBindingUnsigned, derive_manifest_id,
     },
-    wire::{DeviceOperationKindV1, Ed25519SignatureV1, WireVersion},
+    wire::{DeviceOperationKind, Ed25519Signature, WireVersion},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
 use hub_viewbase::{
@@ -126,7 +126,7 @@ fn invalid_frozen_head_rejects_generation() {
     let frozen_head = id(&second);
     let mut signature = second.device_signature.into_bytes();
     signature[0] ^= 1;
-    second.device_signature = Ed25519SignatureV1::from_bytes(signature);
+    second.device_signature = Ed25519Signature::from_bytes(signature);
     let result = fixture.reduce(&[first.clone(), second], frozen(2, Some(frozen_head)));
 
     assert!(result.accepted().is_empty());
@@ -149,7 +149,7 @@ fn invalid_freeze_outranks_an_earlier_missing_freeze() {
     let invalid_head = id(&invalid);
     let mut signature = invalid.device_signature.into_bytes();
     signature[0] ^= 1;
-    invalid.device_signature = Ed25519SignatureV1::from_bytes(signature);
+    invalid.device_signature = Ed25519Signature::from_bytes(signature);
     let mut state = frozen(3, Some(OperationId::from_bytes([77; 32])));
     state.freezes.push(FreezeConstraint {
         governance_op_id: GovernanceOpId::from_bytes([2; 32]),
@@ -374,15 +374,15 @@ fn public_source_api_rejects_manifest_from_an_unaccepted_governance_branch() {
     };
     let peer = DeviceKeyBundle::generate(1, &mut peer_entropy).unwrap();
     let peer_binding = peer
-        .sign_transport_binding(TransportBindingUnsignedV1 {
+        .sign_transport_binding(TransportBindingUnsigned {
             version: WireVersion::new(),
             account_id: fixture.root.account_id(),
             device_id: peer.device_id(),
             device_generation: 1,
             iroh_endpoint_id: IrohEndpointId::from_bytes([18; 32]),
             addressing_generation: 1,
-            direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
         })
         .unwrap();
     let alternate = fixture
@@ -391,7 +391,7 @@ fn public_source_api_rejects_manifest_from_an_unaccepted_governance_branch() {
             &peer,
             peer_binding,
             MailboxInboxId::from_bytes([9; 32]),
-            GovernanceRefsV1::new(Vec::new()).unwrap(),
+            GovernanceRefs::new(Vec::new()).unwrap(),
             0,
         )
         .unwrap();
@@ -471,7 +471,7 @@ fn public_source_api_rejects_wrong_account_and_invalid_signature() {
     wrong_body.account_id = AccountId::from_bytes([99; 32]);
     let wrong_account = fixture
         .device
-        .sign_operation(SignedOpUnsignedV1 {
+        .sign_operation(SignedOpUnsigned {
             version: WireVersion::new(),
             operation_id: derive_operation_id(&wrong_body).unwrap(),
             id_body: wrong_body,
@@ -480,7 +480,7 @@ fn public_source_api_rejects_wrong_account_and_invalid_signature() {
     let mut invalid_signature = fixture.operation(1, None, 10);
     let mut signature = invalid_signature.device_signature.into_bytes();
     signature[0] ^= 1;
-    invalid_signature.device_signature = Ed25519SignatureV1::from_bytes(signature);
+    invalid_signature.device_signature = Ed25519Signature::from_bytes(signature);
 
     let result = reduce_trusted_source(
         fixture.root.account_id(),
@@ -521,7 +521,7 @@ fn rejected_ids(result: &SourceReduction) -> Vec<OperationId> {
         .collect()
 }
 
-fn id(operation: &SignedOpV1) -> OperationId {
+fn id(operation: &SignedOp) -> OperationId {
     operation.unsigned.operation_id
 }
 
@@ -554,8 +554,8 @@ fn state(freezes: Vec<FreezeConstraint>) -> DeviceGenerationState {
 struct Fixture {
     account_id: AccountId,
     device: DeviceKeyBundle,
-    manifest: DeviceManifestV1,
-    manifests: BTreeMap<ManifestId, DeviceManifestV1>,
+    manifest: DeviceManifest,
+    manifests: BTreeMap<ManifestId, DeviceManifest>,
 }
 
 impl Fixture {
@@ -563,23 +563,23 @@ impl Fixture {
         let account_id = AccountId::from_bytes([7; 32]);
         let device = DeviceKeyBundle::generate(1, &mut ScriptEntropy::new()).unwrap();
         let binding = device
-            .sign_transport_binding(TransportBindingUnsignedV1 {
+            .sign_transport_binding(TransportBindingUnsigned {
                 version: WireVersion::new(),
                 account_id,
                 device_id: device.device_id(),
                 device_generation: device.generation(),
                 iroh_endpoint_id: IrohEndpointId::from_bytes([8; 32]),
                 addressing_generation: 1,
-                direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
-                relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
             })
             .unwrap();
-        let id_body = ManifestIdBodyV1 {
+        let id_body = ManifestIdBody {
             version: WireVersion::new(),
             account_id,
             generation: 1,
-            governance_heads: GovernanceRefsV1::new(Vec::new()).unwrap(),
-            active_devices: ActiveDevicesV1::new(vec![ActiveDeviceEntryV1 {
+            governance_heads: GovernanceRefs::new(Vec::new()).unwrap(),
+            active_devices: ActiveDevices::new(vec![ActiveDeviceEntry {
                 device_id: device.device_id(),
                 device_generation: device.generation(),
                 signing_public_key: device.signing_key().public_key(),
@@ -589,7 +589,7 @@ impl Fixture {
             .unwrap(),
             mailbox_inbox_id: MailboxInboxId::from_bytes([9; 32]),
         };
-        let manifest = DeviceManifestV1 {
+        let manifest = DeviceManifest {
             version: WireVersion::new(),
             manifest_id: derive_manifest_id(&id_body).unwrap(),
             id_body,
@@ -608,7 +608,7 @@ impl Fixture {
         source_seq: u64,
         previous_operation_id: Option<OperationId>,
         marker: u8,
-    ) -> SignedOpV1 {
+    ) -> SignedOp {
         self.operation_with_manifest(
             self.manifest.manifest_id,
             source_seq,
@@ -623,8 +623,8 @@ impl Fixture {
         source_seq: u64,
         previous_operation_id: Option<OperationId>,
         marker: u8,
-    ) -> SignedOpV1 {
-        let id_body = OperationIdBodyV1 {
+    ) -> SignedOp {
+        let id_body = OperationIdBody {
             version: WireVersion::new(),
             account_id: self.account_id,
             scope_id: ScopeId::from_bytes([20; 32]),
@@ -635,11 +635,11 @@ impl Fixture {
             source_seq,
             previous_operation_id,
             created_at_ms: u64::from(marker),
-            carrier_kind: DeviceOperationKindV1::DOMAIN_OPERATION,
+            carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
             schema_version: 1,
-            payload: DomainOperationPayloadV1::new(vec![marker]).unwrap(),
+            payload: DomainOperationPayload::new(vec![marker]).unwrap(),
         };
-        let unsigned = SignedOpUnsignedV1 {
+        let unsigned = SignedOpUnsigned {
             version: WireVersion::new(),
             operation_id: derive_operation_id(&id_body).unwrap(),
             id_body,
@@ -647,7 +647,7 @@ impl Fixture {
         self.device.sign_operation(unsigned).unwrap()
     }
 
-    fn reduce(&self, operations: &[SignedOpV1], state: DeviceGenerationState) -> SourceReduction {
+    fn reduce(&self, operations: &[SignedOp], state: DeviceGenerationState) -> SourceReduction {
         reduce_source_generation_with_lookup(
             self.account_id,
             self.device.device_id(),
@@ -661,7 +661,7 @@ impl Fixture {
 
     fn reduce_with_limits(
         &self,
-        operations: &[SignedOpV1],
+        operations: &[SignedOp],
         state: DeviceGenerationState,
         limits: SourceLimits,
     ) -> Result<SourceReduction, InternalSourceReduceError> {
@@ -678,7 +678,7 @@ impl Fixture {
 }
 
 impl ManifestLookup for Fixture {
-    fn manifest(&self, manifest_id: ManifestId) -> Option<&DeviceManifestV1> {
+    fn manifest(&self, manifest_id: ManifestId) -> Option<&DeviceManifest> {
         self.manifests.get(&manifest_id)
     }
 }
@@ -686,8 +686,8 @@ impl ManifestLookup for Fixture {
 struct TrustedFixture {
     root: RootSigningKey,
     device: DeviceKeyBundle,
-    manifest: DeviceManifestV1,
-    authorize: hub_core::governance::RootGovernanceEnvelopeV1,
+    manifest: DeviceManifest,
+    authorize: hub_core::governance::RootGovernanceEnvelope,
     governance: CompleteGovernance,
     catalog: ManifestCatalog,
 }
@@ -702,15 +702,15 @@ impl TrustedFixture {
         .unwrap();
         let device = DeviceKeyBundle::generate(1, &mut ScriptEntropy::new()).unwrap();
         let binding = device
-            .sign_transport_binding(TransportBindingUnsignedV1 {
+            .sign_transport_binding(TransportBindingUnsigned {
                 version: WireVersion::new(),
                 account_id: root.account_id(),
                 device_id: device.device_id(),
                 device_generation: 1,
                 iroh_endpoint_id: IrohEndpointId::from_bytes([8; 32]),
                 addressing_generation: 1,
-                direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
-                relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
             })
             .unwrap();
         let authorize = root
@@ -718,7 +718,7 @@ impl TrustedFixture {
                 &device,
                 binding,
                 MailboxInboxId::from_bytes([9; 32]),
-                GovernanceRefsV1::new(Vec::new()).unwrap(),
+                GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
             .unwrap();
@@ -750,15 +750,15 @@ impl TrustedFixture {
         };
         let peer = DeviceKeyBundle::generate(1, &mut peer_entropy).unwrap();
         let peer_binding = peer
-            .sign_transport_binding(TransportBindingUnsignedV1 {
+            .sign_transport_binding(TransportBindingUnsigned {
                 version: WireVersion::new(),
                 account_id: self.root.account_id(),
                 device_id: peer.device_id(),
                 device_generation: 1,
                 iroh_endpoint_id: IrohEndpointId::from_bytes([18; 32]),
                 addressing_generation: 1,
-                direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
-                relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
             })
             .unwrap();
         let authorize_peer = self
@@ -767,7 +767,7 @@ impl TrustedFixture {
                 &peer,
                 peer_binding,
                 MailboxInboxId::from_bytes([9; 32]),
-                GovernanceRefsV1::new(vec![self.authorize.unsigned.governance_op_id]).unwrap(),
+                GovernanceRefs::new(vec![self.authorize.unsigned.governance_op_id]).unwrap(),
                 1,
             )
             .unwrap();
@@ -780,7 +780,7 @@ impl TrustedFixture {
                         1,
                         *frozen_seq,
                         *frozen_head,
-                        GovernanceRefsV1::new(vec![authorize_peer.unsigned.governance_op_id])
+                        GovernanceRefs::new(vec![authorize_peer.unsigned.governance_op_id])
                             .unwrap(),
                         2,
                     )
@@ -795,7 +795,7 @@ impl TrustedFixture {
         source_seq: u64,
         previous_operation_id: Option<OperationId>,
         marker: u8,
-    ) -> SignedOpV1 {
+    ) -> SignedOp {
         self.operation_with_manifest(
             self.manifest.manifest_id,
             source_seq,
@@ -810,8 +810,8 @@ impl TrustedFixture {
         source_seq: u64,
         previous_operation_id: Option<OperationId>,
         marker: u8,
-    ) -> SignedOpV1 {
-        let id_body = OperationIdBodyV1 {
+    ) -> SignedOp {
+        let id_body = OperationIdBody {
             version: WireVersion::new(),
             account_id: self.root.account_id(),
             scope_id: ScopeId::from_bytes([20; 32]),
@@ -822,12 +822,12 @@ impl TrustedFixture {
             source_seq,
             previous_operation_id,
             created_at_ms: u64::from(marker),
-            carrier_kind: DeviceOperationKindV1::DOMAIN_OPERATION,
+            carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
             schema_version: 1,
-            payload: DomainOperationPayloadV1::new(vec![marker]).unwrap(),
+            payload: DomainOperationPayload::new(vec![marker]).unwrap(),
         };
         self.device
-            .sign_operation(SignedOpUnsignedV1 {
+            .sign_operation(SignedOpUnsigned {
                 version: WireVersion::new(),
                 operation_id: derive_operation_id(&id_body).unwrap(),
                 id_body,

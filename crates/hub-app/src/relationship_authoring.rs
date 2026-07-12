@@ -3,29 +3,29 @@ use std::sync::Arc;
 use hub_core::{
     bounded::BoundedBytes,
     codec::{decode_canonical_body, encode_canonical_body},
-    document::RelationshipDocumentIdBodyV1,
+    document::RelationshipDocumentIdBody,
     friend::{
         FRIEND_DECISION_CONTENT_TYPE, FRIEND_REQUEST_CONTENT_TYPE, FriendDecisionBody,
         FriendDecisionPayload, FriendDisplayName, FriendRequestBody, FriendRequestPayload,
         FriendSmallAvatar,
     },
-    hub_card::HubCardV1,
+    hub_card::HubCard,
     ids::{AccountId, FriendRequestId},
-    manifest::ManifestProofBytesV1,
+    manifest::ManifestProofBytes,
     relationship::{
-        RelationshipCausalParentsV1, RelationshipContactAcceptedV1, RelationshipContactRequestedV1,
-        RelationshipEventIdBodyV1, RelationshipEventUnsignedV1, RelationshipLaneEventsV1,
-        RelationshipLaneProofV1, SignedRelationshipEventV1, derive_relationship_event_id,
+        RelationshipCausalParents, RelationshipContactAccepted, RelationshipContactRequested,
+        RelationshipEventIdBody, RelationshipEventUnsigned, RelationshipLaneEvents,
+        RelationshipLaneProof, SignedRelationshipEvent, derive_relationship_event_id,
     },
     relationship_proof::RelationshipLaneProofCarrier,
-    relationship_publication::RelationshipDocumentRecordV1,
+    relationship_publication::RelationshipDocumentRecord,
     wire::{
-        ContactState, ContentTypeV1, FriendDecisionKind, PacketKindV1, PayloadClassV1,
-        RelationshipEventKindV1, WireVersion,
+        ContactState, ContentType, FriendDecisionKind, PacketKind, PayloadClass,
+        RelationshipEventKind, WireVersion,
     },
 };
 use hub_crypto::{
-    DeviceKeyBundle, EntropySource, PacketMetadataV1, encrypt_packet_with_nonce, verify_hub_card,
+    DeviceKeyBundle, EntropySource, PacketMetadata, encrypt_packet_with_nonce, verify_hub_card,
 };
 use hub_store::{OutboxDelivery, OutboxStoreError, RelationshipDocumentDescriptor, SenderSelector};
 use hub_viewbase::{
@@ -51,9 +51,9 @@ impl<'app> FriendRequestAuthoring<'app> {
     pub fn request<E: EntropySource>(
         &self,
         device: Arc<DeviceKeyBundle>,
-        local_manifest_proof: ManifestProofBytesV1,
-        local_hub_card: &HubCardV1,
-        peer_hub_card: &HubCardV1,
+        local_manifest_proof: ManifestProofBytes,
+        local_hub_card: &HubCard,
+        peer_hub_card: &HubCard,
         display_name: FriendDisplayName,
         small_avatar: Option<FriendSmallAvatar>,
         created_at_ms: u64,
@@ -90,12 +90,12 @@ impl<'app> FriendRequestAuthoring<'app> {
         let mut request_id_bytes = [0_u8; 16];
         entropy.fill(&mut request_id_bytes)?;
         let request_id = FriendRequestId::from_bytes(request_id_bytes);
-        let selected = RelationshipContactRequestedV1 {
+        let selected = RelationshipContactRequested {
             version: WireVersion::new(),
             request_id,
             peer_account,
         };
-        let id_body = RelationshipEventIdBodyV1 {
+        let id_body = RelationshipEventIdBody {
             version: WireVersion::new(),
             account_id: local_account,
             peer_account,
@@ -104,12 +104,12 @@ impl<'app> FriendRequestAuthoring<'app> {
             author_manifest_id: local.manifest.manifest_id,
             lane_seq,
             previous_event_id: previous.map(|event| event.unsigned.event_id),
-            causal_parents: RelationshipCausalParentsV1::new(Vec::new())?,
+            causal_parents: RelationshipCausalParents::new(Vec::new())?,
             created_at_ms,
-            event_kind: RelationshipEventKindV1::CONTACT_REQUESTED,
+            event_kind: RelationshipEventKind::CONTACT_REQUESTED,
             event_body: BoundedBytes::new(encode_canonical_body(&selected)?)?,
         };
-        let event = device.sign_relationship_event(RelationshipEventUnsignedV1 {
+        let event = device.sign_relationship_event(RelationshipEventUnsigned {
             version: WireVersion::new(),
             event_id: derive_relationship_event_id(&id_body)?,
             id_body,
@@ -124,10 +124,10 @@ impl<'app> FriendRequestAuthoring<'app> {
             quarantine: RelationshipLaneQuarantine::default(),
         })?;
         require_accepted_event(&reduction, &event)?;
-        let proof = RelationshipLaneProofCarrier::active(RelationshipLaneProofV1 {
+        let proof = RelationshipLaneProofCarrier::active(RelationshipLaneProof {
             version: WireVersion::new(),
             target_event_id: event.unsigned.event_id,
-            events: RelationshipLaneEventsV1::new(reduction.verified_events().to_vec())?,
+            events: RelationshipLaneEvents::new(reduction.verified_events().to_vec())?,
         });
         let payload = FriendRequestPayload {
             version: WireVersion::new(),
@@ -138,7 +138,7 @@ impl<'app> FriendRequestAuthoring<'app> {
             small_avatar,
         };
         let plaintext = encode_canonical_body(&payload)?;
-        let record = RelationshipDocumentRecordV1::relationship_event(&event)?;
+        let record = RelationshipDocumentRecord::relationship_event(&event)?;
         let sender = SenderSelector {
             account_id: local_account,
             device_id: device.device_id(),
@@ -157,19 +157,17 @@ impl<'app> FriendRequestAuthoring<'app> {
                         &device,
                         &local.manifest,
                         peer.manifest(),
-                        PacketMetadataV1 {
+                        PacketMetadata {
                             delivery_id: allocation.delivery_id,
                             delivery_revision: allocation.delivery_revision,
                             packet_seq: allocation.packet_seq,
                             created_at_ms,
                             expires_at_ms: None,
-                            kind: PacketKindV1::FRIEND_REQUEST,
-                            content_type: ContentTypeV1::new(
-                                FRIEND_REQUEST_CONTENT_TYPE.to_owned(),
-                            )
-                            .expect("static friend request content type is valid"),
+                            kind: PacketKind::FRIEND_REQUEST,
+                            content_type: ContentType::new(FRIEND_REQUEST_CONTENT_TYPE.to_owned())
+                                .expect("static friend request content type is valid"),
                             schema_version: 1,
-                            payload_class: PayloadClassV1::INLINE,
+                            payload_class: PayloadClass::INLINE,
                         },
                         allocation.nonce,
                         &plaintext,
@@ -206,8 +204,8 @@ impl<'app> FriendRequestAuthoring<'app> {
     pub fn accept<E: EntropySource>(
         &self,
         device: Arc<DeviceKeyBundle>,
-        local_manifest_proof: ManifestProofBytesV1,
-        local_hub_card: &HubCardV1,
+        local_manifest_proof: ManifestProofBytes,
+        local_hub_card: &HubCard,
         peer_account: AccountId,
         request_id: FriendRequestId,
         created_at_ms: u64,
@@ -237,13 +235,13 @@ impl<'app> FriendRequestAuthoring<'app> {
             .iter()
             .max_by_key(|event| event.unsigned.id_body.lane_seq);
         let lane_seq = next_lane_seq(previous)?;
-        let selected = RelationshipContactAcceptedV1 {
+        let selected = RelationshipContactAccepted {
             version: WireVersion::new(),
             request_id,
             peer_account,
             requested_event_id: requested_event.unsigned.event_id,
         };
-        let id_body = RelationshipEventIdBodyV1 {
+        let id_body = RelationshipEventIdBody {
             version: WireVersion::new(),
             account_id: local_account,
             peer_account,
@@ -252,14 +250,14 @@ impl<'app> FriendRequestAuthoring<'app> {
             author_manifest_id: local.manifest.manifest_id,
             lane_seq,
             previous_event_id: previous.map(|event| event.unsigned.event_id),
-            causal_parents: RelationshipCausalParentsV1::new(vec![
+            causal_parents: RelationshipCausalParents::new(vec![
                 requested_event.unsigned.event_id,
             ])?,
             created_at_ms,
-            event_kind: RelationshipEventKindV1::CONTACT_ACCEPTED,
+            event_kind: RelationshipEventKind::CONTACT_ACCEPTED,
             event_body: BoundedBytes::new(encode_canonical_body(&selected)?)?,
         };
-        let event = device.sign_relationship_event(RelationshipEventUnsignedV1 {
+        let event = device.sign_relationship_event(RelationshipEventUnsigned {
             version: WireVersion::new(),
             event_id: derive_relationship_event_id(&id_body)?,
             id_body,
@@ -274,10 +272,10 @@ impl<'app> FriendRequestAuthoring<'app> {
             quarantine: RelationshipLaneQuarantine::default(),
         })?;
         require_accepted_event(&reduction, &event)?;
-        let proof = RelationshipLaneProofCarrier::active(RelationshipLaneProofV1 {
+        let proof = RelationshipLaneProofCarrier::active(RelationshipLaneProof {
             version: WireVersion::new(),
             target_event_id: event.unsigned.event_id,
-            events: RelationshipLaneEventsV1::new(reduction.verified_events().to_vec())?,
+            events: RelationshipLaneEvents::new(reduction.verified_events().to_vec())?,
         });
         let payload = FriendDecisionPayload {
             version: WireVersion::new(),
@@ -293,7 +291,7 @@ impl<'app> FriendRequestAuthoring<'app> {
             .hub_cards()
             .current(peer_account)?
             .ok_or(AcceptFriendRequestError::PeerRouteUnavailable)?;
-        let record = RelationshipDocumentRecordV1::relationship_event(&event)?;
+        let record = RelationshipDocumentRecord::relationship_event(&event)?;
         let records = [record];
         let sender = SenderSelector {
             account_id: local_account,
@@ -313,19 +311,17 @@ impl<'app> FriendRequestAuthoring<'app> {
                         &device,
                         &local.manifest,
                         peer_route.manifest(),
-                        PacketMetadataV1 {
+                        PacketMetadata {
                             delivery_id: allocation.delivery_id,
                             delivery_revision: allocation.delivery_revision,
                             packet_seq: allocation.packet_seq,
                             created_at_ms,
                             expires_at_ms: None,
-                            kind: PacketKindV1::FRIEND_DECISION,
-                            content_type: ContentTypeV1::new(
-                                FRIEND_DECISION_CONTENT_TYPE.to_owned(),
-                            )
-                            .expect("static friend decision content type is valid"),
+                            kind: PacketKind::FRIEND_DECISION,
+                            content_type: ContentType::new(FRIEND_DECISION_CONTENT_TYPE.to_owned())
+                                .expect("static friend decision content type is valid"),
                             schema_version: 1,
-                            payload_class: PayloadClassV1::INLINE,
+                            payload_class: PayloadClass::INLINE,
                         },
                         allocation.nonce,
                         &plaintext,
@@ -362,7 +358,7 @@ impl<'app> FriendRequestAuthoring<'app> {
         local_account: AccountId,
         peer_account: AccountId,
         request_id: FriendRequestId,
-    ) -> Result<SignedRelationshipEventV1, AcceptFriendRequestError> {
+    ) -> Result<SignedRelationshipEvent, AcceptFriendRequestError> {
         let checkpoint = self
             .app
             .store()
@@ -386,7 +382,7 @@ impl<'app> FriendRequestAuthoring<'app> {
             .as_ref()
             .ok_or(AcceptFriendRequestError::PendingRequestUnavailable)?
             .event_id;
-        let descriptor_body = RelationshipDocumentIdBodyV1 {
+        let descriptor_body = RelationshipDocumentIdBody {
             version: WireVersion::new(),
             owner_account: local_account,
             peer_account,
@@ -404,18 +400,16 @@ impl<'app> FriendRequestAuthoring<'app> {
             if record.event_id != Some(requested_event_id) {
                 continue;
             }
-            let event =
-                decode_canonical_body::<SignedRelationshipEventV1>(record.value.as_slice())?;
+            let event = decode_canonical_body::<SignedRelationshipEvent>(record.value.as_slice())?;
             let body = &event.unsigned.id_body;
-            if body.event_kind != RelationshipEventKindV1::CONTACT_REQUESTED
+            if body.event_kind != RelationshipEventKind::CONTACT_REQUESTED
                 || body.account_id != peer_account
                 || body.peer_account != local_account
             {
                 return Err(AcceptFriendRequestError::PendingRequestUnavailable);
             }
-            let selected = decode_canonical_body::<RelationshipContactRequestedV1>(
-                body.event_body.as_slice(),
-            )?;
+            let selected =
+                decode_canonical_body::<RelationshipContactRequested>(body.event_body.as_slice())?;
             if selected.request_id == request_id && selected.peer_account == local_account {
                 return Ok(event);
             }
@@ -425,7 +419,7 @@ impl<'app> FriendRequestAuthoring<'app> {
 }
 
 fn next_lane_seq(
-    previous: Option<&SignedRelationshipEventV1>,
+    previous: Option<&SignedRelationshipEvent>,
 ) -> Result<u16, AcceptFriendRequestError> {
     previous.map_or(Ok(1), |event| {
         event
@@ -439,7 +433,7 @@ fn next_lane_seq(
 
 fn require_accepted_event(
     reduction: &hub_viewbase::RelationshipLaneReduction,
-    event: &SignedRelationshipEventV1,
+    event: &SignedRelationshipEvent,
 ) -> Result<(), AcceptFriendRequestError> {
     if reduction
         .accepted()
@@ -501,7 +495,7 @@ fn validate_local_device(
 #[derive(Clone, Debug)]
 pub struct AcceptedFriendRequest {
     pub decision: FriendDecisionBody,
-    pub event: SignedRelationshipEventV1,
+    pub event: SignedRelationshipEvent,
     pub delivery: OutboxDelivery,
     pub checkpoint: hub_core::account_view::AccountViewCheckpoint,
 }
@@ -510,7 +504,7 @@ pub struct AcceptedFriendRequest {
 pub struct AuthoredFriendRequest {
     pub request: FriendRequestBody,
     pub request_id: FriendRequestId,
-    pub event: SignedRelationshipEventV1,
+    pub event: SignedRelationshipEvent,
     pub delivery: OutboxDelivery,
     pub checkpoint: hub_core::account_view::AccountViewCheckpoint,
 }

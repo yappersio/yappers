@@ -6,15 +6,15 @@ use crate::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, WireBody, decode_canonical_body,
         encode_canonical_body, private,
     },
-    governance::RootGovernanceEnvelopeV1,
+    governance::RootGovernanceEnvelope,
     ids::{
         AccountId, DeviceId, GovernanceOpId, IrohEndpointId, ManifestId, PeerGovernanceClosureId,
-        PeerGovernanceEvidenceSetHashV1, PeerGovernancePageId, PeerGovernanceRequestId,
+        PeerGovernanceEvidenceSetHash, PeerGovernancePageId, PeerGovernanceRequestId,
     },
     limits::{CONTROL_PAYLOAD_BYTES, PEER_GOVERNANCE_BODY_BYTES},
     message::MessageType,
     peer_governance::MAX_PEER_GOVERNANCE_RECORDS,
-    wire::{Ed25519SignatureV1, PeerGovernanceKind, PeerGovernanceRequestNonce, WireVersion},
+    wire::{Ed25519Signature, PeerGovernanceKind, PeerGovernanceRequestNonce, WireVersion},
 };
 
 pub const MAX_PEER_GOVERNANCE_TARGETS: usize = 512;
@@ -23,7 +23,7 @@ pub const MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES: usize = 262_000;
 
 pub type PeerGovernanceTargets = BoundedVec<GovernanceOpId, MAX_PEER_GOVERNANCE_TARGETS>;
 pub type PeerGovernancePageEnvelopes =
-    BoundedVec<RootGovernanceEnvelopeV1, MAX_PEER_GOVERNANCE_PAGE_ENVELOPES>;
+    BoundedVec<RootGovernanceEnvelope, MAX_PEER_GOVERNANCE_PAGE_ENVELOPES>;
 pub type PeerGovernancePayload = BoundedBytes<CONTROL_PAYLOAD_BYTES>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,7 +47,7 @@ pub struct PeerGovernanceRequest {
     pub version: WireVersion,
     pub request_id: PeerGovernanceRequestId,
     pub unsigned: PeerGovernanceRequestUnsigned,
-    pub requester_signature: Ed25519SignatureV1,
+    pub requester_signature: Ed25519Signature,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,7 +57,7 @@ pub struct PeerGovernanceClosureIdBody {
     pub peer_account: AccountId,
     pub target_manifest_id: ManifestId,
     pub target_governance_op_ids: PeerGovernanceTargets,
-    pub evidence_set_hash: PeerGovernanceEvidenceSetHashV1,
+    pub evidence_set_hash: PeerGovernanceEvidenceSetHash,
     pub record_count: u64,
 }
 
@@ -86,7 +86,7 @@ pub struct PeerGovernancePage {
     pub version: WireVersion,
     pub page_id: PeerGovernancePageId,
     pub unsigned: PeerGovernancePageUnsigned,
-    pub responder_signature: Ed25519SignatureV1,
+    pub responder_signature: Ed25519Signature,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -267,7 +267,7 @@ fn validate_targets(targets: &[GovernanceOpId]) -> Result<(), PeerGovernanceExch
 
 fn validate_envelopes(
     peer_account: AccountId,
-    envelopes: &[RootGovernanceEnvelopeV1],
+    envelopes: &[RootGovernanceEnvelope],
 ) -> Result<(), PeerGovernanceExchangeShapeError> {
     if envelopes.is_empty()
         || envelopes

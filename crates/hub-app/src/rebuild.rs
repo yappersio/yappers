@@ -1,6 +1,6 @@
 use hub_core::{
     codec::encode_canonical_body,
-    governance::{DocumentIdBodyV1, RootGovernanceEnvelopeV1, SignedOpV1},
+    governance::{DocumentIdBody, RootGovernanceEnvelope, SignedOp},
     ids::{AccountId, GovernanceOpId, ManifestId},
 };
 use hub_store::{
@@ -68,7 +68,7 @@ pub struct PersistedAccountRebuild {
 pub fn rebuild_account_from_store(
     store: &Store,
     account_id: AccountId,
-    document_descriptors: &[DocumentIdBodyV1],
+    document_descriptors: &[DocumentIdBody],
     external_contacts: &ExternalContactEvidenceCatalog,
 ) -> Result<PersistedAccountRebuild, AccountRebuildError> {
     let replicated_operations = load_document_evidence(store, account_id, document_descriptors)?;
@@ -91,9 +91,9 @@ pub fn rebuild_account_from_store(
 pub fn rebuild_account_from_store_with_evidence(
     store: &Store,
     account_id: AccountId,
-    document_descriptors: &[DocumentIdBodyV1],
+    document_descriptors: &[DocumentIdBody],
     external_contacts: &ExternalContactEvidenceCatalog,
-    replicated_operations: &[SignedOpV1],
+    replicated_operations: &[SignedOp],
 ) -> Result<PersistedAccountRebuild, AccountRebuildError> {
     let mut all_replicated = load_document_evidence(store, account_id, document_descriptors)?;
     all_replicated.extend_from_slice(replicated_operations);
@@ -119,9 +119,9 @@ enum RebuildCheckpoint {
 fn rebuild_account_from_store_with_checkpoint(
     store: &Store,
     account_id: AccountId,
-    document_descriptors: &[DocumentIdBodyV1],
+    document_descriptors: &[DocumentIdBody],
     external_contacts: &ExternalContactEvidenceCatalog,
-    replicated_operations: &[SignedOpV1],
+    replicated_operations: &[SignedOp],
     limits: RebuildLimits,
     mut checkpoint: impl FnMut(RebuildCheckpoint),
 ) -> Result<PersistedAccountRebuild, AccountRebuildError> {
@@ -309,8 +309,8 @@ fn rebuild_account_from_store_with_checkpoint(
 fn load_document_evidence(
     store: &Store,
     account_id: AccountId,
-    document_descriptors: &[DocumentIdBodyV1],
-) -> Result<Vec<SignedOpV1>, AccountRebuildError> {
+    document_descriptors: &[DocumentIdBody],
+) -> Result<Vec<SignedOp>, AccountRebuildError> {
     if document_descriptors.len() > MAX_DOCUMENTS_PER_ACCOUNT {
         return Err(AccountRebuildError::DocumentEvidenceLimit {
             actual: document_descriptors.len(),
@@ -358,7 +358,7 @@ fn load_document_evidence(
 }
 
 struct LoadedGovernance {
-    operations: Vec<RootGovernanceEnvelopeV1>,
+    operations: Vec<RootGovernanceEnvelope>,
     frontier: Vec<hub_core::ids::GovernanceOpId>,
 }
 
@@ -415,7 +415,7 @@ fn load_governance(
 fn load_manifests(
     store: &Store,
     account_id: AccountId,
-) -> Result<Vec<hub_core::manifest::DeviceManifestV1>, AccountRebuildError> {
+) -> Result<Vec<hub_core::manifest::DeviceManifest>, AccountRebuildError> {
     let mut manifests = Vec::new();
     let mut cursor = None;
     loop {
@@ -466,7 +466,7 @@ fn load_source_chain(
     total_operations: &mut usize,
     total_bytes: &mut u64,
     limits: RebuildLimits,
-) -> Result<Vec<SignedOpV1>, AccountRebuildError> {
+) -> Result<Vec<SignedOp>, AccountRebuildError> {
     let mut operations = Vec::new();
     let mut source_seq = 1;
     loop {

@@ -13,31 +13,31 @@ use crate::{
     limits::{
         GOVERNANCE_HEADS_PARENTS, GOVERNANCE_SIGNED_OP_BODY_BYTES, SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
     },
-    manifest::TransportBindingV1,
+    manifest::TransportBinding,
     message::MessageType,
     wire::{
-        DeviceOperationKindV1, Ed25519PublicKeyV1, Ed25519SignatureV1, GovernanceActionKindV1,
-        ScopeKindV1, SparseMerkleRootV1, WireVersion, X25519PublicKeyV1,
+        DeviceOperationKind, Ed25519PublicKey, Ed25519Signature, GovernanceActionKind, ScopeKind,
+        SparseMerkleRoot, WireVersion, X25519PublicKey,
     },
 };
 
-pub type GovernanceRefsV1 = BoundedVec<GovernanceOpId, GOVERNANCE_HEADS_PARENTS>;
-pub type DomainOperationPayloadV1 = BoundedBytes<SIGNED_OP_DOMAIN_PAYLOAD_BYTES>;
-pub type GovernanceActionPayloadV1 = BoundedBytes<SIGNED_OP_DOMAIN_PAYLOAD_BYTES>;
+pub type GovernanceRefs = BoundedVec<GovernanceOpId, GOVERNANCE_HEADS_PARENTS>;
+pub type DomainOperationPayload = BoundedBytes<SIGNED_OP_DOMAIN_PAYLOAD_BYTES>;
+pub type GovernanceActionPayload = BoundedBytes<SIGNED_OP_DOMAIN_PAYLOAD_BYTES>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeviceAuthorizedPayloadV1 {
+pub struct DeviceAuthorizedPayload {
     pub version: WireVersion,
     pub device_id: DeviceId,
     pub device_generation: u32,
-    pub signing_public_key: Ed25519PublicKeyV1,
-    pub encryption_public_key: X25519PublicKeyV1,
-    pub initial_transport_binding: TransportBindingV1,
+    pub signing_public_key: Ed25519PublicKey,
+    pub encryption_public_key: X25519PublicKey,
+    pub initial_transport_binding: TransportBinding,
     pub mailbox_inbox_id: MailboxInboxId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeviceRevokedPayloadV1 {
+pub struct DeviceRevokedPayload {
     pub version: WireVersion,
     pub device_id: DeviceId,
     pub device_generation: u32,
@@ -46,59 +46,59 @@ pub struct DeviceRevokedPayloadV1 {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeviceRevokedWithLanesPayloadV1 {
+pub struct DeviceRevokedWithLanesPayload {
     pub version: WireVersion,
     pub device_id: DeviceId,
     pub device_generation: u32,
     pub frozen_seq: u64,
     pub frozen_head: Option<OperationId>,
-    pub lane_map_root: SparseMerkleRootV1,
+    pub lane_map_root: SparseMerkleRoot,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GovernanceOpIdBodyV1 {
+pub struct GovernanceOpIdBody {
     pub version: WireVersion,
     pub account_id: AccountId,
-    pub parents: GovernanceRefsV1,
+    pub parents: GovernanceRefs,
     pub logical_height: u64,
-    pub action_kind: GovernanceActionKindV1,
+    pub action_kind: GovernanceActionKind,
     pub action_schema_version: u16,
-    pub action_payload: GovernanceActionPayloadV1,
+    pub action_payload: GovernanceActionPayload,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RootGovernanceUnsignedV1 {
+pub struct RootGovernanceUnsigned {
     pub version: WireVersion,
     pub governance_op_id: GovernanceOpId,
-    pub id_body: GovernanceOpIdBodyV1,
+    pub id_body: GovernanceOpIdBody,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RootGovernanceEnvelopeV1 {
+pub struct RootGovernanceEnvelope {
     pub version: WireVersion,
-    pub unsigned: RootGovernanceUnsignedV1,
-    pub root_signature: Ed25519SignatureV1,
+    pub unsigned: RootGovernanceUnsigned,
+    pub root_signature: Ed25519Signature,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ScopeIdBodyV1 {
+pub struct ScopeIdBody {
     pub version: WireVersion,
-    pub scope_kind: ScopeKindV1,
+    pub scope_kind: ScopeKind,
     pub authority_id: [u8; 32],
     pub scope_nonce: [u8; 16],
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DocumentIdBodyV1 {
+pub struct DocumentIdBody {
     pub version: WireVersion,
     pub scope_id: ScopeId,
-    pub document_kind: crate::wire::DocumentKindV1,
+    pub document_kind: crate::wire::DocumentKind,
     pub partition: u32,
     pub generation: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OperationIdBodyV1 {
+pub struct OperationIdBody {
     pub version: WireVersion,
     pub account_id: AccountId,
     pub scope_id: ScopeId,
@@ -109,26 +109,26 @@ pub struct OperationIdBodyV1 {
     pub source_seq: u64,
     pub previous_operation_id: Option<OperationId>,
     pub created_at_ms: u64,
-    pub carrier_kind: DeviceOperationKindV1,
+    pub carrier_kind: DeviceOperationKind,
     pub schema_version: u16,
-    pub payload: DomainOperationPayloadV1,
+    pub payload: DomainOperationPayload,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SignedOpUnsignedV1 {
+pub struct SignedOpUnsigned {
     pub version: WireVersion,
     pub operation_id: OperationId,
-    pub id_body: OperationIdBodyV1,
+    pub id_body: OperationIdBody,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SignedOpV1 {
+pub struct SignedOp {
     pub version: WireVersion,
-    pub unsigned: SignedOpUnsignedV1,
-    pub device_signature: Ed25519SignatureV1,
+    pub unsigned: SignedOpUnsigned,
+    pub device_signature: Ed25519Signature,
 }
 
-impl DeviceRevokedPayloadV1 {
+impl DeviceRevokedPayload {
     pub fn validate_freeze_point(&self) -> Result<(), GovernanceShapeError> {
         if self.device_generation == 0 {
             return Err(GovernanceShapeError::InvalidDeviceGeneration);
@@ -140,7 +140,7 @@ impl DeviceRevokedPayloadV1 {
     }
 }
 
-impl DeviceRevokedWithLanesPayloadV1 {
+impl DeviceRevokedWithLanesPayload {
     pub fn validate_freeze_point(&self) -> Result<(), GovernanceShapeError> {
         if self.device_generation == 0 {
             return Err(GovernanceShapeError::InvalidDeviceGeneration);
@@ -152,7 +152,7 @@ impl DeviceRevokedWithLanesPayloadV1 {
     }
 }
 
-impl DeviceAuthorizedPayloadV1 {
+impl DeviceAuthorizedPayload {
     pub fn validate_shape_without_account(&self) -> Result<(), GovernanceShapeError> {
         let binding = &self.initial_transport_binding.unsigned;
         if self.device_generation == 0 {
@@ -178,7 +178,7 @@ impl DeviceAuthorizedPayloadV1 {
     }
 }
 
-impl GovernanceOpIdBodyV1 {
+impl GovernanceOpIdBody {
     pub fn validate_shape(&self) -> Result<(), GovernanceShapeError> {
         if !is_strictly_sorted(self.parents.as_slice()) {
             return Err(GovernanceShapeError::GovernanceParentsNotSortedUnique);
@@ -191,19 +191,19 @@ impl GovernanceOpIdBodyV1 {
         {
             return Err(GovernanceShapeError::InvalidLogicalHeight);
         }
-        if self.action_kind == GovernanceActionKindV1::AUTHORIZE {
-            let payload = crate::codec::decode_canonical_body::<DeviceAuthorizedPayloadV1>(
+        if self.action_kind == GovernanceActionKind::AUTHORIZE {
+            let payload = crate::codec::decode_canonical_body::<DeviceAuthorizedPayload>(
                 self.action_payload.as_slice(),
             )
             .map_err(|_| GovernanceShapeError::InvalidActionPayload)?;
             payload.validate_for_account(self.account_id)?;
-        } else if self.action_kind == GovernanceActionKindV1::REVOKE {
-            crate::codec::decode_canonical_body::<DeviceRevokedPayloadV1>(
+        } else if self.action_kind == GovernanceActionKind::REVOKE {
+            crate::codec::decode_canonical_body::<DeviceRevokedPayload>(
                 self.action_payload.as_slice(),
             )
             .map_err(|_| GovernanceShapeError::InvalidActionPayload)?;
         } else {
-            crate::codec::decode_canonical_body::<DeviceRevokedWithLanesPayloadV1>(
+            crate::codec::decode_canonical_body::<DeviceRevokedWithLanesPayload>(
                 self.action_payload.as_slice(),
             )
             .map_err(|_| GovernanceShapeError::InvalidActionPayload)?;
@@ -212,26 +212,26 @@ impl GovernanceOpIdBodyV1 {
     }
 }
 
-impl ScopeIdBodyV1 {
+impl ScopeIdBody {
     #[must_use]
     pub fn account(account_id: AccountId) -> Self {
         Self {
             version: WireVersion::new(),
-            scope_kind: ScopeKindV1::ACCOUNT,
+            scope_kind: ScopeKind::ACCOUNT,
             authority_id: account_id.into_bytes(),
             scope_nonce: [0; 16],
         }
     }
 
     pub fn validate_account_scope(&self) -> Result<(), GovernanceShapeError> {
-        if self.scope_kind != ScopeKindV1::ACCOUNT || self.scope_nonce != [0; 16] {
+        if self.scope_kind != ScopeKind::ACCOUNT || self.scope_nonce != [0; 16] {
             return Err(GovernanceShapeError::InvalidAccountScope);
         }
         Ok(())
     }
 }
 
-impl OperationIdBodyV1 {
+impl OperationIdBody {
     pub fn validate_source_link(&self) -> Result<(), GovernanceShapeError> {
         if self.author_device_generation == 0 {
             return Err(GovernanceShapeError::InvalidDeviceGeneration);
@@ -243,7 +243,7 @@ impl OperationIdBodyV1 {
     }
 }
 
-impl RootGovernanceUnsignedV1 {
+impl RootGovernanceUnsigned {
     pub fn validate_integrity(&self) -> Result<(), GovernanceShapeError> {
         self.id_body.validate_shape()?;
         let derived = derive_governance_op_id(&self.id_body)
@@ -255,13 +255,13 @@ impl RootGovernanceUnsignedV1 {
     }
 }
 
-impl RootGovernanceEnvelopeV1 {
+impl RootGovernanceEnvelope {
     pub fn validate_integrity(&self) -> Result<(), GovernanceShapeError> {
         self.unsigned.validate_integrity()
     }
 }
 
-impl SignedOpUnsignedV1 {
+impl SignedOpUnsigned {
     pub fn validate_integrity(&self) -> Result<(), GovernanceShapeError> {
         self.id_body.validate_source_link()?;
         let derived = derive_operation_id(&self.id_body)
@@ -273,7 +273,7 @@ impl SignedOpUnsignedV1 {
     }
 }
 
-impl SignedOpV1 {
+impl SignedOp {
     pub fn validate_integrity(&self) -> Result<(), GovernanceShapeError> {
         self.unsigned.validate_integrity()
     }
@@ -314,7 +314,7 @@ pub enum GovernanceShapeError {
 }
 
 pub fn derive_governance_op_id(
-    body: &GovernanceOpIdBodyV1,
+    body: &GovernanceOpIdBody,
 ) -> Result<GovernanceOpId, CanonicalWireError> {
     let canonical = crate::codec::encode_canonical_body(body)?;
     Ok(GovernanceOpId::from_bytes(blake3::derive_key(
@@ -323,7 +323,7 @@ pub fn derive_governance_op_id(
     )))
 }
 
-pub fn derive_operation_id(body: &OperationIdBodyV1) -> Result<OperationId, CanonicalWireError> {
+pub fn derive_operation_id(body: &OperationIdBody) -> Result<OperationId, CanonicalWireError> {
     let canonical = crate::codec::encode_canonical_body(body)?;
     Ok(OperationId::from_bytes(blake3::derive_key(
         IdentifierDomain::Operation.as_str(),
@@ -331,7 +331,7 @@ pub fn derive_operation_id(body: &OperationIdBodyV1) -> Result<OperationId, Cano
     )))
 }
 
-pub fn derive_scope_id(body: &ScopeIdBodyV1) -> Result<ScopeId, CanonicalWireError> {
+pub fn derive_scope_id(body: &ScopeIdBody) -> Result<ScopeId, CanonicalWireError> {
     let canonical = crate::codec::encode_canonical_body(body)?;
     Ok(ScopeId::from_bytes(blake3::derive_key(
         IdentifierDomain::Scope.as_str(),
@@ -339,7 +339,7 @@ pub fn derive_scope_id(body: &ScopeIdBodyV1) -> Result<ScopeId, CanonicalWireErr
     )))
 }
 
-pub fn derive_document_id(body: &DocumentIdBodyV1) -> Result<DocumentId, CanonicalWireError> {
+pub fn derive_document_id(body: &DocumentIdBody) -> Result<DocumentId, CanonicalWireError> {
     let canonical = crate::codec::encode_canonical_body(body)?;
     Ok(DocumentId::from_bytes(blake3::derive_key(
         IdentifierDomain::Document.as_str(),
@@ -371,71 +371,71 @@ macro_rules! canonical_body {
 }
 
 canonical_body!(
-    DeviceAuthorizedPayloadV1,
+    DeviceAuthorizedPayload,
     "device-authorized-v1",
     SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
-    DeviceAuthorizedPayloadV1::validate_shape_without_account
+    DeviceAuthorizedPayload::validate_shape_without_account
 );
 canonical_body!(
-    DeviceRevokedPayloadV1,
+    DeviceRevokedPayload,
     "device-revoked-v1",
     SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
-    DeviceRevokedPayloadV1::validate_freeze_point
+    DeviceRevokedPayload::validate_freeze_point
 );
 canonical_body!(
-    DeviceRevokedWithLanesPayloadV1,
+    DeviceRevokedWithLanesPayload,
     "device-revoked-with-lanes-v1",
     SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
-    DeviceRevokedWithLanesPayloadV1::validate_freeze_point
+    DeviceRevokedWithLanesPayload::validate_freeze_point
 );
 canonical_body!(
-    GovernanceOpIdBodyV1,
+    GovernanceOpIdBody,
     "governance-op-id-body-v1",
     GOVERNANCE_SIGNED_OP_BODY_BYTES,
-    GovernanceOpIdBodyV1::validate_shape
+    GovernanceOpIdBody::validate_shape
 );
 canonical_body!(
-    RootGovernanceUnsignedV1,
+    RootGovernanceUnsigned,
     "root-governance-unsigned-v1",
     GOVERNANCE_SIGNED_OP_BODY_BYTES,
-    RootGovernanceUnsignedV1::validate_integrity
+    RootGovernanceUnsigned::validate_integrity
 );
 canonical_body!(
-    RootGovernanceEnvelopeV1,
+    RootGovernanceEnvelope,
     "root-governance-v1",
     GOVERNANCE_SIGNED_OP_BODY_BYTES,
-    RootGovernanceEnvelopeV1::validate_integrity
+    RootGovernanceEnvelope::validate_integrity
 );
 canonical_body!(
-    ScopeIdBodyV1,
+    ScopeIdBody,
     "scope-id-body-v1",
     128,
-    ScopeIdBodyV1::validate_account_scope
+    ScopeIdBody::validate_account_scope
 );
-canonical_body!(DocumentIdBodyV1, "document-id-body-v1", 128);
+canonical_body!(DocumentIdBody, "document-id-body-v1", 128);
 canonical_body!(
-    OperationIdBodyV1,
+    OperationIdBody,
     "operation-id-body-v1",
     GOVERNANCE_SIGNED_OP_BODY_BYTES,
-    OperationIdBodyV1::validate_source_link
+    OperationIdBody::validate_source_link
 );
 canonical_body!(
-    SignedOpUnsignedV1,
+    SignedOpUnsigned,
     "signed-op-unsigned-v1",
     GOVERNANCE_SIGNED_OP_BODY_BYTES,
-    SignedOpUnsignedV1::validate_integrity
+    SignedOpUnsigned::validate_integrity
 );
 canonical_body!(
-    SignedOpV1,
+    SignedOp,
     "signed-op-v1",
     GOVERNANCE_SIGNED_OP_BODY_BYTES,
-    SignedOpV1::validate_integrity
+    SignedOp::validate_integrity
 );
 
-impl WireBody for RootGovernanceEnvelopeV1 {
+impl WireBody for RootGovernanceEnvelope {
     const MESSAGE_TYPE: MessageType = MessageType::RootGovernance;
 }
 
-impl WireBody for SignedOpV1 {
+impl WireBody for SignedOp {
     const MESSAGE_TYPE: MessageType = MessageType::DeviceOperation;
 }

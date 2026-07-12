@@ -5,15 +5,15 @@ use hub_core::{
     codec::encode_canonical_body,
     ids::{AccountId, DeviceId, FriendRequestId, GovernanceOpId, ManifestId, RelationshipEventId},
     relationship::{
-        RelationshipContactRequestedV1, RelationshipEventIdBodyV1, RelationshipEventUnsignedV1,
-        RelationshipLaneEventsV1, SignedRelationshipEventV1, derive_relationship_event_id,
+        RelationshipContactRequested, RelationshipEventIdBody, RelationshipEventUnsigned,
+        RelationshipLaneEvents, SignedRelationshipEvent, derive_relationship_event_id,
     },
     relationship_smt::{
-        FrozenRelationshipLaneProofV1, RelationshipLaneFreezeOpeningV1,
-        RelationshipLaneFreezeOpeningsV1, RelationshipLaneHeadV1, RelationshipLaneMapV1,
-        derive_relationship_lane_map_key, derive_relationship_lane_map_value,
+        FrozenRelationshipLaneProof, RelationshipLaneFreezeOpening, RelationshipLaneFreezeOpenings,
+        RelationshipLaneHead, RelationshipLaneMap, derive_relationship_lane_map_key,
+        derive_relationship_lane_map_value,
     },
-    wire::{Ed25519SignatureV1, RelationshipEventKindV1, WireVersion},
+    wire::{Ed25519Signature, RelationshipEventKind, WireVersion},
 };
 
 const GOLDEN: &str = include_str!("../../../testdata/wire-v1/relationship-smt-vectors.txt");
@@ -55,10 +55,10 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
     let first_key = derive_relationship_lane_map_key(&first.key_body()).unwrap();
     let first_value = derive_relationship_lane_map_value(&first).unwrap();
     let missing_key = derive_relationship_lane_map_key(&head(10_001).key_body()).unwrap();
-    let empty = RelationshipLaneMapV1::from_heads(&[]).unwrap();
-    let one = RelationshipLaneMapV1::from_heads(std::slice::from_ref(&first)).unwrap();
+    let empty = RelationshipLaneMap::from_heads(&[]).unwrap();
+    let one = RelationshipLaneMap::from_heads(std::slice::from_ref(&first)).unwrap();
     let many_heads = (0..10_000).map(head).collect::<Vec<_>>();
-    let many = RelationshipLaneMapV1::from_heads(&many_heads).unwrap();
+    let many = RelationshipLaneMap::from_heads(&many_heads).unwrap();
 
     let mut output = vec![
         (
@@ -92,20 +92,20 @@ fn frozen_vectors() -> Vec<(&'static str, Vec<u8>)> {
     let first = event(1, None, 10);
     let second = event(2, Some(first.unsigned.event_id), 11);
     let lane_head = head_from_event(&second);
-    let map = RelationshipLaneMapV1::from_heads(std::slice::from_ref(&lane_head)).unwrap();
+    let map = RelationshipLaneMap::from_heads(std::slice::from_ref(&lane_head)).unwrap();
     let map_key = derive_relationship_lane_map_key(&lane_head.key_body()).unwrap();
-    let opening = RelationshipLaneFreezeOpeningV1 {
+    let opening = RelationshipLaneFreezeOpening {
         version: WireVersion::new(),
         revoke_governance_op_id: GovernanceOpId::from_bytes([9; 32]),
         map_key,
         lane_head,
         proof: map.opening(map_key).unwrap(),
     };
-    let frozen = FrozenRelationshipLaneProofV1 {
+    let frozen = FrozenRelationshipLaneProof {
         version: WireVersion::new(),
         target_event_id: first.unsigned.event_id,
-        events: RelationshipLaneEventsV1::new(vec![first, second]).unwrap(),
-        freeze_openings: RelationshipLaneFreezeOpeningsV1::new(vec![opening.clone()]).unwrap(),
+        events: RelationshipLaneEvents::new(vec![first, second]).unwrap(),
+        freeze_openings: RelationshipLaneFreezeOpenings::new(vec![opening.clone()]).unwrap(),
     };
     vec![
         ("freeze-opening", encode_canonical_body(&opening).unwrap()),
@@ -117,13 +117,13 @@ fn event(
     lane_seq: u16,
     previous_event_id: Option<RelationshipEventId>,
     created_at_ms: u64,
-) -> SignedRelationshipEventV1 {
-    let selected = RelationshipContactRequestedV1 {
+) -> SignedRelationshipEvent {
+    let selected = RelationshipContactRequested {
         version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([6; 16]),
         peer_account: AccountId::from_bytes([2; 32]),
     };
-    let id_body = RelationshipEventIdBodyV1 {
+    let id_body = RelationshipEventIdBody {
         version: WireVersion::new(),
         account_id: AccountId::from_bytes([1; 32]),
         peer_account: AccountId::from_bytes([2; 32]),
@@ -134,24 +134,24 @@ fn event(
         previous_event_id,
         causal_parents: BoundedVec::new(Vec::new()).unwrap(),
         created_at_ms,
-        event_kind: RelationshipEventKindV1::CONTACT_REQUESTED,
+        event_kind: RelationshipEventKind::CONTACT_REQUESTED,
         event_body: BoundedBytes::new(encode_canonical_body(&selected).unwrap()).unwrap(),
     };
     let event_id = derive_relationship_event_id(&id_body).unwrap();
-    SignedRelationshipEventV1 {
+    SignedRelationshipEvent {
         version: WireVersion::new(),
-        unsigned: RelationshipEventUnsignedV1 {
+        unsigned: RelationshipEventUnsigned {
             version: WireVersion::new(),
             event_id,
             id_body,
         },
-        device_signature: Ed25519SignatureV1::from_bytes([0x5a; 64]),
+        device_signature: Ed25519Signature::from_bytes([0x5a; 64]),
     }
 }
 
-fn head_from_event(event: &SignedRelationshipEventV1) -> RelationshipLaneHeadV1 {
+fn head_from_event(event: &SignedRelationshipEvent) -> RelationshipLaneHead {
     let body = &event.unsigned.id_body;
-    RelationshipLaneHeadV1 {
+    RelationshipLaneHead {
         version: WireVersion::new(),
         account_id: body.account_id,
         device_id: body.author_device_id,
@@ -162,12 +162,12 @@ fn head_from_event(event: &SignedRelationshipEventV1) -> RelationshipLaneHeadV1 
     }
 }
 
-fn head(index: u32) -> RelationshipLaneHeadV1 {
+fn head(index: u32) -> RelationshipLaneHead {
     let mut device = [0x5a; 32];
     device[..4].copy_from_slice(&index.to_le_bytes());
     let mut event = [0xa5; 32];
     event[..4].copy_from_slice(&index.to_le_bytes());
-    RelationshipLaneHeadV1 {
+    RelationshipLaneHead {
         version: WireVersion::new(),
         account_id: AccountId::from_bytes([1; 32]),
         device_id: DeviceId::from_bytes(device),

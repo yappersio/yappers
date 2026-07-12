@@ -4,12 +4,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
-    hub_card::HubCardV1,
+    hub_card::HubCard,
     ids::{AccountId, DeviceId, ManifestId},
     limits::{DEFAULT_MAILBOX_COPY_TTL_MS, HUB_CARD_NETWORK_BODY_BYTES},
-    manifest::{DeviceManifestV1, ManifestGovernanceProofV1, TransportBindingV1},
+    manifest::{DeviceManifest, ManifestGovernanceProof, TransportBinding},
 };
-use hub_crypto::{CryptoError, CryptographicallyVerifiedHubCardV1, verify_hub_card};
+use hub_crypto::{CryptoError, CryptographicallyVerifiedHubCard, verify_hub_card};
 use hub_viewbase::{ManifestCatalog, ValidatedManifest};
 use redb::{ReadableDatabase, ReadableTable};
 
@@ -46,10 +46,10 @@ pub struct HubCardSnapshot {
     account_id: AccountId,
     manifest_id: ManifestId,
     manifest_generation: u32,
-    manifest: DeviceManifestV1,
+    manifest: DeviceManifest,
     rotation_epoch: u32,
-    cards: Vec<HubCardV1>,
-    transport_bindings: Vec<TransportBindingV1>,
+    cards: Vec<HubCard>,
+    transport_bindings: Vec<TransportBinding>,
 }
 
 impl HubCardSnapshot {
@@ -69,7 +69,7 @@ impl HubCardSnapshot {
     }
 
     #[must_use]
-    pub fn manifest(&self) -> &DeviceManifestV1 {
+    pub fn manifest(&self) -> &DeviceManifest {
         &self.manifest
     }
 
@@ -79,12 +79,12 @@ impl HubCardSnapshot {
     }
 
     #[must_use]
-    pub fn cards(&self) -> &[HubCardV1] {
+    pub fn cards(&self) -> &[HubCard] {
         &self.cards
     }
 
     #[must_use]
-    pub fn transport_bindings(&self) -> &[TransportBindingV1] {
+    pub fn transport_bindings(&self) -> &[TransportBinding] {
         &self.transport_bindings
     }
 }
@@ -105,13 +105,13 @@ impl std::fmt::Debug for HubCardSnapshot {
 
 #[derive(Clone, Debug)]
 pub struct MailboxGraceRouteSnapshot {
-    card: HubCardV1,
+    card: HubCard,
     expires_at_ms: u64,
 }
 
 impl MailboxGraceRouteSnapshot {
     #[must_use]
-    pub fn card(&self) -> &HubCardV1 {
+    pub fn card(&self) -> &HubCard {
         &self.card
     }
 
@@ -123,13 +123,13 @@ impl MailboxGraceRouteSnapshot {
 
 #[derive(Clone, Debug)]
 pub struct MailboxPollRoutesSnapshot {
-    current: HubCardV1,
+    current: HubCard,
     grace: Option<MailboxGraceRouteSnapshot>,
 }
 
 impl MailboxPollRoutesSnapshot {
     #[must_use]
-    pub fn current(&self) -> &HubCardV1 {
+    pub fn current(&self) -> &HubCard {
         &self.current
     }
 
@@ -152,7 +152,7 @@ impl<'store> HubCardRepository<'store> {
     pub fn put(
         &self,
         validated_manifest: &ValidatedManifest,
-        verified_card: &CryptographicallyVerifiedHubCardV1,
+        verified_card: &CryptographicallyVerifiedHubCard,
     ) -> Result<HubCardPutOutcome, HubCardStoreError> {
         self.put_inner(validated_manifest, verified_card, None)
     }
@@ -160,7 +160,7 @@ impl<'store> HubCardRepository<'store> {
     pub fn put_local_route(
         &self,
         validated_manifest: &ValidatedManifest,
-        verified_card: &CryptographicallyVerifiedHubCardV1,
+        verified_card: &CryptographicallyVerifiedHubCard,
         now_ms: u64,
     ) -> Result<HubCardPutOutcome, HubCardStoreError> {
         self.put_inner(validated_manifest, verified_card, Some(now_ms))
@@ -169,7 +169,7 @@ impl<'store> HubCardRepository<'store> {
     fn put_inner(
         &self,
         validated_manifest: &ValidatedManifest,
-        verified_card: &CryptographicallyVerifiedHubCardV1,
+        verified_card: &CryptographicallyVerifiedHubCard,
         local_route_now_ms: Option<u64>,
     ) -> Result<HubCardPutOutcome, HubCardStoreError> {
         let card = verified_card.card();
@@ -197,7 +197,7 @@ impl<'store> HubCardRepository<'store> {
 
         let existing_grace = if local_route_now_ms.is_some() {
             let table = write
-                .open_table(schema::MAILBOX_ROUTE_GRACE_V1)
+                .open_table(schema::MAILBOX_ROUTE_GRACE)
                 .map_err(StoreError::from)?;
             grace::audit(&table)?.get(&account_id).cloned()
         } else {
@@ -209,7 +209,7 @@ impl<'store> HubCardRepository<'store> {
         let outcome;
         {
             let mut table = write
-                .open_table(schema::HUB_CARDS_V1)
+                .open_table(schema::HUB_CARDS)
                 .map_err(StoreError::from)?;
             let audit = audit_table(&table)?;
             let existing = audit.accounts.get(&account_id).cloned().unwrap_or_default();
@@ -275,7 +275,7 @@ impl<'store> HubCardRepository<'store> {
         if let Some((grace_card, started_at_ms)) = grace_to_store {
             let encoded = grace::encode(&grace_card, started_at_ms)?;
             let mut table = write
-                .open_table(schema::MAILBOX_ROUTE_GRACE_V1)
+                .open_table(schema::MAILBOX_ROUTE_GRACE)
                 .map_err(StoreError::from)?;
             table
                 .insert(account_id.as_bytes().as_slice(), encoded.as_slice())
@@ -306,7 +306,7 @@ impl<'store> HubCardRepository<'store> {
         write.set_quick_repair(true);
         let current = {
             let table = write
-                .open_table(schema::HUB_CARDS_V1)
+                .open_table(schema::HUB_CARDS)
                 .map_err(StoreError::from)?;
             let audit = audit_table(&table)?;
             audit
@@ -317,7 +317,7 @@ impl<'store> HubCardRepository<'store> {
         };
         let stored_grace = {
             let table = write
-                .open_table(schema::MAILBOX_ROUTE_GRACE_V1)
+                .open_table(schema::MAILBOX_ROUTE_GRACE)
                 .map_err(StoreError::from)?;
             grace::audit(&table)?.get(&account_id).cloned()
         };
@@ -344,7 +344,7 @@ impl<'store> HubCardRepository<'store> {
             }
             Some(_) => {
                 let mut table = write
-                    .open_table(schema::MAILBOX_ROUTE_GRACE_V1)
+                    .open_table(schema::MAILBOX_ROUTE_GRACE)
                     .map_err(StoreError::from)?;
                 table
                     .remove(account_id.as_bytes().as_slice())
@@ -370,7 +370,7 @@ impl<'store> HubCardRepository<'store> {
             .begin_read()
             .map_err(StoreError::from)?;
         let table = read
-            .open_table(schema::HUB_CARDS_V1)
+            .open_table(schema::HUB_CARDS)
             .map_err(StoreError::from)?;
         let audit = audit_table(&table)?;
         let Some(cards) = audit.accounts.get(&account_id) else {
@@ -393,7 +393,7 @@ impl<'store> HubCardRepository<'store> {
         write.set_quick_repair(true);
         let removed = {
             let mut table = write
-                .open_table(schema::HUB_CARDS_V1)
+                .open_table(schema::HUB_CARDS)
                 .map_err(StoreError::from)?;
             let audit = audit_table(&table)?;
             let keys = audit
@@ -413,7 +413,7 @@ impl<'store> HubCardRepository<'store> {
         };
         {
             let mut grace = write
-                .open_table(schema::MAILBOX_ROUTE_GRACE_V1)
+                .open_table(schema::MAILBOX_ROUTE_GRACE)
                 .map_err(StoreError::from)?;
             grace
                 .remove(account_id.as_bytes().as_slice())
@@ -424,11 +424,11 @@ impl<'store> HubCardRepository<'store> {
     }
 }
 
-fn same_mailbox_service(left: &HubCardV1, right: &HubCardV1) -> bool {
+fn same_mailbox_service(left: &HubCard, right: &HubCard) -> bool {
     left.unsigned.mailbox_service_endpoint_id == right.unsigned.mailbox_service_endpoint_id
 }
 
-fn validate_grace_route(current: &HubCardV1, grace: &HubCardV1) -> Result<(), HubCardStoreError> {
+fn validate_grace_route(current: &HubCard, grace: &HubCard) -> Result<(), HubCardStoreError> {
     if current.unsigned.account_id != grace.unsigned.account_id
         || current.unsigned.mailbox_inbox_id != grace.unsigned.mailbox_inbox_id
         || current.unsigned.friend_submission_secret != grace.unsigned.friend_submission_secret
@@ -461,7 +461,7 @@ fn validate_grace_route(current: &HubCardV1, grace: &HubCardV1) -> Result<(), Hu
     Ok(())
 }
 
-pub(super) fn validate_card_crypto(card: &HubCardV1) -> Result<(), HubCardStoreError> {
+pub(super) fn validate_card_crypto(card: &HubCard) -> Result<(), HubCardStoreError> {
     let authority = card_authority(card).ok_or(HubCardStoreError::AuthorityMismatch)?;
     verify_hub_card(card, &authority.proof.manifest)?;
     Ok(())
@@ -470,13 +470,13 @@ pub(super) fn validate_card_crypto(card: &HubCardV1) -> Result<(), HubCardStoreE
 #[derive(Clone)]
 struct StoredCard {
     pub(super) key: Vec<u8>,
-    pub(super) card: HubCardV1,
+    pub(super) card: HubCard,
     pub(super) authority: CardAuthority,
 }
 
 #[derive(Clone)]
 struct CardAuthority {
-    pub(super) proof: ManifestGovernanceProofV1,
+    pub(super) proof: ManifestGovernanceProof,
     pub(super) reachable: BTreeSet<hub_core::ids::GovernanceOpId>,
 }
 
@@ -531,10 +531,7 @@ where
     Ok(audit)
 }
 
-fn decode_entry(
-    key: &[u8],
-    encoded: &[u8],
-) -> Result<(HubCardV1, CardAuthority), HubCardStoreError> {
+fn decode_entry(key: &[u8], encoded: &[u8]) -> Result<(HubCard, CardAuthority), HubCardStoreError> {
     if key.len() != KEY_BYTES {
         return Err(HubCardStoreError::Corrupt("HubCard key length is invalid"));
     }
@@ -552,7 +549,7 @@ fn decode_entry(
             .ok_or(HubCardStoreError::Corrupt(
                 "stored HubCard has no inline authority proof",
             ))?;
-    let proof = decode_canonical_body::<ManifestGovernanceProofV1>(proof_bytes.as_slice())
+    let proof = decode_canonical_body::<ManifestGovernanceProof>(proof_bytes.as_slice())
         .map_err(|_| HubCardStoreError::Corrupt("stored HubCard proof is invalid"))?;
     verify_hub_card(&card, &proof.manifest)
         .map_err(|_| HubCardStoreError::Corrupt("stored HubCard crypto is invalid"))?;
@@ -562,12 +559,11 @@ fn decode_entry(
     Ok((card, authority))
 }
 
-fn card_authority(card: &HubCardV1) -> Option<CardAuthority> {
+fn card_authority(card: &HubCard) -> Option<CardAuthority> {
     let Some(proof_bytes) = &card.unsigned.inline_manifest_proof else {
         return None;
     };
-    let Ok(proof) = decode_canonical_body::<ManifestGovernanceProofV1>(proof_bytes.as_slice())
-    else {
+    let Ok(proof) = decode_canonical_body::<ManifestGovernanceProof>(proof_bytes.as_slice()) else {
         return None;
     };
     let mut catalog = ManifestCatalog::new();
@@ -584,7 +580,7 @@ fn card_authority(card: &HubCardV1) -> Option<CardAuthority> {
     Some(CardAuthority { proof, reachable })
 }
 
-fn card_key(card: &HubCardV1, canonical: &[u8]) -> Vec<u8> {
+fn card_key(card: &HubCard, canonical: &[u8]) -> Vec<u8> {
     let mut key = Vec::with_capacity(KEY_BYTES);
     key.extend_from_slice(card.unsigned.account_id.as_bytes());
     key.extend_from_slice(card.unsigned.signer_device_id.as_bytes());
@@ -605,7 +601,7 @@ fn encode_value(canonical: &[u8]) -> Result<Vec<u8>, HubCardStoreError> {
     Ok(encoded)
 }
 
-fn decode_value(encoded: &[u8]) -> Result<HubCardV1, HubCardStoreError> {
+fn decode_value(encoded: &[u8]) -> Result<HubCard, HubCardStoreError> {
     if encoded.len() < VALUE_HEADER_BYTES {
         return Err(HubCardStoreError::Corrupt("HubCard value is truncated"));
     }
@@ -627,7 +623,7 @@ fn decode_value(encoded: &[u8]) -> Result<HubCardV1, HubCardStoreError> {
 pub(crate) fn audit_hub_cards(database: &redb::Database) -> Result<(), StoreError> {
     let read = database.begin_read().map_err(StoreError::from)?;
     let table = read
-        .open_table(schema::HUB_CARDS_V1)
+        .open_table(schema::HUB_CARDS)
         .map_err(StoreError::from)?;
     audit_table(&table)
         .map(|_| ())
@@ -640,12 +636,12 @@ pub(crate) fn audit_hub_cards(database: &redb::Database) -> Result<(), StoreErro
 pub(crate) fn audit_mailbox_route_grace(database: &redb::Database) -> Result<(), StoreError> {
     let read = database.begin_read().map_err(StoreError::from)?;
     let cards = read
-        .open_table(schema::HUB_CARDS_V1)
+        .open_table(schema::HUB_CARDS)
         .map_err(StoreError::from)?;
     let card_audit = audit_table(&cards)
         .map_err(|_| StoreError::Corrupt("mailbox grace route current-card audit failed"))?;
     let grace_table = read
-        .open_table(schema::MAILBOX_ROUTE_GRACE_V1)
+        .open_table(schema::MAILBOX_ROUTE_GRACE)
         .map_err(StoreError::from)?;
     let routes = grace::audit(&grace_table)
         .map_err(|_| StoreError::Corrupt("mailbox grace route startup audit failed"))?;

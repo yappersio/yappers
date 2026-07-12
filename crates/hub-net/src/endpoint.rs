@@ -5,7 +5,7 @@ use std::{
 
 use hub_core::{
     ids::IrohEndpointId as CoreEndpointId,
-    manifest::{DirectAddressesV1, RelayUrlsV1},
+    manifest::{DirectAddresses, RelayUrls},
 };
 
 use iroh::{
@@ -77,8 +77,8 @@ impl EndpointConfig {
 
 pub fn endpoint_addr_from_hints(
     endpoint_id: CoreEndpointId,
-    direct_addresses: &DirectAddressesV1,
-    relay_urls: &RelayUrlsV1,
+    direct_addresses: &DirectAddresses,
+    relay_urls: &RelayUrls,
 ) -> Result<iroh::EndpointAddr, EndpointHintError> {
     let id = iroh::EndpointId::from_bytes(endpoint_id.as_bytes())
         .map_err(|_| EndpointHintError::InvalidEndpointId)?;

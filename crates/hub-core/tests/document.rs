@@ -3,14 +3,14 @@ use std::{collections::BTreeMap, fmt::Write as _};
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     document::{
-        PersistedDocumentDescriptor, RelationshipDocumentIdBodyV1, SyncDocumentDescriptor,
+        PersistedDocumentDescriptor, RelationshipDocumentIdBody, SyncDocumentDescriptor,
         derive_relationship_document_id,
     },
     domains::IdentifierDomain,
-    governance::{DocumentIdBodyV1, ScopeIdBodyV1, derive_document_id, derive_scope_id},
+    governance::{DocumentIdBody, ScopeIdBody, derive_document_id, derive_scope_id},
     ids::AccountId,
     limits::DOCUMENT_DESCRIPTOR_BYTES,
-    wire::{DocumentKindV1, SyncDocumentDescriptorKind, WireVersion},
+    wire::{DocumentKind, SyncDocumentDescriptorKind, WireVersion},
 };
 
 const GOLDEN: &str = include_str!("../../../testdata/wire-protocol/document-vectors.txt");
@@ -65,22 +65,20 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
         ),
         (
             "sync-account-descriptor",
-            encode_canonical_body(&SyncDocumentDescriptor::account_v1(account.clone())).unwrap(),
+            encode_canonical_body(&SyncDocumentDescriptor::account(account.clone())).unwrap(),
         ),
         (
             "sync-relationship-descriptor",
-            encode_canonical_body(&SyncDocumentDescriptor::relationship_v1(
-                relationship.clone(),
-            ))
-            .unwrap(),
+            encode_canonical_body(&SyncDocumentDescriptor::relationship(relationship.clone()))
+                .unwrap(),
         ),
         (
             "persisted-account-descriptor",
-            encode_canonical_body(&PersistedDocumentDescriptor::account_v1(account)).unwrap(),
+            encode_canonical_body(&PersistedDocumentDescriptor::account(account)).unwrap(),
         ),
         (
             "persisted-relationship-descriptor",
-            encode_canonical_body(&PersistedDocumentDescriptor::relationship_v1(relationship))
+            encode_canonical_body(&PersistedDocumentDescriptor::relationship(relationship))
                 .unwrap(),
         ),
         (
@@ -110,19 +108,19 @@ fn account(marker: u8) -> AccountId {
     AccountId::from_bytes([marker; 32])
 }
 
-fn account_document() -> DocumentIdBodyV1 {
+fn account_document() -> DocumentIdBody {
     let owner = account(1);
-    DocumentIdBodyV1 {
+    DocumentIdBody {
         version: WireVersion::new(),
-        scope_id: derive_scope_id(&ScopeIdBodyV1::account(owner)).unwrap(),
-        document_kind: DocumentKindV1::ACCOUNT_CORE,
+        scope_id: derive_scope_id(&ScopeIdBody::account(owner)).unwrap(),
+        document_kind: DocumentKind::ACCOUNT_CORE,
         partition: 0,
         generation: 1,
     }
 }
 
-fn relationship_document() -> RelationshipDocumentIdBodyV1 {
-    RelationshipDocumentIdBodyV1 {
+fn relationship_document() -> RelationshipDocumentIdBody {
+    RelationshipDocumentIdBody {
         version: WireVersion::new(),
         owner_account: account(1),
         peer_account: account(2),
@@ -141,7 +139,7 @@ fn relationship_document_id_uses_exact_domain_and_canonical_body() {
         expected
     );
     assert_eq!(
-        decode_canonical_body::<RelationshipDocumentIdBodyV1>(&canonical).unwrap(),
+        decode_canonical_body::<RelationshipDocumentIdBody>(&canonical).unwrap(),
         body
     );
 }
@@ -153,10 +151,10 @@ fn descriptor_kinds_bind_exactly_one_body_and_preserve_ids() {
     let account_id = derive_document_id(&account_body).unwrap();
     let relationship_id = derive_relationship_document_id(&relationship_body).unwrap();
 
-    let sync_account = SyncDocumentDescriptor::account_v1(account_body.clone());
-    let sync_relationship = SyncDocumentDescriptor::relationship_v1(relationship_body.clone());
-    let persisted_account = PersistedDocumentDescriptor::account_v1(account_body);
-    let persisted_relationship = PersistedDocumentDescriptor::relationship_v1(relationship_body);
+    let sync_account = SyncDocumentDescriptor::account(account_body.clone());
+    let sync_relationship = SyncDocumentDescriptor::relationship(relationship_body.clone());
+    let persisted_account = PersistedDocumentDescriptor::account(account_body);
+    let persisted_relationship = PersistedDocumentDescriptor::relationship(relationship_body);
 
     assert_eq!(sync_account.derive_document_id().unwrap(), account_id);
     assert_eq!(persisted_account.derive_document_id().unwrap(), account_id);
@@ -190,21 +188,21 @@ fn malformed_descriptor_selection_and_relationship_shape_fail_closed() {
     let relationship_body = relationship_document();
     let both = SyncDocumentDescriptor {
         version: hub_core::wire::WireVersion::new(),
-        descriptor_kind: SyncDocumentDescriptorKind::ACCOUNT_V1,
-        account_v1: Some(account_body),
-        relationship_v1: Some(relationship_body.clone()),
+        descriptor_kind: SyncDocumentDescriptorKind::ACCOUNT,
+        account: Some(account_body),
+        relationship: Some(relationship_body.clone()),
     };
     let missing = PersistedDocumentDescriptor {
         version: hub_core::wire::WireVersion::new(),
-        descriptor_kind: SyncDocumentDescriptorKind::RELATIONSHIP_V1,
-        account_v1: None,
-        relationship_v1: None,
+        descriptor_kind: SyncDocumentDescriptorKind::RELATIONSHIP,
+        account: None,
+        relationship: None,
     };
-    let same_peer = RelationshipDocumentIdBodyV1 {
+    let same_peer = RelationshipDocumentIdBody {
         peer_account: relationship_body.owner_account,
         ..relationship_body.clone()
     };
-    let wrong_generation = RelationshipDocumentIdBodyV1 {
+    let wrong_generation = RelationshipDocumentIdBody {
         generation: 2,
         ..relationship_body
     };
@@ -213,8 +211,8 @@ fn malformed_descriptor_selection_and_relationship_shape_fail_closed() {
     assert!(encode_canonical_body(&missing).is_err());
     assert!(encode_canonical_body(&same_peer).is_err());
     assert!(encode_canonical_body(&wrong_generation).is_err());
-    assert_eq!(SyncDocumentDescriptorKind::ACCOUNT_V1.code(), 1);
-    assert_eq!(SyncDocumentDescriptorKind::RELATIONSHIP_V1.code(), 2);
+    assert_eq!(SyncDocumentDescriptorKind::ACCOUNT.code(), 1);
+    assert_eq!(SyncDocumentDescriptorKind::RELATIONSHIP.code(), 2);
     assert!(SyncDocumentDescriptorKind::from_code(3).is_err());
 }
 

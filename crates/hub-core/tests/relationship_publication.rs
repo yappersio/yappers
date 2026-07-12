@@ -3,30 +3,28 @@ use std::{collections::BTreeMap, fmt::Write as _};
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
-    document::{RelationshipDocumentIdBodyV1, derive_relationship_document_id},
+    document::{RelationshipDocumentIdBody, derive_relationship_document_id},
     ids::{
         AccountId, DeliveryId, DeviceId, FriendRequestId, GovernanceOpId, ManifestId, PacketId,
         RelationshipFreezeEvidenceId,
     },
     relationship::{
-        RelationshipContactRequestedV1, RelationshipEventIdBodyV1, RelationshipEventUnsignedV1,
-        RelationshipLaneEventsV1, RelationshipLaneProofV1, SignedRelationshipEventV1,
+        RelationshipContactRequested, RelationshipEventIdBody, RelationshipEventUnsigned,
+        RelationshipLaneEvents, RelationshipLaneProof, SignedRelationshipEvent,
         derive_relationship_event_id,
     },
     relationship_proof::RelationshipLaneProofCarrier,
     relationship_publication::{
-        RelationshipDocumentRecordKindV1, RelationshipDocumentRecordV1,
-        RelationshipDocumentRecordsV1, RelationshipEventPublicationV1,
-        RelationshipGovernanceEvidenceV1, RelationshipPublicationStateV1,
-        RelationshipPublicationV1, RelationshipStagingHashBodyV1, RelationshipStagingV1,
+        RelationshipDocumentRecord, RelationshipDocumentRecordKind, RelationshipDocumentRecords,
+        RelationshipEventPublication, RelationshipGovernanceEvidence, RelationshipPublication,
+        RelationshipPublicationState, RelationshipStaging, RelationshipStagingHashBody,
         derive_relationship_proof_hash, derive_relationship_staging_hash,
     },
     relationship_smt::{
-        FrozenRelationshipLaneProofV1, RelationshipLaneFreezeOpeningV1,
-        RelationshipLaneFreezeOpeningsV1, RelationshipLaneHeadV1, RelationshipLaneMapV1,
-        derive_relationship_lane_map_key,
+        FrozenRelationshipLaneProof, RelationshipLaneFreezeOpening, RelationshipLaneFreezeOpenings,
+        RelationshipLaneHead, RelationshipLaneMap, derive_relationship_lane_map_key,
     },
-    wire::{Ed25519SignatureV1, RelationshipEventKindV1, WireVersion},
+    wire::{Ed25519Signature, RelationshipEventKind, WireVersion},
 };
 
 const GOLDEN: &str =
@@ -36,13 +34,13 @@ fn account(marker: u8) -> AccountId {
     AccountId::from_bytes([marker; 32])
 }
 
-fn event() -> SignedRelationshipEventV1 {
-    let selected = RelationshipContactRequestedV1 {
+fn event() -> SignedRelationshipEvent {
+    let selected = RelationshipContactRequested {
         version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([3; 16]),
         peer_account: account(2),
     };
-    let id_body = RelationshipEventIdBodyV1 {
+    let id_body = RelationshipEventIdBody {
         version: WireVersion::new(),
         account_id: account(1),
         peer_account: account(2),
@@ -53,40 +51,40 @@ fn event() -> SignedRelationshipEventV1 {
         previous_event_id: None,
         causal_parents: BoundedVec::new(Vec::new()).unwrap(),
         created_at_ms: 1_700_000_000_000,
-        event_kind: RelationshipEventKindV1::CONTACT_REQUESTED,
+        event_kind: RelationshipEventKind::CONTACT_REQUESTED,
         event_body: BoundedBytes::new(encode_canonical_body(&selected).unwrap()).unwrap(),
     };
     let event_id = derive_relationship_event_id(&id_body).unwrap();
-    SignedRelationshipEventV1 {
+    SignedRelationshipEvent {
         version: WireVersion::new(),
-        unsigned: RelationshipEventUnsignedV1 {
+        unsigned: RelationshipEventUnsigned {
             version: WireVersion::new(),
             event_id,
             id_body,
         },
-        device_signature: Ed25519SignatureV1::from_bytes([6; 64]),
+        device_signature: Ed25519Signature::from_bytes([6; 64]),
     }
 }
 
-fn staging() -> RelationshipStagingV1 {
+fn staging() -> RelationshipStaging {
     let event = event();
     let target_event_id = event.unsigned.event_id;
-    let descriptor = RelationshipDocumentIdBodyV1 {
+    let descriptor = RelationshipDocumentIdBody {
         version: WireVersion::new(),
         owner_account: account(1),
         peer_account: account(2),
         generation: 1,
     };
-    let proof = RelationshipLaneProofCarrier::active(RelationshipLaneProofV1 {
+    let proof = RelationshipLaneProofCarrier::active(RelationshipLaneProof {
         version: WireVersion::new(),
         target_event_id,
-        events: RelationshipLaneEventsV1::new(vec![event.clone()]).unwrap(),
+        events: RelationshipLaneEvents::new(vec![event.clone()]).unwrap(),
     });
-    let records = RelationshipDocumentRecordsV1::new(vec![
-        RelationshipDocumentRecordV1::relationship_event(&event).unwrap(),
+    let records = RelationshipDocumentRecords::new(vec![
+        RelationshipDocumentRecord::relationship_event(&event).unwrap(),
     ])
     .unwrap();
-    let body = RelationshipStagingHashBodyV1 {
+    let body = RelationshipStagingHashBody {
         version: WireVersion::new(),
         local_account: account(1),
         packet_id: PacketId::from_bytes([7; 32]),
@@ -95,11 +93,11 @@ fn staging() -> RelationshipStagingV1 {
         target_event_id,
         relationship_descriptor: descriptor,
         proof,
-        governance: RelationshipGovernanceEvidenceV1::new(Vec::new()).unwrap(),
+        governance: RelationshipGovernanceEvidence::new(Vec::new()).unwrap(),
         records,
     };
     let staging_hash = derive_relationship_staging_hash(&body).unwrap();
-    RelationshipStagingV1 {
+    RelationshipStaging {
         version: body.version,
         local_account: body.local_account,
         packet_id: body.packet_id,
@@ -114,16 +112,16 @@ fn staging() -> RelationshipStagingV1 {
     }
 }
 
-fn frozen_staging() -> RelationshipStagingV1 {
+fn frozen_staging() -> RelationshipStaging {
     let event = event();
     let target_event_id = event.unsigned.event_id;
-    let descriptor = RelationshipDocumentIdBodyV1 {
+    let descriptor = RelationshipDocumentIdBody {
         version: WireVersion::new(),
         owner_account: account(1),
         peer_account: account(2),
         generation: 1,
     };
-    let head = RelationshipLaneHeadV1 {
+    let head = RelationshipLaneHead {
         version: WireVersion::new(),
         account_id: account(1),
         device_id: event.unsigned.id_body.author_device_id,
@@ -132,27 +130,27 @@ fn frozen_staging() -> RelationshipStagingV1 {
         lane_seq: 1,
         event_id: target_event_id,
     };
-    let map = RelationshipLaneMapV1::from_heads(std::slice::from_ref(&head)).unwrap();
+    let map = RelationshipLaneMap::from_heads(std::slice::from_ref(&head)).unwrap();
     let map_key = derive_relationship_lane_map_key(&head.key_body()).unwrap();
-    let opening = RelationshipLaneFreezeOpeningV1 {
+    let opening = RelationshipLaneFreezeOpening {
         version: WireVersion::new(),
         revoke_governance_op_id: GovernanceOpId::from_bytes([9; 32]),
         map_key,
         lane_head: head,
         proof: map.opening(map_key).unwrap(),
     };
-    let proof = RelationshipLaneProofCarrier::frozen(FrozenRelationshipLaneProofV1 {
+    let proof = RelationshipLaneProofCarrier::frozen(FrozenRelationshipLaneProof {
         version: WireVersion::new(),
         target_event_id,
-        events: RelationshipLaneEventsV1::new(vec![event.clone()]).unwrap(),
-        freeze_openings: RelationshipLaneFreezeOpeningsV1::new(vec![opening.clone()]).unwrap(),
+        events: RelationshipLaneEvents::new(vec![event.clone()]).unwrap(),
+        freeze_openings: RelationshipLaneFreezeOpenings::new(vec![opening.clone()]).unwrap(),
     });
-    let records = RelationshipDocumentRecordsV1::new(vec![
-        RelationshipDocumentRecordV1::relationship_event(&event).unwrap(),
-        RelationshipDocumentRecordV1::freeze_opening(&descriptor, &opening).unwrap(),
+    let records = RelationshipDocumentRecords::new(vec![
+        RelationshipDocumentRecord::relationship_event(&event).unwrap(),
+        RelationshipDocumentRecord::freeze_opening(&descriptor, &opening).unwrap(),
     ])
     .unwrap();
-    let body = RelationshipStagingHashBodyV1 {
+    let body = RelationshipStagingHashBody {
         version: WireVersion::new(),
         local_account: account(1),
         packet_id: PacketId::from_bytes([10; 32]),
@@ -161,11 +159,11 @@ fn frozen_staging() -> RelationshipStagingV1 {
         target_event_id,
         relationship_descriptor: descriptor,
         proof,
-        governance: RelationshipGovernanceEvidenceV1::new(Vec::new()).unwrap(),
+        governance: RelationshipGovernanceEvidence::new(Vec::new()).unwrap(),
         records,
     };
     let staging_hash = derive_relationship_staging_hash(&body).unwrap();
-    RelationshipStagingV1 {
+    RelationshipStaging {
         version: body.version,
         local_account: body.local_account,
         packet_id: body.packet_id,
@@ -185,7 +183,7 @@ fn staging_round_trips_with_exact_hash_and_records() {
     let value = staging();
     let encoded = encode_canonical_body(&value).unwrap();
     assert_eq!(
-        decode_canonical_body::<RelationshipStagingV1>(&encoded).unwrap(),
+        decode_canonical_body::<RelationshipStaging>(&encoded).unwrap(),
         value
     );
     assert_eq!(
@@ -213,22 +211,21 @@ fn staging_hash_and_proof_record_mismatch_fail_closed() {
     assert!(encode_canonical_body(&hash_tampered).is_err());
 
     let mut record_tampered = staging();
-    record_tampered.records =
-        RelationshipDocumentRecordsV1::new(vec![RelationshipDocumentRecordV1 {
-            version: WireVersion::new(),
-            record_kind: RelationshipDocumentRecordKindV1::RELATIONSHIP_EVENT,
-            event_id: Some(record_tampered.target_event_id),
-            freeze_evidence_id: None,
-            value: BoundedBytes::new(Vec::new()).unwrap(),
-        }])
-        .unwrap();
+    record_tampered.records = RelationshipDocumentRecords::new(vec![RelationshipDocumentRecord {
+        version: WireVersion::new(),
+        record_kind: RelationshipDocumentRecordKind::RELATIONSHIP_EVENT,
+        event_id: Some(record_tampered.target_event_id),
+        freeze_evidence_id: None,
+        value: BoundedBytes::new(Vec::new()).unwrap(),
+    }])
+    .unwrap();
     assert!(derive_relationship_staging_hash(&record_tampered.hash_body()).is_err());
 
     let mut signature_tampered = staging();
     let mut different_signature = event();
-    different_signature.device_signature = Ed25519SignatureV1::from_bytes([9; 64]);
-    signature_tampered.records = RelationshipDocumentRecordsV1::new(vec![
-        RelationshipDocumentRecordV1::relationship_event(&different_signature).unwrap(),
+    different_signature.device_signature = Ed25519Signature::from_bytes([9; 64]);
+    signature_tampered.records = RelationshipDocumentRecords::new(vec![
+        RelationshipDocumentRecord::relationship_event(&different_signature).unwrap(),
     ])
     .unwrap();
     assert!(derive_relationship_staging_hash(&signature_tampered.hash_body()).is_err());
@@ -239,7 +236,7 @@ fn publication_states_are_closed_and_revision_bound() {
     let staged = staging();
     let proof_hash = derive_relationship_proof_hash(&staged.proof).unwrap();
     let document_id = derive_relationship_document_id(&staged.relationship_descriptor).unwrap();
-    let mut marker = RelationshipPublicationV1 {
+    let mut marker = RelationshipPublication {
         version: WireVersion::new(),
         local_account: staged.local_account,
         packet_id: staged.packet_id,
@@ -248,17 +245,17 @@ fn publication_states_are_closed_and_revision_bound() {
         target_event_id: staged.target_event_id,
         document_id,
         proof_hash,
-        state: RelationshipPublicationStateV1::STAGED,
+        state: RelationshipPublicationState::STAGED,
         published_document_revision: 0,
     };
     assert!(encode_canonical_body(&marker).is_ok());
-    marker.state = RelationshipPublicationStateV1::PUBLISHED;
+    marker.state = RelationshipPublicationState::PUBLISHED;
     assert!(encode_canonical_body(&marker).is_err());
     marker.published_document_revision = 1;
     assert!(encode_canonical_body(&marker).is_ok());
-    assert!(RelationshipPublicationStateV1::from_code(3).is_err());
+    assert!(RelationshipPublicationState::from_code(3).is_err());
 
-    let provenance = RelationshipEventPublicationV1 {
+    let provenance = RelationshipEventPublication {
         version: WireVersion::new(),
         local_account: staged.local_account,
         target_event_id: staged.target_event_id,
@@ -272,18 +269,18 @@ fn frozen_staging_binds_namespace_order_opening_and_freeze_id() {
     let value = frozen_staging();
     assert_eq!(
         value.records.as_slice()[0].record_kind,
-        RelationshipDocumentRecordKindV1::RELATIONSHIP_EVENT
+        RelationshipDocumentRecordKind::RELATIONSHIP_EVENT
     );
     assert_eq!(
         value.records.as_slice()[1].record_kind,
-        RelationshipDocumentRecordKindV1::FREEZE_OPENING
+        RelationshipDocumentRecordKind::FREEZE_OPENING
     );
     assert!(encode_canonical_body(&value).is_ok());
 
     let mut bad_id = value.clone();
     let mut records = bad_id.records.into_inner();
     records[1].freeze_evidence_id = Some(RelationshipFreezeEvidenceId::from_bytes([0; 32]));
-    bad_id.records = RelationshipDocumentRecordsV1::new(records).unwrap();
+    bad_id.records = RelationshipDocumentRecords::new(records).unwrap();
     assert!(derive_relationship_staging_hash(&bad_id.hash_body()).is_err());
 
     let mut mismatched_opening = value;
@@ -301,7 +298,7 @@ fn frozen_staging_binds_namespace_order_opening_and_freeze_id() {
         .frozen
         .as_mut()
         .unwrap()
-        .freeze_openings = RelationshipLaneFreezeOpeningsV1::new(openings).unwrap();
+        .freeze_openings = RelationshipLaneFreezeOpenings::new(openings).unwrap();
     assert!(derive_relationship_staging_hash(&mismatched_opening.hash_body()).is_err());
 }
 
@@ -309,7 +306,7 @@ fn frozen_staging_binds_namespace_order_opening_and_freeze_id() {
 fn staging_decoder_rejects_bytes_beyond_hard_cap() {
     let oversized = vec![0; 524_289];
     assert!(matches!(
-        decode_canonical_body::<RelationshipStagingV1>(&oversized),
+        decode_canonical_body::<RelationshipStaging>(&oversized),
         Err(CanonicalWireError::BodyTooLarge {
             actual: 524_289,
             max: 524_288,
@@ -373,7 +370,7 @@ fn print_relationship_publication_record_vectors() {
 
 fn persisted_vectors() -> Vec<(&'static str, Vec<u8>)> {
     let staged = frozen_staging();
-    let marker = RelationshipPublicationV1 {
+    let marker = RelationshipPublication {
         version: WireVersion::new(),
         local_account: staged.local_account,
         packet_id: staged.packet_id,
@@ -382,10 +379,10 @@ fn persisted_vectors() -> Vec<(&'static str, Vec<u8>)> {
         target_event_id: staged.target_event_id,
         document_id: derive_relationship_document_id(&staged.relationship_descriptor).unwrap(),
         proof_hash: derive_relationship_proof_hash(&staged.proof).unwrap(),
-        state: RelationshipPublicationStateV1::STAGED,
+        state: RelationshipPublicationState::STAGED,
         published_document_revision: 0,
     };
-    let provenance = RelationshipEventPublicationV1 {
+    let provenance = RelationshipEventPublication {
         version: WireVersion::new(),
         local_account: staged.local_account,
         target_event_id: staged.target_event_id,

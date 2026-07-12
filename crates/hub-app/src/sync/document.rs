@@ -8,11 +8,9 @@ use automerge::{
 };
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
-    governance::{
-        DocumentIdBodyV1, ScopeIdBodyV1, SignedOpV1, derive_document_id, derive_scope_id,
-    },
+    governance::{DocumentIdBody, ScopeIdBody, SignedOp, derive_document_id, derive_scope_id},
     ids::{AccountId, DeviceId, DocumentId, OperationId},
-    wire::{DocumentKindV1, WireVersion},
+    wire::{DocumentKind, WireVersion},
 };
 
 const OPERATION_KEY_PREFIX: &str = "v1/op/";
@@ -27,12 +25,12 @@ const MAX_REJECTED_OPERATIONS: usize = 65_536;
 pub struct AccountDocumentDescriptor {
     pub account_id: AccountId,
     pub document_id: DocumentId,
-    pub body: DocumentIdBodyV1,
+    pub body: DocumentIdBody,
 }
 
 impl AccountDocumentDescriptor {
     pub fn account_core(account_id: AccountId) -> Result<Self, DocumentError> {
-        Self::for_partition(account_id, DocumentKindV1::ACCOUNT_CORE, 0, 1)
+        Self::for_partition(account_id, DocumentKind::ACCOUNT_CORE, 0, 1)
     }
 
     pub fn note(
@@ -40,7 +38,7 @@ impl AccountDocumentDescriptor {
         partition: u32,
         generation: u32,
     ) -> Result<Self, DocumentError> {
-        Self::for_partition(account_id, DocumentKindV1::NOTE, partition, generation)
+        Self::for_partition(account_id, DocumentKind::NOTE, partition, generation)
     }
 
     pub fn activity(account_id: AccountId, year: u16, month: u8) -> Result<Self, DocumentError> {
@@ -49,7 +47,7 @@ impl AccountDocumentDescriptor {
         }
         Self::for_partition(
             account_id,
-            DocumentKindV1::ACTIVITY,
+            DocumentKind::ACTIVITY,
             u32::from(year) * 100 + u32::from(month),
             1,
         )
@@ -57,15 +55,15 @@ impl AccountDocumentDescriptor {
 
     fn for_partition(
         account_id: AccountId,
-        document_kind: DocumentKindV1,
+        document_kind: DocumentKind,
         partition: u32,
         generation: u32,
     ) -> Result<Self, DocumentError> {
-        let scope_id = derive_scope_id(&ScopeIdBodyV1::account(account_id))
+        let scope_id = derive_scope_id(&ScopeIdBody::account(account_id))
             .map_err(|_| DocumentError::InvalidDescriptor)?;
         Self::new(
             account_id,
-            DocumentIdBodyV1 {
+            DocumentIdBody {
                 version: WireVersion::new(),
                 scope_id,
                 document_kind,
@@ -75,7 +73,7 @@ impl AccountDocumentDescriptor {
         )
     }
 
-    pub fn new(account_id: AccountId, body: DocumentIdBodyV1) -> Result<Self, DocumentError> {
+    pub fn new(account_id: AccountId, body: DocumentIdBody) -> Result<Self, DocumentError> {
         let document_id =
             derive_document_id(&body).map_err(|_| DocumentError::InvalidDescriptor)?;
         let descriptor = Self {
@@ -92,12 +90,12 @@ impl AccountDocumentDescriptor {
         if self.body.version != WireVersion::new() || self.body.generation == 0 {
             return Err(DocumentError::InvalidDescriptor);
         }
-        if self.body.document_kind == DocumentKindV1::ACCOUNT_CORE
+        if self.body.document_kind == DocumentKind::ACCOUNT_CORE
             && (self.body.partition != 0 || self.body.generation != 1)
         {
             return Err(DocumentError::InvalidDescriptor);
         }
-        if self.body.document_kind == DocumentKindV1::ACTIVITY {
+        if self.body.document_kind == DocumentKind::ACTIVITY {
             let year = self.body.partition / 100;
             let month = self.body.partition % 100;
             if self.body.generation != 1
@@ -112,7 +110,7 @@ impl AccountDocumentDescriptor {
         if derived != self.document_id {
             return Err(DocumentError::DocumentIdMismatch);
         }
-        let account_scope = derive_scope_id(&ScopeIdBodyV1::account(self.account_id))
+        let account_scope = derive_scope_id(&ScopeIdBody::account(self.account_id))
             .map_err(|_| DocumentError::InvalidDescriptor)?;
         if self.body.scope_id != account_scope {
             return Err(DocumentError::DescriptorScopeMismatch);
@@ -341,12 +339,12 @@ impl SignedOpDocument {
         Ok(bytes)
     }
 
-    pub fn validate_operation(&self, operation: &SignedOpV1) -> Result<(), DocumentError> {
+    pub fn validate_operation(&self, operation: &SignedOp) -> Result<(), DocumentError> {
         encode_canonical_body(operation).map_err(|_| DocumentError::InvalidOperation)?;
         self.validate_operation_descriptor(operation)
     }
 
-    pub fn append(&mut self, operation: &SignedOpV1) -> Result<AppendOutcome, DocumentError> {
+    pub fn append(&mut self, operation: &SignedOp) -> Result<AppendOutcome, DocumentError> {
         let bytes =
             encode_canonical_body(operation).map_err(|_| DocumentError::InvalidOperation)?;
         self.validate_operation(operation)?;
@@ -476,7 +474,7 @@ impl SignedOpDocument {
         Ok(metrics)
     }
 
-    fn validate_operation_descriptor(&self, operation: &SignedOpV1) -> Result<(), DocumentError> {
+    fn validate_operation_descriptor(&self, operation: &SignedOp) -> Result<(), DocumentError> {
         let body = &operation.unsigned.id_body;
         if body.account_id != self.descriptor.account_id
             || body.document_id != self.descriptor.document_id
@@ -657,7 +655,7 @@ fn classify_operation(
         return reject(RejectedDocumentOperationReason::CausalOverwrite);
     }
 
-    let signed = match decode_canonical_body::<SignedOpV1>(&bytes) {
+    let signed = match decode_canonical_body::<SignedOp>(&bytes) {
         Ok(signed) => signed,
         Err(_) => return reject(RejectedDocumentOperationReason::InvalidCanonicalSignedOp),
     };
@@ -749,7 +747,7 @@ pub enum AppendOutcome {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct ExtractedDocument {
-    pub operations: Vec<SignedOpV1>,
+    pub operations: Vec<SignedOp>,
     pub rejected: Vec<RejectedDocumentOperation>,
     pub change_count: usize,
     pub operation_count: usize,
@@ -861,7 +859,7 @@ struct OperationLocation {
 
 struct Candidate {
     key: String,
-    operation: SignedOpV1,
+    operation: SignedOp,
     canonical_bytes: Vec<u8>,
 }
 
@@ -876,21 +874,20 @@ mod tests {
     use hub_core::{
         bounded::BoundedBytes,
         governance::{
-            OperationIdBodyV1, ScopeIdBodyV1, SignedOpUnsignedV1, derive_operation_id,
-            derive_scope_id,
+            OperationIdBody, ScopeIdBody, SignedOpUnsigned, derive_operation_id, derive_scope_id,
         },
         ids::{AccountId, ManifestId},
-        wire::{DeviceOperationKindV1, DocumentKindV1, Ed25519SignatureV1, WireVersion},
+        wire::{DeviceOperationKind, DocumentKind, Ed25519Signature, WireVersion},
     };
 
     fn descriptor() -> AccountDocumentDescriptor {
         let account_id = AccountId::from_bytes([1; 32]);
         AccountDocumentDescriptor::new(
             account_id,
-            DocumentIdBodyV1 {
+            DocumentIdBody {
                 version: WireVersion::new(),
-                scope_id: derive_scope_id(&ScopeIdBodyV1::account(account_id)).unwrap(),
-                document_kind: DocumentKindV1::ACCOUNT_CORE,
+                scope_id: derive_scope_id(&ScopeIdBody::account(account_id)).unwrap(),
+                document_kind: DocumentKind::ACCOUNT_CORE,
                 partition: 0,
                 generation: 1,
             },
@@ -902,8 +899,8 @@ mod tests {
         DocumentActor::new(DeviceId::from_bytes([byte; 32]), 1).unwrap()
     }
 
-    fn operation(descriptor: &AccountDocumentDescriptor, byte: u8) -> SignedOpV1 {
-        let id_body = OperationIdBodyV1 {
+    fn operation(descriptor: &AccountDocumentDescriptor, byte: u8) -> SignedOp {
+        let id_body = OperationIdBody {
             version: WireVersion::new(),
             account_id: AccountId::from_bytes([1; 32]),
             scope_id: descriptor.body.scope_id,
@@ -914,19 +911,19 @@ mod tests {
             source_seq: 1,
             previous_operation_id: None,
             created_at_ms: u64::from(byte),
-            carrier_kind: DeviceOperationKindV1::DOMAIN_OPERATION,
+            carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
             schema_version: 1,
             payload: BoundedBytes::new(vec![byte]).unwrap(),
         };
         let operation_id = derive_operation_id(&id_body).unwrap();
-        SignedOpV1 {
+        SignedOp {
             version: WireVersion::new(),
-            unsigned: SignedOpUnsignedV1 {
+            unsigned: SignedOpUnsigned {
                 version: WireVersion::new(),
                 operation_id,
                 id_body,
             },
-            device_signature: Ed25519SignatureV1::from_bytes([byte; 64]),
+            device_signature: Ed25519Signature::from_bytes([byte; 64]),
         }
     }
 
@@ -1064,7 +1061,7 @@ mod tests {
         let mut right = document(17);
         let signed = operation(left.descriptor(), 16);
         let mut signature_variant = signed.clone();
-        signature_variant.device_signature = Ed25519SignatureV1::from_bytes([0xff; 64]);
+        signature_variant.device_signature = Ed25519Signature::from_bytes([0xff; 64]);
         left.append(&signed).unwrap();
         right.append(&signature_variant).unwrap();
 
@@ -1082,7 +1079,7 @@ mod tests {
         let mut document = document(19);
         let signed = operation(document.descriptor(), 19);
         let mut signature_variant = signed.clone();
-        signature_variant.device_signature = Ed25519SignatureV1::from_bytes([0xee; 64]);
+        signature_variant.device_signature = Ed25519Signature::from_bytes([0xee; 64]);
         document.append(&signature_variant).unwrap();
 
         assert_eq!(document.append(&signed).unwrap(), AppendOutcome::Inserted);
@@ -1116,11 +1113,11 @@ mod tests {
 
         let other_descriptor = AccountDocumentDescriptor::new(
             AccountId::from_bytes([2; 32]),
-            DocumentIdBodyV1 {
+            DocumentIdBody {
                 version: WireVersion::new(),
-                scope_id: derive_scope_id(&ScopeIdBodyV1::account(AccountId::from_bytes([2; 32])))
+                scope_id: derive_scope_id(&ScopeIdBody::account(AccountId::from_bytes([2; 32])))
                     .unwrap(),
-                document_kind: DocumentKindV1::ACCOUNT_CORE,
+                document_kind: DocumentKind::ACCOUNT_CORE,
                 partition: 0,
                 generation: 1,
             },
@@ -1133,15 +1130,15 @@ mod tests {
     fn typed_account_partitions_are_canonical_and_bounded() {
         let account_id = AccountId::from_bytes([1; 32]);
         let core = AccountDocumentDescriptor::account_core(account_id).unwrap();
-        assert_eq!(core.body.document_kind, DocumentKindV1::ACCOUNT_CORE);
+        assert_eq!(core.body.document_kind, DocumentKind::ACCOUNT_CORE);
         assert_eq!((core.body.partition, core.body.generation), (0, 1));
 
         let note = AccountDocumentDescriptor::note(account_id, u32::MAX, 7).unwrap();
-        assert_eq!(note.body.document_kind, DocumentKindV1::NOTE);
+        assert_eq!(note.body.document_kind, DocumentKind::NOTE);
         assert_eq!((note.body.partition, note.body.generation), (u32::MAX, 7));
 
         let activity = AccountDocumentDescriptor::activity(account_id, 2026, 7).unwrap();
-        assert_eq!(activity.body.document_kind, DocumentKindV1::ACTIVITY);
+        assert_eq!(activity.body.document_kind, DocumentKind::ACTIVITY);
         assert_eq!(
             (activity.body.partition, activity.body.generation),
             (202607, 1)

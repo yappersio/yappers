@@ -5,14 +5,14 @@ use hub_core::{
     codec::encode_canonical_body,
     domains::{AadDomain, aad_transcript},
     ids::DeliveryId,
-    manifest::{ActiveDeviceEntryV1, DeviceManifestV1},
+    manifest::{ActiveDeviceEntry, DeviceManifest},
     packet::{
-        KeySlotAadV1, PacketAadV1, PacketCiphertextV1, PacketEnvelopeV1, PacketIdBodyV1,
-        PacketSignableV1, RecipientKeySlotV1, RecipientKeySlotsV1, derive_packet_id,
+        KeySlotAad, PacketAad, PacketCiphertext, PacketEnvelope, PacketIdBody, PacketSignable,
+        RecipientKeySlot, RecipientKeySlots, derive_packet_id,
     },
     wire::{
-        ContentTypeV1, HpkeEncapsulationV1, KeyWrapSuiteV1, PacketKindV1, PacketNonceV1,
-        PayloadClassV1, WireVersion, WrappedKeyCiphertextV1,
+        ContentType, HpkeEncapsulation, KeyWrapSuite, PacketKind, PacketNonce, PayloadClass,
+        WireVersion, WrappedKeyCiphertext,
     },
 };
 use zeroize::Zeroizing;
@@ -28,16 +28,16 @@ use crate::{
 /// Account, device, manifest, suite, and nonce fields are derived inside
 /// [`encrypt_packet`] and cannot be mixed by the caller.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PacketMetadataV1 {
+pub struct PacketMetadata {
     pub delivery_id: DeliveryId,
     pub delivery_revision: u32,
     pub packet_seq: u64,
     pub created_at_ms: u64,
     pub expires_at_ms: Option<u64>,
-    pub kind: PacketKindV1,
-    pub content_type: ContentTypeV1,
+    pub kind: PacketKind,
+    pub content_type: ContentType,
     pub schema_version: u16,
-    pub payload_class: PayloadClassV1,
+    pub payload_class: PayloadClass,
 }
 
 /// Encrypts once for every active device in `recipient_manifest`.
@@ -48,12 +48,12 @@ pub struct PacketMetadataV1 {
 /// Phase 03 persists the returned envelope; retries reuse those bytes.
 pub fn encrypt_packet(
     sender: &DeviceKeyBundle,
-    sender_manifest: &DeviceManifestV1,
-    recipient_manifest: &DeviceManifestV1,
-    metadata: PacketMetadataV1,
+    sender_manifest: &DeviceManifest,
+    recipient_manifest: &DeviceManifest,
+    metadata: PacketMetadata,
     plaintext: &[u8],
     entropy: &mut impl EntropySource,
-) -> Result<PacketEnvelopeV1, CryptoError> {
+) -> Result<PacketEnvelope, CryptoError> {
     validate_encrypt_inputs(
         sender,
         sender_manifest,
@@ -68,7 +68,7 @@ pub fn encrypt_packet(
         sender_manifest,
         recipient_manifest,
         metadata,
-        PacketNonceV1::from_bytes(nonce),
+        PacketNonce::from_bytes(nonce),
         plaintext,
         entropy,
     )
@@ -76,13 +76,13 @@ pub fn encrypt_packet(
 
 pub fn encrypt_packet_with_nonce(
     sender: &DeviceKeyBundle,
-    sender_manifest: &DeviceManifestV1,
-    recipient_manifest: &DeviceManifestV1,
-    metadata: PacketMetadataV1,
-    nonce: PacketNonceV1,
+    sender_manifest: &DeviceManifest,
+    recipient_manifest: &DeviceManifest,
+    metadata: PacketMetadata,
+    nonce: PacketNonce,
     plaintext: &[u8],
     entropy: &mut impl EntropySource,
-) -> Result<PacketEnvelopeV1, CryptoError> {
+) -> Result<PacketEnvelope, CryptoError> {
     validate_encrypt_inputs(
         sender,
         sender_manifest,
@@ -103,9 +103,9 @@ pub fn encrypt_packet_with_nonce(
 
 fn validate_encrypt_inputs(
     sender: &DeviceKeyBundle,
-    sender_manifest: &DeviceManifestV1,
-    recipient_manifest: &DeviceManifestV1,
-    metadata: &PacketMetadataV1,
+    sender_manifest: &DeviceManifest,
+    recipient_manifest: &DeviceManifest,
+    metadata: &PacketMetadata,
     plaintext: &[u8],
 ) -> Result<(), CryptoError> {
     validate_manifest(sender_manifest)?;
@@ -123,14 +123,14 @@ fn validate_encrypt_inputs(
 
 fn encrypt_packet_prevalidated(
     sender: &DeviceKeyBundle,
-    sender_manifest: &DeviceManifestV1,
-    recipient_manifest: &DeviceManifestV1,
-    metadata: PacketMetadataV1,
-    nonce: PacketNonceV1,
+    sender_manifest: &DeviceManifest,
+    recipient_manifest: &DeviceManifest,
+    metadata: PacketMetadata,
+    nonce: PacketNonce,
     plaintext: &[u8],
     entropy: &mut impl EntropySource,
-) -> Result<PacketEnvelopeV1, CryptoError> {
-    let packet_aad = PacketAadV1 {
+) -> Result<PacketEnvelope, CryptoError> {
+    let packet_aad = PacketAad {
         version: WireVersion::new(),
         delivery_id: metadata.delivery_id,
         delivery_revision: metadata.delivery_revision,
@@ -148,7 +148,7 @@ fn encrypt_packet_prevalidated(
         content_type: metadata.content_type,
         schema_version: metadata.schema_version,
         payload_class: metadata.payload_class,
-        key_wrap_suite: KeyWrapSuiteV1::new(),
+        key_wrap_suite: KeyWrapSuite::new(),
     };
     packet_aad
         .validate_shape()
@@ -164,14 +164,14 @@ fn encrypt_packet_prevalidated(
         &payload_aad,
     )?;
     let ciphertext =
-        PacketCiphertextV1::new(encrypted_payload).map_err(|_| CryptoError::PayloadTooLarge)?;
+        PacketCiphertext::new(encrypted_payload).map_err(|_| CryptoError::PayloadTooLarge)?;
     let recipient_key_slots = build_recipient_slots(
         &packet_aad,
         recipient_manifest.id_body.active_devices.as_slice(),
         &content_key,
         entropy,
     )?;
-    let packet_id_body = PacketIdBodyV1 {
+    let packet_id_body = PacketIdBody {
         version: WireVersion::new(),
         packet_aad: packet_aad.clone(),
         recipient_key_slots: recipient_key_slots.clone(),
@@ -179,14 +179,14 @@ fn encrypt_packet_prevalidated(
     };
     let packet_id =
         derive_packet_id(&packet_id_body).map_err(|_| CryptoError::CanonicalTranscriptFailed)?;
-    let signable = PacketSignableV1 {
+    let signable = PacketSignable {
         version: WireVersion::new(),
         packet_id,
         packet_id_body,
     };
     let device_signature = sender.sign_packet(&signable)?;
 
-    Ok(PacketEnvelopeV1 {
+    Ok(PacketEnvelope {
         version: packet_aad.version,
         delivery_id: packet_aad.delivery_id,
         delivery_revision: packet_aad.delivery_revision,
@@ -212,7 +212,7 @@ fn encrypt_packet_prevalidated(
     })
 }
 
-fn validate_metadata(metadata: &PacketMetadataV1) -> Result<(), CryptoError> {
+fn validate_metadata(metadata: &PacketMetadata) -> Result<(), CryptoError> {
     if metadata.packet_seq == 0
         || metadata.schema_version == 0
         || metadata
@@ -227,25 +227,25 @@ fn validate_metadata(metadata: &PacketMetadataV1) -> Result<(), CryptoError> {
 
 pub fn decrypt_packet(
     recipient: &DeviceKeyBundle,
-    recipient_manifest: &DeviceManifestV1,
-    sender_manifest: &DeviceManifestV1,
-    envelope: &PacketEnvelopeV1,
+    recipient_manifest: &DeviceManifest,
+    sender_manifest: &DeviceManifest,
+    envelope: &PacketEnvelope,
 ) -> Result<Vec<u8>, CryptoError> {
     decrypt_packet_inner(recipient, recipient_manifest, sender_manifest, envelope)
 }
 
 #[derive(Clone)]
-pub struct VerifiedPacketV1 {
-    envelope: PacketEnvelopeV1,
+pub struct VerifiedPacket {
+    envelope: PacketEnvelope,
     plaintext_hash: [u8; 32],
     receiver_account: hub_core::ids::AccountId,
     receiving_device: hub_core::ids::DeviceId,
     receiving_device_generation: u32,
 }
 
-impl VerifiedPacketV1 {
+impl VerifiedPacket {
     #[must_use]
-    pub fn envelope(&self) -> &PacketEnvelopeV1 {
+    pub fn envelope(&self) -> &PacketEnvelope {
         &self.envelope
     }
 
@@ -270,10 +270,10 @@ impl VerifiedPacketV1 {
     }
 }
 
-impl std::fmt::Debug for VerifiedPacketV1 {
+impl std::fmt::Debug for VerifiedPacket {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("VerifiedPacketV1")
+            .debug_struct("VerifiedPacket")
             .field("delivery_id", &self.envelope.delivery_id)
             .field("delivery_revision", &self.envelope.delivery_revision)
             .field("packet_id", &self.envelope.packet_id)
@@ -284,11 +284,11 @@ impl std::fmt::Debug for VerifiedPacketV1 {
 
 pub fn decrypt_verified_packet(
     recipient: &DeviceKeyBundle,
-    recipient_manifest: &DeviceManifestV1,
-    sender_manifest: &DeviceManifestV1,
-    envelope: &PacketEnvelopeV1,
+    recipient_manifest: &DeviceManifest,
+    sender_manifest: &DeviceManifest,
+    envelope: &PacketEnvelope,
     now_ms: u64,
-) -> Result<(VerifiedPacketV1, Vec<u8>), CryptoError> {
+) -> Result<(VerifiedPacket, Vec<u8>), CryptoError> {
     let plaintext = decrypt_packet_inner(recipient, recipient_manifest, sender_manifest, envelope)?;
     if envelope
         .expires_at_ms
@@ -297,7 +297,7 @@ pub fn decrypt_verified_packet(
         return Err(CryptoError::PacketExpired);
     }
     Ok((
-        VerifiedPacketV1 {
+        VerifiedPacket {
             envelope: envelope.clone(),
             plaintext_hash: blake3::derive_key("hub.verified-packet-plaintext.v1", &plaintext),
             receiver_account: recipient_manifest.id_body.account_id,
@@ -310,16 +310,16 @@ pub fn decrypt_verified_packet(
 
 fn decrypt_packet_inner(
     recipient: &DeviceKeyBundle,
-    recipient_manifest: &DeviceManifestV1,
-    sender_manifest: &DeviceManifestV1,
-    envelope: &PacketEnvelopeV1,
+    recipient_manifest: &DeviceManifest,
+    sender_manifest: &DeviceManifest,
+    envelope: &PacketEnvelope,
 ) -> Result<Vec<u8>, CryptoError> {
     validate_manifest(sender_manifest)?;
     validate_manifest(recipient_manifest)?;
     let sender_entry = require_envelope_context(sender_manifest, recipient_manifest, envelope)?;
     require_bundle_entry(recipient, recipient_manifest)?;
     verify_packet_signature(sender_entry.signing_public_key, envelope)?;
-    ensure_v1_suite(envelope.key_wrap_suite)?;
+    ensure_supported_suite(envelope.key_wrap_suite)?;
 
     let encryption_key_id = recipient.encryption_key().key_id();
     let slot = envelope
@@ -334,7 +334,7 @@ fn decrypt_packet_inner(
         .ok_or(CryptoError::RecipientSlotNotFound)?;
 
     let packet_aad = envelope.packet_aad();
-    let key_slot_aad = KeySlotAadV1::from_packet_and_slot(packet_aad.clone(), slot);
+    let key_slot_aad = KeySlotAad::from_packet_and_slot(packet_aad.clone(), slot);
     let key_slot_aad = canonical_aad(AadDomain::HpkeKeySlot, &key_slot_aad)?;
     let content_key = unwrap_content_key(
         recipient.encryption_key().recipient_secret(),
@@ -351,7 +351,7 @@ fn decrypt_packet_inner(
     )
 }
 
-fn validate_manifest(manifest: &DeviceManifestV1) -> Result<(), CryptoError> {
+fn validate_manifest(manifest: &DeviceManifest) -> Result<(), CryptoError> {
     manifest
         .validate_integrity()
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
@@ -363,7 +363,7 @@ fn validate_manifest(manifest: &DeviceManifestV1) -> Result<(), CryptoError> {
 
 fn require_bundle_entry(
     bundle: &DeviceKeyBundle,
-    manifest: &DeviceManifestV1,
+    manifest: &DeviceManifest,
 ) -> Result<(), CryptoError> {
     manifest
         .id_body
@@ -381,10 +381,10 @@ fn require_bundle_entry(
 }
 
 fn require_envelope_context<'a>(
-    sender_manifest: &'a DeviceManifestV1,
-    recipient_manifest: &DeviceManifestV1,
-    envelope: &PacketEnvelopeV1,
-) -> Result<&'a ActiveDeviceEntryV1, CryptoError> {
+    sender_manifest: &'a DeviceManifest,
+    recipient_manifest: &DeviceManifest,
+    envelope: &PacketEnvelope,
+) -> Result<&'a ActiveDeviceEntry, CryptoError> {
     if envelope.from_account != sender_manifest.id_body.account_id
         || envelope.sender_manifest_id != sender_manifest.manifest_id
         || envelope.to_account != recipient_manifest.id_body.account_id
@@ -405,16 +405,16 @@ fn require_envelope_context<'a>(
 }
 
 fn build_recipient_slots(
-    packet_aad: &PacketAadV1,
-    recipients: &[ActiveDeviceEntryV1],
+    packet_aad: &PacketAad,
+    recipients: &[ActiveDeviceEntry],
     content_key: &[u8; 32],
     entropy: &mut impl EntropySource,
-) -> Result<RecipientKeySlotsV1, CryptoError> {
+) -> Result<RecipientKeySlots, CryptoError> {
     let mut slots = Vec::with_capacity(recipients.len());
     for target in recipients {
         let encryption_key_id =
             hub_core::wire::derive_encryption_key_id(&target.encryption_public_key);
-        let key_slot_aad = KeySlotAadV1 {
+        let key_slot_aad = KeySlotAad {
             version: WireVersion::new(),
             packet_aad: packet_aad.clone(),
             target_device: target.device_id,
@@ -428,12 +428,12 @@ fn build_recipient_slots(
             &key_slot_aad,
             entropy,
         )?;
-        slots.push(RecipientKeySlotV1 {
+        slots.push(RecipientKeySlot {
             target_device: target.device_id,
             target_device_generation: target.device_generation,
             encryption_key_id,
-            hpke_enc: HpkeEncapsulationV1::from_bytes(encapsulated_key),
-            wrapped_key_ciphertext: WrappedKeyCiphertextV1::from_bytes(wrapped_key),
+            hpke_enc: HpkeEncapsulation::from_bytes(encapsulated_key),
+            wrapped_key_ciphertext: WrappedKeyCiphertext::from_bytes(wrapped_key),
         });
     }
     slots.sort_unstable_by_key(|slot| {
@@ -455,8 +455,8 @@ fn canonical_aad<T: hub_core::codec::CanonicalBody>(
     aad_transcript(domain, &canonical).map_err(|_| CryptoError::CanonicalTranscriptFailed)
 }
 
-fn ensure_v1_suite(suite: KeyWrapSuiteV1) -> Result<(), CryptoError> {
-    if suite == KeyWrapSuiteV1::new() {
+fn ensure_supported_suite(suite: KeyWrapSuite) -> Result<(), CryptoError> {
+    if suite == KeyWrapSuite::new() {
         Ok(())
     } else {
         Err(CryptoError::UnsupportedKeyWrapSuite)

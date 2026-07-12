@@ -1,6 +1,6 @@
 use hub_core::{
     ids::{AccountId, DeliveryId, PacketId},
-    receipt::ReceiptV1,
+    receipt::Receipt,
 };
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 
@@ -164,7 +164,7 @@ pub(crate) fn audit_inbox(database: &redb::Database) -> Result<(), StoreError> {
 
 fn audit_receipt_allocator(
     allocators: &impl ReadableTable<&'static [u8], &'static [u8]>,
-    receipt: &ReceiptV1,
+    receipt: &Receipt,
 ) -> Result<(), StoreError> {
     let unsigned = &receipt.unsigned;
     let key = receiver_key(InboxReceiverSelector {

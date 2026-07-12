@@ -297,10 +297,10 @@ fn validate_archived_receipt(
     if key.len() != 52 {
         return Err(OutboxStoreError::Corrupt("receipt archive key is invalid"));
     }
-    let receipt: ReceiptV1 = decode_canonical_body(value)
+    let receipt: Receipt = decode_canonical_body(value)
         .map_err(|_| OutboxStoreError::Corrupt("receipt archive is not canonical"))?;
     let unsigned = &receipt.unsigned;
-    if unsigned.status != ReceiptStatusV1::RECEIVED
+    if unsigned.status != ReceiptStatus::RECEIVED
         || unsigned.delivery_id != delivery_id
         || unsigned.delivery_revision > meta.active_revision
         || unsigned.sender_account != meta.sender.account_id

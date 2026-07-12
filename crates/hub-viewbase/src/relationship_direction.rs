@@ -4,13 +4,13 @@ use hub_core::{
     bounded::BoundedVec,
     ids::AccountId,
     limits::RELATIONSHIP_SELECTOR_OVERFLOW_SELECTORS,
-    relationship::SignedRelationshipEventV1,
+    relationship::SignedRelationshipEvent,
     relationship_policy::{
-        RelationshipLaneAuthorSelectorV1, RelationshipPolicyError,
-        RelationshipSelectorOverflowWitnessBodyV1,
+        RelationshipLaneAuthorSelector, RelationshipPolicyError,
+        RelationshipSelectorOverflowWitnessBody,
     },
-    relationship_store::RelationshipSelectorQuarantineV1,
-    view::{RelationshipEventProvenance, TrustedRelationshipLaneHeadV1},
+    relationship_store::RelationshipSelectorQuarantine,
+    view::{RelationshipEventProvenance, TrustedRelationshipLaneHead},
     wire::WireVersion,
 };
 
@@ -30,7 +30,7 @@ pub struct RelationshipDirectionInput<'a> {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RelationshipDirectionQuarantine {
-    witness: Option<RelationshipSelectorOverflowWitnessBodyV1>,
+    witness: Option<RelationshipSelectorOverflowWitnessBody>,
     persisted_denial: Option<(AccountId, AccountId)>,
 }
 
@@ -53,7 +53,7 @@ impl RelationshipDirectionQuarantine {
     /// passed its complete startup/transaction audit. Network or
     /// caller-constructed values violate the authority boundary.
     pub unsafe fn restore_trusted_persisted(
-        witness: RelationshipSelectorOverflowWitnessBodyV1,
+        witness: RelationshipSelectorOverflowWitnessBody,
     ) -> Result<Self, RelationshipPolicyError> {
         witness.validate_shape()?;
         Ok(Self {
@@ -68,7 +68,7 @@ impl RelationshipDirectionQuarantine {
     /// Caller must prove the row was loaded through the exclusive relationship
     /// repository after key/value, reservation, usage, and frontier audit.
     pub unsafe fn restore_trusted_store_record(
-        record: &RelationshipSelectorQuarantineV1,
+        record: &RelationshipSelectorQuarantine,
     ) -> Result<Self, RelationshipPolicyError> {
         record
             .validate_shape()
@@ -80,7 +80,7 @@ impl RelationshipDirectionQuarantine {
     }
 
     #[must_use]
-    pub fn witness(&self) -> Option<&RelationshipSelectorOverflowWitnessBodyV1> {
+    pub fn witness(&self) -> Option<&RelationshipSelectorOverflowWitnessBody> {
         self.witness.as_ref()
     }
 
@@ -106,14 +106,14 @@ impl RelationshipDirectionQuarantine {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AcceptedRelationshipEvent {
-    event: SignedRelationshipEventV1,
+    event: SignedRelationshipEvent,
     provenance: RelationshipEventProvenance,
 }
 
 #[cfg(test)]
 impl AcceptedRelationshipEvent {
     pub(crate) fn from_test(
-        event: SignedRelationshipEventV1,
+        event: SignedRelationshipEvent,
         provenance: RelationshipEventProvenance,
     ) -> Self {
         Self { event, provenance }
@@ -122,7 +122,7 @@ impl AcceptedRelationshipEvent {
 
 impl AcceptedRelationshipEvent {
     #[must_use]
-    pub fn event(&self) -> &SignedRelationshipEventV1 {
+    pub fn event(&self) -> &SignedRelationshipEvent {
         &self.event
     }
 
@@ -137,8 +137,8 @@ pub struct RelationshipDirectionReduction {
     event_account: AccountId,
     peer_account: AccountId,
     accepted: Vec<AcceptedRelationshipEvent>,
-    heads: Vec<TrustedRelationshipLaneHeadV1>,
-    selector_overflow_witness: Option<RelationshipSelectorOverflowWitnessBodyV1>,
+    heads: Vec<TrustedRelationshipLaneHead>,
+    selector_overflow_witness: Option<RelationshipSelectorOverflowWitnessBody>,
     denied: bool,
 }
 
@@ -177,12 +177,12 @@ impl RelationshipDirectionReduction {
     }
 
     #[must_use]
-    pub fn heads(&self) -> &[TrustedRelationshipLaneHeadV1] {
+    pub fn heads(&self) -> &[TrustedRelationshipLaneHead] {
         &self.heads
     }
 
     #[must_use]
-    pub fn selector_overflow_witness(&self) -> Option<&RelationshipSelectorOverflowWitnessBodyV1> {
+    pub fn selector_overflow_witness(&self) -> Option<&RelationshipSelectorOverflowWitnessBody> {
         self.selector_overflow_witness.as_ref()
     }
 
@@ -239,13 +239,13 @@ pub fn reduce_relationship_direction(
     let verified_selectors: Vec<_> = lanes
         .iter()
         .filter(|(_, lane)| lane.selector_evidence_present())
-        .map(|(selector, _)| RelationshipLaneAuthorSelectorV1 {
+        .map(|(selector, _)| RelationshipLaneAuthorSelector {
             device_id: selector.device_id,
             device_generation: selector.device_generation,
         })
         .collect();
     if verified_selectors.len() >= RELATIONSHIP_SELECTOR_OVERFLOW_SELECTORS {
-        let witness = RelationshipSelectorOverflowWitnessBodyV1::from_candidate(
+        let witness = RelationshipSelectorOverflowWitnessBody::from_candidate(
             input.event_account,
             input.peer_account,
             &verified_selectors,
@@ -311,7 +311,7 @@ pub fn reduce_relationship_direction(
                 .iter()
                 .find(|event| event.unsigned.event_id == head_id)
                 .ok_or(RelationshipDirectionReduceError::InvalidProvenance)?;
-            let head = TrustedRelationshipLaneHeadV1 {
+            let head = TrustedRelationshipLaneHead {
                 version: WireVersion::new(),
                 event_account: input.event_account,
                 peer_account: input.peer_account,
@@ -352,10 +352,10 @@ mod tests {
         codec::encode_canonical_body,
         ids::{DeviceId, FriendRequestId, GovernanceOpId, ManifestId},
         relationship::{
-            RelationshipContactRequestedV1, RelationshipEventIdBodyV1, RelationshipEventUnsignedV1,
-            SignedRelationshipEventV1, derive_relationship_event_id,
+            RelationshipContactRequested, RelationshipEventIdBody, RelationshipEventUnsigned,
+            SignedRelationshipEvent, derive_relationship_event_id,
         },
-        wire::{Ed25519SignatureV1, RelationshipEventKindV1},
+        wire::{Ed25519Signature, RelationshipEventKind},
     };
 
     use super::*;
@@ -530,13 +530,13 @@ mod tests {
         peer: AccountId,
         device_id: DeviceId,
         marker: u8,
-    ) -> SignedRelationshipEventV1 {
-        let selected = RelationshipContactRequestedV1 {
+    ) -> SignedRelationshipEvent {
+        let selected = RelationshipContactRequested {
             version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([marker; 16]),
             peer_account: peer,
         };
-        let id_body = RelationshipEventIdBodyV1 {
+        let id_body = RelationshipEventIdBody {
             version: WireVersion::new(),
             account_id: account,
             peer_account: peer,
@@ -547,18 +547,18 @@ mod tests {
             previous_event_id: None,
             causal_parents: BoundedVec::new(Vec::new()).unwrap(),
             created_at_ms: u64::from(marker),
-            event_kind: RelationshipEventKindV1::CONTACT_REQUESTED,
+            event_kind: RelationshipEventKind::CONTACT_REQUESTED,
             event_body: BoundedBytes::new(encode_canonical_body(&selected).unwrap()).unwrap(),
         };
         let event_id = derive_relationship_event_id(&id_body).unwrap();
-        SignedRelationshipEventV1 {
+        SignedRelationshipEvent {
             version: WireVersion::new(),
-            unsigned: RelationshipEventUnsignedV1 {
+            unsigned: RelationshipEventUnsigned {
                 version: WireVersion::new(),
                 event_id,
                 id_body,
             },
-            device_signature: Ed25519SignatureV1::from_bytes([7; 64]),
+            device_signature: Ed25519Signature::from_bytes([7; 64]),
         }
     }
 }

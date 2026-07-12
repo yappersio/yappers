@@ -1,7 +1,7 @@
 use hub_core::{
-    document::RelationshipDocumentIdBodyV1,
+    document::RelationshipDocumentIdBody,
     ids::{AccountId, DocumentId},
-    relationship_store::{RelationshipPeerHoldV1, RelationshipPeerSafetyGateV1},
+    relationship_store::{RelationshipPeerHold, RelationshipPeerSafetyGate},
     wire::WireVersion,
 };
 use redb::ReadableTable;
@@ -14,14 +14,14 @@ use super::{RelationshipStoreError, keys};
 pub(super) const RESERVATION_QUOTA_BYTES: u64 = 512;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct RelationshipPeerReservationStateV1(u16);
+pub(super) struct RelationshipPeerReservationState(u16);
 
-impl RelationshipPeerReservationStateV1 {
+impl RelationshipPeerReservationState {
     pub(super) const RESERVED: Self = Self(1);
     pub(super) const MATERIALIZED: Self = Self(2);
 }
 
-impl Serialize for RelationshipPeerReservationStateV1 {
+impl Serialize for RelationshipPeerReservationState {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
@@ -30,7 +30,7 @@ impl Serialize for RelationshipPeerReservationStateV1 {
     }
 }
 
-impl<'de> Deserialize<'de> for RelationshipPeerReservationStateV1 {
+impl<'de> Deserialize<'de> for RelationshipPeerReservationState {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: Deserializer<'de>,
@@ -46,24 +46,24 @@ impl<'de> Deserialize<'de> for RelationshipPeerReservationStateV1 {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct RelationshipPeerReservationV1 {
+pub(crate) struct RelationshipPeerReservation {
     pub(super) version: WireVersion,
     pub(super) local_account: AccountId,
     pub(crate) document_id: DocumentId,
-    pub(super) descriptor: RelationshipDocumentIdBodyV1,
-    pub(super) state: RelationshipPeerReservationStateV1,
+    pub(super) descriptor: RelationshipDocumentIdBody,
+    pub(super) state: RelationshipPeerReservationState,
     pub(crate) publication_gate_count: u32,
-    pub(super) hold: Option<RelationshipPeerHoldV1>,
+    pub(super) hold: Option<RelationshipPeerHold>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RelationshipReservationReadSnapshot {
     pub(crate) local_account: AccountId,
     pub(crate) document_id: DocumentId,
-    pub(crate) descriptor: RelationshipDocumentIdBodyV1,
+    pub(crate) descriptor: RelationshipDocumentIdBody,
     pub(crate) materialized: bool,
     pub(crate) publication_gate_count: u32,
-    pub(crate) hold: Option<RelationshipPeerHoldV1>,
+    pub(crate) hold: Option<RelationshipPeerHold>,
 }
 
 pub(crate) fn account_snapshot_in_read(
@@ -121,7 +121,7 @@ pub(crate) fn is_materialized_in_write(
     write: &redb::WriteTransaction,
     local_account: AccountId,
     document_id: DocumentId,
-    expected: &RelationshipDocumentIdBodyV1,
+    expected: &RelationshipDocumentIdBody,
 ) -> Result<bool, StoreError> {
     let reservation = write
         .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
@@ -140,10 +140,10 @@ pub(crate) fn is_materialized_in_write(
 #[cfg(test)]
 pub(crate) fn install_materialized_for_test(
     write: &redb::WriteTransaction,
-    descriptor: &RelationshipDocumentIdBodyV1,
+    descriptor: &RelationshipDocumentIdBody,
 ) {
     let document_id = hub_core::document::derive_relationship_document_id(descriptor).unwrap();
-    let mut reservation = RelationshipPeerReservationV1::reserved(
+    let mut reservation = RelationshipPeerReservation::reserved(
         descriptor.owner_account,
         document_id,
         descriptor.clone(),
@@ -200,18 +200,18 @@ where
     Ok(snapshots)
 }
 
-impl RelationshipPeerReservationV1 {
+impl RelationshipPeerReservation {
     pub(super) fn reserved(
         local_account: AccountId,
         document_id: DocumentId,
-        descriptor: RelationshipDocumentIdBodyV1,
+        descriptor: RelationshipDocumentIdBody,
     ) -> Self {
         Self {
             version: WireVersion::new(),
             local_account,
             document_id,
             descriptor,
-            state: RelationshipPeerReservationStateV1::RESERVED,
+            state: RelationshipPeerReservationState::RESERVED,
             publication_gate_count: 0,
             hold: None,
         }
@@ -257,25 +257,25 @@ impl RelationshipPeerReservationV1 {
     }
 
     pub(crate) fn is_materialized(&self) -> bool {
-        self.state == RelationshipPeerReservationStateV1::MATERIALIZED
+        self.state == RelationshipPeerReservationState::MATERIALIZED
     }
 
     pub(super) fn materialize(&mut self) -> Result<bool, RelationshipStoreError> {
         if self.is_materialized() {
             return Ok(false);
         }
-        self.state = RelationshipPeerReservationStateV1::MATERIALIZED;
+        self.state = RelationshipPeerReservationState::MATERIALIZED;
         self.validate()?;
         Ok(true)
     }
 
     pub(super) fn safety_gate(
         &self,
-    ) -> Result<Option<RelationshipPeerSafetyGateV1>, RelationshipStoreError> {
+    ) -> Result<Option<RelationshipPeerSafetyGate>, RelationshipStoreError> {
         if self.publication_gate_count == 0 && self.hold.is_none() {
             return Ok(None);
         }
-        RelationshipPeerSafetyGateV1::new(
+        RelationshipPeerSafetyGate::new(
             self.local_account,
             self.document_id,
             self.descriptor.peer_account,
@@ -290,19 +290,19 @@ impl RelationshipPeerReservationV1 {
         &mut self,
     ) -> Result<bool, RelationshipStoreError> {
         self.install_hold(
-            hub_core::relationship_store::RelationshipPeerHoldReasonV1::RELATIONSHIP_CAPACITY,
+            hub_core::relationship_store::RelationshipPeerHoldReason::RELATIONSHIP_CAPACITY,
         )
     }
 
     pub(crate) fn install_hold(
         &mut self,
-        reason: hub_core::relationship_store::RelationshipPeerHoldReasonV1,
+        reason: hub_core::relationship_store::RelationshipPeerHoldReason,
     ) -> Result<bool, RelationshipStoreError> {
         if self.hold.is_some() {
             return Ok(false);
         }
         self.hold = Some(
-            RelationshipPeerHoldV1::new(
+            RelationshipPeerHold::new(
                 self.local_account,
                 self.document_id,
                 self.descriptor.peer_account,
@@ -318,7 +318,7 @@ impl RelationshipPeerReservationV1 {
 }
 
 pub(crate) fn encode(
-    reservation: &RelationshipPeerReservationV1,
+    reservation: &RelationshipPeerReservation,
 ) -> Result<Vec<u8>, RelationshipStoreError> {
     reservation.validate()?;
     postcard::to_allocvec(reservation).map_err(|_| {
@@ -326,9 +326,7 @@ pub(crate) fn encode(
     })
 }
 
-pub(crate) fn decode(
-    bytes: &[u8],
-) -> Result<RelationshipPeerReservationV1, RelationshipStoreError> {
+pub(crate) fn decode(bytes: &[u8]) -> Result<RelationshipPeerReservation, RelationshipStoreError> {
     let (reservation, remainder) = postcard::take_from_bytes(bytes)
         .map_err(|_| RelationshipStoreError::Corrupt("relationship peer reservation is invalid"))?;
     if !remainder.is_empty() || encode(&reservation)? != bytes {

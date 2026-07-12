@@ -9,17 +9,15 @@ use hub_core::{
     bounded::BoundedString,
     codec::encode_canonical_body,
     device_sync::SyncBudget,
-    domain::{
-        AccountOperationBodyV1, AccountOperationPayloadV1, OperationCausalParentsV1, ProfileSetV1,
-    },
+    domain::{AccountOperationBody, AccountOperationPayload, OperationCausalParents, ProfileSet},
     governance::{
-        DocumentIdBodyV1, DomainOperationPayloadV1, GovernanceRefsV1, OperationIdBodyV1,
-        RootGovernanceEnvelopeV1, ScopeIdBodyV1, SignedOpUnsignedV1, SignedOpV1,
-        derive_operation_id, derive_scope_id,
+        DocumentIdBody, DomainOperationPayload, GovernanceRefs, OperationIdBody,
+        RootGovernanceEnvelope, ScopeIdBody, SignedOp, SignedOpUnsigned, derive_operation_id,
+        derive_scope_id,
     },
     ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId, OperationId},
-    manifest::{DirectAddressesV1, RelayUrlsV1, TransportBindingUnsignedV1},
-    wire::{AccountOperationKindV1, DeviceOperationKindV1, DocumentKindV1, WireVersion},
+    manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
+    wire::{AccountOperationKind, DeviceOperationKind, DocumentKind, WireVersion},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
 use hub_store::PeerSyncKey;
@@ -55,7 +53,7 @@ fn three_devices_converge_after_empty_multi_peer_catch_up() {
             &device_a,
             transport_binding(account_id, &device_a, 11),
             mailbox,
-            GovernanceRefsV1::new(Vec::new()).unwrap(),
+            GovernanceRefs::new(Vec::new()).unwrap(),
             0,
         )
         .unwrap();
@@ -64,7 +62,7 @@ fn three_devices_converge_after_empty_multi_peer_catch_up() {
             &device_b,
             transport_binding(account_id, &device_b, 12),
             mailbox,
-            GovernanceRefsV1::new(vec![authorize_a.unsigned.governance_op_id]).unwrap(),
+            GovernanceRefs::new(vec![authorize_a.unsigned.governance_op_id]).unwrap(),
             1,
         )
         .unwrap();
@@ -73,7 +71,7 @@ fn three_devices_converge_after_empty_multi_peer_catch_up() {
             &device_c,
             transport_binding(account_id, &device_c, 13),
             mailbox,
-            GovernanceRefsV1::new(vec![authorize_b.unsigned.governance_op_id]).unwrap(),
+            GovernanceRefs::new(vec![authorize_b.unsigned.governance_op_id]).unwrap(),
             2,
         )
         .unwrap();
@@ -283,7 +281,7 @@ fn three_devices_converge_after_empty_multi_peer_catch_up() {
     assert_eq!(rebuilt_a.account.snapshot(), direct.snapshot());
 }
 
-fn install_governance(app: &HubApp, operations: &[RootGovernanceEnvelopeV1]) {
+fn install_governance(app: &HubApp, operations: &[RootGovernanceEnvelope]) {
     let mut frontier = Vec::new();
     for operation in operations {
         frontier = app
@@ -298,7 +296,7 @@ fn publish(
     app: &HubApp,
     device: &DeviceKeyBundle,
     descriptor: &AccountDocumentDescriptor,
-    operation: &SignedOpV1,
+    operation: &SignedOp,
 ) {
     let local = device.prove_locally_authored(operation).unwrap();
     app.local_documents()
@@ -443,7 +441,7 @@ fn assert_operation_set(
     app: &HubApp,
     device: &DeviceKeyBundle,
     descriptor: &AccountDocumentDescriptor,
-    expected: &[&SignedOpV1],
+    expected: &[&SignedOp],
 ) {
     let mut expected = expected
         .iter()
@@ -459,24 +457,24 @@ fn profile_operation(
     manifest_id: ManifestId,
     display_name: &str,
     created_at_ms: u64,
-) -> SignedOpV1 {
-    let profile = ProfileSetV1 {
+) -> SignedOp {
+    let profile = ProfileSet {
         version: WireVersion::new(),
         revision: 1,
-        profile_parents: OperationCausalParentsV1::new(Vec::new()).unwrap(),
+        profile_parents: OperationCausalParents::new(Vec::new()).unwrap(),
         display_name: BoundedString::new(display_name.to_owned()).unwrap(),
         about: None,
         status: None,
         small_avatar: None,
     };
-    let payload = AccountOperationPayloadV1 {
+    let payload = AccountOperationPayload {
         version: WireVersion::new(),
-        operation_kind: AccountOperationKindV1::PROFILE_SET,
-        causal_parents: OperationCausalParentsV1::new(Vec::new()).unwrap(),
-        operation_body: AccountOperationBodyV1::new(encode_canonical_body(&profile).unwrap())
+        operation_kind: AccountOperationKind::PROFILE_SET,
+        causal_parents: OperationCausalParents::new(Vec::new()).unwrap(),
+        operation_body: AccountOperationBody::new(encode_canonical_body(&profile).unwrap())
             .unwrap(),
     };
-    let id_body = OperationIdBodyV1 {
+    let id_body = OperationIdBody {
         version: WireVersion::new(),
         account_id: descriptor.account_id,
         scope_id: descriptor.body.scope_id,
@@ -487,12 +485,12 @@ fn profile_operation(
         source_seq: 1,
         previous_operation_id: None,
         created_at_ms,
-        carrier_kind: DeviceOperationKindV1::DOMAIN_OPERATION,
+        carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
         schema_version: 1,
-        payload: DomainOperationPayloadV1::new(encode_canonical_body(&payload).unwrap()).unwrap(),
+        payload: DomainOperationPayload::new(encode_canonical_body(&payload).unwrap()).unwrap(),
     };
     device
-        .sign_operation(SignedOpUnsignedV1 {
+        .sign_operation(SignedOpUnsigned {
             version: WireVersion::new(),
             operation_id: derive_operation_id(&id_body).unwrap(),
             id_body,
@@ -503,10 +501,10 @@ fn profile_operation(
 fn account_core_descriptor(account_id: AccountId) -> AccountDocumentDescriptor {
     AccountDocumentDescriptor::new(
         account_id,
-        DocumentIdBodyV1 {
+        DocumentIdBody {
             version: WireVersion::new(),
-            scope_id: derive_scope_id(&ScopeIdBodyV1::account(account_id)).unwrap(),
-            document_kind: DocumentKindV1::ACCOUNT_CORE,
+            scope_id: derive_scope_id(&ScopeIdBody::account(account_id)).unwrap(),
+            document_kind: DocumentKind::ACCOUNT_CORE,
             partition: 0,
             generation: 1,
         },
@@ -522,17 +520,17 @@ fn transport_binding(
     account_id: AccountId,
     device: &DeviceKeyBundle,
     endpoint_byte: u8,
-) -> hub_core::manifest::TransportBindingV1 {
+) -> hub_core::manifest::TransportBinding {
     device
-        .sign_transport_binding(TransportBindingUnsignedV1 {
+        .sign_transport_binding(TransportBindingUnsigned {
             version: WireVersion::new(),
             account_id,
             device_id: device.device_id(),
             device_generation: device.generation(),
             iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint_byte; 32]),
             addressing_generation: 1,
-            direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
         })
         .unwrap()
 }

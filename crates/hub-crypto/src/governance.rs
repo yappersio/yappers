@@ -10,13 +10,13 @@ use std::fmt;
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     governance::{
-        DeviceAuthorizedPayloadV1, DeviceRevokedPayloadV1, DeviceRevokedWithLanesPayloadV1,
-        GovernanceActionPayloadV1, GovernanceOpIdBodyV1, GovernanceRefsV1,
-        RootGovernanceEnvelopeV1, RootGovernanceUnsignedV1, derive_governance_op_id,
+        DeviceAuthorizedPayload, DeviceRevokedPayload, DeviceRevokedWithLanesPayload,
+        GovernanceActionPayload, GovernanceOpIdBody, GovernanceRefs, RootGovernanceEnvelope,
+        RootGovernanceUnsigned, derive_governance_op_id,
     },
     ids::{DeviceId, MailboxInboxId, OperationId},
-    manifest::{ManifestGovernanceProofV1, TransportBindingV1},
-    wire::{GovernanceActionKindV1, SparseMerkleRootV1, WireVersion},
+    manifest::{ManifestGovernanceProof, TransportBinding},
+    wire::{GovernanceActionKind, SparseMerkleRoot, WireVersion},
 };
 
 use crate::{
@@ -29,12 +29,12 @@ impl RootSigningKey {
     pub fn authorize_device(
         &self,
         device: &DeviceKeyBundle,
-        initial_transport_binding: TransportBindingV1,
+        initial_transport_binding: TransportBinding,
         mailbox_inbox_id: MailboxInboxId,
-        parents: GovernanceRefsV1,
+        parents: GovernanceRefs,
         logical_height: u64,
-    ) -> Result<RootGovernanceEnvelopeV1, CryptoError> {
-        let payload = DeviceAuthorizedPayloadV1 {
+    ) -> Result<RootGovernanceEnvelope, CryptoError> {
+        let payload = DeviceAuthorizedPayload {
             version: WireVersion::new(),
             device_id: device.device_id(),
             device_generation: device.generation(),
@@ -52,7 +52,7 @@ impl RootSigningKey {
         )?;
         validate_hpke_public_key(payload.encryption_public_key)?;
         self.sign_action(
-            GovernanceActionKindV1::AUTHORIZE,
+            GovernanceActionKind::AUTHORIZE,
             &payload,
             parents,
             logical_height,
@@ -65,10 +65,10 @@ impl RootSigningKey {
         device_generation: u32,
         frozen_seq: u64,
         frozen_head: Option<OperationId>,
-        parents: GovernanceRefsV1,
+        parents: GovernanceRefs,
         logical_height: u64,
-    ) -> Result<RootGovernanceEnvelopeV1, CryptoError> {
-        let payload = DeviceRevokedPayloadV1 {
+    ) -> Result<RootGovernanceEnvelope, CryptoError> {
+        let payload = DeviceRevokedPayload {
             version: WireVersion::new(),
             device_id,
             device_generation,
@@ -79,7 +79,7 @@ impl RootSigningKey {
             .validate_freeze_point()
             .map_err(|_| CryptoError::InvalidProtocolBody)?;
         self.sign_action(
-            GovernanceActionKindV1::REVOKE,
+            GovernanceActionKind::REVOKE,
             &payload,
             parents,
             logical_height,
@@ -93,11 +93,11 @@ impl RootSigningKey {
         device_generation: u32,
         frozen_seq: u64,
         frozen_head: Option<OperationId>,
-        lane_map_root: SparseMerkleRootV1,
-        parents: GovernanceRefsV1,
+        lane_map_root: SparseMerkleRoot,
+        parents: GovernanceRefs,
         logical_height: u64,
-    ) -> Result<RootGovernanceEnvelopeV1, CryptoError> {
-        let payload = DeviceRevokedWithLanesPayloadV1 {
+    ) -> Result<RootGovernanceEnvelope, CryptoError> {
+        let payload = DeviceRevokedWithLanesPayload {
             version: WireVersion::new(),
             device_id,
             device_generation,
@@ -109,7 +109,7 @@ impl RootSigningKey {
             .validate_freeze_point()
             .map_err(|_| CryptoError::InvalidProtocolBody)?;
         self.sign_action(
-            GovernanceActionKindV1::REVOKE_WITH_LANES,
+            GovernanceActionKind::REVOKE_WITH_LANES,
             &payload,
             parents,
             logical_height,
@@ -118,16 +118,16 @@ impl RootSigningKey {
 
     fn sign_action<T: hub_core::codec::CanonicalBody>(
         &self,
-        action_kind: GovernanceActionKindV1,
+        action_kind: GovernanceActionKind,
         payload: &T,
-        parents: GovernanceRefsV1,
+        parents: GovernanceRefs,
         logical_height: u64,
-    ) -> Result<RootGovernanceEnvelopeV1, CryptoError> {
-        let action_payload = GovernanceActionPayloadV1::new(
+    ) -> Result<RootGovernanceEnvelope, CryptoError> {
+        let action_payload = GovernanceActionPayload::new(
             encode_canonical_body(payload).map_err(|_| CryptoError::CanonicalTranscriptFailed)?,
         )
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
-        let id_body = GovernanceOpIdBodyV1 {
+        let id_body = GovernanceOpIdBody {
             version: WireVersion::new(),
             account_id: self.account_id(),
             parents,
@@ -138,7 +138,7 @@ impl RootSigningKey {
         };
         let governance_op_id = derive_governance_op_id(&id_body)
             .map_err(|_| CryptoError::CanonicalTranscriptFailed)?;
-        self.sign_governance(RootGovernanceUnsignedV1 {
+        self.sign_governance(RootGovernanceUnsigned {
             version: WireVersion::new(),
             governance_op_id,
             id_body,
@@ -147,17 +147,17 @@ impl RootSigningKey {
 }
 
 pub struct CryptographicallyVerifiedManifestProof<'a> {
-    proof: &'a ManifestGovernanceProofV1,
+    proof: &'a ManifestGovernanceProof,
 }
 
 impl CryptographicallyVerifiedManifestProof<'_> {
     #[must_use]
-    pub fn proof(&self) -> &ManifestGovernanceProofV1 {
+    pub fn proof(&self) -> &ManifestGovernanceProof {
         self.proof
     }
 
     #[must_use]
-    pub fn manifest(&self) -> &hub_core::manifest::DeviceManifestV1 {
+    pub fn manifest(&self) -> &hub_core::manifest::DeviceManifest {
         &self.proof.manifest
     }
 }
@@ -177,7 +177,7 @@ impl fmt::Debug for CryptographicallyVerifiedManifestProof<'_> {
 }
 
 pub fn verify_manifest_governance_proof(
-    proof: &ManifestGovernanceProofV1,
+    proof: &ManifestGovernanceProof,
 ) -> Result<CryptographicallyVerifiedManifestProof<'_>, CryptoError> {
     proof
         .validate_shape()
@@ -205,17 +205,15 @@ pub fn verify_manifest_governance_proof(
 /// action cryptography without deciding whether the DAG node is accepted.
 pub fn verify_governance_operation_crypto(
     account_id: hub_core::ids::AccountId,
-    operation: &RootGovernanceEnvelopeV1,
+    operation: &RootGovernanceEnvelope,
 ) -> Result<(), CryptoError> {
     verify_root_governance(account_id, operation)?;
     verify_governance_action_crypto(operation)
 }
 
-fn verify_governance_action_crypto(
-    operation: &RootGovernanceEnvelopeV1,
-) -> Result<(), CryptoError> {
-    if operation.unsigned.id_body.action_kind == GovernanceActionKindV1::AUTHORIZE {
-        let payload = decode_canonical_body::<DeviceAuthorizedPayloadV1>(
+fn verify_governance_action_crypto(operation: &RootGovernanceEnvelope) -> Result<(), CryptoError> {
+    if operation.unsigned.id_body.action_kind == GovernanceActionKind::AUTHORIZE {
+        let payload = decode_canonical_body::<DeviceAuthorizedPayload>(
             operation.unsigned.id_body.action_payload.as_slice(),
         )
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
@@ -224,14 +222,14 @@ fn verify_governance_action_crypto(
             &payload.initial_transport_binding,
         )?;
         validate_hpke_public_key(payload.encryption_public_key)
-    } else if operation.unsigned.id_body.action_kind == GovernanceActionKindV1::REVOKE {
-        decode_canonical_body::<DeviceRevokedPayloadV1>(
+    } else if operation.unsigned.id_body.action_kind == GovernanceActionKind::REVOKE {
+        decode_canonical_body::<DeviceRevokedPayload>(
             operation.unsigned.id_body.action_payload.as_slice(),
         )
         .map(|_| ())
         .map_err(|_| CryptoError::InvalidProtocolBody)
     } else {
-        decode_canonical_body::<DeviceRevokedWithLanesPayloadV1>(
+        decode_canonical_body::<DeviceRevokedWithLanesPayload>(
             operation.unsigned.id_body.action_payload.as_slice(),
         )
         .map(|_| ())

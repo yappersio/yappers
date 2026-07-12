@@ -14,7 +14,7 @@ impl<'store> OutboxRepository<'store> {
     ) -> Result<OutboxDelivery, OutboxStoreError>
     where
         E: EntropySource,
-        F: FnOnce(OutboxAllocation, &mut E) -> Result<PacketEnvelopeV1, CryptoError>,
+        F: FnOnce(OutboxAllocation, &mut E) -> Result<PacketEnvelope, CryptoError>,
     {
         self.enqueue_new_inner(sender, to_account, entropy, build, None)
     }
@@ -29,11 +29,11 @@ impl<'store> OutboxRepository<'store> {
         local_account: AccountId,
         target_event_id: RelationshipEventId,
         verified_lane: &RelationshipLaneReduction,
-        records: &[RelationshipDocumentRecordV1],
+        records: &[RelationshipDocumentRecord],
     ) -> Result<OutboxDelivery, OutboxStoreError>
     where
         E: EntropySource,
-        F: FnOnce(OutboxAllocation, &mut E) -> Result<PacketEnvelopeV1, CryptoError>,
+        F: FnOnce(OutboxAllocation, &mut E) -> Result<PacketEnvelope, CryptoError>,
     {
         self.enqueue_new_inner(
             sender,
@@ -54,12 +54,12 @@ impl<'store> OutboxRepository<'store> {
             AccountId,
             RelationshipEventId,
             &RelationshipLaneReduction,
-            &[RelationshipDocumentRecordV1],
+            &[RelationshipDocumentRecord],
         )>,
     ) -> Result<OutboxDelivery, OutboxStoreError>
     where
         E: EntropySource,
-        F: FnOnce(OutboxAllocation, &mut E) -> Result<PacketEnvelopeV1, CryptoError>,
+        F: FnOnce(OutboxAllocation, &mut E) -> Result<PacketEnvelope, CryptoError>,
     {
         if sender.device_generation == 0 {
             return Err(OutboxStoreError::InvalidSender);
@@ -140,7 +140,7 @@ impl<'store> OutboxRepository<'store> {
                 delivery_id,
                 delivery_revision: 0,
                 packet_seq,
-                nonce: PacketNonceV1::from_bytes(nonce),
+                nonce: PacketNonce::from_bytes(nonce),
             };
             let envelope = build(allocation, entropy)?;
             validate_envelope(&envelope, allocation, sender, to_account)?;
@@ -236,7 +236,7 @@ impl<'store> OutboxRepository<'store> {
     ) -> Result<OutboxDelivery, OutboxStoreError>
     where
         E: EntropySource,
-        F: FnOnce(OutboxAllocation, &mut E) -> Result<PacketEnvelopeV1, CryptoError>,
+        F: FnOnce(OutboxAllocation, &mut E) -> Result<PacketEnvelope, CryptoError>,
     {
         let write = durable_write(self.store.database())?;
         let delivery;
@@ -323,7 +323,7 @@ impl<'store> OutboxRepository<'store> {
                 delivery_id,
                 delivery_revision: next_revision,
                 packet_seq,
-                nonce: PacketNonceV1::from_bytes(nonce),
+                nonce: PacketNonce::from_bytes(nonce),
             };
             let envelope = build(allocation, entropy)?;
             validate_envelope(&envelope, allocation, meta.sender, meta.to_account)?;
@@ -780,7 +780,7 @@ impl<'store> OutboxRepository<'store> {
 
     pub fn apply_receipt(
         &self,
-        verified: VerifiedReceiptV1,
+        verified: VerifiedReceipt,
         observed_at_ms: u64,
     ) -> Result<OutboxStatus, OutboxStoreError> {
         let receipt = verified.receipt();
@@ -820,7 +820,7 @@ impl<'store> OutboxRepository<'store> {
                         .get(archive_key.as_slice())
                         .map_err(StoreError::from)?;
                     if archived.is_some()
-                        && unsigned.status == ReceiptStatusV1::RECEIVED
+                        && unsigned.status == ReceiptStatus::RECEIVED
                         && unsigned.delivery_revision <= meta.active_revision
                         && unsigned.sender_account == meta.sender.account_id
                         && unsigned.receiver_account == meta.to_account
@@ -836,7 +836,7 @@ impl<'store> OutboxRepository<'store> {
                 }
                 return Err(OutboxStoreError::NotPending);
             }
-            if unsigned.status != ReceiptStatusV1::RECEIVED
+            if unsigned.status != ReceiptStatus::RECEIVED
                 || unsigned.delivery_revision > meta.active_revision
                 || unsigned.sender_account != meta.sender.account_id
                 || unsigned.receiver_account != meta.to_account

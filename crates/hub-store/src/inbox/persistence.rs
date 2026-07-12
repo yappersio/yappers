@@ -1,9 +1,9 @@
 use hub_core::{
     codec::encode_canonical_body,
     ids::{DeliveryId, PacketId},
-    packet::PacketEnvelopeV1,
-    receipt::ReceiptV1,
-    wire::ReceiptStatusV1,
+    packet::PacketEnvelope,
+    receipt::Receipt,
+    wire::ReceiptStatus,
 };
 use redb::{ReadableTable, ReadableTableMetadata};
 
@@ -35,7 +35,7 @@ pub(super) fn durable_write(
 
 pub(super) fn prepare_replay_update(
     write: &redb::WriteTransaction,
-    envelope: &PacketEnvelopeV1,
+    envelope: &PacketEnvelope,
     _binding: PacketBinding,
 ) -> Result<ReplayState, InboxStoreError> {
     let sender = sender_selector(envelope);
@@ -90,7 +90,7 @@ pub(super) fn allocate_receipt_sequence(
 pub(super) fn lookup_indexed_receipt(
     write: &redb::WriteTransaction,
     packet_id: PacketId,
-) -> Result<Option<ReceiptV1>, InboxStoreError> {
+) -> Result<Option<Receipt>, InboxStoreError> {
     let receipts = write
         .open_table(schema::INBOX_RECEIPTS)
         .map_err(StoreError::from)?;
@@ -104,7 +104,7 @@ pub(super) fn lookup_indexed_receipt(
 pub(super) fn repair_receipt_index(
     write: &redb::WriteTransaction,
     packet_id: PacketId,
-    receipt: &ReceiptV1,
+    receipt: &Receipt,
 ) -> Result<(), InboxStoreError> {
     if let Some(indexed) = lookup_indexed_receipt(write, packet_id)? {
         if indexed != *receipt {
@@ -118,7 +118,7 @@ pub(super) fn repair_receipt_index(
 pub(super) fn persist_receipt(
     write: &redb::WriteTransaction,
     packet_id: PacketId,
-    receipt: &ReceiptV1,
+    receipt: &Receipt,
 ) -> Result<(), InboxStoreError> {
     let canonical = encode_canonical_body(receipt)?;
     let encoded = encode_receipt_bytes(&canonical)?;
@@ -235,7 +235,7 @@ pub(super) fn enforce_replay_quota(
 }
 
 pub(super) fn validate_receiver(
-    envelope: &PacketEnvelopeV1,
+    envelope: &PacketEnvelope,
     receiver: InboxReceiverSelector,
 ) -> Result<(), InboxStoreError> {
     if receiver.device_generation == 0 || receiver.account_id != envelope.to_account {
@@ -246,10 +246,10 @@ pub(super) fn validate_receiver(
 }
 
 pub(super) fn validate_receipt(
-    envelope: &PacketEnvelopeV1,
+    envelope: &PacketEnvelope,
     receiver: InboxReceiverSelector,
     expected_sequence: Option<u64>,
-    receipt: &ReceiptV1,
+    receipt: &Receipt,
 ) -> Result<(), InboxStoreError> {
     let unsigned = &receipt.unsigned;
     if unsigned.delivery_id != envelope.delivery_id
@@ -260,7 +260,7 @@ pub(super) fn validate_receipt(
         || unsigned.receiving_device != receiver.device_id
         || unsigned.receiving_device_generation != receiver.device_generation
         || unsigned.recipient_manifest_id != envelope.recipient_manifest_id
-        || unsigned.status != ReceiptStatusV1::RECEIVED
+        || unsigned.status != ReceiptStatus::RECEIVED
         || expected_sequence.is_some_and(|sequence| unsigned.receipt_seq != sequence)
     {
         return Err(InboxStoreError::ReceiptMismatch);
@@ -269,7 +269,7 @@ pub(super) fn validate_receipt(
     Ok(())
 }
 
-pub(super) fn sender_selector(envelope: &PacketEnvelopeV1) -> SenderSelector {
+pub(super) fn sender_selector(envelope: &PacketEnvelope) -> SenderSelector {
     SenderSelector {
         account_id: envelope.from_account,
         device_id: envelope.from_device,
@@ -277,7 +277,7 @@ pub(super) fn sender_selector(envelope: &PacketEnvelopeV1) -> SenderSelector {
     }
 }
 
-pub(super) fn packet_binding(envelope: &PacketEnvelopeV1) -> PacketBinding {
+pub(super) fn packet_binding(envelope: &PacketEnvelope) -> PacketBinding {
     PacketBinding {
         packet_id: envelope.packet_id,
         delivery_id: envelope.delivery_id,

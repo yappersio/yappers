@@ -2,9 +2,9 @@ use hub_core::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
     codec::{CanonicalBody, WireBody, encode_canonical_body, encode_wire_frame},
     domain::{
-        AccountOperationPayloadV1, ContactAcceptedV1, ContactBlockedV1, ContactRemovedV1,
-        ContactRequestedV1, ContactUnblockedV1, PacketActivityV1, ProfileSetV1, RequestExpiredV1,
-        RequestIgnoredV1, RequestWithdrawnV1,
+        AccountContactBlocked, AccountContactUnblocked, AccountOperationPayload,
+        AccountRequestExpired, AccountRequestIgnored, ContactAccepted, ContactRemoved,
+        ContactRequested, PacketActivity, ProfileSet, RequestWithdrawn,
     },
     domains::{AadDomain, SignatureDomain, aad_transcript, signature_preimage},
     governance::{
@@ -14,8 +14,8 @@ use hub_core::{
     manifest::derive_manifest_id,
     packet::derive_packet_id,
     wire::{
-        AccountOperationKindV1, ActivityDirectionV1, PacketKindV1, WireVersion,
-        derive_capability_id, derive_encryption_key_id,
+        AccountOperationKind, ActivityDirection, PacketKind, WireVersion, derive_capability_id,
+        derive_encryption_key_id,
     },
 };
 
@@ -286,7 +286,7 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
     let requested_operation_id = OperationId::from_bytes([33; 32]);
     let decision_operation_id = OperationId::from_bytes([34; 32]);
 
-    let profile = ProfileSetV1 {
+    let profile = ProfileSet {
         version,
         revision: 2,
         profile_parents: operation_parents([requested_operation_id]),
@@ -302,12 +302,12 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         vectors,
         "BODY_PROFILE_SET",
         "BODY_ACCOUNT_OPERATION_PAYLOAD_PROFILE_SET",
-        AccountOperationKindV1::PROFILE_SET,
+        AccountOperationKind::PROFILE_SET,
         operation_parents([requested_operation_id]),
         &profile,
     );
 
-    let requested = ContactRequestedV1 {
+    let requested = ContactRequested {
         version,
         request_id,
         peer_account,
@@ -316,12 +316,12 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         vectors,
         "BODY_CONTACT_REQUESTED",
         "BODY_ACCOUNT_OPERATION_PAYLOAD_CONTACT_REQUESTED",
-        AccountOperationKindV1::CONTACT_REQUESTED,
+        AccountOperationKind::CONTACT_REQUESTED,
         empty_operation_parents(),
         &requested,
     );
 
-    let accepted = ContactAcceptedV1 {
+    let accepted = ContactAccepted {
         version,
         request_id,
         peer_account,
@@ -331,12 +331,12 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         vectors,
         "BODY_CONTACT_ACCEPTED",
         "BODY_ACCOUNT_OPERATION_PAYLOAD_CONTACT_ACCEPTED",
-        AccountOperationKindV1::CONTACT_ACCEPTED,
+        AccountOperationKind::CONTACT_ACCEPTED,
         operation_parents([requested_operation_id]),
         &accepted,
     );
 
-    let ignored = RequestIgnoredV1 {
+    let ignored = AccountRequestIgnored {
         version,
         request_id,
         peer_account,
@@ -346,12 +346,12 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         vectors,
         "BODY_REQUEST_IGNORED",
         "BODY_ACCOUNT_OPERATION_PAYLOAD_REQUEST_IGNORED",
-        AccountOperationKindV1::REQUEST_IGNORED,
+        AccountOperationKind::REQUEST_IGNORED,
         operation_parents([requested_operation_id]),
         &ignored,
     );
 
-    let blocked = ContactBlockedV1 {
+    let blocked = AccountContactBlocked {
         version,
         peer_account,
         request_id: Some(request_id),
@@ -360,12 +360,12 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         vectors,
         "BODY_CONTACT_BLOCKED",
         "BODY_ACCOUNT_OPERATION_PAYLOAD_CONTACT_BLOCKED",
-        AccountOperationKindV1::CONTACT_BLOCKED,
+        AccountOperationKind::CONTACT_BLOCKED,
         empty_operation_parents(),
         &blocked,
     );
 
-    let unblocked = ContactUnblockedV1 {
+    let unblocked = AccountContactUnblocked {
         version,
         peer_account,
         blocked_operation_id: decision_operation_id,
@@ -374,12 +374,12 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         vectors,
         "BODY_CONTACT_UNBLOCKED",
         "BODY_ACCOUNT_OPERATION_PAYLOAD_CONTACT_UNBLOCKED",
-        AccountOperationKindV1::CONTACT_UNBLOCKED,
+        AccountOperationKind::CONTACT_UNBLOCKED,
         operation_parents([decision_operation_id]),
         &unblocked,
     );
 
-    let withdrawn = RequestWithdrawnV1 {
+    let withdrawn = RequestWithdrawn {
         version,
         request_id,
         peer_account,
@@ -389,12 +389,12 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         vectors,
         "BODY_REQUEST_WITHDRAWN",
         "BODY_ACCOUNT_OPERATION_PAYLOAD_REQUEST_WITHDRAWN",
-        AccountOperationKindV1::REQUEST_WITHDRAWN,
+        AccountOperationKind::REQUEST_WITHDRAWN,
         operation_parents([requested_operation_id]),
         &withdrawn,
     );
 
-    let expired = RequestExpiredV1 {
+    let expired = AccountRequestExpired {
         version,
         request_id,
         peer_account,
@@ -405,12 +405,12 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         vectors,
         "BODY_REQUEST_EXPIRED",
         "BODY_ACCOUNT_OPERATION_PAYLOAD_REQUEST_EXPIRED",
-        AccountOperationKindV1::REQUEST_EXPIRED,
+        AccountOperationKind::REQUEST_EXPIRED,
         operation_parents([requested_operation_id, decision_operation_id]),
         &expired,
     );
 
-    let removed = ContactRemovedV1 {
+    let removed = ContactRemoved {
         version,
         request_id,
         peer_account,
@@ -420,26 +420,26 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         vectors,
         "BODY_CONTACT_REMOVED",
         "BODY_ACCOUNT_OPERATION_PAYLOAD_CONTACT_REMOVED",
-        AccountOperationKindV1::CONTACT_REMOVED,
+        AccountOperationKind::CONTACT_REMOVED,
         operation_parents([decision_operation_id]),
         &removed,
     );
 
-    let activity = PacketActivityV1 {
+    let activity = PacketActivity {
         version,
-        direction: ActivityDirectionV1::RECEIVED,
+        direction: ActivityDirection::RECEIVED,
         peer_account,
         delivery_id: DeliveryId::from_bytes([38; 16]),
         packet_id: PacketId::from_bytes([39; 32]),
         delivery_revision: 2,
-        packet_kind: PacketKindV1::GENERIC,
+        packet_kind: PacketKind::GENERIC,
         byte_count: 512,
     };
     domain_body_and_payload(
         vectors,
         "BODY_PACKET_ACTIVITY",
         "BODY_ACCOUNT_OPERATION_PAYLOAD_PACKET_ACTIVITY",
-        AccountOperationKindV1::ACTIVITY_PACKET,
+        AccountOperationKind::ACTIVITY_PACKET,
         empty_operation_parents(),
         &activity,
     );
@@ -449,12 +449,12 @@ fn domain_body_and_payload<T: CanonicalBody>(
     vectors: &mut Vec<(&'static str, Vec<u8>)>,
     body_name: &'static str,
     payload_name: &'static str,
-    operation_kind: AccountOperationKindV1,
-    causal_parents: hub_core::domain::OperationCausalParentsV1,
+    operation_kind: AccountOperationKind,
+    causal_parents: hub_core::domain::OperationCausalParents,
     value: &T,
 ) {
     body(vectors, body_name, value);
-    let payload = AccountOperationPayloadV1 {
+    let payload = AccountOperationPayload {
         version: WireVersion::new(),
         operation_kind,
         causal_parents,
@@ -467,13 +467,13 @@ fn domain_body_and_payload<T: CanonicalBody>(
     body(vectors, payload_name, &payload);
 }
 
-fn empty_operation_parents() -> hub_core::domain::OperationCausalParentsV1 {
+fn empty_operation_parents() -> hub_core::domain::OperationCausalParents {
     BoundedVec::new(Vec::new()).expect("empty fixture operation parents must fit")
 }
 
 fn operation_parents<const N: usize>(
     values: [OperationId; N],
-) -> hub_core::domain::OperationCausalParentsV1 {
+) -> hub_core::domain::OperationCausalParents {
     let mut values = values.to_vec();
     values.sort_unstable();
     BoundedVec::new(values).expect("fixture operation parents must fit")

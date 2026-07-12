@@ -1,85 +1,84 @@
 use hub_core::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
     codec::encode_canonical_body,
-    control::{MailboxCommand, PairingBodyV1},
+    control::{MailboxCommand, PairingBody},
     device_sync::{DeviceSyncBody, DeviceSyncRecord, SyncBudget, SyncHeads, SyncOpen},
     document::SyncDocumentDescriptor,
     friend::{
         FRIEND_REQUEST_CONTENT_TYPE, FriendDisplayName, FriendRequestBody, FriendRequestPayload,
     },
     governance::{
-        DeviceAuthorizedPayloadV1, DeviceRevokedPayloadV1, DocumentIdBodyV1, GovernanceOpIdBodyV1,
-        OperationIdBodyV1, RootGovernanceEnvelopeV1, RootGovernanceUnsignedV1, ScopeIdBodyV1,
-        SignedOpUnsignedV1, SignedOpV1, derive_document_id, derive_governance_op_id,
-        derive_operation_id, derive_scope_id,
+        DeviceAuthorizedPayload, DeviceRevokedPayload, DocumentIdBody, GovernanceOpIdBody,
+        OperationIdBody, RootGovernanceEnvelope, RootGovernanceUnsigned, ScopeIdBody, SignedOp,
+        SignedOpUnsigned, derive_document_id, derive_governance_op_id, derive_operation_id,
+        derive_scope_id,
     },
-    hub_card::{HubCardUnsignedV1, HubCardV1},
+    hub_card::{HubCard, HubCardUnsigned},
     ids::{
         AccountId, DeliveryId, DeviceId, FriendRequestId, IrohEndpointId, MailboxInboxId,
         ManifestId, PairingSessionId,
     },
     manifest::{
-        ActiveDeviceEntryV1, DeviceManifestCheckpointUnsignedV1, DeviceManifestCheckpointV1,
-        DeviceManifestV1, ManifestGovernanceProofV1, ManifestIdBodyV1, ManifestProofBytesV1,
-        TransportBindingUnsignedV1, TransportBindingV1, derive_manifest_id,
+        ActiveDeviceEntry, DeviceManifest, DeviceManifestCheckpoint,
+        DeviceManifestCheckpointUnsigned, ManifestGovernanceProof, ManifestIdBody,
+        ManifestProofBytes, TransportBinding, TransportBindingUnsigned, derive_manifest_id,
     },
     packet::{
-        KeySlotAadV1, PacketAadV1, PacketEnvelopeV1, PacketIdBodyV1, PacketSignableV1,
-        PayloadDescriptorV1, RecipientKeySlotV1, derive_packet_id,
+        KeySlotAad, PacketAad, PacketEnvelope, PacketIdBody, PacketSignable, PayloadDescriptor,
+        RecipientKeySlot, derive_packet_id,
     },
-    receipt::{ReceiptUnsignedV1, ReceiptV1},
+    receipt::{Receipt, ReceiptUnsigned},
     relationship::{
-        RelationshipCausalParentsV1, RelationshipContactRequestedV1, RelationshipEventBodyV1,
-        RelationshipEventIdBodyV1, RelationshipEventUnsignedV1, RelationshipLaneEventsV1,
-        RelationshipLaneProofV1, SignedRelationshipEventV1, derive_relationship_event_id,
+        RelationshipCausalParents, RelationshipContactRequested, RelationshipEventBody,
+        RelationshipEventIdBody, RelationshipEventUnsigned, RelationshipLaneEvents,
+        RelationshipLaneProof, SignedRelationshipEvent, derive_relationship_event_id,
     },
     relationship_proof::RelationshipLaneProofCarrier,
     wire::{
-        CapabilitySecretV1, ContentTypeV1, DescriptorCarrierKindV1, DeviceOperationKindV1,
-        DocumentKindV1, Ed25519PublicKeyV1, Ed25519SignatureV1, FriendSubmissionSecretV1,
-        GovernanceActionKindV1, HpkeEncapsulationV1, KeyWrapSuiteV1, MailboxCommandCarrierKind,
-        PacketKindV1, PacketNonceV1, PairingCarrierKindV1, PayloadClassV1, ReceiptStatusV1,
-        RelationshipEventKindV1, WireVersion, WrappedKeyCiphertextV1, X25519PublicKeyV1,
-        derive_encryption_key_id,
+        CapabilitySecret, ContentType, DescriptorCarrierKind, DeviceOperationKind, DocumentKind,
+        Ed25519PublicKey, Ed25519Signature, FriendSubmissionSecret, GovernanceActionKind,
+        HpkeEncapsulation, KeyWrapSuite, MailboxCommandCarrierKind, PacketKind, PacketNonce,
+        PairingCarrierKind, PayloadClass, ReceiptStatus, RelationshipEventKind, WireVersion,
+        WrappedKeyCiphertext, X25519PublicKey, derive_encryption_key_id,
     },
 };
 
 pub(super) struct FixtureGraph {
-    pub(super) capability_secret: CapabilitySecretV1,
-    pub(super) encryption_public_key: X25519PublicKeyV1,
-    pub(super) transport_binding_unsigned: TransportBindingUnsignedV1,
-    pub(super) transport_binding: TransportBindingV1,
-    pub(super) device_authorized: DeviceAuthorizedPayloadV1,
-    pub(super) device_revoked: DeviceRevokedPayloadV1,
-    pub(super) governance_id_body: GovernanceOpIdBodyV1,
-    pub(super) root_governance_unsigned: RootGovernanceUnsignedV1,
-    pub(super) root_governance: RootGovernanceEnvelopeV1,
-    pub(super) scope_id_body: ScopeIdBodyV1,
-    pub(super) document_id_body: DocumentIdBodyV1,
-    pub(super) operation_id_body: OperationIdBodyV1,
-    pub(super) signed_op_unsigned: SignedOpUnsignedV1,
-    pub(super) signed_op: SignedOpV1,
-    pub(super) manifest_id_body: ManifestIdBodyV1,
-    pub(super) manifest: DeviceManifestV1,
-    pub(super) checkpoint_unsigned: DeviceManifestCheckpointUnsignedV1,
-    pub(super) checkpoint: DeviceManifestCheckpointV1,
-    pub(super) manifest_proof: ManifestGovernanceProofV1,
-    pub(super) hub_card_unsigned: HubCardUnsignedV1,
-    pub(super) hub_card: HubCardV1,
-    pub(super) packet_aad: PacketAadV1,
-    pub(super) key_slot_aad: KeySlotAadV1,
-    pub(super) packet_id_body: PacketIdBodyV1,
-    pub(super) packet_signable: PacketSignableV1,
-    pub(super) packet: PacketEnvelopeV1,
-    pub(super) payload_descriptor: PayloadDescriptorV1,
-    pub(super) receipt_unsigned: ReceiptUnsignedV1,
-    pub(super) receipt: ReceiptV1,
+    pub(super) capability_secret: CapabilitySecret,
+    pub(super) encryption_public_key: X25519PublicKey,
+    pub(super) transport_binding_unsigned: TransportBindingUnsigned,
+    pub(super) transport_binding: TransportBinding,
+    pub(super) device_authorized: DeviceAuthorizedPayload,
+    pub(super) device_revoked: DeviceRevokedPayload,
+    pub(super) governance_id_body: GovernanceOpIdBody,
+    pub(super) root_governance_unsigned: RootGovernanceUnsigned,
+    pub(super) root_governance: RootGovernanceEnvelope,
+    pub(super) scope_id_body: ScopeIdBody,
+    pub(super) document_id_body: DocumentIdBody,
+    pub(super) operation_id_body: OperationIdBody,
+    pub(super) signed_op_unsigned: SignedOpUnsigned,
+    pub(super) signed_op: SignedOp,
+    pub(super) manifest_id_body: ManifestIdBody,
+    pub(super) manifest: DeviceManifest,
+    pub(super) checkpoint_unsigned: DeviceManifestCheckpointUnsigned,
+    pub(super) checkpoint: DeviceManifestCheckpoint,
+    pub(super) manifest_proof: ManifestGovernanceProof,
+    pub(super) hub_card_unsigned: HubCardUnsigned,
+    pub(super) hub_card: HubCard,
+    pub(super) packet_aad: PacketAad,
+    pub(super) key_slot_aad: KeySlotAad,
+    pub(super) packet_id_body: PacketIdBody,
+    pub(super) packet_signable: PacketSignable,
+    pub(super) packet: PacketEnvelope,
+    pub(super) payload_descriptor: PayloadDescriptor,
+    pub(super) receipt_unsigned: ReceiptUnsigned,
+    pub(super) receipt: Receipt,
     pub(super) friend_request: FriendRequestBody,
     pub(super) friend_request_payload: FriendRequestPayload,
     pub(super) device_sync: DeviceSyncBody,
     pub(super) device_sync_record: DeviceSyncRecord,
     pub(super) sync_open: SyncOpen,
-    pub(super) pairing: PairingBodyV1,
+    pub(super) pairing: PairingBody,
     pub(super) mailbox_command: MailboxCommand,
 }
 
@@ -88,16 +87,16 @@ impl FixtureGraph {
         let version = WireVersion::new();
         let account_id = AccountId::from_bytes(bytes32(1));
         let device_id = DeviceId::from_bytes(bytes32(2));
-        let signing_public_key = Ed25519PublicKeyV1::from_bytes(bytes32(3));
-        let encryption_public_key = X25519PublicKeyV1::from_bytes(bytes32(4));
+        let signing_public_key = Ed25519PublicKey::from_bytes(bytes32(3));
+        let encryption_public_key = X25519PublicKey::from_bytes(bytes32(4));
         let mailbox_inbox_id = MailboxInboxId::from_bytes(bytes32(5));
-        let capability_secret = CapabilitySecretV1::from_bytes(bytes32(6));
+        let capability_secret = CapabilitySecret::from_bytes(bytes32(6));
         let recipient_account_id = AccountId::from_bytes(bytes32(22));
         let recipient_device_id = DeviceId::from_bytes(bytes32(23));
         let recipient_manifest_id = ManifestId::from_bytes(bytes32(24));
-        let recipient_encryption_public_key = X25519PublicKeyV1::from_bytes(bytes32(25));
+        let recipient_encryption_public_key = X25519PublicKey::from_bytes(bytes32(25));
 
-        let transport_binding_unsigned = TransportBindingUnsignedV1 {
+        let transport_binding_unsigned = TransportBindingUnsigned {
             version,
             account_id,
             device_id,
@@ -109,13 +108,13 @@ impl FixtureGraph {
             relay_urls: BoundedVec::new(vec![bounded_string("https://relay.example")])
                 .expect("fixture relay URL must fit"),
         };
-        let transport_binding = TransportBindingV1 {
+        let transport_binding = TransportBinding {
             version,
             unsigned: transport_binding_unsigned.clone(),
             device_signature: signature_bytes(8),
         };
 
-        let device_authorized = DeviceAuthorizedPayloadV1 {
+        let device_authorized = DeviceAuthorizedPayload {
             version,
             device_id,
             device_generation: 1,
@@ -124,12 +123,12 @@ impl FixtureGraph {
             initial_transport_binding: transport_binding.clone(),
             mailbox_inbox_id,
         };
-        let governance_id_body = GovernanceOpIdBodyV1 {
+        let governance_id_body = GovernanceOpIdBody {
             version,
             account_id,
             parents: BoundedVec::new(Vec::new()).expect("empty parents must fit"),
             logical_height: 0,
-            action_kind: GovernanceActionKindV1::AUTHORIZE,
+            action_kind: GovernanceActionKind::AUTHORIZE,
             action_schema_version: 1,
             action_payload: BoundedBytes::new(
                 encode_canonical_body(&device_authorized)
@@ -137,25 +136,25 @@ impl FixtureGraph {
             )
             .expect("fixture authorization payload must fit"),
         };
-        let root_governance_unsigned = RootGovernanceUnsignedV1 {
+        let root_governance_unsigned = RootGovernanceUnsigned {
             version,
             governance_op_id: derive_governance_op_id(&governance_id_body)
                 .expect("fixture governance id must derive"),
             id_body: governance_id_body.clone(),
         };
-        let root_governance = RootGovernanceEnvelopeV1 {
+        let root_governance = RootGovernanceEnvelope {
             version,
             unsigned: root_governance_unsigned.clone(),
             root_signature: signature_bytes(9),
         };
 
-        let manifest_id_body = ManifestIdBodyV1 {
+        let manifest_id_body = ManifestIdBody {
             version,
             account_id,
             generation: 1,
             governance_heads: BoundedVec::new(vec![root_governance_unsigned.governance_op_id])
                 .expect("fixture governance head must fit"),
-            active_devices: BoundedVec::new(vec![ActiveDeviceEntryV1 {
+            active_devices: BoundedVec::new(vec![ActiveDeviceEntry {
                 device_id,
                 device_generation: 1,
                 signing_public_key,
@@ -165,37 +164,37 @@ impl FixtureGraph {
             .expect("fixture active device must fit"),
             mailbox_inbox_id,
         };
-        let manifest = DeviceManifestV1 {
+        let manifest = DeviceManifest {
             version,
             manifest_id: derive_manifest_id(&manifest_id_body)
                 .expect("fixture manifest id must derive"),
             id_body: manifest_id_body.clone(),
         };
-        let checkpoint_unsigned = DeviceManifestCheckpointUnsignedV1 {
+        let checkpoint_unsigned = DeviceManifestCheckpointUnsigned {
             version,
             account_id,
             manifest_id: manifest.manifest_id,
             manifest_generation: manifest.id_body.generation,
             governance_heads: manifest.id_body.governance_heads.clone(),
         };
-        let checkpoint = DeviceManifestCheckpointV1 {
+        let checkpoint = DeviceManifestCheckpoint {
             version,
             unsigned: checkpoint_unsigned.clone(),
             root_signature: signature_bytes(10),
         };
-        let manifest_proof = ManifestGovernanceProofV1 {
+        let manifest_proof = ManifestGovernanceProof {
             version,
             manifest: manifest.clone(),
             governance_operations: BoundedVec::new(vec![root_governance.clone()])
                 .expect("fixture governance proof must fit"),
             checkpoint: Some(checkpoint.clone()),
         };
-        let proof_bytes = ManifestProofBytesV1::new(
+        let proof_bytes = ManifestProofBytes::new(
             encode_canonical_body(&manifest_proof).expect("fixture manifest proof must encode"),
         )
         .expect("fixture manifest proof must fit");
 
-        let hub_card_unsigned = HubCardUnsignedV1 {
+        let hub_card_unsigned = HubCardUnsigned {
             version,
             account_id,
             rotation_epoch: 1,
@@ -212,24 +211,24 @@ impl FixtureGraph {
             mailbox_service_relay_urls: BoundedVec::new(Vec::new())
                 .expect("empty mailbox relay URLs must fit"),
             mailbox_inbox_id,
-            friend_submission_secret: FriendSubmissionSecretV1::from_bytes([12; 16]),
+            friend_submission_secret: FriendSubmissionSecret::from_bytes([12; 16]),
         };
-        let hub_card = HubCardV1 {
+        let hub_card = HubCard {
             version,
             unsigned: hub_card_unsigned.clone(),
             device_signature: signature_bytes(13),
         };
 
-        let scope_id_body = ScopeIdBodyV1::account(account_id);
+        let scope_id_body = ScopeIdBody::account(account_id);
         let scope_id = derive_scope_id(&scope_id_body).expect("fixture scope id must derive");
-        let document_id_body = DocumentIdBodyV1 {
+        let document_id_body = DocumentIdBody {
             version,
             scope_id,
-            document_kind: DocumentKindV1::ACCOUNT_CORE,
+            document_kind: DocumentKind::ACCOUNT_CORE,
             partition: 0,
             generation: 1,
         };
-        let operation_id_body = OperationIdBodyV1 {
+        let operation_id_body = OperationIdBody {
             version,
             account_id,
             scope_id,
@@ -241,22 +240,22 @@ impl FixtureGraph {
             source_seq: 1,
             previous_operation_id: None,
             created_at_ms: 1,
-            carrier_kind: DeviceOperationKindV1::DOMAIN_OPERATION,
+            carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
             schema_version: 1,
             payload: BoundedBytes::new(vec![1]).expect("fixture operation payload must fit"),
         };
-        let signed_op_unsigned = SignedOpUnsignedV1 {
+        let signed_op_unsigned = SignedOpUnsigned {
             version,
             operation_id: derive_operation_id(&operation_id_body)
                 .expect("fixture operation id must derive"),
             id_body: operation_id_body.clone(),
         };
-        let signed_op = SignedOpV1 {
+        let signed_op = SignedOp {
             version,
             unsigned: signed_op_unsigned.clone(),
             device_signature: signature_bytes(14),
         };
-        let device_revoked = DeviceRevokedPayloadV1 {
+        let device_revoked = DeviceRevokedPayload {
             version,
             device_id,
             device_generation: 1,
@@ -264,12 +263,12 @@ impl FixtureGraph {
             frozen_head: Some(signed_op_unsigned.operation_id),
         };
 
-        let recipient_slot = RecipientKeySlotV1 {
+        let recipient_slot = RecipientKeySlot {
             target_device: recipient_device_id,
             target_device_generation: 2,
             encryption_key_id: derive_encryption_key_id(&recipient_encryption_public_key),
-            hpke_enc: HpkeEncapsulationV1::from_bytes(bytes32(26)),
-            wrapped_key_ciphertext: WrappedKeyCiphertextV1::from_bytes([27; 48]),
+            hpke_enc: HpkeEncapsulation::from_bytes(bytes32(26)),
+            wrapped_key_ciphertext: WrappedKeyCiphertext::from_bytes([27; 48]),
         };
         let packet_route = PacketRoute {
             from_account: account_id,
@@ -279,14 +278,14 @@ impl FixtureGraph {
             recipient_manifest_id,
         };
         let packet = build_packet(
-            PacketKindV1::FRIEND_REQUEST,
+            PacketKind::FRIEND_REQUEST,
             FRIEND_REQUEST_CONTENT_TYPE,
             17,
             &packet_route,
             &recipient_slot,
         );
         let packet_aad = packet.packet_aad();
-        let key_slot_aad = KeySlotAadV1::from_packet_and_slot(
+        let key_slot_aad = KeySlotAad::from_packet_and_slot(
             packet_aad.clone(),
             packet
                 .recipient_key_slots
@@ -296,14 +295,14 @@ impl FixtureGraph {
         );
         let packet_id_body = packet.packet_id_body();
         let packet_signable = packet.packet_signable();
-        let payload_descriptor = PayloadDescriptorV1 {
+        let payload_descriptor = PayloadDescriptor {
             version,
-            descriptor_kind: DescriptorCarrierKindV1::OPAQUE_DESCRIPTOR,
+            descriptor_kind: DescriptorCarrierKind::OPAQUE_DESCRIPTOR,
             schema_version: 1,
             descriptor_bytes: BoundedBytes::new(vec![2])
                 .expect("fixture descriptor payload must fit"),
         };
-        let receipt_unsigned = ReceiptUnsignedV1 {
+        let receipt_unsigned = ReceiptUnsigned {
             version,
             delivery_id: packet.delivery_id,
             delivery_revision: packet.delivery_revision,
@@ -314,22 +313,22 @@ impl FixtureGraph {
             receiving_device_generation: 2,
             recipient_manifest_id,
             receipt_seq: 1,
-            status: ReceiptStatusV1::RECEIVED,
+            status: ReceiptStatus::RECEIVED,
             received_at_ms: 2,
         };
-        let receipt = ReceiptV1 {
+        let receipt = Receipt {
             version,
             unsigned: receipt_unsigned.clone(),
             device_signature: signature_bytes(19),
         };
 
         let request_id = FriendRequestId::from_bytes([20; 16]);
-        let requested_body = RelationshipContactRequestedV1 {
+        let requested_body = RelationshipContactRequested {
             version,
             request_id,
             peer_account: recipient_account_id,
         };
-        let requested_id_body = RelationshipEventIdBodyV1 {
+        let requested_id_body = RelationshipEventIdBody {
             version,
             account_id,
             peer_account: recipient_account_id,
@@ -338,20 +337,20 @@ impl FixtureGraph {
             author_manifest_id: manifest.manifest_id,
             lane_seq: 1,
             previous_event_id: None,
-            causal_parents: RelationshipCausalParentsV1::new(Vec::new())
+            causal_parents: RelationshipCausalParents::new(Vec::new())
                 .expect("fixture relationship parents fit"),
             created_at_ms: 3,
-            event_kind: RelationshipEventKindV1::CONTACT_REQUESTED,
-            event_body: RelationshipEventBodyV1::new(
+            event_kind: RelationshipEventKind::CONTACT_REQUESTED,
+            event_body: RelationshipEventBody::new(
                 encode_canonical_body(&requested_body).expect("fixture relationship body encodes"),
             )
             .expect("fixture relationship body fits"),
         };
         let requested_event_id = derive_relationship_event_id(&requested_id_body)
             .expect("fixture relationship event id derives");
-        let requested_event = SignedRelationshipEventV1 {
+        let requested_event = SignedRelationshipEvent {
             version,
-            unsigned: RelationshipEventUnsignedV1 {
+            unsigned: RelationshipEventUnsigned {
                 version,
                 event_id: requested_event_id,
                 id_body: requested_id_body,
@@ -366,10 +365,10 @@ impl FixtureGraph {
         let friend_request_payload = FriendRequestPayload {
             version,
             request_id,
-            proof: RelationshipLaneProofCarrier::active(RelationshipLaneProofV1 {
+            proof: RelationshipLaneProofCarrier::active(RelationshipLaneProof {
                 version,
                 target_event_id: requested_event_id,
-                events: RelationshipLaneEventsV1::new(vec![requested_event])
+                events: RelationshipLaneEvents::new(vec![requested_event])
                     .expect("fixture relationship lane fits"),
             }),
             return_hub_card: hub_card.clone(),
@@ -382,7 +381,7 @@ impl FixtureGraph {
             version,
             account_id,
             document_id: derive_document_id(&document_id_body).expect("fixture document id"),
-            document: SyncDocumentDescriptor::account_v1(document_id_body.clone()),
+            document: SyncDocumentDescriptor::account(document_id_body.clone()),
             manifest_id: manifest.manifest_id,
             device_id,
             device_generation: 1,
@@ -393,9 +392,9 @@ impl FixtureGraph {
             DeviceSyncRecord::from_sync_open(&sync_open).expect("fixture sync record");
         let device_sync =
             DeviceSyncBody::from_record(&device_sync_record).expect("fixture sync body");
-        let pairing = PairingBodyV1 {
+        let pairing = PairingBody {
             version,
-            control_kind: PairingCarrierKindV1::OPAQUE_PAYLOAD,
+            control_kind: PairingCarrierKind::OPAQUE_PAYLOAD,
             session_id: PairingSessionId::from_bytes([21; 16]),
             expires_at_ms: 3,
             schema_version: 1,
@@ -458,13 +457,13 @@ struct PacketRoute {
 }
 
 fn build_packet(
-    kind: PacketKindV1,
+    kind: PacketKind,
     content_type: &str,
     marker: u8,
     route: &PacketRoute,
-    recipient_slot: &RecipientKeySlotV1,
-) -> PacketEnvelopeV1 {
-    let packet_aad = PacketAadV1 {
+    recipient_slot: &RecipientKeySlot,
+) -> PacketEnvelope {
+    let packet_aad = PacketAad {
         version: WireVersion::new(),
         delivery_id: DeliveryId::from_bytes([marker; 16]),
         delivery_revision: 1,
@@ -473,23 +472,23 @@ fn build_packet(
         from_device_generation: 1,
         to_account: route.to_account,
         packet_seq: u64::from(marker),
-        nonce: PacketNonceV1::from_bytes([marker; 24]),
+        nonce: PacketNonce::from_bytes([marker; 24]),
         created_at_ms: 1,
         expires_at_ms: None,
         sender_manifest_id: route.sender_manifest_id,
         recipient_manifest_id: route.recipient_manifest_id,
         kind,
-        content_type: ContentTypeV1::new(content_type.to_owned())
+        content_type: ContentType::new(content_type.to_owned())
             .expect("fixture content type must fit"),
         schema_version: 1,
-        payload_class: PayloadClassV1::INLINE,
-        key_wrap_suite: KeyWrapSuiteV1::new(),
+        payload_class: PayloadClass::INLINE,
+        key_wrap_suite: KeyWrapSuite::new(),
     };
     let recipient_key_slots =
         BoundedVec::new(vec![recipient_slot.clone()]).expect("fixture recipient slot must fit");
     let ciphertext =
         BoundedBytes::new(vec![marker; 16]).expect("fixture packet ciphertext must fit");
-    let packet_id = derive_packet_id(&PacketIdBodyV1 {
+    let packet_id = derive_packet_id(&PacketIdBody {
         version: WireVersion::new(),
         packet_aad: packet_aad.clone(),
         recipient_key_slots: recipient_key_slots.clone(),
@@ -497,7 +496,7 @@ fn build_packet(
     })
     .expect("fixture packet id must derive");
 
-    PacketEnvelopeV1 {
+    PacketEnvelope {
         version: packet_aad.version,
         delivery_id: packet_aad.delivery_id,
         delivery_revision: packet_aad.delivery_revision,
@@ -531,6 +530,6 @@ const fn bytes32(value: u8) -> [u8; 32] {
     [value; 32]
 }
 
-const fn signature_bytes(value: u8) -> Ed25519SignatureV1 {
-    Ed25519SignatureV1::from_bytes([value; 64])
+const fn signature_bytes(value: u8) -> Ed25519Signature {
+    Ed25519Signature::from_bytes([value; 64])
 }

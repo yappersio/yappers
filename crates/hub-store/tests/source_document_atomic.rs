@@ -2,9 +2,9 @@
 mod source_support;
 
 use hub_core::{
-    governance::DocumentIdBodyV1,
+    governance::DocumentIdBody,
     ids::{DocumentId, ScopeId},
-    wire::{DocumentKindV1, WireVersion},
+    wire::{DocumentKind, WireVersion},
 };
 use hub_store::{
     DocumentDescriptor, DocumentStoreError, SourceAppendOutcome, SourceStoreError, Store,
@@ -46,10 +46,10 @@ fn failed_new_document_validation_rolls_back_source_append() {
     let operation = author.operation(1, None, 1);
     let descriptor = DocumentDescriptor {
         account_id: author.account_id(),
-        id_body: DocumentIdBodyV1 {
+        id_body: DocumentIdBody {
             version: WireVersion::new(),
             scope_id: ScopeId::from_bytes([2; 32]),
-            document_kind: DocumentKindV1::ACCOUNT_CORE,
+            document_kind: DocumentKind::ACCOUNT_CORE,
             partition: 0,
             generation: 1,
         },

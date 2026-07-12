@@ -1,22 +1,22 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
-    document::{RelationshipDocumentIdBodyV1, derive_relationship_document_id},
+    document::{RelationshipDocumentIdBody, derive_relationship_document_id},
     ids::{AccountId, DocumentId, RelationshipEventId},
-    relationship::SignedRelationshipEventV1,
-    relationship_store::RelationshipLaneReductionV1,
+    relationship::SignedRelationshipEvent,
+    relationship_store::StoredRelationshipLaneReduction,
     wire::WireVersion,
 };
 use hub_viewbase::{RelationshipLaneReduction, RelationshipLaneSelector};
 use redb::{ReadableDatabase, ReadableTable};
 
-use crate::{Store, StoreError, documents::account_v1_document_count, schema, v12_usage};
+use crate::{Store, StoreError, documents::account_document_count, schema, v12_usage};
 
 use super::{
     RelationshipStoreError,
     codec::{decode_event, decode_reduction, encode_event, encode_reduction},
     keys, reduction,
-    reservation::{self, RelationshipPeerReservationV1},
+    reservation::{self, RelationshipPeerReservation},
 };
 
 pub const MAX_RELATIONSHIP_EVENTS_PER_DOCUMENT: u64 = 4_096;
@@ -39,8 +39,8 @@ pub const MAX_RELATIONSHIP_EVENT_BYTES_PER_DIRECTORY: u64 =
 pub struct RelationshipLaneSnapshot {
     pub local_account: AccountId,
     pub selector: RelationshipLaneSelector,
-    pub events: Vec<SignedRelationshipEventV1>,
-    pub reduction: RelationshipLaneReductionV1,
+    pub events: Vec<SignedRelationshipEvent>,
+    pub reduction: StoredRelationshipLaneReduction,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -133,7 +133,7 @@ impl<'store> RelationshipRepository<'store> {
             .map_err(StoreError::from)?
             .map(|value| v12_usage::decode_relationship_usage(value.value()))
             .transpose()?
-            .unwrap_or_else(|| v12_usage::RelationshipUsageV1::zero(local_account));
+            .unwrap_or_else(|| v12_usage::RelationshipUsage::zero(local_account));
         if usage.local_account != local_account {
             return Err(RelationshipStoreError::Corrupt(
                 "relationship usage key mismatches value",
@@ -258,7 +258,7 @@ pub(super) fn append_verified_lane_in_write(
         let documents = write
             .open_table(schema::DOCUMENTS)
             .map_err(StoreError::from)?;
-        if account_v1_document_count(local_account, &documents)?
+        if account_document_count(local_account, &documents)?
             > MAX_ACCOUNT_DOCUMENTS_WITH_RELATIONSHIPS
         {
             return Err(RelationshipStoreError::AccountDocumentReserveUnavailable);
@@ -317,7 +317,7 @@ pub(super) fn append_verified_lane_in_write(
         .map_err(StoreError::from)?;
     if created_peer_reservation {
         let reservation =
-            RelationshipPeerReservationV1::reserved(local_account, document_id, descriptor);
+            RelationshipPeerReservation::reserved(local_account, document_id, descriptor);
         write
             .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
             .map_err(StoreError::from)?
@@ -336,13 +336,13 @@ pub(super) fn append_verified_lane_in_write(
 }
 
 struct PreparedEvents {
-    events: BTreeMap<RelationshipEventId, SignedRelationshipEventV1>,
+    events: BTreeMap<RelationshipEventId, SignedRelationshipEvent>,
     encoded: BTreeMap<RelationshipEventId, Vec<u8>>,
 }
 
 fn prepare_verified_events(
     selector: RelationshipLaneSelector,
-    events: &[SignedRelationshipEventV1],
+    events: &[SignedRelationshipEvent],
 ) -> Result<PreparedEvents, RelationshipStoreError> {
     if events.is_empty() {
         return Err(RelationshipStoreError::EmptyLane);
@@ -367,8 +367,8 @@ fn prepare_verified_events(
 }
 
 struct LoadedLane {
-    events: BTreeMap<RelationshipEventId, SignedRelationshipEventV1>,
-    reduction: Option<RelationshipLaneReductionV1>,
+    events: BTreeMap<RelationshipEventId, SignedRelationshipEvent>,
+    reduction: Option<StoredRelationshipLaneReduction>,
 }
 
 fn load_lane_from_tables<I, E, R>(
@@ -454,7 +454,7 @@ where
 pub(super) fn relationship_document(
     local_account: AccountId,
     selector: RelationshipLaneSelector,
-) -> Result<(RelationshipDocumentIdBodyV1, DocumentId), RelationshipStoreError> {
+) -> Result<(RelationshipDocumentIdBody, DocumentId), RelationshipStoreError> {
     relationship_document_for_pair(local_account, selector.event_account, selector.peer_account)
 }
 
@@ -462,7 +462,7 @@ pub(super) fn relationship_document_for_pair(
     local_account: AccountId,
     event_account: AccountId,
     peer_account: AccountId,
-) -> Result<(RelationshipDocumentIdBodyV1, DocumentId), RelationshipStoreError> {
+) -> Result<(RelationshipDocumentIdBody, DocumentId), RelationshipStoreError> {
     let peer_account = if local_account == event_account {
         peer_account
     } else if local_account == peer_account {
@@ -470,7 +470,7 @@ pub(super) fn relationship_document_for_pair(
     } else {
         return Err(RelationshipStoreError::LocalAccountOutsideSelector);
     };
-    let descriptor = RelationshipDocumentIdBodyV1 {
+    let descriptor = RelationshipDocumentIdBody {
         version: WireVersion::new(),
         owner_account: local_account,
         peer_account,
@@ -590,7 +590,7 @@ fn enforce_document_quota(
 pub(crate) fn read_account_usage(
     write: &redb::WriteTransaction,
     local_account: AccountId,
-) -> Result<v12_usage::RelationshipUsageV1, RelationshipStoreError> {
+) -> Result<v12_usage::RelationshipUsage, RelationshipStoreError> {
     let usage = write
         .open_table(schema::RELATIONSHIP_USAGE)
         .map_err(StoreError::from)?
@@ -598,7 +598,7 @@ pub(crate) fn read_account_usage(
         .map_err(StoreError::from)?
         .map(|value| v12_usage::decode_relationship_usage(value.value()))
         .transpose()?
-        .unwrap_or_else(|| v12_usage::RelationshipUsageV1::zero(local_account));
+        .unwrap_or_else(|| v12_usage::RelationshipUsage::zero(local_account));
     if usage.local_account != local_account {
         return Err(RelationshipStoreError::Corrupt(
             "relationship usage key mismatches value",
@@ -609,7 +609,7 @@ pub(crate) fn read_account_usage(
 
 pub(crate) fn read_directory_usage(
     write: &redb::WriteTransaction,
-) -> Result<v12_usage::RelationshipDirectoryUsageV1, RelationshipStoreError> {
+) -> Result<v12_usage::RelationshipDirectoryUsage, RelationshipStoreError> {
     let table = write
         .open_table(schema::RELATIONSHIP_DIRECTORY_USAGE)
         .map_err(StoreError::from)?;
@@ -625,8 +625,8 @@ pub(crate) fn read_directory_usage(
 }
 
 pub(super) fn apply_usage_delta(
-    account: &mut v12_usage::RelationshipUsageV1,
-    directory: &mut v12_usage::RelationshipDirectoryUsageV1,
+    account: &mut v12_usage::RelationshipUsage,
+    directory: &mut v12_usage::RelationshipDirectoryUsage,
     event_count: u64,
     event_bytes: u64,
     new_reservation: bool,
@@ -692,8 +692,8 @@ pub(super) fn apply_usage_delta(
 
 pub(crate) fn persist_usage(
     write: &redb::WriteTransaction,
-    account: &v12_usage::RelationshipUsageV1,
-    directory: &v12_usage::RelationshipDirectoryUsageV1,
+    account: &v12_usage::RelationshipUsage,
+    directory: &v12_usage::RelationshipDirectoryUsage,
 ) -> Result<(), RelationshipStoreError> {
     write
         .open_table(schema::RELATIONSHIP_USAGE)

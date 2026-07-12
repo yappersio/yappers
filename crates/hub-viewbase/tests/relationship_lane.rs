@@ -1,22 +1,22 @@
 use hub_core::{
     bounded::BoundedBytes,
     codec::encode_canonical_body,
-    governance::GovernanceRefsV1,
+    governance::GovernanceRefs,
     ids::{
         AccountId, FriendRequestId, GovernanceOpId, IrohEndpointId, MailboxInboxId, ManifestId,
         OperationId, RelationshipEventId,
     },
-    manifest::{DirectAddressesV1, RelayUrlsV1, TransportBindingUnsignedV1},
+    manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
     relationship::{
-        RelationshipCausalParentsV1, RelationshipContactRequestedV1, RelationshipEventIdBodyV1,
-        RelationshipEventUnsignedV1, SignedRelationshipEventV1, derive_relationship_event_id,
+        RelationshipCausalParents, RelationshipContactRequested, RelationshipEventIdBody,
+        RelationshipEventUnsigned, SignedRelationshipEvent, derive_relationship_event_id,
     },
-    relationship_policy::RelationshipLaneOverflowWitnessBodyV1,
+    relationship_policy::RelationshipLaneOverflowWitnessBody,
     relationship_smt::{
-        RelationshipLaneFreezeOpeningV1, RelationshipLaneHeadV1, RelationshipLaneMapV1,
+        RelationshipLaneFreezeOpening, RelationshipLaneHead, RelationshipLaneMap,
         derive_relationship_lane_map_key,
     },
-    wire::{Ed25519SignatureV1, RelationshipEventKindV1, WireVersion},
+    wire::{Ed25519Signature, RelationshipEventKind, WireVersion},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
 use hub_viewbase::{
@@ -157,7 +157,7 @@ fn overflow_witness_is_smallest_deterministic_and_invalid_sixty_fifth_is_ignored
         .map(|marker| fixture.event(1, None, marker))
         .collect();
     let ids: Vec<_> = events.iter().map(id).collect();
-    let expected = RelationshipLaneOverflowWitnessBodyV1::from_candidate(
+    let expected = RelationshipLaneOverflowWitnessBody::from_candidate(
         fixture.root.account_id(),
         fixture.peer,
         fixture.device.device_id(),
@@ -494,7 +494,7 @@ struct Fixture {
     root: RootSigningKey,
     device: DeviceKeyBundle,
     peer: AccountId,
-    authorize: hub_core::governance::RootGovernanceEnvelopeV1,
+    authorize: hub_core::governance::RootGovernanceEnvelope,
     governance: CompleteGovernance,
     manifest_id: ManifestId,
     catalog: ManifestCatalog,
@@ -510,15 +510,15 @@ impl Fixture {
         .unwrap();
         let device = DeviceKeyBundle::generate(1, &mut ScriptEntropy::new()).unwrap();
         let binding = device
-            .sign_transport_binding(TransportBindingUnsignedV1 {
+            .sign_transport_binding(TransportBindingUnsigned {
                 version: WireVersion::new(),
                 account_id: root.account_id(),
                 device_id: device.device_id(),
                 device_generation: 1,
                 iroh_endpoint_id: IrohEndpointId::from_bytes([8; 32]),
                 addressing_generation: 1,
-                direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
-                relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
             })
             .unwrap();
         let authorize = root
@@ -563,7 +563,7 @@ impl Fixture {
         sequence: u16,
         previous: Option<RelationshipEventId>,
         marker: u8,
-    ) -> SignedRelationshipEventV1 {
+    ) -> SignedRelationshipEvent {
         self.event_for_peer(self.peer, sequence, previous, marker)
     }
 
@@ -573,7 +573,7 @@ impl Fixture {
         sequence: u16,
         previous: Option<RelationshipEventId>,
         marker: u8,
-    ) -> SignedRelationshipEventV1 {
+    ) -> SignedRelationshipEvent {
         self.make_event(self.manifest_id, peer, sequence, previous, marker)
     }
 
@@ -583,7 +583,7 @@ impl Fixture {
         sequence: u16,
         previous: Option<RelationshipEventId>,
         marker: u8,
-    ) -> SignedRelationshipEventV1 {
+    ) -> SignedRelationshipEvent {
         self.make_event(manifest_id, self.peer, sequence, previous, marker)
     }
 
@@ -594,13 +594,13 @@ impl Fixture {
         sequence: u16,
         previous: Option<RelationshipEventId>,
         marker: u8,
-    ) -> SignedRelationshipEventV1 {
-        let selected = RelationshipContactRequestedV1 {
+    ) -> SignedRelationshipEvent {
+        let selected = RelationshipContactRequested {
             version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([marker; 16]),
             peer_account: peer,
         };
-        let body = RelationshipEventIdBodyV1 {
+        let body = RelationshipEventIdBody {
             version: WireVersion::new(),
             account_id: self.root.account_id(),
             peer_account: peer,
@@ -609,14 +609,14 @@ impl Fixture {
             author_manifest_id: manifest_id,
             lane_seq: sequence,
             previous_event_id: previous,
-            causal_parents: RelationshipCausalParentsV1::new(Vec::new()).unwrap(),
+            causal_parents: RelationshipCausalParents::new(Vec::new()).unwrap(),
             created_at_ms: u64::from(marker),
-            event_kind: RelationshipEventKindV1::CONTACT_REQUESTED,
+            event_kind: RelationshipEventKind::CONTACT_REQUESTED,
             event_body: BoundedBytes::new(encode_canonical_body(&selected).unwrap()).unwrap(),
         };
         let event_id = derive_relationship_event_id(&body).unwrap();
         self.device
-            .sign_relationship_event(RelationshipEventUnsignedV1 {
+            .sign_relationship_event(RelationshipEventUnsigned {
                 version: WireVersion::new(),
                 event_id,
                 id_body: body,
@@ -628,18 +628,18 @@ impl Fixture {
         &self,
         causal_parent_count: usize,
         body_bytes: usize,
-    ) -> SignedRelationshipEventV1 {
+    ) -> SignedRelationshipEvent {
         let mut event = self.event(1, None, 42);
         let parents = (0..causal_parent_count)
             .map(|marker| RelationshipEventId::from_bytes([marker as u8; 32]))
             .collect();
-        event.unsigned.id_body.causal_parents = RelationshipCausalParentsV1::new(parents).unwrap();
+        event.unsigned.id_body.causal_parents = RelationshipCausalParents::new(parents).unwrap();
         event.unsigned.id_body.event_body = BoundedBytes::new(vec![0; body_bytes]).unwrap();
         event
     }
 
-    fn head(&self, event: &SignedRelationshipEventV1) -> RelationshipLaneHeadV1 {
-        RelationshipLaneHeadV1 {
+    fn head(&self, event: &SignedRelationshipEvent) -> RelationshipLaneHead {
+        RelationshipLaneHead {
             version: WireVersion::new(),
             account_id: self.root.account_id(),
             device_id: self.device.device_id(),
@@ -676,15 +676,15 @@ impl Fixture {
         )
         .unwrap();
         let binding = alternate
-            .sign_transport_binding(TransportBindingUnsignedV1 {
+            .sign_transport_binding(TransportBindingUnsigned {
                 version: WireVersion::new(),
                 account_id: self.root.account_id(),
                 device_id: alternate.device_id(),
                 device_generation: 1,
                 iroh_endpoint_id: IrohEndpointId::from_bytes([18; 32]),
                 addressing_generation: 1,
-                direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
-                relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
             })
             .unwrap();
         let alternate_authorize = self
@@ -709,7 +709,7 @@ impl Fixture {
                 1,
                 0,
                 None,
-                GovernanceRefsV1::new(parent_ids).unwrap(),
+                GovernanceRefs::new(parent_ids).unwrap(),
                 1,
             )
             .unwrap();
@@ -722,9 +722,9 @@ impl Fixture {
 
     fn code_three_governance(
         &self,
-        head: &RelationshipLaneHeadV1,
+        head: &RelationshipLaneHead,
         marker: u64,
-    ) -> (CompleteGovernance, RelationshipLaneFreezeOpeningV1) {
+    ) -> (CompleteGovernance, RelationshipLaneFreezeOpening) {
         let (revoke, opening) = self.code_three(head, marker);
         let governance =
             validate_complete_governance(self.root.account_id(), &[self.authorize.clone(), revoke])
@@ -734,13 +734,13 @@ impl Fixture {
 
     fn code_three(
         &self,
-        head: &RelationshipLaneHeadV1,
+        head: &RelationshipLaneHead,
         marker: u64,
     ) -> (
-        hub_core::governance::RootGovernanceEnvelopeV1,
-        RelationshipLaneFreezeOpeningV1,
+        hub_core::governance::RootGovernanceEnvelope,
+        RelationshipLaneFreezeOpening,
     ) {
-        let map = RelationshipLaneMapV1::from_heads(std::slice::from_ref(head)).unwrap();
+        let map = RelationshipLaneMap::from_heads(std::slice::from_ref(head)).unwrap();
         let revoke = self
             .root
             .revoke_device_with_lanes(
@@ -754,7 +754,7 @@ impl Fixture {
             )
             .unwrap();
         let key = derive_relationship_lane_map_key(&head.key_body()).unwrap();
-        let opening = RelationshipLaneFreezeOpeningV1 {
+        let opening = RelationshipLaneFreezeOpening {
             version: WireVersion::new(),
             revoke_governance_op_id: governance_id(&revoke),
             map_key: key,
@@ -764,7 +764,7 @@ impl Fixture {
         (revoke, opening)
     }
 
-    fn mixed_governance(&self, head: &RelationshipLaneHeadV1) -> CompleteGovernance {
+    fn mixed_governance(&self, head: &RelationshipLaneHead) -> CompleteGovernance {
         let legacy = self
             .root
             .revoke_device(
@@ -786,9 +786,9 @@ impl Fixture {
 
     fn two_code_three_governance(
         &self,
-        first: &RelationshipLaneHeadV1,
-        second: &RelationshipLaneHeadV1,
-    ) -> (CompleteGovernance, Vec<RelationshipLaneFreezeOpeningV1>) {
+        first: &RelationshipLaneHead,
+        second: &RelationshipLaneHead,
+    ) -> (CompleteGovernance, Vec<RelationshipLaneFreezeOpening>) {
         let (left, left_opening) = self.code_three(first, 1);
         let (right, right_opening) = self.code_three(second, 2);
         let governance = validate_complete_governance(
@@ -803,9 +803,9 @@ impl Fixture {
 
     fn many_code_three_governance(
         &self,
-        head: &RelationshipLaneHeadV1,
+        head: &RelationshipLaneHead,
         count: usize,
-    ) -> (CompleteGovernance, Vec<RelationshipLaneFreezeOpeningV1>) {
+    ) -> (CompleteGovernance, Vec<RelationshipLaneFreezeOpening>) {
         let mut operations = vec![self.authorize.clone()];
         let mut openings = Vec::new();
         for marker in 1..=count {
@@ -820,8 +820,8 @@ impl Fixture {
 
     fn reduce(
         &self,
-        events: &[SignedRelationshipEventV1],
-        openings: &[RelationshipLaneFreezeOpeningV1],
+        events: &[SignedRelationshipEvent],
+        openings: &[RelationshipLaneFreezeOpening],
         governance: &CompleteGovernance,
         quarantine: RelationshipLaneQuarantine,
     ) -> RelationshipLaneReduction {
@@ -831,8 +831,8 @@ impl Fixture {
 
     fn try_reduce(
         &self,
-        events: &[SignedRelationshipEventV1],
-        openings: &[RelationshipLaneFreezeOpeningV1],
+        events: &[SignedRelationshipEvent],
+        openings: &[RelationshipLaneFreezeOpening],
         governance: &CompleteGovernance,
         quarantine: RelationshipLaneQuarantine,
     ) -> Result<RelationshipLaneReduction, RelationshipLaneReduceError> {
@@ -869,15 +869,15 @@ impl EntropySource for ScriptEntropy {
     }
 }
 
-fn refs<const N: usize>(ids: [GovernanceOpId; N]) -> GovernanceRefsV1 {
-    GovernanceRefsV1::new(ids.into()).unwrap()
+fn refs<const N: usize>(ids: [GovernanceOpId; N]) -> GovernanceRefs {
+    GovernanceRefs::new(ids.into()).unwrap()
 }
 
-fn id(event: &SignedRelationshipEventV1) -> RelationshipEventId {
+fn id(event: &SignedRelationshipEvent) -> RelationshipEventId {
     event.unsigned.event_id
 }
 
-fn governance_id(operation: &hub_core::governance::RootGovernanceEnvelopeV1) -> GovernanceOpId {
+fn governance_id(operation: &hub_core::governance::RootGovernanceEnvelope) -> GovernanceOpId {
     operation.unsigned.governance_op_id
 }
 
@@ -885,8 +885,8 @@ fn accepted_ids(reduction: &RelationshipLaneReduction) -> Vec<RelationshipEventI
     reduction.accepted().iter().map(id).collect()
 }
 
-fn tamper(signature: Ed25519SignatureV1) -> Ed25519SignatureV1 {
+fn tamper(signature: Ed25519Signature) -> Ed25519Signature {
     let mut bytes = signature.into_bytes();
     bytes[0] ^= 1;
-    Ed25519SignatureV1::from_bytes(bytes)
+    Ed25519Signature::from_bytes(bytes)
 }

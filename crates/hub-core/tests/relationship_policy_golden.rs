@@ -6,8 +6,8 @@ use hub_core::{
     ids::{AccountId, DeviceId, FriendRequestId, OperationId, RelationshipEventId},
     relationship_policy::{
         ContactBlocked, ContactUnblocked, PrivateRelationshipPolicyPayload,
-        RelationshipLaneAuthorSelectorV1, RelationshipLaneOverflowWitnessBodyV1,
-        RelationshipLaneOverflowed, RelationshipSelectorOverflowWitnessBodyV1,
+        RelationshipLaneAuthorSelector, RelationshipLaneOverflowWitnessBody,
+        RelationshipLaneOverflowed, RelationshipSelectorOverflowWitnessBody,
         RelationshipSelectorOverflowed, RequestExpired, RequestIgnored,
         derive_relationship_lane_overflow_witness_hash,
         derive_relationship_selector_overflow_witness_hash,
@@ -108,7 +108,7 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
         &mut output,
     );
 
-    let lane_witness = RelationshipLaneOverflowWitnessBodyV1::from_candidate(
+    let lane_witness = RelationshipLaneOverflowWitnessBody::from_candidate(
         account(1),
         account(2),
         DeviceId::from_bytes([6; 32]),
@@ -134,11 +134,11 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
         &mut output,
     );
 
-    let selector_witness = RelationshipSelectorOverflowWitnessBodyV1::from_candidate(
+    let selector_witness = RelationshipSelectorOverflowWitnessBody::from_candidate(
         account(1),
         account(2),
         &(1..=40)
-            .map(|marker| RelationshipLaneAuthorSelectorV1 {
+            .map(|marker| RelationshipLaneAuthorSelector {
                 device_id: DeviceId::from_bytes([marker; 32]),
                 device_generation: 1,
             })

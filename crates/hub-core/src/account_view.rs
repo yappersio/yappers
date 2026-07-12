@@ -12,7 +12,7 @@ use crate::{
     device_sync::SyncHeads,
     document::SyncDocumentDescriptor,
     domains::IdentifierDomain,
-    governance::{ScopeIdBodyV1, derive_scope_id},
+    governance::{ScopeIdBody, derive_scope_id},
     ids::{AccountId, AccountViewCheckpointId, DocumentId, GovernanceOpId},
     limits::{
         ACCOUNT_DOCUMENT_FRONTIERS_, ACCOUNT_EVIDENCE_FRONTIER_BYTES,
@@ -20,35 +20,35 @@ use crate::{
         ACCOUNT_VIEW_SNAPSHOT_BYTES, GOVERNANCE_HEADS_PARENTS, RELATIONSHIP_CONTACT_VIEWS,
         TRUSTED_RELATIONSHIP_LANE_HEADS,
     },
-    manifest::DeviceManifestV1,
-    peer_governance::PeerGovernanceFrontierV1,
-    relationship_store::RelationshipQuarantineFrontierV1,
+    manifest::DeviceManifest,
+    peer_governance::PeerGovernanceFrontier,
+    relationship_store::RelationshipQuarantineFrontier,
     view::{
-        ActivityViewV1, ActivityViewsV1, ContactView, ProfileViewV1, TrustedRelationshipLaneHeadV1,
-        TrustedSourceHeadsV1,
+        ActivityView, ActivityViews, ContactView, ProfileView, TrustedRelationshipLaneHead,
+        TrustedSourceHeads,
     },
     wire::WireVersion,
 };
 
 pub type TrustedRelationshipLaneHeads =
-    BoundedVec<TrustedRelationshipLaneHeadV1, TRUSTED_RELATIONSHIP_LANE_HEADS>;
+    BoundedVec<TrustedRelationshipLaneHead, TRUSTED_RELATIONSHIP_LANE_HEADS>;
 pub type ContactViews = BoundedVec<ContactView, RELATIONSHIP_CONTACT_VIEWS>;
 pub type AccountGovernanceHeads = BoundedVec<GovernanceOpId, GOVERNANCE_HEADS_PARENTS>;
 pub type AccountDocumentFrontiers =
     BoundedVec<AccountDocumentFrontier, ACCOUNT_DOCUMENT_FRONTIERS_>;
 pub type AccountPeerGovernanceFrontiers =
-    BoundedVec<PeerGovernanceFrontierV1, ACCOUNT_PEER_GOVERNANCE_FRONTIERS_>;
+    BoundedVec<PeerGovernanceFrontier, ACCOUNT_PEER_GOVERNANCE_FRONTIERS_>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountViewIdBody {
     pub version: WireVersion,
     pub account_id: AccountId,
-    pub manifest: DeviceManifestV1,
-    pub source_heads: TrustedSourceHeadsV1,
+    pub manifest: DeviceManifest,
+    pub source_heads: TrustedSourceHeads,
     pub relationship_heads: TrustedRelationshipLaneHeads,
-    pub profile: Option<ProfileViewV1>,
+    pub profile: Option<ProfileView>,
     pub contacts: ContactViews,
-    pub activity: ActivityViewsV1,
+    pub activity: ActivityViews,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,8 +71,8 @@ pub struct AccountEvidenceFrontier {
     pub version: WireVersion,
     pub account_id: AccountId,
     pub governance_heads: AccountGovernanceHeads,
-    pub source_heads: TrustedSourceHeadsV1,
-    pub quarantine: RelationshipQuarantineFrontierV1,
+    pub source_heads: TrustedSourceHeads,
+    pub quarantine: RelationshipQuarantineFrontier,
     pub documents: AccountDocumentFrontiers,
     pub peer_governance: AccountPeerGovernanceFrontiers,
 }
@@ -175,15 +175,15 @@ impl AccountDocumentFrontier {
         {
             return Err(AccountViewError::InvalidDocumentFrontier);
         }
-        if let Some(account) = self.descriptor.account_v1.as_ref() {
-            let expected_scope = derive_scope_id(&ScopeIdBodyV1::account(account_id))
+        if let Some(account) = self.descriptor.account.as_ref() {
+            let expected_scope = derive_scope_id(&ScopeIdBody::account(account_id))
                 .map_err(|_| AccountViewError::InvalidDocumentFrontier)?;
             if account.scope_id != expected_scope {
                 return Err(AccountViewError::AccountMismatch);
             }
         } else if self
             .descriptor
-            .relationship_v1
+            .relationship
             .as_ref()
             .is_none_or(|relationship| relationship.owner_account != account_id)
         {
@@ -235,7 +235,7 @@ impl AccountEvidenceFrontier {
         for peer in self.documents.as_slice().iter().filter_map(|document| {
             document
                 .descriptor
-                .relationship_v1
+                .relationship
                 .as_ref()
                 .map(|descriptor| descriptor.peer_account)
         }) {
@@ -278,7 +278,7 @@ impl AccountViewCheckpoint {
             .filter_map(|document| {
                 document
                     .descriptor
-                    .relationship_v1
+                    .relationship
                     .as_ref()
                     .map(|descriptor| descriptor.peer_account)
             })
@@ -333,7 +333,7 @@ pub fn derive_account_view_id(
     )))
 }
 
-fn validate_source_heads(heads: &TrustedSourceHeadsV1) -> Result<(), AccountViewError> {
+fn validate_source_heads(heads: &TrustedSourceHeads) -> Result<(), AccountViewError> {
     if !heads.as_slice().windows(2).all(|pair| {
         (pair[0].device_id, pair[0].device_generation)
             < (pair[1].device_id, pair[1].device_generation)
@@ -348,7 +348,7 @@ fn validate_source_heads(heads: &TrustedSourceHeadsV1) -> Result<(), AccountView
 }
 
 fn relationship_selector(
-    head: &TrustedRelationshipLaneHeadV1,
+    head: &TrustedRelationshipLaneHead,
 ) -> (AccountId, AccountId, crate::ids::DeviceId, u32) {
     (
         head.event_account,
@@ -358,7 +358,7 @@ fn relationship_selector(
     )
 }
 
-fn compare_activity(left: &ActivityViewV1, right: &ActivityViewV1) -> Ordering {
+fn compare_activity(left: &ActivityView, right: &ActivityView) -> Ordering {
     left.author_device_id
         .cmp(&right.author_device_id)
         .then_with(|| {

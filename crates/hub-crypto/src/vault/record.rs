@@ -3,7 +3,7 @@ use std::fmt;
 use hub_core::ids::AccountId;
 use serde::{Deserialize, Serialize};
 
-use super::{PasswordKdfParamsV1, VaultError};
+use super::{PasswordKdfParams, VaultError};
 
 const MAGIC: &[u8; 8] = b"HUBVLT1\0";
 const MAX_RECORD_BYTES: usize = 16 * 1024;
@@ -11,55 +11,55 @@ const MAX_PAYLOAD_CIPHERTEXT_BYTES: usize = 4 * 1024;
 const MAX_DPAPI_BLOB_BYTES: usize = 4 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum VaultRecordKindV1 {
+pub enum VaultRecordKind {
     Root,
     Device,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum VaultProtectorKindV1 {
+pub enum VaultProtectorKind {
     WindowsUserDpapi,
     PasswordArgon2id,
 }
 
 #[derive(Clone)]
-pub struct VaultRecordV1 {
+pub struct VaultRecord {
     pub(super) version: u16,
-    pub(super) kind: VaultRecordKindV1,
+    pub(super) kind: VaultRecordKind,
     pub(super) account_id: AccountId,
     pub(super) payload_nonce: [u8; 24],
     pub(super) payload_ciphertext: Vec<u8>,
-    pub(super) protector: ProtectorRecordV1,
+    pub(super) protector: ProtectorRecord,
 }
 
 #[derive(Serialize, Deserialize)]
-struct VaultRecordWireV1 {
+struct VaultRecordWire {
     version: u16,
-    kind: VaultRecordKindV1,
+    kind: VaultRecordKind,
     account_id: AccountId,
     payload_nonce: [u8; 24],
     payload_ciphertext: Vec<u8>,
-    protector: ProtectorRecordV1,
+    protector: ProtectorRecord,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-pub(super) enum ProtectorRecordV1 {
+pub(super) enum ProtectorRecord {
     WindowsUserDpapi {
         protected_dek: Vec<u8>,
     },
     PasswordArgon2id {
-        params: PasswordKdfParamsV1,
+        params: PasswordKdfParams,
         salt: [u8; 16],
         wrap_nonce: [u8; 24],
         wrapped_dek: Vec<u8>,
     },
 }
 
-impl VaultRecordV1 {
+impl VaultRecord {
     pub(super) const VERSION: u16 = 1;
 
     #[must_use]
-    pub fn kind(&self) -> VaultRecordKindV1 {
+    pub fn kind(&self) -> VaultRecordKind {
         self.kind
     }
 
@@ -69,13 +69,13 @@ impl VaultRecordV1 {
     }
 
     #[must_use]
-    pub fn protector_kind(&self) -> VaultProtectorKindV1 {
+    pub fn protector_kind(&self) -> VaultProtectorKind {
         self.protector.kind()
     }
 
     pub fn encode(&self) -> Result<Vec<u8>, VaultError> {
         self.validate()?;
-        let wire = VaultRecordWireV1::from(self);
+        let wire = VaultRecordWire::from(self);
         let body = postcard::to_allocvec(&wire).map_err(|_| VaultError::InvalidRecord)?;
         let total = MAGIC
             .len()
@@ -95,7 +95,7 @@ impl VaultRecordV1 {
             return Err(VaultError::InvalidRecord);
         }
         let body = &encoded[MAGIC.len()..];
-        let (wire, trailing) = postcard::take_from_bytes::<VaultRecordWireV1>(body)
+        let (wire, trailing) = postcard::take_from_bytes::<VaultRecordWire>(body)
             .map_err(|_| VaultError::InvalidRecord)?;
         if !trailing.is_empty() {
             return Err(VaultError::InvalidRecord);
@@ -116,12 +116,12 @@ impl VaultRecordV1 {
             return Err(VaultError::InvalidRecord);
         }
         match &self.protector {
-            ProtectorRecordV1::WindowsUserDpapi { protected_dek } => {
+            ProtectorRecord::WindowsUserDpapi { protected_dek } => {
                 if protected_dek.is_empty() || protected_dek.len() > MAX_DPAPI_BLOB_BYTES {
                     return Err(VaultError::InvalidRecord);
                 }
             }
-            ProtectorRecordV1::PasswordArgon2id {
+            ProtectorRecord::PasswordArgon2id {
                 params,
                 wrapped_dek,
                 ..
@@ -136,8 +136,8 @@ impl VaultRecordV1 {
     }
 }
 
-impl From<&VaultRecordV1> for VaultRecordWireV1 {
-    fn from(record: &VaultRecordV1) -> Self {
+impl From<&VaultRecord> for VaultRecordWire {
+    fn from(record: &VaultRecord) -> Self {
         Self {
             version: record.version,
             kind: record.kind,
@@ -149,8 +149,8 @@ impl From<&VaultRecordV1> for VaultRecordWireV1 {
     }
 }
 
-impl From<VaultRecordWireV1> for VaultRecordV1 {
-    fn from(record: VaultRecordWireV1) -> Self {
+impl From<VaultRecordWire> for VaultRecord {
+    fn from(record: VaultRecordWire) -> Self {
         Self {
             version: record.version,
             kind: record.kind,
@@ -162,19 +162,19 @@ impl From<VaultRecordWireV1> for VaultRecordV1 {
     }
 }
 
-impl ProtectorRecordV1 {
-    pub(super) fn kind(&self) -> VaultProtectorKindV1 {
+impl ProtectorRecord {
+    pub(super) fn kind(&self) -> VaultProtectorKind {
         match self {
-            Self::WindowsUserDpapi { .. } => VaultProtectorKindV1::WindowsUserDpapi,
-            Self::PasswordArgon2id { .. } => VaultProtectorKindV1::PasswordArgon2id,
+            Self::WindowsUserDpapi { .. } => VaultProtectorKind::WindowsUserDpapi,
+            Self::PasswordArgon2id { .. } => VaultProtectorKind::PasswordArgon2id,
         }
     }
 }
 
-impl fmt::Debug for VaultRecordV1 {
+impl fmt::Debug for VaultRecord {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("VaultRecordV1")
+            .debug_struct("VaultRecord")
             .field("version", &self.version)
             .field("kind", &self.kind)
             .field("account_id", &self.account_id)

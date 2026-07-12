@@ -55,15 +55,15 @@ pub(crate) const LEGACY_CHECKPOINTS: TableDefinition<&[u8], &[u8]> =
 pub(crate) const DOCUMENTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("documents_v2");
 pub(crate) const CHECKPOINTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("checkpoints_v2");
-pub(crate) const PEER_SYNC_STATES_V1: TableDefinition<&[u8], &[u8]> =
+pub(crate) const PEER_SYNC_STATES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("peer_sync_states_v1");
 pub(crate) const ACTIVITY: TableDefinition<&[u8], &[u8]> = TableDefinition::new("activity_v1");
 pub(crate) const ACTIVITY_ALLOCATORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("activity_allocators_v1");
-pub(crate) const TRANSPORT_BINDINGS_V1: TableDefinition<&[u8], &[u8]> =
+pub(crate) const TRANSPORT_BINDINGS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("transport_bindings_v1");
-pub(crate) const HUB_CARDS_V1: TableDefinition<&[u8], &[u8]> = TableDefinition::new("hub_cards_v1");
-pub(crate) const MAILBOX_ROUTE_GRACE_V1: TableDefinition<&[u8], &[u8]> =
+pub(crate) const HUB_CARDS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("hub_cards_v1");
+pub(crate) const MAILBOX_ROUTE_GRACE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("mailbox_route_grace_v1");
 
 pub(crate) const RELATIONSHIP_EVENTS: TableDefinition<&[u8], &[u8]> =

@@ -9,7 +9,7 @@ use crate::{
         FRIEND_CODE_BINARY_BYTES, FRIEND_CODE_CHECKSUM_BYTES, FRIEND_CODE_SECRET_BYTES,
         FRIEND_CODE_VISIBLE_CHARS, FRIEND_CODE_ZBASE32_CHARS,
     },
-    wire::FriendSubmissionSecretV1,
+    wire::FriendSubmissionSecret,
 };
 
 const FRIEND_CODE_VERSION: u8 = 1;
@@ -20,18 +20,18 @@ const CHECKSUM_CONTEXT: &str = "hub.friend-code-checksum.v1";
 const MAX_NORMALIZED_INPUT_BYTES: usize = FRIEND_CODE_VISIBLE_CHARS * 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct FriendCodeV1 {
-    secret: FriendSubmissionSecretV1,
+pub struct FriendCode {
+    secret: FriendSubmissionSecret,
 }
 
-impl FriendCodeV1 {
+impl FriendCode {
     #[must_use]
-    pub const fn new(secret: FriendSubmissionSecretV1) -> Self {
+    pub const fn new(secret: FriendSubmissionSecret) -> Self {
         Self { secret }
     }
 
     #[must_use]
-    pub const fn secret(self) -> FriendSubmissionSecretV1 {
+    pub const fn secret(self) -> FriendSubmissionSecret {
         self.secret
     }
 
@@ -61,7 +61,7 @@ impl FriendCodeV1 {
         if binary[1 + FRIEND_CODE_SECRET_BYTES..] != expected {
             return Err(FriendCodeError::ChecksumMismatch);
         }
-        Ok(Self::new(FriendSubmissionSecretV1::from_bytes(secret)))
+        Ok(Self::new(FriendSubmissionSecret::from_bytes(secret)))
     }
 
     #[must_use]
@@ -131,13 +131,13 @@ impl FriendCodeV1 {
     }
 }
 
-impl fmt::Display for FriendCodeV1 {
+impl fmt::Display for FriendCode {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(&self.encode())
     }
 }
 
-impl FromStr for FriendCodeV1 {
+impl FromStr for FriendCode {
     type Err = FriendCodeError;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {

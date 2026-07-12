@@ -5,21 +5,21 @@ use hub_core::{
     codec::{CanonicalBody, encode_canonical_body},
     domains::{SignatureDomain, signature_preimage},
     governance::{
-        DeviceRevokedPayloadV1, DeviceRevokedWithLanesPayloadV1, GovernanceOpIdBodyV1,
-        RootGovernanceEnvelopeV1, RootGovernanceUnsignedV1, derive_governance_op_id,
+        DeviceRevokedPayload, DeviceRevokedWithLanesPayload, GovernanceOpIdBody,
+        RootGovernanceEnvelope, RootGovernanceUnsigned, derive_governance_op_id,
     },
     ids::{
         AccountId, DeviceId, FriendRequestId, GovernanceOpId, ManifestId, OperationId,
         RelationshipEventId,
     },
     relationship::{
-        RelationshipContactAcceptedV1, RelationshipContactRemovedV1,
-        RelationshipContactRequestedV1, RelationshipEventIdBodyV1, RelationshipEventUnsignedV1,
-        RelationshipLaneEventsV1, RelationshipLaneProofV1, RelationshipRequestWithdrawnV1,
-        SignedRelationshipEventV1, derive_relationship_event_id,
+        RelationshipContactAccepted, RelationshipContactRemoved, RelationshipContactRequested,
+        RelationshipEventIdBody, RelationshipEventUnsigned, RelationshipLaneEvents,
+        RelationshipLaneProof, RelationshipRequestWithdrawn, SignedRelationshipEvent,
+        derive_relationship_event_id,
     },
     wire::{
-        Ed25519SignatureV1, GovernanceActionKindV1, RelationshipEventKindV1, SparseMerkleRootV1,
+        Ed25519Signature, GovernanceActionKind, RelationshipEventKind, SparseMerkleRoot,
         WireVersion,
     },
 };
@@ -64,8 +64,8 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
         1,
         None,
         Vec::new(),
-        RelationshipEventKindV1::CONTACT_REQUESTED,
-        &RelationshipContactRequestedV1 {
+        RelationshipEventKind::CONTACT_REQUESTED,
+        &RelationshipContactRequested {
             version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([6; 16]),
             peer_account: AccountId::from_bytes([2; 32]),
@@ -75,8 +75,8 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
         2,
         Some(request.unsigned.event_id),
         vec![request.unsigned.event_id],
-        RelationshipEventKindV1::CONTACT_ACCEPTED,
-        &RelationshipContactAcceptedV1 {
+        RelationshipEventKind::CONTACT_ACCEPTED,
+        &RelationshipContactAccepted {
             version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([6; 16]),
             peer_account: AccountId::from_bytes([2; 32]),
@@ -87,8 +87,8 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
         3,
         Some(accepted.unsigned.event_id),
         vec![request.unsigned.event_id],
-        RelationshipEventKindV1::REQUEST_WITHDRAWN,
-        &RelationshipRequestWithdrawnV1 {
+        RelationshipEventKind::REQUEST_WITHDRAWN,
+        &RelationshipRequestWithdrawn {
             version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([6; 16]),
             peer_account: AccountId::from_bytes([2; 32]),
@@ -99,8 +99,8 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
         4,
         Some(withdrawn.unsigned.event_id),
         vec![accepted.unsigned.event_id],
-        RelationshipEventKindV1::CONTACT_REMOVED,
-        &RelationshipContactRemovedV1 {
+        RelationshipEventKind::CONTACT_REMOVED,
+        &RelationshipContactRemoved {
             version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([6; 16]),
             peer_account: AccountId::from_bytes([2; 32]),
@@ -114,10 +114,10 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
     append("removed", &removed, &mut output);
     output.push((
         "active-lane-proof",
-        encode_canonical_body(&RelationshipLaneProofV1 {
+        encode_canonical_body(&RelationshipLaneProof {
             version: WireVersion::new(),
             target_event_id: accepted.unsigned.event_id,
-            events: RelationshipLaneEventsV1::new(vec![request, accepted]).unwrap(),
+            events: RelationshipLaneEvents::new(vec![request, accepted]).unwrap(),
         })
         .unwrap(),
     ));
@@ -126,39 +126,39 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
 }
 
 fn append_governance_vectors(output: &mut Vec<(&'static str, Vec<u8>)>) {
-    let legacy = DeviceRevokedPayloadV1 {
+    let legacy = DeviceRevokedPayload {
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([3; 32]),
         device_generation: 4,
         frozen_seq: 5,
         frozen_head: Some(OperationId::from_bytes([6; 32])),
     };
-    let payload = DeviceRevokedWithLanesPayloadV1 {
+    let payload = DeviceRevokedWithLanesPayload {
         version: WireVersion::new(),
         device_id: legacy.device_id,
         device_generation: legacy.device_generation,
         frozen_seq: legacy.frozen_seq,
         frozen_head: legacy.frozen_head,
-        lane_map_root: SparseMerkleRootV1::from_bytes([7; 32]),
+        lane_map_root: SparseMerkleRoot::from_bytes([7; 32]),
     };
-    let id_body = GovernanceOpIdBodyV1 {
+    let id_body = GovernanceOpIdBody {
         version: WireVersion::new(),
         account_id: AccountId::from_bytes([1; 32]),
         parents: BoundedVec::new(vec![GovernanceOpId::from_bytes([8; 32])]).unwrap(),
         logical_height: 1,
-        action_kind: GovernanceActionKindV1::REVOKE_WITH_LANES,
+        action_kind: GovernanceActionKind::REVOKE_WITH_LANES,
         action_schema_version: 1,
         action_payload: BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap(),
     };
-    let unsigned = RootGovernanceUnsignedV1 {
+    let unsigned = RootGovernanceUnsigned {
         version: WireVersion::new(),
         governance_op_id: derive_governance_op_id(&id_body).unwrap(),
         id_body,
     };
-    let envelope = RootGovernanceEnvelopeV1 {
+    let envelope = RootGovernanceEnvelope {
         version: WireVersion::new(),
         unsigned: unsigned.clone(),
-        root_signature: Ed25519SignatureV1::from_bytes([0xa5; 64]),
+        root_signature: Ed25519Signature::from_bytes([0xa5; 64]),
     };
     output.extend([
         (
@@ -188,10 +188,10 @@ fn event<T: CanonicalBody>(
     lane_seq: u16,
     previous_event_id: Option<RelationshipEventId>,
     causal_parents: Vec<RelationshipEventId>,
-    event_kind: RelationshipEventKindV1,
+    event_kind: RelationshipEventKind,
     selected: &T,
-) -> SignedRelationshipEventV1 {
-    let id_body = RelationshipEventIdBodyV1 {
+) -> SignedRelationshipEvent {
+    let id_body = RelationshipEventIdBody {
         version: WireVersion::new(),
         account_id: AccountId::from_bytes([1; 32]),
         peer_account: AccountId::from_bytes([2; 32]),
@@ -206,20 +206,20 @@ fn event<T: CanonicalBody>(
         event_body: BoundedBytes::new(encode_canonical_body(selected).unwrap()).unwrap(),
     };
     let event_id = derive_relationship_event_id(&id_body).unwrap();
-    SignedRelationshipEventV1 {
+    SignedRelationshipEvent {
         version: WireVersion::new(),
-        unsigned: RelationshipEventUnsignedV1 {
+        unsigned: RelationshipEventUnsigned {
             version: WireVersion::new(),
             event_id,
             id_body,
         },
-        device_signature: Ed25519SignatureV1::from_bytes([0x5a; 64]),
+        device_signature: Ed25519Signature::from_bytes([0x5a; 64]),
     }
 }
 
 fn append(
     prefix: &'static str,
-    event: &SignedRelationshipEventV1,
+    event: &SignedRelationshipEvent,
     output: &mut Vec<(&'static str, Vec<u8>)>,
 ) {
     let names = match prefix {

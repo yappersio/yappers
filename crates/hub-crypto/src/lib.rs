@@ -24,7 +24,7 @@ pub use device::{
 };
 pub use entropy::{EntropySource, OsEntropy};
 pub use envelope::{
-    PacketMetadataV1, VerifiedPacketV1, decrypt_packet, decrypt_verified_packet, encrypt_packet,
+    PacketMetadata, VerifiedPacket, decrypt_packet, decrypt_verified_packet, encrypt_packet,
     encrypt_packet_with_nonce,
 };
 pub use error::{CryptoError, EntropyError};
@@ -32,11 +32,11 @@ pub use governance::{
     CryptographicallyVerifiedManifestProof, verify_governance_operation_crypto,
     verify_manifest_governance_proof,
 };
-pub use hub_card::{CryptographicallyVerifiedHubCardV1, verify_hub_card};
+pub use hub_card::{CryptographicallyVerifiedHubCard, verify_hub_card};
 pub use root::RootSigningKey;
 pub use seed::AccountMnemonic;
 pub use signing::{
-    VerifiedReceiptV1, VerifiedTransportBindingV1, verify_catalog_page_signature,
+    VerifiedReceipt, VerifiedTransportBinding, verify_catalog_page_signature,
     verify_catalog_request_signature, verify_device_operation,
     verify_mailbox_device_command_signature, verify_manifest_checkpoint, verify_packet_signature,
     verify_peer_governance_page_signature, verify_peer_governance_request_signature,
@@ -44,8 +44,8 @@ pub use signing::{
     verify_transport_binding,
 };
 pub use vault::{
-    DeviceVaultSession, PasswordKdfParamsV1, RootVaultSession, UnlockThrottleV1, VaultCapabilities,
-    VaultError, VaultPassword, VaultProtectorKindV1, VaultRecordKindV1, VaultRecordV1,
+    DeviceVaultSession, PasswordKdfParams, RootVaultSession, UnlockThrottle, VaultCapabilities,
+    VaultError, VaultPassword, VaultProtectorKind, VaultRecord, VaultRecordKind,
     vault_capabilities,
 };
 

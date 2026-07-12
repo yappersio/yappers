@@ -2,27 +2,26 @@ use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::encode_canonical_body,
     governance::{
-        DomainOperationPayloadV1, OperationIdBodyV1, SignedOpUnsignedV1, SignedOpV1,
-        derive_operation_id,
+        DomainOperationPayload, OperationIdBody, SignedOp, SignedOpUnsigned, derive_operation_id,
     },
     ids::{
         AccountId, DeviceId, DocumentId, FriendRequestId, ManifestId, OperationId,
         RelationshipEventId, ScopeId,
     },
     relationship::{
-        RelationshipCausalParentsV1, RelationshipContactRequestedV1, RelationshipEventIdBodyV1,
-        RelationshipEventUnsignedV1, SignedRelationshipEventV1, derive_relationship_event_id,
+        RelationshipCausalParents, RelationshipContactRequested, RelationshipEventIdBody,
+        RelationshipEventUnsigned, SignedRelationshipEvent, derive_relationship_event_id,
     },
     relationship_policy::{
         ContactBlocked, ContactUnblocked, PrivateOperationParents, PrivateRelationshipParents,
         PrivateRelationshipPolicyBody, PrivateRelationshipPolicyPayload,
-        RelationshipLaneOverflowWitnessBodyV1, RelationshipLaneOverflowWitnessHashV1,
+        RelationshipLaneOverflowWitnessBody, RelationshipLaneOverflowWitnessHash,
         RelationshipLaneOverflowed, RequestIgnored, derive_relationship_lane_overflow_witness_hash,
     },
     view::RelationshipEventProvenance,
     wire::{
-        DeviceOperationKindV1, Ed25519SignatureV1, PrivateRelationshipPolicyCode,
-        RelationshipEventKindV1, WireVersion,
+        DeviceOperationKind, Ed25519Signature, PrivateRelationshipPolicyCode,
+        RelationshipEventKind, WireVersion,
     },
 };
 
@@ -171,10 +170,9 @@ fn relationship_private_signed_overflow_needs_no_local_witness() {
     let event_ids = (1..=65)
         .map(|marker| RelationshipEventId::from_bytes([marker; 32]))
         .collect::<Vec<_>>();
-    let witness = RelationshipLaneOverflowWitnessBodyV1::from_candidate(
-        peer, local, device_id, 1, &event_ids,
-    )
-    .unwrap();
+    let witness =
+        RelationshipLaneOverflowWitnessBody::from_candidate(peer, local, device_id, 1, &event_ids)
+            .unwrap();
     let witness_hash = derive_relationship_lane_overflow_witness_hash(&witness).unwrap();
     let accepted = lane_overflow(local, peer, device_id, 1, witness_hash, 1);
     let independent_denial = lane_overflow(
@@ -182,7 +180,7 @@ fn relationship_private_signed_overflow_needs_no_local_witness() {
         peer,
         device_id,
         1,
-        RelationshipLaneOverflowWitnessHashV1::from_bytes([8; 32]),
+        RelationshipLaneOverflowWitnessHash::from_bytes([8; 32]),
         2,
     );
 
@@ -329,7 +327,7 @@ fn lane_overflow(
     peer: AccountId,
     device_id: DeviceId,
     device_generation: u32,
-    witness_hash: RelationshipLaneOverflowWitnessHashV1,
+    witness_hash: RelationshipLaneOverflowWitnessHash,
     marker: u8,
 ) -> AcceptedSourceOperation {
     policy(
@@ -376,7 +374,7 @@ fn source_operation(
     schema_version: u16,
     payload: Vec<u8>,
 ) -> AcceptedSourceOperation {
-    let id_body = OperationIdBodyV1 {
+    let id_body = OperationIdBody {
         version: WireVersion::new(),
         account_id,
         scope_id: ScopeId::from_bytes([10; 32]),
@@ -387,19 +385,19 @@ fn source_operation(
         source_seq: 1,
         previous_operation_id: None,
         created_at_ms: u64::from(marker),
-        carrier_kind: DeviceOperationKindV1::DOMAIN_OPERATION,
+        carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
         schema_version,
-        payload: DomainOperationPayloadV1::new(payload).unwrap(),
+        payload: DomainOperationPayload::new(payload).unwrap(),
     };
     let operation_id = derive_operation_id(&id_body).unwrap();
-    AcceptedSourceOperation::new(SignedOpV1 {
+    AcceptedSourceOperation::new(SignedOp {
         version: WireVersion::new(),
-        unsigned: SignedOpUnsignedV1 {
+        unsigned: SignedOpUnsigned {
             version: WireVersion::new(),
             operation_id,
             id_body,
         },
-        device_signature: Ed25519SignatureV1::from_bytes([marker; 64]),
+        device_signature: Ed25519Signature::from_bytes([marker; 64]),
     })
 }
 
@@ -414,7 +412,7 @@ fn empty_pair(local: AccountId, peer: AccountId) -> RelationshipPairReduction {
 fn pair_with_inbound_request(
     local: AccountId,
     peer: AccountId,
-    request: SignedRelationshipEventV1,
+    request: SignedRelationshipEvent,
 ) -> RelationshipPairReduction {
     pair(local, peer, vec![request])
 }
@@ -422,7 +420,7 @@ fn pair_with_inbound_request(
 fn pair(
     local: AccountId,
     peer: AccountId,
-    inbound: Vec<SignedRelationshipEventV1>,
+    inbound: Vec<SignedRelationshipEvent>,
 ) -> RelationshipPairReduction {
     let local_direction = RelationshipDirectionReduction::from_test(local, peer, vec![]);
     let accepted = inbound
@@ -449,13 +447,13 @@ fn pair(
     .unwrap()
 }
 
-fn requested(author: AccountId, peer: AccountId, marker: u8) -> SignedRelationshipEventV1 {
-    let body = RelationshipContactRequestedV1 {
+fn requested(author: AccountId, peer: AccountId, marker: u8) -> SignedRelationshipEvent {
+    let body = RelationshipContactRequested {
         version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([marker; 16]),
         peer_account: peer,
     };
-    let id_body = RelationshipEventIdBodyV1 {
+    let id_body = RelationshipEventIdBody {
         version: WireVersion::new(),
         account_id: author,
         peer_account: peer,
@@ -464,20 +462,20 @@ fn requested(author: AccountId, peer: AccountId, marker: u8) -> SignedRelationsh
         author_manifest_id: ManifestId::from_bytes([marker.wrapping_add(10); 32]),
         lane_seq: 1,
         previous_event_id: None,
-        causal_parents: RelationshipCausalParentsV1::new(vec![]).unwrap(),
+        causal_parents: RelationshipCausalParents::new(vec![]).unwrap(),
         created_at_ms: u64::from(marker),
-        event_kind: RelationshipEventKindV1::CONTACT_REQUESTED,
+        event_kind: RelationshipEventKind::CONTACT_REQUESTED,
         event_body: BoundedBytes::new(encode_canonical_body(&body).unwrap()).unwrap(),
     };
     let event_id = derive_relationship_event_id(&id_body).unwrap();
-    SignedRelationshipEventV1 {
+    SignedRelationshipEvent {
         version: WireVersion::new(),
-        unsigned: RelationshipEventUnsignedV1 {
+        unsigned: RelationshipEventUnsigned {
             version: WireVersion::new(),
             event_id,
             id_body,
         },
-        device_signature: Ed25519SignatureV1::from_bytes([marker; 64]),
+        device_signature: Ed25519Signature::from_bytes([marker; 64]),
     }
 }
 

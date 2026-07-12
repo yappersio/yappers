@@ -6,10 +6,10 @@ mod source_support;
 use hub_core::{
     bounded::BoundedBytes,
     codec::encode_canonical_body,
-    governance::{OperationIdBodyV1, SignedOpUnsignedV1, SignedOpV1, derive_operation_id},
+    governance::{OperationIdBody, SignedOp, SignedOpUnsigned, derive_operation_id},
     ids::{AccountId, DeviceId, DocumentId, ManifestId, OperationId, ScopeId},
     limits::SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
-    wire::{DeviceOperationKindV1, Ed25519SignatureV1, WireVersion},
+    wire::{DeviceOperationKind, Ed25519Signature, WireVersion},
 };
 use hub_store::{CURRENT_SCHEMA_VERSION, MAX_SOURCE_PAGE_BYTES, SourceSelector, Store, StoreError};
 use migration_support::remove_v12_tables;
@@ -30,8 +30,8 @@ fn legacy_operation(
     previous_operation_id: Option<OperationId>,
     marker: u8,
     payload_bytes: usize,
-) -> SignedOpV1 {
-    let id_body = OperationIdBodyV1 {
+) -> SignedOp {
+    let id_body = OperationIdBody {
         version: WireVersion::new(),
         account_id: selector.account_id,
         scope_id: ScopeId::from_bytes([2; 32]),
@@ -42,22 +42,22 @@ fn legacy_operation(
         source_seq,
         previous_operation_id,
         created_at_ms: 1_000 + u64::from(marker),
-        carrier_kind: DeviceOperationKindV1::DOMAIN_OPERATION,
+        carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
         schema_version: 1,
         payload: BoundedBytes::new(vec![marker; payload_bytes]).unwrap(),
     };
-    SignedOpV1 {
+    SignedOp {
         version: WireVersion::new(),
-        unsigned: SignedOpUnsignedV1 {
+        unsigned: SignedOpUnsigned {
             version: WireVersion::new(),
             operation_id: derive_operation_id(&id_body).unwrap(),
             id_body,
         },
-        device_signature: Ed25519SignatureV1::from_bytes([marker; 64]),
+        device_signature: Ed25519Signature::from_bytes([marker; 64]),
     }
 }
 
-fn encoded_source_value(operation: &SignedOpV1) -> Vec<u8> {
+fn encoded_source_value(operation: &SignedOp) -> Vec<u8> {
     let canonical = encode_canonical_body(operation).unwrap();
     let mut encoded = Vec::with_capacity(6 + canonical.len());
     encoded.extend_from_slice(&1_u16.to_be_bytes());

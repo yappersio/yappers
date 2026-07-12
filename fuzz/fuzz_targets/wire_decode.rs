@@ -5,26 +5,26 @@ use hub_core::{
         CanonicalBody, WireBody, decode_canonical_body, decode_wire_frame, encode_canonical_body,
         encode_wire_frame,
     },
-    control::{MailboxCommand, PairingBodyV1},
+    control::{MailboxCommand, PairingBody},
     device_sync::DeviceSyncBody,
     frame::decode_frame,
-    friend_code::FriendCodeV1,
+    friend_code::FriendCode,
     governance::{
-        DeviceAuthorizedPayloadV1, DeviceRevokedPayloadV1, DocumentIdBodyV1, GovernanceOpIdBodyV1,
-        OperationIdBodyV1, RootGovernanceEnvelopeV1, RootGovernanceUnsignedV1, ScopeIdBodyV1,
-        SignedOpUnsignedV1, SignedOpV1,
+        DeviceAuthorizedPayload, DeviceRevokedPayload, DocumentIdBody, GovernanceOpIdBody,
+        OperationIdBody, RootGovernanceEnvelope, RootGovernanceUnsigned, ScopeIdBody,
+        SignedOpUnsigned, SignedOp,
     },
-    hub_card::{HubCardUnsignedV1, HubCardV1},
+    hub_card::{HubCardUnsigned, HubCard},
     manifest::{
-        DeviceManifestCheckpointUnsignedV1, DeviceManifestCheckpointV1, DeviceManifestV1,
-        ManifestGovernanceProofV1, ManifestIdBodyV1, TransportBindingUnsignedV1,
-        TransportBindingV1,
+        DeviceManifestCheckpointUnsigned, DeviceManifestCheckpoint, DeviceManifest,
+        ManifestGovernanceProof, ManifestIdBody, TransportBindingUnsigned,
+        TransportBinding,
     },
     packet::{
-        KeySlotAadV1, PacketAadV1, PacketEnvelopeV1, PacketIdBodyV1, PacketSignableV1,
-        PayloadDescriptorV1,
+        KeySlotAad, PacketAad, PacketEnvelope, PacketIdBody, PacketSignable,
+        PayloadDescriptor,
     },
-    receipt::{ReceiptUnsignedV1, ReceiptV1},
+    receipt::{ReceiptUnsigned, Receipt},
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -38,50 +38,50 @@ fuzz_target!(|data: &[u8]| {
 fn exercise(data: &[u8]) {
     let _ = decode_frame(data);
     if let Ok(text) = std::str::from_utf8(data) {
-        let _ = FriendCodeV1::parse(text);
+        let _ = FriendCode::parse(text);
     }
 
     decode_body::<DeviceSyncBody>(data);
-    decode_body::<PairingBodyV1>(data);
+    decode_body::<PairingBody>(data);
     decode_body::<MailboxCommand>(data);
-    decode_body::<DeviceAuthorizedPayloadV1>(data);
-    decode_body::<DeviceRevokedPayloadV1>(data);
-    decode_body::<GovernanceOpIdBodyV1>(data);
-    decode_body::<RootGovernanceUnsignedV1>(data);
-    decode_body::<RootGovernanceEnvelopeV1>(data);
-    decode_body::<ScopeIdBodyV1>(data);
-    decode_body::<DocumentIdBodyV1>(data);
-    decode_body::<OperationIdBodyV1>(data);
-    decode_body::<SignedOpUnsignedV1>(data);
-    decode_body::<SignedOpV1>(data);
-    decode_body::<HubCardUnsignedV1>(data);
-    decode_body::<HubCardV1>(data);
-    decode_body::<TransportBindingUnsignedV1>(data);
-    decode_body::<TransportBindingV1>(data);
-    decode_body::<ManifestIdBodyV1>(data);
-    decode_body::<DeviceManifestV1>(data);
-    decode_body::<DeviceManifestCheckpointUnsignedV1>(data);
-    decode_body::<DeviceManifestCheckpointV1>(data);
-    decode_body::<ManifestGovernanceProofV1>(data);
-    decode_body::<PacketAadV1>(data);
-    decode_body::<KeySlotAadV1>(data);
-    decode_body::<PacketIdBodyV1>(data);
-    decode_body::<PacketSignableV1>(data);
-    decode_body::<PacketEnvelopeV1>(data);
-    decode_body::<PayloadDescriptorV1>(data);
-    decode_body::<ReceiptUnsignedV1>(data);
-    decode_body::<ReceiptV1>(data);
+    decode_body::<DeviceAuthorizedPayload>(data);
+    decode_body::<DeviceRevokedPayload>(data);
+    decode_body::<GovernanceOpIdBody>(data);
+    decode_body::<RootGovernanceUnsigned>(data);
+    decode_body::<RootGovernanceEnvelope>(data);
+    decode_body::<ScopeIdBody>(data);
+    decode_body::<DocumentIdBody>(data);
+    decode_body::<OperationIdBody>(data);
+    decode_body::<SignedOpUnsigned>(data);
+    decode_body::<SignedOp>(data);
+    decode_body::<HubCardUnsigned>(data);
+    decode_body::<HubCard>(data);
+    decode_body::<TransportBindingUnsigned>(data);
+    decode_body::<TransportBinding>(data);
+    decode_body::<ManifestIdBody>(data);
+    decode_body::<DeviceManifest>(data);
+    decode_body::<DeviceManifestCheckpointUnsigned>(data);
+    decode_body::<DeviceManifestCheckpoint>(data);
+    decode_body::<ManifestGovernanceProof>(data);
+    decode_body::<PacketAad>(data);
+    decode_body::<KeySlotAad>(data);
+    decode_body::<PacketIdBody>(data);
+    decode_body::<PacketSignable>(data);
+    decode_body::<PacketEnvelope>(data);
+    decode_body::<PayloadDescriptor>(data);
+    decode_body::<ReceiptUnsigned>(data);
+    decode_body::<Receipt>(data);
 
     decode_wire::<DeviceSyncBody>(data);
-    decode_wire::<PairingBodyV1>(data);
+    decode_wire::<PairingBody>(data);
     decode_wire::<MailboxCommand>(data);
-    decode_wire::<RootGovernanceEnvelopeV1>(data);
-    decode_wire::<SignedOpV1>(data);
-    decode_wire::<HubCardV1>(data);
-    decode_wire::<TransportBindingV1>(data);
-    decode_wire::<DeviceManifestV1>(data);
-    decode_wire::<PacketEnvelopeV1>(data);
-    decode_wire::<ReceiptV1>(data);
+    decode_wire::<RootGovernanceEnvelope>(data);
+    decode_wire::<SignedOp>(data);
+    decode_wire::<HubCard>(data);
+    decode_wire::<TransportBinding>(data);
+    decode_wire::<DeviceManifest>(data);
+    decode_wire::<PacketEnvelope>(data);
+    decode_wire::<Receipt>(data);
 }
 
 fn decode_body<T: CanonicalBody>(data: &[u8]) {

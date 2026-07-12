@@ -7,7 +7,7 @@ use hub_core::{
         PeerGovernanceSummaries, PeerGovernanceSummary, derive_catalog_id,
     },
     ids::{AccountId, DeviceId, IrohEndpointId},
-    manifest::ManifestProofBytesV1,
+    manifest::ManifestProofBytes,
     wire::{CatalogRequestNonce, WireVersion},
 };
 use hub_crypto::{
@@ -23,14 +23,14 @@ use crate::{HubApp, friend_ingress::validate_manifest_proof};
 pub struct DeviceCatalogIngress {
     app: Arc<HubApp>,
     local_device: Arc<DeviceKeyBundle>,
-    local_manifest: hub_core::manifest::DeviceManifestV1,
+    local_manifest: hub_core::manifest::DeviceManifest,
 }
 
 impl DeviceCatalogIngress {
     pub fn new(
         app: Arc<HubApp>,
         local_device: Arc<DeviceKeyBundle>,
-        local_manifest_proof: ManifestProofBytesV1,
+        local_manifest_proof: ManifestProofBytes,
     ) -> Result<Self, DeviceCatalogError> {
         let local = validate_manifest_proof(&local_manifest_proof)?;
         require_device(&local.manifest, &local_device)?;
@@ -168,7 +168,7 @@ impl<'app> DeviceCatalogUseCases<'app> {
         endpoint: &IrohEndpoint,
         destination: IrohEndpointAddr,
         local_device: &DeviceKeyBundle,
-        local_manifest_proof: &ManifestProofBytesV1,
+        local_manifest_proof: &ManifestProofBytes,
         responder_device_id: DeviceId,
         responder_device_generation: u32,
         entropy: &mut E,
@@ -254,13 +254,7 @@ impl<'app> DeviceCatalogUseCases<'app> {
 fn current_manifest_and_summaries(
     app: &HubApp,
     account_id: AccountId,
-) -> Result<
-    (
-        hub_core::manifest::DeviceManifestV1,
-        PeerGovernanceSummaries,
-    ),
-    DeviceCatalogError,
-> {
+) -> Result<(hub_core::manifest::DeviceManifest, PeerGovernanceSummaries), DeviceCatalogError> {
     let checkpoint = app.rebuild_account_view(account_id)?;
     let summaries = checkpoint
         .frontier
@@ -282,7 +276,7 @@ fn current_manifest_and_summaries(
 }
 
 fn require_device(
-    manifest: &hub_core::manifest::DeviceManifestV1,
+    manifest: &hub_core::manifest::DeviceManifest,
     device: &DeviceKeyBundle,
 ) -> Result<(), DeviceCatalogError> {
     let entry = active_device(manifest, device.device_id(), device.generation())?;
@@ -295,10 +289,10 @@ fn require_device(
 }
 
 fn active_device(
-    manifest: &hub_core::manifest::DeviceManifestV1,
+    manifest: &hub_core::manifest::DeviceManifest,
     device_id: DeviceId,
     generation: u32,
-) -> Result<&hub_core::manifest::ActiveDeviceEntryV1, DeviceCatalogError> {
+) -> Result<&hub_core::manifest::ActiveDeviceEntry, DeviceCatalogError> {
     manifest
         .id_body
         .active_devices
@@ -382,7 +376,7 @@ pub enum DeviceCatalogError {
 
 #[cfg(test)]
 mod tests {
-    use hub_core::ids::PeerGovernanceEvidenceSetHashV1;
+    use hub_core::ids::PeerGovernanceEvidenceSetHash;
 
     use super::*;
 
@@ -390,7 +384,7 @@ mod tests {
         PeerGovernanceSummary {
             version: WireVersion::new(),
             peer_account: AccountId::from_bytes([peer; 32]),
-            evidence_set_hash: PeerGovernanceEvidenceSetHashV1::from_bytes([hash; 32]),
+            evidence_set_hash: PeerGovernanceEvidenceSetHash::from_bytes([hash; 32]),
             record_count: 1,
             canonical_bytes: 100,
         }

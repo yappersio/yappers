@@ -1,6 +1,6 @@
 use hub_crypto::{
-    AccountMnemonic, OsEntropy, UnlockThrottleV1, VaultError, VaultPassword, VaultRecordKindV1,
-    VaultRecordV1,
+    AccountMnemonic, OsEntropy, UnlockThrottle, VaultError, VaultPassword, VaultRecord,
+    VaultRecordKind,
 };
 use hub_store::{Store, VaultAccessError, VaultKey};
 use std::sync::{Arc, Barrier};
@@ -8,9 +8,9 @@ use std::sync::{Arc, Barrier};
 const PHRASE: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
-fn root_record(password: &VaultPassword) -> VaultRecordV1 {
+fn root_record(password: &VaultPassword) -> VaultRecord {
     let mnemonic = AccountMnemonic::import(PHRASE).expect("mnemonic");
-    VaultRecordV1::seal_root_password(&mnemonic, password, &mut OsEntropy).expect("seal root")
+    VaultRecord::seal_root_password(&mnemonic, password, &mut OsEntropy).expect("seal root")
 }
 
 #[test]
@@ -19,11 +19,11 @@ fn vault_throttle_restart_and_serialized_transitions_preserve_backoff() {
     let password = VaultPassword::new("correct password");
     let wrong = VaultPassword::new("wrong password");
     let record = root_record(&password);
-    let key = VaultKey::new(record.account_id(), VaultRecordKindV1::Root);
+    let key = VaultKey::new(record.account_id(), VaultRecordKind::Root);
     let store = Store::open(Some(temp.path())).expect("store");
     let initial = store
         .vault()
-        .create(&record, UnlockThrottleV1::default())
+        .create(&record, UnlockThrottle::default())
         .expect("create vault");
     assert_eq!(initial.revision(), 1);
 
@@ -53,11 +53,11 @@ fn concurrent_unlocks_cannot_lose_a_throttle_transition() {
     let temp = tempfile::tempdir().expect("tempdir");
     let password = VaultPassword::new("concurrent password");
     let record = root_record(&password);
-    let key = VaultKey::new(record.account_id(), VaultRecordKindV1::Root);
+    let key = VaultKey::new(record.account_id(), VaultRecordKind::Root);
     let store = Arc::new(Store::open(Some(temp.path())).expect("store"));
     store
         .vault()
-        .create(&record, UnlockThrottleV1::default())
+        .create(&record, UnlockThrottle::default())
         .expect("create vault");
     let barrier = Arc::new(Barrier::new(3));
 
@@ -108,11 +108,11 @@ fn successful_unlock_returns_only_after_reset_is_durable() {
     let temp = tempfile::tempdir().expect("tempdir");
     let password = VaultPassword::new("session password");
     let record = root_record(&password);
-    let key = VaultKey::new(record.account_id(), VaultRecordKindV1::Root);
+    let key = VaultKey::new(record.account_id(), VaultRecordKind::Root);
     let store = Store::open(Some(temp.path())).expect("store");
     store
         .vault()
-        .create(&record, UnlockThrottleV1::default())
+        .create(&record, UnlockThrottle::default())
         .expect("create vault");
     assert!(matches!(
         store.vault().unlock_root_password(
@@ -129,7 +129,7 @@ fn successful_unlock_returns_only_after_reset_is_durable() {
         .expect("unlock");
     let persisted = store.vault().load(key).expect("durable reset");
     assert_eq!(persisted.revision(), 3);
-    assert_eq!(persisted.throttle(), UnlockThrottleV1::default());
+    assert_eq!(persisted.throttle(), UnlockThrottle::default());
     session.lock();
 }
 
@@ -140,13 +140,13 @@ fn vault_upgrade_atomicity_replaces_legacy_record_and_resets_throttle() {
     let legacy_bytes = decode_hex(include_str!(
         "../../../testdata/crypto-v1/vault-password-legacy-v1.hex"
     ));
-    let record = VaultRecordV1::decode(&legacy_bytes).expect("legacy fixture");
+    let record = VaultRecord::decode(&legacy_bytes).expect("legacy fixture");
     assert!(record.password_upgrade_required());
-    let key = VaultKey::new(record.account_id(), VaultRecordKindV1::Root);
+    let key = VaultKey::new(record.account_id(), VaultRecordKind::Root);
     let store = Store::open(Some(temp.path())).expect("store");
     store
         .vault()
-        .create(&record, UnlockThrottleV1::default())
+        .create(&record, UnlockThrottle::default())
         .expect("create vault");
 
     assert!(matches!(
@@ -166,7 +166,7 @@ fn vault_upgrade_atomicity_replaces_legacy_record_and_resets_throttle() {
     let reopened = Store::open(Some(temp.path())).expect("reopen");
     let persisted = reopened.vault().load(key).expect("load vault");
     assert_eq!(persisted.revision(), 3);
-    assert_eq!(persisted.throttle(), UnlockThrottleV1::default());
+    assert_eq!(persisted.throttle(), UnlockThrottle::default());
     assert!(
         !reopened
             .vault()
@@ -205,11 +205,11 @@ fn interrupted_temp_write_leaves_complete_old_bundle_visible() {
     let temp = tempfile::tempdir().expect("tempdir");
     let password = VaultPassword::new("temp interruption password");
     let record = root_record(&password);
-    let key = VaultKey::new(record.account_id(), VaultRecordKindV1::Root);
+    let key = VaultKey::new(record.account_id(), VaultRecordKind::Root);
     let store = Store::open(Some(temp.path())).expect("store");
     let initial = store
         .vault()
-        .create(&record, UnlockThrottleV1::default())
+        .create(&record, UnlockThrottle::default())
         .expect("create vault");
     drop(store);
 
@@ -231,7 +231,7 @@ fn interrupted_temp_write_leaves_complete_old_bundle_visible() {
     let persisted = reopened.vault().load(key).expect("old bundle survives");
     assert_eq!(persisted.revision(), initial.revision());
     assert_eq!(persisted.account_id(), record.account_id());
-    assert_eq!(persisted.kind(), VaultRecordKindV1::Root);
+    assert_eq!(persisted.kind(), VaultRecordKind::Root);
 }
 
 #[cfg(windows)]
@@ -239,12 +239,12 @@ fn interrupted_temp_write_leaves_complete_old_bundle_visible() {
 fn windows_dpapi_vault_unlocks_after_restart() {
     let temp = tempfile::tempdir().expect("tempdir");
     let mnemonic = AccountMnemonic::import(PHRASE).expect("mnemonic");
-    let record = VaultRecordV1::seal_root_windows(&mnemonic, &mut OsEntropy).expect("DPAPI seal");
-    let key = VaultKey::new(record.account_id(), VaultRecordKindV1::Root);
+    let record = VaultRecord::seal_root_windows(&mnemonic, &mut OsEntropy).expect("DPAPI seal");
+    let key = VaultKey::new(record.account_id(), VaultRecordKind::Root);
     let store = Store::open(Some(temp.path())).expect("store");
     store
         .vault()
-        .create(&record, UnlockThrottleV1::default())
+        .create(&record, UnlockThrottle::default())
         .expect("create DPAPI vault");
     drop(store);
 

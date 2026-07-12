@@ -4,7 +4,7 @@ use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     ids::{AccountId, ManifestId},
     limits::DEVICE_MANIFEST_BODY_BYTES,
-    manifest::DeviceManifestV1,
+    manifest::DeviceManifest,
 };
 use hub_viewbase::ValidatedManifest;
 use redb::{ReadableDatabase, ReadableTable};
@@ -28,7 +28,7 @@ pub enum ManifestPutOutcome {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ManifestPage {
-    pub manifests: Vec<DeviceManifestV1>,
+    pub manifests: Vec<DeviceManifest>,
     pub next_manifest_id: Option<ManifestId>,
 }
 
@@ -61,7 +61,7 @@ impl<'store> ManifestRepository<'store> {
 
     pub fn put_candidate(
         &self,
-        manifest: &DeviceManifestV1,
+        manifest: &DeviceManifest,
     ) -> Result<ManifestPutOutcome, ManifestStoreError> {
         self.put_into(
             schema::MANIFEST_CANDIDATES,
@@ -175,7 +175,7 @@ impl<'store> ManifestRepository<'store> {
         &self,
         definition: redb::TableDefinition<&'static [u8], &'static [u8]>,
         class: StorageClass,
-        manifest: &DeviceManifestV1,
+        manifest: &DeviceManifest,
     ) -> Result<ManifestPutOutcome, ManifestStoreError> {
         manifest
             .validate_integrity()
@@ -225,7 +225,7 @@ impl<'store> ManifestRepository<'store> {
         &self,
         account_id: AccountId,
         manifest_id: ManifestId,
-    ) -> Result<Option<DeviceManifestV1>, ManifestStoreError> {
+    ) -> Result<Option<DeviceManifest>, ManifestStoreError> {
         self.get_from(schema::MANIFESTS, account_id, manifest_id)
     }
 
@@ -233,7 +233,7 @@ impl<'store> ManifestRepository<'store> {
         &self,
         account_id: AccountId,
         manifest_id: ManifestId,
-    ) -> Result<Option<DeviceManifestV1>, ManifestStoreError> {
+    ) -> Result<Option<DeviceManifest>, ManifestStoreError> {
         self.get_trusted(account_id, manifest_id)
     }
 
@@ -241,7 +241,7 @@ impl<'store> ManifestRepository<'store> {
         &self,
         account_id: AccountId,
         manifest_id: ManifestId,
-    ) -> Result<Option<DeviceManifestV1>, ManifestStoreError> {
+    ) -> Result<Option<DeviceManifest>, ManifestStoreError> {
         self.get_from(schema::MANIFEST_CANDIDATES, account_id, manifest_id)
     }
 
@@ -250,7 +250,7 @@ impl<'store> ManifestRepository<'store> {
         definition: redb::TableDefinition<&'static [u8], &'static [u8]>,
         account_id: AccountId,
         manifest_id: ManifestId,
-    ) -> Result<Option<DeviceManifestV1>, ManifestStoreError> {
+    ) -> Result<Option<DeviceManifest>, ManifestStoreError> {
         let read = self
             .store
             .database()
@@ -427,7 +427,7 @@ fn invalidate_account_view_checkpoints(
 pub(crate) fn trusted_snapshot_in_read(
     read: &redb::ReadTransaction,
     account_id: AccountId,
-) -> Result<Vec<DeviceManifestV1>, ManifestStoreError> {
+) -> Result<Vec<DeviceManifest>, ManifestStoreError> {
     let table = read
         .open_table(schema::MANIFESTS)
         .map_err(StoreError::from)?;
@@ -437,7 +437,7 @@ pub(crate) fn trusted_snapshot_in_read(
 pub(crate) fn trusted_snapshot_in_write(
     write: &redb::WriteTransaction,
     account_id: AccountId,
-) -> Result<Vec<DeviceManifestV1>, ManifestStoreError> {
+) -> Result<Vec<DeviceManifest>, ManifestStoreError> {
     let table = write
         .open_table(schema::MANIFESTS)
         .map_err(StoreError::from)?;
@@ -447,7 +447,7 @@ pub(crate) fn trusted_snapshot_in_write(
 fn trusted_snapshot_from_table<T>(
     table: &T,
     account_id: AccountId,
-) -> Result<Vec<DeviceManifestV1>, ManifestStoreError>
+) -> Result<Vec<DeviceManifest>, ManifestStoreError>
 where
     T: ReadableTable<&'static [u8], &'static [u8]>,
 {
@@ -514,9 +514,9 @@ fn decode_value(
     encoded: &[u8],
     account_id: AccountId,
     manifest_id: ManifestId,
-) -> Result<DeviceManifestV1, ManifestStoreError> {
+) -> Result<DeviceManifest, ManifestStoreError> {
     validate_encoded_layout(encoded)?;
-    let manifest = decode_canonical_body::<DeviceManifestV1>(&encoded[VALUE_HEADER_BYTES..])
+    let manifest = decode_canonical_body::<DeviceManifest>(&encoded[VALUE_HEADER_BYTES..])
         .map_err(|_| ManifestStoreError::Corrupt("manifest canonical value is invalid"))?;
     manifest
         .validate_integrity()
@@ -684,9 +684,9 @@ pub enum ManifestStoreError {
 #[cfg(test)]
 mod tests {
     use hub_core::{
-        governance::GovernanceRefsV1,
+        governance::GovernanceRefs,
         ids::MailboxInboxId,
-        manifest::{ActiveDevicesV1, ManifestIdBodyV1, derive_manifest_id},
+        manifest::{ActiveDevices, ManifestIdBody, derive_manifest_id},
         wire::WireVersion,
     };
 
@@ -832,16 +832,16 @@ mod tests {
         ));
     }
 
-    fn test_manifest(account_id: AccountId, generation: u32) -> DeviceManifestV1 {
-        let id_body = ManifestIdBodyV1 {
+    fn test_manifest(account_id: AccountId, generation: u32) -> DeviceManifest {
+        let id_body = ManifestIdBody {
             version: WireVersion::new(),
             account_id,
             generation,
-            governance_heads: GovernanceRefsV1::new(Vec::new()).expect("governance heads"),
-            active_devices: ActiveDevicesV1::new(Vec::new()).expect("active devices"),
+            governance_heads: GovernanceRefs::new(Vec::new()).expect("governance heads"),
+            active_devices: ActiveDevices::new(Vec::new()).expect("active devices"),
             mailbox_inbox_id: MailboxInboxId::from_bytes([generation as u8; 32]),
         };
-        DeviceManifestV1 {
+        DeviceManifest {
             version: WireVersion::new(),
             manifest_id: derive_manifest_id(&id_body).expect("manifest id"),
             id_body,

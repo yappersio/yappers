@@ -1,16 +1,14 @@
 use hub_core::{
     bounded::BoundedString,
     codec::encode_canonical_body,
-    domain::{
-        AccountOperationBodyV1, AccountOperationPayloadV1, OperationCausalParentsV1, ProfileSetV1,
-    },
+    domain::{AccountOperationBody, AccountOperationPayload, OperationCausalParents, ProfileSet},
     governance::{
-        DomainOperationPayloadV1, GovernanceRefsV1, OperationIdBodyV1, ScopeIdBodyV1,
-        SignedOpUnsignedV1, derive_document_id, derive_operation_id, derive_scope_id,
+        DomainOperationPayload, GovernanceRefs, OperationIdBody, ScopeIdBody, SignedOpUnsigned,
+        derive_document_id, derive_operation_id, derive_scope_id,
     },
     ids::{IrohEndpointId, MailboxInboxId, OperationId},
-    manifest::{DirectAddressesV1, RelayUrlsV1, TransportBindingUnsignedV1},
-    wire::{AccountOperationKindV1, DeviceOperationKindV1, DocumentKindV1, WireVersion},
+    manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
+    wire::{AccountOperationKind, DeviceOperationKind, DocumentKind, WireVersion},
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, LocallyAuthoredSourceOperation,
@@ -191,7 +189,7 @@ fn exact_replicated_copy_is_free_but_signature_sibling_consumes_budget() {
         .next()
         .expect("local operation exists");
     let mut sibling = fixture.replicated_source.clone();
-    sibling.device_signature = hub_core::wire::Ed25519SignatureV1::from_bytes([77; 64]);
+    sibling.device_signature = hub_core::wire::Ed25519Signature::from_bytes([77; 64]);
     let evidence = vec![local, fixture.replicated_source.clone(), sibling];
 
     fixture
@@ -225,12 +223,12 @@ struct RebuildFixture {
     _temp: tempfile::TempDir,
     store: Store,
     account_id: AccountId,
-    document: DocumentIdBodyV1,
+    document: DocumentIdBody,
     governance_head: hub_core::ids::GovernanceOpId,
-    next_governance: RootGovernanceEnvelopeV1,
+    next_governance: RootGovernanceEnvelope,
     source_head: SourceHead,
     next_source: LocallyAuthoredSourceOperation,
-    replicated_source: SignedOpV1,
+    replicated_source: SignedOp,
     extra_manifest: ValidatedManifest,
 }
 
@@ -252,7 +250,7 @@ impl RebuildFixture {
 
     fn rebuild_with_evidence(
         &self,
-        evidence: &[SignedOpV1],
+        evidence: &[SignedOp],
         limits: RebuildLimits,
     ) -> Result<PersistedAccountRebuild, AccountRebuildError> {
         rebuild_account_from_store_with_checkpoint(
@@ -285,7 +283,7 @@ fn fixture() -> RebuildFixture {
             &device_a,
             transport_binding(account_id, &device_a, 11),
             mailbox,
-            GovernanceRefsV1::new(Vec::new()).expect("empty governance refs"),
+            GovernanceRefs::new(Vec::new()).expect("empty governance refs"),
             0,
         )
         .expect("authorize device A");
@@ -302,7 +300,7 @@ fn fixture() -> RebuildFixture {
             &device_b,
             transport_binding(account_id, &device_b, 12),
             mailbox,
-            GovernanceRefsV1::new(vec![authorize_a.unsigned.governance_op_id])
+            GovernanceRefs::new(vec![authorize_a.unsigned.governance_op_id])
                 .expect("authorize B parent"),
             1,
         )
@@ -321,7 +319,7 @@ fn fixture() -> RebuildFixture {
             &device_c,
             transport_binding(account_id, &device_c, 13),
             mailbox,
-            GovernanceRefsV1::new(vec![authorize_b.unsigned.governance_op_id])
+            GovernanceRefs::new(vec![authorize_b.unsigned.governance_op_id])
                 .expect("authorize C parent"),
             2,
         )
@@ -414,31 +412,31 @@ fn profile_operation(
     account_id: AccountId,
     device: &DeviceKeyBundle,
     manifest_id: ManifestId,
-    document: &DocumentIdBodyV1,
+    document: &DocumentIdBody,
     source_seq: u64,
     previous_operation_id: Option<OperationId>,
     display_name: &str,
-) -> SignedOpV1 {
+) -> SignedOp {
     let parents = previous_operation_id.into_iter().collect::<Vec<_>>();
-    let profile = ProfileSetV1 {
+    let profile = ProfileSet {
         version: WireVersion::new(),
         revision: source_seq,
-        profile_parents: OperationCausalParentsV1::new(parents.clone()).expect("profile parents"),
+        profile_parents: OperationCausalParents::new(parents.clone()).expect("profile parents"),
         display_name: BoundedString::new(display_name.to_owned()).expect("display name"),
         about: None,
         status: None,
         small_avatar: None,
     };
-    let payload = AccountOperationPayloadV1 {
+    let payload = AccountOperationPayload {
         version: WireVersion::new(),
-        operation_kind: AccountOperationKindV1::PROFILE_SET,
-        causal_parents: OperationCausalParentsV1::new(parents).expect("causal parents"),
-        operation_body: AccountOperationBodyV1::new(
+        operation_kind: AccountOperationKind::PROFILE_SET,
+        causal_parents: OperationCausalParents::new(parents).expect("causal parents"),
+        operation_body: AccountOperationBody::new(
             encode_canonical_body(&profile).expect("profile body"),
         )
         .expect("bounded profile body"),
     };
-    let id_body = OperationIdBodyV1 {
+    let id_body = OperationIdBody {
         version: WireVersion::new(),
         account_id,
         scope_id: document.scope_id,
@@ -449,14 +447,14 @@ fn profile_operation(
         source_seq,
         previous_operation_id,
         created_at_ms: source_seq * 1_000,
-        carrier_kind: DeviceOperationKindV1::DOMAIN_OPERATION,
+        carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
         schema_version: 1,
-        payload: DomainOperationPayloadV1::new(
+        payload: DomainOperationPayload::new(
             encode_canonical_body(&payload).expect("domain payload"),
         )
         .expect("bounded domain payload"),
     };
-    let unsigned = SignedOpUnsignedV1 {
+    let unsigned = SignedOpUnsigned {
         version: WireVersion::new(),
         operation_id: derive_operation_id(&id_body).expect("operation id"),
         id_body,
@@ -464,11 +462,11 @@ fn profile_operation(
     device.sign_operation(unsigned).expect("signed operation")
 }
 
-fn account_core_document(account_id: AccountId) -> DocumentIdBodyV1 {
-    DocumentIdBodyV1 {
+fn account_core_document(account_id: AccountId) -> DocumentIdBody {
+    DocumentIdBody {
         version: WireVersion::new(),
-        scope_id: derive_scope_id(&ScopeIdBodyV1::account(account_id)).expect("scope id"),
-        document_kind: DocumentKindV1::ACCOUNT_CORE,
+        scope_id: derive_scope_id(&ScopeIdBody::account(account_id)).expect("scope id"),
+        document_kind: DocumentKind::ACCOUNT_CORE,
         partition: 0,
         generation: 1,
     }
@@ -478,17 +476,17 @@ fn transport_binding(
     account_id: AccountId,
     device: &DeviceKeyBundle,
     endpoint_byte: u8,
-) -> hub_core::manifest::TransportBindingV1 {
+) -> hub_core::manifest::TransportBinding {
     device
-        .sign_transport_binding(TransportBindingUnsignedV1 {
+        .sign_transport_binding(TransportBindingUnsigned {
             version: WireVersion::new(),
             account_id,
             device_id: device.device_id(),
             device_generation: device.generation(),
             iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint_byte; 32]),
             addressing_generation: 1,
-            direct_addresses: DirectAddressesV1::new(Vec::new()).expect("direct addresses"),
-            relay_urls: RelayUrlsV1::new(Vec::new()).expect("relay urls"),
+            direct_addresses: DirectAddresses::new(Vec::new()).expect("direct addresses"),
+            relay_urls: RelayUrls::new(Vec::new()).expect("relay urls"),
         })
         .expect("transport binding")
 }

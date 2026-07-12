@@ -4,13 +4,13 @@ use std::fmt;
 
 use hub_core::{
     codec::decode_canonical_body,
-    governance::{SignedOpUnsignedV1, SignedOpV1},
-    hub_card::{HubCardUnsignedV1, HubCardV1},
+    governance::{SignedOp, SignedOpUnsigned},
+    hub_card::{HubCard, HubCardUnsigned},
     ids::{DeviceId, EncryptionKeyId},
-    manifest::{ManifestGovernanceProofV1, TransportBindingUnsignedV1, TransportBindingV1},
-    packet::PacketSignableV1,
-    relationship::{RelationshipEventUnsignedV1, SignedRelationshipEventV1},
-    wire::{Ed25519PublicKeyV1, X25519PublicKeyV1, derive_encryption_key_id},
+    manifest::{ManifestGovernanceProof, TransportBinding, TransportBindingUnsigned},
+    packet::PacketSignable,
+    relationship::{RelationshipEventUnsigned, SignedRelationshipEvent},
+    wire::{Ed25519PublicKey, X25519PublicKey, derive_encryption_key_id},
 };
 use zeroize::Zeroizing;
 
@@ -30,16 +30,16 @@ use crate::{
 /// Construction is intentionally restricted to [`DeviceKeyBundle::prove_locally_authored`].
 /// Possession proves local key ownership at the crypto boundary; it does not prove current
 /// account governance authorization.
-pub struct LocallyAuthoredSourceOperation(SignedOpV1);
+pub struct LocallyAuthoredSourceOperation(SignedOp);
 
 impl LocallyAuthoredSourceOperation {
     #[must_use]
-    pub fn operation(&self) -> &SignedOpV1 {
+    pub fn operation(&self) -> &SignedOp {
         &self.0
     }
 
     #[must_use]
-    pub fn into_operation(self) -> SignedOpV1 {
+    pub fn into_operation(self) -> SignedOp {
         self.0
     }
 }
@@ -57,7 +57,7 @@ pub struct DeviceSigningKey(SigningSecret);
 
 impl DeviceSigningKey {
     #[must_use]
-    pub fn public_key(&self) -> Ed25519PublicKeyV1 {
+    pub fn public_key(&self) -> Ed25519PublicKey {
         self.0.public_key()
     }
 }
@@ -76,7 +76,7 @@ pub struct DeviceEncryptionKey(HpkeRecipientSecret);
 
 impl DeviceEncryptionKey {
     #[must_use]
-    pub fn public_key(&self) -> X25519PublicKeyV1 {
+    pub fn public_key(&self) -> X25519PublicKey {
         self.0.public_key()
     }
 
@@ -184,7 +184,7 @@ impl DeviceKeyBundle {
         &self.encryption_key
     }
 
-    pub fn sign_operation(&self, unsigned: SignedOpUnsignedV1) -> Result<SignedOpV1, CryptoError> {
+    pub fn sign_operation(&self, unsigned: SignedOpUnsigned) -> Result<SignedOp, CryptoError> {
         unsigned
             .validate_integrity()
             .map_err(|_| CryptoError::InvalidProtocolBody)?;
@@ -198,8 +198,8 @@ impl DeviceKeyBundle {
 
     pub fn sign_relationship_event(
         &self,
-        unsigned: RelationshipEventUnsignedV1,
-    ) -> Result<SignedRelationshipEventV1, CryptoError> {
+        unsigned: RelationshipEventUnsigned,
+    ) -> Result<SignedRelationshipEvent, CryptoError> {
         unsigned
             .validate_integrity()
             .map_err(|_| CryptoError::InvalidProtocolBody)?;
@@ -262,7 +262,7 @@ impl DeviceKeyBundle {
     /// Proves that `operation` was signed by this exact local device key bundle.
     pub fn prove_locally_authored(
         &self,
-        operation: &SignedOpV1,
+        operation: &SignedOp,
     ) -> Result<LocallyAuthoredSourceOperation, CryptoError> {
         operation
             .validate_integrity()
@@ -278,8 +278,8 @@ impl DeviceKeyBundle {
 
     pub fn sign_transport_binding(
         &self,
-        unsigned: TransportBindingUnsignedV1,
-    ) -> Result<TransportBindingV1, CryptoError> {
+        unsigned: TransportBindingUnsigned,
+    ) -> Result<TransportBinding, CryptoError> {
         unsigned
             .validate_hint_order()
             .map_err(|_| CryptoError::InvalidProtocolBody)?;
@@ -289,7 +289,7 @@ impl DeviceKeyBundle {
         sign_transport_binding(&self.signing_key.0, unsigned)
     }
 
-    pub fn sign_hub_card(&self, unsigned: HubCardUnsignedV1) -> Result<HubCardV1, CryptoError> {
+    pub fn sign_hub_card(&self, unsigned: HubCardUnsigned) -> Result<HubCard, CryptoError> {
         if unsigned.signer_device_id != self.device_id
             || unsigned.signer_device_generation != self.generation
             || unsigned.signer_public_key != self.signing_key.public_key()
@@ -299,7 +299,7 @@ impl DeviceKeyBundle {
         verify_transport_binding(self.signing_key.public_key(), &unsigned.transport_binding)?;
         let card = sign_hub_card(&self.signing_key.0, unsigned)?;
         if let Some(proof_bytes) = &card.unsigned.inline_manifest_proof {
-            let proof = decode_canonical_body::<ManifestGovernanceProofV1>(proof_bytes.as_slice())
+            let proof = decode_canonical_body::<ManifestGovernanceProof>(proof_bytes.as_slice())
                 .map_err(|_| CryptoError::InvalidProtocolBody)?;
             crate::hub_card::verify_hub_card(&card, &proof.manifest)?;
         }
@@ -308,8 +308,8 @@ impl DeviceKeyBundle {
 
     pub(crate) fn sign_packet(
         &self,
-        signable: &PacketSignableV1,
-    ) -> Result<hub_core::wire::Ed25519SignatureV1, CryptoError> {
+        signable: &PacketSignable,
+    ) -> Result<hub_core::wire::Ed25519Signature, CryptoError> {
         let packet_aad = &signable.packet_id_body.packet_aad;
         if packet_aad.from_device != self.device_id
             || packet_aad.from_device_generation != self.generation
@@ -321,8 +321,8 @@ impl DeviceKeyBundle {
 
     pub fn sign_receipt(
         &self,
-        unsigned: hub_core::receipt::ReceiptUnsignedV1,
-    ) -> Result<hub_core::receipt::ReceiptV1, CryptoError> {
+        unsigned: hub_core::receipt::ReceiptUnsigned,
+    ) -> Result<hub_core::receipt::Receipt, CryptoError> {
         if unsigned.receiving_device != self.device_id
             || unsigned.receiving_device_generation != self.generation
         {

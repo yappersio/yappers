@@ -52,7 +52,7 @@ pub(super) fn decode_marker(
 pub(super) fn load_staging(
     write: &WriteTransaction,
     marker: &PeerGovernanceRefresh,
-) -> Result<Vec<RootGovernanceEnvelopeV1>, PeerGovernanceRefreshStoreError> {
+) -> Result<Vec<RootGovernanceEnvelope>, PeerGovernanceRefreshStoreError> {
     let table = write
         .open_table(schema::PEER_GOVERNANCE_STAGING)
         .map_err(StoreError::from)?;
@@ -73,7 +73,7 @@ pub(super) fn load_staging(
                 .try_into()
                 .map_err(|_| PeerGovernanceRefreshStoreError::Corrupt)?,
         );
-        let operation: RootGovernanceEnvelopeV1 = decode_exact(value.value())?;
+        let operation: RootGovernanceEnvelope = decode_exact(value.value())?;
         if operation.unsigned.governance_op_id != operation_id {
             return Err(PeerGovernanceRefreshStoreError::Corrupt);
         }
@@ -94,8 +94,8 @@ pub(super) fn load_staging(
 pub(super) fn remove_staging(
     write: &WriteTransaction,
     marker: &PeerGovernanceRefresh,
-    account: &mut v12_usage::PeerGovernanceUsageV1,
-    directory: &mut v12_usage::PeerGovernanceDirectoryUsageV1,
+    account: &mut v12_usage::PeerGovernanceUsage,
+    directory: &mut v12_usage::PeerGovernanceDirectoryUsage,
 ) -> Result<(), PeerGovernanceRefreshStoreError> {
     let (start, end) = staging_range(
         marker.local_account,
@@ -142,8 +142,8 @@ pub(super) fn remove_staging(
 }
 
 pub(super) fn add_staging_usage(
-    account: &mut v12_usage::PeerGovernanceUsageV1,
-    directory: &mut v12_usage::PeerGovernanceDirectoryUsageV1,
+    account: &mut v12_usage::PeerGovernanceUsage,
+    directory: &mut v12_usage::PeerGovernanceDirectoryUsage,
     bytes: u64,
 ) -> Result<(), PeerGovernanceRefreshStoreError> {
     account.staging_record_count = account
@@ -172,7 +172,7 @@ pub(super) fn add_staging_usage(
 pub(super) fn account_usage(
     write: &WriteTransaction,
     local: AccountId,
-) -> Result<v12_usage::PeerGovernanceUsageV1, PeerGovernanceRefreshStoreError> {
+) -> Result<v12_usage::PeerGovernanceUsage, PeerGovernanceRefreshStoreError> {
     let usage = write
         .open_table(schema::PEER_GOVERNANCE_USAGE)
         .map_err(StoreError::from)?
@@ -180,7 +180,7 @@ pub(super) fn account_usage(
         .map_err(StoreError::from)?
         .map(|value| v12_usage::decode_peer_governance_usage(value.value()))
         .transpose()?
-        .unwrap_or_else(|| v12_usage::PeerGovernanceUsageV1::zero(local));
+        .unwrap_or_else(|| v12_usage::PeerGovernanceUsage::zero(local));
     if usage.local_account != local {
         return Err(PeerGovernanceRefreshStoreError::Corrupt);
     }
@@ -189,7 +189,7 @@ pub(super) fn account_usage(
 
 pub(super) fn directory_usage(
     write: &WriteTransaction,
-) -> Result<v12_usage::PeerGovernanceDirectoryUsageV1, PeerGovernanceRefreshStoreError> {
+) -> Result<v12_usage::PeerGovernanceDirectoryUsage, PeerGovernanceRefreshStoreError> {
     write
         .open_table(schema::PEER_GOVERNANCE_DIRECTORY_USAGE)
         .map_err(StoreError::from)?
@@ -202,8 +202,8 @@ pub(super) fn directory_usage(
 
 pub(super) fn persist_usage(
     write: &WriteTransaction,
-    account: &v12_usage::PeerGovernanceUsageV1,
-    directory: &v12_usage::PeerGovernanceDirectoryUsageV1,
+    account: &v12_usage::PeerGovernanceUsage,
+    directory: &v12_usage::PeerGovernanceDirectoryUsage,
 ) -> Result<(), PeerGovernanceRefreshStoreError> {
     write
         .open_table(schema::PEER_GOVERNANCE_USAGE)

@@ -228,7 +228,7 @@ pub(super) fn next_packet_seq(last_seq: u64) -> Result<u64, OutboxStoreError> {
 }
 
 pub(super) fn validate_envelope(
-    envelope: &PacketEnvelopeV1,
+    envelope: &PacketEnvelope,
     allocation: OutboxAllocation,
     sender: SenderSelector,
     to_account: AccountId,
@@ -329,7 +329,7 @@ pub(super) fn prune_terminal_history(
             .value()
             .try_into()
             .map_err(|_| OutboxStoreError::Corrupt("receipt archive key is invalid"))?;
-        let receipt: ReceiptV1 = decode_canonical_body(value.value())
+        let receipt: Receipt = decode_canonical_body(value.value())
             .map_err(|_| OutboxStoreError::Corrupt("receipt archive is not canonical"))?;
         if receipt.unsigned.delivery_id != delivery_id
             || key_bytes[16..20] != receipt.unsigned.delivery_revision.to_be_bytes()

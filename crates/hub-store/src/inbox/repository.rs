@@ -2,11 +2,11 @@ use hub_core::{
     account_view::AccountViewCheckpoint,
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     ids::{AccountId, DeliveryId, DeviceId, PacketId},
-    packet::PacketEnvelopeV1,
-    receipt::ReceiptV1,
+    packet::PacketEnvelope,
+    receipt::Receipt,
     wire::ContactState,
 };
-use hub_crypto::{CryptoError, VerifiedPacketV1, VerifiedReceiptV1};
+use hub_crypto::{CryptoError, VerifiedPacket, VerifiedReceipt};
 use redb::{ReadableDatabase, ReadableTable, WriteTransaction};
 
 use crate::{Store, StoreError, schema};
@@ -38,19 +38,19 @@ pub(super) struct InboxReceiverSelector {
 
 #[derive(Clone, Copy, Debug)]
 pub struct InboxReceiveContext<'a> {
-    pub envelope: &'a PacketEnvelopeV1,
+    pub envelope: &'a PacketEnvelope,
     pub receipt_seq: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InboxReceiveOutcome {
-    pub receipt: ReceiptV1,
+    pub receipt: Receipt,
     pub kind: InboxReceiveKind,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InboxProcessingClaim {
-    pub envelope: PacketEnvelopeV1,
+    pub envelope: PacketEnvelope,
     pub claim_generation: u64,
     pub lease_until_ms: u64,
 }
@@ -89,8 +89,8 @@ pub(super) struct ReplayState {
 
 #[derive(Clone, Debug)]
 pub(super) struct InboxRecord {
-    pub(super) envelope: PacketEnvelopeV1,
-    pub(super) receipt: ReceiptV1,
+    pub(super) envelope: PacketEnvelope,
+    pub(super) receipt: Receipt,
     pub(super) processing: ProcessingState,
 }
 
@@ -153,22 +153,22 @@ impl<'store> InboxRepository<'store> {
 
     pub fn receive<F>(
         &self,
-        verified: &VerifiedPacketV1,
+        verified: &VerifiedPacket,
         build_receipt: F,
     ) -> Result<InboxReceiveOutcome, InboxStoreError>
     where
-        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceiptV1, InboxStoreError>,
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
     {
         self.receive_with_hook(verified, build_receipt, |_| Ok(()), |_| Ok(()))
     }
 
     pub fn receive_from_accepted_contact<F>(
         &self,
-        verified: &VerifiedPacketV1,
+        verified: &VerifiedPacket,
         build_receipt: F,
     ) -> Result<InboxReceiveOutcome, InboxStoreError>
     where
-        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceiptV1, InboxStoreError>,
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
     {
         let envelope = verified.envelope();
         self.receive_with_hook(
@@ -181,13 +181,13 @@ impl<'store> InboxRepository<'store> {
 
     pub(crate) fn receive_with_hook<F, P, H>(
         &self,
-        verified: &VerifiedPacketV1,
+        verified: &VerifiedPacket,
         build_receipt: F,
         precondition: P,
         hook: H,
     ) -> Result<InboxReceiveOutcome, InboxStoreError>
     where
-        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceiptV1, InboxStoreError>,
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
         P: FnOnce(&WriteTransaction) -> Result<(), InboxStoreError>,
         H: FnOnce(&WriteTransaction) -> Result<(), InboxStoreError>,
     {
@@ -358,10 +358,7 @@ impl<'store> InboxRepository<'store> {
         Ok(InboxReceiveOutcome { receipt, kind })
     }
 
-    pub fn lookup_receipt(
-        &self,
-        packet_id: PacketId,
-    ) -> Result<Option<ReceiptV1>, InboxStoreError> {
+    pub fn lookup_receipt(&self, packet_id: PacketId) -> Result<Option<Receipt>, InboxStoreError> {
         let read = self
             .store
             .database()

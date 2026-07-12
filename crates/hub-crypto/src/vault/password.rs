@@ -2,11 +2,11 @@ use argon2::{Algorithm, Argon2, Block, Params, Version};
 use secrecy::ExposeSecret;
 use zeroize::Zeroizing;
 
-use super::{PasswordKdfParamsV1, VaultError, VaultPassword};
+use super::{PasswordKdfParams, VaultError, VaultPassword};
 
 pub(super) fn derive_key(
     password: &VaultPassword,
-    params: PasswordKdfParamsV1,
+    params: PasswordKdfParams,
     salt: &[u8; 16],
 ) -> Result<Zeroizing<[u8; 32]>, VaultError> {
     params.validate_bounded()?;

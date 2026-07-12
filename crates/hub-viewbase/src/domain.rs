@@ -3,13 +3,13 @@ use std::collections::BTreeMap;
 use hub_core::{
     codec::decode_canonical_body,
     domain::{
-        AccountOperationPayloadV1, ContactAcceptedV1, ContactBlockedV1, ContactRemovedV1,
-        ContactRequestedV1, ContactUnblockedV1, PacketActivityV1, ProfileSetV1, RequestExpiredV1,
-        RequestIgnoredV1, RequestWithdrawnV1,
+        AccountContactBlocked, AccountContactUnblocked, AccountOperationPayload,
+        AccountRequestExpired, AccountRequestIgnored, ContactAccepted, ContactRemoved,
+        ContactRequested, PacketActivity, ProfileSet, RequestWithdrawn,
     },
-    governance::{DocumentIdBodyV1, ScopeIdBodyV1, derive_document_id, derive_scope_id},
+    governance::{DocumentIdBody, ScopeIdBody, derive_document_id, derive_scope_id},
     ids::{AccountId, DocumentId, OperationId},
-    wire::{AccountOperationKindV1, DeviceOperationKindV1, DocumentKindV1},
+    wire::{AccountOperationKind, DeviceOperationKind, DocumentKind},
 };
 
 use crate::source::AcceptedSourceOperation;
@@ -19,16 +19,16 @@ pub const MAX_DOCUMENT_DESCRIPTORS: usize = 4_096;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocumentCatalog {
     account_id: AccountId,
-    descriptors: BTreeMap<DocumentId, DocumentIdBodyV1>,
+    descriptors: BTreeMap<DocumentId, DocumentIdBody>,
 }
 
 impl DocumentCatalog {
     pub fn new(
         account_id: AccountId,
-        descriptors: &[DocumentIdBodyV1],
+        descriptors: &[DocumentIdBody],
     ) -> Result<Self, DocumentCatalogError> {
         enforce_descriptor_limit(descriptors.len())?;
-        let expected_scope = derive_scope_id(&ScopeIdBodyV1::account(account_id))
+        let expected_scope = derive_scope_id(&ScopeIdBody::account(account_id))
             .map_err(|_| DocumentCatalogError::Encoding)?;
         let mut catalog = BTreeMap::new();
         for descriptor in descriptors {
@@ -55,7 +55,7 @@ impl DocumentCatalog {
     }
 
     #[must_use]
-    pub fn descriptor(&self, document_id: DocumentId) -> Option<&DocumentIdBodyV1> {
+    pub fn descriptor(&self, document_id: DocumentId) -> Option<&DocumentIdBody> {
         self.descriptors.get(&document_id)
     }
 }
@@ -84,22 +84,22 @@ pub enum DocumentCatalogError {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DecodedDomainBody {
-    ProfileSet(ProfileSetV1),
-    ContactRequested(ContactRequestedV1),
-    ContactAccepted(ContactAcceptedV1),
-    RequestIgnored(RequestIgnoredV1),
-    ContactBlocked(ContactBlockedV1),
-    ContactUnblocked(ContactUnblockedV1),
-    RequestWithdrawn(RequestWithdrawnV1),
-    RequestExpired(RequestExpiredV1),
-    ContactRemoved(ContactRemovedV1),
-    PacketActivity(PacketActivityV1),
+    ProfileSet(ProfileSet),
+    ContactRequested(ContactRequested),
+    ContactAccepted(ContactAccepted),
+    RequestIgnored(AccountRequestIgnored),
+    ContactBlocked(AccountContactBlocked),
+    ContactUnblocked(AccountContactUnblocked),
+    RequestWithdrawn(RequestWithdrawn),
+    RequestExpired(AccountRequestExpired),
+    ContactRemoved(ContactRemoved),
+    PacketActivity(PacketActivity),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DecodedDomainOperation {
-    operation: hub_core::governance::SignedOpV1,
-    payload: AccountOperationPayloadV1,
+    operation: hub_core::governance::SignedOp,
+    payload: AccountOperationPayload,
     body: DecodedDomainBody,
 }
 
@@ -156,12 +156,12 @@ impl CausalDomainNode {
 
 impl DecodedDomainOperation {
     #[must_use]
-    pub fn operation(&self) -> &hub_core::governance::SignedOpV1 {
+    pub fn operation(&self) -> &hub_core::governance::SignedOp {
         &self.operation
     }
 
     #[must_use]
-    pub fn payload(&self) -> &AccountOperationPayloadV1 {
+    pub fn payload(&self) -> &AccountOperationPayload {
         &self.payload
     }
 
@@ -232,7 +232,7 @@ pub(crate) fn decode_domain_operation_iter<'a>(
             Err(DecodeFailure::Rejected(
                 DomainOperationRejectionReason::WrongAccount,
             ))
-        } else if id_body.carrier_kind != DeviceOperationKindV1::DOMAIN_OPERATION
+        } else if id_body.carrier_kind != DeviceOperationKind::DOMAIN_OPERATION
             || id_body.schema_version != 1
         {
             Err(DecodeFailure::Rejected(
@@ -266,12 +266,12 @@ pub(crate) fn decode_domain_operation_iter<'a>(
     }
 }
 
-fn causal_node(operation: &hub_core::governance::SignedOpV1) -> CausalDomainNode {
+fn causal_node(operation: &hub_core::governance::SignedOp) -> CausalDomainNode {
     let id_body = &operation.unsigned.id_body;
-    let causal_parents = if id_body.carrier_kind == DeviceOperationKindV1::DOMAIN_OPERATION
+    let causal_parents = if id_body.carrier_kind == DeviceOperationKind::DOMAIN_OPERATION
         && id_body.schema_version == 1
     {
-        decode_canonical_body::<AccountOperationPayloadV1>(id_body.payload.as_slice())
+        decode_canonical_body::<AccountOperationPayload>(id_body.payload.as_slice())
             .ok()
             .filter(|payload| {
                 !payload
@@ -298,11 +298,11 @@ enum DecodeFailure {
 }
 
 fn decode_one(
-    operation: &hub_core::governance::SignedOpV1,
+    operation: &hub_core::governance::SignedOp,
     documents: &DocumentCatalog,
 ) -> Result<DecodedDomainOperation, DecodeFailure> {
     let id_body = &operation.unsigned.id_body;
-    let payload = decode_canonical_body::<AccountOperationPayloadV1>(id_body.payload.as_slice())
+    let payload = decode_canonical_body::<AccountOperationPayload>(id_body.payload.as_slice())
         .map_err(|_| DecodeFailure::Rejected(DomainOperationRejectionReason::InvalidPayload))?;
     if payload
         .causal_parents
@@ -314,7 +314,7 @@ fn decode_one(
         ));
     }
     let expected_scope =
-        derive_scope_id(&ScopeIdBodyV1::account(documents.account_id)).map_err(|_| {
+        derive_scope_id(&ScopeIdBody::account(documents.account_id)).map_err(|_| {
             DecodeFailure::Rejected(DomainOperationRejectionReason::WrongDocumentPlacement)
         })?;
     if id_body.scope_id != expected_scope {
@@ -324,23 +324,23 @@ fn decode_one(
     }
     validate_document_placement(id_body.document_id, payload.operation_kind, documents)?;
     let bytes = payload.operation_body.as_slice();
-    let body = if payload.operation_kind == AccountOperationKindV1::PROFILE_SET {
+    let body = if payload.operation_kind == AccountOperationKind::PROFILE_SET {
         DecodedDomainBody::ProfileSet(decode_selected(bytes)?)
-    } else if payload.operation_kind == AccountOperationKindV1::CONTACT_REQUESTED {
+    } else if payload.operation_kind == AccountOperationKind::CONTACT_REQUESTED {
         DecodedDomainBody::ContactRequested(decode_selected(bytes)?)
-    } else if payload.operation_kind == AccountOperationKindV1::CONTACT_ACCEPTED {
+    } else if payload.operation_kind == AccountOperationKind::CONTACT_ACCEPTED {
         DecodedDomainBody::ContactAccepted(decode_selected(bytes)?)
-    } else if payload.operation_kind == AccountOperationKindV1::REQUEST_IGNORED {
+    } else if payload.operation_kind == AccountOperationKind::REQUEST_IGNORED {
         DecodedDomainBody::RequestIgnored(decode_selected(bytes)?)
-    } else if payload.operation_kind == AccountOperationKindV1::CONTACT_BLOCKED {
+    } else if payload.operation_kind == AccountOperationKind::CONTACT_BLOCKED {
         DecodedDomainBody::ContactBlocked(decode_selected(bytes)?)
-    } else if payload.operation_kind == AccountOperationKindV1::CONTACT_UNBLOCKED {
+    } else if payload.operation_kind == AccountOperationKind::CONTACT_UNBLOCKED {
         DecodedDomainBody::ContactUnblocked(decode_selected(bytes)?)
-    } else if payload.operation_kind == AccountOperationKindV1::REQUEST_WITHDRAWN {
+    } else if payload.operation_kind == AccountOperationKind::REQUEST_WITHDRAWN {
         DecodedDomainBody::RequestWithdrawn(decode_selected(bytes)?)
-    } else if payload.operation_kind == AccountOperationKindV1::REQUEST_EXPIRED {
+    } else if payload.operation_kind == AccountOperationKind::REQUEST_EXPIRED {
         DecodedDomainBody::RequestExpired(decode_selected(bytes)?)
-    } else if payload.operation_kind == AccountOperationKindV1::CONTACT_REMOVED {
+    } else if payload.operation_kind == AccountOperationKind::CONTACT_REMOVED {
         DecodedDomainBody::ContactRemoved(decode_selected(bytes)?)
     } else {
         DecodedDomainBody::PacketActivity(decode_selected(bytes)?)
@@ -359,21 +359,20 @@ fn decode_selected<T: hub_core::codec::CanonicalBody>(bytes: &[u8]) -> Result<T,
 
 fn validate_document_placement(
     document_id: DocumentId,
-    kind: AccountOperationKindV1,
+    kind: AccountOperationKind,
     documents: &DocumentCatalog,
 ) -> Result<(), DecodeFailure> {
-    let scope_id =
-        derive_scope_id(&ScopeIdBodyV1::account(documents.account_id)).map_err(|_| {
-            DecodeFailure::Rejected(DomainOperationRejectionReason::WrongDocumentPlacement)
-        })?;
-    if kind == AccountOperationKindV1::ACTIVITY_PACKET {
+    let scope_id = derive_scope_id(&ScopeIdBody::account(documents.account_id)).map_err(|_| {
+        DecodeFailure::Rejected(DomainOperationRejectionReason::WrongDocumentPlacement)
+    })?;
+    if kind == AccountOperationKind::ACTIVITY_PACKET {
         let descriptor = documents.descriptor(document_id).ok_or({
             DecodeFailure::Buffered(DomainOperationBufferReason::MissingDocumentDescriptor {
                 document_id,
             })
         })?;
         if descriptor.scope_id != scope_id
-            || descriptor.document_kind != DocumentKindV1::ACTIVITY
+            || descriptor.document_kind != DocumentKind::ACTIVITY
             || descriptor.generation != 1
         {
             return Err(DecodeFailure::Rejected(
@@ -381,10 +380,10 @@ fn validate_document_placement(
             ));
         }
     } else {
-        let account_core = DocumentIdBodyV1 {
+        let account_core = DocumentIdBody {
             version: hub_core::wire::WireVersion::new(),
             scope_id,
-            document_kind: DocumentKindV1::ACCOUNT_CORE,
+            document_kind: DocumentKind::ACCOUNT_CORE,
             partition: 0,
             generation: 1,
         };
@@ -405,13 +404,13 @@ mod tests {
     use hub_core::{
         bounded::BoundedString,
         codec::encode_canonical_body,
-        domain::{AccountOperationBodyV1, OperationCausalParentsV1},
+        domain::{AccountOperationBody, OperationCausalParents},
         governance::{
-            DomainOperationPayloadV1, OperationIdBodyV1, SignedOpUnsignedV1, SignedOpV1,
+            DomainOperationPayload, OperationIdBody, SignedOp, SignedOpUnsigned,
             derive_operation_id,
         },
         ids::{DeviceId, ManifestId, ScopeId},
-        wire::{Ed25519SignatureV1, WireVersion},
+        wire::{Ed25519Signature, WireVersion},
     };
 
     use super::*;
@@ -433,11 +432,11 @@ mod tests {
     }
 
     fn scope_id() -> ScopeId {
-        derive_scope_id(&ScopeIdBodyV1::account(account())).unwrap()
+        derive_scope_id(&ScopeIdBody::account(account())).unwrap()
     }
 
-    fn descriptor(kind: DocumentKindV1, partition: u32) -> DocumentIdBodyV1 {
-        DocumentIdBodyV1 {
+    fn descriptor(kind: DocumentKind, partition: u32) -> DocumentIdBody {
+        DocumentIdBody {
             version: WireVersion::new(),
             scope_id: scope_id(),
             document_kind: kind,
@@ -446,11 +445,11 @@ mod tests {
         }
     }
 
-    fn profile() -> ProfileSetV1 {
-        ProfileSetV1 {
+    fn profile() -> ProfileSet {
+        ProfileSet {
             version: WireVersion::new(),
             revision: 1,
-            profile_parents: OperationCausalParentsV1::new(Vec::new()).unwrap(),
+            profile_parents: OperationCausalParents::new(Vec::new()).unwrap(),
             display_name: BoundedString::new("alice".to_owned()).unwrap(),
             about: None,
             status: None,
@@ -460,16 +459,16 @@ mod tests {
 
     fn operation(
         document_id: DocumentId,
-        kind: AccountOperationKindV1,
+        kind: AccountOperationKind,
         body: Vec<u8>,
     ) -> AcceptedSourceOperation {
-        let payload = AccountOperationPayloadV1 {
+        let payload = AccountOperationPayload {
             version: WireVersion::new(),
             operation_kind: kind,
-            causal_parents: OperationCausalParentsV1::new(Vec::new()).unwrap(),
-            operation_body: AccountOperationBodyV1::new(body).unwrap(),
+            causal_parents: OperationCausalParents::new(Vec::new()).unwrap(),
+            operation_body: AccountOperationBody::new(body).unwrap(),
         };
-        let id_body = OperationIdBodyV1 {
+        let id_body = OperationIdBody {
             version: WireVersion::new(),
             account_id: account(),
             scope_id: scope_id(),
@@ -480,29 +479,28 @@ mod tests {
             source_seq: 1,
             previous_operation_id: None,
             created_at_ms: 99,
-            carrier_kind: DeviceOperationKindV1::DOMAIN_OPERATION,
+            carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
             schema_version: 1,
-            payload: DomainOperationPayloadV1::new(encode_canonical_body(&payload).unwrap())
-                .unwrap(),
+            payload: DomainOperationPayload::new(encode_canonical_body(&payload).unwrap()).unwrap(),
         };
         let operation_id = derive_operation_id(&id_body).unwrap();
-        AcceptedSourceOperation::new(SignedOpV1 {
+        AcceptedSourceOperation::new(SignedOp {
             version: WireVersion::new(),
-            unsigned: SignedOpUnsignedV1 {
+            unsigned: SignedOpUnsigned {
                 version: WireVersion::new(),
                 operation_id,
                 id_body,
             },
-            device_signature: Ed25519SignatureV1::from_bytes([4; 64]),
+            device_signature: Ed25519Signature::from_bytes([4; 64]),
         })
     }
 
     #[test]
     fn account_core_profile_decodes_without_descriptor() {
-        let core = descriptor(DocumentKindV1::ACCOUNT_CORE, 0);
+        let core = descriptor(DocumentKind::ACCOUNT_CORE, 0);
         let operation = operation(
             derive_document_id(&core).unwrap(),
-            AccountOperationKindV1::PROFILE_SET,
+            AccountOperationKind::PROFILE_SET,
             encode_canonical_body(&profile()).unwrap(),
         );
         let result = decode_domain_operations(
@@ -519,21 +517,21 @@ mod tests {
 
     #[test]
     fn activity_waits_for_hash_committed_descriptor() {
-        let activity = descriptor(DocumentKindV1::ACTIVITY, 202607);
+        let activity = descriptor(DocumentKind::ACTIVITY, 202607);
         let document_id = derive_document_id(&activity).unwrap();
-        let body = PacketActivityV1 {
+        let body = PacketActivity {
             version: WireVersion::new(),
-            direction: hub_core::wire::ActivityDirectionV1::SENT,
+            direction: hub_core::wire::ActivityDirection::SENT,
             peer_account: AccountId::from_bytes([9; 32]),
             delivery_id: hub_core::ids::DeliveryId::from_bytes([5; 16]),
             packet_id: hub_core::ids::PacketId::from_bytes([6; 32]),
             delivery_revision: 0,
-            packet_kind: hub_core::wire::PacketKindV1::GENERIC,
+            packet_kind: hub_core::wire::PacketKind::GENERIC,
             byte_count: 42,
         };
         let accepted = operation(
             document_id,
-            AccountOperationKindV1::ACTIVITY_PACKET,
+            AccountOperationKind::ACTIVITY_PACKET,
             encode_canonical_body(&body).unwrap(),
         );
         let missing = decode_domain_operations(
@@ -555,11 +553,11 @@ mod tests {
 
     #[test]
     fn wrong_document_kind_cannot_carry_profile_or_activity() {
-        let note = descriptor(DocumentKindV1::NOTE, 1);
+        let note = descriptor(DocumentKind::NOTE, 1);
         let note_id = derive_document_id(&note).unwrap();
         let profile_operation = operation(
             note_id,
-            AccountOperationKindV1::PROFILE_SET,
+            AccountOperationKind::PROFILE_SET,
             encode_canonical_body(&profile()).unwrap(),
         );
         let result = decode_domain_operations(

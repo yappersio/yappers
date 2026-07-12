@@ -5,14 +5,14 @@ use serde::{Deserialize, Serialize};
 use crate::{
     codec::{CanonicalBody, CanonicalShapeError, encode_canonical_body, private},
     domains::IdentifierDomain,
-    governance::{DocumentIdBodyV1, derive_document_id},
+    governance::{DocumentIdBody, derive_document_id},
     ids::{AccountId, DocumentId},
     limits::DOCUMENT_DESCRIPTOR_BYTES,
     wire::{SyncDocumentDescriptorKind, WireVersion},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RelationshipDocumentIdBodyV1 {
+pub struct RelationshipDocumentIdBody {
     pub version: WireVersion,
     pub owner_account: AccountId,
     pub peer_account: AccountId,
@@ -23,19 +23,19 @@ pub struct RelationshipDocumentIdBodyV1 {
 pub struct SyncDocumentDescriptor {
     pub version: WireVersion,
     pub descriptor_kind: SyncDocumentDescriptorKind,
-    pub account_v1: Option<DocumentIdBodyV1>,
-    pub relationship_v1: Option<RelationshipDocumentIdBodyV1>,
+    pub account: Option<DocumentIdBody>,
+    pub relationship: Option<RelationshipDocumentIdBody>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersistedDocumentDescriptor {
     pub version: WireVersion,
     pub descriptor_kind: SyncDocumentDescriptorKind,
-    pub account_v1: Option<DocumentIdBodyV1>,
-    pub relationship_v1: Option<RelationshipDocumentIdBodyV1>,
+    pub account: Option<DocumentIdBody>,
+    pub relationship: Option<RelationshipDocumentIdBody>,
 }
 
-impl RelationshipDocumentIdBodyV1 {
+impl RelationshipDocumentIdBody {
     pub fn validate_shape(&self) -> Result<(), DocumentDescriptorError> {
         if self.owner_account == self.peer_account {
             return Err(DocumentDescriptorError::OwnerEqualsPeer);
@@ -51,42 +51,42 @@ macro_rules! descriptor_impl {
     ($type:ty) => {
         impl $type {
             #[must_use]
-            pub fn account_v1(id_body: DocumentIdBodyV1) -> Self {
+            pub fn account(id_body: DocumentIdBody) -> Self {
                 Self {
                     version: WireVersion::new(),
-                    descriptor_kind: SyncDocumentDescriptorKind::ACCOUNT_V1,
-                    account_v1: Some(id_body),
-                    relationship_v1: None,
+                    descriptor_kind: SyncDocumentDescriptorKind::ACCOUNT,
+                    account: Some(id_body),
+                    relationship: None,
                 }
             }
 
             #[must_use]
-            pub fn relationship_v1(id_body: RelationshipDocumentIdBodyV1) -> Self {
+            pub fn relationship(id_body: RelationshipDocumentIdBody) -> Self {
                 Self {
                     version: WireVersion::new(),
-                    descriptor_kind: SyncDocumentDescriptorKind::RELATIONSHIP_V1,
-                    account_v1: None,
-                    relationship_v1: Some(id_body),
+                    descriptor_kind: SyncDocumentDescriptorKind::RELATIONSHIP,
+                    account: None,
+                    relationship: Some(id_body),
                 }
             }
 
             pub fn validate_shape(&self) -> Result<(), DocumentDescriptorError> {
-                if self.descriptor_kind == SyncDocumentDescriptorKind::ACCOUNT_V1 {
+                if self.descriptor_kind == SyncDocumentDescriptorKind::ACCOUNT {
                     let body = self
-                        .account_v1
+                        .account
                         .as_ref()
                         .ok_or(DocumentDescriptorError::DescriptorKindMismatch)?;
-                    if self.relationship_v1.is_some() {
+                    if self.relationship.is_some() {
                         return Err(DocumentDescriptorError::DescriptorKindMismatch);
                     }
                     encode_canonical_body(body)
                         .map_err(|_| DocumentDescriptorError::InvalidAccountDescriptor)?;
                 } else {
                     let body = self
-                        .relationship_v1
+                        .relationship
                         .as_ref()
                         .ok_or(DocumentDescriptorError::DescriptorKindMismatch)?;
-                    if self.account_v1.is_some() {
+                    if self.account.is_some() {
                         return Err(DocumentDescriptorError::DescriptorKindMismatch);
                     }
                     body.validate_shape()?;
@@ -96,12 +96,12 @@ macro_rules! descriptor_impl {
 
             pub fn derive_document_id(&self) -> Result<DocumentId, DocumentDescriptorError> {
                 self.validate_shape()?;
-                if let Some(body) = self.account_v1.as_ref() {
+                if let Some(body) = self.account.as_ref() {
                     derive_document_id(body)
                         .map_err(|_| DocumentDescriptorError::InvalidAccountDescriptor)
                 } else {
                     derive_relationship_document_id(
-                        self.relationship_v1
+                        self.relationship
                             .as_ref()
                             .ok_or(DocumentDescriptorError::DescriptorKindMismatch)?,
                     )
@@ -115,7 +115,7 @@ descriptor_impl!(SyncDocumentDescriptor);
 descriptor_impl!(PersistedDocumentDescriptor);
 
 pub fn derive_relationship_document_id(
-    body: &RelationshipDocumentIdBodyV1,
+    body: &RelationshipDocumentIdBody,
 ) -> Result<DocumentId, DocumentDescriptorError> {
     let canonical = encode_canonical_body(body)
         .map_err(|_| DocumentDescriptorError::InvalidRelationshipDescriptor)?;
@@ -139,13 +139,13 @@ pub enum DocumentDescriptorError {
     InvalidRelationshipDescriptor,
 }
 
-impl private::Sealed for RelationshipDocumentIdBodyV1 {}
-impl CanonicalBody for RelationshipDocumentIdBodyV1 {
+impl private::Sealed for RelationshipDocumentIdBody {}
+impl CanonicalBody for RelationshipDocumentIdBody {
     const BODY_NAME: &'static str = "relationship-document-id-body-v1";
     const MAX_BODY_BYTES: usize = DOCUMENT_DESCRIPTOR_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        RelationshipDocumentIdBodyV1::validate_shape(self)
+        RelationshipDocumentIdBody::validate_shape(self)
             .map_err(|_| CanonicalShapeError::new("invalid relationship document id body"))
     }
 }

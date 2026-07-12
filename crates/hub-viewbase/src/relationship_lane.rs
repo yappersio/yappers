@@ -8,10 +8,10 @@ use hub_core::{
         RELATIONSHIP_FREEZE_OPENINGS, RELATIONSHIP_LANE_OVERFLOW_EVENTS,
         RELATIONSHIP_LANE_PROOF_BYTES, SIGNED_RELATIONSHIP_EVENT_BYTES,
     },
-    relationship::SignedRelationshipEventV1,
-    relationship_policy::{RelationshipLaneOverflowWitnessBodyV1, RelationshipPolicyError},
-    relationship_smt::RelationshipLaneFreezeOpeningV1,
-    relationship_store::RelationshipLaneQuarantineV1,
+    relationship::SignedRelationshipEvent,
+    relationship_policy::{RelationshipLaneOverflowWitnessBody, RelationshipPolicyError},
+    relationship_smt::RelationshipLaneFreezeOpening,
+    relationship_store::StoredRelationshipLaneQuarantine,
 };
 use hub_crypto::verify_relationship_event_signature;
 
@@ -37,7 +37,7 @@ impl RelationshipLaneSelector {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RelationshipLaneQuarantine {
-    lane_overflow_witness: Option<RelationshipLaneOverflowWitnessBodyV1>,
+    lane_overflow_witness: Option<RelationshipLaneOverflowWitnessBody>,
     persisted_denial: Option<RelationshipLaneSelector>,
 }
 
@@ -57,7 +57,7 @@ impl RelationshipLaneQuarantine {
     /// passed its complete startup/transaction audit. Network or
     /// caller-constructed values violate the authority boundary.
     pub unsafe fn restore_trusted_persisted(
-        witness: RelationshipLaneOverflowWitnessBodyV1,
+        witness: RelationshipLaneOverflowWitnessBody,
     ) -> Result<Self, RelationshipPolicyError> {
         witness.validate_shape()?;
         Ok(Self {
@@ -72,7 +72,7 @@ impl RelationshipLaneQuarantine {
     /// Caller must prove the row was loaded through the exclusive relationship
     /// repository after key/value, reservation, usage, and frontier audit.
     pub unsafe fn restore_trusted_store_record(
-        record: &RelationshipLaneQuarantineV1,
+        record: &StoredRelationshipLaneQuarantine,
     ) -> Result<Self, RelationshipPolicyError> {
         record
             .validate_shape()
@@ -89,7 +89,7 @@ impl RelationshipLaneQuarantine {
     }
 
     #[must_use]
-    pub fn witness(&self) -> Option<&RelationshipLaneOverflowWitnessBodyV1> {
+    pub fn witness(&self) -> Option<&RelationshipLaneOverflowWitnessBody> {
         self.lane_overflow_witness.as_ref()
     }
 
@@ -118,8 +118,8 @@ impl RelationshipLaneQuarantine {
 pub struct RelationshipLaneInput<'a> {
     pub selector: RelationshipLaneSelector,
     pub governance: &'a CompleteGovernance,
-    pub events: &'a [SignedRelationshipEventV1],
-    pub freeze_openings: &'a [RelationshipLaneFreezeOpeningV1],
+    pub events: &'a [SignedRelationshipEvent],
+    pub freeze_openings: &'a [RelationshipLaneFreezeOpening],
     pub manifests: &'a ManifestCatalog,
     pub quarantine: RelationshipLaneQuarantine,
 }
@@ -180,15 +180,15 @@ pub struct RejectedRelationshipEvent {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RelationshipLaneReduction {
     selector: RelationshipLaneSelector,
-    verified_events: Vec<SignedRelationshipEventV1>,
-    accepted: Vec<SignedRelationshipEventV1>,
+    verified_events: Vec<SignedRelationshipEvent>,
+    accepted: Vec<SignedRelationshipEvent>,
     accepted_head: Option<RelationshipEventId>,
     buffered: Vec<BufferedRelationshipEvent>,
     rejected: Vec<RejectedRelationshipEvent>,
     governance_heads: Vec<GovernanceOpId>,
     effective_freezes: Vec<EffectiveRelationshipFreeze>,
-    verified_freeze_openings: Vec<RelationshipLaneFreezeOpeningV1>,
-    overflow_witness: Option<RelationshipLaneOverflowWitnessBodyV1>,
+    verified_freeze_openings: Vec<RelationshipLaneFreezeOpening>,
+    overflow_witness: Option<RelationshipLaneOverflowWitnessBody>,
     verified_event_count: usize,
     selector_evidence_present: bool,
 }
@@ -197,7 +197,7 @@ pub struct RelationshipLaneReduction {
 impl RelationshipLaneReduction {
     pub(crate) fn from_test(
         selector: RelationshipLaneSelector,
-        accepted: Vec<SignedRelationshipEventV1>,
+        accepted: Vec<SignedRelationshipEvent>,
         governance_heads: Vec<GovernanceOpId>,
         verified_event_count: usize,
         selector_evidence_present: bool,
@@ -231,12 +231,12 @@ impl RelationshipLaneReduction {
     /// and signature validation. They can still be forked, gapped, frozen, or
     /// otherwise denied by the final lane reduction.
     #[must_use]
-    pub fn verified_events(&self) -> &[SignedRelationshipEventV1] {
+    pub fn verified_events(&self) -> &[SignedRelationshipEvent] {
         &self.verified_events
     }
 
     #[must_use]
-    pub fn accepted(&self) -> &[SignedRelationshipEventV1] {
+    pub fn accepted(&self) -> &[SignedRelationshipEvent] {
         &self.accepted
     }
 
@@ -266,12 +266,12 @@ impl RelationshipLaneReduction {
     }
 
     #[must_use]
-    pub fn verified_freeze_openings(&self) -> &[RelationshipLaneFreezeOpeningV1] {
+    pub fn verified_freeze_openings(&self) -> &[RelationshipLaneFreezeOpening] {
         &self.verified_freeze_openings
     }
 
     #[must_use]
-    pub fn overflow_witness(&self) -> Option<&RelationshipLaneOverflowWitnessBodyV1> {
+    pub fn overflow_witness(&self) -> Option<&RelationshipLaneOverflowWitnessBody> {
         self.overflow_witness.as_ref()
     }
 
@@ -321,8 +321,8 @@ pub enum RelationshipLaneReduceError {
 }
 
 enum Candidate {
-    Valid(SignedRelationshipEventV1),
-    Buffered(SignedRelationshipEventV1, RelationshipLaneBufferReason),
+    Valid(SignedRelationshipEvent),
+    Buffered(SignedRelationshipEvent, RelationshipLaneBufferReason),
     Rejected(RelationshipLaneRejectionReason),
 }
 
@@ -411,7 +411,7 @@ pub fn reduce_relationship_lane(
     if valid.len() == RELATIONSHIP_LANE_OVERFLOW_EVENTS {
         let ids: Vec<_> = valid.keys().copied().collect();
         output.overflow_witness = Some(
-            RelationshipLaneOverflowWitnessBodyV1::from_candidate(
+            RelationshipLaneOverflowWitnessBody::from_candidate(
                 input.selector.event_account,
                 input.selector.peer_account,
                 input.selector.device_id,
@@ -522,8 +522,8 @@ pub fn reduce_relationship_lane(
 }
 
 fn group_by_id(
-    events: &[SignedRelationshipEventV1],
-) -> BTreeMap<RelationshipEventId, Vec<&SignedRelationshipEventV1>> {
+    events: &[SignedRelationshipEvent],
+) -> BTreeMap<RelationshipEventId, Vec<&SignedRelationshipEvent>> {
     let mut grouped = BTreeMap::new();
     for event in events {
         grouped
@@ -571,7 +571,7 @@ fn find_generation(
 }
 
 fn select_copy(
-    mut copies: Vec<&SignedRelationshipEventV1>,
+    mut copies: Vec<&SignedRelationshipEvent>,
     selector: RelationshipLaneSelector,
     generation: Option<&DeviceGenerationState>,
     accepted_governance: &BTreeSet<GovernanceOpId>,
@@ -600,7 +600,7 @@ fn select_copy(
     }
 }
 
-fn copy_rank(event: &SignedRelationshipEventV1) -> (Option<Vec<u8>>, [u8; 64]) {
+fn copy_rank(event: &SignedRelationshipEvent) -> (Option<Vec<u8>>, [u8; 64]) {
     (
         encode_canonical_body(event).ok(),
         event.device_signature.into_bytes(),
@@ -613,7 +613,7 @@ enum CopyFailure {
 }
 
 fn validate_copy(
-    event: &SignedRelationshipEventV1,
+    event: &SignedRelationshipEvent,
     selector: RelationshipLaneSelector,
     generation: Option<&DeviceGenerationState>,
     accepted_governance: &BTreeSet<GovernanceOpId>,
@@ -679,7 +679,7 @@ fn validate_copy(
 }
 
 fn preflight_events(
-    events: &[SignedRelationshipEventV1],
+    events: &[SignedRelationshipEvent],
 ) -> Result<usize, RelationshipLaneReduceError> {
     let mut total = 0_usize;
     for (index, event) in events.iter().enumerate() {
@@ -708,7 +708,7 @@ fn enforce_raw_lane_bytes(actual: usize) -> Result<(), RelationshipLaneReduceErr
 }
 
 fn preflight_openings(
-    openings: &[RelationshipLaneFreezeOpeningV1],
+    openings: &[RelationshipLaneFreezeOpening],
 ) -> Result<usize, RelationshipLaneReduceError> {
     if openings.len() > RELATIONSHIP_FREEZE_OPENINGS {
         return Err(RelationshipLaneReduceError::FreezeOpeningLimit {
@@ -753,12 +753,12 @@ fn enforce_frozen_carrier_bytes(
 }
 
 struct LaneGraph {
-    complete: BTreeMap<RelationshipEventId, SignedRelationshipEventV1>,
+    complete: BTreeMap<RelationshipEventId, SignedRelationshipEvent>,
     heads: Vec<RelationshipEventId>,
 }
 
 fn reduce_graph(
-    events: BTreeMap<RelationshipEventId, SignedRelationshipEventV1>,
+    events: BTreeMap<RelationshipEventId, SignedRelationshipEvent>,
     output: &mut RelationshipLaneReduction,
 ) -> LaneGraph {
     let all_ids: BTreeSet<_> = events.keys().copied().collect();
@@ -861,7 +861,7 @@ fn reduce_frozen(
     selector: RelationshipLaneSelector,
     graph: LaneGraph,
     freezes: &[FreezeConstraint],
-    openings: &[RelationshipLaneFreezeOpeningV1],
+    openings: &[RelationshipLaneFreezeOpening],
     output: &mut RelationshipLaneReduction,
 ) {
     let rejected_ids: BTreeSet<_> = output.rejected.iter().map(|item| item.event_id).collect();
@@ -968,7 +968,7 @@ fn reduce_frozen(
 
 fn path_to_root(
     head: RelationshipEventId,
-    events: &BTreeMap<RelationshipEventId, SignedRelationshipEventV1>,
+    events: &BTreeMap<RelationshipEventId, SignedRelationshipEvent>,
 ) -> Option<Vec<RelationshipEventId>> {
     let mut reversed = Vec::new();
     let mut current = head;
@@ -1003,7 +1003,7 @@ fn common_prefix(paths: &[Vec<RelationshipEventId>]) -> Vec<RelationshipEventId>
 }
 
 fn accept_ids(
-    events: BTreeMap<RelationshipEventId, SignedRelationshipEventV1>,
+    events: BTreeMap<RelationshipEventId, SignedRelationshipEvent>,
     accepted_ids: &[RelationshipEventId],
     output: &mut RelationshipLaneReduction,
     rejection: RelationshipLaneRejectionReason,
@@ -1023,7 +1023,7 @@ fn accept_ids(
 
 fn buffer_all_valid(
     output: &mut RelationshipLaneReduction,
-    events: BTreeMap<RelationshipEventId, SignedRelationshipEventV1>,
+    events: BTreeMap<RelationshipEventId, SignedRelationshipEvent>,
     reason: RelationshipLaneBufferReason,
 ) {
     output.buffered.extend(
@@ -1035,7 +1035,7 @@ fn buffer_all_valid(
 
 fn reject_all_valid(
     output: &mut RelationshipLaneReduction,
-    events: BTreeMap<RelationshipEventId, SignedRelationshipEventV1>,
+    events: BTreeMap<RelationshipEventId, SignedRelationshipEvent>,
     reason: RelationshipLaneRejectionReason,
 ) {
     output.rejected.extend(
@@ -1052,6 +1052,6 @@ fn sort_output(output: &mut RelationshipLaneReduction) {
     output.rejected.sort_by_key(|event| event.event_id);
 }
 
-fn event_sort_key(event: &SignedRelationshipEventV1) -> (u16, RelationshipEventId) {
+fn event_sort_key(event: &SignedRelationshipEvent) -> (u16, RelationshipEventId) {
     (event.unsigned.id_body.lane_seq, event.unsigned.event_id)
 }

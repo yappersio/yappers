@@ -7,20 +7,19 @@ use hub_core::{
     },
     bounded::BoundedVec,
     codec::{decode_canonical_body, encode_canonical_body},
-    document::RelationshipDocumentIdBodyV1,
-    governance::SignedOpV1,
+    document::RelationshipDocumentIdBody,
+    governance::SignedOp,
     ids::{AccountId, PacketId},
     peer_governance::{
-        PeerGovernanceEvidenceSetHashBodyV1, PeerGovernanceFrontierV1,
+        PeerGovernanceEvidenceSetHashBody, PeerGovernanceFrontier,
         derive_peer_governance_evidence_set_hash,
     },
-    relationship::SignedRelationshipEventV1,
-    relationship_publication::{RelationshipDocumentRecordKindV1, RelationshipDocumentRecordV1},
-    relationship_smt::RelationshipLaneFreezeOpeningV1,
+    relationship::SignedRelationshipEvent,
+    relationship_publication::{RelationshipDocumentRecord, RelationshipDocumentRecordKind},
+    relationship_smt::RelationshipLaneFreezeOpening,
     relationship_store::{
-        RelationshipPeerSafetyGateV1, RelationshipQuarantineEntryV1,
-        RelationshipQuarantineFrontierV1, RelationshipQuarantineSetHashBodyV1,
-        derive_relationship_quarantine_set_hash,
+        RelationshipPeerSafetyGate, RelationshipQuarantineEntry, RelationshipQuarantineFrontier,
+        RelationshipQuarantineSetHashBody, derive_relationship_quarantine_set_hash,
     },
     wire::{SyncDocumentDescriptorKind, WireVersion},
 };
@@ -144,12 +143,12 @@ fn reduce_local_account_evidence(
 ) -> Result<
     (
         Vec<SourceReduction>,
-        Vec<hub_core::governance::DocumentIdBodyV1>,
+        Vec<hub_core::governance::DocumentIdBody>,
     ),
     AccountViewPublicationError,
 > {
     let mut operations_by_selector =
-        BTreeMap::<(hub_core::ids::DeviceId, u32), Vec<SignedOpV1>>::new();
+        BTreeMap::<(hub_core::ids::DeviceId, u32), Vec<SignedOp>>::new();
     let mut canonical = HashSet::new();
     for source in evidence.sources() {
         let selector = (source.selector.device_id, source.selector.device_generation);
@@ -163,11 +162,11 @@ fn reduce_local_account_evidence(
     }
     let mut descriptors = Vec::new();
     for document in evidence.documents().iter().filter(|document| {
-        document.descriptor.descriptor_kind == SyncDocumentDescriptorKind::ACCOUNT_V1
+        document.descriptor.descriptor_kind == SyncDocumentDescriptorKind::ACCOUNT
     }) {
         let body = document
             .descriptor
-            .account_v1
+            .account
             .clone()
             .ok_or(AccountViewPublicationError::EvidenceMismatch)?;
         let descriptor = AccountDocumentDescriptor::new(account_id, body.clone())?;
@@ -241,8 +240,8 @@ fn build_peer_contexts(
 fn build_manifest_catalog(
     account_id: AccountId,
     governance: &CompleteGovernance,
-    operations: &[hub_core::governance::RootGovernanceEnvelopeV1],
-    persisted: &[hub_core::manifest::DeviceManifestV1],
+    operations: &[hub_core::governance::RootGovernanceEnvelope],
+    persisted: &[hub_core::manifest::DeviceManifest],
 ) -> Result<ManifestCatalog, AccountViewPublicationError> {
     let current = governance
         .reduction()
@@ -262,8 +261,8 @@ fn build_manifest_catalog(
 
 pub(crate) fn validate_synced_relationship_records(
     local_account: AccountId,
-    descriptor: &RelationshipDocumentIdBodyV1,
-    records: &[RelationshipDocumentRecordV1],
+    descriptor: &RelationshipDocumentIdBody,
+    records: &[RelationshipDocumentRecord],
     evidence: &UntrustedAccountViewEvidence,
 ) -> Result<Vec<RelationshipLaneReduction>, AccountViewPublicationError> {
     if evidence.account_id() != local_account
@@ -301,13 +300,13 @@ pub(crate) fn validate_synced_relationship_records(
 }
 
 struct GroupedRelationshipRecords {
-    events: BTreeMap<RelationshipLaneSelector, Vec<SignedRelationshipEventV1>>,
-    openings: BTreeMap<RelationshipLaneSelector, Vec<RelationshipLaneFreezeOpeningV1>>,
+    events: BTreeMap<RelationshipLaneSelector, Vec<SignedRelationshipEvent>>,
+    openings: BTreeMap<RelationshipLaneSelector, Vec<RelationshipLaneFreezeOpening>>,
 }
 
 fn group_relationship_records(
-    descriptor: &RelationshipDocumentIdBodyV1,
-    records: &[RelationshipDocumentRecordV1],
+    descriptor: &RelationshipDocumentIdBody,
+    records: &[RelationshipDocumentRecord],
 ) -> Result<GroupedRelationshipRecords, AccountViewPublicationError> {
     let mut events = BTreeMap::new();
     let mut openings = BTreeMap::new();
@@ -315,9 +314,8 @@ fn group_relationship_records(
         record
             .validate_for_descriptor(descriptor)
             .map_err(|_| AccountViewPublicationError::EvidenceMismatch)?;
-        if record.record_kind == RelationshipDocumentRecordKindV1::RELATIONSHIP_EVENT {
-            let event =
-                decode_canonical_body::<SignedRelationshipEventV1>(record.value.as_slice())?;
+        if record.record_kind == RelationshipDocumentRecordKind::RELATIONSHIP_EVENT {
+            let event = decode_canonical_body::<SignedRelationshipEvent>(record.value.as_slice())?;
             let body = &event.unsigned.id_body;
             events
                 .entry(RelationshipLaneSelector {
@@ -330,7 +328,7 @@ fn group_relationship_records(
                 .push(event);
         } else {
             let opening =
-                decode_canonical_body::<RelationshipLaneFreezeOpeningV1>(record.value.as_slice())?;
+                decode_canonical_body::<RelationshipLaneFreezeOpening>(record.value.as_slice())?;
             let head = &opening.lane_head;
             openings
                 .entry(RelationshipLaneSelector {
@@ -423,7 +421,7 @@ fn reduce_relationships(
         .filter_map(|document| {
             document
                 .descriptor
-                .relationship_v1
+                .relationship
                 .as_ref()
                 .map(|descriptor| (descriptor.peer_account, document))
         })
@@ -488,12 +486,12 @@ fn reduce_relationships(
 fn relationship_records(
     document: &AccountViewDocumentEvidence,
 ) -> Result<
-    Vec<hub_core::relationship_publication::RelationshipDocumentRecordV1>,
+    Vec<hub_core::relationship_publication::RelationshipDocumentRecord>,
     AccountViewPublicationError,
 > {
     let descriptor = document
         .descriptor
-        .relationship_v1
+        .relationship
         .clone()
         .ok_or(AccountViewPublicationError::EvidenceMismatch)?;
     let mut relationship = RelationshipDocument::load(descriptor, &document.bytes)?;
@@ -523,7 +521,7 @@ fn direction_quarantine(
 
 fn build_evidence_frontier(
     evidence: &UntrustedAccountViewEvidence,
-    source_heads: hub_core::view::TrustedSourceHeadsV1,
+    source_heads: hub_core::view::TrustedSourceHeads,
     finalize_publication: bool,
 ) -> Result<AccountEvidenceFrontier, AccountViewPublicationError> {
     let governance_heads = AccountGovernanceHeads::new(evidence.governance_frontier().to_vec())?;
@@ -566,9 +564,9 @@ fn build_evidence_frontier(
 fn empty_peer_frontier(
     local: AccountId,
     peer: AccountId,
-) -> Result<PeerGovernanceFrontierV1, AccountViewPublicationError> {
-    let body = PeerGovernanceEvidenceSetHashBodyV1::new(local, peer, Vec::new())?;
-    Ok(PeerGovernanceFrontierV1 {
+) -> Result<PeerGovernanceFrontier, AccountViewPublicationError> {
+    let body = PeerGovernanceEvidenceSetHashBody::new(local, peer, Vec::new())?;
+    Ok(PeerGovernanceFrontier {
         version: hub_core::wire::WireVersion::new(),
         local_account: local,
         peer_account: peer,
@@ -582,7 +580,7 @@ fn empty_peer_frontier(
 
 fn synthetic_quarantine_frontier(
     evidence: &UntrustedAccountViewEvidence,
-) -> Result<RelationshipQuarantineFrontierV1, AccountViewPublicationError> {
+) -> Result<RelationshipQuarantineFrontier, AccountViewPublicationError> {
     let publication = evidence
         .publication()
         .ok_or(AccountViewPublicationError::EvidenceMismatch)?;
@@ -590,14 +588,14 @@ fn synthetic_quarantine_frontier(
         .lane_quarantine()
         .iter()
         .cloned()
-        .map(RelationshipQuarantineEntryV1::lane)
+        .map(RelationshipQuarantineEntry::lane)
         .collect::<Vec<_>>();
     entries.extend(
         evidence
             .selector_quarantine()
             .iter()
             .cloned()
-            .map(RelationshipQuarantineEntryV1::selector),
+            .map(RelationshipQuarantineEntry::selector),
     );
     for reservation in evidence.reservations() {
         let decrement = reservation.document_id == publication.document_id;
@@ -606,7 +604,7 @@ fn synthetic_quarantine_frontier(
             .checked_sub(u32::from(decrement))
             .ok_or(AccountViewPublicationError::EvidenceMismatch)?;
         if gates != 0 || reservation.hold.is_some() {
-            let gate = RelationshipPeerSafetyGateV1::new(
+            let gate = RelationshipPeerSafetyGate::new(
                 evidence.account_id(),
                 reservation.document_id,
                 reservation.descriptor.peer_account,
@@ -614,11 +612,11 @@ fn synthetic_quarantine_frontier(
                 reservation.hold.clone(),
             )
             .map_err(|_| AccountViewPublicationError::EvidenceMismatch)?;
-            entries.push(RelationshipQuarantineEntryV1::peer_gate(gate));
+            entries.push(RelationshipQuarantineEntry::peer_gate(gate));
         }
     }
-    let body = RelationshipQuarantineSetHashBodyV1::from_entries(evidence.account_id(), entries)?;
-    RelationshipQuarantineFrontierV1::new(
+    let body = RelationshipQuarantineSetHashBody::from_entries(evidence.account_id(), entries)?;
+    RelationshipQuarantineFrontier::new(
         evidence.account_id(),
         evidence
             .quarantine_frontier()

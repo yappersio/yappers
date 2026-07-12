@@ -1,17 +1,17 @@
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
-    document::{RelationshipDocumentIdBodyV1, SyncDocumentDescriptor},
-    governance::{RootGovernanceEnvelopeV1, SignedOpV1},
+    document::{RelationshipDocumentIdBody, SyncDocumentDescriptor},
+    governance::{RootGovernanceEnvelope, SignedOp},
     ids::{AccountId, DocumentId, GovernanceOpId, PacketId},
-    manifest::DeviceManifestV1,
+    manifest::DeviceManifest,
     peer_governance::{
-        PeerGovernanceEvidenceSetHashBodyV1, PeerGovernanceFrontierV1,
+        PeerGovernanceEvidenceSetHashBody, PeerGovernanceFrontier,
         derive_peer_governance_evidence_set_hash,
     },
-    relationship_publication::{RelationshipPublicationStateV1, RelationshipPublicationV1},
+    relationship_publication::{RelationshipPublication, RelationshipPublicationState},
     relationship_store::{
-        RelationshipLaneQuarantineV1, RelationshipPeerHoldV1, RelationshipQuarantineFrontierV1,
-        RelationshipSelectorQuarantineV1,
+        RelationshipPeerHold, RelationshipQuarantineFrontier, RelationshipSelectorQuarantine,
+        StoredRelationshipLaneQuarantine,
     },
 };
 use hub_viewbase::ValidatedAccountViewCheckpoint;
@@ -29,7 +29,7 @@ use crate::{
 pub struct AccountViewSourceChainEvidence {
     pub selector: SourceSelector,
     pub head: SourceHead,
-    pub operations: Vec<SignedOpV1>,
+    pub operations: Vec<SignedOp>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,33 +44,33 @@ pub struct AccountViewDocumentEvidence {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountViewPeerGovernanceEvidence {
     pub peer_account: AccountId,
-    pub frontier: Option<PeerGovernanceFrontierV1>,
-    pub operations: Vec<RootGovernanceEnvelopeV1>,
-    pub manifests: Vec<DeviceManifestV1>,
+    pub frontier: Option<PeerGovernanceFrontier>,
+    pub operations: Vec<RootGovernanceEnvelope>,
+    pub manifests: Vec<DeviceManifest>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountViewRelationshipReservation {
     pub document_id: DocumentId,
-    pub descriptor: RelationshipDocumentIdBodyV1,
+    pub descriptor: RelationshipDocumentIdBody,
     pub materialized: bool,
     pub publication_gate_count: u32,
-    pub hold: Option<RelationshipPeerHoldV1>,
+    pub hold: Option<RelationshipPeerHold>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UntrustedAccountViewEvidence {
     evidence_token: [u8; 32],
     account_id: AccountId,
-    publication: Option<RelationshipPublicationV1>,
+    publication: Option<RelationshipPublication>,
     governance_frontier: Vec<GovernanceOpId>,
-    governance: Vec<RootGovernanceEnvelopeV1>,
+    governance: Vec<RootGovernanceEnvelope>,
     sources: Vec<AccountViewSourceChainEvidence>,
-    manifests: Vec<DeviceManifestV1>,
+    manifests: Vec<DeviceManifest>,
     documents: Vec<AccountViewDocumentEvidence>,
-    quarantine_frontier: RelationshipQuarantineFrontierV1,
-    lane_quarantine: Vec<RelationshipLaneQuarantineV1>,
-    selector_quarantine: Vec<RelationshipSelectorQuarantineV1>,
+    quarantine_frontier: RelationshipQuarantineFrontier,
+    lane_quarantine: Vec<StoredRelationshipLaneQuarantine>,
+    selector_quarantine: Vec<RelationshipSelectorQuarantine>,
     peer_governance: Vec<AccountViewPeerGovernanceEvidence>,
     reservations: Vec<AccountViewRelationshipReservation>,
 }
@@ -82,31 +82,31 @@ impl UntrustedAccountViewEvidence {
     pub fn account_id(&self) -> AccountId {
         self.account_id
     }
-    pub fn publication(&self) -> Option<&RelationshipPublicationV1> {
+    pub fn publication(&self) -> Option<&RelationshipPublication> {
         self.publication.as_ref()
     }
     pub fn governance_frontier(&self) -> &[GovernanceOpId] {
         &self.governance_frontier
     }
-    pub fn governance(&self) -> &[RootGovernanceEnvelopeV1] {
+    pub fn governance(&self) -> &[RootGovernanceEnvelope] {
         &self.governance
     }
     pub fn sources(&self) -> &[AccountViewSourceChainEvidence] {
         &self.sources
     }
-    pub fn manifests(&self) -> &[DeviceManifestV1] {
+    pub fn manifests(&self) -> &[DeviceManifest] {
         &self.manifests
     }
     pub fn documents(&self) -> &[AccountViewDocumentEvidence] {
         &self.documents
     }
-    pub fn quarantine_frontier(&self) -> &RelationshipQuarantineFrontierV1 {
+    pub fn quarantine_frontier(&self) -> &RelationshipQuarantineFrontier {
         &self.quarantine_frontier
     }
-    pub fn lane_quarantine(&self) -> &[RelationshipLaneQuarantineV1] {
+    pub fn lane_quarantine(&self) -> &[StoredRelationshipLaneQuarantine] {
         &self.lane_quarantine
     }
-    pub fn selector_quarantine(&self) -> &[RelationshipSelectorQuarantineV1] {
+    pub fn selector_quarantine(&self) -> &[RelationshipSelectorQuarantine] {
         &self.selector_quarantine
     }
     pub fn peer_governance(&self) -> &[AccountViewPeerGovernanceEvidence] {
@@ -176,7 +176,7 @@ impl<'store> AccountViewRepository<'store> {
             .map_err(StoreError::from)?
             .get(publication_key.as_slice())
             .map_err(StoreError::from)?
-            .map(|value| decode_canonical_body::<RelationshipPublicationV1>(value.value()))
+            .map(|value| decode_canonical_body::<RelationshipPublication>(value.value()))
             .transpose()
             .map_err(|_| AccountViewEvidenceStoreError::InvalidPublication)?
             .ok_or(AccountViewEvidenceStoreError::MissingPublication)?;
@@ -185,7 +185,7 @@ impl<'store> AccountViewRepository<'store> {
             .map_err(|_| AccountViewEvidenceStoreError::InvalidPublication)?;
         if publication.local_account != account_id
             || publication.packet_id != packet_id
-            || publication.state != RelationshipPublicationStateV1::PUBLISHED
+            || publication.state != RelationshipPublicationState::PUBLISHED
         {
             return Err(AccountViewEvidenceStoreError::InvalidPublication);
         }
@@ -448,7 +448,7 @@ impl<'store> AccountViewRepository<'store> {
 fn load_evidence_in_read(
     read: &redb::ReadTransaction,
     account_id: AccountId,
-    publication: Option<RelationshipPublicationV1>,
+    publication: Option<RelationshipPublication>,
 ) -> Result<UntrustedAccountViewEvidence, AccountViewEvidenceStoreError> {
     let governance = governance::snapshot_in_read(read, account_id)?;
     let sources = source_log::account_snapshot_in_read(read, account_id)?
@@ -547,13 +547,13 @@ fn derive_evidence_token(
     hasher.update(evidence.account_id.as_bytes());
     if let Some(publication) = &evidence.publication {
         hasher.update(&[1]);
-        hash_canonical_v1(&mut hasher, publication)?;
+        hash_canonical(&mut hasher, publication)?;
     } else {
         hasher.update(&[0]);
     }
     hash_len(&mut hasher, evidence.governance.len());
     for operation in &evidence.governance {
-        hash_canonical_v1(&mut hasher, operation)?;
+        hash_canonical(&mut hasher, operation)?;
     }
     hash_len(&mut hasher, evidence.sources.len());
     for source in &evidence.sources {
@@ -564,12 +564,12 @@ fn derive_evidence_token(
         hasher.update(source.head.operation_id.as_bytes());
         hash_len(&mut hasher, source.operations.len());
         for operation in &source.operations {
-            hash_canonical_v1(&mut hasher, operation)?;
+            hash_canonical(&mut hasher, operation)?;
         }
     }
     hash_len(&mut hasher, evidence.manifests.len());
     for manifest in &evidence.manifests {
-        hash_canonical_v1(&mut hasher, manifest)?;
+        hash_canonical(&mut hasher, manifest)?;
     }
     hash_len(&mut hasher, evidence.documents.len());
     for document in &evidence.documents {
@@ -582,14 +582,14 @@ fn derive_evidence_token(
         }
         hasher.update(blake3::hash(&document.bytes).as_bytes());
     }
-    hash_canonical_v1(&mut hasher, &evidence.quarantine_frontier)?;
+    hash_canonical(&mut hasher, &evidence.quarantine_frontier)?;
     hash_len(&mut hasher, evidence.lane_quarantine.len());
     for lane in &evidence.lane_quarantine {
-        hash_canonical_v1(&mut hasher, lane)?;
+        hash_canonical(&mut hasher, lane)?;
     }
     hash_len(&mut hasher, evidence.selector_quarantine.len());
     for selector in &evidence.selector_quarantine {
-        hash_canonical_v1(&mut hasher, selector)?;
+        hash_canonical(&mut hasher, selector)?;
     }
     hash_len(&mut hasher, evidence.peer_governance.len());
     for peer in &evidence.peer_governance {
@@ -597,7 +597,7 @@ fn derive_evidence_token(
         match &peer.frontier {
             Some(frontier) => {
                 hasher.update(&[1]);
-                hash_canonical_v1(&mut hasher, frontier)?;
+                hash_canonical(&mut hasher, frontier)?;
             }
             None => {
                 hasher.update(&[0]);
@@ -605,11 +605,11 @@ fn derive_evidence_token(
         };
         hash_len(&mut hasher, peer.operations.len());
         for operation in &peer.operations {
-            hash_canonical_v1(&mut hasher, operation)?;
+            hash_canonical(&mut hasher, operation)?;
         }
         hash_len(&mut hasher, peer.manifests.len());
         for manifest in &peer.manifests {
-            hash_canonical_v1(&mut hasher, manifest)?;
+            hash_canonical(&mut hasher, manifest)?;
         }
     }
     hash_len(&mut hasher, evidence.reservations.len());
@@ -619,7 +619,7 @@ fn derive_evidence_token(
         hasher.update(&reservation.publication_gate_count.to_be_bytes());
         if let Some(hold) = &reservation.hold {
             hasher.update(&[1]);
-            hash_canonical_v1(&mut hasher, hold)?;
+            hash_canonical(&mut hasher, hold)?;
         } else {
             hasher.update(&[0]);
         }
@@ -629,17 +629,6 @@ fn derive_evidence_token(
 
 fn hash_len(hasher: &mut blake3::Hasher, value: usize) {
     hasher.update(&u64::try_from(value).unwrap_or(u64::MAX).to_be_bytes());
-}
-
-fn hash_canonical_v1<T: hub_core::codec::CanonicalBody>(
-    hasher: &mut blake3::Hasher,
-    value: &T,
-) -> Result<(), AccountViewEvidenceStoreError> {
-    let bytes = encode_canonical_body(value)
-        .map_err(|_| AccountViewEvidenceStoreError::InvalidCrossEvidence)?;
-    hash_len(hasher, bytes.len());
-    hasher.update(&bytes);
-    Ok(())
 }
 
 fn hash_canonical<T: hub_core::codec::CanonicalBody>(
@@ -706,10 +695,10 @@ fn validate_checkpoint_candidate_shape(
 fn empty_peer_frontier(
     local_account: AccountId,
     peer_account: AccountId,
-) -> Result<PeerGovernanceFrontierV1, AccountViewCheckpointStoreError> {
-    let body = PeerGovernanceEvidenceSetHashBodyV1::new(local_account, peer_account, Vec::new())
+) -> Result<PeerGovernanceFrontier, AccountViewCheckpointStoreError> {
+    let body = PeerGovernanceEvidenceSetHashBody::new(local_account, peer_account, Vec::new())
         .map_err(|_| AccountViewCheckpointStoreError::CandidateMismatch)?;
-    Ok(PeerGovernanceFrontierV1 {
+    Ok(PeerGovernanceFrontier {
         version: hub_core::wire::WireVersion::new(),
         local_account,
         peer_account,
@@ -733,7 +722,7 @@ fn compare_candidate_in_write(
             .map_err(StoreError::from)?
             .get(publication_key.as_slice())
             .map_err(StoreError::from)?
-            .map(|value| decode_canonical_body::<RelationshipPublicationV1>(value.value()))
+            .map(|value| decode_canonical_body::<RelationshipPublication>(value.value()))
             .transpose()
             .map_err(|_| AccountViewCheckpointStoreError::InvalidPublication)?;
         if publication.as_ref() != Some(expected)
@@ -826,7 +815,7 @@ fn compare_candidate_in_write(
 
 fn validate_cross_evidence(
     account_id: AccountId,
-    publication: Option<&RelationshipPublicationV1>,
+    publication: Option<&RelationshipPublication>,
     documents: &[AccountViewDocumentEvidence],
     peer_governance: &[AccountViewPeerGovernanceEvidence],
     reservations: &[AccountViewRelationshipReservation],
@@ -860,7 +849,7 @@ fn validate_cross_evidence(
             || reservation.publication_gate_count == 0
             || reservation.descriptor.owner_account != account_id
             || document.revision < publication.published_document_revision
-            || document.descriptor.relationship_v1.as_ref() != Some(&reservation.descriptor)
+            || document.descriptor.relationship.as_ref() != Some(&reservation.descriptor)
             || target_peer.frontier.is_none()
             || target_peer.operations.is_empty()
         {
@@ -879,7 +868,7 @@ fn validate_cross_evidence(
             .map(|index| &documents[index]);
         if reservation.materialized != document.is_some()
             || document.is_some_and(|document| {
-                document.descriptor.relationship_v1.as_ref() != Some(&reservation.descriptor)
+                document.descriptor.relationship.as_ref() != Some(&reservation.descriptor)
             })
         {
             return Err(AccountViewEvidenceStoreError::InvalidCrossEvidence);
@@ -887,7 +876,7 @@ fn validate_cross_evidence(
     }
     for document in documents
         .iter()
-        .filter(|document| document.descriptor.relationship_v1.is_some())
+        .filter(|document| document.descriptor.relationship.is_some())
     {
         if reservations
             .binary_search_by_key(&document.document_id, |reservation| reservation.document_id)

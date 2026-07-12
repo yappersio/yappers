@@ -8,25 +8,23 @@ use crate::{
         CanonicalBody, CanonicalShapeError, WireBody, decode_canonical_body, encode_canonical_body,
         private,
     },
-    hub_card::HubCardV1,
+    hub_card::HubCard,
     ids::{AccountId, FriendRequestId},
     limits::{
         DEVICE_SYNC_CONTROL_BODY_BYTES, DISPLAY_NAME_BYTES, FRIEND_REQUEST_BODY_BYTES,
         FRIEND_SMALL_AVATAR_BYTES, INLINE_HUB_CARD_BYTES, INLINE_PLAINTEXT_PAYLOAD_BYTES,
         PACKET_BODY_BYTES, RECEIPT_CARRIER_BODY_BYTES,
     },
-    manifest::{ManifestGovernanceProofV1, ManifestProofBytesV1},
+    manifest::{ManifestGovernanceProof, ManifestProofBytes},
     message::MessageType,
-    packet::PacketEnvelopeV1,
-    receipt::ReceiptV1,
+    packet::PacketEnvelope,
+    receipt::Receipt,
     relationship::{
-        RelationshipContactAcceptedV1, RelationshipContactRemovedV1,
-        RelationshipContactRequestedV1, RelationshipRequestWithdrawnV1, SignedRelationshipEventV1,
+        RelationshipContactAccepted, RelationshipContactRemoved, RelationshipContactRequested,
+        RelationshipRequestWithdrawn, SignedRelationshipEvent,
     },
     relationship_proof::RelationshipLaneProofCarrier,
-    wire::{
-        FriendDecisionKind, PacketKindV1, PayloadClassV1, RelationshipEventKindV1, WireVersion,
-    },
+    wire::{FriendDecisionKind, PacketKind, PayloadClass, RelationshipEventKind, WireVersion},
 };
 
 pub const FRIEND_REQUEST_CONTENT_TYPE: &str = "application/vnd.hub.friend-request.v1";
@@ -35,29 +33,29 @@ pub const FRIEND_DECISION_CONTENT_TYPE: &str = "application/vnd.hub.friend-decis
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FriendRequestBody {
     pub version: WireVersion,
-    pub sender_manifest_governance_proof: ManifestProofBytesV1,
-    pub packet: PacketEnvelopeV1,
+    pub sender_manifest_governance_proof: ManifestProofBytes,
+    pub packet: PacketEnvelope,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FriendDecisionBody {
     pub version: WireVersion,
-    pub sender_manifest_governance_proof: ManifestProofBytesV1,
-    pub packet: PacketEnvelopeV1,
+    pub sender_manifest_governance_proof: ManifestProofBytes,
+    pub packet: PacketEnvelope,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FriendPacketBody {
     pub version: WireVersion,
-    pub sender_manifest_governance_proof: ManifestProofBytesV1,
-    pub packet: PacketEnvelopeV1,
+    pub sender_manifest_governance_proof: ManifestProofBytes,
+    pub packet: PacketEnvelope,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReceiptBody {
     pub version: WireVersion,
-    pub receiver_manifest_governance_proof: ManifestProofBytesV1,
-    pub receipt: ReceiptV1,
+    pub receiver_manifest_governance_proof: ManifestProofBytes,
+    pub receipt: Receipt,
 }
 
 pub type FriendDisplayName = BoundedString<DISPLAY_NAME_BYTES>;
@@ -68,7 +66,7 @@ pub struct FriendRequestPayload {
     pub version: WireVersion,
     pub request_id: FriendRequestId,
     pub proof: RelationshipLaneProofCarrier,
-    pub return_hub_card: HubCardV1,
+    pub return_hub_card: HubCard,
     pub display_name: FriendDisplayName,
     pub small_avatar: Option<FriendSmallAvatar>,
 }
@@ -79,7 +77,7 @@ pub struct FriendDecisionPayload {
     pub request_id: FriendRequestId,
     pub decision_kind: FriendDecisionKind,
     pub proof: RelationshipLaneProofCarrier,
-    pub return_hub_card: HubCardV1,
+    pub return_hub_card: HubCard,
 }
 
 impl FriendRequestBody {
@@ -87,7 +85,7 @@ impl FriendRequestBody {
         validate_sender_body(
             &self.sender_manifest_governance_proof,
             &self.packet,
-            PacketKindV1::FRIEND_REQUEST,
+            PacketKind::FRIEND_REQUEST,
             Some(FRIEND_REQUEST_CONTENT_TYPE),
         )
     }
@@ -98,7 +96,7 @@ impl FriendDecisionBody {
         validate_sender_body(
             &self.sender_manifest_governance_proof,
             &self.packet,
-            PacketKindV1::FRIEND_DECISION,
+            PacketKind::FRIEND_DECISION,
             Some(FRIEND_DECISION_CONTENT_TYPE),
         )
     }
@@ -109,7 +107,7 @@ impl FriendPacketBody {
         validate_sender_body(
             &self.sender_manifest_governance_proof,
             &self.packet,
-            PacketKindV1::GENERIC,
+            PacketKind::GENERIC,
             None,
         )
     }
@@ -143,16 +141,16 @@ impl ReceiptBody {
 }
 
 fn validate_sender_body(
-    proof_bytes: &ManifestProofBytesV1,
-    packet: &PacketEnvelopeV1,
-    expected_kind: PacketKindV1,
+    proof_bytes: &ManifestProofBytes,
+    packet: &PacketEnvelope,
+    expected_kind: PacketKind,
     expected_content_type: Option<&str>,
 ) -> Result<(), FriendCarrierError> {
     packet
         .validate_integrity()
         .map_err(|_| FriendCarrierError::InvalidPacket)?;
     if packet.kind != expected_kind
-        || packet.payload_class != PayloadClassV1::INLINE
+        || packet.payload_class != PayloadClass::INLINE
         || packet.schema_version != 1
         || expected_content_type.is_some_and(|expected| packet.content_type.as_str() != expected)
     {
@@ -179,8 +177,8 @@ fn validate_sender_body(
 }
 
 fn decode_manifest_proof(
-    proof_bytes: &ManifestProofBytesV1,
-) -> Result<ManifestGovernanceProofV1, FriendCarrierError> {
+    proof_bytes: &ManifestProofBytes,
+) -> Result<ManifestGovernanceProof, FriendCarrierError> {
     decode_canonical_body(proof_bytes.as_slice())
         .map_err(|_| FriendCarrierError::InvalidManifestProof)
 }
@@ -206,10 +204,10 @@ pub enum FriendCarrierError {
 impl FriendRequestPayload {
     pub fn validate_shape(&self) -> Result<(), FriendPayloadError> {
         let target = validate_common(&self.proof, &self.return_hub_card)?;
-        if target.unsigned.id_body.event_kind != RelationshipEventKindV1::CONTACT_REQUESTED {
+        if target.unsigned.id_body.event_kind != RelationshipEventKind::CONTACT_REQUESTED {
             return Err(FriendPayloadError::EventKindMismatch);
         }
-        let selected = decode_canonical_body::<RelationshipContactRequestedV1>(
+        let selected = decode_canonical_body::<RelationshipContactRequested>(
             target.unsigned.id_body.event_body.as_slice(),
         )
         .map_err(|_| FriendPayloadError::InvalidSelectedEvent)?;
@@ -233,7 +231,7 @@ impl FriendRequestPayload {
         )
     }
 
-    pub fn target_event(&self) -> Result<&SignedRelationshipEventV1, FriendPayloadError> {
+    pub fn target_event(&self) -> Result<&SignedRelationshipEvent, FriendPayloadError> {
         selected_target(&self.proof)
     }
 }
@@ -243,31 +241,31 @@ impl FriendDecisionPayload {
         let target = validate_common(&self.proof, &self.return_hub_card)?;
         let body = &target.unsigned.id_body;
         if self.decision_kind == FriendDecisionKind::ACCEPTED {
-            if body.event_kind != RelationshipEventKindV1::CONTACT_ACCEPTED {
+            if body.event_kind != RelationshipEventKind::CONTACT_ACCEPTED {
                 return Err(FriendPayloadError::EventKindMismatch);
             }
             let selected =
-                decode_canonical_body::<RelationshipContactAcceptedV1>(body.event_body.as_slice())
+                decode_canonical_body::<RelationshipContactAccepted>(body.event_body.as_slice())
                     .map_err(|_| FriendPayloadError::InvalidSelectedEvent)?;
             if selected.request_id != self.request_id {
                 return Err(FriendPayloadError::RequestIdMismatch);
             }
         } else if self.decision_kind == FriendDecisionKind::WITHDRAWN {
-            if body.event_kind != RelationshipEventKindV1::REQUEST_WITHDRAWN {
+            if body.event_kind != RelationshipEventKind::REQUEST_WITHDRAWN {
                 return Err(FriendPayloadError::EventKindMismatch);
             }
             let selected =
-                decode_canonical_body::<RelationshipRequestWithdrawnV1>(body.event_body.as_slice())
+                decode_canonical_body::<RelationshipRequestWithdrawn>(body.event_body.as_slice())
                     .map_err(|_| FriendPayloadError::InvalidSelectedEvent)?;
             if selected.request_id != self.request_id {
                 return Err(FriendPayloadError::RequestIdMismatch);
             }
         } else {
-            if body.event_kind != RelationshipEventKindV1::CONTACT_REMOVED {
+            if body.event_kind != RelationshipEventKind::CONTACT_REMOVED {
                 return Err(FriendPayloadError::EventKindMismatch);
             }
             let selected =
-                decode_canonical_body::<RelationshipContactRemovedV1>(body.event_body.as_slice())
+                decode_canonical_body::<RelationshipContactRemoved>(body.event_body.as_slice())
                     .map_err(|_| FriendPayloadError::InvalidSelectedEvent)?;
             if selected.request_id != self.request_id {
                 return Err(FriendPayloadError::RequestIdMismatch);
@@ -290,15 +288,15 @@ impl FriendDecisionPayload {
         )
     }
 
-    pub fn target_event(&self) -> Result<&SignedRelationshipEventV1, FriendPayloadError> {
+    pub fn target_event(&self) -> Result<&SignedRelationshipEvent, FriendPayloadError> {
         selected_target(&self.proof)
     }
 }
 
 fn validate_common<'a>(
     proof: &'a RelationshipLaneProofCarrier,
-    card: &HubCardV1,
-) -> Result<&'a SignedRelationshipEventV1, FriendPayloadError> {
+    card: &HubCard,
+) -> Result<&'a SignedRelationshipEvent, FriendPayloadError> {
     let target = selected_target(proof)?;
     let card_bytes = encode_canonical_body(card).map_err(|_| FriendPayloadError::InvalidHubCard)?;
     if card_bytes.len() > INLINE_HUB_CARD_BYTES {
@@ -309,7 +307,7 @@ fn validate_common<'a>(
 
 fn selected_target(
     proof: &RelationshipLaneProofCarrier,
-) -> Result<&SignedRelationshipEventV1, FriendPayloadError> {
+) -> Result<&SignedRelationshipEvent, FriendPayloadError> {
     proof
         .validate_shape()
         .map_err(|_| FriendPayloadError::InvalidProof)?;
@@ -329,8 +327,8 @@ fn selected_target(
 }
 
 fn validate_accounts(
-    target: &SignedRelationshipEventV1,
-    card: &HubCardV1,
+    target: &SignedRelationshipEvent,
+    card: &HubCard,
     sender: AccountId,
     receiver: AccountId,
 ) -> Result<(), FriendPayloadError> {

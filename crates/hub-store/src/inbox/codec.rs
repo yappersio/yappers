@@ -1,7 +1,7 @@
 use hub_core::{
     codec::decode_canonical_body,
     ids::{AccountId, DeliveryId, DeviceId, PacketId},
-    receipt::ReceiptV1,
+    receipt::Receipt,
 };
 
 use super::repository::{
@@ -104,7 +104,7 @@ pub(super) fn encode_receipt_bytes(receipt: &[u8]) -> Result<Vec<u8>, InboxStore
     Ok(bytes)
 }
 
-pub(super) fn decode_receipt(bytes: &[u8]) -> Result<ReceiptV1, InboxStoreError> {
+pub(super) fn decode_receipt(bytes: &[u8]) -> Result<Receipt, InboxStoreError> {
     if bytes.len() < RECEIPT_HEADER_BYTES
         || u16::from_be_bytes(bytes[..2].try_into().expect("fixed slice")) != VALUE_VERSION
     {

@@ -1,31 +1,30 @@
 use hub_core::{
     bounded::BoundedBytes,
     codec::{decode_canonical_body, encode_canonical_body},
-    document::{RelationshipDocumentIdBodyV1, derive_relationship_document_id},
+    document::{RelationshipDocumentIdBody, derive_relationship_document_id},
     ids::{AccountId, DeviceId, DocumentId, ManifestId, OperationId, RelationshipEventId},
     relationship::{
-        RelationshipCausalParentsV1, RelationshipEventIdBodyV1, RelationshipEventUnsignedV1,
-        SignedRelationshipEventV1, derive_relationship_event_id,
+        RelationshipCausalParents, RelationshipEventIdBody, RelationshipEventUnsigned,
+        SignedRelationshipEvent, derive_relationship_event_id,
     },
     relationship_policy::{
-        RelationshipLaneOverflowWitnessHashV1, RelationshipSelectorOverflowWitnessHashV1,
+        RelationshipLaneOverflowWitnessHash, RelationshipSelectorOverflowWitnessHash,
     },
     relationship_store::{
         RELATIONSHIP_LANE_QUARANTINE_ENTRIES, RELATIONSHIP_PEER_GATE_ENTRIES,
-        RELATIONSHIP_SELECTOR_QUARANTINE_ENTRIES, RelationshipLaneEventSetEntriesV1,
-        RelationshipLaneEventSetEntryV1, RelationshipLaneEventSetHashBodyV1,
-        RelationshipLaneEventSetHashV1, RelationshipLaneQuarantineStateV1,
-        RelationshipLaneQuarantineV1, RelationshipLaneRawHeadsV1,
-        RelationshipLaneReductionOutcomeV1, RelationshipLaneReductionV1,
-        RelationshipPeerHoldReasonV1, RelationshipPeerHoldV1, RelationshipPeerSafetyGateV1,
-        RelationshipQuarantineEntriesV1, RelationshipQuarantineEntryKindV1,
-        RelationshipQuarantineEntryV1, RelationshipQuarantineFrontierV1,
-        RelationshipQuarantineSetHashBodyV1, RelationshipQuarantineSetHashV1,
-        RelationshipSelectorQuarantineV1, RelationshipStoreShapeError,
-        derive_relationship_lane_event_set_hash, derive_relationship_quarantine_set_hash,
-        derive_relationship_signed_event_digest,
+        RELATIONSHIP_SELECTOR_QUARANTINE_ENTRIES, RelationshipLaneEventSetEntries,
+        RelationshipLaneEventSetEntry, RelationshipLaneEventSetHash,
+        RelationshipLaneEventSetHashBody, RelationshipLaneQuarantineState,
+        RelationshipLaneRawHeads, RelationshipLaneReductionOutcome, RelationshipPeerHold,
+        RelationshipPeerHoldReason, RelationshipPeerSafetyGate, RelationshipQuarantineEntries,
+        RelationshipQuarantineEntry, RelationshipQuarantineEntryKind,
+        RelationshipQuarantineFrontier, RelationshipQuarantineSetHash,
+        RelationshipQuarantineSetHashBody, RelationshipSelectorQuarantine,
+        RelationshipStoreShapeError, StoredRelationshipLaneQuarantine,
+        StoredRelationshipLaneReduction, derive_relationship_lane_event_set_hash,
+        derive_relationship_quarantine_set_hash, derive_relationship_signed_event_digest,
     },
-    wire::{Ed25519SignatureV1, RelationshipEventKindV1, WireVersion},
+    wire::{Ed25519Signature, RelationshipEventKind, WireVersion},
 };
 
 fn account(byte: u8) -> AccountId {
@@ -41,7 +40,7 @@ fn raw_document_id(byte: u8) -> DocumentId {
 }
 
 fn relationship_document_id(local_account: AccountId, peer_account: AccountId) -> DocumentId {
-    derive_relationship_document_id(&RelationshipDocumentIdBodyV1 {
+    derive_relationship_document_id(&RelationshipDocumentIdBody {
         version: WireVersion::new(),
         owner_account: local_account,
         peer_account,
@@ -64,13 +63,13 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn signed_event() -> SignedRelationshipEventV1 {
-    let selected = hub_core::relationship::RelationshipContactRequestedV1 {
+fn signed_event() -> SignedRelationshipEvent {
+    let selected = hub_core::relationship::RelationshipContactRequested {
         version: WireVersion::new(),
         request_id: hub_core::ids::FriendRequestId::from_bytes([7; 16]),
         peer_account: account(2),
     };
-    let id_body = RelationshipEventIdBodyV1 {
+    let id_body = RelationshipEventIdBody {
         version: WireVersion::new(),
         account_id: account(1),
         peer_account: account(2),
@@ -79,75 +78,75 @@ fn signed_event() -> SignedRelationshipEventV1 {
         author_manifest_id: ManifestId::from_bytes([5; 32]),
         lane_seq: 1,
         previous_event_id: None,
-        causal_parents: RelationshipCausalParentsV1::new(Vec::new()).unwrap(),
+        causal_parents: RelationshipCausalParents::new(Vec::new()).unwrap(),
         created_at_ms: 6,
-        event_kind: RelationshipEventKindV1::CONTACT_REQUESTED,
+        event_kind: RelationshipEventKind::CONTACT_REQUESTED,
         event_body: BoundedBytes::new(encode_canonical_body(&selected).unwrap()).unwrap(),
     };
-    SignedRelationshipEventV1 {
+    SignedRelationshipEvent {
         version: WireVersion::new(),
-        unsigned: RelationshipEventUnsignedV1 {
+        unsigned: RelationshipEventUnsigned {
             version: WireVersion::new(),
             event_id: derive_relationship_event_id(&id_body).unwrap(),
             id_body,
         },
-        device_signature: Ed25519SignatureV1::from_bytes([8; 64]),
+        device_signature: Ed25519Signature::from_bytes([8; 64]),
     }
 }
 
 fn lane_quarantine(
     device_byte: u8,
-    state: RelationshipLaneQuarantineStateV1,
-) -> RelationshipLaneQuarantineV1 {
-    RelationshipLaneQuarantineV1::new(
+    state: RelationshipLaneQuarantineState,
+) -> StoredRelationshipLaneQuarantine {
+    StoredRelationshipLaneQuarantine::new(
         account(1),
         account(1),
         account(2),
         DeviceId::from_bytes([device_byte; 32]),
         1,
-        RelationshipLaneOverflowWitnessHashV1::from_bytes([5; 32]),
+        RelationshipLaneOverflowWitnessHash::from_bytes([5; 32]),
         state,
-        (state == RelationshipLaneQuarantineStateV1::PUBLISHED).then(|| operation_id(6)),
+        (state == RelationshipLaneQuarantineState::PUBLISHED).then(|| operation_id(6)),
     )
     .unwrap()
 }
 
-fn selector_quarantine() -> RelationshipSelectorQuarantineV1 {
-    RelationshipSelectorQuarantineV1::new(
+fn selector_quarantine() -> RelationshipSelectorQuarantine {
+    RelationshipSelectorQuarantine::new(
         account(1),
         account(1),
         account(2),
-        RelationshipSelectorOverflowWitnessHashV1::from_bytes([7; 32]),
-        RelationshipLaneQuarantineStateV1::UNPUBLISHED,
+        RelationshipSelectorOverflowWitnessHash::from_bytes([7; 32]),
+        RelationshipLaneQuarantineState::UNPUBLISHED,
         None,
     )
     .unwrap()
 }
 
-fn peer_gate() -> RelationshipPeerSafetyGateV1 {
+fn peer_gate() -> RelationshipPeerSafetyGate {
     let document_id = relationship_document_id(account(1), account(2));
-    let hold = RelationshipPeerHoldV1::new(
+    let hold = RelationshipPeerHold::new(
         account(1),
         document_id,
         account(2),
-        RelationshipPeerHoldReasonV1::AUTHORITY_CHANGED,
+        RelationshipPeerHoldReason::AUTHORITY_CHANGED,
     )
     .unwrap();
-    RelationshipPeerSafetyGateV1::new(account(1), document_id, account(2), 3, Some(hold)).unwrap()
+    RelationshipPeerSafetyGate::new(account(1), document_id, account(2), 3, Some(hold)).unwrap()
 }
 
-fn lane_quarantine_entries(count: usize) -> Vec<RelationshipQuarantineEntryV1> {
+fn lane_quarantine_entries(count: usize) -> Vec<RelationshipQuarantineEntry> {
     (0..count)
         .map(|index| {
-            RelationshipQuarantineEntryV1::lane(
-                RelationshipLaneQuarantineV1::new(
+            RelationshipQuarantineEntry::lane(
+                StoredRelationshipLaneQuarantine::new(
                     account(1),
                     account(1),
                     account(2),
                     DeviceId::from_bytes(indexed_bytes(index)),
                     1,
-                    RelationshipLaneOverflowWitnessHashV1::from_bytes([5; 32]),
-                    RelationshipLaneQuarantineStateV1::UNPUBLISHED,
+                    RelationshipLaneOverflowWitnessHash::from_bytes([5; 32]),
+                    RelationshipLaneQuarantineState::UNPUBLISHED,
                     None,
                 )
                 .unwrap(),
@@ -156,16 +155,16 @@ fn lane_quarantine_entries(count: usize) -> Vec<RelationshipQuarantineEntryV1> {
         .collect()
 }
 
-fn selector_quarantine_entries(count: usize) -> Vec<RelationshipQuarantineEntryV1> {
+fn selector_quarantine_entries(count: usize) -> Vec<RelationshipQuarantineEntry> {
     (0..count)
         .map(|index| {
-            RelationshipQuarantineEntryV1::selector(
-                RelationshipSelectorQuarantineV1::new(
+            RelationshipQuarantineEntry::selector(
+                RelationshipSelectorQuarantine::new(
                     account(1),
                     account(1),
                     AccountId::from_bytes(indexed_bytes(index)),
-                    RelationshipSelectorOverflowWitnessHashV1::from_bytes([7; 32]),
-                    RelationshipLaneQuarantineStateV1::UNPUBLISHED,
+                    RelationshipSelectorOverflowWitnessHash::from_bytes([7; 32]),
+                    RelationshipLaneQuarantineState::UNPUBLISHED,
                     None,
                 )
                 .unwrap(),
@@ -174,12 +173,12 @@ fn selector_quarantine_entries(count: usize) -> Vec<RelationshipQuarantineEntryV
         .collect()
 }
 
-fn peer_gate_entries(count: usize) -> Vec<RelationshipQuarantineEntryV1> {
+fn peer_gate_entries(count: usize) -> Vec<RelationshipQuarantineEntry> {
     let mut entries: Vec<_> = (0..count)
         .map(|index| {
             let peer_account = AccountId::from_bytes(indexed_bytes(index));
-            RelationshipQuarantineEntryV1::peer_gate(
-                RelationshipPeerSafetyGateV1::new(
+            RelationshipQuarantineEntry::peer_gate(
+                RelationshipPeerSafetyGate::new(
                     account(1),
                     relationship_document_id(account(1), peer_account),
                     peer_account,
@@ -203,7 +202,7 @@ fn digest_and_event_set_hash_vectors_are_stable() {
         "f1d5b3cb192f311437d19066960e8ea0b0f35723a3fa995ea6ef137150de8d0c"
     );
 
-    let body = RelationshipLaneEventSetHashBodyV1::from_events(
+    let body = RelationshipLaneEventSetHashBody::from_events(
         account(1),
         account(2),
         DeviceId::from_bytes([3; 32]),
@@ -219,24 +218,24 @@ fn digest_and_event_set_hash_vectors_are_stable() {
 
     let encoded = encode_canonical_body(&body).unwrap();
     assert_eq!(
-        decode_canonical_body::<RelationshipLaneEventSetHashBodyV1>(&encoded).unwrap(),
+        decode_canonical_body::<RelationshipLaneEventSetHashBody>(&encoded).unwrap(),
         body
     );
 }
 
 #[test]
 fn event_set_rejects_unsorted_and_duplicate_ids() {
-    let entry = |byte| RelationshipLaneEventSetEntryV1 {
+    let entry = |byte| RelationshipLaneEventSetEntry {
         event_id: event_id(byte),
         event_digest: derive_relationship_signed_event_digest(&signed_event()).unwrap(),
     };
     for entries in [vec![entry(2), entry(1)], vec![entry(1), entry(1)]] {
-        let result = RelationshipLaneEventSetHashBodyV1::new(
+        let result = RelationshipLaneEventSetHashBody::new(
             account(1),
             account(2),
             DeviceId::from_bytes([3; 32]),
             1,
-            RelationshipLaneEventSetEntriesV1::new(entries).unwrap(),
+            RelationshipLaneEventSetEntries::new(entries).unwrap(),
         );
         assert_eq!(
             result.unwrap_err(),
@@ -247,7 +246,7 @@ fn event_set_rejects_unsorted_and_duplicate_ids() {
 
 #[test]
 fn event_set_constructor_rejects_wrong_selector() {
-    let result = RelationshipLaneEventSetHashBodyV1::from_events(
+    let result = RelationshipLaneEventSetHashBody::from_events(
         account(9),
         account(2),
         DeviceId::from_bytes([3; 32]),
@@ -267,23 +266,23 @@ fn event_set_constructor_rejects_wrong_selector() {
 #[test]
 fn reduction_validates_selector_common_head_and_raw_heads() {
     let make = |local_account, common_seq, common_head, heads: Vec<_>| {
-        RelationshipLaneReductionV1::new(
+        StoredRelationshipLaneReduction::new(
             local_account,
             account(1),
             account(2),
             DeviceId::from_bytes([3; 32]),
             1,
-            RelationshipLaneEventSetHashV1::from_bytes([4; 32]),
-            RelationshipLaneReductionOutcomeV1::LINEAR,
+            RelationshipLaneEventSetHash::from_bytes([4; 32]),
+            RelationshipLaneReductionOutcome::LINEAR,
             common_seq,
             common_head,
-            RelationshipLaneRawHeadsV1::new(heads).unwrap(),
+            RelationshipLaneRawHeads::new(heads).unwrap(),
         )
     };
 
     let valid = make(account(2), 1, Some(event_id(1)), vec![event_id(2)]).unwrap();
     assert_eq!(
-        decode_canonical_body::<RelationshipLaneReductionV1>(
+        decode_canonical_body::<StoredRelationshipLaneReduction>(
             &encode_canonical_body(&valid).unwrap()
         )
         .unwrap(),
@@ -315,107 +314,102 @@ fn reduction_validates_selector_common_head_and_raw_heads() {
 
 #[test]
 fn reduction_outcome_is_closed() {
-    assert_eq!(RelationshipLaneReductionOutcomeV1::LINEAR.code(), 1);
-    assert_eq!(RelationshipLaneReductionOutcomeV1::FORKED.code(), 2);
-    assert_eq!(RelationshipLaneReductionOutcomeV1::GAPPED.code(), 3);
+    assert_eq!(RelationshipLaneReductionOutcome::LINEAR.code(), 1);
+    assert_eq!(RelationshipLaneReductionOutcome::FORKED.code(), 2);
+    assert_eq!(RelationshipLaneReductionOutcome::GAPPED.code(), 3);
     assert_eq!(
-        RelationshipLaneReductionOutcomeV1::from_code(4)
+        RelationshipLaneReductionOutcome::from_code(4)
             .unwrap_err()
             .code(),
         4
     );
 
     let unknown = postcard::to_allocvec(&4_u16).unwrap();
-    assert!(postcard::from_bytes::<RelationshipLaneReductionOutcomeV1>(&unknown).is_err());
+    assert!(postcard::from_bytes::<RelationshipLaneReductionOutcome>(&unknown).is_err());
 }
 
 #[test]
 fn bounded_event_set_rejects_sixty_five_entries() {
     let entries = (0..65)
-        .map(|value| RelationshipLaneEventSetEntryV1 {
+        .map(|value| RelationshipLaneEventSetEntry {
             event_id: RelationshipEventId::from_bytes([value; 32]),
             event_digest: derive_relationship_signed_event_digest(&signed_event()).unwrap(),
         })
         .collect();
-    assert!(RelationshipLaneEventSetEntriesV1::new(entries).is_err());
+    assert!(RelationshipLaneEventSetEntries::new(entries).is_err());
 }
 
 #[test]
 fn quarantine_closed_codes_reject_unknown_values() {
-    assert_eq!(RelationshipLaneQuarantineStateV1::UNPUBLISHED.code(), 1);
-    assert_eq!(RelationshipLaneQuarantineStateV1::PUBLISHED.code(), 2);
-    assert_eq!(RelationshipQuarantineEntryKindV1::LANE.code(), 1);
-    assert_eq!(RelationshipQuarantineEntryKindV1::SELECTOR.code(), 2);
-    assert_eq!(RelationshipQuarantineEntryKindV1::PEER_GATE.code(), 3);
-    assert_eq!(RelationshipPeerHoldReasonV1::GOVERNANCE_CAPACITY.code(), 1);
-    assert_eq!(RelationshipPeerHoldReasonV1::DOCUMENT_CAPACITY.code(), 2);
-    assert_eq!(
-        RelationshipPeerHoldReasonV1::RELATIONSHIP_CAPACITY.code(),
-        3
-    );
-    assert_eq!(RelationshipPeerHoldReasonV1::AUTHORITY_CHANGED.code(), 4);
+    assert_eq!(RelationshipLaneQuarantineState::UNPUBLISHED.code(), 1);
+    assert_eq!(RelationshipLaneQuarantineState::PUBLISHED.code(), 2);
+    assert_eq!(RelationshipQuarantineEntryKind::LANE.code(), 1);
+    assert_eq!(RelationshipQuarantineEntryKind::SELECTOR.code(), 2);
+    assert_eq!(RelationshipQuarantineEntryKind::PEER_GATE.code(), 3);
+    assert_eq!(RelationshipPeerHoldReason::GOVERNANCE_CAPACITY.code(), 1);
+    assert_eq!(RelationshipPeerHoldReason::DOCUMENT_CAPACITY.code(), 2);
+    assert_eq!(RelationshipPeerHoldReason::RELATIONSHIP_CAPACITY.code(), 3);
+    assert_eq!(RelationshipPeerHoldReason::AUTHORITY_CHANGED.code(), 4);
 
     assert_eq!(
-        RelationshipLaneQuarantineStateV1::from_code(3)
+        RelationshipLaneQuarantineState::from_code(3)
             .unwrap_err()
             .code(),
         3
     );
     assert_eq!(
-        RelationshipQuarantineEntryKindV1::from_code(4)
+        RelationshipQuarantineEntryKind::from_code(4)
             .unwrap_err()
             .code(),
         4
     );
     assert_eq!(
-        RelationshipPeerHoldReasonV1::from_code(5)
-            .unwrap_err()
-            .code(),
+        RelationshipPeerHoldReason::from_code(5).unwrap_err().code(),
         5
     );
     let unknown = postcard::to_allocvec(&9_u16).unwrap();
-    assert!(postcard::from_bytes::<RelationshipLaneQuarantineStateV1>(&unknown).is_err());
-    assert!(postcard::from_bytes::<RelationshipQuarantineEntryKindV1>(&unknown).is_err());
-    assert!(postcard::from_bytes::<RelationshipPeerHoldReasonV1>(&unknown).is_err());
+    assert!(postcard::from_bytes::<RelationshipLaneQuarantineState>(&unknown).is_err());
+    assert!(postcard::from_bytes::<RelationshipQuarantineEntryKind>(&unknown).is_err());
+    assert!(postcard::from_bytes::<RelationshipPeerHoldReason>(&unknown).is_err());
 }
 
 #[test]
 fn quarantine_state_and_selectors_are_strict() {
     assert_eq!(
-        RelationshipLaneQuarantineV1::new(
+        StoredRelationshipLaneQuarantine::new(
             account(1),
             account(1),
             account(2),
             DeviceId::from_bytes([3; 32]),
             1,
-            RelationshipLaneOverflowWitnessHashV1::from_bytes([4; 32]),
-            RelationshipLaneQuarantineStateV1::UNPUBLISHED,
+            RelationshipLaneOverflowWitnessHash::from_bytes([4; 32]),
+            RelationshipLaneQuarantineState::UNPUBLISHED,
             Some(operation_id(5)),
         )
         .unwrap_err(),
         RelationshipStoreShapeError::QuarantineStateOperationMismatch
     );
     assert_eq!(
-        RelationshipSelectorQuarantineV1::new(
+        RelationshipSelectorQuarantine::new(
             account(9),
             account(1),
             account(2),
-            RelationshipSelectorOverflowWitnessHashV1::from_bytes([4; 32]),
-            RelationshipLaneQuarantineStateV1::PUBLISHED,
+            RelationshipSelectorOverflowWitnessHash::from_bytes([4; 32]),
+            RelationshipLaneQuarantineState::PUBLISHED,
             None,
         )
         .unwrap_err(),
         RelationshipStoreShapeError::LocalAccountOutsideSelector
     );
     assert_eq!(
-        RelationshipLaneQuarantineV1::new(
+        StoredRelationshipLaneQuarantine::new(
             account(1),
             account(1),
             account(2),
             DeviceId::from_bytes([3; 32]),
             0,
-            RelationshipLaneOverflowWitnessHashV1::from_bytes([4; 32]),
-            RelationshipLaneQuarantineStateV1::UNPUBLISHED,
+            RelationshipLaneOverflowWitnessHash::from_bytes([4; 32]),
+            RelationshipLaneQuarantineState::UNPUBLISHED,
             None,
         )
         .unwrap_err(),
@@ -427,20 +421,20 @@ fn quarantine_state_and_selectors_are_strict() {
 fn peer_gate_requires_active_state_and_matching_hold_provenance() {
     let gate_document_id = relationship_document_id(account(1), account(3));
     assert_eq!(
-        RelationshipPeerSafetyGateV1::new(account(1), gate_document_id, account(3), 0, None)
+        RelationshipPeerSafetyGate::new(account(1), gate_document_id, account(3), 0, None)
             .unwrap_err(),
         RelationshipStoreShapeError::InactivePeerSafetyGate
     );
 
-    let wrong_hold = RelationshipPeerHoldV1::new(
+    let wrong_hold = RelationshipPeerHold::new(
         account(1),
         relationship_document_id(account(1), account(4)),
         account(4),
-        RelationshipPeerHoldReasonV1::DOCUMENT_CAPACITY,
+        RelationshipPeerHoldReason::DOCUMENT_CAPACITY,
     )
     .unwrap();
     assert_eq!(
-        RelationshipPeerSafetyGateV1::new(
+        RelationshipPeerSafetyGate::new(
             account(1),
             gate_document_id,
             account(3),
@@ -455,36 +449,36 @@ fn peer_gate_requires_active_state_and_matching_hold_provenance() {
 #[test]
 fn peer_hold_and_gate_require_exact_relationship_document_id() {
     assert_eq!(
-        RelationshipPeerHoldV1::new(
+        RelationshipPeerHold::new(
             account(1),
             raw_document_id(9),
             account(2),
-            RelationshipPeerHoldReasonV1::AUTHORITY_CHANGED,
+            RelationshipPeerHoldReason::AUTHORITY_CHANGED,
         )
         .unwrap_err(),
         RelationshipStoreShapeError::InvalidRelationshipDocumentId
     );
     assert_eq!(
-        RelationshipPeerSafetyGateV1::new(account(1), raw_document_id(9), account(2), 1, None,)
+        RelationshipPeerSafetyGate::new(account(1), raw_document_id(9), account(2), 1, None,)
             .unwrap_err(),
         RelationshipStoreShapeError::InvalidRelationshipDocumentId
     );
 
     let document_id = relationship_document_id(account(1), account(2));
-    RelationshipPeerHoldV1::new(
+    RelationshipPeerHold::new(
         account(1),
         document_id,
         account(2),
-        RelationshipPeerHoldReasonV1::AUTHORITY_CHANGED,
+        RelationshipPeerHoldReason::AUTHORITY_CHANGED,
     )
     .unwrap();
-    RelationshipPeerSafetyGateV1::new(account(1), document_id, account(2), 1, None).unwrap();
+    RelationshipPeerSafetyGate::new(account(1), document_id, account(2), 1, None).unwrap();
 }
 
 #[test]
 fn quarantine_entry_requires_exactly_one_matching_value() {
-    let lane = lane_quarantine(3, RelationshipLaneQuarantineStateV1::UNPUBLISHED);
-    let mut entry = RelationshipQuarantineEntryV1::lane(lane.clone());
+    let lane = lane_quarantine(3, RelationshipLaneQuarantineState::UNPUBLISHED);
+    let mut entry = RelationshipQuarantineEntry::lane(lane.clone());
     assert_eq!(entry.lane_value(), Some(&lane));
     assert!(entry.selector_value().is_none());
     assert!(entry.peer_gate_value().is_none());
@@ -495,7 +489,7 @@ fn quarantine_entry_requires_exactly_one_matching_value() {
         RelationshipStoreShapeError::QuarantineEntryKindMismatch
     );
     entry.selector = None;
-    entry.kind = RelationshipQuarantineEntryKindV1::SELECTOR;
+    entry.kind = RelationshipQuarantineEntryKind::SELECTOR;
     assert_eq!(
         entry.validate_shape().unwrap_err(),
         RelationshipStoreShapeError::QuarantineEntryKindMismatch
@@ -504,17 +498,17 @@ fn quarantine_entry_requires_exactly_one_matching_value() {
 
 #[test]
 fn quarantine_set_sorts_by_kind_and_exact_raw_key() {
-    let lane_one = RelationshipQuarantineEntryV1::lane(lane_quarantine(
+    let lane_one = RelationshipQuarantineEntry::lane(lane_quarantine(
         3,
-        RelationshipLaneQuarantineStateV1::UNPUBLISHED,
+        RelationshipLaneQuarantineState::UNPUBLISHED,
     ));
-    let lane_two = RelationshipQuarantineEntryV1::lane(lane_quarantine(
+    let lane_two = RelationshipQuarantineEntry::lane(lane_quarantine(
         4,
-        RelationshipLaneQuarantineStateV1::PUBLISHED,
+        RelationshipLaneQuarantineState::PUBLISHED,
     ));
-    let selector = RelationshipQuarantineEntryV1::selector(selector_quarantine());
-    let gate = RelationshipQuarantineEntryV1::peer_gate(peer_gate());
-    let body = RelationshipQuarantineSetHashBodyV1::from_entries(
+    let selector = RelationshipQuarantineEntry::selector(selector_quarantine());
+    let gate = RelationshipQuarantineEntry::peer_gate(peer_gate());
+    let body = RelationshipQuarantineSetHashBody::from_entries(
         account(1),
         vec![
             gate.clone(),
@@ -529,17 +523,17 @@ fn quarantine_set_sorts_by_kind_and_exact_raw_key() {
         &[lane_one.clone(), lane_two.clone(), selector, gate]
     );
 
-    let unsorted = RelationshipQuarantineSetHashBodyV1::new(
+    let unsorted = RelationshipQuarantineSetHashBody::new(
         account(1),
-        RelationshipQuarantineEntriesV1::new(vec![lane_two.clone(), lane_one.clone()]).unwrap(),
+        RelationshipQuarantineEntries::new(vec![lane_two.clone(), lane_one.clone()]).unwrap(),
     );
     assert_eq!(
         unsorted.unwrap_err(),
         RelationshipStoreShapeError::QuarantineEntriesNotSortedUnique
     );
-    let duplicate = RelationshipQuarantineSetHashBodyV1::new(
+    let duplicate = RelationshipQuarantineSetHashBody::new(
         account(1),
-        RelationshipQuarantineEntriesV1::new(vec![lane_one.clone(), lane_one]).unwrap(),
+        RelationshipQuarantineEntries::new(vec![lane_one.clone(), lane_one]).unwrap(),
     );
     assert_eq!(
         duplicate.unwrap_err(),
@@ -549,20 +543,20 @@ fn quarantine_set_sorts_by_kind_and_exact_raw_key() {
 
 #[test]
 fn quarantine_set_rejects_wrong_account_and_over_limit() {
-    let entry = RelationshipQuarantineEntryV1::lane(lane_quarantine(
+    let entry = RelationshipQuarantineEntry::lane(lane_quarantine(
         3,
-        RelationshipLaneQuarantineStateV1::UNPUBLISHED,
+        RelationshipLaneQuarantineState::UNPUBLISHED,
     ));
     assert_eq!(
-        RelationshipQuarantineSetHashBodyV1::new(
+        RelationshipQuarantineSetHashBody::new(
             account(9),
-            RelationshipQuarantineEntriesV1::new(vec![entry.clone()]).unwrap(),
+            RelationshipQuarantineEntries::new(vec![entry.clone()]).unwrap(),
         )
         .unwrap_err(),
         RelationshipStoreShapeError::QuarantineEntryAccountMismatch
     );
     assert!(
-        RelationshipQuarantineEntriesV1::new(vec![entry; 34_305]).is_err(),
+        RelationshipQuarantineEntries::new(vec![entry; 34_305]).is_err(),
         "34,305 entries must exceed the persisted quarantine-set bound"
     );
 }
@@ -574,9 +568,9 @@ fn quarantine_set_enforces_each_per_kind_boundary() {
         selector_quarantine_entries(RELATIONSHIP_SELECTOR_QUARANTINE_ENTRIES),
         peer_gate_entries(RELATIONSHIP_PEER_GATE_ENTRIES),
     ] {
-        RelationshipQuarantineSetHashBodyV1::new(
+        RelationshipQuarantineSetHashBody::new(
             account(1),
-            RelationshipQuarantineEntriesV1::new(entries).unwrap(),
+            RelationshipQuarantineEntries::new(entries).unwrap(),
         )
         .unwrap();
     }
@@ -597,9 +591,9 @@ fn quarantine_set_enforces_each_per_kind_boundary() {
     ];
     for (entries, expected) in cases {
         assert_eq!(
-            RelationshipQuarantineSetHashBodyV1::new(
+            RelationshipQuarantineSetHashBody::new(
                 account(1),
-                RelationshipQuarantineEntriesV1::new(entries).unwrap(),
+                RelationshipQuarantineEntries::new(entries).unwrap(),
             )
             .unwrap_err(),
             expected
@@ -609,13 +603,13 @@ fn quarantine_set_enforces_each_per_kind_boundary() {
 
 #[test]
 fn quarantine_frontier_enforces_each_per_kind_boundary() {
-    let hash = RelationshipQuarantineSetHashV1::from_bytes([9; 32]);
+    let hash = RelationshipQuarantineSetHash::from_bytes([9; 32]);
     for (lane_count, selector_count, peer_gate_count) in [
         (RELATIONSHIP_LANE_QUARANTINE_ENTRIES as u32, 0, 0),
         (0, RELATIONSHIP_SELECTOR_QUARANTINE_ENTRIES as u32, 0),
         (0, 0, RELATIONSHIP_PEER_GATE_ENTRIES as u32),
     ] {
-        RelationshipQuarantineFrontierV1::new(
+        RelationshipQuarantineFrontier::new(
             account(1),
             1,
             hash,
@@ -647,7 +641,7 @@ fn quarantine_frontier_enforces_each_per_kind_boundary() {
         ),
     ] {
         assert_eq!(
-            RelationshipQuarantineFrontierV1::new(
+            RelationshipQuarantineFrontier::new(
                 account(1),
                 1,
                 hash,
@@ -663,18 +657,18 @@ fn quarantine_frontier_enforces_each_per_kind_boundary() {
 
 #[test]
 fn quarantine_frontier_preserves_empty_set_revision_aba() {
-    let empty = RelationshipQuarantineFrontierV1::empty(account(1)).unwrap();
+    let empty = RelationshipQuarantineFrontier::empty(account(1)).unwrap();
     assert_eq!(empty.revision, 0);
     assert_eq!(empty.lane_count, 0);
 
     let advanced_empty =
-        RelationshipQuarantineFrontierV1::new(account(1), 7, empty.set_hash, 0, 0, 0).unwrap();
+        RelationshipQuarantineFrontier::new(account(1), 7, empty.set_hash, 0, 0, 0).unwrap();
     assert_eq!(advanced_empty.revision, 7);
     assert_eq!(
-        RelationshipQuarantineFrontierV1::new(
+        RelationshipQuarantineFrontier::new(
             account(1),
             7,
-            RelationshipQuarantineSetHashV1::from_bytes([9; 32]),
+            RelationshipQuarantineSetHash::from_bytes([9; 32]),
             0,
             0,
             0,
@@ -683,18 +677,18 @@ fn quarantine_frontier_preserves_empty_set_revision_aba() {
         RelationshipStoreShapeError::InvalidEmptyQuarantineFrontier
     );
     assert_eq!(
-        RelationshipQuarantineFrontierV1::new(account(1), 0, empty.set_hash, 1, 0, 0).unwrap_err(),
+        RelationshipQuarantineFrontier::new(account(1), 0, empty.set_hash, 1, 0, 0).unwrap_err(),
         RelationshipStoreShapeError::NonemptyQuarantineFrontierRevision
     );
     assert_eq!(
-        RelationshipQuarantineFrontierV1::new(account(1), 1, empty.set_hash, 1, 0, 0).unwrap_err(),
+        RelationshipQuarantineFrontier::new(account(1), 1, empty.set_hash, 1, 0, 0).unwrap_err(),
         RelationshipStoreShapeError::NonemptyQuarantineFrontierHash
     );
     assert_eq!(
-        RelationshipQuarantineFrontierV1::new(
+        RelationshipQuarantineFrontier::new(
             account(1),
             1,
-            RelationshipQuarantineSetHashV1::from_bytes([9; 32]),
+            RelationshipQuarantineSetHash::from_bytes([9; 32]),
             34_305,
             0,
             0,
@@ -706,20 +700,20 @@ fn quarantine_frontier_preserves_empty_set_revision_aba() {
 
 #[test]
 fn quarantine_hash_and_frontier_vectors_are_stable() {
-    let body = RelationshipQuarantineSetHashBodyV1::from_entries(
+    let body = RelationshipQuarantineSetHashBody::from_entries(
         account(1),
         vec![
-            RelationshipQuarantineEntryV1::lane(lane_quarantine(
+            RelationshipQuarantineEntry::lane(lane_quarantine(
                 3,
-                RelationshipLaneQuarantineStateV1::PUBLISHED,
+                RelationshipLaneQuarantineState::PUBLISHED,
             )),
-            RelationshipQuarantineEntryV1::selector(selector_quarantine()),
-            RelationshipQuarantineEntryV1::peer_gate(peer_gate()),
+            RelationshipQuarantineEntry::selector(selector_quarantine()),
+            RelationshipQuarantineEntry::peer_gate(peer_gate()),
         ],
     )
     .unwrap();
     let hash = derive_relationship_quarantine_set_hash(&body).unwrap();
-    let frontier = RelationshipQuarantineFrontierV1::new(account(1), 4, hash, 1, 1, 1).unwrap();
+    let frontier = RelationshipQuarantineFrontier::new(account(1), 4, hash, 1, 1, 1).unwrap();
     assert_eq!(
         hash.as_bytes(),
         &blake3::derive_key(
@@ -741,7 +735,7 @@ fn quarantine_hash_and_frontier_vectors_are_stable() {
         "010101010101010101010101010101010101010101010101010101010101010101047b8e3e96bfebbd8a74f1ee886bbb22a0c4ecf83a5314b81ebe46e4bed10e5621010101"
     );
     assert_eq!(
-        decode_canonical_body::<RelationshipQuarantineSetHashBodyV1>(
+        decode_canonical_body::<RelationshipQuarantineSetHashBody>(
             &encode_canonical_body(&body).unwrap()
         )
         .unwrap(),

@@ -3,10 +3,10 @@
 use std::fmt;
 
 use hub_core::{
-    governance::{RootGovernanceEnvelopeV1, RootGovernanceUnsignedV1},
+    governance::{RootGovernanceEnvelope, RootGovernanceUnsigned},
     ids::AccountId,
-    manifest::{DeviceManifestCheckpointUnsignedV1, DeviceManifestCheckpointV1},
-    wire::Ed25519PublicKeyV1,
+    manifest::{DeviceManifestCheckpoint, DeviceManifestCheckpointUnsigned},
+    wire::Ed25519PublicKey,
 };
 use zeroize::Zeroizing;
 
@@ -28,7 +28,7 @@ impl RootSigningKey {
     }
 
     #[must_use]
-    pub fn public_key(&self) -> Ed25519PublicKeyV1 {
+    pub fn public_key(&self) -> Ed25519PublicKey {
         self.signing_key.public_key()
     }
 
@@ -39,8 +39,8 @@ impl RootSigningKey {
 
     pub fn sign_governance(
         &self,
-        unsigned: RootGovernanceUnsignedV1,
-    ) -> Result<RootGovernanceEnvelopeV1, CryptoError> {
+        unsigned: RootGovernanceUnsigned,
+    ) -> Result<RootGovernanceEnvelope, CryptoError> {
         if unsigned.id_body.account_id != self.account_id() {
             return Err(CryptoError::SigningIdentityMismatch);
         }
@@ -49,8 +49,8 @@ impl RootSigningKey {
 
     pub fn sign_manifest_checkpoint(
         &self,
-        unsigned: DeviceManifestCheckpointUnsignedV1,
-    ) -> Result<DeviceManifestCheckpointV1, CryptoError> {
+        unsigned: DeviceManifestCheckpointUnsigned,
+    ) -> Result<DeviceManifestCheckpoint, CryptoError> {
         if unsigned.account_id != self.account_id() {
             return Err(CryptoError::SigningIdentityMismatch);
         }

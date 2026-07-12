@@ -16,19 +16,19 @@ use hub_core::{
     bounded::BoundedString,
     codec::encode_canonical_body,
     friend::FriendDisplayName,
-    governance::GovernanceRefsV1,
-    hub_card::{HubCardUnsignedV1, HubCardV1},
+    governance::GovernanceRefs,
+    hub_card::{HubCard, HubCardUnsigned},
     ids::{AccountId, IrohEndpointId, MailboxInboxId},
     mailbox::{
         MailboxAuthorizedRequest, MailboxDeviceCommandUnsigned, MailboxResolveRequest,
         MailboxResolverUpdateIntent, derive_mailbox_payload_hash,
     },
     manifest::{
-        DirectAddressesV1, GovernanceProofOperationsV1, ManifestGovernanceProofV1,
-        ManifestProofBytesV1, RelayUrlsV1, TransportBindingUnsignedV1,
+        DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
+        RelayUrls, TransportBindingUnsigned,
     },
     wire::{
-        ContactState, ContentTypeV1, FriendSubmissionSecretV1, MailboxOperation, MailboxOutcome,
+        ContactState, ContentType, FriendSubmissionSecret, MailboxOperation, MailboxOutcome,
         WireVersion,
     },
 };
@@ -49,7 +49,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 struct AccountFixture {
     root: RootSigningKey,
     device: DeviceKeyBundle,
-    proof: ManifestGovernanceProofV1,
+    proof: ManifestGovernanceProof,
 }
 
 impl AccountFixture {
@@ -61,15 +61,15 @@ impl AccountFixture {
         entropy.fill(&mut endpoint_secret)?;
         let endpoint_secret = IrohSecretKey::from_bytes(&endpoint_secret);
         let endpoint_id = endpoint_secret.public();
-        let binding = device.sign_transport_binding(TransportBindingUnsignedV1 {
+        let binding = device.sign_transport_binding(TransportBindingUnsigned {
             version: WireVersion::new(),
             account_id: root.account_id(),
             device_id: device.device_id(),
             device_generation: device.generation(),
             iroh_endpoint_id: IrohEndpointId::from_bytes(*endpoint_id.as_bytes()),
             addressing_generation: 1,
-            direct_addresses: DirectAddressesV1::new(Vec::new())?,
-            relay_urls: RelayUrlsV1::new(Vec::new())?,
+            direct_addresses: DirectAddresses::new(Vec::new())?,
+            relay_urls: RelayUrls::new(Vec::new())?,
         })?;
         let mut mailbox_id = [0_u8; 32];
         entropy.fill(&mut mailbox_id)?;
@@ -77,15 +77,15 @@ impl AccountFixture {
             &device,
             binding,
             MailboxInboxId::from_bytes(mailbox_id),
-            GovernanceRefsV1::new(Vec::new())?,
+            GovernanceRefs::new(Vec::new())?,
             0,
         )?;
         let governance =
             validate_complete_governance(root.account_id(), std::slice::from_ref(&authorize))?;
-        let proof = ManifestGovernanceProofV1 {
+        let proof = ManifestGovernanceProof {
             version: WireVersion::new(),
             manifest: governance.authority_snapshot()?.manifest().clone(),
-            governance_operations: GovernanceProofOperationsV1::new(vec![authorize])?,
+            governance_operations: GovernanceProofOperations::new(vec![authorize])?,
             checkpoint: None,
         };
         Ok((
@@ -98,13 +98,13 @@ impl AccountFixture {
         ))
     }
 
-    fn proof_bytes(&self) -> Result<ManifestProofBytesV1> {
-        Ok(ManifestProofBytesV1::new(encode_canonical_body(
+    fn proof_bytes(&self) -> Result<ManifestProofBytes> {
+        Ok(ManifestProofBytes::new(encode_canonical_body(
             &self.proof,
         )?)?)
     }
 
-    fn card(&self, entropy: &mut OsEntropy, mailbox: &IrohEndpointAddr) -> Result<HubCardV1> {
+    fn card(&self, entropy: &mut OsEntropy, mailbox: &IrohEndpointAddr) -> Result<HubCard> {
         let entry = &self.proof.manifest.id_body.active_devices.as_slice()[0];
         let mut submission_secret = [0_u8; 16];
         entropy.fill(&mut submission_secret)?;
@@ -112,7 +112,7 @@ impl AccountFixture {
             .ip_addrs()
             .map(|address| BoundedString::new(address.to_string()))
             .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok(self.device.sign_hub_card(HubCardUnsignedV1 {
+        Ok(self.device.sign_hub_card(HubCardUnsigned {
             version: WireVersion::new(),
             account_id: self.root.account_id(),
             rotation_epoch: 1,
@@ -124,16 +124,16 @@ impl AccountFixture {
             manifest_generation: self.proof.manifest.id_body.generation,
             inline_manifest_proof: Some(self.proof_bytes()?),
             mailbox_service_endpoint_id: IrohEndpointId::from_bytes(*mailbox.id.as_bytes()),
-            mailbox_service_direct_addresses: DirectAddressesV1::new(direct_addresses)?,
-            mailbox_service_relay_urls: RelayUrlsV1::new(Vec::new())?,
+            mailbox_service_direct_addresses: DirectAddresses::new(direct_addresses)?,
+            mailbox_service_relay_urls: RelayUrls::new(Vec::new())?,
             mailbox_inbox_id: self.proof.manifest.id_body.mailbox_inbox_id,
-            friend_submission_secret: FriendSubmissionSecretV1::from_bytes(submission_secret),
+            friend_submission_secret: FriendSubmissionSecret::from_bytes(submission_secret),
         })?)
     }
 
     fn resolver_update_request(
         &self,
-        card: &HubCardV1,
+        card: &HubCard,
         marker: u8,
         issued_at_ms: u64,
     ) -> Result<MailboxAuthorizedRequest> {
@@ -336,7 +336,7 @@ pub async fn run(data_root: &Path) -> Result<()> {
         Arc::clone(&node_a_device),
         node_a_proof.clone(),
         node_b_account,
-        ContentTypeV1::new("application/octet-stream".to_owned())?,
+        ContentType::new("application/octet-stream".to_owned())?,
         b"phase-06 direct spike bytes",
         now_ms(),
         &mut entropy,
@@ -412,7 +412,7 @@ pub async fn run(data_root: &Path) -> Result<()> {
         Arc::clone(&node_a_device),
         node_a_proof.clone(),
         node_b_account,
-        ContentTypeV1::new("application/octet-stream".to_owned())?,
+        ContentType::new("application/octet-stream".to_owned())?,
         b"phase-07 mailbox spike bytes",
         now_ms(),
         &mut entropy,

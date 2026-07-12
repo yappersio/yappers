@@ -1,10 +1,10 @@
 use hub_core::{
     bounded::BoundedVec,
-    governance::{GovernanceRefsV1, RootGovernanceEnvelopeV1},
+    governance::{GovernanceRefs, RootGovernanceEnvelope},
     ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId},
-    manifest::{DirectAddressesV1, RelayUrlsV1, TransportBindingUnsignedV1},
+    manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
     peer_governance::{
-        PeerGovernanceEvidenceEntryV1, PeerGovernanceEvidenceSetHashBodyV1,
+        PeerGovernanceEvidenceEntry, PeerGovernanceEvidenceSetHashBody,
         derive_peer_governance_envelope_digest, derive_peer_governance_evidence_set_hash,
     },
     peer_governance_exchange::{
@@ -33,7 +33,7 @@ impl EntropySource for ScriptEntropy {
 fn peer_closure() -> (
     AccountId,
     DeviceKeyBundle,
-    RootGovernanceEnvelopeV1,
+    RootGovernanceEnvelope,
     ManifestId,
 ) {
     let root = AccountMnemonic::import(
@@ -51,15 +51,15 @@ fn peer_closure() -> (
     )
     .unwrap();
     let binding = device
-        .sign_transport_binding(TransportBindingUnsignedV1 {
+        .sign_transport_binding(TransportBindingUnsigned {
             version: WireVersion::new(),
             account_id: root.account_id(),
             device_id: device.device_id(),
             device_generation: 1,
             iroh_endpoint_id: IrohEndpointId::from_bytes([4; 32]),
             addressing_generation: 1,
-            direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
         })
         .unwrap();
     let authorize = root
@@ -67,7 +67,7 @@ fn peer_closure() -> (
             &device,
             binding,
             MailboxInboxId::from_bytes([5; 32]),
-            GovernanceRefsV1::new(Vec::new()).unwrap(),
+            GovernanceRefs::new(Vec::new()).unwrap(),
             0,
         )
         .unwrap();
@@ -111,7 +111,7 @@ fn staged_refresh_is_non_authoritative_and_promotes_after_restart() {
             limit: 16,
         })
         .unwrap();
-    let entry = PeerGovernanceEvidenceEntryV1 {
+    let entry = PeerGovernanceEvidenceEntry {
         governance_op_id: authorize.unsigned.governance_op_id,
         envelope_digest: derive_peer_governance_envelope_digest(&authorize).unwrap(),
     };
@@ -122,7 +122,7 @@ fn staged_refresh_is_non_authoritative_and_promotes_after_restart() {
         target_manifest_id,
         target_governance_op_ids: request.unsigned.target_governance_op_ids.clone(),
         evidence_set_hash: derive_peer_governance_evidence_set_hash(
-            &PeerGovernanceEvidenceSetHashBodyV1::new(local_account, peer_account, vec![entry])
+            &PeerGovernanceEvidenceSetHashBody::new(local_account, peer_account, vec![entry])
                 .unwrap(),
         )
         .unwrap(),

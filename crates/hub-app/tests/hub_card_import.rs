@@ -1,16 +1,15 @@
 use hub_app::{HubApp, ImportHubCardError};
 use hub_core::{
     codec::encode_canonical_body,
-    governance::GovernanceRefsV1,
-    hub_card::{HubCardUnsignedV1, HubCardV1},
+    governance::GovernanceRefs,
+    hub_card::{HubCard, HubCardUnsigned},
     ids::{IrohEndpointId, MailboxInboxId},
     manifest::{
-        ActiveDeviceEntryV1, ActiveDevicesV1, DeviceManifestV1, DirectAddressesV1,
-        GovernanceProofOperationsV1, ManifestGovernanceProofV1, ManifestIdBodyV1,
-        ManifestProofBytesV1, RelayUrlsV1, TransportBindingUnsignedV1, TransportBindingV1,
-        derive_manifest_id,
+        ActiveDeviceEntry, ActiveDevices, DeviceManifest, DirectAddresses,
+        GovernanceProofOperations, ManifestGovernanceProof, ManifestIdBody, ManifestProofBytes,
+        RelayUrls, TransportBinding, TransportBindingUnsigned, derive_manifest_id,
     },
-    wire::{Ed25519SignatureV1, FriendSubmissionSecretV1, WireVersion},
+    wire::{Ed25519Signature, FriendSubmissionSecret, WireVersion},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
 use hub_store::{HubCardPutOutcome, HubCardStoreError};
@@ -32,8 +31,8 @@ impl EntropySource for PatternEntropy {
 struct Fixture {
     root: RootSigningKey,
     device: DeviceKeyBundle,
-    binding: TransportBindingV1,
-    authorize: hub_core::governance::RootGovernanceEnvelopeV1,
+    binding: TransportBinding,
+    authorize: hub_core::governance::RootGovernanceEnvelope,
     mailbox: MailboxInboxId,
 }
 
@@ -45,15 +44,15 @@ impl Fixture {
             .unwrap();
         let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(70)).unwrap();
         let binding = device
-            .sign_transport_binding(TransportBindingUnsignedV1 {
+            .sign_transport_binding(TransportBindingUnsigned {
                 version: WireVersion::new(),
                 account_id: root.account_id(),
                 device_id: device.device_id(),
                 device_generation: device.generation(),
                 iroh_endpoint_id: IrohEndpointId::from_bytes([7; 32]),
                 addressing_generation: 1,
-                direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
-                relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
             })
             .unwrap();
         let mailbox = MailboxInboxId::from_bytes([8; 32]);
@@ -62,7 +61,7 @@ impl Fixture {
                 &device,
                 binding.clone(),
                 mailbox,
-                GovernanceRefsV1::new(Vec::new()).unwrap(),
+                GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
             .unwrap();
@@ -75,14 +74,14 @@ impl Fixture {
         }
     }
 
-    fn proof(&self, mailbox: MailboxInboxId) -> ManifestGovernanceProofV1 {
-        let id_body = ManifestIdBodyV1 {
+    fn proof(&self, mailbox: MailboxInboxId) -> ManifestGovernanceProof {
+        let id_body = ManifestIdBody {
             version: WireVersion::new(),
             account_id: self.root.account_id(),
             generation: 1,
-            governance_heads: GovernanceRefsV1::new(vec![self.authorize.unsigned.governance_op_id])
+            governance_heads: GovernanceRefs::new(vec![self.authorize.unsigned.governance_op_id])
                 .unwrap(),
-            active_devices: ActiveDevicesV1::new(vec![ActiveDeviceEntryV1 {
+            active_devices: ActiveDevices::new(vec![ActiveDeviceEntry {
                 device_id: self.device.device_id(),
                 device_generation: self.device.generation(),
                 signing_public_key: self.device.signing_key().public_key(),
@@ -92,14 +91,14 @@ impl Fixture {
             .unwrap(),
             mailbox_inbox_id: mailbox,
         };
-        ManifestGovernanceProofV1 {
+        ManifestGovernanceProof {
             version: WireVersion::new(),
-            manifest: DeviceManifestV1 {
+            manifest: DeviceManifest {
                 version: WireVersion::new(),
                 manifest_id: derive_manifest_id(&id_body).unwrap(),
                 id_body,
             },
-            governance_operations: GovernanceProofOperationsV1::new(vec![self.authorize.clone()])
+            governance_operations: GovernanceProofOperations::new(vec![self.authorize.clone()])
                 .unwrap(),
             checkpoint: None,
         }
@@ -107,24 +106,24 @@ impl Fixture {
 
     fn card(
         &self,
-        proof: &ManifestGovernanceProofV1,
+        proof: &ManifestGovernanceProof,
         inline: bool,
         rotation_epoch: u32,
         secret_marker: u8,
-    ) -> HubCardV1 {
+    ) -> HubCard {
         self.card_at_endpoint(proof, inline, rotation_epoch, secret_marker, 9)
     }
 
     fn card_at_endpoint(
         &self,
-        proof: &ManifestGovernanceProofV1,
+        proof: &ManifestGovernanceProof,
         inline: bool,
         rotation_epoch: u32,
         secret_marker: u8,
         endpoint_marker: u8,
-    ) -> HubCardV1 {
+    ) -> HubCard {
         self.device
-            .sign_hub_card(HubCardUnsignedV1 {
+            .sign_hub_card(HubCardUnsigned {
                 version: WireVersion::new(),
                 account_id: self.root.account_id(),
                 rotation_epoch,
@@ -135,13 +134,13 @@ impl Fixture {
                 manifest_id: proof.manifest.manifest_id,
                 manifest_generation: proof.manifest.id_body.generation,
                 inline_manifest_proof: inline.then(|| {
-                    ManifestProofBytesV1::new(encode_canonical_body(proof).unwrap()).unwrap()
+                    ManifestProofBytes::new(encode_canonical_body(proof).unwrap()).unwrap()
                 }),
                 mailbox_service_endpoint_id: IrohEndpointId::from_bytes([endpoint_marker; 32]),
-                mailbox_service_direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
-                mailbox_service_relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+                mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
                 mailbox_inbox_id: proof.manifest.id_body.mailbox_inbox_id,
-                friend_submission_secret: FriendSubmissionSecretV1::from_bytes([secret_marker; 16]),
+                friend_submission_secret: FriendSubmissionSecret::from_bytes([secret_marker; 16]),
             })
             .unwrap()
     }
@@ -230,7 +229,7 @@ fn stale_own_account_card_cannot_fall_through_peer_import_path() {
             fixture.device.generation(),
             0,
             None,
-            GovernanceRefsV1::new(vec![fixture.authorize.unsigned.governance_op_id]).unwrap(),
+            GovernanceRefs::new(vec![fixture.authorize.unsigned.governance_op_id]).unwrap(),
             1,
         )
         .unwrap();
@@ -342,8 +341,8 @@ fn signature_tamper_and_unresolved_card_never_enter_cache() {
     );
 }
 
-fn flip(signature: Ed25519SignatureV1) -> Ed25519SignatureV1 {
+fn flip(signature: Ed25519Signature) -> Ed25519Signature {
     let mut bytes = signature.into_bytes();
     bytes[0] ^= 1;
-    Ed25519SignatureV1::from_bytes(bytes)
+    Ed25519Signature::from_bytes(bytes)
 }

@@ -159,42 +159,42 @@ impl<'de, const N: usize> Visitor<'de> for FixedBytesVisitor<N> {
 
 fixed_wire_bytes!(
     /// Ed25519 verification key bytes.
-    Ed25519PublicKeyV1,
+    Ed25519PublicKey,
     32
 );
 fixed_wire_bytes!(
     /// Ed25519 signature bytes.
-    Ed25519SignatureV1,
+    Ed25519Signature,
     64
 );
 fixed_wire_bytes!(
     /// X25519 public key bytes.
-    X25519PublicKeyV1,
+    X25519PublicKey,
     32
 );
 fixed_wire_bytes!(
     /// XChaCha20-Poly1305 packet nonce bytes.
-    PacketNonceV1,
+    PacketNonce,
     24
 );
 fixed_wire_bytes!(
     /// HPKE encapsulated key bytes for one recipient slot.
-    HpkeEncapsulationV1,
+    HpkeEncapsulation,
     32
 );
 fixed_wire_bytes!(
     /// HPKE-wrapped packet key ciphertext bytes.
-    WrappedKeyCiphertextV1,
+    WrappedKeyCiphertext,
     48
 );
 secret_wire_bytes!(
     /// Write-only friend-request submission capability secret.
-    FriendSubmissionSecretV1,
+    FriendSubmissionSecret,
     16
 );
 secret_wire_bytes!(
     /// General bearer or pairing capability secret.
-    CapabilitySecretV1,
+    CapabilitySecret,
     32
 );
 fixed_wire_bytes!(
@@ -214,12 +214,12 @@ fixed_wire_bytes!(
 );
 fixed_wire_bytes!(
     /// Root commitment to one device generation's relationship lane map.
-    SparseMerkleRootV1,
+    SparseMerkleRoot,
     32
 );
 
 #[must_use]
-pub fn derive_encryption_key_id(public_key: &X25519PublicKeyV1) -> EncryptionKeyId {
+pub fn derive_encryption_key_id(public_key: &X25519PublicKey) -> EncryptionKeyId {
     EncryptionKeyId::from_bytes(blake3::derive_key(
         IdentifierDomain::EncryptionKey.as_str(),
         public_key.as_bytes(),
@@ -227,7 +227,7 @@ pub fn derive_encryption_key_id(public_key: &X25519PublicKeyV1) -> EncryptionKey
 }
 
 #[must_use]
-pub fn derive_capability_id(secret: &CapabilitySecretV1) -> CapabilityId {
+pub fn derive_capability_id(secret: &CapabilitySecret) -> CapabilityId {
     CapabilityId::from_bytes(blake3::derive_key(
         IdentifierDomain::Capability.as_str(),
         secret.as_bytes(),
@@ -293,9 +293,9 @@ pub enum ContentTypeError {
 
 /// Bounded ASCII media/schema label carried by packet metadata.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ContentTypeV1(String);
+pub struct ContentType(String);
 
-impl ContentTypeV1 {
+impl ContentType {
     pub const MAX_BYTES: usize = CONTENT_TYPE_ASCII_BYTES;
 
     pub fn new(value: String) -> Result<Self, ContentTypeError> {
@@ -324,7 +324,7 @@ impl ContentTypeV1 {
     }
 }
 
-impl TryFrom<String> for ContentTypeV1 {
+impl TryFrom<String> for ContentType {
     type Error = ContentTypeError;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
@@ -332,13 +332,13 @@ impl TryFrom<String> for ContentTypeV1 {
     }
 }
 
-impl AsRef<str> for ContentTypeV1 {
+impl AsRef<str> for ContentType {
     fn as_ref(&self) -> &str {
         self.as_str()
     }
 }
 
-impl Serialize for ContentTypeV1 {
+impl Serialize for ContentType {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
@@ -347,7 +347,7 @@ impl Serialize for ContentTypeV1 {
     }
 }
 
-impl<'de> Deserialize<'de> for ContentTypeV1 {
+impl<'de> Deserialize<'de> for ContentType {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: Deserializer<'de>,
@@ -359,7 +359,7 @@ impl<'de> Deserialize<'de> for ContentTypeV1 {
 struct ContentTypeVisitor;
 
 impl<'de> Visitor<'de> for ContentTypeVisitor {
-    type Value = ContentTypeV1;
+    type Value = ContentType;
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -373,7 +373,7 @@ impl<'de> Visitor<'de> for ContentTypeVisitor {
         E: de::Error,
     {
         validate_content_type(value).map_err(E::custom)?;
-        Ok(ContentTypeV1(value.to_owned()))
+        Ok(ContentType(value.to_owned()))
     }
 
     fn visit_borrowed_str<E>(self, value: &'de str) -> Result<Self::Value, E>
@@ -387,7 +387,7 @@ impl<'de> Visitor<'de> for ContentTypeVisitor {
     where
         E: de::Error,
     {
-        ContentTypeV1::new(value).map_err(E::custom)
+        ContentType::new(value).map_err(E::custom)
     }
 }
 
@@ -481,7 +481,7 @@ macro_rules! closed_u16_registry {
 
 closed_u16_registry!(
     /// Root-governance action registry.
-    GovernanceActionKindV1 {
+    GovernanceActionKind {
         AUTHORIZE = 1,
         REVOKE = 2,
         REVOKE_WITH_LANES = 3,
@@ -489,7 +489,7 @@ closed_u16_registry!(
 );
 closed_u16_registry!(
     /// Public peer-scoped relationship event registry.
-    RelationshipEventKindV1 {
+    RelationshipEventKind {
         CONTACT_REQUESTED = 1,
         CONTACT_ACCEPTED = 2,
         REQUEST_WITHDRAWN = 3,
@@ -498,7 +498,7 @@ closed_u16_registry!(
 );
 closed_u16_registry!(
     /// Canonical sparse-Merkle sibling representation.
-    SparseMerkleSiblingKindV1 {
+    SparseMerkleSiblingKind {
         VALUE = 1,
         MERGE_WITH_ZERO = 2,
     }
@@ -516,13 +516,13 @@ closed_u16_registry!(
 );
 closed_u16_registry!(
     /// Device source-chain operation registry.
-    DeviceOperationKindV1 {
+    DeviceOperationKind {
         DOMAIN_OPERATION = 1,
     }
 );
 closed_u16_registry!(
     /// Account-domain operation registry.
-    AccountOperationKindV1 {
+    AccountOperationKind {
         PROFILE_SET = 1,
         CONTACT_REQUESTED = 2,
         CONTACT_ACCEPTED = 3,
@@ -537,14 +537,14 @@ closed_u16_registry!(
 );
 closed_u16_registry!(
     /// Account packet-activity direction registry.
-    ActivityDirectionV1 {
+    ActivityDirection {
         SENT = 1,
         RECEIVED = 2,
     }
 );
 closed_u16_registry!(
     /// Materialized contact-state registry.
-    ContactStateV1 {
+    ReducedContactState {
         PENDING = 1,
         IGNORED = 2,
         ACCEPTED = 3,
@@ -562,11 +562,11 @@ closed_u16_registry!(
 );
 closed_u16_registry!(
     /// Authorization and synchronization scope registry.
-    ScopeKindV1 { ACCOUNT = 1 }
+    ScopeKind { ACCOUNT = 1 }
 );
 closed_u16_registry!(
     /// Account-document partition registry.
-    DocumentKindV1 {
+    DocumentKind {
         ACCOUNT_CORE = 1,
         NOTE = 2,
         ACTIVITY = 3,
@@ -575,8 +575,8 @@ closed_u16_registry!(
 closed_u16_registry!(
     /// account and relationship document descriptor registry.
     SyncDocumentDescriptorKind {
-        ACCOUNT_V1 = 1,
-        RELATIONSHIP_V1 = 2,
+        ACCOUNT = 1,
+        RELATIONSHIP = 2,
     }
 );
 closed_u16_registry!(
@@ -588,7 +588,7 @@ closed_u16_registry!(
 );
 closed_u16_registry!(
     /// Encrypted packet semantic registry.
-    PacketKindV1 {
+    PacketKind {
         GENERIC = 1,
         FRIEND_REQUEST = 2,
         FRIEND_DECISION = 3,
@@ -596,7 +596,7 @@ closed_u16_registry!(
 );
 closed_u16_registry!(
     /// Packet payload transport class registry.
-    PayloadClassV1 {
+    PayloadClass {
         INLINE = 1,
         CONTENT_REF = 2,
         SESSION_CONTROL = 3,
@@ -604,7 +604,7 @@ closed_u16_registry!(
 );
 closed_u16_registry!(
     /// Delivery receipt status registry.
-    ReceiptStatusV1 { RECEIVED = 1 }
+    ReceiptStatus { RECEIVED = 1 }
 );
 closed_u16_registry!(
     /// Friendship decisions disclosed to the peer.
@@ -654,7 +654,7 @@ closed_u16_registry!(
 );
 closed_u16_registry!(
     /// Pairing outer-carrier registry.
-    PairingCarrierKindV1 { OPAQUE_PAYLOAD = 1 }
+    PairingCarrierKind { OPAQUE_PAYLOAD = 1 }
 );
 closed_u16_registry!(
     /// Mailbox-command outer-carrier registry.
@@ -708,18 +708,18 @@ closed_u16_registry!(
 );
 closed_u16_registry!(
     /// Versioned opaque payload-descriptor registry.
-    DescriptorCarrierKindV1 { OPAQUE_DESCRIPTOR = 1 }
+    DescriptorCarrierKind { OPAQUE_DESCRIPTOR = 1 }
 );
 
 /// Frozen HPKE KEM/KDF/AEAD identifiers for V1 recipient key slots.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct KeyWrapSuiteV1 {
+pub struct KeyWrapSuite {
     kem_id: u16,
     kdf_id: u16,
     aead_id: u16,
 }
 
-impl KeyWrapSuiteV1 {
+impl KeyWrapSuite {
     pub const KEM_ID: u16 = 0x0020;
     pub const KDF_ID: u16 = 0x0001;
     pub const AEAD_ID: u16 = 0x0003;
@@ -749,18 +749,18 @@ impl KeyWrapSuiteV1 {
     }
 }
 
-impl Default for KeyWrapSuiteV1 {
+impl Default for KeyWrapSuite {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl Serialize for KeyWrapSuiteV1 {
+impl Serialize for KeyWrapSuite {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
     {
-        let mut state = serializer.serialize_struct("KeyWrapSuiteV1", 3)?;
+        let mut state = serializer.serialize_struct("KeyWrapSuite", 3)?;
         state.serialize_field("kem_id", &self.kem_id)?;
         state.serialize_field("kdf_id", &self.kdf_id)?;
         state.serialize_field("aead_id", &self.aead_id)?;
@@ -768,7 +768,7 @@ impl Serialize for KeyWrapSuiteV1 {
     }
 }
 
-impl<'de> Deserialize<'de> for KeyWrapSuiteV1 {
+impl<'de> Deserialize<'de> for KeyWrapSuite {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: Deserializer<'de>,
@@ -786,7 +786,7 @@ impl<'de> Deserialize<'de> for KeyWrapSuiteV1 {
             || value.aead_id != Self::AEAD_ID
         {
             return Err(de::Error::custom(format_args!(
-                "unsupported KeyWrapSuiteV1: kem={:#06x}, kdf={:#06x}, aead={:#06x}",
+                "unsupported KeyWrapSuite: kem={:#06x}, kdf={:#06x}, aead={:#06x}",
                 value.kem_id, value.kdf_id, value.aead_id
             )));
         }

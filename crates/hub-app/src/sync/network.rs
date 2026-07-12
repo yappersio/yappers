@@ -489,9 +489,9 @@ async fn write_record(
 }
 
 fn descriptor_from_open(open: &SyncOpen) -> Result<SelectedDocument, DeviceSyncNetworkError> {
-    let descriptor = if let Some(body) = open.document.account_v1.clone() {
+    let descriptor = if let Some(body) = open.document.account.clone() {
         SelectedDocument::Account(AccountDocumentDescriptor::new(open.account_id, body)?)
-    } else if let Some(body) = open.document.relationship_v1.clone() {
+    } else if let Some(body) = open.document.relationship.clone() {
         if body.owner_account != open.account_id {
             return Err(DeviceSyncNetworkError::UnexpectedDocument);
         }
@@ -528,11 +528,9 @@ impl SelectedDocument {
 
     fn wire_descriptor(&self) -> SyncDocumentDescriptor {
         match self {
-            Self::Account(descriptor) => {
-                SyncDocumentDescriptor::account_v1(descriptor.body.clone())
-            }
+            Self::Account(descriptor) => SyncDocumentDescriptor::account(descriptor.body.clone()),
             Self::Relationship(descriptor) => {
-                SyncDocumentDescriptor::relationship_v1(descriptor.id_body.clone())
+                SyncDocumentDescriptor::relationship(descriptor.id_body.clone())
             }
         }
     }

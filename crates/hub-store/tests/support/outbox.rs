@@ -1,10 +1,10 @@
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     ids::{AccountId, DeviceId, EncryptionKeyId, ManifestId},
-    packet::{PacketAadV1, PacketEnvelopeV1, PacketIdBodyV1, RecipientKeySlotV1, derive_packet_id},
+    packet::{PacketAad, PacketEnvelope, PacketIdBody, RecipientKeySlot, derive_packet_id},
     wire::{
-        ContentTypeV1, Ed25519SignatureV1, HpkeEncapsulationV1, KeyWrapSuiteV1, PacketKindV1,
-        PayloadClassV1, WireVersion, WrappedKeyCiphertextV1,
+        ContentType, Ed25519Signature, HpkeEncapsulation, KeyWrapSuite, PacketKind, PayloadClass,
+        WireVersion, WrappedKeyCiphertext,
     },
 };
 use hub_crypto::{CryptoError, EntropyError, EntropySource};
@@ -65,8 +65,8 @@ pub(crate) fn recipient() -> AccountId {
 pub(crate) fn build_envelope(
     allocation: OutboxAllocation,
     _entropy: &mut impl EntropySource,
-) -> Result<PacketEnvelopeV1, CryptoError> {
-    let packet_aad = PacketAadV1 {
+) -> Result<PacketEnvelope, CryptoError> {
+    let packet_aad = PacketAad {
         version: WireVersion::new(),
         delivery_id: allocation.delivery_id,
         delivery_revision: allocation.delivery_revision,
@@ -80,29 +80,29 @@ pub(crate) fn build_envelope(
         expires_at_ms: None,
         sender_manifest_id: ManifestId::from_bytes([4; 32]),
         recipient_manifest_id: ManifestId::from_bytes([5; 32]),
-        kind: PacketKindV1::GENERIC,
-        content_type: ContentTypeV1::new("application/octet-stream".to_owned()).unwrap(),
+        kind: PacketKind::GENERIC,
+        content_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
         schema_version: 1,
-        payload_class: PayloadClassV1::INLINE,
-        key_wrap_suite: KeyWrapSuiteV1::new(),
+        payload_class: PayloadClass::INLINE,
+        key_wrap_suite: KeyWrapSuite::new(),
     };
-    let slots = BoundedVec::new(vec![RecipientKeySlotV1 {
+    let slots = BoundedVec::new(vec![RecipientKeySlot {
         target_device: DeviceId::from_bytes([6; 32]),
         target_device_generation: 1,
         encryption_key_id: EncryptionKeyId::from_bytes([7; 32]),
-        hpke_enc: HpkeEncapsulationV1::from_bytes([8; 32]),
-        wrapped_key_ciphertext: WrappedKeyCiphertextV1::from_bytes([9; 48]),
+        hpke_enc: HpkeEncapsulation::from_bytes([8; 32]),
+        wrapped_key_ciphertext: WrappedKeyCiphertext::from_bytes([9; 48]),
     }])
     .unwrap();
     let ciphertext = BoundedBytes::new(vec![10; 16]).unwrap();
-    let packet_id = derive_packet_id(&PacketIdBodyV1 {
+    let packet_id = derive_packet_id(&PacketIdBody {
         version: WireVersion::new(),
         packet_aad: packet_aad.clone(),
         recipient_key_slots: slots.clone(),
         ciphertext: ciphertext.clone(),
     })
     .unwrap();
-    Ok(PacketEnvelopeV1 {
+    Ok(PacketEnvelope {
         version: packet_aad.version,
         delivery_id: packet_aad.delivery_id,
         delivery_revision: packet_aad.delivery_revision,
@@ -124,6 +124,6 @@ pub(crate) fn build_envelope(
         recipient_key_slots: slots,
         ciphertext,
         packet_id,
-        device_signature: Ed25519SignatureV1::from_bytes([11; 64]),
+        device_signature: Ed25519Signature::from_bytes([11; 64]),
     })
 }

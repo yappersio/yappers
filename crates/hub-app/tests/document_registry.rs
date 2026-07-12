@@ -8,11 +8,11 @@ use hub_app::{
 use hub_core::{
     bounded::BoundedBytes,
     governance::{
-        DocumentIdBodyV1, OperationIdBodyV1, ScopeIdBodyV1, SignedOpUnsignedV1, SignedOpV1,
+        DocumentIdBody, OperationIdBody, ScopeIdBody, SignedOp, SignedOpUnsigned,
         derive_operation_id, derive_scope_id,
     },
     ids::{AccountId, DeviceId, ManifestId},
-    wire::{DeviceOperationKindV1, DocumentKindV1, Ed25519SignatureV1, WireVersion},
+    wire::{DeviceOperationKind, DocumentKind, Ed25519Signature, WireVersion},
 };
 use hub_store::{DocumentDescriptor, DocumentStoreError, PeerSyncKey, PeerSyncStateUpdate};
 
@@ -20,10 +20,10 @@ fn descriptor() -> AccountDocumentDescriptor {
     let account_id = AccountId::from_bytes([1; 32]);
     AccountDocumentDescriptor::new(
         account_id,
-        DocumentIdBodyV1 {
+        DocumentIdBody {
             version: WireVersion::new(),
-            scope_id: derive_scope_id(&ScopeIdBodyV1::account(account_id)).unwrap(),
-            document_kind: DocumentKindV1::ACCOUNT_CORE,
+            scope_id: derive_scope_id(&ScopeIdBody::account(account_id)).unwrap(),
+            document_kind: DocumentKind::ACCOUNT_CORE,
             partition: 0,
             generation: 1,
         },
@@ -35,8 +35,8 @@ fn actor(byte: u8) -> DocumentActor {
     DocumentActor::new(DeviceId::from_bytes([byte; 32]), 1).unwrap()
 }
 
-fn operation(descriptor: &AccountDocumentDescriptor, byte: u8) -> SignedOpV1 {
-    let id_body = OperationIdBodyV1 {
+fn operation(descriptor: &AccountDocumentDescriptor, byte: u8) -> SignedOp {
+    let id_body = OperationIdBody {
         version: WireVersion::new(),
         account_id: descriptor.account_id,
         scope_id: descriptor.body.scope_id,
@@ -47,18 +47,18 @@ fn operation(descriptor: &AccountDocumentDescriptor, byte: u8) -> SignedOpV1 {
         source_seq: 1,
         previous_operation_id: None,
         created_at_ms: u64::from(byte),
-        carrier_kind: DeviceOperationKindV1::DOMAIN_OPERATION,
+        carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
         schema_version: 1,
         payload: BoundedBytes::new(vec![byte]).unwrap(),
     };
-    SignedOpV1 {
+    SignedOp {
         version: WireVersion::new(),
-        unsigned: SignedOpUnsignedV1 {
+        unsigned: SignedOpUnsigned {
             version: WireVersion::new(),
             operation_id: derive_operation_id(&id_body).unwrap(),
             id_body,
         },
-        device_signature: Ed25519SignatureV1::from_bytes([byte; 64]),
+        device_signature: Ed25519Signature::from_bytes([byte; 64]),
     }
 }
 

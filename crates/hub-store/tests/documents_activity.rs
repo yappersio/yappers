@@ -1,7 +1,7 @@
 use hub_core::{
-    governance::{DocumentIdBodyV1, ScopeIdBodyV1, derive_scope_id},
+    governance::{DocumentIdBody, ScopeIdBody, derive_scope_id},
     ids::AccountId,
-    wire::{DocumentKindV1, WireVersion},
+    wire::{DocumentKind, WireVersion},
 };
 use hub_store::{
     ActivityStoreError, CheckpointKind, DocumentDescriptor, DocumentStoreError,
@@ -12,10 +12,10 @@ fn descriptor(account: u8, partition: u32) -> DocumentDescriptor {
     let account_id = AccountId::from_bytes([account; 32]);
     DocumentDescriptor::new(
         account_id,
-        DocumentIdBodyV1 {
+        DocumentIdBody {
             version: WireVersion::new(),
-            scope_id: derive_scope_id(&ScopeIdBodyV1::account(account_id)).unwrap(),
-            document_kind: DocumentKindV1::NOTE,
+            scope_id: derive_scope_id(&ScopeIdBody::account(account_id)).unwrap(),
+            document_kind: DocumentKind::NOTE,
             partition,
             generation: 1,
         },

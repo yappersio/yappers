@@ -4,8 +4,8 @@ use std::fmt;
 
 use hub_core::{
     codec::decode_canonical_body,
-    hub_card::HubCardV1,
-    manifest::{DeviceManifestV1, ManifestGovernanceProofV1},
+    hub_card::HubCard,
+    manifest::{DeviceManifest, ManifestGovernanceProof},
 };
 
 use crate::{
@@ -15,32 +15,32 @@ use crate::{
 };
 
 #[derive(Clone)]
-pub struct CryptographicallyVerifiedHubCardV1 {
-    card: HubCardV1,
-    resolved_manifest: DeviceManifestV1,
+pub struct CryptographicallyVerifiedHubCard {
+    card: HubCard,
+    resolved_manifest: DeviceManifest,
 }
 
-impl CryptographicallyVerifiedHubCardV1 {
+impl CryptographicallyVerifiedHubCard {
     #[must_use]
-    pub fn card(&self) -> &HubCardV1 {
+    pub fn card(&self) -> &HubCard {
         &self.card
     }
 
     #[must_use]
-    pub fn resolved_manifest(&self) -> &DeviceManifestV1 {
+    pub fn resolved_manifest(&self) -> &DeviceManifest {
         &self.resolved_manifest
     }
 
     #[must_use]
-    pub fn into_parts(self) -> (HubCardV1, DeviceManifestV1) {
+    pub fn into_parts(self) -> (HubCard, DeviceManifest) {
         (self.card, self.resolved_manifest)
     }
 }
 
-impl fmt::Debug for CryptographicallyVerifiedHubCardV1 {
+impl fmt::Debug for CryptographicallyVerifiedHubCard {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("CryptographicallyVerifiedHubCardV1")
+            .debug_struct("CryptographicallyVerifiedHubCard")
             .field("account_id", &self.card.unsigned.account_id)
             .field("manifest_id", &self.card.unsigned.manifest_id)
             .field("signer_device_id", &self.card.unsigned.signer_device_id)
@@ -50,9 +50,9 @@ impl fmt::Debug for CryptographicallyVerifiedHubCardV1 {
 }
 
 pub fn verify_hub_card(
-    card: &HubCardV1,
-    resolved_manifest: &DeviceManifestV1,
-) -> Result<CryptographicallyVerifiedHubCardV1, CryptoError> {
+    card: &HubCard,
+    resolved_manifest: &DeviceManifest,
+) -> Result<CryptographicallyVerifiedHubCard, CryptoError> {
     card.validate_shape()
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
     resolved_manifest
@@ -83,7 +83,7 @@ pub fn verify_hub_card(
 
     verify_transport_binding(signer.signing_public_key, &unsigned.transport_binding)?;
     if let Some(proof_bytes) = &unsigned.inline_manifest_proof {
-        let proof = decode_canonical_body::<ManifestGovernanceProofV1>(proof_bytes.as_slice())
+        let proof = decode_canonical_body::<ManifestGovernanceProof>(proof_bytes.as_slice())
             .map_err(|_| CryptoError::InvalidProtocolBody)?;
         verify_manifest_governance_proof(&proof)?;
         if proof.manifest != *resolved_manifest {
@@ -92,7 +92,7 @@ pub fn verify_hub_card(
     }
     verify_hub_card_signature(card)?;
 
-    Ok(CryptographicallyVerifiedHubCardV1 {
+    Ok(CryptographicallyVerifiedHubCard {
         card: card.clone(),
         resolved_manifest: resolved_manifest.clone(),
     })

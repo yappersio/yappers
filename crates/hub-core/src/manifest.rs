@@ -6,7 +6,7 @@ use crate::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
     codec::{CanonicalBody, CanonicalShapeError, CanonicalWireError, WireBody, private},
     domains::IdentifierDomain,
-    governance::{GovernanceRefsV1, RootGovernanceEnvelopeV1},
+    governance::{GovernanceRefs, RootGovernanceEnvelope},
     ids::{AccountId, DeviceId, IrohEndpointId, MailboxInboxId, ManifestId},
     limits::{
         ACTIVE_DEVICES, DEVICE_MANIFEST_BODY_BYTES, DEVICE_SYNC_CONTROL_BODY_BYTES,
@@ -14,87 +14,86 @@ use crate::{
         MANIFEST_PROOF_OPERATIONS, RELAY_URL_BYTES, RELAY_URLS,
     },
     message::MessageType,
-    wire::{Ed25519PublicKeyV1, Ed25519SignatureV1, WireVersion, X25519PublicKeyV1},
+    wire::{Ed25519PublicKey, Ed25519Signature, WireVersion, X25519PublicKey},
 };
 
-pub type DirectAddressesV1 =
+pub type DirectAddresses =
     BoundedVec<BoundedString<DIRECT_ADDRESS_STRING_BYTES>, ENDPOINT_DIRECT_ADDRESSES>;
-pub type RelayUrlsV1 = BoundedVec<BoundedString<RELAY_URL_BYTES>, RELAY_URLS>;
-pub type ActiveDevicesV1 = BoundedVec<ActiveDeviceEntryV1, ACTIVE_DEVICES>;
-pub type ManifestProofBytesV1 = BoundedBytes<MANIFEST_PROOF_BYTES>;
-pub type GovernanceProofOperationsV1 =
-    BoundedVec<RootGovernanceEnvelopeV1, MANIFEST_PROOF_OPERATIONS>;
+pub type RelayUrls = BoundedVec<BoundedString<RELAY_URL_BYTES>, RELAY_URLS>;
+pub type ActiveDevices = BoundedVec<ActiveDeviceEntry, ACTIVE_DEVICES>;
+pub type ManifestProofBytes = BoundedBytes<MANIFEST_PROOF_BYTES>;
+pub type GovernanceProofOperations = BoundedVec<RootGovernanceEnvelope, MANIFEST_PROOF_OPERATIONS>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TransportBindingUnsignedV1 {
+pub struct TransportBindingUnsigned {
     pub version: WireVersion,
     pub account_id: AccountId,
     pub device_id: DeviceId,
     pub device_generation: u32,
     pub iroh_endpoint_id: IrohEndpointId,
     pub addressing_generation: u32,
-    pub direct_addresses: DirectAddressesV1,
-    pub relay_urls: RelayUrlsV1,
+    pub direct_addresses: DirectAddresses,
+    pub relay_urls: RelayUrls,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TransportBindingV1 {
+pub struct TransportBinding {
     pub version: WireVersion,
-    pub unsigned: TransportBindingUnsignedV1,
-    pub device_signature: Ed25519SignatureV1,
+    pub unsigned: TransportBindingUnsigned,
+    pub device_signature: Ed25519Signature,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ActiveDeviceEntryV1 {
+pub struct ActiveDeviceEntry {
     pub device_id: DeviceId,
     pub device_generation: u32,
-    pub signing_public_key: Ed25519PublicKeyV1,
-    pub encryption_public_key: X25519PublicKeyV1,
-    pub transport_binding: TransportBindingV1,
+    pub signing_public_key: Ed25519PublicKey,
+    pub encryption_public_key: X25519PublicKey,
+    pub transport_binding: TransportBinding,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ManifestIdBodyV1 {
+pub struct ManifestIdBody {
     pub version: WireVersion,
     pub account_id: AccountId,
     pub generation: u32,
-    pub governance_heads: GovernanceRefsV1,
-    pub active_devices: ActiveDevicesV1,
+    pub governance_heads: GovernanceRefs,
+    pub active_devices: ActiveDevices,
     pub mailbox_inbox_id: MailboxInboxId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeviceManifestV1 {
+pub struct DeviceManifest {
     pub version: WireVersion,
     pub manifest_id: ManifestId,
-    pub id_body: ManifestIdBodyV1,
+    pub id_body: ManifestIdBody,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeviceManifestCheckpointUnsignedV1 {
+pub struct DeviceManifestCheckpointUnsigned {
     pub version: WireVersion,
     pub account_id: AccountId,
     pub manifest_id: ManifestId,
     pub manifest_generation: u32,
-    pub governance_heads: GovernanceRefsV1,
+    pub governance_heads: GovernanceRefs,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeviceManifestCheckpointV1 {
+pub struct DeviceManifestCheckpoint {
     pub version: WireVersion,
-    pub unsigned: DeviceManifestCheckpointUnsignedV1,
-    pub root_signature: Ed25519SignatureV1,
+    pub unsigned: DeviceManifestCheckpointUnsigned,
+    pub root_signature: Ed25519Signature,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ManifestGovernanceProofV1 {
+pub struct ManifestGovernanceProof {
     pub version: WireVersion,
-    pub manifest: DeviceManifestV1,
-    pub governance_operations: GovernanceProofOperationsV1,
-    pub checkpoint: Option<DeviceManifestCheckpointV1>,
+    pub manifest: DeviceManifest,
+    pub governance_operations: GovernanceProofOperations,
+    pub checkpoint: Option<DeviceManifestCheckpoint>,
 }
 
-impl TransportBindingUnsignedV1 {
+impl TransportBindingUnsigned {
     pub fn validate_hint_order(&self) -> Result<(), ManifestShapeError> {
         if self.device_generation == 0 {
             return Err(ManifestShapeError::ZeroDeviceGeneration);
@@ -122,7 +121,7 @@ impl TransportBindingUnsignedV1 {
     }
 }
 
-impl ManifestIdBodyV1 {
+impl ManifestIdBody {
     pub fn validate_canonical_order(&self) -> Result<(), ManifestShapeError> {
         if !self
             .governance_heads
@@ -173,7 +172,7 @@ impl ManifestIdBodyV1 {
     }
 }
 
-impl DeviceManifestV1 {
+impl DeviceManifest {
     pub fn validate_integrity(&self) -> Result<(), ManifestShapeError> {
         self.id_body.validate_canonical_order()?;
         let derived = derive_manifest_id(&self.id_body)
@@ -185,7 +184,7 @@ impl DeviceManifestV1 {
     }
 }
 
-impl DeviceManifestCheckpointUnsignedV1 {
+impl DeviceManifestCheckpointUnsigned {
     pub fn validate_head_order(&self) -> Result<(), ManifestShapeError> {
         if self
             .governance_heads
@@ -200,13 +199,13 @@ impl DeviceManifestCheckpointUnsignedV1 {
     }
 }
 
-impl DeviceManifestCheckpointV1 {
+impl DeviceManifestCheckpoint {
     pub fn validate_shape(&self) -> Result<(), ManifestShapeError> {
         self.unsigned.validate_head_order()
     }
 }
 
-impl ManifestGovernanceProofV1 {
+impl ManifestGovernanceProof {
     pub fn validate_shape(&self) -> Result<(), ManifestShapeError> {
         self.manifest.validate_integrity()?;
         let operations = self.governance_operations.as_slice();
@@ -269,7 +268,7 @@ pub enum ManifestShapeError {
     CheckpointMismatch,
 }
 
-pub fn derive_manifest_id(body: &ManifestIdBodyV1) -> Result<ManifestId, CanonicalWireError> {
+pub fn derive_manifest_id(body: &ManifestIdBody) -> Result<ManifestId, CanonicalWireError> {
     let canonical = crate::codec::encode_canonical_body(body)?;
     Ok(ManifestId::from_bytes(blake3::derive_key(
         IdentifierDomain::Manifest.as_str(),
@@ -301,52 +300,52 @@ macro_rules! canonical_body {
 }
 
 canonical_body!(
-    TransportBindingUnsignedV1,
+    TransportBindingUnsigned,
     "transport-binding-unsigned-v1",
     DEVICE_SYNC_CONTROL_BODY_BYTES,
-    TransportBindingUnsignedV1::validate_hint_order
+    TransportBindingUnsigned::validate_hint_order
 );
 canonical_body!(
-    TransportBindingV1,
+    TransportBinding,
     "transport-binding-v1",
     DEVICE_SYNC_CONTROL_BODY_BYTES,
-    |value: &TransportBindingV1| value.unsigned.validate_hint_order()
+    |value: &TransportBinding| value.unsigned.validate_hint_order()
 );
 canonical_body!(
-    ManifestIdBodyV1,
+    ManifestIdBody,
     "manifest-id-body-v1",
     DEVICE_MANIFEST_BODY_BYTES,
-    ManifestIdBodyV1::validate_canonical_order
+    ManifestIdBody::validate_canonical_order
 );
 canonical_body!(
-    DeviceManifestV1,
+    DeviceManifest,
     "device-manifest-v1",
     DEVICE_MANIFEST_BODY_BYTES,
-    DeviceManifestV1::validate_integrity
+    DeviceManifest::validate_integrity
 );
 canonical_body!(
-    DeviceManifestCheckpointUnsignedV1,
+    DeviceManifestCheckpointUnsigned,
     "device-manifest-checkpoint-unsigned-v1",
     DEVICE_MANIFEST_BODY_BYTES,
-    DeviceManifestCheckpointUnsignedV1::validate_head_order
+    DeviceManifestCheckpointUnsigned::validate_head_order
 );
 canonical_body!(
-    DeviceManifestCheckpointV1,
+    DeviceManifestCheckpoint,
     "device-manifest-checkpoint-v1",
     DEVICE_MANIFEST_BODY_BYTES,
-    DeviceManifestCheckpointV1::validate_shape
+    DeviceManifestCheckpoint::validate_shape
 );
 canonical_body!(
-    ManifestGovernanceProofV1,
+    ManifestGovernanceProof,
     "manifest-governance-proof-v1",
     MANIFEST_PROOF_BYTES,
-    ManifestGovernanceProofV1::validate_shape
+    ManifestGovernanceProof::validate_shape
 );
 
-impl WireBody for TransportBindingV1 {
+impl WireBody for TransportBinding {
     const MESSAGE_TYPE: MessageType = MessageType::TransportBinding;
 }
 
-impl WireBody for DeviceManifestV1 {
+impl WireBody for DeviceManifest {
     const MESSAGE_TYPE: MessageType = MessageType::DeviceManifest;
 }

@@ -8,9 +8,9 @@ use crate::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, decode_canonical_body,
         encode_canonical_body, private,
     },
-    document::{DocumentDescriptorError, RelationshipDocumentIdBodyV1},
+    document::{DocumentDescriptorError, RelationshipDocumentIdBody},
     domains::IdentifierDomain,
-    governance::RootGovernanceEnvelopeV1,
+    governance::RootGovernanceEnvelope,
     ids::{
         AccountId, DeliveryId, DocumentId, PacketId, RelationshipEventId,
         RelationshipFreezeEvidenceId,
@@ -19,20 +19,20 @@ use crate::{
         RELATIONSHIP_DOCUMENT_RECORD_BYTES, RELATIONSHIP_DOCUMENT_RECORDS,
         RELATIONSHIP_STAGING_BYTES, RELATIONSHIP_STAGING_GOVERNANCE,
     },
-    relationship::SignedRelationshipEventV1,
+    relationship::SignedRelationshipEvent,
     relationship_proof::RelationshipLaneProofCarrier,
-    relationship_smt::RelationshipLaneFreezeOpeningV1,
+    relationship_smt::RelationshipLaneFreezeOpening,
     wire::WireVersion,
 };
 
 const PROOF_HASH_CONTEXT: &str = "hub.relationship-proof-hash.v1";
 const STAGING_HASH_CONTEXT: &str = "hub.relationship-staging-hash.v1";
 
-pub type RelationshipGovernanceEvidenceV1 =
-    BoundedVec<RootGovernanceEnvelopeV1, RELATIONSHIP_STAGING_GOVERNANCE>;
-pub type RelationshipDocumentRecordsV1 =
-    BoundedVec<RelationshipDocumentRecordV1, RELATIONSHIP_DOCUMENT_RECORDS>;
-pub type RelationshipDocumentRecordBytesV1 = BoundedBytes<RELATIONSHIP_DOCUMENT_RECORD_BYTES>;
+pub type RelationshipGovernanceEvidence =
+    BoundedVec<RootGovernanceEnvelope, RELATIONSHIP_STAGING_GOVERNANCE>;
+pub type RelationshipDocumentRecords =
+    BoundedVec<RelationshipDocumentRecord, RELATIONSHIP_DOCUMENT_RECORDS>;
+pub type RelationshipDocumentRecordBytes = BoundedBytes<RELATIONSHIP_DOCUMENT_RECORD_BYTES>;
 
 macro_rules! fixed_hash {
     ($(#[$meta:meta])* $name:ident) => {
@@ -58,11 +58,11 @@ macro_rules! fixed_hash {
 
 fixed_hash!(
     /// Commitment to one canonical relationship proof carrier.
-    RelationshipProofHashV1
+    RelationshipProofHash
 );
 fixed_hash!(
     /// Commitment to every immutable field in one staging row.
-    RelationshipStagingHashV1
+    RelationshipStagingHash
 );
 
 macro_rules! closed_u16 {
@@ -107,25 +107,25 @@ macro_rules! closed_u16 {
     };
 }
 
-closed_u16!(RelationshipPublicationStateV1, UnknownRelationshipPublicationState, {
+closed_u16!(RelationshipPublicationState, UnknownRelationshipPublicationState, {
     1 => STAGED,
     2 => PUBLISHED,
 });
-closed_u16!(RelationshipDocumentRecordKindV1, UnknownRelationshipDocumentRecordKind, {
+closed_u16!(RelationshipDocumentRecordKind, UnknownRelationshipDocumentRecordKind, {
     1 => RELATIONSHIP_EVENT,
     2 => FREEZE_OPENING,
 });
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RelationshipFreezeEvidenceIdBodyV1 {
+pub struct RelationshipFreezeEvidenceIdBody {
     pub version: WireVersion,
     pub document_owner: AccountId,
     pub document_peer: AccountId,
-    pub opening: RelationshipLaneFreezeOpeningV1,
+    pub opening: RelationshipLaneFreezeOpening,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RelationshipPublicationV1 {
+pub struct RelationshipPublication {
     pub version: WireVersion,
     pub local_account: AccountId,
     pub packet_id: PacketId,
@@ -133,13 +133,13 @@ pub struct RelationshipPublicationV1 {
     pub delivery_revision: u32,
     pub target_event_id: RelationshipEventId,
     pub document_id: DocumentId,
-    pub proof_hash: RelationshipProofHashV1,
-    pub state: RelationshipPublicationStateV1,
+    pub proof_hash: RelationshipProofHash,
+    pub state: RelationshipPublicationState,
     pub published_document_revision: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RelationshipEventPublicationV1 {
+pub struct RelationshipEventPublication {
     pub version: WireVersion,
     pub local_account: AccountId,
     pub target_event_id: RelationshipEventId,
@@ -147,44 +147,44 @@ pub struct RelationshipEventPublicationV1 {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RelationshipDocumentRecordV1 {
+pub struct RelationshipDocumentRecord {
     pub version: WireVersion,
-    pub record_kind: RelationshipDocumentRecordKindV1,
+    pub record_kind: RelationshipDocumentRecordKind,
     pub event_id: Option<RelationshipEventId>,
     pub freeze_evidence_id: Option<RelationshipFreezeEvidenceId>,
-    pub value: RelationshipDocumentRecordBytesV1,
+    pub value: RelationshipDocumentRecordBytes,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RelationshipStagingHashBodyV1 {
+pub struct RelationshipStagingHashBody {
     pub version: WireVersion,
     pub local_account: AccountId,
     pub packet_id: PacketId,
     pub delivery_id: DeliveryId,
     pub delivery_revision: u32,
     pub target_event_id: RelationshipEventId,
-    pub relationship_descriptor: RelationshipDocumentIdBodyV1,
+    pub relationship_descriptor: RelationshipDocumentIdBody,
     pub proof: RelationshipLaneProofCarrier,
-    pub governance: RelationshipGovernanceEvidenceV1,
-    pub records: RelationshipDocumentRecordsV1,
+    pub governance: RelationshipGovernanceEvidence,
+    pub records: RelationshipDocumentRecords,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RelationshipStagingV1 {
+pub struct RelationshipStaging {
     pub version: WireVersion,
     pub local_account: AccountId,
     pub packet_id: PacketId,
     pub delivery_id: DeliveryId,
     pub delivery_revision: u32,
     pub target_event_id: RelationshipEventId,
-    pub relationship_descriptor: RelationshipDocumentIdBodyV1,
+    pub relationship_descriptor: RelationshipDocumentIdBody,
     pub proof: RelationshipLaneProofCarrier,
-    pub governance: RelationshipGovernanceEvidenceV1,
-    pub records: RelationshipDocumentRecordsV1,
-    pub staging_hash: RelationshipStagingHashV1,
+    pub governance: RelationshipGovernanceEvidence,
+    pub records: RelationshipDocumentRecords,
+    pub staging_hash: RelationshipStagingHash,
 }
 
-impl RelationshipFreezeEvidenceIdBodyV1 {
+impl RelationshipFreezeEvidenceIdBody {
     pub fn validate_shape(&self) -> Result<(), RelationshipPublicationError> {
         validate_pair(self.document_owner, self.document_peer)?;
         encode_canonical_body(&self.opening)
@@ -203,35 +203,33 @@ impl RelationshipFreezeEvidenceIdBodyV1 {
     }
 }
 
-impl RelationshipPublicationV1 {
+impl RelationshipPublication {
     pub fn validate_shape(&self) -> Result<(), RelationshipPublicationError> {
         match (self.state, self.published_document_revision) {
-            (RelationshipPublicationStateV1::STAGED, 0)
-            | (RelationshipPublicationStateV1::PUBLISHED, 1..) => Ok(()),
+            (RelationshipPublicationState::STAGED, 0)
+            | (RelationshipPublicationState::PUBLISHED, 1..) => Ok(()),
             _ => Err(RelationshipPublicationError::PublicationStateMismatch),
         }
     }
 }
 
-impl RelationshipDocumentRecordV1 {
-    pub fn relationship_event(
-        event: &SignedRelationshipEventV1,
-    ) -> Result<Self, CanonicalWireError> {
+impl RelationshipDocumentRecord {
+    pub fn relationship_event(event: &SignedRelationshipEvent) -> Result<Self, CanonicalWireError> {
         Ok(Self {
             version: WireVersion::new(),
-            record_kind: RelationshipDocumentRecordKindV1::RELATIONSHIP_EVENT,
+            record_kind: RelationshipDocumentRecordKind::RELATIONSHIP_EVENT,
             event_id: Some(event.unsigned.event_id),
             freeze_evidence_id: None,
-            value: RelationshipDocumentRecordBytesV1::new(encode_canonical_body(event)?)
+            value: RelationshipDocumentRecordBytes::new(encode_canonical_body(event)?)
                 .expect("signed relationship event canonical cap fits record cap"),
         })
     }
 
     pub fn freeze_opening(
-        descriptor: &RelationshipDocumentIdBodyV1,
-        opening: &RelationshipLaneFreezeOpeningV1,
+        descriptor: &RelationshipDocumentIdBody,
+        opening: &RelationshipLaneFreezeOpening,
     ) -> Result<Self, RelationshipPublicationBuildError> {
-        let body = RelationshipFreezeEvidenceIdBodyV1 {
+        let body = RelationshipFreezeEvidenceIdBody {
             version: WireVersion::new(),
             document_owner: descriptor.owner_account,
             document_peer: descriptor.peer_account,
@@ -240,28 +238,28 @@ impl RelationshipDocumentRecordV1 {
         let id = derive_relationship_freeze_evidence_id(&body)?;
         Ok(Self {
             version: WireVersion::new(),
-            record_kind: RelationshipDocumentRecordKindV1::FREEZE_OPENING,
+            record_kind: RelationshipDocumentRecordKind::FREEZE_OPENING,
             event_id: None,
             freeze_evidence_id: Some(id),
-            value: RelationshipDocumentRecordBytesV1::new(encode_canonical_body(opening)?)?,
+            value: RelationshipDocumentRecordBytes::new(encode_canonical_body(opening)?)?,
         })
     }
 
     pub fn validate_for_descriptor(
         &self,
-        descriptor: &RelationshipDocumentIdBodyV1,
+        descriptor: &RelationshipDocumentIdBody,
     ) -> Result<(), RelationshipPublicationError> {
         descriptor
             .validate_shape()
             .map_err(|_| RelationshipPublicationError::InvalidDescriptor)?;
-        if self.record_kind == RelationshipDocumentRecordKindV1::RELATIONSHIP_EVENT {
+        if self.record_kind == RelationshipDocumentRecordKind::RELATIONSHIP_EVENT {
             let event_id = self
                 .event_id
                 .ok_or(RelationshipPublicationError::RecordKindMismatch)?;
             if self.freeze_evidence_id.is_some() {
                 return Err(RelationshipPublicationError::RecordKindMismatch);
             }
-            let event = decode_canonical_body::<SignedRelationshipEventV1>(self.value.as_slice())
+            let event = decode_canonical_body::<SignedRelationshipEvent>(self.value.as_slice())
                 .map_err(|_| RelationshipPublicationError::InvalidRecordValue)?;
             if event.unsigned.event_id != event_id {
                 return Err(RelationshipPublicationError::RecordIdMismatch);
@@ -283,9 +281,9 @@ impl RelationshipDocumentRecordV1 {
                 return Err(RelationshipPublicationError::RecordKindMismatch);
             }
             let opening =
-                decode_canonical_body::<RelationshipLaneFreezeOpeningV1>(self.value.as_slice())
+                decode_canonical_body::<RelationshipLaneFreezeOpening>(self.value.as_slice())
                     .map_err(|_| RelationshipPublicationError::InvalidRecordValue)?;
-            let body = RelationshipFreezeEvidenceIdBodyV1 {
+            let body = RelationshipFreezeEvidenceIdBody {
                 version: WireVersion::new(),
                 document_owner: descriptor.owner_account,
                 document_peer: descriptor.peer_account,
@@ -302,7 +300,7 @@ impl RelationshipDocumentRecordV1 {
     }
 
     fn sort_key(&self) -> (u8, [u8; 32]) {
-        if self.record_kind == RelationshipDocumentRecordKindV1::RELATIONSHIP_EVENT {
+        if self.record_kind == RelationshipDocumentRecordKind::RELATIONSHIP_EVENT {
             (1, self.event_id.map_or([0; 32], |id| id.into_bytes()))
         } else {
             (
@@ -314,16 +312,16 @@ impl RelationshipDocumentRecordV1 {
     }
 }
 
-impl RelationshipStagingHashBodyV1 {
+impl RelationshipStagingHashBody {
     pub fn validate_shape(&self) -> Result<(), RelationshipPublicationError> {
         validate_staging_fields(self)
     }
 }
 
-impl RelationshipStagingV1 {
+impl RelationshipStaging {
     #[must_use]
-    pub fn hash_body(&self) -> RelationshipStagingHashBodyV1 {
-        RelationshipStagingHashBodyV1 {
+    pub fn hash_body(&self) -> RelationshipStagingHashBody {
+        RelationshipStagingHashBody {
             version: self.version,
             local_account: self.local_account,
             packet_id: self.packet_id,
@@ -351,7 +349,7 @@ impl RelationshipStagingV1 {
 }
 
 fn validate_staging_fields(
-    body: &RelationshipStagingHashBodyV1,
+    body: &RelationshipStagingHashBody,
 ) -> Result<(), RelationshipPublicationError> {
     body.relationship_descriptor
         .validate_shape()
@@ -403,24 +401,22 @@ fn validate_staging_fields(
 }
 
 fn validate_exact_proof_records(
-    body: &RelationshipStagingHashBodyV1,
+    body: &RelationshipStagingHashBody,
 ) -> Result<(), RelationshipPublicationError> {
-    let (events, openings): (
-        &[SignedRelationshipEventV1],
-        &[RelationshipLaneFreezeOpeningV1],
-    ) = if let Some(active) = body.proof.active.as_ref() {
-        (active.events.as_slice(), &[])
-    } else if let Some(frozen) = body.proof.frozen.as_ref() {
-        (frozen.events.as_slice(), frozen.freeze_openings.as_slice())
-    } else {
-        return Err(RelationshipPublicationError::InvalidProof);
-    };
+    let (events, openings): (&[SignedRelationshipEvent], &[RelationshipLaneFreezeOpening]) =
+        if let Some(active) = body.proof.active.as_ref() {
+            (active.events.as_slice(), &[])
+        } else if let Some(frozen) = body.proof.frozen.as_ref() {
+            (frozen.events.as_slice(), frozen.freeze_openings.as_slice())
+        } else {
+            return Err(RelationshipPublicationError::InvalidProof);
+        };
 
     let event_records = body
         .records
         .as_slice()
         .iter()
-        .filter(|record| record.record_kind == RelationshipDocumentRecordKindV1::RELATIONSHIP_EVENT)
+        .filter(|record| record.record_kind == RelationshipDocumentRecordKind::RELATIONSHIP_EVENT)
         .collect::<Vec<_>>();
     if event_records.len() != events.len() {
         return Err(RelationshipPublicationError::ProofRecordMismatch);
@@ -430,7 +426,7 @@ fn validate_exact_proof_records(
             .iter()
             .find(|record| record.event_id == Some(event.unsigned.event_id))
             .ok_or(RelationshipPublicationError::ProofRecordMismatch)?;
-        let staged = decode_canonical_body::<SignedRelationshipEventV1>(record.value.as_slice())
+        let staged = decode_canonical_body::<SignedRelationshipEvent>(record.value.as_slice())
             .map_err(|_| RelationshipPublicationError::InvalidRecordValue)?;
         if staged != *event {
             return Err(RelationshipPublicationError::ProofRecordMismatch);
@@ -440,7 +436,7 @@ fn validate_exact_proof_records(
     let mut expected_freeze = openings
         .iter()
         .map(|opening| {
-            derive_relationship_freeze_evidence_id(&RelationshipFreezeEvidenceIdBodyV1 {
+            derive_relationship_freeze_evidence_id(&RelationshipFreezeEvidenceIdBody {
                 version: WireVersion::new(),
                 document_owner: body.relationship_descriptor.owner_account,
                 document_peer: body.relationship_descriptor.peer_account,
@@ -463,7 +459,7 @@ fn validate_exact_proof_records(
 }
 
 pub fn derive_relationship_freeze_evidence_id(
-    body: &RelationshipFreezeEvidenceIdBodyV1,
+    body: &RelationshipFreezeEvidenceIdBody,
 ) -> Result<RelationshipFreezeEvidenceId, CanonicalWireError> {
     let canonical = encode_canonical_body(body)?;
     Ok(RelationshipFreezeEvidenceId::from_bytes(
@@ -476,19 +472,19 @@ pub fn derive_relationship_freeze_evidence_id(
 
 pub fn derive_relationship_proof_hash(
     proof: &RelationshipLaneProofCarrier,
-) -> Result<RelationshipProofHashV1, crate::codec::CanonicalWireError> {
+) -> Result<RelationshipProofHash, crate::codec::CanonicalWireError> {
     let canonical = encode_canonical_body(proof)?;
-    Ok(RelationshipProofHashV1::from_bytes(blake3::derive_key(
+    Ok(RelationshipProofHash::from_bytes(blake3::derive_key(
         PROOF_HASH_CONTEXT,
         &canonical,
     )))
 }
 
 pub fn derive_relationship_staging_hash(
-    body: &RelationshipStagingHashBodyV1,
-) -> Result<RelationshipStagingHashV1, CanonicalWireError> {
+    body: &RelationshipStagingHashBody,
+) -> Result<RelationshipStagingHash, CanonicalWireError> {
     let canonical = encode_canonical_body(body)?;
-    Ok(RelationshipStagingHashV1::from_bytes(blake3::derive_key(
+    Ok(RelationshipStagingHash::from_bytes(blake3::derive_key(
         STAGING_HASH_CONTEXT,
         &canonical,
     )))
@@ -556,7 +552,7 @@ impl From<DocumentDescriptorError> for RelationshipPublicationError {
     }
 }
 
-macro_rules! canonical_v1 {
+macro_rules! canonical_body {
     ($type:ty, $name:literal, $max:expr, $validator:expr) => {
         impl private::Sealed for $type {}
         impl CanonicalBody for $type {
@@ -570,33 +566,33 @@ macro_rules! canonical_v1 {
     };
 }
 
-canonical_v1!(
-    RelationshipFreezeEvidenceIdBodyV1,
+canonical_body!(
+    RelationshipFreezeEvidenceIdBody,
     "relationship-freeze-evidence-id-body-v1",
     RELATIONSHIP_STAGING_BYTES,
-    RelationshipFreezeEvidenceIdBodyV1::validate_shape
+    RelationshipFreezeEvidenceIdBody::validate_shape
 );
-canonical_v1!(
-    RelationshipPublicationV1,
+canonical_body!(
+    RelationshipPublication,
     "relationship-publication-v1",
     512,
-    RelationshipPublicationV1::validate_shape
+    RelationshipPublication::validate_shape
 );
-canonical_v1!(
-    RelationshipEventPublicationV1,
+canonical_body!(
+    RelationshipEventPublication,
     "relationship-event-publication-v1",
     256,
     |_| Ok::<(), RelationshipPublicationError>(())
 );
-canonical_v1!(
-    RelationshipStagingHashBodyV1,
+canonical_body!(
+    RelationshipStagingHashBody,
     "relationship-staging-hash-body-v1",
     RELATIONSHIP_STAGING_BYTES,
-    RelationshipStagingHashBodyV1::validate_shape
+    RelationshipStagingHashBody::validate_shape
 );
-canonical_v1!(
-    RelationshipStagingV1,
+canonical_body!(
+    RelationshipStaging,
     "relationship-staging-v1",
     RELATIONSHIP_STAGING_BYTES,
-    RelationshipStagingV1::validate_shape
+    RelationshipStaging::validate_shape
 );

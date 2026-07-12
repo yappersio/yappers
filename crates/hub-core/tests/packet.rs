@@ -7,13 +7,12 @@ use hub_core::{
     ids::{AccountId, DeliveryId, DeviceId, EncryptionKeyId, ManifestId, PacketId},
     limits::RECIPIENT_SLOTS,
     packet::{
-        KeySlotAadV1, PacketAadV1, PacketEnvelopeV1, PacketIdBodyV1, PacketSignableV1,
-        PayloadDescriptorV1, RecipientKeySlotV1, derive_packet_id,
+        KeySlotAad, PacketAad, PacketEnvelope, PacketIdBody, PacketSignable, PayloadDescriptor,
+        RecipientKeySlot, derive_packet_id,
     },
     wire::{
-        ContentTypeV1, DescriptorCarrierKindV1, Ed25519SignatureV1, HpkeEncapsulationV1,
-        KeyWrapSuiteV1, PacketKindV1, PacketNonceV1, PayloadClassV1, WireVersion,
-        WrappedKeyCiphertextV1,
+        ContentType, DescriptorCarrierKind, Ed25519Signature, HpkeEncapsulation, KeyWrapSuite,
+        PacketKind, PacketNonce, PayloadClass, WireVersion, WrappedKeyCiphertext,
     },
 };
 
@@ -21,18 +20,18 @@ fn bytes32(value: u8) -> [u8; 32] {
     [value; 32]
 }
 
-fn slot(device: u8, generation: u32, key: u8) -> RecipientKeySlotV1 {
-    RecipientKeySlotV1 {
+fn slot(device: u8, generation: u32, key: u8) -> RecipientKeySlot {
+    RecipientKeySlot {
         target_device: DeviceId::from_bytes(bytes32(device)),
         target_device_generation: generation,
         encryption_key_id: EncryptionKeyId::from_bytes(bytes32(key)),
-        hpke_enc: HpkeEncapsulationV1::from_bytes(bytes32(key.wrapping_add(1))),
-        wrapped_key_ciphertext: WrappedKeyCiphertextV1::from_bytes([key.wrapping_add(2); 48]),
+        hpke_enc: HpkeEncapsulation::from_bytes(bytes32(key.wrapping_add(1))),
+        wrapped_key_ciphertext: WrappedKeyCiphertext::from_bytes([key.wrapping_add(2); 48]),
     }
 }
 
-fn aad() -> PacketAadV1 {
-    PacketAadV1 {
+fn aad() -> PacketAad {
+    PacketAad {
         version: WireVersion::new(),
         delivery_id: DeliveryId::from_bytes([1; 16]),
         delivery_revision: 2,
@@ -41,21 +40,21 @@ fn aad() -> PacketAadV1 {
         from_device_generation: 5,
         to_account: AccountId::from_bytes(bytes32(6)),
         packet_seq: 7,
-        nonce: PacketNonceV1::from_bytes([8; 24]),
+        nonce: PacketNonce::from_bytes([8; 24]),
         created_at_ms: 9,
         expires_at_ms: Some(10),
         sender_manifest_id: ManifestId::from_bytes(bytes32(11)),
         recipient_manifest_id: ManifestId::from_bytes(bytes32(12)),
-        kind: PacketKindV1::GENERIC,
-        content_type: ContentTypeV1::new("application/octet-stream".to_owned()).unwrap(),
+        kind: PacketKind::GENERIC,
+        content_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
         schema_version: 1,
-        payload_class: PayloadClassV1::INLINE,
-        key_wrap_suite: KeyWrapSuiteV1::new(),
+        payload_class: PayloadClass::INLINE,
+        key_wrap_suite: KeyWrapSuite::new(),
     }
 }
 
-fn id_body() -> PacketIdBodyV1 {
-    PacketIdBodyV1 {
+fn id_body() -> PacketIdBody {
+    PacketIdBody {
         version: WireVersion::new(),
         packet_aad: aad(),
         recipient_key_slots: BoundedVec::new(vec![slot(20, 1, 30), slot(21, 1, 31)]).unwrap(),
@@ -63,11 +62,11 @@ fn id_body() -> PacketIdBodyV1 {
     }
 }
 
-fn envelope() -> PacketEnvelopeV1 {
+fn envelope() -> PacketEnvelope {
     let body = id_body();
     let packet_id = derive_packet_id(&body).unwrap();
     let packet_aad = body.packet_aad;
-    PacketEnvelopeV1 {
+    PacketEnvelope {
         version: packet_aad.version,
         delivery_id: packet_aad.delivery_id,
         delivery_revision: packet_aad.delivery_revision,
@@ -89,7 +88,7 @@ fn envelope() -> PacketEnvelopeV1 {
         recipient_key_slots: body.recipient_key_slots,
         ciphertext: body.ciphertext,
         packet_id,
-        device_signature: Ed25519SignatureV1::from_bytes([50; 64]),
+        device_signature: Ed25519Signature::from_bytes([50; 64]),
     }
 }
 
@@ -98,7 +97,7 @@ fn flat_envelope_converts_losslessly_to_signature_bodies() {
     let value = envelope();
     let expected_aad = aad();
     let expected_body = id_body();
-    let expected_signable = PacketSignableV1 {
+    let expected_signable = PacketSignable {
         version: WireVersion::new(),
         packet_id: value.packet_id,
         packet_id_body: expected_body.clone(),
@@ -113,47 +112,44 @@ fn flat_envelope_converts_losslessly_to_signature_bodies() {
 fn packet_bodies_and_frame_round_trip() {
     let value = envelope();
     let body = value.packet_id_body();
-    let slot_aad = KeySlotAadV1::from_packet_and_slot(
+    let slot_aad = KeySlotAad::from_packet_and_slot(
         value.packet_aad(),
         &value.recipient_key_slots.as_slice()[0],
     );
     let signable = value.packet_signable();
-    let descriptor = PayloadDescriptorV1 {
+    let descriptor = PayloadDescriptor {
         version: WireVersion::new(),
-        descriptor_kind: DescriptorCarrierKindV1::OPAQUE_DESCRIPTOR,
+        descriptor_kind: DescriptorCarrierKind::OPAQUE_DESCRIPTOR,
         schema_version: 1,
         descriptor_bytes: BoundedBytes::new(vec![60, 61]).unwrap(),
     };
 
     assert_eq!(
-        decode_canonical_body::<PacketAadV1>(&encode_canonical_body(&value.packet_aad()).unwrap())
+        decode_canonical_body::<PacketAad>(&encode_canonical_body(&value.packet_aad()).unwrap())
             .unwrap(),
         value.packet_aad()
     );
     assert_eq!(
-        decode_canonical_body::<KeySlotAadV1>(&encode_canonical_body(&slot_aad).unwrap()).unwrap(),
+        decode_canonical_body::<KeySlotAad>(&encode_canonical_body(&slot_aad).unwrap()).unwrap(),
         slot_aad
     );
     assert_eq!(
-        decode_canonical_body::<PacketIdBodyV1>(&encode_canonical_body(&body).unwrap()).unwrap(),
+        decode_canonical_body::<PacketIdBody>(&encode_canonical_body(&body).unwrap()).unwrap(),
         body
     );
     assert_eq!(
-        decode_canonical_body::<PacketSignableV1>(&encode_canonical_body(&signable).unwrap())
+        decode_canonical_body::<PacketSignable>(&encode_canonical_body(&signable).unwrap())
             .unwrap(),
         signable
     );
     assert_eq!(
-        decode_canonical_body::<PayloadDescriptorV1>(&encode_canonical_body(&descriptor).unwrap())
+        decode_canonical_body::<PayloadDescriptor>(&encode_canonical_body(&descriptor).unwrap())
             .unwrap(),
         descriptor
     );
 
     let frame = encode_wire_frame(&value).unwrap();
-    assert_eq!(
-        decode_wire_frame::<PacketEnvelopeV1>(&frame).unwrap(),
-        value
-    );
+    assert_eq!(decode_wire_frame::<PacketEnvelope>(&frame).unwrap(), value);
 }
 
 #[test]
@@ -163,7 +159,7 @@ fn decoder_rejects_wrong_packet_id() {
     let encoded = postcard::to_allocvec(&value).unwrap();
 
     assert!(matches!(
-        decode_canonical_body::<PacketEnvelopeV1>(&encoded),
+        decode_canonical_body::<PacketEnvelope>(&encoded),
         Err(CanonicalWireError::InvalidShape { .. })
     ));
 }
@@ -174,18 +170,18 @@ fn decoder_rejects_unsorted_and_duplicate_recipient_slots() {
     unsorted.recipient_key_slots = BoundedVec::new(vec![slot(21, 1, 31), slot(20, 1, 30)]).unwrap();
     let encoded = postcard::to_allocvec(&unsorted).unwrap();
     assert!(matches!(
-        decode_canonical_body::<PacketIdBodyV1>(&encoded),
+        decode_canonical_body::<PacketIdBody>(&encoded),
         Err(CanonicalWireError::InvalidShape { .. })
     ));
 
     let mut second_duplicate = slot(20, 1, 30);
-    second_duplicate.hpke_enc = HpkeEncapsulationV1::from_bytes(bytes32(99));
+    second_duplicate.hpke_enc = HpkeEncapsulation::from_bytes(bytes32(99));
     let mut duplicate = id_body();
     duplicate.recipient_key_slots =
         BoundedVec::new(vec![slot(20, 1, 30), second_duplicate]).unwrap();
     let encoded = postcard::to_allocvec(&duplicate).unwrap();
     assert!(matches!(
-        decode_canonical_body::<PacketIdBodyV1>(&encoded),
+        decode_canonical_body::<PacketIdBody>(&encoded),
         Err(CanonicalWireError::InvalidShape { .. })
     ));
 }
@@ -221,7 +217,7 @@ fn packet_shape_rejects_invalid_sequences_generations_and_expiry() {
 fn slot_limit_and_unknown_descriptor_kind_fail_closed() {
     let slots = vec![slot(1, 1, 2); RECIPIENT_SLOTS + 1];
     assert!(matches!(
-        BoundedVec::<RecipientKeySlotV1, RECIPIENT_SLOTS>::new(slots),
+        BoundedVec::<RecipientKeySlot, RECIPIENT_SLOTS>::new(slots),
         Err(LimitError::Items {
             actual,
             limit: RECIPIENT_SLOTS,
@@ -230,7 +226,7 @@ fn slot_limit_and_unknown_descriptor_kind_fail_closed() {
 
     let unknown_descriptor_kind = [1_u8, 99, 1, 0];
     assert!(matches!(
-        decode_canonical_body::<PayloadDescriptorV1>(&unknown_descriptor_kind),
+        decode_canonical_body::<PayloadDescriptor>(&unknown_descriptor_kind),
         Err(CanonicalWireError::Decode(_))
     ));
 }

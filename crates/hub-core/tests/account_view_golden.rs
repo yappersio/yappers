@@ -7,7 +7,7 @@ use hub_core::{
         AccountId, DeviceId, FriendRequestId, GovernanceOpId, ManifestId, OperationId,
         RelationshipEventId,
     },
-    view::{ContactView, RelationshipEventProvenance, TrustedRelationshipLaneHeadV1},
+    view::{ContactView, RelationshipEventProvenance, TrustedRelationshipLaneHead},
     wire::{ContactState, WireVersion},
 };
 
@@ -51,7 +51,7 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
     vec![
         (
             "lane-head",
-            encode_canonical_body(&TrustedRelationshipLaneHeadV1 {
+            encode_canonical_body(&TrustedRelationshipLaneHead {
                 version: WireVersion::new(),
                 event_account: account(1),
                 peer_account: account(2),

@@ -106,12 +106,12 @@ fixed_id!(
 );
 fixed_id!(
     /// Domain-separated hash of one peer-governance evidence set.
-    PeerGovernanceEvidenceSetHashV1,
+    PeerGovernanceEvidenceSetHash,
     32
 );
 fixed_id!(
     /// Domain-separated digest of one peer-governance envelope.
-    PeerGovernanceEnvelopeDigestV1,
+    PeerGovernanceEnvelopeDigest,
     32
 );
 fixed_id!(

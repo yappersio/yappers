@@ -5,11 +5,11 @@ use std::{
 
 use hub_core::{
     bounded::BoundedVec,
-    governance::RootGovernanceEnvelopeV1,
+    governance::RootGovernanceEnvelope,
     ids::{AccountId, DeviceId, GovernanceOpId, IrohEndpointId, ManifestId},
-    manifest::{DeviceManifestV1, ManifestProofBytesV1},
+    manifest::{DeviceManifest, ManifestProofBytes},
     peer_governance::{
-        PeerGovernanceEvidenceEntryV1, PeerGovernanceEvidenceSetHashBodyV1,
+        PeerGovernanceEvidenceEntry, PeerGovernanceEvidenceSetHashBody,
         derive_peer_governance_envelope_digest, derive_peer_governance_evidence_set_hash,
     },
     peer_governance_exchange::{
@@ -17,7 +17,7 @@ use hub_core::{
         PeerGovernancePageUnsigned, PeerGovernanceRequest, PeerGovernanceRequestUnsigned,
         PeerGovernanceTargets, derive_peer_governance_closure_id,
     },
-    wire::{GovernanceActionKindV1, PeerGovernanceRequestNonce, WireVersion},
+    wire::{GovernanceActionKind, PeerGovernanceRequestNonce, WireVersion},
 };
 use hub_crypto::{
     DeviceKeyBundle, EntropySource, verify_peer_governance_page_signature,
@@ -35,14 +35,14 @@ use crate::{HubApp, friend_ingress::validate_manifest_proof};
 pub struct PeerGovernanceIngress {
     app: Arc<HubApp>,
     local_device: Arc<DeviceKeyBundle>,
-    local_manifest: DeviceManifestV1,
+    local_manifest: DeviceManifest,
 }
 
 impl PeerGovernanceIngress {
     pub fn new(
         app: Arc<HubApp>,
         local_device: Arc<DeviceKeyBundle>,
-        local_manifest_proof: ManifestProofBytesV1,
+        local_manifest_proof: ManifestProofBytes,
     ) -> Result<Self, PeerGovernanceError> {
         let local = validate_manifest_proof(&local_manifest_proof)?;
         require_device(&local.manifest, &local_device)?;
@@ -145,7 +145,7 @@ impl<'app> PeerGovernanceUseCases<'app> {
         endpoint: &IrohEndpoint,
         destination: IrohEndpointAddr,
         local_device: &DeviceKeyBundle,
-        local_manifest_proof: &ManifestProofBytesV1,
+        local_manifest_proof: &ManifestProofBytes,
         responder_device_id: DeviceId,
         responder_device_generation: u32,
         peer_account: AccountId,
@@ -241,7 +241,7 @@ impl<'app> PeerGovernanceUseCases<'app> {
 fn select_closure(
     request: &PeerGovernanceRequest,
     snapshot: &PeerGovernanceSnapshot,
-) -> Result<Vec<RootGovernanceEnvelopeV1>, PeerGovernanceError> {
+) -> Result<Vec<RootGovernanceEnvelope>, PeerGovernanceError> {
     let by_id = snapshot
         .operations
         .iter()
@@ -257,7 +257,7 @@ fn select_closure(
     selected.extend(snapshot.operations.iter().filter_map(|operation| {
         matches!(
             operation.unsigned.id_body.action_kind,
-            GovernanceActionKindV1::REVOKE | GovernanceActionKindV1::REVOKE_WITH_LANES
+            GovernanceActionKind::REVOKE | GovernanceActionKind::REVOKE_WITH_LANES
         )
         .then_some(operation.unsigned.governance_op_id)
     }));
@@ -288,18 +288,18 @@ fn select_closure(
 
 fn closure_body(
     request: &PeerGovernanceRequest,
-    operations: &[RootGovernanceEnvelopeV1],
+    operations: &[RootGovernanceEnvelope],
 ) -> Result<PeerGovernanceClosureIdBody, PeerGovernanceError> {
     let entries = operations
         .iter()
         .map(|operation| {
-            Ok(PeerGovernanceEvidenceEntryV1 {
+            Ok(PeerGovernanceEvidenceEntry {
                 governance_op_id: operation.unsigned.governance_op_id,
                 envelope_digest: derive_peer_governance_envelope_digest(operation)?,
             })
         })
         .collect::<Result<Vec<_>, PeerGovernanceError>>()?;
-    let hash_body = PeerGovernanceEvidenceSetHashBodyV1::new(
+    let hash_body = PeerGovernanceEvidenceSetHashBody::new(
         request.unsigned.local_account,
         request.unsigned.peer_account,
         entries,
@@ -318,10 +318,10 @@ fn closure_body(
 
 fn paginate(
     request: &PeerGovernanceRequest,
-    manifest: &DeviceManifestV1,
+    manifest: &DeviceManifest,
     local_device: &DeviceKeyBundle,
     closure_id: hub_core::ids::PeerGovernanceClosureId,
-    operations: &[RootGovernanceEnvelopeV1],
+    operations: &[RootGovernanceEnvelope],
 ) -> Result<Vec<PeerGovernancePage>, PeerGovernanceError> {
     let limit = usize::from(request.unsigned.limit);
     let mut pages = Vec::new();
@@ -372,7 +372,7 @@ fn paginate(
 fn current_manifest(
     app: &HubApp,
     account_id: AccountId,
-) -> Result<DeviceManifestV1, PeerGovernanceError> {
+) -> Result<DeviceManifest, PeerGovernanceError> {
     let repository = app.store().governance();
     let first = repository.load_page(account_id, None, 512)?;
     let frontier = first.frontier.clone();
@@ -391,7 +391,7 @@ fn current_manifest(
 }
 
 fn require_device(
-    manifest: &DeviceManifestV1,
+    manifest: &DeviceManifest,
     device: &DeviceKeyBundle,
 ) -> Result<(), PeerGovernanceError> {
     let entry = active_device(manifest, device.device_id(), device.generation())?;
@@ -404,10 +404,10 @@ fn require_device(
 }
 
 fn active_device(
-    manifest: &DeviceManifestV1,
+    manifest: &DeviceManifest,
     device_id: DeviceId,
     generation: u32,
-) -> Result<&hub_core::manifest::ActiveDeviceEntryV1, PeerGovernanceError> {
+) -> Result<&hub_core::manifest::ActiveDeviceEntry, PeerGovernanceError> {
     manifest
         .id_body
         .active_devices
@@ -420,7 +420,7 @@ fn active_device(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PeerGovernanceRefreshResult {
     pub manifest_id: ManifestId,
-    pub frontier: hub_core::peer_governance::PeerGovernanceFrontierV1,
+    pub frontier: hub_core::peer_governance::PeerGovernanceFrontier,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -436,7 +436,7 @@ pub enum PeerGovernanceError {
     #[error(transparent)]
     PeerShape(#[from] hub_core::peer_governance::PeerGovernanceError),
     #[error(transparent)]
-    CanonicalV1(#[from] hub_core::codec::CanonicalWireError),
+    Canonical(#[from] hub_core::codec::CanonicalWireError),
     #[error(transparent)]
     Store(#[from] hub_store::PeerGovernanceStoreError),
     #[error(transparent)]

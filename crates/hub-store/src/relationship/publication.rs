@@ -7,18 +7,18 @@ use hub_core::{
         FriendRequestPayload,
     },
     ids::{AccountId, DocumentId, PacketId, RelationshipEventId},
-    peer_governance::PeerGovernanceFrontierV1,
-    relationship::SignedRelationshipEventV1,
+    peer_governance::PeerGovernanceFrontier,
+    relationship::SignedRelationshipEvent,
     relationship_publication::{
-        RelationshipDocumentRecordKindV1, RelationshipDocumentRecordV1,
-        RelationshipEventPublicationV1, RelationshipPublicationStateV1, RelationshipPublicationV1,
-        RelationshipStagingV1, derive_relationship_proof_hash,
+        RelationshipDocumentRecord, RelationshipDocumentRecordKind, RelationshipEventPublication,
+        RelationshipPublication, RelationshipPublicationState, RelationshipStaging,
+        derive_relationship_proof_hash,
     },
-    relationship_store::RelationshipQuarantineFrontierV1,
-    wire::{PacketKindV1, PayloadClassV1, RelationshipEventKindV1, WireVersion},
+    relationship_store::RelationshipQuarantineFrontier,
+    wire::{PacketKind, PayloadClass, RelationshipEventKind, WireVersion},
 };
 use hub_crypto::{
-    VerifiedPacketV1, VerifiedReceiptV1, verify_governance_operation_crypto, verify_hub_card,
+    VerifiedPacket, VerifiedReceipt, verify_governance_operation_crypto, verify_hub_card,
 };
 use hub_viewbase::{
     RelationshipDocument, RelationshipDocumentMetrics as ValidatedDocumentMetrics,
@@ -30,7 +30,7 @@ use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, WriteTransact
 use crate::{
     InboxReceiveContext, InboxReceiveOutcome, InboxRepository, InboxStoreError,
     RelationshipDocumentDescriptor, RelationshipDocumentSnapshot, StoreError,
-    documents::{account_v1_document_count, load_relationship_document_in_read},
+    documents::{account_document_count, load_relationship_document_in_read},
     schema,
 };
 
@@ -40,7 +40,7 @@ use super::{
         MAX_ACCOUNT_DOCUMENTS_WITH_RELATIONSHIPS, append_verified_lane_in_write, apply_usage_delta,
         document_usage, persist_usage, read_account_usage, read_directory_usage,
     },
-    reservation::{self, RelationshipPeerReservationV1},
+    reservation::{self, RelationshipPeerReservation},
 };
 
 pub const MAX_ACTIVE_PUBLICATIONS_PER_ACCOUNT: u32 = 128;
@@ -68,23 +68,23 @@ struct PersistedDocumentMetrics {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StagedRelationshipPublication {
-    pub marker: RelationshipPublicationV1,
-    pub staging: RelationshipStagingV1,
-    pub frontier: RelationshipQuarantineFrontierV1,
-    pub peer_governance_frontier: Option<PeerGovernanceFrontierV1>,
+    pub marker: RelationshipPublication,
+    pub staging: RelationshipStaging,
+    pub frontier: RelationshipQuarantineFrontier,
+    pub peer_governance_frontier: Option<PeerGovernanceFrontier>,
     pub document: Option<RelationshipDocumentSnapshot>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PublishedRelationshipPublication {
-    pub marker: RelationshipPublicationV1,
+    pub marker: RelationshipPublication,
     pub document: RelationshipDocumentSnapshot,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PublishedRelationshipRecovery {
-    pub marker: RelationshipPublicationV1,
-    pub frontier: RelationshipQuarantineFrontierV1,
+    pub marker: RelationshipPublication,
+    pub frontier: RelationshipQuarantineFrontier,
     pub document: RelationshipDocumentSnapshot,
 }
 
@@ -107,7 +107,7 @@ impl RelationshipRepository<'_> {
         local_account: AccountId,
         target_event_id: RelationshipEventId,
         verified_lane: &RelationshipLaneReduction,
-        records: &[RelationshipDocumentRecordV1],
+        records: &[RelationshipDocumentRecord],
     ) -> Result<AuthoredRelationshipPublication, RelationshipStoreError> {
         let mut write = self
             .store
@@ -128,10 +128,10 @@ impl RelationshipRepository<'_> {
 
     pub fn terminate_published_with_hold(
         &self,
-        expected: &RelationshipPublicationV1,
-        reason: hub_core::relationship_store::RelationshipPeerHoldReasonV1,
+        expected: &RelationshipPublication,
+        reason: hub_core::relationship_store::RelationshipPeerHoldReason,
     ) -> Result<bool, RelationshipStoreError> {
-        if expected.state != RelationshipPublicationStateV1::PUBLISHED {
+        if expected.state != RelationshipPublicationState::PUBLISHED {
             return Err(RelationshipStoreError::InvalidDocumentPublication);
         }
         let mut write = self
@@ -146,7 +146,7 @@ impl RelationshipRepository<'_> {
             .map_err(StoreError::from)?
             .get(key.as_slice())
             .map_err(StoreError::from)?
-            .map(|value| decode_canonical_body::<RelationshipPublicationV1>(value.value()))
+            .map(|value| decode_canonical_body::<RelationshipPublication>(value.value()))
             .transpose()
             .map_err(|_| RelationshipStoreError::Corrupt("relationship publication is invalid"))?;
         let Some(current) = current else {
@@ -244,7 +244,7 @@ impl RelationshipRepository<'_> {
             .map_err(StoreError::from)?
             .get(key.as_slice())
             .map_err(StoreError::from)?
-            .map(|value| decode_canonical_body::<RelationshipPublicationV1>(value.value()))
+            .map(|value| decode_canonical_body::<RelationshipPublication>(value.value()))
             .transpose()
             .map_err(|_| RelationshipStoreError::Corrupt("relationship publication is invalid"))?;
         let staging = read
@@ -252,7 +252,7 @@ impl RelationshipRepository<'_> {
             .map_err(StoreError::from)?
             .get(key.as_slice())
             .map_err(StoreError::from)?
-            .map(|value| decode_canonical_body::<RelationshipStagingV1>(value.value()))
+            .map(|value| decode_canonical_body::<RelationshipStaging>(value.value()))
             .transpose()
             .map_err(|_| RelationshipStoreError::Corrupt("relationship staging is invalid"))?;
         let (marker, staging) = match (marker, staging) {
@@ -302,7 +302,7 @@ impl RelationshipRepository<'_> {
             .map_err(StoreError::from)?
             .get(key.as_slice())
             .map_err(StoreError::from)?
-            .map(|value| decode_canonical_body::<RelationshipPublicationV1>(value.value()))
+            .map(|value| decode_canonical_body::<RelationshipPublication>(value.value()))
             .transpose()
             .map_err(|_| RelationshipStoreError::Corrupt("relationship publication is invalid"))?;
         let Some(marker) = marker else {
@@ -313,7 +313,7 @@ impl RelationshipRepository<'_> {
             .map_err(|_| RelationshipStoreError::Corrupt("relationship publication is invalid"))?;
         if marker.local_account != local_account
             || marker.packet_id != packet_id
-            || marker.state != RelationshipPublicationStateV1::PUBLISHED
+            || marker.state != RelationshipPublicationState::PUBLISHED
         {
             return Err(RelationshipStoreError::PublicationCasConflict);
         }
@@ -417,7 +417,7 @@ impl RelationshipRepository<'_> {
             .map_err(StoreError::from)?
             .get(key.as_slice())
             .map_err(StoreError::from)?
-            .map(|value| decode_canonical_body::<RelationshipPublicationV1>(value.value()))
+            .map(|value| decode_canonical_body::<RelationshipPublication>(value.value()))
             .transpose()
             .map_err(|_| RelationshipStoreError::Corrupt("relationship publication is invalid"))?;
         let current_staging = write
@@ -425,7 +425,7 @@ impl RelationshipRepository<'_> {
             .map_err(StoreError::from)?
             .get(key.as_slice())
             .map_err(StoreError::from)?
-            .map(|value| decode_canonical_body::<RelationshipStagingV1>(value.value()))
+            .map(|value| decode_canonical_body::<RelationshipStaging>(value.value()))
             .transpose()
             .map_err(|_| RelationshipStoreError::Corrupt("relationship staging is invalid"))?;
         if current_marker.as_ref() != Some(&candidate.marker)
@@ -527,8 +527,8 @@ impl RelationshipRepository<'_> {
             .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
         let staging_bytes = encode_canonical_body(&candidate.staging)
             .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
-        let marker = RelationshipPublicationV1 {
-            state: RelationshipPublicationStateV1::PUBLISHED,
+        let marker = RelationshipPublication {
+            state: RelationshipPublicationState::PUBLISHED,
             published_document_revision: document.revision,
             ..candidate.marker.clone()
         };
@@ -585,14 +585,14 @@ impl RelationshipRepository<'_> {
     /// No relationship event or document authority is written by this call.
     pub fn receive_staged_relationship<F>(
         &self,
-        verified_packet: &VerifiedPacketV1,
+        verified_packet: &VerifiedPacket,
         plaintext: &[u8],
-        staging: &RelationshipStagingV1,
+        staging: &RelationshipStaging,
         verified_lane: &RelationshipLaneReduction,
         build_receipt: F,
     ) -> Result<InboxReceiveOutcome, InboxStoreError>
     where
-        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceiptV1, InboxStoreError>,
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
     {
         let inbox = InboxRepository::new(self.store);
         if inbox
@@ -620,9 +620,9 @@ impl RelationshipRepository<'_> {
 }
 
 fn validate_admission(
-    verified_packet: &VerifiedPacketV1,
+    verified_packet: &VerifiedPacket,
     plaintext: &[u8],
-    staging: &RelationshipStagingV1,
+    staging: &RelationshipStaging,
     verified_lane: &RelationshipLaneReduction,
 ) -> Result<(), RelationshipStoreError> {
     let envelope = verified_packet.envelope();
@@ -634,18 +634,18 @@ fn validate_admission(
         || staging.delivery_id != envelope.delivery_id
         || staging.delivery_revision != envelope.delivery_revision
         || envelope.schema_version != 1
-        || envelope.payload_class != PayloadClassV1::INLINE
-        || (envelope.kind != PacketKindV1::FRIEND_REQUEST
-            && envelope.kind != PacketKindV1::FRIEND_DECISION)
-        || (envelope.kind == PacketKindV1::FRIEND_REQUEST
+        || envelope.payload_class != PayloadClass::INLINE
+        || (envelope.kind != PacketKind::FRIEND_REQUEST
+            && envelope.kind != PacketKind::FRIEND_DECISION)
+        || (envelope.kind == PacketKind::FRIEND_REQUEST
             && envelope.content_type.as_str() != FRIEND_REQUEST_CONTENT_TYPE)
-        || (envelope.kind == PacketKindV1::FRIEND_DECISION
+        || (envelope.kind == PacketKind::FRIEND_DECISION
             && envelope.content_type.as_str() != FRIEND_DECISION_CONTENT_TYPE)
     {
         return Err(RelationshipStoreError::StagingPacketMismatch);
     }
 
-    let (payload_proof, return_hub_card) = if envelope.kind == PacketKindV1::FRIEND_REQUEST {
+    let (payload_proof, return_hub_card) = if envelope.kind == PacketKind::FRIEND_REQUEST {
         let payload = decode_canonical_body::<FriendRequestPayload>(plaintext)
             .map_err(|_| RelationshipStoreError::StagingPacketMismatch)?;
         payload
@@ -699,12 +699,12 @@ fn validate_admission(
         .find(|event| event.unsigned.event_id == staging.target_event_id)
         .ok_or(RelationshipStoreError::InvalidStagingAuthority)?;
     let body = &target.unsigned.id_body;
-    let event_kind_matches_packet = if envelope.kind == PacketKindV1::FRIEND_REQUEST {
-        body.event_kind == RelationshipEventKindV1::CONTACT_REQUESTED
+    let event_kind_matches_packet = if envelope.kind == PacketKind::FRIEND_REQUEST {
+        body.event_kind == RelationshipEventKind::CONTACT_REQUESTED
     } else {
-        body.event_kind == RelationshipEventKindV1::CONTACT_ACCEPTED
-            || body.event_kind == RelationshipEventKindV1::REQUEST_WITHDRAWN
-            || body.event_kind == RelationshipEventKindV1::CONTACT_REMOVED
+        body.event_kind == RelationshipEventKind::CONTACT_ACCEPTED
+            || body.event_kind == RelationshipEventKind::REQUEST_WITHDRAWN
+            || body.event_kind == RelationshipEventKind::CONTACT_REMOVED
     };
     let selector = RelationshipLaneSelector {
         event_account: body.account_id,
@@ -754,8 +754,8 @@ fn validate_admission(
 fn validate_staged_marker(
     local_account: AccountId,
     packet_id: PacketId,
-    marker: &RelationshipPublicationV1,
-    staging: &RelationshipStagingV1,
+    marker: &RelationshipPublication,
+    staging: &RelationshipStaging,
 ) -> Result<(), RelationshipStoreError> {
     marker
         .validate_shape()
@@ -770,7 +770,7 @@ fn validate_staged_marker(
             })?;
     let proof_hash = derive_relationship_proof_hash(&staging.proof)
         .map_err(|_| RelationshipStoreError::Corrupt("relationship staging proof is invalid"))?;
-    if marker.state != RelationshipPublicationStateV1::STAGED
+    if marker.state != RelationshipPublicationState::STAGED
         || marker.local_account != local_account
         || marker.packet_id != packet_id
         || staging.local_account != local_account
@@ -802,13 +802,13 @@ fn document_contains_event(
         .map_err(|_| RelationshipStoreError::Corrupt("published relationship records are invalid"))?
         .iter()
         .any(|record| {
-            record.record_kind == RelationshipDocumentRecordKindV1::RELATIONSHIP_EVENT
+            record.record_kind == RelationshipDocumentRecordKind::RELATIONSHIP_EVENT
                 && record.event_id == Some(target_event_id)
         }))
 }
 
 fn validate_staged_lane_authority(
-    staging: &RelationshipStagingV1,
+    staging: &RelationshipStaging,
     verified_lane: &RelationshipLaneReduction,
 ) -> Result<(), RelationshipStoreError> {
     staging
@@ -878,7 +878,7 @@ pub(crate) fn publish_authored_relationship_in_write(
     local_account: AccountId,
     target_event_id: RelationshipEventId,
     verified_lane: &RelationshipLaneReduction,
-    records: &[RelationshipDocumentRecordV1],
+    records: &[RelationshipDocumentRecord],
 ) -> Result<AuthoredRelationshipPublication, RelationshipStoreError> {
     validate_authored_lane_authority(local_account, target_event_id, verified_lane, records)?;
     let selector = verified_lane.selector();
@@ -1019,7 +1019,7 @@ fn validate_authored_lane_authority(
     local_account: AccountId,
     target_event_id: RelationshipEventId,
     verified_lane: &RelationshipLaneReduction,
-    records: &[RelationshipDocumentRecordV1],
+    records: &[RelationshipDocumentRecord],
 ) -> Result<(), RelationshipStoreError> {
     let selector = verified_lane.selector();
     if selector.event_account != local_account
@@ -1035,13 +1035,13 @@ fn validate_authored_lane_authority(
     let verified = event_map(verified_lane.verified_events());
     let mut saw_target = false;
     for record in records {
-        if record.record_kind != RelationshipDocumentRecordKindV1::RELATIONSHIP_EVENT {
+        if record.record_kind != RelationshipDocumentRecordKind::RELATIONSHIP_EVENT {
             return Err(RelationshipStoreError::InvalidDocumentPublication);
         }
         let event_id = record
             .event_id
             .ok_or(RelationshipStoreError::InvalidDocumentPublication)?;
-        let event = decode_canonical_body::<SignedRelationshipEventV1>(record.value.as_slice())
+        let event = decode_canonical_body::<SignedRelationshipEvent>(record.value.as_slice())
             .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
         if event.unsigned.event_id != event_id || verified.get(&event_id).copied() != Some(&event) {
             return Err(RelationshipStoreError::InvalidDocumentPublication);
@@ -1055,10 +1055,10 @@ fn validate_authored_lane_authority(
 }
 
 fn validate_staged_governance(
-    staging: &RelationshipStagingV1,
+    staging: &RelationshipStaging,
     verified_lane: &RelationshipLaneReduction,
     event_account: AccountId,
-) -> Result<hub_core::manifest::DeviceManifestV1, RelationshipStoreError> {
+) -> Result<hub_core::manifest::DeviceManifest, RelationshipStoreError> {
     let mut by_account = BTreeMap::new();
     for envelope in staging.governance.as_slice() {
         let account_id = envelope.unsigned.id_body.account_id;
@@ -1089,8 +1089,8 @@ fn validate_staged_governance(
 }
 
 fn event_map(
-    events: &[SignedRelationshipEventV1],
-) -> BTreeMap<RelationshipEventId, &SignedRelationshipEventV1> {
+    events: &[SignedRelationshipEvent],
+) -> BTreeMap<RelationshipEventId, &SignedRelationshipEvent> {
     events
         .iter()
         .map(|event| (event.unsigned.event_id, event))
@@ -1099,7 +1099,7 @@ fn event_map(
 
 fn stage_in_write(
     write: &WriteTransaction,
-    staging: &RelationshipStagingV1,
+    staging: &RelationshipStaging,
 ) -> Result<RelationshipStagingDisposition, RelationshipStoreError> {
     let staging_bytes = encode_canonical_body(staging)
         .map_err(|_| RelationshipStoreError::InvalidStagingAuthority)?;
@@ -1108,7 +1108,7 @@ fn stage_in_write(
             .map_err(|_| RelationshipStoreError::InvalidStagingAuthority)?;
     let proof_hash = derive_relationship_proof_hash(&staging.proof)
         .map_err(|_| RelationshipStoreError::InvalidStagingAuthority)?;
-    let marker = RelationshipPublicationV1 {
+    let marker = RelationshipPublication {
         version: WireVersion::new(),
         local_account: staging.local_account,
         packet_id: staging.packet_id,
@@ -1117,7 +1117,7 @@ fn stage_in_write(
         target_event_id: staging.target_event_id,
         document_id,
         proof_hash,
-        state: RelationshipPublicationStateV1::STAGED,
+        state: RelationshipPublicationState::STAGED,
         published_document_revision: 0,
     };
     let marker_bytes = encode_canonical_body(&marker)
@@ -1148,7 +1148,7 @@ fn stage_in_write(
                 (value, false)
             }
             None => (
-                RelationshipPeerReservationV1::reserved(
+                RelationshipPeerReservation::reserved(
                     staging.local_account,
                     document_id,
                     staging.relationship_descriptor.clone(),
@@ -1161,7 +1161,7 @@ fn stage_in_write(
         let documents = write
             .open_table(schema::DOCUMENTS)
             .map_err(StoreError::from)?;
-        if account_v1_document_count(staging.local_account, &documents)?
+        if account_document_count(staging.local_account, &documents)?
             > MAX_ACCOUNT_DOCUMENTS_WITH_RELATIONSHIPS
         {
             return Ok(RelationshipStagingDisposition::Muted);
@@ -1202,7 +1202,7 @@ fn stage_in_write(
     }
 
     let event_key = keys::event_key(staging.local_account, staging.target_event_id);
-    let event_publication = RelationshipEventPublicationV1 {
+    let event_publication = RelationshipEventPublication {
         version: WireVersion::new(),
         local_account: staging.local_account,
         target_event_id: staging.target_event_id,
@@ -1277,7 +1277,7 @@ fn stage_in_write(
 
 fn capacity_disposition(
     write: &WriteTransaction,
-    mut reservation: RelationshipPeerReservationV1,
+    mut reservation: RelationshipPeerReservation,
     created_peer_reservation: bool,
     local_account: AccountId,
 ) -> Result<RelationshipStagingDisposition, RelationshipStoreError> {
@@ -1304,8 +1304,8 @@ fn capacity_disposition(
 fn reject_existing_packet_rows(
     write: &WriteTransaction,
     key: &[u8],
-    marker: &RelationshipPublicationV1,
-    staging: &RelationshipStagingV1,
+    marker: &RelationshipPublication,
+    staging: &RelationshipStaging,
 ) -> Result<(), RelationshipStoreError> {
     let markers = write
         .open_table(schema::RELATIONSHIP_PUBLICATION)
@@ -1316,13 +1316,13 @@ fn reject_existing_packet_rows(
     let existing_marker = markers
         .get(key)
         .map_err(StoreError::from)?
-        .map(|value| decode_canonical_body::<RelationshipPublicationV1>(value.value()))
+        .map(|value| decode_canonical_body::<RelationshipPublication>(value.value()))
         .transpose()
         .map_err(|_| RelationshipStoreError::Corrupt("relationship publication is invalid"))?;
     let existing_staging = stages
         .get(key)
         .map_err(StoreError::from)?
-        .map(|value| decode_canonical_body::<RelationshipStagingV1>(value.value()))
+        .map(|value| decode_canonical_body::<RelationshipStaging>(value.value()))
         .transpose()
         .map_err(|_| RelationshipStoreError::Corrupt("relationship staging is invalid"))?;
     if existing_marker.is_none() && existing_staging.is_none() {
@@ -1339,8 +1339,8 @@ fn decode_event_publication(
     bytes: &[u8],
     local_account: AccountId,
     target_event_id: RelationshipEventId,
-) -> Result<RelationshipEventPublicationV1, RelationshipStoreError> {
-    let value = decode_canonical_body::<RelationshipEventPublicationV1>(bytes).map_err(|_| {
+) -> Result<RelationshipEventPublication, RelationshipStoreError> {
+    let value = decode_canonical_body::<RelationshipEventPublication>(bytes).map_err(|_| {
         RelationshipStoreError::Corrupt("relationship event publication is invalid")
     })?;
     if key != keys::event_key(local_account, target_event_id)
@@ -1355,8 +1355,8 @@ fn decode_event_publication(
 }
 
 fn add_publication_usage(
-    account: &mut crate::v12_usage::RelationshipUsageV1,
-    directory: &mut crate::v12_usage::RelationshipDirectoryUsageV1,
+    account: &mut crate::v12_usage::RelationshipUsage,
+    directory: &mut crate::v12_usage::RelationshipDirectoryUsage,
     marker_bytes: usize,
     staging_bytes: Option<usize>,
 ) -> Result<(), RelationshipStoreError> {
@@ -1410,8 +1410,8 @@ fn add_publication_usage(
 }
 
 fn add_event_publication_usage(
-    account: &mut crate::v12_usage::RelationshipUsageV1,
-    directory: &mut crate::v12_usage::RelationshipDirectoryUsageV1,
+    account: &mut crate::v12_usage::RelationshipUsage,
+    directory: &mut crate::v12_usage::RelationshipDirectoryUsage,
     bytes: usize,
 ) -> Result<(), RelationshipStoreError> {
     let bytes =
@@ -1441,8 +1441,8 @@ fn add_event_publication_usage(
 
 #[allow(clippy::too_many_arguments)]
 fn apply_document_publication_usage(
-    account: &mut crate::v12_usage::RelationshipUsageV1,
-    directory: &mut crate::v12_usage::RelationshipDirectoryUsageV1,
+    account: &mut crate::v12_usage::RelationshipUsage,
+    directory: &mut crate::v12_usage::RelationshipDirectoryUsage,
     previous_metrics: PersistedDocumentMetrics,
     next_metrics: PersistedDocumentMetrics,
     previous_saved_bytes: usize,
@@ -1529,8 +1529,8 @@ fn apply_document_publication_usage(
 }
 
 fn apply_authored_document_usage(
-    account: &mut crate::v12_usage::RelationshipUsageV1,
-    directory: &mut crate::v12_usage::RelationshipDirectoryUsageV1,
+    account: &mut crate::v12_usage::RelationshipUsage,
+    directory: &mut crate::v12_usage::RelationshipDirectoryUsage,
     previous_metrics: PersistedDocumentMetrics,
     next_metrics: PersistedDocumentMetrics,
     previous_saved_bytes: usize,
@@ -1605,9 +1605,9 @@ fn persisted_metrics(
 
 pub(super) fn audit_publications(
     read: &redb::ReadTransaction,
-    reservations: &BTreeMap<(AccountId, DocumentId), RelationshipPeerReservationV1>,
-    account_usage: &mut BTreeMap<AccountId, crate::v12_usage::RelationshipUsageV1>,
-    directory_usage: &mut crate::v12_usage::RelationshipDirectoryUsageV1,
+    reservations: &BTreeMap<(AccountId, DocumentId), RelationshipPeerReservation>,
+    account_usage: &mut BTreeMap<AccountId, crate::v12_usage::RelationshipUsage>,
+    directory_usage: &mut crate::v12_usage::RelationshipDirectoryUsage,
 ) -> Result<BTreeSet<(AccountId, DocumentId)>, RelationshipStoreError> {
     let marker_table = read
         .open_table(schema::RELATIONSHIP_PUBLICATION)
@@ -1634,7 +1634,7 @@ pub(super) fn audit_publications(
     for entry in staging_table.iter().map_err(StoreError::from)? {
         let (key, value) = entry.map_err(StoreError::from)?;
         let decoded_key = keys::decode_publication_key(key.value())?;
-        let stage = decode_canonical_body::<RelationshipStagingV1>(value.value())
+        let stage = decode_canonical_body::<RelationshipStaging>(value.value())
             .map_err(|_| RelationshipStoreError::Corrupt("relationship staging is invalid"))?;
         if (stage.local_account, stage.packet_id) != decoded_key
             || stages
@@ -1661,7 +1661,7 @@ pub(super) fn audit_publications(
         }
         let usage = account_usage
             .entry(local_account)
-            .or_insert_with(|| crate::v12_usage::RelationshipUsageV1::zero(local_account));
+            .or_insert_with(|| crate::v12_usage::RelationshipUsage::zero(local_account));
         add_event_publication_usage(usage, directory_usage, value.value().len())?;
     }
 
@@ -1671,7 +1671,7 @@ pub(super) fn audit_publications(
         let (key, value) = entry.map_err(StoreError::from)?;
         let (local_account, packet_id) = keys::decode_publication_key(key.value())?;
         let marker =
-            decode_canonical_body::<RelationshipPublicationV1>(value.value()).map_err(|_| {
+            decode_canonical_body::<RelationshipPublication>(value.value()).map_err(|_| {
                 RelationshipStoreError::Corrupt("relationship publication marker is invalid")
             })?;
         marker.validate_shape().map_err(|_| {
@@ -1704,7 +1704,7 @@ pub(super) fn audit_publications(
             .ok_or(RelationshipStoreError::PublicationGateOverflow)?;
 
         let stage = stages.remove(key.value());
-        let staging_bytes = if marker.state == RelationshipPublicationStateV1::STAGED {
+        let staging_bytes = if marker.state == RelationshipPublicationState::STAGED {
             let (stage, bytes) = stage.ok_or(RelationshipStoreError::Corrupt(
                 "staged relationship publication has no staging row",
             ))?;
@@ -1751,7 +1751,7 @@ pub(super) fn audit_publications(
         };
         let usage = account_usage
             .entry(local_account)
-            .or_insert_with(|| crate::v12_usage::RelationshipUsageV1::zero(local_account));
+            .or_insert_with(|| crate::v12_usage::RelationshipUsage::zero(local_account));
         add_publication_usage(usage, directory_usage, value.value().len(), staging_bytes)?;
     }
     if !stages.is_empty() {

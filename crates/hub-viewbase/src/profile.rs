@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 use hub_core::{
     ids::{AccountId, OperationId},
-    view::ProfileViewV1,
+    view::ProfileView,
 };
 
 use crate::domain::{CausalDomainNode, DecodedDomainBody, DecodedDomainOperation};
@@ -49,7 +49,7 @@ pub struct RejectedProfileOperation {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProfileReduction {
     pub account_id: AccountId,
-    pub profile: Option<ProfileViewV1>,
+    pub profile: Option<ProfileView>,
     pub accepted: Vec<AcceptedProfileOperation>,
     pub buffered: Vec<BufferedProfileOperation>,
     pub rejected: Vec<RejectedProfileOperation>,
@@ -717,7 +717,7 @@ fn failure_from_issue(issue: &CausalIssue) -> ProfileFailure {
 
 fn validate_profile(
     operation: &DecodedDomainOperation,
-    profile: &hub_core::domain::ProfileSetV1,
+    profile: &hub_core::domain::ProfileSet,
     inherited: &ProfileFrontier,
     statuses: &BTreeMap<OperationId, ProfileStatus>,
     indexed: &BTreeMap<OperationId, IndexedOperation<'_>>,
@@ -803,7 +803,7 @@ fn profile_revision(
 fn profile_body<'a>(
     operation_id: OperationId,
     indexed: &'a BTreeMap<OperationId, IndexedOperation<'a>>,
-) -> &'a hub_core::domain::ProfileSetV1 {
+) -> &'a hub_core::domain::ProfileSet {
     let IndexedOperation::Unique {
         decoded: Some(operation),
         ..
@@ -820,12 +820,12 @@ fn profile_body<'a>(
 fn select_profile(
     accepted: &[AcceptedProfileOperation],
     indexed: &BTreeMap<OperationId, IndexedOperation<'_>>,
-) -> Option<ProfileViewV1> {
+) -> Option<ProfileView> {
     let winner = accepted
         .iter()
         .max_by_key(|evidence| (evidence.revision, evidence.operation_id))?;
     let profile = profile_body(winner.operation_id, indexed);
-    Some(ProfileViewV1 {
+    Some(ProfileView {
         operation_id: winner.operation_id,
         revision: profile.revision,
         display_name: profile.display_name.clone(),

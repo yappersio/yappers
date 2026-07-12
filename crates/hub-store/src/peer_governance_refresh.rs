@@ -1,13 +1,13 @@
 use std::collections::BTreeSet;
 
 use hub_core::{
-    governance::RootGovernanceEnvelopeV1,
+    governance::RootGovernanceEnvelope,
     ids::{
         AccountId, DeviceId, GovernanceOpId, ManifestId, PeerGovernanceClosureId,
         PeerGovernanceRequestId,
     },
     peer_governance::{
-        PeerGovernanceEvidenceEntryV1, PeerGovernanceEvidenceSetHashBodyV1,
+        PeerGovernanceEvidenceEntry, PeerGovernanceEvidenceSetHashBody,
         derive_peer_governance_envelope_digest, derive_peer_governance_evidence_set_hash,
     },
     peer_governance_exchange::{
@@ -436,19 +436,19 @@ fn validate_page_continuity(
 fn evidence_set_hash(
     local: AccountId,
     peer: AccountId,
-    operations: &[RootGovernanceEnvelopeV1],
-) -> Result<hub_core::ids::PeerGovernanceEvidenceSetHashV1, PeerGovernanceRefreshStoreError> {
+    operations: &[RootGovernanceEnvelope],
+) -> Result<hub_core::ids::PeerGovernanceEvidenceSetHash, PeerGovernanceRefreshStoreError> {
     let entries = operations
         .iter()
         .map(|operation| {
-            Ok(PeerGovernanceEvidenceEntryV1 {
+            Ok(PeerGovernanceEvidenceEntry {
                 governance_op_id: operation.unsigned.governance_op_id,
                 envelope_digest: derive_peer_governance_envelope_digest(operation)
                     .map_err(|_| PeerGovernanceRefreshStoreError::InvalidEvidence)?,
             })
         })
         .collect::<Result<Vec<_>, PeerGovernanceRefreshStoreError>>()?;
-    let body = PeerGovernanceEvidenceSetHashBodyV1::new(local, peer, entries)
+    let body = PeerGovernanceEvidenceSetHashBody::new(local, peer, entries)
         .map_err(|_| PeerGovernanceRefreshStoreError::InvalidEvidence)?;
     derive_peer_governance_evidence_set_hash(&body)
         .map_err(|_| PeerGovernanceRefreshStoreError::InvalidEvidence)

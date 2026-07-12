@@ -5,7 +5,7 @@ use hub_core::{
         derive_catalog_id, derive_catalog_page_id, derive_catalog_request_id,
     },
     ids::{AccountId, DeviceId, IrohEndpointId, ManifestId},
-    wire::{CatalogRequestNonce, Ed25519SignatureV1, WireVersion},
+    wire::{CatalogRequestNonce, Ed25519Signature, WireVersion},
 };
 use hub_net::{
     AuthenticatedTransportPeer, DeviceCatalogClient, DeviceCatalogHandler, DeviceCatalogService,
@@ -49,7 +49,7 @@ impl DeviceCatalogService for OnePageService {
             version: WireVersion::new(),
             page_id: derive_catalog_page_id(&unsigned).unwrap(),
             unsigned,
-            responder_signature: Ed25519SignatureV1::from_bytes([10; 64]),
+            responder_signature: Ed25519Signature::from_bytes([10; 64]),
         }])
     }
 }
@@ -90,7 +90,7 @@ async fn catalog_client_reads_terminal_page_over_alpn() {
         version: WireVersion::new(),
         request_id: derive_catalog_request_id(&unsigned).unwrap(),
         unsigned,
-        device_signature: Ed25519SignatureV1::from_bytes([5; 64]),
+        device_signature: Ed25519Signature::from_bytes([5; 64]),
     };
     let pages = DeviceCatalogClient::new()
         .fetch(&client, router.endpoint().addr(), &request)

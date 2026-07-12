@@ -4,8 +4,8 @@ use hub_core::{
     ids::{AccountId, OperationId},
     limits::TRUSTED_SOURCE_HEADS,
     view::{
-        AccountViewIdBodyV1, AccountViewSnapshotV1, ActivityViewsV1, ContactViewsV1,
-        TrustedSourceHeadV1, TrustedSourceHeadsV1, derive_account_view_id,
+        AccountReductionIdBody, AccountReductionSnapshot, ActivityViews, ReducedContactViews,
+        TrustedSourceHead, TrustedSourceHeads, derive_account_view_id,
     },
     wire::WireVersion,
 };
@@ -48,7 +48,7 @@ pub struct AccountReducerInput<'a> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountReduction {
-    snapshot: AccountViewSnapshotV1,
+    snapshot: AccountReductionSnapshot,
     domain: DomainDecodeResult,
     profile: ProfileReduction,
     contacts: ContactProjection,
@@ -57,7 +57,7 @@ pub struct AccountReduction {
 
 impl AccountReduction {
     #[must_use]
-    pub fn snapshot(&self) -> &AccountViewSnapshotV1 {
+    pub fn snapshot(&self) -> &AccountReductionSnapshot {
         &self.snapshot
     }
 
@@ -189,19 +189,19 @@ fn reduce_account_with_limits(
         input.external_contacts.causal_nodes(),
     )?;
     let activity = project_activity(input.account_id, &domain.decoded);
-    let id_body = AccountViewIdBodyV1 {
+    let id_body = AccountReductionIdBody {
         version: WireVersion::new(),
         account_id: input.account_id,
         manifest,
-        source_heads: TrustedSourceHeadsV1::new(source_heads)
+        source_heads: TrustedSourceHeads::new(source_heads)
             .map_err(|_| AccountReduceError::SnapshotLimit)?,
         profile: profile.profile.clone(),
-        contacts: ContactViewsV1::new(contacts.contacts.clone())
+        contacts: ReducedContactViews::new(contacts.contacts.clone())
             .map_err(|_| AccountReduceError::SnapshotLimit)?,
-        activity: ActivityViewsV1::new(activity.activity.clone())
+        activity: ActivityViews::new(activity.activity.clone())
             .map_err(|_| AccountReduceError::SnapshotLimit)?,
     };
-    let snapshot = AccountViewSnapshotV1 {
+    let snapshot = AccountReductionSnapshot {
         version: WireVersion::new(),
         view_id: derive_account_view_id(&id_body)
             .map_err(|_| AccountReduceError::ViewIdEncoding)?,
@@ -224,7 +224,7 @@ fn collect_sources(
     account_id: AccountId,
     governance_manifest_id: hub_core::ids::ManifestId,
     sources: &[SourceReduction],
-) -> Result<Vec<TrustedSourceHeadV1>, AccountReduceError> {
+) -> Result<Vec<TrustedSourceHead>, AccountReduceError> {
     let mut selectors = BTreeSet::new();
     let mut operation_ids = BTreeSet::new();
     let mut heads = Vec::new();
@@ -262,7 +262,7 @@ fn collect_sources(
             head = Some(head.map_or(candidate, |current| current.max(candidate)));
         }
         if let Some((source_seq, operation_id)) = head {
-            heads.push(TrustedSourceHeadV1 {
+            heads.push(TrustedSourceHead {
                 device_id: source.device_id(),
                 device_generation: source.device_generation(),
                 source_seq,
@@ -321,24 +321,24 @@ mod tests {
     use super::*;
     use hub_core::{
         governance::{
-            DomainOperationPayloadV1, OperationIdBodyV1, SignedOpUnsignedV1, SignedOpV1,
+            DomainOperationPayload, OperationIdBody, SignedOp, SignedOpUnsigned,
             derive_operation_id,
         },
         ids::{DeviceId, DocumentId, MailboxInboxId, ManifestId, ScopeId},
-        manifest::{ActiveDevicesV1, ManifestIdBodyV1, derive_manifest_id},
-        wire::{DeviceOperationKindV1, Ed25519SignatureV1, WireVersion},
+        manifest::{ActiveDevices, ManifestIdBody, derive_manifest_id},
+        wire::{DeviceOperationKind, Ed25519Signature, WireVersion},
     };
 
-    fn fixture_manifest(account_id: AccountId) -> hub_core::manifest::DeviceManifestV1 {
-        let id_body = ManifestIdBodyV1 {
+    fn fixture_manifest(account_id: AccountId) -> hub_core::manifest::DeviceManifest {
+        let id_body = ManifestIdBody {
             version: WireVersion::new(),
             account_id,
             generation: 1,
-            governance_heads: hub_core::governance::GovernanceRefsV1::new(Vec::new()).unwrap(),
-            active_devices: ActiveDevicesV1::new(Vec::new()).unwrap(),
+            governance_heads: hub_core::governance::GovernanceRefs::new(Vec::new()).unwrap(),
+            active_devices: ActiveDevices::new(Vec::new()).unwrap(),
             mailbox_inbox_id: MailboxInboxId::from_bytes([9; 32]),
         };
-        hub_core::manifest::DeviceManifestV1 {
+        hub_core::manifest::DeviceManifest {
             version: WireVersion::new(),
             manifest_id: derive_manifest_id(&id_body).unwrap(),
             id_body,
@@ -349,8 +349,8 @@ mod tests {
         account_id: AccountId,
         device_id: DeviceId,
         manifest_id: ManifestId,
-    ) -> SignedOpV1 {
-        let id_body = OperationIdBodyV1 {
+    ) -> SignedOp {
+        let id_body = OperationIdBody {
             version: WireVersion::new(),
             account_id,
             scope_id: ScopeId::from_bytes([1; 32]),
@@ -361,18 +361,18 @@ mod tests {
             source_seq: 1,
             previous_operation_id: None,
             created_at_ms: 1,
-            carrier_kind: DeviceOperationKindV1::DOMAIN_OPERATION,
+            carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
             schema_version: 1,
-            payload: DomainOperationPayloadV1::new(Vec::new()).unwrap(),
+            payload: DomainOperationPayload::new(Vec::new()).unwrap(),
         };
-        SignedOpV1 {
+        SignedOp {
             version: WireVersion::new(),
-            unsigned: SignedOpUnsignedV1 {
+            unsigned: SignedOpUnsigned {
                 version: WireVersion::new(),
                 operation_id: derive_operation_id(&id_body).unwrap(),
                 id_body,
             },
-            device_signature: Ed25519SignatureV1::from_bytes([3; 64]),
+            device_signature: Ed25519Signature::from_bytes([3; 64]),
         }
     }
 

@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
     codec::encode_canonical_body,
-    governance::RootGovernanceEnvelopeV1,
+    governance::RootGovernanceEnvelope,
     ids::{AccountId, DeviceId, GovernanceOpId, ManifestId},
-    manifest::{ActiveDeviceEntryV1, DeviceManifestCheckpointV1, DeviceManifestV1},
+    manifest::{ActiveDeviceEntry, DeviceManifest, DeviceManifestCheckpoint},
 };
 use hub_crypto::{verify_governance_operation_crypto, verify_manifest_checkpoint};
 
@@ -31,19 +31,19 @@ impl ManifestCatalogLimits {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ManifestCatalog {
-    manifests: BTreeMap<ManifestId, DeviceManifestV1>,
-    governance: BTreeMap<GovernanceOpId, RootGovernanceEnvelopeV1>,
+    manifests: BTreeMap<ManifestId, DeviceManifest>,
+    governance: BTreeMap<GovernanceOpId, RootGovernanceEnvelope>,
     governance_bytes: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ValidatedManifest {
-    manifest: DeviceManifestV1,
+    manifest: DeviceManifest,
 }
 
 impl ValidatedManifest {
     #[must_use]
-    pub fn manifest(&self) -> &DeviceManifestV1 {
+    pub fn manifest(&self) -> &DeviceManifest {
         &self.manifest
     }
 
@@ -61,8 +61,8 @@ impl ManifestCatalog {
 
     pub fn validate_and_insert(
         &mut self,
-        advertised: &DeviceManifestV1,
-        governance: &[RootGovernanceEnvelopeV1],
+        advertised: &DeviceManifest,
+        governance: &[RootGovernanceEnvelope],
     ) -> Result<(), ManifestCatalogError> {
         self.validate_and_insert_inner(
             advertised,
@@ -74,9 +74,9 @@ impl ManifestCatalog {
 
     pub fn validate_and_insert_with_checkpoint(
         &mut self,
-        advertised: &DeviceManifestV1,
-        governance: &[RootGovernanceEnvelopeV1],
-        trusted_checkpoint: &DeviceManifestCheckpointV1,
+        advertised: &DeviceManifest,
+        governance: &[RootGovernanceEnvelope],
+        trusted_checkpoint: &DeviceManifestCheckpoint,
     ) -> Result<(), ManifestCatalogError> {
         self.validate_and_insert_inner(
             advertised,
@@ -87,7 +87,7 @@ impl ManifestCatalog {
     }
 
     #[must_use]
-    pub fn manifest(&self, manifest_id: ManifestId) -> Option<&DeviceManifestV1> {
+    pub fn manifest(&self, manifest_id: ManifestId) -> Option<&DeviceManifest> {
         self.manifests.get(&manifest_id)
     }
 
@@ -106,7 +106,7 @@ impl ManifestCatalog {
         manifest_id: ManifestId,
         device_id: DeviceId,
         device_generation: u32,
-    ) -> Option<&ActiveDeviceEntryV1> {
+    ) -> Option<&ActiveDeviceEntry> {
         let manifest = self.manifest(manifest_id)?;
         if manifest.id_body.account_id != account_id {
             return None;
@@ -123,9 +123,9 @@ impl ManifestCatalog {
 
     pub(crate) fn validate_and_insert_inner(
         &mut self,
-        advertised: &DeviceManifestV1,
-        governance: &[RootGovernanceEnvelopeV1],
-        trusted_checkpoint: Option<&DeviceManifestCheckpointV1>,
+        advertised: &DeviceManifest,
+        governance: &[RootGovernanceEnvelope],
+        trusted_checkpoint: Option<&DeviceManifestCheckpoint>,
         limits: ManifestCatalogLimits,
     ) -> Result<(), ManifestCatalogError> {
         let input_bytes = preflight_evidence_bytes(governance, 0, limits.max_governance_bytes)?;
@@ -200,11 +200,11 @@ impl ManifestCatalog {
     fn checkpoint_evidence<'a>(
         &'a self,
         account_id: AccountId,
-        checkpoint: &DeviceManifestCheckpointV1,
+        checkpoint: &DeviceManifestCheckpoint,
         input_count: usize,
         input_bytes: usize,
         limits: ManifestCatalogLimits,
-    ) -> Result<Vec<&'a RootGovernanceEnvelopeV1>, ManifestCatalogError> {
+    ) -> Result<Vec<&'a RootGovernanceEnvelope>, ManifestCatalogError> {
         verify_manifest_checkpoint(account_id, checkpoint)
             .map_err(|_| ManifestCatalogError::InvalidCheckpoint)?;
         let anchor = self
@@ -259,13 +259,13 @@ pub enum ManifestCatalogError {
 }
 
 fn validate_advertised_manifest(
-    advertised: &DeviceManifestV1,
-    governance: &[RootGovernanceEnvelopeV1],
-    anchor_evidence: &[&RootGovernanceEnvelopeV1],
-    trusted_governance: &BTreeMap<GovernanceOpId, RootGovernanceEnvelopeV1>,
+    advertised: &DeviceManifest,
+    governance: &[RootGovernanceEnvelope],
+    anchor_evidence: &[&RootGovernanceEnvelope],
+    trusted_governance: &BTreeMap<GovernanceOpId, RootGovernanceEnvelope>,
     trusted_governance_bytes: usize,
     limits: ManifestCatalogLimits,
-) -> Result<Vec<RootGovernanceEnvelopeV1>, ManifestCatalogError> {
+) -> Result<Vec<RootGovernanceEnvelope>, ManifestCatalogError> {
     let evidence_count = governance.len().checked_add(anchor_evidence.len()).ok_or(
         ManifestCatalogError::InputLimit {
             actual: usize::MAX,
@@ -283,7 +283,7 @@ fn validate_advertised_manifest(
         .map_err(|_| ManifestCatalogError::InvalidAdvertisedManifest)?;
 
     let account_id = advertised.id_body.account_id;
-    let mut grouped: BTreeMap<GovernanceOpId, Vec<&RootGovernanceEnvelopeV1>> = BTreeMap::new();
+    let mut grouped: BTreeMap<GovernanceOpId, Vec<&RootGovernanceEnvelope>> = BTreeMap::new();
     for envelope in governance.iter().chain(anchor_evidence.iter().copied()) {
         grouped
             .entry(envelope.unsigned.governance_op_id)
@@ -365,12 +365,12 @@ fn validate_advertised_manifest(
 }
 
 fn trusted_closure<'a>(
-    heads: &hub_core::governance::GovernanceRefsV1,
-    governance: &'a BTreeMap<GovernanceOpId, RootGovernanceEnvelopeV1>,
+    heads: &hub_core::governance::GovernanceRefs,
+    governance: &'a BTreeMap<GovernanceOpId, RootGovernanceEnvelope>,
     input_count: usize,
     input_bytes: usize,
     limits: ManifestCatalogLimits,
-) -> Result<Vec<&'a RootGovernanceEnvelopeV1>, ManifestCatalogError> {
+) -> Result<Vec<&'a RootGovernanceEnvelope>, ManifestCatalogError> {
     let mut closure = BTreeSet::new();
     let mut evidence_count = input_count;
     let mut evidence_bytes = input_bytes;
@@ -416,7 +416,7 @@ fn trusted_closure<'a>(
 }
 
 fn preflight_evidence_bytes(
-    evidence: &[RootGovernanceEnvelopeV1],
+    evidence: &[RootGovernanceEnvelope],
     initial_bytes: usize,
     max_governance_bytes: usize,
 ) -> Result<usize, ManifestCatalogError> {

@@ -13,9 +13,9 @@ use hub_core::{
         MailboxRefreshIntent, MailboxSubmitRequest, derive_friend_submission_capability_id,
         derive_mailbox_payload_hash, mailbox_packet_item_id,
     },
-    manifest::ManifestProofBytesV1,
+    manifest::ManifestProofBytes,
     wire::{
-        FriendSubmissionSecretV1, MailboxItemKind, MailboxOperation, MailboxOutcome, PacketKindV1,
+        FriendSubmissionSecret, MailboxItemKind, MailboxOperation, MailboxOutcome, PacketKind,
         WireVersion,
     },
 };
@@ -158,12 +158,12 @@ pub struct DeliveryMailboxTarget {
     local_account: AccountId,
     peer_account: AccountId,
     inbox_id: MailboxInboxId,
-    submission_secret: FriendSubmissionSecretV1,
+    submission_secret: FriendSubmissionSecret,
     sender: Arc<DeviceKeyBundle>,
     sender_manifest_id: ManifestId,
     sender_mailbox_inbox_id: MailboxInboxId,
     sender_endpoint_id: IrohEndpointId,
-    sender_manifest_proof: ManifestProofBytesV1,
+    sender_manifest_proof: ManifestProofBytes,
 }
 
 #[derive(Clone, Debug)]
@@ -175,7 +175,7 @@ pub struct DeliveryMailboxDeleteTarget {
     sender_manifest_id: ManifestId,
     sender_mailbox_inbox_id: MailboxInboxId,
     sender_endpoint_id: IrohEndpointId,
-    sender_manifest_proof: ManifestProofBytesV1,
+    sender_manifest_proof: ManifestProofBytes,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -184,7 +184,7 @@ pub struct DeliveryRetryTarget<'proof> {
     pub mailbox: Option<&'proof DeliveryMailboxTarget>,
     pub local_account: AccountId,
     pub peer_account: AccountId,
-    pub local_manifest_proof: &'proof ManifestProofBytesV1,
+    pub local_manifest_proof: &'proof ManifestProofBytes,
 }
 
 impl<'app> DeliveryRetry<'app> {
@@ -298,7 +298,7 @@ impl<'app> DeliveryRetry<'app> {
             }
             let envelope = delivery.envelope.clone();
             let receipt = match envelope.kind {
-                PacketKindV1::FRIEND_REQUEST => self
+                PacketKind::FRIEND_REQUEST => self
                     .friend_control
                     .send(
                         endpoint,
@@ -311,7 +311,7 @@ impl<'app> DeliveryRetry<'app> {
                     )
                     .await
                     .ok(),
-                PacketKindV1::FRIEND_DECISION => self
+                PacketKind::FRIEND_DECISION => self
                     .friend_control
                     .send(
                         endpoint,
@@ -324,7 +324,7 @@ impl<'app> DeliveryRetry<'app> {
                     )
                     .await
                     .ok(),
-                PacketKindV1::GENERIC => self
+                PacketKind::GENERIC => self
                     .friend_packet
                     .send(
                         endpoint,
@@ -459,7 +459,7 @@ impl<'app> DeliveryRetry<'app> {
         &self,
         endpoint: &IrohEndpoint,
         target: &DeliveryMailboxTarget,
-        envelope: &hub_core::packet::PacketEnvelopeV1,
+        envelope: &hub_core::packet::PacketEnvelope,
         requested_copy_expires_at_ms: u64,
     ) -> bool {
         let mut request_id = [0_u8; 16];
@@ -490,7 +490,7 @@ impl<'app> DeliveryRetry<'app> {
         &self,
         endpoint: &IrohEndpoint,
         target: &DeliveryMailboxTarget,
-        envelope: &hub_core::packet::PacketEnvelopeV1,
+        envelope: &hub_core::packet::PacketEnvelope,
         now_ms: u64,
         requested_copy_expires_at_ms: u64,
     ) -> bool {
@@ -553,7 +553,7 @@ impl<'app> DeliveryRetry<'app> {
         &self,
         endpoint: &IrohEndpoint,
         target: &DeliveryMailboxDeleteTarget,
-        envelope: &hub_core::packet::PacketEnvelopeV1,
+        envelope: &hub_core::packet::PacketEnvelope,
         copy: hub_store::OutboxMailboxCopyState,
         now_ms: u64,
     ) -> bool {
@@ -624,7 +624,7 @@ impl DeliveryMailboxTarget {
         peer_account: AccountId,
         destination: IrohEndpointAddr,
         sender: Arc<DeviceKeyBundle>,
-        sender_manifest_proof: ManifestProofBytesV1,
+        sender_manifest_proof: ManifestProofBytes,
     ) -> Result<Self, DeliveryRetryError> {
         if local_account == peer_account {
             return Err(DeliveryRetryError::InvalidMailboxTarget);
@@ -736,7 +736,7 @@ impl DeliveryMailboxDeleteTarget {
         peer_account: AccountId,
         destination: IrohEndpointAddr,
         sender: Arc<DeviceKeyBundle>,
-        sender_manifest_proof: ManifestProofBytesV1,
+        sender_manifest_proof: ManifestProofBytes,
     ) -> Result<Self, DeliveryRetryError> {
         if local_account == peer_account {
             return Err(DeliveryRetryError::InvalidMailboxTarget);

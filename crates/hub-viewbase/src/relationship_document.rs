@@ -7,10 +7,9 @@ use automerge::{
     transaction::Transactable,
 };
 use hub_core::{
-    document::RelationshipDocumentIdBodyV1,
+    document::RelationshipDocumentIdBody,
     relationship_publication::{
-        RelationshipDocumentRecordKindV1, RelationshipDocumentRecordV1,
-        RelationshipPublicationError,
+        RelationshipDocumentRecord, RelationshipDocumentRecordKind, RelationshipPublicationError,
     },
 };
 
@@ -96,21 +95,19 @@ impl Default for RelationshipDocumentLimits {
 }
 
 pub struct RelationshipDocument {
-    descriptor: RelationshipDocumentIdBodyV1,
+    descriptor: RelationshipDocumentIdBody,
     limits: RelationshipDocumentLimits,
     document: AutoCommit,
     metrics: RelationshipDocumentMetrics,
 }
 
 impl RelationshipDocument {
-    pub fn new(
-        descriptor: RelationshipDocumentIdBodyV1,
-    ) -> Result<Self, RelationshipDocumentError> {
+    pub fn new(descriptor: RelationshipDocumentIdBody) -> Result<Self, RelationshipDocumentError> {
         Self::new_with_limits(descriptor, RelationshipDocumentLimits::production())
     }
 
     fn new_with_limits(
-        descriptor: RelationshipDocumentIdBodyV1,
+        descriptor: RelationshipDocumentIdBody,
         limits: RelationshipDocumentLimits,
     ) -> Result<Self, RelationshipDocumentError> {
         validate_descriptor(&descriptor)?;
@@ -127,14 +124,14 @@ impl RelationshipDocument {
     }
 
     pub fn load(
-        descriptor: RelationshipDocumentIdBodyV1,
+        descriptor: RelationshipDocumentIdBody,
         bytes: &[u8],
     ) -> Result<Self, RelationshipDocumentError> {
         Self::load_with_limits(descriptor, bytes, RelationshipDocumentLimits::production())
     }
 
     fn load_with_limits(
-        descriptor: RelationshipDocumentIdBodyV1,
+        descriptor: RelationshipDocumentIdBody,
         bytes: &[u8],
         limits: RelationshipDocumentLimits,
     ) -> Result<Self, RelationshipDocumentError> {
@@ -152,7 +149,7 @@ impl RelationshipDocument {
     }
 
     #[must_use]
-    pub const fn descriptor(&self) -> &RelationshipDocumentIdBodyV1 {
+    pub const fn descriptor(&self) -> &RelationshipDocumentIdBody {
         &self.descriptor
     }
 
@@ -163,7 +160,7 @@ impl RelationshipDocument {
 
     pub fn apply_record(
         &mut self,
-        record: &RelationshipDocumentRecordV1,
+        record: &RelationshipDocumentRecord,
     ) -> Result<RelationshipRecordApply, RelationshipDocumentError> {
         record
             .validate_for_descriptor(&self.descriptor)
@@ -200,7 +197,7 @@ impl RelationshipDocument {
 
     pub fn apply_records(
         &mut self,
-        records: &[RelationshipDocumentRecordV1],
+        records: &[RelationshipDocumentRecord],
     ) -> Result<Vec<RelationshipRecordApply>, RelationshipDocumentError> {
         let mut ordered = records.iter().collect::<Vec<_>>();
         ordered.sort_by_key(|record| RecordIdentity::sort_key(record));
@@ -229,7 +226,7 @@ impl RelationshipDocument {
 
     pub fn records(
         &mut self,
-    ) -> Result<Vec<RelationshipDocumentRecordV1>, RelationshipDocumentError> {
+    ) -> Result<Vec<RelationshipDocumentRecord>, RelationshipDocumentError> {
         let (_, records) = validate_records(&mut self.document, &self.descriptor)?;
         Ok(records.into_values().map(|(_, _, record)| record).collect())
     }
@@ -333,15 +330,15 @@ pub struct ValidatedRelationshipDocumentPublication {
     next_metrics: RelationshipDocumentMetrics,
     heads: Vec<[u8; 32]>,
     bytes: Vec<u8>,
-    records: Vec<RelationshipDocumentRecordV1>,
+    records: Vec<RelationshipDocumentRecord>,
 }
 
 impl ValidatedRelationshipDocumentPublication {
     pub fn matches(
         &self,
-        descriptor: &RelationshipDocumentIdBodyV1,
+        descriptor: &RelationshipDocumentIdBody,
         baseline: Option<RelationshipDocumentBaseline<'_>>,
-        records: &[RelationshipDocumentRecordV1],
+        records: &[RelationshipDocumentRecord],
     ) -> bool {
         publication_binding(descriptor, baseline, records).ok() == Some(self.binding)
     }
@@ -372,15 +369,15 @@ impl ValidatedRelationshipDocumentPublication {
     }
 
     #[must_use]
-    pub fn records(&self) -> &[RelationshipDocumentRecordV1] {
+    pub fn records(&self) -> &[RelationshipDocumentRecord] {
         &self.records
     }
 }
 
 pub fn prepare_relationship_document_publication(
-    descriptor: RelationshipDocumentIdBodyV1,
+    descriptor: RelationshipDocumentIdBody,
     baseline: Option<RelationshipDocumentBaseline<'_>>,
-    records: &[RelationshipDocumentRecordV1],
+    records: &[RelationshipDocumentRecord],
 ) -> Result<ValidatedRelationshipDocumentPublication, RelationshipDocumentError> {
     let binding = publication_binding(&descriptor, baseline, records)?;
     let (mut document, expected_document_revision, previous_metrics) =
@@ -415,9 +412,9 @@ pub fn prepare_relationship_document_publication(
 }
 
 fn publication_binding(
-    descriptor: &RelationshipDocumentIdBodyV1,
+    descriptor: &RelationshipDocumentIdBody,
     baseline: Option<RelationshipDocumentBaseline<'_>>,
-    records: &[RelationshipDocumentRecordV1],
+    records: &[RelationshipDocumentRecord],
 ) -> Result<[u8; 32], RelationshipDocumentError> {
     let mut hasher =
         blake3::Hasher::new_derive_key("hub.relationship-document-publication-capability.v1");
@@ -511,10 +508,8 @@ struct RecordIdentity {
 }
 
 impl RecordIdentity {
-    fn from_record(
-        record: &RelationshipDocumentRecordV1,
-    ) -> Result<Self, RelationshipDocumentError> {
-        if record.record_kind == RelationshipDocumentRecordKindV1::RELATIONSHIP_EVENT {
+    fn from_record(record: &RelationshipDocumentRecord) -> Result<Self, RelationshipDocumentError> {
+        if record.record_kind == RelationshipDocumentRecordKind::RELATIONSHIP_EVENT {
             Ok(Self {
                 namespace: 1,
                 id: record
@@ -522,7 +517,7 @@ impl RecordIdentity {
                     .ok_or(RelationshipDocumentError::InvalidChange)?
                     .into_bytes(),
             })
-        } else if record.record_kind == RelationshipDocumentRecordKindV1::FREEZE_OPENING {
+        } else if record.record_kind == RelationshipDocumentRecordKind::FREEZE_OPENING {
             Ok(Self {
                 namespace: 2,
                 id: record
@@ -535,8 +530,8 @@ impl RecordIdentity {
         }
     }
 
-    fn sort_key(record: &RelationshipDocumentRecordV1) -> (u8, [u8; 32]) {
-        if record.record_kind == RelationshipDocumentRecordKindV1::RELATIONSHIP_EVENT {
+    fn sort_key(record: &RelationshipDocumentRecord) -> (u8, [u8; 32]) {
+        if record.record_kind == RelationshipDocumentRecordKind::RELATIONSHIP_EVENT {
             (1, record.event_id.map_or([0; 32], |id| id.into_bytes()))
         } else {
             (
@@ -597,7 +592,7 @@ fn standalone_change(
 
 fn validate_history(
     document: &mut AutoCommit,
-    descriptor: &RelationshipDocumentIdBodyV1,
+    descriptor: &RelationshipDocumentIdBody,
     limits: RelationshipDocumentLimits,
     document_bytes: usize,
 ) -> Result<RelationshipDocumentMetrics, RelationshipDocumentError> {
@@ -620,11 +615,11 @@ fn validate_history(
     Ok(metrics)
 }
 
-type ValidatedRecordMap = BTreeMap<String, (RecordIdentity, Vec<u8>, RelationshipDocumentRecordV1)>;
+type ValidatedRecordMap = BTreeMap<String, (RecordIdentity, Vec<u8>, RelationshipDocumentRecord)>;
 
 fn validate_records(
     document: &mut AutoCommit,
-    descriptor: &RelationshipDocumentIdBodyV1,
+    descriptor: &RelationshipDocumentIdBody,
 ) -> Result<(usize, ValidatedRecordMap), RelationshipDocumentError> {
     let changes = document.get_changes(&[]);
     let mut records = ValidatedRecordMap::new();
@@ -698,26 +693,26 @@ fn validate_change(
 fn record_from_identity(
     identity: RecordIdentity,
     bytes: &[u8],
-    descriptor: &RelationshipDocumentIdBodyV1,
-) -> Result<RelationshipDocumentRecordV1, RelationshipDocumentError> {
+    descriptor: &RelationshipDocumentIdBody,
+) -> Result<RelationshipDocumentRecord, RelationshipDocumentError> {
     use hub_core::{
-        codec::decode_canonical_body, relationship::SignedRelationshipEventV1,
-        relationship_smt::RelationshipLaneFreezeOpeningV1,
+        codec::decode_canonical_body, relationship::SignedRelationshipEvent,
+        relationship_smt::RelationshipLaneFreezeOpening,
     };
 
     if identity.namespace == 1 {
-        let event = decode_canonical_body::<SignedRelationshipEventV1>(bytes)
+        let event = decode_canonical_body::<SignedRelationshipEvent>(bytes)
             .map_err(|_| RelationshipDocumentError::InvalidChange)?;
-        let record = RelationshipDocumentRecordV1::relationship_event(&event)
+        let record = RelationshipDocumentRecord::relationship_event(&event)
             .map_err(|_| RelationshipDocumentError::InvalidChange)?;
         if record.event_id.map(|id| id.into_bytes()) != Some(identity.id) {
             return Err(RelationshipDocumentError::InvalidChange);
         }
         Ok(record)
     } else {
-        let opening = decode_canonical_body::<RelationshipLaneFreezeOpeningV1>(bytes)
+        let opening = decode_canonical_body::<RelationshipLaneFreezeOpening>(bytes)
             .map_err(|_| RelationshipDocumentError::InvalidChange)?;
-        let record = RelationshipDocumentRecordV1::freeze_opening(descriptor, &opening)
+        let record = RelationshipDocumentRecord::freeze_opening(descriptor, &opening)
             .map_err(|_| RelationshipDocumentError::InvalidChange)?;
         if record.freeze_evidence_id.map(|id| id.into_bytes()) != Some(identity.id) {
             return Err(RelationshipDocumentError::InvalidChange);
@@ -753,7 +748,7 @@ fn parse_key(key: &str) -> Result<RecordIdentity, RelationshipDocumentError> {
 }
 
 fn validate_descriptor(
-    descriptor: &RelationshipDocumentIdBodyV1,
+    descriptor: &RelationshipDocumentIdBody,
 ) -> Result<(), RelationshipDocumentError> {
     descriptor
         .validate_shape()
@@ -826,24 +821,24 @@ mod tests {
     use hub_core::{
         bounded::{BoundedBytes, BoundedVec},
         codec::encode_canonical_body,
-        document::RelationshipDocumentIdBodyV1,
+        document::RelationshipDocumentIdBody,
         ids::{
             AccountId, DeviceId, FriendRequestId, GovernanceOpId, ManifestId, RelationshipEventId,
         },
         relationship::{
-            RelationshipContactRequestedV1, RelationshipEventIdBodyV1, RelationshipEventUnsignedV1,
-            SignedRelationshipEventV1, derive_relationship_event_id,
+            RelationshipContactRequested, RelationshipEventIdBody, RelationshipEventUnsigned,
+            SignedRelationshipEvent, derive_relationship_event_id,
         },
-        relationship_publication::RelationshipDocumentRecordV1,
+        relationship_publication::RelationshipDocumentRecord,
         relationship_smt::{
-            RelationshipLaneFreezeOpeningV1, RelationshipLaneHeadV1, RelationshipLaneMapV1,
+            RelationshipLaneFreezeOpening, RelationshipLaneHead, RelationshipLaneMap,
             derive_relationship_lane_map_key,
         },
-        wire::{Ed25519SignatureV1, RelationshipEventKindV1, WireVersion},
+        wire::{Ed25519Signature, RelationshipEventKind, WireVersion},
     };
 
-    fn descriptor() -> RelationshipDocumentIdBodyV1 {
-        RelationshipDocumentIdBodyV1 {
+    fn descriptor() -> RelationshipDocumentIdBody {
+        RelationshipDocumentIdBody {
             version: WireVersion::new(),
             owner_account: AccountId::from_bytes([1; 32]),
             peer_account: AccountId::from_bytes([2; 32]),
@@ -851,18 +846,18 @@ mod tests {
         }
     }
 
-    fn event(sequence: u16) -> SignedRelationshipEventV1 {
+    fn event(sequence: u16) -> SignedRelationshipEvent {
         event_with_parents(sequence, 0)
     }
 
-    fn event_with_parents(sequence: u16, parent_count: usize) -> SignedRelationshipEventV1 {
+    fn event_with_parents(sequence: u16, parent_count: usize) -> SignedRelationshipEvent {
         let descriptor = descriptor();
-        let body = RelationshipContactRequestedV1 {
+        let body = RelationshipContactRequested {
             version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([sequence as u8; 16]),
             peer_account: descriptor.peer_account,
         };
-        let id_body = RelationshipEventIdBodyV1 {
+        let id_body = RelationshipEventIdBody {
             version: WireVersion::new(),
             account_id: descriptor.owner_account,
             peer_account: descriptor.peer_account,
@@ -883,29 +878,29 @@ mod tests {
             )
             .unwrap(),
             created_at_ms: u64::from(sequence),
-            event_kind: RelationshipEventKindV1::CONTACT_REQUESTED,
+            event_kind: RelationshipEventKind::CONTACT_REQUESTED,
             event_body: BoundedBytes::new(encode_canonical_body(&body).unwrap()).unwrap(),
         };
         let event_id = derive_relationship_event_id(&id_body).unwrap();
-        SignedRelationshipEventV1 {
+        SignedRelationshipEvent {
             version: WireVersion::new(),
-            unsigned: RelationshipEventUnsignedV1 {
+            unsigned: RelationshipEventUnsigned {
                 version: WireVersion::new(),
                 event_id,
                 id_body,
             },
-            device_signature: Ed25519SignatureV1::from_bytes([5; 64]),
+            device_signature: Ed25519Signature::from_bytes([5; 64]),
         }
     }
 
-    fn record(sequence: u16) -> RelationshipDocumentRecordV1 {
-        RelationshipDocumentRecordV1::relationship_event(&event(sequence)).unwrap()
+    fn record(sequence: u16) -> RelationshipDocumentRecord {
+        RelationshipDocumentRecord::relationship_event(&event(sequence)).unwrap()
     }
 
-    fn freeze_record(sequence: u16) -> RelationshipDocumentRecordV1 {
+    fn freeze_record(sequence: u16) -> RelationshipDocumentRecord {
         let event = event(sequence);
         let body = &event.unsigned.id_body;
-        let head = RelationshipLaneHeadV1 {
+        let head = RelationshipLaneHead {
             version: WireVersion::new(),
             account_id: body.account_id,
             device_id: body.author_device_id,
@@ -915,15 +910,15 @@ mod tests {
             event_id: event.unsigned.event_id,
         };
         let key = derive_relationship_lane_map_key(&head.key_body()).unwrap();
-        let map = RelationshipLaneMapV1::from_heads(std::slice::from_ref(&head)).unwrap();
-        let opening = RelationshipLaneFreezeOpeningV1 {
+        let map = RelationshipLaneMap::from_heads(std::slice::from_ref(&head)).unwrap();
+        let opening = RelationshipLaneFreezeOpening {
             version: WireVersion::new(),
             revoke_governance_op_id: GovernanceOpId::from_bytes([6; 32]),
             map_key: key,
             lane_head: head,
             proof: map.opening(key).unwrap(),
         };
-        RelationshipDocumentRecordV1::freeze_opening(&descriptor(), &opening).unwrap()
+        RelationshipDocumentRecord::freeze_opening(&descriptor(), &opening).unwrap()
     }
 
     #[test]
@@ -1162,7 +1157,7 @@ mod tests {
         let mut parent_count = 0_usize;
         for candidate in 1..=64 {
             let sample =
-                RelationshipDocumentRecordV1::relationship_event(&event_with_parents(1, candidate))
+                RelationshipDocumentRecord::relationship_event(&event_with_parents(1, candidate))
                     .unwrap();
             if sample.value.as_slice().len() * MAX_RELATIONSHIP_EVENTS
                 <= MAX_RELATIONSHIP_EVENT_BYTES * 99 / 100
@@ -1175,7 +1170,7 @@ mod tests {
 
         let mut records = (0..MAX_RELATIONSHIP_EVENTS)
             .map(|sequence| {
-                RelationshipDocumentRecordV1::relationship_event(&event_with_parents(
+                RelationshipDocumentRecord::relationship_event(&event_with_parents(
                     sequence as u16,
                     parent_count,
                 ))

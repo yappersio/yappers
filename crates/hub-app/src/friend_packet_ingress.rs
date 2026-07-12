@@ -5,9 +5,9 @@ use std::{
 
 use hub_core::{
     friend::{FriendPacketBody, ReceiptBody},
-    manifest::{DeviceManifestV1, ManifestProofBytesV1},
-    receipt::ReceiptUnsignedV1,
-    wire::{ReceiptStatusV1, WireVersion},
+    manifest::{DeviceManifest, ManifestProofBytes},
+    receipt::ReceiptUnsigned,
+    wire::{ReceiptStatus, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, decrypt_verified_packet, verify_receipt_for_manifest};
 use hub_net::{AuthenticatedTransportPeer, FriendPacketService, FriendPacketServiceError};
@@ -19,8 +19,8 @@ type Clock = fn() -> u64;
 pub struct FriendPacketIngress {
     app: Arc<HubApp>,
     recipient: Arc<DeviceKeyBundle>,
-    recipient_proof_bytes: ManifestProofBytesV1,
-    recipient_manifest: DeviceManifestV1,
+    recipient_proof_bytes: ManifestProofBytes,
+    recipient_manifest: DeviceManifest,
     clock: Clock,
 }
 
@@ -42,7 +42,7 @@ impl FriendPacketIngress {
     pub fn new(
         app: Arc<HubApp>,
         recipient: Arc<DeviceKeyBundle>,
-        recipient_proof_bytes: ManifestProofBytesV1,
+        recipient_proof_bytes: ManifestProofBytes,
     ) -> Result<Self, FriendPacketIngressError> {
         Self::with_clock(app, recipient, recipient_proof_bytes, unix_time_ms)
     }
@@ -50,7 +50,7 @@ impl FriendPacketIngress {
     pub fn with_clock(
         app: Arc<HubApp>,
         recipient: Arc<DeviceKeyBundle>,
-        recipient_proof_bytes: ManifestProofBytesV1,
+        recipient_proof_bytes: ManifestProofBytes,
         clock: Clock,
     ) -> Result<Self, FriendPacketIngressError> {
         let validated = validate_manifest_proof(&recipient_proof_bytes)?;
@@ -129,7 +129,7 @@ impl FriendPacketIngress {
         let outcome = self.app.store().inbox().receive_from_accepted_contact(
             &verified_packet,
             |context| {
-                let receipt = self.recipient.sign_receipt(ReceiptUnsignedV1 {
+                let receipt = self.recipient.sign_receipt(ReceiptUnsigned {
                     version: WireVersion::new(),
                     delivery_id: context.envelope.delivery_id,
                     delivery_revision: context.envelope.delivery_revision,
@@ -140,7 +140,7 @@ impl FriendPacketIngress {
                     receiving_device_generation: self.recipient.generation(),
                     recipient_manifest_id: context.envelope.recipient_manifest_id,
                     receipt_seq: context.receipt_seq,
-                    status: ReceiptStatusV1::RECEIVED,
+                    status: ReceiptStatus::RECEIVED,
                     received_at_ms: now_ms,
                 })?;
                 verify_receipt_for_manifest(&receipt, &self.recipient_manifest).map_err(Into::into)

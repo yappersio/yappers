@@ -1,6 +1,6 @@
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
-    governance::RootGovernanceEnvelopeV1,
+    governance::RootGovernanceEnvelope,
     ids::{AccountId, GovernanceOpId},
     limits::GOVERNANCE_SIGNED_OP_BODY_BYTES,
 };
@@ -22,7 +22,7 @@ const MAX_PAGE_RECORDS: usize = 512;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GovernancePage {
     pub frontier: Vec<GovernanceOpId>,
-    pub operations: Vec<RootGovernanceEnvelopeV1>,
+    pub operations: Vec<RootGovernanceEnvelope>,
     pub encoded_bytes: usize,
     pub next_operation_id: Option<GovernanceOpId>,
 }
@@ -30,7 +30,7 @@ pub struct GovernancePage {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GovernanceReadSnapshot {
     pub(crate) frontier: Vec<GovernanceOpId>,
-    pub(crate) operations: Vec<RootGovernanceEnvelopeV1>,
+    pub(crate) operations: Vec<RootGovernanceEnvelope>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -52,7 +52,7 @@ impl<'store> GovernanceRepository<'store> {
         &self,
         account_id: AccountId,
         operation_id: GovernanceOpId,
-    ) -> Result<Option<RootGovernanceEnvelopeV1>, GovernanceStoreError> {
+    ) -> Result<Option<RootGovernanceEnvelope>, GovernanceStoreError> {
         let read = self
             .store
             .database()
@@ -193,7 +193,7 @@ impl<'store> GovernanceRepository<'store> {
 
     pub fn append(
         &self,
-        envelope: &RootGovernanceEnvelopeV1,
+        envelope: &RootGovernanceEnvelope,
         expected_frontier: &[GovernanceOpId],
     ) -> Result<Vec<GovernanceOpId>, GovernanceStoreError> {
         validate_frontier(
@@ -332,7 +332,7 @@ pub(crate) fn get_operation_in_read(
     read: &redb::ReadTransaction,
     account_id: AccountId,
     operation_id: GovernanceOpId,
-) -> Result<Option<RootGovernanceEnvelopeV1>, GovernanceStoreError> {
+) -> Result<Option<RootGovernanceEnvelope>, GovernanceStoreError> {
     let table = read
         .open_table(schema::GOVERNANCE)
         .map_err(StoreError::from)?;
@@ -566,7 +566,7 @@ fn decode_operation(
     encoded: &[u8],
     account_id: AccountId,
     operation_id: GovernanceOpId,
-) -> Result<RootGovernanceEnvelopeV1, GovernanceStoreError> {
+) -> Result<RootGovernanceEnvelope, GovernanceStoreError> {
     if encoded.len() < VALUE_HEADER_BYTES {
         return Err(GovernanceStoreError::Corrupt(
             "governance value header is truncated",
@@ -588,9 +588,8 @@ fn decode_operation(
             "governance value length mismatch",
         ));
     }
-    let envelope =
-        decode_canonical_body::<RootGovernanceEnvelopeV1>(&encoded[VALUE_HEADER_BYTES..])
-            .map_err(|_| GovernanceStoreError::Corrupt("governance canonical value is invalid"))?;
+    let envelope = decode_canonical_body::<RootGovernanceEnvelope>(&encoded[VALUE_HEADER_BYTES..])
+        .map_err(|_| GovernanceStoreError::Corrupt("governance canonical value is invalid"))?;
     if envelope.unsigned.id_body.account_id != account_id
         || envelope.unsigned.governance_op_id != operation_id
     {

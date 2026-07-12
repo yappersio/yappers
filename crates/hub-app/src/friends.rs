@@ -2,11 +2,11 @@
 
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body},
-    hub_card::HubCardV1,
+    hub_card::HubCard,
     ids::AccountId,
-    manifest::{DeviceManifestV1, ManifestGovernanceProofV1, TransportBindingV1},
+    manifest::{DeviceManifest, ManifestGovernanceProof, TransportBinding},
 };
-use hub_crypto::{CryptoError, CryptographicallyVerifiedHubCardV1, verify_hub_card};
+use hub_crypto::{CryptoError, CryptographicallyVerifiedHubCard, verify_hub_card};
 use hub_net::endpoint_addr_from_hints;
 use hub_store::{GovernanceStoreError, HubCardPutOutcome, HubCardStoreError};
 use hub_viewbase::{ManifestCatalog, ManifestCatalogError};
@@ -15,18 +15,18 @@ use crate::{HubApp, MailboxPollDestinations, MailboxPollRuntimeError};
 
 #[derive(Clone, Debug)]
 pub struct ImportedHubCard {
-    verified: CryptographicallyVerifiedHubCardV1,
+    verified: CryptographicallyVerifiedHubCard,
     put_outcome: HubCardPutOutcome,
 }
 
 impl ImportedHubCard {
     #[must_use]
-    pub fn card(&self) -> &HubCardV1 {
+    pub fn card(&self) -> &HubCard {
         self.verified.card()
     }
 
     #[must_use]
-    pub fn manifest(&self) -> &DeviceManifestV1 {
+    pub fn manifest(&self) -> &DeviceManifest {
         self.verified.resolved_manifest()
     }
 
@@ -36,7 +36,7 @@ impl ImportedHubCard {
     }
 
     #[must_use]
-    pub fn transport_binding(&self) -> &TransportBindingV1 {
+    pub fn transport_binding(&self) -> &TransportBinding {
         &self.card().unsigned.transport_binding
     }
 
@@ -47,7 +47,7 @@ impl ImportedHubCard {
 }
 
 impl HubApp {
-    pub fn import_hub_card(&self, card: &HubCardV1) -> Result<ImportedHubCard, ImportHubCardError> {
+    pub fn import_hub_card(&self, card: &HubCard) -> Result<ImportedHubCard, ImportHubCardError> {
         let (validated, verified) = validate_import(card)?;
         let local_frontier = self.store.governance().frontier(card.unsigned.account_id)?;
         if !local_frontier.is_empty() {
@@ -63,7 +63,7 @@ impl HubApp {
 
     pub fn install_local_hub_card(
         &self,
-        card: &HubCardV1,
+        card: &HubCard,
         now_ms: u64,
     ) -> Result<ImportedHubCard, ImportHubCardError> {
         let (validated, verified) = validate_import(card)?;
@@ -114,11 +114,11 @@ impl HubApp {
 }
 
 fn validate_import(
-    card: &HubCardV1,
+    card: &HubCard,
 ) -> Result<
     (
         hub_viewbase::ValidatedManifest,
-        CryptographicallyVerifiedHubCardV1,
+        CryptographicallyVerifiedHubCard,
     ),
     ImportHubCardError,
 > {
@@ -127,7 +127,7 @@ fn validate_import(
         .inline_manifest_proof
         .as_ref()
         .ok_or(ImportHubCardError::ManifestResolutionRequired)?;
-    let proof = decode_canonical_body::<ManifestGovernanceProofV1>(proof_bytes.as_slice())?;
+    let proof = decode_canonical_body::<ManifestGovernanceProof>(proof_bytes.as_slice())?;
     let verified = verify_hub_card(card, &proof.manifest)?;
 
     let mut catalog = ManifestCatalog::new();

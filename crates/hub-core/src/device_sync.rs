@@ -7,7 +7,7 @@ use crate::{
         encode_canonical_body, private,
     },
     document::SyncDocumentDescriptor,
-    governance::{ScopeIdBodyV1, derive_scope_id},
+    governance::{ScopeIdBody, derive_scope_id},
     ids::{AccountId, DeviceId, DocumentId, ManifestId},
     limits::{
         AUTOMERGE_SYNC_MESSAGE_BYTES, CONTROL_PAYLOAD_BYTES, DEVICE_SYNC_CONTROL_BODY_BYTES,
@@ -131,15 +131,15 @@ impl SyncOpen {
         {
             return Err(SyncOpenShapeError::InvalidDescriptor);
         }
-        if let Some(account) = self.document.account_v1.as_ref() {
-            let scope = derive_scope_id(&ScopeIdBodyV1::account(self.account_id))
+        if let Some(account) = self.document.account.as_ref() {
+            let scope = derive_scope_id(&ScopeIdBody::account(self.account_id))
                 .map_err(|_| SyncOpenShapeError::InvalidDescriptor)?;
             if account.scope_id != scope {
                 return Err(SyncOpenShapeError::InvalidDescriptor);
             }
         } else if self
             .document
-            .relationship_v1
+            .relationship
             .as_ref()
             .is_none_or(|relationship| relationship.owner_account != self.account_id)
         {

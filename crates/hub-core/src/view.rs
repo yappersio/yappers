@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
     codec::{CanonicalBody, CanonicalShapeError, CanonicalWireError, private},
-    domain::PacketActivityV1,
+    domain::PacketActivity,
     domains::IdentifierDomain,
     ids::{
         AccountId, AccountViewId, DeviceId, FriendRequestId, GovernanceOpId, ManifestId,
@@ -19,18 +19,18 @@ use crate::{
         RELATIONSHIP_EVENT_PROVENANCE_BYTES, RELATIONSHIP_FREEZE_OPENINGS,
         TRUSTED_RELATIONSHIP_LANE_HEAD_BYTES, TRUSTED_SOURCE_HEADS,
     },
-    manifest::DeviceManifestV1,
-    wire::{ContactState, ContactStateV1, WireVersion},
+    manifest::DeviceManifest,
+    wire::{ContactState, ReducedContactState, WireVersion},
 };
 
-pub type TrustedSourceHeadsV1 = BoundedVec<TrustedSourceHeadV1, TRUSTED_SOURCE_HEADS>;
-pub type ContactViewsV1 = BoundedVec<ContactViewV1, CONTACT_VIEWS>;
-pub type ActivityViewsV1 = BoundedVec<ActivityViewV1, ACTIVITY_VIEWS>;
+pub type TrustedSourceHeads = BoundedVec<TrustedSourceHead, TRUSTED_SOURCE_HEADS>;
+pub type ReducedContactViews = BoundedVec<ReducedContactView, CONTACT_VIEWS>;
+pub type ActivityViews = BoundedVec<ActivityView, ACTIVITY_VIEWS>;
 pub type RelationshipGovernanceHeads = BoundedVec<GovernanceOpId, GOVERNANCE_HEADS_PARENTS>;
 pub type RelationshipFreezeGovernanceIds = BoundedVec<GovernanceOpId, RELATIONSHIP_FREEZE_OPENINGS>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TrustedSourceHeadV1 {
+pub struct TrustedSourceHead {
     pub device_id: DeviceId,
     pub device_generation: u32,
     pub source_seq: u64,
@@ -38,7 +38,7 @@ pub struct TrustedSourceHeadV1 {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProfileViewV1 {
+pub struct ProfileView {
     pub operation_id: OperationId,
     pub revision: u64,
     pub display_name: BoundedString<DISPLAY_NAME_BYTES>,
@@ -48,9 +48,9 @@ pub struct ProfileViewV1 {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ContactViewV1 {
+pub struct ReducedContactView {
     pub peer_account: AccountId,
-    pub state: ContactStateV1,
+    pub state: ReducedContactState,
     pub request_id: Option<FriendRequestId>,
     pub requested_operation_id: Option<OperationId>,
     pub accepted_operation_id: Option<OperationId>,
@@ -58,17 +58,17 @@ pub struct ContactViewV1 {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ActivityViewV1 {
+pub struct ActivityView {
     pub operation_id: OperationId,
     pub author_device_id: DeviceId,
     pub author_device_generation: u32,
     pub source_seq: u64,
     pub created_at_ms: u64,
-    pub activity: PacketActivityV1,
+    pub activity: PacketActivity,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TrustedRelationshipLaneHeadV1 {
+pub struct TrustedRelationshipLaneHead {
     pub version: WireVersion,
     pub event_account: AccountId,
     pub peer_account: AccountId,
@@ -100,24 +100,24 @@ pub struct ContactView {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AccountViewIdBodyV1 {
+pub struct AccountReductionIdBody {
     pub version: WireVersion,
     pub account_id: AccountId,
-    pub manifest: DeviceManifestV1,
-    pub source_heads: TrustedSourceHeadsV1,
-    pub profile: Option<ProfileViewV1>,
-    pub contacts: ContactViewsV1,
-    pub activity: ActivityViewsV1,
+    pub manifest: DeviceManifest,
+    pub source_heads: TrustedSourceHeads,
+    pub profile: Option<ProfileView>,
+    pub contacts: ReducedContactViews,
+    pub activity: ActivityViews,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AccountViewSnapshotV1 {
+pub struct AccountReductionSnapshot {
     pub version: WireVersion,
     pub view_id: AccountViewId,
-    pub id_body: AccountViewIdBodyV1,
+    pub id_body: AccountReductionIdBody,
 }
 
-impl TrustedSourceHeadV1 {
+impl TrustedSourceHead {
     pub(crate) fn validate_shape(&self) -> Result<(), ViewShapeError> {
         if self.device_generation == 0 || self.source_seq == 0 {
             return Err(ViewShapeError::InvalidSourceHead);
@@ -126,7 +126,7 @@ impl TrustedSourceHeadV1 {
     }
 }
 
-impl ProfileViewV1 {
+impl ProfileView {
     pub(crate) fn validate_shape(&self) -> Result<(), ViewShapeError> {
         if self.revision == 0 {
             return Err(ViewShapeError::InvalidProfileRevision);
@@ -135,19 +135,19 @@ impl ProfileViewV1 {
     }
 }
 
-impl ContactViewV1 {
+impl ReducedContactView {
     fn validate_shape(&self) -> Result<(), ViewShapeError> {
-        let valid = if self.state == ContactStateV1::PENDING {
+        let valid = if self.state == ReducedContactState::PENDING {
             self.request_id.is_some()
                 && self.requested_operation_id.is_some()
                 && self.accepted_operation_id.is_none()
                 && self.decision_operation_id.is_none()
-        } else if self.state == ContactStateV1::IGNORED {
+        } else if self.state == ReducedContactState::IGNORED {
             self.request_id.is_some()
                 && self.requested_operation_id.is_some()
                 && self.accepted_operation_id.is_none()
                 && self.decision_operation_id.is_some()
-        } else if self.state == ContactStateV1::ACCEPTED {
+        } else if self.state == ReducedContactState::ACCEPTED {
             self.request_id.is_some()
                 && self.requested_operation_id.is_some()
                 && self.accepted_operation_id.is_some()
@@ -161,7 +161,7 @@ impl ContactViewV1 {
     }
 }
 
-impl ActivityViewV1 {
+impl ActivityView {
     pub(crate) fn validate_shape(&self) -> Result<(), ViewShapeError> {
         if self.author_device_generation == 0 || self.source_seq == 0 {
             return Err(ViewShapeError::InvalidActivitySelector);
@@ -172,7 +172,7 @@ impl ActivityViewV1 {
     }
 }
 
-impl TrustedRelationshipLaneHeadV1 {
+impl TrustedRelationshipLaneHead {
     pub fn validate_shape(&self) -> Result<(), ViewShapeError> {
         if self.event_account == self.peer_account
             || self.device_generation == 0
@@ -231,7 +231,7 @@ impl ContactView {
     }
 }
 
-impl AccountViewIdBodyV1 {
+impl AccountReductionIdBody {
     pub fn validate_shape(&self) -> Result<(), ViewShapeError> {
         self.manifest
             .validate_integrity()
@@ -280,7 +280,7 @@ impl AccountViewIdBodyV1 {
     }
 }
 
-impl AccountViewSnapshotV1 {
+impl AccountReductionSnapshot {
     pub fn validate_integrity(&self) -> Result<(), ViewShapeError> {
         self.id_body.validate_shape()?;
         let derived = derive_account_view_id(&self.id_body)
@@ -292,7 +292,7 @@ impl AccountViewSnapshotV1 {
     }
 }
 
-fn compare_activity(left: &ActivityViewV1, right: &ActivityViewV1) -> Ordering {
+fn compare_activity(left: &ActivityView, right: &ActivityView) -> Ordering {
     left.author_device_id
         .cmp(&right.author_device_id)
         .then_with(|| {
@@ -344,7 +344,7 @@ fn is_strictly_sorted<T: Ord>(values: &[T]) -> bool {
 }
 
 pub fn derive_account_view_id(
-    body: &AccountViewIdBodyV1,
+    body: &AccountReductionIdBody,
 ) -> Result<AccountViewId, CanonicalWireError> {
     let canonical = crate::codec::encode_canonical_body(body)?;
     Ok(AccountViewId::from_bytes(blake3::derive_key(
@@ -353,21 +353,21 @@ pub fn derive_account_view_id(
     )))
 }
 
-impl private::Sealed for AccountViewIdBodyV1 {}
+impl private::Sealed for AccountReductionIdBody {}
 
-impl CanonicalBody for AccountViewIdBodyV1 {
+impl CanonicalBody for AccountReductionIdBody {
     const BODY_NAME: &'static str = "account-view-id-body-v1";
     const MAX_BODY_BYTES: usize = ACCOUNT_VIEW_SNAPSHOT_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        AccountViewIdBodyV1::validate_shape(self)
+        AccountReductionIdBody::validate_shape(self)
             .map_err(|_| CanonicalShapeError::new("invalid account-view-id-body-v1"))
     }
 }
 
-impl private::Sealed for AccountViewSnapshotV1 {}
+impl private::Sealed for AccountReductionSnapshot {}
 
-impl CanonicalBody for AccountViewSnapshotV1 {
+impl CanonicalBody for AccountReductionSnapshot {
     const BODY_NAME: &'static str = "account-view-snapshot-v1";
     const MAX_BODY_BYTES: usize = ACCOUNT_VIEW_SNAPSHOT_BYTES;
 
@@ -377,14 +377,14 @@ impl CanonicalBody for AccountViewSnapshotV1 {
     }
 }
 
-impl private::Sealed for TrustedRelationshipLaneHeadV1 {}
+impl private::Sealed for TrustedRelationshipLaneHead {}
 
-impl CanonicalBody for TrustedRelationshipLaneHeadV1 {
+impl CanonicalBody for TrustedRelationshipLaneHead {
     const BODY_NAME: &'static str = "trusted-relationship-lane-head-v1";
     const MAX_BODY_BYTES: usize = TRUSTED_RELATIONSHIP_LANE_HEAD_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        TrustedRelationshipLaneHeadV1::validate_shape(self)
+        TrustedRelationshipLaneHead::validate_shape(self)
             .map_err(|_| CanonicalShapeError::new("invalid trusted-relationship-lane-head-v1"))
     }
 }

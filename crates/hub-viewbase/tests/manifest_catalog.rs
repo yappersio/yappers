@@ -1,10 +1,10 @@
 use hub_core::{
     bounded::BoundedString,
-    governance::{GovernanceRefsV1, RootGovernanceEnvelopeV1},
+    governance::{GovernanceRefs, RootGovernanceEnvelope},
     ids::{GovernanceOpId, IrohEndpointId, MailboxInboxId},
     manifest::{
-        ActiveDevicesV1, DeviceManifestCheckpointUnsignedV1, DeviceManifestV1, DirectAddressesV1,
-        RelayUrlsV1, TransportBindingUnsignedV1, derive_manifest_id,
+        ActiveDevices, DeviceManifest, DeviceManifestCheckpointUnsigned, DirectAddresses,
+        RelayUrls, TransportBindingUnsigned, derive_manifest_id,
     },
     wire::WireVersion,
 };
@@ -204,7 +204,7 @@ fn previously_trusted_checkpoint_supplies_missing_prefix() {
     let current = manifest(&fixture, &[historical_op.clone(), current_op.clone()]);
     let checkpoint = fixture
         .root
-        .sign_manifest_checkpoint(DeviceManifestCheckpointUnsignedV1 {
+        .sign_manifest_checkpoint(DeviceManifestCheckpointUnsigned {
             version: WireVersion::new(),
             account_id: fixture.root.account_id(),
             manifest_id: historical.manifest_id,
@@ -251,7 +251,7 @@ fn rejects_forged_manifest_even_with_self_consistent_identifier() {
     let fixture = Fixture::new(MNEMONIC_A);
     let operation = fixture.authorize(&fixture.device_a, refs([]), 0, 10);
     let mut advertised = manifest(&fixture, std::slice::from_ref(&operation));
-    advertised.id_body.active_devices = ActiveDevicesV1::new(Vec::new()).unwrap();
+    advertised.id_body.active_devices = ActiveDevices::new(Vec::new()).unwrap();
     advertised.manifest_id = derive_manifest_id(&advertised.id_body).unwrap();
 
     assert_eq!(
@@ -345,7 +345,7 @@ fn reachable_mixed_valid_and_invalid_duplicates_are_order_independent() {
     let mut invalid = valid.clone();
     let mut signature = invalid.root_signature.into_bytes();
     signature[0] ^= 1;
-    invalid.root_signature = hub_core::wire::Ed25519SignatureV1::from_bytes(signature);
+    invalid.root_signature = hub_core::wire::Ed25519Signature::from_bytes(signature);
 
     let mut first = ManifestCatalog::new();
     first
@@ -373,7 +373,7 @@ fn concurrent_multi_head_closure_derives_exact_manifest() {
     assert_eq!(catalog.manifest(advertised.manifest_id), Some(&advertised));
 }
 
-fn manifest(fixture: &Fixture, operations: &[RootGovernanceEnvelopeV1]) -> DeviceManifestV1 {
+fn manifest(fixture: &Fixture, operations: &[RootGovernanceEnvelope]) -> DeviceManifest {
     reduce_governance(fixture.root.account_id(), operations)
         .unwrap()
         .manifest
@@ -406,16 +406,16 @@ impl Fixture {
     fn authorize(
         &self,
         device: &DeviceKeyBundle,
-        parents: GovernanceRefsV1,
+        parents: GovernanceRefs,
         height: u64,
         endpoint_byte: u8,
-    ) -> RootGovernanceEnvelopeV1 {
-        let direct_addresses = DirectAddressesV1::new(vec![
+    ) -> RootGovernanceEnvelope {
+        let direct_addresses = DirectAddresses::new(vec![
             BoundedString::new(format!("127.0.0.1:{}", 4000 + u16::from(endpoint_byte))).unwrap(),
         ])
         .unwrap();
         let binding = device
-            .sign_transport_binding(TransportBindingUnsignedV1 {
+            .sign_transport_binding(TransportBindingUnsigned {
                 version: WireVersion::new(),
                 account_id: self.root.account_id(),
                 device_id: device.device_id(),
@@ -423,7 +423,7 @@ impl Fixture {
                 iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint_byte; 32]),
                 addressing_generation: u32::from(endpoint_byte) + 1,
                 direct_addresses,
-                relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
             })
             .unwrap();
         self.root
@@ -456,11 +456,11 @@ fn device(id_byte: u8, generation: u32) -> DeviceKeyBundle {
     .unwrap()
 }
 
-fn refs<const N: usize>(ids: [GovernanceOpId; N]) -> GovernanceRefsV1 {
-    GovernanceRefsV1::new(ids.into()).unwrap()
+fn refs<const N: usize>(ids: [GovernanceOpId; N]) -> GovernanceRefs {
+    GovernanceRefs::new(ids.into()).unwrap()
 }
 
-fn id(operation: &RootGovernanceEnvelopeV1) -> GovernanceOpId {
+fn id(operation: &RootGovernanceEnvelope) -> GovernanceOpId {
     operation.unsigned.governance_op_id
 }
 

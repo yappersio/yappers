@@ -4,13 +4,12 @@ use hub_core::{
     domains::IdentifierDomain,
     ids::{AccountId, DeviceId, FriendRequestId, ManifestId, RelationshipEventId},
     relationship::{
-        RelationshipContactAcceptedV1, RelationshipContactRemovedV1,
-        RelationshipContactRequestedV1, RelationshipEventBodyV1, RelationshipEventIdBodyV1,
-        RelationshipEventUnsignedV1, RelationshipLaneEventsV1, RelationshipLaneProofV1,
-        RelationshipRequestWithdrawnV1, RelationshipShapeError, SignedRelationshipEventV1,
-        derive_relationship_event_id,
+        RelationshipContactAccepted, RelationshipContactRemoved, RelationshipContactRequested,
+        RelationshipEventBody, RelationshipEventIdBody, RelationshipEventUnsigned,
+        RelationshipLaneEvents, RelationshipLaneProof, RelationshipRequestWithdrawn,
+        RelationshipShapeError, SignedRelationshipEvent, derive_relationship_event_id,
     },
-    wire::{Ed25519SignatureV1, RelationshipEventKindV1, WireVersion},
+    wire::{Ed25519Signature, RelationshipEventKind, WireVersion},
 };
 
 fn account(marker: u8) -> AccountId {
@@ -45,8 +44,8 @@ fn thirty_two_causal_parents_fit_signed_event_cap() {
         1,
         None,
         parents,
-        RelationshipEventKindV1::CONTACT_REQUESTED,
-        selected_body(&RelationshipContactRequestedV1 {
+        RelationshipEventKind::CONTACT_REQUESTED,
+        selected_body(&RelationshipContactRequested {
             version: WireVersion::new(),
             request_id: request(1),
             peer_account: account(2),
@@ -57,7 +56,7 @@ fn thirty_two_causal_parents_fit_signed_event_cap() {
     assert!(encoded.len() <= 2_048);
 }
 
-fn selected_body<T: hub_core::codec::CanonicalBody>(body: &T) -> RelationshipEventBodyV1 {
+fn selected_body<T: hub_core::codec::CanonicalBody>(body: &T) -> RelationshipEventBody {
     BoundedBytes::new(encode_canonical_body(body).unwrap()).unwrap()
 }
 
@@ -71,10 +70,10 @@ fn signed_event(
     lane_seq: u16,
     previous_event_id: Option<RelationshipEventId>,
     causal_parents: Vec<RelationshipEventId>,
-    event_kind: RelationshipEventKindV1,
-    event_body: RelationshipEventBodyV1,
-) -> SignedRelationshipEventV1 {
-    let id_body = RelationshipEventIdBodyV1 {
+    event_kind: RelationshipEventKind,
+    event_body: RelationshipEventBody,
+) -> SignedRelationshipEvent {
+    let id_body = RelationshipEventIdBody {
         version: WireVersion::new(),
         account_id: owner,
         peer_account: peer,
@@ -89,14 +88,14 @@ fn signed_event(
         event_body,
     };
     let id = derive_relationship_event_id(&id_body).unwrap();
-    SignedRelationshipEventV1 {
+    SignedRelationshipEvent {
         version: WireVersion::new(),
-        unsigned: RelationshipEventUnsignedV1 {
+        unsigned: RelationshipEventUnsigned {
             version: WireVersion::new(),
             event_id: id,
             id_body,
         },
-        device_signature: Ed25519SignatureV1::from_bytes([0x5a; 64]),
+        device_signature: Ed25519Signature::from_bytes([0x5a; 64]),
     }
 }
 
@@ -105,7 +104,7 @@ fn requested_event(
     peer: AccountId,
     author: DeviceId,
     author_manifest: ManifestId,
-) -> SignedRelationshipEventV1 {
+) -> SignedRelationshipEvent {
     signed_event(
         owner,
         peer,
@@ -115,8 +114,8 @@ fn requested_event(
         1,
         None,
         Vec::new(),
-        RelationshipEventKindV1::CONTACT_REQUESTED,
-        selected_body(&RelationshipContactRequestedV1 {
+        RelationshipEventKind::CONTACT_REQUESTED,
+        selected_body(&RelationshipContactRequested {
             version: WireVersion::new(),
             request_id: request(1),
             peer_account: peer,
@@ -125,9 +124,9 @@ fn requested_event(
 }
 
 fn accepted_event(
-    first: &SignedRelationshipEventV1,
+    first: &SignedRelationshipEvent,
     author_manifest: ManifestId,
-) -> SignedRelationshipEventV1 {
+) -> SignedRelationshipEvent {
     let first_id = first.unsigned.event_id;
     let selector = &first.unsigned.id_body;
     signed_event(
@@ -139,8 +138,8 @@ fn accepted_event(
         2,
         Some(first_id),
         vec![first_id],
-        RelationshipEventKindV1::CONTACT_ACCEPTED,
-        selected_body(&RelationshipContactAcceptedV1 {
+        RelationshipEventKind::CONTACT_ACCEPTED,
+        selected_body(&RelationshipContactAccepted {
             version: WireVersion::new(),
             request_id: request(1),
             peer_account: selector.peer_account,
@@ -151,12 +150,12 @@ fn accepted_event(
 
 fn proof(
     target_event_id: RelationshipEventId,
-    events: Vec<SignedRelationshipEventV1>,
-) -> RelationshipLaneProofV1 {
-    RelationshipLaneProofV1 {
+    events: Vec<SignedRelationshipEvent>,
+) -> RelationshipLaneProof {
+    RelationshipLaneProof {
         version: WireVersion::new(),
         target_event_id,
-        events: RelationshipLaneEventsV1::new(events).unwrap(),
+        events: RelationshipLaneEvents::new(events).unwrap(),
     }
 }
 
@@ -164,24 +163,24 @@ fn proof(
 fn all_four_selected_bodies_are_canonical_and_wire_ordered() {
     let peer = account(2);
     let reference = event_id(3);
-    let requested = RelationshipContactRequestedV1 {
+    let requested = RelationshipContactRequested {
         version: WireVersion::new(),
         request_id: request(4),
         peer_account: peer,
     };
-    let accepted = RelationshipContactAcceptedV1 {
-        version: WireVersion::new(),
-        request_id: request(4),
-        peer_account: peer,
-        requested_event_id: reference,
-    };
-    let withdrawn = RelationshipRequestWithdrawnV1 {
+    let accepted = RelationshipContactAccepted {
         version: WireVersion::new(),
         request_id: request(4),
         peer_account: peer,
         requested_event_id: reference,
     };
-    let removed = RelationshipContactRemovedV1 {
+    let withdrawn = RelationshipRequestWithdrawn {
+        version: WireVersion::new(),
+        request_id: request(4),
+        peer_account: peer,
+        requested_event_id: reference,
+    };
+    let removed = RelationshipContactRemoved {
         version: WireVersion::new(),
         request_id: request(4),
         peer_account: peer,
@@ -193,25 +192,25 @@ fn all_four_selected_bodies_are_canonical_and_wire_ordered() {
     assert_eq!(&requested_bytes[1..17], &[4; 16]);
     assert_eq!(&requested_bytes[17..], &[2; 32]);
     assert_eq!(
-        decode_canonical_body::<RelationshipContactRequestedV1>(&requested_bytes).unwrap(),
+        decode_canonical_body::<RelationshipContactRequested>(&requested_bytes).unwrap(),
         requested
     );
     assert_eq!(
-        decode_canonical_body::<RelationshipContactAcceptedV1>(
+        decode_canonical_body::<RelationshipContactAccepted>(
             &encode_canonical_body(&accepted).unwrap()
         )
         .unwrap(),
         accepted
     );
     assert_eq!(
-        decode_canonical_body::<RelationshipRequestWithdrawnV1>(
+        decode_canonical_body::<RelationshipRequestWithdrawn>(
             &encode_canonical_body(&withdrawn).unwrap()
         )
         .unwrap(),
         withdrawn
     );
     assert_eq!(
-        decode_canonical_body::<RelationshipContactRemovedV1>(
+        decode_canonical_body::<RelationshipContactRemoved>(
             &encode_canonical_body(&removed).unwrap()
         )
         .unwrap(),
@@ -227,7 +226,7 @@ fn event_id_uses_exact_canonical_body_and_domain() {
     assert_eq!(event.unsigned.event_id.into_bytes(), expected);
     assert_eq!(event.validate_integrity(), Ok(()));
     assert_eq!(
-        decode_canonical_body::<SignedRelationshipEventV1>(&encode_canonical_body(&event).unwrap())
+        decode_canonical_body::<SignedRelationshipEvent>(&encode_canonical_body(&event).unwrap())
             .unwrap(),
         event
     );
@@ -286,7 +285,7 @@ fn selected_body_must_match_kind_peer_and_typed_parent() {
     let first_id = first.unsigned.event_id;
 
     let mut wrong_kind = accepted_event(&first, author_manifest);
-    wrong_kind.unsigned.id_body.event_body = selected_body(&RelationshipContactRequestedV1 {
+    wrong_kind.unsigned.id_body.event_body = selected_body(&RelationshipContactRequested {
         version: WireVersion::new(),
         request_id: request(1),
         peer_account: peer,
@@ -296,7 +295,7 @@ fn selected_body_must_match_kind_peer_and_typed_parent() {
         Err(RelationshipShapeError::InvalidEventBody)
     );
 
-    let wrong_peer_body = RelationshipContactAcceptedV1 {
+    let wrong_peer_body = RelationshipContactAccepted {
         version: WireVersion::new(),
         request_id: request(1),
         peer_account: account(9),
@@ -342,7 +341,7 @@ fn active_proof_accepts_sorted_predecessor_complete_lane() {
 
     assert_eq!(value.validate_shape(), Ok(()));
     assert_eq!(
-        decode_canonical_body::<RelationshipLaneProofV1>(&encode_canonical_body(&value).unwrap())
+        decode_canonical_body::<RelationshipLaneProof>(&encode_canonical_body(&value).unwrap())
             .unwrap(),
         value
     );
@@ -410,8 +409,8 @@ fn active_proof_requires_every_named_predecessor_at_adjacent_sequence() {
         3,
         Some(first_id),
         vec![first_id],
-        RelationshipEventKindV1::REQUEST_WITHDRAWN,
-        selected_body(&RelationshipRequestWithdrawnV1 {
+        RelationshipEventKind::REQUEST_WITHDRAWN,
+        selected_body(&RelationshipRequestWithdrawn {
             version: WireVersion::new(),
             request_id: request(1),
             peer_account: account(2),

@@ -1,11 +1,11 @@
 use hub_core::{
     bounded::BoundedBytes,
     governance::{
-        DocumentIdBodyV1, OperationIdBodyV1, ScopeIdBodyV1, SignedOpUnsignedV1, derive_document_id,
+        DocumentIdBody, OperationIdBody, ScopeIdBody, SignedOpUnsigned, derive_document_id,
         derive_operation_id, derive_scope_id,
     },
     ids::{AccountId, ManifestId},
-    wire::{DeviceOperationKindV1, DocumentKindV1, WireVersion},
+    wire::{DeviceOperationKind, DocumentKind, WireVersion},
 };
 use hub_crypto::{CryptoError, DeviceKeyBundle, EntropyError, EntropySource};
 
@@ -128,7 +128,7 @@ fn tampered_operation_cannot_prove_local_authorship() {
     let mut operation = signed_operation(&device, [11; 32]);
     let mut signature = operation.device_signature.into_bytes();
     signature[0] ^= 1;
-    operation.device_signature = hub_core::wire::Ed25519SignatureV1::from_bytes(signature);
+    operation.device_signature = hub_core::wire::Ed25519Signature::from_bytes(signature);
 
     assert_eq!(
         device.prove_locally_authored(&operation).unwrap_err(),
@@ -164,19 +164,19 @@ fn local_authorship_debug_exposes_no_device_secret() {
 fn signed_operation(
     device: &DeviceKeyBundle,
     account_bytes: [u8; 32],
-) -> hub_core::governance::SignedOpV1 {
+) -> hub_core::governance::SignedOp {
     let account_id = AccountId::from_bytes(account_bytes);
-    let scope_body = ScopeIdBodyV1::account(account_id);
+    let scope_body = ScopeIdBody::account(account_id);
     let scope_id = derive_scope_id(&scope_body).unwrap();
-    let document_body = DocumentIdBodyV1 {
+    let document_body = DocumentIdBody {
         version: WireVersion::new(),
         scope_id,
-        document_kind: DocumentKindV1::ACCOUNT_CORE,
+        document_kind: DocumentKind::ACCOUNT_CORE,
         partition: 0,
         generation: 1,
     };
     let document_id = derive_document_id(&document_body).unwrap();
-    let id_body = OperationIdBodyV1 {
+    let id_body = OperationIdBody {
         version: WireVersion::new(),
         account_id,
         scope_id,
@@ -187,12 +187,12 @@ fn signed_operation(
         source_seq: 1,
         previous_operation_id: None,
         created_at_ms: 1_000,
-        carrier_kind: DeviceOperationKindV1::DOMAIN_OPERATION,
+        carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
         schema_version: 1,
         payload: BoundedBytes::new(vec![1, 2, 3]).unwrap(),
     };
     device
-        .sign_operation(SignedOpUnsignedV1 {
+        .sign_operation(SignedOpUnsigned {
             version: WireVersion::new(),
             operation_id: derive_operation_id(&id_body).unwrap(),
             id_body,

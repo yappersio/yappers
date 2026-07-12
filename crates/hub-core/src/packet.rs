@@ -16,18 +16,17 @@ use crate::{
     },
     message::MessageType,
     wire::{
-        ContentTypeV1, DescriptorCarrierKindV1, Ed25519SignatureV1, HpkeEncapsulationV1,
-        KeyWrapSuiteV1, PacketKindV1, PacketNonceV1, PayloadClassV1, WireVersion,
-        WrappedKeyCiphertextV1,
+        ContentType, DescriptorCarrierKind, Ed25519Signature, HpkeEncapsulation, KeyWrapSuite,
+        PacketKind, PacketNonce, PayloadClass, WireVersion, WrappedKeyCiphertext,
     },
 };
 
-pub type RecipientKeySlotsV1 = BoundedVec<RecipientKeySlotV1, RECIPIENT_SLOTS>;
-pub type PacketCiphertextV1 = BoundedBytes<PAYLOAD_CIPHERTEXT_BYTES>;
-pub type DescriptorBytesV1 = BoundedBytes<INLINE_PLAINTEXT_PAYLOAD_BYTES>;
+pub type RecipientKeySlots = BoundedVec<RecipientKeySlot, RECIPIENT_SLOTS>;
+pub type PacketCiphertext = BoundedBytes<PAYLOAD_CIPHERTEXT_BYTES>;
+pub type DescriptorBytes = BoundedBytes<INLINE_PLAINTEXT_PAYLOAD_BYTES>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PacketAadV1 {
+pub struct PacketAad {
     pub version: WireVersion,
     pub delivery_id: DeliveryId,
     pub delivery_revision: u32,
@@ -36,53 +35,53 @@ pub struct PacketAadV1 {
     pub from_device_generation: u32,
     pub to_account: AccountId,
     pub packet_seq: u64,
-    pub nonce: PacketNonceV1,
+    pub nonce: PacketNonce,
     pub created_at_ms: u64,
     pub expires_at_ms: Option<u64>,
     pub sender_manifest_id: ManifestId,
     pub recipient_manifest_id: ManifestId,
-    pub kind: PacketKindV1,
-    pub content_type: ContentTypeV1,
+    pub kind: PacketKind,
+    pub content_type: ContentType,
     pub schema_version: u16,
-    pub payload_class: PayloadClassV1,
-    pub key_wrap_suite: KeyWrapSuiteV1,
+    pub payload_class: PayloadClass,
+    pub key_wrap_suite: KeyWrapSuite,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RecipientKeySlotV1 {
+pub struct RecipientKeySlot {
     pub target_device: DeviceId,
     pub target_device_generation: u32,
     pub encryption_key_id: EncryptionKeyId,
-    pub hpke_enc: HpkeEncapsulationV1,
-    pub wrapped_key_ciphertext: WrappedKeyCiphertextV1,
+    pub hpke_enc: HpkeEncapsulation,
+    pub wrapped_key_ciphertext: WrappedKeyCiphertext,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct KeySlotAadV1 {
+pub struct KeySlotAad {
     pub version: WireVersion,
-    pub packet_aad: PacketAadV1,
+    pub packet_aad: PacketAad,
     pub target_device: DeviceId,
     pub target_device_generation: u32,
     pub encryption_key_id: EncryptionKeyId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PacketIdBodyV1 {
+pub struct PacketIdBody {
     pub version: WireVersion,
-    pub packet_aad: PacketAadV1,
-    pub recipient_key_slots: RecipientKeySlotsV1,
-    pub ciphertext: PacketCiphertextV1,
+    pub packet_aad: PacketAad,
+    pub recipient_key_slots: RecipientKeySlots,
+    pub ciphertext: PacketCiphertext,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PacketSignableV1 {
+pub struct PacketSignable {
     pub version: WireVersion,
     pub packet_id: PacketId,
-    pub packet_id_body: PacketIdBodyV1,
+    pub packet_id_body: PacketIdBody,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PacketEnvelopeV1 {
+pub struct PacketEnvelope {
     pub version: WireVersion,
     pub delivery_id: DeliveryId,
     pub delivery_revision: u32,
@@ -91,31 +90,31 @@ pub struct PacketEnvelopeV1 {
     pub from_device_generation: u32,
     pub to_account: AccountId,
     pub packet_seq: u64,
-    pub nonce: PacketNonceV1,
+    pub nonce: PacketNonce,
     pub created_at_ms: u64,
     pub expires_at_ms: Option<u64>,
     pub sender_manifest_id: ManifestId,
     pub recipient_manifest_id: ManifestId,
-    pub kind: PacketKindV1,
-    pub content_type: ContentTypeV1,
+    pub kind: PacketKind,
+    pub content_type: ContentType,
     pub schema_version: u16,
-    pub payload_class: PayloadClassV1,
-    pub key_wrap_suite: KeyWrapSuiteV1,
-    pub recipient_key_slots: RecipientKeySlotsV1,
-    pub ciphertext: PacketCiphertextV1,
+    pub payload_class: PayloadClass,
+    pub key_wrap_suite: KeyWrapSuite,
+    pub recipient_key_slots: RecipientKeySlots,
+    pub ciphertext: PacketCiphertext,
     pub packet_id: PacketId,
-    pub device_signature: Ed25519SignatureV1,
+    pub device_signature: Ed25519Signature,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PayloadDescriptorV1 {
+pub struct PayloadDescriptor {
     pub version: WireVersion,
-    pub descriptor_kind: DescriptorCarrierKindV1,
+    pub descriptor_kind: DescriptorCarrierKind,
     pub schema_version: u16,
-    pub descriptor_bytes: DescriptorBytesV1,
+    pub descriptor_bytes: DescriptorBytes,
 }
 
-impl PacketAadV1 {
+impl PacketAad {
     pub fn validate_shape(&self) -> Result<(), PacketShapeError> {
         if self.from_device_generation == 0 {
             return Err(PacketShapeError::InvalidSenderDeviceGeneration);
@@ -136,7 +135,7 @@ impl PacketAadV1 {
     }
 }
 
-impl RecipientKeySlotV1 {
+impl RecipientKeySlot {
     pub fn validate_shape(&self) -> Result<(), PacketShapeError> {
         if self.target_device_generation == 0 {
             return Err(PacketShapeError::InvalidRecipientDeviceGeneration);
@@ -145,9 +144,9 @@ impl RecipientKeySlotV1 {
     }
 }
 
-impl KeySlotAadV1 {
+impl KeySlotAad {
     #[must_use]
-    pub fn from_packet_and_slot(packet_aad: PacketAadV1, slot: &RecipientKeySlotV1) -> Self {
+    pub fn from_packet_and_slot(packet_aad: PacketAad, slot: &RecipientKeySlot) -> Self {
         Self {
             version: WireVersion::new(),
             packet_aad,
@@ -166,7 +165,7 @@ impl KeySlotAadV1 {
     }
 }
 
-impl PacketIdBodyV1 {
+impl PacketIdBody {
     pub fn validate_shape(&self) -> Result<(), PacketShapeError> {
         self.packet_aad.validate_shape()?;
         if self.recipient_key_slots.is_empty() {
@@ -185,17 +184,17 @@ impl PacketIdBodyV1 {
     }
 }
 
-impl PacketSignableV1 {
+impl PacketSignable {
     pub fn validate_integrity(&self) -> Result<(), PacketShapeError> {
         self.packet_id_body.validate_shape()?;
         verify_packet_id(self.packet_id, &self.packet_id_body)
     }
 }
 
-impl PacketEnvelopeV1 {
+impl PacketEnvelope {
     #[must_use]
-    pub fn packet_aad(&self) -> PacketAadV1 {
-        PacketAadV1 {
+    pub fn packet_aad(&self) -> PacketAad {
+        PacketAad {
             version: self.version,
             delivery_id: self.delivery_id,
             delivery_revision: self.delivery_revision,
@@ -218,8 +217,8 @@ impl PacketEnvelopeV1 {
     }
 
     #[must_use]
-    pub fn packet_id_body(&self) -> PacketIdBodyV1 {
-        PacketIdBodyV1 {
+    pub fn packet_id_body(&self) -> PacketIdBody {
+        PacketIdBody {
             version: self.version,
             packet_aad: self.packet_aad(),
             recipient_key_slots: self.recipient_key_slots.clone(),
@@ -228,8 +227,8 @@ impl PacketEnvelopeV1 {
     }
 
     #[must_use]
-    pub fn packet_signable(&self) -> PacketSignableV1 {
-        PacketSignableV1 {
+    pub fn packet_signable(&self) -> PacketSignable {
+        PacketSignable {
             version: self.version,
             packet_id: self.packet_id,
             packet_id_body: self.packet_id_body(),
@@ -241,7 +240,7 @@ impl PacketEnvelopeV1 {
     }
 }
 
-impl PayloadDescriptorV1 {
+impl PayloadDescriptor {
     pub fn validate_shape(&self) -> Result<(), PacketShapeError> {
         if self.schema_version == 0 {
             return Err(PacketShapeError::InvalidSchemaVersion);
@@ -250,7 +249,7 @@ impl PayloadDescriptorV1 {
     }
 }
 
-pub fn derive_packet_id(body: &PacketIdBodyV1) -> Result<PacketId, CanonicalWireError> {
+pub fn derive_packet_id(body: &PacketIdBody) -> Result<PacketId, CanonicalWireError> {
     let canonical = encode_canonical_body(body)?;
     Ok(PacketId::from_bytes(blake3::derive_key(
         IdentifierDomain::Packet.as_str(),
@@ -258,10 +257,7 @@ pub fn derive_packet_id(body: &PacketIdBodyV1) -> Result<PacketId, CanonicalWire
     )))
 }
 
-pub fn verify_packet_id(
-    packet_id: PacketId,
-    body: &PacketIdBodyV1,
-) -> Result<(), PacketShapeError> {
+pub fn verify_packet_id(packet_id: PacketId, body: &PacketIdBody) -> Result<(), PacketShapeError> {
     let derived = derive_packet_id(body).map_err(|_| PacketShapeError::IdentifierEncodingFailed)?;
     if derived != packet_id {
         return Err(PacketShapeError::IdentifierMismatch);
@@ -269,13 +265,13 @@ pub fn verify_packet_id(
     Ok(())
 }
 
-fn slots_are_strictly_sorted(slots: &[RecipientKeySlotV1]) -> bool {
+fn slots_are_strictly_sorted(slots: &[RecipientKeySlot]) -> bool {
     slots
         .windows(2)
         .all(|pair| slot_selector(&pair[0]) < slot_selector(&pair[1]))
 }
 
-fn slot_selector(slot: &RecipientKeySlotV1) -> (DeviceId, u32, EncryptionKeyId) {
+fn slot_selector(slot: &RecipientKeySlot) -> (DeviceId, u32, EncryptionKeyId) {
     (
         slot.target_device,
         slot.target_device_generation,
@@ -322,33 +318,29 @@ macro_rules! canonical_body {
     };
 }
 
-canonical_body!(PacketAadV1, "packet-aad-v1", PacketAadV1::validate_shape);
+canonical_body!(PacketAad, "packet-aad-v1", PacketAad::validate_shape);
+canonical_body!(KeySlotAad, "key-slot-aad-v1", KeySlotAad::validate_shape);
 canonical_body!(
-    KeySlotAadV1,
-    "key-slot-aad-v1",
-    KeySlotAadV1::validate_shape
-);
-canonical_body!(
-    PacketIdBodyV1,
+    PacketIdBody,
     "packet-id-body-v1",
-    PacketIdBodyV1::validate_shape
+    PacketIdBody::validate_shape
 );
 canonical_body!(
-    PacketSignableV1,
+    PacketSignable,
     "packet-signable-v1",
-    PacketSignableV1::validate_integrity
+    PacketSignable::validate_integrity
 );
 canonical_body!(
-    PacketEnvelopeV1,
+    PacketEnvelope,
     "packet-envelope-v1",
-    PacketEnvelopeV1::validate_integrity
+    PacketEnvelope::validate_integrity
 );
 canonical_body!(
-    PayloadDescriptorV1,
+    PayloadDescriptor,
     "payload-descriptor-v1",
-    PayloadDescriptorV1::validate_shape
+    PayloadDescriptor::validate_shape
 );
 
-impl WireBody for PacketEnvelopeV1 {
+impl WireBody for PacketEnvelope {
     const MESSAGE_TYPE: MessageType = MessageType::Packet;
 }

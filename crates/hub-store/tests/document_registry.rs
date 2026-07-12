@@ -1,8 +1,8 @@
 use hub_core::{
     codec::encode_canonical_body,
-    governance::{DocumentIdBodyV1, ScopeIdBodyV1, derive_scope_id},
+    governance::{DocumentIdBody, ScopeIdBody, derive_scope_id},
     ids::{AccountId, DocumentId, ScopeId},
-    wire::{DocumentKindV1, WireVersion},
+    wire::{DocumentKind, WireVersion},
 };
 use hub_store::{
     CURRENT_SCHEMA_VERSION, CheckpointKind, DocumentDescriptor, DocumentStoreError,
@@ -15,10 +15,10 @@ fn descriptor(account: u8, partition: u32) -> DocumentDescriptor {
     let account_id = AccountId::from_bytes([account; 32]);
     DocumentDescriptor::new(
         account_id,
-        DocumentIdBodyV1 {
+        DocumentIdBody {
             version: WireVersion::new(),
-            scope_id: derive_scope_id(&ScopeIdBodyV1::account(account_id)).unwrap(),
-            document_kind: DocumentKindV1::NOTE,
+            scope_id: derive_scope_id(&ScopeIdBody::account(account_id)).unwrap(),
+            document_kind: DocumentKind::NOTE,
             partition,
             generation: 1,
         },
@@ -28,15 +28,15 @@ fn descriptor(account: u8, partition: u32) -> DocumentDescriptor {
 
 fn descriptor_for(
     account_id: AccountId,
-    kind: DocumentKindV1,
+    kind: DocumentKind,
     partition: u32,
     generation: u32,
 ) -> Result<DocumentDescriptor, DocumentStoreError> {
     DocumentDescriptor::new(
         account_id,
-        DocumentIdBodyV1 {
+        DocumentIdBody {
             version: WireVersion::new(),
-            scope_id: derive_scope_id(&ScopeIdBodyV1::account(account_id)).unwrap(),
+            scope_id: derive_scope_id(&ScopeIdBody::account(account_id)).unwrap(),
             document_kind: kind,
             partition,
             generation,
@@ -160,10 +160,10 @@ fn registry_is_account_scoped_and_paginated() {
 #[test]
 fn descriptor_scope_id_and_generation_fail_closed() {
     let account_id = AccountId::from_bytes([1; 32]);
-    let mut body = DocumentIdBodyV1 {
+    let mut body = DocumentIdBody {
         version: WireVersion::new(),
         scope_id: ScopeId::from_bytes([2; 32]),
-        document_kind: DocumentKindV1::ACCOUNT_CORE,
+        document_kind: DocumentKind::ACCOUNT_CORE,
         partition: 1,
         generation: 1,
     };
@@ -176,7 +176,7 @@ fn descriptor_scope_id_and_generation_fail_closed() {
         DocumentDescriptor::new(account_id, body.clone()),
         Err(DocumentStoreError::InvalidDescriptor)
     ));
-    body.scope_id = derive_scope_id(&ScopeIdBodyV1::account(account_id)).unwrap();
+    body.scope_id = derive_scope_id(&ScopeIdBody::account(account_id)).unwrap();
     body.generation = 2;
     assert!(matches!(
         DocumentDescriptor::new(account_id, body.clone()),
@@ -188,10 +188,10 @@ fn descriptor_scope_id_and_generation_fail_closed() {
         Err(DocumentStoreError::InvalidDescriptor)
     ));
 
-    let activity = DocumentIdBodyV1 {
+    let activity = DocumentIdBody {
         version: WireVersion::new(),
-        scope_id: derive_scope_id(&ScopeIdBodyV1::account(account_id)).unwrap(),
-        document_kind: DocumentKindV1::ACTIVITY,
+        scope_id: derive_scope_id(&ScopeIdBody::account(account_id)).unwrap(),
+        document_kind: DocumentKind::ACTIVITY,
         partition: 202607,
         generation: 2,
     };
@@ -217,27 +217,27 @@ fn descriptor_scope_id_and_generation_fail_closed() {
 fn activity_partition_is_canonical_yyyymm() {
     let account_id = AccountId::from_bytes([12; 32]);
     for partition in [200001, 200012, 999901, 999912] {
-        let descriptor = descriptor_for(account_id, DocumentKindV1::ACTIVITY, partition, 1)
+        let descriptor = descriptor_for(account_id, DocumentKind::ACTIVITY, partition, 1)
             .expect("valid YYYYMM boundary");
         assert_eq!(descriptor.id_body.partition, partition);
     }
     for partition in [0, 199912, 200000, 200013, 999900, 999913, 1_000_001] {
         assert!(matches!(
-            descriptor_for(account_id, DocumentKindV1::ACTIVITY, partition, 1),
+            descriptor_for(account_id, DocumentKind::ACTIVITY, partition, 1),
             Err(DocumentStoreError::InvalidDescriptor)
         ));
     }
     assert!(matches!(
-        descriptor_for(account_id, DocumentKindV1::ACTIVITY, 202607, 2),
+        descriptor_for(account_id, DocumentKind::ACTIVITY, 202607, 2),
         Err(DocumentStoreError::InvalidDescriptor)
     ));
 
-    let rotated_note = descriptor_for(account_id, DocumentKindV1::NOTE, u32::MAX, u32::MAX)
+    let rotated_note = descriptor_for(account_id, DocumentKind::NOTE, u32::MAX, u32::MAX)
         .expect("note partition and generation stay opaque");
     assert_eq!(rotated_note.id_body.partition, u32::MAX);
     assert_eq!(rotated_note.id_body.generation, u32::MAX);
 
-    let persisted = descriptor_for(account_id, DocumentKindV1::ACTIVITY, 202607, 1).unwrap();
+    let persisted = descriptor_for(account_id, DocumentKind::ACTIVITY, 202607, 1).unwrap();
     let expected_id = persisted.document_id;
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
@@ -514,7 +514,7 @@ fn startup_audit_rejects_per_account_document_quota() {
         .unwrap();
     let account_id = AccountId::from_bytes([30; 32]);
     for partition in 0..=MAX_DOCUMENTS_PER_ACCOUNT as u32 {
-        let descriptor = descriptor_for(account_id, DocumentKindV1::NOTE, partition, 1).unwrap();
+        let descriptor = descriptor_for(account_id, DocumentKind::NOTE, partition, 1).unwrap();
         let mut key = [0_u8; 64];
         key[..32].copy_from_slice(account_id.as_bytes());
         key[32..].copy_from_slice(descriptor.document_id.as_bytes());

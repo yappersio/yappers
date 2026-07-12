@@ -1,14 +1,13 @@
 use hub_core::{
     bounded::BoundedString,
     codec::encode_canonical_body,
-    governance::{GovernanceRefsV1, RootGovernanceEnvelopeV1},
+    governance::{GovernanceRefs, RootGovernanceEnvelope},
     ids::{AccountId, DeviceId, IrohEndpointId, MailboxInboxId, ManifestId},
     manifest::{
-        ActiveDeviceEntryV1, ActiveDevicesV1, DeviceManifestV1, DirectAddressesV1,
-        ManifestIdBodyV1, RelayUrlsV1, TransportBindingUnsignedV1, TransportBindingV1,
-        derive_manifest_id,
+        ActiveDeviceEntry, ActiveDevices, DeviceManifest, DirectAddresses, ManifestIdBody,
+        RelayUrls, TransportBinding, TransportBindingUnsigned, derive_manifest_id,
     },
-    wire::{Ed25519PublicKeyV1, Ed25519SignatureV1, WireVersion, X25519PublicKeyV1},
+    wire::{Ed25519PublicKey, Ed25519Signature, WireVersion, X25519PublicKey},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
 use hub_store::{
@@ -24,16 +23,16 @@ const MNEMONIC_A: &str =
 const MNEMONIC_B: &str =
     "legal winner thank year wave sausage worth useful legal winner thank yellow";
 
-fn manifest(account_id: AccountId, generation: u32) -> DeviceManifestV1 {
-    let id_body = ManifestIdBodyV1 {
+fn manifest(account_id: AccountId, generation: u32) -> DeviceManifest {
+    let id_body = ManifestIdBody {
         version: WireVersion::new(),
         account_id,
         generation,
-        governance_heads: GovernanceRefsV1::new(Vec::new()).expect("governance heads"),
-        active_devices: ActiveDevicesV1::new(Vec::new()).expect("active devices"),
+        governance_heads: GovernanceRefs::new(Vec::new()).expect("governance heads"),
+        active_devices: ActiveDevices::new(Vec::new()).expect("active devices"),
         mailbox_inbox_id: MailboxInboxId::from_bytes([generation as u8; 32]),
     };
-    DeviceManifestV1 {
+    DeviceManifest {
         version: WireVersion::new(),
         manifest_id: derive_manifest_id(&id_body).expect("manifest id"),
         id_body,
@@ -519,7 +518,7 @@ fn manifest_key(account_id: AccountId, manifest_id: ManifestId) -> Vec<u8> {
     key
 }
 
-fn persisted_value(manifest: &DeviceManifestV1) -> Vec<u8> {
+fn persisted_value(manifest: &DeviceManifest) -> Vec<u8> {
     let canonical = encode_canonical_body(manifest).expect("canonical");
     let mut encoded = Vec::with_capacity(6 + canonical.len());
     encoded.extend_from_slice(&1_u16.to_be_bytes());
@@ -528,7 +527,7 @@ fn persisted_value(manifest: &DeviceManifestV1) -> Vec<u8> {
     encoded
 }
 
-fn large_manifest(account_id: AccountId, generation: u32) -> DeviceManifestV1 {
+fn large_manifest(account_id: AccountId, generation: u32) -> DeviceManifest {
     let active_devices = (1_u8..=32)
         .map(|marker| {
             let device_id = DeviceId::from_bytes([marker; 32]);
@@ -543,14 +542,14 @@ fn large_manifest(account_id: AccountId, generation: u32) -> DeviceManifestV1 {
                     BoundedString::new(format!("{index:03}{}", "b".repeat(509))).expect("relay URL")
                 })
                 .collect();
-            ActiveDeviceEntryV1 {
+            ActiveDeviceEntry {
                 device_id,
                 device_generation: 1,
-                signing_public_key: Ed25519PublicKeyV1::from_bytes([marker; 32]),
-                encryption_public_key: X25519PublicKeyV1::from_bytes([marker.wrapping_add(64); 32]),
-                transport_binding: TransportBindingV1 {
+                signing_public_key: Ed25519PublicKey::from_bytes([marker; 32]),
+                encryption_public_key: X25519PublicKey::from_bytes([marker.wrapping_add(64); 32]),
+                transport_binding: TransportBinding {
                     version: WireVersion::new(),
-                    unsigned: TransportBindingUnsignedV1 {
+                    unsigned: TransportBindingUnsigned {
                         version: WireVersion::new(),
                         account_id,
                         device_id,
@@ -559,21 +558,21 @@ fn large_manifest(account_id: AccountId, generation: u32) -> DeviceManifestV1 {
                             [marker.wrapping_add(128); 32],
                         ),
                         addressing_generation: 1,
-                        direct_addresses: DirectAddressesV1::new(direct_addresses)
+                        direct_addresses: DirectAddresses::new(direct_addresses)
                             .expect("direct addresses"),
-                        relay_urls: RelayUrlsV1::new(relay_urls).expect("relay URLs"),
+                        relay_urls: RelayUrls::new(relay_urls).expect("relay URLs"),
                     },
-                    device_signature: Ed25519SignatureV1::from_bytes([marker; 64]),
+                    device_signature: Ed25519Signature::from_bytes([marker; 64]),
                 },
             }
         })
         .collect();
-    let id_body = ManifestIdBodyV1 {
+    let id_body = ManifestIdBody {
         version: WireVersion::new(),
         account_id,
         generation,
-        governance_heads: GovernanceRefsV1::new(Vec::new()).expect("governance heads"),
-        active_devices: ActiveDevicesV1::new(active_devices).expect("active devices"),
+        governance_heads: GovernanceRefs::new(Vec::new()).expect("governance heads"),
+        active_devices: ActiveDevices::new(active_devices).expect("active devices"),
         mailbox_inbox_id: MailboxInboxId::from_bytes(
             generation
                 .to_be_bytes()
@@ -582,7 +581,7 @@ fn large_manifest(account_id: AccountId, generation: u32) -> DeviceManifestV1 {
                 .expect("mailbox id"),
         ),
     };
-    DeviceManifestV1 {
+    DeviceManifest {
         version: WireVersion::new(),
         manifest_id: derive_manifest_id(&id_body).expect("manifest id"),
         id_body,
@@ -607,27 +606,27 @@ fn validated_manifest(mnemonic: &str, marker: u8) -> ValidatedManifest {
     )
     .expect("device");
     let binding = device
-        .sign_transport_binding(TransportBindingUnsignedV1 {
+        .sign_transport_binding(TransportBindingUnsigned {
             version: WireVersion::new(),
             account_id: root.account_id(),
             device_id: device.device_id(),
             device_generation: device.generation(),
             iroh_endpoint_id: IrohEndpointId::from_bytes([marker.wrapping_add(150); 32]),
             addressing_generation: 1,
-            direct_addresses: DirectAddressesV1::new(vec![
+            direct_addresses: DirectAddresses::new(vec![
                 BoundedString::new(format!("127.0.0.1:{}", 4000 + u16::from(marker)))
                     .expect("direct address"),
             ])
             .expect("direct addresses"),
-            relay_urls: RelayUrlsV1::new(Vec::new()).expect("relay URLs"),
+            relay_urls: RelayUrls::new(Vec::new()).expect("relay URLs"),
         })
         .expect("transport binding");
-    let operation: RootGovernanceEnvelopeV1 = root
+    let operation: RootGovernanceEnvelope = root
         .authorize_device(
             &device,
             binding,
             MailboxInboxId::from_bytes([marker.wrapping_add(200); 32]),
-            GovernanceRefsV1::new(Vec::new()).expect("parents"),
+            GovernanceRefs::new(Vec::new()).expect("parents"),
             0,
         )
         .expect("authorize device");

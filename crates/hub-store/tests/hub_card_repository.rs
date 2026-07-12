@@ -1,16 +1,16 @@
 use hub_core::{
     codec::encode_canonical_body,
-    governance::{GovernanceRefsV1, RootGovernanceEnvelopeV1},
-    hub_card::HubCardUnsignedV1,
+    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    hub_card::HubCardUnsigned,
     ids::{IrohEndpointId, MailboxInboxId},
     manifest::{
-        DirectAddressesV1, GovernanceProofOperationsV1, ManifestGovernanceProofV1,
-        ManifestProofBytesV1, RelayUrlsV1, TransportBindingUnsignedV1, TransportBindingV1,
+        DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
+        RelayUrls, TransportBinding, TransportBindingUnsigned,
     },
-    wire::{FriendSubmissionSecretV1, WireVersion},
+    wire::{FriendSubmissionSecret, WireVersion},
 };
 use hub_crypto::{
-    AccountMnemonic, CryptographicallyVerifiedHubCardV1, DeviceKeyBundle, EntropyError,
+    AccountMnemonic, CryptographicallyVerifiedHubCard, DeviceKeyBundle, EntropyError,
     EntropySource, RootSigningKey, verify_hub_card,
 };
 use hub_store::{HubCardPutOutcome, HubCardStoreError, Store, StoreError};
@@ -38,9 +38,9 @@ struct Fixture {
     device_a: DeviceKeyBundle,
     device_b: DeviceKeyBundle,
     mailbox: MailboxInboxId,
-    authorize_a: RootGovernanceEnvelopeV1,
-    authorize_b: RootGovernanceEnvelopeV1,
-    revoke_a: RootGovernanceEnvelopeV1,
+    authorize_a: RootGovernanceEnvelope,
+    authorize_b: RootGovernanceEnvelope,
+    revoke_a: RootGovernanceEnvelope,
 }
 
 impl Fixture {
@@ -57,7 +57,7 @@ impl Fixture {
                 &device_a,
                 binding(root.account_id(), &device_a, 40, 1),
                 mailbox,
-                GovernanceRefsV1::new(Vec::new()).unwrap(),
+                GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
             .unwrap();
@@ -66,7 +66,7 @@ impl Fixture {
                 &device_b,
                 binding(root.account_id(), &device_b, 41, 1),
                 mailbox,
-                GovernanceRefsV1::new(vec![authorize_a.unsigned.governance_op_id]).unwrap(),
+                GovernanceRefs::new(vec![authorize_a.unsigned.governance_op_id]).unwrap(),
                 1,
             )
             .unwrap();
@@ -76,7 +76,7 @@ impl Fixture {
                 device_a.generation(),
                 0,
                 None,
-                GovernanceRefsV1::new(vec![authorize_b.unsigned.governance_op_id]).unwrap(),
+                GovernanceRefs::new(vec![authorize_b.unsigned.governance_op_id]).unwrap(),
                 2,
             )
             .unwrap();
@@ -91,28 +91,28 @@ impl Fixture {
         }
     }
 
-    fn proof(&self, operations: &[RootGovernanceEnvelopeV1]) -> ManifestGovernanceProofV1 {
+    fn proof(&self, operations: &[RootGovernanceEnvelope]) -> ManifestGovernanceProof {
         let reduction = reduce_governance(self.root.account_id(), operations).unwrap();
         assert!(reduction.buffered.is_empty());
         assert!(reduction.rejected.is_empty());
         let mut sorted = operations.to_vec();
         sorted.sort_by_key(|operation| operation.unsigned.governance_op_id);
-        ManifestGovernanceProofV1 {
+        ManifestGovernanceProof {
             version: WireVersion::new(),
             manifest: reduction.manifest.unwrap(),
-            governance_operations: GovernanceProofOperationsV1::new(sorted).unwrap(),
+            governance_operations: GovernanceProofOperations::new(sorted).unwrap(),
             checkpoint: None,
         }
     }
 
     fn card(
         &self,
-        proof: &ManifestGovernanceProofV1,
+        proof: &ManifestGovernanceProof,
         signer: &DeviceKeyBundle,
-        transport_binding: TransportBindingV1,
+        transport_binding: TransportBinding,
         rotation_epoch: u32,
         route_marker: u8,
-    ) -> (ValidatedManifest, CryptographicallyVerifiedHubCardV1) {
+    ) -> (ValidatedManifest, CryptographicallyVerifiedHubCard) {
         self.card_at_mailbox(
             proof,
             signer,
@@ -125,15 +125,15 @@ impl Fixture {
 
     fn card_at_mailbox(
         &self,
-        proof: &ManifestGovernanceProofV1,
+        proof: &ManifestGovernanceProof,
         signer: &DeviceKeyBundle,
-        transport_binding: TransportBindingV1,
+        transport_binding: TransportBinding,
         rotation_epoch: u32,
         mailbox_service_marker: u8,
         route_marker: u8,
-    ) -> (ValidatedManifest, CryptographicallyVerifiedHubCardV1) {
+    ) -> (ValidatedManifest, CryptographicallyVerifiedHubCard) {
         let card = signer
-            .sign_hub_card(HubCardUnsignedV1 {
+            .sign_hub_card(HubCardUnsigned {
                 version: WireVersion::new(),
                 account_id: self.root.account_id(),
                 rotation_epoch,
@@ -144,15 +144,15 @@ impl Fixture {
                 manifest_id: proof.manifest.manifest_id,
                 manifest_generation: proof.manifest.id_body.generation,
                 inline_manifest_proof: Some(
-                    ManifestProofBytesV1::new(encode_canonical_body(proof).unwrap()).unwrap(),
+                    ManifestProofBytes::new(encode_canonical_body(proof).unwrap()).unwrap(),
                 ),
                 mailbox_service_endpoint_id: IrohEndpointId::from_bytes(
                     [mailbox_service_marker; 32],
                 ),
-                mailbox_service_direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
-                mailbox_service_relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+                mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
                 mailbox_inbox_id: self.mailbox,
-                friend_submission_secret: FriendSubmissionSecretV1::from_bytes([route_marker; 16]),
+                friend_submission_secret: FriendSubmissionSecret::from_bytes([route_marker; 16]),
             })
             .unwrap();
         let verified = verify_hub_card(&card, &proof.manifest).unwrap();
@@ -721,7 +721,7 @@ fn larger_incomparable_governance_branch_records_conflict() {
             &device_c,
             binding(fixture.root.account_id(), &device_c, 72, 1),
             fixture.mailbox,
-            GovernanceRefsV1::new(vec![fixture.authorize_b.unsigned.governance_op_id]).unwrap(),
+            GovernanceRefs::new(vec![fixture.authorize_b.unsigned.governance_op_id]).unwrap(),
             2,
         )
         .unwrap();
@@ -731,7 +731,7 @@ fn larger_incomparable_governance_branch_records_conflict() {
             &device_d,
             binding(fixture.root.account_id(), &device_d, 82, 1),
             fixture.mailbox,
-            GovernanceRefsV1::new(vec![authorize_c.unsigned.governance_op_id]).unwrap(),
+            GovernanceRefs::new(vec![authorize_c.unsigned.governance_op_id]).unwrap(),
             3,
         )
         .unwrap();
@@ -750,7 +750,7 @@ fn larger_incomparable_governance_branch_records_conflict() {
     advertised_operations.push(fixture.revoke_a.clone());
     advertised_operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
     larger_branch.governance_operations =
-        GovernanceProofOperationsV1::new(advertised_operations).unwrap();
+        GovernanceProofOperations::new(advertised_operations).unwrap();
     assert!(larger_branch.manifest.id_body.generation > revoke_branch.manifest.id_body.generation);
     let revoke_b = revoke_branch
         .manifest
@@ -930,17 +930,17 @@ fn binding(
     device: &DeviceKeyBundle,
     endpoint_marker: u8,
     addressing_generation: u32,
-) -> TransportBindingV1 {
+) -> TransportBinding {
     device
-        .sign_transport_binding(TransportBindingUnsignedV1 {
+        .sign_transport_binding(TransportBindingUnsigned {
             version: WireVersion::new(),
             account_id,
             device_id: device.device_id(),
             device_generation: device.generation(),
             iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint_marker; 32]),
             addressing_generation,
-            direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
         })
         .unwrap()
 }

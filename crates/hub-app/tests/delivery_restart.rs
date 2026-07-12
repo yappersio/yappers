@@ -1,16 +1,16 @@
 use hub_app::HubApp;
 use hub_core::{
-    governance::GovernanceRefsV1,
+    governance::GovernanceRefs,
     ids::{AccountId, IrohEndpointId, MailboxInboxId},
     manifest::{
-        ActiveDeviceEntryV1, ActiveDevicesV1, DeviceManifestV1, DirectAddressesV1,
-        ManifestIdBodyV1, RelayUrlsV1, TransportBindingUnsignedV1, derive_manifest_id,
+        ActiveDeviceEntry, ActiveDevices, DeviceManifest, DirectAddresses, ManifestIdBody,
+        RelayUrls, TransportBindingUnsigned, derive_manifest_id,
     },
-    receipt::ReceiptUnsignedV1,
-    wire::{ContentTypeV1, PacketKindV1, PayloadClassV1, ReceiptStatusV1, WireVersion},
+    receipt::ReceiptUnsigned,
+    wire::{ContentType, PacketKind, PayloadClass, ReceiptStatus, WireVersion},
 };
 use hub_crypto::{
-    DeviceKeyBundle, EntropyError, EntropySource, PacketMetadataV1, encrypt_packet_with_nonce,
+    DeviceKeyBundle, EntropyError, EntropySource, PacketMetadata, encrypt_packet_with_nonce,
 };
 use hub_store::{OutboxState, SenderSelector};
 
@@ -51,17 +51,17 @@ fn repository_delivery_and_verified_receipt_survive_restart() {
                     &sender,
                     &sender_manifest,
                     &recipient_manifest,
-                    PacketMetadataV1 {
+                    PacketMetadata {
                         delivery_id: allocation.delivery_id,
                         delivery_revision: allocation.delivery_revision,
                         packet_seq: allocation.packet_seq,
                         created_at_ms: 1_000,
                         expires_at_ms: None,
-                        kind: PacketKindV1::GENERIC,
-                        content_type: ContentTypeV1::new("application/octet-stream".to_owned())
+                        kind: PacketKind::GENERIC,
+                        content_type: ContentType::new("application/octet-stream".to_owned())
                             .unwrap(),
                         schema_version: 1,
-                        payload_class: PayloadClassV1::INLINE,
+                        payload_class: PayloadClass::INLINE,
                     },
                     allocation.nonce,
                     b"repository-backed packet",
@@ -71,7 +71,7 @@ fn repository_delivery_and_verified_receipt_survive_restart() {
         )
         .unwrap();
     let receipt = recipient
-        .sign_receipt(ReceiptUnsignedV1 {
+        .sign_receipt(ReceiptUnsigned {
             version: WireVersion::new(),
             delivery_id: queued.envelope.delivery_id,
             delivery_revision: queued.envelope.delivery_revision,
@@ -82,7 +82,7 @@ fn repository_delivery_and_verified_receipt_survive_restart() {
             receiving_device_generation: recipient.generation(),
             recipient_manifest_id: recipient_manifest.manifest_id,
             receipt_seq: 1,
-            status: ReceiptStatusV1::RECEIVED,
+            status: ReceiptStatus::RECEIVED,
             received_at_ms: 2_000,
         })
         .unwrap();
@@ -107,25 +107,25 @@ fn repository_delivery_and_verified_receipt_survive_restart() {
     );
 }
 
-fn manifest(account_id: AccountId, device: &DeviceKeyBundle) -> DeviceManifestV1 {
+fn manifest(account_id: AccountId, device: &DeviceKeyBundle) -> DeviceManifest {
     let transport_binding = device
-        .sign_transport_binding(TransportBindingUnsignedV1 {
+        .sign_transport_binding(TransportBindingUnsigned {
             version: WireVersion::new(),
             account_id,
             device_id: device.device_id(),
             device_generation: device.generation(),
             iroh_endpoint_id: IrohEndpointId::from_bytes(*device.device_id().as_bytes()),
             addressing_generation: 1,
-            direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
         })
         .unwrap();
-    let id_body = ManifestIdBodyV1 {
+    let id_body = ManifestIdBody {
         version: WireVersion::new(),
         account_id,
         generation: 1,
-        governance_heads: GovernanceRefsV1::new(Vec::new()).unwrap(),
-        active_devices: ActiveDevicesV1::new(vec![ActiveDeviceEntryV1 {
+        governance_heads: GovernanceRefs::new(Vec::new()).unwrap(),
+        active_devices: ActiveDevices::new(vec![ActiveDeviceEntry {
             device_id: device.device_id(),
             device_generation: device.generation(),
             signing_public_key: device.signing_key().public_key(),
@@ -135,7 +135,7 @@ fn manifest(account_id: AccountId, device: &DeviceKeyBundle) -> DeviceManifestV1
         .unwrap(),
         mailbox_inbox_id: MailboxInboxId::from_bytes([5; 32]),
     };
-    DeviceManifestV1 {
+    DeviceManifest {
         version: WireVersion::new(),
         manifest_id: derive_manifest_id(&id_body).unwrap(),
         id_body,

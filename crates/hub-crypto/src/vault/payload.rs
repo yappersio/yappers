@@ -5,8 +5,8 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 use crate::{AccountMnemonic, DeviceKeyBundle};
 
 use super::{
-    record::{VaultProtectorKindV1, VaultRecordKindV1, VaultRecordV1},
-    types::{DeviceVaultSession, PasswordKdfParamsV1, RootVaultSession, VaultError},
+    record::{VaultProtectorKind, VaultRecord, VaultRecordKind},
+    types::{DeviceVaultSession, PasswordKdfParams, RootVaultSession, VaultError},
 };
 
 const PAYLOAD_AAD_DOMAIN: &[u8] = b"hub.vault-payload-aad.v1";
@@ -14,13 +14,13 @@ const PASSWORD_WRAP_AAD_DOMAIN: &[u8] = b"hub.vault-password-wrap-aad.v1";
 const DPAPI_ENTROPY_DOMAIN: &[u8] = b"hub.vault-dpapi-entropy.v1";
 
 #[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
-struct RootPayloadV1 {
+struct RootPayload {
     version: u16,
     mnemonic: String,
 }
 
 #[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
-struct DevicePayloadV1 {
+struct DevicePayload {
     version: u16,
     device_id: [u8; 32],
     device_generation: u32,
@@ -29,7 +29,7 @@ struct DevicePayloadV1 {
 }
 
 #[derive(Serialize)]
-struct DevicePayloadRefV1<'a> {
+struct DevicePayloadRef<'a> {
     version: u16,
     device_id: [u8; 32],
     device_generation: u32,
@@ -38,17 +38,17 @@ struct DevicePayloadRefV1<'a> {
 }
 
 #[derive(Serialize)]
-struct VaultContextV1 {
+struct VaultContext {
     version: u16,
-    kind: VaultRecordKindV1,
+    kind: VaultRecordKind,
     account_id: AccountId,
-    protector_kind: VaultProtectorKindV1,
+    protector_kind: VaultProtectorKind,
 }
 
 #[derive(Serialize)]
-struct PasswordWrapContextV1 {
-    context: VaultContextV1,
-    params: PasswordKdfParamsV1,
+struct PasswordWrapContext {
+    context: VaultContext,
+    params: PasswordKdfParams,
     salt: [u8; 16],
 }
 
@@ -71,7 +71,7 @@ pub(super) fn encode_root_payload(
     mnemonic: &AccountMnemonic,
 ) -> Result<EncodedVaultPayload, VaultError> {
     let mut exposed = mnemonic.expose_words();
-    encode_secret(&RootPayloadV1 {
+    encode_secret(&RootPayload {
         version: 1,
         mnemonic: std::mem::take(&mut *exposed),
     })
@@ -81,7 +81,7 @@ pub(super) fn encode_device_payload(
     device: &DeviceKeyBundle,
 ) -> Result<EncodedVaultPayload, VaultError> {
     let (signing_seed, encryption_secret) = device.secret_parts();
-    encode_secret(&DevicePayloadRefV1 {
+    encode_secret(&DevicePayloadRef {
         version: 1,
         device_id: device.device_id().into_bytes(),
         device_generation: device.generation(),
@@ -101,7 +101,7 @@ pub(super) fn decode_root_session(
     account_id: AccountId,
     plaintext: &[u8],
 ) -> Result<RootVaultSession, VaultError> {
-    let payload = decode_secret::<RootPayloadV1>(plaintext)?;
+    let payload = decode_secret::<RootPayload>(plaintext)?;
     if payload.version != 1 {
         return Err(VaultError::InvalidPayload);
     }
@@ -117,7 +117,7 @@ pub(super) fn decode_root_session(
 }
 
 pub(super) fn decode_device_session(plaintext: &[u8]) -> Result<DeviceVaultSession, VaultError> {
-    let mut payload = decode_secret::<DevicePayloadV1>(plaintext)?;
+    let mut payload = decode_secret::<DevicePayload>(plaintext)?;
     if payload.version != 1 {
         return Err(VaultError::InvalidPayload);
     }
@@ -132,13 +132,13 @@ pub(super) fn decode_device_session(plaintext: &[u8]) -> Result<DeviceVaultSessi
 }
 
 pub(super) fn validate_plaintext(
-    kind: VaultRecordKindV1,
+    kind: VaultRecordKind,
     account_id: AccountId,
     plaintext: &[u8],
 ) -> Result<(), VaultError> {
     match kind {
-        VaultRecordKindV1::Root => decode_root_session(account_id, plaintext).map(|_| ()),
-        VaultRecordKindV1::Device => decode_device_session(plaintext).map(|_| ()),
+        VaultRecordKind::Root => decode_root_session(account_id, plaintext).map(|_| ()),
+        VaultRecordKind::Device => decode_device_session(plaintext).map(|_| ()),
     }
 }
 
@@ -160,14 +160,14 @@ where
 }
 
 pub(super) fn payload_aad(
-    kind: VaultRecordKindV1,
+    kind: VaultRecordKind,
     account_id: AccountId,
-    protector_kind: VaultProtectorKindV1,
+    protector_kind: VaultProtectorKind,
 ) -> Result<Vec<u8>, VaultError> {
     encode_context(
         PAYLOAD_AAD_DOMAIN,
-        &VaultContextV1 {
-            version: VaultRecordV1::VERSION,
+        &VaultContext {
+            version: VaultRecord::VERSION,
             kind,
             account_id,
             protector_kind,
@@ -176,19 +176,19 @@ pub(super) fn payload_aad(
 }
 
 pub(super) fn password_wrap_aad(
-    kind: VaultRecordKindV1,
+    kind: VaultRecordKind,
     account_id: AccountId,
-    params: PasswordKdfParamsV1,
+    params: PasswordKdfParams,
     salt: [u8; 16],
 ) -> Result<Vec<u8>, VaultError> {
     encode_context(
         PASSWORD_WRAP_AAD_DOMAIN,
-        &PasswordWrapContextV1 {
-            context: VaultContextV1 {
-                version: VaultRecordV1::VERSION,
+        &PasswordWrapContext {
+            context: VaultContext {
+                version: VaultRecord::VERSION,
                 kind,
                 account_id,
-                protector_kind: VaultProtectorKindV1::PasswordArgon2id,
+                protector_kind: VaultProtectorKind::PasswordArgon2id,
             },
             params,
             salt,
@@ -197,16 +197,16 @@ pub(super) fn password_wrap_aad(
 }
 
 pub(super) fn dpapi_entropy(
-    kind: VaultRecordKindV1,
+    kind: VaultRecordKind,
     account_id: AccountId,
 ) -> Result<Vec<u8>, VaultError> {
     encode_context(
         DPAPI_ENTROPY_DOMAIN,
-        &VaultContextV1 {
-            version: VaultRecordV1::VERSION,
+        &VaultContext {
+            version: VaultRecord::VERSION,
             kind,
             account_id,
-            protector_kind: VaultProtectorKindV1::WindowsUserDpapi,
+            protector_kind: VaultProtectorKind::WindowsUserDpapi,
         },
     )
 }

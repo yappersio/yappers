@@ -5,19 +5,18 @@ use std::{
 
 use hub_core::{
     codec::decode_canonical_body,
-    document::RelationshipDocumentIdBodyV1,
+    document::RelationshipDocumentIdBody,
     friend::{FriendDecisionPayload, FriendRequestPayload, ReceiptBody},
-    manifest::{DeviceManifestV1, ManifestGovernanceProofV1, ManifestProofBytesV1},
-    receipt::ReceiptUnsignedV1,
-    relationship::SignedRelationshipEventV1,
+    manifest::{DeviceManifest, ManifestGovernanceProof, ManifestProofBytes},
+    receipt::ReceiptUnsigned,
+    relationship::SignedRelationshipEvent,
     relationship_proof::RelationshipLaneProofCarrier,
     relationship_publication::{
-        RelationshipDocumentRecordV1, RelationshipDocumentRecordsV1,
-        RelationshipGovernanceEvidenceV1, RelationshipStagingHashBodyV1, RelationshipStagingV1,
-        derive_relationship_staging_hash,
+        RelationshipDocumentRecord, RelationshipDocumentRecords, RelationshipGovernanceEvidence,
+        RelationshipStaging, RelationshipStagingHashBody, derive_relationship_staging_hash,
     },
-    relationship_smt::RelationshipLaneFreezeOpeningV1,
-    wire::{ReceiptStatusV1, WireVersion},
+    relationship_smt::RelationshipLaneFreezeOpening,
+    wire::{ReceiptStatus, WireVersion},
 };
 use hub_crypto::{
     DeviceKeyBundle, decrypt_verified_packet, verify_manifest_governance_proof,
@@ -39,8 +38,8 @@ type Clock = fn() -> u64;
 pub struct FriendRequestIngress {
     app: Arc<HubApp>,
     recipient: Arc<DeviceKeyBundle>,
-    recipient_proof_bytes: ManifestProofBytesV1,
-    recipient_manifest: DeviceManifestV1,
+    recipient_proof_bytes: ManifestProofBytes,
+    recipient_manifest: DeviceManifest,
     clock: Clock,
 }
 
@@ -62,7 +61,7 @@ impl FriendRequestIngress {
     pub fn new(
         app: Arc<HubApp>,
         recipient: Arc<DeviceKeyBundle>,
-        recipient_proof_bytes: ManifestProofBytesV1,
+        recipient_proof_bytes: ManifestProofBytes,
     ) -> Result<Self, FriendIngressError> {
         Self::with_clock(app, recipient, recipient_proof_bytes, unix_time_ms)
     }
@@ -70,7 +69,7 @@ impl FriendRequestIngress {
     pub fn with_clock(
         app: Arc<HubApp>,
         recipient: Arc<DeviceKeyBundle>,
-        recipient_proof_bytes: ManifestProofBytesV1,
+        recipient_proof_bytes: ManifestProofBytes,
         clock: Clock,
     ) -> Result<Self, FriendIngressError> {
         let validated = validate_manifest_proof(&recipient_proof_bytes)?;
@@ -187,7 +186,7 @@ impl FriendRequestIngress {
                 &staging,
                 &lane,
                 |context| {
-                    let receipt = self.recipient.sign_receipt(ReceiptUnsignedV1 {
+                    let receipt = self.recipient.sign_receipt(ReceiptUnsigned {
                         version: WireVersion::new(),
                         delivery_id: context.envelope.delivery_id,
                         delivery_revision: context.envelope.delivery_revision,
@@ -198,7 +197,7 @@ impl FriendRequestIngress {
                         receiving_device_generation: self.recipient.generation(),
                         recipient_manifest_id: context.envelope.recipient_manifest_id,
                         receipt_seq: context.receipt_seq,
-                        status: ReceiptStatusV1::RECEIVED,
+                        status: ReceiptStatus::RECEIVED,
                         received_at_ms: now_ms,
                     })?;
                     verify_receipt_for_manifest(&receipt, &self.recipient_manifest)
@@ -238,16 +237,16 @@ impl FriendRequestService for FriendRequestIngress {
 }
 
 pub(crate) struct ValidatedManifestProof {
-    pub(crate) proof: ManifestGovernanceProofV1,
-    pub(crate) manifest: DeviceManifestV1,
+    pub(crate) proof: ManifestGovernanceProof,
+    pub(crate) manifest: DeviceManifest,
     pub(crate) governance: CompleteGovernance,
     pub(crate) catalog: ManifestCatalog,
 }
 
 pub(crate) fn validate_manifest_proof(
-    bytes: &ManifestProofBytesV1,
+    bytes: &ManifestProofBytes,
 ) -> Result<ValidatedManifestProof, FriendIngressError> {
-    let proof = decode_canonical_body::<ManifestGovernanceProofV1>(bytes.as_slice())?;
+    let proof = decode_canonical_body::<ManifestGovernanceProof>(bytes.as_slice())?;
     verify_manifest_governance_proof(&proof)?;
     let account_id = proof.manifest.id_body.account_id;
     let governance =
@@ -274,7 +273,7 @@ enum PayloadKind {
 struct DecodedPayload {
     proof: RelationshipLaneProofCarrier,
     target_event: hub_core::ids::RelationshipEventId,
-    return_hub_card: hub_core::hub_card::HubCardV1,
+    return_hub_card: hub_core::hub_card::HubCard,
 }
 
 fn decode_payload(
@@ -306,13 +305,7 @@ fn decode_payload(
 
 fn proof_parts(
     proof: &RelationshipLaneProofCarrier,
-) -> Result<
-    (
-        &[SignedRelationshipEventV1],
-        &[RelationshipLaneFreezeOpeningV1],
-    ),
-    FriendIngressError,
-> {
+) -> Result<(&[SignedRelationshipEvent], &[RelationshipLaneFreezeOpening]), FriendIngressError> {
     if let Some(active) = proof.active.as_ref() {
         Ok((active.events.as_slice(), &[]))
     } else if let Some(frozen) = proof.frozen.as_ref() {
@@ -360,13 +353,13 @@ fn reduce_proof(
 }
 
 fn build_staging(
-    envelope: &hub_core::packet::PacketEnvelopeV1,
+    envelope: &hub_core::packet::PacketEnvelope,
     local_account: hub_core::ids::AccountId,
     target_event_id: hub_core::ids::RelationshipEventId,
     proof: RelationshipLaneProofCarrier,
-    governance: &[hub_core::governance::RootGovernanceEnvelopeV1],
-) -> Result<RelationshipStagingV1, FriendIngressError> {
-    let descriptor = RelationshipDocumentIdBodyV1 {
+    governance: &[hub_core::governance::RootGovernanceEnvelope],
+) -> Result<RelationshipStaging, FriendIngressError> {
+    let descriptor = RelationshipDocumentIdBody {
         version: WireVersion::new(),
         owner_account: local_account,
         peer_account: envelope.from_account,
@@ -375,10 +368,10 @@ fn build_staging(
     let (events, openings) = proof_parts(&proof)?;
     let mut records = events
         .iter()
-        .map(RelationshipDocumentRecordV1::relationship_event)
+        .map(RelationshipDocumentRecord::relationship_event)
         .collect::<Result<Vec<_>, _>>()?;
     for opening in openings {
-        records.push(RelationshipDocumentRecordV1::freeze_opening(
+        records.push(RelationshipDocumentRecord::freeze_opening(
             &descriptor,
             opening,
         )?);
@@ -390,7 +383,7 @@ fn build_staging(
             _ => (3, [0; 32]),
         },
     );
-    let body = RelationshipStagingHashBodyV1 {
+    let body = RelationshipStagingHashBody {
         version: WireVersion::new(),
         local_account,
         packet_id: envelope.packet_id,
@@ -399,11 +392,11 @@ fn build_staging(
         target_event_id,
         relationship_descriptor: descriptor,
         proof,
-        governance: RelationshipGovernanceEvidenceV1::new(governance.to_vec())?,
-        records: RelationshipDocumentRecordsV1::new(records)?,
+        governance: RelationshipGovernanceEvidence::new(governance.to_vec())?,
+        records: RelationshipDocumentRecords::new(records)?,
     };
     let staging_hash = derive_relationship_staging_hash(&body)?;
-    Ok(RelationshipStagingV1 {
+    Ok(RelationshipStaging {
         version: body.version,
         local_account: body.local_account,
         packet_id: body.packet_id,

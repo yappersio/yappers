@@ -5,14 +5,14 @@ use hub_core::{
         AutomergeSyncMessage, DeviceSyncBody, DeviceSyncRecord, SyncOpen, SyncSessionClose,
         SyncSessionError,
     },
-    document::{RelationshipDocumentIdBodyV1, SyncDocumentDescriptor},
+    document::{RelationshipDocumentIdBody, SyncDocumentDescriptor},
     ids::{AccountId, DeviceId, ManifestId},
     wire::{DeviceSyncErrorCode, DeviceSyncRecordKind, WireVersion},
 };
 
 fn relationship_open() -> SyncOpen {
     let account = AccountId::from_bytes([1; 32]);
-    let descriptor = SyncDocumentDescriptor::relationship_v1(RelationshipDocumentIdBodyV1 {
+    let descriptor = SyncDocumentDescriptor::relationship(RelationshipDocumentIdBody {
         version: WireVersion::new(),
         owner_account: account,
         peer_account: AccountId::from_bytes([2; 32]),

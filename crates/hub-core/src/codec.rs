@@ -188,12 +188,12 @@ mod tests {
     use super::*;
     use crate::{
         bounded::{BoundedBytes, BoundedVec},
-        governance::GovernanceRefsV1,
+        governance::GovernanceRefs,
         ids::{AccountId, MailboxInboxId},
         limits::{ACCOUNT_VIEW_SNAPSHOT_BYTES, RECEIPT_BODY_BYTES},
-        manifest::{ActiveDevicesV1, DeviceManifestV1, ManifestIdBodyV1, derive_manifest_id},
+        manifest::{ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id},
         message::MessageType,
-        view::{AccountViewIdBodyV1, AccountViewSnapshotV1, derive_account_view_id},
+        view::{AccountReductionIdBody, AccountReductionSnapshot, derive_account_view_id},
         wire::WireVersion,
     };
 
@@ -320,11 +320,11 @@ mod tests {
     #[test]
     fn account_view_snapshot_limit_accepts_boundary_and_rejects_plus_one() {
         assert!(
-            validate_canonical_body_len::<AccountViewSnapshotV1>(ACCOUNT_VIEW_SNAPSHOT_BYTES)
+            validate_canonical_body_len::<AccountReductionSnapshot>(ACCOUNT_VIEW_SNAPSHOT_BYTES)
                 .is_ok()
         );
         assert!(matches!(
-            validate_canonical_body_len::<AccountViewSnapshotV1>(
+            validate_canonical_body_len::<AccountReductionSnapshot>(
                 ACCOUNT_VIEW_SNAPSHOT_BYTES + 1
             ),
             Err(CanonicalWireError::BodyTooLarge {
@@ -339,18 +339,18 @@ mod tests {
     #[test]
     fn account_view_snapshot_full_encoder_enforces_injected_limit_and_public_constant() {
         let account_id = AccountId::from_bytes([1; 32]);
-        let manifest_body = ManifestIdBodyV1 {
+        let manifest_body = ManifestIdBody {
             version: WireVersion::new(),
             account_id,
             generation: 1,
-            governance_heads: GovernanceRefsV1::new(Vec::new()).unwrap(),
-            active_devices: ActiveDevicesV1::new(Vec::new()).unwrap(),
+            governance_heads: GovernanceRefs::new(Vec::new()).unwrap(),
+            active_devices: ActiveDevices::new(Vec::new()).unwrap(),
             mailbox_inbox_id: MailboxInboxId::from_bytes([2; 32]),
         };
-        let id_body = AccountViewIdBodyV1 {
+        let id_body = AccountReductionIdBody {
             version: WireVersion::new(),
             account_id,
-            manifest: DeviceManifestV1 {
+            manifest: DeviceManifest {
                 version: WireVersion::new(),
                 manifest_id: derive_manifest_id(&manifest_body).unwrap(),
                 id_body: manifest_body,
@@ -360,7 +360,7 @@ mod tests {
             contacts: BoundedVec::new(Vec::new()).unwrap(),
             activity: BoundedVec::new(Vec::new()).unwrap(),
         };
-        let snapshot = AccountViewSnapshotV1 {
+        let snapshot = AccountReductionSnapshot {
             version: WireVersion::new(),
             view_id: derive_account_view_id(&id_body).unwrap(),
             id_body,

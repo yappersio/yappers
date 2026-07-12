@@ -1,38 +1,38 @@
 use hub_core::{
     bounded::BoundedVec,
     codec::{decode_canonical_body, encode_canonical_body},
-    governance::GovernanceRefsV1,
+    governance::GovernanceRefs,
     ids::{
         AccountId, AccountViewId, DeviceId, FriendRequestId, GovernanceOpId, MailboxInboxId,
         ManifestId, OperationId, RelationshipEventId,
     },
-    manifest::{ActiveDevicesV1, DeviceManifestV1, ManifestIdBodyV1, derive_manifest_id},
+    manifest::{ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id},
     view::{
-        AccountViewIdBodyV1, AccountViewSnapshotV1, ContactView, ContactViewV1,
-        RelationshipEventProvenance, TrustedRelationshipLaneHeadV1, derive_account_view_id,
+        AccountReductionIdBody, AccountReductionSnapshot, ContactView, ReducedContactView,
+        RelationshipEventProvenance, TrustedRelationshipLaneHead, derive_account_view_id,
     },
-    wire::{ContactState, ContactStateV1, WireVersion},
+    wire::{ContactState, ReducedContactState, WireVersion},
 };
 
-fn empty_manifest(account_id: AccountId) -> DeviceManifestV1 {
-    let id_body = ManifestIdBodyV1 {
+fn empty_manifest(account_id: AccountId) -> DeviceManifest {
+    let id_body = ManifestIdBody {
         version: WireVersion::new(),
         account_id,
         generation: 1,
-        governance_heads: GovernanceRefsV1::new(Vec::new()).expect("heads"),
-        active_devices: ActiveDevicesV1::new(Vec::new()).expect("devices"),
+        governance_heads: GovernanceRefs::new(Vec::new()).expect("heads"),
+        active_devices: ActiveDevices::new(Vec::new()).expect("devices"),
         mailbox_inbox_id: MailboxInboxId::from_bytes([2; 32]),
     };
-    DeviceManifestV1 {
+    DeviceManifest {
         version: WireVersion::new(),
         manifest_id: derive_manifest_id(&id_body).expect("manifest id"),
         id_body,
     }
 }
 
-fn body() -> AccountViewIdBodyV1 {
+fn body() -> AccountReductionIdBody {
     let account_id = AccountId::from_bytes([1; 32]);
-    AccountViewIdBodyV1 {
+    AccountReductionIdBody {
         version: WireVersion::new(),
         account_id,
         manifest: empty_manifest(account_id),
@@ -46,14 +46,14 @@ fn body() -> AccountViewIdBodyV1 {
 #[test]
 fn account_view_snapshot_round_trips_and_binds_exact_body() {
     let id_body = body();
-    let snapshot = AccountViewSnapshotV1 {
+    let snapshot = AccountReductionSnapshot {
         version: WireVersion::new(),
         view_id: derive_account_view_id(&id_body).expect("view id"),
         id_body,
     };
     let encoded = encode_canonical_body(&snapshot).expect("encode");
     assert_eq!(
-        decode_canonical_body::<AccountViewSnapshotV1>(&encoded).expect("decode"),
+        decode_canonical_body::<AccountReductionSnapshot>(&encoded).expect("decode"),
         snapshot
     );
 
@@ -65,9 +65,9 @@ fn account_view_snapshot_round_trips_and_binds_exact_body() {
 #[test]
 fn contact_state_evidence_invariants_fail_closed() {
     let mut id_body = body();
-    id_body.contacts = BoundedVec::new(vec![ContactViewV1 {
+    id_body.contacts = BoundedVec::new(vec![ReducedContactView {
         peer_account: AccountId::from_bytes([3; 32]),
-        state: ContactStateV1::PENDING,
+        state: ReducedContactState::PENDING,
         request_id: None,
         requested_operation_id: None,
         accepted_operation_id: None,
@@ -80,16 +80,16 @@ fn contact_state_evidence_invariants_fail_closed() {
 #[test]
 fn contact_state_codes_are_exact_and_closed() {
     for (state, code) in [
-        (ContactStateV1::PENDING, 1),
-        (ContactStateV1::IGNORED, 2),
-        (ContactStateV1::ACCEPTED, 3),
-        (ContactStateV1::BLOCKED, 4),
+        (ReducedContactState::PENDING, 1),
+        (ReducedContactState::IGNORED, 2),
+        (ReducedContactState::ACCEPTED, 3),
+        (ReducedContactState::BLOCKED, 4),
     ] {
         assert_eq!(state.code(), code);
-        assert_eq!(ContactStateV1::from_code(code).expect("known"), state);
+        assert_eq!(ReducedContactState::from_code(code).expect("known"), state);
     }
-    assert!(ContactStateV1::from_code(0).is_err());
-    assert!(ContactStateV1::from_code(5).is_err());
+    assert!(ReducedContactState::from_code(0).is_err());
+    assert!(ReducedContactState::from_code(5).is_err());
 }
 
 fn provenance(marker: u8, event_account: AccountId) -> RelationshipEventProvenance {
@@ -107,7 +107,7 @@ fn provenance(marker: u8, event_account: AccountId) -> RelationshipEventProvenan
 fn relationship_view_bodies_round_trip() {
     let local = AccountId::from_bytes([1; 32]);
     let peer = AccountId::from_bytes([2; 32]);
-    let head = TrustedRelationshipLaneHeadV1 {
+    let head = TrustedRelationshipLaneHead {
         version: WireVersion::new(),
         event_account: local,
         peer_account: peer,
@@ -118,7 +118,7 @@ fn relationship_view_bodies_round_trip() {
     };
     let head_bytes = encode_canonical_body(&head).unwrap();
     assert_eq!(
-        decode_canonical_body::<TrustedRelationshipLaneHeadV1>(&head_bytes).unwrap(),
+        decode_canonical_body::<TrustedRelationshipLaneHead>(&head_bytes).unwrap(),
         head
     );
 

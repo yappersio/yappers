@@ -339,7 +339,7 @@ pub(super) fn encode_revision(canonical: &[u8]) -> Result<Vec<u8>, OutboxStoreEr
     Ok(bytes)
 }
 
-pub(super) fn decode_revision(bytes: &[u8]) -> Result<PacketEnvelopeV1, OutboxStoreError> {
+pub(super) fn decode_revision(bytes: &[u8]) -> Result<PacketEnvelope, OutboxStoreError> {
     if bytes.len() < 6 || bytes[..2] != VALUE_VERSION.to_be_bytes() {
         return Err(OutboxStoreError::Corrupt(
             "outbox revision header is invalid",

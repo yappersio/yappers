@@ -4,12 +4,12 @@ use hub_core::{
         AccountId, CapabilityId, DeliveryId, DeviceId, IrohEndpointId, MailboxInboxId, PacketId,
         RelationshipEventId,
     },
-    packet::PacketEnvelopeV1,
-    receipt::ReceiptV1,
-    relationship_publication::RelationshipDocumentRecordV1,
-    wire::{PacketNonceV1, ReceiptStatusV1},
+    packet::PacketEnvelope,
+    receipt::Receipt,
+    relationship_publication::RelationshipDocumentRecord,
+    wire::{PacketNonce, ReceiptStatus},
 };
-use hub_crypto::{CryptoError, EntropyError, EntropySource, VerifiedReceiptV1};
+use hub_crypto::{CryptoError, EntropyError, EntropySource, VerifiedReceipt};
 use hub_viewbase::RelationshipLaneReduction;
 use redb::{ReadableDatabase, ReadableTable};
 
@@ -44,7 +44,7 @@ pub struct OutboxAllocation {
     pub delivery_id: DeliveryId,
     pub delivery_revision: u32,
     pub packet_seq: u64,
-    pub nonce: PacketNonceV1,
+    pub nonce: PacketNonce,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,7 +75,7 @@ pub struct OutboxAttempt {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutboxDelivery {
     pub state: OutboxState,
-    pub envelope: PacketEnvelopeV1,
+    pub envelope: PacketEnvelope,
     pub attempt_count: u32,
     pub next_retry_at_ms: u64,
     pub mailbox_copy: Option<OutboxMailboxCopyState>,
@@ -237,9 +237,9 @@ mod tests {
             }
             let mut receipts = write.open_table(schema::OUTBOX_RECEIPTS).unwrap();
             let delivered_id = DeliveryId::from_bytes(0_u128.to_be_bytes());
-            let receipt = ReceiptV1 {
+            let receipt = Receipt {
                 version: hub_core::wire::WireVersion::new(),
-                unsigned: hub_core::receipt::ReceiptUnsignedV1 {
+                unsigned: hub_core::receipt::ReceiptUnsigned {
                     version: hub_core::wire::WireVersion::new(),
                     delivery_id: delivered_id,
                     delivery_revision: 0,
@@ -250,10 +250,10 @@ mod tests {
                     receiving_device_generation: 1,
                     recipient_manifest_id: hub_core::ids::ManifestId::from_bytes([6; 32]),
                     receipt_seq: 1,
-                    status: hub_core::wire::ReceiptStatusV1::RECEIVED,
+                    status: hub_core::wire::ReceiptStatus::RECEIVED,
                     received_at_ms: 0,
                 },
-                device_signature: hub_core::wire::Ed25519SignatureV1::from_bytes([7; 64]),
+                device_signature: hub_core::wire::Ed25519Signature::from_bytes([7; 64]),
             };
             let receipt_archive_key = receipt_key(delivered_id, 0, receipt.unsigned.packet_id);
             let canonical_receipt = encode_canonical_body(&receipt).unwrap();

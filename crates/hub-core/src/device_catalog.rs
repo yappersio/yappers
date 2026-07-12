@@ -9,11 +9,11 @@ use crate::{
     document::SyncDocumentDescriptor,
     ids::{
         AccountId, CatalogId, CatalogPageId, CatalogRequestId, DeviceId, DocumentId,
-        IrohEndpointId, ManifestId, PeerGovernanceEvidenceSetHashV1,
+        IrohEndpointId, ManifestId, PeerGovernanceEvidenceSetHash,
     },
     limits::{CONTROL_PAYLOAD_BYTES, DEVICE_CATALOG_BODY_BYTES},
     message::MessageType,
-    wire::{CatalogRequestNonce, DeviceCatalogKind, Ed25519SignatureV1, WireVersion},
+    wire::{CatalogRequestNonce, DeviceCatalogKind, Ed25519Signature, WireVersion},
 };
 
 pub const MAX_CATALOG_DESCRIPTORS: usize = 1_024;
@@ -30,7 +30,7 @@ pub type DeviceCatalogPayload = BoundedBytes<CONTROL_PAYLOAD_BYTES>;
 pub struct PeerGovernanceSummary {
     pub version: WireVersion,
     pub peer_account: AccountId,
-    pub evidence_set_hash: PeerGovernanceEvidenceSetHashV1,
+    pub evidence_set_hash: PeerGovernanceEvidenceSetHash,
     pub record_count: u64,
     pub canonical_bytes: u64,
 }
@@ -54,7 +54,7 @@ pub struct CatalogRequest {
     pub version: WireVersion,
     pub request_id: CatalogRequestId,
     pub unsigned: CatalogRequestUnsigned,
-    pub device_signature: Ed25519SignatureV1,
+    pub device_signature: Ed25519Signature,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,7 +89,7 @@ pub struct CatalogPage {
     pub version: WireVersion,
     pub page_id: CatalogPageId,
     pub unsigned: CatalogPageUnsigned,
-    pub responder_signature: Ed25519SignatureV1,
+    pub responder_signature: Ed25519Signature,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -72,7 +72,7 @@ fn finalize_account_view(
         Err(_) => {
             store.relationships().terminate_published_with_hold(
                 &recovery.marker,
-                hub_core::relationship_store::RelationshipPeerHoldReasonV1::AUTHORITY_CHANGED,
+                hub_core::relationship_store::RelationshipPeerHoldReason::AUTHORITY_CHANGED,
             )?;
             Err(RelationshipPublicationError::TerminalHoldInstalled)
         }

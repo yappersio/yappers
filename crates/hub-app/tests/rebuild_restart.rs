@@ -4,17 +4,14 @@ use hub_app::{
 use hub_core::{
     bounded::BoundedString,
     codec::encode_canonical_body,
-    domain::{
-        AccountOperationBodyV1, AccountOperationPayloadV1, OperationCausalParentsV1, ProfileSetV1,
-    },
+    domain::{AccountOperationBody, AccountOperationPayload, OperationCausalParents, ProfileSet},
     governance::{
-        DocumentIdBodyV1, DomainOperationPayloadV1, GovernanceRefsV1, OperationIdBodyV1,
-        ScopeIdBodyV1, SignedOpUnsignedV1, SignedOpV1, derive_document_id, derive_operation_id,
-        derive_scope_id,
+        DocumentIdBody, DomainOperationPayload, GovernanceRefs, OperationIdBody, ScopeIdBody,
+        SignedOp, SignedOpUnsigned, derive_document_id, derive_operation_id, derive_scope_id,
     },
     ids::{AccountId, IrohEndpointId, MailboxInboxId, OperationId},
-    manifest::{DirectAddressesV1, RelayUrlsV1, TransportBindingUnsignedV1},
-    wire::{AccountOperationKindV1, DeviceOperationKindV1, DocumentKindV1, WireVersion},
+    manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
+    wire::{AccountOperationKind, DeviceOperationKind, DocumentKind, WireVersion},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
 use hub_store::{
@@ -66,7 +63,7 @@ fn durable_revoke_invalidates_sync_context_until_full_rebuild() {
             &device_a,
             transport_binding(account_id, &device_a, 11),
             mailbox,
-            GovernanceRefsV1::new(Vec::new()).expect("empty governance refs"),
+            GovernanceRefs::new(Vec::new()).expect("empty governance refs"),
             0,
         )
         .expect("authorize device A");
@@ -75,7 +72,7 @@ fn durable_revoke_invalidates_sync_context_until_full_rebuild() {
             &device_b,
             transport_binding(account_id, &device_b, 12),
             mailbox,
-            GovernanceRefsV1::new(vec![authorize_a.unsigned.governance_op_id])
+            GovernanceRefs::new(vec![authorize_a.unsigned.governance_op_id])
                 .expect("authorize parent"),
             1,
         )
@@ -114,7 +111,7 @@ fn durable_revoke_invalidates_sync_context_until_full_rebuild() {
             device_b.generation(),
             0,
             None,
-            GovernanceRefsV1::new(active_frontier.clone()).expect("revoke parent"),
+            GovernanceRefs::new(active_frontier.clone()).expect("revoke parent"),
             2,
         )
         .expect("revoke B");
@@ -198,7 +195,7 @@ fn transport_binding_rotation_survives_restart_and_rejects_stale_evidence() {
             &device_a,
             baseline.clone(),
             mailbox,
-            GovernanceRefsV1::new(Vec::new()).expect("empty governance refs"),
+            GovernanceRefs::new(Vec::new()).expect("empty governance refs"),
             0,
         )
         .expect("authorize device A");
@@ -278,7 +275,7 @@ fn transport_binding_rotation_survives_restart_and_rejects_stale_evidence() {
         ));
 
         let mut forged = transport_binding_generation(account_id, &device_a, 24, 3);
-        forged.device_signature = hub_core::wire::Ed25519SignatureV1::from_bytes([0; 64]);
+        forged.device_signature = hub_core::wire::Ed25519Signature::from_bytes([0; 64]);
         assert!(matches!(
             app.install_transport_binding(account_id, &forged),
             Err(hub_app::SyncAuthorityStateError::TransportBinding(
@@ -347,7 +344,7 @@ fn restart_rebuilds_canonical_account_view_from_persisted_dtos() {
             &device_a,
             transport_binding(account_id, &device_a, 11),
             mailbox,
-            GovernanceRefsV1::new(Vec::new()).expect("empty governance refs"),
+            GovernanceRefs::new(Vec::new()).expect("empty governance refs"),
             0,
         )
         .expect("authorize device A");
@@ -365,7 +362,7 @@ fn restart_rebuilds_canonical_account_view_from_persisted_dtos() {
             &device_b,
             transport_binding(account_id, &device_b, 12),
             mailbox,
-            GovernanceRefsV1::new(vec![authorize_a.unsigned.governance_op_id])
+            GovernanceRefs::new(vec![authorize_a.unsigned.governance_op_id])
                 .expect("authorize parent"),
             1,
         )
@@ -540,9 +537,9 @@ fn profile_chain(
     account_id: AccountId,
     device: &DeviceKeyBundle,
     manifest_id: hub_core::ids::ManifestId,
-    document: &DocumentIdBodyV1,
+    document: &DocumentIdBody,
     count: usize,
-) -> Vec<SignedOpV1> {
+) -> Vec<SignedOp> {
     let mut operations = Vec::with_capacity(count);
     let mut previous = None;
     for revision in 1..=count {
@@ -567,32 +564,32 @@ fn profile_operation(
     account_id: AccountId,
     device: &DeviceKeyBundle,
     manifest_id: hub_core::ids::ManifestId,
-    document: &DocumentIdBodyV1,
+    document: &DocumentIdBody,
     source_seq: u64,
     previous_operation_id: Option<OperationId>,
     revision: u64,
     display_name: &str,
-) -> SignedOpV1 {
+) -> SignedOp {
     let parents = previous_operation_id.into_iter().collect::<Vec<_>>();
-    let profile = ProfileSetV1 {
+    let profile = ProfileSet {
         version: WireVersion::new(),
         revision,
-        profile_parents: OperationCausalParentsV1::new(parents.clone()).expect("profile parents"),
+        profile_parents: OperationCausalParents::new(parents.clone()).expect("profile parents"),
         display_name: BoundedString::new(display_name.to_owned()).expect("display name"),
         about: None,
         status: None,
         small_avatar: None,
     };
-    let payload = AccountOperationPayloadV1 {
+    let payload = AccountOperationPayload {
         version: WireVersion::new(),
-        operation_kind: AccountOperationKindV1::PROFILE_SET,
-        causal_parents: OperationCausalParentsV1::new(parents).expect("causal parents"),
-        operation_body: AccountOperationBodyV1::new(
+        operation_kind: AccountOperationKind::PROFILE_SET,
+        causal_parents: OperationCausalParents::new(parents).expect("causal parents"),
+        operation_body: AccountOperationBody::new(
             encode_canonical_body(&profile).expect("profile body"),
         )
         .expect("bounded profile body"),
     };
-    let id_body = OperationIdBodyV1 {
+    let id_body = OperationIdBody {
         version: WireVersion::new(),
         account_id,
         scope_id: document.scope_id,
@@ -603,14 +600,14 @@ fn profile_operation(
         source_seq,
         previous_operation_id,
         created_at_ms: source_seq * 1_000,
-        carrier_kind: DeviceOperationKindV1::DOMAIN_OPERATION,
+        carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
         schema_version: 1,
-        payload: DomainOperationPayloadV1::new(
+        payload: DomainOperationPayload::new(
             encode_canonical_body(&payload).expect("domain payload"),
         )
         .expect("bounded domain payload"),
     };
-    let unsigned = SignedOpUnsignedV1 {
+    let unsigned = SignedOpUnsigned {
         version: WireVersion::new(),
         operation_id: derive_operation_id(&id_body).expect("operation id"),
         id_body,
@@ -618,11 +615,11 @@ fn profile_operation(
     device.sign_operation(unsigned).expect("signed operation")
 }
 
-fn account_core_document(account_id: AccountId) -> DocumentIdBodyV1 {
-    DocumentIdBodyV1 {
+fn account_core_document(account_id: AccountId) -> DocumentIdBody {
+    DocumentIdBody {
         version: WireVersion::new(),
-        scope_id: derive_scope_id(&ScopeIdBodyV1::account(account_id)).expect("scope id"),
-        document_kind: DocumentKindV1::ACCOUNT_CORE,
+        scope_id: derive_scope_id(&ScopeIdBody::account(account_id)).expect("scope id"),
+        document_kind: DocumentKind::ACCOUNT_CORE,
         partition: 0,
         generation: 1,
     }
@@ -632,17 +629,17 @@ fn transport_binding(
     account_id: AccountId,
     device: &DeviceKeyBundle,
     endpoint_byte: u8,
-) -> hub_core::manifest::TransportBindingV1 {
+) -> hub_core::manifest::TransportBinding {
     device
-        .sign_transport_binding(TransportBindingUnsignedV1 {
+        .sign_transport_binding(TransportBindingUnsigned {
             version: WireVersion::new(),
             account_id,
             device_id: device.device_id(),
             device_generation: device.generation(),
             iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint_byte; 32]),
             addressing_generation: 1,
-            direct_addresses: DirectAddressesV1::new(Vec::new()).expect("direct addresses"),
-            relay_urls: RelayUrlsV1::new(Vec::new()).expect("relay urls"),
+            direct_addresses: DirectAddresses::new(Vec::new()).expect("direct addresses"),
+            relay_urls: RelayUrls::new(Vec::new()).expect("relay urls"),
         })
         .expect("transport binding")
 }
@@ -652,17 +649,17 @@ fn transport_binding_generation(
     device: &DeviceKeyBundle,
     endpoint_byte: u8,
     addressing_generation: u32,
-) -> hub_core::manifest::TransportBindingV1 {
+) -> hub_core::manifest::TransportBinding {
     device
-        .sign_transport_binding(TransportBindingUnsignedV1 {
+        .sign_transport_binding(TransportBindingUnsigned {
             version: WireVersion::new(),
             account_id,
             device_id: device.device_id(),
             device_generation: device.generation(),
             iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint_byte; 32]),
             addressing_generation,
-            direct_addresses: DirectAddressesV1::new(Vec::new()).expect("direct addresses"),
-            relay_urls: RelayUrlsV1::new(Vec::new()).expect("relay urls"),
+            direct_addresses: DirectAddresses::new(Vec::new()).expect("direct addresses"),
+            relay_urls: RelayUrls::new(Vec::new()).expect("relay urls"),
         })
         .expect("transport binding")
 }

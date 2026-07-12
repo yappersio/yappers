@@ -11,8 +11,8 @@ use hub_core::{
         MailboxLeaseItemIds, MailboxSubmitRequest, derive_mailbox_payload_hash,
         derive_mailbox_receipt_item_id,
     },
-    manifest::ManifestProofBytesV1,
-    wire::{MailboxItemKind, MailboxOperation, MailboxOutcome, PacketKindV1, WireVersion},
+    manifest::ManifestProofBytes,
+    wire::{MailboxItemKind, MailboxOperation, MailboxOutcome, PacketKind, WireVersion},
 };
 use hub_crypto::DeviceKeyBundle;
 use hub_net::{
@@ -76,7 +76,7 @@ impl MailboxPollAttempt {
 pub struct MailboxInbox {
     app: Arc<HubApp>,
     recipient: Arc<DeviceKeyBundle>,
-    recipient_proof: ManifestProofBytesV1,
+    recipient_proof: ManifestProofBytes,
     account_id: AccountId,
     manifest_id: ManifestId,
     endpoint_id: IrohEndpointId,
@@ -100,7 +100,7 @@ impl MailboxInbox {
     pub fn new(
         app: Arc<HubApp>,
         recipient: Arc<DeviceKeyBundle>,
-        recipient_proof: ManifestProofBytesV1,
+        recipient_proof: ManifestProofBytes,
     ) -> Result<Self, MailboxInboxError> {
         let validated = validate_manifest_proof(&recipient_proof)
             .map_err(|error| MailboxInboxError::ManifestProof(Box::new(error)))?;
@@ -276,7 +276,7 @@ impl MailboxInbox {
         match &frame.item {
             MailboxItemFrame::Packet(packet) => {
                 let receipt = match packet.kind {
-                    PacketKindV1::FRIEND_REQUEST => self
+                    PacketKind::FRIEND_REQUEST => self
                         .friend_control
                         .receive_from_mailbox(FriendControlBody::Request(FriendRequestBody {
                             version: WireVersion::new(),
@@ -284,7 +284,7 @@ impl MailboxInbox {
                             packet: packet.clone(),
                         }))
                         .map_err(|error| MailboxInboxError::FriendIngress(Box::new(error)))?,
-                    PacketKindV1::FRIEND_DECISION => self
+                    PacketKind::FRIEND_DECISION => self
                         .friend_control
                         .receive_from_mailbox(FriendControlBody::Decision(FriendDecisionBody {
                             version: WireVersion::new(),
@@ -292,7 +292,7 @@ impl MailboxInbox {
                             packet: packet.clone(),
                         }))
                         .map_err(|error| MailboxInboxError::FriendIngress(Box::new(error)))?,
-                    PacketKindV1::GENERIC => self
+                    PacketKind::GENERIC => self
                         .friend_packet
                         .receive_from_mailbox(FriendPacketBody {
                             version: WireVersion::new(),

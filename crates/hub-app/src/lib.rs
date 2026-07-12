@@ -253,7 +253,7 @@ impl HubApp {
     pub fn install_transport_binding(
         &self,
         account_id: hub_core::ids::AccountId,
-        binding: &hub_core::manifest::TransportBindingV1,
+        binding: &hub_core::manifest::TransportBinding,
     ) -> Result<TransportBindingInstallOutcome, SyncAuthorityStateError> {
         let before = self
             .store
@@ -468,7 +468,7 @@ impl HubApp {
     pub fn rebuild_account(
         &self,
         account_id: hub_core::ids::AccountId,
-        document_descriptors: &[hub_core::governance::DocumentIdBodyV1],
+        document_descriptors: &[hub_core::governance::DocumentIdBody],
         external_contacts: &hub_viewbase::ExternalContactEvidenceCatalog,
     ) -> Result<PersistedAccountRebuild, HubAccountRebuildError> {
         let rebuilt = rebuild_account_from_store(

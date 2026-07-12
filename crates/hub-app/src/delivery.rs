@@ -1,6 +1,6 @@
 use hub_core::{
-    friend::ReceiptBody, ids::DeliveryId, manifest::DeviceManifestV1, packet::PacketEnvelopeV1,
-    receipt::ReceiptV1,
+    friend::ReceiptBody, ids::DeliveryId, manifest::DeviceManifest, packet::PacketEnvelope,
+    receipt::Receipt,
 };
 use hub_crypto::{CryptoError, EntropySource, verify_receipt_for_manifest};
 use hub_store::{
@@ -26,7 +26,7 @@ impl<'store> DeliveryUseCases<'store> {
     ) -> Result<OutboxDelivery, OutboxStoreError>
     where
         E: EntropySource,
-        F: FnOnce(OutboxAllocation, &mut E) -> Result<PacketEnvelopeV1, CryptoError>,
+        F: FnOnce(OutboxAllocation, &mut E) -> Result<PacketEnvelope, CryptoError>,
     {
         self.store
             .outbox()
@@ -41,7 +41,7 @@ impl<'store> DeliveryUseCases<'store> {
     ) -> Result<OutboxDelivery, OutboxStoreError>
     where
         E: EntropySource,
-        F: FnOnce(OutboxAllocation, &mut E) -> Result<PacketEnvelopeV1, CryptoError>,
+        F: FnOnce(OutboxAllocation, &mut E) -> Result<PacketEnvelope, CryptoError>,
     {
         self.store
             .outbox()
@@ -126,8 +126,8 @@ impl<'store> DeliveryUseCases<'store> {
 
     pub fn apply_receipt(
         &self,
-        receipt: &ReceiptV1,
-        recipient_manifest: &DeviceManifestV1,
+        receipt: &Receipt,
+        recipient_manifest: &DeviceManifest,
         observed_at_ms: u64,
     ) -> Result<OutboxStatus, ApplyReceiptError> {
         let verified = verify_receipt_for_manifest(receipt, recipient_manifest)?;

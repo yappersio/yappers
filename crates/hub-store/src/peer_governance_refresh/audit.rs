@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use hub_core::peer_governance::PeerGovernanceFrontierV1;
+use hub_core::peer_governance::PeerGovernanceFrontier;
 use redb::{ReadableDatabase, ReadableTable};
 
 use super::*;
@@ -63,7 +63,7 @@ fn audit_inner(database: &redb::Database) -> Result<(), PeerGovernanceRefreshSto
             {
                 return Err(PeerGovernanceRefreshStoreError::Corrupt);
             }
-            let envelope: RootGovernanceEnvelopeV1 = decode_exact(staged_value.value())?;
+            let envelope: RootGovernanceEnvelope = decode_exact(staged_value.value())?;
             if envelope.unsigned.governance_op_id != operation_id
                 || envelope.unsigned.id_body.account_id != peer
             {
@@ -121,7 +121,7 @@ fn audit_inner(database: &redb::Database) -> Result<(), PeerGovernanceRefreshSto
         let (key, value) = row.map_err(StoreError::from)?;
         let (local, peer) = decode_refresh_key(key.value())?;
         let frontier =
-            hub_core::codec::decode_canonical_body::<PeerGovernanceFrontierV1>(value.value())
+            hub_core::codec::decode_canonical_body::<PeerGovernanceFrontier>(value.value())
                 .map_err(|_| PeerGovernanceRefreshStoreError::Corrupt)?;
         if frontier.refresh_required != marker_pairs.contains(&(local, peer)) {
             return Err(PeerGovernanceRefreshStoreError::Corrupt);

@@ -10,45 +10,45 @@ use crate::{
         ABOUT_STATUS_BYTES, ACCOUNT_OPERATION_BODY_BYTES, ACCOUNT_OPERATION_CAUSAL_REFS,
         DISPLAY_NAME_BYTES, PROFILE_SMALL_AVATAR_BYTES, SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
     },
-    wire::{AccountOperationKindV1, ActivityDirectionV1, PacketKindV1, WireVersion},
+    wire::{AccountOperationKind, ActivityDirection, PacketKind, WireVersion},
 };
 
-pub type OperationCausalParentsV1 = BoundedVec<OperationId, ACCOUNT_OPERATION_CAUSAL_REFS>;
-pub type AccountOperationBodyV1 = BoundedBytes<ACCOUNT_OPERATION_BODY_BYTES>;
-pub type ProfileDisplayNameV1 = BoundedString<DISPLAY_NAME_BYTES>;
-pub type ProfileTextV1 = BoundedString<ABOUT_STATUS_BYTES>;
-pub type ProfileSmallAvatarV1 = BoundedBytes<PROFILE_SMALL_AVATAR_BYTES>;
+pub type OperationCausalParents = BoundedVec<OperationId, ACCOUNT_OPERATION_CAUSAL_REFS>;
+pub type AccountOperationBody = BoundedBytes<ACCOUNT_OPERATION_BODY_BYTES>;
+pub type ProfileDisplayName = BoundedString<DISPLAY_NAME_BYTES>;
+pub type ProfileText = BoundedString<ABOUT_STATUS_BYTES>;
+pub type ProfileSmallAvatar = BoundedBytes<PROFILE_SMALL_AVATAR_BYTES>;
 
 // Every relationship `peer_account` is checked against the owning account by
 // the reducer, which has the required owner context. Wire decoding cannot make
 // that comparison without inventing authority context.
 
-/// Explicit tagged carrier encoded inside `SignedOpV1.id_body.payload`.
+/// Explicit tagged carrier encoded inside `SignedOp.id_body.payload`.
 ///
 /// The owning operation id is unavailable while this body is decoded, so the
 /// reducer additionally verifies that `causal_parents` excludes that id.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AccountOperationPayloadV1 {
+pub struct AccountOperationPayload {
     pub version: WireVersion,
-    pub operation_kind: AccountOperationKindV1,
-    pub causal_parents: OperationCausalParentsV1,
-    pub operation_body: AccountOperationBodyV1,
+    pub operation_kind: AccountOperationKind,
+    pub causal_parents: OperationCausalParents,
+    pub operation_body: AccountOperationBody,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProfileSetV1 {
+pub struct ProfileSet {
     pub version: WireVersion,
     pub revision: u64,
-    pub profile_parents: OperationCausalParentsV1,
-    pub display_name: ProfileDisplayNameV1,
-    pub about: Option<ProfileTextV1>,
-    pub status: Option<ProfileTextV1>,
-    pub small_avatar: Option<ProfileSmallAvatarV1>,
+    pub profile_parents: OperationCausalParents,
+    pub display_name: ProfileDisplayName,
+    pub about: Option<ProfileText>,
+    pub status: Option<ProfileText>,
+    pub small_avatar: Option<ProfileSmallAvatar>,
 }
 
 /// The reducer verifies that `peer_account` differs from the owning account.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ContactRequestedV1 {
+pub struct ContactRequested {
     pub version: WireVersion,
     pub request_id: FriendRequestId,
     pub peer_account: AccountId,
@@ -56,7 +56,7 @@ pub struct ContactRequestedV1 {
 
 /// The reducer validates every referenced operation's owner, peer, request and kind.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ContactAcceptedV1 {
+pub struct ContactAccepted {
     pub version: WireVersion,
     pub request_id: FriendRequestId,
     pub peer_account: AccountId,
@@ -64,7 +64,7 @@ pub struct ContactAcceptedV1 {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RequestIgnoredV1 {
+pub struct AccountRequestIgnored {
     pub version: WireVersion,
     pub request_id: FriendRequestId,
     pub peer_account: AccountId,
@@ -72,21 +72,21 @@ pub struct RequestIgnoredV1 {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ContactBlockedV1 {
+pub struct AccountContactBlocked {
     pub version: WireVersion,
     pub peer_account: AccountId,
     pub request_id: Option<FriendRequestId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ContactUnblockedV1 {
+pub struct AccountContactUnblocked {
     pub version: WireVersion,
     pub peer_account: AccountId,
     pub blocked_operation_id: OperationId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RequestWithdrawnV1 {
+pub struct RequestWithdrawn {
     pub version: WireVersion,
     pub request_id: FriendRequestId,
     pub peer_account: AccountId,
@@ -94,7 +94,7 @@ pub struct RequestWithdrawnV1 {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RequestExpiredV1 {
+pub struct AccountRequestExpired {
     pub version: WireVersion,
     pub request_id: FriendRequestId,
     pub peer_account: AccountId,
@@ -103,7 +103,7 @@ pub struct RequestExpiredV1 {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ContactRemovedV1 {
+pub struct ContactRemoved {
     pub version: WireVersion,
     pub request_id: FriendRequestId,
     pub peer_account: AccountId,
@@ -113,40 +113,40 @@ pub struct ContactRemovedV1 {
 /// Shared packet summary only; retry and delivery state remain store-owned.
 /// The reducer verifies that `peer_account` differs from the owning account.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PacketActivityV1 {
+pub struct PacketActivity {
     pub version: WireVersion,
-    pub direction: ActivityDirectionV1,
+    pub direction: ActivityDirection,
     pub peer_account: AccountId,
     pub delivery_id: DeliveryId,
     pub packet_id: PacketId,
     pub delivery_revision: u32,
-    pub packet_kind: PacketKindV1,
+    pub packet_kind: PacketKind,
     pub byte_count: u64,
 }
 
-impl AccountOperationPayloadV1 {
+impl AccountOperationPayload {
     fn validate_selected_body(&self) -> Result<(), CanonicalShapeError> {
         let bytes = self.operation_body.as_slice();
-        let valid = if self.operation_kind == AccountOperationKindV1::PROFILE_SET {
-            decode_canonical_body::<ProfileSetV1>(bytes).map(|_| ())
-        } else if self.operation_kind == AccountOperationKindV1::CONTACT_REQUESTED {
-            decode_canonical_body::<ContactRequestedV1>(bytes).map(|_| ())
-        } else if self.operation_kind == AccountOperationKindV1::CONTACT_ACCEPTED {
-            decode_canonical_body::<ContactAcceptedV1>(bytes).map(|_| ())
-        } else if self.operation_kind == AccountOperationKindV1::REQUEST_IGNORED {
-            decode_canonical_body::<RequestIgnoredV1>(bytes).map(|_| ())
-        } else if self.operation_kind == AccountOperationKindV1::CONTACT_BLOCKED {
-            decode_canonical_body::<ContactBlockedV1>(bytes).map(|_| ())
-        } else if self.operation_kind == AccountOperationKindV1::CONTACT_UNBLOCKED {
-            decode_canonical_body::<ContactUnblockedV1>(bytes).map(|_| ())
-        } else if self.operation_kind == AccountOperationKindV1::REQUEST_WITHDRAWN {
-            decode_canonical_body::<RequestWithdrawnV1>(bytes).map(|_| ())
-        } else if self.operation_kind == AccountOperationKindV1::REQUEST_EXPIRED {
-            decode_canonical_body::<RequestExpiredV1>(bytes).map(|_| ())
-        } else if self.operation_kind == AccountOperationKindV1::CONTACT_REMOVED {
-            decode_canonical_body::<ContactRemovedV1>(bytes).map(|_| ())
+        let valid = if self.operation_kind == AccountOperationKind::PROFILE_SET {
+            decode_canonical_body::<ProfileSet>(bytes).map(|_| ())
+        } else if self.operation_kind == AccountOperationKind::CONTACT_REQUESTED {
+            decode_canonical_body::<ContactRequested>(bytes).map(|_| ())
+        } else if self.operation_kind == AccountOperationKind::CONTACT_ACCEPTED {
+            decode_canonical_body::<ContactAccepted>(bytes).map(|_| ())
+        } else if self.operation_kind == AccountOperationKind::REQUEST_IGNORED {
+            decode_canonical_body::<AccountRequestIgnored>(bytes).map(|_| ())
+        } else if self.operation_kind == AccountOperationKind::CONTACT_BLOCKED {
+            decode_canonical_body::<AccountContactBlocked>(bytes).map(|_| ())
+        } else if self.operation_kind == AccountOperationKind::CONTACT_UNBLOCKED {
+            decode_canonical_body::<AccountContactUnblocked>(bytes).map(|_| ())
+        } else if self.operation_kind == AccountOperationKind::REQUEST_WITHDRAWN {
+            decode_canonical_body::<RequestWithdrawn>(bytes).map(|_| ())
+        } else if self.operation_kind == AccountOperationKind::REQUEST_EXPIRED {
+            decode_canonical_body::<AccountRequestExpired>(bytes).map(|_| ())
+        } else if self.operation_kind == AccountOperationKind::CONTACT_REMOVED {
+            decode_canonical_body::<ContactRemoved>(bytes).map(|_| ())
         } else {
-            decode_canonical_body::<PacketActivityV1>(bytes).map(|_| ())
+            decode_canonical_body::<PacketActivity>(bytes).map(|_| ())
         };
         valid.map_err(|_| CanonicalShapeError::new("operation body does not match its kind"))
     }
@@ -156,8 +156,8 @@ fn strictly_sorted<T: Ord>(values: &[T]) -> bool {
     values.windows(2).all(|pair| pair[0] < pair[1])
 }
 
-impl private::Sealed for AccountOperationPayloadV1 {}
-impl CanonicalBody for AccountOperationPayloadV1 {
+impl private::Sealed for AccountOperationPayload {}
+impl CanonicalBody for AccountOperationPayload {
     const BODY_NAME: &'static str = "account-operation-payload-v1";
     const MAX_BODY_BYTES: usize = SIGNED_OP_DOMAIN_PAYLOAD_BYTES;
 
@@ -171,8 +171,8 @@ impl CanonicalBody for AccountOperationPayloadV1 {
     }
 }
 
-impl private::Sealed for ProfileSetV1 {}
-impl CanonicalBody for ProfileSetV1 {
+impl private::Sealed for ProfileSet {}
+impl CanonicalBody for ProfileSet {
     const BODY_NAME: &'static str = "profile-set-v1";
     const MAX_BODY_BYTES: usize = ACCOUNT_OPERATION_BODY_BYTES;
 
@@ -202,18 +202,18 @@ macro_rules! canonical_domain_body {
 }
 
 canonical_domain_body!(
-    ContactRequestedV1 => "contact-requested-v1",
-    ContactAcceptedV1 => "contact-accepted-v1",
-    RequestIgnoredV1 => "request-ignored-v1",
-    ContactBlockedV1 => "contact-blocked-v1",
-    ContactUnblockedV1 => "contact-unblocked-v1",
-    RequestWithdrawnV1 => "request-withdrawn-v1",
-    RequestExpiredV1 => "request-expired-v1",
-    ContactRemovedV1 => "contact-removed-v1",
+    ContactRequested => "contact-requested-v1",
+    ContactAccepted => "contact-accepted-v1",
+    AccountRequestIgnored => "request-ignored-v1",
+    AccountContactBlocked => "contact-blocked-v1",
+    AccountContactUnblocked => "contact-unblocked-v1",
+    RequestWithdrawn => "request-withdrawn-v1",
+    AccountRequestExpired => "request-expired-v1",
+    ContactRemoved => "contact-removed-v1",
 );
 
-impl private::Sealed for PacketActivityV1 {}
-impl CanonicalBody for PacketActivityV1 {
+impl private::Sealed for PacketActivity {}
+impl CanonicalBody for PacketActivity {
     const BODY_NAME: &'static str = "packet-activity-v1";
     const MAX_BODY_BYTES: usize = ACCOUNT_OPERATION_BODY_BYTES;
 

@@ -11,7 +11,7 @@ use hpke::{
     Deserializable, Kem, OpModeR, OpModeS, Serializable,
     aead::ChaCha20Poly1305 as HpkeChaCha20Poly1305, kdf::HkdfSha256, kem::X25519HkdfSha256,
 };
-use hub_core::wire::{Ed25519PublicKeyV1, Ed25519SignatureV1, X25519PublicKeyV1};
+use hub_core::wire::{Ed25519PublicKey, Ed25519Signature, X25519PublicKey};
 use rand_core::{CryptoRng, TryCryptoRng, TryRng};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -26,12 +26,12 @@ impl SigningSecret {
         Self(SigningKey::from_bytes(&seed))
     }
 
-    pub(crate) fn public_key(&self) -> Ed25519PublicKeyV1 {
-        Ed25519PublicKeyV1::from_bytes(self.0.verifying_key().to_bytes())
+    pub(crate) fn public_key(&self) -> Ed25519PublicKey {
+        Ed25519PublicKey::from_bytes(self.0.verifying_key().to_bytes())
     }
 
-    pub(crate) fn sign(&self, message: &[u8]) -> Ed25519SignatureV1 {
-        Ed25519SignatureV1::from_bytes(self.0.sign(message).to_bytes())
+    pub(crate) fn sign(&self, message: &[u8]) -> Ed25519Signature {
+        Ed25519Signature::from_bytes(self.0.sign(message).to_bytes())
     }
 
     pub(crate) fn seed_bytes(&self) -> Zeroizing<[u8; 32]> {
@@ -48,9 +48,9 @@ impl fmt::Debug for SigningSecret {
 }
 
 pub(crate) fn verify_strict(
-    public_key: Ed25519PublicKeyV1,
+    public_key: Ed25519PublicKey,
     message: &[u8],
-    signature: Ed25519SignatureV1,
+    signature: Ed25519Signature,
 ) -> Result<(), CryptoError> {
     let verifying_key = VerifyingKey::from_bytes(public_key.as_bytes())
         .map_err(|_| CryptoError::InvalidPublicKey)?;
@@ -62,7 +62,7 @@ pub(crate) fn verify_strict(
 
 pub(crate) struct HpkeRecipientSecret {
     secret_key: Zeroizing<[u8; 32]>,
-    public_key: X25519PublicKeyV1,
+    public_key: X25519PublicKey,
 }
 
 impl HpkeRecipientSecret {
@@ -77,11 +77,11 @@ impl HpkeRecipientSecret {
 
         Self {
             secret_key: secret_bytes,
-            public_key: X25519PublicKeyV1::from_bytes(public_bytes),
+            public_key: X25519PublicKey::from_bytes(public_bytes),
         }
     }
 
-    pub(crate) fn public_key(&self) -> X25519PublicKeyV1 {
+    pub(crate) fn public_key(&self) -> X25519PublicKey {
         self.public_key
     }
 
@@ -93,7 +93,7 @@ impl HpkeRecipientSecret {
         public.write_exact(&mut public_bytes);
         let value = Self {
             secret_key,
-            public_key: X25519PublicKeyV1::from_bytes(public_bytes),
+            public_key: X25519PublicKey::from_bytes(public_bytes),
         };
         value.validate_keypair()?;
         Ok(value)
@@ -136,7 +136,7 @@ impl fmt::Debug for HpkeRecipientSecret {
 }
 
 pub(crate) fn wrap_content_key(
-    recipient_public_key: X25519PublicKeyV1,
+    recipient_public_key: X25519PublicKey,
     content_key: &[u8; 32],
     aad: &[u8],
     entropy: &mut impl EntropySource,
@@ -233,7 +233,7 @@ pub(crate) fn unwrap_content_key(
     Ok(Zeroizing::new(content_key))
 }
 
-pub(crate) fn validate_hpke_public_key(public_key: X25519PublicKeyV1) -> Result<(), CryptoError> {
+pub(crate) fn validate_hpke_public_key(public_key: X25519PublicKey) -> Result<(), CryptoError> {
     let encapsulated_key =
         <X25519HkdfSha256 as Kem>::EncappedKey::from_bytes(public_key.as_bytes())
             .map_err(|_| CryptoError::InvalidPublicKey)?;
@@ -244,7 +244,7 @@ pub(crate) fn validate_hpke_public_key(public_key: X25519PublicKeyV1) -> Result<
 }
 
 fn hpke_seal_with_rng(
-    recipient_public_key: X25519PublicKeyV1,
+    recipient_public_key: X25519PublicKey,
     info: &[u8],
     plaintext: &[u8],
     aad: &[u8],
@@ -314,7 +314,7 @@ mod tests {
         open_payload, seal_payload, unwrap_content_key, verify_strict, wrap_content_key,
     };
     use hpke::{Kem, OpModeR, OpModeS, Serializable, setup_receiver, setup_sender_with_rng};
-    use hub_core::wire::{Ed25519PublicKeyV1, Ed25519SignatureV1};
+    use hub_core::wire::{Ed25519PublicKey, Ed25519Signature};
     use rand_core::{TryCryptoRng, TryRng};
     use zeroize::Zeroizing;
 
@@ -328,12 +328,12 @@ mod tests {
     #[test]
     fn rfc8032_test_one_and_strict_tamper_rejection() {
         let seed = Zeroizing::new(decode_hex_in(ED25519_VECTOR, "seed").try_into().unwrap());
-        let expected_public = Ed25519PublicKeyV1::from_bytes(
+        let expected_public = Ed25519PublicKey::from_bytes(
             decode_hex_in(ED25519_VECTOR, "public_key")
                 .try_into()
                 .unwrap(),
         );
-        let expected_signature = Ed25519SignatureV1::from_bytes(
+        let expected_signature = Ed25519Signature::from_bytes(
             decode_hex_in(ED25519_VECTOR, "signature")
                 .try_into()
                 .unwrap(),
@@ -351,12 +351,12 @@ mod tests {
             verify_strict(
                 expected_public,
                 &message,
-                Ed25519SignatureV1::from_bytes(tampered)
+                Ed25519Signature::from_bytes(tampered)
             )
             .is_err()
         );
 
-        let weak_public = Ed25519PublicKeyV1::from_bytes([
+        let weak_public = Ed25519PublicKey::from_bytes([
             1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
             0, 0, 0,
         ]);
@@ -368,7 +368,7 @@ mod tests {
             verify_strict(
                 expected_public,
                 &message,
-                Ed25519SignatureV1::from_bytes(non_canonical)
+                Ed25519Signature::from_bytes(non_canonical)
             )
             .is_err()
         );

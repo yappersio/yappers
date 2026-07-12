@@ -2,24 +2,24 @@ use hub_core::{
     bounded::BoundedString,
     codec::encode_canonical_body,
     domain::{
-        AccountOperationBodyV1, AccountOperationPayloadV1, ContactAcceptedV1, ContactBlockedV1,
-        ContactRequestedV1, ContactUnblockedV1, OperationCausalParentsV1, PacketActivityV1,
-        ProfileSetV1,
+        AccountContactBlocked, AccountContactUnblocked, AccountOperationBody,
+        AccountOperationPayload, ContactAccepted, ContactRequested, OperationCausalParents,
+        PacketActivity, ProfileSet,
     },
     governance::{
-        DocumentIdBodyV1, DomainOperationPayloadV1, GovernanceRefsV1, OperationIdBodyV1,
-        RootGovernanceEnvelopeV1, ScopeIdBodyV1, SignedOpUnsignedV1, SignedOpV1,
-        derive_document_id, derive_operation_id, derive_scope_id,
+        DocumentIdBody, DomainOperationPayload, GovernanceRefs, OperationIdBody,
+        RootGovernanceEnvelope, ScopeIdBody, SignedOp, SignedOpUnsigned, derive_document_id,
+        derive_operation_id, derive_scope_id,
     },
     ids::{
         AccountId, DeliveryId, FriendRequestId, GovernanceOpId, IrohEndpointId, MailboxInboxId,
         OperationId, PacketId,
     },
-    manifest::{DirectAddressesV1, RelayUrlsV1, TransportBindingUnsignedV1},
+    manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
     view::derive_account_view_id,
     wire::{
-        AccountOperationKindV1, ActivityDirectionV1, ContactStateV1, DeviceOperationKindV1,
-        DocumentKindV1, PacketKindV1, WireVersion,
+        AccountOperationKind, ActivityDirection, DeviceOperationKind, DocumentKind, PacketKind,
+        ReducedContactState, WireVersion,
     },
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
@@ -154,7 +154,7 @@ fn stale_pre_revoke_source_reduction_is_rejected() {
             fixture.device_b.generation(),
             1,
             Some(operation_id(&operations.device_b)),
-            GovernanceRefsV1::new(vec![authorization_head.unsigned.governance_op_id]).unwrap(),
+            GovernanceRefs::new(vec![authorization_head.unsigned.governance_op_id]).unwrap(),
             2,
         )
         .unwrap();
@@ -209,8 +209,7 @@ fn rejected_and_buffered_source_evidence_do_not_change_snapshot_hash() {
     );
     let mut signature_bytes = bad_signature.device_signature.into_bytes();
     signature_bytes[0] ^= 1;
-    bad_signature.device_signature =
-        hub_core::wire::Ed25519SignatureV1::from_bytes(signature_bytes);
+    bad_signature.device_signature = hub_core::wire::Ed25519Signature::from_bytes(signature_bytes);
     let missing = OperationId::from_bytes([77; 32]);
     let gap =
         fixture.profile_operation(&fixture.device_a, 4, Some(missing), 4, &[second_id], "gap");
@@ -252,7 +251,7 @@ fn rejected_governance_does_not_change_hash_and_buffered_governance_blocks_snaps
             &extra_device,
             transport_binding(fixture.account_id, &extra_device, 82),
             MailboxInboxId::from_bytes([9; 32]),
-            GovernanceRefsV1::new(vec![GovernanceOpId::from_bytes([88; 32])]).unwrap(),
+            GovernanceRefs::new(vec![GovernanceOpId::from_bytes([88; 32])]).unwrap(),
             1,
         )
         .unwrap();
@@ -300,7 +299,7 @@ fn signed_contacts_activity_and_external_provenance_converge() {
         Some(operation_id(&requested)),
         peer.account_id,
     );
-    let activity_descriptor = local.document_descriptor(DocumentKindV1::ACTIVITY, 202_607);
+    let activity_descriptor = local.document_descriptor(DocumentKind::ACTIVITY, 202_607);
     let local_documents = DocumentCatalog::new(local.account_id, &[activity_descriptor]).unwrap();
 
     let mut local_a_operations = [
@@ -409,7 +408,7 @@ fn signed_contacts_activity_and_external_provenance_converge() {
         .iter()
         .find(|contact| contact.peer_account == peer.account_id)
         .unwrap();
-    assert_eq!(peer_contact.state, ContactStateV1::ACCEPTED);
+    assert_eq!(peer_contact.state, ReducedContactState::ACCEPTED);
     assert_eq!(peer_contact.request_id, Some(request_id));
     assert_eq!(
         peer_contact.requested_operation_id,
@@ -424,7 +423,7 @@ fn signed_contacts_activity_and_external_provenance_converge() {
         .iter()
         .find(|contact| contact.peer_account == observer.account_id)
         .unwrap();
-    assert_eq!(observer_contact.state, ContactStateV1::PENDING);
+    assert_eq!(observer_contact.state, ReducedContactState::PENDING);
     assert_eq!(observer_contact.request_id, Some(observer_request_id));
     assert_eq!(
         observer_contact.requested_operation_id,
@@ -493,7 +492,7 @@ fn external_contact_closure_preserves_non_contact_causal_intermediaries() {
         peer.profile_operation(&peer.device_b, 1, None, 1, &[], "not-contact-ancestry");
     let mut permuted_operations = operations.clone();
     permuted_operations.reverse();
-    let activity_descriptor = peer.document_descriptor(DocumentKindV1::ACTIVITY, 202_607);
+    let activity_descriptor = peer.document_descriptor(DocumentKind::ACTIVITY, 202_607);
     let peer_documents = DocumentCatalog::new(peer.account_id, &[activity_descriptor]).unwrap();
     let canonical_sources = [
         peer.source(&peer.device_a, &operations),
@@ -533,7 +532,7 @@ fn external_contact_closure_preserves_non_contact_causal_intermediaries() {
     assert_eq!(canonical.snapshot().id_body.contacts.as_slice().len(), 1);
     assert_eq!(
         canonical.snapshot().id_body.contacts.as_slice()[0].state,
-        ContactStateV1::BLOCKED
+        ReducedContactState::BLOCKED
     );
     assert_eq!(
         canonical.snapshot().id_body.contacts.as_slice()[0].decision_operation_id,
@@ -600,7 +599,7 @@ struct Fixture {
     manifests: ManifestCatalog,
     documents: DocumentCatalog,
     manifest_id: hub_core::ids::ManifestId,
-    governance_operations: Vec<RootGovernanceEnvelopeV1>,
+    governance_operations: Vec<RootGovernanceEnvelope>,
 }
 
 impl Fixture {
@@ -622,7 +621,7 @@ impl Fixture {
                 &device_a,
                 transport_binding(account_id, &device_a, 11),
                 mailbox,
-                GovernanceRefsV1::new(Vec::new()).unwrap(),
+                GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
             .unwrap();
@@ -631,7 +630,7 @@ impl Fixture {
                 &device_b,
                 transport_binding(account_id, &device_b, 12),
                 mailbox,
-                GovernanceRefsV1::new(vec![authorize_a.unsigned.governance_op_id]).unwrap(),
+                GovernanceRefs::new(vec![authorize_a.unsigned.governance_op_id]).unwrap(),
                 1,
             )
             .unwrap();
@@ -685,11 +684,11 @@ impl Fixture {
         revision: u64,
         profile_parents: &[OperationId],
         display_name: &str,
-    ) -> SignedOpV1 {
-        let profile = ProfileSetV1 {
+    ) -> SignedOp {
+        let profile = ProfileSet {
             version: WireVersion::new(),
             revision,
-            profile_parents: OperationCausalParentsV1::new(profile_parents.to_vec()).unwrap(),
+            profile_parents: OperationCausalParents::new(profile_parents.to_vec()).unwrap(),
             display_name: BoundedString::new(display_name.to_owned()).unwrap(),
             about: None,
             status: None,
@@ -699,10 +698,10 @@ impl Fixture {
             device,
             source_seq,
             previous_operation_id,
-            AccountOperationKindV1::PROFILE_SET,
+            AccountOperationKind::PROFILE_SET,
             profile_parents,
             encode_canonical_body(&profile).unwrap(),
-            DocumentKindV1::ACCOUNT_CORE,
+            DocumentKind::ACCOUNT_CORE,
             0,
         )
     }
@@ -714,8 +713,8 @@ impl Fixture {
         previous_operation_id: Option<OperationId>,
         request_id: FriendRequestId,
         peer_account: AccountId,
-    ) -> SignedOpV1 {
-        let body = ContactRequestedV1 {
+    ) -> SignedOp {
+        let body = ContactRequested {
             version: WireVersion::new(),
             request_id,
             peer_account,
@@ -724,10 +723,10 @@ impl Fixture {
             device,
             source_seq,
             previous_operation_id,
-            AccountOperationKindV1::CONTACT_REQUESTED,
+            AccountOperationKind::CONTACT_REQUESTED,
             &[],
             encode_canonical_body(&body).unwrap(),
-            DocumentKindV1::ACCOUNT_CORE,
+            DocumentKind::ACCOUNT_CORE,
             0,
         )
     }
@@ -741,8 +740,8 @@ impl Fixture {
         request_id: FriendRequestId,
         peer_account: AccountId,
         requested_operation_id: OperationId,
-    ) -> SignedOpV1 {
-        let body = ContactAcceptedV1 {
+    ) -> SignedOp {
+        let body = ContactAccepted {
             version: WireVersion::new(),
             request_id,
             peer_account,
@@ -752,10 +751,10 @@ impl Fixture {
             device,
             source_seq,
             previous_operation_id,
-            AccountOperationKindV1::CONTACT_ACCEPTED,
+            AccountOperationKind::CONTACT_ACCEPTED,
             &[requested_operation_id],
             encode_canonical_body(&body).unwrap(),
-            DocumentKindV1::ACCOUNT_CORE,
+            DocumentKind::ACCOUNT_CORE,
             0,
         )
     }
@@ -767,8 +766,8 @@ impl Fixture {
         previous_operation_id: Option<OperationId>,
         peer_account: AccountId,
         request_id: Option<FriendRequestId>,
-    ) -> SignedOpV1 {
-        let body = ContactBlockedV1 {
+    ) -> SignedOp {
+        let body = AccountContactBlocked {
             version: WireVersion::new(),
             peer_account,
             request_id,
@@ -777,10 +776,10 @@ impl Fixture {
             device,
             source_seq,
             previous_operation_id,
-            AccountOperationKindV1::CONTACT_BLOCKED,
+            AccountOperationKind::CONTACT_BLOCKED,
             &[],
             encode_canonical_body(&body).unwrap(),
-            DocumentKindV1::ACCOUNT_CORE,
+            DocumentKind::ACCOUNT_CORE,
             0,
         )
     }
@@ -792,8 +791,8 @@ impl Fixture {
         previous_operation_id: Option<OperationId>,
         peer_account: AccountId,
         blocked_operation_id: OperationId,
-    ) -> SignedOpV1 {
-        let body = ContactUnblockedV1 {
+    ) -> SignedOp {
+        let body = AccountContactUnblocked {
             version: WireVersion::new(),
             peer_account,
             blocked_operation_id,
@@ -802,10 +801,10 @@ impl Fixture {
             device,
             source_seq,
             previous_operation_id,
-            AccountOperationKindV1::CONTACT_UNBLOCKED,
+            AccountOperationKind::CONTACT_UNBLOCKED,
             &[blocked_operation_id],
             encode_canonical_body(&body).unwrap(),
-            DocumentKindV1::ACCOUNT_CORE,
+            DocumentKind::ACCOUNT_CORE,
             0,
         )
     }
@@ -815,11 +814,11 @@ impl Fixture {
         device: &DeviceKeyBundle,
         source_seq: u64,
         previous_operation_id: Option<OperationId>,
-    ) -> SignedOpV1 {
-        let scope_id = derive_scope_id(&ScopeIdBodyV1::account(self.account_id)).unwrap();
+    ) -> SignedOp {
+        let scope_id = derive_scope_id(&ScopeIdBody::account(self.account_id)).unwrap();
         let document_id =
-            derive_document_id(&self.document_descriptor(DocumentKindV1::ACCOUNT_CORE, 0)).unwrap();
-        let id_body = OperationIdBodyV1 {
+            derive_document_id(&self.document_descriptor(DocumentKind::ACCOUNT_CORE, 0)).unwrap();
+        let id_body = OperationIdBody {
             version: WireVersion::new(),
             account_id: self.account_id,
             scope_id,
@@ -830,12 +829,12 @@ impl Fixture {
             source_seq,
             previous_operation_id,
             created_at_ms: source_seq * 1_000,
-            carrier_kind: DeviceOperationKindV1::DOMAIN_OPERATION,
+            carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
             schema_version: 1,
-            payload: DomainOperationPayloadV1::new(vec![0xff]).unwrap(),
+            payload: DomainOperationPayload::new(vec![0xff]).unwrap(),
         };
         device
-            .sign_operation(SignedOpUnsignedV1 {
+            .sign_operation(SignedOpUnsigned {
                 version: WireVersion::new(),
                 operation_id: derive_operation_id(&id_body).unwrap(),
                 id_body,
@@ -849,25 +848,25 @@ impl Fixture {
         source_seq: u64,
         previous_operation_id: Option<OperationId>,
         peer_account: AccountId,
-    ) -> SignedOpV1 {
-        let body = PacketActivityV1 {
+    ) -> SignedOp {
+        let body = PacketActivity {
             version: WireVersion::new(),
-            direction: ActivityDirectionV1::SENT,
+            direction: ActivityDirection::SENT,
             peer_account,
             delivery_id: DeliveryId::from_bytes([4; 16]),
             packet_id: PacketId::from_bytes([5; 32]),
             delivery_revision: 0,
-            packet_kind: PacketKindV1::GENERIC,
+            packet_kind: PacketKind::GENERIC,
             byte_count: 512,
         };
         self.domain_operation(
             device,
             source_seq,
             previous_operation_id,
-            AccountOperationKindV1::ACTIVITY_PACKET,
+            AccountOperationKind::ACTIVITY_PACKET,
             &[],
             encode_canonical_body(&body).unwrap(),
-            DocumentKindV1::ACTIVITY,
+            DocumentKind::ACTIVITY,
             202_607,
         )
     }
@@ -878,22 +877,22 @@ impl Fixture {
         device: &DeviceKeyBundle,
         source_seq: u64,
         previous_operation_id: Option<OperationId>,
-        operation_kind: AccountOperationKindV1,
+        operation_kind: AccountOperationKind,
         causal_parents: &[OperationId],
         operation_body: Vec<u8>,
-        document_kind: DocumentKindV1,
+        document_kind: DocumentKind,
         partition: u32,
-    ) -> SignedOpV1 {
-        let payload = AccountOperationPayloadV1 {
+    ) -> SignedOp {
+        let payload = AccountOperationPayload {
             version: WireVersion::new(),
             operation_kind,
-            causal_parents: OperationCausalParentsV1::new(causal_parents.to_vec()).unwrap(),
-            operation_body: AccountOperationBodyV1::new(operation_body).unwrap(),
+            causal_parents: OperationCausalParents::new(causal_parents.to_vec()).unwrap(),
+            operation_body: AccountOperationBody::new(operation_body).unwrap(),
         };
-        let scope_id = derive_scope_id(&ScopeIdBodyV1::account(self.account_id)).unwrap();
+        let scope_id = derive_scope_id(&ScopeIdBody::account(self.account_id)).unwrap();
         let document_id =
             derive_document_id(&self.document_descriptor(document_kind, partition)).unwrap();
-        let id_body = OperationIdBodyV1 {
+        let id_body = OperationIdBody {
             version: WireVersion::new(),
             account_id: self.account_id,
             scope_id,
@@ -904,12 +903,11 @@ impl Fixture {
             source_seq,
             previous_operation_id,
             created_at_ms: source_seq * 1_000,
-            carrier_kind: DeviceOperationKindV1::DOMAIN_OPERATION,
+            carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
             schema_version: 1,
-            payload: DomainOperationPayloadV1::new(encode_canonical_body(&payload).unwrap())
-                .unwrap(),
+            payload: DomainOperationPayload::new(encode_canonical_body(&payload).unwrap()).unwrap(),
         };
-        let unsigned = SignedOpUnsignedV1 {
+        let unsigned = SignedOpUnsigned {
             version: WireVersion::new(),
             operation_id: derive_operation_id(&id_body).unwrap(),
             id_body,
@@ -917,21 +915,17 @@ impl Fixture {
         device.sign_operation(unsigned).unwrap()
     }
 
-    fn document_descriptor(
-        &self,
-        document_kind: DocumentKindV1,
-        partition: u32,
-    ) -> DocumentIdBodyV1 {
-        DocumentIdBodyV1 {
+    fn document_descriptor(&self, document_kind: DocumentKind, partition: u32) -> DocumentIdBody {
+        DocumentIdBody {
             version: WireVersion::new(),
-            scope_id: derive_scope_id(&ScopeIdBodyV1::account(self.account_id)).unwrap(),
+            scope_id: derive_scope_id(&ScopeIdBody::account(self.account_id)).unwrap(),
             document_kind,
             partition,
             generation: 1,
         }
     }
 
-    fn source(&self, device: &DeviceKeyBundle, operations: &[SignedOpV1]) -> SourceReduction {
+    fn source(&self, device: &DeviceKeyBundle, operations: &[SignedOp]) -> SourceReduction {
         reduce_source_generation(
             self.account_id,
             device.device_id(),
@@ -986,26 +980,26 @@ impl Fixture {
 }
 
 struct ProfileOperations {
-    device_a_first: SignedOpV1,
-    device_a_second: SignedOpV1,
-    device_b: SignedOpV1,
+    device_a_first: SignedOp,
+    device_a_second: SignedOp,
+    device_b: SignedOp,
 }
 
 fn transport_binding(
     account_id: AccountId,
     device: &DeviceKeyBundle,
     endpoint_byte: u8,
-) -> hub_core::manifest::TransportBindingV1 {
+) -> hub_core::manifest::TransportBinding {
     device
-        .sign_transport_binding(TransportBindingUnsignedV1 {
+        .sign_transport_binding(TransportBindingUnsigned {
             version: WireVersion::new(),
             account_id,
             device_id: device.device_id(),
             device_generation: device.generation(),
             iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint_byte; 32]),
             addressing_generation: 1,
-            direct_addresses: DirectAddressesV1::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrlsV1::new(Vec::new()).unwrap(),
+            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
         })
         .unwrap()
 }
@@ -1021,7 +1015,7 @@ fn device(id_byte: u8) -> DeviceKeyBundle {
     .unwrap()
 }
 
-fn operation_id(operation: &SignedOpV1) -> OperationId {
+fn operation_id(operation: &SignedOp) -> OperationId {
     operation.unsigned.operation_id
 }
 

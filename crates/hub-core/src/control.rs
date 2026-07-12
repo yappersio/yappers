@@ -12,19 +12,19 @@ use crate::{
     limits::{CONTROL_PAYLOAD_BYTES, DEVICE_SYNC_CONTROL_BODY_BYTES},
     mailbox::{MailboxError, MailboxRecord},
     message::MessageType,
-    wire::{MailboxCommandCarrierKind, PairingCarrierKindV1, WireVersion},
+    wire::{MailboxCommandCarrierKind, PairingCarrierKind, WireVersion},
 };
 
-pub type ControlPayloadV1 = BoundedBytes<CONTROL_PAYLOAD_BYTES>;
+pub type ControlPayload = BoundedBytes<CONTROL_PAYLOAD_BYTES>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PairingBodyV1 {
+pub struct PairingBody {
     pub version: WireVersion,
-    pub control_kind: PairingCarrierKindV1,
+    pub control_kind: PairingCarrierKind,
     pub session_id: PairingSessionId,
     pub expires_at_ms: u64,
     pub schema_version: u16,
-    pub payload: ControlPayloadV1,
+    pub payload: ControlPayload,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,7 +32,7 @@ pub struct MailboxCommand {
     pub version: WireVersion,
     pub command_kind: MailboxCommandCarrierKind,
     pub schema_version: u16,
-    pub payload: ControlPayloadV1,
+    pub payload: ControlPayload,
 }
 
 impl std::fmt::Debug for MailboxCommand {
@@ -45,7 +45,7 @@ impl std::fmt::Debug for MailboxCommand {
     }
 }
 
-impl PairingBodyV1 {
+impl PairingBody {
     pub fn validate_shape(&self) -> Result<(), ControlShapeError> {
         validate_schema_version(self.schema_version)?;
         if self.expires_at_ms == 0 {
@@ -61,7 +61,7 @@ impl MailboxCommand {
             version: WireVersion::new(),
             command_kind: MailboxCommandCarrierKind::OPAQUE_PAYLOAD,
             schema_version: 1,
-            payload: ControlPayloadV1::new(encode_canonical_body(record)?)?,
+            payload: ControlPayload::new(encode_canonical_body(record)?)?,
         })
     }
 
@@ -117,10 +117,10 @@ macro_rules! canonical_control_body {
 }
 
 canonical_control_body!(
-    PairingBodyV1,
+    PairingBody,
     "pairing-body-v1",
     MessageType::Pairing,
-    PairingBodyV1::validate_shape
+    PairingBody::validate_shape
 );
 canonical_control_body!(
     MailboxCommand,
