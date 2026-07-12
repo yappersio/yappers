@@ -129,6 +129,127 @@ fn linear_lane_append_is_idempotent_durable_and_usage_accounted() {
 }
 
 #[test]
+fn authored_relationship_publication_is_atomic_restart_safe_and_idempotent() {
+    let fixture = Fixture::new();
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let authorize = fixture.initial_sender_governance.as_slice()[0].clone();
+    store.governance().append(&authorize, &[]).unwrap();
+    let event =
+        fixture.event_with_manifest(fixture.initial_sender_manifest.manifest_id, 1, None, 3);
+    let reduction =
+        fixture.reduce_with_governance(&fixture.initial_governance, std::slice::from_ref(&event));
+    let records = vec![RelationshipDocumentRecordV1::relationship_event(&event).unwrap()];
+
+    let first = store
+        .relationships()
+        .publish_authored_relationship(
+            fixture.account(),
+            event.unsigned.event_id,
+            &reduction,
+            &records,
+        )
+        .unwrap();
+    let second = store
+        .relationships()
+        .publish_authored_relationship(
+            fixture.account(),
+            event.unsigned.event_id,
+            &reduction,
+            &records,
+        )
+        .unwrap();
+
+    assert_eq!(first.target_event_id, event.unsigned.event_id);
+    assert_eq!(second.document.revision, first.document.revision);
+    assert_eq!(
+        store
+            .relationships()
+            .load_lane(fixture.account(), fixture.selector())
+            .unwrap()
+            .unwrap()
+            .events,
+        vec![event.clone()]
+    );
+    assert!(
+        store
+            .account_views_v2()
+            .load_current_checkpoint(fixture.account())
+            .unwrap()
+            .is_none()
+    );
+
+    drop(store);
+    let reopened = Store::open(Some(temp.path())).unwrap();
+    let lane = reopened
+        .relationships()
+        .load_lane(fixture.account(), fixture.selector())
+        .unwrap()
+        .unwrap();
+    assert_eq!(lane.events, vec![event]);
+    assert_eq!(
+        reopened
+            .relationships()
+            .usage(fixture.account())
+            .unwrap()
+            .event_count,
+        1
+    );
+}
+
+#[test]
+fn authored_relationship_publication_rejects_governance_race_atomically() {
+    let fixture = Fixture::new();
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let authorize = fixture.initial_sender_governance.as_slice()[0].clone();
+    store.governance().append(&authorize, &[]).unwrap();
+    let event =
+        fixture.event_with_manifest(fixture.initial_sender_manifest.manifest_id, 1, None, 4);
+    let reduction =
+        fixture.reduce_with_governance(&fixture.initial_governance, std::slice::from_ref(&event));
+    let next = fixture
+        .sender_governance
+        .as_slice()
+        .iter()
+        .find(|operation| {
+            operation.unsigned.governance_op_id != authorize.unsigned.governance_op_id
+        })
+        .unwrap()
+        .clone();
+    store
+        .governance()
+        .append(&next, &[authorize.unsigned.governance_op_id])
+        .unwrap();
+    let records = vec![RelationshipDocumentRecordV1::relationship_event(&event).unwrap()];
+
+    assert!(matches!(
+        store.relationships().publish_authored_relationship(
+            fixture.account(),
+            event.unsigned.event_id,
+            &reduction,
+            &records,
+        ),
+        Err(RelationshipStoreError::PublicationCasConflict)
+    ));
+    assert!(
+        store
+            .relationships()
+            .load_lane(fixture.account(), fixture.selector())
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        store
+            .relationships()
+            .usage(fixture.account())
+            .unwrap()
+            .event_count,
+        0
+    );
+}
+
+#[test]
 fn fork_candidates_are_preserved_and_arrival_order_converges() {
     let fixture = Fixture::new();
     let first = fixture.event(1, None, 10);

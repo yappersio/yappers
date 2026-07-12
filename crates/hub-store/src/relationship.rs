@@ -15,9 +15,9 @@ pub(crate) use repository::{
 };
 
 pub use publication::{
-    MAX_RELATIONSHIP_FREEZE_BYTES_PER_DOCUMENT, MAX_RELATIONSHIP_SAVED_BYTES_PER_ACCOUNT,
-    MAX_RELATIONSHIP_SAVED_BYTES_PER_DIRECTORY, PublishedRelationshipPublication,
-    PublishedRelationshipRecovery, StagedRelationshipPublication,
+    AuthoredRelationshipPublication, MAX_RELATIONSHIP_FREEZE_BYTES_PER_DOCUMENT,
+    MAX_RELATIONSHIP_SAVED_BYTES_PER_ACCOUNT, MAX_RELATIONSHIP_SAVED_BYTES_PER_DIRECTORY,
+    PublishedRelationshipPublication, PublishedRelationshipRecovery, StagedRelationshipPublication,
 };
 pub use quarantine::{
     MAX_LANE_QUARANTINE_PER_ACCOUNT, MAX_LANE_QUARANTINE_PER_DIRECTORY,
@@ -40,6 +40,10 @@ pub enum RelationshipStoreError {
     Store(#[from] crate::StoreError),
     #[error(transparent)]
     Document(#[from] crate::DocumentStoreError),
+    #[error(transparent)]
+    Governance(#[from] crate::GovernanceStoreError),
+    #[error(transparent)]
+    ViewDocument(#[from] hub_viewbase::RelationshipDocumentError),
     #[error("peer-governance evidence could not be committed")]
     PeerGovernanceUnavailable,
     #[error("relationship lane contains no verified events")]

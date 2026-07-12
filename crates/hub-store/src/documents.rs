@@ -867,6 +867,31 @@ pub(crate) fn load_relationship_document_in_read(
     Ok(snapshot)
 }
 
+pub(crate) fn load_relationship_document_in_write(
+    write: &redb::WriteTransaction,
+    descriptor: &RelationshipDocumentDescriptor,
+) -> Result<Option<RelationshipDocumentSnapshot>, DocumentStoreError> {
+    validate_relationship_descriptor(descriptor)?;
+    let account_id = descriptor.account_id();
+    let key = document_key(account_id, descriptor.document_id);
+    let table = write
+        .open_table(schema::DOCUMENTS_V2)
+        .map_err(StoreError::from)?;
+    let snapshot = table
+        .get(key.as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| {
+            decode_relationship_document(account_id, descriptor.document_id, value.value())
+        })
+        .transpose()?;
+    if let Some(snapshot) = snapshot.as_ref()
+        && snapshot.descriptor != *descriptor
+    {
+        return Err(DocumentStoreError::DescriptorConflict);
+    }
+    Ok(snapshot)
+}
+
 pub(crate) fn audit_documents(database: &redb::Database) -> Result<(), StoreError> {
     let read = database.begin_read()?;
     let documents = read.open_table(schema::DOCUMENTS_V2)?;
