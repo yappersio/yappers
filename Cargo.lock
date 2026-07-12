@@ -1526,6 +1526,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "hub-mailbox"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "getrandom 0.4.3",
+ "hub-net",
+ "iroh",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+]
+
+[[package]]
 name = "hub-net"
 version = "0.1.0"
 dependencies = [

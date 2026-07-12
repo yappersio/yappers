@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "apps/dev-cli",
+    "apps/hub-mailbox",
     "crates/hub-app",
     "crates/hub-core",
     "crates/hub-crypto",
