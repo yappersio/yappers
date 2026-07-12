@@ -3,6 +3,7 @@
 mod account_view_publication;
 mod delivery;
 mod friend_ingress;
+mod friend_packet_ingress;
 mod friends;
 mod rebuild;
 #[allow(dead_code)] // Called by the direct friend handler after durable receipt commit.
@@ -13,6 +14,7 @@ use std::{collections::BTreeMap, path::Path, sync::Mutex};
 
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};
 pub use friend_ingress::{FriendIngressError, FriendRequestIngressV2};
+pub use friend_packet_ingress::{FriendPacketIngressError, FriendPacketIngressV2};
 pub use friends::{ImportHubCardError, ImportedHubCard};
 use hub_store::{
     GovernanceStoreError, ManifestPutOutcome, ManifestStoreError, Store, StoreResult,

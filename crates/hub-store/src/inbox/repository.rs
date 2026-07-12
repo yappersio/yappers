@@ -1,8 +1,10 @@
 use hub_core::{
-    codec::{CanonicalWireError, encode_canonical_body},
+    codec::{CanonicalWireError, decode_canonical_body_v2, encode_canonical_body},
     ids::{AccountId, DeliveryId, DeviceId, PacketId},
     packet::PacketEnvelopeV1,
     receipt::ReceiptV1,
+    view_v2::AccountViewCheckpointV2,
+    wire::ContactStateV2,
 };
 use hub_crypto::{CryptoError, VerifiedPacketV1, VerifiedReceiptV1};
 use redb::{ReadableDatabase, ReadableTable, WriteTransaction};
@@ -107,6 +109,42 @@ pub struct InboxRepository<'store> {
     store: &'store Store,
 }
 
+fn require_accepted_contact(
+    write: &WriteTransaction,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<(), InboxStoreError> {
+    let checkpoints = write
+        .open_table(schema::ACCOUNT_VIEW_V2_CHECKPOINTS)
+        .map_err(StoreError::from)?;
+    let checkpoint = checkpoints
+        .get(local_account.as_bytes().as_slice())
+        .map_err(StoreError::from)?
+        .ok_or(InboxStoreError::AccountViewUnavailable)?;
+    let checkpoint = decode_canonical_body_v2::<AccountViewCheckpointV2>(checkpoint.value())
+        .map_err(|_| InboxStoreError::InvalidAccountView)?;
+    checkpoint
+        .validate_integrity()
+        .map_err(|_| InboxStoreError::InvalidAccountView)?;
+    if checkpoint.account_id != local_account {
+        return Err(InboxStoreError::InvalidAccountView);
+    }
+    let accepted = checkpoint
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .binary_search_by_key(&peer_account, |contact| contact.peer_account)
+        .ok()
+        .is_some_and(|index| {
+            checkpoint.snapshot.id_body.contacts.as_slice()[index].state == ContactStateV2::ACCEPTED
+        });
+    if !accepted {
+        return Err(InboxStoreError::ContactNotAccepted);
+    }
+    Ok(())
+}
+
 impl<'store> InboxRepository<'store> {
     #[must_use]
     pub const fn new(store: &'store Store) -> Self {
@@ -121,17 +159,36 @@ impl<'store> InboxRepository<'store> {
     where
         F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceiptV1, InboxStoreError>,
     {
-        self.receive_with_hook(verified, build_receipt, |_| Ok(()))
+        self.receive_with_hook(verified, build_receipt, |_| Ok(()), |_| Ok(()))
     }
 
-    pub(crate) fn receive_with_hook<F, H>(
+    pub fn receive_from_accepted_contact<F>(
         &self,
         verified: &VerifiedPacketV1,
         build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceiptV1, InboxStoreError>,
+    {
+        let envelope = verified.envelope();
+        self.receive_with_hook(
+            verified,
+            build_receipt,
+            |write| require_accepted_contact(write, envelope.to_account, envelope.from_account),
+            |_| Ok(()),
+        )
+    }
+
+    pub(crate) fn receive_with_hook<F, P, H>(
+        &self,
+        verified: &VerifiedPacketV1,
+        build_receipt: F,
+        precondition: P,
         hook: H,
     ) -> Result<InboxReceiveOutcome, InboxStoreError>
     where
         F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceiptV1, InboxStoreError>,
+        P: FnOnce(&WriteTransaction) -> Result<(), InboxStoreError>,
         H: FnOnce(&WriteTransaction) -> Result<(), InboxStoreError>,
     {
         let receiver = InboxReceiverSelector {
@@ -144,6 +201,7 @@ impl<'store> InboxRepository<'store> {
         let canonical_envelope = encode_canonical_body(envelope)?;
         let packet_key = packet_key(envelope.packet_id);
         let write = durable_write(self.store.database())?;
+        precondition(&write)?;
 
         let existing = {
             let inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
@@ -533,4 +591,10 @@ pub enum InboxStoreError {
     ProcessingClaimExhausted,
     #[error("inbox storage is corrupt: {0}")]
     Corrupt(&'static str),
+    #[error("current account view is unavailable for friend packet admission")]
+    AccountViewUnavailable,
+    #[error("current account view is invalid for friend packet admission")]
+    InvalidAccountView,
+    #[error("generic friend packet sender is not an Accepted contact")]
+    ContactNotAccepted,
 }

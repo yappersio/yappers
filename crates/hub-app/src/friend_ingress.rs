@@ -220,14 +220,14 @@ impl FriendRequestServiceV2 for FriendRequestIngressV2 {
     }
 }
 
-struct ValidatedManifestProof {
-    proof: ManifestGovernanceProofV1,
-    manifest: DeviceManifestV1,
-    governance: CompleteGovernance,
-    catalog: ManifestCatalog,
+pub(crate) struct ValidatedManifestProof {
+    pub(crate) proof: ManifestGovernanceProofV1,
+    pub(crate) manifest: DeviceManifestV1,
+    pub(crate) governance: CompleteGovernance,
+    pub(crate) catalog: ManifestCatalog,
 }
 
-fn validate_manifest_proof(
+pub(crate) fn validate_manifest_proof(
     bytes: &ManifestProofBytesV1,
 ) -> Result<ValidatedManifestProof, FriendIngressError> {
     let proof = decode_canonical_body::<ManifestGovernanceProofV1>(bytes.as_slice())?;

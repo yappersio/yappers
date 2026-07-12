@@ -573,11 +573,16 @@ impl RelationshipRepository<'_> {
             });
         }
         validate_admission(verified_packet, plaintext, staging, verified_lane)?;
-        inbox.receive_with_hook(verified_packet, build_receipt, |write| {
-            stage_in_write(write, staging)
-                .map(|_| ())
-                .map_err(Into::into)
-        })
+        inbox.receive_with_hook(
+            verified_packet,
+            build_receipt,
+            |_| Ok(()),
+            |write| {
+                stage_in_write(write, staging)
+                    .map(|_| ())
+                    .map_err(Into::into)
+            },
+        )
     }
 }
 
