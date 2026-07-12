@@ -10,6 +10,7 @@ mod friend_packet_authoring;
 mod friend_packet_ingress;
 mod friends;
 mod mailbox_inbox;
+mod mailbox_poll_runtime;
 mod peer_governance;
 mod rebuild;
 mod relationship_authoring;
@@ -46,6 +47,10 @@ use hub_store::{
 };
 pub use mailbox_inbox::{
     MailboxInboxError, MailboxInboxV1, MailboxPollReport, MailboxPollRequestIds,
+};
+pub use mailbox_poll_runtime::{
+    MailboxPollRuntime, MailboxPollRuntimeConfig, MailboxPollRuntimeError,
+    MailboxPollRuntimeOutcome, MailboxPollRuntimeSnapshot, MailboxPollTrigger,
 };
 pub use peer_governance::{
     PeerGovernanceError, PeerGovernanceIngressV2, PeerGovernanceRefreshResult,
