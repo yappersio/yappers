@@ -1,61 +1,17 @@
-#[path = "support/migration.rs"]
-mod migration_support;
 #[path = "support/source.rs"]
 mod source_support;
 
 use hub_core::{
-    bounded::BoundedBytes,
-    codec::encode_canonical_body,
-    governance::{OperationIdBody, SignedOp, SignedOpUnsigned, derive_operation_id},
-    ids::{AccountId, DeviceId, DocumentId, ManifestId, OperationId, ScopeId},
+    codec::encode_canonical_body, governance::SignedOp, ids::OperationId,
     limits::SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
-    wire::{DeviceOperationKind, Ed25519Signature, WireVersion},
 };
-use hub_store::{CURRENT_SCHEMA_VERSION, MAX_SOURCE_PAGE_BYTES, SourceSelector, Store, StoreError};
-use migration_support::remove_v12_tables;
-use redb::{ReadableDatabase, ReadableTableMetadata, TableDefinition};
+use hub_store::{MAX_SOURCE_PAGE_BYTES, SourceSelector, Store, StoreError};
+use redb::TableDefinition;
 use source_support::LocalSourceAuthor;
 
-const META: TableDefinition<&str, u64> = TableDefinition::new("meta_v1");
-const LEGACY_HEADS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("source_heads_v1");
-const LEGACY_LOG: TableDefinition<&[u8], &[u8]> = TableDefinition::new("source_log_v1");
-const LEGACY_USAGE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("source_usage_v1");
-const LOCAL_HEADS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("local_source_heads_v1");
-const LOCAL_LOG: TableDefinition<&[u8], &[u8]> = TableDefinition::new("local_source_log_v1");
-const LOCAL_USAGE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("local_source_usage_v1");
-
-fn legacy_operation(
-    selector: SourceSelector,
-    source_seq: u64,
-    previous_operation_id: Option<OperationId>,
-    marker: u8,
-    payload_bytes: usize,
-) -> SignedOp {
-    let id_body = OperationIdBody {
-        version: WireVersion::new(),
-        account_id: selector.account_id,
-        scope_id: ScopeId::from_bytes([2; 32]),
-        document_id: DocumentId::from_bytes([3; 32]),
-        author_device_id: selector.device_id,
-        author_device_generation: selector.device_generation,
-        author_manifest_id: ManifestId::from_bytes([5; 32]),
-        source_seq,
-        previous_operation_id,
-        created_at_ms: 1_000 + u64::from(marker),
-        carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
-        schema_version: 1,
-        payload: BoundedBytes::new(vec![marker; payload_bytes]).unwrap(),
-    };
-    SignedOp {
-        version: WireVersion::new(),
-        unsigned: SignedOpUnsigned {
-            version: WireVersion::new(),
-            operation_id: derive_operation_id(&id_body).unwrap(),
-            id_body,
-        },
-        device_signature: Ed25519Signature::from_bytes([marker; 64]),
-    }
-}
+const LOCAL_HEADS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("local_source_heads");
+const LOCAL_LOG: TableDefinition<&[u8], &[u8]> = TableDefinition::new("local_source_log");
+const LOCAL_USAGE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("local_source_usage");
 
 fn encoded_source_value(operation: &SignedOp) -> Vec<u8> {
     let canonical = encode_canonical_body(operation).unwrap();
@@ -146,179 +102,6 @@ fn local_append_accounts_bytes_and_failed_append_rolls_back_usage() {
 }
 
 #[test]
-fn v7_rows_remain_byte_identical_legacy_quarantine_and_local_tables_start_empty() {
-    let temp = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(temp.path())).unwrap();
-    let path = store.database_path();
-    drop(store);
-
-    let selector = SourceSelector {
-        account_id: AccountId::from_bytes([7; 32]),
-        device_id: DeviceId::from_bytes([8; 32]),
-        device_generation: 1,
-    };
-    let operation = legacy_operation(selector, 1, None, 9, 3);
-    let log_key = operation_key(selector, 1);
-    let log_value = encoded_source_value(&operation);
-    let head_key = selector_key(selector);
-    let head_value = encoded_head(1, operation.unsigned.operation_id);
-    let usage_value = encoded_usage(1, 1, log_value.len() as u64);
-
-    let database = redb::Database::create(&path).unwrap();
-    let write = database.begin_write().unwrap();
-    remove_v12_tables(&write);
-    write
-        .open_table(META)
-        .unwrap()
-        .insert("schema_version", 7)
-        .unwrap();
-    write
-        .open_table(LEGACY_LOG)
-        .unwrap()
-        .insert(log_key.as_slice(), log_value.as_slice())
-        .unwrap();
-    write
-        .open_table(LEGACY_HEADS)
-        .unwrap()
-        .insert(head_key.as_slice(), head_value.as_slice())
-        .unwrap();
-    write
-        .open_table(LEGACY_USAGE)
-        .unwrap()
-        .insert(
-            selector.account_id.as_bytes().as_slice(),
-            usage_value.as_slice(),
-        )
-        .unwrap();
-    write.commit().unwrap();
-    drop(database);
-
-    let migrated = Store::open(Some(temp.path())).unwrap();
-    assert_eq!(migrated.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
-    assert_eq!(migrated.local_sources().head(selector).unwrap(), None);
-    assert_eq!(
-        migrated
-            .local_sources()
-            .usage_snapshot(selector.account_id)
-            .unwrap(),
-        Default::default()
-    );
-    assert!(
-        migrated
-            .local_sources()
-            .list_page(selector.account_id, None, 8)
-            .unwrap()
-            .entries
-            .is_empty()
-    );
-    drop(migrated);
-
-    let database = redb::Database::create(&path).unwrap();
-    let read = database.begin_read().unwrap();
-    assert_eq!(
-        read.open_table(LEGACY_LOG)
-            .unwrap()
-            .get(log_key.as_slice())
-            .unwrap()
-            .unwrap()
-            .value(),
-        log_value.as_slice()
-    );
-    assert_eq!(
-        read.open_table(LEGACY_HEADS)
-            .unwrap()
-            .get(head_key.as_slice())
-            .unwrap()
-            .unwrap()
-            .value(),
-        head_value.as_slice()
-    );
-    assert_eq!(
-        read.open_table(LEGACY_USAGE)
-            .unwrap()
-            .get(selector.account_id.as_bytes().as_slice())
-            .unwrap()
-            .unwrap()
-            .value(),
-        usage_value.as_slice()
-    );
-    assert_eq!(read.open_table(LOCAL_LOG).unwrap().len().unwrap(), 0);
-    assert_eq!(read.open_table(LOCAL_HEADS).unwrap().len().unwrap(), 0);
-    assert_eq!(read.open_table(LOCAL_USAGE).unwrap().len().unwrap(), 0);
-}
-
-#[test]
-fn version_six_migration_reconstructs_legacy_usage_without_claiming_locality() {
-    let temp = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(temp.path())).unwrap();
-    let path = store.database_path();
-    drop(store);
-    let selector = SourceSelector {
-        account_id: AccountId::from_bytes([1; 32]),
-        device_id: DeviceId::from_bytes([4; 32]),
-        device_generation: 1,
-    };
-    let operation = legacy_operation(selector, 1, None, 20, 1);
-    let value = encoded_source_value(&operation);
-
-    let database = redb::Database::create(&path).unwrap();
-    let write = database.begin_write().unwrap();
-    remove_v12_tables(&write);
-    write
-        .open_table(META)
-        .unwrap()
-        .insert("schema_version", 6)
-        .unwrap();
-    write
-        .open_table(LEGACY_LOG)
-        .unwrap()
-        .insert(operation_key(selector, 1).as_slice(), value.as_slice())
-        .unwrap();
-    write
-        .open_table(LEGACY_HEADS)
-        .unwrap()
-        .insert(
-            selector_key(selector).as_slice(),
-            encoded_head(1, operation.unsigned.operation_id).as_slice(),
-        )
-        .unwrap();
-    write
-        .open_table(LEGACY_USAGE)
-        .unwrap()
-        .retain(|_, _| false)
-        .unwrap();
-    write.commit().unwrap();
-    drop(database);
-
-    let reopened = Store::open(Some(temp.path())).unwrap();
-    assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
-    assert_eq!(reopened.local_sources().head(selector).unwrap(), None);
-    drop(reopened);
-    let database = redb::Database::create(&path).unwrap();
-    let read = database.begin_read().unwrap();
-    assert_eq!(
-        read.open_table(LEGACY_USAGE)
-            .unwrap()
-            .get(selector.account_id.as_bytes().as_slice())
-            .unwrap()
-            .unwrap()
-            .value(),
-        encoded_usage(1, 1, value.len() as u64).as_slice()
-    );
-    let backup = redb::Database::create(temp.path().join("backups/hub.redb.pre-v6.bak")).unwrap();
-    let backup_read = backup.begin_read().unwrap();
-    assert_eq!(
-        backup_read
-            .open_table(META)
-            .unwrap()
-            .get("schema_version")
-            .unwrap()
-            .map(|value| value.value()),
-        Some(6)
-    );
-}
-
-#[test]
 fn restart_rejects_local_usage_mismatch() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
@@ -347,7 +130,7 @@ fn restart_rejects_local_usage_mismatch() {
     drop(database);
     assert!(matches!(
         Store::open(Some(temp.path())),
-        Err(StoreError::Corrupt("source usage migration audit failed"))
+        Err(StoreError::Corrupt("source usage audit failed"))
     ));
 }
 
@@ -381,7 +164,7 @@ fn restart_rejects_local_log_without_head_and_head_without_log() {
         drop(database);
         assert!(matches!(
             Store::open(Some(temp.path())),
-            Err(StoreError::Corrupt("source usage migration audit failed"))
+            Err(StoreError::Corrupt("source usage audit failed"))
         ));
     }
 }

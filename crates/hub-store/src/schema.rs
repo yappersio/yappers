@@ -1,71 +1,56 @@
 use redb::TableDefinition;
 
-pub(crate) const META: TableDefinition<&str, u64> = TableDefinition::new("meta_v1");
-pub(crate) const LEGACY_SOURCE_LOG: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("source_log_v1");
-pub(crate) const LEGACY_SOURCE_HEADS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("source_heads_v1");
-pub(crate) const LEGACY_SOURCE_USAGE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("source_usage_v1");
+pub(crate) const META: TableDefinition<&str, u64> = TableDefinition::new("meta");
 pub(crate) const LOCAL_SOURCE_LOG: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("local_source_log_v1");
+    TableDefinition::new("local_source_log");
 pub(crate) const LOCAL_SOURCE_HEADS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("local_source_heads_v1");
+    TableDefinition::new("local_source_heads");
 pub(crate) const LOCAL_SOURCE_USAGE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("local_source_usage_v1");
-pub(crate) const GOVERNANCE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("governance_v1");
+    TableDefinition::new("local_source_usage");
+pub(crate) const GOVERNANCE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("governance");
 pub(crate) const GOVERNANCE_FRONTIER: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("governance_frontier_v1");
+    TableDefinition::new("governance_frontier");
 pub(crate) const GOVERNANCE_REFERENCED: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("governance_referenced_v1");
-pub(crate) const MANIFESTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("manifests_v1");
+    TableDefinition::new("governance_referenced");
+pub(crate) const MANIFESTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("manifests");
 pub(crate) const MANIFEST_CANDIDATES: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("manifest_candidates_v1");
-pub(crate) const OUTBOX: TableDefinition<&[u8], &[u8]> = TableDefinition::new("outbox_v1");
+    TableDefinition::new("manifest_candidates");
+pub(crate) const OUTBOX: TableDefinition<&[u8], &[u8]> = TableDefinition::new("outbox");
 pub(crate) const OUTBOX_REVISIONS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("outbox_revisions_v1");
-pub(crate) const OUTBOX_USAGE: TableDefinition<&str, &[u8]> =
-    TableDefinition::new("outbox_usage_v1");
+    TableDefinition::new("outbox_revisions");
+pub(crate) const OUTBOX_USAGE: TableDefinition<&str, &[u8]> = TableDefinition::new("outbox_usage");
 pub(crate) const OUTBOX_ATTEMPTS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("outbox_attempts_v1");
+    TableDefinition::new("outbox_attempts");
 pub(crate) const PACKET_ALLOCATORS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("packet_allocators_v1");
+    TableDefinition::new("packet_allocators");
 pub(crate) const PACKET_NONCES: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("packet_nonces_v1");
+    TableDefinition::new("packet_nonces");
 pub(crate) const PACKET_SEQUENCES: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("packet_sequences_v1");
+    TableDefinition::new("packet_sequences");
 pub(crate) const PACKET_EVIDENCE_USAGE: TableDefinition<&str, &[u8]> =
-    TableDefinition::new("packet_evidence_usage_v1");
-pub(crate) const INBOX: TableDefinition<&[u8], &[u8]> = TableDefinition::new("inbox_v1");
-pub(crate) const REPLAY: TableDefinition<&[u8], &[u8]> = TableDefinition::new("replay_v1");
+    TableDefinition::new("packet_evidence_usage");
+pub(crate) const INBOX: TableDefinition<&[u8], &[u8]> = TableDefinition::new("inbox");
+pub(crate) const REPLAY: TableDefinition<&[u8], &[u8]> = TableDefinition::new("replay");
 pub(crate) const REPLAY_BINDINGS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("replay_bindings_v1");
+    TableDefinition::new("replay_bindings");
 pub(crate) const RECEIPT_ALLOCATORS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("receipt_allocators_v1");
+    TableDefinition::new("receipt_allocators");
 pub(crate) const INBOX_RECEIPTS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("inbox_receipts_v1");
+    TableDefinition::new("inbox_receipts");
 pub(crate) const OUTBOX_RECEIPTS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("outbox_receipts_v1");
-// Retained through the V3 migration. New code must use a direction-specific table.
-pub(crate) const RECEIPTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("receipts_v1");
-pub(crate) const LEGACY_DOCUMENTS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("documents_v1");
-pub(crate) const LEGACY_CHECKPOINTS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("checkpoints_v1");
-pub(crate) const DOCUMENTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("documents_v2");
-pub(crate) const CHECKPOINTS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("checkpoints_v2");
+    TableDefinition::new("outbox_receipts");
+pub(crate) const DOCUMENTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("documents");
+pub(crate) const CHECKPOINTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("checkpoints");
 pub(crate) const PEER_SYNC_STATES: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("peer_sync_states_v1");
-pub(crate) const ACTIVITY: TableDefinition<&[u8], &[u8]> = TableDefinition::new("activity_v1");
+    TableDefinition::new("peer_sync_states");
+pub(crate) const ACTIVITY: TableDefinition<&[u8], &[u8]> = TableDefinition::new("activity");
 pub(crate) const ACTIVITY_ALLOCATORS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("activity_allocators_v1");
+    TableDefinition::new("activity_allocators");
 pub(crate) const TRANSPORT_BINDINGS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("transport_bindings_v1");
-pub(crate) const HUB_CARDS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("hub_cards_v1");
+    TableDefinition::new("transport_bindings");
+pub(crate) const HUB_CARDS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("hub_cards");
 pub(crate) const MAILBOX_ROUTE_GRACE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("mailbox_route_grace_v1");
-
+    TableDefinition::new("mailbox_route_grace");
 pub(crate) const RELATIONSHIP_EVENTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("relationship_events");
 pub(crate) const RELATIONSHIP_LANE_INDEX: TableDefinition<&[u8], &[u8]> =
@@ -91,7 +76,7 @@ pub(crate) const RELATIONSHIP_EVENT_PUBLICATION: TableDefinition<&[u8], &[u8]> =
 pub(crate) const RELATIONSHIP_STAGING: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("relationship_staging");
 pub(crate) const ACCOUNT_VIEW_CHECKPOINTS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("account_view_v2_checkpoints");
+    TableDefinition::new("account_view_checkpoints");
 pub(crate) const PEER_GOVERNANCE_EVIDENCE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("peer_governance_evidence");
 pub(crate) const PEER_GOVERNANCE_FRONTIER: TableDefinition<&[u8], &[u8]> =
@@ -105,7 +90,7 @@ pub(crate) const PEER_GOVERNANCE_USAGE: TableDefinition<&[u8], &[u8]> =
 pub(crate) const PEER_GOVERNANCE_DIRECTORY_USAGE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("peer_governance_directory_usage");
 
-pub(crate) const V12_TABLES: [TableDefinition<&[u8], &[u8]>; 19] = [
+pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 19] = [
     RELATIONSHIP_EVENTS,
     RELATIONSHIP_LANE_INDEX,
     RELATIONSHIP_LANE_REDUCTION,
@@ -127,7 +112,38 @@ pub(crate) const V12_TABLES: [TableDefinition<&[u8], &[u8]>; 19] = [
     PEER_GOVERNANCE_DIRECTORY_USAGE,
 ];
 
-pub(crate) const V12_TABLE_NAMES: [&str; 19] = [
+pub(crate) const TABLE_NAMES: [&str; 50] = [
+    "meta",
+    "local_source_log",
+    "local_source_heads",
+    "local_source_usage",
+    "governance",
+    "governance_frontier",
+    "governance_referenced",
+    "manifests",
+    "manifest_candidates",
+    "outbox",
+    "outbox_revisions",
+    "outbox_usage",
+    "outbox_attempts",
+    "packet_allocators",
+    "packet_nonces",
+    "packet_sequences",
+    "packet_evidence_usage",
+    "inbox",
+    "replay",
+    "replay_bindings",
+    "receipt_allocators",
+    "inbox_receipts",
+    "outbox_receipts",
+    "documents",
+    "checkpoints",
+    "peer_sync_states",
+    "activity",
+    "activity_allocators",
+    "transport_bindings",
+    "hub_cards",
+    "mailbox_route_grace",
     "relationship_events",
     "relationship_lane_index",
     "relationship_lane_reduction",
@@ -140,7 +156,7 @@ pub(crate) const V12_TABLE_NAMES: [&str; 19] = [
     "relationship_publication",
     "relationship_event_publication",
     "relationship_staging",
-    "account_view_v2_checkpoints",
+    "account_view_checkpoints",
     "peer_governance_evidence",
     "peer_governance_frontier",
     "peer_governance_refresh",

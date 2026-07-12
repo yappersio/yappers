@@ -12,7 +12,7 @@ use crate::{
     DocumentDescriptor, DocumentHead, DocumentSnapshot, DocumentStoreError,
     documents::create_document_in_transaction,
 };
-use crate::{SourceMigrationQuota, Store, StoreError, schema};
+use crate::{Store, StoreError, schema};
 
 const VALUE_VERSION: u16 = 1;
 const HEAD_BYTES: usize = 2 + 8 + OperationId::BYTE_LEN;
@@ -826,65 +826,6 @@ impl SourceUsageSnapshot {
             encoded_bytes,
         })
     }
-
-    fn checked_migration_append(
-        self,
-        account_id: AccountId,
-        adds_selector: bool,
-        encoded_bytes: usize,
-    ) -> Result<Self, SourceStoreError> {
-        let selector_count = migration_quota_value(
-            account_id,
-            SourceMigrationQuota::Selectors,
-            self.selector_count,
-            u64::from(adds_selector),
-            MAX_SOURCE_SELECTORS_PER_ACCOUNT,
-        )?;
-        let operation_count = migration_quota_value(
-            account_id,
-            SourceMigrationQuota::Operations,
-            self.operation_count,
-            1,
-            MAX_SOURCE_OPERATIONS_PER_ACCOUNT,
-        )?;
-        let encoded_bytes = u64::try_from(encoded_bytes)
-            .map_err(|_| SourceStoreError::Corrupt("source encoded byte count does not fit u64"))?;
-        let encoded_bytes = migration_quota_value(
-            account_id,
-            SourceMigrationQuota::EncodedBytes,
-            self.encoded_bytes,
-            encoded_bytes,
-            MAX_SOURCE_BYTES_PER_ACCOUNT,
-        )?;
-        Ok(Self {
-            selector_count,
-            operation_count,
-            encoded_bytes,
-        })
-    }
-}
-
-fn migration_quota_value(
-    account_id: AccountId,
-    quota: SourceMigrationQuota,
-    current: u64,
-    increment: u64,
-    maximum: u64,
-) -> Result<u64, SourceStoreError> {
-    let observed = current
-        .checked_add(increment)
-        .ok_or(SourceStoreError::Corrupt(
-            "source usage arithmetic overflow",
-        ))?;
-    if observed > maximum {
-        return Err(SourceStoreError::MigrationQuotaExceeded {
-            account_id,
-            quota,
-            observed,
-            maximum,
-        });
-    }
-    Ok(observed)
 }
 
 pub(crate) fn audit_or_rebuild_local_usage(
@@ -897,19 +838,6 @@ pub(crate) fn audit_or_rebuild_local_usage(
         schema::LOCAL_SOURCE_HEADS,
         schema::LOCAL_SOURCE_LOG,
         schema::LOCAL_SOURCE_USAGE,
-    )
-}
-
-pub(crate) fn audit_or_rebuild_legacy_usage(
-    write: &redb::WriteTransaction,
-    rebuild: bool,
-) -> Result<(), SourceStoreError> {
-    audit_or_rebuild_usage(
-        write,
-        rebuild,
-        schema::LEGACY_SOURCE_HEADS,
-        schema::LEGACY_SOURCE_LOG,
-        schema::LEGACY_SOURCE_USAGE,
     )
 }
 
@@ -1021,15 +949,7 @@ fn audit_or_rebuild_usage(
                 "source log selector or link mismatch",
             ));
         }
-        current_usage = if rebuild {
-            current_usage.checked_migration_append(
-                selector.account_id,
-                starts_selector,
-                value.value().len(),
-            )?
-        } else {
-            current_usage.checked_append(starts_selector, value.value().len())?
-        };
+        current_usage = current_usage.checked_append(starts_selector, value.value().len())?;
         previous_operation_id = Some(operation.unsigned.operation_id);
         expected_seq = expected_seq
             .checked_add(1)
@@ -1313,15 +1233,6 @@ pub enum SourceStoreError {
     AccountOperationQuotaExceeded,
     #[error("account source encoded-byte quota exceeded")]
     AccountByteQuotaExceeded,
-    #[error(
-        "account {account_id:?} exceeds V7 source {quota} migration quota: observed {observed}, maximum {maximum}"
-    )]
-    MigrationQuotaExceeded {
-        account_id: AccountId,
-        quota: SourceMigrationQuota,
-        observed: u64,
-        maximum: u64,
-    },
     #[error("source chain exceeds one-call read budget; use paged rebuild")]
     ReadQuotaExceeded,
     #[error("source page request is outside its bounded limits")]
@@ -1437,59 +1348,6 @@ mod tests {
             }
             .checked_append(false, 1),
             Err(SourceStoreError::AccountByteQuotaExceeded)
-        ));
-    }
-
-    #[test]
-    fn valid_v6_usage_overflow_reports_exact_typed_migration_quota() {
-        let account_id = AccountId::from_bytes([9; 32]);
-        let operation_limit = SourceUsageSnapshot {
-            selector_count: 2,
-            operation_count: MAX_SOURCE_OPERATIONS_PER_ACCOUNT,
-            encoded_bytes: MAX_SOURCE_BYTES_PER_ACCOUNT - 1,
-        };
-        assert!(matches!(
-            operation_limit.checked_migration_append(account_id, false, 1),
-            Err(SourceStoreError::MigrationQuotaExceeded {
-                account_id: found_account,
-                quota: SourceMigrationQuota::Operations,
-                observed,
-                maximum,
-            }) if found_account == account_id
-                && observed == MAX_SOURCE_OPERATIONS_PER_ACCOUNT + 1
-                && maximum == MAX_SOURCE_OPERATIONS_PER_ACCOUNT
-        ));
-
-        let selector_limit = SourceUsageSnapshot {
-            selector_count: MAX_SOURCE_SELECTORS_PER_ACCOUNT,
-            operation_count: MAX_SOURCE_SELECTORS_PER_ACCOUNT,
-            encoded_bytes: 0,
-        };
-        assert!(matches!(
-            selector_limit.checked_migration_append(account_id, true, 1),
-            Err(SourceStoreError::MigrationQuotaExceeded {
-                quota: SourceMigrationQuota::Selectors,
-                observed,
-                maximum,
-                ..
-            }) if observed == MAX_SOURCE_SELECTORS_PER_ACCOUNT + 1
-                && maximum == MAX_SOURCE_SELECTORS_PER_ACCOUNT
-        ));
-
-        let byte_limit = SourceUsageSnapshot {
-            selector_count: 1,
-            operation_count: 1,
-            encoded_bytes: MAX_SOURCE_BYTES_PER_ACCOUNT,
-        };
-        assert!(matches!(
-            byte_limit.checked_migration_append(account_id, false, 1),
-            Err(SourceStoreError::MigrationQuotaExceeded {
-                quota: SourceMigrationQuota::EncodedBytes,
-                observed,
-                maximum,
-                ..
-            }) if observed == MAX_SOURCE_BYTES_PER_ACCOUNT + 1
-                && maximum == MAX_SOURCE_BYTES_PER_ACCOUNT
         ));
     }
 

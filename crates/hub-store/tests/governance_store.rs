@@ -192,7 +192,7 @@ fn invalid_root_signature_rejects_without_mutation() {
 
 #[test]
 fn paged_load_rejects_corrupt_persisted_root_signature() {
-    const OPERATIONS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("governance_v1");
+    const OPERATIONS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("governance");
 
     let temp = tempfile::tempdir().expect("tempdir");
     let root = root();
@@ -268,7 +268,7 @@ fn continuation_rejects_concurrent_frontier_change() {
 
 #[test]
 fn continuation_verifies_each_loaded_operation_signature() {
-    const OPERATIONS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("governance_v1");
+    const OPERATIONS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("governance");
 
     let temp = tempfile::tempdir().expect("tempdir");
     let root = root();
@@ -388,7 +388,7 @@ fn frontier_never_exceeds_the_wire_parent_limit() {
 
 #[test]
 fn omitted_unreferenced_head_is_reported_as_corruption() {
-    const FRONTIER: TableDefinition<&[u8], &[u8]> = TableDefinition::new("governance_frontier_v1");
+    const FRONTIER: TableDefinition<&[u8], &[u8]> = TableDefinition::new("governance_frontier");
 
     let temp = tempfile::tempdir().expect("tempdir");
     let root = root();
@@ -432,7 +432,7 @@ fn omitted_unreferenced_head_is_reported_as_corruption() {
 
 #[test]
 fn paged_load_rejects_missing_frontier_row() {
-    const FRONTIER: TableDefinition<&[u8], &[u8]> = TableDefinition::new("governance_frontier_v1");
+    const FRONTIER: TableDefinition<&[u8], &[u8]> = TableDefinition::new("governance_frontier");
 
     let temp = tempfile::tempdir().expect("tempdir");
     let root = root();
@@ -468,7 +468,7 @@ fn paged_load_rejects_missing_frontier_row() {
 
 #[test]
 fn missing_internal_parent_is_reported_as_corruption() {
-    const OPERATIONS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("governance_v1");
+    const OPERATIONS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("governance");
 
     let temp = tempfile::tempdir().expect("tempdir");
     let root = root();

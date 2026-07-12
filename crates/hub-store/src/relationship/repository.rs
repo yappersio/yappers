@@ -10,7 +10,7 @@ use hub_core::{
 use hub_viewbase::{RelationshipLaneReduction, RelationshipLaneSelector};
 use redb::{ReadableDatabase, ReadableTable};
 
-use crate::{Store, StoreError, documents::account_document_count, schema, v12_usage};
+use crate::{Store, StoreError, documents::account_document_count, repository_usage, schema};
 
 use super::{
     RelationshipStoreError,
@@ -131,9 +131,9 @@ impl<'store> RelationshipRepository<'store> {
             .map_err(StoreError::from)?
             .get(local_account.as_bytes().as_slice())
             .map_err(StoreError::from)?
-            .map(|value| v12_usage::decode_relationship_usage(value.value()))
+            .map(|value| repository_usage::decode_relationship_usage(value.value()))
             .transpose()?
-            .unwrap_or_else(|| v12_usage::RelationshipUsage::zero(local_account));
+            .unwrap_or_else(|| repository_usage::RelationshipUsage::zero(local_account));
         if usage.local_account != local_account {
             return Err(RelationshipStoreError::Corrupt(
                 "relationship usage key mismatches value",
@@ -590,15 +590,15 @@ fn enforce_document_quota(
 pub(crate) fn read_account_usage(
     write: &redb::WriteTransaction,
     local_account: AccountId,
-) -> Result<v12_usage::RelationshipUsage, RelationshipStoreError> {
+) -> Result<repository_usage::RelationshipUsage, RelationshipStoreError> {
     let usage = write
         .open_table(schema::RELATIONSHIP_USAGE)
         .map_err(StoreError::from)?
         .get(local_account.as_bytes().as_slice())
         .map_err(StoreError::from)?
-        .map(|value| v12_usage::decode_relationship_usage(value.value()))
+        .map(|value| repository_usage::decode_relationship_usage(value.value()))
         .transpose()?
-        .unwrap_or_else(|| v12_usage::RelationshipUsage::zero(local_account));
+        .unwrap_or_else(|| repository_usage::RelationshipUsage::zero(local_account));
     if usage.local_account != local_account {
         return Err(RelationshipStoreError::Corrupt(
             "relationship usage key mismatches value",
@@ -609,24 +609,24 @@ pub(crate) fn read_account_usage(
 
 pub(crate) fn read_directory_usage(
     write: &redb::WriteTransaction,
-) -> Result<v12_usage::RelationshipDirectoryUsage, RelationshipStoreError> {
+) -> Result<repository_usage::RelationshipDirectoryUsage, RelationshipStoreError> {
     let table = write
         .open_table(schema::RELATIONSHIP_DIRECTORY_USAGE)
         .map_err(StoreError::from)?;
     let value = table
-        .get(v12_usage::DIRECTORY_USAGE_KEY.as_slice())
+        .get(repository_usage::DIRECTORY_USAGE_KEY.as_slice())
         .map_err(StoreError::from)?
         .ok_or(RelationshipStoreError::Corrupt(
             "relationship directory usage is missing",
         ))?;
-    Ok(v12_usage::decode_relationship_directory_usage(
+    Ok(repository_usage::decode_relationship_directory_usage(
         value.value(),
     )?)
 }
 
 pub(super) fn apply_usage_delta(
-    account: &mut v12_usage::RelationshipUsage,
-    directory: &mut v12_usage::RelationshipDirectoryUsage,
+    account: &mut repository_usage::RelationshipUsage,
+    directory: &mut repository_usage::RelationshipDirectoryUsage,
     event_count: u64,
     event_bytes: u64,
     new_reservation: bool,
@@ -692,23 +692,23 @@ pub(super) fn apply_usage_delta(
 
 pub(crate) fn persist_usage(
     write: &redb::WriteTransaction,
-    account: &v12_usage::RelationshipUsage,
-    directory: &v12_usage::RelationshipDirectoryUsage,
+    account: &repository_usage::RelationshipUsage,
+    directory: &repository_usage::RelationshipDirectoryUsage,
 ) -> Result<(), RelationshipStoreError> {
     write
         .open_table(schema::RELATIONSHIP_USAGE)
         .map_err(StoreError::from)?
         .insert(
             account.local_account.as_bytes().as_slice(),
-            v12_usage::encode_relationship_usage(account)?.as_slice(),
+            repository_usage::encode_relationship_usage(account)?.as_slice(),
         )
         .map_err(StoreError::from)?;
     write
         .open_table(schema::RELATIONSHIP_DIRECTORY_USAGE)
         .map_err(StoreError::from)?
         .insert(
-            v12_usage::DIRECTORY_USAGE_KEY.as_slice(),
-            v12_usage::encode_relationship_directory_usage(directory)?.as_slice(),
+            repository_usage::DIRECTORY_USAGE_KEY.as_slice(),
+            repository_usage::encode_relationship_directory_usage(directory)?.as_slice(),
         )
         .map_err(StoreError::from)?;
     Ok(())

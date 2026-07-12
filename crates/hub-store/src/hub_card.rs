@@ -706,7 +706,7 @@ pub enum HubCardStoreError {
     GraceRouteByteQuotaExceeded,
     #[error("mailbox route rotation is already in its grace period")]
     GraceRotationInProgress,
-    #[error("mailbox service migration must preserve inbox and submission capability")]
+    #[error("mailbox service transition must preserve inbox and submission capability")]
     GraceCapabilityMismatch,
     #[error("mailbox route grace expiry overflow")]
     GraceExpiryOverflow,

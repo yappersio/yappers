@@ -137,7 +137,7 @@ fn audit_inner(database: &redb::Database) -> Result<(), PeerGovernanceRefreshSto
             return Err(PeerGovernanceRefreshStoreError::Corrupt);
         }
         let account_id = AccountId::from_bytes(key.value().try_into().expect("account"));
-        let observed = v12_usage::decode_peer_governance_usage(value.value())?;
+        let observed = repository_usage::decode_peer_governance_usage(value.value())?;
         let expected = expected_accounts.remove(&account_id).unwrap_or_default();
         if observed.refresh_count != expected.0
             || observed.staging_record_count != expected.1
@@ -152,9 +152,9 @@ fn audit_inner(database: &redb::Database) -> Result<(), PeerGovernanceRefreshSto
     let directory = read
         .open_table(schema::PEER_GOVERNANCE_DIRECTORY_USAGE)
         .map_err(StoreError::from)?
-        .get(v12_usage::DIRECTORY_USAGE_KEY.as_slice())
+        .get(repository_usage::DIRECTORY_USAGE_KEY.as_slice())
         .map_err(StoreError::from)?
-        .map(|value| v12_usage::decode_peer_governance_directory_usage(value.value()))
+        .map(|value| repository_usage::decode_peer_governance_directory_usage(value.value()))
         .transpose()?
         .ok_or(PeerGovernanceRefreshStoreError::Corrupt)?;
     if directory.refresh_count != expected_directory.0

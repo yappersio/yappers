@@ -17,7 +17,7 @@ use redb::{
     ReadTransaction, ReadableDatabase, ReadableTable, ReadableTableMetadata, WriteTransaction,
 };
 
-use crate::{Store, StoreError, schema, v12_usage};
+use crate::{Store, StoreError, repository_usage, schema};
 
 const EVIDENCE_KEY_BYTES: usize = 96;
 const FRONTIER_KEY_BYTES: usize = 64;
@@ -501,15 +501,15 @@ fn load_frontier_in_write(
 fn read_account_usage(
     write: &WriteTransaction,
     local_account: AccountId,
-) -> Result<v12_usage::PeerGovernanceUsage, PeerGovernanceStoreError> {
+) -> Result<repository_usage::PeerGovernanceUsage, PeerGovernanceStoreError> {
     let usage = write
         .open_table(schema::PEER_GOVERNANCE_USAGE)
         .map_err(StoreError::from)?
         .get(local_account.as_bytes().as_slice())
         .map_err(StoreError::from)?
-        .map(|value| v12_usage::decode_peer_governance_usage(value.value()))
+        .map(|value| repository_usage::decode_peer_governance_usage(value.value()))
         .transpose()?
-        .unwrap_or_else(|| v12_usage::PeerGovernanceUsage::zero(local_account));
+        .unwrap_or_else(|| repository_usage::PeerGovernanceUsage::zero(local_account));
     if usage.local_account != local_account {
         return Err(PeerGovernanceStoreError::Corrupt);
     }
@@ -518,36 +518,36 @@ fn read_account_usage(
 
 fn read_directory_usage(
     write: &WriteTransaction,
-) -> Result<v12_usage::PeerGovernanceDirectoryUsage, PeerGovernanceStoreError> {
+) -> Result<repository_usage::PeerGovernanceDirectoryUsage, PeerGovernanceStoreError> {
     write
         .open_table(schema::PEER_GOVERNANCE_DIRECTORY_USAGE)
         .map_err(StoreError::from)?
-        .get(v12_usage::DIRECTORY_USAGE_KEY.as_slice())
+        .get(repository_usage::DIRECTORY_USAGE_KEY.as_slice())
         .map_err(StoreError::from)?
-        .map(|value| v12_usage::decode_peer_governance_directory_usage(value.value()))
+        .map(|value| repository_usage::decode_peer_governance_directory_usage(value.value()))
         .transpose()?
         .ok_or(PeerGovernanceStoreError::Corrupt)
 }
 
 fn persist_usage(
     write: &WriteTransaction,
-    account: &v12_usage::PeerGovernanceUsage,
-    directory: &v12_usage::PeerGovernanceDirectoryUsage,
+    account: &repository_usage::PeerGovernanceUsage,
+    directory: &repository_usage::PeerGovernanceDirectoryUsage,
 ) -> Result<(), PeerGovernanceStoreError> {
     write
         .open_table(schema::PEER_GOVERNANCE_USAGE)
         .map_err(StoreError::from)?
         .insert(
             account.local_account.as_bytes().as_slice(),
-            v12_usage::encode_peer_governance_usage(account)?.as_slice(),
+            repository_usage::encode_peer_governance_usage(account)?.as_slice(),
         )
         .map_err(StoreError::from)?;
     write
         .open_table(schema::PEER_GOVERNANCE_DIRECTORY_USAGE)
         .map_err(StoreError::from)?
         .insert(
-            v12_usage::DIRECTORY_USAGE_KEY.as_slice(),
-            v12_usage::encode_peer_governance_directory_usage(directory)?.as_slice(),
+            repository_usage::DIRECTORY_USAGE_KEY.as_slice(),
+            repository_usage::encode_peer_governance_directory_usage(directory)?.as_slice(),
         )
         .map_err(StoreError::from)?;
     Ok(())
@@ -710,7 +710,7 @@ fn audit_inner(database: &redb::Database) -> Result<(), PeerGovernanceStoreError
         }
     }
     let mut expected_accounts = BTreeMap::new();
-    let mut expected_directory = v12_usage::PeerGovernanceDirectoryUsage::default();
+    let mut expected_directory = repository_usage::PeerGovernanceDirectoryUsage::default();
     for ((local, peer), union) in &pairs {
         let envelopes = union.values().cloned().collect::<Vec<_>>();
         validate_closure(*local, *peer, &envelopes)?;
@@ -733,7 +733,7 @@ fn audit_inner(database: &redb::Database) -> Result<(), PeerGovernanceStoreError
         }
         let account = expected_accounts
             .entry(*local)
-            .or_insert_with(|| v12_usage::PeerGovernanceUsage::zero(*local));
+            .or_insert_with(|| repository_usage::PeerGovernanceUsage::zero(*local));
         add_audited_usage(
             account,
             &mut expected_directory,
@@ -754,13 +754,13 @@ fn audit_inner(database: &redb::Database) -> Result<(), PeerGovernanceStoreError
             return Err(PeerGovernanceStoreError::Corrupt);
         }
         let account = AccountId::from_bytes(key.value().try_into().expect("account"));
-        let value = v12_usage::decode_peer_governance_usage(value.value())?;
+        let value = repository_usage::decode_peer_governance_usage(value.value())?;
         observed.insert(account, value);
     }
     for (account_id, usage) in observed {
         let expected = expected_accounts
             .remove(&account_id)
-            .unwrap_or_else(|| v12_usage::PeerGovernanceUsage::zero(account_id));
+            .unwrap_or_else(|| repository_usage::PeerGovernanceUsage::zero(account_id));
         if usage.record_count != expected.record_count
             || usage.canonical_envelope_bytes != expected.canonical_envelope_bytes
         {
@@ -773,9 +773,9 @@ fn audit_inner(database: &redb::Database) -> Result<(), PeerGovernanceStoreError
     let directory = read
         .open_table(schema::PEER_GOVERNANCE_DIRECTORY_USAGE)
         .map_err(StoreError::from)?
-        .get(v12_usage::DIRECTORY_USAGE_KEY.as_slice())
+        .get(repository_usage::DIRECTORY_USAGE_KEY.as_slice())
         .map_err(StoreError::from)?
-        .map(|value| v12_usage::decode_peer_governance_directory_usage(value.value()))
+        .map(|value| repository_usage::decode_peer_governance_directory_usage(value.value()))
         .transpose()?
         .ok_or(PeerGovernanceStoreError::Corrupt)?;
     if directory.record_count != expected_directory.record_count
@@ -787,8 +787,8 @@ fn audit_inner(database: &redb::Database) -> Result<(), PeerGovernanceStoreError
 }
 
 fn add_audited_usage(
-    account: &mut v12_usage::PeerGovernanceUsage,
-    directory: &mut v12_usage::PeerGovernanceDirectoryUsage,
+    account: &mut repository_usage::PeerGovernanceUsage,
+    directory: &mut repository_usage::PeerGovernanceDirectoryUsage,
     record_count: u64,
     canonical_bytes: u64,
 ) -> Result<(), PeerGovernanceStoreError> {
@@ -822,8 +822,8 @@ mod tests {
     #[test]
     fn restart_usage_caps_accept_boundaries_and_reject_each_overflow() {
         let account_id = AccountId::from_bytes([1; 32]);
-        let mut account = v12_usage::PeerGovernanceUsage::zero(account_id);
-        let mut directory = v12_usage::PeerGovernanceDirectoryUsage::default();
+        let mut account = repository_usage::PeerGovernanceUsage::zero(account_id);
+        let mut directory = repository_usage::PeerGovernanceDirectoryUsage::default();
         add_audited_usage(
             &mut account,
             &mut directory,
@@ -836,15 +836,15 @@ mod tests {
             Err(PeerGovernanceStoreError::QuotaExceeded)
         ));
 
-        let mut account = v12_usage::PeerGovernanceUsage::zero(account_id);
-        let mut directory = v12_usage::PeerGovernanceDirectoryUsage::default();
+        let mut account = repository_usage::PeerGovernanceUsage::zero(account_id);
+        let mut directory = repository_usage::PeerGovernanceDirectoryUsage::default();
         assert!(matches!(
             add_audited_usage(&mut account, &mut directory, 0, MAX_BYTES_PER_ACCOUNT + 1,),
             Err(PeerGovernanceStoreError::QuotaExceeded)
         ));
 
-        let mut account = v12_usage::PeerGovernanceUsage::zero(account_id);
-        let mut directory = v12_usage::PeerGovernanceDirectoryUsage {
+        let mut account = repository_usage::PeerGovernanceUsage::zero(account_id);
+        let mut directory = repository_usage::PeerGovernanceDirectoryUsage {
             record_count: MAX_RECORDS_PER_DIRECTORY,
             ..Default::default()
         };
@@ -853,8 +853,8 @@ mod tests {
             Err(PeerGovernanceStoreError::QuotaExceeded)
         ));
 
-        let mut account = v12_usage::PeerGovernanceUsage::zero(account_id);
-        let mut directory = v12_usage::PeerGovernanceDirectoryUsage {
+        let mut account = repository_usage::PeerGovernanceUsage::zero(account_id);
+        let mut directory = repository_usage::PeerGovernanceDirectoryUsage {
             canonical_envelope_bytes: MAX_BYTES_PER_DIRECTORY,
             ..Default::default()
         };

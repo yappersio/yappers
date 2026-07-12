@@ -18,7 +18,7 @@ use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 use crate::{
     StoreError,
     documents::{account_document_count, relationship_document_inventory},
-    schema, v12_usage,
+    repository_usage, schema,
 };
 
 use super::{
@@ -75,7 +75,7 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
         ));
     }
 
-    let mut account_usage = BTreeMap::<AccountId, v12_usage::RelationshipUsage>::new();
+    let mut account_usage = BTreeMap::<AccountId, repository_usage::RelationshipUsage>::new();
     let mut document_usage = BTreeMap::<(AccountId, DocumentId), (u64, u64)>::new();
     let mut document_events = BTreeMap::<
         (AccountId, DocumentId),
@@ -131,7 +131,7 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
             .ok_or(RelationshipStoreError::EventByteQuotaExceeded)?;
         let usage = account_usage
             .entry(local_account)
-            .or_insert_with(|| v12_usage::RelationshipUsage::zero(local_account));
+            .or_insert_with(|| repository_usage::RelationshipUsage::zero(local_account));
         usage.event_count = usage
             .event_count
             .checked_add(1)
@@ -283,7 +283,7 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
         }
         let usage = account_usage
             .entry(local_account)
-            .or_insert_with(|| v12_usage::RelationshipUsage::zero(local_account));
+            .or_insert_with(|| repository_usage::RelationshipUsage::zero(local_account));
         add_expected_reservation_usage(usage)?;
     }
     let reservation_keys = reservations.keys().copied().collect::<BTreeSet<_>>();
@@ -382,7 +382,7 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
         }
         let usage = account_usage
             .entry(*local_account)
-            .or_insert_with(|| v12_usage::RelationshipUsage::zero(*local_account));
+            .or_insert_with(|| repository_usage::RelationshipUsage::zero(*local_account));
         usage.materialized_document_count = usage
             .materialized_document_count
             .checked_add(1)
@@ -423,7 +423,7 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
         }
     }
 
-    let mut expected_directory = v12_usage::RelationshipDirectoryUsage::default();
+    let mut expected_directory = repository_usage::RelationshipDirectoryUsage::default();
     expected_directory.event_count = directory_event_count;
     expected_directory.event_bytes = directory_event_bytes;
     expected_directory.peer_reservation_count =
@@ -489,7 +489,7 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
             ));
         }
         let local_account = AccountId::from_bytes(key.value().try_into().expect("usage account"));
-        let usage = v12_usage::decode_relationship_usage(value.value())?;
+        let usage = repository_usage::decode_relationship_usage(value.value())?;
         if usage.local_account != local_account
             || observed_usage.insert(local_account, usage).is_some()
         {
@@ -513,13 +513,13 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
         ));
     }
     let persisted_directory = directory_table
-        .get(v12_usage::DIRECTORY_USAGE_KEY.as_slice())
+        .get(repository_usage::DIRECTORY_USAGE_KEY.as_slice())
         .map_err(StoreError::from)?
         .ok_or(RelationshipStoreError::Corrupt(
             "relationship directory usage is missing",
         ))?;
     let persisted_directory =
-        v12_usage::decode_relationship_directory_usage(persisted_directory.value())?;
+        repository_usage::decode_relationship_directory_usage(persisted_directory.value())?;
     if persisted_directory != expected_directory {
         return Err(RelationshipStoreError::Corrupt(
             "relationship directory usage mismatches rows",
@@ -610,7 +610,7 @@ where
 }
 
 fn add_expected_reservation_usage(
-    usage: &mut v12_usage::RelationshipUsage,
+    usage: &mut repository_usage::RelationshipUsage,
 ) -> Result<(), RelationshipStoreError> {
     usage.peer_reservation_count = usage
         .peer_reservation_count

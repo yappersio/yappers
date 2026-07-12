@@ -17,7 +17,7 @@ use hub_store::{
 use hub_viewbase::{ManifestCatalog, ValidatedManifest, reduce_governance};
 use redb::TableDefinition;
 
-const MANIFESTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("manifests_v1");
+const MANIFESTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("manifests");
 const MNEMONIC_A: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 const MNEMONIC_B: &str =

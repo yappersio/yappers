@@ -62,7 +62,7 @@ fn empty_redb_file_from_interrupted_creation_is_initialized_on_reopen() {
 
 #[test]
 fn nonempty_database_without_schema_metadata_still_fails_closed() {
-    const ORPHAN: TableDefinition<&str, &str> = TableDefinition::new("orphan_v1");
+    const ORPHAN: TableDefinition<&str, &str> = TableDefinition::new("orphan_table");
     let directory = tempfile::tempdir().expect("temporary data directory");
     let database = redb::Database::create(directory.path().join("hub.redb")).expect("redb");
     let write = database.begin_write().expect("write transaction");

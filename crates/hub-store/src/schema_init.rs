@@ -1,0 +1,167 @@
+use std::collections::BTreeSet;
+
+use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableHandle};
+
+use crate::{StoreError, StoreResult, repository_usage, schema, source_log};
+
+pub const CURRENT_SCHEMA_VERSION: u64 = 1;
+
+pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
+    let fresh = require_current_table_set(database)?;
+    if !fresh {
+        let found = read_version(database)?;
+        if found != CURRENT_SCHEMA_VERSION {
+            return Err(StoreError::UnsupportedSchema {
+                found,
+                supported: CURRENT_SCHEMA_VERSION,
+            });
+        }
+    }
+
+    let mut write = database.begin_write()?;
+    write.set_durability(redb::Durability::Immediate)?;
+    write.set_two_phase_commit(true);
+    write.set_quick_repair(true);
+    open_current_tables(&write)?;
+
+    source_log::audit_or_rebuild_local_usage(&write, fresh).map_err(map_source_usage_error)?;
+    initialize_or_audit_repository_usage(&write, fresh)?;
+    if fresh {
+        write.open_table(schema::OUTBOX_USAGE)?.insert(
+            "pending",
+            &[0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0][..],
+        )?;
+        write
+            .open_table(schema::PACKET_EVIDENCE_USAGE)?
+            .insert("count", &[0, 1, 0, 0, 0, 0, 0, 0, 0, 0][..])?;
+        write
+            .open_table(schema::META)?
+            .insert(schema::SCHEMA_VERSION_KEY, CURRENT_SCHEMA_VERSION)?;
+    }
+    write.commit()?;
+    Ok(())
+}
+
+fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
+    write.open_table(schema::META)?;
+    write.open_table(schema::LOCAL_SOURCE_LOG)?;
+    write.open_table(schema::LOCAL_SOURCE_HEADS)?;
+    write.open_table(schema::LOCAL_SOURCE_USAGE)?;
+    write.open_table(schema::GOVERNANCE)?;
+    write.open_table(schema::GOVERNANCE_FRONTIER)?;
+    write.open_table(schema::GOVERNANCE_REFERENCED)?;
+    write.open_table(schema::MANIFESTS)?;
+    write.open_table(schema::MANIFEST_CANDIDATES)?;
+    write.open_table(schema::OUTBOX)?;
+    write.open_table(schema::OUTBOX_REVISIONS)?;
+    write.open_table(schema::OUTBOX_USAGE)?;
+    write.open_table(schema::OUTBOX_ATTEMPTS)?;
+    write.open_table(schema::PACKET_ALLOCATORS)?;
+    write.open_table(schema::PACKET_NONCES)?;
+    write.open_table(schema::PACKET_SEQUENCES)?;
+    write.open_table(schema::PACKET_EVIDENCE_USAGE)?;
+    write.open_table(schema::INBOX)?;
+    write.open_table(schema::REPLAY)?;
+    write.open_table(schema::REPLAY_BINDINGS)?;
+    write.open_table(schema::RECEIPT_ALLOCATORS)?;
+    write.open_table(schema::INBOX_RECEIPTS)?;
+    write.open_table(schema::OUTBOX_RECEIPTS)?;
+    write.open_table(schema::DOCUMENTS)?;
+    write.open_table(schema::CHECKPOINTS)?;
+    write.open_table(schema::PEER_SYNC_STATES)?;
+    write.open_table(schema::ACTIVITY)?;
+    write.open_table(schema::ACTIVITY_ALLOCATORS)?;
+    write.open_table(schema::TRANSPORT_BINDINGS)?;
+    write.open_table(schema::HUB_CARDS)?;
+    write.open_table(schema::MAILBOX_ROUTE_GRACE)?;
+    for definition in schema::REPOSITORY_TABLES {
+        write.open_table(definition)?;
+    }
+    Ok(())
+}
+
+fn initialize_or_audit_repository_usage(
+    write: &redb::WriteTransaction,
+    fresh: bool,
+) -> StoreResult<()> {
+    if fresh {
+        let relationship = repository_usage::relationship_directory_zero()?;
+        write
+            .open_table(schema::RELATIONSHIP_DIRECTORY_USAGE)?
+            .insert(
+                repository_usage::DIRECTORY_USAGE_KEY.as_slice(),
+                relationship.as_slice(),
+            )?;
+        let peer_governance = repository_usage::peer_governance_directory_zero()?;
+        write
+            .open_table(schema::PEER_GOVERNANCE_DIRECTORY_USAGE)?
+            .insert(
+                repository_usage::DIRECTORY_USAGE_KEY.as_slice(),
+                peer_governance.as_slice(),
+            )?;
+    }
+
+    let relationship = write.open_table(schema::RELATIONSHIP_DIRECTORY_USAGE)?;
+    if relationship.len()? != 1 {
+        return Err(StoreError::Corrupt(
+            "relationship directory usage row is missing",
+        ));
+    }
+    let relationship = relationship
+        .get(repository_usage::DIRECTORY_USAGE_KEY.as_slice())?
+        .ok_or(StoreError::Corrupt(
+            "relationship directory usage row is missing",
+        ))?;
+    repository_usage::validate_relationship_directory_usage(relationship.value())?;
+
+    let peer = write.open_table(schema::PEER_GOVERNANCE_DIRECTORY_USAGE)?;
+    if peer.len()? != 1 {
+        return Err(StoreError::Corrupt(
+            "peer governance directory usage row is missing",
+        ));
+    }
+    let peer = peer
+        .get(repository_usage::DIRECTORY_USAGE_KEY.as_slice())?
+        .ok_or(StoreError::Corrupt(
+            "peer governance directory usage row is missing",
+        ))?;
+    repository_usage::validate_peer_governance_directory_usage(peer.value())?;
+    Ok(())
+}
+
+fn require_current_table_set(database: &redb::Database) -> StoreResult<bool> {
+    let read = database.begin_read()?;
+    let found = read
+        .list_tables()?
+        .map(|table| table.name().to_owned())
+        .collect::<BTreeSet<_>>();
+    if found.is_empty() {
+        return Ok(true);
+    }
+    let expected = schema::TABLE_NAMES
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<BTreeSet<_>>();
+    if found != expected {
+        return Err(StoreError::TableSetMismatch);
+    }
+    Ok(false)
+}
+
+fn map_source_usage_error(error: crate::SourceStoreError) -> StoreError {
+    match error {
+        crate::SourceStoreError::Store(error) => error,
+        _ => StoreError::Corrupt("source usage audit failed"),
+    }
+}
+
+pub(crate) fn read_version(database: &redb::Database) -> StoreResult<u64> {
+    let read = database.begin_read()?;
+    let meta = read.open_table(schema::META)?;
+    if meta.len()? != 1 {
+        return Err(StoreError::MissingSchema);
+    }
+    meta.get(schema::SCHEMA_VERSION_KEY)?
+        .map(|version| version.value())
+        .ok_or(StoreError::MissingSchema)
+}

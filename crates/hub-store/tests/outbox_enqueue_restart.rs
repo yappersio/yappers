@@ -2,13 +2,10 @@ use std::sync::{Arc, Barrier};
 
 use hub_core::ids::DeliveryId;
 use hub_store::{OutboxStoreError, Store, StoreError};
-use redb::{ReadableTable, TableDefinition};
+use redb::TableDefinition;
 
-#[path = "support/migration.rs"]
-mod migration_support;
 mod support;
 
-use migration_support::remove_v12_tables;
 use support::outbox::{ConstantEntropy, TwoFillEntropy, build_envelope, recipient, sender};
 
 #[test]
@@ -60,9 +57,9 @@ fn failed_build_does_not_advance_sequence_or_leave_delivery() {
 
 #[test]
 fn missing_allocator_usage_or_nonce_index_fails_closed() {
-    const ALLOCATORS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("packet_allocators_v1");
-    const USAGE: TableDefinition<&str, &[u8]> = TableDefinition::new("outbox_usage_v1");
-    const NONCES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("packet_nonces_v1");
+    const ALLOCATORS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("packet_allocators");
+    const USAGE: TableDefinition<&str, &[u8]> = TableDefinition::new("outbox_usage");
+    const NONCES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("packet_nonces");
 
     for missing in ["allocator", "usage", "nonce"] {
         let temp = tempfile::tempdir().unwrap();
@@ -106,9 +103,9 @@ fn missing_allocator_usage_or_nonce_index_fails_closed() {
 
 #[test]
 fn orphan_delivery_history_rows_block_store_open() {
-    const REVISIONS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("outbox_revisions_v1");
-    const ATTEMPTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("outbox_attempts_v1");
-    const RECEIPTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("outbox_receipts_v1");
+    const REVISIONS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("outbox_revisions");
+    const ATTEMPTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("outbox_attempts");
+    const RECEIPTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("outbox_receipts");
 
     for orphan in ["revision", "attempt", "receipt"] {
         let temp = tempfile::tempdir().unwrap();
@@ -156,7 +153,7 @@ fn orphan_delivery_history_rows_block_store_open() {
 
 #[test]
 fn latest_attempt_metadata_mismatch_blocks_store_open() {
-    const ATTEMPTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("outbox_attempts_v1");
+    const ATTEMPTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("outbox_attempts");
 
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
@@ -196,9 +193,9 @@ fn latest_attempt_metadata_mismatch_blocks_store_open() {
 
 #[test]
 fn sequence_gap_blocks_store_open() {
-    const ALLOCATORS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("packet_allocators_v1");
-    const SEQUENCES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("packet_sequences_v1");
-    const NONCES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("packet_nonces_v1");
+    const ALLOCATORS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("packet_allocators");
+    const SEQUENCES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("packet_sequences");
+    const NONCES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("packet_nonces");
 
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
@@ -261,122 +258,9 @@ fn sender_storage_key() -> Vec<u8> {
 }
 
 #[test]
-fn v2_to_v3_migration_rebuilds_existing_evidence_usage() {
-    const META: TableDefinition<&str, u64> = TableDefinition::new("meta_v1");
-    const EVIDENCE_USAGE: TableDefinition<&str, &[u8]> =
-        TableDefinition::new("packet_evidence_usage_v1");
-
-    let temp = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(temp.path())).unwrap();
-    let mut entropy = TwoFillEntropy::new(84, 85);
-    let queued = store
-        .outbox()
-        .enqueue_new(sender(), recipient(), &mut entropy, build_envelope)
-        .unwrap();
-    let database_path = store.database_path();
-    drop(store);
-
-    let database = redb::Database::open(database_path).unwrap();
-    let write = database.begin_write().unwrap();
-    remove_v12_tables(&write);
-    {
-        let mut meta = write.open_table(META).unwrap();
-        meta.insert("schema_version", 2).unwrap();
-        let mut usage = write.open_table(EVIDENCE_USAGE).unwrap();
-        usage.remove("count").unwrap();
-    }
-    write.commit().unwrap();
-    drop(database);
-
-    let migrated = Store::open(Some(temp.path())).unwrap();
-    assert_eq!(
-        migrated.outbox().get(queued.envelope.delivery_id).unwrap(),
-        Some(queued)
-    );
-}
-
-#[test]
-fn v3_outbox_metadata_migrates_to_history_layout() {
-    const META: TableDefinition<&str, u64> = TableDefinition::new("meta_v1");
-    const OUTBOX: TableDefinition<&[u8], &[u8]> = TableDefinition::new("outbox_v1");
-    const ATTEMPTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("outbox_attempts_v1");
-
-    let temp = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(temp.path())).unwrap();
-    let mut entropy = TwoFillEntropy::new(86, 87);
-    let queued = store
-        .outbox()
-        .enqueue_new(sender(), recipient(), &mut entropy, build_envelope)
-        .unwrap();
-    let delivery_id = queued.envelope.delivery_id;
-    store
-        .outbox()
-        .record_attempt(delivery_id, 2_000, 3_000)
-        .unwrap();
-    store
-        .outbox()
-        .record_attempt(delivery_id, 3_000, 4_000)
-        .unwrap();
-    let database_path = store.database_path();
-    drop(store);
-
-    let database = redb::Database::open(database_path).unwrap();
-    let write = database.begin_write().unwrap();
-    remove_v12_tables(&write);
-    {
-        let mut outbox = write.open_table(OUTBOX).unwrap();
-        let mut legacy = outbox
-            .get(delivery_id.as_bytes().as_slice())
-            .unwrap()
-            .unwrap()
-            .value()
-            .to_vec();
-        legacy.truncate(135);
-        outbox
-            .insert(delivery_id.as_bytes().as_slice(), legacy.as_slice())
-            .unwrap();
-        let mut attempts = write.open_table(ATTEMPTS).unwrap();
-        for attempt_number in 1..=2_u32 {
-            let mut key = [0_u8; 20];
-            key[..16].copy_from_slice(delivery_id.as_bytes());
-            key[16..].copy_from_slice(&attempt_number.to_be_bytes());
-            attempts.remove(key.as_slice()).unwrap().unwrap();
-        }
-        let mut meta = write.open_table(META).unwrap();
-        meta.insert("schema_version", 3).unwrap();
-    }
-    write.commit().unwrap();
-    drop(database);
-
-    let migrated = Store::open(Some(temp.path())).unwrap();
-    assert_eq!(
-        migrated.outbox().get(delivery_id).unwrap(),
-        Some(hub_store::OutboxDelivery {
-            attempt_count: 2,
-            next_retry_at_ms: 4_000,
-            ..queued
-        })
-    );
-    assert_eq!(
-        migrated
-            .outbox()
-            .attempt_history(delivery_id, 10)
-            .unwrap()
-            .len(),
-        2
-    );
-    assert!(
-        temp.path()
-            .join("backups")
-            .join("hub.redb.pre-v3.bak")
-            .is_file()
-    );
-}
-
-#[test]
 fn orphan_nonce_and_zero_allocator_block_store_open() {
-    const ALLOCATORS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("packet_allocators_v1");
-    const NONCES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("packet_nonces_v1");
+    const ALLOCATORS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("packet_allocators");
+    const NONCES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("packet_nonces");
 
     for corruption in ["orphan_nonce", "zero_allocator"] {
         let temp = tempfile::tempdir().unwrap();

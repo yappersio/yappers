@@ -1,25 +1,6 @@
-use std::{fmt, io, path::PathBuf};
-
-use hub_core::ids::AccountId;
+use std::{io, path::PathBuf};
 
 pub type StoreResult<T> = Result<T, StoreError>;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SourceMigrationQuota {
-    Selectors,
-    Operations,
-    EncodedBytes,
-}
-
-impl fmt::Display for SourceMigrationQuota {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::Selectors => "selectors",
-            Self::Operations => "operations",
-            Self::EncodedBytes => "encoded bytes",
-        })
-    }
-}
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -45,21 +26,6 @@ pub enum StoreError {
         #[source]
         source: redb::DatabaseError,
     },
-    #[error("Hub database integrity check failed for {path}: {source}")]
-    DatabaseIntegrity {
-        path: PathBuf,
-        #[source]
-        source: redb::DatabaseError,
-    },
-    #[error("Hub pre-migration backup is {bytes} bytes; maximum is {maximum}")]
-    BackupSize { bytes: u64, maximum: u64 },
-    #[error("Hub backup I/O operation {operation} failed for {path}: {source}")]
-    BackupIo {
-        operation: &'static str,
-        path: PathBuf,
-        #[source]
-        source: io::Error,
-    },
     #[error("Hub database transaction failed: {0}")]
     Transaction(#[from] redb::TransactionError),
     #[error("cannot configure Hub database durability: {0}")]
@@ -74,15 +40,8 @@ pub enum StoreError {
     UnsupportedSchema { found: u64, supported: u64 },
     #[error("Hub database schema metadata is missing")]
     MissingSchema,
-    #[error(
-        "Hub pre-V7 account {account_id:?} has {observed} source {quota}; V7 maximum is {maximum}. Migration stopped without changing the database or deleting data. Preserve the pre-migration backup; use the previous compatible Hub build to export or reduce source history, then retry"
-    )]
-    SourceMigrationQuotaExceeded {
-        account_id: AccountId,
-        quota: SourceMigrationQuota,
-        observed: u64,
-        maximum: u64,
-    },
+    #[error("Hub database table set is missing, extra, or incompatible")]
+    TableSetMismatch,
     #[error("Hub durable index is corrupt: {0}")]
     Corrupt(&'static str),
     #[error("vault record does not exist")]

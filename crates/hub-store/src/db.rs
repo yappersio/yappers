@@ -3,7 +3,7 @@ use std::{
     sync::Mutex,
 };
 
-use crate::{DataDir, StoreError, StoreResult, data_dir::InstanceLock, migration};
+use crate::{DataDir, StoreError, StoreResult, data_dir::InstanceLock, schema_init};
 
 const DATABASE_FILE: &str = "hub.redb";
 
@@ -19,35 +19,12 @@ impl Store {
         let data_dir = DataDir::resolve(data_dir)?;
         let instance_lock = data_dir.lock()?;
         let database_path = data_dir.path().join(DATABASE_FILE);
-        let database_existed = database_path.exists();
-        if database_existed {
-            let mut probe = redb::Database::create(&database_path).map_err(|source| {
-                StoreError::DatabaseOpen {
-                    path: database_path.clone(),
-                    source,
-                }
-            })?;
-            let version = migration::read_initialized_version(&probe)?;
-            if version.is_some_and(|version| version < migration::CURRENT_SCHEMA_VERSION) {
-                probe
-                    .check_integrity()
-                    .map_err(|source| StoreError::DatabaseIntegrity {
-                        path: database_path.clone(),
-                        source,
-                    })?;
-                drop(probe);
-                crate::backup::create_pre_migration(
-                    &database_path,
-                    version.expect("checked as initialized"),
-                )?;
-            }
-        }
         let database =
             redb::Database::create(&database_path).map_err(|source| StoreError::DatabaseOpen {
                 path: database_path.clone(),
                 source,
             })?;
-        migration::initialize(&database)?;
+        schema_init::initialize(&database)?;
         crate::relationship::audit(&database)?;
         crate::account_view::audit(&database)?;
         crate::peer_governance::audit(&database)?;
@@ -79,12 +56,12 @@ impl Store {
     }
 
     pub fn schema_version(&self) -> StoreResult<u64> {
-        migration::read_version(&self.database)
+        schema_init::read_version(&self.database)
     }
 
     #[must_use]
     pub const fn supported_schema_version() -> u64 {
-        migration::CURRENT_SCHEMA_VERSION
+        schema_init::CURRENT_SCHEMA_VERSION
     }
 
     #[must_use]

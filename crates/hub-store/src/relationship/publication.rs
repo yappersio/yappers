@@ -1355,8 +1355,8 @@ fn decode_event_publication(
 }
 
 fn add_publication_usage(
-    account: &mut crate::v12_usage::RelationshipUsage,
-    directory: &mut crate::v12_usage::RelationshipDirectoryUsage,
+    account: &mut crate::repository_usage::RelationshipUsage,
+    directory: &mut crate::repository_usage::RelationshipDirectoryUsage,
     marker_bytes: usize,
     staging_bytes: Option<usize>,
 ) -> Result<(), RelationshipStoreError> {
@@ -1410,8 +1410,8 @@ fn add_publication_usage(
 }
 
 fn add_event_publication_usage(
-    account: &mut crate::v12_usage::RelationshipUsage,
-    directory: &mut crate::v12_usage::RelationshipDirectoryUsage,
+    account: &mut crate::repository_usage::RelationshipUsage,
+    directory: &mut crate::repository_usage::RelationshipDirectoryUsage,
     bytes: usize,
 ) -> Result<(), RelationshipStoreError> {
     let bytes =
@@ -1441,8 +1441,8 @@ fn add_event_publication_usage(
 
 #[allow(clippy::too_many_arguments)]
 fn apply_document_publication_usage(
-    account: &mut crate::v12_usage::RelationshipUsage,
-    directory: &mut crate::v12_usage::RelationshipDirectoryUsage,
+    account: &mut crate::repository_usage::RelationshipUsage,
+    directory: &mut crate::repository_usage::RelationshipDirectoryUsage,
     previous_metrics: PersistedDocumentMetrics,
     next_metrics: PersistedDocumentMetrics,
     previous_saved_bytes: usize,
@@ -1529,8 +1529,8 @@ fn apply_document_publication_usage(
 }
 
 fn apply_authored_document_usage(
-    account: &mut crate::v12_usage::RelationshipUsage,
-    directory: &mut crate::v12_usage::RelationshipDirectoryUsage,
+    account: &mut crate::repository_usage::RelationshipUsage,
+    directory: &mut crate::repository_usage::RelationshipDirectoryUsage,
     previous_metrics: PersistedDocumentMetrics,
     next_metrics: PersistedDocumentMetrics,
     previous_saved_bytes: usize,
@@ -1606,8 +1606,8 @@ fn persisted_metrics(
 pub(super) fn audit_publications(
     read: &redb::ReadTransaction,
     reservations: &BTreeMap<(AccountId, DocumentId), RelationshipPeerReservation>,
-    account_usage: &mut BTreeMap<AccountId, crate::v12_usage::RelationshipUsage>,
-    directory_usage: &mut crate::v12_usage::RelationshipDirectoryUsage,
+    account_usage: &mut BTreeMap<AccountId, crate::repository_usage::RelationshipUsage>,
+    directory_usage: &mut crate::repository_usage::RelationshipDirectoryUsage,
 ) -> Result<BTreeSet<(AccountId, DocumentId)>, RelationshipStoreError> {
     let marker_table = read
         .open_table(schema::RELATIONSHIP_PUBLICATION)
@@ -1661,7 +1661,7 @@ pub(super) fn audit_publications(
         }
         let usage = account_usage
             .entry(local_account)
-            .or_insert_with(|| crate::v12_usage::RelationshipUsage::zero(local_account));
+            .or_insert_with(|| crate::repository_usage::RelationshipUsage::zero(local_account));
         add_event_publication_usage(usage, directory_usage, value.value().len())?;
     }
 
@@ -1751,7 +1751,7 @@ pub(super) fn audit_publications(
         };
         let usage = account_usage
             .entry(local_account)
-            .or_insert_with(|| crate::v12_usage::RelationshipUsage::zero(local_account));
+            .or_insert_with(|| crate::repository_usage::RelationshipUsage::zero(local_account));
         add_publication_usage(usage, directory_usage, value.value().len(), staging_bytes)?;
     }
     if !stages.is_empty() {

@@ -621,7 +621,7 @@ fn startup_audit_rejects_orphan_peer_state() {
     document_key[..32].copy_from_slice(descriptor.account_id.as_bytes());
     document_key[32..].copy_from_slice(descriptor.document_id.as_bytes());
     write
-        .open_table(TableDefinition::<&[u8], &[u8]>::new("documents_v2"))
+        .open_table(TableDefinition::<&[u8], &[u8]>::new("documents"))
         .unwrap()
         .remove(document_key.as_slice())
         .unwrap();
@@ -651,7 +651,7 @@ fn startup_audit_rejects_zero_generation_peer_key() {
 
     let database = redb::Database::create(temp.path().join("hub.redb")).unwrap();
     let write = database.begin_write().unwrap();
-    let definition = TableDefinition::<&[u8], &[u8]>::new("peer_sync_states_v1");
+    let definition = TableDefinition::<&[u8], &[u8]>::new("peer_sync_states");
     let mut states = write.open_table(definition).unwrap();
     let (stored_key, value) = {
         let (stored_key, value) = states.iter().unwrap().next().unwrap().unwrap();

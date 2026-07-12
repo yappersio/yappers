@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Store, StoreError,
     peer_governance::{PeerGovernanceStoreError, mark_refresh_required_in_write, merge_in_write},
-    schema, v12_usage,
+    repository_usage, schema,
 };
 
 mod audit;

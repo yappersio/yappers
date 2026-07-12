@@ -336,7 +336,7 @@ fn startup_rejects_tampered_grace_expiry_and_signature() {
         let write = database.begin_write().unwrap();
         {
             const GRACE: TableDefinition<&[u8], &[u8]> =
-                TableDefinition::new("mailbox_route_grace_v1");
+                TableDefinition::new("mailbox_route_grace");
             let account_id = fixture.root.account_id();
             let key = account_id.as_bytes();
             let mut value = {
@@ -887,8 +887,7 @@ fn startup_rejects_malformed_hub_card_rows_without_reset() {
     };
     let database = redb::Database::create(&database_path).unwrap();
     let write = database.begin_write().unwrap();
-    let definition: redb::TableDefinition<&[u8], &[u8]> =
-        redb::TableDefinition::new("hub_cards_v1");
+    let definition: redb::TableDefinition<&[u8], &[u8]> = redb::TableDefinition::new("hub_cards");
     write
         .open_table(definition)
         .unwrap()

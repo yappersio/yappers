@@ -2,7 +2,6 @@
 
 mod account_view;
 mod activity;
-mod backup;
 mod data_dir;
 mod db;
 mod documents;
@@ -11,15 +10,15 @@ mod governance;
 mod hub_card;
 mod inbox;
 mod manifest;
-mod migration;
 mod outbox;
 mod peer_governance;
 mod peer_governance_refresh;
 mod relationship;
+mod repository_usage;
 mod schema;
+mod schema_init;
 mod source_log;
 mod transport_binding;
-mod v12_usage;
 mod vault;
 
 pub use data_dir::{DataDir, HUB_DATA_DIR_ENV};
@@ -33,7 +32,7 @@ pub use documents::{
     PeerSyncStateSnapshot, PeerSyncStateUpdate, RelationshipDocumentDescriptor,
     RelationshipDocumentPeerCommit, RelationshipDocumentPeerLoad, RelationshipDocumentSnapshot,
 };
-pub use error::{SourceMigrationQuota, StoreError, StoreResult};
+pub use error::{StoreError, StoreResult};
 pub use governance::{
     GovernancePage, GovernanceRepository, GovernanceStoreError, MAX_GOVERNANCE_BYTES_PER_ACCOUNT,
     MAX_GOVERNANCE_FRONTIER, MAX_GOVERNANCE_OPERATIONS, MAX_GOVERNANCE_PAGE_BYTES,
@@ -54,7 +53,6 @@ pub use manifest::{
     ManifestPage, ManifestPutOutcome, ManifestRepository, ManifestStoreError,
     TrustedManifestUsageSnapshot,
 };
-pub use migration::CURRENT_SCHEMA_VERSION;
 pub use outbox::{
     OutboxAllocation, OutboxAttempt, OutboxDelivery, OutboxMailboxCopyState, OutboxRepository,
     OutboxState, OutboxStatus, OutboxStoreError, SenderSelector,
@@ -81,6 +79,7 @@ pub use relationship::{
     RelationshipSelectorQuarantineSnapshot, RelationshipStoreError, RelationshipUsageSnapshot,
     StagedRelationshipPublication, SyncedRelationshipCommit,
 };
+pub use schema_init::CURRENT_SCHEMA_VERSION;
 pub use source_log::{
     LocalSourceRepository, MAX_SOURCE_BYTES_PER_ACCOUNT, MAX_SOURCE_OPERATIONS_PER_ACCOUNT,
     MAX_SOURCE_PAGE_BYTES, MAX_SOURCE_SELECTORS_PER_ACCOUNT, SourceAppendOutcome,

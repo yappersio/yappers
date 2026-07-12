@@ -44,9 +44,8 @@ use hub_crypto::{
     verify_receipt_for_manifest,
 };
 use hub_store::{
-    AccountViewCheckpointStoreError, CURRENT_SCHEMA_VERSION, DocumentDescriptor,
-    InboxReceiveContext, InboxReceiveKind, RelationshipStoreError, SenderSelector, Store,
-    UntrustedAccountViewEvidence,
+    AccountViewCheckpointStoreError, DocumentDescriptor, InboxReceiveContext, InboxReceiveKind,
+    RelationshipStoreError, SenderSelector, Store, UntrustedAccountViewEvidence,
 };
 use hub_viewbase::{
     AccountReducerInput, CompleteGovernance, DocumentCatalog, ExternalContactEvidenceCatalog,
@@ -784,7 +783,7 @@ fn validated_account_view_checkpoint_releases_publication_gate_and_survives_rest
     let read = database.begin_read().unwrap();
     let checkpoints = read
         .open_table(TableDefinition::<&[u8], &[u8]>::new(
-            "account_view_v2_checkpoints",
+            "account_view_checkpoints",
         ))
         .unwrap();
     let stored = checkpoints
@@ -807,7 +806,7 @@ fn validated_account_view_checkpoint_releases_publication_gate_and_survives_rest
     let write = database.begin_write().unwrap();
     let mut checkpoints = write
         .open_table(TableDefinition::<&[u8], &[u8]>::new(
-            "account_view_v2_checkpoints",
+            "account_view_checkpoints",
         ))
         .unwrap();
     let mut corrupt = encode_canonical_body(&expected).unwrap();
@@ -1432,7 +1431,7 @@ fn restart_rejects_missing_relationship_publication_cross_evidence() {
         "relationship_publication",
         "relationship_staging",
         "relationship_event_publication",
-        "inbox_receipts_v1",
+        "inbox_receipts",
     ] {
         let fixture = Fixture::new();
         let event = fixture.event(1, None, 37);
@@ -1670,47 +1669,6 @@ fn relationship_reservation_requires_the_published_account_document_reserve() {
         store.relationships().usage(fixture.account()).unwrap(),
         Default::default()
     );
-}
-
-#[test]
-fn schema_v12_reservations_backfill_empty_quarantine_frontier() {
-    let fixture = Fixture::new();
-    let temp = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(temp.path())).unwrap();
-    let first = fixture.event(1, None, 90);
-    store
-        .relationships()
-        .append_verified_lane(fixture.account(), &fixture.reduce(&[first]))
-        .unwrap();
-    let path = store.database_path();
-    drop(store);
-
-    let database = redb::Database::open(path).unwrap();
-    let write = database.begin_write().unwrap();
-    write
-        .open_table(TableDefinition::<&[u8], &[u8]>::new(
-            "relationship_quarantine_frontier",
-        ))
-        .unwrap()
-        .retain(|_, _| false)
-        .unwrap();
-    write
-        .open_table(redb::TableDefinition::<&str, u64>::new("meta_v1"))
-        .unwrap()
-        .insert("schema_version", 12)
-        .unwrap();
-    write.commit().unwrap();
-    drop(database);
-
-    let migrated = Store::open(Some(temp.path())).unwrap();
-    assert_eq!(migrated.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
-    let frontier = migrated
-        .relationships()
-        .quarantine_frontier(fixture.account())
-        .unwrap();
-    assert_eq!(frontier.revision, 0);
-    assert_eq!(frontier.lane_count, 0);
-    assert_eq!(frontier.selector_count, 0);
 }
 
 struct Fixture {

@@ -125,11 +125,6 @@ pub(crate) use audit::{audit_delivery_history, audit_packet_evidence};
 use codec::*;
 use support::*;
 
-#[cfg(test)]
-pub(crate) fn validate_migrated_outbox_meta(bytes: &[u8]) -> bool {
-    decode_meta(bytes).is_ok()
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum OutboxStoreError {
     #[error(transparent)]

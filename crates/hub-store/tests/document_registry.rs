@@ -5,11 +5,10 @@ use hub_core::{
     wire::{DocumentKind, WireVersion},
 };
 use hub_store::{
-    CURRENT_SCHEMA_VERSION, CheckpointKind, DocumentDescriptor, DocumentStoreError,
-    MAX_DOCUMENT_BYTES, MAX_DOCUMENT_HEADS, MAX_DOCUMENT_PAGE_RECORDS, MAX_DOCUMENTS_PER_ACCOUNT,
-    Store,
+    CheckpointKind, DocumentDescriptor, DocumentStoreError, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_HEADS,
+    MAX_DOCUMENT_PAGE_RECORDS, MAX_DOCUMENTS_PER_ACCOUNT, Store,
 };
-use redb::{ReadableDatabase, ReadableTable, TableDefinition};
+use redb::{ReadableTable, TableDefinition};
 
 fn descriptor(account: u8, partition: u32) -> DocumentDescriptor {
     let account_id = AccountId::from_bytes([account; 32]);
@@ -56,60 +55,6 @@ fn raw_document_value(descriptor: &DocumentDescriptor) -> Vec<u8> {
     value.extend_from_slice(&0_u32.to_be_bytes());
     value.extend_from_slice(&body);
     value
-}
-
-#[test]
-fn v11_document_migrates_through_store_open_and_restart() {
-    let temp = tempfile::tempdir().unwrap();
-    let descriptor = descriptor(31, 9);
-    let mut key = [0_u8; 64];
-    key[..32].copy_from_slice(descriptor.account_id.as_bytes());
-    key[32..].copy_from_slice(descriptor.document_id.as_bytes());
-    let value = raw_document_value(&descriptor);
-    let database = redb::Database::create(temp.path().join("hub.redb")).unwrap();
-    let write = database.begin_write().unwrap();
-    write
-        .open_table(TableDefinition::<&str, u64>::new("meta_v1"))
-        .unwrap()
-        .insert("schema_version", 11)
-        .unwrap();
-    write
-        .open_table(TableDefinition::<&[u8], &[u8]>::new("documents_v2"))
-        .unwrap()
-        .insert(key.as_slice(), value.as_slice())
-        .unwrap();
-    write.commit().unwrap();
-    drop(database);
-
-    let store = Store::open(Some(temp.path())).unwrap();
-    assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
-    assert_eq!(
-        store
-            .documents()
-            .get(descriptor.account_id, descriptor.document_id)
-            .unwrap()
-            .unwrap()
-            .descriptor,
-        descriptor
-    );
-    drop(store);
-    assert!(
-        temp.path()
-            .join("backups")
-            .join("hub.redb.pre-v11.bak")
-            .is_file()
-    );
-
-    let reopened = Store::open(Some(temp.path())).unwrap();
-    assert_eq!(
-        reopened
-            .documents()
-            .get(descriptor.account_id, descriptor.document_id)
-            .unwrap()
-            .unwrap()
-            .descriptor,
-        descriptor
-    );
 }
 
 #[test]
@@ -440,7 +385,7 @@ fn startup_audit_rejects_malformed_document_key() {
     let database = redb::Database::create(temp.path().join("hub.redb")).unwrap();
     let write = database.begin_write().unwrap();
     write
-        .open_table(TableDefinition::<&[u8], &[u8]>::new("documents_v2"))
+        .open_table(TableDefinition::<&[u8], &[u8]>::new("documents"))
         .unwrap()
         .insert(&[1_u8][..], &[2_u8][..])
         .unwrap();
@@ -463,7 +408,7 @@ fn startup_audit_rejects_unsorted_stored_heads() {
 
     let database = redb::Database::create(temp.path().join("hub.redb")).unwrap();
     let write = database.begin_write().unwrap();
-    let definition = TableDefinition::<&[u8], &[u8]>::new("documents_v2");
+    let definition = TableDefinition::<&[u8], &[u8]>::new("documents");
     let mut table = write.open_table(definition).unwrap();
     let mut key = [0_u8; 64];
     key[..32].copy_from_slice(descriptor.account_id.as_bytes());
@@ -488,7 +433,7 @@ fn startup_audit_rejects_total_quota_before_decoding_values() {
     let database = redb::Database::create(temp.path().join("hub.redb")).unwrap();
     let write = database.begin_write().unwrap();
     let mut table = write
-        .open_table(TableDefinition::<&[u8], &[u8]>::new("documents_v2"))
+        .open_table(TableDefinition::<&[u8], &[u8]>::new("documents"))
         .unwrap();
     for index in 0..=hub_store::MAX_DOCUMENTS_TOTAL {
         let mut key = [0_u8; 64];
@@ -510,7 +455,7 @@ fn startup_audit_rejects_per_account_document_quota() {
     let database = redb::Database::create(temp.path().join("hub.redb")).unwrap();
     let write = database.begin_write().unwrap();
     let mut table = write
-        .open_table(TableDefinition::<&[u8], &[u8]>::new("documents_v2"))
+        .open_table(TableDefinition::<&[u8], &[u8]>::new("documents"))
         .unwrap();
     let account_id = AccountId::from_bytes([30; 32]);
     for partition in 0..=MAX_DOCUMENTS_PER_ACCOUNT as u32 {
@@ -558,7 +503,7 @@ fn startup_audit_rejects_orphan_and_stale_checkpoints() {
         key[..32].copy_from_slice(descriptor.account_id.as_bytes());
         key[32..].copy_from_slice(descriptor.document_id.as_bytes());
         if stale {
-            let definition = TableDefinition::<&[u8], &[u8]>::new("checkpoints_v2");
+            let definition = TableDefinition::<&[u8], &[u8]>::new("checkpoints");
             let mut checkpoints = write.open_table(definition).unwrap();
             let mut value = checkpoints
                 .get(key.as_slice())
@@ -572,7 +517,7 @@ fn startup_audit_rejects_orphan_and_stale_checkpoints() {
                 .unwrap();
         } else {
             write
-                .open_table(TableDefinition::<&[u8], &[u8]>::new("documents_v2"))
+                .open_table(TableDefinition::<&[u8], &[u8]>::new("documents"))
                 .unwrap()
                 .remove(key.as_slice())
                 .unwrap();
@@ -582,45 +527,4 @@ fn startup_audit_rejects_orphan_and_stale_checkpoints() {
 
         assert!(Store::open(Some(temp.path())).is_err());
     }
-}
-
-#[test]
-fn v8_to_v9_creates_real_pre_migration_backup() {
-    let temp = tempfile::tempdir().unwrap();
-    let database_path = temp.path().join("hub.redb");
-    let database = redb::Database::create(&database_path).unwrap();
-    let write = database.begin_write().unwrap();
-    write
-        .open_table(TableDefinition::<&str, u64>::new("meta_v1"))
-        .unwrap()
-        .insert("schema_version", 8)
-        .unwrap();
-    write
-        .open_table(TableDefinition::<&[u8], &[u8]>::new("documents_v1"))
-        .unwrap();
-    write
-        .open_table(TableDefinition::<&[u8], &[u8]>::new("checkpoints_v1"))
-        .unwrap();
-    write.commit().unwrap();
-    drop(database);
-
-    let store = Store::open(Some(temp.path())).unwrap();
-    assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
-    drop(store);
-
-    let backup = redb::Database::create(temp.path().join("backups/hub.redb.pre-v8.bak")).unwrap();
-    let read = backup.begin_read().unwrap();
-    assert_eq!(
-        read.open_table(TableDefinition::<&str, u64>::new("meta_v1"))
-            .unwrap()
-            .get("schema_version")
-            .unwrap()
-            .unwrap()
-            .value(),
-        8
-    );
-    assert!(
-        read.open_table(TableDefinition::<&[u8], &[u8]>::new("peer_sync_states_v1"))
-            .is_err()
-    );
 }
