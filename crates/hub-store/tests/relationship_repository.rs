@@ -476,7 +476,7 @@ fn staged_relationship_publishes_document_and_lane_atomically() {
         .account_views_v2()
         .load_publication_candidate(fixture.peer, packet_id)
         .unwrap();
-    assert_eq!(view_candidate.publication(), &published.marker);
+    assert_eq!(view_candidate.publication(), Some(&published.marker));
     assert_eq!(view_candidate.documents().len(), 1);
     assert_eq!(view_candidate.peer_governance().len(), 1);
     assert_eq!(view_candidate.reservations().len(), 1);

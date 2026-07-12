@@ -24,7 +24,7 @@ use hub_core::{
     wire::{SyncDocumentDescriptorKindV2, WireVersionV2},
 };
 use hub_store::{
-    AccountViewDocumentEvidenceV2, AccountViewEvidenceStoreError,
+    AccountViewCheckpointStoreError, AccountViewDocumentEvidenceV2, AccountViewEvidenceStoreError,
     AccountViewPeerGovernanceEvidenceV2, Store, UntrustedAccountViewEvidenceV2,
 };
 use hub_viewbase::{
@@ -40,11 +40,26 @@ use hub_viewbase::{
     reduce_source_generation, validate_complete_governance,
 };
 
+use crate::HubApp;
 use crate::sync::{AccountDocumentDescriptor, DocumentError, DocumentLimits, SignedOpDocument};
 
 pub(crate) struct PreparedAccountViewPublicationV2 {
     pub(crate) evidence: UntrustedAccountViewEvidenceV2,
     pub(crate) checkpoint: ValidatedAccountViewCheckpointV2,
+}
+
+impl HubApp {
+    pub fn rebuild_account_view_v2(
+        &self,
+        account_id: AccountId,
+    ) -> Result<hub_core::view_v2::AccountViewCheckpointV2, RebuildAccountViewV2Error> {
+        let prepared = prepare_rebuilt_account_view_v2(self.store(), account_id)?;
+        let checkpoint = prepared.checkpoint.checkpoint().clone();
+        self.store()
+            .account_views_v2()
+            .publish_rebuilt_checkpoint(&prepared.evidence, &prepared.checkpoint)?;
+        Ok(checkpoint)
+    }
 }
 
 pub(crate) fn prepare_account_view_publication_v2(
@@ -55,6 +70,24 @@ pub(crate) fn prepare_account_view_publication_v2(
     let evidence = store
         .account_views_v2()
         .load_publication_candidate(account_id, packet_id)?;
+    prepare_account_view_from_evidence(evidence, true)
+}
+
+pub(crate) fn prepare_rebuilt_account_view_v2(
+    store: &Store,
+    account_id: AccountId,
+) -> Result<PreparedAccountViewPublicationV2, AccountViewPublicationError> {
+    let evidence = store
+        .account_views_v2()
+        .load_checkpoint_candidate(account_id)?;
+    prepare_account_view_from_evidence(evidence, false)
+}
+
+fn prepare_account_view_from_evidence(
+    evidence: UntrustedAccountViewEvidenceV2,
+    finalize_publication: bool,
+) -> Result<PreparedAccountViewPublicationV2, AccountViewPublicationError> {
+    let account_id = evidence.account_id();
     let local_governance = validate_complete_governance(account_id, evidence.governance())?;
     if local_governance.reduction().governance_heads != evidence.governance_frontier() {
         return Err(AccountViewPublicationError::EvidenceMismatch);
@@ -90,8 +123,11 @@ pub(crate) fn prepare_account_view_publication_v2(
         &accepted_source_operations,
     )?;
     let built = build_account_view_v2(&base, &relationships, evidence.evidence_token())?;
-    let frontier =
-        build_evidence_frontier(&evidence, built.snapshot().id_body.source_heads.clone())?;
+    let frontier = build_evidence_frontier(
+        &evidence,
+        built.snapshot().id_body.source_heads.clone(),
+        finalize_publication,
+    )?;
     let checkpoint = prepare_account_view_checkpoint_v2(&built, frontier)?;
     Ok(PreparedAccountViewPublicationV2 {
         evidence,
@@ -401,6 +437,7 @@ fn direction_quarantine(
 fn build_evidence_frontier(
     evidence: &UntrustedAccountViewEvidenceV2,
     source_heads: hub_core::view::TrustedSourceHeadsV1,
+    finalize_publication: bool,
 ) -> Result<AccountEvidenceFrontierV2, AccountViewPublicationError> {
     let governance_heads = AccountGovernanceHeadsV2::new(evidence.governance_frontier().to_vec())?;
     let documents = evidence
@@ -429,7 +466,11 @@ fn build_evidence_frontier(
         account_id: evidence.account_id(),
         governance_heads,
         source_heads,
-        quarantine: synthetic_quarantine_frontier(evidence)?,
+        quarantine: if finalize_publication {
+            synthetic_quarantine_frontier(evidence)?
+        } else {
+            evidence.quarantine_frontier().clone()
+        },
         documents: AccountDocumentFrontiersV2::new(documents)?,
         peer_governance: AccountPeerGovernanceFrontiersV2::new(peer_governance)?,
     })
@@ -455,6 +496,9 @@ fn empty_peer_frontier(
 fn synthetic_quarantine_frontier(
     evidence: &UntrustedAccountViewEvidenceV2,
 ) -> Result<RelationshipQuarantineFrontierV1, AccountViewPublicationError> {
+    let publication = evidence
+        .publication()
+        .ok_or(AccountViewPublicationError::EvidenceMismatch)?;
     let mut entries = evidence
         .lane_quarantine()
         .iter()
@@ -469,7 +513,7 @@ fn synthetic_quarantine_frontier(
             .map(RelationshipQuarantineEntryV1::selector),
     );
     for reservation in evidence.reservations() {
-        let decrement = reservation.document_id == evidence.publication().document_id;
+        let decrement = reservation.document_id == publication.document_id;
         let gates = reservation
             .publication_gate_count
             .checked_sub(u32::from(decrement))
@@ -515,7 +559,7 @@ fn synthetic_quarantine_frontier(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum AccountViewPublicationError {
+pub enum AccountViewPublicationError {
     #[error(transparent)]
     Store(#[from] AccountViewEvidenceStoreError),
     #[error(transparent)]
@@ -556,6 +600,20 @@ pub(crate) enum AccountViewPublicationError {
     Private(#[from] hub_viewbase::PrivateRelationshipPolicyReduceError),
     #[error("account-view evidence cross references mismatch")]
     EvidenceMismatch,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RebuildAccountViewV2Error {
+    #[error(transparent)]
+    Prepare(Box<AccountViewPublicationError>),
+    #[error(transparent)]
+    Store(#[from] AccountViewCheckpointStoreError),
+}
+
+impl From<AccountViewPublicationError> for RebuildAccountViewV2Error {
+    fn from(error: AccountViewPublicationError) -> Self {
+        Self::Prepare(Box::new(error))
+    }
 }
 
 impl AccountViewPublicationError {

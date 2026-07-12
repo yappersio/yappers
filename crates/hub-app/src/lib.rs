@@ -12,6 +12,7 @@ pub mod sync;
 
 use std::{collections::BTreeMap, path::Path, sync::Mutex};
 
+pub use account_view_publication::{AccountViewPublicationError, RebuildAccountViewV2Error};
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};
 pub use friend_ingress::{FriendIngressError, FriendRequestIngressV2};
 pub use friend_packet_ingress::{FriendPacketIngressError, FriendPacketIngressV2};
