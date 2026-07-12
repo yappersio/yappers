@@ -6,10 +6,17 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+blake3.workspace = true
 clap.workspace = true
 getrandom.workspace = true
+hub-core.workspace = true
+hub-crypto.workspace = true
 hub-net.workspace = true
+hub-viewbase.workspace = true
 iroh.workspace = true
+postcard.workspace = true
+redb.workspace = true
+serde.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["signal"] }
 
