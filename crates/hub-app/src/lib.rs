@@ -11,6 +11,7 @@ mod friend_packet_ingress;
 mod friends;
 mod mailbox_inbox;
 mod mailbox_poll_runtime;
+mod pairing_session;
 mod peer_governance;
 mod rebuild;
 mod relationship_authoring;
@@ -56,6 +57,11 @@ pub use mailbox_poll_runtime::{
     MAX_MAILBOX_POLL_DESTINATIONS, MAX_MAILBOX_POLL_ITEMS_PER_TRIGGER, MailboxPollBatchError,
     MailboxPollDestinations, MailboxPollRuntime, MailboxPollRuntimeConfig, MailboxPollRuntimeError,
     MailboxPollRuntimeOutcome, MailboxPollRuntimeSnapshot, MailboxPollTrigger,
+};
+pub use pairing_session::{
+    MAX_ACTIVE_PAIRING_SESSIONS, MAX_PAIRING_ATTEMPTS, MAX_PAIRING_SESSION_RECORDS,
+    PAIRING_PROVISIONAL_CLAIM_TTL_MS, PairingAttemptOutcome, PairingClaimReservation,
+    PairingSessionRegistry, PairingSessionRegistryError,
 };
 pub use peer_governance::{
     PeerGovernanceError, PeerGovernanceIngress, PeerGovernanceRefreshResult, PeerGovernanceUseCases,

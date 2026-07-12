@@ -1,0 +1,327 @@
+use std::collections::BTreeMap;
+
+use hub_core::{
+    ids::{IrohEndpointId, PairingSessionId},
+    limits::PAIRING_SESSION_CONTROL_TTL_MS,
+    pairing::PairingQrPayload,
+};
+
+pub const MAX_ACTIVE_PAIRING_SESSIONS: usize = 8;
+pub const MAX_PAIRING_SESSION_RECORDS: usize = 64;
+pub const MAX_PAIRING_ATTEMPTS: u8 = 5;
+pub const PAIRING_PROVISIONAL_CLAIM_TTL_MS: u64 = 30_000;
+
+#[derive(Default)]
+pub struct PairingSessionRegistry {
+    active: BTreeMap<PairingSessionId, PairingSessionEntry>,
+    terminal: BTreeMap<PairingSessionId, u64>,
+}
+
+struct PairingSessionEntry {
+    payload: PairingQrPayload,
+    local_deadline_ms: u64,
+    failed_attempts: u8,
+    provisional_claim: Option<ProvisionalClaim>,
+}
+
+#[derive(Clone, Copy)]
+struct ProvisionalClaim {
+    approver_endpoint_id: IrohEndpointId,
+    deadline_ms: u64,
+}
+
+impl std::fmt::Debug for PairingSessionRegistry {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PairingSessionRegistry")
+            .field("active_count", &self.active.len())
+            .field("terminal_count", &self.terminal.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl PairingSessionRegistry {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn create_local(
+        &mut self,
+        payload: PairingQrPayload,
+        now_wall_ms: u64,
+        now_monotonic_ms: u64,
+    ) -> Result<(), PairingSessionRegistryError> {
+        Self::validate_payload(&payload)?;
+        Self::validate_advertised_ttl(&payload, now_wall_ms)?;
+        self.insert_validated(payload, now_wall_ms, now_monotonic_ms)
+    }
+
+    pub fn observe(
+        &mut self,
+        payload: PairingQrPayload,
+        now_wall_ms: u64,
+        now_monotonic_ms: u64,
+    ) -> Result<(), PairingSessionRegistryError> {
+        Self::validate_payload(&payload)?;
+        Self::validate_advertised_ttl(&payload, now_wall_ms)?;
+        self.insert_validated(payload, now_wall_ms, now_monotonic_ms)
+    }
+
+    fn validate_payload(payload: &PairingQrPayload) -> Result<(), PairingSessionRegistryError> {
+        payload
+            .validate_shape()
+            .map_err(|_| PairingSessionRegistryError::InvalidPayload)
+    }
+
+    fn validate_advertised_ttl(
+        payload: &PairingQrPayload,
+        now_wall_ms: u64,
+    ) -> Result<(), PairingSessionRegistryError> {
+        if payload.offer.expires_at_ms > now_wall_ms.saturating_add(PAIRING_SESSION_CONTROL_TTL_MS)
+        {
+            return Err(PairingSessionRegistryError::AdvertisedTtlTooLong);
+        }
+        Ok(())
+    }
+
+    fn insert_validated(
+        &mut self,
+        payload: PairingQrPayload,
+        now_wall_ms: u64,
+        now_monotonic_ms: u64,
+    ) -> Result<(), PairingSessionRegistryError> {
+        self.prune(now_wall_ms, now_monotonic_ms);
+        if payload.offer.expires_at_ms <= now_wall_ms {
+            return Err(PairingSessionRegistryError::Expired);
+        }
+        let session_id = payload.offer.session_id;
+        if self.active.contains_key(&session_id) {
+            return Err(PairingSessionRegistryError::DuplicateActiveSession);
+        }
+        if self.terminal.contains_key(&session_id) {
+            return Err(PairingSessionRegistryError::TerminalReplay);
+        }
+        if self.active.len() >= MAX_ACTIVE_PAIRING_SESSIONS {
+            return Err(PairingSessionRegistryError::ActiveSessionLimit);
+        }
+        if self.active.len().saturating_add(self.terminal.len()) >= MAX_PAIRING_SESSION_RECORDS {
+            return Err(PairingSessionRegistryError::SessionRecordLimit);
+        }
+        self.active.insert(
+            session_id,
+            PairingSessionEntry {
+                payload,
+                local_deadline_ms: now_monotonic_ms.saturating_add(PAIRING_SESSION_CONTROL_TTL_MS),
+                failed_attempts: 0,
+                provisional_claim: None,
+            },
+        );
+        Ok(())
+    }
+
+    pub fn reserve_claim(
+        &mut self,
+        session_id: PairingSessionId,
+        approver_endpoint_id: IrohEndpointId,
+        now_wall_ms: u64,
+        now_monotonic_ms: u64,
+    ) -> Result<PairingClaimReservation, PairingSessionRegistryError> {
+        if approver_endpoint_id
+            .as_bytes()
+            .iter()
+            .all(|byte| *byte == 0)
+        {
+            return Err(PairingSessionRegistryError::ZeroApproverEndpointId);
+        }
+        self.prune(now_wall_ms, now_monotonic_ms);
+        let missing = self.missing_error(session_id);
+        let entry = self.active.get_mut(&session_id).ok_or(missing)?;
+        if entry
+            .provisional_claim
+            .is_some_and(|claim| claim.deadline_ms <= now_monotonic_ms)
+        {
+            entry.provisional_claim = None;
+        }
+        match entry.provisional_claim {
+            None => {
+                entry.provisional_claim = Some(ProvisionalClaim {
+                    approver_endpoint_id,
+                    deadline_ms: now_monotonic_ms.saturating_add(PAIRING_PROVISIONAL_CLAIM_TTL_MS),
+                });
+                Ok(PairingClaimReservation::Reserved)
+            }
+            Some(claim) if claim.approver_endpoint_id == approver_endpoint_id => {
+                Ok(PairingClaimReservation::AlreadyReserved)
+            }
+            Some(_) => Ok(PairingClaimReservation::Busy),
+        }
+    }
+
+    pub fn release_claim(
+        &mut self,
+        session_id: PairingSessionId,
+        approver_endpoint_id: IrohEndpointId,
+        now_wall_ms: u64,
+        now_monotonic_ms: u64,
+    ) -> Result<(), PairingSessionRegistryError> {
+        self.prune(now_wall_ms, now_monotonic_ms);
+        let missing = self.missing_error(session_id);
+        let entry = self.active.get_mut(&session_id).ok_or(missing)?;
+        if entry
+            .provisional_claim
+            .is_some_and(|claim| claim.deadline_ms <= now_monotonic_ms)
+        {
+            entry.provisional_claim = None;
+        }
+        match entry.provisional_claim {
+            Some(claim) if claim.approver_endpoint_id == approver_endpoint_id => {
+                entry.provisional_claim = None;
+                Ok(())
+            }
+            Some(_) => Err(PairingSessionRegistryError::ClaimOwnerMismatch),
+            None => Err(PairingSessionRegistryError::NoProvisionalClaim),
+        }
+    }
+
+    pub fn record_failed_attempt(
+        &mut self,
+        session_id: PairingSessionId,
+        approver_endpoint_id: IrohEndpointId,
+        now_wall_ms: u64,
+        now_monotonic_ms: u64,
+    ) -> Result<PairingAttemptOutcome, PairingSessionRegistryError> {
+        self.prune(now_wall_ms, now_monotonic_ms);
+        let remaining = {
+            let missing = self.missing_error(session_id);
+            let entry = self.active.get_mut(&session_id).ok_or(missing)?;
+            if entry
+                .provisional_claim
+                .is_some_and(|claim| claim.deadline_ms <= now_monotonic_ms)
+            {
+                entry.provisional_claim = None;
+            }
+            match entry.provisional_claim {
+                Some(claim) if claim.approver_endpoint_id == approver_endpoint_id => {}
+                Some(_) => return Err(PairingSessionRegistryError::ClaimOwnerMismatch),
+                None => return Err(PairingSessionRegistryError::NoProvisionalClaim),
+            }
+            entry.provisional_claim = None;
+            entry.failed_attempts = entry.failed_attempts.saturating_add(1);
+            MAX_PAIRING_ATTEMPTS.saturating_sub(entry.failed_attempts)
+        };
+        if remaining == 0 {
+            self.terminalize(session_id, now_monotonic_ms)?;
+            Ok(PairingAttemptOutcome::Closed)
+        } else {
+            Ok(PairingAttemptOutcome::Retryable {
+                remaining_attempts: remaining,
+            })
+        }
+    }
+
+    pub fn cancel(
+        &mut self,
+        session_id: PairingSessionId,
+        now_wall_ms: u64,
+        now_monotonic_ms: u64,
+    ) -> Result<(), PairingSessionRegistryError> {
+        self.prune(now_wall_ms, now_monotonic_ms);
+        self.terminalize(session_id, now_monotonic_ms)
+    }
+
+    pub fn prune(&mut self, now_wall_ms: u64, now_monotonic_ms: u64) -> usize {
+        self.terminal
+            .retain(|_, deadline_ms| *deadline_ms > now_monotonic_ms);
+        let expired = self
+            .active
+            .iter()
+            .filter_map(|(session_id, entry)| {
+                (entry.payload.offer.expires_at_ms <= now_wall_ms
+                    || entry.local_deadline_ms <= now_monotonic_ms)
+                    .then_some(*session_id)
+            })
+            .collect::<Vec<_>>();
+        for session_id in &expired {
+            let removed = self.active.remove(session_id);
+            debug_assert!(removed.is_some());
+            self.terminal.insert(
+                *session_id,
+                now_monotonic_ms.saturating_add(PAIRING_SESSION_CONTROL_TTL_MS),
+            );
+        }
+        expired.len()
+    }
+
+    #[must_use]
+    pub fn active_count(&self) -> usize {
+        self.active.len()
+    }
+
+    #[must_use]
+    pub fn record_count(&self) -> usize {
+        self.active.len().saturating_add(self.terminal.len())
+    }
+
+    fn terminalize(
+        &mut self,
+        session_id: PairingSessionId,
+        now_monotonic_ms: u64,
+    ) -> Result<(), PairingSessionRegistryError> {
+        if self.active.remove(&session_id).is_none() {
+            return Err(self.missing_error(session_id));
+        }
+        self.terminal.insert(
+            session_id,
+            now_monotonic_ms.saturating_add(PAIRING_SESSION_CONTROL_TTL_MS),
+        );
+        Ok(())
+    }
+
+    fn missing_error(&self, session_id: PairingSessionId) -> PairingSessionRegistryError {
+        if self.terminal.contains_key(&session_id) {
+            PairingSessionRegistryError::TerminalReplay
+        } else {
+            PairingSessionRegistryError::UnknownSession
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairingClaimReservation {
+    Reserved,
+    AlreadyReserved,
+    Busy,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairingAttemptOutcome {
+    Retryable { remaining_attempts: u8 },
+    Closed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum PairingSessionRegistryError {
+    #[error("pairing QR payload is invalid")]
+    InvalidPayload,
+    #[error("pairing advertised expiry exceeds the session TTL")]
+    AdvertisedTtlTooLong,
+    #[error("pairing session is already expired")]
+    Expired,
+    #[error("pairing session is already active")]
+    DuplicateActiveSession,
+    #[error("pairing session id was already consumed")]
+    TerminalReplay,
+    #[error("pairing active-session limit is reached")]
+    ActiveSessionLimit,
+    #[error("pairing session-record limit is reached")]
+    SessionRecordLimit,
+    #[error("pairing session is unknown")]
+    UnknownSession,
+    #[error("pairing approver EndpointId must not be zero")]
+    ZeroApproverEndpointId,
+    #[error("pairing provisional claim belongs to another endpoint")]
+    ClaimOwnerMismatch,
+    #[error("pairing session has no provisional claim")]
+    NoProvisionalClaim,
+}
