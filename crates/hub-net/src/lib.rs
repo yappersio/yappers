@@ -33,9 +33,11 @@ pub use protocols::{
     DeviceCatalogServiceError, DeviceCatalogServiceV2, FriendControlBodyV2,
     FriendPacketClientError, FriendPacketClientV2, FriendPacketHandlerV2, FriendPacketServiceError,
     FriendPacketServiceV2, FriendRequestClientError, FriendRequestClientV2, FriendRequestHandlerV2,
-    FriendRequestServiceError, FriendRequestServiceV2, PeerGovernanceClientError,
-    PeerGovernanceClientV2, PeerGovernanceHandlerV2, PeerGovernanceServiceError,
-    PeerGovernanceServiceV2,
+    FriendRequestServiceError, FriendRequestServiceV2, MailboxFetchFrameV1, MailboxFetchFramesV1,
+    MailboxItemFrameV1, MailboxPeerV1, MailboxProtocolHandlerV1, MailboxProtocolRequestV1,
+    MailboxProtocolResponseV1, MailboxProtocolServiceError, MailboxProtocolServiceV1,
+    PeerGovernanceClientError, PeerGovernanceClientV2, PeerGovernanceHandlerV2,
+    PeerGovernanceServiceError, PeerGovernanceServiceV2,
 };
 pub use resources::{
     HubBiStream, HubConnectError, HubConnection, HubConnectionEvent, HubConnectionEvents,

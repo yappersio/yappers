@@ -1,6 +1,7 @@
 mod device_catalog;
 mod friend_packet;
 mod friend_request;
+mod mailbox;
 mod peer_governance;
 
 pub use device_catalog::{
@@ -14,6 +15,11 @@ pub use friend_packet::{
 pub use friend_request::{
     FriendControlBodyV2, FriendRequestClientError, FriendRequestClientV2, FriendRequestHandlerV2,
     FriendRequestServiceError, FriendRequestServiceV2,
+};
+pub use mailbox::{
+    MailboxFetchFrameV1, MailboxFetchFramesV1, MailboxItemFrameV1, MailboxPeerV1,
+    MailboxProtocolHandlerV1, MailboxProtocolRequestV1, MailboxProtocolResponseV1,
+    MailboxProtocolServiceError, MailboxProtocolServiceV1,
 };
 pub use peer_governance::{
     PeerGovernanceClientError, PeerGovernanceClientV2, PeerGovernanceHandlerV2,

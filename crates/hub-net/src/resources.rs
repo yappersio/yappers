@@ -1,4 +1,4 @@
-use std::{future::Future, sync::Arc, time::Duration};
+use std::{future::Future, net::IpAddr, sync::Arc, time::Duration};
 
 use iroh::{Endpoint, EndpointAddr, EndpointId, Watcher};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast};
@@ -266,6 +266,20 @@ impl HubConnection {
         self.inner.remote_id()
     }
 
+    /// Returns a validated direct-path IP when the connection has one.
+    /// Relay and custom-only connections intentionally return `None`.
+    #[must_use]
+    pub fn direct_remote_ip(&self) -> Option<IpAddr> {
+        let paths = self.inner.paths();
+        paths
+            .iter()
+            .find(|path| path.is_selected() && path.is_ip())
+            .and_then(|path| match path.remote_addr() {
+                iroh::TransportAddr::Ip(address) => Some(address.ip()),
+                _ => None,
+            })
+    }
+
     pub async fn accept_bi(&self) -> Result<HubBiStream, HubStreamError> {
         let (mut send, mut recv) = self
             .inner
@@ -329,6 +343,35 @@ impl HubBiStream {
         &mut self.recv
     }
 
+    /// Half-closes the request direction before waiting for a response.
+    pub fn finish_request(&mut self) -> Result<(), HubStreamError> {
+        self.send.finish().map_err(HubStreamError::Finish)
+    }
+
+    /// Requires request EOF before application side effects run.
+    pub async fn require_request_end(&mut self, deadline: Duration) -> Result<(), HubStreamError> {
+        timeout(deadline, self.recv.read_to_end(0))
+            .await
+            .map_err(|_| HubStreamError::FinishTimeout)?
+            .map_err(HubStreamError::FinishRead)?;
+        Ok(())
+    }
+
+    /// Finishes a response after request EOF was already verified.
+    pub async fn finish_response(&mut self, deadline: Duration) -> Result<(), HubStreamError> {
+        self.send.finish().map_err(HubStreamError::Finish)?;
+        self.await_response_ack(deadline).await
+    }
+
+    /// Requires response EOF after the request direction was half-closed.
+    pub async fn require_response_end(&mut self, deadline: Duration) -> Result<(), HubStreamError> {
+        timeout(deadline, self.recv.read_to_end(0))
+            .await
+            .map_err(|_| HubStreamError::FinishTimeout)?
+            .map_err(HubStreamError::FinishRead)?;
+        self.await_response_ack(deadline).await
+    }
+
     /// Finishes the local direction and requires the peer to finish its
     /// direction without sending another byte.
     pub async fn finish_session(&mut self, deadline: Duration) -> Result<(), HubStreamError> {
@@ -337,6 +380,10 @@ impl HubBiStream {
             .await
             .map_err(|_| HubStreamError::FinishTimeout)?
             .map_err(HubStreamError::FinishRead)?;
+        self.await_response_ack(deadline).await
+    }
+
+    async fn await_response_ack(&mut self, deadline: Duration) -> Result<(), HubStreamError> {
         let stopped = timeout(deadline, self.send.stopped())
             .await
             .map_err(|_| HubStreamError::AcknowledgementTimeout)?
