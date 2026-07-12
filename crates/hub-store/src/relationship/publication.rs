@@ -2,7 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
     codec::{decode_canonical_body, decode_canonical_body_v2, encode_canonical_body},
-    friend_v2::{FriendDecisionPayloadV2, FriendRequestPayloadV2},
+    friend::{
+        FRIEND_DECISION_CONTENT_TYPE, FRIEND_REQUEST_CONTENT_TYPE, FriendDecisionPayload,
+        FriendRequestPayload,
+    },
     ids::{AccountId, DocumentId, PacketId, RelationshipEventId},
     peer_governance::PeerGovernanceFrontierV1,
     relationship::SignedRelationshipEventV1,
@@ -630,27 +633,27 @@ fn validate_admission(
         || staging.packet_id != envelope.packet_id
         || staging.delivery_id != envelope.delivery_id
         || staging.delivery_revision != envelope.delivery_revision
-        || envelope.schema_version != 2
+        || envelope.schema_version != 1
         || envelope.payload_class != PayloadClassV1::INLINE
         || (envelope.kind != PacketKindV1::FRIEND_REQUEST
             && envelope.kind != PacketKindV1::FRIEND_DECISION)
         || (envelope.kind == PacketKindV1::FRIEND_REQUEST
-            && envelope.content_type.as_str() != "application/vnd.hub.friend-request.v2")
+            && envelope.content_type.as_str() != FRIEND_REQUEST_CONTENT_TYPE)
         || (envelope.kind == PacketKindV1::FRIEND_DECISION
-            && envelope.content_type.as_str() != "application/vnd.hub.friend-decision.v2")
+            && envelope.content_type.as_str() != FRIEND_DECISION_CONTENT_TYPE)
     {
         return Err(RelationshipStoreError::StagingPacketMismatch);
     }
 
     let (payload_proof, return_hub_card) = if envelope.kind == PacketKindV1::FRIEND_REQUEST {
-        let payload = decode_canonical_body_v2::<FriendRequestPayloadV2>(plaintext)
+        let payload = decode_canonical_body_v2::<FriendRequestPayload>(plaintext)
             .map_err(|_| RelationshipStoreError::StagingPacketMismatch)?;
         payload
             .validate_for_accounts(envelope.from_account, envelope.to_account)
             .map_err(|_| RelationshipStoreError::StagingPacketMismatch)?;
         (payload.proof, payload.return_hub_card)
     } else {
-        let payload = decode_canonical_body_v2::<FriendDecisionPayloadV2>(plaintext)
+        let payload = decode_canonical_body_v2::<FriendDecisionPayload>(plaintext)
             .map_err(|_| RelationshipStoreError::StagingPacketMismatch)?;
         payload
             .validate_for_accounts(envelope.from_account, envelope.to_account)

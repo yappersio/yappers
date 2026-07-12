@@ -8,14 +8,14 @@ use std::{
 
 use hub_app::{
     DeliveryMailboxTarget, DeliveryRetryRoute, DeliveryRetryRuntime, DeliveryRetryRuntimeConfig,
-    DeliveryRetryTarget, FriendPacketIngressV2, FriendRequestIngressV2, HubApp, MailboxInbox,
+    DeliveryRetryTarget, FriendPacketIngress, FriendRequestIngress, HubApp, MailboxInbox,
     MailboxPollReport, MailboxPollRuntime, MailboxPollRuntimeConfig, MailboxPollRuntimeOutcome,
     MailboxPollTrigger, RetryPolicy,
 };
 use hub_core::{
     bounded::BoundedString,
     codec::encode_canonical_body,
-    friend_v2::FriendDisplayNameV2,
+    friend::FriendDisplayName,
     governance::GovernanceRefsV1,
     hub_card::{HubCardUnsignedV1, HubCardV1},
     ids::{AccountId, IrohEndpointId, MailboxInboxId},
@@ -38,9 +38,9 @@ use hub_crypto::{
 };
 use hub_mailbox::{MailboxService, MailboxServiceConfig};
 use hub_net::{
-    EndpointConfig, EndpointMode, FriendControlBodyV2, FriendPacketHandlerV2,
-    FriendRequestClientV2, FriendRequestHandlerV2, HubProtocol, HubRouterBuilder, IrohEndpointAddr,
-    IrohSecretKey, MailboxClient,
+    EndpointConfig, EndpointMode, FriendControlBody, FriendPacketHandler, FriendRequestClient,
+    FriendRequestHandler, HubProtocol, HubRouterBuilder, IrohEndpointAddr, IrohSecretKey,
+    MailboxClient,
 };
 use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 
@@ -208,19 +208,19 @@ pub async fn run(data_root: &Path) -> Result<()> {
 
     let node_a_device = Arc::new(node_a.device);
     let node_b_device = Arc::new(node_b.device);
-    let node_a_ingress = FriendRequestIngressV2::with_clock(
+    let node_a_ingress = FriendRequestIngress::with_clock(
         Arc::clone(&node_a_app),
         Arc::clone(&node_a_device),
         node_a_proof.clone(),
         now_ms,
     )?;
-    let node_b_ingress = FriendRequestIngressV2::with_clock(
+    let node_b_ingress = FriendRequestIngress::with_clock(
         Arc::clone(&node_b_app),
         Arc::clone(&node_b_device),
         node_b_proof.clone(),
         now_ms,
     )?;
-    let node_b_packet_ingress = FriendPacketIngressV2::with_clock(
+    let node_b_packet_ingress = FriendPacketIngress::with_clock(
         Arc::clone(&node_b_app),
         Arc::clone(&node_b_device),
         node_b_proof.clone(),
@@ -235,18 +235,18 @@ pub async fn run(data_root: &Path) -> Result<()> {
         .await?;
     let node_a_router = HubRouterBuilder::new(node_a_endpoint)
         .accept_handler(
-            HubProtocol::FriendRequestV2,
-            FriendRequestHandlerV2::new(node_a_ingress),
+            HubProtocol::FriendRequest,
+            FriendRequestHandler::new(node_a_ingress),
         )?
         .spawn()?;
     let node_b_router = HubRouterBuilder::new(node_b_endpoint)
         .accept_handler(
-            HubProtocol::FriendRequestV2,
-            FriendRequestHandlerV2::new(node_b_ingress),
+            HubProtocol::FriendRequest,
+            FriendRequestHandler::new(node_b_ingress),
         )?
         .accept_handler(
-            HubProtocol::FriendPacketV2,
-            FriendPacketHandlerV2::new(node_b_packet_ingress),
+            HubProtocol::FriendPacket,
+            FriendPacketHandler::new(node_b_packet_ingress),
         )?
         .spawn()?;
 
@@ -277,17 +277,17 @@ pub async fn run(data_root: &Path) -> Result<()> {
         node_a_proof.clone(),
         &node_a_card,
         &node_b_card,
-        FriendDisplayNameV2::new("Node A".to_owned())?,
+        FriendDisplayName::new("Node A".to_owned())?,
         None,
         now_ms(),
         &mut entropy,
     )?;
     let request_packet_id = authored_request.request.packet.packet_id;
-    let request_receipt = FriendRequestClientV2::new()
+    let request_receipt = FriendRequestClient::new()
         .send(
             node_a_router.endpoint(),
             node_b_router.endpoint().addr(),
-            &FriendControlBodyV2::Request(authored_request.request.clone()),
+            &FriendControlBody::Request(authored_request.request.clone()),
         )
         .await?;
     verify_receipt_for_manifest(&request_receipt.receipt, &node_b.proof.manifest)?;
@@ -316,11 +316,11 @@ pub async fn run(data_root: &Path) -> Result<()> {
         now_ms(),
         &mut entropy,
     )?;
-    let decision_receipt = FriendRequestClientV2::new()
+    let decision_receipt = FriendRequestClient::new()
         .send(
             node_b_router.endpoint(),
             node_a_router.endpoint().addr(),
-            &FriendControlBodyV2::Decision(accepted.decision),
+            &FriendControlBody::Decision(accepted.decision),
         )
         .await?;
     verify_receipt_for_manifest(&decision_receipt.receipt, &node_a.proof.manifest)?;

@@ -90,7 +90,7 @@ async fn frame_io_bounds_type_size_and_deadline_before_body_work() {
     let (result_sender, result_receiver) = oneshot::channel();
     let router = HubRouterBuilder::new(server)
         .accept_handler(
-            HubProtocol::FriendRequest,
+            HubProtocol::Mailbox,
             FrameReader {
                 sender: Arc::new(Mutex::new(Some(result_sender))),
             },
@@ -103,7 +103,7 @@ async fn frame_io_bounds_type_size_and_deadline_before_body_work() {
         .await
         .expect("bind client");
     let connection = client
-        .connect(router.endpoint().addr(), HubProtocol::FriendRequest.alpn())
+        .connect(router.endpoint().addr(), HubProtocol::Mailbox.alpn())
         .await
         .expect("connect");
 
@@ -178,7 +178,7 @@ async fn v2_frame_io_reads_exact_registered_type() {
     let (sender, receiver) = oneshot::channel();
     let router = HubRouterBuilder::new(server)
         .accept_handler(
-            HubProtocol::FriendRequestV2,
+            HubProtocol::FriendRequest,
             FrameReaderV2 {
                 sender: Arc::new(Mutex::new(Some(sender))),
             },
@@ -191,10 +191,7 @@ async fn v2_frame_io_reads_exact_registered_type() {
         .await
         .unwrap();
     let connection = client
-        .connect(
-            router.endpoint().addr(),
-            HubProtocol::FriendRequestV2.alpn(),
-        )
+        .connect(router.endpoint().addr(), HubProtocol::FriendRequest.alpn())
         .await
         .unwrap();
     let (mut send, _recv) = connection.open_bi().await.unwrap();

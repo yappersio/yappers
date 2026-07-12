@@ -1,7 +1,7 @@
 use std::{future::Future, time::Duration};
 
 use hub_core::{
-    friend_v2::{FriendPacketBodyV2, ReceiptBodyV2},
+    friend::{FriendPacketBody, ReceiptBody},
     message::MessageTypeV2,
 };
 use iroh::protocol::AcceptError;
@@ -15,22 +15,22 @@ use crate::{
 const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug)]
-pub struct FriendPacketClientV2 {
+pub struct FriendPacketClient {
     dialer: HubDialer,
 }
 
-impl FriendPacketClientV2 {
+impl FriendPacketClient {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            dialer: HubDialer::new(HubProtocol::FriendPacketV2),
+            dialer: HubDialer::new(HubProtocol::FriendPacket),
         }
     }
 
     #[must_use]
     pub fn with_connection_events(connection_events: HubConnectionEvents) -> Self {
         Self {
-            dialer: HubDialer::new(HubProtocol::FriendPacketV2)
+            dialer: HubDialer::new(HubProtocol::FriendPacket)
                 .with_connection_events(connection_events),
         }
     }
@@ -39,8 +39,8 @@ impl FriendPacketClientV2 {
         &self,
         endpoint: &IrohEndpoint,
         destination: IrohEndpointAddr,
-        body: &FriendPacketBodyV2,
-    ) -> Result<ReceiptBodyV2, FriendPacketClientError> {
+        body: &FriendPacketBody,
+    ) -> Result<ReceiptBody, FriendPacketClientError> {
         let connection = self.dialer.connect(endpoint, destination).await?;
         let result = match tokio::time::timeout(
             self.dialer.limits().connection_timeout,
@@ -56,7 +56,7 @@ impl FriendPacketClientV2 {
     }
 }
 
-impl Default for FriendPacketClientV2 {
+impl Default for FriendPacketClient {
     fn default() -> Self {
         Self::new()
     }
@@ -64,9 +64,9 @@ impl Default for FriendPacketClientV2 {
 
 async fn exchange_friend_packet(
     connection: &HubConnection,
-    body: &FriendPacketBodyV2,
+    body: &FriendPacketBody,
     limits: ProtocolLimits,
-) -> Result<ReceiptBodyV2, FriendPacketClientError> {
+) -> Result<ReceiptBody, FriendPacketClientError> {
     let mut stream = connection.open_bi().await?;
     write_v2_frame(stream.send_mut(), body, limits.frame_write_timeout).await?;
     let receipt = read_frame_v2(
@@ -92,31 +92,31 @@ pub enum FriendPacketClientError {
     Timeout,
 }
 
-pub trait FriendPacketServiceV2: Send + Sync + std::fmt::Debug + 'static {
+pub trait FriendPacketService: Send + Sync + std::fmt::Debug + 'static {
     fn handle(
         &self,
         peer: AuthenticatedTransportPeer,
-        body: FriendPacketBodyV2,
-    ) -> impl Future<Output = Result<ReceiptBodyV2, FriendPacketServiceError>> + Send;
+        body: FriendPacketBody,
+    ) -> impl Future<Output = Result<ReceiptBody, FriendPacketServiceError>> + Send;
 }
 
 #[derive(Debug)]
-pub struct FriendPacketHandlerV2<S> {
+pub struct FriendPacketHandler<S> {
     service: S,
     limits: ProtocolLimits,
 }
 
-impl<S> FriendPacketHandlerV2<S> {
+impl<S> FriendPacketHandler<S> {
     #[must_use]
     pub fn new(service: S) -> Self {
         Self {
             service,
-            limits: ProtocolLimits::for_protocol(crate::HubProtocol::FriendPacketV2),
+            limits: ProtocolLimits::for_protocol(crate::HubProtocol::FriendPacket),
         }
     }
 }
 
-impl<S: FriendPacketServiceV2> HubProtocolHandler for FriendPacketHandlerV2<S> {
+impl<S: FriendPacketService> HubProtocolHandler for FriendPacketHandler<S> {
     async fn accept(&self, connection: HubConnection) -> Result<(), AcceptError> {
         let peer = AuthenticatedTransportPeer::from_connection(&connection);
         let mut stream = connection

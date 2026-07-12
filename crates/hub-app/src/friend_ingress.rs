@@ -6,7 +6,7 @@ use std::{
 use hub_core::{
     codec::{decode_canonical_body, decode_canonical_body_v2},
     document_v2::RelationshipDocumentIdBodyV1,
-    friend_v2::{FriendDecisionPayloadV2, FriendRequestPayloadV2, ReceiptBodyV2},
+    friend::{FriendDecisionPayload, FriendRequestPayload, ReceiptBody},
     manifest::{DeviceManifestV1, ManifestGovernanceProofV1, ManifestProofBytesV1},
     receipt::ReceiptUnsignedV1,
     relationship::SignedRelationshipEventV1,
@@ -24,8 +24,7 @@ use hub_crypto::{
     verify_receipt_for_manifest,
 };
 use hub_net::{
-    AuthenticatedTransportPeer, FriendControlBodyV2, FriendRequestServiceError,
-    FriendRequestServiceV2,
+    AuthenticatedTransportPeer, FriendControlBody, FriendRequestService, FriendRequestServiceError,
 };
 use hub_viewbase::{
     CompleteGovernance, ManifestCatalog, RelationshipLaneInput, RelationshipLaneQuarantine,
@@ -37,7 +36,7 @@ use crate::{HubApp, relationship_publication::publish_staged_relationship};
 
 type Clock = fn() -> u64;
 
-pub struct FriendRequestIngressV2 {
+pub struct FriendRequestIngress {
     app: Arc<HubApp>,
     recipient: Arc<DeviceKeyBundle>,
     recipient_proof_bytes: ManifestProofBytesV1,
@@ -45,10 +44,10 @@ pub struct FriendRequestIngressV2 {
     clock: Clock,
 }
 
-impl std::fmt::Debug for FriendRequestIngressV2 {
+impl std::fmt::Debug for FriendRequestIngress {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("FriendRequestIngressV2")
+            .debug_struct("FriendRequestIngress")
             .field("data_dir", &self.app.data_dir())
             .field("recipient", &self.recipient)
             .field(
@@ -59,7 +58,7 @@ impl std::fmt::Debug for FriendRequestIngressV2 {
     }
 }
 
-impl FriendRequestIngressV2 {
+impl FriendRequestIngress {
     pub fn new(
         app: Arc<HubApp>,
         recipient: Arc<DeviceKeyBundle>,
@@ -103,34 +102,34 @@ impl FriendRequestIngressV2 {
     pub fn receive(
         &self,
         peer: AuthenticatedTransportPeer,
-        body: FriendControlBodyV2,
-    ) -> Result<ReceiptBodyV2, FriendIngressError> {
+        body: FriendControlBody,
+    ) -> Result<ReceiptBody, FriendIngressError> {
         self.receive_inner(Some(peer.endpoint_id()), body)
     }
 
     pub fn receive_from_mailbox(
         &self,
-        body: FriendControlBodyV2,
-    ) -> Result<ReceiptBodyV2, FriendIngressError> {
+        body: FriendControlBody,
+    ) -> Result<ReceiptBody, FriendIngressError> {
         self.receive_inner(None, body)
     }
 
     fn receive_inner(
         &self,
         authenticated_sender: Option<hub_core::ids::IrohEndpointId>,
-        body: FriendControlBodyV2,
-    ) -> Result<ReceiptBodyV2, FriendIngressError> {
+        body: FriendControlBody,
+    ) -> Result<ReceiptBody, FriendIngressError> {
         match &body {
-            FriendControlBodyV2::Request(body) => body.validate_shape()?,
-            FriendControlBodyV2::Decision(body) => body.validate_shape()?,
+            FriendControlBody::Request(body) => body.validate_shape()?,
+            FriendControlBody::Decision(body) => body.validate_shape()?,
         }
         let (proof_bytes, envelope, payload_kind) = match &body {
-            FriendControlBodyV2::Request(body) => (
+            FriendControlBody::Request(body) => (
                 &body.sender_manifest_governance_proof,
                 &body.packet,
                 PayloadKind::Request,
             ),
-            FriendControlBodyV2::Decision(body) => (
+            FriendControlBody::Decision(body) => (
                 &body.sender_manifest_governance_proof,
                 &body.packet,
                 PayloadKind::Decision,
@@ -215,8 +214,8 @@ impl FriendRequestIngressV2 {
             &lane,
         );
 
-        let receipt = ReceiptBodyV2 {
-            version: hub_core::wire::WireVersionV2::new(),
+        let receipt = ReceiptBody {
+            version: hub_core::wire::WireVersionV1::new(),
             receiver_manifest_governance_proof: self.recipient_proof_bytes.clone(),
             receipt: outcome.receipt,
         };
@@ -227,12 +226,12 @@ impl FriendRequestIngressV2 {
     }
 }
 
-impl FriendRequestServiceV2 for FriendRequestIngressV2 {
+impl FriendRequestService for FriendRequestIngress {
     async fn handle(
         &self,
         peer: AuthenticatedTransportPeer,
-        body: FriendControlBodyV2,
-    ) -> Result<ReceiptBodyV2, FriendRequestServiceError> {
+        body: FriendControlBody,
+    ) -> Result<ReceiptBody, FriendRequestServiceError> {
         self.receive(peer, body)
             .map_err(|_| FriendRequestServiceError::Rejected("invalid friend control packet"))
     }
@@ -286,13 +285,13 @@ fn decode_payload(
 ) -> Result<DecodedPayload, FriendIngressError> {
     let (proof, target_event, return_hub_card) = match kind {
         PayloadKind::Request => {
-            let payload = decode_canonical_body_v2::<FriendRequestPayloadV2>(plaintext)?;
+            let payload = decode_canonical_body_v2::<FriendRequestPayload>(plaintext)?;
             payload.validate_for_accounts(sender, receiver)?;
             let target_event = payload.target_event()?.unsigned.event_id;
             (payload.proof, target_event, payload.return_hub_card)
         }
         PayloadKind::Decision => {
-            let payload = decode_canonical_body_v2::<FriendDecisionPayloadV2>(plaintext)?;
+            let payload = decode_canonical_body_v2::<FriendDecisionPayload>(plaintext)?;
             payload.validate_for_accounts(sender, receiver)?;
             let target_event = payload.target_event()?.unsigned.event_id;
             (payload.proof, target_event, payload.return_hub_card)
@@ -431,7 +430,7 @@ fn unix_time_ms() -> u64 {
 pub enum FriendIngressError {
     #[error("friend ingress canonical V1 body is invalid")]
     CanonicalV1(#[from] hub_core::codec::CanonicalWireError),
-    #[error("friend ingress canonical V2 body is invalid")]
+    #[error("friend ingress canonical body is invalid")]
     CanonicalV2(#[from] hub_core::codec::CanonicalWireErrorV2),
     #[error(transparent)]
     Crypto(#[from] hub_crypto::CryptoError),
@@ -442,9 +441,9 @@ pub enum FriendIngressError {
     #[error(transparent)]
     Catalog(#[from] hub_viewbase::ManifestCatalogError),
     #[error(transparent)]
-    Payload(#[from] hub_core::friend_v2::FriendPayloadV2Error),
+    Payload(#[from] hub_core::friend::FriendPayloadError),
     #[error(transparent)]
-    Outer(#[from] hub_core::friend_v2::FriendOuterV2Error),
+    Outer(#[from] hub_core::friend::FriendCarrierError),
     #[error(transparent)]
     HubCard(#[from] crate::ImportHubCardError),
     #[error(transparent)]

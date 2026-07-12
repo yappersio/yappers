@@ -38,7 +38,7 @@ $smokeCorpus = Join-Path $tempRoot ("hub-fuzz-" + [System.Guid]::NewGuid().ToStr
 [System.IO.Directory]::CreateDirectory($smokeCorpus) | Out-Null
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
-foreach ($line in Get-Content (Join-Path $repoRoot "testdata/wire-v1/golden-vectors.txt")) {
+foreach ($line in Get-Content (Join-Path $repoRoot "testdata/wire/golden-vectors.txt")) {
     if (-not $line -or $line.StartsWith("#")) {
         continue
     }

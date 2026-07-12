@@ -5,17 +5,13 @@ use hub_core::{
         encode_v1_frame, encode_v2_frame,
     },
     friend::{
-        FRIEND_DECISION_CONTENT_TYPE, FRIEND_REQUEST_CONTENT_TYPE, FriendDecisionBodyV1,
-        FriendDecisionPayloadV1, FriendRequestBodyV1, FriendRequestPayloadV1, FriendShapeError,
+        FRIEND_DECISION_CONTENT_TYPE, FRIEND_REQUEST_CONTENT_TYPE, FriendCarrierError,
+        FriendPacketBody, FriendRequestBody,
     },
-    friend_v2::{
-        FRIEND_REQUEST_CONTENT_TYPE_V2, FriendOuterV2Error, FriendPacketBodyV2, FriendRequestBodyV2,
-    },
-    governance::{OperationIdBodyV1, SignedOpUnsignedV1, SignedOpV1, derive_operation_id},
     hub_card::{HubCardShapeError, HubCardUnsignedV1, HubCardV1},
     ids::{
-        AccountId, DeliveryId, DeviceId, DocumentId, EncryptionKeyId, FriendRequestId,
-        GovernanceOpId, IrohEndpointId, MailboxInboxId, ManifestId, ScopeId,
+        AccountId, DeliveryId, DeviceId, EncryptionKeyId, GovernanceOpId, IrohEndpointId,
+        MailboxInboxId, ManifestId,
     },
     manifest::{
         ActiveDeviceEntryV1, DeviceManifestV1, ManifestGovernanceProofV1, ManifestIdBodyV1,
@@ -23,10 +19,9 @@ use hub_core::{
     },
     packet::{PacketAadV1, PacketEnvelopeV1, PacketIdBodyV1, RecipientKeySlotV1, derive_packet_id},
     wire::{
-        ContentTypeV1, DeviceOperationKindV1, Ed25519PublicKeyV1, Ed25519SignatureV1,
-        FriendDecisionKindV1, FriendSubmissionSecretV1, HpkeEncapsulationV1, KeyWrapSuiteV1,
-        PacketKindV1, PacketNonceV1, PayloadClassV1, WireVersionV1, WireVersionV2,
-        WrappedKeyCiphertextV1, X25519PublicKeyV1,
+        ContentTypeV1, Ed25519PublicKeyV1, Ed25519SignatureV1, FriendSubmissionSecretV1,
+        HpkeEncapsulationV1, KeyWrapSuiteV1, PacketKindV1, PacketNonceV1, PayloadClassV1,
+        WireVersionV1, WrappedKeyCiphertextV1, X25519PublicKeyV1,
     },
 };
 
@@ -128,33 +123,6 @@ fn hub_card() -> HubCardV1 {
     }
 }
 
-fn signed_op(card: &HubCardV1) -> SignedOpV1 {
-    let id_body = OperationIdBodyV1 {
-        version: WireVersionV1::new(),
-        account_id: card.unsigned.account_id,
-        scope_id: ScopeId::from_bytes(bytes32(30)),
-        document_id: DocumentId::from_bytes(bytes32(31)),
-        author_device_id: card.unsigned.signer_device_id,
-        author_device_generation: card.unsigned.signer_device_generation,
-        author_manifest_id: card.unsigned.manifest_id,
-        source_seq: 1,
-        previous_operation_id: None,
-        created_at_ms: 100,
-        carrier_kind: DeviceOperationKindV1::DOMAIN_OPERATION,
-        schema_version: 1,
-        payload: BoundedBytes::new(vec![1, 2, 3]).unwrap(),
-    };
-    SignedOpV1 {
-        version: WireVersionV1::new(),
-        unsigned: SignedOpUnsignedV1 {
-            version: WireVersionV1::new(),
-            operation_id: derive_operation_id(&id_body).unwrap(),
-            id_body,
-        },
-        device_signature: Ed25519SignatureV1::from_bytes([32; 64]),
-    }
-}
-
 fn packet(
     card: &HubCardV1,
     kind: PacketKindV1,
@@ -235,11 +203,10 @@ fn refresh_packet_id(packet: &mut PacketEnvelopeV1) {
     packet.packet_id = derive_packet_id(&packet.packet_id_body()).unwrap();
 }
 
-fn packet_v2(card: &HubCardV1, kind: PacketKindV1) -> PacketEnvelopeV1 {
-    let mut packet = packet(card, kind, PayloadClassV1::INLINE, 2);
+fn friend_packet(card: &HubCardV1, kind: PacketKindV1) -> PacketEnvelopeV1 {
+    let mut packet = packet(card, kind, PayloadClassV1::INLINE, 1);
     if kind == PacketKindV1::FRIEND_REQUEST {
-        packet.content_type =
-            ContentTypeV1::new(FRIEND_REQUEST_CONTENT_TYPE_V2.to_owned()).unwrap();
+        packet.content_type = ContentTypeV1::new(FRIEND_REQUEST_CONTENT_TYPE.to_owned()).unwrap();
     }
     refresh_packet_id(&mut packet);
     packet
@@ -319,198 +286,46 @@ fn hub_card_rejects_fresh_binding_that_aliases_another_active_device() {
 }
 
 #[test]
-fn friend_request_and_decision_round_trip() {
-    let card = hub_card();
-    let proof_bytes = card.unsigned.inline_manifest_proof.clone().unwrap();
-    let request = FriendRequestBodyV1 {
-        version: WireVersionV1::new(),
-        sender_manifest_governance_proof: proof_bytes.clone(),
-        packet: packet(
-            &card,
-            PacketKindV1::FRIEND_REQUEST,
-            PayloadClassV1::INLINE,
-            1,
-        ),
-    };
-    let decision = FriendDecisionBodyV1 {
-        version: WireVersionV1::new(),
-        sender_manifest_governance_proof: proof_bytes,
-        packet: packet(
-            &card,
-            PacketKindV1::FRIEND_DECISION,
-            PayloadClassV1::INLINE,
-            1,
-        ),
-    };
-
-    assert_eq!(
-        decode_v1_frame::<FriendRequestBodyV1>(&encode_v1_frame(&request).unwrap()).unwrap(),
-        request
-    );
-    assert_eq!(
-        decode_v1_frame::<FriendDecisionBodyV1>(&encode_v1_frame(&decision).unwrap()).unwrap(),
-        decision
-    );
-}
-
-#[test]
-fn v2_friend_request_and_generic_packet_round_trip() {
+fn friend_request_and_generic_packet_round_trip() {
     let card = hub_card();
     let proof = card.unsigned.inline_manifest_proof.clone().unwrap();
-    let request = FriendRequestBodyV2 {
-        version: WireVersionV2::new(),
+    let request = FriendRequestBody {
+        version: WireVersionV1::new(),
         sender_manifest_governance_proof: proof.clone(),
-        packet: packet_v2(&card, PacketKindV1::FRIEND_REQUEST),
+        packet: friend_packet(&card, PacketKindV1::FRIEND_REQUEST),
     };
-    let generic = FriendPacketBodyV2 {
-        version: WireVersionV2::new(),
+    let generic = FriendPacketBody {
+        version: WireVersionV1::new(),
         sender_manifest_governance_proof: proof,
-        packet: packet_v2(&card, PacketKindV1::GENERIC),
+        packet: friend_packet(&card, PacketKindV1::GENERIC),
     };
 
     assert_eq!(
-        decode_v2_frame::<FriendRequestBodyV2>(&encode_v2_frame(&request).unwrap()).unwrap(),
+        decode_v2_frame::<FriendRequestBody>(&encode_v2_frame(&request).unwrap()).unwrap(),
         request
     );
     assert_eq!(
-        decode_v2_frame::<FriendPacketBodyV2>(&encode_v2_frame(&generic).unwrap()).unwrap(),
+        decode_v2_frame::<FriendPacketBody>(&encode_v2_frame(&generic).unwrap()).unwrap(),
         generic
     );
 }
 
 #[test]
-fn v2_friend_request_rejects_v1_packet_role() {
+fn friend_request_rejects_wrong_packet_role() {
     let card = hub_card();
-    let request = FriendRequestBodyV2 {
-        version: WireVersionV2::new(),
+    let request = FriendRequestBody {
+        version: WireVersionV1::new(),
         sender_manifest_governance_proof: card.unsigned.inline_manifest_proof.clone().unwrap(),
         packet: packet(
             &card,
             PacketKindV1::FRIEND_REQUEST,
             PayloadClassV1::INLINE,
-            1,
+            2,
         ),
     };
     assert_eq!(
         request.validate_shape(),
-        Err(FriendOuterV2Error::PacketRoleMismatch)
-    );
-}
-
-#[test]
-fn friend_payloads_round_trip_and_exclude_silent_decisions() {
-    let card = hub_card();
-    let request = FriendRequestPayloadV1 {
-        version: WireVersionV1::new(),
-        request_id: FriendRequestId::from_bytes([21; 16]),
-        contact_requested: signed_op(&card),
-        return_hub_card: card.clone(),
-        display_name: string("Alice"),
-        small_avatar: Some(BoundedBytes::new(vec![22; 64]).unwrap()),
-    };
-    let decision = FriendDecisionPayloadV1 {
-        version: WireVersionV1::new(),
-        request_id: request.request_id,
-        decision_kind: FriendDecisionKindV1::ACCEPTED,
-        relationship_operation: signed_op(&card),
-        return_hub_card: card,
-    };
-
-    let request_bytes = encode_canonical_body(&request).unwrap();
-    assert_eq!(
-        decode_canonical_body::<FriendRequestPayloadV1>(&request_bytes).unwrap(),
-        request
-    );
-    let decision_bytes = encode_canonical_body(&decision).unwrap();
-    assert_eq!(
-        decode_canonical_body::<FriendDecisionPayloadV1>(&decision_bytes).unwrap(),
-        decision
-    );
-    assert!(FriendDecisionKindV1::from_code(5).is_err());
-}
-
-#[test]
-fn friend_request_rejects_invalid_proof_and_sender_selector() {
-    let card = hub_card();
-    let mut request = FriendRequestBodyV1 {
-        version: WireVersionV1::new(),
-        sender_manifest_governance_proof: BoundedBytes::new(vec![0xff]).unwrap(),
-        packet: packet(
-            &card,
-            PacketKindV1::FRIEND_REQUEST,
-            PayloadClassV1::INLINE,
-            1,
-        ),
-    };
-    assert_eq!(
-        request.validate_shape(),
-        Err(FriendShapeError::InvalidManifestProof)
-    );
-
-    request.sender_manifest_governance_proof = card.unsigned.inline_manifest_proof.clone().unwrap();
-    request.packet.sender_manifest_id = ManifestId::from_bytes(bytes32(23));
-    refresh_packet_id(&mut request.packet);
-    assert_eq!(
-        request.validate_shape(),
-        Err(FriendShapeError::SenderManifestMismatch)
-    );
-}
-
-#[test]
-fn friend_request_rejects_wrong_packet_metadata() {
-    let card = hub_card();
-    let proof_bytes = card.unsigned.inline_manifest_proof.clone().unwrap();
-    let cases = [
-        (
-            packet(&card, PacketKindV1::GENERIC, PayloadClassV1::INLINE, 1),
-            FriendShapeError::UnexpectedPacketKind,
-        ),
-        (
-            packet(
-                &card,
-                PacketKindV1::FRIEND_REQUEST,
-                PayloadClassV1::CONTENT_REF,
-                1,
-            ),
-            FriendShapeError::UnexpectedPayloadClass,
-        ),
-        (
-            packet(
-                &card,
-                PacketKindV1::FRIEND_REQUEST,
-                PayloadClassV1::INLINE,
-                2,
-            ),
-            FriendShapeError::UnexpectedSchemaVersion,
-        ),
-    ];
-
-    for (packet, expected) in cases {
-        let request = FriendRequestBodyV1 {
-            version: WireVersionV1::new(),
-            sender_manifest_governance_proof: proof_bytes.clone(),
-            packet,
-        };
-        assert_eq!(request.validate_shape(), Err(expected));
-    }
-
-    let mut wrong_content_type = packet(
-        &card,
-        PacketKindV1::FRIEND_REQUEST,
-        PayloadClassV1::INLINE,
-        1,
-    );
-    wrong_content_type.content_type =
-        ContentTypeV1::new("application/octet-stream".to_owned()).unwrap();
-    refresh_packet_id(&mut wrong_content_type);
-    let request = FriendRequestBodyV1 {
-        version: WireVersionV1::new(),
-        sender_manifest_governance_proof: proof_bytes,
-        packet: wrong_content_type,
-    };
-    assert_eq!(
-        request.validate_shape(),
-        Err(FriendShapeError::UnexpectedContentType)
+        Err(FriendCarrierError::PacketRoleMismatch)
     );
 }
 

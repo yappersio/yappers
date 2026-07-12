@@ -6,7 +6,7 @@ use hub_core::{
     },
     device_sync::SyncHeadsV1,
     document_v2::RelationshipDocumentIdBodyV1,
-    friend_v2::{FriendDisplayNameV2, FriendRequestPayloadV2},
+    friend::{FRIEND_REQUEST_CONTENT_TYPE, FriendDisplayName, FriendRequestPayload},
     governance::{DocumentIdBodyV1, ScopeIdBodyV1, derive_scope_id},
     governance::{GovernanceRefsV1, RootGovernanceEnvelopeV1},
     hub_card::HubCardUnsignedV1,
@@ -1998,12 +1998,12 @@ impl Fixture {
                 friend_submission_secret: FriendSubmissionSecretV1::from_bytes([marker; 16]),
             })
             .unwrap();
-        let payload = FriendRequestPayloadV2 {
-            version: WireVersionV2::new(),
+        let payload = FriendRequestPayload {
+            version: WireVersionV1::new(),
             request_id: selected.request_id,
             proof: self.proof(event),
             return_hub_card: card,
-            display_name: FriendDisplayNameV2::new("Sender".to_owned()).unwrap(),
+            display_name: FriendDisplayName::new("Sender".to_owned()).unwrap(),
             small_avatar: None,
         };
         let plaintext = encode_canonical_body_v2(&payload).unwrap();
@@ -2018,11 +2018,8 @@ impl Fixture {
                 created_at_ms: 1_000 + sequence,
                 expires_at_ms: None,
                 kind: PacketKindV1::FRIEND_REQUEST,
-                content_type: ContentTypeV1::new(
-                    "application/vnd.hub.friend-request.v2".to_owned(),
-                )
-                .unwrap(),
-                schema_version: 2,
+                content_type: ContentTypeV1::new(FRIEND_REQUEST_CONTENT_TYPE.to_owned()).unwrap(),
+                schema_version: 1,
                 payload_class: PayloadClassV1::INLINE,
             },
             &plaintext,

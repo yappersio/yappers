@@ -4,19 +4,19 @@ use std::{
 };
 
 use hub_core::{
-    friend_v2::{FriendPacketBodyV2, ReceiptBodyV2},
+    friend::{FriendPacketBody, ReceiptBody},
     manifest::{DeviceManifestV1, ManifestProofBytesV1},
     receipt::ReceiptUnsignedV1,
-    wire::{ReceiptStatusV1, WireVersionV1, WireVersionV2},
+    wire::{ReceiptStatusV1, WireVersionV1},
 };
 use hub_crypto::{DeviceKeyBundle, decrypt_verified_packet, verify_receipt_for_manifest};
-use hub_net::{AuthenticatedTransportPeer, FriendPacketServiceError, FriendPacketServiceV2};
+use hub_net::{AuthenticatedTransportPeer, FriendPacketService, FriendPacketServiceError};
 
 use crate::{HubApp, friend_ingress::validate_manifest_proof};
 
 type Clock = fn() -> u64;
 
-pub struct FriendPacketIngressV2 {
+pub struct FriendPacketIngress {
     app: Arc<HubApp>,
     recipient: Arc<DeviceKeyBundle>,
     recipient_proof_bytes: ManifestProofBytesV1,
@@ -24,10 +24,10 @@ pub struct FriendPacketIngressV2 {
     clock: Clock,
 }
 
-impl std::fmt::Debug for FriendPacketIngressV2 {
+impl std::fmt::Debug for FriendPacketIngress {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("FriendPacketIngressV2")
+            .debug_struct("FriendPacketIngress")
             .field("data_dir", &self.app.data_dir())
             .field("recipient", &self.recipient)
             .field(
@@ -38,7 +38,7 @@ impl std::fmt::Debug for FriendPacketIngressV2 {
     }
 }
 
-impl FriendPacketIngressV2 {
+impl FriendPacketIngress {
     pub fn new(
         app: Arc<HubApp>,
         recipient: Arc<DeviceKeyBundle>,
@@ -82,23 +82,23 @@ impl FriendPacketIngressV2 {
     pub fn receive(
         &self,
         peer: AuthenticatedTransportPeer,
-        body: FriendPacketBodyV2,
-    ) -> Result<ReceiptBodyV2, FriendPacketIngressError> {
+        body: FriendPacketBody,
+    ) -> Result<ReceiptBody, FriendPacketIngressError> {
         self.receive_inner(Some(peer.endpoint_id()), body)
     }
 
     pub fn receive_from_mailbox(
         &self,
-        body: FriendPacketBodyV2,
-    ) -> Result<ReceiptBodyV2, FriendPacketIngressError> {
+        body: FriendPacketBody,
+    ) -> Result<ReceiptBody, FriendPacketIngressError> {
         self.receive_inner(None, body)
     }
 
     fn receive_inner(
         &self,
         authenticated_sender: Option<hub_core::ids::IrohEndpointId>,
-        body: FriendPacketBodyV2,
-    ) -> Result<ReceiptBodyV2, FriendPacketIngressError> {
+        body: FriendPacketBody,
+    ) -> Result<ReceiptBody, FriendPacketIngressError> {
         body.validate_shape()?;
         let envelope = &body.packet;
         let sender = validate_manifest_proof(&body.sender_manifest_governance_proof)?;
@@ -146,8 +146,8 @@ impl FriendPacketIngressV2 {
                 verify_receipt_for_manifest(&receipt, &self.recipient_manifest).map_err(Into::into)
             },
         )?;
-        let receipt = ReceiptBodyV2 {
-            version: WireVersionV2::new(),
+        let receipt = ReceiptBody {
+            version: WireVersionV1::new(),
             receiver_manifest_governance_proof: self.recipient_proof_bytes.clone(),
             receipt: outcome.receipt,
         };
@@ -158,12 +158,12 @@ impl FriendPacketIngressV2 {
     }
 }
 
-impl FriendPacketServiceV2 for FriendPacketIngressV2 {
+impl FriendPacketService for FriendPacketIngress {
     async fn handle(
         &self,
         peer: AuthenticatedTransportPeer,
-        body: FriendPacketBodyV2,
-    ) -> Result<ReceiptBodyV2, FriendPacketServiceError> {
+        body: FriendPacketBody,
+    ) -> Result<ReceiptBody, FriendPacketServiceError> {
         self.receive(peer, body).map_err(|_| {
             FriendPacketServiceError::Rejected("invalid or unauthorized friend packet")
         })
@@ -183,7 +183,7 @@ pub enum FriendPacketIngressError {
     #[error(transparent)]
     FriendIngress(#[from] crate::FriendIngressError),
     #[error(transparent)]
-    Outer(#[from] hub_core::friend_v2::FriendOuterV2Error),
+    Outer(#[from] hub_core::friend::FriendCarrierError),
     #[error(transparent)]
     Crypto(#[from] hub_crypto::CryptoError),
     #[error(transparent)]

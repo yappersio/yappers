@@ -7,9 +7,6 @@ use hub_core::{
     },
     control::{DeviceSyncBodyV1, MailboxCommand, PairingBodyV1},
     frame::decode_frame,
-    friend::{
-        FriendDecisionBodyV1, FriendDecisionPayloadV1, FriendRequestBodyV1, FriendRequestPayloadV1,
-    },
     friend_code::FriendCodeV1,
     governance::{
         DeviceAuthorizedPayloadV1, DeviceRevokedPayloadV1, DocumentIdBodyV1, GovernanceOpIdBodyV1,
@@ -46,10 +43,6 @@ fn exercise(data: &[u8]) {
     decode_body::<DeviceSyncBodyV1>(data);
     decode_body::<PairingBodyV1>(data);
     decode_body::<MailboxCommand>(data);
-    decode_body::<FriendRequestBodyV1>(data);
-    decode_body::<FriendRequestPayloadV1>(data);
-    decode_body::<FriendDecisionBodyV1>(data);
-    decode_body::<FriendDecisionPayloadV1>(data);
     decode_body::<DeviceAuthorizedPayloadV1>(data);
     decode_body::<DeviceRevokedPayloadV1>(data);
     decode_body::<GovernanceOpIdBodyV1>(data);
@@ -81,8 +74,6 @@ fn exercise(data: &[u8]) {
     decode_wire::<DeviceSyncBodyV1>(data);
     decode_wire::<PairingBodyV1>(data);
     decode_wire::<MailboxCommand>(data);
-    decode_wire::<FriendRequestBodyV1>(data);
-    decode_wire::<FriendDecisionBodyV1>(data);
     decode_wire::<RootGovernanceEnvelopeV1>(data);
     decode_wire::<SignedOpV1>(data);
     decode_wire::<HubCardV1>(data);

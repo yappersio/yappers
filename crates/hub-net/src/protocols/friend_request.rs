@@ -1,7 +1,7 @@
 use std::{future::Future, time::Duration};
 
 use hub_core::{
-    friend_v2::{FriendDecisionBodyV2, FriendRequestBodyV2, ReceiptBodyV2},
+    friend::{FriendDecisionBody, FriendRequestBody, ReceiptBody},
     message::MessageTypeV2,
 };
 use iroh::protocol::AcceptError;
@@ -15,28 +15,28 @@ use crate::{
 const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum FriendControlBodyV2 {
-    Request(FriendRequestBodyV2),
-    Decision(FriendDecisionBodyV2),
+pub enum FriendControlBody {
+    Request(FriendRequestBody),
+    Decision(FriendDecisionBody),
 }
 
 #[derive(Clone, Debug)]
-pub struct FriendRequestClientV2 {
+pub struct FriendRequestClient {
     dialer: HubDialer,
 }
 
-impl FriendRequestClientV2 {
+impl FriendRequestClient {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            dialer: HubDialer::new(HubProtocol::FriendRequestV2),
+            dialer: HubDialer::new(HubProtocol::FriendRequest),
         }
     }
 
     #[must_use]
     pub fn with_connection_events(connection_events: HubConnectionEvents) -> Self {
         Self {
-            dialer: HubDialer::new(HubProtocol::FriendRequestV2)
+            dialer: HubDialer::new(HubProtocol::FriendRequest)
                 .with_connection_events(connection_events),
         }
     }
@@ -45,8 +45,8 @@ impl FriendRequestClientV2 {
         &self,
         endpoint: &IrohEndpoint,
         destination: IrohEndpointAddr,
-        body: &FriendControlBodyV2,
-    ) -> Result<ReceiptBodyV2, FriendRequestClientError> {
+        body: &FriendControlBody,
+    ) -> Result<ReceiptBody, FriendRequestClientError> {
         let connection = self.dialer.connect(endpoint, destination).await?;
         let result = match tokio::time::timeout(
             self.dialer.limits().connection_timeout,
@@ -62,7 +62,7 @@ impl FriendRequestClientV2 {
     }
 }
 
-impl Default for FriendRequestClientV2 {
+impl Default for FriendRequestClient {
     fn default() -> Self {
         Self::new()
     }
@@ -70,15 +70,15 @@ impl Default for FriendRequestClientV2 {
 
 async fn exchange_friend_control(
     connection: &HubConnection,
-    body: &FriendControlBodyV2,
+    body: &FriendControlBody,
     limits: ProtocolLimits,
-) -> Result<ReceiptBodyV2, FriendRequestClientError> {
+) -> Result<ReceiptBody, FriendRequestClientError> {
     let mut stream = connection.open_bi().await?;
     match body {
-        FriendControlBodyV2::Request(body) => {
+        FriendControlBody::Request(body) => {
             write_v2_frame(stream.send_mut(), body, limits.frame_write_timeout).await?;
         }
-        FriendControlBodyV2::Decision(body) => {
+        FriendControlBody::Decision(body) => {
             write_v2_frame(stream.send_mut(), body, limits.frame_write_timeout).await?;
         }
     }
@@ -105,31 +105,31 @@ pub enum FriendRequestClientError {
     Timeout,
 }
 
-pub trait FriendRequestServiceV2: Send + Sync + std::fmt::Debug + 'static {
+pub trait FriendRequestService: Send + Sync + std::fmt::Debug + 'static {
     fn handle(
         &self,
         peer: AuthenticatedTransportPeer,
-        body: FriendControlBodyV2,
-    ) -> impl Future<Output = Result<ReceiptBodyV2, FriendRequestServiceError>> + Send;
+        body: FriendControlBody,
+    ) -> impl Future<Output = Result<ReceiptBody, FriendRequestServiceError>> + Send;
 }
 
 #[derive(Debug)]
-pub struct FriendRequestHandlerV2<S> {
+pub struct FriendRequestHandler<S> {
     service: S,
     limits: ProtocolLimits,
 }
 
-impl<S> FriendRequestHandlerV2<S> {
+impl<S> FriendRequestHandler<S> {
     #[must_use]
     pub fn new(service: S) -> Self {
         Self {
             service,
-            limits: ProtocolLimits::for_protocol(crate::HubProtocol::FriendRequestV2),
+            limits: ProtocolLimits::for_protocol(crate::HubProtocol::FriendRequest),
         }
     }
 }
 
-impl<S: FriendRequestServiceV2> HubProtocolHandler for FriendRequestHandlerV2<S> {
+impl<S: FriendRequestService> HubProtocolHandler for FriendRequestHandler<S> {
     async fn accept(&self, connection: HubConnection) -> Result<(), AcceptError> {
         let peer = AuthenticatedTransportPeer::from_connection(&connection);
         let mut stream = connection
@@ -145,10 +145,10 @@ impl<S: FriendRequestServiceV2> HubProtocolHandler for FriendRequestHandlerV2<S>
         .map_err(AcceptError::from_err)?;
         let body = match frame.header().message_type() {
             MessageTypeV2::FriendRequest => {
-                FriendControlBodyV2::Request(frame.decode().map_err(AcceptError::from_err)?)
+                FriendControlBody::Request(frame.decode().map_err(AcceptError::from_err)?)
             }
             MessageTypeV2::FriendDecision => {
-                FriendControlBodyV2::Decision(frame.decode().map_err(AcceptError::from_err)?)
+                FriendControlBody::Decision(frame.decode().map_err(AcceptError::from_err)?)
             }
             _ => {
                 return Err(AcceptError::from_err(

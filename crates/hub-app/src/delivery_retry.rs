@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use hub_core::{
     codec::encode_canonical_body,
-    friend_v2::{FriendDecisionBodyV2, FriendPacketBodyV2, FriendRequestBodyV2},
+    friend::{FriendDecisionBody, FriendPacketBody, FriendRequestBody},
     ids::{AccountId, IrohEndpointId, MailboxInboxId, MailboxRequestId, ManifestId},
     limits::{ALLOWED_CLOCK_SKEW_MS, DEFAULT_MAILBOX_COPY_TTL_MS},
     mailbox::{
@@ -13,13 +13,13 @@ use hub_core::{
     manifest::ManifestProofBytesV1,
     wire::{
         FriendSubmissionSecretV1, MailboxItemKind, MailboxOperation, MailboxOutcome, PacketKindV1,
-        WireVersionV1, WireVersionV2,
+        WireVersionV1,
     },
 };
 use hub_crypto::DeviceKeyBundle;
 use hub_net::{
-    FriendControlBodyV2, FriendPacketClientV2, FriendRequestClientV2, IrohEndpoint,
-    IrohEndpointAddr, MailboxClient, MailboxItemFrame,
+    FriendControlBody, FriendPacketClient, FriendRequestClient, IrohEndpoint, IrohEndpointAddr,
+    MailboxClient, MailboxItemFrame,
 };
 use hub_store::OutboxStatus;
 
@@ -88,8 +88,8 @@ pub struct DeliveryCancelReport {
 
 pub struct DeliveryRetry<'app> {
     app: &'app HubApp,
-    friend_control: FriendRequestClientV2,
-    friend_packet: FriendPacketClientV2,
+    friend_control: FriendRequestClient,
+    friend_packet: FriendPacketClient,
     mailbox: MailboxClient,
     policy: RetryPolicy,
 }
@@ -133,8 +133,8 @@ impl<'app> DeliveryRetry<'app> {
     pub(crate) fn new(app: &'app HubApp) -> Self {
         Self {
             app,
-            friend_control: FriendRequestClientV2::new(),
-            friend_packet: FriendPacketClientV2::new(),
+            friend_control: FriendRequestClient::new(),
+            friend_packet: FriendPacketClient::new(),
             mailbox: MailboxClient::new(),
             policy: RetryPolicy::default(),
         }
@@ -222,8 +222,8 @@ impl<'app> DeliveryRetry<'app> {
                     .send(
                         endpoint,
                         destination.clone(),
-                        &FriendControlBodyV2::Request(FriendRequestBodyV2 {
-                            version: WireVersionV2::new(),
+                        &FriendControlBody::Request(FriendRequestBody {
+                            version: WireVersionV1::new(),
                             sender_manifest_governance_proof: local_manifest_proof.clone(),
                             packet: envelope.clone(),
                         }),
@@ -235,8 +235,8 @@ impl<'app> DeliveryRetry<'app> {
                     .send(
                         endpoint,
                         destination.clone(),
-                        &FriendControlBodyV2::Decision(FriendDecisionBodyV2 {
-                            version: WireVersionV2::new(),
+                        &FriendControlBody::Decision(FriendDecisionBody {
+                            version: WireVersionV1::new(),
                             sender_manifest_governance_proof: local_manifest_proof.clone(),
                             packet: envelope.clone(),
                         }),
@@ -248,8 +248,8 @@ impl<'app> DeliveryRetry<'app> {
                     .send(
                         endpoint,
                         destination.clone(),
-                        &FriendPacketBodyV2 {
-                            version: WireVersionV2::new(),
+                        &FriendPacketBody {
+                            version: WireVersionV1::new(),
                             sender_manifest_governance_proof: local_manifest_proof.clone(),
                             packet: envelope.clone(),
                         },

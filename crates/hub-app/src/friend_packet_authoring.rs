@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
 use hub_core::{
-    friend_v2::FriendPacketBodyV2,
+    friend::FriendPacketBody,
     ids::AccountId,
     manifest::ManifestProofBytesV1,
-    wire::{ContactStateV2, ContentTypeV1, PacketKindV1, PayloadClassV1, WireVersionV2},
+    wire::{ContactStateV2, ContentTypeV1, PacketKindV1, PayloadClassV1, WireVersionV1},
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, PacketMetadataV1, encrypt_packet_with_nonce};
 use hub_store::{OutboxDelivery, SenderSelector};
@@ -63,7 +63,7 @@ impl<'app> FriendPacketAuthoring<'app> {
                         expires_at_ms: None,
                         kind: PacketKindV1::GENERIC,
                         content_type,
-                        schema_version: 2,
+                        schema_version: 1,
                         payload_class: PayloadClassV1::INLINE,
                     },
                     allocation.nonce,
@@ -73,8 +73,8 @@ impl<'app> FriendPacketAuthoring<'app> {
             },
         )?;
         Ok(AuthoredFriendPacket {
-            packet: FriendPacketBodyV2 {
-                version: WireVersionV2::new(),
+            packet: FriendPacketBody {
+                version: WireVersionV1::new(),
                 sender_manifest_governance_proof: local_manifest_proof,
                 packet: delivery.envelope.clone(),
             },
@@ -133,7 +133,7 @@ fn require_accepted_contact(
 
 #[derive(Clone, Debug)]
 pub struct AuthoredFriendPacket {
-    pub packet: FriendPacketBodyV2,
+    pub packet: FriendPacketBody,
     pub delivery: OutboxDelivery,
 }
 

@@ -659,17 +659,8 @@ closed_u16_registry!(
     ReceiptStatusV1 { RECEIVED = 1 }
 );
 closed_u16_registry!(
-    /// Friendship decision registry for events disclosed to the peer.
-    FriendDecisionKindV1 {
-        ACCEPTED = 1,
-        WITHDRAWN = 2,
-        REMOVED = 3,
-        UNBLOCKED = 4,
-    }
-);
-closed_u16_registry!(
-    /// V2 friendship decisions disclosed to the peer.
-    FriendDecisionKindV2 {
+    /// Friendship decisions disclosed to the peer.
+    FriendDecisionKind {
         ACCEPTED = 1,
         WITHDRAWN = 2,
         REMOVED = 3,

@@ -1,6 +1,6 @@
 use hub_core::{
-    friend_v2::ReceiptBodyV2, ids::DeliveryId, manifest::DeviceManifestV1,
-    packet::PacketEnvelopeV1, receipt::ReceiptV1,
+    friend::ReceiptBody, ids::DeliveryId, manifest::DeviceManifestV1, packet::PacketEnvelopeV1,
+    receipt::ReceiptV1,
 };
 use hub_crypto::{CryptoError, EntropySource, verify_receipt_for_manifest};
 use hub_store::{
@@ -139,7 +139,7 @@ impl<'store> DeliveryUseCases<'store> {
 
     pub fn apply_receipt_body(
         &self,
-        body: &ReceiptBodyV2,
+        body: &ReceiptBody,
         observed_at_ms: u64,
     ) -> Result<OutboxStatus, ApplyReceiptError> {
         body.validate_shape()?;
@@ -154,7 +154,7 @@ impl<'store> DeliveryUseCases<'store> {
 #[derive(Debug, thiserror::Error)]
 pub enum ApplyReceiptError {
     #[error(transparent)]
-    Carrier(#[from] hub_core::friend_v2::FriendOuterV2Error),
+    Carrier(#[from] hub_core::friend::FriendCarrierError),
     #[error("receipt manifest proof is invalid: {0}")]
     ManifestProof(Box<crate::FriendIngressError>),
     #[error(transparent)]

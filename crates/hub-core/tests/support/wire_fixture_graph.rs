@@ -6,8 +6,7 @@ use hub_core::{
         DeviceSyncRecordPayloadV1, DeviceSyncRecordV1, SyncBudgetV1, SyncHeadsV1, SyncOpenV1,
     },
     friend::{
-        FRIEND_DECISION_CONTENT_TYPE, FRIEND_REQUEST_CONTENT_TYPE, FriendDecisionBodyV1,
-        FriendDecisionPayloadV1, FriendRequestBodyV1, FriendRequestPayloadV1,
+        FRIEND_REQUEST_CONTENT_TYPE, FriendDisplayName, FriendRequestBody, FriendRequestPayload,
     },
     governance::{
         DeviceAuthorizedPayloadV1, DeviceRevokedPayloadV1, DocumentIdBodyV1, GovernanceOpIdBodyV1,
@@ -30,13 +29,19 @@ use hub_core::{
         PayloadDescriptorV1, RecipientKeySlotV1, derive_packet_id,
     },
     receipt::{ReceiptUnsignedV1, ReceiptV1},
+    relationship::{
+        RelationshipCausalParentsV1, RelationshipContactRequestedV1, RelationshipEventBodyV1,
+        RelationshipEventIdBodyV1, RelationshipEventUnsignedV1, RelationshipLaneEventsV1,
+        RelationshipLaneProofV1, SignedRelationshipEventV1, derive_relationship_event_id,
+    },
+    relationship_proof::RelationshipLaneProofCarrierV2,
     wire::{
         CapabilitySecretV1, ContentTypeV1, DescriptorCarrierKindV1, DeviceOperationKindV1,
         DeviceSyncCarrierKindV1, DeviceSyncRecordKindV1, DocumentKindV1, Ed25519PublicKeyV1,
-        Ed25519SignatureV1, FriendDecisionKindV1, FriendSubmissionSecretV1, GovernanceActionKindV1,
-        HpkeEncapsulationV1, KeyWrapSuiteV1, MailboxCommandCarrierKind, PacketKindV1,
-        PacketNonceV1, PairingCarrierKindV1, PayloadClassV1, ReceiptStatusV1, WireVersionV1,
-        WrappedKeyCiphertextV1, X25519PublicKeyV1, derive_encryption_key_id,
+        Ed25519SignatureV1, FriendSubmissionSecretV1, GovernanceActionKindV1, HpkeEncapsulationV1,
+        KeyWrapSuiteV1, MailboxCommandCarrierKind, PacketKindV1, PacketNonceV1,
+        PairingCarrierKindV1, PayloadClassV1, ReceiptStatusV1, RelationshipEventKindV1,
+        WireVersionV1, WrappedKeyCiphertextV1, X25519PublicKeyV1, derive_encryption_key_id,
     },
 };
 
@@ -70,10 +75,8 @@ pub(super) struct FixtureGraph {
     pub(super) payload_descriptor: PayloadDescriptorV1,
     pub(super) receipt_unsigned: ReceiptUnsignedV1,
     pub(super) receipt: ReceiptV1,
-    pub(super) friend_request: FriendRequestBodyV1,
-    pub(super) friend_request_payload: FriendRequestPayloadV1,
-    pub(super) friend_decision: FriendDecisionBodyV1,
-    pub(super) friend_decision_payload: FriendDecisionPayloadV1,
+    pub(super) friend_request: FriendRequestBody,
+    pub(super) friend_request_payload: FriendRequestPayload,
     pub(super) device_sync: DeviceSyncBodyV1,
     pub(super) device_sync_record: DeviceSyncRecordV1,
     pub(super) sync_open: SyncOpenV1,
@@ -294,14 +297,6 @@ impl FixtureGraph {
         );
         let packet_id_body = packet.packet_id_body();
         let packet_signable = packet.packet_signable();
-        let decision_packet = build_packet(
-            PacketKindV1::FRIEND_DECISION,
-            FRIEND_DECISION_CONTENT_TYPE,
-            18,
-            &packet_route,
-            &recipient_slot,
-        );
-
         let payload_descriptor = PayloadDescriptorV1 {
             version,
             descriptor_kind: DescriptorCarrierKindV1::OPAQUE_DESCRIPTOR,
@@ -329,30 +324,59 @@ impl FixtureGraph {
             device_signature: signature_bytes(19),
         };
 
-        let friend_request = FriendRequestBodyV1 {
+        let request_id = FriendRequestId::from_bytes([20; 16]);
+        let requested_body = RelationshipContactRequestedV1 {
             version,
-            sender_manifest_governance_proof: proof_bytes.clone(),
-            packet: packet.clone(),
+            request_id,
+            peer_account: recipient_account_id,
         };
-        let friend_request_payload = FriendRequestPayloadV1 {
+        let requested_id_body = RelationshipEventIdBodyV1 {
             version,
-            request_id: FriendRequestId::from_bytes([20; 16]),
-            contact_requested: signed_op.clone(),
-            return_hub_card: hub_card.clone(),
-            display_name: bounded_string("A"),
-            small_avatar: None,
+            account_id,
+            peer_account: recipient_account_id,
+            author_device_id: device_id,
+            author_device_generation: 1,
+            author_manifest_id: manifest.manifest_id,
+            lane_seq: 1,
+            previous_event_id: None,
+            causal_parents: RelationshipCausalParentsV1::new(Vec::new())
+                .expect("fixture relationship parents fit"),
+            created_at_ms: 3,
+            event_kind: RelationshipEventKindV1::CONTACT_REQUESTED,
+            event_body: RelationshipEventBodyV1::new(
+                encode_canonical_body(&requested_body).expect("fixture relationship body encodes"),
+            )
+            .expect("fixture relationship body fits"),
         };
-        let friend_decision = FriendDecisionBodyV1 {
+        let requested_event_id = derive_relationship_event_id(&requested_id_body)
+            .expect("fixture relationship event id derives");
+        let requested_event = SignedRelationshipEventV1 {
+            version,
+            unsigned: RelationshipEventUnsignedV1 {
+                version,
+                event_id: requested_event_id,
+                id_body: requested_id_body,
+            },
+            device_signature: signature_bytes(20),
+        };
+        let friend_request = FriendRequestBody {
             version,
             sender_manifest_governance_proof: proof_bytes,
-            packet: decision_packet,
+            packet: packet.clone(),
         };
-        let friend_decision_payload = FriendDecisionPayloadV1 {
+        let friend_request_payload = FriendRequestPayload {
             version,
-            request_id: friend_request_payload.request_id,
-            decision_kind: FriendDecisionKindV1::ACCEPTED,
-            relationship_operation: signed_op.clone(),
+            request_id,
+            proof: RelationshipLaneProofCarrierV2::active(RelationshipLaneProofV1 {
+                version,
+                target_event_id: requested_event_id,
+                events: RelationshipLaneEventsV1::new(vec![requested_event])
+                    .expect("fixture relationship lane fits"),
+            }),
             return_hub_card: hub_card.clone(),
+            display_name: FriendDisplayName::new("A".to_owned())
+                .expect("fixture display name fits"),
+            small_avatar: None,
         };
 
         let sync_open = SyncOpenV1 {
@@ -431,8 +455,6 @@ impl FixtureGraph {
             receipt,
             friend_request,
             friend_request_payload,
-            friend_decision,
-            friend_decision_payload,
             device_sync,
             device_sync_record,
             sync_open,

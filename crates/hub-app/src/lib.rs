@@ -39,11 +39,11 @@ pub use device_catalog::{
     DeviceCatalogError, DeviceCatalogIngressV2, DeviceCatalogUseCases, FetchedDeviceCatalog,
     PeerGovernanceRefreshRequirement,
 };
-pub use friend_ingress::{FriendIngressError, FriendRequestIngressV2};
+pub use friend_ingress::{FriendIngressError, FriendRequestIngress};
 pub use friend_packet_authoring::{
     AuthoredFriendPacket, FriendPacketAuthoring, FriendPacketAuthoringError,
 };
-pub use friend_packet_ingress::{FriendPacketIngressError, FriendPacketIngressV2};
+pub use friend_packet_ingress::{FriendPacketIngress, FriendPacketIngressError};
 pub use friends::{ImportHubCardError, ImportedHubCard, LocalMailboxRouteError};
 use hub_store::{
     GovernanceStoreError, ManifestPutOutcome, ManifestStoreError, Store, StoreResult,

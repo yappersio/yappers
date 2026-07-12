@@ -9,12 +9,12 @@ pub use device_catalog::{
     DeviceCatalogServiceError, DeviceCatalogServiceV2,
 };
 pub use friend_packet::{
-    FriendPacketClientError, FriendPacketClientV2, FriendPacketHandlerV2, FriendPacketServiceError,
-    FriendPacketServiceV2,
+    FriendPacketClient, FriendPacketClientError, FriendPacketHandler, FriendPacketService,
+    FriendPacketServiceError,
 };
 pub use friend_request::{
-    FriendControlBodyV2, FriendRequestClientError, FriendRequestClientV2, FriendRequestHandlerV2,
-    FriendRequestServiceError, FriendRequestServiceV2,
+    FriendControlBody, FriendRequestClient, FriendRequestClientError, FriendRequestHandler,
+    FriendRequestService, FriendRequestServiceError,
 };
 pub use mailbox::{
     MailboxClient, MailboxClientError, MailboxFetchFrame, MailboxFetchFrames, MailboxItemFrame,

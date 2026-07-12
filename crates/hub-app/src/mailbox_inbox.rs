@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use hub_core::{
     codec::{CanonicalBodyV1, encode_canonical_body},
-    friend_v2::{FriendDecisionBodyV2, FriendPacketBodyV2, FriendRequestBodyV2, ReceiptBodyV2},
+    friend::{FriendDecisionBody, FriendPacketBody, FriendRequestBody, ReceiptBody},
     ids::{AccountId, IrohEndpointId, MailboxRequestId, ManifestId},
     limits::{ALLOWED_CLOCK_SKEW_MS, DEFAULT_MAILBOX_COPY_TTL_MS},
     mailbox::{
@@ -12,19 +12,16 @@ use hub_core::{
         derive_mailbox_receipt_item_id,
     },
     manifest::ManifestProofBytesV1,
-    wire::{
-        MailboxItemKind, MailboxOperation, MailboxOutcome, PacketKindV1, WireVersionV1,
-        WireVersionV2,
-    },
+    wire::{MailboxItemKind, MailboxOperation, MailboxOutcome, PacketKindV1, WireVersionV1},
 };
 use hub_crypto::DeviceKeyBundle;
 use hub_net::{
-    FriendControlBodyV2, IrohEndpoint, IrohEndpointAddr, MailboxClient, MailboxFetchFrame,
+    FriendControlBody, IrohEndpoint, IrohEndpointAddr, MailboxClient, MailboxFetchFrame,
     MailboxItemFrame, endpoint_addr_from_hints,
 };
 
 use crate::{
-    FriendPacketIngressError, FriendPacketIngressV2, FriendRequestIngressV2, HubApp,
+    FriendPacketIngress, FriendPacketIngressError, FriendRequestIngress, HubApp,
     friend_ingress::validate_manifest_proof,
 };
 
@@ -84,8 +81,8 @@ pub struct MailboxInbox {
     manifest_id: ManifestId,
     endpoint_id: IrohEndpointId,
     mailbox: MailboxClient,
-    friend_control: FriendRequestIngressV2,
-    friend_packet: FriendPacketIngressV2,
+    friend_control: FriendRequestIngress,
+    friend_packet: FriendPacketIngress,
 }
 
 impl std::fmt::Debug for MailboxInbox {
@@ -131,13 +128,13 @@ impl MailboxInbox {
         }
         let endpoint_id = entry.transport_binding.unsigned.iroh_endpoint_id;
         let manifest_id = validated.manifest.manifest_id;
-        let friend_control = FriendRequestIngressV2::new(
+        let friend_control = FriendRequestIngress::new(
             Arc::clone(&app),
             Arc::clone(&recipient),
             recipient_proof.clone(),
         )
         .map_err(|error| MailboxInboxError::FriendIngress(Box::new(error)))?;
-        let friend_packet = FriendPacketIngressV2::new(
+        let friend_packet = FriendPacketIngress::new(
             Arc::clone(&app),
             Arc::clone(&recipient),
             recipient_proof.clone(),
@@ -281,24 +278,24 @@ impl MailboxInbox {
                 let receipt = match packet.kind {
                     PacketKindV1::FRIEND_REQUEST => self
                         .friend_control
-                        .receive_from_mailbox(FriendControlBodyV2::Request(FriendRequestBodyV2 {
-                            version: WireVersionV2::new(),
+                        .receive_from_mailbox(FriendControlBody::Request(FriendRequestBody {
+                            version: WireVersionV1::new(),
                             sender_manifest_governance_proof: frame.header.manifest_proof.clone(),
                             packet: packet.clone(),
                         }))
                         .map_err(|error| MailboxInboxError::FriendIngress(Box::new(error)))?,
                     PacketKindV1::FRIEND_DECISION => self
                         .friend_control
-                        .receive_from_mailbox(FriendControlBodyV2::Decision(FriendDecisionBodyV2 {
-                            version: WireVersionV2::new(),
+                        .receive_from_mailbox(FriendControlBody::Decision(FriendDecisionBody {
+                            version: WireVersionV1::new(),
                             sender_manifest_governance_proof: frame.header.manifest_proof.clone(),
                             packet: packet.clone(),
                         }))
                         .map_err(|error| MailboxInboxError::FriendIngress(Box::new(error)))?,
                     PacketKindV1::GENERIC => self
                         .friend_packet
-                        .receive_from_mailbox(FriendPacketBodyV2 {
-                            version: WireVersionV2::new(),
+                        .receive_from_mailbox(FriendPacketBody {
+                            version: WireVersionV1::new(),
                             sender_manifest_governance_proof: frame.header.manifest_proof.clone(),
                             packet: packet.clone(),
                         })
@@ -310,8 +307,8 @@ impl MailboxInbox {
             }
             MailboxItemFrame::Receipt(receipt) => {
                 self.app.deliveries().apply_receipt_body(
-                    &ReceiptBodyV2 {
-                        version: WireVersionV2::new(),
+                    &ReceiptBody {
+                        version: WireVersionV1::new(),
                         receiver_manifest_governance_proof: frame.header.manifest_proof.clone(),
                         receipt: receipt.clone(),
                     },
@@ -325,7 +322,7 @@ impl MailboxInbox {
     async fn submit_receipt(
         &self,
         endpoint: &IrohEndpoint,
-        receipt: &ReceiptBodyV2,
+        receipt: &ReceiptBody,
         now_ms: u64,
     ) -> Result<bool, MailboxInboxError> {
         let sender_account = receipt.receipt.unsigned.sender_account;

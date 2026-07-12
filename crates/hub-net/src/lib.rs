@@ -12,8 +12,8 @@ pub mod router;
 
 use hub_core::{
     ALPN_DEVICE_CATALOG_V2, ALPN_DEVICE_SYNC, ALPN_DEVICE_SYNC_V2, ALPN_FRIEND_PACKET,
-    ALPN_FRIEND_PACKET_V2, ALPN_FRIEND_REQUEST, ALPN_FRIEND_REQUEST_V2, ALPN_MAILBOX, ALPN_PAIRING,
-    ALPN_PEER_GOVERNANCE_V2, MVP_ALPNS, MVP_ALPNS_V2,
+    ALPN_FRIEND_REQUEST, ALPN_MAILBOX, ALPN_PAIRING, ALPN_PEER_GOVERNANCE_V2, MVP_ALPNS,
+    MVP_ALPNS_V2,
 };
 
 pub type IrohEndpoint = iroh::Endpoint;
@@ -30,11 +30,11 @@ pub use frame_io::{
 };
 pub use protocols::{
     DeviceCatalogClientError, DeviceCatalogClientV2, DeviceCatalogHandlerV2,
-    DeviceCatalogServiceError, DeviceCatalogServiceV2, FriendControlBodyV2,
-    FriendPacketClientError, FriendPacketClientV2, FriendPacketHandlerV2, FriendPacketServiceError,
-    FriendPacketServiceV2, FriendRequestClientError, FriendRequestClientV2, FriendRequestHandlerV2,
-    FriendRequestServiceError, FriendRequestServiceV2, MailboxClient, MailboxClientError,
-    MailboxFetchFrame, MailboxFetchFrames, MailboxItemFrame, MailboxPeer, MailboxProtocolHandler,
+    DeviceCatalogServiceError, DeviceCatalogServiceV2, FriendControlBody, FriendPacketClient,
+    FriendPacketClientError, FriendPacketHandler, FriendPacketService, FriendPacketServiceError,
+    FriendRequestClient, FriendRequestClientError, FriendRequestHandler, FriendRequestService,
+    FriendRequestServiceError, MailboxClient, MailboxClientError, MailboxFetchFrame,
+    MailboxFetchFrames, MailboxItemFrame, MailboxPeer, MailboxProtocolHandler,
     MailboxProtocolRequest, MailboxProtocolResponse, MailboxProtocolService,
     MailboxProtocolServiceError, PeerGovernanceClientError, PeerGovernanceClientV2,
     PeerGovernanceHandlerV2, PeerGovernanceServiceError, PeerGovernanceServiceV2,
@@ -65,8 +65,6 @@ pub fn alpn_label(alpn: &[u8]) -> Option<&'static str> {
         ALPN_DEVICE_SYNC => Some("device-sync"),
         ALPN_PAIRING => Some("pairing"),
         ALPN_MAILBOX => Some("mailbox"),
-        ALPN_FRIEND_REQUEST_V2 => Some("friend-request-v2"),
-        ALPN_FRIEND_PACKET_V2 => Some("friend-packet-v2"),
         ALPN_DEVICE_SYNC_V2 => Some("device-sync-v2"),
         ALPN_DEVICE_CATALOG_V2 => Some("device-catalog-v2"),
         ALPN_PEER_GOVERNANCE_V2 => Some("peer-governance-v2"),

@@ -4,10 +4,10 @@ use hub_core::{
     bounded::BoundedBytes,
     codec::{decode_canonical_body, encode_canonical_body, encode_canonical_body_v2},
     document_v2::RelationshipDocumentIdBodyV1,
-    friend_v2::{
-        FRIEND_DECISION_CONTENT_TYPE_V2, FRIEND_REQUEST_CONTENT_TYPE_V2, FriendDecisionBodyV2,
-        FriendDecisionPayloadV2, FriendDisplayNameV2, FriendRequestBodyV2, FriendRequestPayloadV2,
-        FriendSmallAvatarV2,
+    friend::{
+        FRIEND_DECISION_CONTENT_TYPE, FRIEND_REQUEST_CONTENT_TYPE, FriendDecisionBody,
+        FriendDecisionPayload, FriendDisplayName, FriendRequestBody, FriendRequestPayload,
+        FriendSmallAvatar,
     },
     hub_card::HubCardV1,
     ids::{AccountId, FriendRequestId},
@@ -20,8 +20,8 @@ use hub_core::{
     relationship_proof::RelationshipLaneProofCarrierV2,
     relationship_publication::RelationshipDocumentRecordV1,
     wire::{
-        ContactStateV2, ContentTypeV1, FriendDecisionKindV2, PacketKindV1, PayloadClassV1,
-        RelationshipEventKindV1, WireVersionV1, WireVersionV2,
+        ContactStateV2, ContentTypeV1, FriendDecisionKind, PacketKindV1, PayloadClassV1,
+        RelationshipEventKindV1, WireVersionV1,
     },
 };
 use hub_crypto::{
@@ -54,8 +54,8 @@ impl<'app> FriendRequestAuthoring<'app> {
         local_manifest_proof: ManifestProofBytesV1,
         local_hub_card: &HubCardV1,
         peer_hub_card: &HubCardV1,
-        display_name: FriendDisplayNameV2,
-        small_avatar: Option<FriendSmallAvatarV2>,
+        display_name: FriendDisplayName,
+        small_avatar: Option<FriendSmallAvatar>,
         created_at_ms: u64,
         entropy: &mut E,
     ) -> Result<AuthoredFriendRequest, AcceptFriendRequestError> {
@@ -129,8 +129,8 @@ impl<'app> FriendRequestAuthoring<'app> {
             target_event_id: event.unsigned.event_id,
             events: RelationshipLaneEventsV1::new(reduction.verified_events().to_vec())?,
         });
-        let payload = FriendRequestPayloadV2 {
-            version: WireVersionV2::new(),
+        let payload = FriendRequestPayload {
+            version: WireVersionV1::new(),
             request_id,
             proof,
             return_hub_card: local_hub_card.clone(),
@@ -165,10 +165,10 @@ impl<'app> FriendRequestAuthoring<'app> {
                             expires_at_ms: None,
                             kind: PacketKindV1::FRIEND_REQUEST,
                             content_type: ContentTypeV1::new(
-                                FRIEND_REQUEST_CONTENT_TYPE_V2.to_owned(),
+                                FRIEND_REQUEST_CONTENT_TYPE.to_owned(),
                             )
                             .expect("static friend request content type is valid"),
-                            schema_version: 2,
+                            schema_version: 1,
                             payload_class: PayloadClassV1::INLINE,
                         },
                         allocation.nonce,
@@ -190,8 +190,8 @@ impl<'app> FriendRequestAuthoring<'app> {
             delivery.envelope.delivery_id,
         )?;
         Ok(AuthoredFriendRequest {
-            request: FriendRequestBodyV2 {
-                version: WireVersionV2::new(),
+            request: FriendRequestBody {
+                version: WireVersionV1::new(),
                 sender_manifest_governance_proof: local_manifest_proof,
                 packet: delivery.envelope.clone(),
             },
@@ -279,10 +279,10 @@ impl<'app> FriendRequestAuthoring<'app> {
             target_event_id: event.unsigned.event_id,
             events: RelationshipLaneEventsV1::new(reduction.verified_events().to_vec())?,
         });
-        let payload = FriendDecisionPayloadV2 {
-            version: WireVersionV2::new(),
+        let payload = FriendDecisionPayload {
+            version: WireVersionV1::new(),
             request_id,
-            decision_kind: FriendDecisionKindV2::ACCEPTED,
+            decision_kind: FriendDecisionKind::ACCEPTED,
             proof,
             return_hub_card: local_hub_card.clone(),
         };
@@ -321,10 +321,10 @@ impl<'app> FriendRequestAuthoring<'app> {
                             expires_at_ms: None,
                             kind: PacketKindV1::FRIEND_DECISION,
                             content_type: ContentTypeV1::new(
-                                FRIEND_DECISION_CONTENT_TYPE_V2.to_owned(),
+                                FRIEND_DECISION_CONTENT_TYPE.to_owned(),
                             )
                             .expect("static friend decision content type is valid"),
-                            schema_version: 2,
+                            schema_version: 1,
                             payload_class: PayloadClassV1::INLINE,
                         },
                         allocation.nonce,
@@ -346,8 +346,8 @@ impl<'app> FriendRequestAuthoring<'app> {
             delivery.envelope.delivery_id,
         )?;
         Ok(AcceptedFriendRequest {
-            decision: FriendDecisionBodyV2 {
-                version: WireVersionV2::new(),
+            decision: FriendDecisionBody {
+                version: WireVersionV1::new(),
                 sender_manifest_governance_proof: local_manifest_proof,
                 packet: delivery.envelope.clone(),
             },
@@ -500,7 +500,7 @@ fn validate_local_device(
 
 #[derive(Clone, Debug)]
 pub struct AcceptedFriendRequest {
-    pub decision: FriendDecisionBodyV2,
+    pub decision: FriendDecisionBody,
     pub event: SignedRelationshipEventV1,
     pub delivery: OutboxDelivery,
     pub checkpoint: hub_core::view_v2::AccountViewCheckpointV2,
@@ -508,7 +508,7 @@ pub struct AcceptedFriendRequest {
 
 #[derive(Clone, Debug)]
 pub struct AuthoredFriendRequest {
-    pub request: FriendRequestBodyV2,
+    pub request: FriendRequestBody,
     pub request_id: FriendRequestId,
     pub event: SignedRelationshipEventV1,
     pub delivery: OutboxDelivery,

@@ -13,7 +13,7 @@ while IFS='=' read -r name hex; do
     [[ -z "$name" || "$name" == \#* ]] && continue
     [[ "$name" =~ ^[A-Z0-9_]+$ ]] || { echo "invalid golden vector name: $name" >&2; exit 1; }
     printf 'hex:%s\n' "$hex" > "$smoke_corpus/$name"
-done < testdata/wire-v1/golden-vectors.txt
+done < testdata/wire/golden-vectors.txt
 
 error_seed_count=0
 while IFS='|' read -r name _decoder _expected input; do

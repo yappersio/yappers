@@ -5,7 +5,7 @@ use hub_core::{
         DescriptorCarrierKindV1, DeviceCatalogKindV2, DeviceOperationKindV1,
         DeviceSyncCarrierKindV1, DeviceSyncCarrierKindV2, DeviceSyncErrorCodeV1,
         DeviceSyncRecordKindV1, DeviceSyncRecordKindV2, DocumentKindV1, Ed25519PublicKeyV1,
-        Ed25519SignatureV1, FriendDecisionKindV1, FriendSubmissionSecretV1, GovernanceActionKindV1,
+        Ed25519SignatureV1, FriendDecisionKind, FriendSubmissionSecretV1, GovernanceActionKindV1,
         HpkeEncapsulationV1, KeyWrapSuiteV1, MailboxBlockAction, MailboxCommandCarrierKind,
         MailboxItemKind, MailboxOperation, MailboxOutcome, MailboxPayloadHash, MailboxRecordRole,
         PacketKindV1, PacketNonceV1, PairingCarrierKindV1, PayloadClassV1, PeerGovernanceKindV2,
@@ -181,11 +181,10 @@ fn closed_u16_registries_accept_only_frozen_codes() {
         PayloadClassV1::SESSION_CONTROL => 3,
     ]);
     assert_registry!(ReceiptStatusV1, [ReceiptStatusV1::RECEIVED => 1]);
-    assert_registry!(FriendDecisionKindV1, [
-        FriendDecisionKindV1::ACCEPTED => 1,
-        FriendDecisionKindV1::WITHDRAWN => 2,
-        FriendDecisionKindV1::REMOVED => 3,
-        FriendDecisionKindV1::UNBLOCKED => 4,
+    assert_registry!(FriendDecisionKind, [
+        FriendDecisionKind::ACCEPTED => 1,
+        FriendDecisionKind::WITHDRAWN => 2,
+        FriendDecisionKind::REMOVED => 3,
     ]);
     assert_registry!(DeviceSyncCarrierKindV1, [DeviceSyncCarrierKindV1::OPAQUE_PAYLOAD => 1]);
     assert_registry!(DeviceSyncRecordKindV1, [

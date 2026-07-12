@@ -4,14 +4,14 @@ use std::{collections::BTreeMap, fmt::Write as _};
 
 use support::golden_vectors;
 
-const GOLDEN_VECTORS: &str = include_str!("../../../testdata/wire-v1/golden-vectors.txt");
+const GOLDEN_VECTORS: &str = include_str!("../../../testdata/wire/golden-vectors.txt");
 
 #[test]
 fn checked_in_wire_golden_vectors_are_exact() {
     let expected = parse_vectors(GOLDEN_VECTORS);
     let actual = golden_vectors();
 
-    assert_eq!(actual.len(), 88);
+    assert_eq!(actual.len(), 85);
     assert_eq!(expected.len(), actual.len(), "golden vector count changed");
     for (name, bytes) in actual {
         let golden = expected
@@ -55,7 +55,7 @@ fn parse_vectors(input: &str) -> BTreeMap<&str, Vec<u8>> {
 
 fn render_vectors() -> String {
     let mut output = String::new();
-    output.push_str("# Hub V1 canonical golden vectors. Names and bytes are protocol contracts.\n");
+    output.push_str("# Hub canonical golden vectors. Names and bytes are protocol contracts.\n");
     for (name, bytes) in golden_vectors() {
         write!(output, "{name}=").unwrap();
         for byte in bytes {

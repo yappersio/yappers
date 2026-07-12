@@ -1,6 +1,9 @@
 use hub_core::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
-    codec::{CanonicalBodyV1, WireBodyV1, encode_canonical_body, encode_v1_frame},
+    codec::{
+        CanonicalBodyV1, CanonicalBodyV2, WireBodyV1, WireBodyV2, encode_canonical_body,
+        encode_canonical_body_v2, encode_v1_frame, encode_v2_frame,
+    },
     domain::{
         AccountOperationPayloadV1, ContactAcceptedV1, ContactBlockedV1, ContactRemovedV1,
         ContactRequestedV1, ContactUnblockedV1, PacketActivityV1, ProfileSetV1, RequestExpiredV1,
@@ -22,7 +25,7 @@ use hub_core::{
 use super::wire_fixture_graph::FixtureGraph;
 pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
     let graph = FixtureGraph::new();
-    let mut vectors = Vec::with_capacity(88);
+    let mut vectors = Vec::with_capacity(85);
 
     account_domain_vectors(&mut vectors);
 
@@ -48,24 +51,18 @@ pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
         &graph.device_revoked,
     );
     body(&mut vectors, "BODY_DEVICE_SYNC", &graph.device_sync);
+    body_v2(&mut vectors, "BODY_FRIEND_REQUEST", &graph.friend_request);
+    body_v2(
+        &mut vectors,
+        "BODY_FRIEND_REQUEST_PAYLOAD",
+        &graph.friend_request_payload,
+    );
     body(
         &mut vectors,
         "BODY_DEVICE_SYNC_RECORD",
         &graph.device_sync_record,
     );
     body(&mut vectors, "BODY_DOCUMENT_ID", &graph.document_id_body);
-    body(&mut vectors, "BODY_FRIEND_DECISION", &graph.friend_decision);
-    body(
-        &mut vectors,
-        "BODY_FRIEND_DECISION_PAYLOAD",
-        &graph.friend_decision_payload,
-    );
-    body(&mut vectors, "BODY_FRIEND_REQUEST", &graph.friend_request);
-    body(
-        &mut vectors,
-        "BODY_FRIEND_REQUEST_PAYLOAD",
-        &graph.friend_request_payload,
-    );
     body(
         &mut vectors,
         "BODY_GOVERNANCE_OP_ID",
@@ -129,12 +126,7 @@ pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
 
     frame(&mut vectors, "FRAME_DEVICE_MANIFEST", &graph.manifest);
     frame(&mut vectors, "FRAME_DEVICE_SYNC", &graph.device_sync);
-    frame(
-        &mut vectors,
-        "FRAME_FRIEND_DECISION",
-        &graph.friend_decision,
-    );
-    frame(&mut vectors, "FRAME_FRIEND_REQUEST", &graph.friend_request);
+    frame_v2(&mut vectors, "FRAME_FRIEND_REQUEST", &graph.friend_request);
     frame(&mut vectors, "FRAME_HUB_CARD", &graph.hub_card);
     frame(
         &mut vectors,
@@ -288,7 +280,7 @@ pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
     ]);
 
     vectors.sort_unstable_by_key(|(name, _)| *name);
-    assert_eq!(vectors.len(), 88, "golden fixture vector count changed");
+    assert_eq!(vectors.len(), 85, "golden fixture vector count changed");
     assert!(
         vectors.windows(2).all(|pair| pair[0].0 != pair[1].0),
         "golden fixture names must be unique"
@@ -509,6 +501,26 @@ fn body<T: CanonicalBodyV1>(
 fn frame<T: WireBodyV1>(vectors: &mut Vec<(&'static str, Vec<u8>)>, name: &'static str, value: &T) {
     let bytes =
         encode_v1_frame(value).unwrap_or_else(|error| panic!("failed to frame {name}: {error}"));
+    vectors.push((name, bytes));
+}
+
+fn body_v2<T: CanonicalBodyV2>(
+    vectors: &mut Vec<(&'static str, Vec<u8>)>,
+    name: &'static str,
+    value: &T,
+) {
+    let bytes = encode_canonical_body_v2(value)
+        .unwrap_or_else(|error| panic!("failed to encode {name}: {error}"));
+    vectors.push((name, bytes));
+}
+
+fn frame_v2<T: WireBodyV2>(
+    vectors: &mut Vec<(&'static str, Vec<u8>)>,
+    name: &'static str,
+    value: &T,
+) {
+    let bytes =
+        encode_v2_frame(value).unwrap_or_else(|error| panic!("failed to frame {name}: {error}"));
     vectors.push((name, bytes));
 }
 
