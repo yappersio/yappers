@@ -10,7 +10,7 @@ use crate::{
     wire::{Ed25519SignatureV1, ReceiptStatusV1, WireVersionV1},
 };
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReceiptUnsignedV1 {
     pub version: WireVersionV1,
     pub delivery_id: DeliveryId,
@@ -26,11 +26,29 @@ pub struct ReceiptUnsignedV1 {
     pub received_at_ms: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReceiptV1 {
     pub version: WireVersionV1,
     pub unsigned: ReceiptUnsignedV1,
     pub device_signature: Ed25519SignatureV1,
+}
+
+impl std::fmt::Debug for ReceiptUnsignedV1 {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ReceiptUnsignedV1")
+            .field("status", &self.status)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for ReceiptV1 {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ReceiptV1")
+            .field("status", &self.unsigned.status)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ReceiptUnsignedV1 {

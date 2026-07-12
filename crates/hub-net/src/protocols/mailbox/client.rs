@@ -1,3 +1,5 @@
+use std::fmt;
+
 use hub_core::{
     bounded::BoundedVec,
     control::MailboxCommandV1,
@@ -230,16 +232,36 @@ impl Default for MailboxClientV1 {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct UnverifiedMailboxResolveResultV1 {
     pub response: MailboxResolveResponseV1,
     pub card: Option<Box<HubCardV1>>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct UnverifiedMailboxFetchResultV1 {
     pub items: MailboxFetchFramesV1,
     pub complete: MailboxFetchCompleteV1,
+}
+
+impl fmt::Debug for UnverifiedMailboxResolveResultV1 {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("UnverifiedMailboxResolveResultV1")
+            .field("outcome", &self.response.outcome)
+            .field("card_present", &self.card.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for UnverifiedMailboxFetchResultV1 {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("UnverifiedMailboxFetchResultV1")
+            .field("outcome", &self.complete.outcome)
+            .field("item_count", &self.complete.item_count)
+            .finish_non_exhaustive()
+    }
 }
 
 async fn exchange(

@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, future::Future, net::IpAddr, time::Duration};
+use std::{collections::BTreeSet, fmt, future::Future, net::IpAddr, time::Duration};
 
 use hub_core::{
     bounded::BoundedVec,
@@ -37,10 +37,19 @@ pub use client::{
 
 const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum MailboxItemFrameV1 {
     Packet(PacketEnvelopeV1),
     Receipt(ReceiptV1),
+}
+
+impl fmt::Debug for MailboxItemFrameV1 {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("MailboxItemFrameV1")
+            .field("kind", &self.kind())
+            .finish_non_exhaustive()
+    }
 }
 
 impl MailboxItemFrameV1 {
@@ -61,7 +70,7 @@ impl MailboxItemFrameV1 {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum MailboxProtocolRequestV1 {
     Resolve {
         request_id: MailboxRequestId,
@@ -82,6 +91,15 @@ pub enum MailboxProtocolRequestV1 {
         operation: MailboxOperationV1,
         request: Box<MailboxAuthorizedRequestV1>,
     },
+}
+
+impl fmt::Debug for MailboxProtocolRequestV1 {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("MailboxProtocolRequestV1")
+            .field("operation", &self.operation())
+            .finish_non_exhaustive()
+    }
 }
 
 impl MailboxProtocolRequestV1 {
@@ -106,15 +124,24 @@ impl MailboxProtocolRequestV1 {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct MailboxFetchFrameV1 {
     pub header: MailboxFetchItemV1,
     pub item: MailboxItemFrameV1,
 }
 
+impl fmt::Debug for MailboxFetchFrameV1 {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("MailboxFetchFrameV1")
+            .field("kind", &self.item.kind())
+            .finish_non_exhaustive()
+    }
+}
+
 pub type MailboxFetchFramesV1 = BoundedVec<MailboxFetchFrameV1, MAX_MAILBOX_FETCH_ITEMS>;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum MailboxProtocolResponseV1 {
     Resolve {
         request_id: MailboxRequestId,
@@ -133,10 +160,44 @@ pub enum MailboxProtocolResponseV1 {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+impl fmt::Debug for MailboxProtocolResponseV1 {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (operation, outcome, item_count) = match self {
+            Self::Resolve { response, .. } => (MailboxOperationV1::RESOLVE, response.outcome, None),
+            Self::Outcome {
+                operation,
+                response,
+                ..
+            } => (*operation, response.outcome, None),
+            Self::Fetch { complete, .. } => (
+                MailboxOperationV1::FETCH,
+                complete.outcome,
+                Some(complete.item_count),
+            ),
+        };
+        let mut debug = formatter.debug_struct("MailboxProtocolResponseV1");
+        debug
+            .field("operation", &operation)
+            .field("outcome", &outcome);
+        if let Some(item_count) = item_count {
+            debug.field("item_count", &item_count);
+        }
+        debug.finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct MailboxPeerV1 {
     transport: AuthenticatedTransportPeer,
     direct_ip: Option<IpAddr>,
+}
+
+impl fmt::Debug for MailboxPeerV1 {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("MailboxPeerV1")
+            .finish_non_exhaustive()
+    }
 }
 
 impl MailboxPeerV1 {

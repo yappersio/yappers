@@ -71,6 +71,69 @@ macro_rules! fixed_wire_bytes {
     };
 }
 
+macro_rules! secret_wire_bytes {
+    ($(#[$meta:meta])* $name:ident, $len:expr) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $name([u8; $len]);
+
+        impl $name {
+            pub const BYTE_LEN: usize = $len;
+
+            #[must_use]
+            pub const fn from_bytes(bytes: [u8; $len]) -> Self {
+                Self(bytes)
+            }
+
+            #[must_use]
+            pub const fn as_bytes(&self) -> &[u8; $len] {
+                &self.0
+            }
+
+            #[must_use]
+            pub const fn into_bytes(self) -> [u8; $len] {
+                self.0
+            }
+        }
+
+        impl fmt::Debug for $name {
+            fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str(concat!(stringify!($name), "([REDACTED])"))
+            }
+        }
+
+        impl AsRef<[u8]> for $name {
+            fn as_ref(&self) -> &[u8] {
+                &self.0
+            }
+        }
+
+        impl Serialize for $name {
+            fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+            where
+                S: Serializer,
+            {
+                let mut tuple = serializer.serialize_tuple($len)?;
+                for byte in self.0 {
+                    tuple.serialize_element(&byte)?;
+                }
+                tuple.end()
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+            where
+                D: Deserializer<'de>,
+            {
+                deserializer
+                    .deserialize_tuple($len, FixedBytesVisitor::<$len>)
+                    .map(Self)
+            }
+        }
+    };
+}
+
 struct FixedBytesVisitor<const N: usize>;
 
 impl<'de, const N: usize> Visitor<'de> for FixedBytesVisitor<N> {
@@ -124,12 +187,12 @@ fixed_wire_bytes!(
     WrappedKeyCiphertextV1,
     48
 );
-fixed_wire_bytes!(
+secret_wire_bytes!(
     /// Write-only friend-request submission capability secret.
     FriendSubmissionSecretV1,
     16
 );
-fixed_wire_bytes!(
+secret_wire_bytes!(
     /// General bearer or pairing capability secret.
     CapabilitySecretV1,
     32

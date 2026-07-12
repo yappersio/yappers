@@ -38,12 +38,22 @@ pub struct PairingBodyV1 {
     pub payload: ControlPayloadV1,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MailboxCommandV1 {
     pub version: WireVersionV1,
     pub command_kind: MailboxCommandCarrierKindV1,
     pub schema_version: u16,
     pub payload: ControlPayloadV1,
+}
+
+impl std::fmt::Debug for MailboxCommandV1 {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("MailboxCommandV1")
+            .field("command_kind", &self.command_kind)
+            .field("schema_version", &self.schema_version)
+            .finish_non_exhaustive()
+    }
 }
 
 impl DeviceSyncBodyV1 {
