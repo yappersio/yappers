@@ -65,6 +65,45 @@ fn retry_schedule_and_cancel_survive_restart() {
 }
 
 #[test]
+fn peer_due_query_applies_limit_after_peer_filter() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let target_peer = AccountId::from_bytes([4; 32]);
+    let mut first_entropy = TwoFillEntropy::new(10, 11);
+    let first = store
+        .outbox()
+        .enqueue_new(sender(), recipient(), &mut first_entropy, build_envelope)
+        .unwrap();
+    let mut target_entropy = TwoFillEntropy::new(20, 21);
+    let target = store
+        .outbox()
+        .enqueue_new(
+            sender(),
+            target_peer,
+            &mut target_entropy,
+            |allocation, entropy| {
+                let mut envelope = build_envelope(allocation, entropy)?;
+                envelope.to_account = target_peer;
+                envelope.packet_id = derive_packet_id(&envelope.packet_id_body()).unwrap();
+                Ok(envelope)
+            },
+        )
+        .unwrap();
+
+    assert_eq!(
+        store.outbox().pending_due(u64::MAX, 1).unwrap(),
+        vec![first]
+    );
+    assert_eq!(
+        store
+            .outbox()
+            .pending_due_for_peer(u64::MAX, target_peer, 1)
+            .unwrap(),
+        vec![target]
+    );
+}
+
+#[test]
 fn bounded_attempt_history_survives_restart() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();

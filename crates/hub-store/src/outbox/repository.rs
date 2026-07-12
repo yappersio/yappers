@@ -641,6 +641,24 @@ impl<'store> OutboxRepository<'store> {
         now_ms: u64,
         limit: usize,
     ) -> Result<Vec<OutboxDelivery>, OutboxStoreError> {
+        self.pending_due_inner(now_ms, limit, None)
+    }
+
+    pub fn pending_due_for_peer(
+        &self,
+        now_ms: u64,
+        peer_account: AccountId,
+        limit: usize,
+    ) -> Result<Vec<OutboxDelivery>, OutboxStoreError> {
+        self.pending_due_inner(now_ms, limit, Some(peer_account))
+    }
+
+    fn pending_due_inner(
+        &self,
+        now_ms: u64,
+        limit: usize,
+        peer_account: Option<AccountId>,
+    ) -> Result<Vec<OutboxDelivery>, OutboxStoreError> {
         if limit == 0 || limit > 100 {
             return Err(OutboxStoreError::InvalidQueryLimit);
         }
@@ -672,9 +690,13 @@ impl<'store> OutboxRepository<'store> {
                 .ok_or(OutboxStoreError::Corrupt(
                     "active outbox revision is missing",
                 ))?;
+            let envelope = decode_revision(envelope.value())?;
+            if peer_account.is_some_and(|peer_account| envelope.to_account != peer_account) {
+                continue;
+            }
             due.push(OutboxDelivery {
                 state: meta.state,
-                envelope: decode_revision(envelope.value())?,
+                envelope,
                 attempt_count: meta.attempt_count,
                 next_retry_at_ms: meta.next_retry_at_ms,
             });

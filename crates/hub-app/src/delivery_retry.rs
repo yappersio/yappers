@@ -87,12 +87,12 @@ impl<'app> DeliveryRetry<'app> {
         now_ms: u64,
         limit: usize,
     ) -> Result<DeliveryRetryReport, DeliveryRetryError> {
-        let due = self.app.deliveries().pending_due(now_ms, limit)?;
+        let due = self
+            .app
+            .deliveries()
+            .pending_due_for_peer(now_ms, peer_account, limit)?;
         let mut report = DeliveryRetryReport::default();
-        for delivery in due
-            .into_iter()
-            .filter(|delivery| delivery.envelope.to_account == peer_account)
-        {
+        for delivery in due {
             let envelope = delivery.envelope.clone();
             let receipt = match envelope.kind {
                 PacketKindV1::FRIEND_REQUEST => self
