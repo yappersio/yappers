@@ -1,7 +1,7 @@
 use std::{path::Path, sync::Arc, time::Duration};
 
 use hub_app::{
-    DeviceCatalogIngressV2, HubApp, SyncAuthorityStateError,
+    DeviceCatalogIngressV2, HubApp, PeerGovernanceIngressV2, SyncAuthorityStateError,
     sync::{
         AccountDocumentDescriptor, AuthorizedPeerError, DeviceSyncClient, DeviceSyncHandler,
         DeviceSyncNetworkError, DeviceSyncRuntimeConfig, DeviceSyncTarget, DocumentActor,
@@ -28,8 +28,8 @@ use hub_core::{
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
 use hub_net::{
     DeviceCatalogHandlerV2, EndpointConfig, EndpointMode, HubBiStream, HubConnection, HubDialer,
-    HubProtocol, HubRouterBuilder, IrohEndpoint, IrohSecretKey, ProtocolLimits, read_frame_v2,
-    write_v2_frame,
+    HubProtocol, HubRouterBuilder, IrohEndpoint, IrohSecretKey, PeerGovernanceHandlerV2,
+    ProtocolLimits, read_frame_v2, write_v2_frame,
 };
 use hub_store::{DocumentSnapshot, PeerSyncKey, PeerSyncStateSnapshot};
 use hub_viewbase::{ExternalContactEvidenceCatalog, validate_complete_governance};
@@ -38,6 +38,8 @@ use tokio::time::timeout;
 
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+const PEER_MNEMONIC: &str =
+    "legal winner thank year wave sausage worth useful legal winner thank yellow";
 const TEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 struct Fixture {
@@ -162,6 +164,101 @@ async fn signed_device_catalog_fetches_current_account_descriptors() {
         vec![SyncDocumentDescriptorV2::account_v1(
             fixture.descriptor.body.clone()
         )]
+    );
+
+    fixture.endpoint_a.close().await;
+    router.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn signed_peer_governance_refresh_promotes_verified_closure() {
+    let fixture = Fixture::new(71, true).await;
+    let local_account = fixture.descriptor.account_id;
+    let peer_root = AccountMnemonic::import(PEER_MNEMONIC)
+        .unwrap()
+        .derive_root_signing_key()
+        .unwrap();
+    let peer_device = device(120);
+    let peer_authorize = peer_root
+        .authorize_device(
+            &peer_device,
+            transport_binding(
+                peer_root.account_id(),
+                &peer_device,
+                IrohEndpointId::from_bytes([121; 32]),
+            ),
+            MailboxInboxId::from_bytes([122; 32]),
+            GovernanceRefsV1::new(Vec::new()).unwrap(),
+            0,
+        )
+        .unwrap();
+    let peer_manifest = validate_complete_governance(
+        peer_root.account_id(),
+        std::slice::from_ref(&peer_authorize),
+    )
+    .unwrap()
+    .authority_snapshot()
+    .unwrap()
+    .manifest()
+    .manifest_id;
+    let proof_a = manifest_proof(&fixture.app_a, local_account);
+    let proof_b = manifest_proof(&fixture.app_b, local_account);
+    fixture
+        .app_b
+        .store()
+        .peer_governance()
+        .merge_verified_closure(
+            local_account,
+            peer_root.account_id(),
+            std::slice::from_ref(&peer_authorize),
+        )
+        .unwrap();
+    let ingress = PeerGovernanceIngressV2::new(
+        Arc::clone(&fixture.app_b),
+        Arc::clone(&fixture.device_b),
+        proof_b,
+    )
+    .unwrap();
+    let router = HubRouterBuilder::new(fixture.endpoint_b)
+        .accept_handler(
+            HubProtocol::PeerGovernanceV2,
+            PeerGovernanceHandlerV2::new(ingress),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let result = fixture
+        .app_a
+        .peer_governance()
+        .refresh(
+            &fixture.endpoint_a,
+            router.endpoint().addr(),
+            &fixture.device_a,
+            &proof_a,
+            fixture.device_b.device_id(),
+            fixture.device_b.generation(),
+            peer_root.account_id(),
+            peer_manifest,
+            vec![peer_authorize.unsigned.governance_op_id],
+            &mut ScriptEntropy {
+                values: [[123; 32], [124; 32], [125; 32]],
+                index: 0,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.manifest_id, peer_manifest);
+    assert_eq!(result.frontier.record_count, 1);
+    assert_eq!(
+        fixture
+            .app_a
+            .store()
+            .peer_governance()
+            .snapshot(local_account, peer_root.account_id())
+            .unwrap()
+            .unwrap()
+            .operations,
+        vec![peer_authorize]
     );
 
     fixture.endpoint_a.close().await;

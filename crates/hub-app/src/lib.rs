@@ -8,6 +8,7 @@ mod friend_ingress;
 mod friend_packet_authoring;
 mod friend_packet_ingress;
 mod friends;
+mod peer_governance;
 mod rebuild;
 mod relationship_authoring;
 #[allow(dead_code)] // Called by the direct friend handler after durable receipt commit.
@@ -31,6 +32,10 @@ pub use friends::{ImportHubCardError, ImportedHubCard};
 use hub_store::{
     GovernanceStoreError, ManifestPutOutcome, ManifestStoreError, Store, StoreResult,
     TransportBindingInstallOutcome, TransportBindingStoreError,
+};
+pub use peer_governance::{
+    PeerGovernanceError, PeerGovernanceIngressV2, PeerGovernanceRefreshResult,
+    PeerGovernanceUseCases,
 };
 pub use rebuild::{
     AccountRebuildError, DeferredPersistedSource, DeferredPersistedSourceReason,
@@ -395,6 +400,11 @@ impl HubApp {
     #[must_use]
     pub fn device_catalog(&self) -> DeviceCatalogUseCases<'_> {
         DeviceCatalogUseCases::new(self)
+    }
+
+    #[must_use]
+    pub fn peer_governance(&self) -> PeerGovernanceUseCases<'_> {
+        PeerGovernanceUseCases::new(self)
     }
 
     #[must_use]
