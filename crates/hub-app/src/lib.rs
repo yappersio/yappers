@@ -6,6 +6,7 @@ mod friend_ingress;
 mod friend_packet_ingress;
 mod friends;
 mod rebuild;
+mod relationship_authoring;
 #[allow(dead_code)] // Called by the direct friend handler after durable receipt commit.
 mod relationship_publication;
 pub mod sync;
@@ -25,6 +26,9 @@ pub use rebuild::{
     AccountRebuildError, DeferredPersistedSource, DeferredPersistedSourceReason,
     PersistedAccountRebuild, RejectedPersistedManifest, rebuild_account_from_store,
     rebuild_account_from_store_with_evidence,
+};
+pub use relationship_authoring::{
+    AcceptFriendRequestError, AcceptedFriendRequest, FriendRequestAuthoring,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -371,6 +375,11 @@ impl HubApp {
     #[must_use]
     pub fn deliveries(&self) -> DeliveryUseCases<'_> {
         DeliveryUseCases::new(&self.store)
+    }
+
+    #[must_use]
+    pub const fn friend_authoring(&self) -> FriendRequestAuthoring<'_> {
+        FriendRequestAuthoring::new(self)
     }
 
     pub fn rebuild_account(

@@ -19,15 +19,16 @@ pub(crate) fn publish_staged_relationship(
     verified_lane: &RelationshipLaneReduction,
 ) -> Result<Option<PublishedRelationshipPublication>, RelationshipPublicationError> {
     let repository = store.relationships();
-    if let Some(recovery) = repository.load_published_publication(local_account, packet_id)? {
+    let Some(candidate) = repository.load_staged_publication(local_account, packet_id)? else {
+        let Some(recovery) = repository.load_published_publication(local_account, packet_id)?
+        else {
+            return Ok(None);
+        };
         finalize_account_view(store, local_account, packet_id)?;
         return Ok(Some(PublishedRelationshipPublication {
             marker: recovery.marker,
             document: recovery.document,
         }));
-    }
-    let Some(candidate) = repository.load_staged_publication(local_account, packet_id)? else {
-        return Ok(None);
     };
     let publication = prepare_relationship_document_publication(
         candidate.staging.relationship_descriptor.clone(),
