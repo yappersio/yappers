@@ -5,21 +5,51 @@ use std::{
 };
 
 use hub_core::{
-    frame::{FRAME_HEADER_LEN, FrameError, FrameHeader},
+    frame::{FRAME_HEADER_LEN, FrameError, FrameHeader, FrameHeaderV2},
     limits::RECEIPT_BODY_BYTES,
-    message::MessageType,
+    message::{MessageType, MessageTypeV2},
 };
 use hub_net::{
     EndpointConfig, EndpointMode, FrameIoError, HubConnection, HubProtocol, HubProtocolHandler,
-    HubRouterBuilder, OwnedFrame, read_frame, write_frame,
+    HubRouterBuilder, OwnedFrame, OwnedFrameV2, read_frame, read_frame_v2, write_frame,
 };
 use iroh::{SecretKey, protocol::AcceptError};
 use tokio::{sync::oneshot, time::timeout};
 
 type ReadResults = Vec<Result<OwnedFrame, FrameIoError>>;
+type ReadResultV2 = Result<OwnedFrameV2, FrameIoError>;
 
 struct FrameReader {
     sender: Arc<Mutex<Option<oneshot::Sender<ReadResults>>>>,
+}
+
+struct FrameReaderV2 {
+    sender: Arc<Mutex<Option<oneshot::Sender<ReadResultV2>>>>,
+}
+
+impl fmt::Debug for FrameReaderV2 {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("FrameReaderV2").finish()
+    }
+}
+
+impl HubProtocolHandler for FrameReaderV2 {
+    async fn accept(&self, connection: HubConnection) -> Result<(), AcceptError> {
+        let mut stream = connection
+            .accept_bi()
+            .await
+            .map_err(AcceptError::from_err)?;
+        let result = read_frame_v2(
+            stream.recv_mut(),
+            &[MessageTypeV2::FriendRequest],
+            Duration::from_secs(1),
+        )
+        .await;
+        if let Some(sender) = self.sender.lock().expect("reader lock poisoned").take() {
+            let _ = sender.send(result);
+        }
+        Ok(())
+    }
 }
 
 impl fmt::Debug for FrameReader {
@@ -137,4 +167,56 @@ async fn frame_io_bounds_type_size_and_deadline_before_body_work() {
     connection.close(0u8.into(), b"test complete");
     client.close().await;
     router.shutdown().await.expect("router shutdown");
+}
+
+#[tokio::test]
+async fn v2_frame_io_reads_exact_registered_type() {
+    let server = EndpointConfig::new(SecretKey::from_bytes(&[41; 32]), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let (sender, receiver) = oneshot::channel();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(
+            HubProtocol::FriendRequestV2,
+            FrameReaderV2 {
+                sender: Arc::new(Mutex::new(Some(sender))),
+            },
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(SecretKey::from_bytes(&[42; 32]), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let connection = client
+        .connect(
+            router.endpoint().addr(),
+            HubProtocol::FriendRequestV2.alpn(),
+        )
+        .await
+        .unwrap();
+    let (mut send, _recv) = connection.open_bi().await.unwrap();
+    let body = b"v2-body";
+    send.write_all(
+        &FrameHeaderV2::new(MessageTypeV2::FriendRequest, body.len())
+            .unwrap()
+            .encode(),
+    )
+    .await
+    .unwrap();
+    send.write_all(body).await.unwrap();
+    send.finish().unwrap();
+
+    let frame = timeout(Duration::from_secs(5), receiver)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(frame.header().message_type(), MessageTypeV2::FriendRequest);
+    assert_eq!(frame.body(), body);
+    connection.close(0u8.into(), b"done");
+    client.close().await;
+    router.shutdown().await.unwrap();
 }
