@@ -862,7 +862,12 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "hub-app",
+ "hub-core",
+ "hub-crypto",
  "hub-net",
+ "hub-viewbase",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
