@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use hub_core::{
     ids::{IrohEndpointId, PairingSessionId},
     limits::PAIRING_SESSION_CONTROL_TTL_MS,
-    pairing::PairingQrPayload,
+    pairing::{PairingPreAuthorizationTranscript, PairingQrPayload},
 };
 
 pub const MAX_ACTIVE_PAIRING_SESSIONS: usize = 8;
@@ -15,6 +15,7 @@ pub const PAIRING_PROVISIONAL_CLAIM_TTL_MS: u64 = 30_000;
 pub struct PairingSessionRegistry {
     active: BTreeMap<PairingSessionId, PairingSessionEntry>,
     terminal: BTreeMap<PairingSessionId, u64>,
+    next_claim_generation: u64,
 }
 
 struct PairingSessionEntry {
@@ -27,7 +28,9 @@ struct PairingSessionEntry {
 #[derive(Clone, Copy)]
 struct ProvisionalClaim {
     approver_endpoint_id: IrohEndpointId,
+    generation: u64,
     deadline_ms: u64,
+    proof_validated: bool,
 }
 
 impl std::fmt::Debug for PairingSessionRegistry {
@@ -143,29 +146,66 @@ impl PairingSessionRegistry {
         {
             entry.provisional_claim = None;
         }
-        match entry.provisional_claim {
-            None => {
-                entry.provisional_claim = Some(ProvisionalClaim {
-                    approver_endpoint_id,
-                    deadline_ms: now_monotonic_ms.saturating_add(PAIRING_PROVISIONAL_CLAIM_TTL_MS),
-                });
-                Ok(PairingClaimReservation::Reserved)
-            }
-            Some(claim) if claim.approver_endpoint_id == approver_endpoint_id => {
-                Ok(PairingClaimReservation::AlreadyReserved)
-            }
-            Some(_) => Ok(PairingClaimReservation::Busy),
+        if entry.provisional_claim.is_some() {
+            return Ok(PairingClaimReservation::Busy);
         }
+        let generation = self
+            .next_claim_generation
+            .checked_add(1)
+            .ok_or(PairingSessionRegistryError::ClaimGenerationExhausted)?;
+        self.next_claim_generation = generation;
+        let token = PairingClaimToken {
+            session_id,
+            approver_endpoint_id,
+            generation,
+        };
+        entry.provisional_claim = Some(ProvisionalClaim {
+            approver_endpoint_id,
+            generation,
+            deadline_ms: now_monotonic_ms.saturating_add(PAIRING_PROVISIONAL_CLAIM_TTL_MS),
+            proof_validated: false,
+        });
+        Ok(PairingClaimReservation::Reserved(token))
     }
 
     pub fn release_claim(
         &mut self,
-        session_id: PairingSessionId,
-        approver_endpoint_id: IrohEndpointId,
+        token: PairingClaimToken,
         now_wall_ms: u64,
         now_monotonic_ms: u64,
     ) -> Result<(), PairingSessionRegistryError> {
         self.prune(now_wall_ms, now_monotonic_ms);
+        let missing = self.missing_error(token.session_id);
+        let entry = self.active.get_mut(&token.session_id).ok_or(missing)?;
+        if entry
+            .provisional_claim
+            .is_some_and(|claim| claim.deadline_ms <= now_monotonic_ms)
+        {
+            entry.provisional_claim = None;
+        }
+        match entry.provisional_claim {
+            Some(claim) if claim.matches(token) => {
+                entry.provisional_claim = None;
+                Ok(())
+            }
+            Some(_) => Err(PairingSessionRegistryError::ClaimTokenMismatch),
+            None => Err(PairingSessionRegistryError::NoProvisionalClaim),
+        }
+    }
+
+    pub fn validate_reserved_offer(
+        &mut self,
+        transcript: &PairingPreAuthorizationTranscript,
+        token: PairingClaimToken,
+        authenticated_endpoint_id: IrohEndpointId,
+        now_wall_ms: u64,
+        now_monotonic_ms: u64,
+    ) -> Result<(), PairingSessionRegistryError> {
+        self.prune(now_wall_ms, now_monotonic_ms);
+        let session_id = transcript.offer.session_id;
+        if session_id != token.session_id {
+            return Err(PairingSessionRegistryError::ClaimTokenMismatch);
+        }
         let missing = self.missing_error(session_id);
         let entry = self.active.get_mut(&session_id).ok_or(missing)?;
         if entry
@@ -175,26 +215,54 @@ impl PairingSessionRegistry {
             entry.provisional_claim = None;
         }
         match entry.provisional_claim {
-            Some(claim) if claim.approver_endpoint_id == approver_endpoint_id => {
-                entry.provisional_claim = None;
+            Some(claim)
+                if claim.matches(token)
+                    && claim.approver_endpoint_id == authenticated_endpoint_id
+                    && !claim.proof_validated => {}
+            Some(claim) if claim.matches(token) && claim.proof_validated => {
+                return Err(PairingSessionRegistryError::ClaimAlreadyValidated);
+            }
+            Some(_) => return Err(PairingSessionRegistryError::ClaimTokenMismatch),
+            None => return Err(PairingSessionRegistryError::NoProvisionalClaim),
+        }
+        if entry.payload.offer != transcript.offer {
+            return Err(PairingSessionRegistryError::TranscriptOfferMismatch);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn mark_proof_validated(
+        &mut self,
+        token: PairingClaimToken,
+        now_wall_ms: u64,
+        now_monotonic_ms: u64,
+    ) -> Result<(), PairingSessionRegistryError> {
+        self.prune(now_wall_ms, now_monotonic_ms);
+        let missing = self.missing_error(token.session_id);
+        let entry = self.active.get_mut(&token.session_id).ok_or(missing)?;
+        match entry.provisional_claim.as_mut() {
+            Some(claim) if claim.matches(token) && !claim.proof_validated => {
+                claim.proof_validated = true;
                 Ok(())
             }
-            Some(_) => Err(PairingSessionRegistryError::ClaimOwnerMismatch),
+            Some(claim) if claim.matches(token) => {
+                Err(PairingSessionRegistryError::ClaimAlreadyValidated)
+            }
+            Some(_) => Err(PairingSessionRegistryError::ClaimTokenMismatch),
             None => Err(PairingSessionRegistryError::NoProvisionalClaim),
         }
     }
 
     pub fn record_failed_attempt(
         &mut self,
-        session_id: PairingSessionId,
-        approver_endpoint_id: IrohEndpointId,
+        token: PairingClaimToken,
         now_wall_ms: u64,
         now_monotonic_ms: u64,
     ) -> Result<PairingAttemptOutcome, PairingSessionRegistryError> {
         self.prune(now_wall_ms, now_monotonic_ms);
         let remaining = {
-            let missing = self.missing_error(session_id);
-            let entry = self.active.get_mut(&session_id).ok_or(missing)?;
+            let missing = self.missing_error(token.session_id);
+            let entry = self.active.get_mut(&token.session_id).ok_or(missing)?;
             if entry
                 .provisional_claim
                 .is_some_and(|claim| claim.deadline_ms <= now_monotonic_ms)
@@ -202,8 +270,11 @@ impl PairingSessionRegistry {
                 entry.provisional_claim = None;
             }
             match entry.provisional_claim {
-                Some(claim) if claim.approver_endpoint_id == approver_endpoint_id => {}
-                Some(_) => return Err(PairingSessionRegistryError::ClaimOwnerMismatch),
+                Some(claim) if claim.matches(token) && !claim.proof_validated => {}
+                Some(claim) if claim.matches(token) => {
+                    return Err(PairingSessionRegistryError::ClaimAlreadyValidated);
+                }
+                Some(_) => return Err(PairingSessionRegistryError::ClaimTokenMismatch),
                 None => return Err(PairingSessionRegistryError::NoProvisionalClaim),
             }
             entry.provisional_claim = None;
@@ -211,7 +282,7 @@ impl PairingSessionRegistry {
             MAX_PAIRING_ATTEMPTS.saturating_sub(entry.failed_attempts)
         };
         if remaining == 0 {
-            self.terminalize(session_id, now_monotonic_ms)?;
+            self.terminalize(token.session_id, now_monotonic_ms)?;
             Ok(PairingAttemptOutcome::Closed)
         } else {
             Ok(PairingAttemptOutcome::Retryable {
@@ -289,9 +360,28 @@ impl PairingSessionRegistry {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PairingClaimReservation {
-    Reserved,
-    AlreadyReserved,
+    Reserved(PairingClaimToken),
     Busy,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct PairingClaimToken {
+    session_id: PairingSessionId,
+    approver_endpoint_id: IrohEndpointId,
+    generation: u64,
+}
+
+impl std::fmt::Debug for PairingClaimToken {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("PairingClaimToken([REDACTED])")
+    }
+}
+
+impl ProvisionalClaim {
+    fn matches(self, token: PairingClaimToken) -> bool {
+        self.approver_endpoint_id == token.approver_endpoint_id
+            && self.generation == token.generation
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -320,8 +410,14 @@ pub enum PairingSessionRegistryError {
     UnknownSession,
     #[error("pairing approver EndpointId must not be zero")]
     ZeroApproverEndpointId,
-    #[error("pairing provisional claim belongs to another endpoint")]
-    ClaimOwnerMismatch,
+    #[error("pairing provisional claim token does not match")]
+    ClaimTokenMismatch,
     #[error("pairing session has no provisional claim")]
     NoProvisionalClaim,
+    #[error("pairing provisional claim proof is already validated")]
+    ClaimAlreadyValidated,
+    #[error("pairing claim generation space is exhausted")]
+    ClaimGenerationExhausted,
+    #[error("pairing transcript does not contain the exact registered offer")]
+    TranscriptOfferMismatch,
 }

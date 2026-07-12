@@ -1,7 +1,7 @@
 use hub_app::{
     MAX_ACTIVE_PAIRING_SESSIONS, MAX_PAIRING_ATTEMPTS, MAX_PAIRING_SESSION_RECORDS,
     PAIRING_PROVISIONAL_CLAIM_TTL_MS, PairingAttemptOutcome, PairingClaimReservation,
-    PairingSessionRegistry, PairingSessionRegistryError,
+    PairingClaimToken, PairingSessionRegistry, PairingSessionRegistryError,
 };
 use hub_core::{
     bounded::BoundedString,
@@ -50,39 +50,25 @@ fn provisional_claims_release_expire_and_close_after_attempt_budget() {
     let second = endpoint(21);
     registry.create_local(payload(10, 300_000), 0, 0).unwrap();
 
-    assert_eq!(
-        registry.reserve_claim(session_id, first, 0, 0).unwrap(),
-        PairingClaimReservation::Reserved
-    );
+    let first_token = reserved_token(registry.reserve_claim(session_id, first, 0, 0).unwrap());
     assert_eq!(
         registry.reserve_claim(session_id, first, 0, 1).unwrap(),
-        PairingClaimReservation::AlreadyReserved
+        PairingClaimReservation::Busy
     );
     assert_eq!(
         registry.reserve_claim(session_id, second, 0, 1).unwrap(),
         PairingClaimReservation::Busy
     );
-    assert_eq!(
-        registry.release_claim(session_id, second, 0, 1),
-        Err(PairingSessionRegistryError::ClaimOwnerMismatch)
-    );
-    registry.release_claim(session_id, first, 0, 1).unwrap();
-    assert_eq!(
-        registry.reserve_claim(session_id, second, 0, 2).unwrap(),
-        PairingClaimReservation::Reserved
-    );
+    registry.release_claim(first_token, 0, 1).unwrap();
 
     for attempt in 1..=MAX_PAIRING_ATTEMPTS {
-        if attempt > 1 {
-            assert_eq!(
-                registry
-                    .reserve_claim(session_id, second, 0, u64::from(attempt))
-                    .unwrap(),
-                PairingClaimReservation::Reserved
-            );
-        }
+        let token = reserved_token(
+            registry
+                .reserve_claim(session_id, second, 0, u64::from(attempt) + 1)
+                .unwrap(),
+        );
         let outcome = registry
-            .record_failed_attempt(session_id, second, 0, u64::from(attempt))
+            .record_failed_attempt(token, 0, u64::from(attempt) + 1)
             .unwrap();
         if attempt == MAX_PAIRING_ATTEMPTS {
             assert_eq!(outcome, PairingAttemptOutcome::Closed);
@@ -98,7 +84,7 @@ fn provisional_claims_release_expire_and_close_after_attempt_budget() {
     assert_eq!(registry.active_count(), 0);
     assert_eq!(registry.record_count(), 1);
     assert_eq!(
-        registry.reserve_claim(session_id, second, 0, 10),
+        registry.reserve_claim(session_id, second, 0, 20),
         Err(PairingSessionRegistryError::TerminalReplay)
     );
 }
@@ -108,19 +94,28 @@ fn expired_provisional_claim_does_not_consume_session() {
     let mut registry = PairingSessionRegistry::new();
     let session_id = session(30);
     registry.create_local(payload(30, 300_000), 0, 0).unwrap();
-    assert_eq!(
-        registry.reserve_claim(session_id, endpoint(31), 0, 0),
-        Ok(PairingClaimReservation::Reserved)
+    let first_token = reserved_token(
+        registry
+            .reserve_claim(session_id, endpoint(31), 0, 0)
+            .unwrap(),
+    );
+    let second_token = reserved_token(
+        registry
+            .reserve_claim(
+                session_id,
+                endpoint(32),
+                0,
+                PAIRING_PROVISIONAL_CLAIM_TTL_MS,
+            )
+            .unwrap(),
     );
     assert_eq!(
-        registry.reserve_claim(
-            session_id,
-            endpoint(32),
-            0,
-            PAIRING_PROVISIONAL_CLAIM_TTL_MS,
-        ),
-        Ok(PairingClaimReservation::Reserved)
+        registry.release_claim(first_token, 0, PAIRING_PROVISIONAL_CLAIM_TTL_MS),
+        Err(PairingSessionRegistryError::ClaimTokenMismatch)
     );
+    registry
+        .release_claim(second_token, 0, PAIRING_PROVISIONAL_CLAIM_TTL_MS)
+        .unwrap();
     assert_eq!(registry.active_count(), 1);
 }
 
@@ -130,25 +125,24 @@ fn expired_claim_cannot_release_or_consume_attempt_budget() {
     let session_id = session(40);
     let approver = endpoint(41);
     registry.create_local(payload(40, 300_000), 0, 0).unwrap();
-    registry.reserve_claim(session_id, approver, 0, 0).unwrap();
+    let expired_token = reserved_token(registry.reserve_claim(session_id, approver, 0, 0).unwrap());
 
     assert_eq!(
-        registry.release_claim(session_id, approver, 0, PAIRING_PROVISIONAL_CLAIM_TTL_MS,),
+        registry.release_claim(expired_token, 0, PAIRING_PROVISIONAL_CLAIM_TTL_MS,),
         Err(PairingSessionRegistryError::NoProvisionalClaim)
     );
     assert_eq!(
-        registry.record_failed_attempt(session_id, approver, 0, PAIRING_PROVISIONAL_CLAIM_TTL_MS,),
+        registry.record_failed_attempt(expired_token, 0, PAIRING_PROVISIONAL_CLAIM_TTL_MS,),
         Err(PairingSessionRegistryError::NoProvisionalClaim)
     );
-    assert_eq!(
+    let token = reserved_token(
         registry
-            .reserve_claim(session_id, approver, 0, PAIRING_PROVISIONAL_CLAIM_TTL_MS,)
+            .reserve_claim(session_id, approver, 0, PAIRING_PROVISIONAL_CLAIM_TTL_MS)
             .unwrap(),
-        PairingClaimReservation::Reserved
     );
     assert_eq!(
         registry
-            .record_failed_attempt(session_id, approver, 0, PAIRING_PROVISIONAL_CLAIM_TTL_MS,)
+            .record_failed_attempt(token, 0, PAIRING_PROVISIONAL_CLAIM_TTL_MS,)
             .unwrap(),
         PairingAttemptOutcome::Retryable {
             remaining_attempts: MAX_PAIRING_ATTEMPTS - 1,
@@ -247,4 +241,11 @@ fn session(marker: u8) -> PairingSessionId {
 
 fn endpoint(marker: u8) -> IrohEndpointId {
     IrohEndpointId::from_bytes([marker; 32])
+}
+
+fn reserved_token(reservation: PairingClaimReservation) -> PairingClaimToken {
+    match reservation {
+        PairingClaimReservation::Reserved(token) => token,
+        PairingClaimReservation::Busy => panic!("pairing claim unexpectedly busy"),
+    }
 }
