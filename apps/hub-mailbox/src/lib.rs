@@ -1,10 +1,15 @@
 //! Default Hub resolver and durable mailbox service.
 
 mod config;
+mod policy;
 mod service;
 mod store;
 
 pub use config::{HUB_MAILBOX_DATA_DIR_ENV, MailboxConfigError, MailboxServiceConfig};
+pub use policy::{
+    AdaptiveProofOfWorkPolicy, MailboxAbusePolicy, MailboxPolicyError,
+    MailboxProofOfWorkRequirement, MailboxSubmitSource,
+};
 pub use service::{MailboxService, MailboxServiceError};
 pub use store::{
     LeaseAckOutcome, MailboxControlOutcome, MailboxFetchLease, MailboxQueueItem, MailboxStore,
