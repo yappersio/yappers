@@ -1,6 +1,9 @@
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
-    ids::{AccountId, DeliveryId, DeviceId, PacketId, RelationshipEventId},
+    ids::{
+        AccountId, CapabilityId, DeliveryId, DeviceId, IrohEndpointId, MailboxInboxId, PacketId,
+        RelationshipEventId,
+    },
     packet::PacketEnvelopeV1,
     receipt::ReceiptV1,
     relationship_publication::RelationshipDocumentRecordV1,
@@ -15,7 +18,8 @@ use crate::{Store, StoreError, schema};
 const VALUE_VERSION: u16 = 1;
 const ALLOCATOR_BYTES: usize = 2 + 8;
 const USAGE_BYTES: usize = 2 + 8 + 8;
-const META_BYTES: usize = 2 + 1 + 32 + 32 + 4 + 32 + 4 + 8 + 4 + 8 + 8 + 1 + 8 + 1 + 8;
+const META_BYTES: usize =
+    2 + 1 + 32 + 32 + 4 + 32 + 4 + 8 + 4 + 8 + 8 + 1 + 8 + 1 + 8 + 1 + 4 + 32 + 32 + 32 + 8 + 8;
 const ATTEMPT_BYTES: usize = 2 + 8 + 8;
 const MAX_PENDING_DELIVERIES: u64 = 10_000;
 const MAX_PENDING_BYTES: u64 = 512 * 1024 * 1024;
@@ -74,6 +78,17 @@ pub struct OutboxDelivery {
     pub envelope: PacketEnvelopeV1,
     pub attempt_count: u32,
     pub next_retry_at_ms: u64,
+    pub mailbox_copy: Option<OutboxMailboxCopyState>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OutboxMailboxCopyState {
+    pub delivery_revision: u32,
+    pub mailbox_endpoint_id: IrohEndpointId,
+    pub mailbox_inbox_id: MailboxInboxId,
+    pub submission_capability_id: CapabilityId,
+    pub acknowledged_at_ms: u64,
+    pub requested_copy_expires_at_ms: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -88,6 +103,7 @@ struct DeliveryMeta {
     envelope_bytes: u64,
     last_attempt_at_ms: Option<u64>,
     terminal_at_ms: Option<u64>,
+    mailbox_copy: Option<OutboxMailboxCopyState>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -109,6 +125,11 @@ pub(crate) use audit::{audit_delivery_history, audit_packet_evidence};
 use codec::*;
 use support::*;
 
+#[cfg(test)]
+pub(crate) fn validate_migrated_outbox_meta(bytes: &[u8]) -> bool {
+    decode_meta(bytes).is_ok()
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum OutboxStoreError {
     #[error(transparent)]
@@ -129,6 +150,10 @@ pub enum OutboxStoreError {
     NotExpired,
     #[error("outbox retry schedule is invalid")]
     InvalidRetrySchedule,
+    #[error("outbox mailbox copy acknowledgement is invalid")]
+    InvalidMailboxCopy,
+    #[error("outbox mailbox copy does not match the active delivery revision")]
+    MailboxCopyMismatch,
     #[error("outbox attempt count is exhausted")]
     AttemptCountExhausted,
     #[error("outbox query limit is outside 1..=100")]
@@ -203,6 +228,7 @@ mod tests {
                     envelope_bytes: 0,
                     last_attempt_at_ms: None,
                     terminal_at_ms: Some(sequence as u64),
+                    mailbox_copy: None,
                 };
                 let encoded = encode_meta(meta);
                 outbox

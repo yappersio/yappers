@@ -4,7 +4,8 @@ use hub_core::{
 };
 use hub_crypto::{CryptoError, EntropySource, verify_receipt_for_manifest};
 use hub_store::{
-    OutboxAllocation, OutboxDelivery, OutboxStatus, OutboxStoreError, SenderSelector, Store,
+    OutboxAllocation, OutboxDelivery, OutboxMailboxCopyState, OutboxStatus, OutboxStoreError,
+    SenderSelector, Store,
 };
 
 pub struct DeliveryUseCases<'store> {
@@ -56,6 +57,16 @@ impl<'store> DeliveryUseCases<'store> {
         self.store
             .outbox()
             .record_attempt(delivery_id, attempted_at_ms, next_retry_at_ms)
+    }
+
+    pub fn record_mailbox_acknowledgement(
+        &self,
+        delivery_id: DeliveryId,
+        copy: OutboxMailboxCopyState,
+    ) -> Result<OutboxMailboxCopyState, OutboxStoreError> {
+        self.store
+            .outbox()
+            .record_mailbox_acknowledgement(delivery_id, copy)
     }
 
     pub fn cancel(

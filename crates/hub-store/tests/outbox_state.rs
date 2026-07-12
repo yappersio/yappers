@@ -2,7 +2,7 @@ mod support;
 
 use hub_core::{
     governance::GovernanceRefsV1,
-    ids::{AccountId, IrohEndpointId, MailboxInboxId, PacketId},
+    ids::{AccountId, CapabilityId, IrohEndpointId, MailboxInboxId, PacketId},
     manifest::{
         ActiveDeviceEntryV1, ActiveDevicesV1, DeviceManifestV1, DirectAddressesV1,
         ManifestIdBodyV1, RelayUrlsV1, TransportBindingUnsignedV1, derive_manifest_id,
@@ -12,7 +12,7 @@ use hub_core::{
     wire::{ReceiptStatusV1, WireVersionV1},
 };
 use hub_crypto::{DeviceKeyBundle, verify_receipt_for_manifest};
-use hub_store::{OutboxState, OutboxStoreError, SenderSelector, Store};
+use hub_store::{OutboxMailboxCopyState, OutboxState, OutboxStoreError, SenderSelector, Store};
 use support::outbox::{TwoFillEntropy, build_envelope, recipient, sender};
 
 #[test]
@@ -61,6 +61,67 @@ fn retry_schedule_and_cancel_survive_restart() {
             .unwrap()
             .state,
         OutboxState::Cancelled
+    );
+}
+
+#[test]
+fn mailbox_copy_ack_survives_restart_and_clears_on_revision_refresh() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let mut entropy = TwoFillEntropy::new(112, 113);
+    let queued = store
+        .outbox()
+        .enqueue_new(sender(), recipient(), &mut entropy, build_envelope)
+        .unwrap();
+    let copy = OutboxMailboxCopyState {
+        delivery_revision: 0,
+        mailbox_endpoint_id: IrohEndpointId::from_bytes([114; 32]),
+        mailbox_inbox_id: MailboxInboxId::from_bytes([115; 32]),
+        submission_capability_id: CapabilityId::from_bytes([116; 32]),
+        acknowledged_at_ms: 2_000,
+        requested_copy_expires_at_ms: 3_000,
+    };
+    assert_eq!(
+        store
+            .outbox()
+            .record_mailbox_acknowledgement(queued.envelope.delivery_id, copy)
+            .unwrap(),
+        copy
+    );
+    drop(store);
+
+    let reopened = Store::open(Some(temp.path())).unwrap();
+    assert_eq!(
+        reopened
+            .outbox()
+            .get(queued.envelope.delivery_id)
+            .unwrap()
+            .unwrap()
+            .mailbox_copy,
+        Some(copy)
+    );
+    let mut refresh_entropy = TwoFillEntropy::new(117, 118);
+    let refreshed = reopened
+        .outbox()
+        .refresh_revision(
+            queued.envelope.delivery_id,
+            &mut refresh_entropy,
+            build_envelope,
+        )
+        .unwrap();
+    assert_eq!(refreshed.envelope.delivery_revision, 1);
+    assert_eq!(refreshed.mailbox_copy, None);
+    drop(reopened);
+
+    let final_store = Store::open(Some(temp.path())).unwrap();
+    assert_eq!(
+        final_store
+            .outbox()
+            .get(queued.envelope.delivery_id)
+            .unwrap()
+            .unwrap()
+            .mailbox_copy,
+        None
     );
 }
 

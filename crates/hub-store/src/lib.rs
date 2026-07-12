@@ -55,8 +55,8 @@ pub use manifest::{
 };
 pub use migration::CURRENT_SCHEMA_VERSION;
 pub use outbox::{
-    OutboxAllocation, OutboxAttempt, OutboxDelivery, OutboxRepository, OutboxState, OutboxStatus,
-    OutboxStoreError, SenderSelector,
+    OutboxAllocation, OutboxAttempt, OutboxDelivery, OutboxMailboxCopyState, OutboxRepository,
+    OutboxState, OutboxStatus, OutboxStoreError, SenderSelector,
 };
 pub use peer_governance::{
     PeerGovernanceRepository, PeerGovernanceSnapshot, PeerGovernanceStoreError,

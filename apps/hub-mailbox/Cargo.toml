@@ -21,4 +21,6 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["signal"] }
 
 [dev-dependencies]
+hub-app = { path = "../../crates/hub-app" }
+hub-store.workspace = true
 tempfile = "=3.20.0"

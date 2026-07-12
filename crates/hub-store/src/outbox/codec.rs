@@ -196,6 +196,15 @@ pub(super) fn encode_meta(meta: DeliveryMeta) -> [u8; META_BYTES] {
     bytes[127..135].copy_from_slice(&meta.envelope_bytes.to_be_bytes());
     encode_optional_time(meta.last_attempt_at_ms, &mut bytes[135..144]);
     encode_optional_time(meta.terminal_at_ms, &mut bytes[144..153]);
+    if let Some(copy) = meta.mailbox_copy {
+        bytes[153] = 1;
+        bytes[154..158].copy_from_slice(&copy.delivery_revision.to_be_bytes());
+        bytes[158..190].copy_from_slice(copy.mailbox_endpoint_id.as_bytes());
+        bytes[190..222].copy_from_slice(copy.mailbox_inbox_id.as_bytes());
+        bytes[222..254].copy_from_slice(copy.submission_capability_id.as_bytes());
+        bytes[254..262].copy_from_slice(&copy.acknowledged_at_ms.to_be_bytes());
+        bytes[262..270].copy_from_slice(&copy.requested_copy_expires_at_ms.to_be_bytes());
+    }
     bytes
 }
 
@@ -258,6 +267,47 @@ pub(super) fn decode_meta(bytes: &[u8]) -> Result<DeliveryMeta, OutboxStoreError
     let attempt_count = u32::from_be_bytes(bytes[115..119].try_into().expect("fixed slice"));
     let last_attempt_at_ms = decode_optional_time(bytes[135], &bytes[136..144])?;
     let terminal_at_ms = decode_optional_time(bytes[144], &bytes[145..153])?;
+    let mailbox_copy = match bytes[153] {
+        0 if bytes[154..].iter().all(|byte| *byte == 0) => None,
+        1 => {
+            let copy = OutboxMailboxCopyState {
+                delivery_revision: u32::from_be_bytes(
+                    bytes[154..158].try_into().expect("fixed mailbox revision"),
+                ),
+                mailbox_endpoint_id: IrohEndpointId::from_bytes(
+                    bytes[158..190].try_into().expect("fixed mailbox endpoint"),
+                ),
+                mailbox_inbox_id: MailboxInboxId::from_bytes(
+                    bytes[190..222].try_into().expect("fixed mailbox inbox"),
+                ),
+                submission_capability_id: CapabilityId::from_bytes(
+                    bytes[222..254]
+                        .try_into()
+                        .expect("fixed mailbox capability"),
+                ),
+                acknowledged_at_ms: u64::from_be_bytes(
+                    bytes[254..262].try_into().expect("fixed mailbox ack time"),
+                ),
+                requested_copy_expires_at_ms: u64::from_be_bytes(
+                    bytes[262..270].try_into().expect("fixed mailbox expiry"),
+                ),
+            };
+            if state != OutboxState::Pending
+                || copy.delivery_revision != active_revision
+                || copy.requested_copy_expires_at_ms <= copy.acknowledged_at_ms
+            {
+                return Err(OutboxStoreError::Corrupt(
+                    "outbox mailbox copy state is invalid",
+                ));
+            }
+            Some(copy)
+        }
+        _ => {
+            return Err(OutboxStoreError::Corrupt(
+                "outbox mailbox copy flag is invalid",
+            ));
+        }
+    };
     if (attempt_count == 0) != last_attempt_at_ms.is_none()
         || (state == OutboxState::Pending) != terminal_at_ms.is_none()
     {
@@ -276,6 +326,7 @@ pub(super) fn decode_meta(bytes: &[u8]) -> Result<DeliveryMeta, OutboxStoreError
         envelope_bytes,
         last_attempt_at_ms,
         terminal_at_ms,
+        mailbox_copy,
     })
 }
 

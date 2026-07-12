@@ -21,7 +21,8 @@ use std::{collections::BTreeMap, path::Path, sync::Mutex};
 pub use account_view_publication::{AccountViewPublicationError, RebuildAccountViewV2Error};
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};
 pub use delivery_retry::{
-    DeliveryRetry, DeliveryRetryError, DeliveryRetryReport, DeliveryRetryTarget, RetryPolicy,
+    DeliveryMailboxTarget, DeliveryRetry, DeliveryRetryError, DeliveryRetryReport,
+    DeliveryRetryTarget, RetryPolicy,
 };
 pub use delivery_retry_runtime::{
     DeliveryRetryRoute, DeliveryRetryRuntime, DeliveryRetryRuntimeConfig,

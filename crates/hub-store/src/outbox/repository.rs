@@ -172,6 +172,7 @@ impl<'store> OutboxRepository<'store> {
                 envelope_bytes,
                 last_attempt_at_ms: None,
                 terminal_at_ms: None,
+                mailbox_copy: None,
             };
             let meta_bytes = encode_meta(meta);
             let revision_key = revision_key(delivery_id, 0);
@@ -211,6 +212,7 @@ impl<'store> OutboxRepository<'store> {
                 envelope,
                 attempt_count: meta.attempt_count,
                 next_retry_at_ms: meta.next_retry_at_ms,
+                mailbox_copy: meta.mailbox_copy,
             };
         }
         if let Some((local_account, target_event_id, verified_lane, records)) = authored {
@@ -375,6 +377,7 @@ impl<'store> OutboxRepository<'store> {
                 .envelope_bytes
                 .checked_add(revision_bytes)
                 .ok_or(OutboxStoreError::ByteQuotaExceeded)?;
+            meta.mailbox_copy = None;
             let meta_value = encode_meta(meta);
             outbox
                 .insert(delivery_id.as_bytes().as_slice(), meta_value.as_slice())
@@ -384,6 +387,7 @@ impl<'store> OutboxRepository<'store> {
                 envelope,
                 attempt_count: meta.attempt_count,
                 next_retry_at_ms: meta.next_retry_at_ms,
+                mailbox_copy: meta.mailbox_copy,
             };
         }
         write.commit().map_err(StoreError::from)?;
@@ -467,6 +471,7 @@ impl<'store> OutboxRepository<'store> {
             envelope,
             attempt_count: meta.attempt_count,
             next_retry_at_ms: meta.next_retry_at_ms,
+            mailbox_copy: meta.mailbox_copy,
         }))
     }
 
@@ -558,6 +563,58 @@ impl<'store> OutboxRepository<'store> {
         }
         write.commit().map_err(StoreError::from)?;
         Ok(status)
+    }
+
+    pub fn record_mailbox_acknowledgement(
+        &self,
+        delivery_id: DeliveryId,
+        copy: OutboxMailboxCopyState,
+    ) -> Result<OutboxMailboxCopyState, OutboxStoreError> {
+        if copy.requested_copy_expires_at_ms <= copy.acknowledged_at_ms {
+            return Err(OutboxStoreError::InvalidMailboxCopy);
+        }
+        let write = durable_write(self.store.database())?;
+        let selected;
+        {
+            let mut outbox = write.open_table(schema::OUTBOX).map_err(StoreError::from)?;
+            let bytes = outbox
+                .get(delivery_id.as_bytes().as_slice())
+                .map_err(StoreError::from)?
+                .ok_or(OutboxStoreError::DeliveryNotFound)?
+                .value()
+                .to_vec();
+            let mut meta = decode_meta(&bytes)?;
+            if meta.state != OutboxState::Pending {
+                return Err(OutboxStoreError::NotPending);
+            }
+            if copy.delivery_revision != meta.active_revision {
+                return Err(OutboxStoreError::MailboxCopyMismatch);
+            }
+            selected = meta.mailbox_copy.map_or(copy, |current| {
+                let same_route = current.delivery_revision == copy.delivery_revision
+                    && current.mailbox_endpoint_id == copy.mailbox_endpoint_id
+                    && current.mailbox_inbox_id == copy.mailbox_inbox_id
+                    && current.submission_capability_id == copy.submission_capability_id;
+                if same_route {
+                    OutboxMailboxCopyState {
+                        acknowledged_at_ms: current.acknowledged_at_ms.max(copy.acknowledged_at_ms),
+                        requested_copy_expires_at_ms: current
+                            .requested_copy_expires_at_ms
+                            .max(copy.requested_copy_expires_at_ms),
+                        ..current
+                    }
+                } else {
+                    copy
+                }
+            });
+            meta.mailbox_copy = Some(selected);
+            let encoded = encode_meta(meta);
+            outbox
+                .insert(delivery_id.as_bytes().as_slice(), encoded.as_slice())
+                .map_err(StoreError::from)?;
+        }
+        write.commit().map_err(StoreError::from)?;
+        Ok(selected)
     }
 
     pub fn attempt_history(
@@ -712,6 +769,7 @@ impl<'store> OutboxRepository<'store> {
                 envelope,
                 attempt_count: meta.attempt_count,
                 next_retry_at_ms: meta.next_retry_at_ms,
+                mailbox_copy: meta.mailbox_copy,
             });
             if due.len() == limit {
                 break;
@@ -824,6 +882,7 @@ impl<'store> OutboxRepository<'store> {
             meta.next_retry_at_ms = 0;
             meta.envelope_bytes = 0;
             meta.terminal_at_ms = Some(observed_at_ms);
+            meta.mailbox_copy = None;
             let encoded = encode_meta(meta);
             outbox
                 .insert(
@@ -924,6 +983,7 @@ impl<'store> OutboxRepository<'store> {
             meta.next_retry_at_ms = 0;
             meta.envelope_bytes = 0;
             meta.terminal_at_ms = Some(now_ms);
+            meta.mailbox_copy = None;
             let encoded = encode_meta(meta);
             outbox
                 .insert(delivery_id.as_bytes().as_slice(), encoded.as_slice())
