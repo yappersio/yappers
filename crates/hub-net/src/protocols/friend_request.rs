@@ -7,8 +7,9 @@ use hub_core::{
 use iroh::protocol::AcceptError;
 
 use crate::{
-    AuthenticatedTransportPeer, HubConnection, HubProtocolHandler, ProtocolLimits, read_frame_v2,
-    write_v2_frame,
+    AuthenticatedTransportPeer, FrameIoError, HubConnectError, HubConnection, HubDialer,
+    HubProtocol, HubProtocolHandler, HubStreamError, IrohEndpoint, IrohEndpointAddr,
+    ProtocolLimits, read_frame_v2, write_v2_frame,
 };
 
 const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
@@ -17,6 +18,83 @@ const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
 pub enum FriendControlBodyV2 {
     Request(FriendRequestBodyV2),
     Decision(FriendDecisionBodyV2),
+}
+
+#[derive(Clone, Debug)]
+pub struct FriendRequestClientV2 {
+    dialer: HubDialer,
+}
+
+impl FriendRequestClientV2 {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            dialer: HubDialer::new(HubProtocol::FriendRequestV2),
+        }
+    }
+
+    pub async fn send(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+        body: &FriendControlBodyV2,
+    ) -> Result<ReceiptBodyV2, FriendRequestClientError> {
+        let connection = self.dialer.connect(endpoint, destination).await?;
+        let result = match tokio::time::timeout(
+            self.dialer.limits().connection_timeout,
+            exchange_friend_control(&connection, body, self.dialer.limits()),
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => Err(FriendRequestClientError::Timeout),
+        };
+        connection.close(0u8.into(), b"friend control complete");
+        result
+    }
+}
+
+impl Default for FriendRequestClientV2 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+async fn exchange_friend_control(
+    connection: &HubConnection,
+    body: &FriendControlBodyV2,
+    limits: ProtocolLimits,
+) -> Result<ReceiptBodyV2, FriendRequestClientError> {
+    let mut stream = connection.open_bi().await?;
+    match body {
+        FriendControlBodyV2::Request(body) => {
+            write_v2_frame(stream.send_mut(), body, limits.frame_write_timeout).await?;
+        }
+        FriendControlBodyV2::Decision(body) => {
+            write_v2_frame(stream.send_mut(), body, limits.frame_write_timeout).await?;
+        }
+    }
+    let receipt = read_frame_v2(
+        stream.recv_mut(),
+        &[MessageTypeV2::Receipt],
+        limits.frame_read_timeout,
+    )
+    .await?
+    .decode()?;
+    stream.finish_session(FINISH_TIMEOUT).await?;
+    Ok(receipt)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum FriendRequestClientError {
+    #[error(transparent)]
+    Connect(#[from] HubConnectError),
+    #[error(transparent)]
+    Stream(#[from] HubStreamError),
+    #[error(transparent)]
+    Frame(#[from] FrameIoError),
+    #[error("friend control exchange deadline elapsed")]
+    Timeout,
 }
 
 pub trait FriendRequestServiceV2: Send + Sync + std::fmt::Debug + 'static {
