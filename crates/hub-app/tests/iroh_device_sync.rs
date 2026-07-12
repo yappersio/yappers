@@ -12,18 +12,24 @@ use hub_core::{
     bounded::BoundedBytes,
     codec::encode_canonical_body,
     device_sync_v2::{DeviceSyncBodyV2, DeviceSyncRecordV2, SyncOpenV2},
+    document_v2::RelationshipDocumentIdBodyV1,
     document_v2::SyncDocumentDescriptorV2,
     governance::{
         DocumentIdBodyV1, GovernanceRefsV1, OperationIdBodyV1, ScopeIdBodyV1, SignedOpUnsignedV1,
         SignedOpV1, derive_operation_id, derive_scope_id,
     },
-    ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId},
+    ids::{AccountId, FriendRequestId, IrohEndpointId, MailboxInboxId, ManifestId},
     manifest::{
         DirectAddressesV1, GovernanceProofOperationsV1, ManifestGovernanceProofV1,
         ManifestProofBytesV1, RelayUrlsV1, TransportBindingUnsignedV1,
     },
     message::MessageTypeV2,
-    wire::{DeviceOperationKindV1, DocumentKindV1, WireVersionV1},
+    relationship::{
+        RelationshipCausalParentsV1, RelationshipContactRequestedV1, RelationshipEventIdBodyV1,
+        RelationshipEventUnsignedV1, SignedRelationshipEventV1, derive_relationship_event_id,
+    },
+    relationship_publication::RelationshipDocumentRecordV1,
+    wire::{DeviceOperationKindV1, DocumentKindV1, RelationshipEventKindV1, WireVersionV1},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
 use hub_net::{
@@ -31,8 +37,14 @@ use hub_net::{
     HubProtocol, HubRouterBuilder, IrohEndpoint, IrohSecretKey, PeerGovernanceHandlerV2,
     ProtocolLimits, read_frame_v2, write_v2_frame,
 };
-use hub_store::{DocumentSnapshot, PeerSyncKey, PeerSyncStateSnapshot};
-use hub_viewbase::{ExternalContactEvidenceCatalog, validate_complete_governance};
+use hub_store::{
+    DocumentSnapshot, PeerSyncKey, PeerSyncStateSnapshot, RelationshipDocumentDescriptor, Store,
+};
+use hub_viewbase::{
+    ExternalContactEvidenceCatalog, ManifestCatalog, RelationshipLaneInput,
+    RelationshipLaneQuarantine, RelationshipLaneSelector, reduce_relationship_lane,
+    validate_complete_governance,
+};
 use tempfile::TempDir;
 use tokio::time::timeout;
 
@@ -109,6 +121,149 @@ impl Fixture {
             manifest_id,
         }
     }
+}
+
+#[tokio::test]
+async fn relationship_document_sync_commits_lane_rows_and_survives_restart() {
+    let fixture = Fixture::new(41, true).await;
+    let account_id = fixture.descriptor.account_id;
+    let peer_account = AccountId::from_bytes([201; 32]);
+    let relationship = RelationshipDocumentDescriptor::new(RelationshipDocumentIdBodyV1 {
+        version: WireVersionV1::new(),
+        owner_account: account_id,
+        peer_account,
+        generation: 1,
+    })
+    .unwrap();
+    let governance = fixture
+        .app_a
+        .store()
+        .governance()
+        .load_page(account_id, None, 512)
+        .unwrap()
+        .operations;
+    let complete = validate_complete_governance(account_id, &governance).unwrap();
+    let manifest = complete.reduction().manifest.clone().unwrap();
+    let mut manifests = ManifestCatalog::new();
+    manifests
+        .validate_and_insert(&manifest, &governance)
+        .unwrap();
+    let first = relationship_event(
+        &fixture.device_a,
+        account_id,
+        peer_account,
+        fixture.manifest_id,
+        1,
+        None,
+    );
+    let selector = relationship_selector(&first);
+    let first_reduction = reduce_relationship_lane(RelationshipLaneInput {
+        selector,
+        governance: &complete,
+        events: std::slice::from_ref(&first),
+        freeze_openings: &[],
+        manifests: &manifests,
+        quarantine: RelationshipLaneQuarantine::default(),
+    })
+    .unwrap();
+    let first_record = RelationshipDocumentRecordV1::relationship_event(&first).unwrap();
+    for app in [&fixture.app_a, &fixture.app_b] {
+        app.store()
+            .relationships()
+            .publish_authored_relationship(
+                account_id,
+                first.unsigned.event_id,
+                &first_reduction,
+                std::slice::from_ref(&first_record),
+            )
+            .unwrap();
+    }
+    let second = relationship_event(
+        &fixture.device_a,
+        account_id,
+        peer_account,
+        fixture.manifest_id,
+        2,
+        Some(first.unsigned.event_id),
+    );
+    let second_reduction = reduce_relationship_lane(RelationshipLaneInput {
+        selector,
+        governance: &complete,
+        events: &[first, second.clone()],
+        freeze_openings: &[],
+        manifests: &manifests,
+        quarantine: RelationshipLaneQuarantine::default(),
+    })
+    .unwrap();
+    fixture
+        .app_b
+        .store()
+        .relationships()
+        .publish_authored_relationship(
+            account_id,
+            second.unsigned.event_id,
+            &second_reduction,
+            &[RelationshipDocumentRecordV1::relationship_event(&second).unwrap()],
+        )
+        .unwrap();
+
+    let router = HubRouterBuilder::new(fixture.endpoint_b)
+        .accept_handler(
+            HubProtocol::DeviceSyncV2,
+            DeviceSyncHandler::new(
+                fixture.app_b.clone(),
+                fixture.device_b.clone(),
+                DeviceSyncRuntimeConfig::production(),
+            ),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    timeout(
+        TEST_TIMEOUT,
+        DeviceSyncClient::new(DeviceSyncRuntimeConfig::production()).sync_relationship_document(
+            &fixture.app_a,
+            &fixture.endpoint_a,
+            DeviceSyncTarget::new(
+                fixture.device_b.device_id(),
+                fixture.device_b.generation(),
+                router.endpoint().addr(),
+            )
+            .unwrap(),
+            &fixture.device_a,
+            relationship.clone(),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        fixture
+            .app_a
+            .store()
+            .documents()
+            .get_relationship(&relationship)
+            .unwrap()
+            .unwrap()
+            .heads,
+        fixture
+            .app_b
+            .store()
+            .documents()
+            .get_relationship(&relationship)
+            .unwrap()
+            .unwrap()
+            .heads
+    );
+
+    fixture.endpoint_a.close().await;
+    router.shutdown().await.unwrap();
+    let path_a = fixture._dir_a.path().to_path_buf();
+    let path_b = fixture._dir_b.path().to_path_buf();
+    drop(fixture.app_a);
+    drop(fixture.app_b);
+    Store::open(Some(&path_a)).unwrap();
+    Store::open(Some(&path_b)).unwrap();
 }
 
 #[tokio::test]
@@ -890,6 +1045,52 @@ fn signed_operation(
             id_body,
         })
         .expect("sign operation")
+}
+
+fn relationship_event(
+    device: &DeviceKeyBundle,
+    account_id: AccountId,
+    peer_account: AccountId,
+    manifest_id: ManifestId,
+    lane_seq: u16,
+    previous_event_id: Option<hub_core::ids::RelationshipEventId>,
+) -> SignedRelationshipEventV1 {
+    let selected = RelationshipContactRequestedV1 {
+        version: WireVersionV1::new(),
+        request_id: FriendRequestId::from_bytes([lane_seq as u8; 16]),
+        peer_account,
+    };
+    let id_body = RelationshipEventIdBodyV1 {
+        version: WireVersionV1::new(),
+        account_id,
+        peer_account,
+        author_device_id: device.device_id(),
+        author_device_generation: device.generation(),
+        author_manifest_id: manifest_id,
+        lane_seq,
+        previous_event_id,
+        causal_parents: RelationshipCausalParentsV1::new(Vec::new()).unwrap(),
+        created_at_ms: u64::from(lane_seq),
+        event_kind: RelationshipEventKindV1::CONTACT_REQUESTED,
+        event_body: BoundedBytes::new(encode_canonical_body(&selected).unwrap()).unwrap(),
+    };
+    device
+        .sign_relationship_event(RelationshipEventUnsignedV1 {
+            version: WireVersionV1::new(),
+            event_id: derive_relationship_event_id(&id_body).unwrap(),
+            id_body,
+        })
+        .unwrap()
+}
+
+fn relationship_selector(event: &SignedRelationshipEventV1) -> RelationshipLaneSelector {
+    let body = &event.unsigned.id_body;
+    RelationshipLaneSelector {
+        event_account: body.account_id,
+        peer_account: body.peer_account,
+        device_id: body.author_device_id,
+        device_generation: body.author_device_generation,
+    }
 }
 
 fn account_core_descriptor(account_id: AccountId) -> AccountDocumentDescriptor {

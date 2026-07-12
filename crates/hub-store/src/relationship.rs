@@ -8,6 +8,7 @@ pub(crate) mod quarantine;
 mod reduction;
 mod repository;
 pub(crate) mod reservation;
+mod sync;
 
 pub(crate) use audit::audit;
 pub(crate) use publication::publish_authored_relationship_in_write;
@@ -34,6 +35,7 @@ pub use repository::{
     MAX_RELATIONSHIP_PEERS_PER_DIRECTORY, RelationshipAppendOutcome, RelationshipLaneSnapshot,
     RelationshipRepository, RelationshipUsageSnapshot,
 };
+pub use sync::SyncedRelationshipCommit;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RelationshipStoreError {

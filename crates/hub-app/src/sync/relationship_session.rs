@@ -1,0 +1,307 @@
+use std::{
+    sync::{Arc, Mutex},
+    time::Instant,
+};
+
+use automerge::sync::{Capability, MessageVersion, State};
+use hub_core::{
+    device_sync::{AutomergeMessageBytesV1, SyncBudgetV1},
+    device_sync_v2::{AutomergeSyncMessageV2, SyncOpenV2},
+    wire::WireVersionV2,
+};
+use hub_store::{
+    PeerSyncKey, PeerSyncStateSnapshot, PeerSyncStateUpdate, RelationshipDocumentDescriptor,
+};
+
+use super::{
+    AuthorizedPeerContext, DocumentOwnerError, DocumentSyncSessionError,
+    RelationshipDocumentRegistry, RelationshipDocumentRegistryError,
+    session::{decode_message_exact, encode_state_checked, load_peer_state},
+};
+use crate::{HubApp, SyncAuthorityStateError};
+
+pub struct RelationshipSyncSession<'app> {
+    app: &'app HubApp,
+    context: AuthorizedPeerContext,
+    descriptor: RelationshipDocumentDescriptor,
+    owner: Arc<Mutex<()>>,
+    peer_key: PeerSyncKey,
+    peer_state: State,
+    peer_state_revision: Option<u64>,
+    budget: SyncBudgetV1,
+    started_at: Instant,
+    transferred_bytes: u64,
+    processed_changes: u32,
+    terminal: bool,
+}
+
+impl<'app> RelationshipSyncSession<'app> {
+    pub(crate) fn open(
+        app: &'app HubApp,
+        context: AuthorizedPeerContext,
+        open: &SyncOpenV2,
+        descriptor: RelationshipDocumentDescriptor,
+        local_budget: SyncBudgetV1,
+    ) -> Result<Self, RelationshipSyncSessionError> {
+        let budget = app
+            .validate_relationship_sync_open(&context, open, &descriptor, local_budget)?
+            .get();
+        let peer_key = PeerSyncKey::new(
+            context.account_id(),
+            descriptor.document_id,
+            context.peer_device_id(),
+            context.peer_device_generation(),
+        )?;
+        let owner = app
+            .document_owners
+            .owner(descriptor.account_id(), descriptor.document_id)
+            .map_err(RelationshipSyncSessionError::from)?;
+        let (peer_state, peer_state_revision) = {
+            let _guard = owner
+                .lock()
+                .map_err(|_| RelationshipSyncSessionError::DocumentOwnerUnavailable)?;
+            app.revalidate_sync_peer(&context)?;
+            let registry = RelationshipDocumentRegistry::new(app.store());
+            let (_, stored_state) = registry.load_for_peer(descriptor.clone(), peer_key)?;
+            load_peer_state(stored_state).map_err(RelationshipSyncSessionError::from)?
+        };
+        Ok(Self {
+            app,
+            context,
+            descriptor,
+            owner,
+            peer_key,
+            peer_state,
+            peer_state_revision,
+            budget,
+            started_at: Instant::now(),
+            transferred_bytes: 0,
+            processed_changes: 0,
+            terminal: false,
+        })
+    }
+
+    pub fn next_message(
+        &mut self,
+    ) -> Result<Option<AutomergeSyncMessageV2>, RelationshipSyncSessionError> {
+        self.ensure_active()?;
+        self.ensure_time_budget()?;
+        let owner = Arc::clone(&self.owner);
+        let _guard = owner
+            .lock()
+            .map_err(|_| RelationshipSyncSessionError::DocumentOwnerUnavailable)?;
+        self.app.revalidate_sync_peer(&self.context)?;
+        let registry = RelationshipDocumentRegistry::new(self.app.store());
+        let (mut persisted, stored_state) =
+            registry.load_for_peer(self.descriptor.clone(), self.peer_key)?;
+        self.ensure_peer_revision(stored_state.as_ref())?;
+        let mut candidate_state = self.peer_state.clone();
+        let sent_before = candidate_state.sent_hashes.clone();
+        let Some(message) = persisted
+            .document_mut()
+            .generate_sync_message(&mut candidate_state)
+        else {
+            self.peer_state = candidate_state;
+            return Ok(None);
+        };
+        if message.version != MessageVersion::V1 {
+            return Err(RelationshipSyncSessionError::UnsupportedAutomergeMessageVersion);
+        }
+        let sent_changes = candidate_state.sent_hashes.difference(&sent_before).count();
+        let encoded = message.encode();
+        self.charge(encoded.len(), sent_changes)?;
+        let message = AutomergeMessageBytesV1::new(encoded)
+            .map_err(|_| RelationshipSyncSessionError::MessageBytesExceeded)?;
+        self.peer_state = candidate_state;
+        Ok(Some(AutomergeSyncMessageV2 {
+            version: WireVersionV2::new(),
+            message,
+        }))
+    }
+
+    pub fn receive_message(
+        &mut self,
+        incoming: &AutomergeSyncMessageV2,
+    ) -> Result<u32, RelationshipSyncSessionError> {
+        self.ensure_active()?;
+        self.ensure_time_budget()?;
+        self.app.revalidate_sync_peer(&self.context)?;
+        let encoded = incoming.message.as_slice();
+        self.charge_bytes(encoded.len())?;
+        let message = decode_message_exact(encoded, self.budget.max_session_changes as usize)
+            .map_err(RelationshipSyncSessionError::from)?;
+        let wire_changes = message.changes.len();
+        self.ensure_change_capacity(wire_changes)?;
+        let owner = Arc::clone(&self.owner);
+        let _guard = owner
+            .lock()
+            .map_err(|_| RelationshipSyncSessionError::DocumentOwnerUnavailable)?;
+        self.app.revalidate_sync_peer(&self.context)?;
+        let registry = RelationshipDocumentRegistry::new(self.app.store());
+        let (mut persisted, stored_state) =
+            registry.load_for_peer(self.descriptor.clone(), self.peer_key)?;
+        self.ensure_peer_revision(stored_state.as_ref())?;
+        let mut candidate = persisted.document_mut().fork_candidate();
+        let mut candidate_state = self.peer_state.clone();
+        let received = match candidate.receive_sync_message(&mut candidate_state, message) {
+            Ok(received) => received,
+            Err(error) => {
+                self.charge_changes(wire_changes.max(error.processed_changes))?;
+                return Err(RelationshipSyncSessionError::Document(*error.error));
+            }
+        };
+        self.charge_changes(wire_changes.max(received.processed_changes))?;
+        candidate_state.their_capabilities = Some(vec![Capability::MessageV1]);
+        let state_bytes =
+            encode_state_checked(&candidate_state).map_err(RelationshipSyncSessionError::from)?;
+        self.ensure_time_budget()?;
+        let expected_authority = self.app.validated_sync_frontier(&self.context)?;
+        let committed = registry.commit_peer_candidate(
+            &mut persisted,
+            candidate,
+            &expected_authority,
+            PeerSyncStateUpdate {
+                key: self.peer_key,
+                expected_revision: self.peer_state_revision,
+                bytes: state_bytes,
+            },
+        )?;
+        self.peer_state = candidate_state;
+        self.peer_state_revision = Some(committed.revision);
+        u32::try_from(received.processed_changes)
+            .map_err(|_| RelationshipSyncSessionError::SessionChangesExceeded)
+    }
+
+    fn ensure_peer_revision(
+        &self,
+        stored: Option<&PeerSyncStateSnapshot>,
+    ) -> Result<(), RelationshipSyncSessionError> {
+        let actual = stored.map(|state| state.revision);
+        if actual != self.peer_state_revision {
+            return Err(RelationshipSyncSessionError::PeerStateChanged {
+                expected: self.peer_state_revision,
+                actual,
+            });
+        }
+        Ok(())
+    }
+
+    fn charge(&mut self, bytes: usize, changes: usize) -> Result<(), RelationshipSyncSessionError> {
+        self.charge_bytes(bytes)?;
+        self.charge_changes(changes)
+    }
+
+    fn charge_bytes(&mut self, bytes: usize) -> Result<(), RelationshipSyncSessionError> {
+        if bytes > self.budget.max_message_bytes as usize {
+            self.terminal = true;
+            return Err(RelationshipSyncSessionError::MessageBytesExceeded);
+        }
+        let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+        self.transferred_bytes = self
+            .transferred_bytes
+            .checked_add(bytes)
+            .filter(|total| *total <= self.budget.max_session_bytes)
+            .ok_or_else(|| {
+                self.terminal = true;
+                RelationshipSyncSessionError::SessionBytesExceeded
+            })?;
+        Ok(())
+    }
+
+    fn charge_changes(&mut self, changes: usize) -> Result<(), RelationshipSyncSessionError> {
+        let changes = u32::try_from(changes).unwrap_or(u32::MAX);
+        self.processed_changes = self
+            .processed_changes
+            .checked_add(changes)
+            .filter(|total| *total <= self.budget.max_session_changes)
+            .ok_or_else(|| {
+                self.terminal = true;
+                RelationshipSyncSessionError::SessionChangesExceeded
+            })?;
+        Ok(())
+    }
+
+    fn ensure_change_capacity(
+        &mut self,
+        changes: usize,
+    ) -> Result<(), RelationshipSyncSessionError> {
+        if changes
+            > self
+                .budget
+                .max_session_changes
+                .saturating_sub(self.processed_changes) as usize
+        {
+            self.terminal = true;
+            return Err(RelationshipSyncSessionError::SessionChangesExceeded);
+        }
+        Ok(())
+    }
+
+    fn ensure_active(&self) -> Result<(), RelationshipSyncSessionError> {
+        if self.terminal {
+            Err(RelationshipSyncSessionError::SessionTerminated)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn ensure_time_budget(&self) -> Result<(), RelationshipSyncSessionError> {
+        let elapsed = u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+        if elapsed > self.budget.max_session_duration_ms {
+            Err(RelationshipSyncSessionError::SessionExpired)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RelationshipSyncSessionError {
+    #[error("document owner is unavailable")]
+    DocumentOwnerUnavailable,
+    #[error("Automerge V2 compressed-document sync messages are not accepted")]
+    UnsupportedAutomergeMessageVersion,
+    #[error("Automerge sync message exceeds the negotiated message-byte budget")]
+    MessageBytesExceeded,
+    #[error("sync session exceeds the negotiated transferred-byte budget")]
+    SessionBytesExceeded,
+    #[error("sync session exceeds the negotiated change budget")]
+    SessionChangesExceeded,
+    #[error("sync session exceeds the negotiated duration budget")]
+    SessionExpired,
+    #[error("sync session is terminal after a budget violation")]
+    SessionTerminated,
+    #[error("peer sync state changed concurrently: expected {expected:?}, actual {actual:?}")]
+    PeerStateChanged {
+        expected: Option<u64>,
+        actual: Option<u64>,
+    },
+    #[error(transparent)]
+    Codec(Box<DocumentSyncSessionError>),
+    #[error(transparent)]
+    Authority(#[from] SyncAuthorityStateError),
+    #[error(transparent)]
+    Registry(Box<RelationshipDocumentRegistryError>),
+    #[error(transparent)]
+    Document(#[from] hub_viewbase::RelationshipDocumentError),
+    #[error(transparent)]
+    Store(#[from] hub_store::DocumentStoreError),
+}
+
+impl From<DocumentOwnerError> for RelationshipSyncSessionError {
+    fn from(_: DocumentOwnerError) -> Self {
+        Self::DocumentOwnerUnavailable
+    }
+}
+
+impl From<DocumentSyncSessionError> for RelationshipSyncSessionError {
+    fn from(error: DocumentSyncSessionError) -> Self {
+        Self::Codec(Box::new(error))
+    }
+}
+
+impl From<RelationshipDocumentRegistryError> for RelationshipSyncSessionError {
+    fn from(error: RelationshipDocumentRegistryError) -> Self {
+        Self::Registry(Box::new(error))
+    }
+}

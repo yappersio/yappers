@@ -121,6 +121,16 @@ impl HubApp {
         )
     }
 
+    pub fn open_relationship_sync_session(
+        &self,
+        context: sync::AuthorizedPeerContext,
+        open: &hub_core::device_sync_v2::SyncOpenV2,
+        descriptor: hub_store::RelationshipDocumentDescriptor,
+        local_budget: hub_core::device_sync::SyncBudgetV1,
+    ) -> Result<sync::RelationshipSyncSession<'_>, sync::RelationshipSyncSessionError> {
+        sync::RelationshipSyncSession::open(self, context, open, descriptor, local_budget)
+    }
+
     #[must_use]
     pub const fn local_documents(&self) -> sync::LocalDocumentUseCases<'_> {
         sync::LocalDocumentUseCases::new(self)

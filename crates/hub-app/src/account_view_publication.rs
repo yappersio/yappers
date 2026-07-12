@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, HashSet};
 use hub_core::{
     bounded::BoundedVec,
     codec::{decode_canonical_body, encode_canonical_body},
+    document_v2::RelationshipDocumentIdBodyV1,
     governance::SignedOpV1,
     ids::{AccountId, PacketId},
     peer_governance::{
@@ -10,7 +11,7 @@ use hub_core::{
         derive_peer_governance_evidence_set_hash,
     },
     relationship::SignedRelationshipEventV1,
-    relationship_publication::RelationshipDocumentRecordKindV1,
+    relationship_publication::{RelationshipDocumentRecordKindV1, RelationshipDocumentRecordV1},
     relationship_smt::RelationshipLaneFreezeOpeningV1,
     relationship_store::{
         RelationshipPeerSafetyGateV1, RelationshipQuarantineEntryV1,
@@ -33,11 +34,11 @@ use hub_viewbase::{
     ManifestCatalog, ManifestCatalogError, PrivateRelationshipPolicyInput,
     RelationshipDirectionInput, RelationshipDirectionQuarantine, RelationshipDocument,
     RelationshipDocumentError, RelationshipLaneInput, RelationshipLaneQuarantine,
-    RelationshipLaneSelector, RelationshipPairInput, SourceReduceError, SourceReduction,
-    ValidatedAccountViewCheckpointV2, build_account_view_v2, prepare_account_view_checkpoint_v2,
-    project_account_relationship_v2, reduce_account, reduce_private_relationship_policies,
-    reduce_relationship_direction, reduce_relationship_lane, reduce_relationship_pair,
-    reduce_source_generation, validate_complete_governance,
+    RelationshipLaneReduction, RelationshipLaneSelector, RelationshipPairInput, SourceReduceError,
+    SourceReduction, ValidatedAccountViewCheckpointV2, build_account_view_v2,
+    prepare_account_view_checkpoint_v2, project_account_relationship_v2, reduce_account,
+    reduce_private_relationship_policies, reduce_relationship_direction, reduce_relationship_lane,
+    reduce_relationship_pair, reduce_source_generation, validate_complete_governance,
 };
 
 use crate::HubApp;
@@ -259,6 +260,155 @@ fn build_manifest_catalog(
     Ok(catalog)
 }
 
+pub(crate) fn validate_synced_relationship_records(
+    local_account: AccountId,
+    descriptor: &RelationshipDocumentIdBodyV1,
+    records: &[RelationshipDocumentRecordV1],
+    evidence: &UntrustedAccountViewEvidenceV2,
+) -> Result<Vec<RelationshipLaneReduction>, AccountViewPublicationError> {
+    if evidence.account_id() != local_account
+        || descriptor.owner_account != local_account
+        || !evidence
+            .reservations()
+            .iter()
+            .any(|reservation| reservation.descriptor == *descriptor)
+    {
+        return Err(AccountViewPublicationError::EvidenceMismatch);
+    }
+
+    let local_governance = validate_complete_governance(local_account, evidence.governance())?;
+    if local_governance.reduction().governance_heads != evidence.governance_frontier() {
+        return Err(AccountViewPublicationError::EvidenceMismatch);
+    }
+    let local_manifests = build_manifest_catalog(
+        local_account,
+        &local_governance,
+        evidence.governance(),
+        evidence.manifests(),
+    )?;
+    let peers = build_peer_contexts(evidence.peer_governance())?;
+    let grouped = group_relationship_records(descriptor, records)?;
+    reduce_relationship_lanes(
+        local_account,
+        descriptor.peer_account,
+        evidence,
+        &local_governance,
+        &local_manifests,
+        &peers,
+        grouped,
+        MissingPeerAuthority::Reject,
+    )
+}
+
+struct GroupedRelationshipRecords {
+    events: BTreeMap<RelationshipLaneSelector, Vec<SignedRelationshipEventV1>>,
+    openings: BTreeMap<RelationshipLaneSelector, Vec<RelationshipLaneFreezeOpeningV1>>,
+}
+
+fn group_relationship_records(
+    descriptor: &RelationshipDocumentIdBodyV1,
+    records: &[RelationshipDocumentRecordV1],
+) -> Result<GroupedRelationshipRecords, AccountViewPublicationError> {
+    let mut events = BTreeMap::new();
+    let mut openings = BTreeMap::new();
+    for record in records {
+        record
+            .validate_for_descriptor(descriptor)
+            .map_err(|_| AccountViewPublicationError::EvidenceMismatch)?;
+        if record.record_kind == RelationshipDocumentRecordKindV1::RELATIONSHIP_EVENT {
+            let event =
+                decode_canonical_body::<SignedRelationshipEventV1>(record.value.as_slice())?;
+            let body = &event.unsigned.id_body;
+            events
+                .entry(RelationshipLaneSelector {
+                    event_account: body.account_id,
+                    peer_account: body.peer_account,
+                    device_id: body.author_device_id,
+                    device_generation: body.author_device_generation,
+                })
+                .or_insert_with(Vec::new)
+                .push(event);
+        } else {
+            let opening =
+                decode_canonical_body::<RelationshipLaneFreezeOpeningV1>(record.value.as_slice())?;
+            let head = &opening.lane_head;
+            openings
+                .entry(RelationshipLaneSelector {
+                    event_account: head.account_id,
+                    peer_account: head.peer_account,
+                    device_id: head.device_id,
+                    device_generation: head.device_generation,
+                })
+                .or_insert_with(Vec::new)
+                .push(opening);
+        }
+    }
+    if openings
+        .keys()
+        .any(|selector| !events.contains_key(selector))
+    {
+        return Err(AccountViewPublicationError::EvidenceMismatch);
+    }
+    Ok(GroupedRelationshipRecords { events, openings })
+}
+
+#[derive(Clone, Copy)]
+enum MissingPeerAuthority {
+    Buffer,
+    Reject,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reduce_relationship_lanes(
+    local_account: AccountId,
+    peer_account: AccountId,
+    evidence: &UntrustedAccountViewEvidenceV2,
+    local_governance: &CompleteGovernance,
+    local_manifests: &ManifestCatalog,
+    peers: &BTreeMap<AccountId, PeerContext>,
+    grouped: GroupedRelationshipRecords,
+    missing_peer_authority: MissingPeerAuthority,
+) -> Result<Vec<RelationshipLaneReduction>, AccountViewPublicationError> {
+    let mut reductions = Vec::new();
+    for (selector, lane_events) in grouped.events {
+        let (governance, manifests) = if selector.event_account == local_account {
+            (local_governance, local_manifests)
+        } else {
+            let Some(peer) = peers.get(&peer_account) else {
+                if matches!(missing_peer_authority, MissingPeerAuthority::Buffer) {
+                    continue;
+                }
+                return Err(AccountViewPublicationError::EvidenceMismatch);
+            };
+            (&peer.governance, &peer.manifests)
+        };
+        let quarantine = evidence
+            .lane_quarantine()
+            .iter()
+            .find(|row| {
+                row.event_account == selector.event_account
+                    && row.peer_account == selector.peer_account
+                    && row.device_id == selector.device_id
+                    && row.device_generation == selector.device_generation
+            })
+            .map(|row| {
+                // SAFETY: candidate rows came from the exclusive store snapshot after full audit.
+                unsafe { RelationshipLaneQuarantine::restore_trusted_store_record(row) }
+            })
+            .transpose()?
+            .unwrap_or_default();
+        reductions.push(reduce_relationship_lane(RelationshipLaneInput {
+            selector,
+            governance,
+            events: &lane_events,
+            freeze_openings: grouped.openings.get(&selector).map_or(&[], Vec::as_slice),
+            manifests,
+            quarantine,
+        })?);
+    }
+    Ok(reductions)
+}
+
 fn reduce_relationships(
     local_account: AccountId,
     evidence: &UntrustedAccountViewEvidenceV2,
@@ -286,84 +436,21 @@ fn reduce_relationships(
             None if !reservation.materialized => Vec::new(),
             None => return Err(AccountViewPublicationError::EvidenceMismatch),
         };
-        let mut events =
-            BTreeMap::<RelationshipLaneSelector, Vec<SignedRelationshipEventV1>>::new();
-        let mut openings =
-            BTreeMap::<RelationshipLaneSelector, Vec<RelationshipLaneFreezeOpeningV1>>::new();
-        for record in records {
-            if record.record_kind == RelationshipDocumentRecordKindV1::RELATIONSHIP_EVENT {
-                let event =
-                    decode_canonical_body::<SignedRelationshipEventV1>(record.value.as_slice())?;
-                let body = &event.unsigned.id_body;
-                events
-                    .entry(RelationshipLaneSelector {
-                        event_account: body.account_id,
-                        peer_account: body.peer_account,
-                        device_id: body.author_device_id,
-                        device_generation: body.author_device_generation,
-                    })
-                    .or_default()
-                    .push(event);
-            } else {
-                let opening = decode_canonical_body::<RelationshipLaneFreezeOpeningV1>(
-                    record.value.as_slice(),
-                )?;
-                let head = &opening.lane_head;
-                openings
-                    .entry(RelationshipLaneSelector {
-                        event_account: head.account_id,
-                        peer_account: head.peer_account,
-                        device_id: head.device_id,
-                        device_generation: head.device_generation,
-                    })
-                    .or_default()
-                    .push(opening);
-            }
-        }
-        if openings
-            .keys()
-            .any(|selector| !events.contains_key(selector))
-        {
-            return Err(AccountViewPublicationError::EvidenceMismatch);
-        }
+        let grouped = group_relationship_records(&reservation.descriptor, &records)?;
+        let reductions = reduce_relationship_lanes(
+            local_account,
+            peer_account,
+            evidence,
+            local_governance,
+            local_manifests,
+            peers,
+            grouped,
+            MissingPeerAuthority::Buffer,
+        )?;
         let mut local_lanes = Vec::new();
         let mut peer_lanes = Vec::new();
-        for (selector, lane_events) in events {
-            let (governance, manifests) = if selector.event_account == local_account {
-                (local_governance, local_manifests)
-            } else {
-                let Some(peer) = peers.get(&peer_account) else {
-                    // Missing peer governance is authority-unavailable, not malformed evidence.
-                    // Omitting this lane keeps its events buffered and the peer frontier requests
-                    // refresh without suppressing independently valid local-direction evidence.
-                    continue;
-                };
-                (&peer.governance, &peer.manifests)
-            };
-            let quarantine = evidence
-                .lane_quarantine()
-                .iter()
-                .find(|row| {
-                    row.event_account == selector.event_account
-                        && row.peer_account == selector.peer_account
-                        && row.device_id == selector.device_id
-                        && row.device_generation == selector.device_generation
-                })
-                .map(|row| {
-                    // SAFETY: candidate rows came from the exclusive store snapshot after full audit.
-                    unsafe { RelationshipLaneQuarantine::restore_trusted_store_record(row) }
-                })
-                .transpose()?
-                .unwrap_or_default();
-            let reduction = reduce_relationship_lane(RelationshipLaneInput {
-                selector,
-                governance,
-                events: &lane_events,
-                freeze_openings: openings.get(&selector).map_or(&[], Vec::as_slice),
-                manifests,
-                quarantine,
-            })?;
-            if selector.event_account == local_account {
+        for reduction in reductions {
+            if reduction.selector().event_account == local_account {
                 local_lanes.push(reduction);
             } else {
                 peer_lanes.push(reduction);

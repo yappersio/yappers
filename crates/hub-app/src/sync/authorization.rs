@@ -127,14 +127,40 @@ impl AccountAuthorityOwner {
         advertised_heads: Vec<[u8; 32]>,
         budget: SyncBudgetV1,
     ) -> Result<SyncOpenV2, AuthorizedPeerError> {
+        descriptor
+            .validate()
+            .map_err(|_| AuthorizedPeerError::DocumentMismatch)?;
+        self.build_open_descriptor(
+            local_device_id,
+            local_device_generation,
+            descriptor.account_id,
+            descriptor.document_id,
+            SyncDocumentDescriptorV2::account_v1(descriptor.body.clone()),
+            advertised_heads,
+            budget,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn build_open_descriptor(
+        &self,
+        local_device_id: DeviceId,
+        local_device_generation: u32,
+        account_id: AccountId,
+        document_id: hub_core::ids::DocumentId,
+        document: SyncDocumentDescriptorV2,
+        advertised_heads: Vec<[u8; 32]>,
+        budget: SyncBudgetV1,
+    ) -> Result<SyncOpenV2, AuthorizedPeerError> {
         find_active_peer(
             &self.current_manifest,
             local_device_id,
             local_device_generation,
         )?;
-        descriptor
-            .validate()
-            .map_err(|_| AuthorizedPeerError::DocumentMismatch)?;
+        if account_id != self.account_id || document.derive_document_id().ok() != Some(document_id)
+        {
+            return Err(AuthorizedPeerError::DocumentMismatch);
+        }
         budget
             .validate()
             .map_err(AuthorizedPeerError::InvalidLocalBudget)?;
@@ -142,9 +168,9 @@ impl AccountAuthorityOwner {
             .map_err(|_| AuthorizedPeerError::InvalidAdvertisedHeads)?;
         let open = SyncOpenV2 {
             version: WireVersionV2::new(),
-            account_id: self.account_id,
-            document_id: descriptor.document_id,
-            document: SyncDocumentDescriptorV2::account_v1(descriptor.body.clone()),
+            account_id,
+            document_id,
+            document,
             manifest_id: self.current_manifest.manifest_id,
             device_id: local_device_id,
             device_generation: local_device_generation,
@@ -163,15 +189,34 @@ impl AccountAuthorityOwner {
         descriptor: &AccountDocumentDescriptor,
         local_budget: SyncBudgetV1,
     ) -> Result<NegotiatedSyncBudget, AuthorizedPeerError> {
+        descriptor
+            .validate()
+            .map_err(|_| AuthorizedPeerError::DocumentMismatch)?;
+        self.validate_open_descriptor(
+            context,
+            open,
+            descriptor.account_id,
+            descriptor.document_id,
+            &SyncDocumentDescriptorV2::account_v1(descriptor.body.clone()),
+            local_budget,
+        )
+    }
+
+    pub(crate) fn validate_open_descriptor(
+        &self,
+        context: &AuthorizedPeerContext,
+        open: &SyncOpenV2,
+        account_id: AccountId,
+        document_id: hub_core::ids::DocumentId,
+        document: &SyncDocumentDescriptorV2,
+        local_budget: SyncBudgetV1,
+    ) -> Result<NegotiatedSyncBudget, AuthorizedPeerError> {
         self.revalidate(context)?;
         open.validate_shape()
             .map_err(AuthorizedPeerError::InvalidOpen)?;
         local_budget
             .validate()
             .map_err(AuthorizedPeerError::InvalidLocalBudget)?;
-        descriptor
-            .validate()
-            .map_err(|_| AuthorizedPeerError::DocumentMismatch)?;
         if open.account_id != context.account_id
             || open.manifest_id != context.manifest_id
             || open.device_id != context.peer_device_id
@@ -179,9 +224,10 @@ impl AccountAuthorityOwner {
         {
             return Err(AuthorizedPeerError::PeerSelectorMismatch);
         }
-        if descriptor.account_id != context.account_id
-            || open.document_id != descriptor.document_id
-            || open.document != SyncDocumentDescriptorV2::account_v1(descriptor.body.clone())
+        if account_id != context.account_id
+            || open.document_id != document_id
+            || &open.document != document
+            || document.derive_document_id().ok() != Some(document_id)
         {
             return Err(AuthorizedPeerError::DocumentMismatch);
         }

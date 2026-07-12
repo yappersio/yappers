@@ -204,7 +204,7 @@ impl RelationshipDocument {
     ) -> Result<Vec<RelationshipRecordApply>, RelationshipDocumentError> {
         let mut ordered = records.iter().collect::<Vec<_>>();
         ordered.sort_by_key(|record| RecordIdentity::sort_key(record));
-        let mut candidate = self.fork();
+        let mut candidate = self.fork_candidate();
         let mut outcomes = Vec::with_capacity(ordered.len());
         for record in ordered {
             outcomes.push(candidate.apply_record(record)?);
@@ -274,7 +274,7 @@ impl RelationshipDocument {
         })
     }
 
-    fn fork(&mut self) -> Self {
+    pub fn fork_candidate(&mut self) -> Self {
         Self {
             descriptor: self.descriptor.clone(),
             limits: self.limits,

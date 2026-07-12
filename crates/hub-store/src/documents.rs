@@ -1440,6 +1440,36 @@ fn prepare_merged_peer_update(
     Ok(merged.into_values().collect())
 }
 
+pub(crate) fn prepare_relationship_peer_merge_in_transaction(
+    write: &redb::WriteTransaction,
+    descriptor: &RelationshipDocumentDescriptor,
+    expected_authority: &PeerCommitAuthority,
+    update: &PeerSyncStateUpdate,
+) -> Result<Vec<PeerSyncStateSnapshot>, DocumentStoreError> {
+    validate_transport_binding_scope(
+        descriptor.account_id(),
+        update,
+        &expected_authority.transport_binding,
+    )?;
+    enforce_governance_frontier(
+        write,
+        descriptor.account_id(),
+        &expected_authority.governance_frontier,
+    )?;
+    crate::transport_binding::enforce_commit_token(write, &expected_authority.transport_binding)?;
+    validate_peer_updates(
+        descriptor.account_id(),
+        descriptor.document_id,
+        std::slice::from_ref(update),
+    )?;
+    prepare_merged_peer_update(
+        write,
+        descriptor.account_id(),
+        descriptor.document_id,
+        update,
+    )
+}
+
 fn remove_peer_states(
     write: &redb::WriteTransaction,
     account_id: AccountId,
@@ -1484,6 +1514,16 @@ fn persist_peer_states(
             .map_err(StoreError::from)?;
     }
     Ok(())
+}
+
+pub(crate) fn persist_prepared_peer_states_in_transaction(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    document_id: DocumentId,
+    states: &[PeerSyncStateSnapshot],
+) -> Result<(), DocumentStoreError> {
+    remove_peer_states(write, account_id, document_id)?;
+    persist_peer_states(write, states)
 }
 
 fn durable_write(write: &mut redb::WriteTransaction) -> Result<(), StoreError> {

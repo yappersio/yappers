@@ -334,7 +334,7 @@ impl<'app> DocumentSyncSession<'app> {
     }
 }
 
-fn load_peer_state(
+pub(super) fn load_peer_state(
     stored: Option<PeerSyncStateSnapshot>,
 ) -> Result<(State, Option<u64>), DocumentSyncSessionError> {
     match stored {
@@ -343,7 +343,7 @@ fn load_peer_state(
     }
 }
 
-fn decode_state_exact(bytes: &[u8]) -> Result<State, DocumentSyncSessionError> {
+pub(super) fn decode_state_exact(bytes: &[u8]) -> Result<State, DocumentSyncSessionError> {
     if bytes.len() > MAX_PEER_SYNC_STATE_BYTES {
         return Err(DocumentSyncSessionError::InvalidPersistedPeerState);
     }
@@ -357,7 +357,7 @@ fn decode_state_exact(bytes: &[u8]) -> Result<State, DocumentSyncSessionError> {
     Ok(state)
 }
 
-fn encode_state_checked(state: &State) -> Result<Vec<u8>, DocumentSyncSessionError> {
+pub(super) fn encode_state_checked(state: &State) -> Result<Vec<u8>, DocumentSyncSessionError> {
     validate_hashes(&state.shared_heads, DOCUMENT_SYNC_HEADS)
         .map_err(|_| DocumentSyncSessionError::InvalidPersistedPeerState)?;
     let encoded = state.encode();
@@ -367,7 +367,7 @@ fn encode_state_checked(state: &State) -> Result<Vec<u8>, DocumentSyncSessionErr
     Ok(encoded)
 }
 
-fn decode_message_exact(
+pub(super) fn decode_message_exact(
     bytes: &[u8],
     hash_limit: usize,
 ) -> Result<Message, DocumentSyncSessionError> {

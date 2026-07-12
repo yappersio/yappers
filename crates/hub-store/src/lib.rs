@@ -78,7 +78,7 @@ pub use relationship::{
     PublishedRelationshipRecovery, RelationshipAppendOutcome, RelationshipLaneQuarantineSnapshot,
     RelationshipLaneSnapshot, RelationshipQuarantineOutcome, RelationshipRepository,
     RelationshipSelectorQuarantineSnapshot, RelationshipStoreError, RelationshipUsageSnapshot,
-    StagedRelationshipPublication,
+    StagedRelationshipPublication, SyncedRelationshipCommit,
 };
 pub use source_log::{
     LocalSourceRepository, MAX_SOURCE_BYTES_PER_ACCOUNT, MAX_SOURCE_OPERATIONS_PER_ACCOUNT,

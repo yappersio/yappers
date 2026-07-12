@@ -5,6 +5,8 @@ mod document;
 mod network;
 mod publication;
 mod registry;
+mod relationship_registry;
+mod relationship_session;
 mod session;
 
 pub(crate) use account::{DocumentOwnerError, DocumentOwners};
@@ -25,6 +27,10 @@ pub use publication::{
     RecoveryReport,
 };
 pub use registry::{DocumentRegistry, DocumentRegistryError, PersistedSignedOpDocument};
+pub use relationship_registry::{
+    PersistedRelationshipDocument, RelationshipDocumentRegistry, RelationshipDocumentRegistryError,
+};
+pub use relationship_session::{RelationshipSyncSession, RelationshipSyncSessionError};
 pub use session::{
     DocumentSyncProgress, DocumentSyncReceive, DocumentSyncSession, DocumentSyncSessionError,
 };

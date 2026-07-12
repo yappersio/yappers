@@ -16,11 +16,12 @@ use hub_net::{
     HubDialer, HubProtocol, HubProtocolHandler, HubStreamError, IrohEndpoint, IrohEndpointAddr,
     ProtocolAcceptError, ProtocolLimits, read_frame_v2, write_v2_frame,
 };
+use hub_store::RelationshipDocumentDescriptor;
 use tokio::time::timeout;
 
 use super::{
     AccountDocumentDescriptor, DocumentActor, DocumentError, DocumentLimits, DocumentSyncSession,
-    DocumentSyncSessionError,
+    DocumentSyncSessionError, RelationshipSyncSession, RelationshipSyncSessionError,
 };
 use crate::{HubApp, SyncAuthorityStateError};
 
@@ -70,33 +71,65 @@ impl DeviceSyncHandler {
         let remote_open = read_record(&mut stream, limits).await?.decode_sync_open()?;
         let descriptor = descriptor_from_open(&remote_open)?;
         let context = self.app.authorize_sync_peer(
-            remote_open.account_id,
+            descriptor.account_id(),
             remote_open.device_id,
             remote_open.device_generation,
             peer.endpoint_id(),
         )?;
-        self.app
-            .validate_sync_open(&context, &remote_open, &descriptor, self.config.budget)?;
-        let local_open = self.app.build_document_sync_open(
-            &descriptor,
-            &self.local_device,
-            self.config.budget,
-        )?;
+        let local_open = match &descriptor {
+            SelectedDocument::Account(descriptor) => {
+                self.app.validate_sync_open(
+                    &context,
+                    &remote_open,
+                    descriptor,
+                    self.config.budget,
+                )?;
+                self.app.build_document_sync_open(
+                    descriptor,
+                    &self.local_device,
+                    self.config.budget,
+                )?
+            }
+            SelectedDocument::Relationship(descriptor) => {
+                self.app.validate_relationship_sync_open(
+                    &context,
+                    &remote_open,
+                    descriptor,
+                    self.config.budget,
+                )?;
+                self.app.build_relationship_sync_open(
+                    descriptor,
+                    &self.local_device,
+                    self.config.budget,
+                )?
+            }
+        };
         write_record(
             &mut stream,
             &DeviceSyncRecordV2::from_sync_open(&local_open)?,
             limits,
         )
         .await?;
-        let actor = local_actor(&self.local_device)?;
-        let mut session = self.app.open_document_sync_session(
-            context,
-            &remote_open,
-            descriptor,
-            actor,
-            self.config.document_limits,
-            self.config.budget,
-        )?;
+        let mut session = match descriptor {
+            SelectedDocument::Account(descriptor) => {
+                ActiveSyncSession::Account(self.app.open_document_sync_session(
+                    context,
+                    &remote_open,
+                    descriptor,
+                    local_actor(&self.local_device)?,
+                    self.config.document_limits,
+                    self.config.budget,
+                )?)
+            }
+            SelectedDocument::Relationship(descriptor) => {
+                ActiveSyncSession::Relationship(self.app.open_relationship_sync_session(
+                    context,
+                    &remote_open,
+                    descriptor,
+                    self.config.budget,
+                )?)
+            }
+        };
         run_responder_turns(&mut stream, &mut session, limits).await
     }
 }
@@ -194,8 +227,9 @@ impl DeviceSyncClient {
     {
         let expected_endpoint =
             AuthenticatedTransportPeer::from_iroh_endpoint_id(target.destination.id).endpoint_id();
+        let selected = SelectedDocument::Account(descriptor);
         let context = app.authorize_sync_peer(
-            descriptor.account_id,
+            selected.account_id(),
             target.device_id,
             target.device_generation,
             expected_endpoint,
@@ -213,12 +247,56 @@ impl DeviceSyncClient {
                 app,
                 &connection,
                 local_device,
-                descriptor,
+                selected,
                 context,
                 self.config,
             )
             .await
         })
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => Err(DeviceSyncNetworkError::ConnectionTimeout),
+        };
+        connection.close(0u8.into(), b"device sync closed");
+        result
+    }
+
+    pub async fn sync_relationship_document(
+        &self,
+        app: &HubApp,
+        endpoint: &IrohEndpoint,
+        target: DeviceSyncTarget,
+        local_device: &DeviceKeyBundle,
+        descriptor: RelationshipDocumentDescriptor,
+    ) -> Result<DeviceSyncReport, DeviceSyncNetworkError> {
+        let selected = SelectedDocument::Relationship(descriptor);
+        let expected_endpoint =
+            AuthenticatedTransportPeer::from_iroh_endpoint_id(target.destination.id).endpoint_id();
+        let context = app.authorize_sync_peer(
+            selected.account_id(),
+            target.device_id,
+            target.device_generation,
+            expected_endpoint,
+        )?;
+        let connection = self.dialer.connect(endpoint, target.destination).await?;
+        if AuthenticatedTransportPeer::from_connection(&connection).endpoint_id()
+            != context.authenticated_endpoint_id()
+        {
+            connection.close(0u8.into(), b"device sync endpoint mismatch");
+            return Err(DeviceSyncNetworkError::AuthenticatedEndpointChanged);
+        }
+        let result = match timeout(
+            self.dialer.limits().connection_timeout,
+            run_initiator(
+                app,
+                &connection,
+                local_device,
+                selected,
+                context,
+                self.config,
+            ),
+        )
         .await
         {
             Ok(result) => result,
@@ -241,7 +319,7 @@ async fn run_initiator(
     app: &HubApp,
     connection: &HubConnection,
     local_device: &DeviceKeyBundle,
-    descriptor: AccountDocumentDescriptor,
+    descriptor: SelectedDocument,
     context: super::AuthorizedPeerContext,
     config: DeviceSyncRuntimeConfig,
 ) -> Result<DeviceSyncReport, DeviceSyncNetworkError> {
@@ -252,7 +330,14 @@ async fn run_initiator(
     }
     let mut stream = connection.open_bi().await?;
     app.revalidate_sync_peer(&context)?;
-    let local_open = app.build_document_sync_open(&descriptor, local_device, config.budget)?;
+    let local_open = match &descriptor {
+        SelectedDocument::Account(descriptor) => {
+            app.build_document_sync_open(descriptor, local_device, config.budget)?
+        }
+        SelectedDocument::Relationship(descriptor) => {
+            app.build_relationship_sync_open(descriptor, local_device, config.budget)?
+        }
+    };
     app.revalidate_sync_peer(&context)?;
     write_record(
         &mut stream,
@@ -261,30 +346,47 @@ async fn run_initiator(
     )
     .await?;
     let remote_open = read_record(&mut stream, limits).await?.decode_sync_open()?;
-    if remote_open.account_id != descriptor.account_id
-        || remote_open.document_id != descriptor.document_id
-        || remote_open.document != SyncDocumentDescriptorV2::account_v1(descriptor.body.clone())
+    if remote_open.account_id != descriptor.account_id()
+        || remote_open.document_id != descriptor.document_id()
+        || remote_open.document != descriptor.wire_descriptor()
         || remote_open.device_id != context.peer_device_id()
         || remote_open.device_generation != context.peer_device_generation()
     {
         return Err(DeviceSyncNetworkError::UnexpectedDocument);
     }
-    app.validate_sync_open(&context, &remote_open, &descriptor, config.budget)?;
-    let actor = local_actor(local_device)?;
-    let mut session = app.open_document_sync_session(
-        context,
-        &remote_open,
-        descriptor,
-        actor,
-        config.document_limits,
-        config.budget,
-    )?;
+    let mut session = match descriptor {
+        SelectedDocument::Account(descriptor) => {
+            app.validate_sync_open(&context, &remote_open, &descriptor, config.budget)?;
+            ActiveSyncSession::Account(app.open_document_sync_session(
+                context,
+                &remote_open,
+                descriptor,
+                local_actor(local_device)?,
+                config.document_limits,
+                config.budget,
+            )?)
+        }
+        SelectedDocument::Relationship(descriptor) => {
+            app.validate_relationship_sync_open(
+                &context,
+                &remote_open,
+                &descriptor,
+                config.budget,
+            )?;
+            ActiveSyncSession::Relationship(app.open_relationship_sync_session(
+                context,
+                &remote_open,
+                descriptor,
+                config.budget,
+            )?)
+        }
+    };
     run_initiator_turns(&mut stream, &mut session, limits).await
 }
 
 async fn run_initiator_turns(
     stream: &mut HubBiStream,
-    session: &mut DocumentSyncSession<'_>,
+    session: &mut ActiveSyncSession<'_>,
     limits: ProtocolLimits,
 ) -> Result<DeviceSyncReport, DeviceSyncNetworkError> {
     let mut report = DeviceSyncReport::default();
@@ -301,7 +403,7 @@ async fn run_initiator_turns(
 
 async fn run_responder_turns(
     stream: &mut HubBiStream,
-    session: &mut DocumentSyncSession<'_>,
+    session: &mut ActiveSyncSession<'_>,
     limits: ProtocolLimits,
 ) -> Result<DeviceSyncReport, DeviceSyncNetworkError> {
     let mut report = DeviceSyncReport::default();
@@ -318,7 +420,7 @@ async fn run_responder_turns(
 
 async fn write_next_turn(
     stream: &mut HubBiStream,
-    session: &mut DocumentSyncSession<'_>,
+    session: &mut ActiveSyncSession<'_>,
     limits: ProtocolLimits,
     report: &mut DeviceSyncReport,
 ) -> Result<bool, DeviceSyncNetworkError> {
@@ -340,17 +442,15 @@ async fn write_next_turn(
 
 async fn receive_turn(
     stream: &mut HubBiStream,
-    session: &mut DocumentSyncSession<'_>,
+    session: &mut ActiveSyncSession<'_>,
     limits: ProtocolLimits,
     report: &mut DeviceSyncReport,
 ) -> Result<bool, DeviceSyncNetworkError> {
     let record = read_record(stream, limits).await?;
     if record.record_kind == DeviceSyncRecordKindV2::AUTOMERGE_MESSAGE {
-        let received = session.receive_message(&record.decode_automerge_message()?)?;
+        let applied_changes = session.receive_message(&record.decode_automerge_message()?)?;
         report.received_messages = report.received_messages.saturating_add(1);
-        report.applied_changes = report
-            .applied_changes
-            .saturating_add(received.applied_changes);
+        report.applied_changes = report.applied_changes.saturating_add(applied_changes);
         return Ok(false);
     }
     if record.record_kind == DeviceSyncRecordKindV2::SESSION_CLOSE {
@@ -390,19 +490,81 @@ async fn write_record(
     Ok(())
 }
 
-fn descriptor_from_open(
-    open: &SyncOpenV2,
-) -> Result<AccountDocumentDescriptor, DeviceSyncNetworkError> {
-    let body = open
-        .document
-        .account_v1
-        .clone()
-        .ok_or(DeviceSyncNetworkError::UnexpectedDocument)?;
-    let descriptor = AccountDocumentDescriptor::new(open.account_id, body)?;
-    if descriptor.document_id != open.document_id {
+fn descriptor_from_open(open: &SyncOpenV2) -> Result<SelectedDocument, DeviceSyncNetworkError> {
+    let descriptor = if let Some(body) = open.document.account_v1.clone() {
+        SelectedDocument::Account(AccountDocumentDescriptor::new(open.account_id, body)?)
+    } else if let Some(body) = open.document.relationship_v1.clone() {
+        if body.owner_account != open.account_id {
+            return Err(DeviceSyncNetworkError::UnexpectedDocument);
+        }
+        SelectedDocument::Relationship(RelationshipDocumentDescriptor::new(body)?)
+    } else {
+        return Err(DeviceSyncNetworkError::UnexpectedDocument);
+    };
+    if descriptor.document_id() != open.document_id {
         return Err(DeviceSyncNetworkError::UnexpectedDocument);
     }
     Ok(descriptor)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SelectedDocument {
+    Account(AccountDocumentDescriptor),
+    Relationship(RelationshipDocumentDescriptor),
+}
+
+impl SelectedDocument {
+    fn account_id(&self) -> hub_core::ids::AccountId {
+        match self {
+            Self::Account(descriptor) => descriptor.account_id,
+            Self::Relationship(descriptor) => descriptor.account_id(),
+        }
+    }
+
+    fn document_id(&self) -> hub_core::ids::DocumentId {
+        match self {
+            Self::Account(descriptor) => descriptor.document_id,
+            Self::Relationship(descriptor) => descriptor.document_id,
+        }
+    }
+
+    fn wire_descriptor(&self) -> SyncDocumentDescriptorV2 {
+        match self {
+            Self::Account(descriptor) => {
+                SyncDocumentDescriptorV2::account_v1(descriptor.body.clone())
+            }
+            Self::Relationship(descriptor) => {
+                SyncDocumentDescriptorV2::relationship_v1(descriptor.id_body.clone())
+            }
+        }
+    }
+}
+
+enum ActiveSyncSession<'app> {
+    Account(DocumentSyncSession<'app>),
+    Relationship(RelationshipSyncSession<'app>),
+}
+
+impl ActiveSyncSession<'_> {
+    fn next_message(
+        &mut self,
+    ) -> Result<Option<hub_core::device_sync_v2::AutomergeSyncMessageV2>, DeviceSyncNetworkError>
+    {
+        match self {
+            Self::Account(session) => Ok(session.next_message()?),
+            Self::Relationship(session) => Ok(session.next_message()?),
+        }
+    }
+
+    fn receive_message(
+        &mut self,
+        incoming: &hub_core::device_sync_v2::AutomergeSyncMessageV2,
+    ) -> Result<u32, DeviceSyncNetworkError> {
+        match self {
+            Self::Account(session) => Ok(session.receive_message(incoming)?.applied_changes),
+            Self::Relationship(session) => Ok(session.receive_message(incoming)?),
+        }
+    }
 }
 
 fn local_actor(device: &DeviceKeyBundle) -> Result<DocumentActor, DocumentError> {
@@ -427,6 +589,12 @@ pub enum DeviceSyncNetworkError {
     CatchUp(#[from] super::DocumentCatchUpError),
     #[error(transparent)]
     Session(Box<DocumentSyncSessionError>),
+    #[error(transparent)]
+    RelationshipSession(Box<RelationshipSyncSessionError>),
+    #[error(transparent)]
+    RelationshipRegistry(Box<super::RelationshipDocumentRegistryError>),
+    #[error(transparent)]
+    Store(#[from] hub_store::DocumentStoreError),
     #[error("device-sync peer selected an unexpected document")]
     UnexpectedDocument,
     #[error("device-sync target generation must be nonzero")]
@@ -444,5 +612,17 @@ pub enum DeviceSyncNetworkError {
 impl From<DocumentSyncSessionError> for DeviceSyncNetworkError {
     fn from(error: DocumentSyncSessionError) -> Self {
         Self::Session(Box::new(error))
+    }
+}
+
+impl From<RelationshipSyncSessionError> for DeviceSyncNetworkError {
+    fn from(error: RelationshipSyncSessionError) -> Self {
+        Self::RelationshipSession(Box::new(error))
+    }
+}
+
+impl From<super::RelationshipDocumentRegistryError> for DeviceSyncNetworkError {
+    fn from(error: super::RelationshipDocumentRegistryError) -> Self {
+        Self::RelationshipRegistry(Box::new(error))
     }
 }
