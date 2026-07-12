@@ -24,3 +24,46 @@ fn alpns_command_lists_mailbox_protocol() {
     let stdout = String::from_utf8(output.stdout).expect("stdout must be UTF-8");
     assert!(stdout.contains("mailbox /hub/mailbox/1"));
 }
+
+#[test]
+fn direct_spike_reports_end_to_end_delivery() {
+    let temp = tempfile::tempdir().expect("temp data root");
+    let output = Command::new(env!("CARGO_BIN_EXE_dev-cli"))
+        .args(["direct-spike", "--data-root"])
+        .arg(temp.path())
+        .output()
+        .expect("direct spike must run");
+
+    assert!(
+        output.status.success(),
+        "direct spike failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("stdout must be UTF-8");
+    for status in [
+        "friend_request_received=true",
+        "friend_request_receipt_verified=true",
+        "friend_decision_accepted=true",
+        "friend_decision_receipt_verified=true",
+        "generic_packet_delivered=true",
+        "generic_packet_receipt_verified=true",
+        "node_a_contact=accepted",
+        "node_b_contact=accepted",
+        "node_a_pending_outbox=0",
+        "node_b_pending_outbox=0",
+        "routers_shutdown=true",
+    ] {
+        assert!(
+            stdout.lines().any(|line| line == status),
+            "missing {status}"
+        );
+    }
+    assert!(stdout.lines().any(|line| {
+        line.strip_prefix("node_a_account=")
+            .is_some_and(|id| id.len() == 64)
+    }));
+    assert!(stdout.lines().any(|line| {
+        line.strip_prefix("node_b_account=")
+            .is_some_and(|id| id.len() == 64)
+    }));
+}

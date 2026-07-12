@@ -8,4 +8,11 @@ rust-version.workspace = true
 [dependencies]
 clap.workspace = true
 hub-app.workspace = true
+hub-core.workspace = true
+hub-crypto.workspace = true
 hub-net.workspace = true
+hub-viewbase.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile = "=3.20.0"

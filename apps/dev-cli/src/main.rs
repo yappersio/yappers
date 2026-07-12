@@ -1,3 +1,7 @@
+mod direct_spike;
+
+use std::path::PathBuf;
+
 use clap::{Parser, Subcommand};
 use hub_app::baseline_status;
 use hub_net::{alpn_label, hub_alpns};
@@ -16,9 +20,16 @@ enum Command {
     Baseline,
     /// Print approved MVP Iroh ALPN labels.
     Alpns,
+    /// Run the Phase 06 two-node direct delivery spike.
+    DirectSpike {
+        /// Fresh root under which node-a and node-b stores are created.
+        #[arg(long)]
+        data_root: PathBuf,
+    },
 }
 
-fn main() {
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let cli = Cli::parse();
 
     match cli.command {
@@ -34,5 +45,8 @@ fn main() {
                 println!("{label} {}", String::from_utf8_lossy(alpn));
             }
         }
+        Command::DirectSpike { data_root } => direct_spike::run(&data_root).await?,
     }
+
+    Ok(())
 }
