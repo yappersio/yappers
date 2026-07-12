@@ -22,6 +22,7 @@ pub use delivery::{ApplyReceiptError, DeliveryUseCases};
 pub use delivery_retry::{DeliveryRetry, DeliveryRetryError, DeliveryRetryReport, RetryPolicy};
 pub use device_catalog::{
     DeviceCatalogError, DeviceCatalogIngressV2, DeviceCatalogUseCases, FetchedDeviceCatalog,
+    PeerGovernanceRefreshRequirement,
 };
 pub use friend_ingress::{FriendIngressError, FriendRequestIngressV2};
 pub use friend_packet_authoring::{

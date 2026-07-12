@@ -225,6 +225,10 @@ impl<'app> DeviceCatalogUseCases<'app> {
             descriptors.extend(page.unsigned.descriptors.as_slice().iter().cloned());
         }
         let response_summaries = response_summaries.ok_or(DeviceCatalogError::InvalidPagination)?;
+        let refresh_requirements = plan_refreshes(
+            request.unsigned.peer_governance_summaries.as_slice(),
+            response_summaries.as_slice(),
+        );
         let catalog_body = CatalogIdBodyV2 {
             version: WireVersionV2::new(),
             account_id: current_manifest.id_body.account_id,
@@ -242,6 +246,7 @@ impl<'app> DeviceCatalogUseCases<'app> {
             catalog_id,
             descriptors,
             peer_governance_summaries: response_summaries.into_inner(),
+            refresh_requirements,
         })
     }
 }
@@ -308,6 +313,45 @@ pub struct FetchedDeviceCatalog {
     pub catalog_id: hub_core::ids::CatalogIdV2,
     pub descriptors: Vec<hub_core::document_v2::SyncDocumentDescriptorV2>,
     pub peer_governance_summaries: Vec<PeerGovernanceSummaryV2>,
+    pub refresh_requirements: Vec<PeerGovernanceRefreshRequirement>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeerGovernanceRefreshRequirement {
+    pub peer_account: AccountId,
+    pub local: Option<PeerGovernanceSummaryV2>,
+    pub remote: Option<PeerGovernanceSummaryV2>,
+}
+
+fn plan_refreshes(
+    local: &[PeerGovernanceSummaryV2],
+    remote: &[PeerGovernanceSummaryV2],
+) -> Vec<PeerGovernanceRefreshRequirement> {
+    let mut peers = local
+        .iter()
+        .map(|summary| summary.peer_account)
+        .chain(remote.iter().map(|summary| summary.peer_account))
+        .collect::<Vec<_>>();
+    peers.sort_unstable();
+    peers.dedup();
+    peers
+        .into_iter()
+        .filter_map(|peer_account| {
+            let local = local
+                .binary_search_by_key(&peer_account, |summary| summary.peer_account)
+                .ok()
+                .map(|index| local[index].clone());
+            let remote = remote
+                .binary_search_by_key(&peer_account, |summary| summary.peer_account)
+                .ok()
+                .map(|index| remote[index].clone());
+            (local != remote).then_some(PeerGovernanceRefreshRequirement {
+                peer_account,
+                local,
+                remote,
+            })
+        })
+        .collect()
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -334,4 +378,42 @@ pub enum DeviceCatalogError {
     Unauthorized,
     #[error("device catalog pagination or final snapshot is invalid")]
     InvalidPagination,
+}
+
+#[cfg(test)]
+mod tests {
+    use hub_core::ids::PeerGovernanceEvidenceSetHashV1;
+
+    use super::*;
+
+    fn summary(peer: u8, hash: u8) -> PeerGovernanceSummaryV2 {
+        PeerGovernanceSummaryV2 {
+            version: WireVersionV2::new(),
+            peer_account: AccountId::from_bytes([peer; 32]),
+            evidence_set_hash: PeerGovernanceEvidenceSetHashV1::from_bytes([hash; 32]),
+            record_count: 1,
+            canonical_bytes: 100,
+        }
+    }
+
+    #[test]
+    fn unequal_and_one_sided_summaries_require_reciprocal_refresh() {
+        let local = [summary(1, 10), summary(2, 20)];
+        let remote = [summary(2, 21), summary(3, 30)];
+        let plan = plan_refreshes(&local, &remote);
+        assert_eq!(
+            plan.iter()
+                .map(|requirement| requirement.peer_account)
+                .collect::<Vec<_>>(),
+            vec![
+                AccountId::from_bytes([1; 32]),
+                AccountId::from_bytes([2; 32]),
+                AccountId::from_bytes([3; 32]),
+            ]
+        );
+        assert!(plan[0].remote.is_none());
+        assert!(plan[1].local.is_some() && plan[1].remote.is_some());
+        assert!(plan[2].local.is_none());
+        assert!(plan_refreshes(&local, &local).is_empty());
+    }
 }
