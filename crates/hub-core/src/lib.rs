@@ -6,6 +6,7 @@
 pub mod bounded;
 pub mod codec;
 pub mod control;
+pub mod device_catalog_v2;
 pub mod device_sync;
 pub mod device_sync_v2;
 pub mod document_v2;

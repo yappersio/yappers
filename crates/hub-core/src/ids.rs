@@ -149,3 +149,18 @@ fixed_id!(
     PairingSessionId,
     16
 );
+fixed_id!(
+    /// Domain-separated identity of one signed V2 catalog request.
+    CatalogRequestIdV2,
+    32
+);
+fixed_id!(
+    /// Domain-separated identity of one complete V2 device catalog snapshot.
+    CatalogIdV2,
+    32
+);
+fixed_id!(
+    /// Domain-separated identity of one signed V2 catalog page.
+    CatalogPageIdV2,
+    32
+);

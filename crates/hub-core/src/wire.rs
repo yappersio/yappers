@@ -135,6 +135,11 @@ fixed_wire_bytes!(
     32
 );
 fixed_wire_bytes!(
+    /// Per-stream correlation nonce for a signed V2 device-catalog request.
+    CatalogRequestNonceV2,
+    32
+);
+fixed_wire_bytes!(
     /// Root commitment to one device generation's relationship lane map.
     SparseMerkleRootV1,
     32
