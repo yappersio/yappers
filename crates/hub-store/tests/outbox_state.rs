@@ -12,7 +12,7 @@ use hub_core::{
     wire::{ReceiptStatusV1, WireVersionV1},
 };
 use hub_crypto::{DeviceKeyBundle, verify_receipt_for_manifest};
-use hub_store::{OutboxState, OutboxStoreError, Store};
+use hub_store::{OutboxState, OutboxStoreError, SenderSelector, Store};
 use support::outbox::{TwoFillEntropy, build_envelope, recipient, sender};
 
 #[test]
@@ -75,6 +75,26 @@ fn peer_due_query_applies_limit_after_peer_filter() {
         .enqueue_new(sender(), recipient(), &mut first_entropy, build_envelope)
         .unwrap();
     let mut target_entropy = TwoFillEntropy::new(20, 21);
+    let other_sender = SenderSelector {
+        account_id: AccountId::from_bytes([5; 32]),
+        ..sender()
+    };
+    let mut other_entropy = TwoFillEntropy::new(15, 16);
+    let other = store
+        .outbox()
+        .enqueue_new(
+            other_sender,
+            target_peer,
+            &mut other_entropy,
+            |allocation, entropy| {
+                let mut envelope = build_envelope(allocation, entropy)?;
+                envelope.from_account = other_sender.account_id;
+                envelope.to_account = target_peer;
+                envelope.packet_id = derive_packet_id(&envelope.packet_id_body()).unwrap();
+                Ok(envelope)
+            },
+        )
+        .unwrap();
     let target = store
         .outbox()
         .enqueue_new(
@@ -98,6 +118,13 @@ fn peer_due_query_applies_limit_after_peer_filter() {
         store
             .outbox()
             .pending_due_for_peer(u64::MAX, target_peer, 1)
+            .unwrap(),
+        vec![other]
+    );
+    assert_eq!(
+        store
+            .outbox()
+            .pending_due_for_route(u64::MAX, sender().account_id, target_peer, 1)
             .unwrap(),
         vec![target]
     );

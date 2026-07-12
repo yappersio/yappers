@@ -101,6 +101,18 @@ impl<'store> DeliveryUseCases<'store> {
             .pending_due_for_peer(now_ms, peer_account, limit)
     }
 
+    pub fn pending_due_for_route(
+        &self,
+        now_ms: u64,
+        local_account: hub_core::ids::AccountId,
+        peer_account: hub_core::ids::AccountId,
+        limit: usize,
+    ) -> Result<Vec<OutboxDelivery>, OutboxStoreError> {
+        self.store
+            .outbox()
+            .pending_due_for_route(now_ms, local_account, peer_account, limit)
+    }
+
     pub fn apply_receipt(
         &self,
         receipt: &ReceiptV1,

@@ -62,6 +62,14 @@ pub struct DeliveryRetry<'app> {
     policy: RetryPolicy,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct DeliveryRetryTarget<'proof> {
+    pub destination: &'proof IrohEndpointAddr,
+    pub local_account: AccountId,
+    pub peer_account: AccountId,
+    pub local_manifest_proof: &'proof ManifestProofBytesV1,
+}
+
 impl<'app> DeliveryRetry<'app> {
     pub(crate) fn new(app: &'app HubApp) -> Self {
         Self {
@@ -78,19 +86,25 @@ impl<'app> DeliveryRetry<'app> {
         self
     }
 
-    pub async fn flush_peer(
+    pub async fn flush_route(
         &self,
         endpoint: &IrohEndpoint,
-        destination: IrohEndpointAddr,
-        peer_account: AccountId,
-        local_manifest_proof: &ManifestProofBytesV1,
+        target: DeliveryRetryTarget<'_>,
         now_ms: u64,
         limit: usize,
     ) -> Result<DeliveryRetryReport, DeliveryRetryError> {
-        let due = self
-            .app
-            .deliveries()
-            .pending_due_for_peer(now_ms, peer_account, limit)?;
+        let DeliveryRetryTarget {
+            destination,
+            local_account,
+            peer_account,
+            local_manifest_proof,
+        } = target;
+        let due = self.app.deliveries().pending_due_for_route(
+            now_ms,
+            local_account,
+            peer_account,
+            limit,
+        )?;
         let mut report = DeliveryRetryReport::default();
         for delivery in due {
             let envelope = delivery.envelope.clone();

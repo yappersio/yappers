@@ -3,6 +3,7 @@
 mod account_view_publication;
 mod delivery;
 mod delivery_retry;
+mod delivery_retry_runtime;
 mod device_catalog;
 mod friend_ingress;
 mod friend_packet_authoring;
@@ -19,7 +20,14 @@ use std::{collections::BTreeMap, path::Path, sync::Mutex};
 
 pub use account_view_publication::{AccountViewPublicationError, RebuildAccountViewV2Error};
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};
-pub use delivery_retry::{DeliveryRetry, DeliveryRetryError, DeliveryRetryReport, RetryPolicy};
+pub use delivery_retry::{
+    DeliveryRetry, DeliveryRetryError, DeliveryRetryReport, DeliveryRetryTarget, RetryPolicy,
+};
+pub use delivery_retry_runtime::{
+    DeliveryRetryRoute, DeliveryRetryRuntime, DeliveryRetryRuntimeConfig,
+    DeliveryRetryRuntimeError, DeliveryRetryRuntimeReport, DeliveryRetryRuntimeSnapshot,
+    DeliveryRetryTrigger,
+};
 pub use device_catalog::{
     DeviceCatalogError, DeviceCatalogIngressV2, DeviceCatalogUseCases, FetchedDeviceCatalog,
     PeerGovernanceRefreshRequirement,

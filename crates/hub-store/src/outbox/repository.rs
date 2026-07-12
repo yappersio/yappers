@@ -641,7 +641,7 @@ impl<'store> OutboxRepository<'store> {
         now_ms: u64,
         limit: usize,
     ) -> Result<Vec<OutboxDelivery>, OutboxStoreError> {
-        self.pending_due_inner(now_ms, limit, None)
+        self.pending_due_inner(now_ms, limit, None, None)
     }
 
     pub fn pending_due_for_peer(
@@ -650,13 +650,24 @@ impl<'store> OutboxRepository<'store> {
         peer_account: AccountId,
         limit: usize,
     ) -> Result<Vec<OutboxDelivery>, OutboxStoreError> {
-        self.pending_due_inner(now_ms, limit, Some(peer_account))
+        self.pending_due_inner(now_ms, limit, None, Some(peer_account))
+    }
+
+    pub fn pending_due_for_route(
+        &self,
+        now_ms: u64,
+        local_account: AccountId,
+        peer_account: AccountId,
+        limit: usize,
+    ) -> Result<Vec<OutboxDelivery>, OutboxStoreError> {
+        self.pending_due_inner(now_ms, limit, Some(local_account), Some(peer_account))
     }
 
     fn pending_due_inner(
         &self,
         now_ms: u64,
         limit: usize,
+        local_account: Option<AccountId>,
         peer_account: Option<AccountId>,
     ) -> Result<Vec<OutboxDelivery>, OutboxStoreError> {
         if limit == 0 || limit > 100 {
@@ -691,7 +702,9 @@ impl<'store> OutboxRepository<'store> {
                     "active outbox revision is missing",
                 ))?;
             let envelope = decode_revision(envelope.value())?;
-            if peer_account.is_some_and(|peer_account| envelope.to_account != peer_account) {
+            if local_account.is_some_and(|local_account| envelope.from_account != local_account)
+                || peer_account.is_some_and(|peer_account| envelope.to_account != peer_account)
+            {
                 continue;
             }
             due.push(OutboxDelivery {
