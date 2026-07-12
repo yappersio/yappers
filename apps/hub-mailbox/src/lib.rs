@@ -1,5 +1,8 @@
 //! Default Hub resolver and durable mailbox service.
 
+#[cfg(test)]
+extern crate self as hub_mailbox;
+
 mod config;
 mod health;
 mod observability;
