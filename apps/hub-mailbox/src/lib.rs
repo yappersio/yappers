@@ -2,6 +2,7 @@
 
 mod config;
 mod policy;
+mod protocol;
 mod service;
 mod store;
 
