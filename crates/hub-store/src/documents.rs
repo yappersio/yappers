@@ -195,6 +195,18 @@ pub struct DocumentPeerCommit {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelationshipDocumentPeerLoad {
+    pub document: Option<RelationshipDocumentSnapshot>,
+    pub peer_state: Option<PeerSyncStateSnapshot>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelationshipDocumentPeerCommit {
+    pub document: RelationshipDocumentSnapshot,
+    pub peer_states: Vec<PeerSyncStateSnapshot>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PeerCommitAuthority {
     governance_frontier: Vec<GovernanceOpId>,
     transport_binding: TransportBindingCommitToken,
@@ -320,6 +332,37 @@ impl<'store> DocumentRepository<'store> {
         })
     }
 
+    pub fn get_relationship_with_peer_sync_state(
+        &self,
+        descriptor: &RelationshipDocumentDescriptor,
+        peer_key: PeerSyncKey,
+    ) -> Result<RelationshipDocumentPeerLoad, DocumentStoreError> {
+        validate_relationship_descriptor(descriptor)?;
+        validate_peer_key(peer_key)?;
+        let account_id = descriptor.account_id();
+        if peer_key.account_id != account_id || peer_key.document_id != descriptor.document_id {
+            return Err(DocumentStoreError::PeerSyncScopeMismatch);
+        }
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let document = load_relationship_document_in_read(&read, descriptor)?;
+        let encoded_peer_key = peer_state::encode_key(peer_key);
+        let peer_state = read
+            .open_table(schema::PEER_SYNC_STATES_V1)
+            .map_err(StoreError::from)?
+            .get(encoded_peer_key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| peer_state::decode_value(peer_key, value.value()))
+            .transpose()?;
+        Ok(RelationshipDocumentPeerLoad {
+            document,
+            peer_state,
+        })
+    }
+
     pub fn compare_and_replace(
         &self,
         descriptor: &DocumentDescriptor,
@@ -358,7 +401,7 @@ impl<'store> DocumentRepository<'store> {
         peer_update: &PeerSyncStateUpdate,
     ) -> Result<DocumentPeerCommit, DocumentStoreError> {
         validate_transport_binding_scope(
-            descriptor,
+            descriptor.account_id,
             peer_update,
             &expected_authority.transport_binding,
         )?;
@@ -374,6 +417,99 @@ impl<'store> DocumentRepository<'store> {
         )
     }
 
+    pub fn compare_and_replace_relationship_with_peer_state(
+        &self,
+        descriptor: &RelationshipDocumentDescriptor,
+        expected_revision: Option<u64>,
+        expected_authority: &PeerCommitAuthority,
+        heads: &[DocumentHead],
+        bytes: &[u8],
+        peer_update: &PeerSyncStateUpdate,
+    ) -> Result<RelationshipDocumentPeerCommit, DocumentStoreError> {
+        validate_transport_binding_scope(
+            descriptor.account_id(),
+            peer_update,
+            &expected_authority.transport_binding,
+        )?;
+        self.compare_and_replace_relationship_peer_states(
+            descriptor,
+            expected_revision,
+            heads,
+            bytes,
+            PeerStateWrite::MergeOne {
+                update: peer_update,
+                expected_authority,
+            },
+        )
+    }
+
+    fn compare_and_replace_relationship_peer_states(
+        &self,
+        descriptor: &RelationshipDocumentDescriptor,
+        expected_revision: Option<u64>,
+        heads: &[DocumentHead],
+        bytes: &[u8],
+        peer_write: PeerStateWrite<'_>,
+    ) -> Result<RelationshipDocumentPeerCommit, DocumentStoreError> {
+        validate_relationship_descriptor(descriptor)?;
+        validate_heads(heads)?;
+        let account_id = descriptor.account_id();
+        validate_peer_updates(account_id, descriptor.document_id, peer_write.updates())?;
+        validate_bytes(
+            bytes,
+            MAX_DOCUMENT_BYTES,
+            DocumentStoreError::DocumentTooLarge,
+        )?;
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        durable_write(&mut write)?;
+        if let Some(authority) = peer_write.expected_authority() {
+            enforce_governance_frontier(&write, account_id, &authority.governance_frontier)?;
+            crate::transport_binding::enforce_commit_token(&write, &authority.transport_binding)?;
+        }
+        if !crate::relationship::reservation::is_materialized_in_write(
+            &write,
+            account_id,
+            descriptor.document_id,
+            &descriptor.id_body,
+        )? {
+            return Err(DocumentStoreError::RelationshipReservationUnavailable);
+        }
+        let current = load_relationship_document_in_write(&write, descriptor)?;
+        let current_revision = current.as_ref().map(|snapshot| snapshot.revision);
+        if current_revision != expected_revision {
+            return Err(DocumentStoreError::DocumentConflict {
+                expected: expected_revision,
+                actual: current_revision,
+            });
+        }
+        let peer_states = match peer_write {
+            PeerStateWrite::Replace(updates) => {
+                prepare_peer_updates(&write, account_id, descriptor.document_id, updates)?
+            }
+            PeerStateWrite::MergeOne { update, .. } => {
+                prepare_merged_peer_update(&write, account_id, descriptor.document_id, update)?
+            }
+        };
+        let document = replace_relationship_document_in_transaction(
+            &write,
+            descriptor,
+            expected_revision,
+            heads,
+            bytes,
+        )?;
+        remove_peer_states(&write, account_id, descriptor.document_id)?;
+        persist_peer_states(&write, &peer_states)?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(RelationshipDocumentPeerCommit {
+            document,
+            peer_states,
+        })
+    }
+
     fn compare_and_replace_peer_states(
         &self,
         descriptor: &DocumentDescriptor,
@@ -384,7 +520,11 @@ impl<'store> DocumentRepository<'store> {
     ) -> Result<DocumentPeerCommit, DocumentStoreError> {
         validate_descriptor(descriptor)?;
         validate_heads(heads)?;
-        validate_peer_updates(descriptor, peer_write.updates())?;
+        validate_peer_updates(
+            descriptor.account_id,
+            descriptor.document_id,
+            peer_write.updates(),
+        )?;
         validate_bytes(
             bytes,
             MAX_DOCUMENT_BYTES,
@@ -440,10 +580,18 @@ impl<'store> DocumentRepository<'store> {
                 .ok_or(DocumentStoreError::RevisionExhausted)?;
         }
         let peer_states = match peer_write {
-            PeerStateWrite::Replace(updates) => prepare_peer_updates(&write, descriptor, updates)?,
-            PeerStateWrite::MergeOne { update, .. } => {
-                prepare_merged_peer_update(&write, descriptor, update)?
-            }
+            PeerStateWrite::Replace(updates) => prepare_peer_updates(
+                &write,
+                descriptor.account_id,
+                descriptor.document_id,
+                updates,
+            )?,
+            PeerStateWrite::MergeOne { update, .. } => prepare_merged_peer_update(
+                &write,
+                descriptor.account_id,
+                descriptor.document_id,
+                update,
+            )?,
         };
         remove_peer_states(&write, descriptor.account_id, descriptor.document_id)?;
         let encoded = encode_document(descriptor, next_revision, heads, bytes)?;
@@ -457,18 +605,7 @@ impl<'store> DocumentRepository<'store> {
             .map_err(StoreError::from)?
             .remove(key.as_slice())
             .map_err(StoreError::from)?;
-        {
-            let mut states = write
-                .open_table(schema::PEER_SYNC_STATES_V1)
-                .map_err(StoreError::from)?;
-            for state in &peer_states {
-                let state_key = peer_state::encode_key(state.key);
-                let encoded = peer_state::encode_value(state.revision, &state.bytes)?;
-                states
-                    .insert(state_key.as_slice(), encoded.as_slice())
-                    .map_err(StoreError::from)?;
-            }
-        }
+        persist_peer_states(&write, &peer_states)?;
         write.commit().map_err(StoreError::from)?;
         Ok(DocumentPeerCommit {
             document: DocumentSnapshot {
@@ -1103,7 +1240,8 @@ fn validate_peer_key(key: PeerSyncKey) -> Result<(), DocumentStoreError> {
 }
 
 fn validate_peer_updates(
-    descriptor: &DocumentDescriptor,
+    account_id: AccountId,
+    document_id: DocumentId,
     updates: &[PeerSyncStateUpdate],
 ) -> Result<(), DocumentStoreError> {
     if updates.len() > MAX_PEER_SYNC_STATES_PER_DOCUMENT {
@@ -1111,9 +1249,7 @@ fn validate_peer_updates(
     }
     for update in updates {
         validate_peer_key(update.key)?;
-        if update.key.account_id != descriptor.account_id
-            || update.key.document_id != descriptor.document_id
-        {
+        if update.key.account_id != account_id || update.key.document_id != document_id {
             return Err(DocumentStoreError::PeerSyncScopeMismatch);
         }
         if update.bytes.len() > MAX_PEER_SYNC_STATE_BYTES {
@@ -1153,12 +1289,12 @@ impl PeerStateWrite<'_> {
 }
 
 fn validate_transport_binding_scope(
-    descriptor: &DocumentDescriptor,
+    account_id: AccountId,
     peer_update: &PeerSyncStateUpdate,
     token: &TransportBindingCommitToken,
 ) -> Result<(), DocumentStoreError> {
     let selector = token.selector();
-    if selector.account_id != descriptor.account_id
+    if selector.account_id != account_id
         || selector.account_id != peer_update.key.account_id
         || selector.device_id != peer_update.key.peer_device_id
         || selector.device_generation != peer_update.key.peer_generation
@@ -1196,13 +1332,14 @@ fn enforce_governance_frontier(
 
 fn prepare_peer_updates(
     write: &redb::WriteTransaction,
-    descriptor: &DocumentDescriptor,
+    account_id: AccountId,
+    document_id: DocumentId,
     updates: &[PeerSyncStateUpdate],
 ) -> Result<Vec<PeerSyncStateSnapshot>, DocumentStoreError> {
     let states = write
         .open_table(schema::PEER_SYNC_STATES_V1)
         .map_err(StoreError::from)?;
-    let (start, end) = peer_state::document_range(descriptor.account_id, descriptor.document_id);
+    let (start, end) = peer_state::document_range(account_id, document_id);
     let mut existing_count = 0_usize;
     for entry in states
         .range(start.as_slice()..=end.as_slice())
@@ -1251,13 +1388,14 @@ fn prepare_peer_updates(
 
 fn prepare_merged_peer_update(
     write: &redb::WriteTransaction,
-    descriptor: &DocumentDescriptor,
+    account_id: AccountId,
+    document_id: DocumentId,
     update: &PeerSyncStateUpdate,
 ) -> Result<Vec<PeerSyncStateSnapshot>, DocumentStoreError> {
     let states = write
         .open_table(schema::PEER_SYNC_STATES_V1)
         .map_err(StoreError::from)?;
-    let (start, end) = peer_state::document_range(descriptor.account_id, descriptor.document_id);
+    let (start, end) = peer_state::document_range(account_id, document_id);
     let mut merged = BTreeMap::new();
     for entry in states
         .range(start.as_slice()..=end.as_slice())
@@ -1327,6 +1465,23 @@ fn remove_peer_states(
     }
     for key in keys {
         states.remove(key.as_slice()).map_err(StoreError::from)?;
+    }
+    Ok(())
+}
+
+fn persist_peer_states(
+    write: &redb::WriteTransaction,
+    peer_states: &[PeerSyncStateSnapshot],
+) -> Result<(), DocumentStoreError> {
+    let mut states = write
+        .open_table(schema::PEER_SYNC_STATES_V1)
+        .map_err(StoreError::from)?;
+    for state in peer_states {
+        let state_key = peer_state::encode_key(state.key);
+        let encoded = peer_state::encode_value(state.revision, &state.bytes)?;
+        states
+            .insert(state_key.as_slice(), encoded.as_slice())
+            .map_err(StoreError::from)?;
     }
     Ok(())
 }
@@ -1933,6 +2088,8 @@ pub enum DocumentStoreError {
     InvalidDescriptor,
     #[error("stored descriptor conflicts with requested descriptor")]
     DescriptorConflict,
+    #[error("relationship document requires a matching materialized peer reservation")]
+    RelationshipReservationUnavailable,
     #[error("document does not exist")]
     DocumentNotFound,
     #[error("document bytes exceed local limit")]
@@ -2085,5 +2242,52 @@ mod tests {
             Store::open(Some(temp.path())),
             Err(StoreError::Corrupt("relationship repository audit failed"))
         ));
+    }
+
+    #[test]
+    fn relationship_peer_state_commits_with_materialized_reservation() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let descriptor = RelationshipDocumentDescriptor::new(RelationshipDocumentIdBodyV1 {
+            version: WireVersionV1::new(),
+            owner_account: AccountId::from_bytes([81; 32]),
+            peer_account: AccountId::from_bytes([82; 32]),
+            generation: 1,
+        })
+        .unwrap();
+        let write = store.database().begin_write().unwrap();
+        crate::relationship::reservation::install_materialized_for_test(
+            &write,
+            &descriptor.id_body,
+        );
+        write.commit().unwrap();
+        let peer_key = PeerSyncKey::new(
+            descriptor.account_id(),
+            descriptor.document_id,
+            hub_core::ids::DeviceId::from_bytes([83; 32]),
+            1,
+        )
+        .unwrap();
+        let commit = store
+            .documents()
+            .compare_and_replace_relationship_peer_states(
+                &descriptor,
+                None,
+                &[[84; 32]],
+                b"relationship-automerge",
+                PeerStateWrite::Replace(&[PeerSyncStateUpdate {
+                    key: peer_key,
+                    expected_revision: None,
+                    bytes: vec![85],
+                }]),
+            )
+            .unwrap();
+        assert_eq!(commit.document.revision, 1);
+        let loaded = store
+            .documents()
+            .get_relationship_with_peer_sync_state(&descriptor, peer_key)
+            .unwrap();
+        assert_eq!(loaded.document.unwrap(), commit.document);
+        assert_eq!(loaded.peer_state.unwrap(), commit.peer_states[0]);
     }
 }

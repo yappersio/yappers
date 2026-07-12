@@ -4,6 +4,7 @@ use hub_core::{
     relationship_store::{RelationshipPeerHoldV1, RelationshipPeerSafetyGateV1},
     wire::WireVersionV1,
 };
+use redb::ReadableTable;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use crate::{StoreError, schema};
@@ -114,6 +115,48 @@ pub(crate) fn account_snapshot_in_write(
         .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
         .map_err(StoreError::from)?;
     account_snapshot_from_table(&table, local_account)
+}
+
+pub(crate) fn is_materialized_in_write(
+    write: &redb::WriteTransaction,
+    local_account: AccountId,
+    document_id: DocumentId,
+    expected: &RelationshipDocumentIdBodyV1,
+) -> Result<bool, StoreError> {
+    let reservation = write
+        .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
+        .get(keys::reservation_key(local_account, document_id).as_slice())?
+        .map(|value| decode(value.value()))
+        .transpose()
+        .map_err(|_| StoreError::Corrupt("relationship reservation is invalid"))?;
+    Ok(reservation.is_some_and(|reservation| {
+        reservation.local_account == local_account
+            && reservation.document_id == document_id
+            && reservation.descriptor == *expected
+            && reservation.is_materialized()
+    }))
+}
+
+#[cfg(test)]
+pub(crate) fn install_materialized_for_test(
+    write: &redb::WriteTransaction,
+    descriptor: &RelationshipDocumentIdBodyV1,
+) {
+    let document_id = hub_core::document_v2::derive_relationship_document_id(descriptor).unwrap();
+    let mut reservation = RelationshipPeerReservationV1::reserved(
+        descriptor.owner_account,
+        document_id,
+        descriptor.clone(),
+    );
+    reservation.materialize().unwrap();
+    write
+        .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
+        .unwrap()
+        .insert(
+            keys::reservation_key(descriptor.owner_account, document_id).as_slice(),
+            encode(&reservation).unwrap().as_slice(),
+        )
+        .unwrap();
 }
 
 fn account_snapshot_from_table<T>(
