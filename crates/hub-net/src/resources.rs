@@ -252,6 +252,13 @@ impl HubBiStream {
             .await
             .map_err(|_| HubStreamError::FinishTimeout)?
             .map_err(HubStreamError::FinishRead)?;
+        let stopped = timeout(deadline, self.send.stopped())
+            .await
+            .map_err(|_| HubStreamError::AcknowledgementTimeout)?
+            .map_err(HubStreamError::Acknowledgement)?;
+        if stopped.is_some() {
+            return Err(HubStreamError::PeerStoppedResponse);
+        }
         Ok(())
     }
 }
@@ -268,6 +275,12 @@ pub enum HubStreamError {
     FinishTimeout,
     #[error("peer sent trailing bytes or failed while finishing the Iroh stream: {0}")]
     FinishRead(iroh::endpoint::ReadToEndError),
+    #[error("peer did not acknowledge the complete Iroh response before the deadline")]
+    AcknowledgementTimeout,
+    #[error("failed while waiting for the peer to acknowledge the Iroh response: {0}")]
+    Acknowledgement(iroh::endpoint::StoppedError),
+    #[error("peer stopped the Iroh response stream before acknowledging it")]
+    PeerStoppedResponse,
 }
 
 fn stream_limit_code() -> iroh::endpoint::VarInt {
