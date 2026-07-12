@@ -6,8 +6,8 @@ use hub_core::{
     ids::{AccountId, IrohEndpointId, MailboxInboxId, MailboxRequestId, ManifestId},
     limits::{ALLOWED_CLOCK_SKEW_MS, DEFAULT_MAILBOX_COPY_TTL_MS},
     mailbox::{
-        MailboxAuthorizedRequestV1, MailboxDeviceCommandUnsignedV1, MailboxRefreshIntentV1,
-        MailboxSubmitRequestV1, derive_friend_submission_capability_id,
+        MailboxAuthorizedRequestV1, MailboxDeleteIntentV1, MailboxDeviceCommandUnsignedV1,
+        MailboxRefreshIntentV1, MailboxSubmitRequestV1, derive_friend_submission_capability_id,
         derive_mailbox_payload_hash, mailbox_packet_item_id,
     },
     manifest::ManifestProofBytesV1,
@@ -21,6 +21,7 @@ use hub_net::{
     FriendControlBodyV2, FriendPacketClientV2, FriendRequestClientV2, IrohEndpoint,
     IrohEndpointAddr, MailboxClientV1, MailboxItemFrameV1,
 };
+use hub_store::OutboxStatus;
 
 use crate::HubApp;
 
@@ -72,6 +73,19 @@ pub struct DeliveryRetryReport {
     pub mailbox_failed: u32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MailboxDeleteResult {
+    NotQueued,
+    Deleted,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeliveryCancelReport {
+    pub status: OutboxStatus,
+    pub mailbox_delete: MailboxDeleteResult,
+}
+
 pub struct DeliveryRetry<'app> {
     app: &'app HubApp,
     friend_control: FriendRequestClientV2,
@@ -87,6 +101,18 @@ pub struct DeliveryMailboxTarget {
     peer_account: AccountId,
     inbox_id: MailboxInboxId,
     submission_secret: FriendSubmissionSecretV1,
+    sender: Arc<DeviceKeyBundle>,
+    sender_manifest_id: ManifestId,
+    sender_mailbox_inbox_id: MailboxInboxId,
+    sender_endpoint_id: IrohEndpointId,
+    sender_manifest_proof: ManifestProofBytesV1,
+}
+
+#[derive(Clone, Debug)]
+pub struct DeliveryMailboxDeleteTarget {
+    destination: IrohEndpointAddr,
+    local_account: AccountId,
+    peer_account: AccountId,
     sender: Arc<DeviceKeyBundle>,
     sender_manifest_id: ManifestId,
     sender_mailbox_inbox_id: MailboxInboxId,
@@ -120,6 +146,41 @@ impl<'app> DeliveryRetry<'app> {
         self
     }
 
+    pub async fn cancel_with_mailbox_delete(
+        &self,
+        endpoint: &IrohEndpoint,
+        mailbox: Option<&DeliveryMailboxDeleteTarget>,
+        delivery_id: hub_core::ids::DeliveryId,
+        cancelled_at_ms: u64,
+    ) -> Result<DeliveryCancelReport, DeliveryRetryError> {
+        let lock = self
+            .app
+            .delivery_lock(delivery_id)
+            .ok_or(DeliveryRetryError::CoordinationUnavailable)?;
+        let _guard = lock.lock().await;
+        let delivery = self.app.store().outbox().get(delivery_id)?;
+        let status = self.app.deliveries().cancel(delivery_id, cancelled_at_ms)?;
+        let mailbox_delete = match delivery
+            .and_then(|delivery| delivery.mailbox_copy.map(|copy| (delivery.envelope, copy)))
+        {
+            None => MailboxDeleteResult::NotQueued,
+            Some((envelope, copy)) => match mailbox {
+                Some(target)
+                    if self
+                        .delete_mailbox_copy(endpoint, target, &envelope, copy, cancelled_at_ms)
+                        .await =>
+                {
+                    MailboxDeleteResult::Deleted
+                }
+                _ => MailboxDeleteResult::Failed,
+            },
+        };
+        Ok(DeliveryCancelReport {
+            status,
+            mailbox_delete,
+        })
+    }
+
     pub async fn flush_route(
         &self,
         endpoint: &IrohEndpoint,
@@ -141,7 +202,19 @@ impl<'app> DeliveryRetry<'app> {
             limit,
         )?;
         let mut report = DeliveryRetryReport::default();
-        for delivery in due {
+        for queued_delivery in due {
+            let delivery_id = queued_delivery.envelope.delivery_id;
+            let lock = self
+                .app
+                .delivery_lock(delivery_id)
+                .ok_or(DeliveryRetryError::CoordinationUnavailable)?;
+            let _guard = lock.lock().await;
+            let Some(delivery) = self.app.store().outbox().get(delivery_id)? else {
+                continue;
+            };
+            if delivery.next_retry_at_ms > now_ms {
+                continue;
+            }
             let envelope = delivery.envelope.clone();
             let receipt = match envelope.kind {
                 PacketKindV1::FRIEND_REQUEST => self
@@ -394,6 +467,74 @@ impl<'app> DeliveryRetry<'app> {
             .await
             .is_ok_and(|response| response.outcome == MailboxOutcomeV1::ACCEPTED)
     }
+
+    async fn delete_mailbox_copy(
+        &self,
+        endpoint: &IrohEndpoint,
+        target: &DeliveryMailboxDeleteTarget,
+        envelope: &hub_core::packet::PacketEnvelopeV1,
+        copy: hub_store::OutboxMailboxCopyState,
+        now_ms: u64,
+    ) -> bool {
+        if endpoint.id().as_bytes() != target.sender_endpoint_id.as_bytes()
+            || target.validate_current(self.app).is_err()
+            || envelope.from_account != target.local_account
+            || envelope.to_account != target.peer_account
+            || envelope.from_device != target.sender.device_id()
+            || envelope.from_device_generation != target.sender.generation()
+            || copy.delivery_revision != envelope.delivery_revision
+            || copy.mailbox_endpoint_id.as_bytes() != target.destination.id.as_bytes()
+        {
+            return false;
+        }
+        let intent = MailboxDeleteIntentV1 {
+            version: WireVersionV1::new(),
+            target_inbox_id: copy.mailbox_inbox_id,
+            item_kind: MailboxItemKindV1::PACKET,
+            item_id: mailbox_packet_item_id(envelope.packet_id),
+        };
+        let Ok(payload) = encode_canonical_body(&intent) else {
+            return false;
+        };
+        let Some(expires_at_ms) = now_ms.checked_add(ALLOWED_CLOCK_SKEW_MS) else {
+            return false;
+        };
+        let mut request_transcript = Vec::with_capacity(38);
+        request_transcript.extend_from_slice(envelope.packet_id.as_bytes());
+        request_transcript.extend_from_slice(b"delete");
+        let request_hash = derive_mailbox_payload_hash(&request_transcript);
+        let mut request_id = [0_u8; 16];
+        request_id.copy_from_slice(&request_hash.as_bytes()[..16]);
+        let Ok(command) =
+            target
+                .sender
+                .sign_mailbox_device_command(MailboxDeviceCommandUnsignedV1 {
+                    version: WireVersionV1::new(),
+                    operation: MailboxOperationV1::DELETE,
+                    request_id: MailboxRequestId::from_bytes(request_id),
+                    account_id: envelope.from_account,
+                    device_id: target.sender.device_id(),
+                    device_generation: target.sender.generation(),
+                    manifest_id: target.sender_manifest_id,
+                    client_endpoint_id: target.sender_endpoint_id,
+                    mailbox_inbox_id: target.sender_mailbox_inbox_id,
+                    issued_at_ms: now_ms,
+                    expires_at_ms,
+                    payload_hash: derive_mailbox_payload_hash(&payload),
+                })
+        else {
+            return false;
+        };
+        let Ok(request) =
+            MailboxAuthorizedRequestV1::new(command, target.sender_manifest_proof.clone(), &intent)
+        else {
+            return false;
+        };
+        self.mailbox
+            .delete(endpoint, target.destination.clone(), &request)
+            .await
+            .is_ok_and(|response| response.outcome == MailboxOutcomeV1::ACCEPTED)
+    }
 }
 
 impl DeliveryMailboxTarget {
@@ -464,6 +605,23 @@ impl DeliveryMailboxTarget {
     }
 
     fn validate_current(&self, app: &HubApp) -> Result<(), DeliveryRetryError> {
+        self.validate_sender_current(app)?;
+        let current = app
+            .store()
+            .hub_cards()
+            .current(self.peer_account)?
+            .ok_or(DeliveryRetryError::MailboxRouteStale)?;
+        if !current.cards().iter().any(|card| {
+            card.unsigned.mailbox_service_endpoint_id.as_bytes() == self.destination.id.as_bytes()
+                && card.unsigned.mailbox_inbox_id == self.inbox_id
+                && card.unsigned.friend_submission_secret == self.submission_secret
+        }) {
+            return Err(DeliveryRetryError::MailboxRouteStale);
+        }
+        Ok(())
+    }
+
+    fn validate_sender_current(&self, app: &HubApp) -> Result<(), DeliveryRetryError> {
         let local = crate::friend_ingress::validate_manifest_proof(&self.sender_manifest_proof)
             .map_err(|error| DeliveryRetryError::ManifestProof(Box::new(error)))?;
         let sender_is_current = local.manifest.id_body.account_id == self.local_account
@@ -487,19 +645,84 @@ impl DeliveryMailboxTarget {
         if !sender_is_current {
             return Err(DeliveryRetryError::InvalidMailboxTarget);
         }
-        let current = app
-            .store()
-            .hub_cards()
-            .current(self.peer_account)?
-            .ok_or(DeliveryRetryError::MailboxRouteStale)?;
-        if !current.cards().iter().any(|card| {
-            card.unsigned.mailbox_service_endpoint_id.as_bytes() == self.destination.id.as_bytes()
-                && card.unsigned.mailbox_inbox_id == self.inbox_id
-                && card.unsigned.friend_submission_secret == self.submission_secret
-        }) {
-            return Err(DeliveryRetryError::MailboxRouteStale);
-        }
         Ok(())
+    }
+}
+
+impl DeliveryMailboxDeleteTarget {
+    pub fn new(
+        app: &HubApp,
+        local_account: AccountId,
+        peer_account: AccountId,
+        destination: IrohEndpointAddr,
+        sender: Arc<DeviceKeyBundle>,
+        sender_manifest_proof: ManifestProofBytesV1,
+    ) -> Result<Self, DeliveryRetryError> {
+        if local_account == peer_account {
+            return Err(DeliveryRetryError::InvalidMailboxTarget);
+        }
+        let local = crate::friend_ingress::validate_manifest_proof(&sender_manifest_proof)
+            .map_err(|error| DeliveryRetryError::ManifestProof(Box::new(error)))?;
+        if local.manifest.id_body.account_id != local_account
+            || app.store().governance().frontier(local_account)?
+                != local.governance.reduction().governance_heads
+        {
+            return Err(DeliveryRetryError::InvalidMailboxTarget);
+        }
+        let entry = local
+            .manifest
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .find(|entry| {
+                entry.device_id == sender.device_id()
+                    && entry.device_generation == sender.generation()
+            })
+            .ok_or(DeliveryRetryError::InvalidMailboxTarget)?;
+        if entry.signing_public_key != sender.signing_key().public_key()
+            || entry.encryption_public_key != sender.encryption_key().public_key()
+        {
+            return Err(DeliveryRetryError::InvalidMailboxTarget);
+        }
+        Ok(Self {
+            destination,
+            local_account,
+            peer_account,
+            sender,
+            sender_manifest_id: local.manifest.manifest_id,
+            sender_mailbox_inbox_id: local.manifest.id_body.mailbox_inbox_id,
+            sender_endpoint_id: entry.transport_binding.unsigned.iroh_endpoint_id,
+            sender_manifest_proof,
+        })
+    }
+
+    fn validate_current(&self, app: &HubApp) -> Result<(), DeliveryRetryError> {
+        let local = crate::friend_ingress::validate_manifest_proof(&self.sender_manifest_proof)
+            .map_err(|error| DeliveryRetryError::ManifestProof(Box::new(error)))?;
+        let sender_is_current = local.manifest.id_body.account_id == self.local_account
+            && local.manifest.manifest_id == self.sender_manifest_id
+            && app.store().governance().frontier(self.local_account)?
+                == local.governance.reduction().governance_heads
+            && local
+                .manifest
+                .id_body
+                .active_devices
+                .as_slice()
+                .iter()
+                .any(|entry| {
+                    entry.device_id == self.sender.device_id()
+                        && entry.device_generation == self.sender.generation()
+                        && entry.signing_public_key == self.sender.signing_key().public_key()
+                        && entry.encryption_public_key == self.sender.encryption_key().public_key()
+                        && entry.transport_binding.unsigned.iroh_endpoint_id
+                            == self.sender_endpoint_id
+                });
+        if sender_is_current {
+            Ok(())
+        } else {
+            Err(DeliveryRetryError::InvalidMailboxTarget)
+        }
     }
 }
 
@@ -522,6 +745,8 @@ pub enum DeliveryRetryError {
     ManifestProof(Box<crate::FriendIngressError>),
     #[error("delivery retry mailbox target is invalid")]
     InvalidMailboxTarget,
+    #[error("delivery retry coordination state is unavailable")]
+    CoordinationUnavailable,
     #[error("delivery retry mailbox route is stale")]
     MailboxRouteStale,
     #[error("delivery retry packet has no renewable mailbox lifetime")]

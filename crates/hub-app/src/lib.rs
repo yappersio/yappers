@@ -18,13 +18,17 @@ mod relationship_authoring;
 mod relationship_publication;
 pub mod sync;
 
-use std::{collections::BTreeMap, path::Path, sync::Mutex};
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    sync::{Arc, Mutex, Weak},
+};
 
 pub use account_view_publication::{AccountViewPublicationError, RebuildAccountViewV2Error};
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};
 pub use delivery_retry::{
-    DeliveryMailboxTarget, DeliveryRetry, DeliveryRetryError, DeliveryRetryReport,
-    DeliveryRetryTarget, RetryPolicy,
+    DeliveryCancelReport, DeliveryMailboxDeleteTarget, DeliveryMailboxTarget, DeliveryRetry,
+    DeliveryRetryError, DeliveryRetryReport, DeliveryRetryTarget, MailboxDeleteResult, RetryPolicy,
 };
 pub use delivery_retry_runtime::{
     DeliveryRetryRoute, DeliveryRetryRuntime, DeliveryRetryRuntimeConfig,
@@ -104,6 +108,7 @@ pub struct HubApp {
     store: Store,
     account_authority: Mutex<BTreeMap<hub_core::ids::AccountId, AccountAuthorityState>>,
     document_owners: sync::DocumentOwners,
+    delivery_locks: Mutex<BTreeMap<hub_core::ids::DeliveryId, Weak<tokio::sync::Mutex<()>>>>,
 }
 
 struct AccountAuthorityState {
@@ -117,6 +122,7 @@ impl HubApp {
             store,
             account_authority: Mutex::new(BTreeMap::new()),
             document_owners: sync::DocumentOwners::default(),
+            delivery_locks: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -425,6 +431,19 @@ impl HubApp {
     #[must_use]
     pub fn delivery_retry(&self) -> DeliveryRetry<'_> {
         DeliveryRetry::new(self)
+    }
+
+    fn delivery_lock(
+        &self,
+        delivery_id: hub_core::ids::DeliveryId,
+    ) -> Option<Arc<tokio::sync::Mutex<()>>> {
+        let mut locks = self.delivery_locks.lock().ok()?;
+        if let Some(lock) = locks.get(&delivery_id).and_then(Weak::upgrade) {
+            return Some(lock);
+        }
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        locks.insert(delivery_id, Arc::downgrade(&lock));
+        Some(lock)
     }
 
     #[must_use]

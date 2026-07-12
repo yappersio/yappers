@@ -69,7 +69,7 @@ impl<'store> DeliveryUseCases<'store> {
             .record_mailbox_acknowledgement(delivery_id, copy)
     }
 
-    pub fn cancel(
+    pub(crate) fn cancel(
         &self,
         delivery_id: DeliveryId,
         cancelled_at_ms: u64,
