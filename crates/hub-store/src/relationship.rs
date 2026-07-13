@@ -46,6 +46,8 @@ pub enum RelationshipStoreError {
     #[error(transparent)]
     Governance(#[from] crate::GovernanceStoreError),
     #[error(transparent)]
+    PairingBootstrap(#[from] crate::PairingBootstrapStoreError),
+    #[error(transparent)]
     ViewDocument(#[from] hub_viewbase::RelationshipDocumentError),
     #[error("peer-governance evidence could not be committed")]
     PeerGovernanceUnavailable,

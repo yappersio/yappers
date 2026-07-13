@@ -1,15 +1,20 @@
 use hub_core::{
-    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    bounded::BoundedBytes,
+    governance::{
+        DocumentIdBody, GovernanceRefs, OperationIdBody, RootGovernanceEnvelope, ScopeIdBody,
+        SignedOpUnsigned, derive_document_id, derive_operation_id, derive_scope_id,
+    },
     ids::{AccountId, IrohEndpointId, MailboxInboxId, PairingSessionId},
     manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
     pairing_bootstrap::{
         PairingBootstrapBundle, PairingBootstrapCatchUpPlan, PairingBootstrapDocuments,
     },
-    wire::{PairingTranscriptDigest, WireVersion},
+    wire::{DeviceOperationKind, DocumentKind, PairingTranscriptDigest, WireVersion},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
 use hub_store::{
-    PairingBootstrapInstallOutcome, PairingBootstrapStage, PairingBootstrapStoreError, Store,
+    OutboxStoreError, PairingBootstrapInstallOutcome, PairingBootstrapStage,
+    PairingBootstrapStoreError, SenderSelector, SourceSelector, SourceStoreError, Store,
     StoreError, TransportBindingInstallOutcome, TransportBindingSelector,
 };
 use hub_viewbase::validate_complete_governance;
@@ -369,6 +374,91 @@ fn preexisting_account_governance_rejects_pairing_install() {
             .unwrap()
             .is_none()
     );
+}
+
+#[test]
+fn catching_up_blocks_source_and_outbox_before_mutation() {
+    let fixture = Fixture::new();
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    store
+        .pairing_bootstraps()
+        .install(&fixture.bundle, &fixture.governance)
+        .unwrap();
+    drop(store);
+    let store = Store::open(Some(directory.path())).unwrap();
+
+    let scope_id = derive_scope_id(&ScopeIdBody::account(fixture.account_id())).unwrap();
+    let document_id = derive_document_id(&DocumentIdBody {
+        version: WireVersion::new(),
+        scope_id,
+        document_kind: DocumentKind::ACCOUNT_CORE,
+        partition: 0,
+        generation: 1,
+    })
+    .unwrap();
+    let id_body = OperationIdBody {
+        version: WireVersion::new(),
+        account_id: fixture.account_id(),
+        scope_id,
+        document_id,
+        author_device_id: fixture.second.device_id(),
+        author_device_generation: fixture.second.generation(),
+        author_manifest_id: fixture.bundle.manifest.manifest_id,
+        source_seq: 1,
+        previous_operation_id: None,
+        created_at_ms: 1,
+        carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
+        schema_version: 1,
+        payload: BoundedBytes::new(vec![1]).unwrap(),
+    };
+    let operation = fixture
+        .second
+        .sign_operation(SignedOpUnsigned {
+            version: WireVersion::new(),
+            operation_id: derive_operation_id(&id_body).unwrap(),
+            id_body,
+        })
+        .unwrap();
+    let local = fixture.second.prove_locally_authored(&operation).unwrap();
+    assert!(matches!(
+        store.local_sources().append_idempotent(&local, None),
+        Err(SourceStoreError::PairingBootstrap(
+            PairingBootstrapStoreError::WriterCatchingUp
+        ))
+    ));
+    let source_selector = SourceSelector {
+        account_id: fixture.account_id(),
+        device_id: fixture.second.device_id(),
+        device_generation: fixture.second.generation(),
+    };
+    assert!(
+        store
+            .local_sources()
+            .load_chain(source_selector)
+            .unwrap()
+            .is_empty()
+    );
+
+    let sender = SenderSelector {
+        account_id: fixture.account_id(),
+        device_id: fixture.second.device_id(),
+        device_generation: fixture.second.generation(),
+    };
+    assert!(matches!(
+        store.outbox().enqueue_new(
+            sender,
+            AccountId::from_bytes([80; 32]),
+            &mut PatternEntropy(81),
+            |_, _| -> Result<hub_core::packet::PacketEnvelope, hub_crypto::CryptoError> {
+                panic!("writer gate must run before packet allocation")
+            },
+        ),
+        Err(OutboxStoreError::PairingBootstrap(
+            PairingBootstrapStoreError::WriterCatchingUp
+        ))
+    ));
+    assert!(store.outbox().pending_due(0, 10).unwrap().is_empty());
 }
 
 fn binding(

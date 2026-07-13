@@ -13,9 +13,12 @@ use hub_core::{
     hub_card::HubCardUnsigned,
     ids::{
         AccountId, DeliveryId, FriendRequestId, GovernanceOpId, IrohEndpointId, MailboxInboxId,
-        ManifestId, RelationshipEventId,
+        ManifestId, PairingSessionId, RelationshipEventId,
     },
     manifest::{DeviceManifest, DirectAddresses, RelayUrls, TransportBindingUnsigned},
+    pairing_bootstrap::{
+        PairingBootstrapBundle, PairingBootstrapCatchUpPlan, PairingBootstrapDocuments,
+    },
     receipt::{Receipt, ReceiptUnsigned},
     relationship::{
         RelationshipCausalParents, RelationshipContactRequested, RelationshipEventIdBody,
@@ -34,8 +37,8 @@ use hub_core::{
         derive_relationship_quarantine_set_hash,
     },
     wire::{
-        ContentType, DocumentKind, FriendSubmissionSecret, PacketKind, PayloadClass, ReceiptStatus,
-        RelationshipEventKind, WireVersion,
+        ContentType, DocumentKind, FriendSubmissionSecret, PacketKind, PairingTranscriptDigest,
+        PayloadClass, ReceiptStatus, RelationshipEventKind, WireVersion,
     },
 };
 use hub_crypto::{
@@ -45,7 +48,8 @@ use hub_crypto::{
 };
 use hub_store::{
     AccountViewCheckpointStoreError, DocumentDescriptor, InboxReceiveContext, InboxReceiveKind,
-    RelationshipStoreError, SenderSelector, Store, UntrustedAccountViewEvidence,
+    PairingBootstrapStoreError, RelationshipStoreError, SenderSelector, Store,
+    UntrustedAccountViewEvidence,
 };
 use hub_viewbase::{
     AccountReducerInput, CompleteGovernance, DocumentCatalog, ExternalContactEvidenceCatalog,
@@ -190,6 +194,62 @@ fn authored_relationship_publication_is_atomic_restart_safe_and_idempotent() {
             .unwrap()
             .event_count,
         1
+    );
+}
+
+#[test]
+fn pairing_catch_up_blocks_authored_relationship_before_mutation() {
+    let fixture = Fixture::new();
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let authorization = fixture.initial_sender_governance.as_slice()[0].clone();
+    let bundle = PairingBootstrapBundle {
+        version: WireVersion::new(),
+        session_id: PairingSessionId::from_bytes([90; 16]),
+        transcript_digest: PairingTranscriptDigest::from_bytes([91; 32]),
+        authorization_operation_id: authorization.unsigned.governance_op_id,
+        authorization_operation: authorization,
+        manifest: fixture.initial_sender_manifest.clone(),
+        catch_up: PairingBootstrapCatchUpPlan {
+            governance_heads: fixture
+                .initial_sender_manifest
+                .id_body
+                .governance_heads
+                .clone(),
+            governance_page_records: 512,
+            document_catalog_page_records: 256,
+            require_complete_governance: true,
+            require_complete_document_catalog: true,
+        },
+        document_hints: PairingBootstrapDocuments::new(Vec::new()).unwrap(),
+    };
+    store
+        .pairing_bootstraps()
+        .install(&bundle, fixture.initial_sender_governance.as_slice())
+        .unwrap();
+    let event =
+        fixture.event_with_manifest(fixture.initial_sender_manifest.manifest_id, 1, None, 93);
+    let reduction =
+        fixture.reduce_with_governance(&fixture.initial_governance, std::slice::from_ref(&event));
+    let records = vec![RelationshipDocumentRecord::relationship_event(&event).unwrap()];
+
+    assert!(matches!(
+        store.relationships().publish_authored_relationship(
+            fixture.account(),
+            event.unsigned.event_id,
+            &reduction,
+            &records,
+        ),
+        Err(RelationshipStoreError::PairingBootstrap(
+            PairingBootstrapStoreError::WriterCatchingUp
+        ))
+    ));
+    assert!(
+        store
+            .relationships()
+            .load_lane(fixture.account(), fixture.selector())
+            .unwrap()
+            .is_none()
     );
 }
 

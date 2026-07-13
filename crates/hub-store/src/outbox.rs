@@ -135,6 +135,8 @@ pub enum OutboxStoreError {
     Entropy(#[from] EntropyError),
     #[error(transparent)]
     Relationship(#[from] crate::RelationshipStoreError),
+    #[error(transparent)]
+    PairingBootstrap(#[from] crate::PairingBootstrapStoreError),
     #[error("outbox sender selector is invalid")]
     InvalidSender,
     #[error("outbox delivery does not exist")]

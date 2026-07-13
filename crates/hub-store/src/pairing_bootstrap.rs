@@ -35,19 +35,35 @@ const MAX_PAIRING_BOOTSTRAP_BYTES_TOTAL: usize = 16 * 1024 * 1024;
 #[repr(u16)]
 pub enum PairingBootstrapStage {
     CatchingUp = 1,
-    Ready = 2,
 }
 
 impl PairingBootstrapStage {
     fn from_u16(value: u16) -> Result<Self, PairingBootstrapStoreError> {
         match value {
             1 => Ok(Self::CatchingUp),
-            2 => Ok(Self::Ready),
             _ => Err(PairingBootstrapStoreError::Corrupt(
                 "pairing bootstrap stage is invalid",
             )),
         }
     }
+}
+
+pub(crate) fn enforce_writer_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+) -> Result<(), PairingBootstrapStoreError> {
+    let table = write
+        .open_table(schema::PAIRING_BOOTSTRAPS)
+        .map_err(StoreError::from)?;
+    if let Some(value) = table
+        .get(account_id.as_bytes().as_slice())
+        .map_err(StoreError::from)?
+    {
+        let bootstrap = decode_value(value.value(), account_id)?;
+        debug_assert_eq!(bootstrap.stage, PairingBootstrapStage::CatchingUp);
+        return Err(PairingBootstrapStoreError::WriterCatchingUp);
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -514,6 +530,8 @@ pub enum PairingBootstrapStoreError {
     InstallConflict,
     #[error("pairing bootstrap storage quota is exceeded")]
     InstallQuotaExceeded,
+    #[error("local device writer remains disabled while pairing catch-up is incomplete")]
+    WriterCatchingUp,
     #[error("pairing bootstrap storage is corrupt: {0}")]
     Corrupt(&'static str),
     #[error(transparent)]

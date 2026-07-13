@@ -74,6 +74,7 @@ impl<'store> OutboxRepository<'store> {
             .map_err(StoreError::from)?;
         write.set_two_phase_commit(true);
         write.set_quick_repair(true);
+        crate::pairing_bootstrap::enforce_writer_in_write(&write, sender.account_id)?;
 
         let delivery;
         {

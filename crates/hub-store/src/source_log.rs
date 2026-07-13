@@ -369,6 +369,7 @@ impl<'store> LocalSourceRepository<'store> {
             .map_err(StoreError::from)?;
         write.set_two_phase_commit(true);
         write.set_quick_repair(true);
+        crate::pairing_bootstrap::enforce_writer_in_write(&write, body.account_id)?;
         let outcome = {
             let mut heads = write
                 .open_table(schema::LOCAL_SOURCE_HEADS)
@@ -1225,6 +1226,8 @@ pub enum SourceStoreError {
     DocumentOperationMismatch,
     #[error(transparent)]
     Document(#[from] DocumentStoreError),
+    #[error(transparent)]
+    PairingBootstrap(#[from] crate::PairingBootstrapStoreError),
     #[error("source chain exceeds its local record quota")]
     QuotaExceeded,
     #[error("account source selector quota exceeded")]
