@@ -36,6 +36,8 @@ use crate::{
     },
 };
 
+mod hard_milestone;
+
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
