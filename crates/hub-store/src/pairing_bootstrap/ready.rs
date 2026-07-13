@@ -4,6 +4,7 @@ use hub_core::{
     ids::{AccountId, AccountViewCheckpointId, CatalogId, DeviceId, ManifestId},
     pairing_bootstrap::PairingBootstrapBundle,
 };
+use hub_viewbase::validate_complete_governance;
 use redb::{ReadableTable, Table};
 
 use crate::{StoreError, schema};
@@ -14,7 +15,10 @@ use super::{
     value::{decode_value, encode_value},
 };
 
-pub(super) const READY_STATE_BYTES: usize = 168;
+pub(super) const READY_STATE_BYTES: usize = 201;
+
+const WRITER_ENABLED: u8 = 1;
+const WRITER_DISABLED: u8 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PairingWriterSelector {
@@ -26,12 +30,29 @@ pub(crate) struct PairingWriterSelector {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PairingReadyState {
     pub catalog_id: CatalogId,
-    pub writer_manifest_id: ManifestId,
+    pub ready_manifest_id: ManifestId,
+    pub writer_authority: PairingWriterAuthority,
     pub checkpoint_id: AccountViewCheckpointId,
     pub writer_device_id: DeviceId,
     pub writer_device_generation: u32,
     pub responder_device_id: DeviceId,
     pub responder_device_generation: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairingWriterAuthority {
+    Enabled(ManifestId),
+    Disabled,
+}
+
+impl PairingWriterAuthority {
+    #[must_use]
+    pub const fn manifest_id(self) -> Option<ManifestId> {
+        match self {
+            Self::Enabled(manifest_id) => Some(manifest_id),
+            Self::Disabled => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,8 +102,12 @@ fn enforce_writer(
                     ))?;
                 if ready.writer_device_id != writer.device_id
                     || ready.writer_device_generation != writer.device_generation
-                    || manifest_id
-                        .is_some_and(|manifest_id| manifest_id != ready.writer_manifest_id)
+                    || !matches!(
+                        ready.writer_authority,
+                        PairingWriterAuthority::Enabled(expected)
+                            if manifest_id.is_none_or(|manifest_id| manifest_id == expected)
+                                && current_manifest_id_in_write(write, writer.account_id)? == expected
+                    )
                 {
                     return Err(PairingBootstrapStoreError::WriterUnauthorized);
                 }
@@ -176,8 +201,18 @@ pub(super) fn validate_ready_state(
     let target = target_device_from_bundle(bundle)?;
     if ready.writer_device_id != target.device_id
         || ready.writer_device_generation != target.device_generation
+        || ready.ready_manifest_id != bundle.manifest.manifest_id
         || ready.writer_device_generation == 0
         || ready.responder_device_generation == 0
+        || all_zero(ready.catalog_id.as_bytes())
+        || all_zero(ready.ready_manifest_id.as_bytes())
+        || ready
+            .writer_authority
+            .manifest_id()
+            .is_some_and(|manifest_id| all_zero(manifest_id.as_bytes()))
+        || all_zero(ready.checkpoint_id.as_bytes())
+        || all_zero(ready.writer_device_id.as_bytes())
+        || all_zero(ready.responder_device_id.as_bytes())
         || ready.writer_device_id == ready.responder_device_id
             && ready.writer_device_generation == ready.responder_device_generation
     {
@@ -188,7 +223,17 @@ pub(super) fn validate_ready_state(
 
 pub(super) fn encode_ready_state(encoded: &mut Vec<u8>, ready: &PairingReadyState) {
     encoded.extend_from_slice(ready.catalog_id.as_bytes());
-    encoded.extend_from_slice(ready.writer_manifest_id.as_bytes());
+    encoded.extend_from_slice(ready.ready_manifest_id.as_bytes());
+    match ready.writer_authority {
+        PairingWriterAuthority::Enabled(manifest_id) => {
+            encoded.push(WRITER_ENABLED);
+            encoded.extend_from_slice(manifest_id.as_bytes());
+        }
+        PairingWriterAuthority::Disabled => {
+            encoded.push(WRITER_DISABLED);
+            encoded.extend_from_slice(&[0; ManifestId::BYTE_LEN]);
+        }
+    }
     encoded.extend_from_slice(ready.checkpoint_id.as_bytes());
     encoded.extend_from_slice(ready.writer_device_id.as_bytes());
     encoded.extend_from_slice(&ready.writer_device_generation.to_be_bytes());
@@ -206,29 +251,113 @@ pub(super) fn decode_ready_state(
     }
     Ok(PairingReadyState {
         catalog_id: CatalogId::from_bytes(encoded[0..32].try_into().expect("fixed catalog id")),
-        writer_manifest_id: ManifestId::from_bytes(
+        ready_manifest_id: ManifestId::from_bytes(
             encoded[32..64].try_into().expect("fixed manifest id"),
         ),
+        writer_authority: decode_writer_authority(encoded[64], &encoded[65..97])?,
         checkpoint_id: AccountViewCheckpointId::from_bytes(
-            encoded[64..96].try_into().expect("fixed checkpoint id"),
+            encoded[97..129].try_into().expect("fixed checkpoint id"),
         ),
         writer_device_id: DeviceId::from_bytes(
-            encoded[96..128].try_into().expect("fixed writer device id"),
+            encoded[129..161]
+                .try_into()
+                .expect("fixed writer device id"),
         ),
         writer_device_generation: u32::from_be_bytes(
-            encoded[128..132]
+            encoded[161..165]
                 .try_into()
                 .expect("fixed writer generation"),
         ),
         responder_device_id: DeviceId::from_bytes(
-            encoded[132..164]
+            encoded[165..197]
                 .try_into()
                 .expect("fixed responder device id"),
         ),
         responder_device_generation: u32::from_be_bytes(
-            encoded[164..168]
+            encoded[197..201]
                 .try_into()
                 .expect("fixed responder generation"),
         ),
     })
+}
+
+fn decode_writer_authority(
+    tag: u8,
+    encoded_manifest_id: &[u8],
+) -> Result<PairingWriterAuthority, PairingBootstrapStoreError> {
+    let manifest_bytes: [u8; ManifestId::BYTE_LEN] = encoded_manifest_id
+        .try_into()
+        .expect("fixed writer manifest id");
+    match tag {
+        WRITER_ENABLED if !all_zero(&manifest_bytes) => Ok(PairingWriterAuthority::Enabled(
+            ManifestId::from_bytes(manifest_bytes),
+        )),
+        WRITER_DISABLED if all_zero(&manifest_bytes) => Ok(PairingWriterAuthority::Disabled),
+        _ => Err(PairingBootstrapStoreError::Corrupt(
+            "ready writer authority encoding is invalid",
+        )),
+    }
+}
+
+fn current_manifest_id_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+) -> Result<ManifestId, PairingBootstrapStoreError> {
+    let governance = crate::governance::snapshot_in_write(write, account_id)?;
+    Ok(
+        validate_complete_governance(account_id, &governance.operations)?
+            .authority_snapshot()?
+            .manifest()
+            .manifest_id,
+    )
+}
+
+fn all_zero(bytes: &[u8]) -> bool {
+    bytes.iter().all(|byte| *byte == 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ready_encoding_keeps_historical_and_writer_manifests_distinct() {
+        let ready = PairingReadyState {
+            catalog_id: CatalogId::from_bytes([1; 32]),
+            ready_manifest_id: ManifestId::from_bytes([2; 32]),
+            writer_authority: PairingWriterAuthority::Enabled(ManifestId::from_bytes([3; 32])),
+            checkpoint_id: AccountViewCheckpointId::from_bytes([4; 32]),
+            writer_device_id: DeviceId::from_bytes([5; 32]),
+            writer_device_generation: 6,
+            responder_device_id: DeviceId::from_bytes([7; 32]),
+            responder_device_generation: 8,
+        };
+        let mut encoded = Vec::new();
+        encode_ready_state(&mut encoded, &ready);
+        assert_eq!(encoded.len(), READY_STATE_BYTES);
+        assert_eq!(&encoded[32..64], ready.ready_manifest_id.as_bytes());
+        assert_eq!(encoded[64], WRITER_ENABLED);
+        assert_eq!(
+            &encoded[65..97],
+            ready.writer_authority.manifest_id().unwrap().as_bytes()
+        );
+        assert_eq!(&encoded[97..129], ready.checkpoint_id.as_bytes());
+        assert_eq!(&encoded[129..161], ready.writer_device_id.as_bytes());
+        assert_eq!(&encoded[161..165], &6_u32.to_be_bytes());
+        assert_eq!(&encoded[165..197], ready.responder_device_id.as_bytes());
+        assert_eq!(&encoded[197..201], &8_u32.to_be_bytes());
+        assert_eq!(decode_ready_state(&encoded).unwrap(), ready);
+        assert!(decode_ready_state(&encoded[..168]).is_err());
+
+        let mut disabled = ready;
+        disabled.writer_authority = PairingWriterAuthority::Disabled;
+        let mut encoded_disabled = Vec::new();
+        encode_ready_state(&mut encoded_disabled, &disabled);
+        assert_eq!(encoded_disabled[64], WRITER_DISABLED);
+        assert!(encoded_disabled[65..97].iter().all(|byte| *byte == 0));
+        assert_eq!(decode_ready_state(&encoded_disabled).unwrap(), disabled);
+
+        encoded_disabled[65] = 1;
+        assert!(decode_ready_state(&encoded_disabled).is_err());
+    }
 }

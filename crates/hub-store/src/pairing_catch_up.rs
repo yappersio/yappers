@@ -1,6 +1,6 @@
 //! Durable authenticated catalog and terminal document-head evidence for pairing catch-up.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
     account_view::AccountViewCheckpoint,
@@ -22,7 +22,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     GovernanceStoreError, ManifestStoreError, PairingBootstrapStage, PairingBootstrapStoreError,
-    PairingReadyState, Store, StoreError, TransportBindingCommitToken, TransportBindingStoreError,
+    PairingReadyState, PairingWriterAuthority, Store, StoreError, TransportBindingCommitToken,
+    TransportBindingStoreError,
     governance::{
         snapshot_in_read as governance_in_read, snapshot_in_write as governance_in_write,
     },
@@ -30,7 +31,7 @@ use crate::{
     pairing_bootstrap::{
         bootstrap_snapshot_in_read, bootstrap_snapshot_in_write, mark_ready_in_write, target_device,
     },
-    peer_governance::{pair_snapshot_in_read, pair_snapshot_in_write},
+    peer_governance::{build_frontier, pair_snapshot_in_read, pair_snapshot_in_write},
     relationship::reserve_pairing_catalog_in_write,
     schema,
     transport_binding::{enforce_commit_token_for_binding, enforce_current_binding_in_write},
@@ -317,7 +318,7 @@ fn validate_peer_governance_targets_in_write(
     Ok(())
 }
 
-fn validate_peer_governance_targets_in_read(
+fn validate_retained_peer_governance_targets_in_read(
     read: &redb::ReadTransaction,
     local_account: AccountId,
     summaries: &[PeerGovernanceSummary],
@@ -325,7 +326,71 @@ fn validate_peer_governance_targets_in_read(
     for summary in summaries {
         let snapshot = pair_snapshot_in_read(read, local_account, summary.peer_account)?
             .ok_or(PairingCatchUpStoreError::CheckpointMismatch)?;
-        validate_peer_governance_target(summary, &snapshot.operations)?;
+        validate_retained_peer_governance_target(local_account, summary, &snapshot.operations)?;
+    }
+    Ok(())
+}
+
+fn validate_retained_peer_governance_target(
+    local_account: AccountId,
+    summary: &PeerGovernanceSummary,
+    operations: &[hub_core::governance::RootGovernanceEnvelope],
+) -> Result<(), PairingCatchUpStoreError> {
+    let by_id = operations
+        .iter()
+        .map(|operation| (operation.unsigned.governance_op_id, operation))
+        .collect::<BTreeMap<_, _>>();
+    let mut pending = summary.target_governance_op_ids.as_slice().to_vec();
+    let mut selected = BTreeSet::new();
+    while let Some(operation_id) = pending.pop() {
+        if !selected.insert(operation_id) {
+            continue;
+        }
+        let operation = by_id
+            .get(&operation_id)
+            .ok_or(PairingCatchUpStoreError::CheckpointMismatch)?;
+        pending.extend(
+            operation
+                .unsigned
+                .id_body
+                .parents
+                .as_slice()
+                .iter()
+                .copied(),
+        );
+    }
+    let closure = selected
+        .iter()
+        .map(|operation_id| {
+            by_id
+                .get(operation_id)
+                .map(|operation| (*operation).clone())
+                .ok_or(PairingCatchUpStoreError::CheckpointMismatch)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let authority =
+        validate_complete_governance(summary.peer_account, &closure)?.authority_snapshot()?;
+    if summary.target_manifest_id != Some(authority.manifest().manifest_id)
+        || summary.target_governance_op_ids != authority.manifest().id_body.governance_heads
+    {
+        return Err(PairingCatchUpStoreError::CheckpointMismatch);
+    }
+    let closure_by_id = closure
+        .into_iter()
+        .map(|operation| (operation.unsigned.governance_op_id, operation))
+        .collect::<BTreeMap<_, _>>();
+    let frontier = build_frontier(
+        local_account,
+        summary.peer_account,
+        1,
+        false,
+        &closure_by_id,
+    )?;
+    if summary.evidence_set_hash != frontier.evidence_set_hash
+        || summary.record_count != frontier.record_count
+        || summary.canonical_bytes != frontier.canonical_bytes
+    {
+        return Err(PairingCatchUpStoreError::CheckpointMismatch);
     }
     Ok(())
 }
@@ -404,7 +469,8 @@ fn validate_ready_checkpoint(
     Ok(PairingReadyState {
         catalog_id: derive_catalog_id(&prepared.catalog)
             .map_err(|_| PairingCatchUpStoreError::InvalidEvidence)?,
-        writer_manifest_id: manifest.manifest_id,
+        ready_manifest_id: manifest.manifest_id,
+        writer_authority: PairingWriterAuthority::Enabled(manifest.manifest_id),
         checkpoint_id: checkpoint.snapshot.view_id,
         writer_device_id: requester.device_id,
         writer_device_generation: requester.device_generation,
@@ -513,16 +579,55 @@ pub(crate) fn audit_pairing_catch_up(database: &redb::Database) -> Result<(), St
                     let ready = bootstrap
                         .ready
                         .ok_or(PairingCatchUpStoreError::CheckpointMismatch)?;
-                    let manifest = trusted
+                    let ready_manifest = trusted
                         .iter()
-                        .find(|manifest| manifest.manifest_id == ready.writer_manifest_id)
+                        .find(|manifest| manifest.manifest_id == ready.ready_manifest_id)
                         .ok_or(PairingCatchUpStoreError::AuthorityMismatch)?;
-                    let prepared = validate_evidence(&evidence, &bootstrap, manifest)?;
-                    validate_peer_governance_targets_in_read(
+                    let prepared = validate_evidence(&evidence, &bootstrap, ready_manifest)?;
+                    validate_retained_peer_governance_targets_in_read(
                         &read,
                         account_id,
                         prepared.catalog.peer_governance_summaries.as_slice(),
                     )?;
+                    let current_manifest = current_manifest_in_read(&read, account_id)?;
+                    match ready.writer_authority {
+                        PairingWriterAuthority::Enabled(manifest_id) => {
+                            if current_manifest.manifest_id != manifest_id {
+                                return Err(PairingCatchUpStoreError::AuthorityMismatch);
+                            }
+                            let ready_writer = active_device(
+                                ready_manifest,
+                                ready.writer_device_id,
+                                ready.writer_device_generation,
+                            )?;
+                            let current_writer = active_device(
+                                &current_manifest,
+                                ready.writer_device_id,
+                                ready.writer_device_generation,
+                            )?;
+                            if ready_writer.signing_public_key != current_writer.signing_public_key
+                                || ready_writer.encryption_public_key
+                                    != current_writer.encryption_public_key
+                            {
+                                return Err(PairingCatchUpStoreError::AuthorityMismatch);
+                            }
+                        }
+                        PairingWriterAuthority::Disabled => {
+                            if current_manifest
+                                .id_body
+                                .active_devices
+                                .as_slice()
+                                .iter()
+                                .any(|device| {
+                                    device.device_id == ready.writer_device_id
+                                        && device.device_generation
+                                            == ready.writer_device_generation
+                                })
+                            {
+                                return Err(PairingCatchUpStoreError::AuthorityMismatch);
+                            }
+                        }
+                    }
                     let catalog_id = derive_catalog_id(&prepared.catalog)
                         .map_err(|_| PairingCatchUpStoreError::InvalidEvidence)?;
                     let requester = &prepared.requester_binding.unsigned;
@@ -536,9 +641,13 @@ pub(crate) fn audit_pairing_catch_up(database: &redb::Database) -> Result<(), St
                         return Err(PairingCatchUpStoreError::CheckpointMismatch);
                     }
                     if let Some(checkpoint) = checkpoint_in_read(&read, account_id)?
-                        && validate_ready_checkpoint(&checkpoint, manifest, &prepared)? != ready
+                        && checkpoint.snapshot.view_id == ready.checkpoint_id
                     {
-                        return Err(PairingCatchUpStoreError::CheckpointMismatch);
+                        let historical =
+                            validate_ready_checkpoint(&checkpoint, ready_manifest, &prepared)?;
+                        if !ready_evidence_matches(ready, historical) {
+                            return Err(PairingCatchUpStoreError::CheckpointMismatch);
+                        }
                     }
                 }
             }
@@ -604,7 +713,7 @@ pub(crate) fn relationship_catalog_in_read(
                     .ok_or(PairingCatchUpStoreError::CheckpointMismatch)?;
                 trusted
                     .into_iter()
-                    .find(|manifest| manifest.manifest_id == ready.writer_manifest_id)
+                    .find(|manifest| manifest.manifest_id == ready.ready_manifest_id)
                     .ok_or(PairingCatchUpStoreError::AuthorityMismatch)?
             }
         };
@@ -623,6 +732,16 @@ pub(crate) fn relationship_catalog_in_read(
         }
     }
     Ok(relationships)
+}
+
+fn ready_evidence_matches(current: PairingReadyState, historical: PairingReadyState) -> bool {
+    current.catalog_id == historical.catalog_id
+        && current.ready_manifest_id == historical.ready_manifest_id
+        && current.checkpoint_id == historical.checkpoint_id
+        && current.writer_device_id == historical.writer_device_id
+        && current.writer_device_generation == historical.writer_device_generation
+        && current.responder_device_id == historical.responder_device_id
+        && current.responder_device_generation == historical.responder_device_generation
 }
 
 fn checkpoint_in_read(
@@ -814,6 +933,95 @@ mod tests {
         summary.target_manifest_id = Some(hub_core::ids::ManifestId::from_bytes([54; 32]));
         assert!(matches!(
             validate_peer_governance_target(&summary, &[authorization]),
+            Err(PairingCatchUpStoreError::CheckpointMismatch)
+        ));
+    }
+
+    #[test]
+    fn retained_ready_target_survives_later_peer_governance() {
+        let root = AccountMnemonic::import(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+        )
+        .unwrap()
+        .derive_root_signing_key()
+        .unwrap();
+        let first = DeviceKeyBundle::generate(1, &mut PatternEntropy(60)).unwrap();
+        let first_binding = first
+            .sign_transport_binding(TransportBindingUnsigned {
+                version: WireVersion::new(),
+                account_id: root.account_id(),
+                device_id: first.device_id(),
+                device_generation: first.generation(),
+                iroh_endpoint_id: IrohEndpointId::from_bytes([61; 32]),
+                addressing_generation: 1,
+                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+            })
+            .unwrap();
+        let first_authorization = root
+            .authorize_device(
+                &first,
+                first_binding,
+                MailboxInboxId::from_bytes([62; 32]),
+                GovernanceRefs::new(Vec::new()).unwrap(),
+                0,
+            )
+            .unwrap();
+        let first_manifest = validate_complete_governance(
+            root.account_id(),
+            std::slice::from_ref(&first_authorization),
+        )
+        .unwrap()
+        .authority_snapshot()
+        .unwrap()
+        .manifest()
+        .clone();
+        let local_account = AccountId::from_bytes([63; 32]);
+        let first_map = [(
+            first_authorization.unsigned.governance_op_id,
+            first_authorization.clone(),
+        )]
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+        let frontier =
+            build_frontier(local_account, root.account_id(), 1, false, &first_map).unwrap();
+        let summary = PeerGovernanceSummary {
+            version: WireVersion::new(),
+            peer_account: root.account_id(),
+            target_manifest_id: Some(first_manifest.manifest_id),
+            target_governance_op_ids: first_manifest.id_body.governance_heads,
+            evidence_set_hash: frontier.evidence_set_hash,
+            record_count: frontier.record_count,
+            canonical_bytes: frontier.canonical_bytes,
+        };
+
+        let second = DeviceKeyBundle::generate(1, &mut PatternEntropy(70)).unwrap();
+        let second_binding = second
+            .sign_transport_binding(TransportBindingUnsigned {
+                version: WireVersion::new(),
+                account_id: root.account_id(),
+                device_id: second.device_id(),
+                device_generation: second.generation(),
+                iroh_endpoint_id: IrohEndpointId::from_bytes([71; 32]),
+                addressing_generation: 1,
+                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+            })
+            .unwrap();
+        let second_authorization = root
+            .authorize_device(
+                &second,
+                second_binding,
+                MailboxInboxId::from_bytes([62; 32]),
+                GovernanceRefs::new(vec![first_authorization.unsigned.governance_op_id]).unwrap(),
+                1,
+            )
+            .unwrap();
+        let advanced = vec![first_authorization, second_authorization];
+
+        validate_retained_peer_governance_target(local_account, &summary, &advanced).unwrap();
+        assert!(matches!(
+            validate_peer_governance_target(&summary, &advanced),
             Err(PairingCatchUpStoreError::CheckpointMismatch)
         ));
     }

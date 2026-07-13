@@ -6,7 +6,7 @@ use hub_core::{
 use hub_crypto::{DeviceKeyBundle, EntropySource};
 use hub_net::{IrohEndpoint, IrohEndpointAddr};
 use hub_store::{
-    PairingBootstrapStage, PairingBootstrapStoreError, PairingReadyState,
+    PairingBootstrapStage, PairingBootstrapStoreError, PairingReadyState, PairingWriterAuthority,
     RelationshipDocumentDescriptor,
 };
 use hub_viewbase::ExternalContactEvidenceCatalog;
@@ -59,14 +59,18 @@ impl<'app> PairingCatchUpUseCases<'app> {
         fetched: &FetchedDeviceCatalog,
         entropy: &mut E,
     ) -> Result<PairingCatchUpReport, PairingCatchUpError> {
-        validate_source(
-            endpoint,
-            &destination,
-            local_device,
-            local_manifest_proof,
-            fetched,
-        )?;
         if let Some(ready) = self.existing_ready(fetched)? {
+            let PairingWriterAuthority::Enabled(writer_manifest_id) = ready.writer_authority else {
+                return Err(PairingCatchUpError::RequesterAuthorityMismatch);
+            };
+            validate_source(
+                endpoint,
+                &destination,
+                local_device,
+                local_manifest_proof,
+                writer_manifest_id,
+                fetched,
+            )?;
             return Ok(PairingCatchUpReport {
                 catalog_id: fetched.catalog_id(),
                 ready,
@@ -75,6 +79,15 @@ impl<'app> PairingCatchUpUseCases<'app> {
                 already_ready: true,
             });
         }
+
+        validate_source(
+            endpoint,
+            &destination,
+            local_device,
+            local_manifest_proof,
+            fetched.requester_manifest_id(),
+            fetched,
+        )?;
 
         self.app.device_catalog().record_pairing_catch_up(fetched)?;
         self.install_sync_authority(fetched)?;
@@ -268,6 +281,7 @@ fn validate_source(
     destination: &IrohEndpointAddr,
     local_device: &DeviceKeyBundle,
     local_manifest_proof: &ManifestProofBytes,
+    expected_manifest_id: hub_core::ids::ManifestId,
     fetched: &FetchedDeviceCatalog,
 ) -> Result<(), PairingCatchUpError> {
     let initiator_endpoint_id = IrohEndpointId::from_bytes(*endpoint.id().as_bytes());
@@ -289,7 +303,7 @@ fn validate_source(
         return Err(PairingCatchUpError::TargetEndpointMismatch);
     }
     if proof.manifest.id_body.account_id != fetched.account_id()
-        || proof.manifest.manifest_id != fetched.requester_manifest_id()
+        || proof.manifest.manifest_id != expected_manifest_id
         || local_device.device_id() != fetched.requester_device_id()
         || local_device.generation() != fetched.requester_device_generation()
         || requester.is_none_or(|entry| {
@@ -305,7 +319,7 @@ fn validate_source(
 
 fn ready_matches_catalog(ready: PairingReadyState, fetched: &FetchedDeviceCatalog) -> bool {
     ready.catalog_id == fetched.catalog_id()
-        && ready.writer_manifest_id == fetched.requester_manifest_id()
+        && ready.ready_manifest_id == fetched.requester_manifest_id()
         && ready.writer_device_id == fetched.requester_device_id()
         && ready.writer_device_generation == fetched.requester_device_generation()
         && ready.responder_device_id == fetched.responder_device_id()

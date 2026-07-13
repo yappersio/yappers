@@ -399,7 +399,7 @@ pub(crate) fn validate_closure(
     Ok(())
 }
 
-fn build_frontier(
+pub(crate) fn build_frontier(
     local_account: AccountId,
     peer_account: AccountId,
     revision: u64,

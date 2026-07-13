@@ -28,7 +28,7 @@ use crate::{
 mod ready;
 mod value;
 
-pub use ready::PairingReadyState;
+pub use ready::{PairingReadyState, PairingWriterAuthority};
 pub(crate) use ready::{
     PairingWriterSelector, enforce_writer_in_write, enforce_writer_selector_in_write,
     mark_ready_in_write, target_device,

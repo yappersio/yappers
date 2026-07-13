@@ -64,7 +64,7 @@ pub use outbox::{
 };
 pub use pairing_bootstrap::{
     PairingBootstrapInstallOutcome, PairingBootstrapRepository, PairingBootstrapSnapshot,
-    PairingBootstrapStage, PairingBootstrapStoreError, PairingReadyState,
+    PairingBootstrapStage, PairingBootstrapStoreError, PairingReadyState, PairingWriterAuthority,
 };
 pub use pairing_catch_up::{
     MAX_PAIRING_CATCH_UP_BYTES, PairingCatchUpEvidence, PairingCatchUpRepository,

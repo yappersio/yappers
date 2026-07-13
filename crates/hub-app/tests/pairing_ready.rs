@@ -23,8 +23,8 @@ use hub_core::{
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
 use hub_store::{
     OutboxStoreError, PairingBootstrapStage, PairingBootstrapStoreError, PairingCatchUpEvidence,
-    SenderSelector, SourceSelector, SourceStoreError, TransportBindingInstallOutcome,
-    TransportBindingSelector,
+    PairingWriterAuthority, SenderSelector, SourceSelector, SourceStoreError,
+    TransportBindingInstallOutcome, TransportBindingSelector,
 };
 use hub_viewbase::validate_complete_governance;
 
@@ -266,9 +266,10 @@ fn exact_catalog_publishes_ready_and_only_enables_paired_writer() {
     assert_eq!(snapshot.stage, PairingBootstrapStage::Ready);
     let ready = snapshot.ready.unwrap();
     assert_eq!(ready.writer_device_id, fixture.second.device_id());
+    assert_eq!(ready.ready_manifest_id, fixture.bundle.manifest.manifest_id);
     assert_eq!(
-        ready.writer_manifest_id,
-        fixture.bundle.manifest.manifest_id
+        ready.writer_authority,
+        PairingWriterAuthority::Enabled(fixture.bundle.manifest.manifest_id)
     );
     assert_eq!(ready.checkpoint_id, checkpoint.snapshot.view_id);
     drop(app);
