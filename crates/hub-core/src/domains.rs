@@ -35,6 +35,8 @@ pub enum SignatureDomain {
     DeviceCatalogPage,
     PeerGovernanceRequest,
     PeerGovernancePage,
+    AccountGovernanceRequest,
+    AccountGovernancePage,
 }
 
 impl SignatureDomain {
@@ -55,6 +57,8 @@ impl SignatureDomain {
             Self::DeviceCatalogPage => b"hub.device-catalog-page.v1",
             Self::PeerGovernanceRequest => b"hub.peer-governance-request.v1",
             Self::PeerGovernancePage => b"hub.peer-governance-page.v1",
+            Self::AccountGovernanceRequest => b"hub.account-governance-request.v1",
+            Self::AccountGovernancePage => b"hub.account-governance-page.v1",
         }
     }
 
@@ -74,6 +78,7 @@ impl SignatureDomain {
             Self::RelationshipEvent => MessageType::DeviceOperation,
             Self::DeviceCatalogRequest | Self::DeviceCatalogPage => MessageType::DeviceCatalog,
             Self::PeerGovernanceRequest | Self::PeerGovernancePage => MessageType::PeerGovernance,
+            Self::AccountGovernanceRequest | Self::AccountGovernancePage => MessageType::Pairing,
         }
     }
 }

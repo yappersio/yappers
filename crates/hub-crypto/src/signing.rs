@@ -1,6 +1,11 @@
 //! Typed canonical signing and strict verification.
 
 use hub_core::{
+    account_governance::{
+        AccountGovernancePage, AccountGovernancePageUnsigned, AccountGovernanceRequest,
+        AccountGovernanceRequestUnsigned, derive_account_governance_page_id,
+        derive_account_governance_request_id,
+    },
     codec::{CanonicalBody, encode_canonical_body},
     device_catalog::{
         CatalogPage, CatalogPageUnsigned, CatalogRequest, CatalogRequestUnsigned,
@@ -328,6 +333,79 @@ pub fn verify_peer_governance_page_signature(
     verify_canonical(
         signing_public_key,
         SignatureDomain::PeerGovernancePage,
+        &page.unsigned,
+        page.responder_signature,
+    )
+}
+
+pub(crate) fn sign_account_governance_request(
+    signing_key: &SigningSecret,
+    unsigned: AccountGovernanceRequestUnsigned,
+) -> Result<AccountGovernanceRequest, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let request_id = derive_account_governance_request_id(&unsigned)
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let requester_signature = sign_canonical(
+        signing_key,
+        SignatureDomain::AccountGovernanceRequest,
+        &unsigned,
+    )?;
+    Ok(AccountGovernanceRequest {
+        version: WireVersion::new(),
+        request_id,
+        unsigned,
+        requester_signature,
+    })
+}
+
+pub fn verify_account_governance_request_signature(
+    signing_public_key: Ed25519PublicKey,
+    request: &AccountGovernanceRequest,
+) -> Result<(), CryptoError> {
+    request
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    verify_canonical(
+        signing_public_key,
+        SignatureDomain::AccountGovernanceRequest,
+        &request.unsigned,
+        request.requester_signature,
+    )
+}
+
+pub(crate) fn sign_account_governance_page(
+    signing_key: &SigningSecret,
+    unsigned: AccountGovernancePageUnsigned,
+) -> Result<AccountGovernancePage, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let page_id = derive_account_governance_page_id(&unsigned)
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let responder_signature = sign_canonical(
+        signing_key,
+        SignatureDomain::AccountGovernancePage,
+        &unsigned,
+    )?;
+    Ok(AccountGovernancePage {
+        version: WireVersion::new(),
+        page_id,
+        unsigned,
+        responder_signature,
+    })
+}
+
+pub fn verify_account_governance_page_signature(
+    signing_public_key: Ed25519PublicKey,
+    page: &AccountGovernancePage,
+) -> Result<(), CryptoError> {
+    page.validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    verify_canonical(
+        signing_public_key,
+        SignatureDomain::AccountGovernancePage,
         &page.unsigned,
         page.responder_signature,
     )

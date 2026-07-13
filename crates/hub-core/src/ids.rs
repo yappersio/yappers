@@ -194,3 +194,28 @@ fixed_id!(
     PeerGovernancePageId,
     32
 );
+fixed_id!(
+    /// Domain-separated identity of one same-account governance request.
+    AccountGovernanceRequestId,
+    32
+);
+fixed_id!(
+    /// Domain-separated identity of one complete same-account governance closure.
+    AccountGovernanceClosureId,
+    32
+);
+fixed_id!(
+    /// Domain-separated identity of one signed same-account governance page.
+    AccountGovernancePageId,
+    32
+);
+fixed_id!(
+    /// Domain-separated hash of one same-account governance evidence set.
+    AccountGovernanceEvidenceSetHash,
+    32
+);
+fixed_id!(
+    /// Domain-separated digest of one canonical root-governance envelope.
+    AccountGovernanceEnvelopeDigest,
+    32
+);

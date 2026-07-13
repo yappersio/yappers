@@ -228,6 +228,11 @@ fixed_wire_bytes!(
     32
 );
 fixed_wire_bytes!(
+    /// Fresh per-stream nonce for same-account governance bootstrap paging.
+    AccountGovernanceRequestNonce,
+    32
+);
+fixed_wire_bytes!(
     /// Domain-separated hash of one mailbox command's selected payload.
     MailboxPayloadHash,
     32

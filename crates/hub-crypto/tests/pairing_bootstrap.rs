@@ -1,4 +1,10 @@
 use hub_core::{
+    account_governance::{
+        AccountGovernanceClosureBody, AccountGovernanceEvidenceSetBody,
+        AccountGovernancePageEnvelopes, AccountGovernancePageUnsigned,
+        AccountGovernanceRequestUnsigned, AccountGovernanceTargetHeads,
+        derive_account_governance_closure_id,
+    },
     bounded::BoundedString,
     codec::{CanonicalBody, decode_canonical_body, encode_canonical_body},
     device_sync::SyncHeads,
@@ -27,12 +33,15 @@ use hub_core::{
         PairingBootstrapConfirmation, PairingBootstrapDocumentHint, PairingBootstrapDocuments,
         PairingBootstrapEnvelope,
     },
-    wire::{DocumentKind, PairingConfirmationCiphertext, PairingMode, PairingNonce, WireVersion},
+    wire::{
+        AccountGovernanceRequestNonce, DocumentKind, PairingConfirmationCiphertext, PairingMode,
+        PairingNonce, WireVersion,
+    },
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, PairingExporterSecret,
     RootSigningKey, open_pairing_bootstrap, open_pairing_bootstrap_confirmation,
-    seal_pairing_bootstrap, seal_pairing_bootstrap_confirmation,
+    seal_pairing_bootstrap, seal_pairing_bootstrap_confirmation, verify_account_governance_pages,
 };
 
 const GOLDEN: &str = include_str!("../../../testdata/wire-protocol/pairing-bootstrap-vectors.txt");
@@ -391,6 +400,145 @@ fn bootstrap_requires_complete_bounded_catch_up_scans() {
 }
 
 #[test]
+fn opened_bootstrap_binds_verified_governance_closure_and_device_selectors() {
+    let fixture = Fixture::new();
+    let secret = PairingSessionSecret::from_bytes([70; 32]);
+    let exporter = PairingExporterSecret::try_from_bytes([71; 32]).unwrap();
+    let envelope = seal_pairing_bootstrap(
+        &secret,
+        &exporter,
+        &fixture.transcript,
+        &fixture.bundle,
+        &mut PatternEntropy(80),
+    )
+    .unwrap();
+    let opened = open_pairing_bootstrap(
+        fixture.initiator.encryption_key(),
+        &secret,
+        &exporter,
+        &fixture.transcript,
+        &envelope,
+    )
+    .unwrap();
+    let heads = AccountGovernanceTargetHeads::new(
+        fixture
+            .bundle
+            .catch_up
+            .governance_heads
+            .clone()
+            .into_inner(),
+    )
+    .unwrap();
+    let request = fixture
+        .initiator
+        .sign_account_governance_request(AccountGovernanceRequestUnsigned {
+            version: WireVersion::new(),
+            account_id: fixture.bundle.manifest.id_body.account_id,
+            target_manifest_id: fixture.bundle.manifest.manifest_id,
+            target_heads: heads.clone(),
+            bootstrap_hash: envelope.bootstrap_hash,
+            requester_device_id: fixture.initiator.device_id(),
+            requester_device_generation: fixture.initiator.generation(),
+            requester_manifest_id: fixture.bundle.manifest.manifest_id,
+            initiator_endpoint_id: fixture.transcript.offer.initiator_endpoint_id,
+            responder_endpoint_id: fixture.transcript.challenge.approver_endpoint_id,
+            request_nonce: AccountGovernanceRequestNonce::from_bytes([81; 32]),
+            limit: 512,
+        })
+        .unwrap();
+    let mut governance = fixture.governance.clone();
+    governance.sort_by_key(|operation| operation.unsigned.governance_op_id);
+    let evidence = AccountGovernanceEvidenceSetBody::from_envelopes(
+        fixture.bundle.manifest.id_body.account_id,
+        &governance,
+    )
+    .unwrap();
+    let closure = AccountGovernanceClosureBody::from_evidence(
+        request.unsigned.account_id,
+        request.unsigned.target_manifest_id,
+        heads,
+        request.unsigned.bootstrap_hash,
+        &evidence,
+    )
+    .unwrap();
+    let page = fixture
+        .approver
+        .sign_account_governance_page(AccountGovernancePageUnsigned {
+            version: WireVersion::new(),
+            request_id: request.request_id,
+            request_nonce: request.unsigned.request_nonce,
+            account_id: request.unsigned.account_id,
+            target_manifest_id: request.unsigned.target_manifest_id,
+            target_heads: request.unsigned.target_heads.clone(),
+            bootstrap_hash: request.unsigned.bootstrap_hash,
+            responder_device_id: fixture.approver.device_id(),
+            responder_device_generation: fixture.approver.generation(),
+            responder_manifest_id: fixture.bundle.manifest.manifest_id,
+            initiator_endpoint_id: request.unsigned.initiator_endpoint_id,
+            responder_endpoint_id: request.unsigned.responder_endpoint_id,
+            closure_id: derive_account_governance_closure_id(&closure).unwrap(),
+            closure,
+            page_index: 0,
+            envelopes: AccountGovernancePageEnvelopes::new(governance).unwrap(),
+            next_cursor: None,
+            complete: true,
+        })
+        .unwrap();
+    verify_account_governance_pages(&opened, &request, std::slice::from_ref(&page)).unwrap();
+
+    let outsider = DeviceKeyBundle::generate(1, &mut PatternEntropy(95)).unwrap();
+    let mut outsider_unsigned = page.unsigned.clone();
+    outsider_unsigned.responder_device_id = outsider.device_id();
+    outsider_unsigned.responder_device_generation = outsider.generation();
+    let outsider_page = outsider
+        .sign_account_governance_page(outsider_unsigned)
+        .unwrap();
+    assert!(verify_account_governance_pages(&opened, &request, &[outsider_page]).is_err());
+
+    let mut wrong_manifest_unsigned = page.unsigned.clone();
+    wrong_manifest_unsigned.responder_manifest_id = hub_core::ids::ManifestId::from_bytes([97; 32]);
+    let wrong_manifest_page = fixture
+        .approver
+        .sign_account_governance_page(wrong_manifest_unsigned)
+        .unwrap();
+    assert!(verify_account_governance_pages(&opened, &request, &[wrong_manifest_page]).is_err());
+
+    let mut bad_operations = page.unsigned.envelopes.clone().into_inner();
+    bad_operations[0].root_signature = hub_core::wire::Ed25519Signature::from_bytes([96; 64]);
+    let bad_evidence = AccountGovernanceEvidenceSetBody::from_envelopes(
+        request.unsigned.account_id,
+        &bad_operations,
+    )
+    .unwrap();
+    let bad_closure = AccountGovernanceClosureBody::from_evidence(
+        request.unsigned.account_id,
+        request.unsigned.target_manifest_id,
+        request.unsigned.target_heads.clone(),
+        request.unsigned.bootstrap_hash,
+        &bad_evidence,
+    )
+    .unwrap();
+    let mut bad_unsigned = page.unsigned.clone();
+    bad_unsigned.closure_id = derive_account_governance_closure_id(&bad_closure).unwrap();
+    bad_unsigned.closure = bad_closure;
+    bad_unsigned.envelopes = AccountGovernancePageEnvelopes::new(bad_operations).unwrap();
+    let bad_page = fixture
+        .approver
+        .sign_account_governance_page(bad_unsigned)
+        .unwrap();
+    assert!(verify_account_governance_pages(&opened, &request, &[bad_page]).is_err());
+
+    let mut transplanted = request.unsigned.clone();
+    transplanted.target_manifest_id = hub_core::ids::ManifestId::from_bytes([82; 32]);
+    transplanted.requester_manifest_id = transplanted.target_manifest_id;
+    let transplanted = fixture
+        .initiator
+        .sign_account_governance_request(transplanted)
+        .unwrap();
+    assert!(verify_account_governance_pages(&opened, &transplanted, &[page]).is_err());
+}
+
+#[test]
 #[ignore = "manual pairing bootstrap vector regeneration"]
 fn print_pairing_bootstrap_vectors() {
     let fixture = Fixture::new();
@@ -471,6 +619,7 @@ struct Fixture {
     initiator: DeviceKeyBundle,
     transcript: PairingPreAuthorizationTranscript,
     bundle: PairingBootstrapBundle,
+    governance: Vec<hub_core::governance::RootGovernanceEnvelope>,
 }
 
 impl Fixture {
@@ -586,6 +735,7 @@ impl Fixture {
             ],
         );
         let governance_heads = current_manifest.id_body.governance_heads.clone();
+        let governance = vec![authorize_approver.clone(), authorization.clone()];
         let bundle = PairingBootstrapBundle {
             version: WireVersion::new(),
             session_id: transcript.offer.session_id,
@@ -607,6 +757,7 @@ impl Fixture {
             initiator,
             transcript,
             bundle,
+            governance,
         }
     }
 }

@@ -3,6 +3,7 @@
 //! Backend types stay private. Public APIs expose only protocol wire types and
 //! redacted errors.
 
+pub mod account_governance;
 mod provider;
 
 #[cfg(test)]
@@ -21,6 +22,9 @@ pub mod seed;
 pub mod signing;
 pub mod vault;
 
+pub use account_governance::{
+    CryptographicallyVerifiedAccountGovernanceClosure, verify_account_governance_pages,
+};
 pub use device::{
     DeviceEncryptionKey, DeviceKeyBundle, DeviceSigningKey, LocallyAuthoredSourceOperation,
 };
@@ -47,7 +51,8 @@ pub use pairing_bootstrap::{
 pub use root::RootSigningKey;
 pub use seed::AccountMnemonic;
 pub use signing::{
-    VerifiedReceipt, VerifiedTransportBinding, verify_catalog_page_signature,
+    VerifiedReceipt, VerifiedTransportBinding, verify_account_governance_page_signature,
+    verify_account_governance_request_signature, verify_catalog_page_signature,
     verify_catalog_request_signature, verify_device_operation,
     verify_mailbox_device_command_signature, verify_manifest_checkpoint, verify_packet_signature,
     verify_peer_governance_page_signature, verify_peer_governance_request_signature,
