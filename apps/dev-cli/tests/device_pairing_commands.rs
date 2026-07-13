@@ -87,6 +87,45 @@ fn two_process_cli_pairs_and_persists_a_non_admin_device() {
     assert_eq!(value["account_admin"], false);
     assert!(value["root_protector"].is_null());
     assert_eq!(value["device_protector"], "windows_user_dpapi");
+
+    let device_id = value["device_id"].as_str().unwrap();
+    let generation = value["device_generation"].as_u64().unwrap().to_string();
+    let before = json_command(approver_dir.path(), &["device", "list"]);
+    assert_eq!(before["devices"].as_array().unwrap().len(), 2);
+    assert!(
+        before["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|device| { device["device_id"] == device_id && device["status"] == "active" })
+    );
+
+    let revoked = json_command(
+        approver_dir.path(),
+        &["device", "revoke", device_id, &generation],
+    );
+    assert_eq!(revoked["revoked"], true);
+    assert_eq!(revoked["device_id"], device_id);
+    assert_eq!(revoked["frozen_seq"], 0);
+    assert!(revoked["frozen_head"].is_null());
+    let after = json_command(approver_dir.path(), &["device", "list"]);
+    assert!(
+        after["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|device| { device["device_id"] == device_id && device["status"] == "revoked" })
+    );
+}
+
+fn json_command(data_dir: &Path, args: &[&str]) -> serde_json::Value {
+    let output = command(data_dir).arg("--json").args(args).output().unwrap();
+    assert!(
+        output.status.success(),
+        "command failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
 }
 
 fn import_root_account(data_dir: &Path) {
