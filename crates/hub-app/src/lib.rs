@@ -12,6 +12,7 @@ mod friends;
 mod mailbox_inbox;
 mod mailbox_poll_runtime;
 mod manifest_refresh;
+mod manifest_refresh_runtime;
 mod pairing_admission;
 mod pairing_approval;
 mod pairing_authorization;
@@ -71,6 +72,11 @@ pub use manifest_refresh::{
     ManifestRefreshNetworkError, ManifestRefreshRoute, ManifestRefreshUseCases,
     SameAccountManifestRefreshConnection, SameAccountManifestRefreshError,
     SameAccountManifestRefreshReport,
+};
+pub use manifest_refresh_runtime::{
+    MAX_MANIFEST_REFRESH_RETRY_ROUTES, ManifestRefreshRetryReport, ManifestRefreshRetryRoute,
+    ManifestRefreshRetryRuntime, ManifestRefreshRetryRuntimeConfig,
+    ManifestRefreshRetryRuntimeError, ManifestRefreshRetrySnapshot, ManifestRefreshRetryTrigger,
 };
 pub use pairing_admission::{
     PairingApproverAdmissionError, VerifiedPairingApproverProof, validate_pairing_approver,

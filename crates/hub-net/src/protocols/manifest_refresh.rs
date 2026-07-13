@@ -189,6 +189,14 @@ impl ManifestRefreshClient {
         }
     }
 
+    #[must_use]
+    pub fn with_connection_events(connection_events: crate::HubConnectionEvents) -> Self {
+        Self {
+            dialer: HubDialer::new(HubProtocol::ManifestRefresh)
+                .with_connection_events(connection_events),
+        }
+    }
+
     pub async fn fetch(
         &self,
         endpoint: &IrohEndpoint,

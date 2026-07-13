@@ -1,14 +1,17 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use super::*;
-use hub_app::{ManifestRefreshIngress, ManifestRefreshRoute};
+use hub_app::{
+    ManifestRefreshIngress, ManifestRefreshRetryRoute, ManifestRefreshRetryRuntime,
+    ManifestRefreshRetryRuntimeConfig, ManifestRefreshRetryTrigger, ManifestRefreshRoute,
+};
 use hub_core::{
     manifest::{DirectAddresses, RelayUrls},
     manifest_refresh::ManifestRefreshRequestUnsigned,
     wire::{Ed25519Signature, FriendSubmissionSecret, ManifestRefreshRequestNonce, WireVersion},
 };
 use hub_net::{
-    EndpointConfig, EndpointMode, HubProtocol, HubRouterBuilder, IrohSecretKey,
+    EndpointConfig, EndpointMode, HubDialer, HubProtocol, HubRouterBuilder, IrohSecretKey,
     ManifestRefreshClient, ManifestRefreshHandler,
 };
 use hub_viewbase::ManifestCatalog;
@@ -152,21 +155,57 @@ async fn stale_device_fetches_and_adopts_current_manifest_over_iroh() {
             .is_err()
     );
 
-    let report = requester_app
-        .manifest_refresh()
-        .refresh_same_account(
-            &client,
-            router.endpoint().addr(),
-            fixture.account_id(),
-            &fixture.second,
-            fixture.first.device_id(),
-            fixture.first.generation(),
-            &mut PatternEntropy(94),
-        )
+    let requester_device = Arc::new(
+        DeviceKeyBundle::generate(1, &mut PatternEntropy(20)).expect("deterministic second device"),
+    );
+    assert_eq!(requester_device.device_id(), fixture.second.device_id());
+    let retry_route = ManifestRefreshRetryRoute::new(
+        fixture.account_id(),
+        fixture.first.device_id(),
+        fixture.first.generation(),
+        router.endpoint().addr(),
+    );
+    let unavailable_route = ManifestRefreshRetryRoute::new(
+        fixture.account_id(),
+        fixture.first.device_id(),
+        fixture.first.generation(),
+        iroh::EndpointAddr::new(IrohSecretKey::from_bytes(&[122; 32]).public()),
+    );
+    let mut retry_runtime = ManifestRefreshRetryRuntime::spawn(
+        Arc::clone(&requester_app),
+        client.clone(),
+        Arc::clone(&requester_device),
+        vec![unavailable_route],
+        ManifestRefreshRetryRuntimeConfig::new(Duration::from_secs(1)).unwrap(),
+    )
+    .unwrap();
+    let startup = retry_runtime.wait_startup().await.unwrap();
+    assert_eq!(startup.failed, 1);
+    assert_eq!(startup.manifest_id, None);
+    let mut retry_status = retry_runtime.subscribe();
+    retry_runtime
+        .upsert_route(retry_route.clone())
         .await
         .unwrap();
-    assert_eq!(report.durable.manifest_id, current_manifest.manifest_id);
-    assert_eq!(report.live.manifest_id, current_manifest.manifest_id);
+    let interval_refresh = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            retry_status.changed().await.unwrap();
+            let Some(snapshot) = *retry_status.borrow() else {
+                continue;
+            };
+            if snapshot.trigger == ManifestRefreshRetryTrigger::Interval
+                && snapshot.report.succeeded == 1
+            {
+                break snapshot.report;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        interval_refresh.manifest_id,
+        Some(current_manifest.manifest_id)
+    );
     let routes = requester_app
         .store()
         .hub_cards()
@@ -207,8 +246,34 @@ async fn stale_device_fetches_and_adopts_current_manifest_over_iroh() {
         PairingWriterAuthority::Enabled(current_manifest.manifest_id)
     );
 
+    retry_runtime.upsert_route(retry_route).await.unwrap();
+    let probe = HubDialer::new(HubProtocol::ManifestRefresh)
+        .with_connection_events(retry_runtime.connection_events())
+        .connect(&client, router.endpoint().addr())
+        .await
+        .unwrap();
+    probe.close(0u8.into(), b"connection-trigger probe");
+    let connection_refresh = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            retry_status.changed().await.unwrap();
+            let Some(snapshot) = *retry_status.borrow() else {
+                continue;
+            };
+            if snapshot.trigger == ManifestRefreshRetryTrigger::ConnectionEstablished {
+                break snapshot.report;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(connection_refresh.succeeded, 1);
+    retry_runtime.shutdown().await.unwrap();
+    assert_eq!(Arc::strong_count(&requester_app), 1, "connection runtime");
+    drop(retry_status);
+
     client.close().await;
     router.shutdown().await.unwrap();
+    assert_eq!(Arc::strong_count(&requester_app), 1);
     drop(requester_app);
     let reopened = HubApp::open(Some(requester_directory.path())).unwrap();
     let routes = reopened
