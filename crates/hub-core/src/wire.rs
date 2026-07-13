@@ -563,6 +563,7 @@ closed_u16_registry!(
         REQUEST_EXPIRED = 8,
         CONTACT_REMOVED = 9,
         ACTIVITY_PACKET = 10,
+        ACTIVITY_RETENTION_CHECKPOINT = 11,
     }
 );
 closed_u16_registry!(

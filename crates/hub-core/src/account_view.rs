@@ -24,8 +24,8 @@ use crate::{
     peer_governance::PeerGovernanceFrontier,
     relationship_store::RelationshipQuarantineFrontier,
     view::{
-        ActivityView, ActivityViews, ContactView, ProfileView, TrustedRelationshipLaneHead,
-        TrustedSourceHeads,
+        ActivityRetentionView, ActivityView, ActivityViews, ContactView, ProfileView,
+        TrustedRelationshipLaneHead, TrustedSourceHeads,
     },
     wire::WireVersion,
 };
@@ -48,6 +48,7 @@ pub struct AccountViewIdBody {
     pub relationship_heads: TrustedRelationshipLaneHeads,
     pub profile: Option<ProfileView>,
     pub contacts: ContactViews,
+    pub activity_retention: Option<ActivityRetentionView>,
     pub activity: ActivityViews,
 }
 
@@ -139,6 +140,11 @@ impl AccountViewIdBody {
             {
                 return Err(AccountViewError::InvalidContactProvenance);
             }
+        }
+        if let Some(retention) = &self.activity_retention {
+            retention
+                .validate_shape()
+                .map_err(|_| AccountViewError::InvalidActivityRetention)?;
         }
         if !self
             .activity
@@ -397,6 +403,8 @@ pub enum AccountViewError {
     ContactsNotSortedUnique,
     #[error("activity is invalid")]
     InvalidActivity,
+    #[error("activity retention floor is invalid")]
+    InvalidActivityRetention,
     #[error("activity is not sorted and unique")]
     ActivityNotSortedUnique,
     #[error("account-view id does not match its canonical body")]

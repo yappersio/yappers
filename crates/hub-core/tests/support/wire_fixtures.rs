@@ -3,8 +3,8 @@ use hub_core::{
     codec::{CanonicalBody, WireBody, encode_canonical_body, encode_wire_frame},
     domain::{
         AccountContactBlocked, AccountContactUnblocked, AccountOperationPayload,
-        AccountRequestExpired, AccountRequestIgnored, ContactAccepted, ContactRemoved,
-        ContactRequested, PacketActivity, ProfileSet, RequestWithdrawn,
+        AccountRequestExpired, AccountRequestIgnored, ActivityRetentionCheckpoint, ContactAccepted,
+        ContactRemoved, ContactRequested, PacketActivity, ProfileSet, RequestWithdrawn,
     },
     domains::{AadDomain, SignatureDomain, aad_transcript, signature_preimage},
     governance::{
@@ -22,7 +22,7 @@ use hub_core::{
 use super::wire_fixture_graph::FixtureGraph;
 pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
     let graph = FixtureGraph::new();
-    let mut vectors = Vec::with_capacity(84);
+    let mut vectors = Vec::with_capacity(86);
 
     account_domain_vectors(&mut vectors);
 
@@ -271,7 +271,7 @@ pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
     ]);
 
     vectors.sort_unstable_by_key(|(name, _)| *name);
-    assert_eq!(vectors.len(), 84, "golden fixture vector count changed");
+    assert_eq!(vectors.len(), 86, "golden fixture vector count changed");
     assert!(
         vectors.windows(2).all(|pair| pair[0].0 != pair[1].0),
         "golden fixture names must be unique"
@@ -443,6 +443,20 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         AccountOperationKind::ACTIVITY_PACKET,
         empty_operation_parents(),
         &activity,
+    );
+
+    let retention_checkpoint = ActivityRetentionCheckpoint {
+        version,
+        minimum_partition: 202607,
+        minimum_generation: 2,
+    };
+    domain_body_and_payload(
+        vectors,
+        "BODY_ACTIVITY_RETENTION_CHECKPOINT",
+        "BODY_ACCOUNT_OPERATION_PAYLOAD_ACTIVITY_RETENTION_CHECKPOINT",
+        AccountOperationKind::ACTIVITY_RETENTION_CHECKPOINT,
+        empty_operation_parents(),
+        &retention_checkpoint,
     );
 }
 

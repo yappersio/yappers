@@ -18,7 +18,7 @@ use hub_core::{
     },
     manifest::{ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id},
     relationship_store::RelationshipQuarantineFrontier,
-    view::{ContactView, RelationshipEventProvenance},
+    view::{ActivityRetentionView, ContactView, RelationshipEventProvenance},
     wire::{ContactState, DocumentKind, WireVersion},
 };
 
@@ -49,6 +49,7 @@ fn checkpoint_fixture() -> AccountViewCheckpoint {
         relationship_heads: TrustedRelationshipLaneHeads::new(Vec::new()).unwrap(),
         profile: None,
         contacts: ContactViews::new(Vec::new()).unwrap(),
+        activity_retention: None,
         activity: BoundedVec::new(Vec::new()).unwrap(),
     };
     AccountViewCheckpoint {
@@ -72,6 +73,29 @@ fn checkpoint_fixture() -> AccountViewCheckpoint {
 }
 
 #[test]
+fn account_view_checkpoint_binds_and_validates_activity_retention() {
+    let mut checkpoint = checkpoint_fixture();
+    let original_view_id = checkpoint.snapshot.view_id;
+    checkpoint.snapshot.id_body.activity_retention = Some(ActivityRetentionView {
+        checkpoint_operation_id: hub_core::ids::OperationId::from_bytes([8; 32]),
+        minimum_partition: 202_607,
+        minimum_generation: 3,
+    });
+    checkpoint.snapshot.view_id = derive_account_view_id(&checkpoint.snapshot.id_body).unwrap();
+    assert_ne!(checkpoint.snapshot.view_id, original_view_id);
+    assert!(encode_canonical_body(&checkpoint.snapshot).is_ok());
+
+    checkpoint
+        .snapshot
+        .id_body
+        .activity_retention
+        .as_mut()
+        .unwrap()
+        .minimum_partition = 199_912;
+    assert!(encode_canonical_body(&checkpoint.snapshot).is_err());
+}
+
+#[test]
 fn account_view_checkpoint_round_trips_and_has_stable_view_id() {
     let checkpoint = checkpoint_fixture();
     let bytes = encode_canonical_body(&checkpoint).unwrap();
@@ -82,9 +106,9 @@ fn account_view_checkpoint_round_trips_and_has_stable_view_id() {
     assert_eq!(
         checkpoint.snapshot.view_id,
         AccountViewCheckpointId::from_bytes([
-            0x3f, 0xa5, 0x8e, 0x8e, 0xae, 0xbd, 0x7c, 0x61, 0xb9, 0x8d, 0x57, 0x52, 0xa8, 0xcc,
-            0x3e, 0x9d, 0xce, 0xe4, 0x11, 0x89, 0x0e, 0x47, 0x1f, 0xdc, 0xb6, 0x11, 0x8b, 0x62,
-            0x44, 0x82, 0x20, 0xc1,
+            0x7a, 0xd9, 0x1d, 0x83, 0xc4, 0x67, 0x8d, 0x56, 0x79, 0x18, 0x21, 0x7a, 0xc0, 0x53,
+            0x02, 0xcf, 0x43, 0xbd, 0x36, 0x19, 0xc2, 0x3b, 0x21, 0x64, 0xda, 0x1c, 0xed, 0x88,
+            0x77, 0x07, 0x9c, 0x03,
         ])
     );
 }

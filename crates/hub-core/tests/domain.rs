@@ -3,8 +3,9 @@ use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     domain::{
         AccountContactBlocked, AccountContactUnblocked, AccountOperationBody,
-        AccountOperationPayload, AccountRequestExpired, AccountRequestIgnored, ContactAccepted,
-        ContactRemoved, ContactRequested, PacketActivity, ProfileSet, RequestWithdrawn,
+        AccountOperationPayload, AccountRequestExpired, AccountRequestIgnored,
+        ActivityRetentionCheckpoint, ContactAccepted, ContactRemoved, ContactRequested,
+        PacketActivity, ProfileSet, RequestWithdrawn,
     },
     ids::{AccountId, DeliveryId, FriendRequestId, OperationId, PacketId},
     limits::{
@@ -64,13 +65,14 @@ fn account_operation_and_activity_codes_are_exact_and_closed() {
         (AccountOperationKind::REQUEST_EXPIRED, 8),
         (AccountOperationKind::CONTACT_REMOVED, 9),
         (AccountOperationKind::ACTIVITY_PACKET, 10),
+        (AccountOperationKind::ACTIVITY_RETENTION_CHECKPOINT, 11),
     ];
     for (kind, code) in operation_codes {
         assert_eq!(kind.code(), code);
         assert_eq!(AccountOperationKind::from_code(code).unwrap(), kind);
     }
     assert!(AccountOperationKind::from_code(0).is_err());
-    assert!(AccountOperationKind::from_code(11).is_err());
+    assert!(AccountOperationKind::from_code(12).is_err());
 
     assert_eq!(ActivityDirection::SENT.code(), 1);
     assert_eq!(ActivityDirection::RECEIVED.code(), 2);
@@ -179,6 +181,14 @@ fn every_kind_accepts_its_selected_canonical_body() {
             byte_count: 1,
         },
     );
+    assert_carrier_roundtrip(
+        AccountOperationKind::ACTIVITY_RETENTION_CHECKPOINT,
+        ActivityRetentionCheckpoint {
+            version: WireVersion::new(),
+            minimum_partition: 202607,
+            minimum_generation: 2,
+        },
+    );
 }
 
 #[test]
@@ -194,9 +204,20 @@ fn carrier_rejects_unknown_kind_and_wrong_selected_body() {
         Err(CanonicalWireError::InvalidShape { .. })
     ));
 
+    let retention = ActivityRetentionCheckpoint {
+        version: WireVersion::new(),
+        minimum_partition: 202_607,
+        minimum_generation: 1,
+    };
+    let wrong = carrier(AccountOperationKind::ACTIVITY_PACKET, &retention);
+    assert!(matches!(
+        encode_canonical_body(&wrong),
+        Err(CanonicalWireError::InvalidShape { .. })
+    ));
+
     let valid = carrier(AccountOperationKind::CONTACT_REQUESTED, &requested);
     let mut encoded = encode_canonical_body(&valid).unwrap();
-    encoded[1] = 11;
+    encoded[1] = 12;
     assert!(matches!(
         decode_canonical_body::<AccountOperationPayload>(&encoded),
         Err(CanonicalWireError::Decode(_))
@@ -253,6 +274,38 @@ fn profile_revision_and_activity_bytes_must_be_nonzero() {
         byte_count: 0,
     };
     assert!(encode_canonical_body(&activity).is_err());
+}
+
+#[test]
+fn activity_retention_checkpoint_requires_valid_partition_and_generation() {
+    for minimum_partition in [199_912, 202_600, 202_613, 1_000_001] {
+        let checkpoint = ActivityRetentionCheckpoint {
+            version: WireVersion::new(),
+            minimum_partition,
+            minimum_generation: 1,
+        };
+        assert!(encode_canonical_body(&checkpoint).is_err());
+    }
+
+    let checkpoint = ActivityRetentionCheckpoint {
+        version: WireVersion::new(),
+        minimum_partition: 202_607,
+        minimum_generation: 0,
+    };
+    assert!(encode_canonical_body(&checkpoint).is_err());
+
+    for minimum_partition in [200_001, 999_912] {
+        let checkpoint = ActivityRetentionCheckpoint {
+            version: WireVersion::new(),
+            minimum_partition,
+            minimum_generation: u32::MAX,
+        };
+        let encoded = encode_canonical_body(&checkpoint).unwrap();
+        assert_eq!(
+            decode_canonical_body::<ActivityRetentionCheckpoint>(&encoded).unwrap(),
+            checkpoint
+        );
+    }
 }
 
 #[test]

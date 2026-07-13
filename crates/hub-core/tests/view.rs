@@ -8,8 +8,9 @@ use hub_core::{
     },
     manifest::{ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id},
     view::{
-        AccountReductionIdBody, AccountReductionSnapshot, ContactView, ReducedContactView,
-        RelationshipEventProvenance, TrustedRelationshipLaneHead, derive_account_view_id,
+        AccountReductionIdBody, AccountReductionSnapshot, ActivityRetentionView, ContactView,
+        ReducedContactView, RelationshipEventProvenance, TrustedRelationshipLaneHead,
+        derive_account_view_id,
     },
     wire::{ContactState, ReducedContactState, WireVersion},
 };
@@ -39,8 +40,40 @@ fn body() -> AccountReductionIdBody {
         source_heads: BoundedVec::new(Vec::new()).expect("heads"),
         profile: None,
         contacts: BoundedVec::new(Vec::new()).expect("contacts"),
+        activity_retention: None,
         activity: BoundedVec::new(Vec::new()).expect("activity"),
     }
+}
+
+#[test]
+fn activity_retention_is_bound_and_validated_in_reduction_view() {
+    let mut id_body = body();
+    let without_retention = derive_account_view_id(&id_body).unwrap();
+    id_body.activity_retention = Some(ActivityRetentionView {
+        checkpoint_operation_id: OperationId::from_bytes([7; 32]),
+        minimum_partition: 202_607,
+        minimum_generation: 2,
+    });
+    let with_retention = derive_account_view_id(&id_body).unwrap();
+    assert_ne!(without_retention, with_retention);
+
+    id_body
+        .activity_retention
+        .as_mut()
+        .unwrap()
+        .minimum_generation = 0;
+    assert!(encode_canonical_body(&id_body).is_err());
+    id_body
+        .activity_retention
+        .as_mut()
+        .unwrap()
+        .minimum_generation = 1;
+    id_body
+        .activity_retention
+        .as_mut()
+        .unwrap()
+        .minimum_partition = 202_613;
+    assert!(encode_canonical_body(&id_body).is_err());
 }
 
 #[test]

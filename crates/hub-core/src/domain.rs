@@ -125,6 +125,23 @@ pub struct PacketActivity {
     pub byte_count: u64,
 }
 
+/// Cumulative lower bound for retained activity document coordinates.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivityRetentionCheckpoint {
+    pub version: WireVersion,
+    pub minimum_partition: u32,
+    pub minimum_generation: u32,
+}
+
+pub(crate) fn activity_retention_coordinates_are_valid(
+    minimum_partition: u32,
+    minimum_generation: u32,
+) -> bool {
+    let year = minimum_partition / 100;
+    let month = minimum_partition % 100;
+    (2000..=9999).contains(&year) && (1..=12).contains(&month) && minimum_generation != 0
+}
+
 impl AccountOperationPayload {
     fn validate_selected_body(&self) -> Result<(), CanonicalShapeError> {
         let bytes = self.operation_body.as_slice();
@@ -146,8 +163,12 @@ impl AccountOperationPayload {
             decode_canonical_body::<AccountRequestExpired>(bytes).map(|_| ())
         } else if self.operation_kind == AccountOperationKind::CONTACT_REMOVED {
             decode_canonical_body::<ContactRemoved>(bytes).map(|_| ())
-        } else {
+        } else if self.operation_kind == AccountOperationKind::ACTIVITY_PACKET {
             decode_canonical_body::<PacketActivity>(bytes).map(|_| ())
+        } else if self.operation_kind == AccountOperationKind::ACTIVITY_RETENTION_CHECKPOINT {
+            decode_canonical_body::<ActivityRetentionCheckpoint>(bytes).map(|_| ())
+        } else {
+            return Err(CanonicalShapeError::new("unknown account operation kind"));
         };
         valid.map_err(|_| CanonicalShapeError::new("operation body does not match its kind"))
     }
@@ -222,6 +243,24 @@ impl CanonicalBody for PacketActivity {
         if self.byte_count == 0 {
             return Err(CanonicalShapeError::new(
                 "packet activity byte count must be nonzero",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl private::Sealed for ActivityRetentionCheckpoint {}
+impl CanonicalBody for ActivityRetentionCheckpoint {
+    const BODY_NAME: &'static str = "activity-retention-checkpoint-v1";
+    const MAX_BODY_BYTES: usize = ACCOUNT_OPERATION_BODY_BYTES;
+
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        if !activity_retention_coordinates_are_valid(
+            self.minimum_partition,
+            self.minimum_generation,
+        ) {
+            return Err(CanonicalShapeError::new(
+                "activity retention floor must use a valid YYYYMM from 2000 through 9999 and a nonzero generation",
             ));
         }
         Ok(())

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
     codec::{CanonicalBody, CanonicalShapeError, CanonicalWireError, private},
-    domain::PacketActivity,
+    domain::{PacketActivity, activity_retention_coordinates_are_valid},
     domains::IdentifierDomain,
     ids::{
         AccountId, AccountViewId, DeviceId, FriendRequestId, GovernanceOpId, ManifestId,
@@ -68,6 +68,13 @@ pub struct ActivityView {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivityRetentionView {
+    pub checkpoint_operation_id: OperationId,
+    pub minimum_partition: u32,
+    pub minimum_generation: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrustedRelationshipLaneHead {
     pub version: WireVersion,
     pub event_account: AccountId,
@@ -107,6 +114,7 @@ pub struct AccountReductionIdBody {
     pub source_heads: TrustedSourceHeads,
     pub profile: Option<ProfileView>,
     pub contacts: ReducedContactViews,
+    pub activity_retention: Option<ActivityRetentionView>,
     pub activity: ActivityViews,
 }
 
@@ -169,6 +177,14 @@ impl ActivityView {
         self.activity
             .validate_shape()
             .map_err(|_| ViewShapeError::InvalidActivity)
+    }
+}
+
+impl ActivityRetentionView {
+    pub fn validate_shape(&self) -> Result<(), ViewShapeError> {
+        activity_retention_coordinates_are_valid(self.minimum_partition, self.minimum_generation)
+            .then_some(())
+            .ok_or(ViewShapeError::InvalidActivityRetention)
     }
 }
 
@@ -265,6 +281,9 @@ impl AccountReductionIdBody {
             }
             contact.validate_shape()?;
         }
+        if let Some(retention) = &self.activity_retention {
+            retention.validate_shape()?;
+        }
         if !self
             .activity
             .as_slice()
@@ -315,6 +334,8 @@ pub enum ViewShapeError {
     InvalidActivitySelector,
     #[error("activity body is invalid")]
     InvalidActivity,
+    #[error("activity retention floor is invalid")]
+    InvalidActivityRetention,
     #[error("device manifest is invalid")]
     InvalidManifest,
     #[error("device manifest belongs to another account")]
