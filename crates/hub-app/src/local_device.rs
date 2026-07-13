@@ -1,11 +1,16 @@
 use std::fmt;
 
-use hub_core::ids::IrohEndpointId;
+use hub_core::{
+    bounded::{BoundedString, LimitError},
+    ids::IrohEndpointId,
+    manifest::{DirectAddresses, RelayUrls, TransportBinding, TransportBindingUnsigned},
+    wire::WireVersion,
+};
 use hub_crypto::{DeviceVaultSession, VaultPassword, VaultRecordKind};
 use hub_net::{EndpointConfig, EndpointMode, IrohEndpoint, IrohSecretKey};
-use hub_store::{LocalIdentity, StoreError, VaultAccessError, VaultKey};
+use hub_store::{LocalIdentity, StoreError, TransportBindingSelector, VaultAccessError, VaultKey};
 
-use crate::HubApp;
+use crate::{HubApp, LocalAccountActivationError, SyncAuthorityStateError};
 
 pub struct UnlockedLocalDevice {
     identity: LocalIdentity,
@@ -61,6 +66,57 @@ impl LocalDeviceNode {
         &self.endpoint
     }
 
+    pub fn refresh_transport_binding(
+        &self,
+        app: &HubApp,
+    ) -> Result<TransportBinding, LocalTransportBindingError> {
+        if app.store().local_identity()? != Some(self.identity) {
+            return Err(LocalTransportBindingError::LocalIdentityMismatch);
+        }
+        let selector = TransportBindingSelector {
+            account_id: self.identity.account_id(),
+            device_id: self.identity.device_id(),
+            device_generation: self.identity.device_generation(),
+        };
+        let current = app
+            .store()
+            .transport_bindings()
+            .get(selector)?
+            .ok_or(LocalTransportBindingError::MissingBaseline)?;
+        let endpoint_addr = self.endpoint.addr();
+        if endpoint_addr.id.as_bytes() != self.identity.iroh_endpoint_id().as_bytes() {
+            return Err(LocalTransportBindingError::EndpointIdentityMismatch);
+        }
+        let direct_addresses =
+            bounded_addresses(endpoint_addr.ip_addrs().map(|address| address.to_string()))?;
+        let relay_urls = bounded_relays(endpoint_addr.relay_urls().map(|relay| relay.to_string()))?;
+        if current.unsigned.direct_addresses == direct_addresses
+            && current.unsigned.relay_urls == relay_urls
+        {
+            return Ok(current);
+        }
+        let addressing_generation = current
+            .unsigned
+            .addressing_generation
+            .checked_add(1)
+            .ok_or(LocalTransportBindingError::GenerationExhausted)?;
+        let binding = self
+            ._vault
+            .device()
+            .sign_transport_binding(TransportBindingUnsigned {
+                version: WireVersion::new(),
+                account_id: self.identity.account_id(),
+                device_id: self.identity.device_id(),
+                device_generation: self.identity.device_generation(),
+                iroh_endpoint_id: self.identity.iroh_endpoint_id(),
+                addressing_generation,
+                direct_addresses,
+                relay_urls,
+            })?;
+        app.install_transport_binding(self.identity.account_id(), &binding)?;
+        Ok(binding)
+    }
+
     pub async fn shutdown(self) {
         self.endpoint.close().await;
     }
@@ -104,8 +160,7 @@ impl HubApp {
     }
 
     fn local_identity(&self) -> Result<LocalIdentity, LocalDeviceUnlockError> {
-        self.store()
-            .local_identity()?
+        self.activate_local_account()?
             .ok_or(LocalDeviceUnlockError::AccountNotInitialized)
     }
 }
@@ -131,6 +186,24 @@ fn endpoint_secret(vault: &DeviceVaultSession) -> IrohSecretKey {
     IrohSecretKey::from_bytes(&bytes)
 }
 
+fn bounded_addresses(values: impl Iterator<Item = String>) -> Result<DirectAddresses, LimitError> {
+    let mut values = values
+        .map(BoundedString::new)
+        .collect::<Result<Vec<_>, _>>()?;
+    values.sort_by(|left, right| left.as_str().cmp(right.as_str()));
+    values.dedup_by(|left, right| left.as_str() == right.as_str());
+    DirectAddresses::new(values)
+}
+
+fn bounded_relays(values: impl Iterator<Item = String>) -> Result<RelayUrls, LimitError> {
+    let mut values = values
+        .map(BoundedString::new)
+        .collect::<Result<Vec<_>, _>>()?;
+    values.sort_by(|left, right| left.as_str().cmp(right.as_str()));
+    values.dedup_by(|left, right| left.as_str() == right.as_str());
+    RelayUrls::new(values)
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum LocalDeviceUnlockError {
     #[error("local account is not initialized")]
@@ -143,6 +216,8 @@ pub enum LocalDeviceUnlockError {
     Store(#[from] StoreError),
     #[error(transparent)]
     Vault(#[from] VaultAccessError),
+    #[error(transparent)]
+    Activation(#[from] LocalAccountActivationError),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -151,6 +226,28 @@ pub enum LocalDeviceBindError {
     EndpointIdentityMismatch,
     #[error(transparent)]
     Bind(#[from] hub_net::EndpointBindError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum LocalTransportBindingError {
+    #[error("local node and application identity differ")]
+    LocalIdentityMismatch,
+    #[error("bound Iroh endpoint does not match the durable local identity")]
+    EndpointIdentityMismatch,
+    #[error("local transport binding baseline is missing")]
+    MissingBaseline,
+    #[error("local transport binding generation is exhausted")]
+    GenerationExhausted,
+    #[error(transparent)]
+    Limit(#[from] LimitError),
+    #[error(transparent)]
+    Crypto(#[from] hub_crypto::CryptoError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    TransportStore(#[from] hub_store::TransportBindingStoreError),
+    #[error(transparent)]
+    Authority(#[from] SyncAuthorityStateError),
 }
 
 #[cfg(test)]

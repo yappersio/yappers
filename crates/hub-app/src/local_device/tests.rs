@@ -30,6 +30,16 @@ async fn password_device_unlock_binds_the_persisted_endpoint_identity() {
         node.endpoint().id().as_bytes(),
         identity.iroh_endpoint_id().as_bytes()
     );
+    let binding = node.refresh_transport_binding(&app).unwrap();
+    assert_eq!(binding.unsigned.addressing_generation, 2);
+    assert!(!binding.unsigned.direct_addresses.is_empty());
+    assert_eq!(
+        node.refresh_transport_binding(&app)
+            .unwrap()
+            .unsigned
+            .addressing_generation,
+        2
+    );
     node.shutdown().await;
 }
 
@@ -56,6 +66,8 @@ async fn windows_device_unlock_reuses_endpoint_across_restart() {
         node.endpoint().id().as_bytes(),
         identity.iroh_endpoint_id().as_bytes()
     );
+    let binding = node.refresh_transport_binding(&reopened).unwrap();
+    assert_eq!(binding.unsigned.addressing_generation, 2);
     node.shutdown().await;
 }
 

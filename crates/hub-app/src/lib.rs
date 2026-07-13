@@ -66,7 +66,8 @@ use hub_store::{
     TransportBindingInstallOutcome, TransportBindingStoreError,
 };
 pub use local_device::{
-    LocalDeviceBindError, LocalDeviceNode, LocalDeviceUnlockError, UnlockedLocalDevice,
+    LocalDeviceBindError, LocalDeviceNode, LocalDeviceUnlockError, LocalTransportBindingError,
+    UnlockedLocalDevice,
 };
 pub use mailbox_inbox::{
     MailboxInbox, MailboxInboxError, MailboxPollReport, MailboxPollRequestIds,
