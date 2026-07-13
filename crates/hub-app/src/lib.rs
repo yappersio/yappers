@@ -10,6 +10,7 @@ mod friend_ingress;
 mod friend_packet_authoring;
 mod friend_packet_ingress;
 mod friends;
+mod local_device;
 mod mailbox_inbox;
 mod mailbox_poll_runtime;
 mod manifest_refresh;
@@ -63,6 +64,9 @@ pub use friends::{ImportHubCardError, ImportedHubCard, LocalMailboxRouteError};
 use hub_store::{
     GovernanceStoreError, ManifestPutOutcome, ManifestStoreError, Store, StoreResult,
     TransportBindingInstallOutcome, TransportBindingStoreError,
+};
+pub use local_device::{
+    LocalDeviceBindError, LocalDeviceNode, LocalDeviceUnlockError, UnlockedLocalDevice,
 };
 pub use mailbox_inbox::{
     MailboxInbox, MailboxInboxError, MailboxPollReport, MailboxPollRequestIds,
