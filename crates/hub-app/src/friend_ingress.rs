@@ -212,6 +212,12 @@ impl FriendRequestIngress {
             envelope.packet_id,
             &lane,
         );
+        let _ = self.app.activity().publish_received(
+            &self.recipient,
+            &self.recipient_manifest,
+            envelope,
+            &outcome.receipt,
+        );
 
         let receipt = ReceiptBody {
             version: hub_core::wire::WireVersion::new(),

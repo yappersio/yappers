@@ -88,6 +88,11 @@ impl<'app> FriendPacketAuthoring<'app> {
                     Ok((envelope, source))
                 },
             )?;
+        // Activity is derived from durable outbox evidence and can be recovered after a crash.
+        let _ = self
+            .app
+            .activity()
+            .publish_sent(&device, &local.manifest, &delivery.envelope);
         Ok(AuthoredFriendPacket {
             packet: FriendPacketBody {
                 version: WireVersion::new(),
@@ -176,6 +181,10 @@ impl<'app> FriendPacketAuthoring<'app> {
                 )
             },
         )?;
+        let _ = self
+            .app
+            .activity()
+            .publish_sent(&device, &local.manifest, &refreshed.envelope);
         Ok(Some(refreshed))
     }
 }

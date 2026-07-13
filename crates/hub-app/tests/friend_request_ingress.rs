@@ -9,7 +9,8 @@ use std::{
 use hub_app::{
     DeliveryRetryRoute, DeliveryRetryRuntime, DeliveryRetryRuntimeConfig, DeliveryRetryTrigger,
     FriendIngressError, FriendPacketAuthoringError, FriendPacketIngress, FriendPacketIngressError,
-    FriendRequestIngress, HubApp, ManifestRefreshIngress, ManifestRefreshRoute, RetryPolicy,
+    FriendRequestIngress, HubApp, ManifestRefreshIngress, ManifestRefreshRoute,
+    NetworkActivityState, RetryPolicy,
 };
 use hub_core::{
     bounded::BoundedBytes,
@@ -33,8 +34,8 @@ use hub_core::{
     },
     relationship_proof::RelationshipLaneProofCarrier,
     wire::{
-        ContentType, FriendSubmissionSecret, PacketKind, PayloadClass, RelationshipEventKind,
-        WireVersion,
+        ActivityDirection, ContentType, FriendSubmissionSecret, PacketKind, PayloadClass,
+        RelationshipEventKind, WireVersion,
     },
 };
 use hub_crypto::{
@@ -269,6 +270,16 @@ fn fixed_time() -> u64 {
 
 fn later_time() -> u64 {
     3_000
+}
+
+const ACTIVITY_BASE_MS: u64 = 1_735_689_600_000;
+
+fn activity_receive_time() -> u64 {
+    ACTIVITY_BASE_MS + 2_000
+}
+
+fn activity_later_time() -> u64 {
+    ACTIVITY_BASE_MS + 3_000
 }
 
 struct DropFirstPacketReceipt {
@@ -1120,21 +1131,21 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
         Arc::clone(&sender_app),
         Arc::clone(&sender_device),
         sender_proof.clone(),
-        later_time,
+        activity_later_time,
     )
     .unwrap();
     let receiver_ingress = FriendRequestIngress::with_clock(
         Arc::clone(&receiver_app),
         Arc::clone(&receiver_device),
         receiver_proof.clone(),
-        fixed_time,
+        activity_receive_time,
     )
     .unwrap();
     let receiver_packet_ingress = FriendPacketIngress::with_clock(
         Arc::clone(&receiver_app),
         Arc::clone(&receiver_device),
         receiver_proof.clone(),
-        later_time,
+        activity_later_time,
     )
     .unwrap();
     let sender_endpoint =
@@ -1180,7 +1191,7 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
             &receiver_card,
             FriendDisplayName::new("Sender".to_owned()).unwrap(),
             None,
-            1_000,
+            ACTIVITY_BASE_MS + 1_000,
             &mut PatternEntropy(100),
         )
         .unwrap();
@@ -1196,7 +1207,7 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
         .unwrap();
     sender_app
         .deliveries()
-        .apply_receipt_body(&request_receipt, 2_100)
+        .apply_receipt_body(&request_receipt, ACTIVITY_BASE_MS + 2_100)
         .unwrap();
     let accepted = receiver_app
         .friend_authoring()
@@ -1206,7 +1217,7 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
             &receiver_card,
             sender_account,
             authored.request_id,
-            2_500,
+            ACTIVITY_BASE_MS + 2_500,
             &mut PatternEntropy(110),
         )
         .unwrap();
@@ -1220,7 +1231,7 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
         .unwrap();
     receiver_app
         .deliveries()
-        .apply_receipt_body(&decision_receipt, 3_100)
+        .apply_receipt_body(&decision_receipt, ACTIVITY_BASE_MS + 3_100)
         .unwrap();
     let authored_packet = sender_app
         .friend_packet_authoring()
@@ -1230,7 +1241,7 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
             receiver_account,
             ContentType::new("application/octet-stream".to_owned()).unwrap(),
             b"opaque generic bytes",
-            3_200,
+            ACTIVITY_BASE_MS + 3_200,
             &mut PatternEntropy(120),
         )
         .unwrap();
@@ -1376,6 +1387,21 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
                 .unwrap()
                 .is_empty()
         );
+    }
+    for (app, account, direction) in [
+        (&sender_app, sender_account, ActivityDirection::SENT),
+        (&receiver_app, receiver_account, ActivityDirection::RECEIVED),
+    ] {
+        let generic = app
+            .activity()
+            .current(account)
+            .unwrap()
+            .into_iter()
+            .find(|item| item.packet_id == packet_id)
+            .unwrap();
+        assert_eq!(generic.direction, direction);
+        assert_eq!(generic.packet_kind, PacketKind::GENERIC);
+        assert_eq!(generic.state, NetworkActivityState::Received);
     }
     runtime.shutdown().await.unwrap();
     sender_router.shutdown().await.unwrap();

@@ -146,6 +146,13 @@ impl FriendPacketIngress {
                 verify_receipt_for_manifest(&receipt, &self.recipient_manifest).map_err(Into::into)
             },
         )?;
+        // Receipt and envelope are durable; a failed derived publication is restart-recoverable.
+        let _ = self.app.activity().publish_received(
+            &self.recipient,
+            &self.recipient_manifest,
+            envelope,
+            &outcome.receipt,
+        );
         let receipt = ReceiptBody {
             version: WireVersion::new(),
             receiver_manifest_governance_proof: self.recipient_proof_bytes.clone(),

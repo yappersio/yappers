@@ -90,31 +90,36 @@ impl<'app> NetworkActivityUseCases<'app> {
             return self.local_received_fact(account_id, view);
         }
         let repository = self.app.store().outbox();
-        let Some(delivery) = repository.get(view.activity.delivery_id)? else {
+        let Some(status) = repository.status(view.activity.delivery_id)? else {
             return Ok(None);
         };
-        let envelope = &delivery.envelope;
-        if envelope.delivery_id != view.activity.delivery_id
-            || envelope.from_account != account_id
-            || envelope.to_account != view.activity.peer_account
-            || envelope.kind != view.activity.packet_kind
-            || envelope.content_type != view.activity.content_type
-            || envelope.delivery_revision < view.activity.delivery_revision
-            || (envelope.delivery_revision == view.activity.delivery_revision
-                && envelope.packet_id != view.activity.packet_id)
-        {
-            return Err(NetworkActivityError::ConflictingDelivery {
-                delivery_id: view.activity.delivery_id,
-            });
-        }
-        let status = repository
-            .status(view.activity.delivery_id)?
-            .ok_or(NetworkActivityError::InconsistentOutbox)?;
-        if status.state != delivery.state
-            || status.attempt_count != delivery.attempt_count
-            || status.next_retry_at_ms != delivery.next_retry_at_ms
-        {
-            return Err(NetworkActivityError::InconsistentOutbox);
+        let delivery = repository.get(view.activity.delivery_id)?;
+        match (status.state, delivery) {
+            (OutboxState::Pending, Some(delivery)) => {
+                let envelope = &delivery.envelope;
+                if envelope.delivery_id != view.activity.delivery_id
+                    || envelope.from_account != account_id
+                    || envelope.to_account != view.activity.peer_account
+                    || envelope.kind != view.activity.packet_kind
+                    || envelope.content_type != view.activity.content_type
+                    || envelope.delivery_revision < view.activity.delivery_revision
+                    || (envelope.delivery_revision == view.activity.delivery_revision
+                        && envelope.packet_id != view.activity.packet_id)
+                {
+                    return Err(NetworkActivityError::ConflictingDelivery {
+                        delivery_id: view.activity.delivery_id,
+                    });
+                }
+                if status.attempt_count != delivery.attempt_count
+                    || status.next_retry_at_ms != delivery.next_retry_at_ms
+                {
+                    return Err(NetworkActivityError::InconsistentOutbox);
+                }
+            }
+            (OutboxState::Pending, None) | (_, Some(_)) => {
+                return Err(NetworkActivityError::InconsistentOutbox);
+            }
+            (_, None) => {}
         }
         Ok(Some(LocalActivityFact::Outbox(status)))
     }
