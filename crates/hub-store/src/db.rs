@@ -38,6 +38,8 @@ impl Store {
         crate::relationship::audit(&store.database)?;
         crate::account_view::audit(&store.database)?;
         crate::activity_retention::audit(&store.database)?;
+        crate::local_diagnostics::audit(&store.database)
+            .map_err(|_| StoreError::Corrupt("local diagnostic audit failed"))?;
         crate::peer_governance::audit(&store.database)?;
         crate::peer_governance_refresh::audit(&store.database)?;
         crate::documents::audit_documents(&store.database)?;
@@ -127,8 +129,8 @@ impl Store {
     }
 
     #[must_use]
-    pub fn activity(&self) -> crate::ActivityRepository<'_> {
-        crate::ActivityRepository::new(self)
+    pub fn local_diagnostics(&self) -> crate::LocalDiagnosticRepository<'_> {
+        crate::LocalDiagnosticRepository::new(self)
     }
 
     #[must_use]

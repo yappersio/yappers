@@ -4,9 +4,20 @@ use hub_core::{
     wire::{DocumentKind, WireVersion},
 };
 use hub_store::{
-    ActivityStoreError, CheckpointKind, DocumentDescriptor, DocumentStoreError,
-    MAX_ACTIVITY_RECORDS_PER_ACCOUNT, Store,
+    CheckpointKind, DocumentDescriptor, DocumentStoreError, LocalDiagnosticDirection,
+    LocalDiagnosticObservation, LocalDiagnosticOutcome, LocalDiagnosticProtocol,
+    LocalDiagnosticStoreError, MAX_LOCAL_DIAGNOSTIC_RECORDS_PER_ACCOUNT, Store, StoreError,
 };
+use redb::TableDefinition;
+
+fn diagnostic(marker: u64) -> LocalDiagnosticObservation {
+    LocalDiagnosticObservation {
+        direction: LocalDiagnosticDirection::Inbound,
+        protocol: LocalDiagnosticProtocol::FriendPacket,
+        outcome: LocalDiagnosticOutcome::Rejected,
+        byte_count: marker,
+    }
+}
 
 fn descriptor(account: u8, partition: u32) -> DocumentDescriptor {
     let account_id = AccountId::from_bytes([account; 32]);
@@ -123,50 +134,57 @@ fn stale_document_and_checkpoint_cas_do_not_mutate_rows() {
 }
 
 #[test]
-fn activity_is_newest_first_and_survives_restart() {
+fn local_diagnostics_are_redacted_newest_first_and_survive_restart() {
     let temp = tempfile::tempdir().expect("tempdir");
     let account_id = AccountId::from_bytes([9; 32]);
     let store = Store::open(Some(temp.path())).expect("store");
     for marker in 1_u8..=3 {
         let record = store
-            .activity()
-            .append(account_id, 1_000 + u64::from(marker), &[marker])
-            .expect("append activity");
+            .local_diagnostics()
+            .append(
+                account_id,
+                1_000 + u64::from(marker),
+                diagnostic(u64::from(marker)),
+            )
+            .expect("append diagnostic");
         assert_eq!(record.sequence, u64::from(marker));
     }
     drop(store);
 
     let reopened = Store::open(Some(temp.path())).expect("reopen");
-    let recent = reopened.activity().recent(account_id, 2).unwrap();
+    let recent = reopened.local_diagnostics().recent(account_id, 2).unwrap();
     assert_eq!(
         recent
             .iter()
-            .map(|record| (record.sequence, record.metadata[0]))
+            .map(|record| (record.sequence, record.observation.byte_count))
             .collect::<Vec<_>>(),
         vec![(3, 3), (2, 2)]
     );
     assert!(matches!(
-        reopened.activity().recent(account_id, 51),
-        Err(ActivityStoreError::InvalidLimit)
+        reopened.local_diagnostics().recent(account_id, 51),
+        Err(LocalDiagnosticStoreError::InvalidLimit)
     ));
 }
 
 #[test]
-fn activity_document_rotation() {
+fn local_diagnostic_retention_is_bounded_and_restart_safe() {
     let temp = tempfile::tempdir().expect("tempdir");
     let account_id = AccountId::from_bytes([10; 32]);
     let store = Store::open(Some(temp.path())).expect("store");
-    for index in 0..=MAX_ACTIVITY_RECORDS_PER_ACCOUNT {
+    for index in 0..=MAX_LOCAL_DIAGNOSTIC_RECORDS_PER_ACCOUNT {
         store
-            .activity()
-            .append(account_id, index as u64, &(index as u64).to_be_bytes())
-            .expect("append bounded activity");
+            .local_diagnostics()
+            .append(account_id, index as u64, diagnostic(index as u64))
+            .expect("append bounded diagnostic");
     }
 
-    let newest = store.activity().recent(account_id, 50).unwrap();
+    let newest = store.local_diagnostics().recent(account_id, 50).unwrap();
     assert_eq!(
-        store.activity().retained_count(account_id).unwrap(),
-        MAX_ACTIVITY_RECORDS_PER_ACCOUNT
+        store
+            .local_diagnostics()
+            .retained_count(account_id)
+            .unwrap(),
+        MAX_LOCAL_DIAGNOSTIC_RECORDS_PER_ACCOUNT
     );
     assert_eq!(newest.len(), 50);
     assert_eq!(newest[0].sequence, 1_001);
@@ -174,11 +192,81 @@ fn activity_document_rotation() {
     drop(store);
 
     let reopened = Store::open(Some(temp.path())).expect("reopen");
-    let newest = reopened.activity().recent(account_id, 50).unwrap();
+    let newest = reopened.local_diagnostics().recent(account_id, 50).unwrap();
     assert_eq!(
-        reopened.activity().retained_count(account_id).unwrap(),
-        MAX_ACTIVITY_RECORDS_PER_ACCOUNT
+        reopened
+            .local_diagnostics()
+            .retained_count(account_id)
+            .unwrap(),
+        MAX_LOCAL_DIAGNOSTIC_RECORDS_PER_ACCOUNT
     );
     assert_eq!(newest[0].sequence, 1_001);
     assert_eq!(newest[49].sequence, 952);
+}
+
+#[test]
+fn local_diagnostic_corruption_is_rejected_on_restart() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let account_id = AccountId::from_bytes([11; 32]);
+    let store = Store::open(Some(temp.path())).expect("store");
+    store
+        .local_diagnostics()
+        .append(account_id, 1, diagnostic(1))
+        .unwrap();
+    let path = store.database_path();
+    drop(store);
+
+    let database = redb::Database::open(path).unwrap();
+    let write = database.begin_write().unwrap();
+    let mut table = write
+        .open_table(TableDefinition::<&[u8], &[u8]>::new("local_diagnostics"))
+        .unwrap();
+    let mut key = Vec::from(account_id.as_bytes());
+    key.extend_from_slice(&1_u64.to_be_bytes());
+    let mut invalid = [0_u8; 21];
+    invalid[..2].copy_from_slice(&1_u16.to_be_bytes());
+    invalid[10] = u8::MAX;
+    invalid[11] = 1;
+    invalid[12] = 1;
+    table.insert(key.as_slice(), invalid.as_slice()).unwrap();
+    drop(table);
+    write.commit().unwrap();
+    drop(database);
+
+    assert!(matches!(
+        Store::open(Some(temp.path())),
+        Err(StoreError::Corrupt("local diagnostic audit failed"))
+    ));
+}
+
+#[test]
+fn local_diagnostic_gap_is_rejected_on_restart() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let account_id = AccountId::from_bytes([12; 32]);
+    let store = Store::open(Some(temp.path())).expect("store");
+    for sequence in 1..=3 {
+        store
+            .local_diagnostics()
+            .append(account_id, sequence, diagnostic(sequence))
+            .unwrap();
+    }
+    let path = store.database_path();
+    drop(store);
+
+    let database = redb::Database::open(path).unwrap();
+    let write = database.begin_write().unwrap();
+    let mut table = write
+        .open_table(TableDefinition::<&[u8], &[u8]>::new("local_diagnostics"))
+        .unwrap();
+    let mut key = Vec::from(account_id.as_bytes());
+    key.extend_from_slice(&2_u64.to_be_bytes());
+    assert!(table.remove(key.as_slice()).unwrap().is_some());
+    drop(table);
+    write.commit().unwrap();
+    drop(database);
+
+    assert!(matches!(
+        Store::open(Some(temp.path())),
+        Err(StoreError::Corrupt("local diagnostic audit failed"))
+    ));
 }

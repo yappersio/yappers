@@ -32,8 +32,8 @@ const EXPECTED_TABLES: [&str; 56] = [
     "documents",
     "checkpoints",
     "peer_sync_states",
-    "activity",
-    "activity_allocators",
+    "local_diagnostics",
+    "local_diagnostic_allocators",
     "activity_publications",
     "activity_retention_ready",
     "transport_bindings",
@@ -124,8 +124,11 @@ fn missing_or_extra_table_is_rejected_without_repair() {
 
         let database = redb::Database::open(path).unwrap();
         let write = database.begin_write().unwrap();
-        let table =
-            TableDefinition::<&[u8], &[u8]>::new(if extra { "outbox_v1" } else { "activity" });
+        let table = TableDefinition::<&[u8], &[u8]>::new(if extra {
+            "outbox_v1"
+        } else {
+            "local_diagnostics"
+        });
         if extra {
             write.open_table(table).unwrap();
         } else {

@@ -47,9 +47,10 @@ pub(crate) const DOCUMENTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new
 pub(crate) const CHECKPOINTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("checkpoints");
 pub(crate) const PEER_SYNC_STATES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("peer_sync_states");
-pub(crate) const ACTIVITY: TableDefinition<&[u8], &[u8]> = TableDefinition::new("activity");
-pub(crate) const ACTIVITY_ALLOCATORS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("activity_allocators");
+pub(crate) const LOCAL_DIAGNOSTICS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("local_diagnostics");
+pub(crate) const LOCAL_DIAGNOSTIC_ALLOCATORS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("local_diagnostic_allocators");
 pub(crate) const ACTIVITY_PUBLICATIONS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("activity_publications");
 pub(crate) const ACTIVITY_RETENTION_READY: TableDefinition<&[u8], &[u8]> =
@@ -154,8 +155,8 @@ pub(crate) const TABLE_NAMES: [&str; 56] = [
     "documents",
     "checkpoints",
     "peer_sync_states",
-    "activity",
-    "activity_allocators",
+    "local_diagnostics",
+    "local_diagnostic_allocators",
     "activity_publications",
     "activity_retention_ready",
     "transport_bindings",

@@ -71,8 +71,8 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::DOCUMENTS)?;
     write.open_table(schema::CHECKPOINTS)?;
     write.open_table(schema::PEER_SYNC_STATES)?;
-    write.open_table(schema::ACTIVITY)?;
-    write.open_table(schema::ACTIVITY_ALLOCATORS)?;
+    write.open_table(schema::LOCAL_DIAGNOSTICS)?;
+    write.open_table(schema::LOCAL_DIAGNOSTIC_ALLOCATORS)?;
     write.open_table(schema::ACTIVITY_PUBLICATIONS)?;
     write.open_table(schema::TRANSPORT_BINDINGS)?;
     write.open_table(schema::HUB_CARDS)?;

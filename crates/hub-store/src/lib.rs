@@ -2,7 +2,6 @@
 
 mod accepted_contact_manifest_adoption;
 mod account_view;
-mod activity;
 mod activity_publication;
 mod activity_retention;
 mod authority_commit;
@@ -14,6 +13,7 @@ mod governance;
 mod hub_card;
 mod identity_init;
 mod inbox;
+mod local_diagnostics;
 mod manifest;
 mod manifest_adoption;
 mod outbox;
@@ -126,10 +126,6 @@ pub use account_view::{
     AccountViewPeerGovernanceEvidence, AccountViewRelationshipReservation, AccountViewRepository,
     AccountViewSourceChainEvidence, UntrustedAccountViewEvidence,
 };
-pub use activity::{
-    ActivityRecord, ActivityRepository, ActivityStoreError, MAX_ACTIVITY_BYTES,
-    MAX_ACTIVITY_RECORDS_PER_ACCOUNT, MAX_RECENT_ACTIVITY,
-};
 pub use activity_publication::{
     ActivityPublicationCursor, ActivityPublicationDirection, ActivityPublicationPage,
     ActivityPublicationPayload, ActivityPublicationRecord, ActivityPublicationRepository,
@@ -139,4 +135,10 @@ pub use activity_publication::{
 };
 pub use activity_retention::{
     ActivityRetentionReady, ActivityRetentionRepository, ActivityRetentionStoreError,
+};
+pub use local_diagnostics::{
+    LocalDiagnosticDirection, LocalDiagnosticObservation, LocalDiagnosticOutcome,
+    LocalDiagnosticProtocol, LocalDiagnosticRecord, LocalDiagnosticRepository,
+    LocalDiagnosticStoreError, MAX_LOCAL_DIAGNOSTIC_RECORDS_PER_ACCOUNT,
+    MAX_RECENT_LOCAL_DIAGNOSTICS,
 };
