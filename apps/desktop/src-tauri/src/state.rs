@@ -39,6 +39,13 @@ pub struct AppSnapshot {
     account: AccountSnapshot,
 }
 
+impl AppSnapshot {
+    #[must_use]
+    pub const fn revision(&self) -> u64 {
+        self.revision
+    }
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct BackendSnapshot {
@@ -69,6 +76,13 @@ pub struct CreatedAccountResponse {
     snapshot: AppSnapshot,
     #[serde(serialize_with = "serialize_secret")]
     backup_words: Zeroizing<String>,
+}
+
+impl CreatedAccountResponse {
+    #[must_use]
+    pub const fn revision(&self) -> u64 {
+        self.snapshot.revision()
+    }
 }
 
 impl fmt::Debug for CreatedAccountResponse {
