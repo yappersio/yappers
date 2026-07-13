@@ -1,5 +1,5 @@
 use super::*;
-use hub_app::{SameAccountManifestRefreshConnection, SameAccountManifestRefreshError};
+use hub_app::{ManifestRefreshConnection, SameAccountManifestRefreshError};
 use hub_core::{
     governance::RootGovernanceEnvelope,
     manifest_refresh::{
@@ -119,7 +119,7 @@ async fn binds_signatures_endpoints_and_live_authority() {
         .connect(&client, decoy_router.endpoint().addr())
         .await
         .unwrap();
-    let transport = SameAccountManifestRefreshConnection::new(
+    let transport = ManifestRefreshConnection::new(
         second_endpoint,
         AuthenticatedTransportPeer::from_connection(&connection),
     );
@@ -155,7 +155,7 @@ async fn binds_signatures_endpoints_and_live_authority() {
     governance.push(authorization);
     let (target, request, pages) = fixture.signed_refresh(governance);
 
-    let wrong_endpoint = SameAccountManifestRefreshConnection::new(
+    let wrong_endpoint = ManifestRefreshConnection::new(
         IrohEndpointId::from_bytes([99; 32]),
         AuthenticatedTransportPeer::from_connection(&connection),
     );
@@ -163,7 +163,7 @@ async fn binds_signatures_endpoints_and_live_authority() {
         app.adopt_same_account_manifest_refresh(wrong_endpoint, &request, &pages, 1),
         Err(SameAccountManifestRefreshError::EndpointMismatch)
     ));
-    let wrong_remote = SameAccountManifestRefreshConnection::new(
+    let wrong_remote = ManifestRefreshConnection::new(
         second_endpoint,
         AuthenticatedTransportPeer::from_connection(&decoy_connection),
     );

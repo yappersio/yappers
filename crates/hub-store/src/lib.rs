@@ -1,5 +1,6 @@
 //! Durable source-chain, document, inbox, and outbox storage.
 
+mod accepted_contact_manifest_adoption;
 mod account_view;
 mod activity;
 mod authority_commit;
@@ -25,6 +26,9 @@ mod source_log;
 mod transport_binding;
 mod vault;
 
+pub use accepted_contact_manifest_adoption::{
+    AcceptedContactManifestAdoption, AcceptedContactManifestAdoptionError,
+};
 pub use authority_commit::{GovernanceManifestCommit, GovernanceManifestCommitError};
 pub use data_dir::{DataDir, HUB_DATA_DIR_ENV};
 pub use db::Store;

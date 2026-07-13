@@ -2,7 +2,7 @@ mod support;
 
 use hub_core::{
     governance::GovernanceRefs,
-    ids::{AccountId, CapabilityId, IrohEndpointId, MailboxInboxId, PacketId},
+    ids::{AccountId, CapabilityId, GovernanceOpId, IrohEndpointId, MailboxInboxId, PacketId},
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, DirectAddresses, ManifestIdBody,
         RelayUrls, TransportBindingUnsigned, derive_manifest_id,
@@ -12,7 +12,10 @@ use hub_core::{
     wire::{ReceiptStatus, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, verify_receipt_for_manifest};
-use hub_store::{OutboxMailboxCopyState, OutboxState, OutboxStoreError, SenderSelector, Store};
+use hub_store::{
+    GovernanceStoreError, OutboxMailboxCopyState, OutboxState, OutboxStoreError, SenderSelector,
+    Store,
+};
 use support::outbox::{TwoFillEntropy, build_envelope, recipient, sender};
 
 #[test]
@@ -123,6 +126,52 @@ fn mailbox_copy_ack_survives_restart_and_clears_on_revision_refresh() {
             .mailbox_copy,
         None
     );
+}
+
+#[test]
+fn stale_governance_frontier_cannot_create_outbox_revision() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let stale = [GovernanceOpId::from_bytes([123; 32])];
+    let mut rejected_entropy = TwoFillEntropy::new(117, 118);
+    assert!(matches!(
+        store
+            .outbox()
+            .enqueue_new_with_payload_source_at_governance_frontier(
+                sender(),
+                recipient(),
+                &stale,
+                &mut rejected_entropy,
+                |allocation, entropy| Ok((build_envelope(allocation, entropy)?, vec![1])),
+            ),
+        Err(OutboxStoreError::Governance(
+            GovernanceStoreError::FrontierConflict { .. }
+        ))
+    ));
+    assert!(store.outbox().pending_due(u64::MAX, 10).unwrap().is_empty());
+    let mut entropy = TwoFillEntropy::new(119, 120);
+    let queued = store
+        .outbox()
+        .enqueue_new(sender(), recipient(), &mut entropy, build_envelope)
+        .unwrap();
+    let mut refresh_entropy = TwoFillEntropy::new(121, 122);
+    assert!(matches!(
+        store.outbox().refresh_revision_at_governance_frontier(
+            queued.envelope.delivery_id,
+            &stale,
+            &mut refresh_entropy,
+            build_envelope,
+        ),
+        Err(OutboxStoreError::Governance(
+            GovernanceStoreError::FrontierConflict { .. }
+        ))
+    ));
+    let current = store
+        .outbox()
+        .get(queued.envelope.delivery_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(current.envelope, queued.envelope);
 }
 
 #[test]

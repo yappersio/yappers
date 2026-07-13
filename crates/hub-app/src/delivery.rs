@@ -48,6 +48,25 @@ impl<'store> DeliveryUseCases<'store> {
             .refresh_revision(delivery_id, entropy, build)
     }
 
+    pub fn refresh_at_governance_frontier<E, F>(
+        &self,
+        delivery_id: DeliveryId,
+        expected_frontier: &[hub_core::ids::GovernanceOpId],
+        entropy: &mut E,
+        build: F,
+    ) -> Result<OutboxDelivery, OutboxStoreError>
+    where
+        E: EntropySource,
+        F: FnOnce(OutboxAllocation, &mut E) -> Result<PacketEnvelope, CryptoError>,
+    {
+        self.store.outbox().refresh_revision_at_governance_frontier(
+            delivery_id,
+            expected_frontier,
+            entropy,
+            build,
+        )
+    }
+
     pub fn enqueue_with_payload_source<E, F>(
         &self,
         sender: SenderSelector,
@@ -62,6 +81,29 @@ impl<'store> DeliveryUseCases<'store> {
         self.store
             .outbox()
             .enqueue_new_with_payload_source(sender, to_account, entropy, build)
+    }
+
+    pub fn enqueue_with_payload_source_at_governance_frontier<E, F>(
+        &self,
+        sender: SenderSelector,
+        to_account: hub_core::ids::AccountId,
+        expected_frontier: &[hub_core::ids::GovernanceOpId],
+        entropy: &mut E,
+        build: F,
+    ) -> Result<OutboxDelivery, OutboxStoreError>
+    where
+        E: EntropySource,
+        F: FnOnce(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
+    {
+        self.store
+            .outbox()
+            .enqueue_new_with_payload_source_at_governance_frontier(
+                sender,
+                to_account,
+                expected_frontier,
+                entropy,
+                build,
+            )
     }
 
     pub fn record_retry(

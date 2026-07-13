@@ -68,10 +68,11 @@ pub use mailbox_poll_runtime::{
     MailboxPollRuntimeOutcome, MailboxPollRuntimeSnapshot, MailboxPollTrigger,
 };
 pub use manifest_refresh::{
-    CurrentAccountAuthorityError, CurrentAccountAuthorityReport, ManifestRefreshIngress,
+    AcceptedContactDeliveryRefreshReport, AcceptedContactManifestRefreshError,
+    AcceptedContactManifestRefreshReport, CurrentAccountAuthorityError,
+    CurrentAccountAuthorityReport, ManifestRefreshConnection, ManifestRefreshIngress,
     ManifestRefreshNetworkError, ManifestRefreshRoute, ManifestRefreshUseCases,
-    SameAccountManifestRefreshConnection, SameAccountManifestRefreshError,
-    SameAccountManifestRefreshReport,
+    SameAccountManifestRefreshError, SameAccountManifestRefreshReport,
 };
 pub use manifest_refresh_runtime::{
     MAX_MANIFEST_REFRESH_RETRY_ROUTES, ManifestRefreshRetryReport, ManifestRefreshRetryRoute,

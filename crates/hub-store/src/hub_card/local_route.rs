@@ -354,7 +354,7 @@ fn authority_in_read(
 fn authority_from_inline(card: &HubCard) -> Option<RouteAuthority> {
     let authority = card_authority(card)?;
     Some(RouteAuthority {
-        manifest: authority.proof.manifest,
+        manifest: authority.manifest,
         reachable: authority.reachable,
     })
 }

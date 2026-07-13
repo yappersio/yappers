@@ -4,12 +4,14 @@ use std::{
 };
 
 use hub_core::{
-    ids::{AccountId, DeviceId, IrohEndpointId},
+    ids::{AccountId, DeliveryId, DeviceId, IrohEndpointId},
+    manifest::ManifestProofBytes,
     manifest_refresh::ManifestRefreshRequestUnsigned,
-    wire::{ManifestRefreshRequestNonce, WireVersion},
+    wire::{ContactState, ManifestRefreshRequestNonce, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource};
 use hub_net::{IrohEndpoint, IrohEndpointAddr, ManifestRefreshClient};
+use hub_store::OutboxDelivery;
 use hub_viewbase::validate_complete_governance;
 
 use super::{
@@ -17,9 +19,15 @@ use super::{
     active_device,
 };
 use crate::{
-    HubApp, SameAccountManifestRefreshConnection, SameAccountManifestRefreshReport,
-    rebuild::load_governance,
+    AcceptedContactManifestRefreshReport, HubApp, ManifestRefreshConnection,
+    SameAccountManifestRefreshReport, rebuild::load_governance,
 };
+
+#[derive(Clone, Debug)]
+pub struct AcceptedContactDeliveryRefreshReport {
+    pub manifest: AcceptedContactManifestRefreshReport,
+    pub delivery: Option<OutboxDelivery>,
+}
 
 pub struct ManifestRefreshUseCases {
     app: Arc<HubApp>,
@@ -95,8 +103,7 @@ impl ManifestRefreshUseCases {
             })?;
         let response = self.client.fetch(endpoint, destination, &request).await?;
         let (authenticated_peer, pages) = response.into_parts();
-        let connection =
-            SameAccountManifestRefreshConnection::new(local_endpoint_id, authenticated_peer);
+        let connection = ManifestRefreshConnection::new(local_endpoint_id, authenticated_peer);
         let app = Arc::clone(&self.app);
         let permit = acquire_manifest_refresh_blocking_permit().await?;
         let now_ms = system_now_ms();
@@ -107,6 +114,159 @@ impl ManifestRefreshUseCases {
         })
         .await
         .map_err(|_| ManifestRefreshNetworkError::Unavailable)?
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn refresh_accepted_contact<E: EntropySource>(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+        local_account: AccountId,
+        local_device: &DeviceKeyBundle,
+        peer_account: AccountId,
+        responder_device_id: DeviceId,
+        responder_device_generation: u32,
+        entropy: &mut E,
+    ) -> Result<AcceptedContactManifestRefreshReport, ManifestRefreshNetworkError> {
+        if local_account == peer_account {
+            return Err(ManifestRefreshNetworkError::Unauthorized);
+        }
+        let local_endpoint_id = IrohEndpointId::from_bytes(*endpoint.id().as_bytes());
+        let destination_id = IrohEndpointId::from_bytes(*destination.id.as_bytes());
+        let requester_device_id = local_device.device_id();
+        let requester_device_generation = local_device.generation();
+        let requester_signing_key = local_device.signing_key().public_key();
+        let requester_encryption_key = local_device.encryption_key().public_key();
+        let app = Arc::clone(&self.app);
+        let permit = acquire_manifest_refresh_blocking_permit().await?;
+        let manifest = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            require_accepted_contact(&app, local_account, peer_account)?;
+            let loaded = load_governance(app.store(), local_account)?;
+            let complete = validate_complete_governance(local_account, &loaded.operations)?;
+            if complete.reduction().governance_heads != loaded.frontier {
+                return Err(ManifestRefreshNetworkError::Unavailable);
+            }
+            let manifest = complete.authority_snapshot()?.manifest().clone();
+            let requester =
+                active_device(&manifest, requester_device_id, requester_device_generation)?;
+            let peer_route = app
+                .store()
+                .hub_cards()
+                .current(peer_account)?
+                .ok_or(ManifestRefreshNetworkError::Unavailable)?;
+            let responder = active_device(
+                peer_route.manifest(),
+                responder_device_id,
+                responder_device_generation,
+            )?;
+            if requester.signing_public_key != requester_signing_key
+                || requester.encryption_public_key != requester_encryption_key
+                || requester.transport_binding.unsigned.iroh_endpoint_id != local_endpoint_id
+                || responder.transport_binding.unsigned.iroh_endpoint_id != destination_id
+            {
+                return Err(ManifestRefreshNetworkError::Unauthorized);
+            }
+            Ok(manifest)
+        })
+        .await
+        .map_err(|_| ManifestRefreshNetworkError::Unavailable)??;
+        let mut nonce = [0_u8; 32];
+        entropy.fill(&mut nonce)?;
+        let request =
+            local_device.sign_manifest_refresh_request(ManifestRefreshRequestUnsigned {
+                version: WireVersion::new(),
+                requester_account: local_account,
+                requester_device_id: local_device.device_id(),
+                requester_device_generation: local_device.generation(),
+                requester_manifest_id: manifest.manifest_id,
+                initiator_endpoint_id: local_endpoint_id,
+                responder_account: peer_account,
+                responder_device_id,
+                responder_device_generation,
+                responder_endpoint_id: destination_id,
+                request_nonce: ManifestRefreshRequestNonce::from_bytes(nonce),
+                limit: RESPONSE_PAGE_RECORDS,
+            })?;
+        let response = self.client.fetch(endpoint, destination, &request).await?;
+        let (authenticated_peer, pages) = response.into_parts();
+        let connection = ManifestRefreshConnection::new(local_endpoint_id, authenticated_peer);
+        let app = Arc::clone(&self.app);
+        let permit = acquire_manifest_refresh_blocking_permit().await?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            app.adopt_accepted_contact_manifest_refresh(connection, &request, &pages)
+                .map_err(ManifestRefreshNetworkError::from)
+        })
+        .await
+        .map_err(|_| ManifestRefreshNetworkError::Unavailable)?
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn refresh_accepted_contact_delivery<E: EntropySource>(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+        local_account: AccountId,
+        local_device: Arc<DeviceKeyBundle>,
+        local_manifest_proof: ManifestProofBytes,
+        peer_account: AccountId,
+        responder_device_id: DeviceId,
+        responder_device_generation: u32,
+        delivery_id: DeliveryId,
+        entropy: &mut E,
+    ) -> Result<AcceptedContactDeliveryRefreshReport, ManifestRefreshNetworkError> {
+        let manifest = self
+            .refresh_accepted_contact(
+                endpoint,
+                destination,
+                local_account,
+                local_device.as_ref(),
+                peer_account,
+                responder_device_id,
+                responder_device_generation,
+                entropy,
+            )
+            .await?;
+        let delivery = self
+            .app
+            .friend_packet_authoring()
+            .refresh_stale_recipient_manifest(
+                local_device,
+                local_manifest_proof,
+                delivery_id,
+                entropy,
+            )
+            .await
+            .map_err(|error| ManifestRefreshNetworkError::FriendPacket(Box::new(error)))?;
+        Ok(AcceptedContactDeliveryRefreshReport { manifest, delivery })
+    }
+}
+
+fn require_accepted_contact(
+    app: &HubApp,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<(), ManifestRefreshNetworkError> {
+    let checkpoint = app
+        .store()
+        .account_views()
+        .load_current_checkpoint(local_account)?
+        .ok_or(ManifestRefreshNetworkError::Unauthorized)?;
+    let accepted = checkpoint
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .binary_search_by_key(&peer_account, |contact| contact.peer_account)
+        .ok()
+        .is_some_and(|index| {
+            checkpoint.snapshot.id_body.contacts.as_slice()[index].state == ContactState::ACCEPTED
+        });
+    if accepted {
+        Ok(())
+    } else {
+        Err(ManifestRefreshNetworkError::Unauthorized)
     }
 }
 

@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use hub_core::{
     hub_card::HubCard,
     ids::{AccountId, DeviceId},
-    manifest::{ManifestGovernanceProof, TransportBinding},
+    manifest::{DeviceManifest, ManifestGovernanceProof, TransportBinding},
 };
 
 use super::{CardAuthority, HubCardSnapshot, HubCardStoreError, StoredCard};
@@ -68,7 +68,7 @@ pub(super) fn evaluate_proposed(
 
     if existing.iter().any(|stored| {
         !same_signer(&stored.card, proposed)
-            && signer_active_in(stored, &proposed_authority.proof)
+            && signer_active_in(stored, &proposed_authority.manifest)
             && stored
                 .card
                 .unsigned
@@ -141,7 +141,7 @@ pub(super) fn stale_route_keys(
             same_signer(&stored.card, proposed)
                 || (manifest_relation(stored, proposed, proposed_authority)
                     == ManifestRelation::ExistingAncestor
-                    && !signer_active_in(stored, &proposed_authority.proof))
+                    && !signer_active_in(stored, &proposed_authority.manifest))
         })
         .map(|stored| stored.key.clone())
         .collect()
@@ -245,7 +245,7 @@ pub(super) fn current_snapshot(
         }
         cards.push(current[0].card.clone());
     }
-    let manifest = &maximal[0].authority.proof.manifest;
+    let manifest = &maximal[0].authority.manifest;
     let mut transport_bindings = Vec::<TransportBinding>::new();
     for entry in manifest.id_body.active_devices.as_slice() {
         let routes = stored
@@ -327,7 +327,6 @@ pub(super) fn manifest_relation(
     }
     let existing_is_ancestor = existing
         .authority
-        .proof
         .manifest
         .id_body
         .governance_heads
@@ -335,7 +334,6 @@ pub(super) fn manifest_relation(
         .iter()
         .all(|head| proposed_authority.reachable.contains(head));
     let proposed_is_ancestor = proposed_authority
-        .proof
         .manifest
         .id_body
         .governance_heads
@@ -385,9 +383,8 @@ fn same_account_route(left: &HubCard, right: &HubCard) -> bool {
         && left.unsigned.friend_submission_secret == right.unsigned.friend_submission_secret
 }
 
-fn signer_active_in(stored: &StoredCard, proof: &ManifestGovernanceProof) -> bool {
-    proof
-        .manifest
+fn signer_active_in(stored: &StoredCard, manifest: &DeviceManifest) -> bool {
+    manifest
         .id_body
         .active_devices
         .as_slice()

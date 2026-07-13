@@ -1,8 +1,8 @@
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     ids::{
-        AccountId, CapabilityId, DeliveryId, DeviceId, IrohEndpointId, MailboxInboxId, PacketId,
-        RelationshipEventId,
+        AccountId, CapabilityId, DeliveryId, DeviceId, GovernanceOpId, IrohEndpointId,
+        MailboxInboxId, PacketId, RelationshipEventId,
     },
     packet::PacketEnvelope,
     receipt::Receipt,
@@ -141,6 +141,8 @@ pub enum OutboxStoreError {
     Relationship(#[from] crate::RelationshipStoreError),
     #[error(transparent)]
     PairingBootstrap(#[from] crate::PairingBootstrapStoreError),
+    #[error(transparent)]
+    Governance(#[from] crate::GovernanceStoreError),
     #[error("outbox sender selector is invalid")]
     InvalidSender,
     #[error("outbox delivery does not exist")]

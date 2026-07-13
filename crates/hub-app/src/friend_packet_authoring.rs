@@ -36,7 +36,7 @@ impl<'app> FriendPacketAuthoring<'app> {
     ) -> Result<AuthoredFriendPacket, FriendPacketAuthoringError> {
         let local = validate_manifest_proof(&local_manifest_proof)?;
         let local_account = local.manifest.id_body.account_id;
-        validate_local_device(&local.manifest, &device)?;
+        validate_local_device(self.app, &local.manifest, &device)?;
         require_accepted_contact(self.app, local_account, peer_account)?;
         let peer_route = self
             .app
@@ -49,41 +49,45 @@ impl<'app> FriendPacketAuthoring<'app> {
             device_id: device.device_id(),
             device_generation: device.generation(),
         };
-        let delivery = self.app.deliveries().enqueue_with_payload_source(
-            sender,
-            peer_account,
-            entropy,
-            |allocation, entropy| {
-                let envelope = encrypt_packet_with_nonce(
-                    &device,
-                    &local.manifest,
-                    peer_route.manifest(),
-                    PacketMetadata {
-                        delivery_id: allocation.delivery_id,
-                        delivery_revision: allocation.delivery_revision,
-                        packet_seq: allocation.packet_seq,
-                        created_at_ms,
-                        expires_at_ms: None,
-                        kind: PacketKind::GENERIC,
-                        content_type,
-                        schema_version: 1,
-                        payload_class: PayloadClass::INLINE,
-                    },
-                    allocation.nonce,
-                    payload,
-                    entropy,
-                )?;
-                let source = seal_outbox_payload(
-                    &device,
-                    local_account,
-                    allocation.delivery_id,
-                    payload,
-                    entropy,
-                )?
-                .encode()?;
-                Ok((envelope, source))
-            },
-        )?;
+        let delivery = self
+            .app
+            .deliveries()
+            .enqueue_with_payload_source_at_governance_frontier(
+                sender,
+                peer_account,
+                local.manifest.id_body.governance_heads.as_slice(),
+                entropy,
+                |allocation, entropy| {
+                    let envelope = encrypt_packet_with_nonce(
+                        &device,
+                        &local.manifest,
+                        peer_route.manifest(),
+                        PacketMetadata {
+                            delivery_id: allocation.delivery_id,
+                            delivery_revision: allocation.delivery_revision,
+                            packet_seq: allocation.packet_seq,
+                            created_at_ms,
+                            expires_at_ms: None,
+                            kind: PacketKind::GENERIC,
+                            content_type,
+                            schema_version: 1,
+                            payload_class: PayloadClass::INLINE,
+                        },
+                        allocation.nonce,
+                        payload,
+                        entropy,
+                    )?;
+                    let source = seal_outbox_payload(
+                        &device,
+                        local_account,
+                        allocation.delivery_id,
+                        payload,
+                        entropy,
+                    )?
+                    .encode()?;
+                    Ok((envelope, source))
+                },
+            )?;
         Ok(AuthoredFriendPacket {
             packet: FriendPacketBody {
                 version: WireVersion::new(),
@@ -119,7 +123,7 @@ impl<'app> FriendPacketAuthoring<'app> {
 
         let local = validate_manifest_proof(&local_manifest_proof)?;
         let local_account = local.manifest.id_body.account_id;
-        validate_local_device(&local.manifest, &device)?;
+        validate_local_device(self.app, &local.manifest, &device)?;
         if envelope.from_account != local_account
             || envelope.from_device != device.device_id()
             || envelope.from_device_generation != device.generation()
@@ -146,38 +150,51 @@ impl<'app> FriendPacketAuthoring<'app> {
         let sealed = SealedOutboxPayload::decode(&source)?;
         let plaintext = open_outbox_payload(&device, local_account, delivery_id, &sealed)?;
         let old = envelope.clone();
-        let refreshed =
-            self.app
-                .deliveries()
-                .refresh(delivery_id, entropy, |allocation, entropy| {
-                    encrypt_packet_with_nonce(
-                        &device,
-                        &local.manifest,
-                        peer_route.manifest(),
-                        PacketMetadata {
-                            delivery_id: allocation.delivery_id,
-                            delivery_revision: allocation.delivery_revision,
-                            packet_seq: allocation.packet_seq,
-                            created_at_ms: old.created_at_ms,
-                            expires_at_ms: old.expires_at_ms,
-                            kind: old.kind,
-                            content_type: old.content_type.clone(),
-                            schema_version: old.schema_version,
-                            payload_class: old.payload_class,
-                        },
-                        allocation.nonce,
-                        &plaintext,
-                        entropy,
-                    )
-                })?;
+        let refreshed = self.app.deliveries().refresh_at_governance_frontier(
+            delivery_id,
+            local.manifest.id_body.governance_heads.as_slice(),
+            entropy,
+            |allocation, entropy| {
+                encrypt_packet_with_nonce(
+                    &device,
+                    &local.manifest,
+                    peer_route.manifest(),
+                    PacketMetadata {
+                        delivery_id: allocation.delivery_id,
+                        delivery_revision: allocation.delivery_revision,
+                        packet_seq: allocation.packet_seq,
+                        created_at_ms: old.created_at_ms,
+                        expires_at_ms: old.expires_at_ms,
+                        kind: old.kind,
+                        content_type: old.content_type.clone(),
+                        schema_version: old.schema_version,
+                        payload_class: old.payload_class,
+                    },
+                    allocation.nonce,
+                    &plaintext,
+                    entropy,
+                )
+            },
+        )?;
         Ok(Some(refreshed))
     }
 }
 
 fn validate_local_device(
+    app: &HubApp,
     manifest: &hub_core::manifest::DeviceManifest,
     device: &DeviceKeyBundle,
 ) -> Result<(), FriendPacketAuthoringError> {
+    let account_id = manifest.id_body.account_id;
+    let trusted = app
+        .store()
+        .manifests()
+        .get_trusted(account_id, manifest.manifest_id)?
+        .ok_or(FriendPacketAuthoringError::LocalManifestStale)?;
+    let frontier = app.store().governance().frontier(account_id)?;
+    if trusted != *manifest || frontier != manifest.id_body.governance_heads.as_slice() {
+        return Err(FriendPacketAuthoringError::LocalManifestStale);
+    }
     let entry = manifest
         .id_body
         .active_devices
@@ -235,6 +252,10 @@ pub enum FriendPacketAuthoringError {
     #[error(transparent)]
     HubCard(#[from] hub_store::HubCardStoreError),
     #[error(transparent)]
+    Governance(#[from] hub_store::GovernanceStoreError),
+    #[error(transparent)]
+    Manifest(#[from] hub_store::ManifestStoreError),
+    #[error(transparent)]
     AccountView(#[from] hub_store::AccountViewCheckpointStoreError),
     #[error(transparent)]
     Outbox(#[from] hub_store::OutboxStoreError),
@@ -244,6 +265,8 @@ pub enum FriendPacketAuthoringError {
     LocalDeviceInactive,
     #[error("local device keys do not match proved manifest")]
     LocalDeviceKeyMismatch,
+    #[error("proved local manifest is not the current durable authority")]
+    LocalManifestStale,
     #[error("current account view is unavailable")]
     AccountViewUnavailable,
     #[error("generic packets require an Accepted contact")]

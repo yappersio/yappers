@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use hub_core::{
@@ -17,7 +17,8 @@ use hub_core::{
         derive_manifest_refresh_envelope_digest, derive_manifest_refresh_evidence_set_hash,
         derive_manifest_refresh_route_hash,
     },
-    wire::{FriendSubmissionSecret, WireVersion},
+    view::ContactView,
+    wire::{ContactState, FriendSubmissionSecret, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, verify_manifest_refresh_request_signature};
 use hub_net::{
@@ -26,7 +27,7 @@ use hub_net::{
 };
 use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 
-use super::SameAccountManifestRefreshError;
+use super::{AcceptedContactManifestRefreshError, SameAccountManifestRefreshError};
 use crate::{HubApp, rebuild::load_governance};
 
 const RESPONSE_PAGE_RECORDS: u16 = 512;
@@ -34,10 +35,13 @@ const RESPONSE_PAGE_FIXED_MARGIN_BYTES: usize = 16 * 1024;
 const MAX_MANIFEST_REFRESH_BLOCKING_JOBS: usize = 4;
 
 static MANIFEST_REFRESH_BLOCKING_JOBS: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
+static MANIFEST_REFRESH_ACTIVE_PEERS: OnceLock<Mutex<BTreeSet<IrohEndpointId>>> = OnceLock::new();
+static MANIFEST_REFRESH_ACTIVE_ACCOUNTS: OnceLock<Mutex<BTreeSet<hub_core::ids::AccountId>>> =
+    OnceLock::new();
 
 mod use_cases;
 
-pub use use_cases::ManifestRefreshUseCases;
+pub use use_cases::{AcceptedContactDeliveryRefreshReport, ManifestRefreshUseCases};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ManifestRefreshRoute {
@@ -94,20 +98,41 @@ impl ManifestRefreshIngress {
     ) -> Result<PreparedManifestRefreshResponse, ManifestRefreshNetworkError> {
         request.validate_shape()?;
         let unsigned = &request.unsigned;
-        if unsigned.requester_account != unsigned.responder_account
-            || unsigned.initiator_endpoint_id != peer.endpoint_id()
+        if unsigned.initiator_endpoint_id != peer.endpoint_id()
             || unsigned.responder_device_id != self.local_device.device_id()
             || unsigned.responder_device_generation != self.local_device.generation()
         {
             return Err(ManifestRefreshNetworkError::Unauthorized);
         }
 
-        let historical_manifest = self
-            .app
-            .store()
-            .manifests()
-            .get_trusted(unsigned.requester_account, unsigned.requester_manifest_id)?
-            .ok_or(ManifestRefreshNetworkError::Unauthorized)?;
+        let same_account = unsigned.requester_account == unsigned.responder_account;
+        let accepted_view = if same_account {
+            None
+        } else {
+            Some(require_accepted_contact(
+                &self.app,
+                unsigned.responder_account,
+                unsigned.requester_account,
+            )?)
+        };
+        let historical_manifest = if same_account {
+            self.app
+                .store()
+                .manifests()
+                .get_trusted(unsigned.requester_account, unsigned.requester_manifest_id)?
+                .ok_or(ManifestRefreshNetworkError::Unauthorized)?
+        } else {
+            self.app
+                .store()
+                .hub_cards()
+                .current(unsigned.requester_account)?
+                .ok_or(ManifestRefreshNetworkError::Unauthorized)?
+                .manifest()
+                .clone()
+        };
+        if historical_manifest.manifest_id != unsigned.requester_manifest_id {
+            return Err(ManifestRefreshNetworkError::Unauthorized);
+        }
         let historical_requester = active_device(
             &historical_manifest,
             unsigned.requester_device_id,
@@ -125,6 +150,24 @@ impl ManifestRefreshIngress {
             historical_requester.signing_public_key,
             request,
         )?;
+        let _account_guard = ManifestRefreshAccountGuard::acquire(unsigned.requester_account)?;
+        if !same_account {
+            let snapshot = self
+                .app
+                .store()
+                .peer_governance()
+                .snapshot(unsigned.responder_account, unsigned.requester_account)
+                .map_err(|_| ManifestRefreshNetworkError::Unavailable)?
+                .ok_or(ManifestRefreshNetworkError::Unauthorized)?;
+            if snapshot.frontier.refresh_required {
+                return Err(ManifestRefreshNetworkError::Unauthorized);
+            }
+            let governance =
+                validate_complete_governance(unsigned.requester_account, &snapshot.operations)?;
+            if governance.authority_snapshot()?.manifest() != &historical_manifest {
+                return Err(ManifestRefreshNetworkError::Unauthorized);
+            }
+        }
 
         let before = self
             .app
@@ -141,26 +184,31 @@ impl ManifestRefreshIngress {
             return Err(ManifestRefreshNetworkError::Unavailable);
         }
         let current_manifest = complete.authority_snapshot()?.manifest().clone();
-        validate_manifest_lineage(&historical_manifest, &current_manifest, &loaded.operations)?;
-
-        let current_requester = active_device(
-            &current_manifest,
-            unsigned.requester_device_id,
-            unsigned.requester_device_generation,
-        )?;
         let responder = active_device(
             &current_manifest,
             self.local_device.device_id(),
             self.local_device.generation(),
         )?;
-        if historical_requester.signing_public_key != current_requester.signing_public_key
-            || historical_requester.encryption_public_key != current_requester.encryption_public_key
-            || current_requester
-                .transport_binding
-                .unsigned
-                .iroh_endpoint_id
-                != unsigned.initiator_endpoint_id
-            || responder.signing_public_key != self.local_device.signing_key().public_key()
+        if same_account {
+            validate_manifest_lineage(&historical_manifest, &current_manifest, &loaded.operations)?;
+            let current_requester = active_device(
+                &current_manifest,
+                unsigned.requester_device_id,
+                unsigned.requester_device_generation,
+            )?;
+            if historical_requester.signing_public_key != current_requester.signing_public_key
+                || historical_requester.encryption_public_key
+                    != current_requester.encryption_public_key
+                || current_requester
+                    .transport_binding
+                    .unsigned
+                    .iroh_endpoint_id
+                    != unsigned.initiator_endpoint_id
+            {
+                return Err(ManifestRefreshNetworkError::Unauthorized);
+            }
+        }
+        if responder.signing_public_key != self.local_device.signing_key().public_key()
             || responder.encryption_public_key != self.local_device.encryption_key().public_key()
             || responder.transport_binding.unsigned.iroh_endpoint_id
                 != unsigned.responder_endpoint_id
@@ -184,6 +232,15 @@ impl ManifestRefreshIngress {
             .governance()
             .persisted_frontier_token(unsigned.responder_account)?
             != before
+        {
+            return Err(ManifestRefreshNetworkError::ConcurrentMutation);
+        }
+        if let Some(expected) = accepted_view
+            && require_accepted_contact(
+                &self.app,
+                unsigned.responder_account,
+                unsigned.requester_account,
+            )? != expected
         {
             return Err(ManifestRefreshNetworkError::ConcurrentMutation);
         }
@@ -215,6 +272,30 @@ impl ManifestRefreshIngress {
     }
 }
 
+fn require_accepted_contact(
+    app: &HubApp,
+    local_account: hub_core::ids::AccountId,
+    peer_account: hub_core::ids::AccountId,
+) -> Result<ContactView, ManifestRefreshNetworkError> {
+    let checkpoint = app
+        .store()
+        .account_views()
+        .load_current_checkpoint(local_account)
+        .map_err(|_| ManifestRefreshNetworkError::Unavailable)?
+        .ok_or(ManifestRefreshNetworkError::Unauthorized)?;
+    let contact = checkpoint
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .binary_search_by_key(&peer_account, |contact| contact.peer_account)
+        .ok()
+        .map(|index| checkpoint.snapshot.id_body.contacts.as_slice()[index].clone())
+        .filter(|contact| contact.state == ContactState::ACCEPTED)
+        .ok_or(ManifestRefreshNetworkError::Unauthorized)?;
+    Ok(contact)
+}
+
 impl std::fmt::Debug for ManifestRefreshIngress {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -231,8 +312,9 @@ impl ManifestRefreshService for ManifestRefreshIngress {
         peer: AuthenticatedTransportPeer,
         request: ManifestRefreshRequest,
     ) -> Result<PreparedManifestRefreshResponse, ManifestRefreshServiceError> {
-        let permit = acquire_manifest_refresh_blocking_permit()
-            .await
+        let peer_guard = ManifestRefreshPeerGuard::acquire(peer.endpoint_id())
+            .map_err(|_| ManifestRefreshServiceError::Rejected)?;
+        let permit = try_acquire_manifest_refresh_blocking_permit()
             .map_err(|_| ManifestRefreshServiceError::Rejected)?;
         let ingress = Self {
             app: Arc::clone(&self.app),
@@ -240,6 +322,7 @@ impl ManifestRefreshService for ManifestRefreshIngress {
             route: self.route.clone(),
         };
         tokio::task::spawn_blocking(move || {
+            let _peer_guard = peer_guard;
             let _permit = permit;
             ingress.prepare(peer, &request)
         })
@@ -252,6 +335,62 @@ impl ManifestRefreshService for ManifestRefreshIngress {
     }
 }
 
+struct ManifestRefreshPeerGuard {
+    endpoint_id: IrohEndpointId,
+}
+
+impl ManifestRefreshPeerGuard {
+    fn acquire(endpoint_id: IrohEndpointId) -> Result<Self, ManifestRefreshNetworkError> {
+        let mut active = MANIFEST_REFRESH_ACTIVE_PEERS
+            .get_or_init(|| Mutex::new(BTreeSet::new()))
+            .lock()
+            .map_err(|_| ManifestRefreshNetworkError::Unavailable)?;
+        if !active.insert(endpoint_id) {
+            return Err(ManifestRefreshNetworkError::Unavailable);
+        }
+        Ok(Self { endpoint_id })
+    }
+}
+
+impl Drop for ManifestRefreshPeerGuard {
+    fn drop(&mut self) {
+        if let Ok(mut active) = MANIFEST_REFRESH_ACTIVE_PEERS
+            .get_or_init(|| Mutex::new(BTreeSet::new()))
+            .lock()
+        {
+            active.remove(&self.endpoint_id);
+        }
+    }
+}
+
+struct ManifestRefreshAccountGuard {
+    account_id: hub_core::ids::AccountId,
+}
+
+impl ManifestRefreshAccountGuard {
+    fn acquire(account_id: hub_core::ids::AccountId) -> Result<Self, ManifestRefreshNetworkError> {
+        let mut active = MANIFEST_REFRESH_ACTIVE_ACCOUNTS
+            .get_or_init(|| Mutex::new(BTreeSet::new()))
+            .lock()
+            .map_err(|_| ManifestRefreshNetworkError::Unavailable)?;
+        if !active.insert(account_id) {
+            return Err(ManifestRefreshNetworkError::Unavailable);
+        }
+        Ok(Self { account_id })
+    }
+}
+
+impl Drop for ManifestRefreshAccountGuard {
+    fn drop(&mut self) {
+        if let Ok(mut active) = MANIFEST_REFRESH_ACTIVE_ACCOUNTS
+            .get_or_init(|| Mutex::new(BTreeSet::new()))
+            .lock()
+        {
+            active.remove(&self.account_id);
+        }
+    }
+}
+
 async fn acquire_manifest_refresh_blocking_permit()
 -> Result<tokio::sync::OwnedSemaphorePermit, ManifestRefreshNetworkError> {
     Arc::clone(MANIFEST_REFRESH_BLOCKING_JOBS.get_or_init(|| {
@@ -261,6 +400,17 @@ async fn acquire_manifest_refresh_blocking_permit()
     }))
     .acquire_owned()
     .await
+    .map_err(|_| ManifestRefreshNetworkError::Unavailable)
+}
+
+fn try_acquire_manifest_refresh_blocking_permit()
+-> Result<tokio::sync::OwnedSemaphorePermit, ManifestRefreshNetworkError> {
+    Arc::clone(MANIFEST_REFRESH_BLOCKING_JOBS.get_or_init(|| {
+        Arc::new(tokio::sync::Semaphore::new(
+            MAX_MANIFEST_REFRESH_BLOCKING_JOBS,
+        ))
+    }))
+    .try_acquire_owned()
     .map_err(|_| ManifestRefreshNetworkError::Unavailable)
 }
 
@@ -463,4 +613,35 @@ pub enum ManifestRefreshNetworkError {
     Network(#[from] hub_net::ManifestRefreshClientError),
     #[error(transparent)]
     Adoption(#[from] SameAccountManifestRefreshError),
+    #[error(transparent)]
+    ContactAdoption(#[from] AcceptedContactManifestRefreshError),
+    #[error(transparent)]
+    HubCardStore(#[from] hub_store::HubCardStoreError),
+    #[error(transparent)]
+    AccountView(#[from] hub_store::AccountViewCheckpointStoreError),
+    #[error("friend packet refresh failed: {0}")]
+    FriendPacket(Box<crate::FriendPacketAuthoringError>),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_authenticated_peer_cannot_queue_duplicate_refresh_work() {
+        let endpoint_id = IrohEndpointId::from_bytes([249; 32]);
+        let first = ManifestRefreshPeerGuard::acquire(endpoint_id).unwrap();
+        assert!(ManifestRefreshPeerGuard::acquire(endpoint_id).is_err());
+        drop(first);
+        assert!(ManifestRefreshPeerGuard::acquire(endpoint_id).is_ok());
+    }
+
+    #[test]
+    fn one_account_cannot_fill_workers_through_multiple_endpoints() {
+        let account_id = hub_core::ids::AccountId::from_bytes([248; 32]);
+        let first = ManifestRefreshAccountGuard::acquire(account_id).unwrap();
+        assert!(ManifestRefreshAccountGuard::acquire(account_id).is_err());
+        drop(first);
+        assert!(ManifestRefreshAccountGuard::acquire(account_id).is_ok());
+    }
 }

@@ -26,6 +26,7 @@ impl<'store> OutboxRepository<'store> {
                     .map_err(Into::into)
             },
             None,
+            None,
         )
     }
 
@@ -48,6 +49,31 @@ impl<'store> OutboxRepository<'store> {
                 build(allocation, entropy).map(|(envelope, source)| (envelope, Some(source)))
             },
             None,
+            None,
+        )
+    }
+
+    pub fn enqueue_new_with_payload_source_at_governance_frontier<E, F>(
+        &self,
+        sender: SenderSelector,
+        to_account: AccountId,
+        expected_frontier: &[GovernanceOpId],
+        entropy: &mut E,
+        build: F,
+    ) -> Result<OutboxDelivery, OutboxStoreError>
+    where
+        E: EntropySource,
+        F: FnOnce(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
+    {
+        self.enqueue_new_inner(
+            sender,
+            to_account,
+            entropy,
+            |allocation, entropy| {
+                build(allocation, entropy).map(|(envelope, source)| (envelope, Some(source)))
+            },
+            None,
+            Some(expected_frontier),
         )
     }
 
@@ -77,6 +103,7 @@ impl<'store> OutboxRepository<'store> {
                     .map_err(Into::into)
             },
             Some((local_account, target_event_id, verified_lane, records)),
+            None,
         )
     }
 
@@ -92,6 +119,7 @@ impl<'store> OutboxRepository<'store> {
             &RelationshipLaneReduction,
             &[RelationshipDocumentRecord],
         )>,
+        expected_frontier: Option<&[GovernanceOpId]>,
     ) -> Result<OutboxDelivery, OutboxStoreError>
     where
         E: EntropySource,
@@ -121,6 +149,13 @@ impl<'store> OutboxRepository<'store> {
                 device_generation: sender.device_generation,
             },
         )?;
+        if let Some(expected_frontier) = expected_frontier {
+            crate::governance::assert_frontier_in_write(
+                &write,
+                sender.account_id,
+                expected_frontier,
+            )?;
+        }
 
         let delivery;
         {
@@ -339,6 +374,34 @@ impl<'store> OutboxRepository<'store> {
         E: EntropySource,
         F: FnOnce(OutboxAllocation, &mut E) -> Result<PacketEnvelope, CryptoError>,
     {
+        self.refresh_revision_inner(delivery_id, None, entropy, build)
+    }
+
+    pub fn refresh_revision_at_governance_frontier<E, F>(
+        &self,
+        delivery_id: DeliveryId,
+        expected_frontier: &[GovernanceOpId],
+        entropy: &mut E,
+        build: F,
+    ) -> Result<OutboxDelivery, OutboxStoreError>
+    where
+        E: EntropySource,
+        F: FnOnce(OutboxAllocation, &mut E) -> Result<PacketEnvelope, CryptoError>,
+    {
+        self.refresh_revision_inner(delivery_id, Some(expected_frontier), entropy, build)
+    }
+
+    fn refresh_revision_inner<E, F>(
+        &self,
+        delivery_id: DeliveryId,
+        expected_frontier: Option<&[GovernanceOpId]>,
+        entropy: &mut E,
+        build: F,
+    ) -> Result<OutboxDelivery, OutboxStoreError>
+    where
+        E: EntropySource,
+        F: FnOnce(OutboxAllocation, &mut E) -> Result<PacketEnvelope, CryptoError>,
+    {
         let write = durable_write(self.store.database())?;
         let delivery;
         {
@@ -371,6 +434,19 @@ impl<'store> OutboxRepository<'store> {
             let mut meta = decode_meta(&meta_bytes)?;
             if meta.state != OutboxState::Pending {
                 return Err(OutboxStoreError::NotPending);
+            }
+            let writer = crate::pairing_bootstrap::PairingWriterSelector {
+                account_id: meta.sender.account_id,
+                device_id: meta.sender.device_id,
+                device_generation: meta.sender.device_generation,
+            };
+            crate::pairing_bootstrap::enforce_writer_selector_in_write(&write, writer)?;
+            if let Some(expected_frontier) = expected_frontier {
+                crate::governance::assert_frontier_in_write(
+                    &write,
+                    meta.sender.account_id,
+                    expected_frontier,
+                )?;
             }
             let next_revision = meta
                 .active_revision
@@ -428,6 +504,11 @@ impl<'store> OutboxRepository<'store> {
             };
             let envelope = build(allocation, entropy)?;
             validate_envelope(&envelope, allocation, meta.sender, meta.to_account)?;
+            crate::pairing_bootstrap::enforce_writer_in_write(
+                &write,
+                writer,
+                envelope.sender_manifest_id,
+            )?;
             let encoded_revision = encode_revision(&encode_canonical_body(&envelope)?)?;
             let revision_bytes = u64::try_from(encoded_revision.len())
                 .map_err(|_| OutboxStoreError::ByteQuotaExceeded)?;

@@ -5,7 +5,10 @@ use hub_core::{
     },
 };
 use hub_net::AuthenticatedTransportPeer;
-use hub_store::{SameAccountManifestAdoption, SameAccountManifestAdoptionError};
+use hub_store::{
+    AcceptedContactManifestAdoption, AcceptedContactManifestAdoptionError,
+    SameAccountManifestAdoption, SameAccountManifestAdoptionError,
+};
 use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 
 use crate::{AccountRebuildError, HubApp, SyncAuthorityStateError, rebuild::load_governance};
@@ -13,8 +16,8 @@ use crate::{AccountRebuildError, HubApp, SyncAuthorityStateError, rebuild::load_
 mod network;
 
 pub use network::{
-    ManifestRefreshIngress, ManifestRefreshNetworkError, ManifestRefreshRoute,
-    ManifestRefreshUseCases,
+    AcceptedContactDeliveryRefreshReport, ManifestRefreshIngress, ManifestRefreshNetworkError,
+    ManifestRefreshRoute, ManifestRefreshUseCases,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,12 +28,12 @@ pub struct CurrentAccountAuthorityReport {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SameAccountManifestRefreshConnection {
+pub struct ManifestRefreshConnection {
     local_endpoint_id: IrohEndpointId,
     remote: AuthenticatedTransportPeer,
 }
 
-impl SameAccountManifestRefreshConnection {
+impl ManifestRefreshConnection {
     #[must_use]
     pub const fn new(
         local_endpoint_id: IrohEndpointId,
@@ -49,10 +52,107 @@ pub struct SameAccountManifestRefreshReport {
     pub live: CurrentAccountAuthorityReport,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AcceptedContactManifestRefreshReport {
+    pub durable: AcceptedContactManifestAdoption,
+}
+
 impl HubApp {
+    pub fn adopt_accepted_contact_manifest_refresh(
+        &self,
+        connection: ManifestRefreshConnection,
+        request: &ManifestRefreshRequest,
+        pages: &[ManifestRefreshPage],
+    ) -> Result<AcceptedContactManifestRefreshReport, AcceptedContactManifestRefreshError> {
+        request.validate_shape()?;
+        let unsigned = &request.unsigned;
+        if unsigned.requester_account == unsigned.responder_account {
+            return Err(AcceptedContactManifestRefreshError::NotCrossAccount);
+        }
+        if unsigned.initiator_endpoint_id != connection.local_endpoint_id
+            || unsigned.responder_endpoint_id != connection.remote.endpoint_id()
+        {
+            return Err(AcceptedContactManifestRefreshError::EndpointMismatch);
+        }
+
+        let before = self
+            .store
+            .governance()
+            .persisted_frontier_token(unsigned.requester_account)?;
+        let requester = {
+            let owners = self
+                .account_authority
+                .lock()
+                .map_err(|_| SyncAuthorityStateError::Unavailable)?;
+            let state = owners
+                .get(&unsigned.requester_account)
+                .ok_or(SyncAuthorityStateError::AccountNotInstalled)?;
+            state
+                .owner
+                .ensure_durable_frontier(&before)
+                .map_err(SyncAuthorityStateError::from)?;
+            state
+                .owner
+                .authorize_manifest_refresh_requester(
+                    unsigned.requester_manifest_id,
+                    unsigned.requester_device_id,
+                    unsigned.requester_device_generation,
+                    unsigned.initiator_endpoint_id,
+                )
+                .map_err(SyncAuthorityStateError::from)?
+                .clone()
+        };
+        hub_crypto::verify_manifest_refresh_request_signature(
+            requester.signing_public_key,
+            request,
+        )?;
+
+        let assembled = assemble_manifest_refresh_pages(request, pages)?;
+        let governance =
+            validate_complete_governance(unsigned.responder_account, &assembled.envelopes)?;
+        let target = governance.authority_snapshot()?;
+        if target.manifest().manifest_id != assembled.closure.target_manifest_id
+            || target.governance_heads() != assembled.closure.target_governance_heads.as_slice()
+        {
+            return Err(AcceptedContactManifestRefreshError::TargetAuthorityMismatch);
+        }
+        let responder = active_device(
+            target.manifest(),
+            unsigned.responder_device_id,
+            unsigned.responder_device_generation,
+        )
+        .ok_or(AcceptedContactManifestRefreshError::ResponderNotActive)?;
+        if responder.transport_binding.unsigned.iroh_endpoint_id != unsigned.responder_endpoint_id {
+            return Err(AcceptedContactManifestRefreshError::EndpointMismatch);
+        }
+        for page in pages {
+            hub_crypto::verify_manifest_refresh_page_signature(responder.signing_public_key, page)?;
+        }
+        let verified_card = hub_crypto::verify_hub_card(&assembled.route_card, target.manifest())?;
+        let mut catalog = ManifestCatalog::new();
+        catalog.validate_and_insert(target.manifest(), &assembled.envelopes)?;
+        let validated_manifest = catalog
+            .validated_manifest(target.manifest().manifest_id)
+            .ok_or(AcceptedContactManifestRefreshError::TargetAuthorityMismatch)?;
+        let durable = self.store.adopt_accepted_contact_manifest(
+            unsigned.requester_account,
+            unsigned.responder_account,
+            &assembled.envelopes,
+            &validated_manifest,
+            &verified_card,
+        )?;
+        if let Err(source) = self.rebuild_account_view(unsigned.requester_account) {
+            return Err(AcceptedContactManifestRefreshError::PostCommit {
+                adoption: Box::new(durable),
+                source: Box::new(source),
+            });
+        }
+        Ok(AcceptedContactManifestRefreshReport { durable })
+    }
+
     pub fn adopt_same_account_manifest_refresh(
         &self,
-        connection: SameAccountManifestRefreshConnection,
+        connection: ManifestRefreshConnection,
         request: &ManifestRefreshRequest,
         pages: &[ManifestRefreshPage],
         now_ms: u64,
@@ -180,6 +280,40 @@ impl HubApp {
             governance_frontier: loaded.frontier,
         })
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum AcceptedContactManifestRefreshError {
+    #[error("manifest refresh is not cross-account")]
+    NotCrossAccount,
+    #[error("manifest refresh EndpointIds do not match the authenticated connection")]
+    EndpointMismatch,
+    #[error("manifest refresh target authority does not match the assembled closure")]
+    TargetAuthorityMismatch,
+    #[error("manifest refresh responder is not active in the target manifest")]
+    ResponderNotActive,
+    #[error("manifest refresh committed durably but account-view rebuild failed: {source}")]
+    PostCommit {
+        adoption: Box<AcceptedContactManifestAdoption>,
+        #[source]
+        source: Box<crate::RebuildAccountViewError>,
+    },
+    #[error(transparent)]
+    Shape(#[from] hub_core::manifest_refresh::ManifestRefreshShapeError),
+    #[error(transparent)]
+    Crypto(#[from] hub_crypto::CryptoError),
+    #[error(transparent)]
+    Governance(#[from] hub_viewbase::CompleteGovernanceError),
+    #[error(transparent)]
+    Manifest(#[from] hub_viewbase::ManifestError),
+    #[error(transparent)]
+    ManifestCatalog(#[from] hub_viewbase::ManifestCatalogError),
+    #[error(transparent)]
+    StoreGovernance(#[from] hub_store::GovernanceStoreError),
+    #[error(transparent)]
+    Authority(#[from] SyncAuthorityStateError),
+    #[error(transparent)]
+    Durable(#[from] AcceptedContactManifestAdoptionError),
 }
 
 fn active_device(

@@ -9,7 +9,7 @@ use std::{
 use hub_app::{
     DeliveryRetryRoute, DeliveryRetryRuntime, DeliveryRetryRuntimeConfig, DeliveryRetryTrigger,
     FriendIngressError, FriendPacketAuthoringError, FriendPacketIngress, FriendPacketIngressError,
-    FriendRequestIngress, HubApp, RetryPolicy,
+    FriendRequestIngress, HubApp, ManifestRefreshIngress, ManifestRefreshRoute, RetryPolicy,
 };
 use hub_core::{
     bounded::BoundedBytes,
@@ -45,7 +45,7 @@ use hub_net::{
     AuthenticatedTransportPeer, EndpointConfig, EndpointMode, FriendControlBody,
     FriendPacketClient, FriendPacketHandler, FriendPacketService, FriendPacketServiceError,
     FriendRequestClient, FriendRequestHandler, HubDialer, HubProtocol, HubRouterBuilder,
-    ProtocolLimits, read_frame, write_wire_body,
+    ManifestRefreshHandler, ProtocolLimits, read_frame, write_wire_body,
 };
 use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 use iroh::SecretKey;
@@ -541,6 +541,8 @@ fn generic_friend_packet_authoring_requires_accepted_contact() {
 async fn stale_manifest_refreshes_and_reencrypts_after_restart() {
     let sender = AccountFixture::new(SENDER_MNEMONIC, 21);
     let mut receiver = AccountFixture::new(RECEIVER_MNEMONIC, 51);
+    let sender_endpoint_secret = sender.endpoint_secret.clone();
+    let receiver_endpoint_secret = receiver.endpoint_secret.clone();
     let sender_account = sender.root.account_id();
     let receiver_account = receiver.root.account_id();
     let sender_proof = sender.proof_bytes();
@@ -734,7 +736,11 @@ async fn stale_manifest_refreshes_and_reencrypts_after_restart() {
             2,
         )
         .unwrap();
-    let mut new_operations = vec![authorize_first, authorize_second, revoke_second];
+    let mut new_operations = vec![
+        authorize_first,
+        authorize_second.clone(),
+        revoke_second.clone(),
+    ];
     new_operations.sort_unstable_by_key(|operation| operation.unsigned.governance_op_id);
     let new_governance = validate_complete_governance(receiver_account, &new_operations).unwrap();
     let receiver_new_proof = ManifestGovernanceProof {
@@ -744,23 +750,78 @@ async fn stale_manifest_refreshes_and_reencrypts_after_restart() {
             .unwrap()
             .manifest()
             .clone(),
-        governance_operations: GovernanceProofOperations::new(new_operations).unwrap(),
+        governance_operations: GovernanceProofOperations::new(new_operations.clone()).unwrap(),
         checkpoint: None,
     };
-    let receiver_new_card = card_for(&receiver.root, &receiver_device, &receiver_new_proof, 2);
+    receiver_app
+        .store()
+        .governance()
+        .append(
+            &revoke_second,
+            &[authorize_second.unsigned.governance_op_id],
+        )
+        .unwrap();
+    let mut current_catalog = ManifestCatalog::new();
+    current_catalog
+        .validate_and_insert(&receiver_new_proof.manifest, &new_operations)
+        .unwrap();
+    receiver_app
+        .persist_validated_manifest(&current_catalog, receiver_new_proof.manifest.manifest_id)
+        .unwrap();
+    receiver_app.rebuild_account_view(receiver_account).unwrap();
+
+    drop(receiver_live);
+    drop(sender_live);
+    let server = EndpointConfig::new(receiver_endpoint_secret, EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let refresh_ingress = ManifestRefreshIngress::new(
+        Arc::clone(&receiver_app),
+        Arc::clone(&receiver_device),
+        ManifestRefreshRoute::new(
+            2,
+            IrohEndpointId::from_bytes([90; 32]),
+            DirectAddresses::new(Vec::new()).unwrap(),
+            RelayUrls::new(Vec::new()).unwrap(),
+            FriendSubmissionSecret::from_bytes([91; 16]),
+        ),
+    );
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(
+            HubProtocol::ManifestRefresh,
+            ManifestRefreshHandler::new(refresh_ingress),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(sender_endpoint_secret, EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
 
     let reopened = HubApp::open(Some(sender_directory.path())).unwrap();
-    reopened.import_hub_card(&receiver_new_card).unwrap();
+    reopened
+        .rebuild_current_account_authority(sender_account)
+        .unwrap();
+    let reopened = Arc::new(reopened);
     let refreshed = reopened
-        .friend_packet_authoring()
-        .refresh_stale_recipient_manifest(
+        .manifest_refresh()
+        .refresh_accepted_contact_delivery(
+            &client,
+            router.endpoint().addr(),
+            sender_account,
             Arc::clone(&sender_device),
             sender_proof,
+            receiver_account,
+            receiver_device.device_id(),
+            receiver_device.generation(),
             delivery_id,
             &mut PatternEntropy(190),
         )
         .await
         .unwrap()
+        .delivery
         .unwrap();
 
     assert_eq!(refreshed.envelope.delivery_id, delivery_id);
@@ -796,6 +857,8 @@ async fn stale_manifest_refreshes_and_reencrypts_after_restart() {
         .unwrap(),
         payload
     );
+    client.close().await;
+    router.shutdown().await.unwrap();
 }
 
 #[test]
