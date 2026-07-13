@@ -58,6 +58,8 @@ fn relationship_event(
         version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([7; 16]),
         peer_account: account(2),
+        display_name: hub_core::bounded::BoundedString::new("Peer".to_owned()).unwrap(),
+        avatar_included: false,
     };
     let id_body = RelationshipEventIdBody {
         version: WireVersion::new(),
@@ -489,6 +491,8 @@ fn lane_head_validates_exact_event() {
         version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([7; 16]),
         peer_account: peer,
+        display_name: hub_core::bounded::BoundedString::new("Peer".to_owned()).unwrap(),
+        avatar_included: false,
     };
     let event_body: RelationshipEventBody =
         BoundedBytes::new(encode_canonical_body(&selected).unwrap()).unwrap();

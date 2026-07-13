@@ -31,7 +31,17 @@ pub struct ContactSnapshot {
     account_id: String,
     state: ContactSnapshotState,
     request_id: Option<String>,
-    profile: Option<ProfileSnapshot>,
+    profile: Option<ContactProfileSnapshot>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContactProfileSnapshot {
+    display_name: String,
+    about: Option<String>,
+    status: Option<String>,
+    has_avatar: bool,
+    revision: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -81,7 +91,7 @@ fn map_projection(identity: LocalIdentity, projection: AccountProjection) -> Rea
                 request_id: contact
                     .request_id
                     .map(|request_id| encode_id(request_id.as_bytes())),
-                profile: contact.profile.map(|profile| ProfileSnapshot {
+                profile: contact.profile.map(|profile| ContactProfileSnapshot {
                     display_name: profile.display_name,
                     about: profile.about,
                     status: profile.status,

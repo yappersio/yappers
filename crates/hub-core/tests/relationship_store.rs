@@ -68,6 +68,8 @@ fn signed_event() -> SignedRelationshipEvent {
         version: WireVersion::new(),
         request_id: hub_core::ids::FriendRequestId::from_bytes([7; 16]),
         peer_account: account(2),
+        display_name: hub_core::bounded::BoundedString::new("Peer".to_owned()).unwrap(),
+        avatar_included: false,
     };
     let id_body = RelationshipEventIdBody {
         version: WireVersion::new(),
@@ -199,7 +201,7 @@ fn digest_and_event_set_hash_vectors_are_stable() {
     let digest = derive_relationship_signed_event_digest(&event).unwrap();
     assert_eq!(
         hex(digest.as_bytes()),
-        "f1d5b3cb192f311437d19066960e8ea0b0f35723a3fa995ea6ef137150de8d0c"
+        "de07b3d059288c67172938e1740fa0b09ae2da4450bf497ea12054148bbc5263"
     );
 
     let body = RelationshipLaneEventSetHashBody::from_events(
@@ -213,7 +215,7 @@ fn digest_and_event_set_hash_vectors_are_stable() {
     let hash = derive_relationship_lane_event_set_hash(&body).unwrap();
     assert_eq!(
         hex(hash.as_bytes()),
-        "c57f6b0e3b436c49a9ba9ae5dd92ea57f792000e493643d06eca7c7352293c13"
+        "20b09f7da99a63e34bf99226b1f44eaa472d6f08acb74557af556efcadbfb3f9"
     );
 
     let encoded = encode_canonical_body(&body).unwrap();

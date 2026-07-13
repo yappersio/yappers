@@ -46,6 +46,8 @@ fn relationship_event_signature_is_device_and_domain_bound() {
         version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([3; 16]),
         peer_account,
+        display_name: hub_core::bounded::BoundedString::new("Peer".to_owned()).unwrap(),
+        avatar_included: false,
     };
     let id_body = RelationshipEventIdBody {
         version: WireVersion::new(),

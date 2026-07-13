@@ -1,11 +1,15 @@
 //! Product-facing account projection built from validated local state.
 
 use hub_core::{
+    codec::decode_canonical_body,
     ids::{AccountId, FriendRequestId},
-    view::ProfileView,
-    wire::ContactState,
+    relationship::RelationshipContactRequested,
+    view::{ContactView, ProfileView},
+    wire::{ContactState, RelationshipEventKind},
 };
-use hub_store::{AccountViewCheckpointStoreError, ProfileCacheStoreError, StoreError};
+use hub_store::{
+    AccountViewCheckpointStoreError, ProfileCacheStoreError, RelationshipStoreError, StoreError,
+};
 
 use crate::{HubApp, LocalHubCardError};
 
@@ -31,7 +35,7 @@ pub struct AccountPeerProfile {
     pub about: Option<String>,
     pub status: Option<String>,
     pub has_avatar: bool,
-    pub revision: u64,
+    pub revision: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,7 +101,7 @@ impl HubApp {
                         .get(account_id, contact.peer_account)?
                         .map(account_peer_profile)
                 } else {
-                    None
+                    request_profile(self, account_id, contact)?
                 };
                 Ok(AccountContact {
                     account_id: contact.peer_account,
@@ -147,8 +151,48 @@ fn account_peer_profile(snapshot: hub_store::ProfileCacheSnapshot) -> AccountPee
             .as_ref()
             .map(|value| value.as_str().to_owned()),
         has_avatar: profile.small_avatar.is_some(),
-        revision: profile.profile_revision,
+        revision: Some(profile.profile_revision),
     }
+}
+
+fn request_profile(
+    app: &HubApp,
+    local_account: AccountId,
+    contact: &ContactView,
+) -> Result<Option<AccountPeerProfile>, AccountProjectionError> {
+    let Some(requested) = contact
+        .requested
+        .as_ref()
+        .filter(|requested| requested.event_account == contact.peer_account)
+    else {
+        return Ok(None);
+    };
+    let event = app
+        .store()
+        .relationships()
+        .load_event(local_account, requested.event_id)?
+        .ok_or(AccountProjectionError::RequestPreviewUnavailable)?;
+    if event.unsigned.id_body.event_kind != RelationshipEventKind::CONTACT_REQUESTED
+        || event.unsigned.id_body.account_id != contact.peer_account
+        || event.unsigned.id_body.peer_account != local_account
+    {
+        return Err(AccountProjectionError::RequestPreviewInvalid);
+    }
+    let preview = decode_canonical_body::<RelationshipContactRequested>(
+        event.unsigned.id_body.event_body.as_slice(),
+    )
+    .map_err(|_| AccountProjectionError::RequestPreviewInvalid)?;
+    if Some(preview.request_id) != contact.request_id || preview.peer_account != local_account {
+        return Err(AccountProjectionError::RequestPreviewInvalid);
+    }
+    Ok(Some(AccountPeerProfile {
+        display_name: preview.display_name.as_str().to_owned(),
+        about: None,
+        status: None,
+        // Presence is signed, but the avatar bytes are not durable yet.
+        has_avatar: false,
+        revision: None,
+    }))
 }
 
 fn contact_state(state: ContactState) -> Result<AccountContactState, AccountProjectionError> {
@@ -177,10 +221,16 @@ pub enum AccountProjectionError {
     AccountView(#[from] AccountViewCheckpointStoreError),
     #[error("profile cache is unavailable")]
     ProfileCache(#[from] ProfileCacheStoreError),
+    #[error("relationship store is unavailable")]
+    Relationship(#[from] RelationshipStoreError),
     #[error("local friend code is unavailable")]
     FriendCode(#[from] LocalHubCardError),
     #[error("contact state is invalid")]
     InvalidContactState,
+    #[error("signed request preview is unavailable")]
+    RequestPreviewUnavailable,
+    #[error("signed request preview is invalid")]
+    RequestPreviewInvalid,
 }
 
 #[cfg(test)]

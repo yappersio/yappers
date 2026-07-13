@@ -49,6 +49,8 @@ fn thirty_two_causal_parents_fit_signed_event_cap() {
             version: WireVersion::new(),
             request_id: request(1),
             peer_account: account(2),
+            display_name: hub_core::bounded::BoundedString::new("Peer".to_owned()).unwrap(),
+            avatar_included: false,
         }),
     );
     let encoded = encode_canonical_body(&event).unwrap();
@@ -119,6 +121,8 @@ fn requested_event(
             version: WireVersion::new(),
             request_id: request(1),
             peer_account: peer,
+            display_name: hub_core::bounded::BoundedString::new("Peer".to_owned()).unwrap(),
+            avatar_included: false,
         }),
     )
 }
@@ -167,6 +171,8 @@ fn all_four_selected_bodies_are_canonical_and_wire_ordered() {
         version: WireVersion::new(),
         request_id: request(4),
         peer_account: peer,
+        display_name: hub_core::bounded::BoundedString::new("Peer".to_owned()).unwrap(),
+        avatar_included: false,
     };
     let accepted = RelationshipContactAccepted {
         version: WireVersion::new(),
@@ -190,7 +196,8 @@ fn all_four_selected_bodies_are_canonical_and_wire_ordered() {
     let requested_bytes = encode_canonical_body(&requested).unwrap();
     assert_eq!(requested_bytes[0], 1);
     assert_eq!(&requested_bytes[1..17], &[4; 16]);
-    assert_eq!(&requested_bytes[17..], &[2; 32]);
+    assert_eq!(&requested_bytes[17..49], &[2; 32]);
+    assert_eq!(&requested_bytes[49..], &[4, b'P', b'e', b'e', b'r', 0]);
     assert_eq!(
         decode_canonical_body::<RelationshipContactRequested>(&requested_bytes).unwrap(),
         requested
@@ -289,6 +296,8 @@ fn selected_body_must_match_kind_peer_and_typed_parent() {
         version: WireVersion::new(),
         request_id: request(1),
         peer_account: peer,
+        display_name: hub_core::bounded::BoundedString::new("Peer".to_owned()).unwrap(),
+        avatar_included: false,
     });
     assert_eq!(
         wrong_kind.unsigned.id_body.validate_shape(),

@@ -15,7 +15,7 @@ use hub_app::{
 };
 use hub_core::{
     bounded::BoundedBytes,
-    codec::encode_canonical_body,
+    codec::{decode_canonical_body, encode_canonical_body},
     device_sync::{
         AutomergeMessageBytes, AutomergeSyncMessage, DeviceSyncBody, DeviceSyncRecord, SyncBudget,
         SyncOpen, SyncSessionClose,
@@ -263,6 +263,18 @@ async fn relationship_document_sync_commits_lane_rows_and_survives_restart() {
             .unwrap()
             .heads
     );
+    let synced = fixture
+        .app_a
+        .store()
+        .relationships()
+        .load_event(account_id, second.unsigned.event_id)
+        .unwrap()
+        .unwrap();
+    let preview = decode_canonical_body::<RelationshipContactRequested>(
+        synced.unsigned.id_body.event_body.as_slice(),
+    )
+    .unwrap();
+    assert_eq!(preview.display_name.as_str(), "Peer");
 
     fixture.endpoint_a.close().await;
     router.shutdown().await.unwrap();
@@ -270,7 +282,15 @@ async fn relationship_document_sync_commits_lane_rows_and_survives_restart() {
     let path_b = fixture._dir_b.path().to_path_buf();
     drop(fixture.app_a);
     drop(fixture.app_b);
-    Store::open(Some(&path_a)).unwrap();
+    let reopened_a = Store::open(Some(&path_a)).unwrap();
+    assert_eq!(
+        reopened_a
+            .relationships()
+            .load_event(account_id, second.unsigned.event_id)
+            .unwrap()
+            .unwrap(),
+        synced
+    );
     Store::open(Some(&path_b)).unwrap();
 }
 
@@ -1275,6 +1295,8 @@ fn relationship_event(
         version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([lane_seq as u8; 16]),
         peer_account,
+        display_name: hub_core::bounded::BoundedString::new("Peer".to_owned()).unwrap(),
+        avatar_included: false,
     };
     let id_body = RelationshipEventIdBody {
         version: WireVersion::new(),

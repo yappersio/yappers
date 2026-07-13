@@ -69,6 +69,8 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
             version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([6; 16]),
             peer_account: AccountId::from_bytes([2; 32]),
+            display_name: hub_core::bounded::BoundedString::new("Peer".to_owned()).unwrap(),
+            avatar_included: false,
         },
     );
     let accepted = event(

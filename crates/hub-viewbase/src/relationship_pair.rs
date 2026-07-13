@@ -1080,6 +1080,8 @@ mod tests {
             version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([marker; 16]),
             peer_account: peer,
+            display_name: hub_core::bounded::BoundedString::new("Peer".to_owned()).unwrap(),
+            avatar_included: false,
         };
         event(
             author,

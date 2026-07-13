@@ -208,6 +208,8 @@ fn revoke_atomically_publishes_accepted_relationship_lane_freeze() {
         version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([7; 16]),
         peer_account,
+        display_name: hub_core::bounded::BoundedString::new("Peer".to_owned()).unwrap(),
+        avatar_included: false,
     };
     let event_body = RelationshipEventIdBody {
         version: WireVersion::new(),

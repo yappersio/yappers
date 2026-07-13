@@ -1930,6 +1930,8 @@ impl Fixture {
             version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([marker; 16]),
             peer_account: self.peer,
+            display_name: hub_core::bounded::BoundedString::new("Peer".to_owned()).unwrap(),
+            avatar_included: false,
         };
         let id_body = RelationshipEventIdBody {
             version: WireVersion::new(),

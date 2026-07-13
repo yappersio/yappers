@@ -18,8 +18,8 @@ use hub_core::{
     codec::encode_canonical_body,
     frame::FrameHeader,
     friend::{
-        FRIEND_REQUEST_CONTENT_TYPE, FriendDisplayName, FriendPacketBody, FriendRequestBody,
-        FriendRequestPayload, ReceiptBody,
+        FRIEND_REQUEST_CONTENT_TYPE, FriendDisplayName, FriendPacketBody, FriendPayloadError,
+        FriendRequestBody, FriendRequestPayload, ReceiptBody,
     },
     governance::GovernanceRefs,
     hub_card::HubCardUnsigned,
@@ -172,11 +172,47 @@ fn card_for(
 }
 
 fn request_body(sender: &AccountFixture, receiver: &AccountFixture) -> FriendRequestBody {
+    let payload = request_payload_with_preview(sender, receiver, "Sender", "Sender");
+    let plaintext = encode_canonical_body(&payload).unwrap();
+    let packet = encrypt_packet(
+        &sender.device,
+        &sender.proof.manifest,
+        &receiver.proof.manifest,
+        PacketMetadata {
+            delivery_id: DeliveryId::from_bytes([42; 16]),
+            delivery_revision: 0,
+            packet_seq: 1,
+            created_at_ms: 1_000,
+            expires_at_ms: None,
+            kind: PacketKind::FRIEND_REQUEST,
+            content_type: ContentType::new(FRIEND_REQUEST_CONTENT_TYPE.to_owned()).unwrap(),
+            schema_version: 1,
+            payload_class: PayloadClass::INLINE,
+        },
+        &plaintext,
+        &mut PatternEntropy(50),
+    )
+    .unwrap();
+    FriendRequestBody {
+        version: WireVersion::new(),
+        sender_manifest_governance_proof: sender.proof_bytes(),
+        packet,
+    }
+}
+
+fn request_payload_with_preview(
+    sender: &AccountFixture,
+    receiver: &AccountFixture,
+    signed_display_name: &str,
+    packet_display_name: &str,
+) -> FriendRequestPayload {
     let request_id = FriendRequestId::from_bytes([41; 16]);
     let event_body = RelationshipContactRequested {
         version: WireVersion::new(),
         request_id,
         peer_account: receiver.root.account_id(),
+        display_name: FriendDisplayName::new(signed_display_name.to_owned()).unwrap(),
+        avatar_included: false,
     };
     let id_body = RelationshipEventIdBody {
         version: WireVersion::new(),
@@ -205,38 +241,13 @@ fn request_body(sender: &AccountFixture, receiver: &AccountFixture) -> FriendReq
         target_event_id: event.unsigned.event_id,
         events: RelationshipLaneEvents::new(vec![event]).unwrap(),
     });
-    let payload = FriendRequestPayload {
+    FriendRequestPayload {
         version: WireVersion::new(),
         request_id,
         proof,
         return_hub_card: sender.card(),
-        display_name: FriendDisplayName::new("Sender".to_owned()).unwrap(),
+        display_name: FriendDisplayName::new(packet_display_name.to_owned()).unwrap(),
         small_avatar: None,
-    };
-    let plaintext = encode_canonical_body(&payload).unwrap();
-    let packet = encrypt_packet(
-        &sender.device,
-        &sender.proof.manifest,
-        &receiver.proof.manifest,
-        PacketMetadata {
-            delivery_id: DeliveryId::from_bytes([42; 16]),
-            delivery_revision: 0,
-            packet_seq: 1,
-            created_at_ms: 1_000,
-            expires_at_ms: None,
-            kind: PacketKind::FRIEND_REQUEST,
-            content_type: ContentType::new(FRIEND_REQUEST_CONTENT_TYPE.to_owned()).unwrap(),
-            schema_version: 1,
-            payload_class: PayloadClass::INLINE,
-        },
-        &plaintext,
-        &mut PatternEntropy(50),
-    )
-    .unwrap();
-    FriendRequestBody {
-        version: WireVersion::new(),
-        sender_manifest_governance_proof: sender.proof_bytes(),
-        packet,
     }
 }
 
@@ -379,6 +390,33 @@ async fn friend_request_ingress_persists_receipt_and_replays_it() {
             && record.observation.outcome == LocalDiagnosticOutcome::Accepted
             && record.observation.byte_count == ciphertext_bytes
     }));
+}
+
+#[test]
+fn friend_request_rejects_preview_not_bound_to_signed_event() {
+    let sender = AccountFixture::new(SENDER_MNEMONIC, 11);
+    let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 31);
+    let payload =
+        request_payload_with_preview(&sender, &receiver, "Signed sender", "Forged sender");
+
+    assert_eq!(
+        payload.validate_shape(),
+        Err(FriendPayloadError::ProfilePreviewMismatch)
+    );
+}
+
+#[test]
+fn friend_request_rejects_avatar_presence_not_bound_to_signed_event() {
+    let sender = AccountFixture::new(SENDER_MNEMONIC, 11);
+    let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 31);
+    let mut payload =
+        request_payload_with_preview(&sender, &receiver, "Signed sender", "Signed sender");
+    payload.small_avatar = Some(BoundedBytes::new(vec![7]).unwrap());
+
+    assert_eq!(
+        payload.validate_shape(),
+        Err(FriendPayloadError::ProfilePreviewMismatch)
+    );
 }
 
 #[test]
@@ -1090,7 +1128,6 @@ async fn accept_publishes_relationship_and_decision_outbox_atomically() {
         pending.snapshot.id_body.contacts.as_slice()[0].state,
         hub_core::wire::ContactState::PENDING
     );
-
     let accepted = app
         .friend_authoring()
         .accept(

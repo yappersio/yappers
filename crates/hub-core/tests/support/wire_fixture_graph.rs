@@ -327,6 +327,8 @@ impl FixtureGraph {
             version,
             request_id,
             peer_account: recipient_account_id,
+            display_name: hub_core::bounded::BoundedString::new("Peer".to_owned()).unwrap(),
+            avatar_included: false,
         };
         let requested_id_body = RelationshipEventIdBody {
             version,

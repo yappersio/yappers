@@ -39,6 +39,8 @@ fn event() -> SignedRelationshipEvent {
         version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([3; 16]),
         peer_account: account(2),
+        display_name: hub_core::bounded::BoundedString::new("Peer".to_owned()).unwrap(),
+        avatar_included: false,
     };
     let id_body = RelationshipEventIdBody {
         version: WireVersion::new(),
@@ -323,15 +325,15 @@ fn relationship_publication_hash_vectors_are_exact() {
             .unwrap()
             .into_bytes(),
         [
-            242, 244, 149, 157, 206, 216, 110, 194, 3, 65, 5, 251, 189, 255, 45, 144, 249, 105,
-            211, 118, 132, 87, 96, 234, 45, 69, 34, 32, 108, 99, 82, 125,
+            66, 38, 204, 212, 201, 187, 174, 218, 85, 252, 120, 127, 156, 72, 6, 50, 32, 39, 119,
+            195, 181, 17, 68, 128, 163, 182, 8, 161, 59, 222, 91, 215,
         ]
     );
     assert_eq!(
         value.staging_hash.into_bytes(),
         [
-            149, 84, 22, 57, 244, 223, 248, 167, 254, 101, 234, 193, 6, 173, 107, 96, 80, 75, 248,
-            94, 95, 83, 239, 14, 115, 188, 23, 58, 155, 37, 64, 0,
+            203, 62, 174, 212, 136, 243, 171, 180, 122, 216, 78, 62, 80, 149, 58, 215, 226, 63, 96,
+            53, 233, 82, 49, 237, 20, 21, 195, 249, 35, 160, 236, 128,
         ]
     );
 }

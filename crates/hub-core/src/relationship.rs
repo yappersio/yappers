@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    bounded::{BoundedBytes, BoundedVec},
+    bounded::{BoundedBytes, BoundedString, BoundedVec},
     codec::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, decode_canonical_body,
         encode_canonical_body, private,
@@ -11,8 +11,8 @@ use crate::{
     domains::IdentifierDomain,
     ids::{AccountId, DeviceId, FriendRequestId, ManifestId, RelationshipEventId},
     limits::{
-        RELATIONSHIP_CAUSAL_PARENTS, RELATIONSHIP_EVENT_BODY_BYTES, RELATIONSHIP_LANE_EVENTS,
-        RELATIONSHIP_LANE_PROOF_BYTES, SIGNED_RELATIONSHIP_EVENT_BYTES,
+        DISPLAY_NAME_BYTES, RELATIONSHIP_CAUSAL_PARENTS, RELATIONSHIP_EVENT_BODY_BYTES,
+        RELATIONSHIP_LANE_EVENTS, RELATIONSHIP_LANE_PROOF_BYTES, SIGNED_RELATIONSHIP_EVENT_BYTES,
     },
     wire::{Ed25519Signature, RelationshipEventKind, WireVersion},
 };
@@ -26,6 +26,8 @@ pub struct RelationshipContactRequested {
     pub version: WireVersion,
     pub request_id: FriendRequestId,
     pub peer_account: AccountId,
+    pub display_name: BoundedString<DISPLAY_NAME_BYTES>,
+    pub avatar_included: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

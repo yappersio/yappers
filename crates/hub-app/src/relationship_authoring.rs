@@ -95,6 +95,8 @@ impl<'app> FriendRequestAuthoring<'app> {
             version: WireVersion::new(),
             request_id,
             peer_account,
+            display_name: display_name.clone(),
+            avatar_included: small_avatar.is_some(),
         };
         let id_body = RelationshipEventIdBody {
             version: WireVersion::new(),

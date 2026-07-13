@@ -214,6 +214,11 @@ impl FriendRequestPayload {
         if selected.request_id != self.request_id {
             return Err(FriendPayloadError::RequestIdMismatch);
         }
+        if selected.display_name != self.display_name
+            || selected.avatar_included != self.small_avatar.is_some()
+        {
+            return Err(FriendPayloadError::ProfilePreviewMismatch);
+        }
         Ok(())
     }
 
@@ -352,6 +357,8 @@ pub enum FriendPayloadError {
     InvalidSelectedEvent,
     #[error("friend request id differs from the target event")]
     RequestIdMismatch,
+    #[error("friend request profile preview differs from the signed target event")]
+    ProfilePreviewMismatch,
     #[error("friend return HubCard is invalid")]
     InvalidHubCard,
     #[error("friend inline HubCard exceeds 64 KiB")]

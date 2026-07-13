@@ -117,6 +117,26 @@ impl<'store> RelationshipRepository<'store> {
         }))
     }
 
+    pub fn load_event(
+        &self,
+        local_account: AccountId,
+        event_id: RelationshipEventId,
+    ) -> Result<Option<SignedRelationshipEvent>, RelationshipStoreError> {
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let events = read
+            .open_table(schema::RELATIONSHIP_EVENTS)
+            .map_err(StoreError::from)?;
+        events
+            .get(keys::event_key(local_account, event_id).as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| decode_event(local_account, event_id, value.value()))
+            .transpose()
+    }
+
     pub fn usage(
         &self,
         local_account: AccountId,
