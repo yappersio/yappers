@@ -15,6 +15,7 @@ pub mod error;
 pub mod governance;
 pub mod hub_card;
 pub mod pairing;
+pub mod pairing_bootstrap;
 pub mod root;
 pub mod seed;
 pub mod signing;
@@ -38,6 +39,10 @@ pub use pairing::{
     PAIRING_EXPORTER_LABEL, PairingExporterSecret, VerifiedPairingAuthorizationProposal,
     create_pairing_authorization_proposal, open_pairing_confirmation, pairing_exporter_context,
     seal_pairing_confirmation, verify_pairing_authorization_proposal,
+};
+pub use pairing_bootstrap::{
+    OpenedPairingBootstrap, open_pairing_bootstrap, open_pairing_bootstrap_confirmation,
+    seal_pairing_bootstrap, seal_pairing_bootstrap_confirmation,
 };
 pub use root::RootSigningKey;
 pub use seed::AccountMnemonic;

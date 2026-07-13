@@ -276,6 +276,30 @@ pub(crate) fn seal_pairing_psk_confirmation(
     aad: &[u8],
     entropy: &mut impl EntropySource,
 ) -> Result<([u8; 32], [u8; 48]), CryptoError> {
+    let (encapsulated_key, ciphertext) = seal_pairing_psk_payload(
+        recipient_public_key,
+        psk,
+        psk_id,
+        info,
+        plaintext,
+        aad,
+        entropy,
+    )?;
+    let ciphertext = ciphertext
+        .try_into()
+        .map_err(|_| CryptoError::PairingConfirmationFailed)?;
+    Ok((encapsulated_key, ciphertext))
+}
+
+pub(crate) fn seal_pairing_psk_payload(
+    recipient_public_key: X25519PublicKey,
+    psk: &[u8; 32],
+    psk_id: &[u8; 16],
+    info: &[u8],
+    plaintext: &[u8],
+    aad: &[u8],
+    entropy: &mut impl EntropySource,
+) -> Result<([u8; 32], Vec<u8>), CryptoError> {
     validate_pairing_psk_info(info, psk_id)?;
     let public_key =
         <X25519HkdfSha256 as Kem>::PublicKey::from_bytes(recipient_public_key.as_bytes())
@@ -299,9 +323,6 @@ pub(crate) fn seal_pairing_psk_confirmation(
     let ciphertext = sender
         .seal(plaintext, aad)
         .map_err(|_| CryptoError::PairingConfirmationFailed)?;
-    let ciphertext = ciphertext
-        .try_into()
-        .map_err(|_| CryptoError::PairingConfirmationFailed)?;
     let mut encapsulated_bytes = [0_u8; 32];
     encapsulated_key.write_exact(&mut encapsulated_bytes);
     Ok((encapsulated_bytes, ciphertext))
@@ -314,6 +335,26 @@ pub(crate) fn open_pairing_psk_confirmation(
     info: &[u8],
     encapsulated_key: &[u8; 32],
     ciphertext: &[u8; 48],
+    aad: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+    open_pairing_psk_payload(
+        recipient_secret,
+        psk,
+        psk_id,
+        info,
+        encapsulated_key,
+        ciphertext,
+        aad,
+    )
+}
+
+pub(crate) fn open_pairing_psk_payload(
+    recipient_secret: &HpkeRecipientSecret,
+    psk: &[u8; 32],
+    psk_id: &[u8; 16],
+    info: &[u8],
+    encapsulated_key: &[u8; 32],
+    ciphertext: &[u8],
     aad: &[u8],
 ) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
     validate_pairing_psk_info(info, psk_id)?;

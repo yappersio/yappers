@@ -1,0 +1,372 @@
+//! Bounded root-free pairing bootstrap bodies.
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    bounded::{BoundedBytes, BoundedVec},
+    codec::{CanonicalBody, CanonicalShapeError, encode_canonical_body, private},
+    device_sync::SyncHeads,
+    document::SyncDocumentDescriptor,
+    governance::{
+        DeviceAuthorizedPayload, GovernanceRefs, RootGovernanceEnvelope, ScopeIdBody,
+        derive_scope_id,
+    },
+    ids::{DocumentId, GovernanceOpId, PairingSessionId},
+    limits::{
+        PAIRING_BOOTSTRAP_BUNDLE_BYTES, PAIRING_BOOTSTRAP_CATALOG_PAGE_RECORDS,
+        PAIRING_BOOTSTRAP_CIPHERTEXT_BYTES, PAIRING_BOOTSTRAP_CONFIRMATION_BYTES,
+        PAIRING_BOOTSTRAP_ENVELOPE_BYTES, PAIRING_BOOTSTRAP_GOVERNANCE_PAGE_RECORDS,
+        SYNC_OFFER_DOCUMENTS,
+    },
+    manifest::DeviceManifest,
+    pairing::{PairingPreAuthorizationTranscript, derive_pairing_transcript_digest},
+    wire::{
+        HpkeEncapsulation, PairingConfirmationCiphertext, PairingTranscriptDigest, WireVersion,
+    },
+};
+
+pub type PairingBootstrapDocuments = BoundedVec<PairingBootstrapDocumentHint, SYNC_OFFER_DOCUMENTS>;
+pub type PairingBootstrapCiphertext = BoundedBytes<PAIRING_BOOTSTRAP_CIPHERTEXT_BYTES>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairingBootstrapHash([u8; 32]);
+
+impl PairingBootstrapHash {
+    #[must_use]
+    pub const fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairingBootstrapDocumentHint {
+    pub document_id: DocumentId,
+    pub document: SyncDocumentDescriptor,
+    pub heads: SyncHeads,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairingBootstrapCatchUpPlan {
+    pub governance_heads: GovernanceRefs,
+    pub governance_page_records: u16,
+    pub document_catalog_page_records: u16,
+    pub require_complete_governance: bool,
+    pub require_complete_document_catalog: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairingBootstrapBundle {
+    pub version: WireVersion,
+    pub session_id: PairingSessionId,
+    pub transcript_digest: PairingTranscriptDigest,
+    pub authorization_operation_id: GovernanceOpId,
+    pub authorization_operation: RootGovernanceEnvelope,
+    pub manifest: DeviceManifest,
+    pub catch_up: PairingBootstrapCatchUpPlan,
+    pub document_hints: PairingBootstrapDocuments,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairingBootstrapEnvelope {
+    pub version: WireVersion,
+    pub session_id: PairingSessionId,
+    pub transcript_digest: PairingTranscriptDigest,
+    pub authorization_operation_id: GovernanceOpId,
+    pub bootstrap_hash: PairingBootstrapHash,
+    pub encapsulation: HpkeEncapsulation,
+    pub ciphertext: PairingBootstrapCiphertext,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairingBootstrapConfirmation {
+    pub version: WireVersion,
+    pub session_id: PairingSessionId,
+    pub authorization_operation_id: GovernanceOpId,
+    pub bootstrap_hash: PairingBootstrapHash,
+    pub encapsulation: HpkeEncapsulation,
+    pub ciphertext: PairingConfirmationCiphertext,
+}
+
+impl PairingBootstrapDocumentHint {
+    pub fn validate_shape(&self) -> Result<(), PairingBootstrapShapeError> {
+        if self
+            .document
+            .derive_document_id()
+            .map_err(|_| PairingBootstrapShapeError::InvalidDocument)?
+            != self.document_id
+            || self
+                .heads
+                .as_slice()
+                .windows(2)
+                .any(|pair| pair[0] >= pair[1])
+        {
+            return Err(PairingBootstrapShapeError::InvalidDocument);
+        }
+        Ok(())
+    }
+}
+
+impl PairingBootstrapBundle {
+    pub fn validate_shape(&self) -> Result<(), PairingBootstrapShapeError> {
+        validate_public_binding(
+            self.session_id,
+            self.transcript_digest,
+            self.authorization_operation_id,
+        )?;
+        self.authorization_operation
+            .validate_integrity()
+            .map_err(|_| PairingBootstrapShapeError::InvalidAuthorization)?;
+        self.manifest
+            .validate_integrity()
+            .map_err(|_| PairingBootstrapShapeError::InvalidManifest)?;
+        if self.authorization_operation.unsigned.governance_op_id != self.authorization_operation_id
+            || self.authorization_operation.unsigned.id_body.account_id
+                != self.manifest.id_body.account_id
+            || self.authorization_operation.unsigned.id_body.action_kind
+                != crate::wire::GovernanceActionKind::AUTHORIZE
+            || !self
+                .manifest
+                .id_body
+                .governance_heads
+                .as_slice()
+                .contains(&self.authorization_operation_id)
+        {
+            return Err(PairingBootstrapShapeError::InvalidAuthorization);
+        }
+        if self.catch_up.governance_heads != self.manifest.id_body.governance_heads
+            || self.catch_up.governance_page_records == 0
+            || usize::from(self.catch_up.governance_page_records)
+                > PAIRING_BOOTSTRAP_GOVERNANCE_PAGE_RECORDS
+            || self.catch_up.document_catalog_page_records == 0
+            || usize::from(self.catch_up.document_catalog_page_records)
+                > PAIRING_BOOTSTRAP_CATALOG_PAGE_RECORDS
+            || !self.catch_up.require_complete_governance
+            || !self.catch_up.require_complete_document_catalog
+        {
+            return Err(PairingBootstrapShapeError::InvalidCatchUpPlan);
+        }
+        if self
+            .document_hints
+            .as_slice()
+            .windows(2)
+            .any(|pair| pair[0].document_id >= pair[1].document_id)
+        {
+            return Err(PairingBootstrapShapeError::DocumentsNotSortedUnique);
+        }
+        for document in self.document_hints.as_slice() {
+            document.validate_shape()?;
+            let account = self.manifest.id_body.account_id;
+            let account_scope = derive_scope_id(&ScopeIdBody::account(account))
+                .map_err(|_| PairingBootstrapShapeError::DocumentAccountMismatch)?;
+            let matches = document
+                .document
+                .account
+                .as_ref()
+                .is_some_and(|body| body.scope_id == account_scope)
+                || document
+                    .document
+                    .relationship
+                    .as_ref()
+                    .is_some_and(|body| body.owner_account == account);
+            if !matches {
+                return Err(PairingBootstrapShapeError::DocumentAccountMismatch);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn validate_for_transcript(
+        &self,
+        transcript: &PairingPreAuthorizationTranscript,
+    ) -> Result<(), PairingBootstrapShapeError> {
+        self.validate_shape()?;
+        let digest = derive_pairing_transcript_digest(transcript)
+            .map_err(|_| PairingBootstrapShapeError::TranscriptMismatch)?;
+        if self.session_id != transcript.offer.session_id || self.transcript_digest != digest {
+            return Err(PairingBootstrapShapeError::TranscriptMismatch);
+        }
+        let target = self
+            .manifest
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .find(|entry| entry.device_id == transcript.offer.initiator_device_id)
+            .ok_or(PairingBootstrapShapeError::TargetDeviceMissing)?;
+        let payload = crate::codec::decode_canonical_body::<DeviceAuthorizedPayload>(
+            self.authorization_operation
+                .unsigned
+                .id_body
+                .action_payload
+                .as_slice(),
+        )
+        .map_err(|_| PairingBootstrapShapeError::InvalidAuthorization)?;
+        if self.manifest.id_body.account_id != transcript.challenge.requested_account_id
+            || target.device_generation != transcript.offer.proposed_device_generation
+            || target.signing_public_key != transcript.offer.signing_public_key
+            || target.encryption_public_key != transcript.offer.encryption_public_key
+            || target.transport_binding.unsigned.iroh_endpoint_id
+                != transcript.offer.initiator_endpoint_id
+            || target
+                .transport_binding
+                .unsigned
+                .direct_addresses
+                .as_slice()
+                != transcript.offer.direct_addresses.as_slice()
+            || target.transport_binding.unsigned.relay_urls.as_slice()
+                != transcript.offer.relay_urls.as_slice()
+            || payload.device_id != target.device_id
+            || payload.device_generation != target.device_generation
+            || payload.signing_public_key != target.signing_public_key
+            || payload.encryption_public_key != target.encryption_public_key
+            || payload.initial_transport_binding != target.transport_binding
+            || payload.mailbox_inbox_id != self.manifest.id_body.mailbox_inbox_id
+        {
+            return Err(PairingBootstrapShapeError::TargetDeviceMismatch);
+        }
+        Ok(())
+    }
+}
+
+impl PairingBootstrapEnvelope {
+    pub fn validate_shape(&self) -> Result<(), PairingBootstrapShapeError> {
+        validate_public_binding(
+            self.session_id,
+            self.transcript_digest,
+            self.authorization_operation_id,
+        )?;
+        if all_zero(self.bootstrap_hash.as_bytes())
+            || all_zero(self.encapsulation.as_bytes())
+            || self.ciphertext.is_empty()
+        {
+            return Err(PairingBootstrapShapeError::InvalidCiphertext);
+        }
+        Ok(())
+    }
+}
+
+impl PairingBootstrapConfirmation {
+    pub fn validate_shape(&self) -> Result<(), PairingBootstrapShapeError> {
+        if all_zero(self.session_id.as_bytes())
+            || all_zero(self.authorization_operation_id.as_bytes())
+            || all_zero(self.bootstrap_hash.as_bytes())
+            || all_zero(self.encapsulation.as_bytes())
+            || all_zero(self.ciphertext.as_bytes())
+        {
+            return Err(PairingBootstrapShapeError::InvalidCiphertext);
+        }
+        Ok(())
+    }
+}
+
+pub fn derive_pairing_bootstrap_hash(
+    bundle: &PairingBootstrapBundle,
+) -> Result<PairingBootstrapHash, crate::codec::CanonicalWireError> {
+    let canonical = encode_canonical_body(bundle)?;
+    Ok(PairingBootstrapHash::from_bytes(blake3::derive_key(
+        "hub.pairing-bootstrap-hash.v1",
+        &canonical,
+    )))
+}
+
+fn validate_public_binding(
+    session_id: PairingSessionId,
+    transcript_digest: PairingTranscriptDigest,
+    operation_id: GovernanceOpId,
+) -> Result<(), PairingBootstrapShapeError> {
+    if all_zero(session_id.as_bytes())
+        || all_zero(transcript_digest.as_bytes())
+        || all_zero(operation_id.as_bytes())
+    {
+        return Err(PairingBootstrapShapeError::InvalidPublicBinding);
+    }
+    Ok(())
+}
+
+fn all_zero(bytes: &[u8]) -> bool {
+    bytes.iter().all(|byte| *byte == 0)
+}
+
+impl std::fmt::Debug for PairingBootstrapBundle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PairingBootstrapBundle")
+            .field("document_hint_count", &self.document_hints.len())
+            .field("manifest_id", &self.manifest.manifest_id)
+            .finish_non_exhaustive()
+    }
+}
+
+macro_rules! redacted_debug {
+    ($type:ty, $name:literal) => {
+        impl std::fmt::Debug for $type {
+            fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str(concat!($name, "([REDACTED])"))
+            }
+        }
+    };
+}
+redacted_debug!(PairingBootstrapEnvelope, "PairingBootstrapEnvelope");
+redacted_debug!(PairingBootstrapConfirmation, "PairingBootstrapConfirmation");
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum PairingBootstrapShapeError {
+    #[error("pairing bootstrap public binding is invalid")]
+    InvalidPublicBinding,
+    #[error("pairing bootstrap authorization operation is invalid")]
+    InvalidAuthorization,
+    #[error("pairing bootstrap manifest is invalid")]
+    InvalidManifest,
+    #[error("pairing bootstrap document hint is invalid")]
+    InvalidDocument,
+    #[error("pairing bootstrap document hints must be sorted and unique")]
+    DocumentsNotSortedUnique,
+    #[error("pairing bootstrap document belongs to another account")]
+    DocumentAccountMismatch,
+    #[error("pairing bootstrap catch-up plan is incomplete or out of bounds")]
+    InvalidCatchUpPlan,
+    #[error("pairing bootstrap transcript does not match")]
+    TranscriptMismatch,
+    #[error("pairing bootstrap target device is absent")]
+    TargetDeviceMissing,
+    #[error("pairing bootstrap target device does not match transcript")]
+    TargetDeviceMismatch,
+    #[error("pairing bootstrap ciphertext is invalid")]
+    InvalidCiphertext,
+}
+
+macro_rules! canonical {
+    ($type:ty, $name:literal, $max:expr, $validator:expr) => {
+        impl private::Sealed for $type {}
+        impl CanonicalBody for $type {
+            const BODY_NAME: &'static str = $name;
+            const MAX_BODY_BYTES: usize = $max;
+            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+                ($validator)(self).map_err(|_| CanonicalShapeError::new(concat!("invalid ", $name)))
+            }
+        }
+    };
+}
+canonical!(
+    PairingBootstrapBundle,
+    "pairing-bootstrap-bundle-v1",
+    PAIRING_BOOTSTRAP_BUNDLE_BYTES,
+    PairingBootstrapBundle::validate_shape
+);
+canonical!(
+    PairingBootstrapEnvelope,
+    "pairing-bootstrap-envelope-v1",
+    PAIRING_BOOTSTRAP_ENVELOPE_BYTES,
+    PairingBootstrapEnvelope::validate_shape
+);
+canonical!(
+    PairingBootstrapConfirmation,
+    "pairing-bootstrap-confirmation-v1",
+    PAIRING_BOOTSTRAP_CONFIRMATION_BYTES,
+    PairingBootstrapConfirmation::validate_shape
+);
