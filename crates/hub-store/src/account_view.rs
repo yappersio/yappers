@@ -384,6 +384,7 @@ impl<'store> AccountViewRepository<'store> {
                 checkpoint_bytes.as_slice(),
             )
             .map_err(StoreError::from)?;
+        crate::activity_retention::publish_ready_in_write(&write, checkpoint)?;
         let publication_key = keys::publication_key(candidate.account_id, publication.packet_id);
         {
             let mut publications = write
@@ -440,6 +441,7 @@ impl<'store> AccountViewRepository<'store> {
                 checkpoint_bytes.as_slice(),
             )
             .map_err(StoreError::from)?;
+        crate::activity_retention::publish_ready_in_write(&write, checkpoint)?;
         write.commit().map_err(StoreError::from)?;
         Ok(())
     }
@@ -483,6 +485,7 @@ impl<'store> AccountViewRepository<'store> {
                 checkpoint_bytes.as_slice(),
             )
             .map_err(StoreError::from)?;
+        crate::activity_retention::publish_ready_in_write(&write, checkpoint)?;
         write.commit().map_err(StoreError::from)?;
         Ok(())
     }

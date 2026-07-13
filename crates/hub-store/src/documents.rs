@@ -15,7 +15,7 @@ use hub_core::{
 };
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 
-use crate::{Store, StoreError, TransportBindingCommitToken, schema};
+use crate::{ActivityRetentionReady, Store, StoreError, TransportBindingCommitToken, schema};
 
 mod peer_state;
 
@@ -165,6 +165,11 @@ pub struct DocumentCatalogEntry {
 pub struct DocumentCatalogPage {
     pub documents: Vec<DocumentCatalogEntry>,
     pub next_document_id: Option<DocumentId>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ActivityRetentionGcReport {
+    pub detached_document_ids: Vec<DocumentId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -548,6 +553,7 @@ impl<'store> DocumentRepository<'store> {
             .begin_write()
             .map_err(StoreError::from)?;
         durable_write(&mut write)?;
+        enforce_activity_retention_in_write(&write, descriptor)?;
         if let Some(authority) = peer_write.expected_authority() {
             enforce_governance_frontier(
                 &write,
@@ -606,6 +612,7 @@ impl<'store> DocumentRepository<'store> {
         };
         remove_peer_states(&write, descriptor.account_id, descriptor.document_id)?;
         let encoded = encode_document(descriptor, next_revision, heads, bytes)?;
+        dirty_retention_for_account_core(&write, descriptor)?;
         write
             .open_table(schema::DOCUMENTS)
             .map_err(StoreError::from)?
@@ -745,6 +752,7 @@ impl<'store> DocumentRepository<'store> {
         let documents = read
             .open_table(schema::DOCUMENTS)
             .map_err(StoreError::from)?;
+        let retention = crate::activity_retention::ready_in_read(&read, account_id)?;
         let start = document_key(account_id, DocumentId::from_bytes([0; 32]));
         let end = document_key(account_id, DocumentId::from_bytes([0xff; 32]));
         let mut entries = Vec::new();
@@ -760,6 +768,9 @@ impl<'store> DocumentRepository<'store> {
                 ));
             }
             let metadata = decode_stored_document_metadata(account_id, document_id, value.value())?;
+            if !descriptor_is_retained(&metadata.descriptor, retention.as_ref()) {
+                continue;
+            }
             entries.push(DocumentCatalogEntry {
                 document_id,
                 descriptor: sync_document_descriptor(metadata.descriptor)?,
@@ -790,13 +801,17 @@ impl<'store> DocumentRepository<'store> {
         let documents = read
             .open_table(schema::DOCUMENTS)
             .map_err(StoreError::from)?;
+        let retention = crate::activity_retention::ready_in_read(&read, account_id)?;
         if let Some(cursor) = after_document_id {
             let key = document_key(account_id, cursor);
             let value = documents
                 .get(key.as_slice())
                 .map_err(StoreError::from)?
                 .ok_or(DocumentStoreError::InvalidPageCursor)?;
-            decode_stored_document_metadata(account_id, cursor, value.value())?;
+            let cursor = decode_stored_document_metadata(account_id, cursor, value.value())?;
+            if !descriptor_is_retained(&cursor.descriptor, retention.as_ref()) {
+                return Err(DocumentStoreError::InvalidPageCursor);
+            }
         }
 
         let start = document_key(
@@ -821,6 +836,9 @@ impl<'store> DocumentRepository<'store> {
                 continue;
             }
             let metadata = decode_stored_document_metadata(account_id, document_id, value.value())?;
+            if !descriptor_is_retained(&metadata.descriptor, retention.as_ref()) {
+                continue;
+            }
             if entries.len() == max_records {
                 has_more = true;
                 break;
@@ -990,6 +1008,9 @@ impl<'store> DocumentRepository<'store> {
                 });
             }
             documents.remove(key.as_slice()).map_err(StoreError::from)?;
+            if snapshot.descriptor.id_body.document_kind == DocumentKind::ACCOUNT_CORE {
+                crate::activity_retention::dirty_in_write(&write, account_id)?;
+            }
             snapshot
         };
         write
@@ -1000,6 +1021,49 @@ impl<'store> DocumentRepository<'store> {
         remove_peer_states(&write, account_id, document_id)?;
         write.commit().map_err(StoreError::from)?;
         Ok(snapshot)
+    }
+
+    pub fn gc_retired_activity(
+        &self,
+        expected_ready: &ActivityRetentionReady,
+    ) -> Result<ActivityRetentionGcReport, DocumentStoreError> {
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        durable_write(&mut write)?;
+        let actual = crate::activity_retention::ready_in_write(&write, expected_ready.account_id)?
+            .ok_or(DocumentStoreError::ActivityRetentionUnavailable)?;
+        if actual != *expected_ready {
+            return Err(DocumentStoreError::ActivityRetentionConflict);
+        }
+        let detached_document_ids = retired_activity_document_ids_in_write(
+            &write,
+            expected_ready.account_id,
+            expected_ready.selected.as_ref(),
+        )?;
+        for document_id in &detached_document_ids {
+            let key = document_key(expected_ready.account_id, *document_id);
+            write
+                .open_table(schema::DOCUMENTS)
+                .map_err(StoreError::from)?
+                .remove(key.as_slice())
+                .map_err(StoreError::from)?;
+            write
+                .open_table(schema::CHECKPOINTS)
+                .map_err(StoreError::from)?
+                .remove(key.as_slice())
+                .map_err(StoreError::from)?;
+            remove_peer_states(&write, expected_ready.account_id, *document_id)?;
+        }
+        if !detached_document_ids.is_empty() {
+            crate::account_view::invalidate_in_write(&write, expected_ready.account_id)?;
+        }
+        write.commit().map_err(StoreError::from)?;
+        Ok(ActivityRetentionGcReport {
+            detached_document_ids,
+        })
     }
 }
 
@@ -1016,6 +1080,7 @@ pub(crate) fn create_document_in_transaction(
         MAX_DOCUMENT_BYTES,
         DocumentStoreError::DocumentTooLarge,
     )?;
+    enforce_activity_retention_in_write(write, descriptor)?;
     let key = document_key(descriptor.account_id, descriptor.document_id);
     let mut documents = write
         .open_table(schema::DOCUMENTS)
@@ -1037,6 +1102,8 @@ pub(crate) fn create_document_in_transaction(
     documents
         .insert(key.as_slice(), encoded.as_slice())
         .map_err(StoreError::from)?;
+    drop(documents);
+    dirty_retention_for_account_core(write, descriptor)?;
     Ok(DocumentSnapshot {
         descriptor: descriptor.clone(),
         revision,
@@ -1692,11 +1759,102 @@ fn validate_id_body(id_body: &DocumentIdBody) -> Result<(), DocumentStoreError> 
     if id_body.document_kind == DocumentKind::ACTIVITY {
         let year = id_body.partition / 100;
         let month = id_body.partition % 100;
-        if id_body.generation != 1 || !(2000..=9999).contains(&year) || !(1..=12).contains(&month) {
+        if !(2000..=9999).contains(&year) || !(1..=12).contains(&month) {
             return Err(DocumentStoreError::InvalidDescriptor);
         }
     }
     Ok(())
+}
+
+fn enforce_activity_retention_in_write(
+    write: &redb::WriteTransaction,
+    descriptor: &DocumentDescriptor,
+) -> Result<(), DocumentStoreError> {
+    if descriptor.id_body.document_kind != DocumentKind::ACTIVITY {
+        return Ok(());
+    }
+    let ready = crate::activity_retention::ready_in_write(write, descriptor.account_id)?
+        .ok_or(DocumentStoreError::ActivityRetentionUnavailable)?;
+    if !descriptor_is_retained(
+        &PersistedDocumentDescriptor::account(descriptor.id_body.clone()),
+        Some(&ready),
+    ) {
+        return Err(DocumentStoreError::ActivityDocumentRetired);
+    }
+    Ok(())
+}
+
+fn dirty_retention_for_account_core(
+    write: &redb::WriteTransaction,
+    descriptor: &DocumentDescriptor,
+) -> Result<(), DocumentStoreError> {
+    if descriptor.id_body.document_kind == DocumentKind::ACCOUNT_CORE {
+        crate::activity_retention::dirty_in_write(write, descriptor.account_id)?;
+    }
+    Ok(())
+}
+
+fn descriptor_is_retained(
+    descriptor: &PersistedDocumentDescriptor,
+    ready: Option<&ActivityRetentionReady>,
+) -> bool {
+    let Some(id_body) = descriptor.account.as_ref() else {
+        return true;
+    };
+    if id_body.document_kind != DocumentKind::ACTIVITY {
+        return true;
+    }
+    let Some(ready) = ready else {
+        return false;
+    };
+    ready.selected.as_ref().is_none_or(|floor| {
+        (id_body.partition, id_body.generation)
+            >= (floor.minimum_partition, floor.minimum_generation)
+    })
+}
+
+fn retired_activity_document_ids_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    floor: Option<&hub_core::view::ActivityRetentionView>,
+) -> Result<Vec<DocumentId>, DocumentStoreError> {
+    let Some(floor) = floor else {
+        return Ok(Vec::new());
+    };
+    let documents = write
+        .open_table(schema::DOCUMENTS)
+        .map_err(StoreError::from)?;
+    let start = document_key(account_id, DocumentId::from_bytes([0; 32]));
+    let end = document_key(account_id, DocumentId::from_bytes([0xff; 32]));
+    let mut retired = Vec::new();
+    let mut scanned = 0_usize;
+    for entry in documents
+        .range(start.as_slice()..=end.as_slice())
+        .map_err(StoreError::from)?
+    {
+        let (key, value) = entry.map_err(StoreError::from)?;
+        scanned = scanned
+            .checked_add(1)
+            .ok_or(DocumentStoreError::AccountDocumentQuotaExceeded)?;
+        if scanned > MAX_DOCUMENTS_PER_ACCOUNT {
+            return Err(DocumentStoreError::AccountDocumentQuotaExceeded);
+        }
+        let (key_account, document_id) = decode_document_key(key.value())?;
+        if key_account != account_id {
+            return Err(DocumentStoreError::Corrupt(
+                "activity GC document escaped account range",
+            ));
+        }
+        let metadata = decode_stored_document_metadata(account_id, document_id, value.value())?;
+        if metadata.descriptor.account.as_ref().is_some_and(|body| {
+            body.document_kind == DocumentKind::ACTIVITY
+                && (body.partition, body.generation)
+                    < (floor.minimum_partition, floor.minimum_generation)
+        }) {
+            retired.push(document_id);
+        }
+    }
+    Ok(retired)
 }
 
 fn validate_heads(heads: &[DocumentHead]) -> Result<(), DocumentStoreError> {
@@ -2143,6 +2301,12 @@ pub enum DocumentStoreError {
     InvalidPageRequest,
     #[error("document continuation cursor does not exist for this account")]
     InvalidPageCursor,
+    #[error("validated activity-retention state is unavailable")]
+    ActivityRetentionUnavailable,
+    #[error("validated activity-retention state changed")]
+    ActivityRetentionConflict,
+    #[error("activity document is below the validated retention floor")]
+    ActivityDocumentRetired,
     #[error("document revision exhausted")]
     RevisionExhausted,
     #[error("document CAS conflict: expected {expected:?}, found {actual:?}")]

@@ -138,7 +138,7 @@ fn descriptor_scope_id_and_generation_fail_closed() {
         scope_id: derive_scope_id(&ScopeIdBody::account(account_id)).unwrap(),
         document_kind: DocumentKind::ACTIVITY,
         partition: 202607,
-        generation: 2,
+        generation: 0,
     };
     assert!(matches!(
         DocumentDescriptor::new(account_id, activity),
@@ -172,8 +172,11 @@ fn activity_partition_is_canonical_yyyymm() {
             Err(DocumentStoreError::InvalidDescriptor)
         ));
     }
+    let regenerated = descriptor_for(account_id, DocumentKind::ACTIVITY, 202607, 2)
+        .expect("activity generations are nonzero coordinates");
+    assert_eq!(regenerated.id_body.generation, 2);
     assert!(matches!(
-        descriptor_for(account_id, DocumentKind::ACTIVITY, 202607, 2),
+        descriptor_for(account_id, DocumentKind::ACTIVITY, 202607, 0),
         Err(DocumentStoreError::InvalidDescriptor)
     ));
 
@@ -183,22 +186,14 @@ fn activity_partition_is_canonical_yyyymm() {
     assert_eq!(rotated_note.id_body.generation, u32::MAX);
 
     let persisted = descriptor_for(account_id, DocumentKind::ACTIVITY, 202607, 1).unwrap();
-    let expected_id = persisted.document_id;
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
-    store
-        .documents()
-        .compare_and_replace(&persisted, None, &[], b"activity")
-        .unwrap();
-    drop(store);
-    let reopened = Store::open(Some(temp.path())).unwrap();
-    let loaded = reopened
-        .documents()
-        .get(account_id, expected_id)
-        .unwrap()
-        .unwrap();
-    assert_eq!(loaded.descriptor.document_id, expected_id);
-    assert_eq!(loaded.descriptor.id_body.partition, 202607);
+    assert!(matches!(
+        store
+            .documents()
+            .compare_and_replace(&persisted, None, &[], b"activity"),
+        Err(DocumentStoreError::ActivityRetentionUnavailable)
+    ));
 }
 
 #[test]

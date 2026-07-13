@@ -439,6 +439,7 @@ pub(crate) fn put_trusted_in_write(
     drop(trusted);
     if outcome == ManifestPutOutcome::Inserted {
         invalidate_account_view_checkpoint(write, account_id)?;
+        crate::activity_retention::dirty_in_write(write, account_id)?;
     }
     Ok(outcome)
 }

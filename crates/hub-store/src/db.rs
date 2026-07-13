@@ -37,6 +37,7 @@ impl Store {
         crate::pairing_catch_up::audit_pairing_catch_up(&store.database)?;
         crate::relationship::audit(&store.database)?;
         crate::account_view::audit(&store.database)?;
+        crate::activity_retention::audit(&store.database)?;
         crate::peer_governance::audit(&store.database)?;
         crate::peer_governance_refresh::audit(&store.database)?;
         crate::documents::audit_documents(&store.database)?;
@@ -133,6 +134,11 @@ impl Store {
     #[must_use]
     pub fn activity_publications(&self) -> crate::ActivityPublicationRepository<'_> {
         crate::ActivityPublicationRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn activity_retention(&self) -> crate::ActivityRetentionRepository<'_> {
+        crate::ActivityRetentionRepository::new(self)
     }
 
     #[must_use]

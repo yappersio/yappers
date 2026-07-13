@@ -4,6 +4,7 @@ mod accepted_contact_manifest_adoption;
 mod account_view;
 mod activity;
 mod activity_publication;
+mod activity_retention;
 mod authority_commit;
 mod data_dir;
 mod db;
@@ -37,9 +38,9 @@ pub use authority_commit::{
 pub use data_dir::{DataDir, HUB_DATA_DIR_ENV};
 pub use db::Store;
 pub use documents::{
-    CheckpointKind, CheckpointSnapshot, DocumentCatalogEntry, DocumentCatalogPage,
-    DocumentDescriptor, DocumentHead, DocumentPage, DocumentPeerCommit, DocumentPeerLoad,
-    DocumentRepository, DocumentSnapshot, DocumentStoreError, DocumentSummary,
+    ActivityRetentionGcReport, CheckpointKind, CheckpointSnapshot, DocumentCatalogEntry,
+    DocumentCatalogPage, DocumentDescriptor, DocumentHead, DocumentPage, DocumentPeerCommit,
+    DocumentPeerLoad, DocumentRepository, DocumentSnapshot, DocumentStoreError, DocumentSummary,
     MAX_CHECKPOINT_BYTES, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_HEADS, MAX_DOCUMENT_PAGE_RECORDS,
     MAX_DOCUMENTS_PER_ACCOUNT, MAX_DOCUMENTS_TOTAL, MAX_PEER_SYNC_STATE_BYTES,
     MAX_PEER_SYNC_STATES_PER_DOCUMENT, PeerCommitAuthority, PeerSyncKey, PeerSyncStateSnapshot,
@@ -135,4 +136,7 @@ pub use activity_publication::{
     ActivityPublicationSelector, ActivityPublicationStoreError,
     MAX_ACTIVITY_PUBLICATION_BYTES_PER_SELECTOR, MAX_ACTIVITY_PUBLICATION_RECORD_BYTES,
     MAX_ACTIVITY_PUBLICATIONS_PER_SELECTOR,
+};
+pub use activity_retention::{
+    ActivityRetentionReady, ActivityRetentionRepository, ActivityRetentionStoreError,
 };

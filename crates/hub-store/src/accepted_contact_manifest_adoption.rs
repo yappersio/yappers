@@ -588,6 +588,7 @@ mod tests {
                 private_policy_operation_id: None,
             }])
             .unwrap(),
+            activity_retention: None,
             activity: BoundedVec::new(Vec::new()).unwrap(),
         };
         let peer_frontier =

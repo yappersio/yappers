@@ -52,6 +52,8 @@ pub(crate) const ACTIVITY_ALLOCATORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("activity_allocators");
 pub(crate) const ACTIVITY_PUBLICATIONS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("activity_publications");
+pub(crate) const ACTIVITY_RETENTION_READY: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("activity_retention_ready");
 pub(crate) const TRANSPORT_BINDINGS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("transport_bindings");
 pub(crate) const HUB_CARDS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("hub_cards");
@@ -100,7 +102,7 @@ pub(crate) const PEER_GOVERNANCE_USAGE: TableDefinition<&[u8], &[u8]> =
 pub(crate) const PEER_GOVERNANCE_DIRECTORY_USAGE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("peer_governance_directory_usage");
 
-pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 19] = [
+pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 20] = [
     RELATIONSHIP_EVENTS,
     RELATIONSHIP_LANE_INDEX,
     RELATIONSHIP_LANE_REDUCTION,
@@ -114,6 +116,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 19] = [
     RELATIONSHIP_EVENT_PUBLICATION,
     RELATIONSHIP_STAGING,
     ACCOUNT_VIEW_CHECKPOINTS,
+    ACTIVITY_RETENTION_READY,
     PEER_GOVERNANCE_EVIDENCE,
     PEER_GOVERNANCE_FRONTIER,
     PEER_GOVERNANCE_REFRESH,
@@ -122,7 +125,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 19] = [
     PEER_GOVERNANCE_DIRECTORY_USAGE,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 55] = [
+pub(crate) const TABLE_NAMES: [&str; 56] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -154,6 +157,7 @@ pub(crate) const TABLE_NAMES: [&str; 55] = [
     "activity",
     "activity_allocators",
     "activity_publications",
+    "activity_retention_ready",
     "transport_bindings",
     "hub_cards",
     "local_mailbox_routes",

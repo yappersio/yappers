@@ -377,6 +377,8 @@ pub(crate) fn append_in_write(
             encoded_frontier.as_slice(),
         )
         .map_err(StoreError::from)?;
+    drop((operations, frontiers, referenced));
+    crate::activity_retention::dirty_in_write(write, account_id)?;
     Ok(resulting_frontier)
 }
 
@@ -506,6 +508,7 @@ pub(crate) fn merge_closure_in_write(
         .map_err(StoreError::from)?;
     let current_frontier = read_persisted_frontier(account_id, &frontier_table)?;
     validate_frontier_graph(account_id, &current_frontier, &operation_table, &referenced)?;
+    let mut changed = current_frontier != expected_final_frontier;
 
     let range_start = operation_key(account_id, GovernanceOpId::from_bytes([0; 32]));
     let range_end = operation_key(account_id, GovernanceOpId::from_bytes([0xff; 32]));
@@ -547,6 +550,7 @@ pub(crate) fn merge_closure_in_write(
             operation_table
                 .insert(key.as_slice(), encoded.as_slice())
                 .map_err(StoreError::from)?;
+            changed = true;
         }
     }
     frontier_table
@@ -555,6 +559,10 @@ pub(crate) fn merge_closure_in_write(
             encoded_frontier.as_slice(),
         )
         .map_err(StoreError::from)?;
+    drop((operation_table, frontier_table, referenced));
+    if changed {
+        crate::activity_retention::dirty_in_write(write, account_id)?;
+    }
     Ok(())
 }
 
