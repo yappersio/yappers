@@ -21,6 +21,7 @@ mod pairing_bootstrap;
 mod pairing_catch_up;
 mod peer_governance;
 mod peer_governance_refresh;
+mod profile_cache;
 mod relationship;
 mod repository_usage;
 mod schema;
@@ -89,6 +90,11 @@ pub use peer_governance::{
 pub use peer_governance_refresh::{
     PeerGovernanceRefresh, PeerGovernanceRefreshRepository, PeerGovernanceRefreshState,
     PeerGovernanceRefreshStoreError,
+};
+pub use profile_cache::{
+    MAX_PROFILE_CACHE_ENTRIES_PER_ACCOUNT, MAX_PROFILE_CACHE_ENTRIES_TOTAL,
+    MAX_PROFILE_SEARCH_RESULTS, ProfileCachePutOutcome, ProfileCacheRepository,
+    ProfileCacheSnapshot, ProfileCacheStoreError,
 };
 pub use relationship::{
     AuthoredRelationshipPublication, MAX_LANE_QUARANTINE_PER_ACCOUNT,

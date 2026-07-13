@@ -40,6 +40,7 @@ impl Store {
         crate::activity_retention::audit(&store.database)?;
         crate::local_diagnostics::audit(&store.database)
             .map_err(|_| StoreError::Corrupt("local diagnostic audit failed"))?;
+        crate::profile_cache::audit(&store)?;
         crate::peer_governance::audit(&store.database)?;
         crate::peer_governance_refresh::audit(&store.database)?;
         crate::documents::audit_documents(&store.database)?;
@@ -131,6 +132,11 @@ impl Store {
     #[must_use]
     pub fn local_diagnostics(&self) -> crate::LocalDiagnosticRepository<'_> {
         crate::LocalDiagnosticRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn profile_cache(&self) -> crate::ProfileCacheRepository<'_> {
+        crate::ProfileCacheRepository::new(self)
     }
 
     #[must_use]

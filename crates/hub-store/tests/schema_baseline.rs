@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use hub_store::{CURRENT_SCHEMA_VERSION, Store, StoreError};
 use redb::{ReadableDatabase, TableDefinition, TableHandle};
 
-const EXPECTED_TABLES: [&str; 56] = [
+const EXPECTED_TABLES: [&str; 58] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -34,6 +34,8 @@ const EXPECTED_TABLES: [&str; 56] = [
     "peer_sync_states",
     "local_diagnostics",
     "local_diagnostic_allocators",
+    "profile_cache",
+    "profile_search_index",
     "activity_publications",
     "activity_retention_ready",
     "transport_bindings",
