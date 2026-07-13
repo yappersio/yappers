@@ -15,6 +15,9 @@ mod pairing_admission;
 #[allow(dead_code)]
 // Bound to the encrypted-bootstrap approval use case in the next Phase 08 slice.
 mod pairing_authorization;
+#[allow(dead_code)]
+// Production bootstrap service wiring follows the durable quarantine installer.
+mod pairing_bootstrap_source;
 mod pairing_confirmation;
 mod pairing_service;
 mod pairing_session;

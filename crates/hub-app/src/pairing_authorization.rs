@@ -173,12 +173,22 @@ impl fmt::Debug for RootLockGuard {
     }
 }
 
-struct GovernanceSnapshot {
+pub(crate) struct GovernanceSnapshot {
     frontier: Vec<GovernanceOpId>,
     operations: Vec<RootGovernanceEnvelope>,
 }
 
-fn load_current_governance(
+impl GovernanceSnapshot {
+    pub(crate) fn frontier(&self) -> &[GovernanceOpId] {
+        &self.frontier
+    }
+
+    pub(crate) fn operations(&self) -> &[RootGovernanceEnvelope] {
+        &self.operations
+    }
+}
+
+pub(crate) fn load_current_governance(
     store: &Store,
     account_id: AccountId,
 ) -> Result<GovernanceSnapshot, PairingRootAuthorizationError> {
@@ -434,4 +444,4 @@ pub(crate) enum PairingRootAuthorizationError {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

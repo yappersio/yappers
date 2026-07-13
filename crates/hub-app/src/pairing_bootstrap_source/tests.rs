@@ -1,0 +1,198 @@
+use std::sync::Arc;
+
+use hub_core::{
+    account_governance::{AccountGovernanceRequestUnsigned, assemble_account_governance_pages},
+    governance::{DocumentIdBody, GovernanceRefs, ScopeIdBody, derive_scope_id},
+    ids::IrohEndpointId,
+    pairing_bootstrap::derive_pairing_bootstrap_hash,
+    wire::{AccountGovernanceRequestNonce, DocumentKind, WireVersion},
+};
+use hub_crypto::{DeviceKeyBundle, verify_account_governance_page_signature};
+use hub_net::PairingGovernanceProvider;
+use hub_store::DocumentDescriptor;
+use hub_viewbase::validate_complete_governance;
+
+use super::{PairingBootstrapSource, PairingBootstrapSourceError};
+use crate::pairing_authorization::{
+    authorize_prepared_pairing_device, prepare_pairing_authorization,
+    tests::{Fixture, PatternEntropy, binding, unlock_root_session},
+};
+
+fn authorized_source_fixture() -> (
+    Fixture,
+    tempfile::TempDir,
+    hub_store::Store,
+    crate::pairing_authorization::QuarantinedDeviceAuthorization,
+) {
+    let fixture = Fixture::new();
+    let (directory, store) = fixture.store();
+    let ceremony = prepare_pairing_authorization(fixture.verified(), &store).unwrap();
+    let authorization =
+        authorize_prepared_pairing_device(unlock_root_session(), ceremony, &store).unwrap();
+    (fixture, directory, store, authorization)
+}
+
+fn request(
+    source: &PairingBootstrapSource,
+    fixture: &Fixture,
+    responder_endpoint_id: IrohEndpointId,
+) -> hub_core::account_governance::AccountGovernanceRequest {
+    fixture
+        .new_device()
+        .sign_account_governance_request(AccountGovernanceRequestUnsigned {
+            version: WireVersion::new(),
+            account_id: source.bundle().manifest.id_body.account_id,
+            target_manifest_id: source.bundle().manifest.manifest_id,
+            target_heads: source.bundle().catch_up.governance_heads.clone(),
+            bootstrap_hash: source.bootstrap_hash(),
+            requester_device_id: fixture.new_device().device_id(),
+            requester_device_generation: fixture.new_device().generation(),
+            requester_manifest_id: source.bundle().manifest.manifest_id,
+            initiator_endpoint_id: fixture.transcript().offer.initiator_endpoint_id,
+            responder_endpoint_id,
+            request_nonce: AccountGovernanceRequestNonce::from_bytes([91; 32]),
+            limit: 1,
+        })
+        .unwrap()
+}
+
+#[tokio::test]
+async fn authorization_builds_exact_bundle_hints_and_complete_signed_pages() {
+    let (fixture, _directory, store, authorization) = authorized_source_fixture();
+    let account_id = fixture.root().account_id();
+    let body = DocumentIdBody {
+        version: WireVersion::new(),
+        scope_id: derive_scope_id(&ScopeIdBody::account(account_id)).unwrap(),
+        document_kind: DocumentKind::ACCOUNT_CORE,
+        partition: 0,
+        generation: 1,
+    };
+    let descriptor = DocumentDescriptor::new(account_id, body.clone()).unwrap();
+    store
+        .documents()
+        .compare_and_replace(&descriptor, None, &[[71; 32]], b"durable-account-document")
+        .unwrap();
+
+    let source = PairingBootstrapSource::prepare(
+        &authorization,
+        fixture.transcript().clone(),
+        Arc::clone(fixture.approver()),
+        &store,
+    )
+    .unwrap();
+    let bundle = source.bundle();
+    assert_eq!(bundle.session_id, authorization.session_id());
+    assert_eq!(bundle.transcript_digest, authorization.transcript_digest());
+    assert_eq!(bundle.authorization_operation, *authorization.operation());
+    assert_eq!(bundle.manifest, *authorization.manifest());
+    assert_eq!(bundle.catch_up.governance_page_records, 512);
+    assert_eq!(bundle.catch_up.document_catalog_page_records, 256);
+    assert!(bundle.catch_up.require_complete_governance);
+    assert!(bundle.catch_up.require_complete_document_catalog);
+    assert_eq!(bundle.document_hints.len(), 1);
+    let hint = &bundle.document_hints.as_slice()[0];
+    assert_eq!(hint.document_id, descriptor.document_id);
+    assert_eq!(hint.document.account.as_ref(), Some(&body));
+    assert_eq!(hint.heads.as_slice(), &[[71; 32]]);
+    assert_eq!(
+        source.bootstrap_hash(),
+        derive_pairing_bootstrap_hash(bundle).unwrap()
+    );
+
+    let signed_request = request(
+        &source,
+        &fixture,
+        fixture.transcript().challenge.approver_endpoint_id,
+    );
+    let pages = source.governance_pages(&signed_request).await.unwrap();
+    assert!(pages.len() > 1);
+    for page in &pages {
+        assert!(page.unsigned.envelopes.len() <= 1);
+        verify_account_governance_page_signature(
+            fixture.approver().signing_key().public_key(),
+            page,
+        )
+        .unwrap();
+    }
+    let assembled = assemble_account_governance_pages(&signed_request, &pages).unwrap();
+    let complete = validate_complete_governance(account_id, &assembled.envelopes).unwrap();
+    assert_eq!(
+        complete.authority_snapshot().unwrap().manifest(),
+        authorization.manifest()
+    );
+}
+
+#[tokio::test]
+async fn stale_frontier_foreign_approver_and_tampered_request_fail_closed() {
+    let (fixture, _directory, store, authorization) = authorized_source_fixture();
+    let foreign = Arc::new(DeviceKeyBundle::generate(1, &mut PatternEntropy(100)).unwrap());
+    assert!(matches!(
+        PairingBootstrapSource::prepare(
+            &authorization,
+            fixture.transcript().clone(),
+            Arc::clone(&foreign),
+            &store,
+        ),
+        Err(PairingBootstrapSourceError::ApproverMismatch)
+    ));
+
+    let source = PairingBootstrapSource::prepare(
+        &authorization,
+        fixture.transcript().clone(),
+        Arc::clone(fixture.approver()),
+        &store,
+    )
+    .unwrap();
+    let wrong_endpoint_request = request(&source, &fixture, IrohEndpointId::from_bytes([92; 32]));
+    assert!(
+        source
+            .governance_pages(&wrong_endpoint_request)
+            .await
+            .is_none()
+    );
+    let mut tampered = request(
+        &source,
+        &fixture,
+        fixture.transcript().challenge.approver_endpoint_id,
+    );
+    tampered.unsigned.bootstrap_hash =
+        hub_core::pairing_bootstrap::PairingBootstrapHash::from_bytes([93; 32]);
+    assert!(source.governance_pages(&tampered).await.is_none());
+
+    let concurrent = DeviceKeyBundle::generate(1, &mut PatternEntropy(110)).unwrap();
+    let endpoint = IrohEndpointId::from_bytes([111; 32]);
+    let operation = fixture
+        .root()
+        .authorize_device(
+            &concurrent,
+            binding(fixture.root(), &concurrent, endpoint),
+            fixture.mailbox_inbox_id(),
+            GovernanceRefs::new(
+                authorization
+                    .manifest()
+                    .id_body
+                    .governance_heads
+                    .as_slice()
+                    .to_vec(),
+            )
+            .unwrap(),
+            3,
+        )
+        .unwrap();
+    store
+        .governance()
+        .append(
+            &operation,
+            authorization.manifest().id_body.governance_heads.as_slice(),
+        )
+        .unwrap();
+    assert!(matches!(
+        PairingBootstrapSource::prepare(
+            &authorization,
+            fixture.transcript().clone(),
+            Arc::clone(fixture.approver()),
+            &store,
+        ),
+        Err(PairingBootstrapSourceError::GovernanceFrontierMismatch)
+    ));
+}

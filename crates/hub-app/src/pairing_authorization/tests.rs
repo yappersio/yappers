@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use hub_core::{
     bounded::BoundedString,
@@ -32,7 +32,7 @@ use super::{
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
-struct PatternEntropy(u8);
+pub(crate) struct PatternEntropy(pub(crate) u8);
 
 impl EntropySource for PatternEntropy {
     fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
@@ -294,8 +294,9 @@ fn authorization_and_manifest_survive_restart_together() {
     );
 }
 
-struct Fixture {
+pub(crate) struct Fixture {
     root: RootSigningKey,
+    approver: Arc<DeviceKeyBundle>,
     new_device: DeviceKeyBundle,
     transcript: PairingPreAuthorizationTranscript,
     verified: hub_crypto::VerifiedPairingAuthorizationProposal,
@@ -306,13 +307,13 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let root = AccountMnemonic::import(MNEMONIC)
             .unwrap()
             .derive_root_signing_key()
             .unwrap();
         let mailbox_inbox_id = MailboxInboxId::from_bytes([30; 32]);
-        let approver = DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap();
+        let approver = Arc::new(DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap());
         let approver_endpoint = IrohEndpointId::from_bytes([11; 32]);
         let approver_binding = binding(&root, &approver, approver_endpoint);
         let authorize_approver = root
@@ -398,6 +399,7 @@ impl Fixture {
 
         Self {
             root,
+            approver,
             new_device,
             transcript,
             verified,
@@ -408,7 +410,7 @@ impl Fixture {
         }
     }
 
-    fn store(&self) -> (tempfile::TempDir, Store) {
+    pub(crate) fn store(&self) -> (tempfile::TempDir, Store) {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(Some(directory.path())).unwrap();
         let mut frontier = Vec::new();
@@ -418,9 +420,33 @@ impl Fixture {
         assert_eq!(frontier, vec![self.current_head]);
         (directory, store)
     }
+
+    pub(crate) fn root(&self) -> &RootSigningKey {
+        &self.root
+    }
+
+    pub(crate) fn approver(&self) -> &Arc<DeviceKeyBundle> {
+        &self.approver
+    }
+
+    pub(crate) fn new_device(&self) -> &DeviceKeyBundle {
+        &self.new_device
+    }
+
+    pub(crate) fn transcript(&self) -> &PairingPreAuthorizationTranscript {
+        &self.transcript
+    }
+
+    pub(crate) fn verified(&self) -> &hub_crypto::VerifiedPairingAuthorizationProposal {
+        &self.verified
+    }
+
+    pub(crate) const fn mailbox_inbox_id(&self) -> MailboxInboxId {
+        self.mailbox_inbox_id
+    }
 }
 
-fn binding(
+pub(crate) fn binding(
     root: &RootSigningKey,
     device: &DeviceKeyBundle,
     endpoint: IrohEndpointId,
@@ -439,7 +465,7 @@ fn binding(
         .unwrap()
 }
 
-fn unlock_root_session() -> hub_crypto::RootVaultSession {
+pub(crate) fn unlock_root_session() -> hub_crypto::RootVaultSession {
     let mnemonic = AccountMnemonic::import(MNEMONIC).unwrap();
     let password = VaultPassword::new("pairing-root-test");
     let record =
