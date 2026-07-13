@@ -3,7 +3,7 @@ mod source_support;
 
 use hub_core::{
     governance::DocumentIdBody,
-    ids::{DocumentId, ScopeId},
+    ids::{DocumentId, GovernanceOpId, ScopeId},
     wire::{DocumentKind, WireVersion},
 };
 use hub_store::{
@@ -79,6 +79,32 @@ fn failed_new_document_validation_rolls_back_source_append() {
         store
             .documents()
             .get(author.account_id(), descriptor.document_id)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn governance_frontier_change_blocks_source_append() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let author = LocalSourceAuthor::new(6);
+    let operation = author.operation(1, None, 1);
+
+    assert!(matches!(
+        store
+            .local_sources()
+            .append_idempotent_at_governance_frontier(
+                &operation,
+                None,
+                &[GovernanceOpId::from_bytes([9; 32])],
+            ),
+        Err(SourceStoreError::Governance(_))
+    ));
+    assert!(
+        store
+            .local_sources()
+            .head(author.selector())
             .unwrap()
             .is_none()
     );

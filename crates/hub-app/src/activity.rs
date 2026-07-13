@@ -14,6 +14,10 @@ use hub_store::{
 
 use crate::HubApp;
 
+mod authoring;
+
+pub use authoring::{ActivityAuthoringError, ActivityPublishKind, ActivityPublishOutcome};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NetworkActivityState {
     Sent,

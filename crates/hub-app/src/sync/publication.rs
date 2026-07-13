@@ -1,5 +1,6 @@
+use hub_core::ids::GovernanceOpId;
 use hub_crypto::LocallyAuthoredSourceOperation;
-use hub_store::{SourceHead, SourceSelector, SourceStoreError, Store};
+use hub_store::{SourceAppendOutcome, SourceHead, SourceSelector, SourceStoreError, Store};
 
 use crate::HubApp;
 
@@ -25,6 +26,7 @@ impl<'store> LocalDocumentPublisher<'store> {
         &self,
         local_operation: &LocallyAuthoredSourceOperation,
         expected_source_head: Option<SourceHead>,
+        expected_governance_frontier: Option<&[GovernanceOpId]>,
         descriptor: AccountDocumentDescriptor,
         actor: DocumentActor,
         limits: DocumentLimits,
@@ -42,25 +44,49 @@ impl<'store> LocalDocumentPublisher<'store> {
             let descriptor = to_store_descriptor(persisted.document().descriptor())?;
             let heads = canonical_heads(persisted.document_mut().heads());
             let bytes = persisted.document_mut().save()?;
-            let commit = self.store.local_sources().append_with_new_document(
-                local_operation,
-                expected_source_head,
-                &descriptor,
-                &heads,
-                &bytes,
-            )?;
+            let commit = match expected_governance_frontier {
+                Some(frontier) => self
+                    .store
+                    .local_sources()
+                    .append_with_new_document_at_governance_frontier(
+                        local_operation,
+                        expected_source_head,
+                        frontier,
+                        &descriptor,
+                        &heads,
+                        &bytes,
+                    )?,
+                None => self.store.local_sources().append_with_new_document(
+                    local_operation,
+                    expected_source_head,
+                    &descriptor,
+                    &heads,
+                    &bytes,
+                )?,
+            };
             persisted.set_revision(commit.document.revision);
             return Ok(LocalPublishOutcome {
                 source_head: commit.source.head(),
+                source_append: commit.source,
                 document_revision: commit.document.revision,
                 document_append,
             });
         }
 
-        let source = self
-            .store
-            .local_sources()
-            .append_idempotent(local_operation, expected_source_head)?;
+        let source = match expected_governance_frontier {
+            Some(frontier) => self
+                .store
+                .local_sources()
+                .append_idempotent_at_governance_frontier(
+                    local_operation,
+                    expected_source_head,
+                    frontier,
+                )?,
+            None => self
+                .store
+                .local_sources()
+                .append_idempotent(local_operation, expected_source_head)?,
+        };
         let document_revision = match document_append {
             AppendOutcome::Inserted => registry.persist_and_clear_peer_states(&mut persisted)?,
             AppendOutcome::AlreadyPresent => persisted
@@ -69,6 +95,7 @@ impl<'store> LocalDocumentPublisher<'store> {
         };
         Ok(LocalPublishOutcome {
             source_head: source.head(),
+            source_append: source,
             document_revision,
             document_append,
         })
@@ -161,6 +188,34 @@ impl<'app> LocalDocumentUseCases<'app> {
         LocalDocumentPublisher::new(self.app.store()).publish(
             local_operation,
             expected_source_head,
+            None,
+            descriptor,
+            actor,
+            limits,
+        )
+    }
+
+    pub fn publish_at_governance_frontier(
+        &self,
+        local_operation: &LocallyAuthoredSourceOperation,
+        expected_source_head: Option<SourceHead>,
+        expected_governance_frontier: &[GovernanceOpId],
+        descriptor: AccountDocumentDescriptor,
+        actor: DocumentActor,
+        limits: DocumentLimits,
+    ) -> Result<LocalPublishOutcome, PublicationError> {
+        let owner = self
+            .app
+            .document_owners
+            .owner(descriptor.account_id, descriptor.document_id)
+            .map_err(|_| PublicationError::DocumentOwnerUnavailable)?;
+        let _guard = owner
+            .lock()
+            .map_err(|_| PublicationError::DocumentOwnerUnavailable)?;
+        LocalDocumentPublisher::new(self.app.store()).publish(
+            local_operation,
+            expected_source_head,
+            Some(expected_governance_frontier),
             descriptor,
             actor,
             limits,
@@ -218,6 +273,7 @@ impl<'app> LocalDocumentUseCases<'app> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LocalPublishOutcome {
     pub source_head: SourceHead,
+    pub source_append: SourceAppendOutcome,
     pub document_revision: u64,
     pub document_append: AppendOutcome,
 }

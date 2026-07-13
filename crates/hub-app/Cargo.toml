@@ -13,6 +13,7 @@ hub-net.workspace = true
 hub-store.workspace = true
 hub-viewbase.workspace = true
 thiserror.workspace = true
+time.workspace = true
 tokio.workspace = true
 zeroize.workspace = true
 

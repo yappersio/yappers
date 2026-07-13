@@ -56,8 +56,8 @@ pub use account_sync::{
 };
 pub use account_view_publication::{AccountViewPublicationError, RebuildAccountViewError};
 pub use activity::{
-    LocalDeliveryDetails, NetworkActivityError, NetworkActivityItem, NetworkActivityState,
-    NetworkActivityUseCases,
+    ActivityAuthoringError, ActivityPublishKind, ActivityPublishOutcome, LocalDeliveryDetails,
+    NetworkActivityError, NetworkActivityItem, NetworkActivityState, NetworkActivityUseCases,
 };
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};
 pub use delivery_retry::{

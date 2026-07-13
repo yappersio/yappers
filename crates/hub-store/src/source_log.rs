@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     governance::SignedOp,
-    ids::{AccountId, DeviceId, OperationId},
+    ids::{AccountId, DeviceId, GovernanceOpId, OperationId},
 };
 use hub_crypto::LocallyAuthoredSourceOperation;
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
@@ -257,6 +257,7 @@ impl<'store> LocalSourceRepository<'store> {
             expected_head,
             false,
             None,
+            None,
         )?;
         match outcome {
             SourceAppendOutcome::Inserted(head) => Ok(head),
@@ -271,8 +272,30 @@ impl<'store> LocalSourceRepository<'store> {
         local_operation: &LocallyAuthoredSourceOperation,
         expected_head: Option<SourceHead>,
     ) -> Result<SourceAppendOutcome, SourceStoreError> {
-        self.append_local_operation_inner(local_operation.operation(), expected_head, true, None)
-            .map(|(outcome, _)| outcome)
+        self.append_local_operation_inner(
+            local_operation.operation(),
+            expected_head,
+            true,
+            None,
+            None,
+        )
+        .map(|(outcome, _)| outcome)
+    }
+
+    pub fn append_idempotent_at_governance_frontier(
+        &self,
+        local_operation: &LocallyAuthoredSourceOperation,
+        expected_head: Option<SourceHead>,
+        expected_frontier: &[GovernanceOpId],
+    ) -> Result<SourceAppendOutcome, SourceStoreError> {
+        self.append_local_operation_inner(
+            local_operation.operation(),
+            expected_head,
+            true,
+            None,
+            Some(expected_frontier),
+        )
+        .map(|(outcome, _)| outcome)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -301,6 +324,42 @@ impl<'store> LocalSourceRepository<'store> {
             expected_head,
             true,
             Some(document),
+            None,
+        )?;
+        Ok(SourceDocumentAppend {
+            source,
+            document: document.expect("new document request returns its snapshot"),
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn append_with_new_document_at_governance_frontier(
+        &self,
+        local_operation: &LocallyAuthoredSourceOperation,
+        expected_head: Option<SourceHead>,
+        expected_frontier: &[GovernanceOpId],
+        descriptor: &DocumentDescriptor,
+        heads: &[DocumentHead],
+        bytes: &[u8],
+    ) -> Result<SourceDocumentAppend, SourceStoreError> {
+        let body = &local_operation.operation().unsigned.id_body;
+        if body.account_id != descriptor.account_id
+            || body.scope_id != descriptor.id_body.scope_id
+            || body.document_id != descriptor.document_id
+        {
+            return Err(SourceStoreError::DocumentOperationMismatch);
+        }
+        let document = NewDocument {
+            descriptor,
+            heads,
+            bytes,
+        };
+        let (source, document) = self.append_local_operation_inner(
+            local_operation.operation(),
+            expected_head,
+            true,
+            Some(document),
+            Some(expected_frontier),
         )?;
         Ok(SourceDocumentAppend {
             source,
@@ -315,7 +374,7 @@ impl<'store> LocalSourceRepository<'store> {
         expected_head: Option<SourceHead>,
     ) -> Result<SourceHead, SourceStoreError> {
         let (outcome, _) =
-            self.append_local_operation_inner(operation, expected_head, false, None)?;
+            self.append_local_operation_inner(operation, expected_head, false, None, None)?;
         match outcome {
             SourceAppendOutcome::Inserted(head) => Ok(head),
             SourceAppendOutcome::AlreadyPresent(_) => {
@@ -330,6 +389,7 @@ impl<'store> LocalSourceRepository<'store> {
         expected_head: Option<SourceHead>,
         idempotent: bool,
         new_document: Option<NewDocument<'_>>,
+        expected_governance_frontier: Option<&[GovernanceOpId]>,
     ) -> Result<(SourceAppendOutcome, Option<DocumentSnapshot>), SourceStoreError> {
         operation
             .validate_integrity()
@@ -378,6 +438,13 @@ impl<'store> LocalSourceRepository<'store> {
             },
             body.author_manifest_id,
         )?;
+        if let Some(expected_frontier) = expected_governance_frontier {
+            crate::governance::assert_frontier_in_write(
+                &write,
+                body.account_id,
+                expected_frontier,
+            )?;
+        }
         let outcome = {
             let mut heads = write
                 .open_table(schema::LOCAL_SOURCE_HEADS)
@@ -1236,6 +1303,8 @@ pub enum SourceStoreError {
     Document(#[from] DocumentStoreError),
     #[error(transparent)]
     PairingBootstrap(#[from] crate::PairingBootstrapStoreError),
+    #[error(transparent)]
+    Governance(#[from] crate::GovernanceStoreError),
     #[error("source chain exceeds its local record quota")]
     QuotaExceeded,
     #[error("account source selector quota exceeded")]
