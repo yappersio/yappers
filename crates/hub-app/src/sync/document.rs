@@ -42,6 +42,15 @@ impl AccountDocumentDescriptor {
     }
 
     pub fn activity(account_id: AccountId, year: u16, month: u8) -> Result<Self, DocumentError> {
+        Self::activity_generation(account_id, year, month, 1)
+    }
+
+    pub fn activity_generation(
+        account_id: AccountId,
+        year: u16,
+        month: u8,
+        generation: u32,
+    ) -> Result<Self, DocumentError> {
         if !(2000..=9999).contains(&year) || !(1..=12).contains(&month) {
             return Err(DocumentError::InvalidActivityPartition);
         }
@@ -49,7 +58,7 @@ impl AccountDocumentDescriptor {
             account_id,
             DocumentKind::ACTIVITY,
             u32::from(year) * 100 + u32::from(month),
-            1,
+            generation,
         )
     }
 
@@ -98,10 +107,7 @@ impl AccountDocumentDescriptor {
         if self.body.document_kind == DocumentKind::ACTIVITY {
             let year = self.body.partition / 100;
             let month = self.body.partition % 100;
-            if self.body.generation != 1
-                || !(2000..=9999).contains(&year)
-                || !(1..=12).contains(&month)
-            {
+            if !(2000..=9999).contains(&year) || !(1..=12).contains(&month) {
                 return Err(DocumentError::InvalidActivityPartition);
             }
         }
@@ -1143,6 +1149,12 @@ mod tests {
             (activity.body.partition, activity.body.generation),
             (202607, 1)
         );
+        let rotated =
+            AccountDocumentDescriptor::activity_generation(account_id, 2026, 7, 2).unwrap();
+        assert_eq!(
+            (rotated.body.partition, rotated.body.generation),
+            (202607, 2)
+        );
         for (year, month) in [(1999, 12), (2026, 0), (2026, 13), (10000, 1)] {
             assert!(matches!(
                 AccountDocumentDescriptor::activity(account_id, year, month),
@@ -1151,6 +1163,10 @@ mod tests {
         }
         assert!(matches!(
             AccountDocumentDescriptor::note(account_id, 1, 0),
+            Err(DocumentError::InvalidDescriptor)
+        ));
+        assert!(matches!(
+            AccountDocumentDescriptor::activity_generation(account_id, 2026, 7, 0),
             Err(DocumentError::InvalidDescriptor)
         ));
 
