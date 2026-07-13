@@ -10,6 +10,7 @@ mod provider;
 mod provider_tests;
 
 pub mod device;
+pub mod endpoint_secret;
 pub mod entropy;
 pub mod envelope;
 pub mod error;
@@ -29,6 +30,7 @@ pub use account_governance::{
 pub use device::{
     DeviceEncryptionKey, DeviceKeyBundle, DeviceSigningKey, LocallyAuthoredSourceOperation,
 };
+pub use endpoint_secret::IrohEndpointSecret;
 pub use entropy::{EntropySource, OsEntropy};
 pub use envelope::{
     PacketMetadata, VerifiedPacket, decrypt_packet, decrypt_verified_packet, encrypt_packet,

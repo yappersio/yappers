@@ -82,8 +82,15 @@ fn password_root_and_device_records_round_trip_with_explicit_lock_sessions() {
     root_session.lock();
 
     let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
-    let device_record =
-        VaultRecord::seal_device_password(account_id, &device, &password, &mut entropy).unwrap();
+    let endpoint_secret = crate::IrohEndpointSecret::from_bytes([42; 32]);
+    let device_record = VaultRecord::seal_device_password(
+        account_id,
+        &device,
+        &endpoint_secret,
+        &password,
+        &mut entropy,
+    )
+    .unwrap();
     let device_session = device_record
         .unlock_device_password(&password, &mut throttle, 2_000)
         .unwrap();
@@ -95,6 +102,10 @@ fn password_root_and_device_records_round_trip_with_explicit_lock_sessions() {
     assert_eq!(
         device_session.device().encryption_key().public_key(),
         device.encryption_key().public_key()
+    );
+    assert_eq!(
+        &*device_session.iroh_endpoint_secret().to_bytes(),
+        &[42; 32]
     );
     let binding = device_session
         .device()
@@ -302,10 +313,13 @@ fn windows_user_dpapi_round_trips_without_hardware_or_biometric_claims() {
     root_record.unlock_root_windows().unwrap().lock();
 
     let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
+    let endpoint_secret = crate::IrohEndpointSecret::from_bytes([81; 32]);
     let device_record =
-        VaultRecord::seal_device_windows(account_id, &device, &mut entropy).unwrap();
+        VaultRecord::seal_device_windows(account_id, &device, &endpoint_secret, &mut entropy)
+            .unwrap();
     let unlocked = device_record.unlock_device_windows().unwrap();
     assert_eq!(unlocked.device().device_id(), device.device_id());
+    assert_eq!(&*unlocked.iroh_endpoint_secret().to_bytes(), &[81; 32]);
     unlocked.lock();
 
     let mut throttle = UnlockThrottle::default();

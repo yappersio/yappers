@@ -2,7 +2,7 @@ use hub_core::ids::AccountId;
 use zeroize::Zeroizing;
 
 use crate::{
-    AccountMnemonic, DeviceKeyBundle, EntropySource,
+    AccountMnemonic, DeviceKeyBundle, EntropySource, IrohEndpointSecret,
     provider::{open_payload, seal_payload},
 };
 
@@ -45,10 +45,11 @@ impl VaultRecord {
     pub fn seal_device_password(
         account_id: AccountId,
         device: &DeviceKeyBundle,
+        iroh_endpoint_secret: &IrohEndpointSecret,
         password: &VaultPassword,
         entropy: &mut impl EntropySource,
     ) -> Result<Self, VaultError> {
-        let plaintext = encode_device_payload(device)?;
+        let plaintext = encode_device_payload(device, iroh_endpoint_secret)?;
         Self::seal_password_raw(
             VaultRecordKind::Device,
             account_id,
@@ -78,9 +79,10 @@ impl VaultRecord {
     pub fn seal_device_windows(
         account_id: AccountId,
         device: &DeviceKeyBundle,
+        iroh_endpoint_secret: &IrohEndpointSecret,
         entropy: &mut impl EntropySource,
     ) -> Result<Self, VaultError> {
-        let plaintext = encode_device_payload(device)?;
+        let plaintext = encode_device_payload(device, iroh_endpoint_secret)?;
         Self::seal_windows_raw(
             VaultRecordKind::Device,
             account_id,

@@ -7,7 +7,7 @@ use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::{AccountMnemonic, DeviceKeyBundle, EntropyError, RootSigningKey};
+use crate::{AccountMnemonic, DeviceKeyBundle, EntropyError, IrohEndpointSecret, RootSigningKey};
 
 pub(super) const CURRENT_MEMORY_KIB: u32 = 65_536;
 pub(super) const CURRENT_ITERATIONS: u32 = 3;
@@ -294,12 +294,18 @@ impl fmt::Debug for RootVaultSession {
 
 pub struct DeviceVaultSession {
     pub(super) device: DeviceKeyBundle,
+    pub(super) iroh_endpoint_secret: IrohEndpointSecret,
 }
 
 impl DeviceVaultSession {
     #[must_use]
     pub fn device(&self) -> &DeviceKeyBundle {
         &self.device
+    }
+
+    #[must_use]
+    pub fn iroh_endpoint_secret(&self) -> &IrohEndpointSecret {
+        &self.iroh_endpoint_secret
     }
 
     pub fn lock(self) {}

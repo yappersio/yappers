@@ -2,7 +2,7 @@ use hub_core::ids::{AccountId, DeviceId};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-use crate::{AccountMnemonic, DeviceKeyBundle};
+use crate::{AccountMnemonic, DeviceKeyBundle, IrohEndpointSecret};
 
 use super::{
     record::{VaultProtectorKind, VaultRecord, VaultRecordKind},
@@ -26,6 +26,7 @@ struct DevicePayload {
     device_generation: u32,
     signing_seed: [u8; 32],
     encryption_secret: [u8; 32],
+    iroh_endpoint_secret: [u8; 32],
 }
 
 #[derive(Serialize)]
@@ -35,6 +36,7 @@ struct DevicePayloadRef<'a> {
     device_generation: u32,
     signing_seed: &'a [u8; 32],
     encryption_secret: &'a [u8; 32],
+    iroh_endpoint_secret: &'a [u8; 32],
 }
 
 #[derive(Serialize)]
@@ -79,14 +81,17 @@ pub(super) fn encode_root_payload(
 
 pub(super) fn encode_device_payload(
     device: &DeviceKeyBundle,
+    iroh_endpoint_secret: &IrohEndpointSecret,
 ) -> Result<EncodedVaultPayload, VaultError> {
     let (signing_seed, encryption_secret) = device.secret_parts();
+    let endpoint_secret = iroh_endpoint_secret.to_bytes();
     encode_secret(&DevicePayloadRef {
         version: 1,
         device_id: device.device_id().into_bytes(),
         device_generation: device.generation(),
         signing_seed: &signing_seed,
         encryption_secret: &encryption_secret,
+        iroh_endpoint_secret: &endpoint_secret,
     })
 }
 
@@ -132,7 +137,12 @@ pub(super) fn decode_device_session(plaintext: &[u8]) -> Result<DeviceVaultSessi
         Zeroizing::new(std::mem::take(&mut payload.encryption_secret)),
     )
     .map_err(|_| VaultError::InvalidPayload)?;
-    Ok(DeviceVaultSession { device })
+    let iroh_endpoint_secret =
+        IrohEndpointSecret::from_bytes(std::mem::take(&mut payload.iroh_endpoint_secret));
+    Ok(DeviceVaultSession {
+        device,
+        iroh_endpoint_secret,
+    })
 }
 
 pub(super) fn validate_plaintext(
