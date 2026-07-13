@@ -9,8 +9,9 @@ use std::{
 use hub_app::{
     DeliveryRetryRoute, DeliveryRetryRuntime, DeliveryRetryRuntimeConfig, DeliveryRetryTrigger,
     FriendIngressError, FriendPacketAuthoringError, FriendPacketIngress, FriendPacketIngressError,
-    FriendRequestIngress, HubApp, LocalDiagnosticOutcome, LocalDiagnosticProtocol,
-    ManifestRefreshIngress, ManifestRefreshRoute, NetworkActivityState, RetryPolicy,
+    FriendRequestIngress, HubApp, LocalDiagnosticDirection, LocalDiagnosticOutcome,
+    LocalDiagnosticProtocol, ManifestRefreshIngress, ManifestRefreshRoute, NetworkActivityState,
+    RetryPolicy,
 };
 use hub_core::{
     bounded::BoundedBytes,
@@ -1457,6 +1458,40 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
         record.occurred_at_ms == activity_later_time()
             && record.observation.protocol == LocalDiagnosticProtocol::FriendPacket
             && record.observation.outcome == LocalDiagnosticOutcome::Accepted
+            && record.observation.byte_count == packet_ciphertext_bytes
+    }));
+    let outbound_diagnostics = sender_app
+        .activity()
+        .recent_local_diagnostics(sender_account, 50)
+        .unwrap()
+        .into_iter()
+        .filter(|record| {
+            record.observation.direction == LocalDiagnosticDirection::Outbound
+                && record.observation.protocol == LocalDiagnosticProtocol::FriendPacket
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(outbound_diagnostics.len(), 2);
+    assert_eq!(
+        outbound_diagnostics
+            .iter()
+            .map(|record| record.observation.outcome)
+            .collect::<Vec<_>>(),
+        vec![
+            LocalDiagnosticOutcome::Accepted,
+            LocalDiagnosticOutcome::TransportError,
+        ]
+    );
+    assert_eq!(
+        outbound_diagnostics.last().unwrap().occurred_at_ms,
+        attempted_at_ms
+    );
+    assert!(
+        outbound_diagnostics.first().unwrap().occurred_at_ms
+            >= outbound_diagnostics.last().unwrap().occurred_at_ms
+    );
+    assert!(outbound_diagnostics.iter().all(|record| {
+        record.observation.direction == LocalDiagnosticDirection::Outbound
+            && record.observation.protocol == LocalDiagnosticProtocol::FriendPacket
             && record.observation.byte_count == packet_ciphertext_bytes
     }));
     runtime.shutdown().await.unwrap();

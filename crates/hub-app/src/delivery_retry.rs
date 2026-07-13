@@ -24,9 +24,12 @@ use hub_net::{
     FriendControlBody, FriendPacketClient, FriendRequestClient, IrohEndpoint, IrohEndpointAddr,
     MailboxClient, MailboxItemFrame,
 };
-use hub_store::OutboxStatus;
+use hub_store::{
+    LocalDiagnosticDirection, LocalDiagnosticObservation, LocalDiagnosticOutcome,
+    LocalDiagnosticProtocol, OutboxStatus, OutboxStoreError,
+};
 
-use crate::HubApp;
+use crate::{ApplyReceiptError, HubApp};
 
 const MAILBOX_MAINTENANCE_INTERVAL_MS: u64 = 21_600_000;
 
@@ -349,12 +352,24 @@ impl<'app> DeliveryRetry<'app> {
                 }
             };
             report.attempted = report.attempted.saturating_add(1);
-            let delivered = receipt.is_some_and(|receipt| {
-                self.app
-                    .deliveries()
-                    .apply_receipt_body(&receipt, now_ms)
-                    .is_ok()
-            });
+            let (delivered, diagnostic_outcome) = match receipt.as_ref() {
+                Some(receipt) => match self.app.deliveries().apply_receipt_body(receipt, now_ms) {
+                    Ok(_) => (true, LocalDiagnosticOutcome::Accepted),
+                    Err(ApplyReceiptError::Carrier(_)) => {
+                        (false, LocalDiagnosticOutcome::Malformed)
+                    }
+                    Err(
+                        ApplyReceiptError::ManifestProof(_) | ApplyReceiptError::Verification(_),
+                    ) => (false, LocalDiagnosticOutcome::InvalidSignature),
+                    Err(ApplyReceiptError::Store(OutboxStoreError::ReceiptMismatch)) => {
+                        (false, LocalDiagnosticOutcome::Rejected)
+                    }
+                    Err(ApplyReceiptError::Store(_)) => {
+                        (false, LocalDiagnosticOutcome::RetryScheduled)
+                    }
+                },
+                None => (false, LocalDiagnosticOutcome::TransportError),
+            };
             if delivered {
                 report.delivered = report.delivered.saturating_add(1);
             } else {
@@ -382,6 +397,18 @@ impl<'app> DeliveryRetry<'app> {
                         .next_retry_at(now_ms, delivery.attempt_count, envelope.delivery_id),
                 )?;
                 report.deferred = report.deferred.saturating_add(1);
+            }
+            if let Some(protocol) = direct_diagnostic_protocol(envelope.kind) {
+                let _ = self.app.activity().record_local_diagnostic(
+                    local_account,
+                    now_ms,
+                    LocalDiagnosticObservation {
+                        direction: LocalDiagnosticDirection::Outbound,
+                        protocol,
+                        outcome: diagnostic_outcome,
+                        byte_count: u64::try_from(envelope.ciphertext.len()).unwrap_or(u64::MAX),
+                    },
+                );
             }
         }
         Ok(report)
@@ -620,6 +647,16 @@ impl<'app> DeliveryRetry<'app> {
             .delete(endpoint, target.destination.clone(), &request)
             .await
             .is_ok_and(|response| response.outcome == MailboxOutcome::ACCEPTED)
+    }
+}
+
+fn direct_diagnostic_protocol(kind: PacketKind) -> Option<LocalDiagnosticProtocol> {
+    match kind {
+        PacketKind::FRIEND_REQUEST | PacketKind::FRIEND_DECISION => {
+            Some(LocalDiagnosticProtocol::FriendRequest)
+        }
+        PacketKind::GENERIC => Some(LocalDiagnosticProtocol::FriendPacket),
+        _ => None,
     }
 }
 
