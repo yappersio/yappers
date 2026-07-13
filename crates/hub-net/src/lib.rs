@@ -19,6 +19,7 @@ pub type IrohEndpoint = iroh::Endpoint;
 pub type IrohEndpointAddr = iroh::EndpointAddr;
 pub type IrohEndpointId = iroh::EndpointId;
 pub type IrohSecretKey = iroh::SecretKey;
+pub type HubRouter = iroh::protocol::Router;
 pub type EndpointBindError = iroh::endpoint::BindError;
 pub type ProtocolAcceptError = iroh::protocol::AcceptError;
 

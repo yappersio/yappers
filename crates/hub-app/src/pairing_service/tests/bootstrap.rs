@@ -123,6 +123,7 @@ async fn production_bootstrap_retries_before_and_after_install_then_survives_res
         FixedClock::new(PairingNow::new(0, 0)),
         Arc::clone(&store),
     );
+    let mut bootstrap_installs = service.subscribe_bootstrap_installs();
     service.create_local(fixture.qr_payload()).unwrap();
 
     let server = EndpointConfig::new(fixture.initiator_transport.clone(), EndpointMode::LocalOnly)
@@ -181,6 +182,10 @@ async fn production_bootstrap_retries_before_and_after_install_then_survives_res
             .unwrap()
             .is_none()
     );
+    assert!(matches!(
+        bootstrap_installs.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
 
     let provider = GovernanceProvider {
         approver: &fixture.approver,
@@ -208,6 +213,13 @@ async fn production_bootstrap_retries_before_and_after_install_then_survives_res
     let installed = store.pairing_bootstraps().get(account_id).unwrap().unwrap();
     assert_eq!(installed.stage, PairingBootstrapStage::CatchingUp);
     assert_eq!(installed.bundle, bundle);
+    let install_event =
+        tokio::time::timeout(std::time::Duration::from_secs(1), bootstrap_installs.recv())
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(install_event.account_id, account_id);
+    assert_eq!(install_event.transcript, fixture.transcript);
 
     pairing
         .bootstrap(
@@ -229,6 +241,10 @@ async fn production_bootstrap_retries_before_and_after_install_then_survives_res
             .unwrap()
             .is_none()
     );
+    assert!(matches!(
+        bootstrap_installs.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
 
     client.close().await;
     router.shutdown().await.unwrap();

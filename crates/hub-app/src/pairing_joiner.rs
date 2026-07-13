@@ -1,0 +1,326 @@
+//! New-device pairing listener, account catch-up, and device-only adoption.
+
+use std::{
+    fmt,
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use hub_core::{
+    bounded::{BoundedString, LimitError},
+    ids::{IrohEndpointId, PairingSessionId},
+    limits::{DIRECT_ADDRESS_STRING_BYTES, PAIRING_SESSION_CONTROL_TTL_MS, RELAY_URL_BYTES},
+    pairing::{
+        PairingDirectAddresses, PairingQrPayload, PairingRelayUrls, PairingSessionOffer,
+        PairingSessionSecret,
+    },
+    pairing_code::{PairingCodeError, encode_pairing_qr},
+    wire::{PairingMode, PairingNonce, WireVersion},
+};
+use hub_crypto::{
+    CryptoError, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret, OsEntropy,
+    VaultError, VaultRecord,
+};
+use hub_net::{
+    EndpointBindError, EndpointHintError, EndpointMode, HubProtocol, HubRouter,
+    HubRouterBuildError, HubRouterBuilder, IrohSecretKey, PairingHandler, endpoint_addr_from_hints,
+};
+use hub_store::{
+    LocalIdentity, PairedIdentity, PairingBootstrapStoreError, StoreError,
+    TransportBindingSelector, TransportBindingStoreError,
+};
+use tokio::sync::broadcast;
+use zeroize::{Zeroize, Zeroizing};
+
+use crate::{
+    DeviceCatalogError, HubApp, PairingCatchUpError, PairingCatchUpReport,
+    PairingConfirmationService, PairingConfirmationServiceError, PairingRuntimeError,
+    SystemPairingClock,
+};
+
+const PUBLIC_ENDPOINT_ONLINE_WAIT: Duration = Duration::from_secs(10);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DevicePairingReport {
+    pub identity: LocalIdentity,
+    pub catch_up: PairingCatchUpReport,
+}
+
+pub struct PendingDevicePairing {
+    app: Arc<HubApp>,
+    device: Arc<DeviceKeyBundle>,
+    endpoint_secret: IrohEndpointSecret,
+    router: HubRouter,
+    bootstrap_installs: broadcast::Receiver<crate::PairingBootstrapInstalled>,
+    session_id: PairingSessionId,
+    pairing_code: Zeroizing<String>,
+}
+
+impl PendingDevicePairing {
+    pub async fn start(app: Arc<HubApp>, mode: EndpointMode) -> Result<Self, DevicePairingError> {
+        if app.store().local_identity()?.is_some() {
+            return Err(DevicePairingError::IdentityAlreadyInitialized);
+        }
+
+        let mut entropy = OsEntropy;
+        let device = Arc::new(DeviceKeyBundle::generate(1, &mut entropy)?);
+        let endpoint_secret = IrohEndpointSecret::generate(&mut entropy)?;
+        let secret_bytes = endpoint_secret.to_bytes();
+        let endpoint = hub_net::EndpointConfig::new(IrohSecretKey::from_bytes(&secret_bytes), mode)
+            .bind()
+            .await?;
+        if mode == EndpointMode::Public {
+            let _ = tokio::time::timeout(PUBLIC_ENDPOINT_ONLINE_WAIT, endpoint.online()).await;
+        }
+
+        let payload = pairing_payload(&endpoint, &device, &mut entropy)?;
+        let session_id = payload.offer.session_id;
+        let pairing_code = Zeroizing::new(encode_pairing_qr(&payload)?);
+        let service = PairingConfirmationService::with_bootstrap_store(
+            Arc::clone(&device),
+            OsEntropy,
+            SystemPairingClock::new(),
+            app.shared_store(),
+        );
+        let bootstrap_installs = service.subscribe_bootstrap_installs();
+        service.create_local(payload)?;
+        let router = HubRouterBuilder::new(endpoint)
+            .accept_handler(HubProtocol::Pairing, PairingHandler::new(service))?
+            .spawn()?;
+
+        Ok(Self {
+            app,
+            device,
+            endpoint_secret,
+            router,
+            bootstrap_installs,
+            session_id,
+            pairing_code,
+        })
+    }
+
+    #[must_use]
+    pub fn pairing_code(&self) -> &str {
+        self.pairing_code.as_str()
+    }
+
+    pub async fn complete(mut self) -> Result<DevicePairingReport, DevicePairingError> {
+        self.pairing_code.zeroize();
+        let result = self.complete_inner().await;
+        if self.router.shutdown().await.is_err() && result.is_ok() {
+            return Err(DevicePairingError::RouterShutdown);
+        }
+        result
+    }
+
+    async fn complete_inner(&mut self) -> Result<DevicePairingReport, DevicePairingError> {
+        let installed = tokio::time::timeout(
+            Duration::from_millis(PAIRING_SESSION_CONTROL_TTL_MS),
+            async {
+                loop {
+                    let event = self.bootstrap_installs.recv().await?;
+                    if event.transcript.offer.session_id == self.session_id {
+                        return Ok::<_, broadcast::error::RecvError>(event);
+                    }
+                }
+            },
+        )
+        .await
+        .map_err(|_| DevicePairingError::Timeout)??;
+
+        let selector = TransportBindingSelector {
+            account_id: installed.account_id,
+            device_id: installed.transcript.challenge.approver_device_id,
+            device_generation: installed.transcript.challenge.approver_device_generation,
+        };
+        let binding = self
+            .app
+            .store()
+            .transport_bindings()
+            .get(selector)?
+            .ok_or(DevicePairingError::ApproverRouteMissing)?;
+        let destination = endpoint_addr_from_hints(
+            binding.unsigned.iroh_endpoint_id,
+            &binding.unsigned.direct_addresses,
+            &binding.unsigned.relay_urls,
+        )?;
+        let local_proof = self.app.current_manifest_proof(installed.account_id)?;
+        let mut entropy = OsEntropy;
+        let fetched = self
+            .app
+            .device_catalog()
+            .fetch(
+                self.router.endpoint(),
+                destination.clone(),
+                &self.device,
+                &local_proof,
+                installed.transcript.challenge.approver_device_id,
+                installed.transcript.challenge.approver_device_generation,
+                &mut entropy,
+            )
+            .await
+            .map_err(|error| DevicePairingError::DeviceCatalog(Box::new(error)))?;
+        let catch_up = self
+            .app
+            .pairing_catch_up()
+            .complete(
+                self.router.endpoint(),
+                destination,
+                &self.device,
+                &local_proof,
+                &fetched,
+                &mut entropy,
+            )
+            .await?;
+        let device_vault = VaultRecord::seal_device_windows(
+            installed.account_id,
+            &self.device,
+            &self.endpoint_secret,
+            &mut entropy,
+        )?;
+        let paired = PairedIdentity::new(
+            device_vault,
+            self.device.device_id(),
+            self.device.generation(),
+            IrohEndpointId::from_bytes(*self.router.endpoint().id().as_bytes()),
+        )?;
+        let identity = self.app.store().install_paired_identity(&paired)?;
+        Ok(DevicePairingReport { identity, catch_up })
+    }
+}
+
+impl fmt::Debug for PendingDevicePairing {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PendingDevicePairing")
+            .field("session_id", &self.session_id)
+            .field("device_id", &self.device.device_id())
+            .field("endpoint_id", &self.router.endpoint().id())
+            .field("pairing_code", &"[REDACTED]")
+            .finish()
+    }
+}
+
+fn pairing_payload(
+    endpoint: &hub_net::IrohEndpoint,
+    device: &DeviceKeyBundle,
+    entropy: &mut impl EntropySource,
+) -> Result<PairingQrPayload, DevicePairingError> {
+    let mut session_id = [0_u8; 16];
+    let mut session_secret = [0_u8; 32];
+    let mut nonce = [0_u8; 32];
+    entropy.fill(&mut session_id)?;
+    entropy.fill(&mut session_secret)?;
+    entropy.fill(&mut nonce)?;
+    if session_id.iter().all(|byte| *byte == 0)
+        || session_secret.iter().all(|byte| *byte == 0)
+        || nonce.iter().all(|byte| *byte == 0)
+    {
+        return Err(DevicePairingError::InvalidRandomValue);
+    }
+    let expires_at_ms = wall_time_ms()?
+        .checked_add(PAIRING_SESSION_CONTROL_TTL_MS)
+        .ok_or(DevicePairingError::ClockOverflow)?;
+    let addr = endpoint.addr();
+    let mut direct = addr
+        .ip_addrs()
+        .map(|value| value.to_string())
+        .collect::<Vec<_>>();
+    direct.sort();
+    direct.dedup();
+    direct.truncate(1);
+    let mut relays = addr
+        .relay_urls()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+    relays.sort();
+    relays.dedup();
+    relays.truncate(1);
+
+    Ok(PairingQrPayload {
+        version: WireVersion::new(),
+        offer: PairingSessionOffer {
+            version: WireVersion::new(),
+            mode: PairingMode::QR,
+            session_id: PairingSessionId::from_bytes(session_id),
+            expires_at_ms,
+            initiator_endpoint_id: IrohEndpointId::from_bytes(*endpoint.id().as_bytes()),
+            initiator_device_id: device.device_id(),
+            proposed_device_generation: device.generation(),
+            signing_public_key: device.signing_key().public_key(),
+            encryption_public_key: device.encryption_key().public_key(),
+            direct_addresses: PairingDirectAddresses::new(
+                direct
+                    .into_iter()
+                    .map(BoundedString::<DIRECT_ADDRESS_STRING_BYTES>::new)
+                    .collect::<Result<Vec<_>, _>>()?,
+            )?,
+            relay_urls: PairingRelayUrls::new(
+                relays
+                    .into_iter()
+                    .map(BoundedString::<RELAY_URL_BYTES>::new)
+                    .collect::<Result<Vec<_>, _>>()?,
+            )?,
+            initiator_nonce: PairingNonce::from_bytes(nonce),
+        },
+        session_secret: PairingSessionSecret::from_bytes(session_secret),
+    })
+}
+
+fn wall_time_ms() -> Result<u64, DevicePairingError> {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| DevicePairingError::ClockUnavailable)?
+        .as_millis();
+    u64::try_from(millis).map_err(|_| DevicePairingError::ClockOverflow)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum DevicePairingError {
+    #[error("local identity is already initialized")]
+    IdentityAlreadyInitialized,
+    #[error("pairing session generated an invalid all-zero random value")]
+    InvalidRandomValue,
+    #[error("system clock is unavailable")]
+    ClockUnavailable,
+    #[error("system clock exceeds the supported range")]
+    ClockOverflow,
+    #[error("pairing session timed out")]
+    Timeout,
+    #[error("paired approver route is missing")]
+    ApproverRouteMissing,
+    #[error("pairing router failed to shut down")]
+    RouterShutdown,
+    #[error(transparent)]
+    Crypto(#[from] CryptoError),
+    #[error(transparent)]
+    Entropy(#[from] EntropyError),
+    #[error(transparent)]
+    Vault(#[from] VaultError),
+    #[error(transparent)]
+    PairingCode(#[from] PairingCodeError),
+    #[error(transparent)]
+    PairingService(#[from] PairingConfirmationServiceError),
+    #[error(transparent)]
+    PairingRuntime(#[from] PairingRuntimeError),
+    #[error(transparent)]
+    DeviceCatalog(Box<DeviceCatalogError>),
+    #[error(transparent)]
+    CatchUp(#[from] PairingCatchUpError),
+    #[error(transparent)]
+    EndpointBind(#[from] EndpointBindError),
+    #[error(transparent)]
+    EndpointHint(#[from] EndpointHintError),
+    #[error(transparent)]
+    RouterBuild(#[from] HubRouterBuildError),
+    #[error(transparent)]
+    Limit(#[from] LimitError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    PairingStore(#[from] PairingBootstrapStoreError),
+    #[error(transparent)]
+    BindingStore(#[from] TransportBindingStoreError),
+    #[error(transparent)]
+    BootstrapEvent(#[from] broadcast::error::RecvError),
+}

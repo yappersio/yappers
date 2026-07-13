@@ -22,8 +22,8 @@ use hub_net::{
 use hub_viewbase::validate_complete_governance;
 
 use super::{
-    AuthenticatedPairingHandoff, PairingClock, PairingConfirmationService,
-    PairingConfirmationServiceError, prune_authenticated,
+    AuthenticatedPairingHandoff, PairingBootstrapInstalled, PairingClock,
+    PairingConfirmationService, PairingConfirmationServiceError, prune_authenticated,
 };
 
 pub struct PendingPairingBootstrap {
@@ -355,10 +355,16 @@ where
             .governance
             .as_ref()
             .ok_or(PairingConfirmationServiceError::InvalidBootstrapState)?;
-        store
+        let install_outcome = store
             .pairing_bootstraps()
             .install(opened.bundle(), governance)?;
         pending.installed = true;
+        if install_outcome == hub_store::PairingBootstrapInstallOutcome::Installed {
+            let _ = self.bootstrap_installs.send(PairingBootstrapInstalled {
+                account_id: opened.bundle().manifest.id_body.account_id,
+                transcript: pending.transcript.clone(),
+            });
+        }
         Ok(())
     }
 

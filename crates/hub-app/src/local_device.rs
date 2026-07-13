@@ -6,7 +6,7 @@ use hub_core::{
     manifest::{DirectAddresses, RelayUrls, TransportBinding, TransportBindingUnsigned},
     wire::WireVersion,
 };
-use hub_crypto::{DeviceVaultSession, VaultPassword, VaultRecordKind};
+use hub_crypto::{DeviceVaultSession, RootVaultSession, VaultPassword, VaultRecordKind};
 use hub_net::{EndpointConfig, EndpointMode, IrohEndpoint, IrohSecretKey};
 use hub_store::{LocalIdentity, StoreError, TransportBindingSelector, VaultAccessError, VaultKey};
 
@@ -76,6 +76,16 @@ impl LocalDeviceNode {
         Arc::clone(&self.device)
     }
 
+    pub(crate) fn into_runtime_parts(
+        self,
+    ) -> (
+        LocalIdentity,
+        Arc<hub_crypto::DeviceKeyBundle>,
+        IrohEndpoint,
+    ) {
+        (self.identity, self.device, self.endpoint)
+    }
+
     pub fn refresh_transport_binding(
         &self,
         app: &HubApp,
@@ -143,6 +153,21 @@ impl fmt::Debug for LocalDeviceNode {
 }
 
 impl HubApp {
+    pub fn unlock_local_root_windows(&self) -> Result<RootVaultSession, LocalRootUnlockError> {
+        let identity = self
+            .activate_local_account()?
+            .ok_or(LocalRootUnlockError::AccountNotInitialized)?;
+        let root = self
+            .store()
+            .vault()
+            .unlock_root_windows(VaultKey::new(identity.account_id(), VaultRecordKind::Root))?;
+        if root.root().account_id() != identity.account_id() {
+            root.lock();
+            return Err(LocalRootUnlockError::RootIdentityMismatch);
+        }
+        Ok(root)
+    }
+
     pub fn unlock_local_device_windows(
         &self,
     ) -> Result<UnlockedLocalDevice, LocalDeviceUnlockError> {
@@ -215,6 +240,18 @@ fn bounded_relays(values: impl Iterator<Item = String>) -> Result<RelayUrls, Lim
     values.sort_by(|left, right| left.as_str().cmp(right.as_str()));
     values.dedup_by(|left, right| left.as_str() == right.as_str());
     RelayUrls::new(values)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum LocalRootUnlockError {
+    #[error("local account is not initialized")]
+    AccountNotInitialized,
+    #[error("unlocked root key does not match the durable local identity")]
+    RootIdentityMismatch,
+    #[error(transparent)]
+    Vault(#[from] VaultAccessError),
+    #[error(transparent)]
+    Activation(#[from] LocalAccountActivationError),
 }
 
 #[derive(Debug, thiserror::Error)]

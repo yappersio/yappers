@@ -71,6 +71,21 @@ async fn windows_device_unlock_reuses_endpoint_across_restart() {
     node.shutdown().await;
 }
 
+#[cfg(windows)]
+#[test]
+fn windows_root_unlock_matches_the_durable_account_and_relocks_explicitly() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    let initialized = app
+        .import_account(MNEMONIC, InitialVaultProtector::WindowsUser)
+        .unwrap();
+    let identity = initialized.account().identity();
+
+    let root = app.unlock_local_root_windows().unwrap();
+    assert_eq!(root.root().account_id(), identity.account_id());
+    root.lock();
+}
+
 #[test]
 fn device_unlock_requires_initialized_account() {
     let directory = tempfile::tempdir().unwrap();
@@ -78,5 +93,9 @@ fn device_unlock_requires_initialized_account() {
     assert!(matches!(
         app.unlock_local_device_windows(),
         Err(LocalDeviceUnlockError::AccountNotInitialized)
+    ));
+    assert!(matches!(
+        app.unlock_local_root_windows(),
+        Err(LocalRootUnlockError::AccountNotInitialized)
     ));
 }

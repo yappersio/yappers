@@ -4,8 +4,9 @@ use std::{
 };
 
 use hub_core::{
+    bounded::{BoundedString, BoundedVec},
     ids::IrohEndpointId as CoreEndpointId,
-    manifest::{DirectAddresses, RelayUrls},
+    limits::{DIRECT_ADDRESS_STRING_BYTES, RELAY_URL_BYTES},
 };
 
 use iroh::{
@@ -75,10 +76,10 @@ impl EndpointConfig {
     }
 }
 
-pub fn endpoint_addr_from_hints(
+pub fn endpoint_addr_from_hints<const DIRECTS: usize, const RELAYS: usize>(
     endpoint_id: CoreEndpointId,
-    direct_addresses: &DirectAddresses,
-    relay_urls: &RelayUrls,
+    direct_addresses: &BoundedVec<BoundedString<DIRECT_ADDRESS_STRING_BYTES>, DIRECTS>,
+    relay_urls: &BoundedVec<BoundedString<RELAY_URL_BYTES>, RELAYS>,
 ) -> Result<iroh::EndpointAddr, EndpointHintError> {
     let id = iroh::EndpointId::from_bytes(endpoint_id.as_bytes())
         .map_err(|_| EndpointHintError::InvalidEndpointId)?;

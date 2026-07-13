@@ -21,10 +21,13 @@ mod manifest_refresh;
 mod manifest_refresh_runtime;
 mod pairing_admission;
 mod pairing_approval;
+mod pairing_approver;
 mod pairing_authorization;
 mod pairing_bootstrap_source;
 mod pairing_catch_up;
 mod pairing_confirmation;
+mod pairing_joiner;
+mod pairing_runtime;
 mod pairing_service;
 mod pairing_session;
 mod peer_governance;
@@ -80,8 +83,8 @@ use hub_store::{
     TransportBindingInstallOutcome, TransportBindingStoreError,
 };
 pub use local_device::{
-    LocalDeviceBindError, LocalDeviceNode, LocalDeviceUnlockError, LocalTransportBindingError,
-    UnlockedLocalDevice,
+    LocalDeviceBindError, LocalDeviceNode, LocalDeviceUnlockError, LocalRootUnlockError,
+    LocalTransportBindingError, UnlockedLocalDevice,
 };
 pub use local_hub_card::{
     DefaultMailboxRoute, LocalHubCardError, PreparedLocalHubCard, PublishedLocalHubCard,
@@ -113,6 +116,7 @@ pub use pairing_approval::{
     AuthorizedPairingDevice, PairingApprovalError, PairingApprovalUseCases, PairingBootstrapReport,
     PreparedPairingAuthorization, PreparedPairingBootstrapDelivery, ReceivedPairingAuthorization,
 };
+pub use pairing_approver::{PairingApproverError, PairingApproverServer};
 pub use pairing_authorization::PairingRootAuthorizationError;
 pub use pairing_bootstrap_source::PairingBootstrapSourceError;
 pub use pairing_catch_up::{
@@ -122,9 +126,11 @@ pub use pairing_confirmation::{
     AuthenticatedPairingClaim, PairingConfirmationError, PreparedPairingClaim,
     abort_pairing_confirmation, prepare_pairing_confirmation,
 };
+pub use pairing_joiner::{DevicePairingError, DevicePairingReport, PendingDevicePairing};
+pub use pairing_runtime::{PairingRuntimeError, PreparedPairingTranscript};
 pub use pairing_service::{
-    PairingClock, PairingConfirmationService, PairingConfirmationServiceError, PairingNow,
-    PendingPairingClaim, SystemPairingClock,
+    PairingBootstrapInstalled, PairingClock, PairingConfirmationService,
+    PairingConfirmationServiceError, PairingNow, PendingPairingClaim, SystemPairingClock,
 };
 pub use pairing_session::{
     MAX_ACTIVE_PAIRING_SESSIONS, MAX_PAIRING_ATTEMPTS, MAX_PAIRING_SESSION_RECORDS,

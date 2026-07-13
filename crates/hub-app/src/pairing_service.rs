@@ -6,7 +6,7 @@ use std::{
 };
 
 use hub_core::{
-    ids::PairingSessionId,
+    ids::{AccountId, PairingSessionId},
     pairing::{
         PairingAuthorizationProposal, PairingAuthorizationRequest, PairingConfirmation,
         PairingPreAuthorizationTranscript, PairingQrPayload, PairingSessionSecret,
@@ -21,6 +21,7 @@ use hub_net::{
     PreparedPairingResponse,
 };
 use hub_store::Store;
+use tokio::sync::broadcast;
 
 use crate::pairing_admission::{validate_pairing_claim_offer, verify_pairing_approver_proof};
 use crate::pairing_confirmation::complete_pairing_confirmation;
@@ -32,7 +33,36 @@ use crate::{
 };
 
 const MAX_AUTHENTICATED_HANDOFFS: usize = MAX_ACTIVE_PAIRING_SESSIONS;
+const BOOTSTRAP_INSTALL_EVENT_CAPACITY: usize = MAX_ACTIVE_PAIRING_SESSIONS;
 const INITIAL_ADDRESSING_GENERATION: u32 = 1;
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct PairingBootstrapInstalled {
+    pub account_id: AccountId,
+    pub transcript: PairingPreAuthorizationTranscript,
+}
+
+impl fmt::Debug for PairingBootstrapInstalled {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PairingBootstrapInstalled")
+            .field("account_id", &self.account_id)
+            .field("session_id", &self.transcript.offer.session_id)
+            .field(
+                "approver_endpoint_id",
+                &self.transcript.challenge.approver_endpoint_id,
+            )
+            .field(
+                "approver_device_id",
+                &self.transcript.challenge.approver_device_id,
+            )
+            .field(
+                "approver_device_generation",
+                &self.transcript.challenge.approver_device_generation,
+            )
+            .finish()
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PairingNow {
@@ -159,6 +189,7 @@ struct AuthenticatedPairingHandoff {
 pub struct PairingConfirmationService<E, C> {
     initiator: Arc<DeviceKeyBundle>,
     bootstrap_store: Option<Arc<Store>>,
+    bootstrap_installs: broadcast::Sender<PairingBootstrapInstalled>,
     state: Arc<Mutex<PairingServiceState<E>>>,
     clock: Arc<C>,
 }
@@ -168,6 +199,7 @@ impl<E, C> Clone for PairingConfirmationService<E, C> {
         Self {
             initiator: Arc::clone(&self.initiator),
             bootstrap_store: self.bootstrap_store.as_ref().map(Arc::clone),
+            bootstrap_installs: self.bootstrap_installs.clone(),
             state: Arc::clone(&self.state),
             clock: Arc::clone(&self.clock),
         }
@@ -177,9 +209,11 @@ impl<E, C> Clone for PairingConfirmationService<E, C> {
 impl<E, C> PairingConfirmationService<E, C> {
     #[must_use]
     pub fn new(initiator: Arc<DeviceKeyBundle>, entropy: E, clock: C) -> Self {
+        let (bootstrap_installs, _) = broadcast::channel(BOOTSTRAP_INSTALL_EVENT_CAPACITY);
         Self {
             initiator,
             bootstrap_store: None,
+            bootstrap_installs,
             state: Arc::new(Mutex::new(PairingServiceState {
                 registry: PairingSessionRegistry::new(),
                 entropy,
@@ -202,6 +236,11 @@ impl<E, C> PairingConfirmationService<E, C> {
         let mut service = Self::new(initiator, entropy, clock);
         service.bootstrap_store = Some(store);
         service
+    }
+
+    #[must_use]
+    pub fn subscribe_bootstrap_installs(&self) -> broadcast::Receiver<PairingBootstrapInstalled> {
+        self.bootstrap_installs.subscribe()
     }
 
     pub fn create_local(

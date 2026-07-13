@@ -1,0 +1,166 @@
+//! Root-device pairing approval and catch-up service lifetime.
+
+use std::{fmt, sync::Arc, time::SystemTime};
+
+use hub_core::pairing::PairingQrPayload;
+use hub_crypto::{CryptoError, OsEntropy};
+use hub_net::{
+    DeviceCatalogHandler, EndpointMode, HubProtocol, HubRouter, HubRouterBuildError,
+    HubRouterBuilder, PairingClient, PairingClientError, PeerGovernanceHandler,
+};
+
+use crate::{
+    DeviceCatalogError, DeviceCatalogIngress, HubApp, LocalAccountActivationError,
+    LocalDeviceBindError, LocalDeviceUnlockError, LocalRootUnlockError, PairingApprovalError,
+    PairingBootstrapReport, PairingRuntimeError, PeerGovernanceError, PeerGovernanceIngress,
+    sync::{DeviceSyncHandler, DeviceSyncRuntimeConfig},
+};
+
+pub struct PairingApproverServer {
+    router: HubRouter,
+    report: PairingBootstrapReport,
+}
+
+impl PairingApproverServer {
+    pub async fn approve(
+        app: Arc<HubApp>,
+        qr: &PairingQrPayload,
+        mode: EndpointMode,
+    ) -> Result<Self, PairingApproverError> {
+        let node = app.unlock_local_device_windows()?.bind(mode).await?;
+        let now_ms = wall_time_ms()?;
+        let mut entropy = OsEntropy;
+        let prepared = app.prepare_pairing_transcript(&node, qr, now_ms, &mut entropy)?;
+        let transcript = prepared.transcript().clone();
+        let destination = prepared.destination();
+
+        PairingClient::new()
+            .confirm(
+                node.endpoint(),
+                destination.clone(),
+                &transcript,
+                &qr.session_secret,
+                node.signing_device().encryption_key(),
+                &mut entropy,
+            )
+            .await?;
+        let approval = app.pairing_approval();
+        let received = approval
+            .request_authorization(node.endpoint(), destination.clone(), transcript)
+            .await?;
+        let prepared_authorization = approval.prepare_root_authorization(received)?;
+        let root = app.unlock_local_root_windows()?;
+        let authorized = approval.authorize_with_root(root, prepared_authorization)?;
+        app.activate_local_account()?
+            .ok_or(PairingApproverError::AccountNotInitialized)?;
+
+        let proof = app.current_manifest_proof(authorized.account_id())?;
+        let prepared_bootstrap =
+            approval.prepare_bootstrap(node.shared_signing_device(), &authorized)?;
+        let (_, device, endpoint) = node.into_runtime_parts();
+        let catalog =
+            DeviceCatalogIngress::new(Arc::clone(&app), Arc::clone(&device), proof.clone())
+                .map_err(|error| PairingApproverError::DeviceCatalog(Box::new(error)))?;
+        let peer_governance =
+            PeerGovernanceIngress::new(Arc::clone(&app), Arc::clone(&device), proof)?;
+        let router = HubRouterBuilder::new(endpoint)
+            .accept_handler(
+                HubProtocol::DeviceCatalog,
+                DeviceCatalogHandler::new(catalog),
+            )?
+            .accept_handler(
+                HubProtocol::DeviceSync,
+                DeviceSyncHandler::new(
+                    Arc::clone(&app),
+                    device,
+                    DeviceSyncRuntimeConfig::production(),
+                ),
+            )?
+            .accept_handler(
+                HubProtocol::PeerGovernance,
+                PeerGovernanceHandler::new(peer_governance),
+            )?
+            .spawn()?;
+        let report = match approval
+            .send_bootstrap(
+                router.endpoint(),
+                destination,
+                &qr.session_secret,
+                &prepared_bootstrap,
+                &mut entropy,
+            )
+            .await
+        {
+            Ok(report) => report,
+            Err(error) => {
+                let _ = router.shutdown().await;
+                return Err(error.into());
+            }
+        };
+        Ok(Self { router, report })
+    }
+
+    #[must_use]
+    pub const fn report(&self) -> PairingBootstrapReport {
+        self.report
+    }
+
+    pub async fn shutdown(self) -> Result<(), PairingApproverError> {
+        self.router
+            .shutdown()
+            .await
+            .map_err(|_| PairingApproverError::RouterShutdown)
+    }
+}
+
+impl fmt::Debug for PairingApproverServer {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PairingApproverServer")
+            .field("report", &self.report)
+            .field("endpoint_id", &self.router.endpoint().id())
+            .finish()
+    }
+}
+
+fn wall_time_ms() -> Result<u64, PairingApproverError> {
+    let millis = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_err(|_| PairingApproverError::ClockUnavailable)?
+        .as_millis();
+    u64::try_from(millis).map_err(|_| PairingApproverError::ClockOverflow)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PairingApproverError {
+    #[error("local account is not initialized")]
+    AccountNotInitialized,
+    #[error("system clock is unavailable")]
+    ClockUnavailable,
+    #[error("system clock exceeds the supported range")]
+    ClockOverflow,
+    #[error("pairing service failed to shut down")]
+    RouterShutdown,
+    #[error(transparent)]
+    DeviceUnlock(#[from] LocalDeviceUnlockError),
+    #[error(transparent)]
+    DeviceBind(#[from] LocalDeviceBindError),
+    #[error(transparent)]
+    RootUnlock(#[from] LocalRootUnlockError),
+    #[error(transparent)]
+    Activation(#[from] LocalAccountActivationError),
+    #[error(transparent)]
+    PairingRuntime(#[from] PairingRuntimeError),
+    #[error(transparent)]
+    PairingClient(#[from] PairingClientError),
+    #[error(transparent)]
+    Approval(#[from] PairingApprovalError),
+    #[error(transparent)]
+    DeviceCatalog(Box<DeviceCatalogError>),
+    #[error(transparent)]
+    PeerGovernance(#[from] PeerGovernanceError),
+    #[error(transparent)]
+    RouterBuild(#[from] HubRouterBuildError),
+    #[error(transparent)]
+    Crypto(#[from] CryptoError),
+}
