@@ -59,8 +59,10 @@ pub use activity::{
     ActivityAuthoringError, ActivityPublishKind, ActivityPublishOutcome, ActivityQueryCursor,
     ActivityQueryError, ActivityQueryPage, ActivityRecoveryCursor, ActivityRecoveryError,
     ActivityRecoveryPage, ActivityRetentionError, ActivityRetentionKind, ActivityRetentionOutcome,
-    DEFAULT_ACTIVITY_RETENTION_DAYS, LocalDeliveryDetails, NetworkActivityError,
-    NetworkActivityItem, NetworkActivityState, NetworkActivityUseCases,
+    DEFAULT_ACTIVITY_RETENTION_DAYS, LocalDeliveryDetails, LocalDiagnosticDirection,
+    LocalDiagnosticObservation, LocalDiagnosticOutcome, LocalDiagnosticProtocol,
+    LocalDiagnosticQueryError, LocalDiagnosticRecord, MAX_RECENT_LOCAL_DIAGNOSTICS,
+    NetworkActivityError, NetworkActivityItem, NetworkActivityState, NetworkActivityUseCases,
 };
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};
 pub use delivery_retry::{

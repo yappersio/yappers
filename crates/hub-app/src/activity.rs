@@ -15,11 +15,17 @@ use hub_store::{
 use crate::HubApp;
 
 mod authoring;
+mod diagnostics;
 mod query;
 mod recovery;
 mod retention;
 
 pub use authoring::{ActivityAuthoringError, ActivityPublishKind, ActivityPublishOutcome};
+pub use diagnostics::LocalDiagnosticQueryError;
+pub use hub_store::{
+    LocalDiagnosticDirection, LocalDiagnosticObservation, LocalDiagnosticOutcome,
+    LocalDiagnosticProtocol, LocalDiagnosticRecord, MAX_RECENT_LOCAL_DIAGNOSTICS,
+};
 pub use query::{ActivityQueryCursor, ActivityQueryError, ActivityQueryPage};
 pub use recovery::{ActivityRecoveryCursor, ActivityRecoveryError, ActivityRecoveryPage};
 pub use retention::{

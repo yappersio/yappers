@@ -1,0 +1,91 @@
+use hub_core::ids::AccountId;
+use hub_store::{
+    LocalDiagnosticObservation, LocalDiagnosticRecord, LocalDiagnosticStoreError,
+    MAX_RECENT_LOCAL_DIAGNOSTICS,
+};
+
+use super::NetworkActivityUseCases;
+
+impl NetworkActivityUseCases<'_> {
+    pub fn recent_local_diagnostics(
+        &self,
+        account_id: AccountId,
+        limit: usize,
+    ) -> Result<Vec<LocalDiagnosticRecord>, LocalDiagnosticQueryError> {
+        if limit > MAX_RECENT_LOCAL_DIAGNOSTICS {
+            return Err(LocalDiagnosticQueryError::InvalidLimit);
+        }
+        Ok(self
+            .app
+            .store()
+            .local_diagnostics()
+            .recent(account_id, limit)?)
+    }
+
+    pub(crate) fn record_local_diagnostic(
+        &self,
+        account_id: AccountId,
+        occurred_at_ms: u64,
+        observation: LocalDiagnosticObservation,
+    ) -> Result<LocalDiagnosticRecord, LocalDiagnosticQueryError> {
+        Ok(self
+            .app
+            .store()
+            .local_diagnostics()
+            .append(account_id, occurred_at_ms, observation)?)
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum LocalDiagnosticQueryError {
+    #[error("recent local diagnostic limit must be at most 50")]
+    InvalidLimit,
+    #[error(transparent)]
+    Store(#[from] LocalDiagnosticStoreError),
+}
+
+#[cfg(test)]
+mod tests {
+    use hub_core::ids::AccountId;
+    use hub_store::{
+        LocalDiagnosticDirection, LocalDiagnosticObservation, LocalDiagnosticOutcome,
+        LocalDiagnosticProtocol, MAX_RECENT_LOCAL_DIAGNOSTICS,
+    };
+
+    use crate::HubApp;
+
+    use super::LocalDiagnosticQueryError;
+
+    #[test]
+    fn app_query_is_bounded_and_newest_first() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        let account_id = AccountId::from_bytes([33; 32]);
+        for marker in 1..=55_u64 {
+            app.activity()
+                .record_local_diagnostic(
+                    account_id,
+                    marker,
+                    LocalDiagnosticObservation {
+                        direction: LocalDiagnosticDirection::Inbound,
+                        protocol: LocalDiagnosticProtocol::FriendPacket,
+                        outcome: LocalDiagnosticOutcome::Rejected,
+                        byte_count: marker,
+                    },
+                )
+                .unwrap();
+        }
+        let recent = app
+            .activity()
+            .recent_local_diagnostics(account_id, MAX_RECENT_LOCAL_DIAGNOSTICS)
+            .unwrap();
+        assert_eq!(recent.len(), MAX_RECENT_LOCAL_DIAGNOSTICS);
+        assert_eq!(recent.first().unwrap().observation.byte_count, 55);
+        assert_eq!(recent.last().unwrap().observation.byte_count, 6);
+        assert!(matches!(
+            app.activity()
+                .recent_local_diagnostics(account_id, MAX_RECENT_LOCAL_DIAGNOSTICS + 1),
+            Err(LocalDiagnosticQueryError::InvalidLimit)
+        ));
+    }
+}

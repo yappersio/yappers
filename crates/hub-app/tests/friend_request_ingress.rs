@@ -9,8 +9,8 @@ use std::{
 use hub_app::{
     DeliveryRetryRoute, DeliveryRetryRuntime, DeliveryRetryRuntimeConfig, DeliveryRetryTrigger,
     FriendIngressError, FriendPacketAuthoringError, FriendPacketIngress, FriendPacketIngressError,
-    FriendRequestIngress, HubApp, ManifestRefreshIngress, ManifestRefreshRoute,
-    NetworkActivityState, RetryPolicy,
+    FriendRequestIngress, HubApp, LocalDiagnosticOutcome, LocalDiagnosticProtocol,
+    ManifestRefreshIngress, ManifestRefreshRoute, NetworkActivityState, RetryPolicy,
 };
 use hub_core::{
     bounded::BoundedBytes,
@@ -336,8 +336,10 @@ async fn friend_request_ingress_persists_receipt_and_replays_it() {
     let live = support::live_authenticated_peer(sender.endpoint_secret.clone()).await;
     let body = request_body(&sender, &receiver);
     let packet_id = body.packet.packet_id;
+    let ciphertext_bytes = u64::try_from(body.packet.ciphertext.len()).unwrap();
     let receiver_proof_bytes = receiver.proof_bytes();
     let receiver_manifest = receiver.proof.manifest.clone();
+    let receiver_account = receiver.root.account_id();
     let temp = tempfile::tempdir().unwrap();
     let app = Arc::new(HubApp::open(Some(temp.path())).unwrap());
     let ingress = FriendRequestIngress::with_clock(
@@ -363,6 +365,17 @@ async fn friend_request_ingress_persists_receipt_and_replays_it() {
         app.store().inbox().lookup_receipt(packet_id).unwrap(),
         Some(first.receipt)
     );
+    let diagnostics = app
+        .activity()
+        .recent_local_diagnostics(receiver_account, 2)
+        .unwrap();
+    assert_eq!(diagnostics.len(), 2);
+    assert!(diagnostics.iter().all(|record| {
+        record.occurred_at_ms == fixed_time()
+            && record.observation.protocol == LocalDiagnosticProtocol::FriendRequest
+            && record.observation.outcome == LocalDiagnosticOutcome::Accepted
+            && record.observation.byte_count == ciphertext_bytes
+    }));
 }
 
 #[test]
@@ -464,6 +477,7 @@ async fn friend_request_ingress_rejects_wrong_transport_peer_before_store() {
     let body = request_body(&sender, &receiver);
     let packet_id = body.packet.packet_id;
     let receiver_proof_bytes = receiver.proof_bytes();
+    let receiver_account = receiver.root.account_id();
     let temp = tempfile::tempdir().unwrap();
     let app = Arc::new(HubApp::open(Some(temp.path())).unwrap());
     let ingress = FriendRequestIngress::with_clock(
@@ -484,6 +498,20 @@ async fn friend_request_ingress_rejects_wrong_transport_peer_before_store() {
         FriendIngressError::TransportBindingMismatch
     ));
     assert_eq!(app.store().inbox().lookup_receipt(packet_id).unwrap(), None);
+    let diagnostic = app
+        .activity()
+        .recent_local_diagnostics(receiver_account, 1)
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(
+        diagnostic.observation.protocol,
+        LocalDiagnosticProtocol::FriendRequest
+    );
+    assert_eq!(
+        diagnostic.observation.outcome,
+        LocalDiagnosticOutcome::Rejected
+    );
 }
 
 #[tokio::test]
@@ -494,6 +522,7 @@ async fn generic_friend_packet_fails_closed_without_current_accepted_contact() {
     let body = generic_body(&sender, &receiver);
     let packet_id = body.packet.packet_id;
     let receiver_proof_bytes = receiver.proof_bytes();
+    let receiver_account = receiver.root.account_id();
     let temp = tempfile::tempdir().unwrap();
     let app = Arc::new(HubApp::open(Some(temp.path())).unwrap());
     let ingress = FriendPacketIngress::with_clock(
@@ -511,6 +540,20 @@ async fn generic_friend_packet_fails_closed_without_current_accepted_contact() {
         FriendPacketIngressError::Inbox(hub_store::InboxStoreError::AccountViewUnavailable)
     ));
     assert_eq!(app.store().inbox().lookup_receipt(packet_id).unwrap(), None);
+    let diagnostic = app
+        .activity()
+        .recent_local_diagnostics(receiver_account, 1)
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(
+        diagnostic.observation.protocol,
+        LocalDiagnosticProtocol::FriendPacket
+    );
+    assert_eq!(
+        diagnostic.observation.outcome,
+        LocalDiagnosticOutcome::Rejected
+    );
 }
 
 #[test]
@@ -1246,6 +1289,8 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
         )
         .unwrap();
     let packet_id = authored_packet.packet.packet.packet_id;
+    let packet_ciphertext_bytes =
+        u64::try_from(authored_packet.packet.packet.ciphertext.len()).unwrap();
     let runtime = DeliveryRetryRuntime::spawn(
         Arc::clone(&sender_app),
         sender_router.endpoint().clone(),
@@ -1403,6 +1448,17 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
         assert_eq!(generic.packet_kind, PacketKind::GENERIC);
         assert_eq!(generic.state, NetworkActivityState::Received);
     }
+    let packet_diagnostics = receiver_app
+        .activity()
+        .recent_local_diagnostics(receiver_account, 2)
+        .unwrap();
+    assert_eq!(packet_diagnostics.len(), 2);
+    assert!(packet_diagnostics.iter().all(|record| {
+        record.occurred_at_ms == activity_later_time()
+            && record.observation.protocol == LocalDiagnosticProtocol::FriendPacket
+            && record.observation.outcome == LocalDiagnosticOutcome::Accepted
+            && record.observation.byte_count == packet_ciphertext_bytes
+    }));
     runtime.shutdown().await.unwrap();
     sender_router.shutdown().await.unwrap();
     receiver_router.shutdown().await.unwrap();

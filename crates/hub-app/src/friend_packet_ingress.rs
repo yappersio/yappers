@@ -11,6 +11,10 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, decrypt_verified_packet, verify_receipt_for_manifest};
 use hub_net::{AuthenticatedTransportPeer, FriendPacketService, FriendPacketServiceError};
+use hub_store::{
+    LocalDiagnosticDirection, LocalDiagnosticObservation, LocalDiagnosticOutcome,
+    LocalDiagnosticProtocol,
+};
 
 use crate::{HubApp, friend_ingress::validate_manifest_proof};
 
@@ -84,20 +88,29 @@ impl FriendPacketIngress {
         peer: AuthenticatedTransportPeer,
         body: FriendPacketBody,
     ) -> Result<ReceiptBody, FriendPacketIngressError> {
-        self.receive_inner(Some(peer.endpoint_id()), body)
+        let now_ms = (self.clock)();
+        let byte_count = u64::try_from(body.packet.ciphertext.len()).unwrap_or(u64::MAX);
+        let result = self.receive_inner(Some(peer.endpoint_id()), body, now_ms);
+        self.record_diagnostic(now_ms, byte_count, result.is_ok());
+        result
     }
 
     pub fn receive_from_mailbox(
         &self,
         body: FriendPacketBody,
     ) -> Result<ReceiptBody, FriendPacketIngressError> {
-        self.receive_inner(None, body)
+        let now_ms = (self.clock)();
+        let byte_count = u64::try_from(body.packet.ciphertext.len()).unwrap_or(u64::MAX);
+        let result = self.receive_inner(None, body, now_ms);
+        self.record_diagnostic(now_ms, byte_count, result.is_ok());
+        result
     }
 
     fn receive_inner(
         &self,
         authenticated_sender: Option<hub_core::ids::IrohEndpointId>,
         body: FriendPacketBody,
+        now_ms: u64,
     ) -> Result<ReceiptBody, FriendPacketIngressError> {
         body.validate_shape()?;
         let envelope = &body.packet;
@@ -118,7 +131,6 @@ impl FriendPacketIngress {
         }) {
             return Err(FriendPacketIngressError::TransportBindingMismatch);
         }
-        let now_ms = (self.clock)();
         let (verified_packet, _) = decrypt_verified_packet(
             &self.recipient,
             &self.recipient_manifest,
@@ -162,6 +174,23 @@ impl FriendPacketIngress {
             .validate_shape()
             .map_err(|_| FriendPacketIngressError::InvalidReceiptCarrier)?;
         Ok(receipt)
+    }
+
+    fn record_diagnostic(&self, occurred_at_ms: u64, byte_count: u64, accepted: bool) {
+        let _ = self.app.activity().record_local_diagnostic(
+            self.recipient_manifest.id_body.account_id,
+            occurred_at_ms,
+            LocalDiagnosticObservation {
+                direction: LocalDiagnosticDirection::Inbound,
+                protocol: LocalDiagnosticProtocol::FriendPacket,
+                outcome: if accepted {
+                    LocalDiagnosticOutcome::Accepted
+                } else {
+                    LocalDiagnosticOutcome::Rejected
+                },
+                byte_count,
+            },
+        );
     }
 }
 
