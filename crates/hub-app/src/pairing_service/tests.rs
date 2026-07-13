@@ -45,7 +45,7 @@ use crate::PairingSessionRegistryError;
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
-struct PatternEntropy(u8);
+pub(crate) struct PatternEntropy(pub(crate) u8);
 
 impl EntropySource for PatternEntropy {
     fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
@@ -56,14 +56,14 @@ impl EntropySource for PatternEntropy {
 }
 
 #[derive(Clone, Debug)]
-struct FixedClock(Arc<Mutex<PairingNow>>);
+pub(crate) struct FixedClock(Arc<Mutex<PairingNow>>);
 
 impl FixedClock {
-    fn new(now: PairingNow) -> Self {
+    pub(crate) fn new(now: PairingNow) -> Self {
         Self(Arc::new(Mutex::new(now)))
     }
 
-    fn set(&self, now: PairingNow) {
+    pub(crate) fn set(&self, now: PairingNow) {
         *self.0.lock().unwrap() = now;
     }
 }
@@ -511,23 +511,23 @@ fn assert_terminal_replay(
     ));
 }
 
-struct Fixture {
-    root: RootSigningKey,
-    initiator_transport: SecretKey,
-    approver_transport: SecretKey,
-    initiator: Arc<DeviceKeyBundle>,
-    approver: DeviceKeyBundle,
-    transcript: PairingPreAuthorizationTranscript,
+pub(crate) struct Fixture {
+    pub(crate) root: RootSigningKey,
+    pub(crate) initiator_transport: SecretKey,
+    pub(crate) approver_transport: SecretKey,
+    pub(crate) initiator: Arc<DeviceKeyBundle>,
+    pub(crate) approver: Arc<DeviceKeyBundle>,
+    pub(crate) transcript: PairingPreAuthorizationTranscript,
 }
 
 impl Fixture {
     const SESSION_SECRET: [u8; 32] = [60; 32];
 
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let initiator_transport = SecretKey::from_bytes(&[41; 32]);
         let approver_transport = SecretKey::from_bytes(&[42; 32]);
         let initiator = Arc::new(DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap());
-        let approver = DeviceKeyBundle::generate(1, &mut PatternEntropy(20)).unwrap();
+        let approver = Arc::new(DeviceKeyBundle::generate(1, &mut PatternEntropy(20)).unwrap());
         let root = AccountMnemonic::import(MNEMONIC)
             .unwrap()
             .derive_root_signing_key()
@@ -606,7 +606,7 @@ impl Fixture {
         (service, clock)
     }
 
-    fn qr_payload(&self) -> PairingQrPayload {
+    pub(crate) fn qr_payload(&self) -> PairingQrPayload {
         PairingQrPayload {
             version: WireVersion::new(),
             offer: self.transcript.offer.clone(),
@@ -614,11 +614,11 @@ impl Fixture {
         }
     }
 
-    fn session_secret(&self) -> PairingSessionSecret {
+    pub(crate) fn session_secret(&self) -> PairingSessionSecret {
         PairingSessionSecret::from_bytes(Self::SESSION_SECRET)
     }
 
-    fn session_id(&self) -> PairingSessionId {
+    pub(crate) fn session_id(&self) -> PairingSessionId {
         self.transcript.offer.session_id
     }
 

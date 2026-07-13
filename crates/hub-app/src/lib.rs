@@ -12,11 +12,8 @@ mod friends;
 mod mailbox_inbox;
 mod mailbox_poll_runtime;
 mod pairing_admission;
-#[allow(dead_code)]
-// Bound to the encrypted-bootstrap approval use case in the next Phase 08 slice.
+mod pairing_approval;
 mod pairing_authorization;
-#[allow(dead_code)]
-// Production bootstrap service wiring follows the durable quarantine installer.
 mod pairing_bootstrap_source;
 mod pairing_confirmation;
 mod pairing_service;
@@ -70,6 +67,12 @@ pub use mailbox_poll_runtime::{
 pub use pairing_admission::{
     PairingApproverAdmissionError, VerifiedPairingApproverProof, validate_pairing_approver,
 };
+pub use pairing_approval::{
+    AuthorizedPairingDevice, PairingApprovalError, PairingApprovalUseCases, PairingBootstrapReport,
+    PreparedPairingAuthorization, PreparedPairingBootstrapDelivery, ReceivedPairingAuthorization,
+};
+pub use pairing_authorization::PairingRootAuthorizationError;
+pub use pairing_bootstrap_source::PairingBootstrapSourceError;
 pub use pairing_confirmation::{
     AuthenticatedPairingClaim, PairingConfirmationError, PreparedPairingClaim,
     abort_pairing_confirmation, prepare_pairing_confirmation,
@@ -149,6 +152,11 @@ impl HubApp {
             document_owners: sync::DocumentOwners::default(),
             delivery_locks: Mutex::new(BTreeMap::new()),
         })
+    }
+
+    #[must_use]
+    pub fn pairing_approval(&self) -> PairingApprovalUseCases<'_> {
+        PairingApprovalUseCases::new(self)
     }
 
     pub fn open_document_sync_session(

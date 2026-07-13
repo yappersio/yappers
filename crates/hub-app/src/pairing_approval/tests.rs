@@ -1,0 +1,293 @@
+use std::sync::Arc;
+
+use hub_core::{
+    codec::decode_canonical_body,
+    governance::{DocumentIdBody, GovernanceRefs, ScopeIdBody, derive_scope_id},
+    manifest::ManifestGovernanceProof,
+    wire::{DocumentKind, WireVersion},
+};
+use hub_crypto::{
+    AccountMnemonic, EntropyError, EntropySource, UnlockThrottle, VaultPassword, VaultRecord,
+    create_pairing_authorization_proposal, verify_pairing_authorization_proposal,
+};
+use hub_net::{
+    EndpointConfig, EndpointMode, HubProtocol, HubRouterBuilder, PairingClient, PairingClientError,
+    PairingHandler,
+};
+use hub_store::{DocumentDescriptor, PairingBootstrapStage, Store};
+use iroh::{EndpointAddr, SecretKey};
+
+use super::{
+    PairingApprovalError, PairingApprovalUseCases, ROOT_AUTHORIZATION_STAGE_TTL_MS,
+    ReceivedPairingAuthorization, deadline,
+};
+use crate::{
+    HubApp, PairingBootstrapSourceError, PairingConfirmationService, PairingNow,
+    pairing_service::tests::{FixedClock, Fixture, PatternEntropy},
+};
+
+const MNEMONIC: &str =
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+struct FailOnceEntropy {
+    value: u8,
+    calls: usize,
+    fail_at: usize,
+}
+
+impl EntropySource for FailOnceEntropy {
+    fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+        let call = self.calls;
+        self.calls += 1;
+        if call == self.fail_at {
+            return Err(EntropyError::Unavailable);
+        }
+        destination.fill(self.value);
+        self.value = self.value.wrapping_add(1);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn production_approval_reuses_exact_source_after_post_install_failure() {
+    let fixture = Fixture::new();
+    let approver_directory = tempfile::tempdir().unwrap();
+    let approver_app = HubApp::open(Some(approver_directory.path())).unwrap();
+    install_initial_governance(&approver_app, &fixture);
+
+    let new_device_directory = tempfile::tempdir().unwrap();
+    let new_device_store = Arc::new(Store::open(Some(new_device_directory.path())).unwrap());
+    let service = PairingConfirmationService::with_bootstrap_store(
+        Arc::clone(&fixture.initiator),
+        FailOnceEntropy {
+            value: 80,
+            calls: 0,
+            fail_at: 2,
+        },
+        FixedClock::new(PairingNow::new(0, 0)),
+        Arc::clone(&new_device_store),
+    );
+    service.create_local(fixture.qr_payload()).unwrap();
+
+    let server = EndpointConfig::new(fixture.initiator_transport.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(HubProtocol::Pairing, PairingHandler::new(service))
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let endpoint = EndpointConfig::new(fixture.approver_transport.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let destination = router.endpoint().addr();
+
+    PairingClient::new()
+        .confirm(
+            &endpoint,
+            destination.clone(),
+            &fixture.transcript,
+            &fixture.session_secret(),
+            fixture.approver.encryption_key(),
+            &mut PatternEntropy(90),
+        )
+        .await
+        .unwrap();
+
+    let approval = approver_app.pairing_approval();
+    let received = approval
+        .request_authorization(&endpoint, destination.clone(), fixture.transcript.clone())
+        .await
+        .unwrap();
+    let prepared = approval.prepare_root_authorization(received).unwrap();
+    let authorized = approval
+        .authorize_with_root(unlock_root_session(), prepared)
+        .unwrap();
+    let prepared_bootstrap = approval
+        .prepare_bootstrap(Arc::clone(&fixture.approver), &authorized)
+        .unwrap();
+
+    let wrong_destination = EndpointAddr::new(SecretKey::from_bytes(&[99; 32]).public());
+    assert!(matches!(
+        approval
+            .send_bootstrap(
+                &endpoint,
+                wrong_destination,
+                &fixture.session_secret(),
+                &prepared_bootstrap,
+                &mut PatternEntropy(100),
+            )
+            .await,
+        Err(PairingApprovalError::Network(
+            PairingClientError::EndpointMismatch
+        ))
+    ));
+
+    assert!(
+        approval
+            .send_bootstrap(
+                &endpoint,
+                destination.clone(),
+                &fixture.session_secret(),
+                &prepared_bootstrap,
+                &mut PatternEntropy(110),
+            )
+            .await
+            .is_err()
+    );
+    let installed_before_retry = new_device_store
+        .pairing_bootstraps()
+        .get(authorized.account_id())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        installed_before_retry.stage,
+        PairingBootstrapStage::CatchingUp
+    );
+
+    add_account_document(&approver_app, authorized.account_id());
+    let report = approval
+        .send_bootstrap(
+            &endpoint,
+            destination.clone(),
+            &fixture.session_secret(),
+            &prepared_bootstrap,
+            &mut PatternEntropy(115),
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.account_id, fixture.root.account_id());
+    assert_eq!(report.device_id, fixture.initiator.device_id());
+    assert_eq!(report.device_generation, fixture.initiator.generation());
+    assert_eq!(
+        installed_before_retry.bundle.manifest.manifest_id,
+        report.manifest_id
+    );
+    assert_eq!(
+        installed_before_retry.bundle.authorization_operation_id,
+        report.authorization_operation_id
+    );
+
+    append_target_revoke(
+        &approver_app,
+        &fixture,
+        &installed_before_retry.bundle.manifest,
+    );
+    assert!(matches!(
+        approval
+            .send_bootstrap(
+                &endpoint,
+                destination,
+                &fixture.session_secret(),
+                &prepared_bootstrap,
+                &mut PatternEntropy(116),
+            )
+            .await,
+        Err(PairingApprovalError::Bootstrap(
+            PairingBootstrapSourceError::GovernanceChanged
+        ))
+    ));
+
+    endpoint.close().await;
+    router.shutdown().await.unwrap();
+}
+
+#[test]
+fn expired_prepared_stage_cannot_authorize_governance() {
+    let fixture = Fixture::new();
+    let approver_directory = tempfile::tempdir().unwrap();
+    let approver_app = HubApp::open(Some(approver_directory.path())).unwrap();
+    install_initial_governance(&approver_app, &fixture);
+    let proposal =
+        create_pairing_authorization_proposal(&fixture.initiator, &fixture.transcript, 1).unwrap();
+    let verified = verify_pairing_authorization_proposal(&proposal, &fixture.transcript).unwrap();
+    let clock = FixedClock::new(PairingNow::new(0, 0));
+    let approval = PairingApprovalUseCases::with_clock(&approver_app, clock.clone());
+    let received = ReceivedPairingAuthorization {
+        transcript: fixture.transcript.clone(),
+        proposal: verified,
+        clock: Arc::new(clock.clone()),
+        root_authorization_deadline_ms: deadline(0, ROOT_AUTHORIZATION_STAGE_TTL_MS).unwrap(),
+        bootstrap_deadline_ms: deadline(0, 300_000).unwrap(),
+    };
+    let prepared = approval.prepare_root_authorization(received).unwrap();
+    clock.set(PairingNow::new(0, ROOT_AUTHORIZATION_STAGE_TTL_MS));
+    let fresh_use_cases =
+        PairingApprovalUseCases::with_clock(&approver_app, FixedClock::new(PairingNow::new(0, 0)));
+
+    assert!(matches!(
+        fresh_use_cases.authorize_with_root(unlock_root_session(), prepared),
+        Err(PairingApprovalError::Expired)
+    ));
+    let page = approver_app
+        .store()
+        .governance()
+        .load_page(fixture.root.account_id(), None, 512)
+        .unwrap();
+    assert_eq!(page.operations.len(), 1);
+}
+
+fn install_initial_governance(app: &HubApp, fixture: &Fixture) {
+    let proof = decode_canonical_body::<ManifestGovernanceProof>(
+        fixture
+            .transcript
+            .challenge
+            .manifest_governance_proof
+            .as_slice(),
+    )
+    .unwrap();
+    let operation = &proof.governance_operations.as_slice()[0];
+    let frontier = app.store().governance().append(operation, &[]).unwrap();
+    assert_eq!(frontier, vec![operation.unsigned.governance_op_id]);
+}
+
+fn add_account_document(app: &HubApp, account_id: hub_core::ids::AccountId) {
+    let body = DocumentIdBody {
+        version: WireVersion::new(),
+        scope_id: derive_scope_id(&ScopeIdBody::account(account_id)).unwrap(),
+        document_kind: DocumentKind::ACCOUNT_CORE,
+        partition: 0,
+        generation: 1,
+    };
+    let descriptor = DocumentDescriptor::new(account_id, body).unwrap();
+    app.store()
+        .documents()
+        .compare_and_replace(&descriptor, None, &[[71; 32]], b"changed-after-install")
+        .unwrap();
+}
+
+fn append_target_revoke(
+    app: &HubApp,
+    fixture: &Fixture,
+    manifest: &hub_core::manifest::DeviceManifest,
+) {
+    let parents =
+        GovernanceRefs::new(manifest.id_body.governance_heads.clone().into_inner()).unwrap();
+    let revoke = fixture
+        .root
+        .revoke_device(
+            fixture.initiator.device_id(),
+            fixture.initiator.generation(),
+            0,
+            None,
+            parents,
+            2,
+        )
+        .unwrap();
+    app.store()
+        .governance()
+        .append(&revoke, manifest.id_body.governance_heads.as_slice())
+        .unwrap();
+}
+
+fn unlock_root_session() -> hub_crypto::RootVaultSession {
+    let mnemonic = AccountMnemonic::import(MNEMONIC).unwrap();
+    let password = VaultPassword::new("pairing-approval-test");
+    let record =
+        VaultRecord::seal_root_password(&mnemonic, &password, &mut PatternEntropy(120)).unwrap();
+    record
+        .unlock_root_password(&password, &mut UnlockThrottle::default(), 0)
+        .unwrap()
+}

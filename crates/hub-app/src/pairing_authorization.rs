@@ -412,7 +412,7 @@ fn next_logical_height(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum PairingRootAuthorizationError {
+pub enum PairingRootAuthorizationError {
     #[error("root authorization ceremony expired")]
     Expired,
     #[error("unlocked root belongs to a different account")]

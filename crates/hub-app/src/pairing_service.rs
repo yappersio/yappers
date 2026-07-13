@@ -644,4 +644,4 @@ fn system_time_ms(time: SystemTime) -> u64 {
 
 mod bootstrap;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -1,0 +1,323 @@
+//! Approver-side pairing orchestration with a short root-unlock boundary.
+
+use std::{fmt, sync::Arc};
+
+use hub_core::{
+    account_governance::{AccountGovernancePage, AccountGovernanceRequest},
+    ids::{AccountId, DeviceId, GovernanceOpId, ManifestId},
+    limits::PAIRING_SESSION_CONTROL_TTL_MS,
+    pairing::{PairingPreAuthorizationTranscript, PairingSessionSecret},
+};
+use hub_crypto::{
+    DeviceKeyBundle, EntropySource, RootVaultSession, VerifiedPairingAuthorizationProposal,
+};
+use hub_net::{
+    IrohEndpoint, IrohEndpointAddr, PairingClient, PairingClientError, PairingGovernanceProvider,
+};
+
+use crate::{
+    HubApp, PairingClock, SystemPairingClock,
+    pairing_authorization::{
+        PairingRootAuthorizationError, PreparedPairingAuthorizationCeremony,
+        QuarantinedDeviceAuthorization, authorize_prepared_pairing_device,
+        prepare_pairing_authorization,
+    },
+    pairing_bootstrap_source::{PairingBootstrapSource, PairingBootstrapSourceError},
+};
+
+const ROOT_AUTHORIZATION_STAGE_TTL_MS: u64 = 60_000;
+
+/// Network-verified proposal. Durable governance has not been snapshotted yet.
+pub struct ReceivedPairingAuthorization {
+    transcript: PairingPreAuthorizationTranscript,
+    proposal: VerifiedPairingAuthorizationProposal,
+    clock: Arc<dyn PairingClock>,
+    root_authorization_deadline_ms: u64,
+    bootstrap_deadline_ms: u64,
+}
+
+/// Stable governance snapshot prepared before root authority is unlocked.
+pub struct PreparedPairingAuthorization {
+    transcript: PairingPreAuthorizationTranscript,
+    ceremony: PreparedPairingAuthorizationCeremony,
+    clock: Arc<dyn PairingClock>,
+    root_authorization_deadline_ms: u64,
+    bootstrap_deadline_ms: u64,
+}
+
+/// Root-authorized device admission. Contains no root or QR secret material.
+pub struct AuthorizedPairingDevice {
+    transcript: PairingPreAuthorizationTranscript,
+    authorization: QuarantinedDeviceAuthorization,
+    clock: Arc<dyn PairingClock>,
+    bootstrap_deadline_ms: u64,
+}
+
+/// Exact root-free bundle, governance closure, and approver key reused by retries.
+pub struct PreparedPairingBootstrapDelivery {
+    source: PairingBootstrapSource,
+    clock: Arc<dyn PairingClock>,
+    bootstrap_deadline_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PairingBootstrapReport {
+    pub account_id: AccountId,
+    pub manifest_id: ManifestId,
+    pub device_id: DeviceId,
+    pub device_generation: u32,
+    pub authorization_operation_id: GovernanceOpId,
+}
+
+pub struct PairingApprovalUseCases<'app> {
+    app: &'app HubApp,
+    client: PairingClient,
+    clock: Arc<dyn PairingClock>,
+}
+
+struct CurrentPairingGovernanceProvider<'source, 'store> {
+    source: &'source PairingBootstrapSource,
+    store: &'store hub_store::Store,
+}
+
+impl PairingGovernanceProvider for CurrentPairingGovernanceProvider<'_, '_> {
+    async fn governance_pages(
+        &self,
+        request: &AccountGovernanceRequest,
+    ) -> Option<Vec<AccountGovernancePage>> {
+        self.source.ensure_current_governance(self.store).ok()?;
+        PairingGovernanceProvider::governance_pages(self.source, request).await
+    }
+}
+
+impl<'app> PairingApprovalUseCases<'app> {
+    pub(crate) fn new(app: &'app HubApp) -> Self {
+        Self {
+            app,
+            client: PairingClient::new(),
+            clock: Arc::new(SystemPairingClock::new()),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_clock<C: PairingClock>(app: &'app HubApp, clock: C) -> Self {
+        Self {
+            app,
+            client: PairingClient::new(),
+            clock: Arc::new(clock),
+        }
+    }
+
+    /// Fetches and verifies the new device's proposal over authenticated Iroh.
+    pub async fn request_authorization(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+        transcript: PairingPreAuthorizationTranscript,
+    ) -> Result<ReceivedPairingAuthorization, PairingApprovalError> {
+        let proposal = self
+            .client
+            .request_authorization_proposal(endpoint, destination, &transcript)
+            .await?;
+        let now = self.clock.now().monotonic_ms();
+        Ok(ReceivedPairingAuthorization {
+            transcript,
+            proposal,
+            clock: Arc::clone(&self.clock),
+            root_authorization_deadline_ms: deadline(now, ROOT_AUTHORIZATION_STAGE_TTL_MS)?,
+            bootstrap_deadline_ms: deadline(now, PAIRING_SESSION_CONTROL_TTL_MS)?,
+        })
+    }
+
+    /// Loads a stable governance snapshot before UI code unlocks the root.
+    pub fn prepare_root_authorization(
+        &self,
+        received: ReceivedPairingAuthorization,
+    ) -> Result<PreparedPairingAuthorization, PairingApprovalError> {
+        require_before_deadline(
+            received.clock.now().monotonic_ms(),
+            received.root_authorization_deadline_ms,
+        )?;
+        let ceremony = prepare_pairing_authorization(&received.proposal, self.app.store())?;
+        Ok(PreparedPairingAuthorization {
+            transcript: received.transcript,
+            ceremony,
+            clock: received.clock,
+            root_authorization_deadline_ms: received.root_authorization_deadline_ms,
+            bootstrap_deadline_ms: received.bootstrap_deadline_ms,
+        })
+    }
+
+    /// Consumes and re-locks root authority before returning to async network work.
+    pub fn authorize_with_root(
+        &self,
+        root: RootVaultSession,
+        prepared: PreparedPairingAuthorization,
+    ) -> Result<AuthorizedPairingDevice, PairingApprovalError> {
+        require_before_deadline(
+            prepared.clock.now().monotonic_ms(),
+            prepared.root_authorization_deadline_ms,
+        )?;
+        let authorization =
+            authorize_prepared_pairing_device(root, prepared.ceremony, self.app.store())?;
+        Ok(AuthorizedPairingDevice {
+            transcript: prepared.transcript,
+            authorization,
+            clock: prepared.clock,
+            bootstrap_deadline_ms: prepared.bootstrap_deadline_ms,
+        })
+    }
+
+    /// Freezes one exact root-free source before the first delivery attempt.
+    pub fn prepare_bootstrap(
+        &self,
+        approver: Arc<DeviceKeyBundle>,
+        authorized: &AuthorizedPairingDevice,
+    ) -> Result<PreparedPairingBootstrapDelivery, PairingApprovalError> {
+        require_before_deadline(
+            authorized.clock.now().monotonic_ms(),
+            authorized.bootstrap_deadline_ms,
+        )?;
+        let source = PairingBootstrapSource::prepare(
+            &authorized.authorization,
+            authorized.transcript.clone(),
+            approver,
+            self.app.store(),
+        )?;
+        Ok(PreparedPairingBootstrapDelivery {
+            source,
+            clock: Arc::clone(&authorized.clock),
+            bootstrap_deadline_ms: authorized.bootstrap_deadline_ms,
+        })
+    }
+
+    /// Retries the exact prepared bundle without rebuilding it or unlocking root.
+    pub async fn send_bootstrap<E: EntropySource>(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+        session_secret: &PairingSessionSecret,
+        prepared: &PreparedPairingBootstrapDelivery,
+        entropy: &mut E,
+    ) -> Result<PairingBootstrapReport, PairingApprovalError> {
+        require_before_deadline(
+            prepared.clock.now().monotonic_ms(),
+            prepared.bootstrap_deadline_ms,
+        )?;
+        let source = &prepared.source;
+        source.ensure_current_governance(self.app.store())?;
+        let provider = CurrentPairingGovernanceProvider {
+            source,
+            store: self.app.store(),
+        };
+        let bundle = source.bundle();
+        let report = PairingBootstrapReport {
+            account_id: bundle.manifest.id_body.account_id,
+            manifest_id: bundle.manifest.manifest_id,
+            device_id: source.transcript().offer.initiator_device_id,
+            device_generation: source.transcript().offer.proposed_device_generation,
+            authorization_operation_id: bundle.authorization_operation_id,
+        };
+        self.client
+            .bootstrap(
+                endpoint,
+                destination,
+                source.transcript(),
+                session_secret,
+                bundle,
+                source.approver_encryption_key(),
+                entropy,
+                &provider,
+            )
+            .await?;
+        Ok(report)
+    }
+}
+
+impl AuthorizedPairingDevice {
+    #[must_use]
+    pub fn account_id(&self) -> AccountId {
+        self.authorization.manifest().id_body.account_id
+    }
+
+    #[must_use]
+    pub const fn device_id(&self) -> DeviceId {
+        self.transcript.offer.initiator_device_id
+    }
+
+    #[must_use]
+    pub const fn device_generation(&self) -> u32 {
+        self.transcript.offer.proposed_device_generation
+    }
+}
+
+impl fmt::Debug for ReceivedPairingAuthorization {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ReceivedPairingAuthorization")
+            .field("session_id", &self.transcript.offer.session_id)
+            .field("device_id", &self.transcript.offer.initiator_device_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for PreparedPairingAuthorization {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PreparedPairingAuthorization")
+            .field("session_id", &self.transcript.offer.session_id)
+            .field("state", &"[REDACTED]")
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for AuthorizedPairingDevice {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("AuthorizedPairingDevice")
+            .field("account_id", &self.account_id())
+            .field("device_id", &self.device_id())
+            .field("device_generation", &self.device_generation())
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for PreparedPairingBootstrapDelivery {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PreparedPairingBootstrapDelivery")
+            .field("source", &self.source)
+            .field("bootstrap_deadline_ms", &self.bootstrap_deadline_ms)
+            .finish()
+    }
+}
+
+fn deadline(now_ms: u64, ttl_ms: u64) -> Result<u64, PairingApprovalError> {
+    now_ms
+        .checked_add(ttl_ms)
+        .ok_or(PairingApprovalError::DeadlineOverflow)
+}
+
+fn require_before_deadline(now_ms: u64, deadline_ms: u64) -> Result<(), PairingApprovalError> {
+    if now_ms >= deadline_ms {
+        return Err(PairingApprovalError::Expired);
+    }
+    Ok(())
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PairingApprovalError {
+    #[error("pairing approval stage expired")]
+    Expired,
+    #[error("pairing approval deadline overflowed")]
+    DeadlineOverflow,
+    #[error(transparent)]
+    Network(#[from] PairingClientError),
+    #[error(transparent)]
+    Authorization(#[from] PairingRootAuthorizationError),
+    #[error(transparent)]
+    Bootstrap(#[from] PairingBootstrapSourceError),
+}
+
+#[cfg(test)]
+mod tests;

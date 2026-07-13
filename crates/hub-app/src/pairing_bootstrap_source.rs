@@ -24,7 +24,7 @@ use hub_core::{
     wire::WireVersion,
 };
 use hub_crypto::{
-    CryptoError, DeviceKeyBundle, verify_account_governance_page_signature,
+    CryptoError, DeviceEncryptionKey, DeviceKeyBundle, verify_account_governance_page_signature,
     verify_account_governance_request_signature,
 };
 use hub_net::PairingGovernanceProvider;
@@ -114,10 +114,6 @@ impl PairingBootstrapSource {
         let document_hints = PairingBootstrapDocuments::new(hints)
             .map_err(|_| PairingBootstrapSourceError::InvalidBootstrap)?;
 
-        if store.governance().persisted_frontier_token(account_id)? != governance.frontier() {
-            return Err(PairingBootstrapSourceError::GovernanceChanged);
-        }
-
         let bundle = PairingBootstrapBundle {
             version: WireVersion::new(),
             session_id: authorization.session_id(),
@@ -140,13 +136,15 @@ impl PairingBootstrapSource {
         let bootstrap_hash = derive_pairing_bootstrap_hash(&bundle)
             .map_err(|_| PairingBootstrapSourceError::InvalidBootstrap)?;
 
-        Ok(Self {
+        let source = Self {
             transcript,
             bundle,
             bootstrap_hash,
             governance,
             approver,
-        })
+        };
+        source.ensure_current_governance(store)?;
+        Ok(source)
     }
 
     #[must_use]
@@ -154,7 +152,27 @@ impl PairingBootstrapSource {
         &self.bundle
     }
 
+    pub(crate) fn transcript(&self) -> &PairingPreAuthorizationTranscript {
+        &self.transcript
+    }
+
+    pub(crate) fn approver_encryption_key(&self) -> &DeviceEncryptionKey {
+        self.approver.encryption_key()
+    }
+
+    pub(crate) fn ensure_current_governance(
+        &self,
+        store: &Store,
+    ) -> Result<(), PairingBootstrapSourceError> {
+        let account_id = self.bundle.manifest.id_body.account_id;
+        if store.governance().persisted_frontier_token(account_id)? != self.governance.frontier() {
+            return Err(PairingBootstrapSourceError::GovernanceChanged);
+        }
+        Ok(())
+    }
+
     #[must_use]
+    #[cfg(test)]
     pub(crate) const fn bootstrap_hash(&self) -> PairingBootstrapHash {
         self.bootstrap_hash
     }
@@ -412,7 +430,7 @@ fn exact_ancestor_closure(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum PairingBootstrapSourceError {
+pub enum PairingBootstrapSourceError {
     #[error("pairing authorization does not match the transcript or durable governance")]
     AuthorizationMismatch,
     #[error("pairing authorization manifest does not match complete governance")]
