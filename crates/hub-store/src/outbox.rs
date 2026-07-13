@@ -143,6 +143,8 @@ pub enum OutboxStoreError {
     PairingBootstrap(#[from] crate::PairingBootstrapStoreError),
     #[error(transparent)]
     Governance(#[from] crate::GovernanceStoreError),
+    #[error(transparent)]
+    ActivityPublication(#[from] crate::ActivityPublicationStoreError),
     #[error("outbox sender selector is invalid")]
     InvalidSender,
     #[error("outbox delivery does not exist")]

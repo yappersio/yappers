@@ -3,6 +3,7 @@
 mod accepted_contact_manifest_adoption;
 mod account_view;
 mod activity;
+mod activity_publication;
 mod authority_commit;
 mod data_dir;
 mod db;
@@ -127,4 +128,11 @@ pub use account_view::{
 pub use activity::{
     ActivityRecord, ActivityRepository, ActivityStoreError, MAX_ACTIVITY_BYTES,
     MAX_ACTIVITY_RECORDS_PER_ACCOUNT, MAX_RECENT_ACTIVITY,
+};
+pub use activity_publication::{
+    ActivityPublicationCursor, ActivityPublicationDirection, ActivityPublicationPage,
+    ActivityPublicationPayload, ActivityPublicationRecord, ActivityPublicationRepository,
+    ActivityPublicationSelector, ActivityPublicationStoreError,
+    MAX_ACTIVITY_PUBLICATION_BYTES_PER_SELECTOR, MAX_ACTIVITY_PUBLICATION_RECORD_BYTES,
+    MAX_ACTIVITY_PUBLICATIONS_PER_SELECTOR,
 };

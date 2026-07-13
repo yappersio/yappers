@@ -321,6 +321,7 @@ impl<'store> OutboxRepository<'store> {
                 mailbox_copy: meta.mailbox_copy,
             };
         }
+        crate::activity_publication::insert_outgoing_in_write(&write, &delivery.envelope)?;
         if let Some((local_account, target_event_id, verified_lane, records)) = authored {
             crate::relationship::publish_authored_relationship_in_write(
                 &write,
@@ -572,6 +573,7 @@ impl<'store> OutboxRepository<'store> {
                 mailbox_copy: meta.mailbox_copy,
             };
         }
+        crate::activity_publication::insert_outgoing_in_write(&write, &delivery.envelope)?;
         write.commit().map_err(StoreError::from)?;
         Ok(delivery)
     }

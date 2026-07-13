@@ -131,6 +131,11 @@ impl Store {
     }
 
     #[must_use]
+    pub fn activity_publications(&self) -> crate::ActivityPublicationRepository<'_> {
+        crate::ActivityPublicationRepository::new(self)
+    }
+
+    #[must_use]
     pub fn inbox(&self) -> crate::InboxRepository<'_> {
         crate::InboxRepository::new(self)
     }

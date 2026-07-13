@@ -353,6 +353,16 @@ impl<'store> InboxRepository<'store> {
                 .map_err(StoreError::from)?;
         }
         persist_receipt_bytes(&write, envelope.packet_id, &encoded_receipt)?;
+        crate::activity_publication::insert_incoming_in_write(
+            &write,
+            crate::ActivityPublicationSelector {
+                account_id: receiver.account_id,
+                device_id: receiver.device_id,
+                device_generation: receiver.device_generation,
+            },
+            envelope,
+            &receipt,
+        )?;
         hook(&write)?;
         write.commit().map_err(StoreError::from)?;
         Ok(InboxReceiveOutcome { receipt, kind })
@@ -558,6 +568,8 @@ pub enum InboxStoreError {
     Crypto(#[from] CryptoError),
     #[error(transparent)]
     Relationship(#[from] crate::RelationshipStoreError),
+    #[error(transparent)]
+    ActivityPublication(#[from] crate::ActivityPublicationStoreError),
     #[error("packet id is already bound to different envelope bytes")]
     PacketConflict,
     #[error("delivery id is already bound to a different sender or recipient")]

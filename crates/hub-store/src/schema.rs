@@ -50,6 +50,8 @@ pub(crate) const PEER_SYNC_STATES: TableDefinition<&[u8], &[u8]> =
 pub(crate) const ACTIVITY: TableDefinition<&[u8], &[u8]> = TableDefinition::new("activity");
 pub(crate) const ACTIVITY_ALLOCATORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("activity_allocators");
+pub(crate) const ACTIVITY_PUBLICATIONS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("activity_publications");
 pub(crate) const TRANSPORT_BINDINGS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("transport_bindings");
 pub(crate) const HUB_CARDS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("hub_cards");
@@ -120,7 +122,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 19] = [
     PEER_GOVERNANCE_DIRECTORY_USAGE,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 54] = [
+pub(crate) const TABLE_NAMES: [&str; 55] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -151,6 +153,7 @@ pub(crate) const TABLE_NAMES: [&str; 54] = [
     "peer_sync_states",
     "activity",
     "activity_allocators",
+    "activity_publications",
     "transport_bindings",
     "hub_cards",
     "local_mailbox_routes",
