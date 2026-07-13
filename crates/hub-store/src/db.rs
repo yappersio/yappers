@@ -25,27 +25,29 @@ impl Store {
                 source,
             })?;
         schema_init::initialize(&database)?;
-        crate::pairing_bootstrap::audit_pairing_bootstraps(&database)?;
-        crate::pairing_catch_up::audit_pairing_catch_up(&database)?;
-        crate::relationship::audit(&database)?;
-        crate::account_view::audit(&database)?;
-        crate::peer_governance::audit(&database)?;
-        crate::peer_governance_refresh::audit(&database)?;
-        crate::documents::audit_documents(&database)?;
-        crate::outbox::audit_packet_evidence(&database)?;
-        crate::outbox::audit_delivery_history(&database)
-            .map_err(|_| StoreError::Corrupt("outbox delivery history audit failed"))?;
-        crate::inbox::audit_inbox(&database)?;
-        crate::hub_card::audit_hub_cards(&database)?;
-        crate::hub_card::local_route::audit(&database)?;
-        crate::hub_card::audit_mailbox_route_grace(&database)?;
-        crate::transport_binding::audit_transport_bindings(&database)?;
-        Ok(Self {
+        let store = Self {
             data_dir,
             database,
             vault_guard: Mutex::new(()),
             _lock: instance_lock,
-        })
+        };
+        crate::identity_init::recover_pending(&store)?;
+        crate::pairing_bootstrap::audit_pairing_bootstraps(&store.database)?;
+        crate::pairing_catch_up::audit_pairing_catch_up(&store.database)?;
+        crate::relationship::audit(&store.database)?;
+        crate::account_view::audit(&store.database)?;
+        crate::peer_governance::audit(&store.database)?;
+        crate::peer_governance_refresh::audit(&store.database)?;
+        crate::documents::audit_documents(&store.database)?;
+        crate::outbox::audit_packet_evidence(&store.database)?;
+        crate::outbox::audit_delivery_history(&store.database)
+            .map_err(|_| StoreError::Corrupt("outbox delivery history audit failed"))?;
+        crate::inbox::audit_inbox(&store.database)?;
+        crate::hub_card::audit_hub_cards(&store.database)?;
+        crate::hub_card::local_route::audit(&store.database)?;
+        crate::hub_card::audit_mailbox_route_grace(&store.database)?;
+        crate::transport_binding::audit_transport_bindings(&store.database)?;
+        Ok(store)
     }
 
     #[must_use]

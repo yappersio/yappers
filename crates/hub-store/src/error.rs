@@ -63,4 +63,15 @@ pub enum StoreError {
         #[source]
         source: io::Error,
     },
+    #[error("initial identity journal conflicts with durable local identity")]
+    IdentityInitConflict,
+    #[error("initial identity journal is corrupt: {0}")]
+    IdentityInitCorrupt(&'static str),
+    #[error("initial identity journal I/O operation {operation} failed for {path}: {source}")]
+    IdentityInitIo {
+        operation: &'static str,
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
 }

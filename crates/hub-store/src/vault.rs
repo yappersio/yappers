@@ -65,6 +65,11 @@ impl VaultSnapshot {
     pub const fn throttle(&self) -> UnlockThrottle {
         self.throttle
     }
+
+    #[must_use]
+    pub const fn record(&self) -> &VaultRecord {
+        &self.record
+    }
 }
 
 #[derive(Debug, thiserror::Error)]

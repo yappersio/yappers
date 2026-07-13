@@ -1,0 +1,424 @@
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+};
+
+use hub_core::{
+    codec::{decode_canonical_body, encode_canonical_body},
+    governance::RootGovernanceEnvelope,
+    manifest::DeviceManifest,
+    wire::GovernanceActionKind,
+};
+use hub_crypto::{UnlockThrottle, VaultRecord, VaultRecordKind};
+use hub_viewbase::{ManifestCatalog, ValidatedManifest, validate_complete_governance};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    GovernanceManifestCommitError, GovernanceStoreError, ManifestStoreError, Store, StoreError,
+    StoreResult, VaultKey,
+};
+
+const JOURNAL_FILE: &str = "identity-init.pending";
+const JOURNAL_TEMP_FILE: &str = "identity-init.pending.tmp";
+const JOURNAL_MAGIC: &[u8; 8] = b"HUBINIT\0";
+const MAX_VAULT_RECORD_BYTES: usize = 16 * 1024;
+const MAX_AUTHORIZATION_BYTES: usize = 32 * 1024;
+const MAX_JOURNAL_BYTES: usize = 72 * 1024;
+
+#[derive(Clone, Debug)]
+pub struct InitialIdentity {
+    root_vault: VaultRecord,
+    device_vault: VaultRecord,
+    authorization: RootGovernanceEnvelope,
+}
+
+impl InitialIdentity {
+    pub fn new(
+        root_vault: VaultRecord,
+        device_vault: VaultRecord,
+        authorization: RootGovernanceEnvelope,
+    ) -> StoreResult<Self> {
+        let value = Self {
+            root_vault,
+            device_vault,
+            authorization,
+        };
+        PreparedIdentity::new(&value)?;
+        Ok(value)
+    }
+}
+
+impl Store {
+    pub fn install_initial_identity(
+        &self,
+        identity: &InitialIdentity,
+    ) -> StoreResult<DeviceManifest> {
+        let prepared = PreparedIdentity::new(identity)?;
+        let journal_path = self.data_dir().join(JOURNAL_FILE);
+        if !journal_path.exists() && durable_identity_exists(self, identity)? {
+            return Err(StoreError::IdentityInitConflict);
+        }
+        let encoded = encode_journal(identity)?;
+        stage_journal(self.data_dir(), &encoded)?;
+        recover_pending(self)?;
+        Ok(prepared.manifest.manifest().clone())
+    }
+}
+
+pub(crate) fn recover_pending(store: &Store) -> StoreResult<()> {
+    remove_stale_temp(store.data_dir())?;
+    let path = store.data_dir().join(JOURNAL_FILE);
+    let encoded = match read_optional(&path)? {
+        Some(encoded) => encoded,
+        None => return Ok(()),
+    };
+    let identity = decode_journal(&encoded)?;
+    let prepared = PreparedIdentity::new(&identity)?;
+    ensure_vault(store, &identity.root_vault)?;
+    ensure_vault(store, &identity.device_vault)?;
+    ensure_authority(store, &identity.authorization, &prepared.manifest)?;
+    remove_journal(store.data_dir())
+}
+
+fn stage_journal(data_dir: &Path, encoded: &[u8]) -> StoreResult<()> {
+    let path = data_dir.join(JOURNAL_FILE);
+    if let Some(existing) = read_optional(&path)? {
+        if existing == encoded {
+            return Ok(());
+        }
+        return Err(StoreError::IdentityInitConflict);
+    }
+    remove_stale_temp(data_dir)?;
+    let temp = data_dir.join(JOURNAL_TEMP_FILE);
+    let mut options = OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(&temp)
+        .map_err(|source| identity_io("create", &temp, source))?;
+    file.write_all(encoded)
+        .map_err(|source| identity_io("write", &temp, source))?;
+    file.sync_all()
+        .map_err(|source| identity_io("sync", &temp, source))?;
+    publish_pending(&temp, &path).map_err(|source| identity_io("publish", &path, source))?;
+    sync_parent(data_dir).map_err(|source| identity_io("sync directory", data_dir, source))
+}
+
+fn durable_identity_exists(store: &Store, identity: &InitialIdentity) -> StoreResult<bool> {
+    for record in [&identity.root_vault, &identity.device_vault] {
+        let key = VaultKey::new(record.account_id(), record.kind());
+        match store.vault().load(key) {
+            Ok(_) => return Ok(true),
+            Err(StoreError::VaultNotFound) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    store
+        .governance()
+        .frontier(identity.authorization.unsigned.id_body.account_id)
+        .map(|frontier| !frontier.is_empty())
+        .map_err(map_governance_error)
+}
+
+fn ensure_vault(store: &Store, record: &VaultRecord) -> StoreResult<()> {
+    let key = VaultKey::new(record.account_id(), record.kind());
+    match store.vault().load(key) {
+        Ok(existing) => {
+            if existing.revision() != 1
+                || existing.throttle() != UnlockThrottle::default()
+                || existing.record().encode().map_err(StoreError::VaultCodec)?
+                    != record.encode().map_err(StoreError::VaultCodec)?
+            {
+                return Err(StoreError::IdentityInitConflict);
+            }
+            Ok(())
+        }
+        Err(StoreError::VaultNotFound) => store
+            .vault()
+            .create(record, UnlockThrottle::default())
+            .map(drop),
+        Err(error) => Err(error),
+    }
+}
+
+fn ensure_authority(
+    store: &Store,
+    authorization: &RootGovernanceEnvelope,
+    manifest: &ValidatedManifest,
+) -> StoreResult<()> {
+    let account_id = authorization.unsigned.id_body.account_id;
+    let operation_id = authorization.unsigned.governance_op_id;
+    let expected_frontier = vec![operation_id];
+    let current = store
+        .governance()
+        .frontier(account_id)
+        .map_err(map_governance_error)?;
+    if current.is_empty() {
+        return store
+            .append_governance_with_manifest(authorization, &[], manifest)
+            .map(drop)
+            .map_err(map_commit_error);
+    }
+    if current != expected_frontier
+        || store
+            .governance()
+            .get(account_id, operation_id)
+            .map_err(map_governance_error)?
+            != Some(authorization.clone())
+        || store
+            .manifests()
+            .get_trusted(account_id, manifest.manifest().manifest_id)
+            .map_err(map_manifest_error)?
+            != Some(manifest.manifest().clone())
+    {
+        return Err(StoreError::IdentityInitConflict);
+    }
+    Ok(())
+}
+
+fn map_commit_error(error: GovernanceManifestCommitError) -> StoreError {
+    match error {
+        GovernanceManifestCommitError::Store(error) => error,
+        GovernanceManifestCommitError::Governance(error) => map_governance_error(error),
+        GovernanceManifestCommitError::Manifest(error) => map_manifest_error(error),
+        GovernanceManifestCommitError::AuthorityMismatch => {
+            StoreError::IdentityInitCorrupt("authorization and manifest frontier differ")
+        }
+    }
+}
+
+fn map_governance_error(error: GovernanceStoreError) -> StoreError {
+    match error {
+        GovernanceStoreError::Store(error) => error,
+        _ => StoreError::Corrupt("initial identity governance state is invalid"),
+    }
+}
+
+fn map_manifest_error(error: ManifestStoreError) -> StoreError {
+    match error {
+        ManifestStoreError::Store(error) => error,
+        _ => StoreError::Corrupt("initial identity manifest state is invalid"),
+    }
+}
+
+struct PreparedIdentity {
+    manifest: ValidatedManifest,
+}
+
+impl PreparedIdentity {
+    fn new(identity: &InitialIdentity) -> StoreResult<Self> {
+        let account_id = identity.authorization.unsigned.id_body.account_id;
+        if identity.root_vault.kind() != VaultRecordKind::Root
+            || identity.device_vault.kind() != VaultRecordKind::Device
+            || identity.root_vault.account_id() != account_id
+            || identity.device_vault.account_id() != account_id
+            || identity.authorization.unsigned.id_body.action_kind
+                != GovernanceActionKind::AUTHORIZE
+            || !identity.authorization.unsigned.id_body.parents.is_empty()
+            || identity.authorization.unsigned.id_body.logical_height != 0
+        {
+            return Err(StoreError::IdentityInitCorrupt(
+                "initial records do not describe one root authorization",
+            ));
+        }
+        let operations = std::slice::from_ref(&identity.authorization);
+        let governance = validate_complete_governance(account_id, operations).map_err(|_| {
+            StoreError::IdentityInitCorrupt("initial authorization is not complete governance")
+        })?;
+        if governance.reduction().accepted.len() != 1 || !governance.reduction().rejected.is_empty()
+        {
+            return Err(StoreError::IdentityInitCorrupt(
+                "initial authorization was not accepted exactly once",
+            ));
+        }
+        let manifest = governance
+            .authority_snapshot()
+            .map_err(|_| StoreError::IdentityInitCorrupt("initial manifest is unavailable"))?
+            .manifest()
+            .clone();
+        if manifest.id_body.active_devices.len() != 1 {
+            return Err(StoreError::IdentityInitCorrupt(
+                "initial manifest must contain one active device",
+            ));
+        }
+        let mut catalog = ManifestCatalog::new();
+        catalog
+            .validate_and_insert(&manifest, operations)
+            .map_err(|_| StoreError::IdentityInitCorrupt("initial manifest did not validate"))?;
+        let manifest = catalog.validated_manifest(manifest.manifest_id).ok_or(
+            StoreError::IdentityInitCorrupt("initial manifest did not enter the trusted catalog"),
+        )?;
+        Ok(Self { manifest })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct JournalWire {
+    version: u16,
+    root_vault: Vec<u8>,
+    device_vault: Vec<u8>,
+    authorization: Vec<u8>,
+}
+
+fn encode_journal(identity: &InitialIdentity) -> StoreResult<Vec<u8>> {
+    let wire = JournalWire {
+        version: 1,
+        root_vault: identity
+            .root_vault
+            .encode()
+            .map_err(StoreError::VaultCodec)?,
+        device_vault: identity
+            .device_vault
+            .encode()
+            .map_err(StoreError::VaultCodec)?,
+        authorization: encode_canonical_body(&identity.authorization)
+            .map_err(|_| StoreError::IdentityInitCorrupt("authorization encoding failed"))?,
+    };
+    validate_wire(&wire)?;
+    let body = postcard::to_allocvec(&wire)
+        .map_err(|_| StoreError::IdentityInitCorrupt("journal encoding failed"))?;
+    let mut encoded = Vec::with_capacity(JOURNAL_MAGIC.len() + body.len());
+    encoded.extend_from_slice(JOURNAL_MAGIC);
+    encoded.extend_from_slice(&body);
+    if encoded.len() > MAX_JOURNAL_BYTES {
+        return Err(StoreError::IdentityInitCorrupt("journal exceeds its limit"));
+    }
+    Ok(encoded)
+}
+
+fn decode_journal(encoded: &[u8]) -> StoreResult<InitialIdentity> {
+    if encoded.len() > MAX_JOURNAL_BYTES || !encoded.starts_with(JOURNAL_MAGIC) {
+        return Err(StoreError::IdentityInitCorrupt("invalid journal header"));
+    }
+    let body = &encoded[JOURNAL_MAGIC.len()..];
+    let (wire, trailing) = postcard::take_from_bytes::<JournalWire>(body)
+        .map_err(|_| StoreError::IdentityInitCorrupt("journal decoding failed"))?;
+    if !trailing.is_empty() {
+        return Err(StoreError::IdentityInitCorrupt(
+            "journal has trailing bytes",
+        ));
+    }
+    validate_wire(&wire)?;
+    if postcard::to_allocvec(&wire)
+        .map_err(|_| StoreError::IdentityInitCorrupt("journal encoding failed"))?
+        != body
+    {
+        return Err(StoreError::IdentityInitCorrupt("journal is not canonical"));
+    }
+    let root_vault = VaultRecord::decode(&wire.root_vault).map_err(StoreError::VaultCodec)?;
+    let device_vault = VaultRecord::decode(&wire.device_vault).map_err(StoreError::VaultCodec)?;
+    let authorization = decode_canonical_body(&wire.authorization)
+        .map_err(|_| StoreError::IdentityInitCorrupt("authorization decoding failed"))?;
+    InitialIdentity::new(root_vault, device_vault, authorization)
+}
+
+fn validate_wire(wire: &JournalWire) -> StoreResult<()> {
+    if wire.version != 1
+        || wire.root_vault.len() > MAX_VAULT_RECORD_BYTES
+        || wire.device_vault.len() > MAX_VAULT_RECORD_BYTES
+        || wire.authorization.len() > MAX_AUTHORIZATION_BYTES
+    {
+        return Err(StoreError::IdentityInitCorrupt(
+            "journal fields exceed their limits",
+        ));
+    }
+    Ok(())
+}
+
+fn read_optional(path: &Path) -> StoreResult<Option<Vec<u8>>> {
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(identity_io("open", path, source)),
+    };
+    let length = file
+        .metadata()
+        .map_err(|source| identity_io("metadata", path, source))?
+        .len();
+    if length > MAX_JOURNAL_BYTES as u64 {
+        return Err(StoreError::IdentityInitCorrupt("journal exceeds its limit"));
+    }
+    let mut encoded = Vec::with_capacity(length as usize);
+    file.read_to_end(&mut encoded)
+        .map_err(|source| identity_io("read", path, source))?;
+    Ok(Some(encoded))
+}
+
+fn remove_journal(data_dir: &Path) -> StoreResult<()> {
+    let path = data_dir.join(JOURNAL_FILE);
+    fs::remove_file(&path).map_err(|source| identity_io("remove", &path, source))?;
+    sync_parent(data_dir).map_err(|source| identity_io("sync directory", data_dir, source))
+}
+
+fn remove_stale_temp(data_dir: &Path) -> StoreResult<()> {
+    let path = data_dir.join(JOURNAL_TEMP_FILE);
+    match fs::remove_file(&path) {
+        Ok(()) => {
+            sync_parent(data_dir).map_err(|source| identity_io("sync directory", data_dir, source))
+        }
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(identity_io("remove stale temp", &path, source)),
+    }
+}
+
+#[cfg(windows)]
+fn publish_pending(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::{
+        Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW},
+        core::PCWSTR,
+    };
+
+    let from = from
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
+    let to = to
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
+    unsafe {
+        MoveFileExW(
+            PCWSTR(from.as_ptr()),
+            PCWSTR(to.as_ptr()),
+            MOVEFILE_WRITE_THROUGH,
+        )
+    }
+    .map_err(|error| {
+        let win32_code = (error.code().0 as u32 & 0xffff) as i32;
+        std::io::Error::from_raw_os_error(win32_code)
+    })
+}
+
+#[cfg(not(windows))]
+fn publish_pending(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::rename(from, to)
+}
+
+#[cfg(windows)]
+fn sync_parent(_: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn sync_parent(path: &Path) -> std::io::Result<()> {
+    File::open(path)?.sync_all()
+}
+
+fn identity_io(operation: &'static str, path: &Path, source: std::io::Error) -> StoreError {
+    StoreError::IdentityInitIo {
+        operation,
+        path: PathBuf::from(path),
+        source,
+    }
+}
+
+#[cfg(test)]
+mod tests;
