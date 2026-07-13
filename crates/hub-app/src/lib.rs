@@ -1,6 +1,7 @@
 //! Product use-case and application-state orchestration boundary.
 
 mod account_initialization;
+mod account_sync;
 mod account_view_publication;
 mod delivery;
 mod delivery_retry;
@@ -47,6 +48,10 @@ use std::{
 pub use account_initialization::{
     AccountInitializationError, AccountInitializationOutcome, InitialVaultProtector,
     InitializedAccount, LocalAccountActivationError,
+};
+pub use account_sync::{
+    AccountDocumentSyncReport, AccountSyncError, AccountSyncReport, AccountSyncServer,
+    AccountSyncServerError, AccountSyncStatus, AccountSyncUseCases, PeerAccountSyncStatus,
 };
 pub use account_view_publication::{AccountViewPublicationError, RebuildAccountViewError};
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};
@@ -227,6 +232,11 @@ impl HubApp {
     #[must_use]
     pub fn pairing_catch_up(&self) -> PairingCatchUpUseCases<'_> {
         PairingCatchUpUseCases::new(self)
+    }
+
+    #[must_use]
+    pub fn account_sync(&self) -> AccountSyncUseCases<'_> {
+        AccountSyncUseCases::new(self)
     }
 
     pub fn open_document_sync_session(

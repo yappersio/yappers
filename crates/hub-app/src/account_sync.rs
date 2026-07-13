@@ -1,0 +1,542 @@
+use std::{collections::BTreeMap, fmt, sync::Arc};
+
+use hub_core::{
+    device_catalog::CatalogEntry,
+    ids::{AccountId, CatalogId, DeviceId, DocumentId, ManifestId},
+};
+use hub_crypto::EntropySource;
+use hub_net::{
+    DeviceCatalogHandler, EndpointMode, HubProtocol, HubRouter, HubRouterBuilder, IrohEndpointAddr,
+    PeerGovernanceHandler, endpoint_addr_from_hints,
+};
+use hub_store::{
+    LocalIdentity, PeerSyncKey, RelationshipDocumentDescriptor, TransportBindingSelector,
+};
+use hub_viewbase::ExternalContactEvidenceCatalog;
+
+use crate::{
+    DeviceCatalogError, DeviceCatalogIngress, HubAccountRebuildError, HubApp,
+    LocalAccountActivationError, LocalDeviceBindError, LocalDeviceNode, LocalDeviceUnlockError,
+    LocalTransportBindingError, PairingRootAuthorizationError, PairingRuntimeError,
+    PeerGovernanceError, PeerGovernanceIngress, RebuildAccountViewError,
+    device_catalog::FetchedDeviceCatalog,
+    pairing_authorization::load_current_governance,
+    sync::{
+        AccountDocumentDescriptor, DeviceSyncClient, DeviceSyncHandler, DeviceSyncNetworkError,
+        DeviceSyncReport, DeviceSyncRuntimeConfig, DeviceSyncTarget,
+    },
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeerAccountSyncStatus {
+    pub device_id: DeviceId,
+    pub device_generation: u32,
+    pub recorded_documents: u32,
+    pub total_documents: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountSyncStatus {
+    pub account_id: AccountId,
+    pub manifest_id: ManifestId,
+    pub local_device_id: DeviceId,
+    pub local_device_generation: u32,
+    pub total_documents: u32,
+    pub peers: Vec<PeerAccountSyncStatus>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AccountDocumentSyncReport {
+    pub document_id: DocumentId,
+    pub sync: DeviceSyncReport,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountSyncReport {
+    pub account_id: AccountId,
+    pub manifest_id: ManifestId,
+    pub peer_device_id: DeviceId,
+    pub peer_device_generation: u32,
+    pub catalog_id: CatalogId,
+    pub refreshed_peer_governance: u32,
+    pub documents: Vec<AccountDocumentSyncReport>,
+}
+
+pub struct AccountSyncUseCases<'app> {
+    app: &'app HubApp,
+    client: DeviceSyncClient,
+}
+
+impl<'app> AccountSyncUseCases<'app> {
+    pub(crate) fn new(app: &'app HubApp) -> Self {
+        Self {
+            app,
+            client: DeviceSyncClient::new(DeviceSyncRuntimeConfig::production()),
+        }
+    }
+
+    pub fn status(&self) -> Result<AccountSyncStatus, AccountSyncError> {
+        let identity = self
+            .app
+            .activate_local_account()?
+            .ok_or(AccountSyncError::AccountNotInitialized)?;
+        let governance = load_current_governance(self.app.store(), identity.account_id())?;
+        let complete = hub_viewbase::validate_complete_governance(
+            identity.account_id(),
+            governance.operations(),
+        )?;
+        let manifest = complete.authority_snapshot()?.manifest().clone();
+        let documents = self
+            .app
+            .store()
+            .documents()
+            .catalog_entries(identity.account_id())?;
+        let total_documents =
+            u32::try_from(documents.len()).map_err(|_| AccountSyncError::ReportOverflow)?;
+        let mut peers = Vec::new();
+        for peer in manifest
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .filter(|peer| {
+                peer.device_id != identity.device_id()
+                    || peer.device_generation != identity.device_generation()
+            })
+        {
+            let mut recorded_documents = 0_u32;
+            for document in &documents {
+                let key = PeerSyncKey::new(
+                    identity.account_id(),
+                    document.document_id,
+                    peer.device_id,
+                    peer.device_generation,
+                )?;
+                if self.app.store().documents().peer_sync_state(key)?.is_some() {
+                    recorded_documents = recorded_documents
+                        .checked_add(1)
+                        .ok_or(AccountSyncError::ReportOverflow)?;
+                }
+            }
+            peers.push(PeerAccountSyncStatus {
+                device_id: peer.device_id,
+                device_generation: peer.device_generation,
+                recorded_documents,
+                total_documents,
+            });
+        }
+        Ok(AccountSyncStatus {
+            account_id: identity.account_id(),
+            manifest_id: manifest.manifest_id,
+            local_device_id: identity.device_id(),
+            local_device_generation: identity.device_generation(),
+            total_documents,
+            peers,
+        })
+    }
+
+    pub fn destination(
+        &self,
+        peer_device_id: DeviceId,
+        peer_device_generation: u32,
+    ) -> Result<IrohEndpointAddr, AccountSyncError> {
+        let identity = self
+            .app
+            .activate_local_account()?
+            .ok_or(AccountSyncError::AccountNotInitialized)?;
+        let governance = load_current_governance(self.app.store(), identity.account_id())?;
+        let manifest = hub_viewbase::validate_complete_governance(
+            identity.account_id(),
+            governance.operations(),
+        )?
+        .authority_snapshot()?
+        .manifest()
+        .clone();
+        if !manifest
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .any(|peer| {
+                peer.device_id == peer_device_id
+                    && peer.device_generation == peer_device_generation
+                    && (peer.device_id != identity.device_id()
+                        || peer.device_generation != identity.device_generation())
+            })
+        {
+            return Err(AccountSyncError::PeerNotActive);
+        }
+        let binding = self
+            .app
+            .store()
+            .transport_bindings()
+            .get(TransportBindingSelector {
+                account_id: identity.account_id(),
+                device_id: peer_device_id,
+                device_generation: peer_device_generation,
+            })?
+            .ok_or(AccountSyncError::PeerBindingUnavailable)?;
+        endpoint_addr_from_hints(
+            binding.unsigned.iroh_endpoint_id,
+            &binding.unsigned.direct_addresses,
+            &binding.unsigned.relay_urls,
+        )
+        .map_err(AccountSyncError::from)
+    }
+
+    pub async fn sync_peer<E: EntropySource>(
+        &self,
+        node: &LocalDeviceNode,
+        destination: IrohEndpointAddr,
+        peer_device_id: DeviceId,
+        peer_device_generation: u32,
+        entropy: &mut E,
+    ) -> Result<AccountSyncReport, AccountSyncError> {
+        let identity = node.identity();
+        if self.app.store().local_identity()? != Some(identity) {
+            return Err(AccountSyncError::LocalIdentityMismatch);
+        }
+        let proof = self.app.current_manifest_proof(identity.account_id())?;
+        let fetched = self
+            .app
+            .device_catalog()
+            .fetch(
+                node.endpoint(),
+                destination.clone(),
+                node.signing_device(),
+                &proof,
+                peer_device_id,
+                peer_device_generation,
+                entropy,
+            )
+            .await?;
+        let refreshed_peer_governance = self
+            .refresh_peer_governance(node, destination.clone(), &proof, &fetched, entropy)
+            .await?;
+        let entries = self.union_entries(identity.account_id(), &fetched)?;
+        let target = DeviceSyncTarget::new(peer_device_id, peer_device_generation, destination)?;
+        let mut reports = Vec::with_capacity(entries.len());
+        for entry in entries.values() {
+            let sync = self
+                .sync_entry(node, target.clone(), identity.account_id(), entry)
+                .await?;
+            reports.push(AccountDocumentSyncReport {
+                document_id: entry.document_id,
+                sync,
+            });
+        }
+        let account_documents = entries
+            .values()
+            .filter_map(|entry| entry.descriptor.account.clone())
+            .collect::<Vec<_>>();
+        self.app.rebuild_account(
+            identity.account_id(),
+            &account_documents,
+            &ExternalContactEvidenceCatalog::empty(),
+        )?;
+        self.app.rebuild_account_view(identity.account_id())?;
+        let manifest_id = self.status()?.manifest_id;
+        Ok(AccountSyncReport {
+            account_id: identity.account_id(),
+            manifest_id,
+            peer_device_id,
+            peer_device_generation,
+            catalog_id: fetched.catalog_id(),
+            refreshed_peer_governance,
+            documents: reports,
+        })
+    }
+
+    fn union_entries(
+        &self,
+        account_id: AccountId,
+        fetched: &FetchedDeviceCatalog,
+    ) -> Result<BTreeMap<DocumentId, CatalogEntry>, AccountSyncError> {
+        let mut entries = fetched
+            .entries()
+            .iter()
+            .cloned()
+            .map(|entry| (entry.document_id, entry))
+            .collect::<BTreeMap<_, _>>();
+        for local in self.app.store().documents().catalog_entries(account_id)? {
+            if let Some(remote) = entries.get(&local.document_id) {
+                if remote.descriptor != local.descriptor {
+                    return Err(AccountSyncError::CatalogDescriptorConflict);
+                }
+                continue;
+            }
+            entries.insert(
+                local.document_id,
+                CatalogEntry {
+                    version: hub_core::wire::WireVersion::new(),
+                    document_id: local.document_id,
+                    descriptor: local.descriptor,
+                    heads: hub_core::device_sync::SyncHeads::new(local.heads)?,
+                },
+            );
+        }
+        Ok(entries)
+    }
+
+    async fn refresh_peer_governance<E: EntropySource>(
+        &self,
+        node: &LocalDeviceNode,
+        destination: IrohEndpointAddr,
+        proof: &hub_core::manifest::ManifestProofBytes,
+        fetched: &FetchedDeviceCatalog,
+        entropy: &mut E,
+    ) -> Result<u32, AccountSyncError> {
+        let mut refreshed = 0_u32;
+        for requirement in fetched.refresh_requirements() {
+            let remote = requirement
+                .remote
+                .as_ref()
+                .ok_or(AccountSyncError::PeerGovernanceTargetUnavailable)?;
+            let target_manifest_id = remote
+                .target_manifest_id
+                .ok_or(AccountSyncError::PeerGovernanceTargetUnavailable)?;
+            let result = self
+                .app
+                .peer_governance()
+                .refresh(
+                    node.endpoint(),
+                    destination.clone(),
+                    node.signing_device(),
+                    proof,
+                    fetched.responder_device_id(),
+                    fetched.responder_device_generation(),
+                    requirement.peer_account,
+                    target_manifest_id,
+                    remote.target_governance_op_ids.as_slice().to_vec(),
+                    entropy,
+                )
+                .await?;
+            if result.manifest_id != target_manifest_id
+                || result.frontier.local_account != fetched.account_id()
+                || result.frontier.peer_account != remote.peer_account
+                || result.frontier.evidence_set_hash != remote.evidence_set_hash
+                || result.frontier.record_count != remote.record_count
+                || result.frontier.canonical_bytes != remote.canonical_bytes
+                || result.frontier.refresh_required
+            {
+                return Err(AccountSyncError::PeerGovernanceTargetMismatch);
+            }
+            refreshed = refreshed
+                .checked_add(1)
+                .ok_or(AccountSyncError::ReportOverflow)?;
+        }
+        Ok(refreshed)
+    }
+
+    async fn sync_entry(
+        &self,
+        node: &LocalDeviceNode,
+        target: DeviceSyncTarget,
+        account_id: AccountId,
+        entry: &CatalogEntry,
+    ) -> Result<DeviceSyncReport, AccountSyncError> {
+        if let Some(body) = entry.descriptor.account.clone() {
+            let descriptor = AccountDocumentDescriptor::new(account_id, body)
+                .map_err(|_| AccountSyncError::InvalidCatalogEntry)?;
+            if descriptor.document_id != entry.document_id {
+                return Err(AccountSyncError::InvalidCatalogEntry);
+            }
+            return Ok(self
+                .client
+                .sync_document(
+                    self.app,
+                    node.endpoint(),
+                    target,
+                    node.signing_device(),
+                    descriptor,
+                )
+                .await?);
+        }
+        if let Some(body) = entry.descriptor.relationship.clone() {
+            let descriptor = RelationshipDocumentDescriptor::new(body)
+                .map_err(|_| AccountSyncError::InvalidCatalogEntry)?;
+            if descriptor.account_id() != account_id || descriptor.document_id != entry.document_id
+            {
+                return Err(AccountSyncError::InvalidCatalogEntry);
+            }
+            return Ok(self
+                .client
+                .sync_relationship_document(
+                    self.app,
+                    node.endpoint(),
+                    target,
+                    node.signing_device(),
+                    descriptor,
+                )
+                .await?);
+        }
+        Err(AccountSyncError::InvalidCatalogEntry)
+    }
+}
+
+pub struct AccountSyncServer {
+    identity: LocalIdentity,
+    router: HubRouter,
+}
+
+impl AccountSyncServer {
+    pub async fn start(
+        app: Arc<HubApp>,
+        mode: EndpointMode,
+    ) -> Result<Self, AccountSyncServerError> {
+        let node = app.unlock_local_device_windows()?.bind(mode).await?;
+        node.refresh_transport_binding(&app)?;
+        let identity = node.identity();
+        let proof = app.current_manifest_proof(identity.account_id())?;
+        let catalog = DeviceCatalogIngress::new(
+            Arc::clone(&app),
+            node.shared_signing_device(),
+            proof.clone(),
+        )?;
+        let peer_governance =
+            PeerGovernanceIngress::new(Arc::clone(&app), node.shared_signing_device(), proof)?;
+        let (_, device, endpoint) = node.into_runtime_parts();
+        let router = HubRouterBuilder::new(endpoint)
+            .accept_handler(
+                HubProtocol::DeviceCatalog,
+                DeviceCatalogHandler::new(catalog),
+            )?
+            .accept_handler(
+                HubProtocol::DeviceSync,
+                DeviceSyncHandler::new(
+                    Arc::clone(&app),
+                    device,
+                    DeviceSyncRuntimeConfig::production(),
+                ),
+            )?
+            .accept_handler(
+                HubProtocol::PeerGovernance,
+                PeerGovernanceHandler::new(peer_governance),
+            )?
+            .spawn()?;
+        Ok(Self { identity, router })
+    }
+
+    #[must_use]
+    pub const fn identity(&self) -> LocalIdentity {
+        self.identity
+    }
+
+    #[must_use]
+    pub fn endpoint_addr(&self) -> IrohEndpointAddr {
+        self.router.endpoint().addr()
+    }
+
+    pub async fn shutdown(self) -> Result<(), AccountSyncServerError> {
+        self.router
+            .shutdown()
+            .await
+            .map_err(|_| AccountSyncServerError::RouterShutdown)
+    }
+}
+
+impl fmt::Debug for AccountSyncServer {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("AccountSyncServer")
+            .field("identity", &self.identity)
+            .field("endpoint_id", &self.router.endpoint().id())
+            .finish()
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum AccountSyncError {
+    #[error("local account is not initialized")]
+    AccountNotInitialized,
+    #[error("bound node does not match durable local identity")]
+    LocalIdentityMismatch,
+    #[error("device catalogs disagree on a document descriptor")]
+    CatalogDescriptorConflict,
+    #[error("device catalog contains an invalid document entry")]
+    InvalidCatalogEntry,
+    #[error("peer-governance refresh target is unavailable")]
+    PeerGovernanceTargetUnavailable,
+    #[error("peer-governance refresh did not reach the advertised target")]
+    PeerGovernanceTargetMismatch,
+    #[error("target device is not an active remote account device")]
+    PeerNotActive,
+    #[error("target device transport binding is unavailable")]
+    PeerBindingUnavailable,
+    #[error("account sync report overflowed")]
+    ReportOverflow,
+    #[error(transparent)]
+    Activation(#[from] LocalAccountActivationError),
+    #[error(transparent)]
+    GovernanceSnapshot(#[from] PairingRootAuthorizationError),
+    #[error(transparent)]
+    Governance(#[from] hub_viewbase::CompleteGovernanceError),
+    #[error(transparent)]
+    Manifest(#[from] hub_viewbase::ManifestError),
+    #[error(transparent)]
+    Store(#[from] hub_store::StoreError),
+    #[error(transparent)]
+    Document(#[from] hub_store::DocumentStoreError),
+    #[error(transparent)]
+    TransportBinding(#[from] hub_store::TransportBindingStoreError),
+    #[error(transparent)]
+    Limit(#[from] hub_core::bounded::LimitError),
+    #[error(transparent)]
+    PairingRuntime(#[from] PairingRuntimeError),
+    #[error(transparent)]
+    EndpointHint(#[from] hub_net::EndpointHintError),
+    #[error(transparent)]
+    Catalog(Box<DeviceCatalogError>),
+    #[error(transparent)]
+    PeerGovernance(Box<PeerGovernanceError>),
+    #[error(transparent)]
+    DeviceSync(Box<DeviceSyncNetworkError>),
+    #[error(transparent)]
+    Rebuild(#[from] HubAccountRebuildError),
+    #[error(transparent)]
+    RebuildView(#[from] RebuildAccountViewError),
+}
+
+impl From<DeviceCatalogError> for AccountSyncError {
+    fn from(error: DeviceCatalogError) -> Self {
+        Self::Catalog(Box::new(error))
+    }
+}
+
+impl From<PeerGovernanceError> for AccountSyncError {
+    fn from(error: PeerGovernanceError) -> Self {
+        Self::PeerGovernance(Box::new(error))
+    }
+}
+
+impl From<DeviceSyncNetworkError> for AccountSyncError {
+    fn from(error: DeviceSyncNetworkError) -> Self {
+        Self::DeviceSync(Box::new(error))
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum AccountSyncServerError {
+    #[error("account sync server failed to shut down")]
+    RouterShutdown,
+    #[error(transparent)]
+    DeviceUnlock(#[from] LocalDeviceUnlockError),
+    #[error(transparent)]
+    DeviceBind(#[from] LocalDeviceBindError),
+    #[error(transparent)]
+    TransportBinding(#[from] LocalTransportBindingError),
+    #[error(transparent)]
+    PairingRuntime(#[from] PairingRuntimeError),
+    #[error(transparent)]
+    Catalog(Box<DeviceCatalogError>),
+    #[error(transparent)]
+    PeerGovernance(#[from] PeerGovernanceError),
+    #[error(transparent)]
+    RouterBuild(#[from] hub_net::HubRouterBuildError),
+}
+
+impl From<DeviceCatalogError> for AccountSyncServerError {
+    fn from(error: DeviceCatalogError) -> Self {
+        Self::Catalog(Box::new(error))
+    }
+}

@@ -105,6 +105,11 @@ impl PairingApproverServer {
         self.report
     }
 
+    #[must_use]
+    pub fn endpoint_addr(&self) -> hub_net::IrohEndpointAddr {
+        self.router.endpoint().addr()
+    }
+
     pub async fn shutdown(self) -> Result<(), PairingApproverError> {
         self.router
             .shutdown()
