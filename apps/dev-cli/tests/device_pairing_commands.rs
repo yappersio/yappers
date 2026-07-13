@@ -131,6 +131,7 @@ fn two_process_cli_pairs_and_persists_a_non_admin_device() {
     );
     assert_eq!(synced["synced"], true);
     assert_eq!(synced["peer_device_id"], approver_device_id);
+    assert_eq!(synced["manifest_refreshed"], false);
     let sync_status = json_command(joiner_dir.path(), &["device", "sync-status"]);
     assert_eq!(sync_status["peers"].as_array().unwrap().len(), 1);
     sync_server.kill_and_wait();

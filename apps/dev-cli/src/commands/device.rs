@@ -101,7 +101,7 @@ pub async fn run(command: DeviceCommand, output: OutputMode) -> Result<(), Devic
 }
 
 fn sync_status(output: OutputMode) -> Result<(), DeviceCommandError> {
-    let app = HubApp::open(None)?;
+    let app = Arc::new(HubApp::open(None)?);
     let status = app.account_sync().status()?;
     if output.is_json() {
         let peers = status
@@ -174,7 +174,7 @@ async fn sync(
     output: OutputMode,
 ) -> Result<(), DeviceCommandError> {
     let peer_device_id = parse_device_id(encoded_device_id)?;
-    let app = HubApp::open(None)?;
+    let app = Arc::new(HubApp::open(None)?);
     let mut destination = app.account_sync().destination(peer_device_id, generation)?;
     for address in direct_addresses {
         destination = destination.with_ip_addr(*address);
@@ -214,6 +214,7 @@ async fn sync(
             "peer_device_id": encode_id(report.peer_device_id.as_bytes()),
             "peer_device_generation": report.peer_device_generation,
             "catalog_id": encode_id(report.catalog_id.as_bytes()),
+            "manifest_refreshed": report.manifest_refreshed,
             "refreshed_peer_governance": report.refreshed_peer_governance,
             "documents": documents,
         }))?;
@@ -226,6 +227,7 @@ async fn sync(
     );
     println!("peer_device_generation={}", report.peer_device_generation);
     println!("documents={}", report.documents.len());
+    println!("manifest_refreshed={}", report.manifest_refreshed);
     println!(
         "refreshed_peer_governance={}",
         report.refreshed_peer_governance

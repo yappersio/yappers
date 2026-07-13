@@ -235,8 +235,8 @@ impl HubApp {
     }
 
     #[must_use]
-    pub fn account_sync(&self) -> AccountSyncUseCases<'_> {
-        AccountSyncUseCases::new(self)
+    pub fn account_sync(self: &Arc<Self>) -> AccountSyncUseCases {
+        AccountSyncUseCases::new(Arc::clone(self))
     }
 
     pub fn open_document_sync_session(

@@ -7,7 +7,7 @@ use hub_core::{
 use hub_crypto::EntropySource;
 use hub_net::{
     DeviceCatalogHandler, EndpointMode, HubProtocol, HubRouter, HubRouterBuilder, IrohEndpointAddr,
-    PeerGovernanceHandler, endpoint_addr_from_hints,
+    ManifestRefreshHandler, PeerGovernanceHandler, endpoint_addr_from_hints,
 };
 use hub_store::{
     LocalIdentity, PeerSyncKey, RelationshipDocumentDescriptor, TransportBindingSelector,
@@ -17,8 +17,9 @@ use hub_viewbase::ExternalContactEvidenceCatalog;
 use crate::{
     DeviceCatalogError, DeviceCatalogIngress, HubAccountRebuildError, HubApp,
     LocalAccountActivationError, LocalDeviceBindError, LocalDeviceNode, LocalDeviceUnlockError,
-    LocalTransportBindingError, PairingRootAuthorizationError, PairingRuntimeError,
-    PeerGovernanceError, PeerGovernanceIngress, RebuildAccountViewError,
+    LocalHubCardError, LocalTransportBindingError, ManifestRefreshIngress,
+    ManifestRefreshNetworkError, ManifestRefreshRoute, PairingRootAuthorizationError,
+    PairingRuntimeError, PeerGovernanceError, PeerGovernanceIngress, RebuildAccountViewError,
     device_catalog::FetchedDeviceCatalog,
     pairing_authorization::load_current_governance,
     sync::{
@@ -59,16 +60,17 @@ pub struct AccountSyncReport {
     pub peer_device_generation: u32,
     pub catalog_id: CatalogId,
     pub refreshed_peer_governance: u32,
+    pub manifest_refreshed: bool,
     pub documents: Vec<AccountDocumentSyncReport>,
 }
 
-pub struct AccountSyncUseCases<'app> {
-    app: &'app HubApp,
+pub struct AccountSyncUseCases {
+    app: Arc<HubApp>,
     client: DeviceSyncClient,
 }
 
-impl<'app> AccountSyncUseCases<'app> {
-    pub(crate) fn new(app: &'app HubApp) -> Self {
+impl AccountSyncUseCases {
+    pub(crate) fn new(app: Arc<HubApp>) -> Self {
         Self {
             app,
             client: DeviceSyncClient::new(DeviceSyncRuntimeConfig::production()),
@@ -196,20 +198,48 @@ impl<'app> AccountSyncUseCases<'app> {
         if self.app.store().local_identity()? != Some(identity) {
             return Err(AccountSyncError::LocalIdentityMismatch);
         }
-        let proof = self.app.current_manifest_proof(identity.account_id())?;
-        let fetched = self
-            .app
-            .device_catalog()
-            .fetch(
-                node.endpoint(),
+        let mut proof = self.app.current_manifest_proof(identity.account_id())?;
+        let initial = self
+            .fetch_catalog(
+                node,
                 destination.clone(),
-                node.signing_device(),
                 &proof,
                 peer_device_id,
                 peer_device_generation,
                 entropy,
             )
-            .await?;
+            .await;
+        let (fetched, manifest_refreshed) = match initial {
+            Ok(fetched) => (fetched, false),
+            Err(error) if error.permits_manifest_refresh_fallback() => {
+                self.app
+                    .manifest_refresh()
+                    .refresh_same_account(
+                        node.endpoint(),
+                        destination.clone(),
+                        identity.account_id(),
+                        node.signing_device(),
+                        peer_device_id,
+                        peer_device_generation,
+                        entropy,
+                    )
+                    .await?;
+                proof = self.app.current_manifest_proof(identity.account_id())?;
+                (
+                    self.fetch_catalog(
+                        node,
+                        destination.clone(),
+                        &proof,
+                        peer_device_id,
+                        peer_device_generation,
+                        entropy,
+                    )
+                    .await?,
+                    true,
+                )
+            }
+            Err(error) => return Err(error),
+        };
         let refreshed_peer_governance = self
             .refresh_peer_governance(node, destination.clone(), &proof, &fetched, entropy)
             .await?;
@@ -243,8 +273,33 @@ impl<'app> AccountSyncUseCases<'app> {
             peer_device_generation,
             catalog_id: fetched.catalog_id(),
             refreshed_peer_governance,
+            manifest_refreshed,
             documents: reports,
         })
+    }
+
+    async fn fetch_catalog<E: EntropySource>(
+        &self,
+        node: &LocalDeviceNode,
+        destination: IrohEndpointAddr,
+        proof: &hub_core::manifest::ManifestProofBytes,
+        peer_device_id: DeviceId,
+        peer_device_generation: u32,
+        entropy: &mut E,
+    ) -> Result<FetchedDeviceCatalog, AccountSyncError> {
+        Ok(self
+            .app
+            .device_catalog()
+            .fetch(
+                node.endpoint(),
+                destination,
+                node.signing_device(),
+                proof,
+                peer_device_id,
+                peer_device_generation,
+                entropy,
+            )
+            .await?)
     }
 
     fn union_entries(
@@ -344,7 +399,7 @@ impl<'app> AccountSyncUseCases<'app> {
             return Ok(self
                 .client
                 .sync_document(
-                    self.app,
+                    &self.app,
                     node.endpoint(),
                     target,
                     node.signing_device(),
@@ -362,7 +417,7 @@ impl<'app> AccountSyncUseCases<'app> {
             return Ok(self
                 .client
                 .sync_relationship_document(
-                    self.app,
+                    &self.app,
                     node.endpoint(),
                     target,
                     node.signing_device(),
@@ -388,6 +443,18 @@ impl AccountSyncServer {
         node.refresh_transport_binding(&app)?;
         let identity = node.identity();
         let proof = app.current_manifest_proof(identity.account_id())?;
+        let manifest_refresh_route =
+            app.prepared_local_hub_card(system_now_ms()?)?
+                .map(|prepared| {
+                    let card = prepared.card();
+                    ManifestRefreshRoute::new(
+                        card.unsigned.rotation_epoch,
+                        card.unsigned.mailbox_service_endpoint_id,
+                        card.unsigned.mailbox_service_direct_addresses.clone(),
+                        card.unsigned.mailbox_service_relay_urls.clone(),
+                        card.unsigned.friend_submission_secret,
+                    )
+                });
         let catalog = DeviceCatalogIngress::new(
             Arc::clone(&app),
             node.shared_signing_device(),
@@ -396,7 +463,7 @@ impl AccountSyncServer {
         let peer_governance =
             PeerGovernanceIngress::new(Arc::clone(&app), node.shared_signing_device(), proof)?;
         let (_, device, endpoint) = node.into_runtime_parts();
-        let router = HubRouterBuilder::new(endpoint)
+        let mut builder = HubRouterBuilder::new(endpoint)
             .accept_handler(
                 HubProtocol::DeviceCatalog,
                 DeviceCatalogHandler::new(catalog),
@@ -405,15 +472,22 @@ impl AccountSyncServer {
                 HubProtocol::DeviceSync,
                 DeviceSyncHandler::new(
                     Arc::clone(&app),
-                    device,
+                    Arc::clone(&device),
                     DeviceSyncRuntimeConfig::production(),
                 ),
             )?
             .accept_handler(
                 HubProtocol::PeerGovernance,
                 PeerGovernanceHandler::new(peer_governance),
-            )?
-            .spawn()?;
+            )?;
+        if let Some(route) = manifest_refresh_route {
+            let ingress = ManifestRefreshIngress::new(Arc::clone(&app), Arc::clone(&device), route);
+            builder = builder.accept_handler(
+                HubProtocol::ManifestRefresh,
+                ManifestRefreshHandler::new(ingress),
+            )?;
+        }
+        let router = builder.spawn()?;
         Ok(Self { identity, router })
     }
 
@@ -433,6 +507,14 @@ impl AccountSyncServer {
             .await
             .map_err(|_| AccountSyncServerError::RouterShutdown)
     }
+}
+
+fn system_now_ms() -> Result<u64, AccountSyncServerError> {
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .map_err(|_| AccountSyncServerError::ClockUnavailable)?
+        .as_millis();
+    u64::try_from(millis).map_err(|_| AccountSyncServerError::ClockOverflow)
 }
 
 impl fmt::Debug for AccountSyncServer {
@@ -495,6 +577,8 @@ pub enum AccountSyncError {
     Rebuild(#[from] HubAccountRebuildError),
     #[error(transparent)]
     RebuildView(#[from] RebuildAccountViewError),
+    #[error(transparent)]
+    ManifestRefresh(Box<ManifestRefreshNetworkError>),
 }
 
 impl From<DeviceCatalogError> for AccountSyncError {
@@ -515,10 +599,29 @@ impl From<DeviceSyncNetworkError> for AccountSyncError {
     }
 }
 
+impl From<ManifestRefreshNetworkError> for AccountSyncError {
+    fn from(error: ManifestRefreshNetworkError) -> Self {
+        Self::ManifestRefresh(Box::new(error))
+    }
+}
+
+impl AccountSyncError {
+    fn permits_manifest_refresh_fallback(&self) -> bool {
+        matches!(
+            self,
+            Self::Catalog(error) if matches!(error.as_ref(), DeviceCatalogError::Network(_))
+        )
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum AccountSyncServerError {
     #[error("account sync server failed to shut down")]
     RouterShutdown,
+    #[error("system clock is unavailable")]
+    ClockUnavailable,
+    #[error("system clock exceeds the supported range")]
+    ClockOverflow,
     #[error(transparent)]
     DeviceUnlock(#[from] LocalDeviceUnlockError),
     #[error(transparent)]
@@ -527,6 +630,8 @@ pub enum AccountSyncServerError {
     TransportBinding(#[from] LocalTransportBindingError),
     #[error(transparent)]
     PairingRuntime(#[from] PairingRuntimeError),
+    #[error(transparent)]
+    LocalHubCard(#[from] LocalHubCardError),
     #[error(transparent)]
     Catalog(Box<DeviceCatalogError>),
     #[error(transparent)]
