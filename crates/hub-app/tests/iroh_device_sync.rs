@@ -1,7 +1,12 @@
 use std::{path::Path, sync::Arc, time::Duration};
 
+use automerge::{
+    AutoCommit,
+    sync::{State, SyncDoc},
+};
 use hub_app::{
-    DeviceCatalogIngress, HubApp, PeerGovernanceIngress, SyncAuthorityStateError,
+    DeviceCatalogIngress, HubApp, LocalDiagnosticDirection, LocalDiagnosticOutcome,
+    LocalDiagnosticProtocol, PeerGovernanceIngress, SyncAuthorityStateError,
     sync::{
         AccountDocumentDescriptor, AuthorizedPeerError, DeviceSyncClient, DeviceSyncHandler,
         DeviceSyncNetworkError, DeviceSyncRuntimeConfig, DeviceSyncTarget, DocumentActor,
@@ -11,7 +16,10 @@ use hub_app::{
 use hub_core::{
     bounded::BoundedBytes,
     codec::encode_canonical_body,
-    device_sync::{DeviceSyncBody, DeviceSyncRecord, SyncOpen},
+    device_sync::{
+        AutomergeMessageBytes, AutomergeSyncMessage, DeviceSyncBody, DeviceSyncRecord, SyncBudget,
+        SyncOpen, SyncSessionClose,
+    },
     document::RelationshipDocumentIdBody,
     document::SyncDocumentDescriptor,
     governance::{
@@ -455,7 +463,8 @@ async fn responder_rejects_wrong_remote_endpoint_before_local_open_or_commit() {
                 fixture.app_b.clone(),
                 fixture.device_b.clone(),
                 DeviceSyncRuntimeConfig::production(),
-            ),
+            )
+            .with_local_diagnostics(fixture.descriptor.account_id),
         )
         .expect("register device-sync handler")
         .spawn()
@@ -491,6 +500,40 @@ async fn responder_rejects_wrong_remote_endpoint_before_local_open_or_commit() {
         .await
         .expect("router shutdown timeout")
         .expect("router shutdown");
+    let inbound = fixture
+        .app_b
+        .activity()
+        .recent_local_diagnostics(fixture.descriptor.account_id, 50)
+        .unwrap()
+        .into_iter()
+        .filter(|record| {
+            record.observation.protocol == LocalDiagnosticProtocol::DeviceSync
+                && record.observation.direction == LocalDiagnosticDirection::Inbound
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(inbound.len(), 1);
+    assert_eq!(
+        inbound[0].observation.outcome,
+        LocalDiagnosticOutcome::Rejected
+    );
+    assert!(inbound[0].observation.byte_count > 0);
+    let outbound = fixture
+        .app_a
+        .activity()
+        .recent_local_diagnostics(fixture.descriptor.account_id, 50)
+        .unwrap()
+        .into_iter()
+        .filter(|record| {
+            record.observation.protocol == LocalDiagnosticProtocol::DeviceSync
+                && record.observation.direction == LocalDiagnosticDirection::Outbound
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(outbound.len(), 1);
+    assert_eq!(
+        outbound[0].observation.outcome,
+        LocalDiagnosticOutcome::TransportError
+    );
+    assert!(outbound[0].observation.byte_count > 0);
 }
 
 #[tokio::test]
@@ -669,14 +712,23 @@ async fn empty_peers_confirm_idle_with_two_sided_close() {
                 fixture.app_b.clone(),
                 fixture.device_b.clone(),
                 DeviceSyncRuntimeConfig::production(),
-            ),
+            )
+            .with_local_diagnostics(fixture.descriptor.account_id),
         )
         .expect("register device-sync handler")
         .spawn()
         .expect("spawn B router");
     let client = DeviceSyncClient::new(DeviceSyncRuntimeConfig::production());
+    let mut expected_session_bytes = Vec::new();
 
     for _ in 0..2 {
+        let expected_bytes = idle_sync_body_bytes(
+            &fixture.app_a,
+            &fixture.app_b,
+            &fixture.device_a,
+            &fixture.device_b,
+            &fixture.descriptor,
+        );
         let report = timeout(
             TEST_TIMEOUT,
             client.sync_document(
@@ -696,12 +748,107 @@ async fn empty_peers_confirm_idle_with_two_sided_close() {
         .expect("empty device sync timeout")
         .expect("empty device sync succeeds");
         assert!(report.turns > 0);
+        assert!(report.sent_bytes > 0);
+        assert!(report.received_bytes > 0);
+        assert_eq!(report.total_bytes(), expected_bytes);
+        expected_session_bytes.push(expected_bytes);
     }
     assert_eq!(
         document_snapshot(&fixture.app_a, &fixture.descriptor).map(|snapshot| snapshot.heads),
         document_snapshot(&fixture.app_b, &fixture.descriptor).map(|snapshot| snapshot.heads)
     );
 
+    fixture.endpoint_a.close().await;
+    timeout(TEST_TIMEOUT, router.shutdown())
+        .await
+        .expect("router shutdown timeout")
+        .expect("router shutdown");
+    for (app, direction) in [
+        (&fixture.app_a, LocalDiagnosticDirection::Outbound),
+        (&fixture.app_b, LocalDiagnosticDirection::Inbound),
+    ] {
+        let diagnostics = app
+            .activity()
+            .recent_local_diagnostics(fixture.descriptor.account_id, 50)
+            .unwrap()
+            .into_iter()
+            .filter(|record| {
+                record.observation.protocol == LocalDiagnosticProtocol::DeviceSync
+                    && record.observation.direction == direction
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(diagnostics.len(), 2, "{direction:?}: {diagnostics:?}");
+        assert!(
+            diagnostics
+                .iter()
+                .all(|record| { record.observation.outcome == LocalDiagnosticOutcome::Accepted })
+        );
+        assert_eq!(
+            diagnostics
+                .iter()
+                .map(|record| record.observation.byte_count)
+                .collect::<Vec<_>>(),
+            expected_session_bytes
+                .iter()
+                .rev()
+                .copied()
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[tokio::test]
+async fn device_sync_reports_peer_that_never_opens_stream() {
+    let fixture = Fixture::new(96, true).await;
+    let router = HubRouterBuilder::new(fixture.endpoint_b)
+        .accept_handler(
+            HubProtocol::DeviceSync,
+            DeviceSyncHandler::new(
+                fixture.app_b.clone(),
+                fixture.device_b.clone(),
+                DeviceSyncRuntimeConfig::production(),
+            )
+            .with_local_diagnostics(fixture.descriptor.account_id),
+        )
+        .expect("register device-sync handler")
+        .spawn()
+        .expect("spawn B router");
+    let connection = HubDialer::new(HubProtocol::DeviceSync)
+        .connect(&fixture.endpoint_a, router.endpoint().addr())
+        .await
+        .expect("connect without opening stream");
+
+    let diagnostic = timeout(Duration::from_secs(17), async {
+        loop {
+            if let Some(record) = fixture
+                .app_b
+                .activity()
+                .recent_local_diagnostics(fixture.descriptor.account_id, 1)
+                .unwrap()
+                .pop()
+            {
+                break record;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("device-sync no-stream diagnostic timeout");
+    assert_eq!(
+        diagnostic.observation.direction,
+        LocalDiagnosticDirection::Inbound
+    );
+    assert_eq!(
+        diagnostic.observation.protocol,
+        LocalDiagnosticProtocol::DeviceSync
+    );
+    assert_eq!(
+        diagnostic.observation.outcome,
+        LocalDiagnosticOutcome::TimedOut
+    );
+    assert_eq!(diagnostic.observation.byte_count, 0);
+
+    connection.close(0u8.into(), b"done");
     fixture.endpoint_a.close().await;
     timeout(TEST_TIMEOUT, router.shutdown())
         .await
@@ -994,6 +1141,49 @@ fn install_accounts(
         .expect("install account authority");
     }
     (app_a, app_b, descriptor, manifest_id)
+}
+
+fn idle_sync_body_bytes(
+    app_a: &HubApp,
+    app_b: &HubApp,
+    device_a: &DeviceKeyBundle,
+    device_b: &DeviceKeyBundle,
+    descriptor: &AccountDocumentDescriptor,
+) -> u64 {
+    let open_a = app_a
+        .build_document_sync_open(descriptor, device_a, SyncBudget::profile_maximum())
+        .unwrap();
+    let open_b = app_b
+        .build_document_sync_open(descriptor, device_b, SyncBudget::profile_maximum())
+        .unwrap();
+    let close = SyncSessionClose {
+        version: WireVersion::new(),
+    };
+    let mut empty_document = AutoCommit::new();
+    let empty_message = empty_document
+        .sync()
+        .generate_sync_message(&mut State::new())
+        .unwrap();
+    let empty_message = AutomergeSyncMessage {
+        version: WireVersion::new(),
+        message: AutomergeMessageBytes::new(empty_message.encode()).unwrap(),
+    };
+    [
+        DeviceSyncRecord::from_sync_open(&open_a).unwrap(),
+        DeviceSyncRecord::from_sync_open(&open_b).unwrap(),
+        DeviceSyncRecord::from_automerge_message(&empty_message).unwrap(),
+        DeviceSyncRecord::from_automerge_message(&empty_message).unwrap(),
+        DeviceSyncRecord::from_session_close(&close).unwrap(),
+        DeviceSyncRecord::from_session_close(&close).unwrap(),
+    ]
+    .iter()
+    .map(device_sync_body_len)
+    .sum()
+}
+
+fn device_sync_body_len(record: &DeviceSyncRecord) -> u64 {
+    let body = DeviceSyncBody::from_record(record).unwrap();
+    u64::try_from(encode_canonical_body(&body).unwrap().len()).unwrap()
 }
 
 fn endpoint_id(secret: &IrohSecretKey) -> IrohEndpointId {

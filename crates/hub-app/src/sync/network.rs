@@ -1,10 +1,15 @@
-use std::{future::Future, sync::Arc};
+use std::{
+    future::Future,
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use hub_core::{
+    codec::encode_canonical_body,
     device_sync::SyncBudget,
     device_sync::{DeviceSyncBody, DeviceSyncError, DeviceSyncRecord, SyncOpen, SyncSessionClose},
     document::SyncDocumentDescriptor,
-    ids::DeviceId,
+    ids::{AccountId, DeviceId},
     message::MessageType,
     wire::{DeviceSyncRecordKind, DocumentKind, WireVersion},
 };
@@ -12,14 +17,18 @@ use hub_crypto::DeviceKeyBundle;
 use hub_net::{
     AuthenticatedTransportPeer, FrameIoError, HubBiStream, HubConnectError, HubConnection,
     HubDialer, HubProtocol, HubProtocolHandler, HubStreamError, IrohEndpoint, IrohEndpointAddr,
-    ProtocolAcceptError, ProtocolLimits, read_frame, write_wire_body,
+    ProtocolAcceptError, ProtocolLimits, ProtocolResourceError, read_frame, write_frame,
 };
-use hub_store::RelationshipDocumentDescriptor;
+use hub_store::{
+    LocalDiagnosticDirection, LocalDiagnosticObservation, LocalDiagnosticOutcome,
+    LocalDiagnosticProtocol, RelationshipDocumentDescriptor,
+};
 use tokio::time::timeout;
 
 use super::{
-    AccountDocumentDescriptor, DocumentActor, DocumentError, DocumentLimits, DocumentSyncSession,
-    DocumentSyncSessionError, RelationshipSyncSession, RelationshipSyncSessionError,
+    AccountDocumentDescriptor, AuthorizedPeerError, DocumentActor, DocumentError, DocumentLimits,
+    DocumentSyncSession, DocumentSyncSessionError, RelationshipSyncSession,
+    RelationshipSyncSessionError,
 };
 use crate::{HubApp, SyncAuthorityStateError};
 
@@ -43,6 +52,7 @@ pub struct DeviceSyncHandler {
     app: Arc<HubApp>,
     local_device: Arc<DeviceKeyBundle>,
     config: DeviceSyncRuntimeConfig,
+    diagnostic_account_id: Option<AccountId>,
 }
 
 impl DeviceSyncHandler {
@@ -56,17 +66,30 @@ impl DeviceSyncHandler {
             app,
             local_device,
             config,
+            diagnostic_account_id: None,
         }
+    }
+
+    #[must_use]
+    pub const fn with_local_diagnostics(mut self, account_id: AccountId) -> Self {
+        self.diagnostic_account_id = Some(account_id);
+        self
     }
 
     async fn run_responder(
         &self,
         connection: HubConnection,
-    ) -> Result<DeviceSyncReport, DeviceSyncNetworkError> {
+        report: &mut DeviceSyncReport,
+    ) -> Result<(), DeviceSyncNetworkError> {
         let peer = AuthenticatedTransportPeer::from_connection(&connection);
-        let mut stream = connection.accept_bi().await?;
         let limits = ProtocolLimits::for_protocol(HubProtocol::DeviceSync);
-        let remote_open = read_record(&mut stream, limits).await?.decode_sync_open()?;
+        let mut stream = match timeout(limits.frame_read_timeout, connection.accept_bi()).await {
+            Ok(result) => result?,
+            Err(_) => return Err(DeviceSyncNetworkError::ConnectionTimeout),
+        };
+        let remote_open = read_record(&mut stream, limits, report)
+            .await?
+            .decode_sync_open()?;
         let descriptor = descriptor_from_open(&remote_open)?;
         let rebuild_retention = matches!(
             &descriptor,
@@ -112,6 +135,7 @@ impl DeviceSyncHandler {
             &mut stream,
             &DeviceSyncRecord::from_sync_open(&local_open)?,
             limits,
+            report,
         )
         .await?;
         let mut session = match descriptor {
@@ -135,14 +159,15 @@ impl DeviceSyncHandler {
             }
         };
         let retention = rebuild_retention.then_some((self.app.as_ref(), account_id));
-        let report = run_responder_turns(&mut stream, &mut session, limits, retention).await;
+        let result =
+            run_responder_turns(&mut stream, &mut session, limits, retention, report).await;
         let final_rebuild = if rebuild_retention {
             self.app.rebuild_account_view(account_id).map(drop)
         } else {
             Ok(())
         };
-        match (report, final_rebuild) {
-            (Ok(report), Ok(())) => Ok(report),
+        match (result, final_rebuild) {
+            (Ok(()), Ok(())) => Ok(()),
             (Ok(_), Err(error)) => Err(error.into()),
             (Err(error), _) => Err(error),
         }
@@ -162,10 +187,18 @@ impl std::fmt::Debug for DeviceSyncHandler {
 
 impl HubProtocolHandler for DeviceSyncHandler {
     async fn accept(&self, connection: HubConnection) -> Result<(), ProtocolAcceptError> {
-        self.run_responder(connection)
-            .await
-            .map(drop)
-            .map_err(ProtocolAcceptError::from_err)
+        let mut report = DeviceSyncReport::default();
+        let result = self.run_responder(connection, &mut report).await;
+        if let Some(account_id) = self.diagnostic_account_id {
+            record_sync_diagnostic(
+                &self.app,
+                account_id,
+                LocalDiagnosticDirection::Inbound,
+                &result,
+                report.total_bytes(),
+            );
+        }
+        result.map_err(ProtocolAcceptError::from_err)
     }
 }
 
@@ -242,6 +275,7 @@ impl DeviceSyncClient {
     {
         let expected_endpoint =
             hub_core::ids::IrohEndpointId::from_bytes(*target.destination.id.as_bytes());
+        let account_id = descriptor.account_id;
         let selected = SelectedDocument::Account(descriptor);
         let context = app.authorize_sync_peer(
             selected.account_id(),
@@ -249,12 +283,34 @@ impl DeviceSyncClient {
             target.device_generation,
             expected_endpoint,
         )?;
-        let connection = self.dialer.connect(endpoint, target.destination).await?;
+        let mut report = DeviceSyncReport::default();
+        let connection = match self.dialer.connect(endpoint, target.destination).await {
+            Ok(connection) => connection,
+            Err(error) => {
+                let result = Err(DeviceSyncNetworkError::from(error));
+                record_sync_diagnostic(
+                    app,
+                    account_id,
+                    LocalDiagnosticDirection::Outbound,
+                    &result,
+                    0,
+                );
+                return result.map(|()| report);
+            }
+        };
         if AuthenticatedTransportPeer::from_connection(&connection).endpoint_id()
             != context.authenticated_endpoint_id()
         {
             connection.close(0u8.into(), b"device sync endpoint mismatch");
-            return Err(DeviceSyncNetworkError::AuthenticatedEndpointChanged);
+            let result = Err(DeviceSyncNetworkError::AuthenticatedEndpointChanged);
+            record_sync_diagnostic(
+                app,
+                account_id,
+                LocalDiagnosticDirection::Outbound,
+                &result,
+                0,
+            );
+            return result.map(|()| report);
         }
         let result = match timeout(self.dialer.limits().connection_timeout, async {
             on_connected().await;
@@ -265,6 +321,7 @@ impl DeviceSyncClient {
                 selected,
                 context,
                 self.config,
+                &mut report,
             )
             .await
         })
@@ -274,7 +331,14 @@ impl DeviceSyncClient {
             Err(_) => Err(DeviceSyncNetworkError::ConnectionTimeout),
         };
         connection.close(0u8.into(), b"device sync closed");
-        result
+        record_sync_diagnostic(
+            app,
+            account_id,
+            LocalDiagnosticDirection::Outbound,
+            &result,
+            report.total_bytes(),
+        );
+        result.map(|()| report)
     }
 
     pub async fn sync_relationship_document(
@@ -285,6 +349,7 @@ impl DeviceSyncClient {
         local_device: &DeviceKeyBundle,
         descriptor: RelationshipDocumentDescriptor,
     ) -> Result<DeviceSyncReport, DeviceSyncNetworkError> {
+        let account_id = descriptor.account_id();
         let selected = SelectedDocument::Relationship(descriptor);
         let expected_endpoint =
             hub_core::ids::IrohEndpointId::from_bytes(*target.destination.id.as_bytes());
@@ -294,12 +359,34 @@ impl DeviceSyncClient {
             target.device_generation,
             expected_endpoint,
         )?;
-        let connection = self.dialer.connect(endpoint, target.destination).await?;
+        let mut report = DeviceSyncReport::default();
+        let connection = match self.dialer.connect(endpoint, target.destination).await {
+            Ok(connection) => connection,
+            Err(error) => {
+                let result = Err(DeviceSyncNetworkError::from(error));
+                record_sync_diagnostic(
+                    app,
+                    account_id,
+                    LocalDiagnosticDirection::Outbound,
+                    &result,
+                    0,
+                );
+                return result.map(|()| report);
+            }
+        };
         if AuthenticatedTransportPeer::from_connection(&connection).endpoint_id()
             != context.authenticated_endpoint_id()
         {
             connection.close(0u8.into(), b"device sync endpoint mismatch");
-            return Err(DeviceSyncNetworkError::AuthenticatedEndpointChanged);
+            let result = Err(DeviceSyncNetworkError::AuthenticatedEndpointChanged);
+            record_sync_diagnostic(
+                app,
+                account_id,
+                LocalDiagnosticDirection::Outbound,
+                &result,
+                0,
+            );
+            return result.map(|()| report);
         }
         let result = match timeout(
             self.dialer.limits().connection_timeout,
@@ -310,6 +397,7 @@ impl DeviceSyncClient {
                 selected,
                 context,
                 self.config,
+                &mut report,
             ),
         )
         .await
@@ -318,7 +406,14 @@ impl DeviceSyncClient {
             Err(_) => Err(DeviceSyncNetworkError::ConnectionTimeout),
         };
         connection.close(0u8.into(), b"device sync closed");
-        result
+        record_sync_diagnostic(
+            app,
+            account_id,
+            LocalDiagnosticDirection::Outbound,
+            &result,
+            report.total_bytes(),
+        );
+        result.map(|()| report)
     }
 }
 
@@ -328,6 +423,15 @@ pub struct DeviceSyncReport {
     pub received_messages: u32,
     pub applied_changes: u32,
     pub turns: u32,
+    pub sent_bytes: u64,
+    pub received_bytes: u64,
+}
+
+impl DeviceSyncReport {
+    #[must_use]
+    pub const fn total_bytes(self) -> u64 {
+        self.sent_bytes.saturating_add(self.received_bytes)
+    }
 }
 
 async fn run_initiator(
@@ -337,7 +441,8 @@ async fn run_initiator(
     descriptor: SelectedDocument,
     context: super::AuthorizedPeerContext,
     config: DeviceSyncRuntimeConfig,
-) -> Result<DeviceSyncReport, DeviceSyncNetworkError> {
+    report: &mut DeviceSyncReport,
+) -> Result<(), DeviceSyncNetworkError> {
     let limits = ProtocolLimits::for_protocol(HubProtocol::DeviceSync);
     let peer = AuthenticatedTransportPeer::from_connection(connection);
     if peer.endpoint_id() != context.authenticated_endpoint_id() {
@@ -358,9 +463,12 @@ async fn run_initiator(
         &mut stream,
         &DeviceSyncRecord::from_sync_open(&local_open)?,
         limits,
+        report,
     )
     .await?;
-    let remote_open = read_record(&mut stream, limits).await?.decode_sync_open()?;
+    let remote_open = read_record(&mut stream, limits, report)
+        .await?
+        .decode_sync_open()?;
     if remote_open.account_id != descriptor.account_id()
         || remote_open.document_id != descriptor.document_id()
         || remote_open.document != descriptor.wire_descriptor()
@@ -396,22 +504,22 @@ async fn run_initiator(
             )?)
         }
     };
-    run_initiator_turns(&mut stream, &mut session, limits).await
+    run_initiator_turns(&mut stream, &mut session, limits, report).await
 }
 
 async fn run_initiator_turns(
     stream: &mut HubBiStream,
     session: &mut ActiveSyncSession<'_>,
     limits: ProtocolLimits,
-) -> Result<DeviceSyncReport, DeviceSyncNetworkError> {
-    let mut report = DeviceSyncReport::default();
+    report: &mut DeviceSyncReport,
+) -> Result<(), DeviceSyncNetworkError> {
     loop {
-        let local_close = write_next_turn(stream, session, limits, &mut report).await?;
-        let remote_close = receive_turn(stream, session, limits, &mut report).await?;
+        let local_close = write_next_turn(stream, session, limits, report).await?;
+        let remote_close = receive_turn(stream, session, limits, report).await?;
         report.turns = report.turns.saturating_add(1);
         if local_close && remote_close {
             stream.finish_session(limits.frame_read_timeout).await?;
-            return Ok(report);
+            return Ok(());
         }
     }
 }
@@ -421,19 +529,19 @@ async fn run_responder_turns(
     session: &mut ActiveSyncSession<'_>,
     limits: ProtocolLimits,
     retention: Option<(&HubApp, hub_core::ids::AccountId)>,
-) -> Result<DeviceSyncReport, DeviceSyncNetworkError> {
-    let mut report = DeviceSyncReport::default();
+    report: &mut DeviceSyncReport,
+) -> Result<(), DeviceSyncNetworkError> {
     loop {
-        let remote_close = receive_turn(stream, session, limits, &mut report).await?;
-        let (record, local_close) = next_turn_record(session, &mut report)?;
+        let remote_close = receive_turn(stream, session, limits, report).await?;
+        let (record, local_close) = next_turn_record(session, report)?;
         if local_close && let Some((app, account_id)) = retention {
             app.rebuild_account_view(account_id)?;
         }
-        write_record(stream, &record, limits).await?;
+        write_record(stream, &record, limits, report).await?;
         report.turns = report.turns.saturating_add(1);
         if local_close && remote_close {
             stream.finish_session(limits.frame_read_timeout).await?;
-            return Ok(report);
+            return Ok(());
         }
     }
 }
@@ -445,7 +553,7 @@ async fn write_next_turn(
     report: &mut DeviceSyncReport,
 ) -> Result<bool, DeviceSyncNetworkError> {
     let (record, close) = next_turn_record(session, report)?;
-    write_record(stream, &record, limits).await?;
+    write_record(stream, &record, limits, report).await?;
     Ok(close)
 }
 
@@ -474,7 +582,7 @@ async fn receive_turn(
     limits: ProtocolLimits,
     report: &mut DeviceSyncReport,
 ) -> Result<bool, DeviceSyncNetworkError> {
-    let record = read_record(stream, limits).await?;
+    let record = read_record(stream, limits, report).await?;
     if record.record_kind == DeviceSyncRecordKind::AUTOMERGE_MESSAGE {
         let applied_changes = session.receive_message(&record.decode_automerge_message()?)?;
         report.received_messages = report.received_messages.saturating_add(1);
@@ -497,35 +605,182 @@ async fn receive_turn(
 async fn read_record(
     stream: &mut HubBiStream,
     limits: ProtocolLimits,
+    report: &mut DeviceSyncReport,
 ) -> Result<DeviceSyncRecord, DeviceSyncNetworkError> {
-    Ok(read_frame(
+    let frame = read_frame(
         stream.recv_mut(),
         &[MessageType::DeviceSync],
         limits.frame_read_timeout,
     )
-    .await?
-    .decode::<DeviceSyncBody>()?
-    .decode_record()?)
+    .await?;
+    report.received_bytes = report
+        .received_bytes
+        .saturating_add(u64::try_from(frame.body().len()).unwrap_or(u64::MAX));
+    Ok(frame.decode::<DeviceSyncBody>()?.decode_record()?)
 }
 
 async fn write_record(
     stream: &mut HubBiStream,
     record: &DeviceSyncRecord,
     limits: ProtocolLimits,
+    report: &mut DeviceSyncReport,
 ) -> Result<(), DeviceSyncNetworkError> {
     let carrier = DeviceSyncBody::from_record(record)?;
-    write_wire_body(stream.send_mut(), &carrier, limits.frame_write_timeout).await?;
+    let encoded = encode_canonical_body(&carrier).map_err(FrameIoError::Canonical)?;
+    write_frame(
+        stream.send_mut(),
+        MessageType::DeviceSync,
+        &encoded,
+        limits.frame_write_timeout,
+    )
+    .await?;
+    report.sent_bytes = report
+        .sent_bytes
+        .saturating_add(u64::try_from(encoded.len()).unwrap_or(u64::MAX));
     Ok(())
+}
+
+fn record_sync_diagnostic(
+    app: &HubApp,
+    account_id: AccountId,
+    direction: LocalDiagnosticDirection,
+    result: &Result<(), DeviceSyncNetworkError>,
+    byte_count: u64,
+) {
+    let outcome = match result {
+        Ok(()) => LocalDiagnosticOutcome::Accepted,
+        Err(error) => sync_diagnostic_outcome(error),
+    };
+    let _ = app.activity().record_local_diagnostic(
+        account_id,
+        unix_time_ms(),
+        LocalDiagnosticObservation {
+            direction,
+            protocol: LocalDiagnosticProtocol::DeviceSync,
+            outcome,
+            byte_count,
+        },
+    );
+}
+
+fn sync_diagnostic_outcome(error: &DeviceSyncNetworkError) -> LocalDiagnosticOutcome {
+    match error {
+        DeviceSyncNetworkError::ConnectionTimeout
+        | DeviceSyncNetworkError::Connect(HubConnectError::Timeout)
+        | DeviceSyncNetworkError::Connect(HubConnectError::Resource(
+            ProtocolResourceError::AcceptTimeout | ProtocolResourceError::ConnectionTimeout,
+        ))
+        | DeviceSyncNetworkError::Frame(FrameIoError::ReadTimeout | FrameIoError::WriteTimeout)
+        | DeviceSyncNetworkError::Stream(
+            HubStreamError::FinishTimeout | HubStreamError::AcknowledgementTimeout,
+        )
+        | DeviceSyncNetworkError::Stream(HubStreamError::Resource(
+            ProtocolResourceError::AcceptTimeout | ProtocolResourceError::ConnectionTimeout,
+        )) => LocalDiagnosticOutcome::TimedOut,
+        DeviceSyncNetworkError::Connect(HubConnectError::Resource(
+            ProtocolResourceError::ConnectionLimit | ProtocolResourceError::StreamLimit,
+        ))
+        | DeviceSyncNetworkError::Stream(HubStreamError::Resource(
+            ProtocolResourceError::ConnectionLimit | ProtocolResourceError::StreamLimit,
+        )) => LocalDiagnosticOutcome::RateLimited,
+        DeviceSyncNetworkError::Frame(
+            FrameIoError::UnexpectedMessageType { .. }
+            | FrameIoError::Frame(_)
+            | FrameIoError::Canonical(_),
+        )
+        | DeviceSyncNetworkError::Wire(_)
+        | DeviceSyncNetworkError::UnexpectedDocument
+        | DeviceSyncNetworkError::UnexpectedRecordKind(_) => LocalDiagnosticOutcome::Malformed,
+        DeviceSyncNetworkError::Authority(SyncAuthorityStateError::Authorization(
+            AuthorizedPeerError::InvalidOpen(_)
+            | AuthorizedPeerError::PeerSelectorMismatch
+            | AuthorizedPeerError::DocumentMismatch,
+        )) => LocalDiagnosticOutcome::Malformed,
+        DeviceSyncNetworkError::Connect(_)
+        | DeviceSyncNetworkError::Stream(_)
+        | DeviceSyncNetworkError::Frame(
+            FrameIoError::ReadHeader(_) | FrameIoError::ReadBody(_) | FrameIoError::Write(_),
+        ) => LocalDiagnosticOutcome::TransportError,
+        DeviceSyncNetworkError::Session(error) => document_session_outcome(error),
+        DeviceSyncNetworkError::RelationshipSession(error) => relationship_session_outcome(error),
+        DeviceSyncNetworkError::Authority(_)
+        | DeviceSyncNetworkError::AuthenticatedEndpointChanged
+        | DeviceSyncNetworkError::RemoteError(_)
+        | DeviceSyncNetworkError::Document(_)
+        | DeviceSyncNetworkError::CatchUp(_)
+        | DeviceSyncNetworkError::RelationshipRegistry(_)
+        | DeviceSyncNetworkError::Store(_)
+        | DeviceSyncNetworkError::Rebuild(_)
+        | DeviceSyncNetworkError::InvalidTarget => LocalDiagnosticOutcome::Rejected,
+    }
+}
+
+fn document_session_outcome(error: &DocumentSyncSessionError) -> LocalDiagnosticOutcome {
+    match error {
+        DocumentSyncSessionError::InvalidAutomergeMessage
+        | DocumentSyncSessionError::UnsupportedAutomergeMessageVersion => {
+            LocalDiagnosticOutcome::Malformed
+        }
+        DocumentSyncSessionError::MessageMetadataExceeded
+        | DocumentSyncSessionError::MessageBytesExceeded
+        | DocumentSyncSessionError::SessionBytesExceeded
+        | DocumentSyncSessionError::SessionChangesExceeded => LocalDiagnosticOutcome::RateLimited,
+        DocumentSyncSessionError::SessionExpired => LocalDiagnosticOutcome::TimedOut,
+        DocumentSyncSessionError::DocumentOwnerUnavailable
+        | DocumentSyncSessionError::InvalidPersistedPeerState
+        | DocumentSyncSessionError::SessionTerminated
+        | DocumentSyncSessionError::PeerStateChanged { .. }
+        | DocumentSyncSessionError::Authority(_)
+        | DocumentSyncSessionError::Registry(_)
+        | DocumentSyncSessionError::Document(_)
+        | DocumentSyncSessionError::Store(_) => LocalDiagnosticOutcome::Rejected,
+    }
+}
+
+fn relationship_session_outcome(error: &RelationshipSyncSessionError) -> LocalDiagnosticOutcome {
+    match error {
+        RelationshipSyncSessionError::UnsupportedAutomergeMessageVersion => {
+            LocalDiagnosticOutcome::Malformed
+        }
+        RelationshipSyncSessionError::MessageBytesExceeded
+        | RelationshipSyncSessionError::SessionBytesExceeded
+        | RelationshipSyncSessionError::SessionChangesExceeded => {
+            LocalDiagnosticOutcome::RateLimited
+        }
+        RelationshipSyncSessionError::SessionExpired => LocalDiagnosticOutcome::TimedOut,
+        RelationshipSyncSessionError::Codec(error) => document_session_outcome(error),
+        RelationshipSyncSessionError::DocumentOwnerUnavailable
+        | RelationshipSyncSessionError::SessionTerminated
+        | RelationshipSyncSessionError::PeerStateChanged { .. }
+        | RelationshipSyncSessionError::Authority(_)
+        | RelationshipSyncSessionError::Registry(_)
+        | RelationshipSyncSessionError::Document(_)
+        | RelationshipSyncSessionError::Store(_) => LocalDiagnosticOutcome::Rejected,
+    }
+}
+
+fn unix_time_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| {
+            u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+        })
 }
 
 fn descriptor_from_open(open: &SyncOpen) -> Result<SelectedDocument, DeviceSyncNetworkError> {
     let descriptor = if let Some(body) = open.document.account.clone() {
-        SelectedDocument::Account(AccountDocumentDescriptor::new(open.account_id, body)?)
+        SelectedDocument::Account(
+            AccountDocumentDescriptor::new(open.account_id, body)
+                .map_err(|_| DeviceSyncNetworkError::UnexpectedDocument)?,
+        )
     } else if let Some(body) = open.document.relationship.clone() {
         if body.owner_account != open.account_id {
             return Err(DeviceSyncNetworkError::UnexpectedDocument);
         }
-        SelectedDocument::Relationship(RelationshipDocumentDescriptor::new(body)?)
+        SelectedDocument::Relationship(
+            RelationshipDocumentDescriptor::new(body)
+                .map_err(|_| DeviceSyncNetworkError::UnexpectedDocument)?,
+        )
     } else {
         return Err(DeviceSyncNetworkError::UnexpectedDocument);
     };
@@ -657,5 +912,45 @@ impl From<super::RelationshipDocumentRegistryError> for DeviceSyncNetworkError {
 impl From<crate::RebuildAccountViewError> for DeviceSyncNetworkError {
     fn from(error: crate::RebuildAccountViewError) -> Self {
         Self::Rebuild(Box::new(error))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diagnostic_outcomes_preserve_timeout_malformed_and_rate_limit() {
+        for error in [
+            DeviceSyncNetworkError::ConnectionTimeout,
+            DeviceSyncNetworkError::Connect(HubConnectError::Timeout),
+            DeviceSyncNetworkError::from(DocumentSyncSessionError::SessionExpired),
+            DeviceSyncNetworkError::from(RelationshipSyncSessionError::SessionExpired),
+        ] {
+            assert_eq!(
+                sync_diagnostic_outcome(&error),
+                LocalDiagnosticOutcome::TimedOut
+            );
+        }
+        assert_eq!(
+            sync_diagnostic_outcome(&DeviceSyncNetworkError::from(
+                DocumentSyncSessionError::InvalidAutomergeMessage,
+            )),
+            LocalDiagnosticOutcome::Malformed
+        );
+        assert_eq!(
+            sync_diagnostic_outcome(&DeviceSyncNetworkError::Authority(
+                SyncAuthorityStateError::Authorization(AuthorizedPeerError::InvalidOpen(
+                    hub_core::device_sync::SyncOpenShapeError::ZeroDeviceGeneration,
+                )),
+            )),
+            LocalDiagnosticOutcome::Malformed
+        );
+        assert_eq!(
+            sync_diagnostic_outcome(&DeviceSyncNetworkError::from(
+                DocumentSyncSessionError::MessageBytesExceeded,
+            )),
+            LocalDiagnosticOutcome::RateLimited
+        );
     }
 }

@@ -74,7 +74,8 @@ impl PairingApproverServer {
                     Arc::clone(&app),
                     device,
                     DeviceSyncRuntimeConfig::production(),
-                ),
+                )
+                .with_local_diagnostics(authorized.account_id()),
             )?
             .accept_handler(
                 HubProtocol::PeerGovernance,
