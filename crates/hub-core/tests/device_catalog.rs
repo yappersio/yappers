@@ -2,10 +2,11 @@ use hub_core::{
     bounded::BoundedVec,
     codec::{decode_canonical_body, encode_canonical_body},
     device_catalog::{
-        CatalogIdBody, CatalogPage, CatalogPageUnsigned, CatalogRequest, CatalogRequestUnsigned,
-        DeviceCatalogBody, PeerGovernanceSummary, derive_catalog_id, derive_catalog_page_id,
-        derive_catalog_request_id,
+        CatalogEntry, CatalogIdBody, CatalogPage, CatalogPageUnsigned, CatalogRequest,
+        CatalogRequestUnsigned, DeviceCatalogBody, PeerGovernanceSummary, derive_catalog_id,
+        derive_catalog_page_id, derive_catalog_request_id,
     },
+    device_sync::SyncHeads,
     document::SyncDocumentDescriptor,
     governance::{DocumentIdBody, ScopeIdBody, derive_scope_id},
     ids::{
@@ -35,6 +36,19 @@ fn descriptors(account: AccountId) -> Vec<SyncDocumentDescriptor> {
         .collect::<Vec<_>>();
     values.sort_by_key(|value| value.derive_document_id().unwrap());
     values
+}
+
+fn entries(account: AccountId) -> Vec<CatalogEntry> {
+    descriptors(account)
+        .into_iter()
+        .enumerate()
+        .map(|(index, descriptor)| CatalogEntry {
+            version: WireVersion::new(),
+            document_id: descriptor.derive_document_id().unwrap(),
+            descriptor,
+            heads: SyncHeads::new(vec![[index as u8 + 1; 32]]).unwrap(),
+        })
+        .collect()
 }
 
 fn summary() -> PeerGovernanceSummary {
@@ -69,11 +83,11 @@ fn request() -> CatalogRequest {
 }
 
 fn page(request: &CatalogRequest, complete: bool) -> CatalogPage {
-    let values = descriptors(request.unsigned.account_id);
+    let values = entries(request.unsigned.account_id);
     let catalog_body = CatalogIdBody {
         version: WireVersion::new(),
         account_id: request.unsigned.account_id,
-        descriptors: BoundedVec::new(values.clone()).unwrap(),
+        entries: BoundedVec::new(values.clone()).unwrap(),
         peer_governance_summaries: BoundedVec::new(vec![summary()]).unwrap(),
     };
     let unsigned = CatalogPageUnsigned {
@@ -88,9 +102,9 @@ fn page(request: &CatalogRequest, complete: bool) -> CatalogPage {
         responder_endpoint_id: request.unsigned.responder_endpoint_id,
         catalog_id: derive_catalog_id(&catalog_body).unwrap(),
         page_index: 0,
-        descriptors: BoundedVec::new(values.clone()).unwrap(),
+        entries: BoundedVec::new(values.clone()).unwrap(),
         peer_governance_summaries: BoundedVec::new(vec![summary()]).unwrap(),
-        next_cursor: (!complete).then(|| values.last().unwrap().derive_document_id().unwrap()),
+        next_cursor: (!complete).then(|| values.last().unwrap().document_id),
         complete,
     };
     CatalogPage {
@@ -134,9 +148,49 @@ fn identifiers_cursor_and_order_fail_closed() {
     assert!(encode_canonical_body(&wrong_page).is_err());
 
     let mut wrong_page = page(&request, true);
-    let mut reversed = descriptors(request.unsigned.account_id);
+    let mut reversed = entries(request.unsigned.account_id);
     reversed.reverse();
-    wrong_page.unsigned.descriptors = BoundedVec::new(reversed).unwrap();
+    wrong_page.unsigned.entries = BoundedVec::new(reversed).unwrap();
     wrong_page.page_id = CatalogPageId::from_bytes([0; 32]);
     assert!(encode_canonical_body(&wrong_page).is_err());
+}
+
+#[test]
+fn maximum_catalog_head_set_fits_catalog_id_body_bound() {
+    let account_id = AccountId::from_bytes([21; 32]);
+    let scope = derive_scope_id(&ScopeIdBody::account(account_id)).unwrap();
+    let heads = (0_u16..1024)
+        .map(|value| {
+            let mut head = [0_u8; 32];
+            head[..2].copy_from_slice(&value.to_be_bytes());
+            head
+        })
+        .collect::<Vec<_>>();
+    let mut entries = (0_u32..1024)
+        .map(|partition| {
+            let descriptor = SyncDocumentDescriptor::account(DocumentIdBody {
+                version: WireVersion::new(),
+                scope_id: scope,
+                document_kind: DocumentKind::NOTE,
+                partition,
+                generation: 1,
+            });
+            CatalogEntry {
+                version: WireVersion::new(),
+                document_id: descriptor.derive_document_id().unwrap(),
+                descriptor,
+                heads: SyncHeads::new(heads.clone()).unwrap(),
+            }
+        })
+        .collect::<Vec<_>>();
+    entries.sort_by_key(|entry| entry.document_id);
+    let body = CatalogIdBody {
+        version: WireVersion::new(),
+        account_id,
+        entries: BoundedVec::new(entries).unwrap(),
+        peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
+    };
+    let encoded = encode_canonical_body(&body).unwrap();
+    assert!(encoded.len() <= hub_core::device_catalog::MAX_CATALOG_ID_BODY_BYTES);
+    derive_catalog_id(&body).unwrap();
 }

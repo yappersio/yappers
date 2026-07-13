@@ -315,11 +315,27 @@ async fn signed_device_catalog_fetches_current_account_descriptors() {
         .await
         .unwrap();
     assert_eq!(
-        fetched.descriptors,
+        fetched
+            .entries
+            .iter()
+            .map(|entry| entry.descriptor.clone())
+            .collect::<Vec<_>>(),
         vec![SyncDocumentDescriptor::account(
             fixture.descriptor.body.clone()
         )]
     );
+    let expected_heads = fixture
+        .app_b
+        .store()
+        .documents()
+        .get(
+            fixture.descriptor.account_id,
+            fixture.descriptor.document_id,
+        )
+        .unwrap()
+        .unwrap()
+        .heads;
+    assert_eq!(fetched.entries[0].heads.as_slice(), expected_heads);
 
     fixture.endpoint_a.close().await;
     router.shutdown().await.unwrap();

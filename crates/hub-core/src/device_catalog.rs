@@ -6,6 +6,7 @@ use crate::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, WireBody, decode_canonical_body,
         encode_canonical_body, private,
     },
+    device_sync::SyncHeads,
     document::SyncDocumentDescriptor,
     ids::{
         AccountId, CatalogId, CatalogPageId, CatalogRequestId, DeviceId, DocumentId,
@@ -16,13 +17,15 @@ use crate::{
     wire::{CatalogRequestNonce, DeviceCatalogKind, Ed25519Signature, WireVersion},
 };
 
-pub const MAX_CATALOG_DESCRIPTORS: usize = 1_024;
-pub const MAX_CATALOG_PAGE_DESCRIPTORS: usize = 256;
+pub const MAX_CATALOG_ENTRIES: usize = 1_024;
+pub const MAX_CATALOG_PAGE_ENTRIES: usize = 256;
 pub const MAX_PEER_GOVERNANCE_SUMMARIES: usize = 512;
 pub const MAX_CATALOG_SELECTED_BODY_BYTES: usize = 262_000;
+pub const MAX_CATALOG_ID_BODY_BYTES: usize = 36 * 1024 * 1024;
+pub const MAX_CATALOG_ENTRY_BYTES: usize = 35_000;
 
-pub type CatalogDescriptors = BoundedVec<SyncDocumentDescriptor, MAX_CATALOG_DESCRIPTORS>;
-pub type CatalogPageDescriptors = BoundedVec<SyncDocumentDescriptor, MAX_CATALOG_PAGE_DESCRIPTORS>;
+pub type CatalogEntries = BoundedVec<CatalogEntry, MAX_CATALOG_ENTRIES>;
+pub type CatalogPageEntries = BoundedVec<CatalogEntry, MAX_CATALOG_PAGE_ENTRIES>;
 pub type PeerGovernanceSummaries = BoundedVec<PeerGovernanceSummary, MAX_PEER_GOVERNANCE_SUMMARIES>;
 pub type DeviceCatalogPayload = BoundedBytes<CONTROL_PAYLOAD_BYTES>;
 
@@ -33,6 +36,14 @@ pub struct PeerGovernanceSummary {
     pub evidence_set_hash: PeerGovernanceEvidenceSetHash,
     pub record_count: u64,
     pub canonical_bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogEntry {
+    pub version: WireVersion,
+    pub document_id: DocumentId,
+    pub descriptor: SyncDocumentDescriptor,
+    pub heads: SyncHeads,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,7 +72,7 @@ pub struct CatalogRequest {
 pub struct CatalogIdBody {
     pub version: WireVersion,
     pub account_id: AccountId,
-    pub descriptors: CatalogDescriptors,
+    pub entries: CatalogEntries,
     pub peer_governance_summaries: PeerGovernanceSummaries,
 }
 
@@ -78,7 +89,7 @@ pub struct CatalogPageUnsigned {
     pub responder_endpoint_id: IrohEndpointId,
     pub catalog_id: CatalogId,
     pub page_index: u32,
-    pub descriptors: CatalogPageDescriptors,
+    pub entries: CatalogPageEntries,
     pub peer_governance_summaries: PeerGovernanceSummaries,
     pub next_cursor: Option<DocumentId>,
     pub complete: bool,
@@ -121,7 +132,7 @@ impl CatalogRequest {
 
 impl CatalogIdBody {
     pub fn validate_shape(&self) -> Result<(), DeviceCatalogShapeError> {
-        validate_descriptors(self.descriptors.as_slice())?;
+        validate_entries(self.entries.as_slice())?;
         validate_summaries(self.peer_governance_summaries.as_slice())
     }
 }
@@ -131,20 +142,18 @@ impl CatalogPageUnsigned {
         if self.responder_device_generation == 0 {
             return Err(DeviceCatalogShapeError::InvalidPage);
         }
-        validate_descriptors(self.descriptors.as_slice())?;
+        validate_entries(self.entries.as_slice())?;
         validate_summaries(self.peer_governance_summaries.as_slice())?;
         if self.page_index > 0 && !self.peer_governance_summaries.is_empty() {
             return Err(DeviceCatalogShapeError::InvalidPage);
         }
         let last = self
-            .descriptors
+            .entries
             .as_slice()
             .last()
-            .map(SyncDocumentDescriptor::derive_document_id)
-            .transpose()
-            .map_err(|_| DeviceCatalogShapeError::InvalidDescriptor)?;
+            .map(|entry| entry.document_id);
         if self.complete {
-            if self.next_cursor.is_some() || (self.descriptors.is_empty() && self.page_index != 0) {
+            if self.next_cursor.is_some() || (self.entries.is_empty() && self.page_index != 0) {
                 return Err(DeviceCatalogShapeError::InvalidCursor);
             }
         } else if last.is_none() || self.next_cursor != last {
@@ -254,15 +263,27 @@ pub fn derive_catalog_page_id(
     )))
 }
 
-fn validate_descriptors(
-    descriptors: &[SyncDocumentDescriptor],
-) -> Result<(), DeviceCatalogShapeError> {
-    let ids = descriptors
-        .iter()
-        .map(SyncDocumentDescriptor::derive_document_id)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| DeviceCatalogShapeError::InvalidDescriptor)?;
-    if ids.windows(2).any(|pair| pair[0] >= pair[1]) {
+fn validate_entries(entries: &[CatalogEntry]) -> Result<(), DeviceCatalogShapeError> {
+    for entry in entries {
+        if entry.version != WireVersion::new()
+            || entry
+                .descriptor
+                .derive_document_id()
+                .map_err(|_| DeviceCatalogShapeError::InvalidDescriptor)?
+                != entry.document_id
+            || entry
+                .heads
+                .as_slice()
+                .windows(2)
+                .any(|pair| pair[0] >= pair[1])
+        {
+            return Err(DeviceCatalogShapeError::InvalidDescriptor);
+        }
+    }
+    if entries
+        .windows(2)
+        .any(|pair| pair[0].document_id >= pair[1].document_id)
+    {
         return Err(DeviceCatalogShapeError::DescriptorsNotSortedUnique);
     }
     Ok(())
@@ -292,6 +313,12 @@ macro_rules! canonical {
 }
 
 canonical!(
+    CatalogEntry,
+    "catalog-entry-v1",
+    MAX_CATALOG_ENTRY_BYTES,
+    |entry: &CatalogEntry| validate_entries(std::slice::from_ref(entry))
+);
+canonical!(
     PeerGovernanceSummary,
     "peer-governance-summary-v1",
     128,
@@ -312,7 +339,7 @@ canonical!(
 canonical!(
     CatalogIdBody,
     "catalog-id-body-v1",
-    MAX_CATALOG_SELECTED_BODY_BYTES,
+    MAX_CATALOG_ID_BODY_BYTES,
     CatalogIdBody::validate_shape
 );
 canonical!(

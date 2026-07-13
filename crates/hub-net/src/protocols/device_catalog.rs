@@ -1,7 +1,7 @@
 use std::{future::Future, time::Duration};
 
 use hub_core::{
-    device_catalog::{CatalogPage, CatalogRequest, DeviceCatalogBody, MAX_CATALOG_DESCRIPTORS},
+    device_catalog::{CatalogPage, CatalogRequest, DeviceCatalogBody, MAX_CATALOG_ENTRIES},
     ids::{CatalogId, DocumentId},
     message::MessageType,
 };
@@ -14,7 +14,7 @@ use crate::{
 };
 
 const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
-const MAX_CATALOG_PAGES: usize = MAX_CATALOG_DESCRIPTORS;
+const MAX_CATALOG_PAGES: usize = MAX_CATALOG_ENTRIES;
 
 pub trait DeviceCatalogService: Send + Sync + std::fmt::Debug + 'static {
     fn handle(
@@ -174,6 +174,7 @@ fn validate_page_prefix(
 fn validate_page_sequence(request: &CatalogRequest, pages: &[CatalogPage]) -> Result<(), ()> {
     let mut catalog_id: Option<CatalogId> = None;
     let mut prior_cursor: Option<DocumentId> = None;
+    let mut total_entries = 0_usize;
     for (index, page) in pages.iter().enumerate() {
         let unsigned = &page.unsigned;
         if unsigned.request_id != request.request_id
@@ -187,17 +188,21 @@ fn validate_page_sequence(request: &CatalogRequest, pages: &[CatalogPage]) -> Re
         {
             return Err(());
         }
-        if unsigned.descriptors.len() > usize::from(request.unsigned.limit) {
+        if unsigned.entries.len() > usize::from(request.unsigned.limit) {
             return Err(());
         }
+        total_entries = total_entries
+            .checked_add(unsigned.entries.len())
+            .filter(|count| *count <= MAX_CATALOG_ENTRIES)
+            .ok_or(())?;
         if let (Some(cursor), Some(first)) = (
             prior_cursor,
             unsigned
-                .descriptors
+                .entries
                 .as_slice()
                 .first()
-                .map(|descriptor| descriptor.derive_document_id()),
-        ) && first.map_err(|_| ())? <= cursor
+                .map(|entry| entry.document_id),
+        ) && first <= cursor
         {
             return Err(());
         }
@@ -229,4 +234,92 @@ pub enum DeviceCatalogClientError {
     Timeout,
     #[error("device catalog response pagination is invalid")]
     InvalidPagination,
+}
+
+#[cfg(test)]
+mod tests {
+    use hub_core::{
+        bounded::BoundedVec,
+        device_catalog::{CatalogEntry, CatalogPageUnsigned, CatalogRequestUnsigned},
+        device_sync::SyncHeads,
+        document::SyncDocumentDescriptor,
+        governance::{DocumentIdBody, ScopeIdBody, derive_scope_id},
+        ids::{AccountId, CatalogPageId, CatalogRequestId, DeviceId, IrohEndpointId, ManifestId},
+        wire::{CatalogRequestNonce, DocumentKind, Ed25519Signature, WireVersion},
+    };
+
+    use super::*;
+
+    #[test]
+    fn aggregate_catalog_entry_limit_fails_during_prefix_validation() {
+        let account_id = AccountId::from_bytes([1; 32]);
+        let scope_id = derive_scope_id(&ScopeIdBody::account(account_id)).unwrap();
+        let mut entries = (0_u32..=MAX_CATALOG_ENTRIES as u32)
+            .map(|partition| {
+                let descriptor = SyncDocumentDescriptor::account(DocumentIdBody {
+                    version: WireVersion::new(),
+                    scope_id,
+                    document_kind: DocumentKind::NOTE,
+                    partition,
+                    generation: 1,
+                });
+                CatalogEntry {
+                    version: WireVersion::new(),
+                    document_id: descriptor.derive_document_id().unwrap(),
+                    descriptor,
+                    heads: SyncHeads::new(Vec::new()).unwrap(),
+                }
+            })
+            .collect::<Vec<_>>();
+        entries.sort_by_key(|entry| entry.document_id);
+        let request_id = CatalogRequestId::from_bytes([2; 32]);
+        let request = CatalogRequest {
+            version: WireVersion::new(),
+            request_id,
+            unsigned: CatalogRequestUnsigned {
+                version: WireVersion::new(),
+                account_id,
+                requester_device_id: DeviceId::from_bytes([3; 32]),
+                requester_device_generation: 1,
+                requester_manifest_id: ManifestId::from_bytes([4; 32]),
+                initiator_endpoint_id: IrohEndpointId::from_bytes([5; 32]),
+                responder_endpoint_id: IrohEndpointId::from_bytes([6; 32]),
+                request_nonce: CatalogRequestNonce::from_bytes([7; 32]),
+                peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
+                limit: 256,
+            },
+            device_signature: Ed25519Signature::from_bytes([8; 64]),
+        };
+        let catalog_id = CatalogId::from_bytes([9; 32]);
+        let pages = entries
+            .chunks(256)
+            .enumerate()
+            .map(|(index, chunk)| {
+                let complete = index + 1 == entries.len().div_ceil(256);
+                CatalogPage {
+                    version: WireVersion::new(),
+                    page_id: CatalogPageId::from_bytes([10; 32]),
+                    unsigned: CatalogPageUnsigned {
+                        version: WireVersion::new(),
+                        request_id,
+                        request_nonce: request.unsigned.request_nonce,
+                        account_id,
+                        responder_device_id: DeviceId::from_bytes([11; 32]),
+                        responder_device_generation: 1,
+                        responder_manifest_id: ManifestId::from_bytes([4; 32]),
+                        initiator_endpoint_id: request.unsigned.initiator_endpoint_id,
+                        responder_endpoint_id: request.unsigned.responder_endpoint_id,
+                        catalog_id,
+                        page_index: index as u32,
+                        entries: BoundedVec::new(chunk.to_vec()).unwrap(),
+                        peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
+                        next_cursor: (!complete).then(|| chunk.last().unwrap().document_id),
+                        complete,
+                    },
+                    responder_signature: Ed25519Signature::from_bytes([12; 64]),
+                }
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(validate_page_sequence(&request, &pages), Err(()));
+    }
 }

@@ -25,7 +25,7 @@ impl DeviceCatalogService for OnePageService {
         let catalog = CatalogIdBody {
             version: WireVersion::new(),
             account_id: request.unsigned.account_id,
-            descriptors: BoundedVec::new(Vec::new()).unwrap(),
+            entries: BoundedVec::new(Vec::new()).unwrap(),
             peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
         };
         let unsigned = CatalogPageUnsigned {
@@ -40,7 +40,7 @@ impl DeviceCatalogService for OnePageService {
             responder_endpoint_id: request.unsigned.responder_endpoint_id,
             catalog_id: derive_catalog_id(&catalog).unwrap(),
             page_index: 0,
-            descriptors: BoundedVec::new(Vec::new()).unwrap(),
+            entries: BoundedVec::new(Vec::new()).unwrap(),
             peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
             next_cursor: None,
             complete: true,

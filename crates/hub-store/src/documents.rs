@@ -726,16 +726,51 @@ impl<'store> DocumentRepository<'store> {
         &self,
         account_id: AccountId,
     ) -> Result<Vec<SyncDocumentDescriptor>, DocumentStoreError> {
+        Ok(self
+            .catalog_entries(account_id)?
+            .into_iter()
+            .map(|entry| entry.descriptor)
+            .collect())
+    }
+
+    pub fn catalog_entries(
+        &self,
+        account_id: AccountId,
+    ) -> Result<Vec<DocumentCatalogEntry>, DocumentStoreError> {
         let read = self
             .store
             .database()
             .begin_read()
             .map_err(StoreError::from)?;
-        let snapshots = account_view_documents_in_read(&read, account_id)?;
-        Ok(snapshots
-            .into_iter()
-            .map(|snapshot| snapshot.descriptor)
-            .collect())
+        let documents = read
+            .open_table(schema::DOCUMENTS)
+            .map_err(StoreError::from)?;
+        let start = document_key(account_id, DocumentId::from_bytes([0; 32]));
+        let end = document_key(account_id, DocumentId::from_bytes([0xff; 32]));
+        let mut entries = Vec::new();
+        for entry in documents
+            .range(start.as_slice()..=end.as_slice())
+            .map_err(StoreError::from)?
+        {
+            let (key, value) = entry.map_err(StoreError::from)?;
+            let (key_account_id, document_id) = decode_document_key(key.value())?;
+            if key_account_id != account_id {
+                return Err(DocumentStoreError::Corrupt(
+                    "document catalog key escapes account range",
+                ));
+            }
+            let metadata = decode_stored_document_metadata(account_id, document_id, value.value())?;
+            entries.push(DocumentCatalogEntry {
+                document_id,
+                descriptor: sync_document_descriptor(metadata.descriptor)?,
+                revision: metadata.revision,
+                heads: metadata.heads,
+            });
+            if entries.len() > MAX_DOCUMENTS_PER_ACCOUNT {
+                return Err(DocumentStoreError::AccountDocumentQuotaExceeded);
+            }
+        }
+        Ok(entries)
     }
 
     pub fn catalog_page(
