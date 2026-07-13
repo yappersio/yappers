@@ -120,6 +120,7 @@ async fn publish_then_show_reuses_cli_friend_code() {
     let pending: serde_json::Value = serde_json::from_slice(&pending.stdout).unwrap();
     assert_eq!(pending["pending_count"], 1);
     assert_eq!(pending["requests"].as_array().unwrap().len(), 1);
+    let request_id = pending["requests"][0]["request_id"].as_str().unwrap();
 
     let sender_poll = command(resolver_directory.path())
         .args(["--json", "friend", "poll", "--mailbox-config"])
@@ -142,6 +143,56 @@ async fn publish_then_show_reuses_cli_friend_code() {
     );
     drop(reopened_sender);
 
+    let accepted = command(account_directory.path())
+        .args(["--json", "friend", "accept", request_id, "--mailbox-config"])
+        .arg(&config_path)
+        .arg("--local-only")
+        .output()
+        .unwrap();
+    assert_success(&accepted);
+    let accepted: serde_json::Value = serde_json::from_slice(&accepted.stdout).unwrap();
+    assert_eq!(accepted["request_id"], request_id);
+    assert_eq!(accepted["delivery_path"], "mailbox_queued");
+    assert_eq!(accepted["receipt_verified"], false);
+    assert_eq!(accepted["outbox_pending"], true);
+    assert_single_contact_accepted(account_directory.path());
+
+    let decision_poll = command(resolver_directory.path())
+        .args(["--json", "friend", "poll", "--mailbox-config"])
+        .arg(&config_path)
+        .arg("--local-only")
+        .output()
+        .unwrap();
+    assert_success(&decision_poll);
+    let decision_poll: serde_json::Value = serde_json::from_slice(&decision_poll.stdout).unwrap();
+    assert_eq!(decision_poll["fetched"], 1);
+    assert_eq!(decision_poll["packets_admitted"], 1);
+    assert_eq!(decision_poll["receipt_returns_acknowledged"], 1);
+    assert_eq!(decision_poll["lease_items_acknowledged"], 1);
+    assert_single_contact_accepted(resolver_directory.path());
+
+    let decision_receipt_poll = command(account_directory.path())
+        .args(["--json", "friend", "poll", "--mailbox-config"])
+        .arg(&config_path)
+        .arg("--local-only")
+        .output()
+        .unwrap();
+    assert_success(&decision_receipt_poll);
+    let decision_receipt_poll: serde_json::Value =
+        serde_json::from_slice(&decision_receipt_poll.stdout).unwrap();
+    assert_eq!(decision_receipt_poll["fetched"], 1);
+    assert_eq!(decision_receipt_poll["receipts_applied"], 1);
+    assert_eq!(decision_receipt_poll["lease_items_acknowledged"], 1);
+    let reopened_recipient = HubApp::open(Some(account_directory.path())).unwrap();
+    assert!(
+        reopened_recipient
+            .deliveries()
+            .pending_due(u64::MAX, 10)
+            .unwrap()
+            .is_empty()
+    );
+    drop(reopened_recipient);
+
     let shown = command(account_directory.path())
         .args(["--json", "hub-key", "show"])
         .output()
@@ -153,6 +204,20 @@ async fn publish_then_show_reuses_cli_friend_code() {
     assert!(shown["rotation_epoch"].as_u64().unwrap() >= 1);
 
     mailbox.shutdown().await.unwrap();
+}
+
+fn assert_single_contact_accepted(data_dir: &std::path::Path) {
+    let app = HubApp::open(Some(data_dir)).unwrap();
+    let account = app.activate_local_account().unwrap().unwrap();
+    let checkpoint = app
+        .store()
+        .account_views()
+        .load_current_checkpoint(account.account_id())
+        .unwrap()
+        .unwrap();
+    let contacts = checkpoint.snapshot.id_body.contacts.as_slice();
+    assert_eq!(contacts.len(), 1);
+    assert_eq!(contacts[0].state, hub_core::wire::ContactState::ACCEPTED);
 }
 
 fn import_account(data_dir: &std::path::Path, mnemonic: &str) {

@@ -67,8 +67,8 @@ pub use friend_packet_authoring::{
 };
 pub use friend_packet_ingress::{FriendPacketIngress, FriendPacketIngressError};
 pub use friend_request_outbound::{
-    FriendRequestDelivery, FriendRequestDeliveryPath, FriendRequestOutboundError,
-    send_friend_request,
+    FriendControlDelivery, FriendControlDeliveryPath, FriendControlOutboundError,
+    send_friend_accept, send_friend_request,
 };
 pub use friends::{ImportHubCardError, ImportedHubCard, LocalMailboxRouteError};
 use hub_store::{

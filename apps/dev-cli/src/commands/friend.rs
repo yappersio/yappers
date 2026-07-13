@@ -2,10 +2,10 @@ use std::{path::PathBuf, sync::Arc};
 
 use clap::Subcommand;
 use hub_app::{
-    FriendRequestDeliveryPath, HubApp, MailboxInbox, MailboxPollRequestIds, resolve_friend_code,
-    send_friend_request,
+    FriendControlDeliveryPath, HubApp, MailboxInbox, MailboxPollRequestIds, resolve_friend_code,
+    send_friend_accept, send_friend_request,
 };
-use hub_core::{friend::FriendDisplayName, friend_code::FriendCode};
+use hub_core::{friend::FriendDisplayName, friend_code::FriendCode, ids::FriendRequestId};
 use hub_crypto::{EntropySource, OsEntropy};
 use hub_net::EndpointMode;
 use hub_store::HubCardPutOutcome;
@@ -54,6 +54,17 @@ pub enum FriendCommand {
     },
     /// List durable pending inbound friendship requests.
     Pending,
+    /// Accept one durable pending friendship request.
+    Accept {
+        /// Request id printed by `friend pending`.
+        request_id: String,
+        /// Hub-owned mailbox endpoint JSON. Defaults to HUB_DEFAULT_MAILBOX_CONFIG.
+        #[arg(long)]
+        mailbox_config: Option<PathBuf>,
+        /// Use loopback-only Iroh transport for local development.
+        #[arg(long)]
+        local_only: bool,
+    },
 }
 
 pub async fn run(command: FriendCommand, output: OutputMode) -> Result<(), FriendCommandError> {
@@ -74,7 +85,42 @@ pub async fn run(command: FriendCommand, output: OutputMode) -> Result<(), Frien
             local_only,
         } => poll(mailbox_config, local_only, output).await,
         FriendCommand::Pending => pending(output),
+        FriendCommand::Accept {
+            request_id,
+            mailbox_config,
+            local_only,
+        } => accept(request_id, mailbox_config, local_only, output).await,
     }
+}
+
+async fn accept(
+    request_id: String,
+    mailbox_config: Option<PathBuf>,
+    local_only: bool,
+    output: OutputMode,
+) -> Result<(), FriendCommandError> {
+    let request_id = parse_request_id(&request_id)?;
+    let route = load_mailbox_route(mailbox_config.as_deref())?;
+    let app = HubApp::open(None)?;
+    let unlocked = app.unlock_local_device_windows()?;
+    let mode = if local_only {
+        EndpointMode::LocalOnly
+    } else {
+        EndpointMode::Public
+    };
+    let node = unlocked.bind(mode).await?;
+    let result = async {
+        let now_ms = super::hub_key::current_time_ms()?;
+        let local = node.prepare_local_hub_card(&app, &route, now_ms)?;
+        node.publish_local_hub_card(&app, &route, &local, now_ms)
+            .await?;
+        send_friend_accept(&app, &node, request_id, now_ms)
+            .await
+            .map_err(FriendCommandError::from)
+    }
+    .await;
+    node.shutdown().await;
+    write_delivery(result?, output)
 }
 
 async fn poll(
@@ -234,10 +280,17 @@ async fn request(
     .await;
     node.shutdown().await;
     let delivery = result?;
+    write_delivery(delivery, output)
+}
+
+fn write_delivery(
+    delivery: hub_app::FriendControlDelivery,
+    output: OutputMode,
+) -> Result<(), FriendCommandError> {
     let path = match delivery.path {
-        FriendRequestDeliveryPath::DirectReceipt => "direct_receipt",
-        FriendRequestDeliveryPath::MailboxQueued => "mailbox_queued",
-        FriendRequestDeliveryPath::Deferred => "deferred",
+        FriendControlDeliveryPath::DirectReceipt => "direct_receipt",
+        FriendControlDeliveryPath::MailboxQueued => "mailbox_queued",
+        FriendControlDeliveryPath::Deferred => "deferred",
     };
     if output.is_json() {
         write_json(&serde_json::json!({
@@ -246,8 +299,8 @@ async fn request(
             "delivery_id": encode_id(delivery.delivery_id.as_bytes()),
             "packet_id": encode_id(delivery.packet_id.as_bytes()),
             "delivery_path": path,
-            "receipt_verified": delivery.path == FriendRequestDeliveryPath::DirectReceipt,
-            "outbox_pending": delivery.path != FriendRequestDeliveryPath::DirectReceipt,
+            "receipt_verified": delivery.path == FriendControlDeliveryPath::DirectReceipt,
+            "outbox_pending": delivery.path != FriendControlDeliveryPath::DirectReceipt,
         }))?;
     } else {
         println!(
@@ -260,14 +313,24 @@ async fn request(
         println!("delivery_path={path}");
         println!(
             "receipt_verified={}",
-            delivery.path == FriendRequestDeliveryPath::DirectReceipt
+            delivery.path == FriendControlDeliveryPath::DirectReceipt
         );
         println!(
             "outbox_pending={}",
-            delivery.path != FriendRequestDeliveryPath::DirectReceipt
+            delivery.path != FriendControlDeliveryPath::DirectReceipt
         );
     }
     Ok(())
+}
+
+fn parse_request_id(value: &str) -> Result<FriendRequestId, FriendCommandError> {
+    let bytes = data_encoding::HEXLOWER
+        .decode(value.as_bytes())
+        .map_err(|_| FriendCommandError::InvalidRequestId)?;
+    let bytes: [u8; 16] = bytes
+        .try_into()
+        .map_err(|_| FriendCommandError::InvalidRequestId)?;
+    Ok(FriendRequestId::from_bytes(bytes))
 }
 
 async fn resolve(
@@ -327,6 +390,8 @@ pub enum FriendCommandError {
     AccountNotInitialized,
     #[error("local HubCard has no inline manifest proof")]
     LocalManifestProofUnavailable,
+    #[error("request id must be 32 lowercase hexadecimal characters")]
+    InvalidRequestId,
     #[error(transparent)]
     FriendCode(#[from] hub_core::friend_code::FriendCodeError),
     #[error(transparent)]
@@ -350,15 +415,15 @@ pub enum FriendCommandError {
     #[error(transparent)]
     Resolution(#[from] hub_app::FriendCodeResolutionError),
     #[error(transparent)]
-    Outbound(Box<hub_app::FriendRequestOutboundError>),
+    Outbound(Box<hub_app::FriendControlOutboundError>),
     #[error(transparent)]
     Limit(#[from] hub_core::bounded::LimitError),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
 }
 
-impl From<hub_app::FriendRequestOutboundError> for FriendCommandError {
-    fn from(error: hub_app::FriendRequestOutboundError) -> Self {
+impl From<hub_app::FriendControlOutboundError> for FriendCommandError {
+    fn from(error: hub_app::FriendControlOutboundError) -> Self {
         Self::Outbound(Box::new(error))
     }
 }
