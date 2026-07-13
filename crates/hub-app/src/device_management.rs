@@ -155,6 +155,11 @@ impl<'app> DeviceManagementUseCases<'app> {
             .app
             .activate_local_account()?
             .ok_or(DeviceManagementError::AccountNotInitialized)?;
+        if target_device_id == identity.device_id()
+            && target_device_generation == identity.device_generation()
+        {
+            return Err(DeviceManagementError::CannotRevokeLocalDevice);
+        }
         let account_id = identity.account_id();
         let governance = load_current_governance(self.app.store(), account_id)?;
         let complete = validate_complete_governance(account_id, governance.operations())?;
@@ -357,6 +362,8 @@ pub enum DeviceManagementError {
     DeviceGenerationUnknown,
     #[error("device generation is not active")]
     DeviceGenerationNotActive,
+    #[error("the currently running local device cannot revoke itself")]
+    CannotRevokeLocalDevice,
     #[error("account view is stale relative to current governance")]
     StaleAccountView,
     #[error("relationship freeze publication must complete before this device can be revoked")]

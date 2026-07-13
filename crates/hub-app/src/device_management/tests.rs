@@ -88,6 +88,13 @@ fn lists_and_revokes_active_device_at_validated_empty_head() {
         .unwrap();
     app.rebuild_account_view(account_id).unwrap();
 
+    let local = initialized.identity();
+    assert!(matches!(
+        app.devices()
+            .prepare_revoke(local.device_id(), local.device_generation()),
+        Err(DeviceManagementError::CannotRevokeLocalDevice)
+    ));
+
     let before = app.devices().list().unwrap();
     assert_eq!(before.devices.len(), 2);
     assert!(before.devices.iter().any(|device| {
