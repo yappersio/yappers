@@ -2,6 +2,7 @@ mod device_catalog;
 mod friend_packet;
 mod friend_request;
 mod mailbox;
+mod manifest_refresh;
 mod pairing;
 mod peer_governance;
 
@@ -22,6 +23,11 @@ pub use mailbox::{
     MailboxPeer, MailboxProtocolHandler, MailboxProtocolRequest, MailboxProtocolResponse,
     MailboxProtocolService, MailboxProtocolServiceError, UnverifiedMailboxFetchResult,
     UnverifiedMailboxResolveResult,
+};
+pub use manifest_refresh::{
+    ManifestRefreshClient, ManifestRefreshClientError, ManifestRefreshHandler,
+    ManifestRefreshResponse, ManifestRefreshResponseBuilder, ManifestRefreshService,
+    ManifestRefreshServiceError, PreparedManifestRefreshResponse,
 };
 pub use pairing::{
     PairingBootstrapDelivery, PairingBootstrapService, PairingClient, PairingClientError,
