@@ -15,9 +15,11 @@ use hub_store::{
 use crate::HubApp;
 
 mod authoring;
+mod query;
 mod recovery;
 
 pub use authoring::{ActivityAuthoringError, ActivityPublishKind, ActivityPublishOutcome};
+pub use query::{ActivityQueryCursor, ActivityQueryError, ActivityQueryPage};
 pub use recovery::{ActivityRecoveryCursor, ActivityRecoveryError, ActivityRecoveryPage};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

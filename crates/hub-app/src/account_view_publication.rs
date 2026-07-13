@@ -46,6 +46,7 @@ use crate::sync::{AccountDocumentDescriptor, DocumentError, DocumentLimits, Sign
 pub(crate) struct PreparedAccountViewPublication {
     pub(crate) evidence: UntrustedAccountViewEvidence,
     pub(crate) checkpoint: ValidatedAccountViewCheckpoint,
+    pub(crate) base: hub_viewbase::AccountReduction,
 }
 
 impl HubApp {
@@ -144,6 +145,7 @@ fn prepare_account_view_from_evidence(
     Ok(PreparedAccountViewPublication {
         evidence,
         checkpoint,
+        base,
     })
 }
 
