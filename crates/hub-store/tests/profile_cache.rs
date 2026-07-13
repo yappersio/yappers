@@ -144,6 +144,15 @@ fn profile_revision_rollback_and_same_revision_conflict_are_rejected() {
         .put(account_id, &manifest, &current, 300)
         .unwrap();
 
+    let (manifest, same_profile_new_attestation) = fixture.profile(2, "Ada", 999);
+    assert_eq!(
+        store
+            .profile_cache()
+            .put(account_id, &manifest, &same_profile_new_attestation, 400)
+            .unwrap(),
+        ProfileCachePutOutcome::AlreadyPresent
+    );
+
     let (manifest, stale) = fixture.profile(1, "Ada", 300);
     assert!(matches!(
         store

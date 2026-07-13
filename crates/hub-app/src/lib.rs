@@ -38,6 +38,7 @@ mod rebuild;
 mod relationship_authoring;
 #[allow(dead_code)] // Called by the direct friend handler after durable receipt commit.
 mod relationship_publication;
+mod search;
 pub mod sync;
 
 use std::{
@@ -169,6 +170,7 @@ pub use rebuild::{
 pub use relationship_authoring::{
     AcceptFriendRequestError, AcceptedFriendRequest, AuthoredFriendRequest, FriendRequestAuthoring,
 };
+pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileSearchUseCases};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BackendStatus {
@@ -243,6 +245,11 @@ impl HubApp {
     #[must_use]
     pub fn pairing_catch_up(&self) -> PairingCatchUpUseCases<'_> {
         PairingCatchUpUseCases::new(self)
+    }
+
+    #[must_use]
+    pub const fn profile_search(&self) -> ProfileSearchUseCases<'_> {
+        ProfileSearchUseCases::new(self)
     }
 
     #[must_use]

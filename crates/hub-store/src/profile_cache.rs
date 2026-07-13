@@ -353,13 +353,8 @@ fn classify_update(
         if profile_fields(proposed) != profile_fields(current) {
             return Err(ProfileCacheStoreError::ConflictingProfile);
         }
-        if proposed == current {
+        if proposed.unsigned.manifest_generation == current.unsigned.manifest_generation {
             return Ok(ProfileCachePutOutcome::AlreadyPresent);
-        }
-        if proposed.unsigned.manifest_generation == current.unsigned.manifest_generation
-            && proposed.unsigned.issued_at_ms <= current.unsigned.issued_at_ms
-        {
-            return Err(ProfileCacheStoreError::StaleProfile);
         }
     }
     Ok(ProfileCachePutOutcome::Updated)
