@@ -7,8 +7,8 @@ use clap::{Parser, Subcommand};
 use hub_net::{alpn_label, hub_alpns};
 
 use commands::{
-    OutputMode, account::AccountCommand, friend::FriendCommand, hub_key::HubKeyCommand,
-    store::StoreCommand,
+    OutputMode, account::AccountCommand, device::DeviceCommand, friend::FriendCommand,
+    hub_key::HubKeyCommand, store::StoreCommand,
 };
 
 #[derive(Debug, Parser)]
@@ -35,6 +35,11 @@ enum Command {
     Account {
         #[command(subcommand)]
         command: AccountCommand,
+    },
+    /// Pair and authorize account devices.
+    Device {
+        #[command(subcommand)]
+        command: DeviceCommand,
     },
     /// Publish or show this account's shareable friend code.
     HubKey {
@@ -90,6 +95,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         }
         Command::Store { command } => commands::store::run(command, output)?,
         Command::Account { command } => commands::account::run(command, output)?,
+        Command::Device { command } => commands::device::run(command, output).await?,
         Command::HubKey { command } => commands::hub_key::run(command, output).await?,
         Command::Friend { command } => commands::friend::run(command, output).await?,
         Command::DirectSpike { data_root } => {

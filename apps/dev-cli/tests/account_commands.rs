@@ -44,6 +44,7 @@ fn account_import_reads_stdin_and_json_never_echoes_mnemonic() {
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["account_initialized"], true);
     assert_eq!(value["account_ready"], true);
+    assert_eq!(value["account_admin"], true);
     assert_eq!(value["root_protector"], "windows_user_dpapi");
     assert_eq!(value["device_protector"], "windows_user_dpapi");
     for field in ["account_id", "device_id", "iroh_endpoint_id", "manifest_id"] {

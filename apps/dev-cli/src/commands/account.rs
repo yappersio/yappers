@@ -96,12 +96,15 @@ fn emit_identity(
     output: OutputMode,
     backup_words: Option<&str>,
 ) -> Result<(), AccountCommandError> {
-    let root_protector = protector_name(
-        app.store()
-            .vault()
-            .load(VaultKey::new(identity.account_id(), VaultRecordKind::Root))?
-            .protector_kind(),
-    );
+    let root_protector = match app
+        .store()
+        .vault()
+        .load(VaultKey::new(identity.account_id(), VaultRecordKind::Root))
+    {
+        Ok(snapshot) => Some(protector_name(snapshot.protector_kind())),
+        Err(StoreError::VaultNotFound) => None,
+        Err(error) => return Err(error.into()),
+    };
     let device_protector = protector_name(
         app.store()
             .vault()
@@ -120,6 +123,7 @@ fn emit_identity(
             "device_generation": identity.device_generation(),
             "iroh_endpoint_id": encode_id(identity.iroh_endpoint_id().as_bytes()),
             "manifest_id": encode_id(identity.manifest_id().as_bytes()),
+            "account_admin": root_protector.is_some(),
             "root_protector": root_protector,
             "device_protector": device_protector,
         }))?;
@@ -138,7 +142,8 @@ fn emit_identity(
         "manifest_id={}",
         encode_id(identity.manifest_id().as_bytes())
     );
-    println!("root_protector={root_protector}");
+    println!("account_admin={}", root_protector.is_some());
+    println!("root_protector={}", root_protector.unwrap_or("none"));
     println!("device_protector={device_protector}");
     if let Some(words) = backup_words {
         println!("backup_words={words}");
