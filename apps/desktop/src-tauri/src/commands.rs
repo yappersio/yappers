@@ -25,6 +25,8 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::SeedInputTooLong => "seed_input_too_long",
             DesktopStateError::BackupUnavailable => "backup_unavailable",
             DesktopStateError::AccountInitialization => "account_initialization_failed",
+            DesktopStateError::AccountProjection => "account_projection_failed",
+            DesktopStateError::ClockUnavailable => "clock_unavailable",
         };
         Self { code }
     }

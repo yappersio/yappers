@@ -5,6 +5,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use hub_app::{
@@ -14,6 +15,8 @@ use hub_crypto::CryptoError;
 use hub_store::{LocalIdentity, StoreError, StoreResult};
 use serde::{Serialize, Serializer};
 use zeroize::Zeroizing;
+
+use crate::projection::{ReadyAccountSnapshot, ready_account_snapshot};
 
 const MAX_SEED_INPUT_BYTES: usize = 512;
 
@@ -58,11 +61,7 @@ struct BackendSnapshot {
 #[serde(tag = "state", rename_all = "snake_case")]
 enum AccountSnapshot {
     Uninitialized,
-    Ready {
-        account_id: String,
-        device_id: String,
-        device_generation: u32,
-    },
+    Ready(ReadyAccountSnapshot),
     RecoveryRequired {
         account_id: Option<String>,
         device_id: Option<String>,
@@ -103,6 +102,8 @@ pub enum DesktopStateError {
     SeedInputTooLong,
     BackupUnavailable,
     AccountInitialization,
+    AccountProjection,
+    ClockUnavailable,
 }
 
 impl DesktopState {
@@ -127,7 +128,7 @@ impl DesktopState {
             .account
             .lock()
             .map_err(|_| DesktopStateError::StateUnavailable)?;
-        Ok(self.build_snapshot(account, self.revision.load(Ordering::Acquire)))
+        self.build_snapshot(account, self.revision.load(Ordering::Acquire))
     }
 
     pub fn create_account(&self) -> Result<CreatedAccountResponse, DesktopStateError> {
@@ -149,7 +150,7 @@ impl DesktopState {
         *account = account_from_outcome(&outcome);
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         Ok(CreatedAccountResponse {
-            snapshot: self.build_snapshot(*account, revision),
+            snapshot: self.build_snapshot(*account, revision)?,
             backup_words,
         })
     }
@@ -170,19 +171,23 @@ impl DesktopState {
             .map_err(map_initialization_error)?;
         *account = account_from_outcome(&outcome);
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-        Ok(self.build_snapshot(*account, revision))
+        self.build_snapshot(*account, revision)
     }
 
-    fn build_snapshot(&self, account: StartupAccount, revision: u64) -> AppSnapshot {
-        AppSnapshot {
+    fn build_snapshot(
+        &self,
+        account: StartupAccount,
+        revision: u64,
+    ) -> Result<AppSnapshot, DesktopStateError> {
+        Ok(AppSnapshot {
             revision,
             backend: BackendSnapshot {
                 store_open: true,
                 schema_version: self.schema_version,
                 supported_schema_version: hub_store::Store::supported_schema_version(),
             },
-            account: account_snapshot(account),
-        }
+            account: account_snapshot(&self.app, account, now_ms()?)?,
+        })
     }
 }
 
@@ -215,20 +220,30 @@ fn map_initialization_error(error: AccountInitializationError) -> DesktopStateEr
     }
 }
 
-fn account_snapshot(account: StartupAccount) -> AccountSnapshot {
-    match account {
+fn account_snapshot(
+    app: &HubApp,
+    account: StartupAccount,
+    now_ms: u64,
+) -> Result<AccountSnapshot, DesktopStateError> {
+    Ok(match account {
         StartupAccount::Uninitialized => AccountSnapshot::Uninitialized,
-        StartupAccount::Ready(identity) => AccountSnapshot::Ready {
-            account_id: encode_id(identity.account_id().as_bytes()),
-            device_id: encode_id(identity.device_id().as_bytes()),
-            device_generation: identity.device_generation(),
-        },
+        StartupAccount::Ready(identity) => {
+            AccountSnapshot::Ready(ready_account_snapshot(app, identity, now_ms)?)
+        }
         StartupAccount::RecoveryRequired(identity) => AccountSnapshot::RecoveryRequired {
             account_id: identity.map(|value| encode_id(value.account_id().as_bytes())),
             device_id: identity.map(|value| encode_id(value.device_id().as_bytes())),
             device_generation: identity.map(|value| value.device_generation()),
         },
-    }
+    })
+}
+
+fn now_ms() -> Result<u64, DesktopStateError> {
+    let milliseconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| DesktopStateError::ClockUnavailable)?
+        .as_millis();
+    u64::try_from(milliseconds).map_err(|_| DesktopStateError::ClockUnavailable)
 }
 
 fn serialize_secret<S>(value: &Zeroizing<String>, serializer: S) -> Result<S::Ok, S::Error>
@@ -238,7 +253,7 @@ where
     serializer.serialize_str(value.as_str())
 }
 
-fn encode_id(bytes: &[u8]) -> String {
+pub(crate) fn encode_id(bytes: &[u8]) -> String {
     use std::fmt::Write;
 
     let mut encoded = String::with_capacity(bytes.len() * 2);
@@ -277,10 +292,17 @@ mod tests {
         let created = state.create_account().unwrap();
 
         assert_eq!(created.snapshot.revision, 1);
-        assert!(matches!(
-            created.snapshot.account,
-            AccountSnapshot::Ready { .. }
-        ));
+        let AccountSnapshot::Ready(ready) = &created.snapshot.account else {
+            panic!("created account should be ready");
+        };
+        assert!(ready.profile.is_none());
+        assert!(ready.friend_code.is_none());
+        assert!(ready.contacts.is_empty());
+        let serialized = serde_json::to_value(&created.snapshot.account).unwrap();
+        assert_eq!(serialized["state"], "ready");
+        assert_eq!(serialized["accountId"], ready.account_id);
+        assert_eq!(serialized["profile"], serde_json::Value::Null);
+        assert_eq!(serialized["contacts"], serde_json::json!([]));
         assert_eq!(created.backup_words.split_whitespace().count(), 12);
         assert!(!format!("{created:?}").contains(created.backup_words.as_str()));
         assert!(matches!(
@@ -301,7 +323,7 @@ mod tests {
         ));
         let imported = state.import_account(MNEMONIC.to_owned()).unwrap();
         assert_eq!(imported.revision, 1);
-        assert!(matches!(imported.account, AccountSnapshot::Ready { .. }));
+        assert!(matches!(imported.account, AccountSnapshot::Ready(_)));
     }
 
     #[test]
