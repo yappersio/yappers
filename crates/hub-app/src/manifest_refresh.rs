@@ -1,5 +1,12 @@
-use hub_core::ids::{AccountId, GovernanceOpId, ManifestId};
-use hub_viewbase::validate_complete_governance;
+use hub_core::{
+    ids::{AccountId, GovernanceOpId, IrohEndpointId, ManifestId},
+    manifest_refresh::{
+        ManifestRefreshPage, ManifestRefreshRequest, assemble_manifest_refresh_pages,
+    },
+};
+use hub_net::AuthenticatedTransportPeer;
+use hub_store::{SameAccountManifestAdoption, SameAccountManifestAdoptionError};
+use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 
 use crate::{AccountRebuildError, HubApp, SyncAuthorityStateError, rebuild::load_governance};
 
@@ -10,7 +17,130 @@ pub struct CurrentAccountAuthorityReport {
     pub governance_frontier: Vec<GovernanceOpId>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SameAccountManifestRefreshConnection {
+    local_endpoint_id: IrohEndpointId,
+    remote: AuthenticatedTransportPeer,
+}
+
+impl SameAccountManifestRefreshConnection {
+    #[must_use]
+    pub const fn new(
+        local_endpoint_id: IrohEndpointId,
+        remote: AuthenticatedTransportPeer,
+    ) -> Self {
+        Self {
+            local_endpoint_id,
+            remote,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SameAccountManifestRefreshReport {
+    pub durable: SameAccountManifestAdoption,
+    pub live: CurrentAccountAuthorityReport,
+}
+
 impl HubApp {
+    pub fn adopt_same_account_manifest_refresh(
+        &self,
+        connection: SameAccountManifestRefreshConnection,
+        request: &ManifestRefreshRequest,
+        pages: &[ManifestRefreshPage],
+    ) -> Result<SameAccountManifestRefreshReport, SameAccountManifestRefreshError> {
+        request.validate_shape()?;
+        let unsigned = &request.unsigned;
+        if unsigned.requester_account != unsigned.responder_account {
+            return Err(SameAccountManifestRefreshError::NotSameAccount);
+        }
+        if unsigned.initiator_endpoint_id != connection.local_endpoint_id
+            || unsigned.responder_endpoint_id != connection.remote.endpoint_id()
+        {
+            return Err(SameAccountManifestRefreshError::EndpointMismatch);
+        }
+
+        let before = self
+            .store
+            .governance()
+            .persisted_frontier_token(unsigned.requester_account)?;
+        let requester = {
+            let owners = self
+                .account_authority
+                .lock()
+                .map_err(|_| SyncAuthorityStateError::Unavailable)?;
+            let state = owners
+                .get(&unsigned.requester_account)
+                .ok_or(SyncAuthorityStateError::AccountNotInstalled)?;
+            state
+                .owner
+                .ensure_durable_frontier(&before)
+                .map_err(SyncAuthorityStateError::from)?;
+            state
+                .owner
+                .authorize_manifest_refresh_requester(
+                    unsigned.requester_manifest_id,
+                    unsigned.requester_device_id,
+                    unsigned.requester_device_generation,
+                    unsigned.initiator_endpoint_id,
+                )
+                .map_err(SyncAuthorityStateError::from)?
+                .clone()
+        };
+        hub_crypto::verify_manifest_refresh_request_signature(
+            requester.signing_public_key,
+            request,
+        )?;
+
+        let assembled = assemble_manifest_refresh_pages(request, pages)?;
+        let governance =
+            validate_complete_governance(unsigned.responder_account, &assembled.envelopes)?;
+        let target = governance.authority_snapshot()?;
+        if target.manifest().manifest_id != assembled.closure.target_manifest_id
+            || target.governance_heads() != assembled.closure.target_governance_heads.as_slice()
+        {
+            return Err(SameAccountManifestRefreshError::TargetAuthorityMismatch);
+        }
+        let mut catalog = ManifestCatalog::new();
+        catalog.validate_and_insert(target.manifest(), &assembled.envelopes)?;
+
+        let target_requester = active_device(
+            target.manifest(),
+            unsigned.requester_device_id,
+            unsigned.requester_device_generation,
+        )
+        .ok_or(SameAccountManifestRefreshError::RequesterRevoked)?;
+        if target_requester.signing_public_key != requester.signing_public_key
+            || target_requester.encryption_public_key != requester.encryption_public_key
+        {
+            return Err(SameAccountManifestRefreshError::RequesterKeyChanged);
+        }
+        let responder = active_device(
+            target.manifest(),
+            unsigned.responder_device_id,
+            unsigned.responder_device_generation,
+        )
+        .ok_or(SameAccountManifestRefreshError::ResponderNotActive)?;
+        for page in pages {
+            hub_crypto::verify_manifest_refresh_page_signature(responder.signing_public_key, page)?;
+        }
+        hub_crypto::verify_hub_card(&assembled.route_card, target.manifest())?;
+
+        let durable = self
+            .store
+            .adopt_same_account_manifest(unsigned.requester_manifest_id, &assembled)?;
+        let live = match self.rebuild_current_account_authority(unsigned.requester_account) {
+            Ok(live) => live,
+            Err(source) => {
+                return Err(SameAccountManifestRefreshError::PostCommit {
+                    adoption: Box::new(durable),
+                    source: Box::new(source),
+                });
+            }
+        };
+        Ok(SameAccountManifestRefreshReport { durable, live })
+    }
+
     pub fn rebuild_current_account_authority(
         &self,
         account_id: AccountId,
@@ -34,6 +164,19 @@ impl HubApp {
     }
 }
 
+fn active_device(
+    manifest: &hub_core::manifest::DeviceManifest,
+    device_id: hub_core::ids::DeviceId,
+    device_generation: u32,
+) -> Option<&hub_core::manifest::ActiveDeviceEntry> {
+    manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| entry.device_id == device_id && entry.device_generation == device_generation)
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum CurrentAccountAuthorityError {
     #[error("durable governance cannot produce one complete current authority")]
@@ -42,4 +185,42 @@ pub enum CurrentAccountAuthorityError {
     Rebuild(#[from] AccountRebuildError),
     #[error(transparent)]
     Authority(#[from] SyncAuthorityStateError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SameAccountManifestRefreshError {
+    #[error("manifest refresh is not a same-account device refresh")]
+    NotSameAccount,
+    #[error("manifest refresh EndpointIds do not match the authenticated connection")]
+    EndpointMismatch,
+    #[error("manifest refresh target authority does not match the assembled closure")]
+    TargetAuthorityMismatch,
+    #[error("manifest refresh requester is revoked in the target manifest")]
+    RequesterRevoked,
+    #[error("manifest refresh requester keys changed within one device generation")]
+    RequesterKeyChanged,
+    #[error("manifest refresh responder is not active in the target manifest")]
+    ResponderNotActive,
+    #[error("manifest refresh committed durably but live authority rebuild failed: {source}")]
+    PostCommit {
+        adoption: Box<SameAccountManifestAdoption>,
+        #[source]
+        source: Box<CurrentAccountAuthorityError>,
+    },
+    #[error(transparent)]
+    Shape(#[from] hub_core::manifest_refresh::ManifestRefreshShapeError),
+    #[error(transparent)]
+    Crypto(#[from] hub_crypto::CryptoError),
+    #[error(transparent)]
+    Governance(#[from] hub_viewbase::CompleteGovernanceError),
+    #[error(transparent)]
+    Manifest(#[from] hub_viewbase::ManifestError),
+    #[error(transparent)]
+    ManifestCatalog(#[from] hub_viewbase::ManifestCatalogError),
+    #[error(transparent)]
+    StoreGovernance(#[from] hub_store::GovernanceStoreError),
+    #[error(transparent)]
+    Authority(#[from] SyncAuthorityStateError),
+    #[error(transparent)]
+    Durable(#[from] SameAccountManifestAdoptionError),
 }

@@ -51,6 +51,9 @@ impl EntropySource for PatternEntropy {
     }
 }
 
+#[path = "pairing_ready/manifest_refresh_gate.rs"]
+mod manifest_refresh_gate;
+
 #[test]
 fn same_account_manifest_refresh_advances_paired_writer_atomically() {
     let fixture = Fixture::new();
@@ -333,10 +336,16 @@ struct Fixture {
     second: DeviceKeyBundle,
     governance: Vec<RootGovernanceEnvelope>,
     bundle: PairingBootstrapBundle,
+    first_endpoint: IrohEndpointId,
+    second_endpoint: IrohEndpointId,
 }
 
 impl Fixture {
     fn new() -> Self {
+        Self::new_at(FIRST_ENDPOINT, SECOND_ENDPOINT)
+    }
+
+    fn new_at(first_endpoint: IrohEndpointId, second_endpoint: IrohEndpointId) -> Self {
         let root = AccountMnemonic::import(MNEMONIC)
             .unwrap()
             .derive_root_signing_key()
@@ -347,7 +356,7 @@ impl Fixture {
         let first_authorization = root
             .authorize_device(
                 &first,
-                binding(&root, &first, FIRST_ENDPOINT),
+                binding(&root, &first, first_endpoint),
                 mailbox,
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
@@ -356,7 +365,7 @@ impl Fixture {
         let second_authorization = root
             .authorize_device(
                 &second,
-                binding(&root, &second, SECOND_ENDPOINT),
+                binding(&root, &second, second_endpoint),
                 mailbox,
                 GovernanceRefs::new(vec![first_authorization.unsigned.governance_op_id]).unwrap(),
                 1,
@@ -391,6 +400,8 @@ impl Fixture {
             second,
             governance,
             bundle,
+            first_endpoint,
+            second_endpoint,
         }
     }
 
@@ -411,8 +422,8 @@ impl Fixture {
                 requester_device_id: self.second.device_id(),
                 requester_device_generation: self.second.generation(),
                 requester_manifest_id: self.bundle.manifest.manifest_id,
-                initiator_endpoint_id: SECOND_ENDPOINT,
-                responder_endpoint_id: FIRST_ENDPOINT,
+                initiator_endpoint_id: self.second_endpoint,
+                responder_endpoint_id: self.first_endpoint,
                 request_nonce: CatalogRequestNonce::from_bytes([41; 32]),
                 peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
                 limit: 256,
@@ -434,8 +445,8 @@ impl Fixture {
                 responder_device_id: self.first.device_id(),
                 responder_device_generation: self.first.generation(),
                 responder_manifest_id: self.bundle.manifest.manifest_id,
-                initiator_endpoint_id: SECOND_ENDPOINT,
-                responder_endpoint_id: FIRST_ENDPOINT,
+                initiator_endpoint_id: self.second_endpoint,
+                responder_endpoint_id: self.first_endpoint,
                 catalog_id: derive_catalog_id(&catalog).unwrap(),
                 page_index: 0,
                 entries: BoundedVec::new(entries).unwrap(),
@@ -465,7 +476,7 @@ impl Fixture {
                     device_id: self.second.device_id(),
                     device_generation: self.second.generation(),
                 },
-                SECOND_ENDPOINT,
+                self.second_endpoint,
                 1,
             )
             .unwrap();
@@ -478,7 +489,7 @@ impl Fixture {
                     device_id: self.first.device_id(),
                     device_generation: self.first.generation(),
                 },
-                FIRST_ENDPOINT,
+                self.first_endpoint,
                 1,
             )
             .unwrap();

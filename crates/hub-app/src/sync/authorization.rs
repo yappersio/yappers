@@ -246,6 +246,28 @@ impl AccountAuthorityOwner {
         find_active_peer(&self.current_manifest, device_id, device_generation)
     }
 
+    pub(crate) fn authorize_manifest_refresh_requester(
+        &self,
+        manifest_id: ManifestId,
+        device_id: DeviceId,
+        device_generation: u32,
+        endpoint_id: IrohEndpointId,
+    ) -> Result<&hub_core::manifest::ActiveDeviceEntry, AuthorizedPeerError> {
+        if self.current_manifest.manifest_id != manifest_id {
+            return Err(AuthorizedPeerError::CurrentManifestChanged);
+        }
+        let active = self.active_peer(device_id, device_generation)?;
+        if self
+            .current_binding(device_id, device_generation)?
+            .unsigned
+            .iroh_endpoint_id
+            != endpoint_id
+        {
+            return Err(AuthorizedPeerError::EndpointMismatch);
+        }
+        Ok(active)
+    }
+
     pub(crate) fn install_current_binding(
         &mut self,
         binding: TransportBinding,

@@ -66,7 +66,11 @@ pub use mailbox_poll_runtime::{
     MailboxPollDestinations, MailboxPollRuntime, MailboxPollRuntimeConfig, MailboxPollRuntimeError,
     MailboxPollRuntimeOutcome, MailboxPollRuntimeSnapshot, MailboxPollTrigger,
 };
-pub use manifest_refresh::{CurrentAccountAuthorityError, CurrentAccountAuthorityReport};
+pub use manifest_refresh::{
+    CurrentAccountAuthorityError, CurrentAccountAuthorityReport,
+    SameAccountManifestRefreshConnection, SameAccountManifestRefreshError,
+    SameAccountManifestRefreshReport,
+};
 pub use pairing_admission::{
     PairingApproverAdmissionError, VerifiedPairingApproverProof, validate_pairing_approver,
 };
