@@ -10,6 +10,7 @@ use hub_core::{frame::FrameHeader, message::MessageType};
 use hub_net::{
     EndpointConfig, EndpointMode, FriendControlBody, FriendRequestHandler, FriendRequestService,
     FriendRequestServiceError, HubDialer, HubProtocol, HubRouterBuilder,
+    HubTransportDiagnosticEvents, HubTransportDiagnosticOutcome,
 };
 use iroh::SecretKey;
 
@@ -63,6 +64,102 @@ async fn friend_request_rejects_packet_kind_before_application() {
     stream.send_mut().finish().unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(!called.load(Ordering::SeqCst));
+
+    connection.close(0u8.into(), b"done");
+    client.close().await;
+    router.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn friend_request_reports_invalid_canonical_body_before_application() {
+    let server = EndpointConfig::new(SecretKey::from_bytes(&[61; 32]), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let called = Arc::new(AtomicBool::new(false));
+    let diagnostics = HubTransportDiagnosticEvents::channel();
+    let mut diagnostic_receiver = diagnostics.subscribe();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(
+            HubProtocol::FriendRequest,
+            FriendRequestHandler::new(RejectProbe {
+                called: Arc::clone(&called),
+            })
+            .with_diagnostics(diagnostics),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(SecretKey::from_bytes(&[62; 32]), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let connection = HubDialer::new(HubProtocol::FriendRequest)
+        .connect(&client, router.endpoint().addr())
+        .await
+        .unwrap();
+    let mut stream = connection.open_bi().await.unwrap();
+    stream
+        .send_mut()
+        .write_all(
+            &FrameHeader::new(MessageType::FriendRequest, 1)
+                .unwrap()
+                .encode(),
+        )
+        .await
+        .unwrap();
+    stream.send_mut().write_all(&[0xff]).await.unwrap();
+    stream.send_mut().finish().unwrap();
+
+    let event = tokio::time::timeout(Duration::from_secs(2), diagnostic_receiver.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(event.protocol, HubProtocol::FriendRequest);
+    assert_eq!(event.outcome, HubTransportDiagnosticOutcome::Malformed);
+    assert_eq!(event.byte_count, 1);
+    assert!(!called.load(Ordering::SeqCst));
+
+    connection.close(0u8.into(), b"done");
+    client.close().await;
+    router.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn friend_request_reports_peer_that_never_opens_stream() {
+    let server = EndpointConfig::new(SecretKey::from_bytes(&[71; 32]), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let diagnostics = HubTransportDiagnosticEvents::channel();
+    let mut diagnostic_receiver = diagnostics.subscribe();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(
+            HubProtocol::FriendRequest,
+            FriendRequestHandler::new(RejectProbe {
+                called: Arc::new(AtomicBool::new(false)),
+            })
+            .with_diagnostics(diagnostics),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(SecretKey::from_bytes(&[72; 32]), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let connection = HubDialer::new(HubProtocol::FriendRequest)
+        .connect(&client, router.endpoint().addr())
+        .await
+        .unwrap();
+
+    let event = tokio::time::timeout(Duration::from_secs(7), diagnostic_receiver.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(event.protocol, HubProtocol::FriendRequest);
+    assert_eq!(event.outcome, HubTransportDiagnosticOutcome::TimedOut);
+    assert_eq!(event.byte_count, 0);
 
     connection.close(0u8.into(), b"done");
     client.close().await;

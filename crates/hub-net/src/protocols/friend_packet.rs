@@ -8,8 +8,9 @@ use iroh::protocol::AcceptError;
 
 use crate::{
     AuthenticatedTransportPeer, FrameIoError, HubConnectError, HubConnection, HubConnectionEvents,
-    HubDialer, HubProtocol, HubProtocolHandler, HubStreamError, IrohEndpoint, IrohEndpointAddr,
-    ProtocolLimits, read_frame, write_wire_body,
+    HubDialer, HubProtocol, HubProtocolHandler, HubStreamError, HubTransportDiagnosticEvent,
+    HubTransportDiagnosticEvents, IrohEndpoint, IrohEndpointAddr, ProtocolLimits, read_frame,
+    write_wire_body,
 };
 
 const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
@@ -104,6 +105,7 @@ pub trait FriendPacketService: Send + Sync + std::fmt::Debug + 'static {
 pub struct FriendPacketHandler<S> {
     service: S,
     limits: ProtocolLimits,
+    diagnostics: Option<HubTransportDiagnosticEvents>,
 }
 
 impl<S> FriendPacketHandler<S> {
@@ -112,6 +114,19 @@ impl<S> FriendPacketHandler<S> {
         Self {
             service,
             limits: ProtocolLimits::for_protocol(crate::HubProtocol::FriendPacket),
+            diagnostics: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_diagnostics(mut self, diagnostics: HubTransportDiagnosticEvents) -> Self {
+        self.diagnostics = Some(diagnostics);
+        self
+    }
+
+    fn emit(&self, event: HubTransportDiagnosticEvent) {
+        if let Some(diagnostics) = &self.diagnostics {
+            diagnostics.emit(event);
         }
     }
 }
@@ -119,18 +134,58 @@ impl<S> FriendPacketHandler<S> {
 impl<S: FriendPacketService> HubProtocolHandler for FriendPacketHandler<S> {
     async fn accept(&self, connection: HubConnection) -> Result<(), AcceptError> {
         let peer = AuthenticatedTransportPeer::from_connection(&connection);
-        let mut stream = connection
-            .accept_bi()
-            .await
-            .map_err(AcceptError::from_err)?;
-        let frame = read_frame(
+        let mut stream = match tokio::time::timeout(
+            self.limits.frame_read_timeout,
+            connection.accept_bi(),
+        )
+        .await
+        {
+            Ok(Ok(stream)) => stream,
+            Ok(Err(error)) => {
+                self.emit(HubTransportDiagnosticEvent::transport_error(
+                    HubProtocol::FriendPacket,
+                ));
+                return Err(AcceptError::from_err(error));
+            }
+            Err(_) => {
+                let error = FrameIoError::ReadTimeout;
+                self.emit(HubTransportDiagnosticEvent::frame_error(
+                    HubProtocol::FriendPacket,
+                    &error,
+                    0,
+                ));
+                return Err(AcceptError::from_err(error));
+            }
+        };
+        let frame = match read_frame(
             stream.recv_mut(),
             &[MessageType::Packet],
             self.limits.frame_read_timeout,
         )
         .await
-        .map_err(AcceptError::from_err)?;
-        let body = frame.decode().map_err(AcceptError::from_err)?;
+        {
+            Ok(frame) => frame,
+            Err(error) => {
+                self.emit(HubTransportDiagnosticEvent::frame_error(
+                    HubProtocol::FriendPacket,
+                    &error,
+                    0,
+                ));
+                return Err(AcceptError::from_err(error));
+            }
+        };
+        let byte_count = u64::try_from(frame.body().len()).unwrap_or(u64::MAX);
+        let body = match frame.decode() {
+            Ok(body) => body,
+            Err(error) => {
+                self.emit(HubTransportDiagnosticEvent::frame_error(
+                    HubProtocol::FriendPacket,
+                    &error,
+                    byte_count,
+                ));
+                return Err(AcceptError::from_err(error));
+            }
+        };
         let receipt = self
             .service
             .handle(peer, body)

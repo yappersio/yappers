@@ -61,8 +61,9 @@ pub use activity::{
     ActivityRecoveryPage, ActivityRetentionError, ActivityRetentionKind, ActivityRetentionOutcome,
     DEFAULT_ACTIVITY_RETENTION_DAYS, LocalDeliveryDetails, LocalDiagnosticDirection,
     LocalDiagnosticObservation, LocalDiagnosticOutcome, LocalDiagnosticProtocol,
-    LocalDiagnosticQueryError, LocalDiagnosticRecord, MAX_RECENT_LOCAL_DIAGNOSTICS,
-    NetworkActivityError, NetworkActivityItem, NetworkActivityState, NetworkActivityUseCases,
+    LocalDiagnosticQueryError, LocalDiagnosticRecord, LocalDiagnosticRuntime,
+    MAX_RECENT_LOCAL_DIAGNOSTICS, NetworkActivityError, NetworkActivityItem, NetworkActivityState,
+    NetworkActivityUseCases,
 };
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};
 pub use delivery_retry::{

@@ -8,9 +8,9 @@ use std::{
 
 use hub_app::{
     DeliveryMailboxTarget, DeliveryRetryRoute, DeliveryRetryRuntime, DeliveryRetryRuntimeConfig,
-    DeliveryRetryTarget, FriendPacketIngress, FriendRequestIngress, HubApp, MailboxInbox,
-    MailboxPollReport, MailboxPollRuntime, MailboxPollRuntimeConfig, MailboxPollRuntimeOutcome,
-    MailboxPollTrigger, RetryPolicy,
+    DeliveryRetryTarget, FriendPacketIngress, FriendRequestIngress, HubApp, LocalDiagnosticRuntime,
+    MailboxInbox, MailboxPollReport, MailboxPollRuntime, MailboxPollRuntimeConfig,
+    MailboxPollRuntimeOutcome, MailboxPollTrigger, RetryPolicy,
 };
 use hub_core::{
     bounded::BoundedString,
@@ -39,8 +39,8 @@ use hub_crypto::{
 use hub_mailbox::{MailboxService, MailboxServiceConfig};
 use hub_net::{
     EndpointConfig, EndpointMode, FriendControlBody, FriendPacketHandler, FriendRequestClient,
-    FriendRequestHandler, HubProtocol, HubRouterBuilder, IrohEndpointAddr, IrohSecretKey,
-    MailboxClient,
+    FriendRequestHandler, HubProtocol, HubRouterBuilder, HubTransportDiagnosticEvents,
+    IrohEndpointAddr, IrohSecretKey, MailboxClient,
 };
 use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 
@@ -198,6 +198,18 @@ pub async fn run(data_root: &Path) -> Result<()> {
 
     let node_a_app = Arc::new(HubApp::open(Some(&node_a_dir))?);
     let node_b_app = Arc::new(HubApp::open(Some(&node_b_dir))?);
+    let node_a_diagnostic_events = HubTransportDiagnosticEvents::channel();
+    let node_b_diagnostic_events = HubTransportDiagnosticEvents::channel();
+    let node_a_diagnostic_runtime = LocalDiagnosticRuntime::spawn(
+        Arc::clone(&node_a_app),
+        node_a_account,
+        &node_a_diagnostic_events,
+    );
+    let node_b_diagnostic_runtime = LocalDiagnosticRuntime::spawn(
+        Arc::clone(&node_b_app),
+        node_b_account,
+        &node_b_diagnostic_events,
+    );
     install_local_account(&node_a_app, &node_a)?;
     install_local_account(&node_b_app, &node_b)?;
     let cards_installed_at_ms = now_ms();
@@ -236,17 +248,20 @@ pub async fn run(data_root: &Path) -> Result<()> {
     let node_a_router = HubRouterBuilder::new(node_a_endpoint)
         .accept_handler(
             HubProtocol::FriendRequest,
-            FriendRequestHandler::new(node_a_ingress),
+            FriendRequestHandler::new(node_a_ingress)
+                .with_diagnostics(node_a_diagnostic_events.clone()),
         )?
         .spawn()?;
     let node_b_router = HubRouterBuilder::new(node_b_endpoint)
         .accept_handler(
             HubProtocol::FriendRequest,
-            FriendRequestHandler::new(node_b_ingress),
+            FriendRequestHandler::new(node_b_ingress)
+                .with_diagnostics(node_b_diagnostic_events.clone()),
         )?
         .accept_handler(
             HubProtocol::FriendPacket,
-            FriendPacketHandler::new(node_b_packet_ingress),
+            FriendPacketHandler::new(node_b_packet_ingress)
+                .with_diagnostics(node_b_diagnostic_events.clone()),
         )?
         .spawn()?;
 
@@ -510,6 +525,8 @@ pub async fn run(data_root: &Path) -> Result<()> {
     )?;
 
     node_a_router.shutdown().await?;
+    node_a_diagnostic_runtime.shutdown().await;
+    node_b_diagnostic_runtime.shutdown().await;
     node_b_mailbox_endpoint.close().await;
     mailbox_service.shutdown().await?;
 

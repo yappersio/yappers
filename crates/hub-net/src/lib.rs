@@ -4,6 +4,7 @@
 //! registration. Product authorization and state remain outside this crate.
 
 mod authenticated_peer;
+mod diagnostics;
 pub mod endpoint;
 pub mod frame_io;
 pub mod protocols;
@@ -24,6 +25,9 @@ pub type EndpointBindError = iroh::endpoint::BindError;
 pub type ProtocolAcceptError = iroh::protocol::AcceptError;
 
 pub use authenticated_peer::AuthenticatedTransportPeer;
+pub use diagnostics::{
+    HubTransportDiagnosticEvent, HubTransportDiagnosticEvents, HubTransportDiagnosticOutcome,
+};
 pub use endpoint::{EndpointConfig, EndpointHintError, EndpointMode, endpoint_addr_from_hints};
 pub use frame_io::{
     FrameIoError, OwnedFrame, read_frame, read_wire_body, write_frame, write_wire_body,

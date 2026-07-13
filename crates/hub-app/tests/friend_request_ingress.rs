@@ -10,12 +10,13 @@ use hub_app::{
     DeliveryRetryRoute, DeliveryRetryRuntime, DeliveryRetryRuntimeConfig, DeliveryRetryTrigger,
     FriendIngressError, FriendPacketAuthoringError, FriendPacketIngress, FriendPacketIngressError,
     FriendRequestIngress, HubApp, LocalDiagnosticDirection, LocalDiagnosticOutcome,
-    LocalDiagnosticProtocol, ManifestRefreshIngress, ManifestRefreshRoute, NetworkActivityState,
-    RetryPolicy,
+    LocalDiagnosticProtocol, LocalDiagnosticRuntime, ManifestRefreshIngress, ManifestRefreshRoute,
+    NetworkActivityState, RetryPolicy,
 };
 use hub_core::{
     bounded::BoundedBytes,
     codec::encode_canonical_body,
+    frame::FrameHeader,
     friend::{
         FRIEND_REQUEST_CONTENT_TYPE, FriendDisplayName, FriendPacketBody, FriendRequestBody,
         FriendRequestPayload, ReceiptBody,
@@ -47,7 +48,8 @@ use hub_net::{
     AuthenticatedTransportPeer, EndpointConfig, EndpointMode, FriendControlBody,
     FriendPacketClient, FriendPacketHandler, FriendPacketService, FriendPacketServiceError,
     FriendRequestClient, FriendRequestHandler, HubDialer, HubProtocol, HubRouterBuilder,
-    ManifestRefreshHandler, ProtocolLimits, read_frame, write_wire_body,
+    HubTransportDiagnosticEvents, ManifestRefreshHandler, ProtocolLimits, read_frame,
+    write_wire_body,
 };
 use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 use iroh::SecretKey;
@@ -513,6 +515,86 @@ async fn friend_request_ingress_rejects_wrong_transport_peer_before_store() {
         diagnostic.observation.outcome,
         LocalDiagnosticOutcome::Rejected
     );
+}
+
+#[tokio::test]
+async fn malformed_friend_request_frame_stays_in_local_diagnostics() {
+    let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 41);
+    let receiver_account = receiver.root.account_id();
+    let receiver_proof_bytes = receiver.proof_bytes();
+    let temp = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(temp.path())).unwrap());
+    let ingress = FriendRequestIngress::with_clock(
+        Arc::clone(&app),
+        Arc::new(receiver.device),
+        receiver_proof_bytes,
+        fixed_time,
+    )
+    .unwrap();
+    let diagnostics = HubTransportDiagnosticEvents::channel();
+    let diagnostic_runtime =
+        LocalDiagnosticRuntime::spawn(Arc::clone(&app), receiver_account, &diagnostics);
+    let server = EndpointConfig::new(SecretKey::from_bytes(&[61; 32]), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(
+            HubProtocol::FriendRequest,
+            FriendRequestHandler::new(ingress).with_diagnostics(diagnostics),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(SecretKey::from_bytes(&[62; 32]), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let connection = HubDialer::new(HubProtocol::FriendRequest)
+        .connect(&client, router.endpoint().addr())
+        .await
+        .unwrap();
+    let mut stream = connection.open_bi().await.unwrap();
+    stream
+        .send_mut()
+        .write_all(&FrameHeader::new(MessageType::Packet, 0).unwrap().encode())
+        .await
+        .unwrap();
+    stream.send_mut().finish().unwrap();
+
+    let record = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Some(record) = app
+                .activity()
+                .recent_local_diagnostics(receiver_account, 1)
+                .unwrap()
+                .pop()
+            {
+                break record;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        record.observation.direction,
+        LocalDiagnosticDirection::Inbound
+    );
+    assert_eq!(
+        record.observation.protocol,
+        LocalDiagnosticProtocol::FriendRequest
+    );
+    assert_eq!(
+        record.observation.outcome,
+        LocalDiagnosticOutcome::Malformed
+    );
+    assert_eq!(record.observation.byte_count, 0);
+
+    connection.close(0u8.into(), b"done");
+    client.close().await;
+    router.shutdown().await.unwrap();
+    diagnostic_runtime.shutdown().await;
 }
 
 #[tokio::test]

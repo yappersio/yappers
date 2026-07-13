@@ -8,8 +8,9 @@ use iroh::protocol::AcceptError;
 
 use crate::{
     AuthenticatedTransportPeer, FrameIoError, HubConnectError, HubConnection, HubConnectionEvents,
-    HubDialer, HubProtocol, HubProtocolHandler, HubStreamError, IrohEndpoint, IrohEndpointAddr,
-    ProtocolLimits, read_frame, write_wire_body,
+    HubDialer, HubProtocol, HubProtocolHandler, HubStreamError, HubTransportDiagnosticEvent,
+    HubTransportDiagnosticEvents, IrohEndpoint, IrohEndpointAddr, ProtocolLimits, read_frame,
+    write_wire_body,
 };
 
 const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
@@ -117,6 +118,7 @@ pub trait FriendRequestService: Send + Sync + std::fmt::Debug + 'static {
 pub struct FriendRequestHandler<S> {
     service: S,
     limits: ProtocolLimits,
+    diagnostics: Option<HubTransportDiagnosticEvents>,
 }
 
 impl<S> FriendRequestHandler<S> {
@@ -125,6 +127,19 @@ impl<S> FriendRequestHandler<S> {
         Self {
             service,
             limits: ProtocolLimits::for_protocol(crate::HubProtocol::FriendRequest),
+            diagnostics: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_diagnostics(mut self, diagnostics: HubTransportDiagnosticEvents) -> Self {
+        self.diagnostics = Some(diagnostics);
+        self
+    }
+
+    fn emit(&self, event: HubTransportDiagnosticEvent) {
+        if let Some(diagnostics) = &self.diagnostics {
+            diagnostics.emit(event);
         }
     }
 }
@@ -132,25 +147,76 @@ impl<S> FriendRequestHandler<S> {
 impl<S: FriendRequestService> HubProtocolHandler for FriendRequestHandler<S> {
     async fn accept(&self, connection: HubConnection) -> Result<(), AcceptError> {
         let peer = AuthenticatedTransportPeer::from_connection(&connection);
-        let mut stream = connection
-            .accept_bi()
-            .await
-            .map_err(AcceptError::from_err)?;
-        let frame = read_frame(
+        let mut stream = match tokio::time::timeout(
+            self.limits.frame_read_timeout,
+            connection.accept_bi(),
+        )
+        .await
+        {
+            Ok(Ok(stream)) => stream,
+            Ok(Err(error)) => {
+                self.emit(HubTransportDiagnosticEvent::transport_error(
+                    HubProtocol::FriendRequest,
+                ));
+                return Err(AcceptError::from_err(error));
+            }
+            Err(_) => {
+                let error = FrameIoError::ReadTimeout;
+                self.emit(HubTransportDiagnosticEvent::frame_error(
+                    HubProtocol::FriendRequest,
+                    &error,
+                    0,
+                ));
+                return Err(AcceptError::from_err(error));
+            }
+        };
+        let frame = match read_frame(
             stream.recv_mut(),
             &[MessageType::FriendRequest, MessageType::FriendDecision],
             self.limits.frame_read_timeout,
         )
         .await
-        .map_err(AcceptError::from_err)?;
+        {
+            Ok(frame) => frame,
+            Err(error) => {
+                self.emit(HubTransportDiagnosticEvent::frame_error(
+                    HubProtocol::FriendRequest,
+                    &error,
+                    0,
+                ));
+                return Err(AcceptError::from_err(error));
+            }
+        };
+        let byte_count = u64::try_from(frame.body().len()).unwrap_or(u64::MAX);
         let body = match frame.header().message_type() {
-            MessageType::FriendRequest => {
-                FriendControlBody::Request(frame.decode().map_err(AcceptError::from_err)?)
-            }
-            MessageType::FriendDecision => {
-                FriendControlBody::Decision(frame.decode().map_err(AcceptError::from_err)?)
-            }
+            MessageType::FriendRequest => match frame.decode() {
+                Ok(body) => FriendControlBody::Request(body),
+                Err(error) => {
+                    self.emit(HubTransportDiagnosticEvent::frame_error(
+                        HubProtocol::FriendRequest,
+                        &error,
+                        byte_count,
+                    ));
+                    return Err(AcceptError::from_err(error));
+                }
+            },
+            MessageType::FriendDecision => match frame.decode() {
+                Ok(body) => FriendControlBody::Decision(body),
+                Err(error) => {
+                    self.emit(HubTransportDiagnosticEvent::frame_error(
+                        HubProtocol::FriendRequest,
+                        &error,
+                        byte_count,
+                    ));
+                    return Err(AcceptError::from_err(error));
+                }
+            },
             _ => {
+                self.emit(HubTransportDiagnosticEvent {
+                    protocol: HubProtocol::FriendRequest,
+                    outcome: crate::HubTransportDiagnosticOutcome::Malformed,
+                    byte_count,
+                });
                 return Err(AcceptError::from_err(
                     FriendRequestServiceError::WrongMessage,
                 ));
