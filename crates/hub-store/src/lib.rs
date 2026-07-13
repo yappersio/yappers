@@ -12,6 +12,7 @@ mod hub_card;
 mod inbox;
 mod manifest;
 mod outbox;
+mod pairing_bootstrap;
 mod peer_governance;
 mod peer_governance_refresh;
 mod relationship;
@@ -59,6 +60,10 @@ pub use manifest::{
 pub use outbox::{
     OutboxAllocation, OutboxAttempt, OutboxDelivery, OutboxMailboxCopyState, OutboxRepository,
     OutboxState, OutboxStatus, OutboxStoreError, SenderSelector,
+};
+pub use pairing_bootstrap::{
+    PairingBootstrapInstallOutcome, PairingBootstrapRepository, PairingBootstrapSnapshot,
+    PairingBootstrapStage, PairingBootstrapStoreError,
 };
 pub use peer_governance::{
     PeerGovernanceRepository, PeerGovernanceSnapshot, PeerGovernanceStoreError,

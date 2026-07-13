@@ -52,6 +52,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::GOVERNANCE_REFERENCED)?;
     write.open_table(schema::MANIFESTS)?;
     write.open_table(schema::MANIFEST_CANDIDATES)?;
+    write.open_table(schema::PAIRING_BOOTSTRAPS)?;
     write.open_table(schema::OUTBOX)?;
     write.open_table(schema::OUTBOX_REVISIONS)?;
     write.open_table(schema::OUTBOX_USAGE)?;

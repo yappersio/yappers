@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     governance::RootGovernanceEnvelope,
@@ -376,6 +378,129 @@ pub(crate) fn append_in_write(
         )
         .map_err(StoreError::from)?;
     Ok(resulting_frontier)
+}
+
+pub(crate) fn install_closure_in_empty_account_in_write(
+    write: &redb::WriteTransaction,
+    operations: &[RootGovernanceEnvelope],
+    expected_final_frontier: &[GovernanceOpId],
+) -> Result<(), GovernanceStoreError> {
+    if operations.len() > MAX_GOVERNANCE_OPERATIONS {
+        return Err(GovernanceStoreError::OperationQuotaExceeded);
+    }
+    validate_frontier(
+        expected_final_frontier,
+        "pairing governance frontier is not sorted and unique",
+    )?;
+    let account_id = operations
+        .first()
+        .ok_or(GovernanceStoreError::InvalidOperation)?
+        .unsigned
+        .id_body
+        .account_id;
+    let current = snapshot_in_write(write, account_id)?;
+    if !current.frontier.is_empty() || !current.operations.is_empty() {
+        return Err(GovernanceStoreError::FrontierConflict {
+            expected: Vec::new(),
+            actual: current.frontier,
+        });
+    }
+
+    let mut ordered = operations.to_vec();
+    ordered.sort_by_key(|operation| {
+        (
+            operation.unsigned.id_body.logical_height,
+            operation.unsigned.governance_op_id,
+        )
+    });
+    let mut prepared = Vec::with_capacity(ordered.len());
+    let mut heights = BTreeMap::new();
+    let mut frontier = Vec::new();
+    let mut encoded_bytes = 0usize;
+    for operation in ordered {
+        operation
+            .validate_integrity()
+            .map_err(|_| GovernanceStoreError::InvalidOperation)?;
+        if operation.unsigned.id_body.account_id != account_id {
+            return Err(GovernanceStoreError::InvalidOperation);
+        }
+        verify_root_governance(account_id, &operation)
+            .map_err(|_| GovernanceStoreError::InvalidOperation)?;
+        let operation_id = operation.unsigned.governance_op_id;
+        let parents = operation.unsigned.id_body.parents.as_slice();
+        let required_height = if parents.is_empty() {
+            0
+        } else {
+            parents
+                .iter()
+                .map(|parent| {
+                    heights
+                        .get(parent)
+                        .copied()
+                        .ok_or(GovernanceStoreError::MissingParent(*parent))
+                })
+                .collect::<Result<Vec<u64>, GovernanceStoreError>>()?
+                .into_iter()
+                .max()
+                .expect("non-empty governance parents")
+                .checked_add(1)
+                .ok_or(GovernanceStoreError::LogicalHeightOverflow)?
+        };
+        if operation.unsigned.id_body.logical_height != required_height {
+            return Err(GovernanceStoreError::LogicalHeightMismatch {
+                expected: required_height,
+                actual: operation.unsigned.id_body.logical_height,
+            });
+        }
+        if heights.insert(operation_id, required_height).is_some() {
+            return Err(GovernanceStoreError::DuplicateOperation);
+        }
+        let canonical = encode_canonical_body(&operation)?;
+        let encoded = encode_operation(&canonical)?;
+        encoded_bytes = checked_bounded_add(
+            encoded_bytes,
+            encoded.len(),
+            MAX_GOVERNANCE_BYTES_PER_ACCOUNT,
+        )
+        .ok_or(GovernanceStoreError::EncodedByteQuotaExceeded)?;
+        frontier = next_frontier(&frontier, parents, operation_id)?;
+        prepared.push((operation, encoded));
+    }
+    if frontier != expected_final_frontier {
+        return Err(GovernanceStoreError::FrontierConflict {
+            expected: expected_final_frontier.to_vec(),
+            actual: frontier,
+        });
+    }
+
+    let mut operation_table = write
+        .open_table(schema::GOVERNANCE)
+        .map_err(StoreError::from)?;
+    let mut referenced = write
+        .open_table(schema::GOVERNANCE_REFERENCED)
+        .map_err(StoreError::from)?;
+    for (operation, encoded) in prepared {
+        let operation_id = operation.unsigned.governance_op_id;
+        for parent in operation.unsigned.id_body.parents.as_slice() {
+            let key = operation_key(account_id, *parent);
+            referenced
+                .insert(key.as_slice(), REFERENCED_VALUE)
+                .map_err(StoreError::from)?;
+        }
+        let key = operation_key(account_id, operation_id);
+        operation_table
+            .insert(key.as_slice(), encoded.as_slice())
+            .map_err(StoreError::from)?;
+    }
+    write
+        .open_table(schema::GOVERNANCE_FRONTIER)
+        .map_err(StoreError::from)?
+        .insert(
+            account_id.as_bytes().as_slice(),
+            encode_frontier(expected_final_frontier)?.as_slice(),
+        )
+        .map_err(StoreError::from)?;
+    Ok(())
 }
 
 pub(crate) fn get_operation_in_read(

@@ -15,6 +15,8 @@ pub(crate) const GOVERNANCE_REFERENCED: TableDefinition<&[u8], &[u8]> =
 pub(crate) const MANIFESTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("manifests");
 pub(crate) const MANIFEST_CANDIDATES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("manifest_candidates");
+pub(crate) const PAIRING_BOOTSTRAPS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("pairing_bootstraps");
 pub(crate) const OUTBOX: TableDefinition<&[u8], &[u8]> = TableDefinition::new("outbox");
 pub(crate) const OUTBOX_REVISIONS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("outbox_revisions");
@@ -112,7 +114,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 19] = [
     PEER_GOVERNANCE_DIRECTORY_USAGE,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 50] = [
+pub(crate) const TABLE_NAMES: [&str; 51] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -122,6 +124,7 @@ pub(crate) const TABLE_NAMES: [&str; 50] = [
     "governance_referenced",
     "manifests",
     "manifest_candidates",
+    "pairing_bootstraps",
     "outbox",
     "outbox_revisions",
     "outbox_usage",
