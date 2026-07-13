@@ -21,7 +21,7 @@ use hub_crypto::{
     seal_pairing_confirmation,
 };
 
-use super::confirm_validated_pairing_claim;
+use super::prepare_validated_pairing_claim;
 use crate::{
     PAIRING_PROVISIONAL_CLAIM_TTL_MS, PairingClaimReservation, PairingClaimToken,
     PairingSessionRegistry, PairingSessionRegistryError,
@@ -44,7 +44,7 @@ fn validated_claim_confirms_both_roles_once() {
     let exporter = PairingExporterSecret::try_from_bytes([70; 32]).unwrap();
     let approver_confirmation = fixture.approver_confirmation(&exporter);
 
-    let response = confirm_validated_pairing_claim(
+    let response = prepare_validated_pairing_claim(
         &mut registry,
         token,
         &fixture.transcript,
@@ -66,13 +66,16 @@ fn validated_claim_confirms_both_roles_once() {
         &response,
     )
     .unwrap();
-    assert_eq!(
-        registry.validated_session_secret(token, 0, 0),
-        Err(PairingSessionRegistryError::ClaimNotAwaitingConfirmation)
-    );
+    assert!(registry.validated_session_secret(token, 0, 0).is_ok());
     assert_eq!(
         registry.release_claim(token, 0, 0),
         Err(PairingSessionRegistryError::ClaimAlreadyValidated)
+    );
+
+    registry.mark_confirmation_validated(token, 0, 0).unwrap();
+    assert_eq!(
+        registry.validated_session_secret(token, 0, 0),
+        Err(PairingSessionRegistryError::ClaimNotAwaitingConfirmation)
     );
 }
 
@@ -87,7 +90,7 @@ fn failed_confirmation_terminally_consumes_qr_session() {
     approver_confirmation.ciphertext = PairingConfirmationCiphertext::from_bytes(ciphertext);
 
     assert!(
-        confirm_validated_pairing_claim(
+        prepare_validated_pairing_claim(
             &mut registry,
             token,
             &fixture.transcript,

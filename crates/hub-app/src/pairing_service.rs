@@ -1,0 +1,517 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    sync::{Arc, Mutex, MutexGuard},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use hub_core::{
+    ids::PairingSessionId,
+    pairing::{PairingConfirmation, PairingPreAuthorizationTranscript, PairingQrPayload},
+};
+use hub_crypto::{DeviceKeyBundle, EntropySource, PairingExporterSecret};
+use hub_net::{
+    AuthenticatedTransportPeer, PairingResponseDelivery, PairingService, PairingServiceError,
+    PreparedPairingResponse,
+};
+
+use crate::pairing_admission::{validate_pairing_claim_offer, verify_pairing_approver_proof};
+use crate::pairing_confirmation::prepare_verified_pairing_confirmation;
+use crate::{
+    AuthenticatedPairingClaim, MAX_ACTIVE_PAIRING_SESSIONS, PairingClaimReservation,
+    PairingConfirmationError, PairingSessionRegistry, PairingSessionRegistryError,
+    PreparedPairingClaim, abort_pairing_confirmation, complete_pairing_confirmation,
+};
+
+const MAX_AUTHENTICATED_HANDOFFS: usize = MAX_ACTIVE_PAIRING_SESSIONS;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PairingNow {
+    wall_ms: u64,
+    monotonic_ms: u64,
+}
+
+impl PairingNow {
+    #[must_use]
+    pub const fn new(wall_ms: u64, monotonic_ms: u64) -> Self {
+        Self {
+            wall_ms,
+            monotonic_ms,
+        }
+    }
+
+    #[must_use]
+    pub const fn wall_ms(self) -> u64 {
+        self.wall_ms
+    }
+
+    #[must_use]
+    pub const fn monotonic_ms(self) -> u64 {
+        self.monotonic_ms
+    }
+}
+
+pub trait PairingClock: Send + Sync + 'static {
+    fn now(&self) -> PairingNow;
+}
+
+#[derive(Clone, Debug)]
+pub struct SystemPairingClock {
+    started_at: Instant,
+    started_wall_ms: u64,
+}
+
+impl SystemPairingClock {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            started_at: Instant::now(),
+            started_wall_ms: system_time_ms(SystemTime::now()),
+        }
+    }
+}
+
+impl Default for SystemPairingClock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PairingClock for SystemPairingClock {
+    fn now(&self) -> PairingNow {
+        let elapsed_ms = duration_ms(self.started_at.elapsed());
+        PairingNow::new(self.started_wall_ms.saturating_add(elapsed_ms), elapsed_ms)
+    }
+}
+
+pub struct PendingPairingClaim {
+    session_id: PairingSessionId,
+    prepared: PreparedPairingClaim,
+}
+
+#[derive(Clone, Copy)]
+struct ReservedPairingClaim {
+    session_id: PairingSessionId,
+    claim_token: crate::PairingClaimToken,
+}
+
+struct ReservedClaimGuard<'a, E: EntropySource, C: PairingClock> {
+    service: &'a PairingConfirmationService<E, C>,
+    reserved: Option<ReservedPairingClaim>,
+}
+
+impl<'a, E: EntropySource, C: PairingClock> ReservedClaimGuard<'a, E, C> {
+    fn new(service: &'a PairingConfirmationService<E, C>, reserved: ReservedPairingClaim) -> Self {
+        Self {
+            service,
+            reserved: Some(reserved),
+        }
+    }
+
+    fn take(&mut self) -> ReservedPairingClaim {
+        self.reserved
+            .take()
+            .expect("pairing reservation guard is consumed once")
+    }
+}
+
+impl<E: EntropySource, C: PairingClock> Drop for ReservedClaimGuard<'_, E, C> {
+    fn drop(&mut self) {
+        if let Some(reserved) = self.reserved.take() {
+            self.service.fail_reserved(reserved);
+        }
+    }
+}
+
+impl fmt::Debug for PendingPairingClaim {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PendingPairingClaim")
+            .field("session_id", &self.session_id)
+            .field("prepared", &"[REDACTED]")
+            .finish()
+    }
+}
+
+struct PairingServiceState<E> {
+    registry: PairingSessionRegistry,
+    entropy: E,
+    pending_handoffs: BTreeSet<PairingSessionId>,
+    authenticated: BTreeMap<PairingSessionId, AuthenticatedPairingClaim>,
+}
+
+pub struct PairingConfirmationService<E, C> {
+    initiator: Arc<DeviceKeyBundle>,
+    state: Arc<Mutex<PairingServiceState<E>>>,
+    clock: Arc<C>,
+}
+
+impl<E, C> Clone for PairingConfirmationService<E, C> {
+    fn clone(&self) -> Self {
+        Self {
+            initiator: Arc::clone(&self.initiator),
+            state: Arc::clone(&self.state),
+            clock: Arc::clone(&self.clock),
+        }
+    }
+}
+
+impl<E, C> PairingConfirmationService<E, C> {
+    #[must_use]
+    pub fn new(initiator: Arc<DeviceKeyBundle>, entropy: E, clock: C) -> Self {
+        Self {
+            initiator,
+            state: Arc::new(Mutex::new(PairingServiceState {
+                registry: PairingSessionRegistry::new(),
+                entropy,
+                pending_handoffs: BTreeSet::new(),
+                authenticated: BTreeMap::new(),
+            })),
+            clock: Arc::new(clock),
+        }
+    }
+
+    pub fn create_local(
+        &self,
+        payload: PairingQrPayload,
+    ) -> Result<(), PairingConfirmationServiceError>
+    where
+        C: PairingClock,
+    {
+        if payload.offer.initiator_device_id != self.initiator.device_id()
+            || payload.offer.proposed_device_generation != self.initiator.generation()
+            || payload.offer.signing_public_key != self.initiator.signing_key().public_key()
+            || payload.offer.encryption_public_key != self.initiator.encryption_key().public_key()
+        {
+            return Err(PairingConfirmationServiceError::InitiatorKeyMismatch);
+        }
+        let now = self.clock.now();
+        self.lock_state()?
+            .registry
+            .create_local(payload, now.wall_ms(), now.monotonic_ms())?;
+        Ok(())
+    }
+
+    pub fn take_authenticated(
+        &self,
+        session_id: PairingSessionId,
+    ) -> Result<Option<AuthenticatedPairingClaim>, PairingConfirmationServiceError> {
+        Ok(self.lock_state()?.authenticated.remove(&session_id))
+    }
+
+    fn lock_state(
+        &self,
+    ) -> Result<MutexGuard<'_, PairingServiceState<E>>, PairingConfirmationServiceError> {
+        self.state
+            .lock()
+            .map_err(|_| PairingConfirmationServiceError::Unavailable)
+    }
+}
+
+impl<E, C> fmt::Debug for PairingConfirmationService<E, C> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PairingConfirmationService")
+            .field("initiator_device_id", &self.initiator.device_id())
+            .field("state", &"[REDACTED]")
+            .finish_non_exhaustive()
+    }
+}
+
+impl<E, C> PairingService for PairingConfirmationService<E, C>
+where
+    E: EntropySource + Send + 'static,
+    C: PairingClock,
+{
+    type Pending = PendingPairingClaim;
+
+    async fn prepare(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        transcript: PairingPreAuthorizationTranscript,
+        exporter_secret: PairingExporterSecret,
+        approver_confirmation: PairingConfirmation,
+    ) -> Result<PreparedPairingResponse<Self::Pending>, PairingServiceError> {
+        let reserved = self
+            .reserve_for_prepare(peer, &transcript)
+            .map_err(|_| PairingServiceError::Rejected)?;
+        let mut reserved = ReservedClaimGuard::new(self, reserved);
+        let proof_transcript = transcript.clone();
+        let verified = match tokio::task::spawn_blocking(move || {
+            verify_pairing_approver_proof(&proof_transcript, peer)
+        })
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => return Err(PairingServiceError::Rejected),
+        };
+        let verified = match verified {
+            Ok(verified) => verified,
+            Err(_) => {
+                self.record_failed_reserved(reserved.take());
+                return Err(PairingServiceError::Rejected);
+            }
+        };
+        let reserved = reserved.take();
+        let (confirmation, pending) = self
+            .finish_verified_prepare(
+                reserved,
+                verified,
+                transcript,
+                exporter_secret,
+                approver_confirmation,
+            )
+            .map_err(|_| PairingServiceError::Rejected)?;
+        Ok(PreparedPairingResponse::new(confirmation, pending))
+    }
+
+    fn finalize(
+        &self,
+        pending: Self::Pending,
+        delivery: PairingResponseDelivery,
+    ) -> Result<(), PairingServiceError> {
+        self.finalize_locked(pending, delivery)
+            .map_err(|_| PairingServiceError::Rejected)
+    }
+}
+
+impl<E, C> PairingConfirmationService<E, C>
+where
+    E: EntropySource,
+    C: PairingClock,
+{
+    #[cfg(test)]
+    fn prepare_locked(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        transcript: PairingPreAuthorizationTranscript,
+        exporter_secret: PairingExporterSecret,
+        approver_confirmation: PairingConfirmation,
+    ) -> Result<(PairingConfirmation, PendingPairingClaim), PairingConfirmationServiceError> {
+        let reserved = self.reserve_for_prepare(peer, &transcript)?;
+        let verified = match verify_pairing_approver_proof(&transcript, peer) {
+            Ok(verified) => verified,
+            Err(error) => {
+                self.record_failed_reserved(reserved);
+                return Err(PairingConfirmationError::Admission(error).into());
+            }
+        };
+        self.finish_verified_prepare(
+            reserved,
+            verified,
+            transcript,
+            exporter_secret,
+            approver_confirmation,
+        )
+    }
+
+    fn reserve_for_prepare(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        transcript: &PairingPreAuthorizationTranscript,
+    ) -> Result<ReservedPairingClaim, PairingConfirmationServiceError> {
+        let now = self.clock.now();
+        let session_id = transcript.offer.session_id;
+        let mut state = self.lock_state()?;
+        let claim_token = match state.registry.reserve_claim(
+            session_id,
+            peer.endpoint_id(),
+            now.wall_ms(),
+            now.monotonic_ms(),
+        )? {
+            PairingClaimReservation::Reserved(token) => token,
+            PairingClaimReservation::Busy => {
+                return Err(PairingConfirmationServiceError::Busy);
+            }
+        };
+        if let Err(error) = validate_pairing_claim_offer(
+            &mut state.registry,
+            transcript,
+            claim_token,
+            peer,
+            now.wall_ms(),
+            now.monotonic_ms(),
+        ) {
+            let _ = state.registry.record_failed_attempt(
+                claim_token,
+                now.wall_ms(),
+                now.monotonic_ms(),
+            );
+            return Err(PairingConfirmationError::Admission(error).into());
+        }
+        if state.authenticated.contains_key(&session_id)
+            || state.pending_handoffs.contains(&session_id)
+        {
+            state
+                .registry
+                .release_claim(claim_token, now.wall_ms(), now.monotonic_ms())?;
+            return Err(PairingConfirmationServiceError::DuplicateAuthenticatedHandoff);
+        }
+        if state
+            .authenticated
+            .len()
+            .saturating_add(state.pending_handoffs.len())
+            >= MAX_AUTHENTICATED_HANDOFFS
+        {
+            state
+                .registry
+                .release_claim(claim_token, now.wall_ms(), now.monotonic_ms())?;
+            return Err(PairingConfirmationServiceError::AuthenticatedHandoffLimit);
+        }
+        let inserted = state.pending_handoffs.insert(session_id);
+        debug_assert!(inserted);
+        Ok(ReservedPairingClaim {
+            session_id,
+            claim_token,
+        })
+    }
+
+    fn finish_verified_prepare(
+        &self,
+        reserved: ReservedPairingClaim,
+        verified: crate::VerifiedPairingApproverProof,
+        transcript: PairingPreAuthorizationTranscript,
+        exporter_secret: PairingExporterSecret,
+        approver_confirmation: PairingConfirmation,
+    ) -> Result<(PairingConfirmation, PendingPairingClaim), PairingConfirmationServiceError> {
+        let now = self.clock.now();
+        let mut state = self.lock_state()?;
+        if !state.pending_handoffs.contains(&reserved.session_id) {
+            return Err(PairingConfirmationServiceError::MissingPendingHandoff);
+        }
+
+        let PairingServiceState {
+            registry,
+            entropy,
+            pending_handoffs,
+            ..
+        } = &mut *state;
+        let prepared = prepare_verified_pairing_confirmation(
+            registry,
+            reserved.claim_token,
+            verified,
+            &transcript,
+            &exporter_secret,
+            &approver_confirmation,
+            self.initiator.encryption_key(),
+            entropy,
+            now.wall_ms(),
+            now.monotonic_ms(),
+        );
+        let prepared = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                pending_handoffs.remove(&reserved.session_id);
+                let _ = registry.record_failed_attempt(
+                    reserved.claim_token,
+                    now.wall_ms(),
+                    now.monotonic_ms(),
+                );
+                return Err(error.into());
+            }
+        };
+        let confirmation = prepared.initiator_confirmation().clone();
+        Ok((
+            confirmation,
+            PendingPairingClaim {
+                session_id: reserved.session_id,
+                prepared,
+            },
+        ))
+    }
+
+    fn fail_reserved(&self, reserved: ReservedPairingClaim) {
+        let now = self.clock.now();
+        if let Ok(mut state) = self.lock_state() {
+            state.pending_handoffs.remove(&reserved.session_id);
+            let _ = state.registry.release_claim(
+                reserved.claim_token,
+                now.wall_ms(),
+                now.monotonic_ms(),
+            );
+        }
+    }
+
+    fn record_failed_reserved(&self, reserved: ReservedPairingClaim) {
+        let now = self.clock.now();
+        if let Ok(mut state) = self.lock_state() {
+            state.pending_handoffs.remove(&reserved.session_id);
+            let _ = state.registry.record_failed_attempt(
+                reserved.claim_token,
+                now.wall_ms(),
+                now.monotonic_ms(),
+            );
+        }
+    }
+
+    fn finalize_locked(
+        &self,
+        pending: PendingPairingClaim,
+        delivery: PairingResponseDelivery,
+    ) -> Result<(), PairingConfirmationServiceError> {
+        let now = self.clock.now();
+        let mut state = self.lock_state()?;
+        if !state.pending_handoffs.remove(&pending.session_id) {
+            return Err(PairingConfirmationServiceError::MissingPendingHandoff);
+        }
+        match delivery {
+            PairingResponseDelivery::Acknowledged => {
+                debug_assert!(!state.authenticated.contains_key(&pending.session_id));
+                debug_assert!(state.authenticated.len() < MAX_AUTHENTICATED_HANDOFFS);
+                let authenticated = complete_pairing_confirmation(
+                    &mut state.registry,
+                    pending.prepared,
+                    now.wall_ms(),
+                    now.monotonic_ms(),
+                )?;
+                state.registry.terminalize_validated_claim(
+                    authenticated.claim_token(),
+                    now.wall_ms(),
+                    now.monotonic_ms(),
+                )?;
+                let replaced = state
+                    .authenticated
+                    .insert(pending.session_id, authenticated);
+                debug_assert!(replaced.is_none());
+            }
+            PairingResponseDelivery::Failed => abort_pairing_confirmation(
+                &mut state.registry,
+                pending.prepared,
+                now.wall_ms(),
+                now.monotonic_ms(),
+            )?,
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PairingConfirmationServiceError {
+    #[error("pairing service state is unavailable")]
+    Unavailable,
+    #[error("pairing session already has an in-flight claim")]
+    Busy,
+    #[error("pairing QR payload does not match the local initiator device keys")]
+    InitiatorKeyMismatch,
+    #[error("authenticated pairing handoff limit is reached")]
+    AuthenticatedHandoffLimit,
+    #[error("authenticated pairing handoff already exists")]
+    DuplicateAuthenticatedHandoff,
+    #[error("pairing service has no matching pending handoff")]
+    MissingPendingHandoff,
+    #[error(transparent)]
+    Registry(#[from] PairingSessionRegistryError),
+    #[error(transparent)]
+    Confirmation(#[from] PairingConfirmationError),
+}
+
+fn duration_ms(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+fn system_time_ms(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH).map_or(0, duration_ms)
+}
+
+#[cfg(test)]
+mod tests;

@@ -12,7 +12,7 @@ use crate::{
     limits::{CONTROL_PAYLOAD_BYTES, DEVICE_SYNC_CONTROL_BODY_BYTES},
     mailbox::{MailboxError, MailboxRecord},
     message::MessageType,
-    pairing::{PairingConfirmation, PairingPreAuthorizationTranscript},
+    pairing::{PairingCompletion, PairingConfirmation, PairingPreAuthorizationTranscript},
     wire::{MailboxCommandCarrierKind, PairingCarrierKind, WireVersion},
 };
 
@@ -87,6 +87,40 @@ impl PairingBody {
         self.validate_transcript_envelope(transcript)?;
         decode_canonical_body(self.payload.as_slice())
             .map_err(|_| PairingControlError::InvalidPayload)
+    }
+
+    pub fn from_completion(
+        transcript: &PairingPreAuthorizationTranscript,
+        initiator_confirmation: &PairingConfirmation,
+    ) -> Result<Self, PairingControlError> {
+        let completion = PairingCompletion::for_confirmation(
+            transcript.offer.session_id,
+            initiator_confirmation,
+        )
+        .map_err(|_| PairingControlError::InvalidPayload)?;
+        Self::from_payload(PairingCarrierKind::COMPLETION, transcript, &completion)
+    }
+
+    pub fn decode_completion_for(
+        &self,
+        transcript: &PairingPreAuthorizationTranscript,
+        initiator_confirmation: &PairingConfirmation,
+    ) -> Result<PairingCompletion, PairingControlError> {
+        if self.control_kind != PairingCarrierKind::COMPLETION {
+            return Err(PairingControlError::UnexpectedKind);
+        }
+        self.validate_transcript_envelope(transcript)?;
+        let completion = decode_canonical_body::<PairingCompletion>(self.payload.as_slice())
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        let expected = PairingCompletion::for_confirmation(
+            transcript.offer.session_id,
+            initiator_confirmation,
+        )
+        .map_err(|_| PairingControlError::InvalidPayload)?;
+        if completion != expected {
+            return Err(PairingControlError::ConfirmationDigestMismatch);
+        }
+        Ok(completion)
     }
 
     fn from_payload<T: CanonicalBody>(
@@ -181,6 +215,8 @@ pub enum PairingControlError {
     SessionMismatch,
     #[error("pairing carrier expiry does not match the transcript")]
     ExpiryMismatch,
+    #[error("pairing completion does not acknowledge the exact initiator confirmation")]
+    ConfirmationDigestMismatch,
 }
 
 macro_rules! canonical_control_body {

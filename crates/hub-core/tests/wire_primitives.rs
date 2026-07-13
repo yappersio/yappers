@@ -211,7 +211,8 @@ fn closed_u16_registries_accept_only_frozen_codes() {
     ]);
     assert_registry!(PairingCarrierKind, [
         PairingCarrierKind::PRE_AUTHORIZATION => 1,
-        PairingCarrierKind::CONFIRMATION => 2
+        PairingCarrierKind::CONFIRMATION => 2,
+        PairingCarrierKind::COMPLETION => 3
     ]);
     assert_registry!(PairingMode, [PairingMode::QR => 1]);
     assert_registry!(MailboxCommandCarrierKind, [MailboxCommandCarrierKind::OPAQUE_PAYLOAD => 1]);

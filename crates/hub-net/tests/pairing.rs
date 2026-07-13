@@ -1,4 +1,10 @@
-use std::fmt;
+use std::{
+    fmt,
+    sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+    },
+};
 
 use hub_core::{
     bounded::{BoundedString, BoundedVec},
@@ -24,7 +30,8 @@ use hub_crypto::{
 };
 use hub_net::{
     AuthenticatedTransportPeer, EndpointConfig, EndpointMode, HubProtocol, HubRouterBuilder,
-    PairingClient, PairingClientError, PairingHandler, PairingService, PairingServiceError,
+    PairingClient, PairingClientError, PairingHandler, PairingResponseDelivery, PairingService,
+    PairingServiceError, PreparedPairingResponse,
 };
 use iroh::SecretKey;
 use tokio::sync::Mutex;
@@ -44,6 +51,7 @@ struct ConfirmService {
     session_secret: PairingSessionSecret,
     entropy: Mutex<PatternEntropy>,
     tamper_response: bool,
+    delivery: Option<Arc<AtomicU8>>,
 }
 
 impl fmt::Debug for ConfirmService {
@@ -56,13 +64,15 @@ impl fmt::Debug for ConfirmService {
 }
 
 impl PairingService for ConfirmService {
-    async fn handle(
+    type Pending = ();
+
+    async fn prepare(
         &self,
         _peer: AuthenticatedTransportPeer,
         transcript: PairingPreAuthorizationTranscript,
         exporter_secret: PairingExporterSecret,
         approver_confirmation: hub_core::pairing::PairingConfirmation,
-    ) -> Result<hub_core::pairing::PairingConfirmation, PairingServiceError> {
+    ) -> Result<PreparedPairingResponse<Self::Pending>, PairingServiceError> {
         open_pairing_confirmation(
             self.initiator.encryption_key(),
             &self.session_secret,
@@ -86,7 +96,24 @@ impl PairingService for ConfirmService {
             ciphertext[0] ^= 1;
             response.ciphertext = PairingConfirmationCiphertext::from_bytes(ciphertext);
         }
-        Ok(response)
+        Ok(PreparedPairingResponse::new(response, ()))
+    }
+
+    fn finalize(
+        &self,
+        (): Self::Pending,
+        delivery: PairingResponseDelivery,
+    ) -> Result<(), PairingServiceError> {
+        if let Some(observed) = &self.delivery {
+            observed.store(
+                match delivery {
+                    PairingResponseDelivery::Acknowledged => 1,
+                    PairingResponseDelivery::Failed => 2,
+                },
+                Ordering::SeqCst,
+            );
+        }
+        Ok(())
     }
 }
 
@@ -154,6 +181,7 @@ async fn pairing_client_rejects_wrong_transcript_endpoint_before_dial() {
 #[tokio::test]
 async fn pairing_client_rejects_tampered_initiator_confirmation() {
     let fixture = Fixture::new();
+    let delivery = Arc::new(AtomicU8::new(0));
     let server = EndpointConfig::new(fixture.initiator_transport.clone(), EndpointMode::LocalOnly)
         .bind()
         .await
@@ -161,7 +189,7 @@ async fn pairing_client_rejects_tampered_initiator_confirmation() {
     let router = HubRouterBuilder::new(server)
         .accept_handler(
             HubProtocol::Pairing,
-            PairingHandler::new(fixture.service(true)),
+            PairingHandler::new(fixture.service_with_delivery(true, Arc::clone(&delivery))),
         )
         .unwrap()
         .spawn()
@@ -183,6 +211,13 @@ async fn pairing_client_rejects_tampered_initiator_confirmation() {
         .await
         .unwrap_err();
     assert!(matches!(error, PairingClientError::Crypto(_)));
+    for _ in 0..50 {
+        if delivery.load(Ordering::SeqCst) == 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+    assert_eq!(delivery.load(Ordering::SeqCst), 2);
 
     client.close().await;
     router.shutdown().await.unwrap();
@@ -303,6 +338,17 @@ impl Fixture {
             session_secret: PairingSessionSecret::from_bytes(Self::SESSION_SECRET),
             entropy: Mutex::new(PatternEntropy(80)),
             tamper_response,
+            delivery: None,
         }
+    }
+
+    fn service_with_delivery(
+        &self,
+        tamper_response: bool,
+        delivery: Arc<AtomicU8>,
+    ) -> ConfirmService {
+        let mut service = self.service(tamper_response);
+        service.delivery = Some(delivery);
+        service
     }
 }

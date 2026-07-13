@@ -13,6 +13,7 @@ mod mailbox_inbox;
 mod mailbox_poll_runtime;
 mod pairing_admission;
 mod pairing_confirmation;
+mod pairing_service;
 mod pairing_session;
 mod peer_governance;
 mod rebuild;
@@ -64,7 +65,12 @@ pub use pairing_admission::{
     PairingApproverAdmissionError, VerifiedPairingApproverProof, validate_pairing_approver,
 };
 pub use pairing_confirmation::{
-    AuthenticatedPairingClaim, PairingConfirmationError, authenticate_pairing_confirmation,
+    AuthenticatedPairingClaim, PairingConfirmationError, PreparedPairingClaim,
+    abort_pairing_confirmation, complete_pairing_confirmation, prepare_pairing_confirmation,
+};
+pub use pairing_service::{
+    PairingClock, PairingConfirmationService, PairingConfirmationServiceError, PairingNow,
+    PendingPairingClaim, SystemPairingClock,
 };
 pub use pairing_session::{
     MAX_ACTIVE_PAIRING_SESSIONS, MAX_PAIRING_ATTEMPTS, MAX_PAIRING_SESSION_RECORDS,

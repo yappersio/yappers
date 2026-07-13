@@ -1,0 +1,533 @@
+use std::{fmt, sync::Arc, time::Duration};
+
+use hub_core::{
+    bounded::BoundedString,
+    codec::encode_canonical_body,
+    governance::GovernanceRefs,
+    ids::{DeviceId, IrohEndpointId, MailboxInboxId, PairingSessionId},
+    limits::DIRECT_ADDRESS_STRING_BYTES,
+    manifest::{
+        DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
+        RelayUrls, TransportBindingUnsigned,
+    },
+    pairing::{
+        PairingApproverChallenge, PairingDirectAddresses, PairingPreAuthorizationTranscript,
+        PairingQrPayload, PairingRelayUrls, PairingSessionOffer, PairingSessionSecret,
+    },
+    wire::{
+        PairingConfirmationCiphertext, PairingConfirmationRole, PairingMode, PairingNonce,
+        WireVersion,
+    },
+};
+use hub_crypto::{
+    AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, PairingExporterSecret,
+    RootSigningKey, seal_pairing_confirmation,
+};
+use hub_net::{
+    AuthenticatedTransportPeer, EndpointConfig, EndpointMode, HubConnection, HubDialer,
+    HubProtocol, HubProtocolHandler, HubRouterBuilder, IrohEndpoint, PairingClient, PairingHandler,
+    PairingResponseDelivery, PairingService, PairingServiceError,
+};
+use hub_viewbase::validate_complete_governance;
+use iroh::{SecretKey, protocol::Router};
+
+use super::{
+    MAX_AUTHENTICATED_HANDOFFS, PairingClock, PairingConfirmationService,
+    PairingConfirmationServiceError, PairingNow, ReservedClaimGuard,
+};
+use crate::PairingSessionRegistryError;
+
+const MNEMONIC: &str =
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+struct PatternEntropy(u8);
+
+impl EntropySource for PatternEntropy {
+    fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+        destination.fill(self.0);
+        self.0 = self.0.wrapping_add(1);
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct FixedClock(PairingNow);
+
+impl PairingClock for FixedClock {
+    fn now(&self) -> PairingNow {
+        self.0
+    }
+}
+
+#[tokio::test]
+async fn acknowledged_iroh_exchange_yields_one_authenticated_handoff() {
+    let fixture = Fixture::new();
+    let service = fixture.service();
+    service.create_local(fixture.qr_payload()).unwrap();
+    let server = EndpointConfig::new(fixture.initiator_transport.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(HubProtocol::Pairing, PairingHandler::new(service.clone()))
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(fixture.approver_transport.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+
+    PairingClient::new()
+        .confirm(
+            &client,
+            router.endpoint().addr(),
+            &fixture.transcript,
+            &fixture.session_secret(),
+            fixture.approver.encryption_key(),
+            &mut PatternEntropy(70),
+        )
+        .await
+        .unwrap();
+
+    let authenticated = take_eventually(&service, fixture.session_id()).await;
+    assert_eq!(
+        authenticated.approver().device().device_id,
+        fixture.approver.device_id()
+    );
+    assert!(
+        service
+            .take_authenticated(fixture.session_id())
+            .unwrap()
+            .is_none()
+    );
+    assert_terminal_replay(&service, fixture.qr_payload());
+
+    client.close().await;
+    router.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn tampered_confirmation_leaves_no_handoff_and_terminally_consumes_session() {
+    let fixture = Fixture::new();
+    let service = fixture.service();
+    service.create_local(fixture.qr_payload()).unwrap();
+    let live = live_authenticated_peer(fixture.approver_transport.clone()).await;
+    let exporter = PairingExporterSecret::try_from_bytes([71; 32]).unwrap();
+    let mut confirmation = fixture.approver_confirmation(&exporter);
+    let mut ciphertext = *confirmation.ciphertext.as_bytes();
+    ciphertext[0] ^= 1;
+    confirmation.ciphertext = PairingConfirmationCiphertext::from_bytes(ciphertext);
+
+    assert!(
+        service
+            .prepare_locked(
+                live.peer(),
+                fixture.transcript.clone(),
+                exporter,
+                confirmation,
+            )
+            .is_err()
+    );
+    assert!(
+        service
+            .take_authenticated(fixture.session_id())
+            .unwrap()
+            .is_none()
+    );
+    assert_terminal_replay(&service, fixture.qr_payload());
+}
+
+#[tokio::test]
+async fn failed_response_delivery_leaves_no_handoff_and_terminally_consumes_session() {
+    let fixture = Fixture::new();
+    let service = fixture.service();
+    service.create_local(fixture.qr_payload()).unwrap();
+    let live = live_authenticated_peer(fixture.approver_transport.clone()).await;
+    let exporter = PairingExporterSecret::try_from_bytes([72; 32]).unwrap();
+    let confirmation = fixture.approver_confirmation(&exporter);
+    let (_, pending) = service
+        .prepare_locked(
+            live.peer(),
+            fixture.transcript.clone(),
+            exporter,
+            confirmation,
+        )
+        .unwrap();
+
+    PairingService::finalize(&service, pending, PairingResponseDelivery::Failed).unwrap();
+
+    assert!(
+        service
+            .take_authenticated(fixture.session_id())
+            .unwrap()
+            .is_none()
+    );
+    assert_terminal_replay(&service, fixture.qr_payload());
+}
+
+#[tokio::test]
+async fn changed_offer_failure_releases_claim_for_clean_retry() {
+    let fixture = Fixture::new();
+    let service = fixture.service();
+    service.create_local(fixture.qr_payload()).unwrap();
+    let live = live_authenticated_peer(fixture.approver_transport.clone()).await;
+
+    let mut changed = fixture.transcript.clone();
+    changed.offer.expires_at_ms += 1;
+    let changed_exporter = PairingExporterSecret::try_from_bytes([74; 32]).unwrap();
+    let changed_confirmation = seal_pairing_confirmation(
+        &fixture.session_secret(),
+        &changed_exporter,
+        &changed,
+        PairingConfirmationRole::APPROVER,
+        &mut PatternEntropy(70),
+    )
+    .unwrap();
+    assert!(
+        service
+            .prepare_locked(live.peer(), changed, changed_exporter, changed_confirmation,)
+            .is_err()
+    );
+
+    let exporter = PairingExporterSecret::try_from_bytes([75; 32]).unwrap();
+    let confirmation = fixture.approver_confirmation(&exporter);
+    let (_, pending) = service
+        .prepare_locked(
+            live.peer(),
+            fixture.transcript.clone(),
+            exporter,
+            confirmation,
+        )
+        .unwrap();
+    PairingService::finalize(&service, pending, PairingResponseDelivery::Failed).unwrap();
+}
+
+#[tokio::test]
+async fn dropped_prepare_guard_releases_reservation_for_retry() {
+    let fixture = Fixture::new();
+    let service = fixture.service();
+    service.create_local(fixture.qr_payload()).unwrap();
+    let live = live_authenticated_peer(fixture.approver_transport.clone()).await;
+    let reserved = service
+        .reserve_for_prepare(live.peer(), &fixture.transcript)
+        .unwrap();
+    drop(ReservedClaimGuard::new(&service, reserved));
+
+    let exporter = PairingExporterSecret::try_from_bytes([76; 32]).unwrap();
+    let confirmation = fixture.approver_confirmation(&exporter);
+    let (_, pending) = service
+        .prepare_locked(
+            live.peer(),
+            fixture.transcript.clone(),
+            exporter,
+            confirmation,
+        )
+        .unwrap();
+    PairingService::finalize(&service, pending, PairingResponseDelivery::Failed).unwrap();
+}
+
+#[tokio::test]
+async fn handoff_capacity_is_reserved_before_response_and_releases_claim() {
+    let fixture = Fixture::new();
+    let service = fixture.service();
+    service.create_local(fixture.qr_payload()).unwrap();
+    let live = live_authenticated_peer(fixture.approver_transport.clone()).await;
+    {
+        let mut state = service.state.lock().unwrap();
+        for marker in 1..=MAX_AUTHENTICATED_HANDOFFS {
+            state.pending_handoffs.insert(PairingSessionId::from_bytes(
+                [u8::try_from(marker).unwrap(); 16],
+            ));
+        }
+    }
+    let exporter = PairingExporterSecret::try_from_bytes([77; 32]).unwrap();
+    let confirmation = fixture.approver_confirmation(&exporter);
+    assert!(matches!(
+        service.prepare_locked(
+            live.peer(),
+            fixture.transcript.clone(),
+            exporter,
+            confirmation,
+        ),
+        Err(PairingConfirmationServiceError::AuthenticatedHandoffLimit)
+    ));
+
+    service.state.lock().unwrap().pending_handoffs.clear();
+    let exporter = PairingExporterSecret::try_from_bytes([78; 32]).unwrap();
+    let confirmation = fixture.approver_confirmation(&exporter);
+    let (_, pending) = service
+        .prepare_locked(
+            live.peer(),
+            fixture.transcript.clone(),
+            exporter,
+            confirmation,
+        )
+        .unwrap();
+    PairingService::finalize(&service, pending, PairingResponseDelivery::Failed).unwrap();
+}
+
+#[tokio::test]
+async fn poisoned_state_rejects_pairing_without_unwinding() {
+    let fixture = Fixture::new();
+    let service = fixture.service();
+    service.create_local(fixture.qr_payload()).unwrap();
+    let live = live_authenticated_peer(fixture.approver_transport.clone()).await;
+    let exporter = PairingExporterSecret::try_from_bytes([73; 32]).unwrap();
+    let confirmation = fixture.approver_confirmation(&exporter);
+    let poisoned = service.clone();
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let _guard = poisoned.state.lock().unwrap();
+        panic!("poison pairing state");
+    }));
+
+    let result = PairingService::prepare(
+        &service,
+        live.peer(),
+        fixture.transcript.clone(),
+        exporter,
+        confirmation,
+    )
+    .await;
+    assert!(matches!(result, Err(PairingServiceError::Rejected)));
+}
+
+#[test]
+fn local_session_rejects_mismatched_initiator_bundle() {
+    let fixture = Fixture::new();
+    let service = fixture.service();
+    let mut payload = fixture.qr_payload();
+    payload.offer.initiator_device_id = DeviceId::from_bytes([99; 32]);
+    assert!(matches!(
+        service.create_local(payload),
+        Err(PairingConfirmationServiceError::InitiatorKeyMismatch)
+    ));
+}
+
+async fn take_eventually(
+    service: &PairingConfirmationService<PatternEntropy, FixedClock>,
+    session_id: PairingSessionId,
+) -> crate::AuthenticatedPairingClaim {
+    for _ in 0..50 {
+        if let Some(authenticated) = service.take_authenticated(session_id).unwrap() {
+            return authenticated;
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    panic!("authenticated pairing handoff was not produced");
+}
+
+fn assert_terminal_replay(
+    service: &PairingConfirmationService<PatternEntropy, FixedClock>,
+    payload: PairingQrPayload,
+) {
+    assert!(matches!(
+        service.create_local(payload),
+        Err(PairingConfirmationServiceError::Registry(
+            PairingSessionRegistryError::TerminalReplay
+        ))
+    ));
+}
+
+struct Fixture {
+    initiator_transport: SecretKey,
+    approver_transport: SecretKey,
+    initiator: Arc<DeviceKeyBundle>,
+    approver: DeviceKeyBundle,
+    transcript: PairingPreAuthorizationTranscript,
+}
+
+impl Fixture {
+    const SESSION_SECRET: [u8; 32] = [60; 32];
+
+    fn new() -> Self {
+        let initiator_transport = SecretKey::from_bytes(&[41; 32]);
+        let approver_transport = SecretKey::from_bytes(&[42; 32]);
+        let initiator = Arc::new(DeviceKeyBundle::generate(2, &mut PatternEntropy(10)).unwrap());
+        let approver = DeviceKeyBundle::generate(1, &mut PatternEntropy(20)).unwrap();
+        let root = AccountMnemonic::import(MNEMONIC)
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap();
+        let proof = approver_proof(&root, &approver, &approver_transport);
+        let session_id = PairingSessionId::from_bytes([40; 16]);
+        let offer = PairingSessionOffer {
+            version: WireVersion::new(),
+            mode: PairingMode::QR,
+            session_id,
+            expires_at_ms: 300_000,
+            initiator_endpoint_id: IrohEndpointId::from_bytes(
+                *initiator_transport.public().as_bytes(),
+            ),
+            initiator_device_id: initiator.device_id(),
+            proposed_device_generation: initiator.generation(),
+            signing_public_key: initiator.signing_key().public_key(),
+            encryption_public_key: initiator.encryption_key().public_key(),
+            direct_addresses: PairingDirectAddresses::new(vec![
+                BoundedString::<DIRECT_ADDRESS_STRING_BYTES>::new("127.0.0.1:4040".to_owned())
+                    .unwrap(),
+            ])
+            .unwrap(),
+            relay_urls: PairingRelayUrls::new(Vec::new()).unwrap(),
+            initiator_nonce: PairingNonce::from_bytes([43; 32]),
+        };
+        let entry = &proof.manifest.id_body.active_devices.as_slice()[0];
+        let challenge = PairingApproverChallenge {
+            version: WireVersion::new(),
+            mode: PairingMode::QR,
+            session_id,
+            requested_account_id: root.account_id(),
+            approver_endpoint_id: IrohEndpointId::from_bytes(
+                *approver_transport.public().as_bytes(),
+            ),
+            approver_device_id: approver.device_id(),
+            approver_device_generation: approver.generation(),
+            approver_manifest_id: proof.manifest.manifest_id,
+            approver_encryption_public_key: entry.encryption_public_key,
+            approver_nonce: PairingNonce::from_bytes([44; 32]),
+            manifest_governance_proof: ManifestProofBytes::new(
+                encode_canonical_body(&proof).unwrap(),
+            )
+            .unwrap(),
+        };
+        Self {
+            initiator_transport,
+            approver_transport,
+            initiator,
+            approver,
+            transcript: PairingPreAuthorizationTranscript {
+                version: WireVersion::new(),
+                offer,
+                challenge,
+            },
+        }
+    }
+
+    fn service(&self) -> PairingConfirmationService<PatternEntropy, FixedClock> {
+        PairingConfirmationService::new(
+            Arc::clone(&self.initiator),
+            PatternEntropy(80),
+            FixedClock(PairingNow::new(0, 0)),
+        )
+    }
+
+    fn qr_payload(&self) -> PairingQrPayload {
+        PairingQrPayload {
+            version: WireVersion::new(),
+            offer: self.transcript.offer.clone(),
+            session_secret: self.session_secret(),
+        }
+    }
+
+    fn session_secret(&self) -> PairingSessionSecret {
+        PairingSessionSecret::from_bytes(Self::SESSION_SECRET)
+    }
+
+    fn session_id(&self) -> PairingSessionId {
+        self.transcript.offer.session_id
+    }
+
+    fn approver_confirmation(
+        &self,
+        exporter: &PairingExporterSecret,
+    ) -> hub_core::pairing::PairingConfirmation {
+        seal_pairing_confirmation(
+            &self.session_secret(),
+            exporter,
+            &self.transcript,
+            PairingConfirmationRole::APPROVER,
+            &mut PatternEntropy(70),
+        )
+        .unwrap()
+    }
+}
+
+fn approver_proof(
+    root: &RootSigningKey,
+    approver: &DeviceKeyBundle,
+    transport: &SecretKey,
+) -> ManifestGovernanceProof {
+    let binding = approver
+        .sign_transport_binding(TransportBindingUnsigned {
+            version: WireVersion::new(),
+            account_id: root.account_id(),
+            device_id: approver.device_id(),
+            device_generation: approver.generation(),
+            iroh_endpoint_id: IrohEndpointId::from_bytes(*transport.public().as_bytes()),
+            addressing_generation: 1,
+            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+        })
+        .unwrap();
+    let authorize = root
+        .authorize_device(
+            approver,
+            binding,
+            MailboxInboxId::from_bytes([31; 32]),
+            GovernanceRefs::new(Vec::new()).unwrap(),
+            0,
+        )
+        .unwrap();
+    let governance =
+        validate_complete_governance(root.account_id(), std::slice::from_ref(&authorize)).unwrap();
+    ManifestGovernanceProof {
+        version: WireVersion::new(),
+        manifest: governance.authority_snapshot().unwrap().manifest().clone(),
+        governance_operations: GovernanceProofOperations::new(vec![authorize]).unwrap(),
+        checkpoint: None,
+    }
+}
+
+#[derive(Debug)]
+struct AcceptConnection;
+
+impl HubProtocolHandler for AcceptConnection {
+    async fn accept(&self, _connection: HubConnection) -> Result<(), iroh::protocol::AcceptError> {
+        Ok(())
+    }
+}
+
+struct LiveAuthenticatedPeer {
+    peer: AuthenticatedTransportPeer,
+    _connection: HubConnection,
+    _client: IrohEndpoint,
+    _router: Router,
+}
+
+impl LiveAuthenticatedPeer {
+    fn peer(&self) -> AuthenticatedTransportPeer {
+        self.peer
+    }
+}
+
+async fn live_authenticated_peer(server_secret: SecretKey) -> LiveAuthenticatedPeer {
+    let server = EndpointConfig::new(server_secret, EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(HubProtocol::Pairing, AcceptConnection)
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(SecretKey::from_bytes(&[250; 32]), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let connection = HubDialer::new(HubProtocol::Pairing)
+        .connect(&client, router.endpoint().addr())
+        .await
+        .unwrap();
+    LiveAuthenticatedPeer {
+        peer: AuthenticatedTransportPeer::from_connection(&connection),
+        _connection: connection,
+        _client: client,
+        _router: router,
+    }
+}
+
+impl fmt::Debug for Fixture {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Fixture([REDACTED])")
+    }
+}

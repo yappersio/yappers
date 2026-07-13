@@ -37,6 +37,31 @@ pub fn validate_pairing_approver(
     now_wall_ms: u64,
     now_monotonic_ms: u64,
 ) -> Result<VerifiedPairingApproverProof, PairingApproverAdmissionError> {
+    validate_pairing_claim_offer(
+        registry,
+        transcript,
+        claim_token,
+        peer,
+        now_wall_ms,
+        now_monotonic_ms,
+    )?;
+    let result = verify_pairing_approver_proof(transcript, peer);
+    if result.is_err() {
+        registry.record_failed_attempt(claim_token, now_wall_ms, now_monotonic_ms)?;
+    } else {
+        commit_verified_pairing_approver(registry, claim_token, now_wall_ms, now_monotonic_ms)?;
+    }
+    result
+}
+
+pub(crate) fn validate_pairing_claim_offer(
+    registry: &mut PairingSessionRegistry,
+    transcript: &PairingPreAuthorizationTranscript,
+    claim_token: PairingClaimToken,
+    peer: AuthenticatedTransportPeer,
+    now_wall_ms: u64,
+    now_monotonic_ms: u64,
+) -> Result<(), PairingApproverAdmissionError> {
     let peer_endpoint_id = peer.endpoint_id();
     if peer_endpoint_id != transcript.challenge.approver_endpoint_id {
         return Err(PairingApproverAdmissionError::TransportPeerMismatch);
@@ -48,13 +73,27 @@ pub fn validate_pairing_approver(
         now_wall_ms,
         now_monotonic_ms,
     )?;
-    let result = validate_approver_proof(transcript, peer_endpoint_id);
-    if result.is_err() {
-        registry.record_failed_attempt(claim_token, now_wall_ms, now_monotonic_ms)?;
-    } else {
-        registry.mark_proof_validated(claim_token, now_wall_ms, now_monotonic_ms)?;
+    Ok(())
+}
+
+pub(crate) fn verify_pairing_approver_proof(
+    transcript: &PairingPreAuthorizationTranscript,
+    peer: AuthenticatedTransportPeer,
+) -> Result<VerifiedPairingApproverProof, PairingApproverAdmissionError> {
+    if peer.endpoint_id() != transcript.challenge.approver_endpoint_id {
+        return Err(PairingApproverAdmissionError::TransportPeerMismatch);
     }
-    result
+    validate_approver_proof(transcript, peer.endpoint_id())
+}
+
+pub(crate) fn commit_verified_pairing_approver(
+    registry: &mut PairingSessionRegistry,
+    claim_token: PairingClaimToken,
+    now_wall_ms: u64,
+    now_monotonic_ms: u64,
+) -> Result<(), PairingApproverAdmissionError> {
+    registry.mark_proof_validated(claim_token, now_wall_ms, now_monotonic_ms)?;
+    Ok(())
 }
 
 fn validate_approver_proof(

@@ -8,17 +8,21 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::{
     bounded::{BoundedString, BoundedVec},
-    codec::{CanonicalBody, CanonicalShapeError, decode_canonical_body, private},
+    codec::{
+        CanonicalBody, CanonicalShapeError, CanonicalWireError, decode_canonical_body, private,
+    },
     ids::{AccountId, DeviceId, IrohEndpointId, ManifestId, PairingSessionId},
     limits::{
-        DIRECT_ADDRESS_STRING_BYTES, PAIRING_APPROVER_CHALLENGE_BYTES, PAIRING_CONFIRMATION_BYTES,
-        PAIRING_DIRECT_ADDRESSES, PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES,
-        PAIRING_QR_PAYLOAD_BYTES, PAIRING_RELAY_URLS, PAIRING_SESSION_OFFER_BYTES, RELAY_URL_BYTES,
+        DIRECT_ADDRESS_STRING_BYTES, PAIRING_APPROVER_CHALLENGE_BYTES, PAIRING_COMPLETION_BYTES,
+        PAIRING_CONFIRMATION_BYTES, PAIRING_DIRECT_ADDRESSES,
+        PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES, PAIRING_QR_PAYLOAD_BYTES, PAIRING_RELAY_URLS,
+        PAIRING_SESSION_OFFER_BYTES, RELAY_URL_BYTES,
     },
     manifest::{ManifestGovernanceProof, ManifestProofBytes},
     wire::{
         Ed25519PublicKey, HpkeEncapsulation, PairingConfirmationCiphertext,
-        PairingConfirmationRole, PairingMode, PairingNonce, WireVersion, X25519PublicKey,
+        PairingConfirmationDigest, PairingConfirmationRole, PairingMode, PairingNonce, WireVersion,
+        X25519PublicKey,
     },
 };
 
@@ -100,6 +104,13 @@ pub struct PairingConfirmation {
     pub role: PairingConfirmationRole,
     pub encapsulation: HpkeEncapsulation,
     pub ciphertext: PairingConfirmationCiphertext,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairingCompletion {
+    pub version: WireVersion,
+    pub session_id: PairingSessionId,
+    pub initiator_confirmation_digest: PairingConfirmationDigest,
 }
 
 impl std::fmt::Debug for PairingSessionOffer {
@@ -308,6 +319,32 @@ impl PairingConfirmation {
     }
 }
 
+impl PairingCompletion {
+    pub fn for_confirmation(
+        session_id: PairingSessionId,
+        confirmation: &PairingConfirmation,
+    ) -> Result<Self, CanonicalWireError> {
+        let canonical = crate::codec::encode_canonical_body(confirmation)?;
+        Ok(Self {
+            version: WireVersion::new(),
+            session_id,
+            initiator_confirmation_digest: PairingConfirmationDigest::from_bytes(
+                blake3::derive_key("hub.pairing-confirmation-digest.v1", &canonical),
+            ),
+        })
+    }
+
+    pub fn validate_shape(&self) -> Result<(), PairingShapeError> {
+        if all_zero(self.session_id.as_bytes()) {
+            return Err(PairingShapeError::ZeroSessionId);
+        }
+        if all_zero(self.initiator_confirmation_digest.as_bytes()) {
+            return Err(PairingShapeError::ZeroConfirmationDigest);
+        }
+        Ok(())
+    }
+}
+
 fn validate_routes(
     direct_addresses: &PairingDirectAddresses,
     relay_urls: &PairingRelayUrls,
@@ -412,6 +449,8 @@ pub enum PairingShapeError {
     ZeroConfirmationEncapsulation,
     #[error("pairing confirmation ciphertext must not be zero")]
     ZeroConfirmationCiphertext,
+    #[error("pairing completion confirmation digest must not be zero")]
+    ZeroConfirmationDigest,
     #[error("pairing offer must contain at least one route")]
     MissingRoute,
     #[error("pairing direct addresses must be nonempty, sorted, and unique")]
@@ -477,5 +516,17 @@ impl CanonicalBody for PairingConfirmation {
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_shape()
             .map_err(|_| CanonicalShapeError::new("invalid pairing confirmation"))
+    }
+}
+
+impl private::Sealed for PairingCompletion {}
+
+impl CanonicalBody for PairingCompletion {
+    const BODY_NAME: &'static str = "pairing-completion-v1";
+    const MAX_BODY_BYTES: usize = PAIRING_COMPLETION_BYTES;
+
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        self.validate_shape()
+            .map_err(|_| CanonicalShapeError::new("invalid pairing completion"))
     }
 }

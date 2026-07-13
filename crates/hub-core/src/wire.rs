@@ -188,6 +188,11 @@ secret_wire_bytes!(
     48
 );
 fixed_wire_bytes!(
+    /// Domain-separated digest of one pairing confirmation carrier.
+    PairingConfirmationDigest,
+    32
+);
+fixed_wire_bytes!(
     /// HPKE-wrapped packet key ciphertext bytes.
     WrappedKeyCiphertext,
     48
@@ -667,6 +672,7 @@ closed_u16_registry!(
     PairingCarrierKind {
         PRE_AUTHORIZATION = 1,
         CONFIRMATION = 2,
+        COMPLETION = 3,
     }
 );
 closed_u16_registry!(

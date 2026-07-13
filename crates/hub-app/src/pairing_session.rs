@@ -436,6 +436,13 @@ pub struct PairingClaimToken {
     generation: u64,
 }
 
+impl PairingClaimToken {
+    #[must_use]
+    pub const fn session_id(self) -> PairingSessionId {
+        self.session_id
+    }
+}
+
 impl std::fmt::Debug for PairingClaimToken {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("PairingClaimToken([REDACTED])")

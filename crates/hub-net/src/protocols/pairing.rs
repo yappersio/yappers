@@ -28,13 +28,56 @@ const EXPORTER_BYTES: usize = 32;
 /// `peer` and `exporter_secret` belong to the exact authenticated Iroh
 /// connection carrying `transcript` and `approver_confirmation`.
 pub trait PairingService: Send + Sync + std::fmt::Debug + 'static {
-    fn handle(
+    type Pending: Send + 'static;
+
+    fn prepare(
         &self,
         peer: AuthenticatedTransportPeer,
         transcript: PairingPreAuthorizationTranscript,
         exporter_secret: PairingExporterSecret,
         approver_confirmation: PairingConfirmation,
-    ) -> impl Future<Output = Result<PairingConfirmation, PairingServiceError>> + Send;
+    ) -> impl Future<Output = Result<PreparedPairingResponse<Self::Pending>, PairingServiceError>> + Send;
+
+    fn finalize(
+        &self,
+        pending: Self::Pending,
+        delivery: PairingResponseDelivery,
+    ) -> Result<(), PairingServiceError>;
+}
+
+pub struct PreparedPairingResponse<P> {
+    confirmation: PairingConfirmation,
+    pending: P,
+}
+
+impl<P> PreparedPairingResponse<P> {
+    #[must_use]
+    pub fn new(confirmation: PairingConfirmation, pending: P) -> Self {
+        Self {
+            confirmation,
+            pending,
+        }
+    }
+
+    fn into_parts(self) -> (PairingConfirmation, P) {
+        (self.confirmation, self.pending)
+    }
+}
+
+impl<P> std::fmt::Debug for PreparedPairingResponse<P> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PreparedPairingResponse")
+            .field("confirmation", &"[REDACTED]")
+            .field("pending", &"[REDACTED]")
+            .finish()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairingResponseDelivery {
+    Acknowledged,
+    Failed,
 }
 
 #[derive(Debug)]
@@ -87,24 +130,72 @@ async fn handle_pairing<S: PairingService>(
     if approver_confirmation.role != PairingConfirmationRole::APPROVER {
         return Err(PairingServiceError::UnexpectedConfirmationRole);
     }
-    stream.require_request_end(FINISH_TIMEOUT).await?;
-
     let exporter_secret = export_pairing_secret(connection, &transcript)?;
-    let initiator_confirmation = service
-        .handle(
+    let prepared = service
+        .prepare(
             peer,
             transcript.clone(),
             exporter_secret,
             approver_confirmation,
         )
         .await?;
-    if initiator_confirmation.role != PairingConfirmationRole::INITIATOR {
+    let (initiator_confirmation, pending) = prepared.into_parts();
+    let mut pending = PendingFinalize::new(service, pending);
+    write_pairing_response(&mut stream, &transcript, &initiator_confirmation, limits).await?;
+    read_pairing_body(&mut stream, limits)
+        .await?
+        .decode_completion_for(&transcript, &initiator_confirmation)?;
+    stream.require_request_end(FINISH_TIMEOUT).await?;
+    stream.finish_response(FINISH_TIMEOUT).await?;
+    pending.acknowledge()?;
+    Ok(())
+}
+
+async fn write_pairing_response(
+    stream: &mut crate::HubBiStream,
+    transcript: &PairingPreAuthorizationTranscript,
+    confirmation: &PairingConfirmation,
+    limits: ProtocolLimits,
+) -> Result<(), PairingServiceError> {
+    if confirmation.role != PairingConfirmationRole::INITIATOR {
         return Err(PairingServiceError::UnexpectedConfirmationRole);
     }
-    let response = PairingBody::from_confirmation(&transcript, &initiator_confirmation)?;
+    let response = PairingBody::from_confirmation(transcript, confirmation)?;
     write_wire_body(stream.send_mut(), &response, limits.frame_write_timeout).await?;
-    stream.finish_response(FINISH_TIMEOUT).await?;
     Ok(())
+}
+
+struct PendingFinalize<'a, S: PairingService> {
+    service: &'a S,
+    pending: Option<S::Pending>,
+}
+
+impl<'a, S: PairingService> PendingFinalize<'a, S> {
+    fn new(service: &'a S, pending: S::Pending) -> Self {
+        Self {
+            service,
+            pending: Some(pending),
+        }
+    }
+
+    fn acknowledge(&mut self) -> Result<(), PairingServiceError> {
+        let pending = self
+            .pending
+            .take()
+            .expect("pairing pending finalization is consumed once");
+        self.service
+            .finalize(pending, PairingResponseDelivery::Acknowledged)
+    }
+}
+
+impl<S: PairingService> Drop for PendingFinalize<'_, S> {
+    fn drop(&mut self) {
+        if let Some(pending) = self.pending.take() {
+            let _ = self
+                .service
+                .finalize(pending, PairingResponseDelivery::Failed);
+        }
+    }
 }
 
 async fn read_pairing_body(
@@ -215,7 +306,6 @@ async fn exchange_pairing(
         limits.frame_write_timeout,
     )
     .await?;
-    stream.finish_request()?;
 
     let initiator_confirmation = read_pairing_body(&mut stream, limits)
         .await?
@@ -231,6 +321,9 @@ async fn exchange_pairing(
         PairingConfirmationRole::INITIATOR,
         &initiator_confirmation,
     )?;
+    let completion = PairingBody::from_completion(transcript, &initiator_confirmation)?;
+    write_wire_body(stream.send_mut(), &completion, limits.frame_write_timeout).await?;
+    stream.finish_request()?;
     stream.require_response_end(FINISH_TIMEOUT).await?;
     Ok(())
 }

@@ -9,20 +9,20 @@ use hub_crypto::{
 };
 use hub_net::AuthenticatedTransportPeer;
 
+use crate::pairing_admission::commit_verified_pairing_approver;
 use crate::{
     PairingApproverAdmissionError, PairingClaimToken, PairingSessionRegistry,
     PairingSessionRegistryError, VerifiedPairingApproverProof, validate_pairing_approver,
 };
 
-/// A session that proved the approver account/device and the exact QR-bound connection.
-/// Root authorization has not happened yet.
-pub struct AuthenticatedPairingClaim {
+/// Prepared reverse confirmation awaiting verified transport delivery.
+pub struct PreparedPairingClaim {
     claim_token: PairingClaimToken,
     approver: VerifiedPairingApproverProof,
     initiator_confirmation: PairingConfirmation,
 }
 
-impl AuthenticatedPairingClaim {
+impl PreparedPairingClaim {
     #[must_use]
     pub const fn claim_token(&self) -> PairingClaimToken {
         self.claim_token
@@ -37,10 +37,35 @@ impl AuthenticatedPairingClaim {
     pub fn initiator_confirmation(&self) -> &PairingConfirmation {
         &self.initiator_confirmation
     }
+}
+
+impl fmt::Debug for PreparedPairingClaim {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PreparedPairingClaim")
+            .field("claim_token", &"[REDACTED]")
+            .field("approver", &self.approver)
+            .field("initiator_confirmation", &"[REDACTED]")
+            .finish()
+    }
+}
+
+/// A session whose reverse confirmation was acknowledged by the peer.
+/// Root authorization has not happened yet.
+pub struct AuthenticatedPairingClaim {
+    claim_token: PairingClaimToken,
+    approver: VerifiedPairingApproverProof,
+}
+
+impl AuthenticatedPairingClaim {
+    #[must_use]
+    pub const fn claim_token(&self) -> PairingClaimToken {
+        self.claim_token
+    }
 
     #[must_use]
-    pub fn into_initiator_confirmation(self) -> PairingConfirmation {
-        self.initiator_confirmation
+    pub fn approver(&self) -> &VerifiedPairingApproverProof {
+        &self.approver
     }
 }
 
@@ -50,13 +75,12 @@ impl fmt::Debug for AuthenticatedPairingClaim {
             .debug_struct("AuthenticatedPairingClaim")
             .field("claim_token", &"[REDACTED]")
             .field("approver", &self.approver)
-            .field("initiator_confirmation", &"[REDACTED]")
             .finish()
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn authenticate_pairing_confirmation(
+pub fn prepare_pairing_confirmation(
     registry: &mut PairingSessionRegistry,
     claim_token: PairingClaimToken,
     peer: AuthenticatedTransportPeer,
@@ -67,7 +91,7 @@ pub fn authenticate_pairing_confirmation(
     entropy: &mut impl EntropySource,
     now_wall_ms: u64,
     now_monotonic_ms: u64,
-) -> Result<AuthenticatedPairingClaim, PairingConfirmationError> {
+) -> Result<PreparedPairingClaim, PairingConfirmationError> {
     let approver = validate_pairing_approver(
         registry,
         transcript,
@@ -76,7 +100,62 @@ pub fn authenticate_pairing_confirmation(
         now_wall_ms,
         now_monotonic_ms,
     )?;
-    let initiator_confirmation = confirm_validated_pairing_claim(
+    build_prepared_pairing_claim(
+        registry,
+        claim_token,
+        approver,
+        transcript,
+        exporter_secret,
+        approver_confirmation,
+        initiator_encryption_key,
+        entropy,
+        now_wall_ms,
+        now_monotonic_ms,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_verified_pairing_confirmation(
+    registry: &mut PairingSessionRegistry,
+    claim_token: PairingClaimToken,
+    approver: VerifiedPairingApproverProof,
+    transcript: &PairingPreAuthorizationTranscript,
+    exporter_secret: &PairingExporterSecret,
+    approver_confirmation: &PairingConfirmation,
+    initiator_encryption_key: &DeviceEncryptionKey,
+    entropy: &mut impl EntropySource,
+    now_wall_ms: u64,
+    now_monotonic_ms: u64,
+) -> Result<PreparedPairingClaim, PairingConfirmationError> {
+    commit_verified_pairing_approver(registry, claim_token, now_wall_ms, now_monotonic_ms)?;
+    build_prepared_pairing_claim(
+        registry,
+        claim_token,
+        approver,
+        transcript,
+        exporter_secret,
+        approver_confirmation,
+        initiator_encryption_key,
+        entropy,
+        now_wall_ms,
+        now_monotonic_ms,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_prepared_pairing_claim(
+    registry: &mut PairingSessionRegistry,
+    claim_token: PairingClaimToken,
+    approver: VerifiedPairingApproverProof,
+    transcript: &PairingPreAuthorizationTranscript,
+    exporter_secret: &PairingExporterSecret,
+    approver_confirmation: &PairingConfirmation,
+    initiator_encryption_key: &DeviceEncryptionKey,
+    entropy: &mut impl EntropySource,
+    now_wall_ms: u64,
+    now_monotonic_ms: u64,
+) -> Result<PreparedPairingClaim, PairingConfirmationError> {
+    let initiator_confirmation = prepare_validated_pairing_claim(
         registry,
         claim_token,
         transcript,
@@ -87,8 +166,7 @@ pub fn authenticate_pairing_confirmation(
         now_wall_ms,
         now_monotonic_ms,
     )?;
-
-    Ok(AuthenticatedPairingClaim {
+    Ok(PreparedPairingClaim {
         claim_token,
         approver,
         initiator_confirmation,
@@ -96,7 +174,7 @@ pub fn authenticate_pairing_confirmation(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn confirm_validated_pairing_claim(
+fn prepare_validated_pairing_claim(
     registry: &mut PairingSessionRegistry,
     claim_token: PairingClaimToken,
     transcript: &PairingPreAuthorizationTranscript,
@@ -126,8 +204,30 @@ fn confirm_validated_pairing_claim(
             return Err(error.into());
         }
     };
-    registry.mark_confirmation_validated(claim_token, now_wall_ms, now_monotonic_ms)?;
     Ok(initiator_confirmation)
+}
+
+pub fn complete_pairing_confirmation(
+    registry: &mut PairingSessionRegistry,
+    prepared: PreparedPairingClaim,
+    now_wall_ms: u64,
+    now_monotonic_ms: u64,
+) -> Result<AuthenticatedPairingClaim, PairingConfirmationError> {
+    registry.mark_confirmation_validated(prepared.claim_token, now_wall_ms, now_monotonic_ms)?;
+    Ok(AuthenticatedPairingClaim {
+        claim_token: prepared.claim_token,
+        approver: prepared.approver,
+    })
+}
+
+pub fn abort_pairing_confirmation(
+    registry: &mut PairingSessionRegistry,
+    prepared: PreparedPairingClaim,
+    now_wall_ms: u64,
+    now_monotonic_ms: u64,
+) -> Result<(), PairingConfirmationError> {
+    registry.terminalize_validated_claim(prepared.claim_token, now_wall_ms, now_monotonic_ms)?;
+    Ok(())
 }
 
 fn confirm_both_roles(

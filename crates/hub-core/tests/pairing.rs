@@ -6,24 +6,26 @@ use hub_core::{
     control::{PairingBody, PairingControlError},
     ids::{AccountId, DeviceId, IrohEndpointId, MailboxInboxId, PairingSessionId},
     limits::{
-        DIRECT_ADDRESS_STRING_BYTES, PAIRING_APPROVER_CHALLENGE_BYTES, PAIRING_CONFIRMATION_BYTES,
-        PAIRING_DIRECT_ADDRESSES, PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES,
-        PAIRING_QR_PAYLOAD_BYTES, PAIRING_QR_VISIBLE_CHARS, PAIRING_QR_ZBASE32_CHARS,
-        PAIRING_RELAY_URLS, PAIRING_SESSION_CONTROL_TTL_MS, PAIRING_SESSION_OFFER_BYTES,
-        RELAY_URL_BYTES,
+        DIRECT_ADDRESS_STRING_BYTES, PAIRING_APPROVER_CHALLENGE_BYTES, PAIRING_COMPLETION_BYTES,
+        PAIRING_CONFIRMATION_BYTES, PAIRING_DIRECT_ADDRESSES,
+        PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES, PAIRING_QR_PAYLOAD_BYTES,
+        PAIRING_QR_VISIBLE_CHARS, PAIRING_QR_ZBASE32_CHARS, PAIRING_RELAY_URLS,
+        PAIRING_SESSION_CONTROL_TTL_MS, PAIRING_SESSION_OFFER_BYTES, RELAY_URL_BYTES,
     },
     manifest::{
         ActiveDeviceEntry, DeviceManifest, ManifestGovernanceProof, ManifestIdBody,
         ManifestProofBytes, TransportBinding, TransportBindingUnsigned, derive_manifest_id,
     },
     pairing::{
-        PAIRING_SESSION_SECRET_BYTES, PairingApproverChallenge, PairingConfirmation,
-        PairingDirectAddresses, PairingPreAuthorizationTranscript, PairingQrPayload,
-        PairingRelayUrls, PairingSessionOffer, PairingSessionSecret, PairingShapeError,
+        PAIRING_SESSION_SECRET_BYTES, PairingApproverChallenge, PairingCompletion,
+        PairingConfirmation, PairingDirectAddresses, PairingPreAuthorizationTranscript,
+        PairingQrPayload, PairingRelayUrls, PairingSessionOffer, PairingSessionSecret,
+        PairingShapeError,
     },
     wire::{
         Ed25519PublicKey, Ed25519Signature, HpkeEncapsulation, PairingConfirmationCiphertext,
-        PairingConfirmationRole, PairingMode, PairingNonce, WireVersion, X25519PublicKey,
+        PairingConfirmationDigest, PairingConfirmationRole, PairingMode, PairingNonce, WireVersion,
+        X25519PublicKey,
     },
 };
 use zeroize::ZeroizeOnDrop;
@@ -127,6 +129,14 @@ fn pairing_confirmation_rejects_zero_fields_and_bytes_above_cap() {
         })
     ));
 
+    let mut completion = completion();
+    completion.initiator_confirmation_digest = PairingConfirmationDigest::from_bytes([0; 32]);
+    assert_eq!(
+        completion.validate_shape(),
+        Err(PairingShapeError::ZeroConfirmationDigest)
+    );
+    assert_eq!(PairingCompletion::MAX_BODY_BYTES, PAIRING_COMPLETION_BYTES);
+
     assert_eq!(PairingConfirmationRole::APPROVER.code(), 1);
     assert_eq!(PairingConfirmationRole::INITIATOR.code(), 2);
     assert!(PairingConfirmationRole::from_code(0).is_err());
@@ -157,6 +167,18 @@ fn pairing_exchange_carriers_bind_kind_session_and_expiry() {
     assert_eq!(
         confirmation_body.decode_pre_authorization(),
         Err(PairingControlError::UnexpectedKind)
+    );
+
+    let completion_body = PairingBody::from_completion(&transcript, &confirmation).unwrap();
+    let completion = completion_body
+        .decode_completion_for(&transcript, &confirmation)
+        .unwrap();
+    assert_eq!(completion.session_id, transcript.offer.session_id);
+    let mut different_confirmation = confirmation.clone();
+    different_confirmation.role = PairingConfirmationRole::INITIATOR;
+    assert_eq!(
+        completion_body.decode_completion_for(&transcript, &different_confirmation),
+        Err(PairingControlError::ConfirmationDigestMismatch)
     );
 
     let mut wrong_session = confirmation_body.clone();
@@ -281,6 +303,7 @@ fn pairing_limits_and_secret_ownership_are_explicit() {
     assert_eq!(PAIRING_APPROVER_CHALLENGE_BYTES, 65_792);
     assert_eq!(PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES, 66_800);
     assert_eq!(PAIRING_CONFIRMATION_BYTES, 96);
+    assert_eq!(PAIRING_COMPLETION_BYTES, 64);
     assert_eq!(PAIRING_QR_ZBASE32_CHARS, 1_639);
     assert_eq!(PAIRING_QR_VISIBLE_CHARS, 1_647);
     assert!(
@@ -372,6 +395,7 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
             "confirmation",
             encode_canonical_body(&confirmation()).unwrap(),
         ),
+        ("completion", encode_canonical_body(&completion()).unwrap()),
         (
             "session-ttl-ms",
             PAIRING_SESSION_CONTROL_TTL_MS.to_be_bytes().to_vec(),
@@ -481,6 +505,11 @@ fn confirmation() -> PairingConfirmation {
         encapsulation: HpkeEncapsulation::from_bytes([15; 32]),
         ciphertext: PairingConfirmationCiphertext::from_bytes([16; 48]),
     }
+}
+
+fn completion() -> PairingCompletion {
+    PairingCompletion::for_confirmation(PairingSessionId::from_bytes([1; 16]), &confirmation())
+        .unwrap()
 }
 
 fn direct(value: &str) -> BoundedString<DIRECT_ADDRESS_STRING_BYTES> {
