@@ -15,7 +15,7 @@ use hub_core::{
     wire::{DeviceOperationKind, DocumentKind, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource};
-use hub_store::{SourceSelector, Store};
+use hub_store::{SourceAppendOutcome, SourceSelector, Store};
 
 struct PatternEntropy(u8);
 
@@ -120,6 +120,10 @@ fn local_publish_journals_before_exposing_document_record() {
         )
         .unwrap();
     assert_eq!(outcome.document_append, AppendOutcome::Inserted);
+    assert!(matches!(
+        outcome.source_append,
+        SourceAppendOutcome::Inserted(_)
+    ));
     assert_eq!(outcome.document_revision, 1);
     assert_eq!(
         store
@@ -152,6 +156,10 @@ fn local_publish_journals_before_exposing_document_record() {
         )
         .unwrap();
     assert_eq!(retry.document_append, AppendOutcome::AlreadyPresent);
+    assert!(matches!(
+        retry.source_append,
+        SourceAppendOutcome::AlreadyPresent(_)
+    ));
     assert_eq!(retry.document_revision, 1);
     assert_eq!(retry.source_head, outcome.source_head);
 }
@@ -250,6 +258,10 @@ fn preexisting_exact_record_still_gains_local_journal_proof_without_document_wri
         )
         .unwrap();
     assert_eq!(outcome.document_append, AppendOutcome::AlreadyPresent);
+    assert!(matches!(
+        outcome.source_append,
+        SourceAppendOutcome::Inserted(_)
+    ));
     assert_eq!(outcome.document_revision, 1);
     assert_eq!(
         store
