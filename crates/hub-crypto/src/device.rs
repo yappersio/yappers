@@ -20,7 +20,8 @@ use crate::{
     signing::{
         sign_account_governance_page, sign_account_governance_request, sign_catalog_page,
         sign_catalog_request, sign_device_operation, sign_hub_card, sign_mailbox_device_command,
-        sign_packet, sign_peer_governance_page, sign_peer_governance_request, sign_receipt,
+        sign_manifest_refresh_page, sign_manifest_refresh_request, sign_packet,
+        sign_peer_governance_page, sign_peer_governance_request, sign_receipt,
         sign_relationship_event, sign_transport_binding, verify_device_operation,
         verify_transport_binding,
     },
@@ -270,6 +271,30 @@ impl DeviceKeyBundle {
             return Err(CryptoError::SigningIdentityMismatch);
         }
         sign_account_governance_request(&self.signing_key.0, unsigned)
+    }
+
+    pub fn sign_manifest_refresh_request(
+        &self,
+        unsigned: hub_core::manifest_refresh::ManifestRefreshRequestUnsigned,
+    ) -> Result<hub_core::manifest_refresh::ManifestRefreshRequest, CryptoError> {
+        if unsigned.requester_device_id != self.device_id
+            || unsigned.requester_device_generation != self.generation
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        sign_manifest_refresh_request(&self.signing_key.0, unsigned)
+    }
+
+    pub fn sign_manifest_refresh_page(
+        &self,
+        unsigned: hub_core::manifest_refresh::ManifestRefreshPageUnsigned,
+    ) -> Result<hub_core::manifest_refresh::ManifestRefreshPage, CryptoError> {
+        if unsigned.responder_device_id != self.device_id
+            || unsigned.responder_device_generation != self.generation
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        sign_manifest_refresh_page(&self.signing_key.0, unsigned)
     }
 
     pub fn sign_account_governance_page(

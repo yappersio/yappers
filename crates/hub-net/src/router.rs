@@ -7,7 +7,7 @@ use std::{
 
 use hub_core::{
     ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC, ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_MAILBOX,
-    ALPN_PAIRING, ALPN_PEER_GOVERNANCE,
+    ALPN_MANIFEST_REFRESH, ALPN_PAIRING, ALPN_PEER_GOVERNANCE,
 };
 use iroh::{
     Endpoint,
@@ -33,6 +33,7 @@ pub enum HubProtocol {
     Mailbox,
     DeviceCatalog,
     PeerGovernance,
+    ManifestRefresh,
 }
 
 impl HubProtocol {
@@ -46,6 +47,7 @@ impl HubProtocol {
             Self::Mailbox => ALPN_MAILBOX,
             Self::DeviceCatalog => ALPN_DEVICE_CATALOG,
             Self::PeerGovernance => ALPN_PEER_GOVERNANCE,
+            Self::ManifestRefresh => ALPN_MANIFEST_REFRESH,
         }
     }
 
@@ -59,6 +61,7 @@ impl HubProtocol {
             Self::Mailbox => "mailbox",
             Self::DeviceCatalog => "device-catalog",
             Self::PeerGovernance => "peer-governance",
+            Self::ManifestRefresh => "manifest-refresh",
         }
     }
 }

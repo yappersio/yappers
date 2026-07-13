@@ -22,6 +22,7 @@ pub mod ids;
 pub mod limits;
 pub mod mailbox;
 pub mod manifest;
+pub mod manifest_refresh;
 pub mod message;
 pub mod packet;
 pub mod pairing;
@@ -48,8 +49,9 @@ pub const ALPN_MAILBOX: &[u8] = b"/hub/mailbox/1";
 
 pub const ALPN_DEVICE_CATALOG: &[u8] = b"/hub/device-catalog/1";
 pub const ALPN_PEER_GOVERNANCE: &[u8] = b"/hub/peer-governance/1";
+pub const ALPN_MANIFEST_REFRESH: &[u8] = b"/hub/manifest-refresh/1";
 
-pub const MVP_ALPNS: [&[u8]; 7] = [
+pub const MVP_ALPNS: [&[u8]; 8] = [
     ALPN_FRIEND_REQUEST,
     ALPN_FRIEND_PACKET,
     ALPN_DEVICE_SYNC,
@@ -57,4 +59,5 @@ pub const MVP_ALPNS: [&[u8]; 7] = [
     ALPN_MAILBOX,
     ALPN_DEVICE_CATALOG,
     ALPN_PEER_GOVERNANCE,
+    ALPN_MANIFEST_REFRESH,
 ];

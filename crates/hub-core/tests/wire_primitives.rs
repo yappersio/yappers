@@ -6,10 +6,10 @@ use hub_core::{
         DeviceSyncRecordKind, DocumentKind, Ed25519PublicKey, Ed25519Signature, FriendDecisionKind,
         FriendSubmissionSecret, GovernanceActionKind, HpkeEncapsulation, KeyWrapSuite,
         MailboxBlockAction, MailboxCommandCarrierKind, MailboxItemKind, MailboxOperation,
-        MailboxOutcome, MailboxPayloadHash, MailboxRecordRole, PacketKind, PacketNonce,
-        PairingCarrierKind, PairingMode, PairingNonce, PayloadClass, PeerGovernanceKind,
-        PrivateRelationshipPolicyCode, ReceiptStatus, RelationshipEventKind, ScopeKind,
-        SparseMerkleRoot, SparseMerkleSiblingKind, WireVersion, WrappedKeyCiphertext,
+        MailboxOutcome, MailboxPayloadHash, MailboxRecordRole, ManifestRefreshKind, PacketKind,
+        PacketNonce, PairingCarrierKind, PairingMode, PairingNonce, PayloadClass,
+        PeerGovernanceKind, PrivateRelationshipPolicyCode, ReceiptStatus, RelationshipEventKind,
+        ScopeKind, SparseMerkleRoot, SparseMerkleSiblingKind, WireVersion, WrappedKeyCiphertext,
         X25519PublicKey, derive_capability_id, derive_encryption_key_id,
     },
 };
@@ -200,6 +200,10 @@ fn closed_u16_registries_accept_only_frozen_codes() {
     assert_registry!(PeerGovernanceKind, [
         PeerGovernanceKind::REQUEST => 1,
         PeerGovernanceKind::PAGE => 2,
+    ]);
+    assert_registry!(ManifestRefreshKind, [
+        ManifestRefreshKind::REQUEST => 1,
+        ManifestRefreshKind::PAGE => 2,
     ]);
     assert_registry!(DeviceSyncErrorCode, [
         DeviceSyncErrorCode::INVALID_OPEN => 1,

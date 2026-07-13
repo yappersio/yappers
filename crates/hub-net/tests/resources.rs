@@ -64,6 +64,9 @@ fn protocol_limits_are_nonzero_and_request_path_is_tighter() {
         HubProtocol::DeviceSync,
         HubProtocol::Pairing,
         HubProtocol::Mailbox,
+        HubProtocol::DeviceCatalog,
+        HubProtocol::PeerGovernance,
+        HubProtocol::ManifestRefresh,
     ] {
         let limits = ProtocolLimits::for_protocol(protocol);
         assert!(limits.max_connections > 0);

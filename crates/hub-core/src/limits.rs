@@ -41,6 +41,7 @@ pub const ACCOUNT_VIEW_CHECKPOINT_BYTES: usize = 33_554_432;
 
 pub const DEVICE_CATALOG_BODY_BYTES: usize = 262_144;
 pub const PEER_GOVERNANCE_BODY_BYTES: usize = 262_144;
+pub const MANIFEST_REFRESH_BODY_BYTES: usize = 262_144;
 pub const INLINE_HUB_CARD_BYTES: usize = 65_536;
 pub const FRIEND_SMALL_AVATAR_BYTES: usize = 32_768;
 
@@ -135,6 +136,7 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         MessageType::Receipt => RECEIPT_CARRIER_BODY_BYTES,
         MessageType::DeviceCatalog => DEVICE_CATALOG_BODY_BYTES,
         MessageType::PeerGovernance => PEER_GOVERNANCE_BODY_BYTES,
+        MessageType::ManifestRefresh => MANIFEST_REFRESH_BODY_BYTES,
         MessageType::TransportBinding
         | MessageType::FriendDecision
         | MessageType::DeviceSync

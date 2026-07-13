@@ -233,6 +233,11 @@ fixed_wire_bytes!(
     32
 );
 fixed_wire_bytes!(
+    /// Fresh per-stream nonce for direct manifest refresh.
+    ManifestRefreshRequestNonce,
+    32
+);
+fixed_wire_bytes!(
     /// Domain-separated hash of one mailbox command's selected payload.
     MailboxPayloadHash,
     32
@@ -662,6 +667,13 @@ closed_u16_registry!(
 closed_u16_registry!(
     /// peer-governance request/page registry.
     PeerGovernanceKind {
+        REQUEST = 1,
+        PAGE = 2,
+    }
+);
+closed_u16_registry!(
+    /// direct manifest-refresh request/page registry.
+    ManifestRefreshKind {
         REQUEST = 1,
         PAGE = 2,
     }

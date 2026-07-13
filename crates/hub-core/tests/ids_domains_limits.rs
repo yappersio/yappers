@@ -50,6 +50,7 @@ fn message_codes_are_explicit_and_closed() {
         (MessageType::MailboxCommand, 0x000c),
         (MessageType::DeviceCatalog, 0x000d),
         (MessageType::PeerGovernance, 0x000e),
+        (MessageType::ManifestRefresh, 0x000f),
     ];
 
     for (message_type, code) in registered {
@@ -57,10 +58,10 @@ fn message_codes_are_explicit_and_closed() {
         assert_eq!(MessageType::from_code(code), Some(message_type));
     }
     assert_eq!(MessageType::from_code(0), None);
-    assert_eq!(MessageType::from_code(0x000f), None);
+    assert_eq!(MessageType::from_code(0x0010), None);
     assert_eq!(MessageType::from_code(u16::MAX), None);
 
-    let invalid_postcard_code = [0x0f];
+    let invalid_postcard_code = [0x10];
     assert!(postcard::from_bytes::<MessageType>(&invalid_postcard_code).is_err());
 }
 
@@ -127,6 +128,29 @@ fn signature_preimage_binds_peer_governance_domain_and_message() {
 }
 
 #[test]
+fn signature_preimage_binds_manifest_refresh_domain_and_message() {
+    let body = [0xdd];
+    for (domain, domain_bytes) in [
+        (
+            SignatureDomain::ManifestRefreshRequest,
+            b"hub.manifest-refresh-request.v1".as_slice(),
+        ),
+        (
+            SignatureDomain::ManifestRefreshPage,
+            b"hub.manifest-refresh-page.v1".as_slice(),
+        ),
+    ] {
+        let actual = signature_preimage(domain, &body).unwrap();
+        let domain_start = 10;
+        let version_start = domain_start + domain_bytes.len();
+        assert_eq!(&actual[domain_start..version_start], domain_bytes);
+        assert_eq!(&actual[version_start..version_start + 2], &[0, 1]);
+        assert_eq!(&actual[version_start + 2..version_start + 4], &[0, 0x0f]);
+        assert_eq!(domain.message_type(), MessageType::ManifestRefresh);
+    }
+}
+
+#[test]
 fn signature_domain_registry_is_exact() {
     let registry = [
         (
@@ -178,6 +202,16 @@ fn signature_domain_registry_is_exact() {
             SignatureDomain::RelationshipEvent,
             b"hub.relationship-event-signature.v1".as_slice(),
             MessageType::DeviceOperation,
+        ),
+        (
+            SignatureDomain::ManifestRefreshRequest,
+            b"hub.manifest-refresh-request.v1".as_slice(),
+            MessageType::ManifestRefresh,
+        ),
+        (
+            SignatureDomain::ManifestRefreshPage,
+            b"hub.manifest-refresh-page.v1".as_slice(),
+            MessageType::ManifestRefresh,
         ),
     ];
 

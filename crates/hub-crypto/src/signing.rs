@@ -20,6 +20,11 @@ use hub_core::{
         DeviceManifest, DeviceManifestCheckpoint, DeviceManifestCheckpointUnsigned,
         TransportBinding, TransportBindingUnsigned,
     },
+    manifest_refresh::{
+        ManifestRefreshPage, ManifestRefreshPageUnsigned, ManifestRefreshRequest,
+        ManifestRefreshRequestUnsigned, derive_manifest_refresh_page_id,
+        derive_manifest_refresh_request_id,
+    },
     packet::{PacketEnvelope, PacketSignable},
     peer_governance_exchange::{
         PeerGovernancePage, PeerGovernancePageUnsigned, PeerGovernanceRequest,
@@ -333,6 +338,76 @@ pub fn verify_peer_governance_page_signature(
     verify_canonical(
         signing_public_key,
         SignatureDomain::PeerGovernancePage,
+        &page.unsigned,
+        page.responder_signature,
+    )
+}
+
+pub(crate) fn sign_manifest_refresh_request(
+    signing_key: &SigningSecret,
+    unsigned: ManifestRefreshRequestUnsigned,
+) -> Result<ManifestRefreshRequest, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let request_id = derive_manifest_refresh_request_id(&unsigned)
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let requester_signature = sign_canonical(
+        signing_key,
+        SignatureDomain::ManifestRefreshRequest,
+        &unsigned,
+    )?;
+    Ok(ManifestRefreshRequest {
+        version: WireVersion::new(),
+        request_id,
+        unsigned,
+        requester_signature,
+    })
+}
+
+pub fn verify_manifest_refresh_request_signature(
+    signing_public_key: Ed25519PublicKey,
+    request: &ManifestRefreshRequest,
+) -> Result<(), CryptoError> {
+    request
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    verify_canonical(
+        signing_public_key,
+        SignatureDomain::ManifestRefreshRequest,
+        &request.unsigned,
+        request.requester_signature,
+    )
+}
+
+pub(crate) fn sign_manifest_refresh_page(
+    signing_key: &SigningSecret,
+    unsigned: ManifestRefreshPageUnsigned,
+) -> Result<ManifestRefreshPage, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let page_id =
+        derive_manifest_refresh_page_id(&unsigned).map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let responder_signature =
+        sign_canonical(signing_key, SignatureDomain::ManifestRefreshPage, &unsigned)?;
+    Ok(ManifestRefreshPage {
+        version: WireVersion::new(),
+        page_id,
+        unsigned,
+        responder_signature,
+    })
+}
+
+pub fn verify_manifest_refresh_page_signature(
+    signing_public_key: Ed25519PublicKey,
+    page: &ManifestRefreshPage,
+) -> Result<(), CryptoError> {
+    page.validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    verify_canonical(
+        signing_public_key,
+        SignatureDomain::ManifestRefreshPage,
         &page.unsigned,
         page.responder_signature,
     )

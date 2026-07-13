@@ -37,6 +37,8 @@ pub enum SignatureDomain {
     PeerGovernancePage,
     AccountGovernanceRequest,
     AccountGovernancePage,
+    ManifestRefreshRequest,
+    ManifestRefreshPage,
 }
 
 impl SignatureDomain {
@@ -59,6 +61,8 @@ impl SignatureDomain {
             Self::PeerGovernancePage => b"hub.peer-governance-page.v1",
             Self::AccountGovernanceRequest => b"hub.account-governance-request.v1",
             Self::AccountGovernancePage => b"hub.account-governance-page.v1",
+            Self::ManifestRefreshRequest => b"hub.manifest-refresh-request.v1",
+            Self::ManifestRefreshPage => b"hub.manifest-refresh-page.v1",
         }
     }
 
@@ -79,6 +83,9 @@ impl SignatureDomain {
             Self::DeviceCatalogRequest | Self::DeviceCatalogPage => MessageType::DeviceCatalog,
             Self::PeerGovernanceRequest | Self::PeerGovernancePage => MessageType::PeerGovernance,
             Self::AccountGovernanceRequest | Self::AccountGovernancePage => MessageType::Pairing,
+            Self::ManifestRefreshRequest | Self::ManifestRefreshPage => {
+                MessageType::ManifestRefresh
+            }
         }
     }
 }

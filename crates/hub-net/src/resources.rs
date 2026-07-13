@@ -98,9 +98,9 @@ impl ProtocolLimits {
             HubProtocol::DeviceSync => Self::new(8, 2, 10, 65, 15, 15),
             HubProtocol::Pairing => Self::new(8, 2, 10, 60, 15, 15),
             HubProtocol::Mailbox => Self::new(16, 4, 10, 60, 15, 15),
-            HubProtocol::DeviceCatalog | HubProtocol::PeerGovernance => {
-                Self::new(8, 1, 10, 60, 15, 15)
-            }
+            HubProtocol::DeviceCatalog
+            | HubProtocol::PeerGovernance
+            | HubProtocol::ManifestRefresh => Self::new(8, 1, 10, 60, 15, 15),
         }
     }
 

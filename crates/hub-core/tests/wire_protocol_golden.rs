@@ -22,6 +22,7 @@ fn checked_in_header_vectors_are_exact() {
         MessageType::MailboxCommand,
         MessageType::DeviceCatalog,
         MessageType::PeerGovernance,
+        MessageType::ManifestRefresh,
     ];
     assert_eq!(expected.len(), types.len() + 1);
     for message_type in types {

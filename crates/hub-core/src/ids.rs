@@ -219,3 +219,33 @@ fixed_id!(
     AccountGovernanceEnvelopeDigest,
     32
 );
+fixed_id!(
+    /// Domain-separated identity of one signed manifest-refresh request.
+    ManifestRefreshRequestId,
+    32
+);
+fixed_id!(
+    /// Domain-separated identity of one complete manifest-refresh closure.
+    ManifestRefreshClosureId,
+    32
+);
+fixed_id!(
+    /// Domain-separated identity of one signed manifest-refresh page.
+    ManifestRefreshPageId,
+    32
+);
+fixed_id!(
+    /// Domain-separated hash of one manifest-refresh governance evidence set.
+    ManifestRefreshEvidenceSetHash,
+    32
+);
+fixed_id!(
+    /// Domain-separated digest of one manifest-refresh governance envelope.
+    ManifestRefreshEnvelopeDigest,
+    32
+);
+fixed_id!(
+    /// Domain-separated digest of the final route card in a manifest refresh.
+    ManifestRefreshRouteHash,
+    32
+);
