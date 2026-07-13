@@ -394,7 +394,7 @@ impl FixtureGraph {
             DeviceSyncBody::from_record(&device_sync_record).expect("fixture sync body");
         let pairing = PairingBody {
             version,
-            control_kind: PairingCarrierKind::OPAQUE_PAYLOAD,
+            control_kind: PairingCarrierKind::PRE_AUTHORIZATION,
             session_id: PairingSessionId::from_bytes([21; 16]),
             expires_at_ms: 3,
             schema_version: 1,

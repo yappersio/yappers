@@ -209,7 +209,10 @@ fn closed_u16_registries_accept_only_frozen_codes() {
         DeviceSyncErrorCode::CONFLICT => 5,
         DeviceSyncErrorCode::INTERNAL => 6,
     ]);
-    assert_registry!(PairingCarrierKind, [PairingCarrierKind::OPAQUE_PAYLOAD => 1]);
+    assert_registry!(PairingCarrierKind, [
+        PairingCarrierKind::PRE_AUTHORIZATION => 1,
+        PairingCarrierKind::CONFIRMATION => 2
+    ]);
     assert_registry!(PairingMode, [PairingMode::QR => 1]);
     assert_registry!(MailboxCommandCarrierKind, [MailboxCommandCarrierKind::OPAQUE_PAYLOAD => 1]);
     assert_registry!(MailboxRecordRole, [

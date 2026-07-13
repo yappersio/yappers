@@ -664,7 +664,10 @@ closed_u16_registry!(
 );
 closed_u16_registry!(
     /// Pairing outer-carrier registry.
-    PairingCarrierKind { OPAQUE_PAYLOAD = 1 }
+    PairingCarrierKind {
+        PRE_AUTHORIZATION = 1,
+        CONFIRMATION = 2,
+    }
 );
 closed_u16_registry!(
     /// Pairing authentication-mode registry.

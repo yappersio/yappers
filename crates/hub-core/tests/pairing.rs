@@ -3,6 +3,7 @@ use std::{collections::BTreeMap, fmt::Write as _};
 use hub_core::{
     bounded::{BoundedString, BoundedVec},
     codec::{CanonicalBody, CanonicalWireError, decode_canonical_body, encode_canonical_body},
+    control::{PairingBody, PairingControlError},
     ids::{AccountId, DeviceId, IrohEndpointId, MailboxInboxId, PairingSessionId},
     limits::{
         DIRECT_ADDRESS_STRING_BYTES, PAIRING_APPROVER_CHALLENGE_BYTES, PAIRING_CONFIRMATION_BYTES,
@@ -130,6 +131,46 @@ fn pairing_confirmation_rejects_zero_fields_and_bytes_above_cap() {
     assert_eq!(PairingConfirmationRole::INITIATOR.code(), 2);
     assert!(PairingConfirmationRole::from_code(0).is_err());
     assert!(PairingConfirmationRole::from_code(3).is_err());
+}
+
+#[test]
+fn pairing_exchange_carriers_bind_kind_session_and_expiry() {
+    let transcript = transcript();
+    let confirmation = confirmation();
+    let transcript_body = PairingBody::from_pre_authorization(&transcript).unwrap();
+    assert_eq!(
+        transcript_body.decode_pre_authorization().unwrap(),
+        transcript
+    );
+    assert_eq!(
+        transcript_body.decode_confirmation_for(&transcript),
+        Err(PairingControlError::UnexpectedKind)
+    );
+
+    let confirmation_body = PairingBody::from_confirmation(&transcript, &confirmation).unwrap();
+    assert_eq!(
+        confirmation_body
+            .decode_confirmation_for(&transcript)
+            .unwrap(),
+        confirmation
+    );
+    assert_eq!(
+        confirmation_body.decode_pre_authorization(),
+        Err(PairingControlError::UnexpectedKind)
+    );
+
+    let mut wrong_session = confirmation_body.clone();
+    wrong_session.session_id = PairingSessionId::from_bytes([90; 16]);
+    assert_eq!(
+        wrong_session.decode_confirmation_for(&transcript),
+        Err(PairingControlError::SessionMismatch)
+    );
+    let mut wrong_expiry = confirmation_body;
+    wrong_expiry.expires_at_ms += 1;
+    assert_eq!(
+        wrong_expiry.decode_confirmation_for(&transcript),
+        Err(PairingControlError::ExpiryMismatch)
+    );
 }
 
 #[test]

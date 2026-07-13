@@ -42,7 +42,7 @@ fn payload(bytes: Vec<u8>) -> ControlPayload {
 fn pairing(schema_version: u16, expires_at_ms: u64) -> PairingBody {
     PairingBody {
         version: WireVersion::new(),
-        control_kind: PairingCarrierKind::OPAQUE_PAYLOAD,
+        control_kind: PairingCarrierKind::PRE_AUTHORIZATION,
         session_id: PairingSessionId::from_bytes([8; 16]),
         expires_at_ms,
         schema_version,
@@ -108,6 +108,7 @@ fn control_carriers_round_trip_with_exact_message_types() {
 fn control_carriers_reject_wrong_version_zero_schema_and_zero_expiry() {
     for result in [
         encode_canonical_body(&pairing(0, 1)),
+        encode_canonical_body(&pairing(2, 1)),
         encode_canonical_body(&mailbox(0)),
         encode_canonical_body(&mailbox(2)),
     ] {
@@ -119,6 +120,13 @@ fn control_carriers_reject_wrong_version_zero_schema_and_zero_expiry() {
 
     assert!(matches!(
         encode_canonical_body(&pairing(1, 0)),
+        Err(CanonicalWireError::InvalidShape { .. })
+    ));
+
+    let mut empty = pairing(1, 1);
+    empty.payload = payload(Vec::new());
+    assert!(matches!(
+        encode_canonical_body(&empty),
         Err(CanonicalWireError::InvalidShape { .. })
     ));
 }

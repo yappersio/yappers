@@ -12,6 +12,7 @@ use crate::{
     limits::{CONTROL_PAYLOAD_BYTES, DEVICE_SYNC_CONTROL_BODY_BYTES},
     mailbox::{MailboxError, MailboxRecord},
     message::MessageType,
+    pairing::{PairingConfirmation, PairingPreAuthorizationTranscript},
     wire::{MailboxCommandCarrierKind, PairingCarrierKind, WireVersion},
 };
 
@@ -46,10 +47,88 @@ impl std::fmt::Debug for MailboxCommand {
 }
 
 impl PairingBody {
+    pub fn from_pre_authorization(
+        transcript: &PairingPreAuthorizationTranscript,
+    ) -> Result<Self, PairingControlError> {
+        Self::from_payload(
+            PairingCarrierKind::PRE_AUTHORIZATION,
+            transcript,
+            transcript,
+        )
+    }
+
+    pub fn decode_pre_authorization(
+        &self,
+    ) -> Result<PairingPreAuthorizationTranscript, PairingControlError> {
+        if self.control_kind != PairingCarrierKind::PRE_AUTHORIZATION {
+            return Err(PairingControlError::UnexpectedKind);
+        }
+        let transcript =
+            decode_canonical_body::<PairingPreAuthorizationTranscript>(self.payload.as_slice())
+                .map_err(|_| PairingControlError::InvalidPayload)?;
+        self.validate_transcript_envelope(&transcript)?;
+        Ok(transcript)
+    }
+
+    pub fn from_confirmation(
+        transcript: &PairingPreAuthorizationTranscript,
+        confirmation: &PairingConfirmation,
+    ) -> Result<Self, PairingControlError> {
+        Self::from_payload(PairingCarrierKind::CONFIRMATION, transcript, confirmation)
+    }
+
+    pub fn decode_confirmation_for(
+        &self,
+        transcript: &PairingPreAuthorizationTranscript,
+    ) -> Result<PairingConfirmation, PairingControlError> {
+        if self.control_kind != PairingCarrierKind::CONFIRMATION {
+            return Err(PairingControlError::UnexpectedKind);
+        }
+        self.validate_transcript_envelope(transcript)?;
+        decode_canonical_body(self.payload.as_slice())
+            .map_err(|_| PairingControlError::InvalidPayload)
+    }
+
+    fn from_payload<T: CanonicalBody>(
+        control_kind: PairingCarrierKind,
+        transcript: &PairingPreAuthorizationTranscript,
+        payload: &T,
+    ) -> Result<Self, PairingControlError> {
+        Ok(Self {
+            version: WireVersion::new(),
+            control_kind,
+            session_id: transcript.offer.session_id,
+            expires_at_ms: transcript.offer.expires_at_ms,
+            schema_version: 1,
+            payload: ControlPayload::new(
+                encode_canonical_body(payload).map_err(|_| PairingControlError::InvalidPayload)?,
+            )
+            .map_err(|_| PairingControlError::InvalidPayload)?,
+        })
+    }
+
+    fn validate_transcript_envelope(
+        &self,
+        transcript: &PairingPreAuthorizationTranscript,
+    ) -> Result<(), PairingControlError> {
+        if self.session_id != transcript.offer.session_id {
+            return Err(PairingControlError::SessionMismatch);
+        }
+        if self.expires_at_ms != transcript.offer.expires_at_ms {
+            return Err(PairingControlError::ExpiryMismatch);
+        }
+        Ok(())
+    }
+
     pub fn validate_shape(&self) -> Result<(), ControlShapeError> {
-        validate_schema_version(self.schema_version)?;
+        if self.schema_version != 1 {
+            return Err(ControlShapeError::InvalidPairingSchema);
+        }
         if self.expires_at_ms == 0 {
             return Err(ControlShapeError::ZeroPairingExpiry);
+        }
+        if self.payload.is_empty() {
+            return Err(ControlShapeError::EmptyPairingPayload);
         }
         Ok(())
     }
@@ -80,21 +159,28 @@ impl MailboxCommand {
     }
 }
 
-fn validate_schema_version(schema_version: u16) -> Result<(), ControlShapeError> {
-    if schema_version == 0 {
-        return Err(ControlShapeError::ZeroSchemaVersion);
-    }
-    Ok(())
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ControlShapeError {
-    #[error("control schema version must be at least one")]
-    ZeroSchemaVersion,
+    #[error("pairing carrier schema version must be exactly one")]
+    InvalidPairingSchema,
     #[error("mailbox carrier schema version must be exactly one")]
     InvalidMailboxSchema,
     #[error("pairing expiry must be nonzero")]
     ZeroPairingExpiry,
+    #[error("pairing carrier payload must not be empty")]
+    EmptyPairingPayload,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum PairingControlError {
+    #[error("pairing carrier contains an invalid payload")]
+    InvalidPayload,
+    #[error("pairing carrier kind is not valid for this exchange step")]
+    UnexpectedKind,
+    #[error("pairing carrier session does not match the transcript")]
+    SessionMismatch,
+    #[error("pairing carrier expiry does not match the transcript")]
+    ExpiryMismatch,
 }
 
 macro_rules! canonical_control_body {
