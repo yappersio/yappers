@@ -46,6 +46,8 @@ pub enum CryptoError {
     KeyWrapFailed,
     #[error("content-key unwrapping failed")]
     KeyUnwrapFailed,
+    #[error("pairing confirmation failed")]
+    PairingConfirmationFailed,
     #[error("packet payload encryption failed")]
     PayloadEncryptionFailed,
     #[error("packet payload decryption failed")]

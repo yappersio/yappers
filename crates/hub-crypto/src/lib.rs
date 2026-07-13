@@ -14,6 +14,7 @@ pub mod envelope;
 pub mod error;
 pub mod governance;
 pub mod hub_card;
+pub mod pairing;
 pub mod root;
 pub mod seed;
 pub mod signing;
@@ -33,6 +34,10 @@ pub use governance::{
     verify_manifest_governance_proof,
 };
 pub use hub_card::{CryptographicallyVerifiedHubCard, verify_hub_card};
+pub use pairing::{
+    PAIRING_EXPORTER_LABEL, PairingExporterSecret, open_pairing_confirmation,
+    pairing_exporter_context, seal_pairing_confirmation,
+};
 pub use root::RootSigningKey;
 pub use seed::AccountMnemonic;
 pub use signing::{

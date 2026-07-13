@@ -13,6 +13,10 @@ MVP HPKE exception is accepted, while its production audit blocker remains.
 - `rfc9180-base-x25519-sha256-chacha.txt`: a selected RFC 9180 appendix A.2.1
   base-mode vector for DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, and
   ChaCha20Poly1305.
+- `rfc9180-psk-x25519-sha256-chacha.txt`: the matching RFC 9180 appendix A
+  PSK-mode vector for the QR-pairing provider gate.
+- `hub-pairing-psk-confirmation.txt`: Hub transcript/exporter schedule and
+  bidirectional QR confirmation outputs over deterministic test keys.
 - `rfc5869-sha256-test-1.txt`: RFC 5869 appendix A.1 HKDF-SHA256.
 - `xchacha20poly1305-draft-a1.txt`: XChaCha20-Poly1305 draft appendix A.1.
 - `argon2id-v19-kat.txt`: Argon2id v19 reference/draft KAT.

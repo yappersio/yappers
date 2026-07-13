@@ -8,7 +8,7 @@ use chacha20poly1305::{
 };
 use ed25519_dalek::{Signer, SigningKey, VerifyingKey, ed25519::Signature};
 use hpke::{
-    Deserializable, Kem, OpModeR, OpModeS, Serializable,
+    Deserializable, Kem, OpModeR, OpModeS, PskBundle, Serializable,
     aead::ChaCha20Poly1305 as HpkeChaCha20Poly1305, kdf::HkdfSha256, kem::X25519HkdfSha256,
 };
 use hub_core::wire::{Ed25519PublicKey, Ed25519Signature, X25519PublicKey};
@@ -267,6 +267,86 @@ fn hpke_seal_with_rng(
     Ok((encapsulated_bytes, ciphertext))
 }
 
+pub(crate) fn seal_pairing_psk_confirmation(
+    recipient_public_key: X25519PublicKey,
+    psk: &[u8; 32],
+    psk_id: &[u8; 16],
+    info: &[u8],
+    plaintext: &[u8; 32],
+    aad: &[u8],
+    entropy: &mut impl EntropySource,
+) -> Result<([u8; 32], [u8; 48]), CryptoError> {
+    validate_pairing_psk_info(info, psk_id)?;
+    let public_key =
+        <X25519HkdfSha256 as Kem>::PublicKey::from_bytes(recipient_public_key.as_bytes())
+            .map_err(|_| CryptoError::PairingConfirmationFailed)?;
+    let psk_bundle =
+        PskBundle::new(psk, psk_id).map_err(|_| CryptoError::PairingConfirmationFailed)?;
+    let mut rng_seed = Zeroizing::new([0_u8; 32]);
+    entropy.fill(&mut rng_seed[..])?;
+    let mut rng = PreseededHpkeRng::new(rng_seed);
+    let (encapsulated_key, mut sender) = hpke::setup_sender_with_rng::<
+        HpkeChaCha20Poly1305,
+        HkdfSha256,
+        X25519HkdfSha256,
+    >(
+        &OpModeS::Psk(psk_bundle), &public_key, info, &mut rng
+    )
+    .map_err(|_| CryptoError::PairingConfirmationFailed)?;
+    if rng.cursor != rng.bytes.len() {
+        return Err(CryptoError::PairingConfirmationFailed);
+    }
+    let ciphertext = sender
+        .seal(plaintext, aad)
+        .map_err(|_| CryptoError::PairingConfirmationFailed)?;
+    let ciphertext = ciphertext
+        .try_into()
+        .map_err(|_| CryptoError::PairingConfirmationFailed)?;
+    let mut encapsulated_bytes = [0_u8; 32];
+    encapsulated_key.write_exact(&mut encapsulated_bytes);
+    Ok((encapsulated_bytes, ciphertext))
+}
+
+pub(crate) fn open_pairing_psk_confirmation(
+    recipient_secret: &HpkeRecipientSecret,
+    psk: &[u8; 32],
+    psk_id: &[u8; 16],
+    info: &[u8],
+    encapsulated_key: &[u8; 32],
+    ciphertext: &[u8; 48],
+    aad: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+    validate_pairing_psk_info(info, psk_id)?;
+    let secret_key = recipient_secret.secret_key()?;
+    let encapsulated_key = <X25519HkdfSha256 as Kem>::EncappedKey::from_bytes(encapsulated_key)
+        .map_err(|_| CryptoError::PairingConfirmationFailed)?;
+    let psk_bundle =
+        PskBundle::new(psk, psk_id).map_err(|_| CryptoError::PairingConfirmationFailed)?;
+    let mut receiver = hpke::setup_receiver::<HpkeChaCha20Poly1305, HkdfSha256, X25519HkdfSha256>(
+        &OpModeR::Psk(psk_bundle),
+        &secret_key,
+        &encapsulated_key,
+        info,
+    )
+    .map_err(|_| CryptoError::PairingConfirmationFailed)?;
+    receiver
+        .open(ciphertext, aad)
+        .map(Zeroizing::new)
+        .map_err(|_| CryptoError::PairingConfirmationFailed)
+}
+
+fn validate_pairing_psk_info(info: &[u8], psk_id: &[u8; 16]) -> Result<(), CryptoError> {
+    let schedule_input = info
+        .len()
+        .checked_add(psk_id.len())
+        .and_then(|length| length.checked_add(5))
+        .ok_or(CryptoError::PairingConfirmationFailed)?;
+    if schedule_input >= usize::from(u16::MAX) {
+        return Err(CryptoError::PairingConfirmationFailed);
+    }
+    Ok(())
+}
+
 pub(crate) fn seal_payload(
     content_key: &[u8; 32],
     nonce: &[u8; 24],
@@ -313,7 +393,9 @@ mod tests {
         HkdfSha256, HpkeChaCha20Poly1305, HpkeRecipientSecret, SigningSecret, X25519HkdfSha256,
         open_payload, seal_payload, unwrap_content_key, verify_strict, wrap_content_key,
     };
-    use hpke::{Kem, OpModeR, OpModeS, Serializable, setup_receiver, setup_sender_with_rng};
+    use hpke::{
+        Kem, OpModeR, OpModeS, PskBundle, Serializable, setup_receiver, setup_sender_with_rng,
+    };
     use hub_core::wire::{Ed25519PublicKey, Ed25519Signature};
     use rand_core::{TryCryptoRng, TryRng};
     use zeroize::Zeroizing;
@@ -322,6 +404,8 @@ mod tests {
 
     const HPKE_VECTOR: &str =
         include_str!("../../../testdata/crypto-v1/rfc9180-base-x25519-sha256-chacha.txt");
+    const HPKE_PSK_VECTOR: &str =
+        include_str!("../../../testdata/crypto-v1/rfc9180-psk-x25519-sha256-chacha.txt");
     const ED25519_VECTOR: &str =
         include_str!("../../../testdata/crypto-v1/rfc8032-ed25519-test-1.txt");
 
@@ -423,6 +507,71 @@ mod tests {
             )
             .unwrap();
         assert!(wrong_info_receiver.open(&ciphertext, &aad).is_err());
+        assert_eq!(rng.remaining(), 0);
+    }
+
+    #[test]
+    fn rfc9180_psk_mode_vector_matches_setup_seal_open_and_export() {
+        let ikm_r = decode_hex_in(HPKE_PSK_VECTOR, "ikm_r");
+        let ikm_e = decode_hex_in(HPKE_PSK_VECTOR, "ikm_e");
+        let psk = decode_hex_in(HPKE_PSK_VECTOR, "psk");
+        let psk_id = decode_hex_in(HPKE_PSK_VECTOR, "psk_id");
+        let info = decode_hex_in(HPKE_PSK_VECTOR, "info");
+        let aad = decode_hex_in(HPKE_PSK_VECTOR, "aad");
+        let plaintext = decode_hex_in(HPKE_PSK_VECTOR, "plaintext");
+        let (secret_key, public_key) = X25519HkdfSha256::derive_keypair(&ikm_r);
+        assert_eq!(
+            public_key.to_bytes().as_slice(),
+            decode_hex_in(HPKE_PSK_VECTOR, "pk_r")
+        );
+
+        let mut rng = ExactRng::new(ikm_e);
+        let sender_bundle = PskBundle::new(&psk, &psk_id).unwrap();
+        let (encapsulated_key, mut sender) =
+            setup_sender_with_rng::<HpkeChaCha20Poly1305, HkdfSha256, X25519HkdfSha256>(
+                &OpModeS::Psk(sender_bundle),
+                &public_key,
+                &info,
+                &mut rng,
+            )
+            .unwrap();
+        assert_eq!(
+            encapsulated_key.to_bytes().as_slice(),
+            decode_hex_in(HPKE_PSK_VECTOR, "enc")
+        );
+        let ciphertext = sender.seal(&plaintext, &aad).unwrap();
+        assert_eq!(ciphertext, decode_hex_in(HPKE_PSK_VECTOR, "ciphertext"));
+        let mut sender_export = [0_u8; 32];
+        sender.export(&[], &mut sender_export).unwrap();
+        assert_eq!(
+            sender_export.as_slice(),
+            decode_hex_in(HPKE_PSK_VECTOR, "exported_value")
+        );
+
+        let receiver_bundle = PskBundle::new(&psk, &psk_id).unwrap();
+        let mut receiver = setup_receiver::<HpkeChaCha20Poly1305, HkdfSha256, X25519HkdfSha256>(
+            &OpModeR::Psk(receiver_bundle),
+            &secret_key,
+            &encapsulated_key,
+            &info,
+        )
+        .unwrap();
+        assert_eq!(receiver.open(&ciphertext, &aad).unwrap(), plaintext);
+        let mut receiver_export = [0_u8; 32];
+        receiver.export(&[], &mut receiver_export).unwrap();
+        assert_eq!(receiver_export, sender_export);
+
+        let wrong_psk = [0x55_u8; 32];
+        let wrong_bundle = PskBundle::new(&wrong_psk, &psk_id).unwrap();
+        let mut wrong_receiver =
+            setup_receiver::<HpkeChaCha20Poly1305, HkdfSha256, X25519HkdfSha256>(
+                &OpModeR::Psk(wrong_bundle),
+                &secret_key,
+                &encapsulated_key,
+                &info,
+            )
+            .unwrap();
+        assert!(wrong_receiver.open(&ciphertext, &aad).is_err());
         assert_eq!(rng.remaining(), 0);
     }
 
