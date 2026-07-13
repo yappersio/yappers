@@ -316,7 +316,7 @@ async fn signed_device_catalog_fetches_current_account_descriptors() {
         .unwrap();
     assert_eq!(
         fetched
-            .entries
+            .entries()
             .iter()
             .map(|entry| entry.descriptor.clone())
             .collect::<Vec<_>>(),
@@ -335,7 +335,7 @@ async fn signed_device_catalog_fetches_current_account_descriptors() {
         .unwrap()
         .unwrap()
         .heads;
-    assert_eq!(fetched.entries[0].heads.as_slice(), expected_heads);
+    assert_eq!(fetched.entries()[0].heads.as_slice(), expected_heads);
 
     fixture.endpoint_a.close().await;
     router.shutdown().await.unwrap();

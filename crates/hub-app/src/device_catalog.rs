@@ -19,6 +19,7 @@ use hub_net::{
     AuthenticatedTransportPeer, DeviceCatalogClient, DeviceCatalogService,
     DeviceCatalogServiceError, IrohEndpoint, IrohEndpointAddr,
 };
+use hub_store::{PairingCatchUpEvidence, TransportBindingSelector};
 
 use crate::{HubApp, friend_ingress::validate_manifest_proof};
 
@@ -49,6 +50,11 @@ impl DeviceCatalogIngress {
         request: &CatalogRequest,
     ) -> Result<Vec<CatalogPage>, DeviceCatalogError> {
         let unsigned = &request.unsigned;
+        let before = self
+            .app
+            .store()
+            .governance()
+            .persisted_frontier_token(unsigned.account_id)?;
         let (current_manifest, summaries) =
             current_manifest_and_summaries(&self.app, unsigned.account_id)?;
         if current_manifest.manifest_id != self.local_manifest.manifest_id
@@ -97,14 +103,16 @@ impl DeviceCatalogIngress {
             peer_governance_summaries: summaries.clone(),
         };
         let catalog_id = derive_catalog_id(&catalog_body)?;
-        build_catalog_pages(
+        let pages = build_catalog_pages(
             request,
             &entries,
             &summaries,
             catalog_id,
             current_manifest.manifest_id,
             &self.local_device,
-        )
+        )?;
+        ensure_governance_frontier(&self.app, unsigned.account_id, &before)?;
+        Ok(pages)
     }
 }
 
@@ -154,8 +162,13 @@ impl<'app> DeviceCatalogUseCases<'app> {
         entropy: &mut E,
     ) -> Result<FetchedDeviceCatalog, DeviceCatalogError> {
         let local = validate_manifest_proof(local_manifest_proof)?;
-        let (current_manifest, summaries) =
-            current_manifest_and_summaries(self.app, local.manifest.id_body.account_id)?;
+        let account_id = local.manifest.id_body.account_id;
+        let before = self
+            .app
+            .store()
+            .governance()
+            .persisted_frontier_token(account_id)?;
+        let (current_manifest, summaries) = current_manifest_and_summaries(self.app, account_id)?;
         if current_manifest.manifest_id != local.manifest.manifest_id {
             return Err(DeviceCatalogError::Unauthorized);
         }
@@ -222,12 +235,70 @@ impl<'app> DeviceCatalogUseCases<'app> {
         {
             return Err(DeviceCatalogError::InvalidPagination);
         }
+        ensure_governance_frontier(self.app, account_id, &before)?;
         Ok(FetchedDeviceCatalog {
             catalog_id,
             entries,
             peer_governance_summaries: response_summaries.into_inner(),
             refresh_requirements,
+            evidence: PairingCatchUpEvidence {
+                version: WireVersion::new(),
+                request,
+                pages,
+            },
         })
+    }
+
+    /// Persists the exact signed catalog snapshot used by pairing readiness.
+    pub fn record_pairing_catch_up(
+        &self,
+        fetched: &FetchedDeviceCatalog,
+    ) -> Result<(), DeviceCatalogError> {
+        let request = &fetched.evidence.request.unsigned;
+        let (manifest, _) = current_manifest_and_summaries(self.app, request.account_id)?;
+        if manifest.manifest_id != request.requester_manifest_id {
+            return Err(DeviceCatalogError::Unauthorized);
+        }
+        let requester = active_device(
+            &manifest,
+            request.requester_device_id,
+            request.requester_device_generation,
+        )?;
+        let responder_page = fetched
+            .evidence
+            .pages
+            .first()
+            .ok_or(DeviceCatalogError::InvalidPagination)?;
+        let responder = active_device(
+            &manifest,
+            responder_page.unsigned.responder_device_id,
+            responder_page.unsigned.responder_device_generation,
+        )?;
+        let bindings = self.app.store().transport_bindings();
+        let requester_token = bindings.commit_token(
+            TransportBindingSelector {
+                account_id: request.account_id,
+                device_id: request.requester_device_id,
+                device_generation: request.requester_device_generation,
+            },
+            request.initiator_endpoint_id,
+            requester.transport_binding.unsigned.addressing_generation,
+        )?;
+        let responder_token = bindings.commit_token(
+            TransportBindingSelector {
+                account_id: request.account_id,
+                device_id: responder.device_id,
+                device_generation: responder.device_generation,
+            },
+            request.responder_endpoint_id,
+            responder.transport_binding.unsigned.addressing_generation,
+        )?;
+        self.app.store().pairing_catch_up().record(
+            &fetched.evidence,
+            &requester_token,
+            &responder_token,
+        )?;
+        Ok(())
     }
 }
 
@@ -334,7 +405,9 @@ fn current_manifest_and_summaries(
     app: &HubApp,
     account_id: AccountId,
 ) -> Result<(hub_core::manifest::DeviceManifest, PeerGovernanceSummaries), DeviceCatalogError> {
-    let checkpoint = app.rebuild_account_view(account_id)?;
+    let prepared =
+        crate::account_view_publication::prepare_rebuilt_account_view(app.store(), account_id)?;
+    let checkpoint = prepared.checkpoint.checkpoint();
     let summaries = checkpoint
         .frontier
         .peer_governance
@@ -349,9 +422,25 @@ fn current_manifest_and_summaries(
         })
         .collect::<Vec<_>>();
     Ok((
-        checkpoint.snapshot.id_body.manifest,
+        checkpoint.snapshot.id_body.manifest.clone(),
         BoundedVec::new(summaries)?,
     ))
+}
+
+fn ensure_governance_frontier(
+    app: &HubApp,
+    account_id: AccountId,
+    expected: &[hub_core::ids::GovernanceOpId],
+) -> Result<(), DeviceCatalogError> {
+    if app
+        .store()
+        .governance()
+        .persisted_frontier_token(account_id)?
+        != expected
+    {
+        return Err(DeviceCatalogError::AuthorityChanged);
+    }
+    Ok(())
 }
 
 fn require_device(
@@ -383,10 +472,38 @@ fn active_device(
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FetchedDeviceCatalog {
-    pub catalog_id: hub_core::ids::CatalogId,
-    pub entries: Vec<CatalogEntry>,
-    pub peer_governance_summaries: Vec<PeerGovernanceSummary>,
-    pub refresh_requirements: Vec<PeerGovernanceRefreshRequirement>,
+    catalog_id: hub_core::ids::CatalogId,
+    entries: Vec<CatalogEntry>,
+    peer_governance_summaries: Vec<PeerGovernanceSummary>,
+    refresh_requirements: Vec<PeerGovernanceRefreshRequirement>,
+    evidence: PairingCatchUpEvidence,
+}
+
+impl FetchedDeviceCatalog {
+    #[must_use]
+    pub const fn catalog_id(&self) -> hub_core::ids::CatalogId {
+        self.catalog_id
+    }
+
+    #[must_use]
+    pub fn entries(&self) -> &[CatalogEntry] {
+        &self.entries
+    }
+
+    #[must_use]
+    pub fn peer_governance_summaries(&self) -> &[PeerGovernanceSummary] {
+        &self.peer_governance_summaries
+    }
+
+    #[must_use]
+    pub fn refresh_requirements(&self) -> &[PeerGovernanceRefreshRequirement] {
+        &self.refresh_requirements
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn evidence(&self) -> &PairingCatchUpEvidence {
+        &self.evidence
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -442,15 +559,29 @@ pub enum DeviceCatalogError {
     #[error(transparent)]
     Store(#[from] hub_store::DocumentStoreError),
     #[error(transparent)]
-    AccountView(#[from] crate::RebuildAccountViewError),
+    AccountView(Box<crate::AccountViewPublicationError>),
+    #[error(transparent)]
+    GovernanceStore(#[from] hub_store::GovernanceStoreError),
     #[error(transparent)]
     Network(#[from] hub_net::DeviceCatalogClientError),
     #[error(transparent)]
     Entropy(#[from] hub_crypto::EntropyError),
+    #[error(transparent)]
+    TransportBinding(#[from] hub_store::TransportBindingStoreError),
+    #[error(transparent)]
+    PairingCatchUp(#[from] hub_store::PairingCatchUpStoreError),
+    #[error("device catalog authority changed during the operation")]
+    AuthorityChanged,
     #[error("device catalog peer is not authorized by the current account manifest")]
     Unauthorized,
     #[error("device catalog pagination or final snapshot is invalid")]
     InvalidPagination,
+}
+
+impl From<crate::AccountViewPublicationError> for DeviceCatalogError {
+    fn from(error: crate::AccountViewPublicationError) -> Self {
+        Self::AccountView(Box::new(error))
+    }
 }
 
 #[cfg(test)]

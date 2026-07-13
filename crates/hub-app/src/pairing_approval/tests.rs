@@ -1,20 +1,25 @@
 use std::sync::Arc;
 
 use hub_core::{
-    codec::decode_canonical_body,
-    governance::{DocumentIdBody, GovernanceRefs, ScopeIdBody, derive_scope_id},
-    manifest::ManifestGovernanceProof,
-    wire::{DocumentKind, WireVersion},
+    bounded::BoundedBytes,
+    codec::{decode_canonical_body, encode_canonical_body},
+    governance::{
+        DocumentIdBody, GovernanceRefs, OperationIdBody, ScopeIdBody, SignedOpUnsigned,
+        derive_operation_id, derive_scope_id,
+    },
+    manifest::{GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes},
+    wire::{DeviceOperationKind, DocumentKind, WireVersion},
 };
 use hub_crypto::{
     AccountMnemonic, EntropyError, EntropySource, UnlockThrottle, VaultPassword, VaultRecord,
     create_pairing_authorization_proposal, verify_pairing_authorization_proposal,
 };
 use hub_net::{
-    EndpointConfig, EndpointMode, HubProtocol, HubRouterBuilder, PairingClient, PairingClientError,
-    PairingHandler,
+    DeviceCatalogHandler, EndpointConfig, EndpointMode, HubProtocol, HubRouterBuilder,
+    PairingClient, PairingClientError, PairingHandler,
 };
-use hub_store::{DocumentDescriptor, PairingBootstrapStage, Store};
+use hub_store::{DocumentDescriptor, PairingBootstrapStage};
+use hub_viewbase::validate_complete_governance;
 use iroh::{EndpointAddr, SecretKey};
 
 use super::{
@@ -22,8 +27,10 @@ use super::{
     ReceivedPairingAuthorization, deadline,
 };
 use crate::{
-    HubApp, PairingBootstrapSourceError, PairingConfirmationService, PairingNow,
+    DeviceCatalogError, DeviceCatalogIngress, HubApp, PairingBootstrapSourceError,
+    PairingConfirmationService, PairingNow,
     pairing_service::tests::{FixedClock, Fixture, PatternEntropy},
+    sync::{AccountDocumentDescriptor, DocumentActor, DocumentLimits, SignedOpDocument},
 };
 
 const MNEMONIC: &str =
@@ -52,11 +59,12 @@ impl EntropySource for FailOnceEntropy {
 async fn production_approval_reuses_exact_source_after_post_install_failure() {
     let fixture = Fixture::new();
     let approver_directory = tempfile::tempdir().unwrap();
-    let approver_app = HubApp::open(Some(approver_directory.path())).unwrap();
+    let approver_app = Arc::new(HubApp::open(Some(approver_directory.path())).unwrap());
     install_initial_governance(&approver_app, &fixture);
 
     let new_device_directory = tempfile::tempdir().unwrap();
-    let new_device_store = Arc::new(Store::open(Some(new_device_directory.path())).unwrap());
+    let new_device_app = Arc::new(HubApp::open(Some(new_device_directory.path())).unwrap());
+    let new_device_store = new_device_app.shared_store();
     let service = PairingConfirmationService::with_bootstrap_store(
         Arc::clone(&fixture.initiator),
         FailOnceEntropy {
@@ -147,7 +155,7 @@ async fn production_approval_reuses_exact_source_after_post_install_failure() {
         PairingBootstrapStage::CatchingUp
     );
 
-    add_account_document(&approver_app, authorized.account_id());
+    add_account_document(&approver_app, &fixture, authorized.account_id());
     let report = approval
         .send_bootstrap(
             &endpoint,
@@ -170,10 +178,89 @@ async fn production_approval_reuses_exact_source_after_post_install_failure() {
         report.authorization_operation_id
     );
 
+    let approver_proof = manifest_proof(&approver_app, authorized.account_id());
+    let new_device_proof = manifest_proof(&new_device_app, authorized.account_id());
+    let catalog_ingress = DeviceCatalogIngress::new(
+        Arc::clone(&approver_app),
+        Arc::clone(&fixture.approver),
+        approver_proof,
+    )
+    .unwrap();
+    let catalog_router = HubRouterBuilder::new(endpoint.clone())
+        .accept_handler(
+            HubProtocol::DeviceCatalog,
+            DeviceCatalogHandler::new(catalog_ingress),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let fetched = new_device_app
+        .device_catalog()
+        .fetch(
+            router.endpoint(),
+            catalog_router.endpoint().addr(),
+            &fixture.initiator,
+            &new_device_proof,
+            fixture.approver.device_id(),
+            fixture.approver.generation(),
+            &mut PatternEntropy(117),
+        )
+        .await
+        .unwrap();
+    let stale_fetched = fetched.clone();
+    assert_eq!(fetched.entries().len(), 1);
+    assert!(!fetched.entries()[0].heads.as_slice().is_empty());
+    new_device_app
+        .device_catalog()
+        .record_pairing_catch_up(&fetched)
+        .unwrap();
+    let stored_catalog = new_device_store
+        .pairing_catch_up()
+        .get(authorized.account_id())
+        .unwrap()
+        .unwrap();
+    assert_eq!(&stored_catalog, fetched.evidence());
+    assert_eq!(
+        stored_catalog.pages[0].unsigned.catalog_id,
+        fetched.catalog_id()
+    );
+    assert_eq!(stored_catalog.pages[0].unsigned.entries.len(), 1);
+    assert_eq!(
+        stored_catalog.pages[0].unsigned.entries.as_slice()[0].heads,
+        fetched.entries()[0].heads
+    );
+    assert_eq!(
+        stored_catalog.request.unsigned.requester_device_id,
+        fixture.initiator.device_id()
+    );
+    assert_eq!(
+        stored_catalog.pages[0].unsigned.responder_device_id,
+        fixture.approver.device_id()
+    );
+
     append_target_revoke(
         &approver_app,
         &fixture,
         &installed_before_retry.bundle.manifest,
+    );
+    append_target_revoke(
+        &new_device_app,
+        &fixture,
+        &installed_before_retry.bundle.manifest,
+    );
+    assert!(matches!(
+        new_device_app
+            .device_catalog()
+            .record_pairing_catch_up(&stale_fetched),
+        Err(DeviceCatalogError::Unauthorized)
+    ));
+    assert_eq!(
+        new_device_store
+            .pairing_catch_up()
+            .get(authorized.account_id())
+            .unwrap()
+            .unwrap(),
+        stored_catalog
     );
     assert!(matches!(
         approval
@@ -191,6 +278,7 @@ async fn production_approval_reuses_exact_source_after_post_install_failure() {
     ));
 
     endpoint.close().await;
+    catalog_router.shutdown().await.unwrap();
     router.shutdown().await.unwrap();
 }
 
@@ -243,7 +331,7 @@ fn install_initial_governance(app: &HubApp, fixture: &Fixture) {
     assert_eq!(frontier, vec![operation.unsigned.governance_op_id]);
 }
 
-fn add_account_document(app: &HubApp, account_id: hub_core::ids::AccountId) {
+fn add_account_document(app: &HubApp, fixture: &Fixture, account_id: hub_core::ids::AccountId) {
     let body = DocumentIdBody {
         version: WireVersion::new(),
         scope_id: derive_scope_id(&ScopeIdBody::account(account_id)).unwrap(),
@@ -251,11 +339,90 @@ fn add_account_document(app: &HubApp, account_id: hub_core::ids::AccountId) {
         partition: 0,
         generation: 1,
     };
-    let descriptor = DocumentDescriptor::new(account_id, body).unwrap();
+    let descriptor = AccountDocumentDescriptor::new(account_id, body.clone()).unwrap();
+    let governance = governance_operations(app, account_id);
+    let manifest_id = validate_complete_governance(account_id, &governance)
+        .unwrap()
+        .authority_snapshot()
+        .unwrap()
+        .manifest()
+        .manifest_id;
+    let mut document = SignedOpDocument::create(
+        descriptor.clone(),
+        DocumentActor::new(fixture.approver.device_id(), fixture.approver.generation()).unwrap(),
+        DocumentLimits::production(),
+    )
+    .unwrap();
+    let id_body = OperationIdBody {
+        version: WireVersion::new(),
+        account_id,
+        scope_id: descriptor.body.scope_id,
+        document_id: descriptor.document_id,
+        author_device_id: fixture.approver.device_id(),
+        author_device_generation: fixture.approver.generation(),
+        author_manifest_id: manifest_id,
+        source_seq: 1,
+        previous_operation_id: None,
+        created_at_ms: 1,
+        carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
+        schema_version: 1,
+        payload: BoundedBytes::new(vec![71]).unwrap(),
+    };
+    let operation = fixture
+        .approver
+        .sign_operation(SignedOpUnsigned {
+            version: WireVersion::new(),
+            operation_id: derive_operation_id(&id_body).unwrap(),
+            id_body,
+        })
+        .unwrap();
+    document.append(&operation).unwrap();
+    let heads = document
+        .heads()
+        .into_iter()
+        .map(|head| head.0)
+        .collect::<Vec<_>>();
+    let bytes = document.save().unwrap();
     app.store()
         .documents()
-        .compare_and_replace(&descriptor, None, &[[71; 32]], b"changed-after-install")
+        .compare_and_replace(
+            &DocumentDescriptor::new(account_id, body).unwrap(),
+            None,
+            &heads,
+            &bytes,
+        )
         .unwrap();
+}
+
+fn manifest_proof(app: &HubApp, account_id: hub_core::ids::AccountId) -> ManifestProofBytes {
+    let governance = governance_operations(app, account_id);
+    let manifest = validate_complete_governance(account_id, &governance).unwrap();
+    let proof = ManifestGovernanceProof {
+        version: WireVersion::new(),
+        manifest: manifest.authority_snapshot().unwrap().manifest().clone(),
+        governance_operations: GovernanceProofOperations::new(governance).unwrap(),
+        checkpoint: None,
+    };
+    ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap()
+}
+
+fn governance_operations(
+    app: &HubApp,
+    account_id: hub_core::ids::AccountId,
+) -> Vec<hub_core::governance::RootGovernanceEnvelope> {
+    let repository = app.store().governance();
+    let first = repository.load_page(account_id, None, 512).unwrap();
+    let frontier = first.frontier.clone();
+    let mut operations = first.operations;
+    let mut cursor = first.next_operation_id;
+    while let Some(after) = cursor {
+        let page = repository
+            .load_continuation_page(account_id, after, &frontier, 512)
+            .unwrap();
+        operations.extend(page.operations);
+        cursor = page.next_operation_id;
+    }
+    operations
 }
 
 fn append_target_revoke(

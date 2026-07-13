@@ -133,7 +133,7 @@ pub fn baseline_status() -> BaselineStatus {
 }
 
 pub struct HubApp {
-    store: Store,
+    store: Arc<Store>,
     account_authority: Mutex<BTreeMap<hub_core::ids::AccountId, AccountAuthorityState>>,
     document_owners: sync::DocumentOwners,
     delivery_locks: Mutex<BTreeMap<hub_core::ids::DeliveryId, Weak<tokio::sync::Mutex<()>>>>,
@@ -146,12 +146,21 @@ struct AccountAuthorityState {
 
 impl HubApp {
     pub fn open(data_dir: Option<&Path>) -> StoreResult<Self> {
-        Store::open(data_dir).map(|store| Self {
+        Store::open(data_dir).map(|store| Self::from_shared_store(Arc::new(store)))
+    }
+
+    fn from_shared_store(store: Arc<Store>) -> Self {
+        Self {
             store,
             account_authority: Mutex::new(BTreeMap::new()),
             document_owners: sync::DocumentOwners::default(),
             delivery_locks: Mutex::new(BTreeMap::new()),
-        })
+        }
+    }
+
+    #[must_use]
+    pub fn shared_store(&self) -> Arc<Store> {
+        Arc::clone(&self.store)
     }
 
     #[must_use]
