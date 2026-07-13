@@ -422,6 +422,7 @@ fn validate_governance_request_for_bootstrap(
     if unsigned.account_id != transcript.challenge.requested_account_id
         || unsigned.target_manifest_id != bundle.manifest.manifest_id
         || unsigned.target_heads.as_slice() != bundle.catch_up.governance_heads.as_slice()
+        || unsigned.limit != bundle.catch_up.governance_page_records
         || unsigned.bootstrap_hash != envelope.bootstrap_hash
         || unsigned.requester_device_id != transcript.offer.initiator_device_id
         || unsigned.requester_device_generation != transcript.offer.proposed_device_generation

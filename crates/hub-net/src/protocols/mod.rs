@@ -24,8 +24,9 @@ pub use mailbox::{
     UnverifiedMailboxResolveResult,
 };
 pub use pairing::{
-    PairingClient, PairingClientError, PairingHandler, PairingResponseDelivery, PairingService,
-    PairingServiceError, PreparedPairingResponse,
+    PairingBootstrapDelivery, PairingBootstrapService, PairingClient, PairingClientError,
+    PairingGovernanceProvider, PairingHandler, PairingResponseDelivery, PairingService,
+    PairingServiceError, PreparedPairingBootstrap, PreparedPairingResponse,
 };
 pub use peer_governance::{
     PeerGovernanceClient, PeerGovernanceClientError, PeerGovernanceHandler, PeerGovernanceService,

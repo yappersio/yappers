@@ -519,6 +519,21 @@ fn opened_bootstrap_binds_verified_governance_closure_and_device_selectors() {
         )
         .is_err()
     );
+    let mut wrong_limit_unsigned = request.unsigned.clone();
+    wrong_limit_unsigned.limit = 511;
+    let wrong_limit_request = fixture
+        .initiator
+        .sign_account_governance_request(wrong_limit_unsigned)
+        .unwrap();
+    assert!(
+        PairingBody::from_account_governance_request_for_bootstrap(
+            &fixture.transcript,
+            &envelope,
+            &fixture.bundle,
+            &wrong_limit_request,
+        )
+        .is_err()
+    );
     let mut swapped_operation_envelope = envelope.clone();
     swapped_operation_envelope.authorization_operation_id = GovernanceOpId::from_bytes([95; 32]);
     assert!(

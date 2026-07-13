@@ -6,18 +6,21 @@ use std::{
 };
 
 use hub_core::{
+    account_governance::AccountGovernancePage,
     ids::PairingSessionId,
     pairing::{
         PairingAuthorizationProposal, PairingAuthorizationRequest, PairingConfirmation,
         PairingPreAuthorizationTranscript, PairingQrPayload, PairingSessionSecret,
     },
+    pairing_bootstrap::{PairingBootstrapConfirmation, PairingBootstrapEnvelope},
 };
 use hub_crypto::{
     CryptoError, DeviceKeyBundle, EntropySource, PairingExporterSecret,
     create_pairing_authorization_proposal,
 };
 use hub_net::{
-    AuthenticatedTransportPeer, PairingResponseDelivery, PairingService, PairingServiceError,
+    AuthenticatedTransportPeer, PairingBootstrapDelivery, PairingBootstrapService,
+    PairingResponseDelivery, PairingService, PairingServiceError, PreparedPairingBootstrap,
     PreparedPairingResponse,
 };
 
@@ -340,6 +343,54 @@ where
     ) -> Result<PairingAuthorizationProposal, PairingServiceError> {
         PairingConfirmationService::authorization_proposal(self, peer, &request)
             .map_err(|_| PairingServiceError::Rejected)
+    }
+}
+
+impl<E, C> PairingBootstrapService for PairingConfirmationService<E, C>
+where
+    E: EntropySource + Send + 'static,
+    C: PairingClock,
+{
+    type BootstrapPending = ();
+
+    async fn bootstrap_transcript(
+        &self,
+        _peer: AuthenticatedTransportPeer,
+        _session_id: PairingSessionId,
+    ) -> Result<PairingPreAuthorizationTranscript, PairingServiceError> {
+        Err(PairingServiceError::Rejected)
+    }
+
+    async fn prepare_bootstrap(
+        &self,
+        _peer: AuthenticatedTransportPeer,
+        _transcript: PairingPreAuthorizationTranscript,
+        _exporter_secret: PairingExporterSecret,
+        _envelope: PairingBootstrapEnvelope,
+    ) -> Result<PreparedPairingBootstrap<Self::BootstrapPending>, PairingServiceError> {
+        Err(PairingServiceError::Rejected)
+    }
+
+    async fn prepare_bootstrap_confirmation(
+        &self,
+        _pending: &mut Self::BootstrapPending,
+        _pages: Vec<AccountGovernancePage>,
+    ) -> Result<PairingBootstrapConfirmation, PairingServiceError> {
+        Err(PairingServiceError::Rejected)
+    }
+
+    fn install_bootstrap(
+        &self,
+        _pending: &mut Self::BootstrapPending,
+    ) -> Result<(), PairingServiceError> {
+        Err(PairingServiceError::Rejected)
+    }
+
+    fn finalize_bootstrap(
+        &self,
+        _pending: Self::BootstrapPending,
+        _delivery: PairingBootstrapDelivery,
+    ) {
     }
 }
 

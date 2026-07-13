@@ -7,6 +7,7 @@ use std::{
 };
 
 use hub_core::{
+    account_governance::AccountGovernancePage,
     bounded::{BoundedString, BoundedVec},
     codec::encode_canonical_body,
     ids::{AccountId, IrohEndpointId, MailboxInboxId, PairingSessionId},
@@ -20,6 +21,7 @@ use hub_core::{
         PairingDirectAddresses, PairingPreAuthorizationTranscript, PairingRelayUrls,
         PairingSessionOffer, PairingSessionSecret,
     },
+    pairing_bootstrap::{PairingBootstrapConfirmation, PairingBootstrapEnvelope},
     wire::{
         Ed25519Signature, PairingConfirmationCiphertext, PairingConfirmationRole, PairingMode,
         PairingNonce, WireVersion,
@@ -31,8 +33,9 @@ use hub_crypto::{
 };
 use hub_net::{
     AuthenticatedTransportPeer, EndpointConfig, EndpointMode, HubProtocol, HubRouterBuilder,
-    PairingClient, PairingClientError, PairingHandler, PairingResponseDelivery, PairingService,
-    PairingServiceError, PreparedPairingResponse,
+    PairingBootstrapDelivery, PairingBootstrapService, PairingClient, PairingClientError,
+    PairingHandler, PairingResponseDelivery, PairingService, PairingServiceError,
+    PreparedPairingBootstrap, PreparedPairingResponse,
 };
 use iroh::SecretKey;
 use tokio::sync::Mutex;
@@ -141,6 +144,50 @@ impl PairingService for ConfirmService {
                 Ed25519Signature::from_bytes(signature);
         }
         Ok(proposal)
+    }
+}
+
+impl PairingBootstrapService for ConfirmService {
+    type BootstrapPending = ();
+
+    async fn bootstrap_transcript(
+        &self,
+        _peer: AuthenticatedTransportPeer,
+        _session_id: PairingSessionId,
+    ) -> Result<PairingPreAuthorizationTranscript, PairingServiceError> {
+        Err(PairingServiceError::Rejected)
+    }
+
+    async fn prepare_bootstrap(
+        &self,
+        _peer: AuthenticatedTransportPeer,
+        _transcript: PairingPreAuthorizationTranscript,
+        _exporter_secret: PairingExporterSecret,
+        _envelope: PairingBootstrapEnvelope,
+    ) -> Result<PreparedPairingBootstrap<Self::BootstrapPending>, PairingServiceError> {
+        Err(PairingServiceError::Rejected)
+    }
+
+    async fn prepare_bootstrap_confirmation(
+        &self,
+        _pending: &mut Self::BootstrapPending,
+        _pages: Vec<AccountGovernancePage>,
+    ) -> Result<PairingBootstrapConfirmation, PairingServiceError> {
+        Err(PairingServiceError::Rejected)
+    }
+
+    fn install_bootstrap(
+        &self,
+        _pending: &mut Self::BootstrapPending,
+    ) -> Result<(), PairingServiceError> {
+        Err(PairingServiceError::Rejected)
+    }
+
+    fn finalize_bootstrap(
+        &self,
+        _pending: Self::BootstrapPending,
+        _delivery: PairingBootstrapDelivery,
+    ) {
     }
 }
 

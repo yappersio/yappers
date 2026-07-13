@@ -34,10 +34,11 @@ pub use protocols::{
     FriendRequestServiceError, MailboxClient, MailboxClientError, MailboxFetchFrame,
     MailboxFetchFrames, MailboxItemFrame, MailboxPeer, MailboxProtocolHandler,
     MailboxProtocolRequest, MailboxProtocolResponse, MailboxProtocolService,
-    MailboxProtocolServiceError, PairingClient, PairingClientError, PairingHandler,
-    PairingResponseDelivery, PairingService, PairingServiceError, PeerGovernanceClient,
-    PeerGovernanceClientError, PeerGovernanceHandler, PeerGovernanceService,
-    PeerGovernanceServiceError, PreparedPairingResponse, UnverifiedMailboxFetchResult,
+    MailboxProtocolServiceError, PairingBootstrapDelivery, PairingBootstrapService, PairingClient,
+    PairingClientError, PairingGovernanceProvider, PairingHandler, PairingResponseDelivery,
+    PairingService, PairingServiceError, PeerGovernanceClient, PeerGovernanceClientError,
+    PeerGovernanceHandler, PeerGovernanceService, PeerGovernanceServiceError,
+    PreparedPairingBootstrap, PreparedPairingResponse, UnverifiedMailboxFetchResult,
     UnverifiedMailboxResolveResult,
 };
 pub use resources::{
