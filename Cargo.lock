@@ -2356,11 +2356,14 @@ name = "hub-desktop"
 version = "0.1.0"
 dependencies = [
  "hub-app",
+ "hub-crypto",
  "hub-store",
  "serde",
+ "serde_json",
  "tauri",
  "tauri-build",
  "tempfile",
+ "zeroize",
 ]
 
 [[package]]

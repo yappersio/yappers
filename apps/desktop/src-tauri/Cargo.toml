@@ -13,9 +13,12 @@ tauri-build = { version = "=2.6.3", features = [] }
 
 [dependencies]
 hub-app.workspace = true
+hub-crypto.workspace = true
 hub-store.workspace = true
 serde.workspace = true
 tauri = { version = "=2.11.5", features = [] }
+zeroize.workspace = true
 
 [dev-dependencies]
+serde_json.workspace = true
 tempfile = "=3.20.0"

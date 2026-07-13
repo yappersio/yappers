@@ -1,19 +1,27 @@
 use std::{
+    fmt,
     path::Path,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
 };
 
-use hub_app::HubApp;
+use hub_app::{
+    AccountInitializationError, AccountInitializationOutcome, HubApp, InitialVaultProtector,
+};
+use hub_crypto::CryptoError;
 use hub_store::{LocalIdentity, StoreError, StoreResult};
-use serde::Serialize;
+use serde::{Serialize, Serializer};
+use zeroize::Zeroizing;
+
+const MAX_SEED_INPUT_BYTES: usize = 512;
 
 pub struct DesktopState {
     app: Arc<HubApp>,
     revision: AtomicU64,
-    account: StartupAccount,
+    schema_version: u64,
+    account: Mutex<StartupAccount>,
 }
 
 #[derive(Clone, Copy)]
@@ -55,9 +63,38 @@ enum AccountSnapshot {
     },
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatedAccountResponse {
+    snapshot: AppSnapshot,
+    #[serde(serialize_with = "serialize_secret")]
+    backup_words: Zeroizing<String>,
+}
+
+impl fmt::Debug for CreatedAccountResponse {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("CreatedAccountResponse")
+            .field("snapshot", &self.snapshot)
+            .field("backup_words", &"[REDACTED]")
+            .finish()
+    }
+}
+
+#[derive(Debug)]
+pub enum DesktopStateError {
+    StateUnavailable,
+    AccountExists,
+    InvalidSeedPhrase,
+    SeedInputTooLong,
+    BackupUnavailable,
+    AccountInitialization,
+}
+
 impl DesktopState {
     pub fn open(data_dir: Option<&Path>) -> StoreResult<Self> {
         let app = Arc::new(HubApp::open(data_dir)?);
+        let schema_version = app.store().schema_version()?;
         let account = match app.activate_local_account() {
             Ok(Some(identity)) => StartupAccount::Ready(identity),
             Ok(None) => StartupAccount::Uninitialized,
@@ -66,20 +103,101 @@ impl DesktopState {
         Ok(Self {
             app,
             revision: AtomicU64::new(0),
-            account,
+            schema_version,
+            account: Mutex::new(account),
         })
     }
 
-    pub fn snapshot(&self) -> Result<AppSnapshot, StoreError> {
-        Ok(AppSnapshot {
-            revision: self.revision.load(Ordering::Acquire),
+    pub fn snapshot(&self) -> Result<AppSnapshot, DesktopStateError> {
+        let account = *self
+            .account
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        Ok(self.build_snapshot(account, self.revision.load(Ordering::Acquire)))
+    }
+
+    pub fn create_account(&self) -> Result<CreatedAccountResponse, DesktopStateError> {
+        let mut account = self
+            .account
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        require_uninitialized(*account)?;
+        let outcome = self
+            .app
+            .create_account(InitialVaultProtector::WindowsUser)
+            .map_err(map_initialization_error)?;
+        let backup_words = outcome
+            .account()
+            .backup_words()
+            .map(str::to_owned)
+            .map(Zeroizing::new)
+            .ok_or(DesktopStateError::BackupUnavailable)?;
+        *account = account_from_outcome(&outcome);
+        let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        Ok(CreatedAccountResponse {
+            snapshot: self.build_snapshot(*account, revision),
+            backup_words,
+        })
+    }
+
+    pub fn import_account(&self, words: String) -> Result<AppSnapshot, DesktopStateError> {
+        if words.len() > MAX_SEED_INPUT_BYTES {
+            return Err(DesktopStateError::SeedInputTooLong);
+        }
+        let words = Zeroizing::new(words);
+        let mut account = self
+            .account
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        require_uninitialized(*account)?;
+        let outcome = self
+            .app
+            .import_account(words.as_str(), InitialVaultProtector::WindowsUser)
+            .map_err(map_initialization_error)?;
+        *account = account_from_outcome(&outcome);
+        let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        Ok(self.build_snapshot(*account, revision))
+    }
+
+    fn build_snapshot(&self, account: StartupAccount, revision: u64) -> AppSnapshot {
+        AppSnapshot {
+            revision,
             backend: BackendSnapshot {
                 store_open: true,
-                schema_version: self.app.store().schema_version()?,
+                schema_version: self.schema_version,
                 supported_schema_version: hub_store::Store::supported_schema_version(),
             },
-            account: account_snapshot(self.account),
-        })
+            account: account_snapshot(account),
+        }
+    }
+}
+
+fn require_uninitialized(account: StartupAccount) -> Result<(), DesktopStateError> {
+    if matches!(account, StartupAccount::Uninitialized) {
+        Ok(())
+    } else {
+        Err(DesktopStateError::AccountExists)
+    }
+}
+
+fn account_from_outcome(outcome: &AccountInitializationOutcome) -> StartupAccount {
+    let identity = outcome.account().identity();
+    if outcome.is_ready() {
+        StartupAccount::Ready(identity)
+    } else {
+        StartupAccount::RecoveryRequired(Some(identity))
+    }
+}
+
+fn map_initialization_error(error: AccountInitializationError) -> DesktopStateError {
+    match error {
+        AccountInitializationError::Crypto(
+            CryptoError::InvalidMnemonic | CryptoError::UnsupportedMnemonicWordCount { .. },
+        ) => DesktopStateError::InvalidSeedPhrase,
+        AccountInitializationError::Store(StoreError::IdentityInitConflict) => {
+            DesktopStateError::AccountExists
+        }
+        _ => DesktopStateError::AccountInitialization,
     }
 }
 
@@ -99,6 +217,13 @@ fn account_snapshot(account: StartupAccount) -> AccountSnapshot {
     }
 }
 
+fn serialize_secret<S>(value: &Zeroizing<String>, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    serializer.serialize_str(value.as_str())
+}
+
 fn encode_id(bytes: &[u8]) -> String {
     use std::fmt::Write;
 
@@ -113,6 +238,8 @@ fn encode_id(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
 
+    const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
     #[test]
     fn empty_store_reports_uninitialized_account() {
         let directory = tempfile::tempdir().unwrap();
@@ -126,5 +253,64 @@ mod tests {
             snapshot.backend.supported_schema_version
         );
         assert!(matches!(snapshot.account, AccountSnapshot::Uninitialized));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn create_returns_seed_once_and_redacts_debug() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        let created = state.create_account().unwrap();
+
+        assert_eq!(created.snapshot.revision, 1);
+        assert!(matches!(
+            created.snapshot.account,
+            AccountSnapshot::Ready { .. }
+        ));
+        assert_eq!(created.backup_words.split_whitespace().count(), 12);
+        assert!(!format!("{created:?}").contains(created.backup_words.as_str()));
+        assert!(matches!(
+            state.create_account(),
+            Err(DesktopStateError::AccountExists)
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn import_validates_seed_and_advances_revision() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+
+        assert!(matches!(
+            state.import_account("not a seed phrase".to_owned()),
+            Err(DesktopStateError::InvalidSeedPhrase)
+        ));
+        let imported = state.import_account(MNEMONIC.to_owned()).unwrap();
+        assert_eq!(imported.revision, 1);
+        assert!(matches!(imported.account, AccountSnapshot::Ready { .. }));
+    }
+
+    #[test]
+    fn import_rejects_oversized_input_before_parsing() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+
+        assert!(matches!(
+            state.import_account("x".repeat(MAX_SEED_INPUT_BYTES + 1)),
+            Err(DesktopStateError::SeedInputTooLong)
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn serialized_create_response_contains_seed_but_not_debug_label() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        let created = state.create_account().unwrap();
+        let encoded = serde_json::to_string(&created).unwrap();
+
+        assert!(encoded.contains("backupWords"));
+        assert!(encoded.contains(created.backup_words.as_str()));
+        assert!(!encoded.contains("[REDACTED]"));
     }
 }
