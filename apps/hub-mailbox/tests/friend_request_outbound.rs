@@ -1,0 +1,128 @@
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use hub_app::{
+    DefaultMailboxRoute, FriendRequestDeliveryPath, HubApp, InitialVaultProtector,
+    resolve_friend_code, send_friend_request,
+};
+use hub_core::friend::FriendDisplayName;
+use hub_crypto::VaultPassword;
+use hub_mailbox::{MailboxService, MailboxServiceConfig};
+use hub_net::EndpointMode;
+
+const ACCOUNT_A_MNEMONIC: &str =
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+const ACCOUNT_B_MNEMONIC: &str =
+    "legal winner thank year wave sausage worth useful legal winner thank yellow";
+
+#[tokio::test]
+async fn offline_friend_request_stays_in_outbox_after_mailbox_ack() {
+    let mailbox_directory = tempfile::tempdir().unwrap();
+    let mailbox = MailboxService::start(
+        MailboxServiceConfig::load_or_create(
+            Some(mailbox_directory.path()),
+            EndpointMode::LocalOnly,
+        )
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    let route = DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
+    let directory_a = tempfile::tempdir().unwrap();
+    let directory_b = tempfile::tempdir().unwrap();
+    let app_a = HubApp::open(Some(directory_a.path())).unwrap();
+    let app_b = HubApp::open(Some(directory_b.path())).unwrap();
+    let password_a = VaultPassword::new("friend-request-a");
+    let password_b = VaultPassword::new("friend-request-b");
+    let account_a = app_a
+        .import_account(
+            ACCOUNT_A_MNEMONIC,
+            InitialVaultProtector::Password(&password_a),
+        )
+        .unwrap()
+        .account()
+        .identity()
+        .account_id();
+    let account_b = app_b
+        .import_account(
+            ACCOUNT_B_MNEMONIC,
+            InitialVaultProtector::Password(&password_b),
+        )
+        .unwrap()
+        .account()
+        .identity()
+        .account_id();
+    let node_a = app_a
+        .unlock_local_device_password(&password_a, 1)
+        .unwrap()
+        .bind(EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let node_b = app_b
+        .unlock_local_device_password(&password_b, 1)
+        .unwrap()
+        .bind(EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let now_ms = current_time_ms();
+    let card_a = node_a
+        .prepare_local_hub_card(&app_a, &route, now_ms)
+        .unwrap();
+    node_a
+        .publish_local_hub_card(&app_a, &route, &card_a, now_ms)
+        .await
+        .unwrap();
+    let card_b = node_b
+        .prepare_local_hub_card(&app_b, &route, now_ms)
+        .unwrap();
+    node_b
+        .publish_local_hub_card(&app_b, &route, &card_b, now_ms)
+        .await
+        .unwrap();
+    let peer = resolve_friend_code(&app_a, &node_a, &route, card_b.friend_code())
+        .await
+        .unwrap();
+    node_b.shutdown().await;
+
+    let delivery = send_friend_request(
+        &app_a,
+        &node_a,
+        peer.imported().card(),
+        FriendDisplayName::new("Account A".to_owned()).unwrap(),
+        now_ms + 1,
+    )
+    .await
+    .unwrap();
+    assert_eq!(delivery.peer_account, account_b);
+    assert_eq!(delivery.path, FriendRequestDeliveryPath::MailboxQueued);
+    let stored = app_a
+        .store()
+        .outbox()
+        .get(delivery.delivery_id)
+        .unwrap()
+        .unwrap();
+    assert!(stored.mailbox_copy.is_some());
+    assert_eq!(stored.envelope.from_account, account_a);
+    assert_eq!(stored.envelope.to_account, account_b);
+    assert_eq!(
+        app_a
+            .deliveries()
+            .pending_due_for_route(u64::MAX, account_a, account_b, 10)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(mailbox.store().health_snapshot().unwrap().queue_count, 1);
+
+    node_a.shutdown().await;
+    mailbox.shutdown().await.unwrap();
+}
+
+fn current_time_ms() -> u64 {
+    u64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap()
+}

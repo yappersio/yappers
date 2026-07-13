@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::borrow::Borrow;
 
 use hub_core::{
     bounded::BoundedBytes,
@@ -48,9 +48,9 @@ impl<'app> FriendRequestAuthoring<'app> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn request<E: EntropySource>(
+    pub fn request<E: EntropySource, D: Borrow<DeviceKeyBundle>>(
         &self,
-        device: Arc<DeviceKeyBundle>,
+        device: D,
         local_manifest_proof: ManifestProofBytes,
         local_hub_card: &HubCard,
         peer_hub_card: &HubCard,
@@ -59,8 +59,9 @@ impl<'app> FriendRequestAuthoring<'app> {
         created_at_ms: u64,
         entropy: &mut E,
     ) -> Result<AuthoredFriendRequest, AcceptFriendRequestError> {
+        let device = device.borrow();
         let local = validate_manifest_proof(&local_manifest_proof)?;
-        validate_local_device(&local, &device)?;
+        validate_local_device(&local, device)?;
         let local_account = local.manifest.id_body.account_id;
         let verified_card = verify_hub_card(local_hub_card, &local.manifest)?;
         if verified_card.card().unsigned.account_id != local_account {
@@ -154,7 +155,7 @@ impl<'app> FriendRequestAuthoring<'app> {
                 entropy,
                 |allocation, entropy| {
                     encrypt_packet_with_nonce(
-                        &device,
+                        device,
                         &local.manifest,
                         peer.manifest(),
                         PacketMetadata {
@@ -201,9 +202,9 @@ impl<'app> FriendRequestAuthoring<'app> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn accept<E: EntropySource>(
+    pub fn accept<E: EntropySource, D: Borrow<DeviceKeyBundle>>(
         &self,
-        device: Arc<DeviceKeyBundle>,
+        device: D,
         local_manifest_proof: ManifestProofBytes,
         local_hub_card: &HubCard,
         peer_account: AccountId,
@@ -211,8 +212,9 @@ impl<'app> FriendRequestAuthoring<'app> {
         created_at_ms: u64,
         entropy: &mut E,
     ) -> Result<AcceptedFriendRequest, AcceptFriendRequestError> {
+        let device = device.borrow();
         let local = validate_manifest_proof(&local_manifest_proof)?;
-        validate_local_device(&local, &device)?;
+        validate_local_device(&local, device)?;
         let local_account = local.manifest.id_body.account_id;
         let verified_card = verify_hub_card(local_hub_card, &local.manifest)?;
         if verified_card.card().unsigned.account_id != local_account {
@@ -308,7 +310,7 @@ impl<'app> FriendRequestAuthoring<'app> {
                 entropy,
                 |allocation, entropy| {
                     encrypt_packet_with_nonce(
-                        &device,
+                        device,
                         &local.manifest,
                         peer_route.manifest(),
                         PacketMetadata {

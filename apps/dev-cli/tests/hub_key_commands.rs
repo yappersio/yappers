@@ -75,6 +75,29 @@ async fn publish_then_show_reuses_cli_friend_code() {
     assert_eq!(resolved["account_id"], published_account);
     assert_eq!(resolved["import_outcome"], "inserted");
 
+    let requested = command(resolver_directory.path())
+        .args([
+            "--json",
+            "friend",
+            "request",
+            friend_code,
+            "--display-name",
+            "Resolver User",
+            "--mailbox-config",
+        ])
+        .arg(&config_path)
+        .arg("--local-only")
+        .output()
+        .unwrap();
+    assert_success(&requested);
+    let requested_stdout = String::from_utf8(requested.stdout.clone()).unwrap();
+    assert!(!requested_stdout.contains(friend_code));
+    let requested: serde_json::Value = serde_json::from_slice(&requested.stdout).unwrap();
+    assert_eq!(requested["peer_account_id"], published_account);
+    assert_eq!(requested["delivery_path"], "mailbox_queued");
+    assert_eq!(requested["receipt_verified"], false);
+    assert_eq!(requested["outbox_pending"], true);
+
     let shown = command(account_directory.path())
         .args(["--json", "hub-key", "show"])
         .output()
