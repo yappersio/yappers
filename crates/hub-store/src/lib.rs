@@ -13,6 +13,7 @@ mod inbox;
 mod manifest;
 mod outbox;
 mod pairing_bootstrap;
+mod pairing_catch_up;
 mod peer_governance;
 mod peer_governance_refresh;
 mod relationship;
@@ -64,6 +65,10 @@ pub use outbox::{
 pub use pairing_bootstrap::{
     PairingBootstrapInstallOutcome, PairingBootstrapRepository, PairingBootstrapSnapshot,
     PairingBootstrapStage, PairingBootstrapStoreError,
+};
+pub use pairing_catch_up::{
+    MAX_PAIRING_CATCH_UP_BYTES, PairingCatchUpEvidence, PairingCatchUpRepository,
+    PairingCatchUpStoreError,
 };
 pub use peer_governance::{
     PeerGovernanceRepository, PeerGovernanceSnapshot, PeerGovernanceStoreError,

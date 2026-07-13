@@ -1,0 +1,455 @@
+use hub_core::{
+    bounded::BoundedVec,
+    device_catalog::{
+        CatalogEntry, CatalogIdBody, CatalogPageUnsigned, CatalogRequestUnsigned, derive_catalog_id,
+    },
+    device_sync::SyncHeads,
+    document::SyncDocumentDescriptor,
+    governance::{
+        DocumentIdBody, GovernanceRefs, RootGovernanceEnvelope, ScopeIdBody, derive_scope_id,
+    },
+    ids::{AccountId, IrohEndpointId, MailboxInboxId, PairingSessionId},
+    manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
+    pairing_bootstrap::{
+        PairingBootstrapBundle, PairingBootstrapCatchUpPlan, PairingBootstrapDocumentHint,
+        PairingBootstrapDocuments,
+    },
+    wire::{CatalogRequestNonce, DocumentKind, PairingTranscriptDigest, WireVersion},
+};
+use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
+use hub_store::{
+    PairingCatchUpEvidence, PairingCatchUpStoreError, Store, StoreError,
+    TransportBindingInstallOutcome, TransportBindingSelector, TransportBindingStoreError,
+};
+use hub_viewbase::validate_complete_governance;
+use redb::TableDefinition;
+
+const MNEMONIC: &str =
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+const FIRST_ENDPOINT: IrohEndpointId = IrohEndpointId::from_bytes([31; 32]);
+const SECOND_ENDPOINT: IrohEndpointId = IrohEndpointId::from_bytes([32; 32]);
+
+struct PatternEntropy(u8);
+
+impl EntropySource for PatternEntropy {
+    fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+        self.0 = self.0.wrapping_add(1);
+        destination.fill(self.0);
+        Ok(())
+    }
+}
+
+struct Fixture {
+    root: RootSigningKey,
+    first: DeviceKeyBundle,
+    second: DeviceKeyBundle,
+    governance: Vec<RootGovernanceEnvelope>,
+    bundle: PairingBootstrapBundle,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let root = AccountMnemonic::import(MNEMONIC)
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap();
+        let first = DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap();
+        let second = DeviceKeyBundle::generate(1, &mut PatternEntropy(20)).unwrap();
+        let mailbox = MailboxInboxId::from_bytes([30; 32]);
+        let first_authorization = root
+            .authorize_device(
+                &first,
+                binding(&root, &first, FIRST_ENDPOINT, 1),
+                mailbox,
+                GovernanceRefs::new(Vec::new()).unwrap(),
+                0,
+            )
+            .unwrap();
+        let second_authorization = root
+            .authorize_device(
+                &second,
+                binding(&root, &second, SECOND_ENDPOINT, 1),
+                mailbox,
+                GovernanceRefs::new(vec![first_authorization.unsigned.governance_op_id]).unwrap(),
+                1,
+            )
+            .unwrap();
+        let governance = vec![first_authorization, second_authorization.clone()];
+        let manifest = validate_complete_governance(root.account_id(), &governance)
+            .unwrap()
+            .authority_snapshot()
+            .unwrap()
+            .manifest()
+            .clone();
+        let bundle = PairingBootstrapBundle {
+            version: WireVersion::new(),
+            session_id: PairingSessionId::from_bytes([33; 16]),
+            transcript_digest: PairingTranscriptDigest::from_bytes([34; 32]),
+            authorization_operation_id: second_authorization.unsigned.governance_op_id,
+            authorization_operation: second_authorization,
+            catch_up: PairingBootstrapCatchUpPlan {
+                governance_heads: manifest.id_body.governance_heads.clone(),
+                governance_page_records: 512,
+                document_catalog_page_records: 256,
+                require_complete_governance: true,
+                require_complete_document_catalog: true,
+            },
+            manifest,
+            document_hints: PairingBootstrapDocuments::new(Vec::new()).unwrap(),
+        };
+        Self {
+            root,
+            first,
+            second,
+            governance,
+            bundle,
+        }
+    }
+
+    fn account_id(&self) -> AccountId {
+        self.root.account_id()
+    }
+
+    fn evidence(&self) -> PairingCatchUpEvidence {
+        let scope_id = derive_scope_id(&ScopeIdBody::account(self.account_id())).unwrap();
+        let descriptor = SyncDocumentDescriptor::account(DocumentIdBody {
+            version: WireVersion::new(),
+            scope_id,
+            document_kind: DocumentKind::ACCOUNT_CORE,
+            partition: 0,
+            generation: 1,
+        });
+        let entry = CatalogEntry {
+            version: WireVersion::new(),
+            document_id: descriptor.derive_document_id().unwrap(),
+            descriptor,
+            heads: SyncHeads::new(vec![[40; 32]]).unwrap(),
+        };
+        let request = self
+            .second
+            .sign_catalog_request(CatalogRequestUnsigned {
+                version: WireVersion::new(),
+                account_id: self.account_id(),
+                requester_device_id: self.second.device_id(),
+                requester_device_generation: self.second.generation(),
+                requester_manifest_id: self.bundle.manifest.manifest_id,
+                initiator_endpoint_id: SECOND_ENDPOINT,
+                responder_endpoint_id: FIRST_ENDPOINT,
+                request_nonce: CatalogRequestNonce::from_bytes([41; 32]),
+                peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
+                limit: 256,
+            })
+            .unwrap();
+        let catalog = CatalogIdBody {
+            version: WireVersion::new(),
+            account_id: self.account_id(),
+            entries: BoundedVec::new(vec![entry.clone()]).unwrap(),
+            peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
+        };
+        let page = self
+            .first
+            .sign_catalog_page(CatalogPageUnsigned {
+                version: WireVersion::new(),
+                request_id: request.request_id,
+                request_nonce: request.unsigned.request_nonce,
+                account_id: self.account_id(),
+                responder_device_id: self.first.device_id(),
+                responder_device_generation: self.first.generation(),
+                responder_manifest_id: self.bundle.manifest.manifest_id,
+                initiator_endpoint_id: SECOND_ENDPOINT,
+                responder_endpoint_id: FIRST_ENDPOINT,
+                catalog_id: derive_catalog_id(&catalog).unwrap(),
+                page_index: 0,
+                entries: BoundedVec::new(vec![entry]).unwrap(),
+                peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
+                next_cursor: None,
+                complete: true,
+            })
+            .unwrap();
+        PairingCatchUpEvidence {
+            version: WireVersion::new(),
+            request,
+            pages: vec![page],
+        }
+    }
+
+    fn install(&self, store: &Store) {
+        store
+            .pairing_bootstraps()
+            .install(&self.bundle, &self.governance)
+            .unwrap();
+    }
+
+    fn tokens(
+        &self,
+        store: &Store,
+    ) -> (
+        hub_store::TransportBindingCommitToken,
+        hub_store::TransportBindingCommitToken,
+    ) {
+        let requester = store
+            .transport_bindings()
+            .commit_token(
+                TransportBindingSelector {
+                    account_id: self.account_id(),
+                    device_id: self.second.device_id(),
+                    device_generation: self.second.generation(),
+                },
+                SECOND_ENDPOINT,
+                1,
+            )
+            .unwrap();
+        let responder = store
+            .transport_bindings()
+            .commit_token(
+                TransportBindingSelector {
+                    account_id: self.account_id(),
+                    device_id: self.first.device_id(),
+                    device_generation: self.first.generation(),
+                },
+                FIRST_ENDPOINT,
+                1,
+            )
+            .unwrap();
+        (requester, responder)
+    }
+}
+
+#[test]
+fn signed_complete_catalog_survives_restart_and_replay() {
+    let fixture = Fixture::new();
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    fixture.install(&store);
+    let evidence = fixture.evidence();
+    let (requester, responder) = fixture.tokens(&store);
+    store
+        .pairing_catch_up()
+        .record(&evidence, &requester, &responder)
+        .unwrap();
+    store
+        .pairing_catch_up()
+        .record(&evidence, &requester, &responder)
+        .unwrap();
+    assert_eq!(
+        store.pairing_catch_up().get(fixture.account_id()).unwrap(),
+        Some(evidence.clone())
+    );
+    drop(store);
+
+    let reopened = Store::open(Some(directory.path())).unwrap();
+    assert_eq!(
+        reopened
+            .pairing_catch_up()
+            .get(fixture.account_id())
+            .unwrap(),
+        Some(evidence)
+    );
+}
+
+#[test]
+fn catalog_head_tamper_leaves_no_partial_row() {
+    let fixture = Fixture::new();
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    fixture.install(&store);
+    let (requester, responder) = fixture.tokens(&store);
+    let mut evidence = fixture.evidence();
+    let mut entries = evidence.pages[0].unsigned.entries.clone().into_inner();
+    entries[0].heads = SyncHeads::new(vec![[99; 32]]).unwrap();
+    evidence.pages[0].unsigned.entries = BoundedVec::new(entries).unwrap();
+    assert!(matches!(
+        store
+            .pairing_catch_up()
+            .record(&evidence, &requester, &responder),
+        Err(PairingCatchUpStoreError::Crypto(_))
+    ));
+    assert!(
+        store
+            .pairing_catch_up()
+            .get(fixture.account_id())
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn catalog_cannot_omit_bootstrap_document_hint() {
+    let mut fixture = Fixture::new();
+    let scope_id = derive_scope_id(&ScopeIdBody::account(fixture.account_id())).unwrap();
+    let descriptor = SyncDocumentDescriptor::account(DocumentIdBody {
+        version: WireVersion::new(),
+        scope_id,
+        document_kind: DocumentKind::NOTE,
+        partition: 7,
+        generation: 1,
+    });
+    fixture.bundle.document_hints =
+        PairingBootstrapDocuments::new(vec![PairingBootstrapDocumentHint {
+            document_id: descriptor.derive_document_id().unwrap(),
+            document: descriptor,
+            heads: SyncHeads::new(vec![[70; 32]]).unwrap(),
+        }])
+        .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    fixture.install(&store);
+    let evidence = fixture.evidence();
+    let (requester, responder) = fixture.tokens(&store);
+    assert!(matches!(
+        store
+            .pairing_catch_up()
+            .record(&evidence, &requester, &responder),
+        Err(PairingCatchUpStoreError::IncompleteDocumentCatalog)
+    ));
+    assert!(
+        store
+            .pairing_catch_up()
+            .get(fixture.account_id())
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn stale_transport_binding_token_leaves_no_partial_row() {
+    let fixture = Fixture::new();
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    fixture.install(&store);
+    let evidence = fixture.evidence();
+    let (requester, responder) = fixture.tokens(&store);
+    let authority = validate_complete_governance(fixture.account_id(), &fixture.governance)
+        .unwrap()
+        .authority_snapshot()
+        .unwrap();
+    let updated = binding(
+        &fixture.root,
+        &fixture.first,
+        IrohEndpointId::from_bytes([50; 32]),
+        2,
+    );
+    assert_eq!(
+        store
+            .transport_bindings()
+            .install_update(&authority, &updated)
+            .unwrap(),
+        TransportBindingInstallOutcome::Updated
+    );
+    assert!(matches!(
+        store
+            .pairing_catch_up()
+            .record(&evidence, &requester, &responder),
+        Err(PairingCatchUpStoreError::TransportBinding(
+            TransportBindingStoreError::AuthorizationBindingChanged
+        ))
+    ));
+    assert!(
+        store
+            .pairing_catch_up()
+            .get(fixture.account_id())
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn historical_manifest_cannot_record_catalog_after_revoke() {
+    let fixture = Fixture::new();
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    fixture.install(&store);
+    let evidence = fixture.evidence();
+    let (requester, responder) = fixture.tokens(&store);
+    let revoke = fixture
+        .root
+        .revoke_device(
+            fixture.second.device_id(),
+            fixture.second.generation(),
+            0,
+            None,
+            GovernanceRefs::new(
+                fixture
+                    .bundle
+                    .manifest
+                    .id_body
+                    .governance_heads
+                    .as_slice()
+                    .to_vec(),
+            )
+            .unwrap(),
+            2,
+        )
+        .unwrap();
+    store
+        .governance()
+        .append(
+            &revoke,
+            fixture.bundle.manifest.id_body.governance_heads.as_slice(),
+        )
+        .unwrap();
+    assert!(matches!(
+        store
+            .pairing_catch_up()
+            .record(&evidence, &requester, &responder),
+        Err(PairingCatchUpStoreError::AuthorityMismatch)
+    ));
+    assert!(
+        store
+            .pairing_catch_up()
+            .get(fixture.account_id())
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn corrupt_catalog_evidence_fails_startup_audit() {
+    let fixture = Fixture::new();
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    fixture.install(&store);
+    let evidence = fixture.evidence();
+    let (requester, responder) = fixture.tokens(&store);
+    store
+        .pairing_catch_up()
+        .record(&evidence, &requester, &responder)
+        .unwrap();
+    let path = store.database_path();
+    drop(store);
+
+    let database = redb::Database::open(path).unwrap();
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(TableDefinition::<&[u8], &[u8]>::new("pairing_catch_up"))
+        .unwrap()
+        .insert(fixture.account_id().as_bytes().as_slice(), &[1, 2, 3][..])
+        .unwrap();
+    write.commit().unwrap();
+    drop(database);
+
+    assert!(matches!(
+        Store::open(Some(directory.path())),
+        Err(StoreError::Corrupt("pairing catch-up startup audit failed"))
+    ));
+}
+
+fn binding(
+    root: &RootSigningKey,
+    device: &DeviceKeyBundle,
+    endpoint: IrohEndpointId,
+    addressing_generation: u32,
+) -> hub_core::manifest::TransportBinding {
+    device
+        .sign_transport_binding(TransportBindingUnsigned {
+            version: WireVersion::new(),
+            account_id: root.account_id(),
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+            iroh_endpoint_id: endpoint,
+            addressing_generation,
+            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+        })
+        .unwrap()
+}

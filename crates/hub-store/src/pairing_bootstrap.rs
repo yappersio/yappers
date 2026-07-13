@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
-    governance::RootGovernanceEnvelope,
-    ids::{AccountId, GovernanceOpId},
+    governance::{DeviceAuthorizedPayload, RootGovernanceEnvelope},
+    ids::{AccountId, DeviceId, GovernanceOpId},
     pairing_bootstrap::PairingBootstrapBundle,
 };
 use hub_viewbase::{
@@ -70,6 +70,59 @@ pub(crate) fn enforce_writer_in_write(
 pub struct PairingBootstrapSnapshot {
     pub stage: PairingBootstrapStage,
     pub bundle: PairingBootstrapBundle,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PairingTargetDevice {
+    pub(crate) device_id: DeviceId,
+    pub(crate) device_generation: u32,
+}
+
+pub(crate) fn target_device(
+    snapshot: &PairingBootstrapSnapshot,
+) -> Result<PairingTargetDevice, PairingBootstrapStoreError> {
+    let payload = decode_canonical_body::<DeviceAuthorizedPayload>(
+        snapshot
+            .bundle
+            .authorization_operation
+            .unsigned
+            .id_body
+            .action_payload
+            .as_slice(),
+    )
+    .map_err(|_| PairingBootstrapStoreError::InvalidBootstrap)?;
+    Ok(PairingTargetDevice {
+        device_id: payload.device_id,
+        device_generation: payload.device_generation,
+    })
+}
+
+pub(crate) fn bootstrap_snapshot_in_read(
+    read: &redb::ReadTransaction,
+    account_id: AccountId,
+) -> Result<Option<PairingBootstrapSnapshot>, PairingBootstrapStoreError> {
+    let table = read
+        .open_table(schema::PAIRING_BOOTSTRAPS)
+        .map_err(StoreError::from)?;
+    table
+        .get(account_id.as_bytes().as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| decode_value(value.value(), account_id))
+        .transpose()
+}
+
+pub(crate) fn bootstrap_snapshot_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+) -> Result<Option<PairingBootstrapSnapshot>, PairingBootstrapStoreError> {
+    let table = write
+        .open_table(schema::PAIRING_BOOTSTRAPS)
+        .map_err(StoreError::from)?;
+    table
+        .get(account_id.as_bytes().as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| decode_value(value.value(), account_id))
+        .transpose()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

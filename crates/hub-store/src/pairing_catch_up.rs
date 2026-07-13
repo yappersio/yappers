@@ -1,0 +1,452 @@
+//! Durable authenticated catalog and terminal document-head evidence for pairing catch-up.
+
+use hub_core::{
+    bounded::BoundedVec,
+    device_catalog::{
+        CatalogIdBody, CatalogPage, CatalogRequest, MAX_CATALOG_ENTRIES, derive_catalog_id,
+    },
+    ids::{AccountId, DeviceId, DocumentId},
+    manifest::{ActiveDeviceEntry, DeviceManifest, TransportBinding},
+    wire::WireVersion,
+};
+use hub_crypto::{CryptoError, verify_catalog_page_signature, verify_catalog_request_signature};
+use hub_viewbase::{CompleteGovernanceError, ManifestError, validate_complete_governance};
+use redb::{ReadableDatabase, ReadableTable};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    GovernanceStoreError, ManifestStoreError, PairingBootstrapStage, PairingBootstrapStoreError,
+    Store, StoreError, TransportBindingCommitToken, TransportBindingStoreError,
+    governance::{
+        snapshot_in_read as governance_in_read, snapshot_in_write as governance_in_write,
+    },
+    manifest::{trusted_snapshot_in_read, trusted_snapshot_in_write},
+    pairing_bootstrap::{bootstrap_snapshot_in_read, bootstrap_snapshot_in_write, target_device},
+    schema,
+    transport_binding::enforce_commit_token_for_binding,
+};
+
+const VALUE_VERSION: u16 = 1;
+const VALUE_HEADER_BYTES: usize = 6;
+const MAX_PAIRING_CATCH_UP_ROWS: usize = 64;
+pub const MAX_PAIRING_CATCH_UP_BYTES: usize = 40 * 1024 * 1024;
+const MAX_PAIRING_CATCH_UP_BYTES_TOTAL: usize = 128 * 1024 * 1024;
+
+/// Signed complete catalog with exact remote Automerge heads.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairingCatchUpEvidence {
+    pub version: WireVersion,
+    pub request: CatalogRequest,
+    pub pages: Vec<CatalogPage>,
+}
+
+pub struct PairingCatchUpRepository<'store> {
+    store: &'store Store,
+}
+
+impl<'store> PairingCatchUpRepository<'store> {
+    pub(crate) const fn new(store: &'store Store) -> Self {
+        Self { store }
+    }
+
+    pub fn get(
+        &self,
+        account_id: AccountId,
+    ) -> Result<Option<PairingCatchUpEvidence>, PairingCatchUpStoreError> {
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let table = read
+            .open_table(schema::PAIRING_CATCH_UP)
+            .map_err(StoreError::from)?;
+        table
+            .get(account_id.as_bytes().as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| decode_value(value.value()))
+            .transpose()
+    }
+
+    pub fn record(
+        &self,
+        evidence: &PairingCatchUpEvidence,
+        requester_binding: &TransportBindingCommitToken,
+        responder_binding: &TransportBindingCommitToken,
+    ) -> Result<(), PairingCatchUpStoreError> {
+        let account_id = evidence.request.unsigned.account_id;
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        configure_write(&mut write)?;
+
+        let bootstrap = bootstrap_snapshot_in_write(&write, account_id)?
+            .ok_or(PairingCatchUpStoreError::BootstrapMissing)?;
+        if bootstrap.stage != PairingBootstrapStage::CatchingUp {
+            return Err(PairingCatchUpStoreError::WriterAlreadyReady);
+        }
+        let current_manifest = current_manifest_in_write(&write, account_id)?;
+        if !trusted_snapshot_in_write(&write, account_id)?
+            .iter()
+            .any(|manifest| manifest == &current_manifest)
+        {
+            return Err(PairingCatchUpStoreError::AuthorityMismatch);
+        }
+        let prepared = validate_evidence(evidence, &bootstrap, &current_manifest)?;
+        enforce_commit_token_for_binding(&write, requester_binding, &prepared.requester_binding)?;
+        enforce_commit_token_for_binding(&write, responder_binding, &prepared.responder_binding)?;
+        let encoded = encode_value(evidence)?;
+
+        let (usage, previous_len) = {
+            let table = write
+                .open_table(schema::PAIRING_CATCH_UP)
+                .map_err(StoreError::from)?;
+            let usage = audit_table(&table)?;
+            let previous_len = table
+                .get(account_id.as_bytes().as_slice())
+                .map_err(StoreError::from)?
+                .map(|value| value.value().len());
+            (usage, previous_len)
+        };
+        let next_rows = usage.rows + usize::from(previous_len.is_none());
+        let next_bytes = usage
+            .bytes
+            .checked_sub(previous_len.unwrap_or(0))
+            .and_then(|bytes| bytes.checked_add(encoded.len()))
+            .ok_or(PairingCatchUpStoreError::QuotaExceeded)?;
+        if next_rows > MAX_PAIRING_CATCH_UP_ROWS || next_bytes > MAX_PAIRING_CATCH_UP_BYTES_TOTAL {
+            return Err(PairingCatchUpStoreError::QuotaExceeded);
+        }
+        write
+            .open_table(schema::PAIRING_CATCH_UP)
+            .map_err(StoreError::from)?
+            .insert(account_id.as_bytes().as_slice(), encoded.as_slice())
+            .map_err(StoreError::from)?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(())
+    }
+}
+
+struct PreparedEvidence {
+    requester_binding: TransportBinding,
+    responder_binding: TransportBinding,
+}
+
+fn validate_evidence(
+    evidence: &PairingCatchUpEvidence,
+    bootstrap: &crate::PairingBootstrapSnapshot,
+    current_manifest: &DeviceManifest,
+) -> Result<PreparedEvidence, PairingCatchUpStoreError> {
+    if evidence.version != WireVersion::new()
+        || evidence.pages.is_empty()
+        || evidence.pages.len() > MAX_CATALOG_ENTRIES
+        || !evidence
+            .pages
+            .last()
+            .is_some_and(|page| page.unsigned.complete)
+    {
+        return Err(PairingCatchUpStoreError::InvalidEvidence);
+    }
+    let request = &evidence.request;
+    let unsigned = &request.unsigned;
+    let target = target_device(bootstrap)?;
+    let account_id = bootstrap.bundle.manifest.id_body.account_id;
+    if unsigned.account_id != account_id
+        || unsigned.requester_device_id != target.device_id
+        || unsigned.requester_device_generation != target.device_generation
+        || unsigned.limit != bootstrap.bundle.catch_up.document_catalog_page_records
+    {
+        return Err(PairingCatchUpStoreError::AuthorityMismatch);
+    }
+    if current_manifest.manifest_id != unsigned.requester_manifest_id {
+        return Err(PairingCatchUpStoreError::AuthorityMismatch);
+    }
+    let manifest = current_manifest;
+    let requester = active_device(
+        manifest,
+        unsigned.requester_device_id,
+        unsigned.requester_device_generation,
+    )?;
+    if requester.transport_binding.unsigned.iroh_endpoint_id != unsigned.initiator_endpoint_id {
+        return Err(PairingCatchUpStoreError::AuthorityMismatch);
+    }
+    verify_catalog_request_signature(requester.signing_public_key, request)?;
+
+    let first = &evidence.pages[0].unsigned;
+    if first.responder_device_id == target.device_id
+        && first.responder_device_generation == target.device_generation
+    {
+        return Err(PairingCatchUpStoreError::AuthorityMismatch);
+    }
+    let responder = active_device(
+        manifest,
+        first.responder_device_id,
+        first.responder_device_generation,
+    )?;
+    if responder.transport_binding.unsigned.iroh_endpoint_id != unsigned.responder_endpoint_id {
+        return Err(PairingCatchUpStoreError::AuthorityMismatch);
+    }
+
+    let mut entries = Vec::new();
+    let mut prior_cursor: Option<DocumentId> = None;
+    let catalog_id = first.catalog_id;
+    for (index, page) in evidence.pages.iter().enumerate() {
+        let page_unsigned = &page.unsigned;
+        if page_unsigned.request_id != request.request_id
+            || page_unsigned.request_nonce != unsigned.request_nonce
+            || page_unsigned.account_id != account_id
+            || page_unsigned.responder_device_id != first.responder_device_id
+            || page_unsigned.responder_device_generation != first.responder_device_generation
+            || page_unsigned.responder_manifest_id != manifest.manifest_id
+            || page_unsigned.initiator_endpoint_id != unsigned.initiator_endpoint_id
+            || page_unsigned.responder_endpoint_id != unsigned.responder_endpoint_id
+            || page_unsigned.catalog_id != catalog_id
+            || page_unsigned.page_index != index as u32
+            || page_unsigned.entries.len() > usize::from(unsigned.limit)
+            || (index + 1 < evidence.pages.len() && page_unsigned.complete)
+        {
+            return Err(PairingCatchUpStoreError::InvalidPagination);
+        }
+        if let (Some(cursor), Some(first_id)) = (
+            prior_cursor,
+            page_unsigned
+                .entries
+                .as_slice()
+                .first()
+                .map(|entry| entry.document_id),
+        ) && first_id <= cursor
+        {
+            return Err(PairingCatchUpStoreError::InvalidPagination);
+        }
+        let next_count = entries
+            .len()
+            .checked_add(page_unsigned.entries.len())
+            .filter(|count| *count <= MAX_CATALOG_ENTRIES)
+            .ok_or(PairingCatchUpStoreError::QuotaExceeded)?;
+        verify_catalog_page_signature(responder.signing_public_key, page)?;
+        entries.reserve(next_count - entries.len());
+        entries.extend(page_unsigned.entries.as_slice().iter().cloned());
+        prior_cursor = page_unsigned.next_cursor;
+    }
+    let entry_set =
+        BoundedVec::new(entries).map_err(|_| PairingCatchUpStoreError::InvalidEvidence)?;
+    let catalog = CatalogIdBody {
+        version: WireVersion::new(),
+        account_id,
+        entries: entry_set,
+        peer_governance_summaries: first.peer_governance_summaries.clone(),
+    };
+    if derive_catalog_id(&catalog).map_err(|_| PairingCatchUpStoreError::InvalidEvidence)?
+        != catalog_id
+    {
+        return Err(PairingCatchUpStoreError::InvalidEvidence);
+    }
+    for hint in bootstrap.bundle.document_hints.as_slice() {
+        if !catalog
+            .entries
+            .as_slice()
+            .iter()
+            .any(|entry| entry.document_id == hint.document_id && entry.descriptor == hint.document)
+        {
+            return Err(PairingCatchUpStoreError::IncompleteDocumentCatalog);
+        }
+    }
+    Ok(PreparedEvidence {
+        requester_binding: requester.transport_binding.clone(),
+        responder_binding: responder.transport_binding.clone(),
+    })
+}
+
+fn current_manifest_in_read(
+    read: &redb::ReadTransaction,
+    account_id: AccountId,
+) -> Result<DeviceManifest, PairingCatchUpStoreError> {
+    let governance = governance_in_read(read, account_id)?;
+    let complete = validate_complete_governance(account_id, &governance.operations)?;
+    Ok(complete.authority_snapshot()?.manifest().clone())
+}
+
+fn current_manifest_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+) -> Result<DeviceManifest, PairingCatchUpStoreError> {
+    let governance = governance_in_write(write, account_id)?;
+    let complete = validate_complete_governance(account_id, &governance.operations)?;
+    Ok(complete.authority_snapshot()?.manifest().clone())
+}
+
+fn active_device(
+    manifest: &DeviceManifest,
+    device_id: DeviceId,
+    device_generation: u32,
+) -> Result<&ActiveDeviceEntry, PairingCatchUpStoreError> {
+    manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| entry.device_id == device_id && entry.device_generation == device_generation)
+        .ok_or(PairingCatchUpStoreError::AuthorityMismatch)
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct TableUsage {
+    rows: usize,
+    bytes: usize,
+}
+
+fn audit_table<T>(table: &T) -> Result<TableUsage, PairingCatchUpStoreError>
+where
+    T: ReadableTable<&'static [u8], &'static [u8]>,
+{
+    let rows = usize::try_from(table.len().map_err(StoreError::from)?)
+        .map_err(|_| PairingCatchUpStoreError::QuotaExceeded)?;
+    if rows > MAX_PAIRING_CATCH_UP_ROWS {
+        return Err(PairingCatchUpStoreError::QuotaExceeded);
+    }
+    let mut usage = TableUsage::default();
+    for entry in table.iter().map_err(StoreError::from)? {
+        let (key, value) = entry.map_err(StoreError::from)?;
+        let _: [u8; AccountId::BYTE_LEN] = key
+            .value()
+            .try_into()
+            .map_err(|_| PairingCatchUpStoreError::Corrupt("pairing catch-up key is invalid"))?;
+        decode_value(value.value())?;
+        usage.rows += 1;
+        usage.bytes = usage
+            .bytes
+            .checked_add(value.value().len())
+            .filter(|bytes| *bytes <= MAX_PAIRING_CATCH_UP_BYTES_TOTAL)
+            .ok_or(PairingCatchUpStoreError::QuotaExceeded)?;
+    }
+    Ok(usage)
+}
+
+pub(crate) fn audit_pairing_catch_up(database: &redb::Database) -> Result<(), StoreError> {
+    let read = database.begin_read().map_err(StoreError::from)?;
+    let table = read
+        .open_table(schema::PAIRING_CATCH_UP)
+        .map_err(StoreError::from)?;
+    let result = (|| {
+        audit_table(&table)?;
+        for entry in table.iter().map_err(StoreError::from)? {
+            let (key, value) = entry.map_err(StoreError::from)?;
+            let account_bytes: [u8; AccountId::BYTE_LEN] =
+                key.value().try_into().map_err(|_| {
+                    PairingCatchUpStoreError::Corrupt("pairing catch-up key is invalid")
+                })?;
+            let account_id = AccountId::from_bytes(account_bytes);
+            let evidence = decode_value(value.value())?;
+            if evidence.request.unsigned.account_id != account_id {
+                return Err(PairingCatchUpStoreError::Corrupt(
+                    "pairing catch-up account key mismatches evidence",
+                ));
+            }
+            let bootstrap = bootstrap_snapshot_in_read(&read, account_id)?
+                .ok_or(PairingCatchUpStoreError::BootstrapMissing)?;
+            let current_manifest = current_manifest_in_read(&read, account_id)?;
+            if !trusted_snapshot_in_read(&read, account_id)?
+                .iter()
+                .any(|manifest| manifest == &current_manifest)
+            {
+                return Err(PairingCatchUpStoreError::AuthorityMismatch);
+            }
+            validate_evidence(&evidence, &bootstrap, &current_manifest)?;
+        }
+        Ok(())
+    })();
+    result.map_err(|error| match error {
+        PairingCatchUpStoreError::Store(error) => error,
+        _ => StoreError::Corrupt("pairing catch-up startup audit failed"),
+    })
+}
+
+fn encode_value(evidence: &PairingCatchUpEvidence) -> Result<Vec<u8>, PairingCatchUpStoreError> {
+    let body =
+        postcard::to_allocvec(evidence).map_err(|_| PairingCatchUpStoreError::InvalidEvidence)?;
+    if body.len() > MAX_PAIRING_CATCH_UP_BYTES {
+        return Err(PairingCatchUpStoreError::QuotaExceeded);
+    }
+    let length = u32::try_from(body.len()).map_err(|_| PairingCatchUpStoreError::QuotaExceeded)?;
+    let mut encoded = Vec::with_capacity(VALUE_HEADER_BYTES + body.len());
+    encoded.extend_from_slice(&VALUE_VERSION.to_be_bytes());
+    encoded.extend_from_slice(&length.to_be_bytes());
+    encoded.extend_from_slice(&body);
+    Ok(encoded)
+}
+
+fn decode_value(encoded: &[u8]) -> Result<PairingCatchUpEvidence, PairingCatchUpStoreError> {
+    if encoded.len() < VALUE_HEADER_BYTES
+        || encoded.len() > VALUE_HEADER_BYTES + MAX_PAIRING_CATCH_UP_BYTES
+    {
+        return Err(PairingCatchUpStoreError::Corrupt(
+            "pairing catch-up value length is invalid",
+        ));
+    }
+    let version = u16::from_be_bytes(encoded[0..2].try_into().expect("fixed version"));
+    let length = u32::from_be_bytes(encoded[2..6].try_into().expect("fixed length")) as usize;
+    if version != VALUE_VERSION || VALUE_HEADER_BYTES + length != encoded.len() {
+        return Err(PairingCatchUpStoreError::Corrupt(
+            "pairing catch-up value layout is invalid",
+        ));
+    }
+    let evidence =
+        postcard::from_bytes::<PairingCatchUpEvidence>(&encoded[VALUE_HEADER_BYTES..])
+            .map_err(|_| PairingCatchUpStoreError::Corrupt("pairing catch-up body is invalid"))?;
+    if encode_value(&evidence)
+        .map_err(|_| PairingCatchUpStoreError::Corrupt("pairing catch-up body is invalid"))?
+        != encoded
+    {
+        return Err(PairingCatchUpStoreError::Corrupt(
+            "pairing catch-up body is not canonical",
+        ));
+    }
+    Ok(evidence)
+}
+
+fn configure_write(write: &mut redb::WriteTransaction) -> Result<(), StoreError> {
+    write
+        .set_durability(redb::Durability::Immediate)
+        .map_err(StoreError::from)?;
+    write.set_two_phase_commit(true);
+    write.set_quick_repair(true);
+    Ok(())
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PairingCatchUpStoreError {
+    #[error("pairing catch-up evidence is invalid")]
+    InvalidEvidence,
+    #[error("pairing catch-up catalog pagination is invalid")]
+    InvalidPagination,
+    #[error("pairing catch-up catalog omits a bootstrap document hint")]
+    IncompleteDocumentCatalog,
+    #[error("pairing catch-up authority does not match the installed bootstrap")]
+    AuthorityMismatch,
+    #[error("pairing bootstrap is missing")]
+    BootstrapMissing,
+    #[error("pairing writer is already ready")]
+    WriterAlreadyReady,
+    #[error("pairing catch-up storage quota is exceeded")]
+    QuotaExceeded,
+    #[error("pairing catch-up storage is corrupt: {0}")]
+    Corrupt(&'static str),
+    #[error(transparent)]
+    Bootstrap(#[from] PairingBootstrapStoreError),
+    #[error(transparent)]
+    Crypto(#[from] CryptoError),
+    #[error(transparent)]
+    Governance(#[from] GovernanceStoreError),
+    #[error(transparent)]
+    CompleteGovernance(#[from] CompleteGovernanceError),
+    #[error(transparent)]
+    GovernanceManifest(#[from] ManifestError),
+    #[error(transparent)]
+    Manifest(#[from] ManifestStoreError),
+    #[error(transparent)]
+    TransportBinding(#[from] TransportBindingStoreError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}

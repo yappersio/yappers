@@ -38,6 +38,7 @@ impl Store {
         crate::hub_card::audit_mailbox_route_grace(&database)?;
         crate::transport_binding::audit_transport_bindings(&database)?;
         crate::pairing_bootstrap::audit_pairing_bootstraps(&database)?;
+        crate::pairing_catch_up::audit_pairing_catch_up(&database)?;
         Ok(Self {
             data_dir,
             database,
@@ -138,6 +139,11 @@ impl Store {
     #[must_use]
     pub fn pairing_bootstraps(&self) -> crate::PairingBootstrapRepository<'_> {
         crate::PairingBootstrapRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn pairing_catch_up(&self) -> crate::PairingCatchUpRepository<'_> {
+        crate::PairingCatchUpRepository::new(self)
     }
 
     pub(crate) fn database(&self) -> &redb::Database {
