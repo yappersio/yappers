@@ -6,7 +6,7 @@ use hub_core::{
     document::SyncDocumentDescriptor,
     ids::DeviceId,
     message::MessageType,
-    wire::{DeviceSyncRecordKind, WireVersion},
+    wire::{DeviceSyncRecordKind, DocumentKind, WireVersion},
 };
 use hub_crypto::DeviceKeyBundle;
 use hub_net::{
@@ -68,6 +68,12 @@ impl DeviceSyncHandler {
         let limits = ProtocolLimits::for_protocol(HubProtocol::DeviceSync);
         let remote_open = read_record(&mut stream, limits).await?.decode_sync_open()?;
         let descriptor = descriptor_from_open(&remote_open)?;
+        let rebuild_retention = matches!(
+            &descriptor,
+            SelectedDocument::Account(descriptor)
+                if descriptor.body.document_kind == DocumentKind::ACCOUNT_CORE
+        );
+        let account_id = descriptor.account_id();
         let context = self.app.authorize_sync_peer(
             descriptor.account_id(),
             remote_open.device_id,
@@ -128,7 +134,18 @@ impl DeviceSyncHandler {
                 )?)
             }
         };
-        run_responder_turns(&mut stream, &mut session, limits).await
+        let retention = rebuild_retention.then_some((self.app.as_ref(), account_id));
+        let report = run_responder_turns(&mut stream, &mut session, limits, retention).await;
+        let final_rebuild = if rebuild_retention {
+            self.app.rebuild_account_view(account_id).map(drop)
+        } else {
+            Ok(())
+        };
+        match (report, final_rebuild) {
+            (Ok(report), Ok(())) => Ok(report),
+            (Ok(_), Err(error)) => Err(error.into()),
+            (Err(error), _) => Err(error),
+        }
     }
 }
 
@@ -403,11 +420,16 @@ async fn run_responder_turns(
     stream: &mut HubBiStream,
     session: &mut ActiveSyncSession<'_>,
     limits: ProtocolLimits,
+    retention: Option<(&HubApp, hub_core::ids::AccountId)>,
 ) -> Result<DeviceSyncReport, DeviceSyncNetworkError> {
     let mut report = DeviceSyncReport::default();
     loop {
         let remote_close = receive_turn(stream, session, limits, &mut report).await?;
-        let local_close = write_next_turn(stream, session, limits, &mut report).await?;
+        let (record, local_close) = next_turn_record(session, &mut report)?;
+        if local_close && let Some((app, account_id)) = retention {
+            app.rebuild_account_view(account_id)?;
+        }
+        write_record(stream, &record, limits).await?;
         report.turns = report.turns.saturating_add(1);
         if local_close && remote_close {
             stream.finish_session(limits.frame_read_timeout).await?;
@@ -422,6 +444,15 @@ async fn write_next_turn(
     limits: ProtocolLimits,
     report: &mut DeviceSyncReport,
 ) -> Result<bool, DeviceSyncNetworkError> {
+    let (record, close) = next_turn_record(session, report)?;
+    write_record(stream, &record, limits).await?;
+    Ok(close)
+}
+
+fn next_turn_record(
+    session: &mut ActiveSyncSession<'_>,
+    report: &mut DeviceSyncReport,
+) -> Result<(DeviceSyncRecord, bool), DeviceSyncNetworkError> {
     let (record, close) = match session.next_message()? {
         Some(message) => {
             report.sent_messages = report.sent_messages.saturating_add(1);
@@ -434,8 +465,7 @@ async fn write_next_turn(
             true,
         ),
     };
-    write_record(stream, &record, limits).await?;
-    Ok(close)
+    Ok((record, close))
 }
 
 async fn receive_turn(
@@ -590,6 +620,8 @@ pub enum DeviceSyncNetworkError {
     RelationshipRegistry(Box<super::RelationshipDocumentRegistryError>),
     #[error(transparent)]
     Store(#[from] hub_store::DocumentStoreError),
+    #[error(transparent)]
+    Rebuild(Box<crate::RebuildAccountViewError>),
     #[error("device-sync peer selected an unexpected document")]
     UnexpectedDocument,
     #[error("device-sync target generation must be nonzero")]
@@ -619,5 +651,11 @@ impl From<RelationshipSyncSessionError> for DeviceSyncNetworkError {
 impl From<super::RelationshipDocumentRegistryError> for DeviceSyncNetworkError {
     fn from(error: super::RelationshipDocumentRegistryError) -> Self {
         Self::RelationshipRegistry(Box::new(error))
+    }
+}
+
+impl From<crate::RebuildAccountViewError> for DeviceSyncNetworkError {
+    fn from(error: crate::RebuildAccountViewError) -> Self {
+        Self::Rebuild(Box::new(error))
     }
 }

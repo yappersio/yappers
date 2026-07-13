@@ -58,8 +58,9 @@ pub use account_view_publication::{AccountViewPublicationError, RebuildAccountVi
 pub use activity::{
     ActivityAuthoringError, ActivityPublishKind, ActivityPublishOutcome, ActivityQueryCursor,
     ActivityQueryError, ActivityQueryPage, ActivityRecoveryCursor, ActivityRecoveryError,
-    ActivityRecoveryPage, LocalDeliveryDetails, NetworkActivityError, NetworkActivityItem,
-    NetworkActivityState, NetworkActivityUseCases,
+    ActivityRecoveryPage, ActivityRetentionError, ActivityRetentionKind, ActivityRetentionOutcome,
+    DEFAULT_ACTIVITY_RETENTION_DAYS, LocalDeliveryDetails, NetworkActivityError,
+    NetworkActivityItem, NetworkActivityState, NetworkActivityUseCases,
 };
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};
 pub use delivery_retry::{
@@ -478,6 +479,7 @@ impl HubApp {
         descriptor: &sync::AccountDocumentDescriptor,
         local_budget: hub_core::device_sync::SyncBudget,
     ) -> Result<sync::NegotiatedSyncBudget, SyncAuthorityStateError> {
+        self.ensure_activity_document_retained(descriptor)?;
         let account_id = context.account_id();
         let before = self
             .store
@@ -503,6 +505,27 @@ impl HubApp {
         }?;
         self.ensure_governance_stable(account_id, &before)?;
         Ok(budget)
+    }
+
+    pub(crate) fn ensure_activity_document_retained(
+        &self,
+        descriptor: &sync::AccountDocumentDescriptor,
+    ) -> Result<(), SyncAuthorityStateError> {
+        if descriptor.body.document_kind != hub_core::wire::DocumentKind::ACTIVITY {
+            return Ok(());
+        }
+        let ready = self
+            .store
+            .activity_retention()
+            .ready(descriptor.account_id)?
+            .ok_or(SyncAuthorityStateError::ActivityRetentionUnavailable)?;
+        if ready.selected.as_ref().is_some_and(|floor| {
+            (descriptor.body.partition, descriptor.body.generation)
+                < (floor.minimum_partition, floor.minimum_generation)
+        }) {
+            return Err(SyncAuthorityStateError::ActivityDocumentRetired);
+        }
+        Ok(())
     }
 
     pub fn revalidate_sync_peer(
@@ -678,6 +701,10 @@ impl HubApp {
 pub enum SyncAuthorityStateError {
     #[error("account sync authority owner is not installed")]
     AccountNotInstalled,
+    #[error("validated activity-retention state is unavailable")]
+    ActivityRetentionUnavailable,
+    #[error("activity document is below the validated retention floor")]
+    ActivityDocumentRetired,
     #[error("account sync authority owner lock is unavailable")]
     Unavailable,
     #[error(transparent)]
@@ -688,6 +715,8 @@ pub enum SyncAuthorityStateError {
     TransportBinding(#[from] TransportBindingStoreError),
     #[error(transparent)]
     Document(#[from] hub_store::DocumentStoreError),
+    #[error(transparent)]
+    ActivityRetention(#[from] hub_store::ActivityRetentionStoreError),
     #[error(transparent)]
     Authorization(#[from] sync::AuthorizedPeerError),
 }

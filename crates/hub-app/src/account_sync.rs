@@ -3,6 +3,7 @@ use std::{collections::BTreeMap, fmt, sync::Arc};
 use hub_core::{
     device_catalog::CatalogEntry,
     ids::{AccountId, CatalogId, DeviceId, DocumentId, ManifestId},
+    wire::DocumentKind,
 };
 use hub_crypto::EntropySource;
 use hub_net::{
@@ -243,10 +244,29 @@ impl AccountSyncUseCases {
         let refreshed_peer_governance = self
             .refresh_peer_governance(node, destination.clone(), &proof, &fetched, entropy)
             .await?;
-        let entries = self.union_entries(identity.account_id(), &fetched)?;
+        let mut entries = self.union_entries(identity.account_id(), &fetched)?;
         let target = DeviceSyncTarget::new(peer_device_id, peer_device_generation, destination)?;
         let mut reports = Vec::with_capacity(entries.len());
-        for entry in entries.values() {
+        let core = account_core_entry(entries.values())?.clone();
+        let sync = self
+            .sync_entry(node, target.clone(), identity.account_id(), &core)
+            .await?;
+        reports.push(AccountDocumentSyncReport {
+            document_id: core.document_id,
+            sync,
+        });
+        self.app.rebuild_account_view(identity.account_id())?;
+        let ready = self
+            .app
+            .store()
+            .activity_retention()
+            .ready(identity.account_id())?
+            .ok_or(AccountSyncError::ActivityRetentionUnavailable)?;
+        self.app.store().documents().gc_retired_activity(&ready)?;
+        entries = self.union_entries(identity.account_id(), &fetched)?;
+        entries.retain(|_, entry| entry_is_retained(entry, &ready));
+
+        for entry in entries.values().filter(|entry| !is_account_core(entry)) {
             let sync = self
                 .sync_entry(node, target.clone(), identity.account_id(), entry)
                 .await?;
@@ -265,6 +285,16 @@ impl AccountSyncUseCases {
             &ExternalContactEvidenceCatalog::empty(),
         )?;
         self.app.rebuild_account_view(identity.account_id())?;
+        let final_ready = self
+            .app
+            .store()
+            .activity_retention()
+            .ready(identity.account_id())?
+            .ok_or(AccountSyncError::ActivityRetentionUnavailable)?;
+        self.app
+            .store()
+            .documents()
+            .gc_retired_activity(&final_ready)?;
         let manifest_id = self.status()?.manifest_id;
         Ok(AccountSyncReport {
             account_id: identity.account_id(),
@@ -429,6 +459,37 @@ impl AccountSyncUseCases {
     }
 }
 
+fn is_account_core(entry: &CatalogEntry) -> bool {
+    entry
+        .descriptor
+        .account
+        .as_ref()
+        .is_some_and(|body| body.document_kind == DocumentKind::ACCOUNT_CORE)
+}
+
+fn account_core_entry<'entry>(
+    entries: impl Iterator<Item = &'entry CatalogEntry>,
+) -> Result<&'entry CatalogEntry, AccountSyncError> {
+    let mut core = entries.filter(|entry| is_account_core(entry));
+    let selected = core.next().ok_or(AccountSyncError::AccountCoreMissing)?;
+    if core.next().is_some() {
+        return Err(AccountSyncError::CatalogDescriptorConflict);
+    }
+    Ok(selected)
+}
+
+fn entry_is_retained(entry: &CatalogEntry, ready: &hub_store::ActivityRetentionReady) -> bool {
+    let Some(body) = entry.descriptor.account.as_ref() else {
+        return true;
+    };
+    if body.document_kind != DocumentKind::ACTIVITY {
+        return true;
+    }
+    ready.selected.as_ref().is_none_or(|floor| {
+        (body.partition, body.generation) >= (floor.minimum_partition, floor.minimum_generation)
+    })
+}
+
 pub struct AccountSyncServer {
     identity: LocalIdentity,
     router: HubRouter,
@@ -547,6 +608,10 @@ pub enum AccountSyncError {
     PeerBindingUnavailable,
     #[error("account sync report overflowed")]
     ReportOverflow,
+    #[error("account sync catalog is missing the canonical account-core document")]
+    AccountCoreMissing,
+    #[error("validated activity-retention state is unavailable")]
+    ActivityRetentionUnavailable,
     #[error(transparent)]
     Activation(#[from] LocalAccountActivationError),
     #[error(transparent)]
@@ -577,6 +642,8 @@ pub enum AccountSyncError {
     Rebuild(#[from] HubAccountRebuildError),
     #[error(transparent)]
     RebuildView(#[from] RebuildAccountViewError),
+    #[error(transparent)]
+    ActivityRetention(#[from] hub_store::ActivityRetentionStoreError),
     #[error(transparent)]
     ManifestRefresh(Box<ManifestRefreshNetworkError>),
 }

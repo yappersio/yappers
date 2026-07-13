@@ -80,6 +80,8 @@ impl HubApp {
         budget: SyncBudget,
     ) -> Result<SyncOpen, DocumentCatchUpError> {
         descriptor.validate()?;
+        self.ensure_activity_document_retained(descriptor)
+            .map_err(DocumentCatchUpError::Authority)?;
         let before_document = self.document_snapshot(descriptor)?;
         let before = self
             .store()
@@ -123,6 +125,8 @@ impl HubApp {
         local_budget: SyncBudget,
     ) -> Result<DocumentCatchUpPlan, DocumentCatchUpError> {
         descriptor.validate()?;
+        self.ensure_activity_document_retained(descriptor)
+            .map_err(DocumentCatchUpError::Authority)?;
         local_budget
             .validate()
             .map_err(|_| DocumentCatchUpError::InvalidLocalBudget)?;

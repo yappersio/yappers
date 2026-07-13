@@ -767,6 +767,16 @@ async fn local_iroh_device_sync_converges_two_sided_history() {
     let snapshot_a = document_snapshot(&fixture.app_a, &fixture.descriptor).unwrap();
     let snapshot_b = document_snapshot(&fixture.app_b, &fixture.descriptor).unwrap();
     assert_eq!(snapshot_a.heads, snapshot_b.heads);
+    assert!(
+        fixture
+            .app_b
+            .store()
+            .activity_retention()
+            .ready(fixture.descriptor.account_id)
+            .unwrap()
+            .is_some(),
+        "responder retention must be Ready before account-core sync returns"
+    );
     let mut expected = vec![
         operation_a.unsigned.operation_id,
         operation_b.unsigned.operation_id,

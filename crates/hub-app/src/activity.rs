@@ -17,10 +17,15 @@ use crate::HubApp;
 mod authoring;
 mod query;
 mod recovery;
+mod retention;
 
 pub use authoring::{ActivityAuthoringError, ActivityPublishKind, ActivityPublishOutcome};
 pub use query::{ActivityQueryCursor, ActivityQueryError, ActivityQueryPage};
 pub use recovery::{ActivityRecoveryCursor, ActivityRecoveryError, ActivityRecoveryPage};
+pub use retention::{
+    ActivityRetentionError, ActivityRetentionKind, ActivityRetentionOutcome,
+    DEFAULT_ACTIVITY_RETENTION_DAYS,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NetworkActivityState {

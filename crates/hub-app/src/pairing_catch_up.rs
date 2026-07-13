@@ -2,6 +2,7 @@ use hub_core::{
     device_catalog::CatalogEntry,
     ids::{CatalogId, DocumentId, IrohEndpointId},
     manifest::ManifestProofBytes,
+    wire::DocumentKind,
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource};
 use hub_net::{IrohEndpoint, IrohEndpointAddr};
@@ -169,7 +170,29 @@ impl<'app> PairingCatchUpUseCases<'app> {
         }
 
         let mut documents = Vec::with_capacity(fetched.entries().len());
-        for entry in fetched.entries() {
+        let core = account_core_entry(fetched.entries().iter())?;
+        let sync = self
+            .sync_entry(endpoint, destination.clone(), local_device, fetched, core)
+            .await?;
+        documents.push(PairingDocumentSyncReport {
+            document_id: core.document_id,
+            sync,
+        });
+        self.app
+            .rebuild_account_view(fetched.account_id())
+            .map_err(PairingCatchUpError::account_view)?;
+        let ready = self
+            .app
+            .store()
+            .activity_retention()
+            .ready(fetched.account_id())?
+            .ok_or(PairingCatchUpError::ActivityRetentionUnavailable)?;
+        self.app.store().documents().gc_retired_activity(&ready)?;
+        for entry in fetched
+            .entries()
+            .iter()
+            .filter(|entry| !is_account_core(entry) && entry_is_retained(entry, &ready))
+        {
             let sync = self
                 .sync_entry(endpoint, destination.clone(), local_device, fetched, entry)
                 .await?;
@@ -311,6 +334,37 @@ impl<'app> PairingCatchUpUseCases<'app> {
     }
 }
 
+fn is_account_core(entry: &CatalogEntry) -> bool {
+    entry
+        .descriptor
+        .account
+        .as_ref()
+        .is_some_and(|body| body.document_kind == DocumentKind::ACCOUNT_CORE)
+}
+
+fn account_core_entry<'entry>(
+    entries: impl Iterator<Item = &'entry CatalogEntry>,
+) -> Result<&'entry CatalogEntry, PairingCatchUpError> {
+    let mut core = entries.filter(|entry| is_account_core(entry));
+    let selected = core.next().ok_or(PairingCatchUpError::AccountCoreMissing)?;
+    if core.next().is_some() {
+        return Err(PairingCatchUpError::InvalidCatalogEntry);
+    }
+    Ok(selected)
+}
+
+fn entry_is_retained(entry: &CatalogEntry, ready: &hub_store::ActivityRetentionReady) -> bool {
+    let Some(body) = entry.descriptor.account.as_ref() else {
+        return true;
+    };
+    if body.document_kind != DocumentKind::ACTIVITY {
+        return true;
+    }
+    ready.selected.as_ref().is_none_or(|floor| {
+        (body.partition, body.generation) >= (floor.minimum_partition, floor.minimum_generation)
+    })
+}
+
 fn validate_source(
     endpoint: &IrohEndpoint,
     destination: &IrohEndpointAddr,
@@ -383,8 +437,12 @@ pub enum PairingCatchUpError {
     ReadyProofMismatch,
     #[error("pairing catch-up report counter overflowed")]
     ReportOverflow,
+    #[error("pairing catalog is missing the canonical account-core document")]
+    AccountCoreMissing,
     #[error("pairing account authority changed during catch-up")]
     AuthorityChanged,
+    #[error("validated activity-retention state is unavailable")]
+    ActivityRetentionUnavailable,
     #[error(transparent)]
     Catalog(Box<DeviceCatalogError>),
     #[error(transparent)]
@@ -393,6 +451,8 @@ pub enum PairingCatchUpError {
     Rebuild(#[from] HubAccountRebuildError),
     #[error(transparent)]
     Store(#[from] hub_store::DocumentStoreError),
+    #[error(transparent)]
+    ActivityRetention(#[from] hub_store::ActivityRetentionStoreError),
     #[error(transparent)]
     DeviceSync(Box<DeviceSyncNetworkError>),
     #[error(transparent)]

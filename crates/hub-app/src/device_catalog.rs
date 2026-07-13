@@ -8,6 +8,7 @@ use hub_core::{
         CatalogRequestUnsigned, PeerGovernanceSummaries, PeerGovernanceSummary, derive_catalog_id,
     },
     device_sync::SyncHeads,
+    document::SyncDocumentDescriptor,
     ids::{AccountId, DeviceId, IrohEndpointId},
     manifest::ManifestProofBytes,
     wire::{CatalogRequestNonce, WireVersion},
@@ -21,7 +22,7 @@ use hub_net::{
 };
 use hub_store::{PairingCatchUpEvidence, TransportBindingSelector};
 
-use crate::{HubApp, friend_ingress::validate_manifest_proof};
+use crate::{HubApp, friend_ingress::validate_manifest_proof, sync::AccountDocumentDescriptor};
 
 pub struct DeviceCatalogIngress {
     app: Arc<HubApp>,
@@ -81,7 +82,7 @@ impl DeviceCatalogIngress {
             return Err(DeviceCatalogError::Unauthorized);
         }
         verify_catalog_request_signature(requester.signing_public_key, request)?;
-        let entries = self
+        let mut entries = self
             .app
             .store()
             .documents()
@@ -96,6 +97,21 @@ impl DeviceCatalogIngress {
                 })
             })
             .collect::<Result<Vec<_>, DeviceCatalogError>>()?;
+        if !entries.iter().any(|entry| {
+            entry.descriptor.account.as_ref().is_some_and(|body| {
+                body.document_kind == hub_core::wire::DocumentKind::ACCOUNT_CORE
+            })
+        }) {
+            let core = AccountDocumentDescriptor::account_core(unsigned.account_id)
+                .map_err(|_| DeviceCatalogError::InvalidAccountCore)?;
+            entries.push(CatalogEntry {
+                version: WireVersion::new(),
+                document_id: core.document_id,
+                descriptor: SyncDocumentDescriptor::account(core.body),
+                heads: SyncHeads::new(Vec::new())?,
+            });
+            entries.sort_by_key(|entry| entry.document_id);
+        }
         let catalog_body = CatalogIdBody {
             version: WireVersion::new(),
             account_id: unsigned.account_id,
@@ -664,6 +680,8 @@ pub enum DeviceCatalogError {
     InvalidPagination,
     #[error("device catalog peer-governance target is unavailable or stale")]
     InvalidPeerGovernanceTarget,
+    #[error("canonical account-core descriptor could not be constructed")]
+    InvalidAccountCore,
 }
 
 impl From<crate::AccountViewPublicationError> for DeviceCatalogError {
