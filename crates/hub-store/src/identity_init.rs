@@ -20,8 +20,10 @@ use crate::{
 };
 
 pub(crate) mod marker;
+mod paired;
 
-pub use marker::LocalIdentity;
+pub use marker::{LocalIdentity, LocalIdentityKind};
+pub use paired::PairedIdentity;
 
 const JOURNAL_FILE: &str = "identity-init.pending";
 const JOURNAL_TEMP_FILE: &str = "identity-init.pending.tmp";
@@ -82,7 +84,7 @@ pub(crate) fn recover_pending(store: &Store) -> StoreResult<()> {
     let path = store.data_dir().join(JOURNAL_FILE);
     let encoded = match read_optional(&path)? {
         Some(encoded) => encoded,
-        None => return Ok(()),
+        None => return paired::recover_pending(store),
     };
     let identity = decode_journal(&encoded)?;
     let prepared = PreparedIdentity::new(&identity)?;
@@ -96,7 +98,8 @@ pub(crate) fn recover_pending(store: &Store) -> StoreResult<()> {
             prepared.manifest.manifest(),
         )?,
     )?;
-    remove_journal(store.data_dir())
+    remove_journal(store.data_dir())?;
+    paired::recover_pending(store)
 }
 
 fn stage_journal(data_dir: &Path, encoded: &[u8]) -> StoreResult<()> {

@@ -22,12 +22,20 @@ const MAX_MARKER_BYTES: usize = 512;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LocalIdentity {
+    kind: LocalIdentityKind,
     account_id: AccountId,
     device_id: DeviceId,
     device_generation: u32,
     governance_op_id: GovernanceOpId,
     manifest_id: ManifestId,
     iroh_endpoint_id: IrohEndpointId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum LocalIdentityKind {
+    Root = 1,
+    Paired = 2,
 }
 
 impl LocalIdentity {
@@ -56,6 +64,7 @@ impl LocalIdentity {
             ));
         };
         Ok(Self {
+            kind: LocalIdentityKind::Root,
             account_id,
             device_id: device.device_id,
             device_generation: device.device_generation,
@@ -63,6 +72,54 @@ impl LocalIdentity {
             manifest_id: manifest.manifest_id,
             iroh_endpoint_id: device.transport_binding.unsigned.iroh_endpoint_id,
         })
+    }
+
+    pub(super) fn from_paired_bootstrap(
+        bootstrap: &crate::PairingBootstrapSnapshot,
+        manifest: &DeviceManifest,
+    ) -> StoreResult<Self> {
+        let account_id = bootstrap.bundle.manifest.id_body.account_id;
+        let ready = bootstrap.ready.ok_or(StoreError::IdentityInitCorrupt(
+            "paired local identity bootstrap is not ready",
+        ))?;
+        if bootstrap.stage != crate::PairingBootstrapStage::Ready
+            || manifest.id_body.account_id != account_id
+            || ready.ready_manifest_id != manifest.manifest_id
+        {
+            return Err(StoreError::IdentityInitCorrupt(
+                "paired local identity ready authority differs",
+            ));
+        }
+        let device = manifest
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .find(|device| {
+                device.device_id == ready.writer_device_id
+                    && device.device_generation == ready.writer_device_generation
+            })
+            .ok_or(StoreError::IdentityInitCorrupt(
+                "paired local identity device is not active",
+            ))?;
+        Ok(Self {
+            kind: LocalIdentityKind::Paired,
+            account_id,
+            device_id: device.device_id,
+            device_generation: device.device_generation,
+            governance_op_id: bootstrap
+                .bundle
+                .authorization_operation
+                .unsigned
+                .governance_op_id,
+            manifest_id: manifest.manifest_id,
+            iroh_endpoint_id: device.transport_binding.unsigned.iroh_endpoint_id,
+        })
+    }
+
+    #[must_use]
+    pub const fn kind(self) -> LocalIdentityKind {
+        self.kind
     }
 
     #[must_use]
@@ -154,10 +211,13 @@ pub(crate) fn audit(store: &Store) -> StoreResult<()> {
 }
 
 fn audit_identity(store: &Store, identity: LocalIdentity) -> StoreResult<()> {
-    for kind in [VaultRecordKind::Root, VaultRecordKind::Device] {
+    store
+        .vault()
+        .load(VaultKey::new(identity.account_id, VaultRecordKind::Device))?;
+    if identity.kind == LocalIdentityKind::Root {
         store
             .vault()
-            .load(VaultKey::new(identity.account_id, kind))?;
+            .load(VaultKey::new(identity.account_id, VaultRecordKind::Root))?;
     }
     let authorization = store
         .governance()
@@ -173,7 +233,28 @@ fn audit_identity(store: &Store, identity: LocalIdentity) -> StoreResult<()> {
         .ok_or(StoreError::IdentityInitCorrupt(
             "local identity manifest is missing",
         ))?;
-    let durable = LocalIdentity::from_initial_authority(&authorization, &manifest)?;
+    let durable = match identity.kind {
+        LocalIdentityKind::Root => {
+            LocalIdentity::from_initial_authority(&authorization, &manifest)?
+        }
+        LocalIdentityKind::Paired => {
+            let bootstrap = store
+                .pairing_bootstraps()
+                .get(identity.account_id)
+                .map_err(|_| {
+                    StoreError::IdentityInitCorrupt("paired local identity bootstrap is invalid")
+                })?
+                .ok_or(StoreError::IdentityInitCorrupt(
+                    "paired local identity bootstrap is missing",
+                ))?;
+            if bootstrap.bundle.authorization_operation != authorization {
+                return Err(StoreError::IdentityInitCorrupt(
+                    "paired local identity authorization differs",
+                ));
+            }
+            LocalIdentity::from_paired_bootstrap(&bootstrap, &manifest)?
+        }
+    };
     if durable != identity {
         return Err(StoreError::IdentityInitCorrupt(
             "local identity marker does not match durable authority",
@@ -185,6 +266,7 @@ fn audit_identity(store: &Store, identity: LocalIdentity) -> StoreResult<()> {
 #[derive(Serialize, Deserialize)]
 struct MarkerWire {
     version: u16,
+    kind: u8,
     account_id: AccountId,
     device_id: DeviceId,
     device_generation: u32,
@@ -195,7 +277,8 @@ struct MarkerWire {
 
 fn encode(identity: &LocalIdentity) -> StoreResult<Vec<u8>> {
     let wire = MarkerWire {
-        version: 1,
+        version: 2,
+        kind: identity.kind as u8,
         account_id: identity.account_id,
         device_id: identity.device_id,
         device_generation: identity.device_generation,
@@ -225,7 +308,16 @@ fn decode(encoded: &[u8]) -> StoreResult<LocalIdentity> {
     let body = &encoded[MARKER_MAGIC.len()..];
     let (wire, trailing) = postcard::take_from_bytes::<MarkerWire>(body)
         .map_err(|_| StoreError::IdentityInitCorrupt("local identity decoding failed"))?;
-    if wire.version != 1 || wire.device_generation == 0 || !trailing.is_empty() {
+    let kind = match wire.kind {
+        1 => LocalIdentityKind::Root,
+        2 => LocalIdentityKind::Paired,
+        _ => {
+            return Err(StoreError::IdentityInitCorrupt(
+                "invalid local identity marker kind",
+            ));
+        }
+    };
+    if wire.version != 2 || wire.device_generation == 0 || !trailing.is_empty() {
         return Err(StoreError::IdentityInitCorrupt(
             "invalid local identity marker fields",
         ));
@@ -239,6 +331,7 @@ fn decode(encoded: &[u8]) -> StoreResult<LocalIdentity> {
         ));
     }
     Ok(LocalIdentity {
+        kind,
         account_id: wire.account_id,
         device_id: wire.device_id,
         device_generation: wire.device_generation,

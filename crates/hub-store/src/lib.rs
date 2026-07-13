@@ -54,7 +54,7 @@ pub use hub_card::{
     MAX_HUB_CARDS_PER_ACCOUNT, MAX_HUB_CARDS_TOTAL, MailboxGraceRouteSnapshot,
     MailboxPollRoutesSnapshot,
 };
-pub use identity_init::{InitialIdentity, LocalIdentity};
+pub use identity_init::{InitialIdentity, LocalIdentity, LocalIdentityKind, PairedIdentity};
 pub use inbox::{
     InboxProcessingClaim, InboxReceiveContext, InboxReceiveKind, InboxReceiveOutcome,
     InboxRepository, InboxStoreError, ReplaySnapshot,
