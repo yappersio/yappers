@@ -12,6 +12,7 @@ hub-core.workspace = true
 hub-crypto.workspace = true
 hub-mailbox = { path = "../hub-mailbox" }
 hub-net.workspace = true
+hub-store.workspace = true
 hub-viewbase.workspace = true
 tokio.workspace = true
 

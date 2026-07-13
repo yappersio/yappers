@@ -1,16 +1,28 @@
 use std::process::Command;
 
 #[test]
-fn baseline_command_reports_phase_zero() {
+fn store_status_opens_effective_data_dir_and_reports_schema() {
+    let temp = tempfile::tempdir().expect("temp data dir");
     let output = Command::new(env!("CARGO_BIN_EXE_dev-cli"))
-        .arg("baseline")
+        .args(["store", "status"])
+        .env("HUB_DATA_DIR", temp.path())
         .output()
         .expect("dev-cli must run");
 
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).expect("stdout must be UTF-8");
-    assert!(stdout.contains("baseline_phase=0"));
-    assert!(stdout.contains("backend_implemented=false"));
+    assert!(stdout.lines().any(|line| line == "store_open=true"));
+    assert!(stdout.lines().any(|line| line == "schema_version=1"));
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line == "supported_schema_version=1")
+    );
+    assert!(stdout.lines().any(|line| {
+        line.strip_prefix("data_dir=")
+            .is_some_and(|path| path == temp.path().canonicalize().unwrap().to_string_lossy())
+    }));
+    assert!(temp.path().join("hub.redb").is_file());
 }
 
 #[test]
