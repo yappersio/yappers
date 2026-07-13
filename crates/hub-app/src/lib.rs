@@ -6,6 +6,7 @@ mod delivery;
 mod delivery_retry;
 mod delivery_retry_runtime;
 mod device_catalog;
+mod device_management;
 mod friend_code_resolution;
 mod friend_ingress;
 mod friend_packet_authoring;
@@ -61,6 +62,10 @@ pub use delivery_retry_runtime::{
 pub use device_catalog::{
     DeviceCatalogError, DeviceCatalogIngress, DeviceCatalogUseCases, FetchedDeviceCatalog,
     PeerGovernanceRefreshRequirement,
+};
+pub use device_management::{
+    AccountDevice, AccountDeviceList, DeviceAuthorityStatus, DeviceManagementError,
+    DeviceManagementUseCases, DeviceRevokeReport, PreparedDeviceRevoke,
 };
 pub use friend_code_resolution::{
     FriendCodeResolutionError, ResolvedFriendCode, resolve_friend_code,
@@ -562,6 +567,11 @@ impl HubApp {
     #[must_use]
     pub fn device_catalog(&self) -> DeviceCatalogUseCases<'_> {
         DeviceCatalogUseCases::new(self)
+    }
+
+    #[must_use]
+    pub const fn devices(&self) -> DeviceManagementUseCases<'_> {
+        DeviceManagementUseCases::new(self)
     }
 
     #[must_use]

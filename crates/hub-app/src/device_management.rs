@@ -1,0 +1,405 @@
+use std::time::Duration;
+
+use hub_core::{
+    governance::GovernanceRefs,
+    ids::{AccountId, DeviceId, GovernanceOpId, IrohEndpointId, ManifestId, OperationId},
+    relationship_smt::{RelationshipLaneHead, RelationshipLaneMap},
+    wire::WireVersion,
+};
+use hub_crypto::RootVaultSession;
+use hub_viewbase::{
+    CompleteGovernanceError, ManifestCatalog, ManifestCatalogError, validate_complete_governance,
+};
+
+use crate::{
+    AccountViewPublicationError, HubAccountRebuildError, HubApp, LocalAccountActivationError,
+    PairingRootAuthorizationError, RebuildAccountViewError,
+    pairing_authorization::{GovernanceSnapshot, load_current_governance},
+};
+
+const ROOT_REVOKE_SESSION_TTL: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceAuthorityStatus {
+    Active,
+    Revoked,
+    Conflict,
+    Inactive,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AccountDevice {
+    pub device_id: DeviceId,
+    pub device_generation: u32,
+    pub status: DeviceAuthorityStatus,
+    pub is_local: bool,
+    pub iroh_endpoint_id: Option<IrohEndpointId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountDeviceList {
+    pub account_id: AccountId,
+    pub manifest_id: ManifestId,
+    pub devices: Vec<AccountDevice>,
+}
+
+pub struct PreparedDeviceRevoke {
+    account_id: AccountId,
+    target_device_id: DeviceId,
+    target_device_generation: u32,
+    frozen_seq: u64,
+    frozen_head: Option<OperationId>,
+    lane_heads: Vec<RelationshipLaneHead>,
+    account_documents: Vec<hub_core::governance::DocumentIdBody>,
+    governance: GovernanceSnapshot,
+}
+
+impl PreparedDeviceRevoke {
+    #[must_use]
+    pub const fn account_id(&self) -> AccountId {
+        self.account_id
+    }
+
+    #[must_use]
+    pub const fn target_device_id(&self) -> DeviceId {
+        self.target_device_id
+    }
+
+    #[must_use]
+    pub const fn target_device_generation(&self) -> u32 {
+        self.target_device_generation
+    }
+
+    #[must_use]
+    pub const fn frozen_seq(&self) -> u64 {
+        self.frozen_seq
+    }
+
+    #[must_use]
+    pub const fn frozen_head(&self) -> Option<OperationId> {
+        self.frozen_head
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceRevokeReport {
+    pub account_id: AccountId,
+    pub device_id: DeviceId,
+    pub device_generation: u32,
+    pub governance_op_id: GovernanceOpId,
+    pub manifest_id: ManifestId,
+    pub frozen_seq: u64,
+    pub frozen_head: Option<OperationId>,
+}
+
+pub struct DeviceManagementUseCases<'app> {
+    app: &'app HubApp,
+}
+
+impl<'app> DeviceManagementUseCases<'app> {
+    pub(crate) const fn new(app: &'app HubApp) -> Self {
+        Self { app }
+    }
+
+    pub fn list(&self) -> Result<AccountDeviceList, DeviceManagementError> {
+        let identity = self
+            .app
+            .activate_local_account()?
+            .ok_or(DeviceManagementError::AccountNotInitialized)?;
+        let governance = load_current_governance(self.app.store(), identity.account_id())?;
+        let complete =
+            validate_complete_governance(identity.account_id(), governance.operations())?;
+        let manifest = complete.authority_snapshot()?.manifest().clone();
+        let devices = complete
+            .reduction()
+            .devices
+            .iter()
+            .flat_map(|device| {
+                device.generations.iter().map(|generation| AccountDevice {
+                    device_id: device.device_id,
+                    device_generation: generation.device_generation,
+                    status: if generation.active {
+                        DeviceAuthorityStatus::Active
+                    } else if !generation.freezes.is_empty() {
+                        DeviceAuthorityStatus::Revoked
+                    } else if generation.conflicting_authorizations && !generation.conflict_resolved
+                    {
+                        DeviceAuthorityStatus::Conflict
+                    } else {
+                        DeviceAuthorityStatus::Inactive
+                    },
+                    is_local: device.device_id == identity.device_id()
+                        && generation.device_generation == identity.device_generation(),
+                    iroh_endpoint_id: generation.authorization.as_ref().map(|authorization| {
+                        authorization
+                            .initial_transport_binding
+                            .unsigned
+                            .iroh_endpoint_id
+                    }),
+                })
+            })
+            .collect();
+        Ok(AccountDeviceList {
+            account_id: identity.account_id(),
+            manifest_id: manifest.manifest_id,
+            devices,
+        })
+    }
+
+    pub fn prepare_revoke(
+        &self,
+        target_device_id: DeviceId,
+        target_device_generation: u32,
+    ) -> Result<PreparedDeviceRevoke, DeviceManagementError> {
+        let identity = self
+            .app
+            .activate_local_account()?
+            .ok_or(DeviceManagementError::AccountNotInitialized)?;
+        let account_id = identity.account_id();
+        let governance = load_current_governance(self.app.store(), account_id)?;
+        let complete = validate_complete_governance(account_id, governance.operations())?;
+        let generation = complete
+            .reduction()
+            .devices
+            .iter()
+            .find(|device| device.device_id == target_device_id)
+            .and_then(|device| {
+                device
+                    .generations
+                    .iter()
+                    .find(|generation| generation.device_generation == target_device_generation)
+            })
+            .ok_or(DeviceManagementError::DeviceGenerationUnknown)?;
+        if !generation.active {
+            return Err(DeviceManagementError::DeviceGenerationNotActive);
+        }
+
+        let prepared = crate::account_view_publication::prepare_rebuilt_account_view(
+            self.app.store(),
+            account_id,
+        )?;
+        let checkpoint = prepared.checkpoint.checkpoint();
+        let manifest = complete.authority_snapshot()?;
+        if checkpoint.snapshot.id_body.manifest.manifest_id != manifest.manifest().manifest_id {
+            return Err(DeviceManagementError::StaleAccountView);
+        }
+        let source_head = checkpoint
+            .snapshot
+            .id_body
+            .source_heads
+            .as_slice()
+            .iter()
+            .find(|head| {
+                head.device_id == target_device_id
+                    && head.device_generation == target_device_generation
+            });
+        let (frozen_seq, frozen_head) =
+            source_head.map_or((0, None), |head| (head.source_seq, Some(head.operation_id)));
+        let lane_heads = checkpoint
+            .snapshot
+            .id_body
+            .relationship_heads
+            .as_slice()
+            .iter()
+            .filter(|head| {
+                head.event_account == account_id
+                    && head.device_id == target_device_id
+                    && head.device_generation == target_device_generation
+            })
+            .map(|head| RelationshipLaneHead {
+                version: WireVersion::new(),
+                account_id,
+                device_id: head.device_id,
+                device_generation: head.device_generation,
+                peer_account: head.peer_account,
+                lane_seq: head.lane_seq,
+                event_id: head.event_id,
+            })
+            .collect::<Vec<_>>();
+        if !lane_heads.is_empty() {
+            return Err(DeviceManagementError::RelationshipFreezePublicationPending);
+        }
+        let account_documents = checkpoint
+            .frontier
+            .documents
+            .as_slice()
+            .iter()
+            .filter_map(|entry| entry.descriptor.account.clone())
+            .collect();
+        Ok(PreparedDeviceRevoke {
+            account_id,
+            target_device_id,
+            target_device_generation,
+            frozen_seq,
+            frozen_head,
+            lane_heads,
+            account_documents,
+            governance,
+        })
+    }
+
+    pub fn commit_revoke(
+        &self,
+        root: RootVaultSession,
+        prepared: PreparedDeviceRevoke,
+    ) -> Result<DeviceRevokeReport, DeviceManagementError> {
+        if root.root().account_id() != prepared.account_id {
+            root.lock();
+            return Err(DeviceManagementError::WrongRootAccount);
+        }
+        if root.unlocked_elapsed() >= ROOT_REVOKE_SESSION_TTL {
+            root.lock();
+            return Err(DeviceManagementError::RootSessionExpired);
+        }
+        let reduction =
+            validate_complete_governance(prepared.account_id, prepared.governance.operations())?;
+        let parents = GovernanceRefs::new(reduction.reduction().governance_heads.clone())
+            .map_err(|_| DeviceManagementError::InvalidCurrentGovernance)?;
+        let logical_height = next_logical_height(reduction.reduction())?;
+        let lane_map_root = RelationshipLaneMap::from_heads(&prepared.lane_heads)?.root();
+        let operation = root.root().revoke_device_with_lanes(
+            prepared.target_device_id,
+            prepared.target_device_generation,
+            prepared.frozen_seq,
+            prepared.frozen_head,
+            lane_map_root,
+            parents,
+            logical_height,
+        )?;
+        root.lock();
+
+        let mut candidate = prepared.governance.operations().to_vec();
+        candidate.push(operation.clone());
+        let updated = validate_complete_governance(prepared.account_id, &candidate)?;
+        let operation_id = operation.unsigned.governance_op_id;
+        if !updated
+            .reduction()
+            .accepted
+            .iter()
+            .any(|node| node.governance_op_id == operation_id)
+        {
+            return Err(DeviceManagementError::RevokeRejected);
+        }
+        let target_active = updated
+            .reduction()
+            .devices
+            .iter()
+            .find(|device| device.device_id == prepared.target_device_id)
+            .and_then(|device| {
+                device.generations.iter().find(|generation| {
+                    generation.device_generation == prepared.target_device_generation
+                })
+            })
+            .is_some_and(|generation| generation.active);
+        if target_active {
+            return Err(DeviceManagementError::RevokeRejected);
+        }
+        let manifest = updated.authority_snapshot()?.manifest().clone();
+        let mut catalog = ManifestCatalog::new();
+        catalog.validate_and_insert(&manifest, &candidate)?;
+        let validated = catalog
+            .validated_manifest(manifest.manifest_id)
+            .ok_or(DeviceManagementError::RevokeRejected)?;
+        self.app.store().append_governance_with_manifest(
+            &operation,
+            prepared.governance.frontier(),
+            &validated,
+        )?;
+
+        self.app.rebuild_account(
+            prepared.account_id,
+            &prepared.account_documents,
+            &hub_viewbase::ExternalContactEvidenceCatalog::empty(),
+        )?;
+        self.app.rebuild_account_view(prepared.account_id)?;
+        Ok(DeviceRevokeReport {
+            account_id: prepared.account_id,
+            device_id: prepared.target_device_id,
+            device_generation: prepared.target_device_generation,
+            governance_op_id: operation_id,
+            manifest_id: manifest.manifest_id,
+            frozen_seq: prepared.frozen_seq,
+            frozen_head: prepared.frozen_head,
+        })
+    }
+}
+
+fn next_logical_height(
+    reduction: &hub_viewbase::GovernanceReduction,
+) -> Result<u64, DeviceManagementError> {
+    if reduction.governance_heads.is_empty() {
+        return Ok(0);
+    }
+    let maximum = reduction
+        .governance_heads
+        .iter()
+        .map(|head| {
+            reduction
+                .accepted
+                .iter()
+                .find_map(|node| (node.governance_op_id == *head).then_some(node.logical_height))
+                .ok_or(DeviceManagementError::InvalidCurrentGovernance)
+        })
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .max()
+        .ok_or(DeviceManagementError::InvalidCurrentGovernance)?;
+    maximum
+        .checked_add(1)
+        .ok_or(DeviceManagementError::LogicalHeightOverflow)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum DeviceManagementError {
+    #[error("local account is not initialized")]
+    AccountNotInitialized,
+    #[error("device generation is unknown")]
+    DeviceGenerationUnknown,
+    #[error("device generation is not active")]
+    DeviceGenerationNotActive,
+    #[error("account view is stale relative to current governance")]
+    StaleAccountView,
+    #[error("relationship freeze publication must complete before this device can be revoked")]
+    RelationshipFreezePublicationPending,
+    #[error("unlocked root belongs to a different account")]
+    WrongRootAccount,
+    #[error("root revoke ceremony expired")]
+    RootSessionExpired,
+    #[error("current durable governance is incomplete or inconsistent")]
+    InvalidCurrentGovernance,
+    #[error("governance logical height overflowed")]
+    LogicalHeightOverflow,
+    #[error("signed device revoke was not accepted by governance reduction")]
+    RevokeRejected,
+    #[error(transparent)]
+    Activation(#[from] LocalAccountActivationError),
+    #[error(transparent)]
+    GovernanceSnapshot(#[from] PairingRootAuthorizationError),
+    #[error(transparent)]
+    Governance(#[from] CompleteGovernanceError),
+    #[error(transparent)]
+    Manifest(#[from] hub_viewbase::ManifestError),
+    #[error(transparent)]
+    Catalog(#[from] ManifestCatalogError),
+    #[error(transparent)]
+    AccountView(Box<AccountViewPublicationError>),
+    #[error(transparent)]
+    RelationshipMap(#[from] hub_core::relationship_smt::RelationshipSmtError),
+    #[error(transparent)]
+    Crypto(#[from] hub_crypto::CryptoError),
+    #[error(transparent)]
+    Commit(#[from] hub_store::GovernanceManifestCommitError),
+    #[error(transparent)]
+    Rebuild(#[from] HubAccountRebuildError),
+    #[error(transparent)]
+    RebuildView(#[from] RebuildAccountViewError),
+}
+
+impl From<AccountViewPublicationError> for DeviceManagementError {
+    fn from(error: AccountViewPublicationError) -> Self {
+        Self::AccountView(Box::new(error))
+    }
+}
+
+#[cfg(test)]
+mod tests;
