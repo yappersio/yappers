@@ -942,23 +942,48 @@ async fn stale_manifest_refreshes_and_reencrypts_after_restart() {
         .rebuild_current_account_authority(sender_account)
         .unwrap();
     let reopened = Arc::new(reopened);
-    let refreshed = reopened
-        .manifest_refresh()
-        .refresh_accepted_contact_delivery(
+    assert!(
+        reopened
+            .store()
+            .hub_cards()
+            .remove_account(receiver_account)
+            .unwrap()
+            > 0
+    );
+    assert!(
+        reopened
+            .store()
+            .hub_cards()
+            .current(receiver_account)
+            .unwrap()
+            .is_none()
+    );
+    let retrieved = reopened
+        .contact_retrieve()
+        .retrieve(
             &client,
             router.endpoint().addr(),
             sender_account,
-            Arc::clone(&sender_device),
-            sender_proof,
+            &sender_device,
             receiver_account,
-            receiver_device.device_id(),
-            receiver_device.generation(),
-            delivery_id,
             &mut PatternEntropy(190),
         )
         .await
+        .unwrap();
+    assert_eq!(
+        retrieved.manifest.durable.manifest_id(),
+        receiver_new_proof.manifest.manifest_id
+    );
+    let refreshed = reopened
+        .friend_packet_authoring()
+        .refresh_stale_recipient_manifest(
+            Arc::clone(&sender_device),
+            sender_proof,
+            delivery_id,
+            &mut PatternEntropy(191),
+        )
+        .await
         .unwrap()
-        .delivery
         .unwrap();
 
     assert_eq!(refreshed.envelope.delivery_id, delivery_id);

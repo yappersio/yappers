@@ -5,7 +5,7 @@ use std::{
 
 use hub_core::{
     ids::{AccountId, DeliveryId, DeviceId, IrohEndpointId},
-    manifest::ManifestProofBytes,
+    manifest::{DeviceManifest, ManifestProofBytes},
     manifest_refresh::ManifestRefreshRequestUnsigned,
     wire::{ContactState, ManifestRefreshRequestNonce, WireVersion},
 };
@@ -128,6 +128,41 @@ impl ManifestRefreshUseCases {
         responder_device_generation: u32,
         entropy: &mut E,
     ) -> Result<AcceptedContactManifestRefreshReport, ManifestRefreshNetworkError> {
+        let baseline = self
+            .app
+            .store()
+            .hub_cards()
+            .current(peer_account)?
+            .ok_or(ManifestRefreshNetworkError::Unavailable)?
+            .manifest()
+            .clone();
+        self.refresh_accepted_contact_from_manifest(
+            endpoint,
+            destination,
+            local_account,
+            local_device,
+            peer_account,
+            responder_device_id,
+            responder_device_generation,
+            baseline,
+            entropy,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn refresh_accepted_contact_from_manifest<E: EntropySource>(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+        local_account: AccountId,
+        local_device: &DeviceKeyBundle,
+        peer_account: AccountId,
+        responder_device_id: DeviceId,
+        responder_device_generation: u32,
+        peer_manifest: DeviceManifest,
+        entropy: &mut E,
+    ) -> Result<AcceptedContactManifestRefreshReport, ManifestRefreshNetworkError> {
         if local_account == peer_account {
             return Err(ManifestRefreshNetworkError::Unauthorized);
         }
@@ -150,13 +185,16 @@ impl ManifestRefreshUseCases {
             let manifest = complete.authority_snapshot()?.manifest().clone();
             let requester =
                 active_device(&manifest, requester_device_id, requester_device_generation)?;
-            let peer_route = app
+            let trusted_peer_manifest = app
                 .store()
-                .hub_cards()
-                .current(peer_account)?
+                .manifests()
+                .get_trusted(peer_account, peer_manifest.manifest_id)?
                 .ok_or(ManifestRefreshNetworkError::Unavailable)?;
+            if trusted_peer_manifest != peer_manifest {
+                return Err(ManifestRefreshNetworkError::Unauthorized);
+            }
             let responder = active_device(
-                peer_route.manifest(),
+                &peer_manifest,
                 responder_device_id,
                 responder_device_generation,
             )?;

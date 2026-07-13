@@ -38,6 +38,7 @@ mod rebuild;
 mod relationship_authoring;
 #[allow(dead_code)] // Called by the direct friend handler after durable receipt commit.
 mod relationship_publication;
+mod retrieve;
 mod search;
 pub mod sync;
 
@@ -170,6 +171,7 @@ pub use rebuild::{
 pub use relationship_authoring::{
     AcceptFriendRequestError, AcceptedFriendRequest, AuthoredFriendRequest, FriendRequestAuthoring,
 };
+pub use retrieve::{ContactRetrieveError, ContactRetrieveReport, ContactRetrieveUseCases};
 pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileSearchUseCases};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -637,6 +639,11 @@ impl HubApp {
     #[must_use]
     pub fn manifest_refresh(self: &Arc<Self>) -> ManifestRefreshUseCases {
         ManifestRefreshUseCases::new(Arc::clone(self))
+    }
+
+    #[must_use]
+    pub fn contact_retrieve(self: &Arc<Self>) -> ContactRetrieveUseCases {
+        ContactRetrieveUseCases::new(Arc::clone(self))
     }
 
     #[must_use]
