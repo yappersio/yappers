@@ -12,6 +12,7 @@ mod friends;
 mod mailbox_inbox;
 mod mailbox_poll_runtime;
 mod pairing_admission;
+mod pairing_confirmation;
 mod pairing_session;
 mod peer_governance;
 mod rebuild;
@@ -61,6 +62,9 @@ pub use mailbox_poll_runtime::{
 };
 pub use pairing_admission::{
     PairingApproverAdmissionError, VerifiedPairingApproverProof, validate_pairing_approver,
+};
+pub use pairing_confirmation::{
+    AuthenticatedPairingClaim, PairingConfirmationError, authenticate_pairing_confirmation,
 };
 pub use pairing_session::{
     MAX_ACTIVE_PAIRING_SESSIONS, MAX_PAIRING_ATTEMPTS, MAX_PAIRING_SESSION_RECORDS,
