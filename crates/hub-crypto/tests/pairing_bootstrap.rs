@@ -7,6 +7,7 @@ use hub_core::{
     },
     bounded::BoundedString,
     codec::{CanonicalBody, decode_canonical_body, encode_canonical_body},
+    control::PairingBody,
     device_sync::SyncHeads,
     document::SyncDocumentDescriptor,
     governance::{
@@ -14,9 +15,9 @@ use hub_core::{
     },
     ids::{GovernanceOpId, IrohEndpointId, MailboxInboxId, PairingSessionId},
     limits::{
-        DIRECT_ADDRESS_STRING_BYTES, PAIRING_BOOTSTRAP_BUNDLE_BYTES,
-        PAIRING_BOOTSTRAP_CIPHERTEXT_BYTES, PAIRING_BOOTSTRAP_CONFIRMATION_BYTES,
-        PAIRING_BOOTSTRAP_ENVELOPE_BYTES,
+        DEVICE_SYNC_CONTROL_BODY_BYTES, DIRECT_ADDRESS_STRING_BYTES,
+        PAIRING_BOOTSTRAP_BUNDLE_BYTES, PAIRING_BOOTSTRAP_CIPHERTEXT_BYTES,
+        PAIRING_BOOTSTRAP_CONFIRMATION_BYTES, PAIRING_BOOTSTRAP_ENVELOPE_BYTES,
     },
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, DirectAddresses,
@@ -34,8 +35,9 @@ use hub_core::{
         PairingBootstrapEnvelope,
     },
     wire::{
-        AccountGovernanceRequestNonce, DocumentKind, PairingConfirmationCiphertext, PairingMode,
-        PairingNonce, WireVersion,
+        AccountGovernanceRequestNonce, DocumentKind, PairingCarrierKind,
+        PairingConfirmationCiphertext, PairingMode, PairingNonce, PairingTranscriptDigest,
+        WireVersion,
     },
 };
 use hub_crypto::{
@@ -90,6 +92,45 @@ fn bootstrap_and_open_confirmation_are_bound_and_root_free() {
         &mut PatternEntropy(90),
     )
     .unwrap();
+    assert_eq!(
+        PairingBody::from_bootstrap_envelope(&fixture.transcript, &envelope)
+            .unwrap()
+            .decode_bootstrap_envelope_for(&fixture.transcript)
+            .unwrap(),
+        envelope
+    );
+    let mut wrong_session_envelope = envelope.clone();
+    wrong_session_envelope.session_id = PairingSessionId::from_bytes([97; 16]);
+    assert!(
+        PairingBody::from_bootstrap_envelope(&fixture.transcript, &wrong_session_envelope).is_err()
+    );
+    let mut wrong_digest_envelope = envelope.clone();
+    wrong_digest_envelope.transcript_digest = PairingTranscriptDigest::from_bytes([96; 32]);
+    assert!(
+        PairingBody::from_bootstrap_envelope(&fixture.transcript, &wrong_digest_envelope).is_err()
+    );
+    assert_eq!(
+        PairingBody::from_bootstrap_confirmation_for_envelope(
+            &fixture.transcript,
+            &envelope,
+            &confirmation,
+        )
+        .unwrap()
+        .decode_bootstrap_confirmation_for_envelope(&fixture.transcript, &envelope)
+        .unwrap(),
+        confirmation
+    );
+    let mut swapped_confirmation = confirmation.clone();
+    swapped_confirmation.bootstrap_hash =
+        hub_core::pairing_bootstrap::PairingBootstrapHash::from_bytes([98; 32]);
+    assert!(
+        PairingBody::from_bootstrap_confirmation_for_envelope(
+            &fixture.transcript,
+            &envelope,
+            &swapped_confirmation,
+        )
+        .is_err()
+    );
     assert_ne!(confirmation.encapsulation, envelope.encapsulation);
     open_pairing_bootstrap_confirmation(
         fixture.approver.encryption_key(),
@@ -397,6 +438,10 @@ fn bootstrap_requires_complete_bounded_catch_up_scans() {
         ])
         .is_err()
     );
+    assert_eq!(PairingBody::MAX_BODY_BYTES, DEVICE_SYNC_CONTROL_BODY_BYTES);
+    assert!(
+        decode_canonical_body::<PairingBody>(&vec![0; DEVICE_SYNC_CONTROL_BODY_BYTES + 1]).is_err()
+    );
 }
 
 #[test]
@@ -446,6 +491,61 @@ fn opened_bootstrap_binds_verified_governance_closure_and_device_selectors() {
             limit: 512,
         })
         .unwrap();
+    assert_eq!(
+        PairingBody::from_account_governance_request_for_bootstrap(
+            &fixture.transcript,
+            &envelope,
+            &fixture.bundle,
+            &request,
+        )
+        .unwrap()
+        .decode_account_governance_request_for_bootstrap(
+            &fixture.transcript,
+            &envelope,
+            &fixture.bundle,
+        )
+        .unwrap(),
+        request
+    );
+    let mut swapped_envelope = envelope.clone();
+    swapped_envelope.bootstrap_hash =
+        hub_core::pairing_bootstrap::PairingBootstrapHash::from_bytes([99; 32]);
+    assert!(
+        PairingBody::from_account_governance_request_for_bootstrap(
+            &fixture.transcript,
+            &swapped_envelope,
+            &fixture.bundle,
+            &request,
+        )
+        .is_err()
+    );
+    let mut swapped_operation_envelope = envelope.clone();
+    swapped_operation_envelope.authorization_operation_id = GovernanceOpId::from_bytes([95; 32]);
+    assert!(
+        PairingBody::from_account_governance_request_for_bootstrap(
+            &fixture.transcript,
+            &swapped_operation_envelope,
+            &fixture.bundle,
+            &request,
+        )
+        .is_err()
+    );
+    let mut wrong_target_unsigned = request.unsigned.clone();
+    wrong_target_unsigned.target_manifest_id = hub_core::ids::ManifestId::from_bytes([94; 32]);
+    wrong_target_unsigned.requester_manifest_id = wrong_target_unsigned.target_manifest_id;
+    let wrong_target_request = fixture
+        .initiator
+        .sign_account_governance_request(wrong_target_unsigned)
+        .unwrap();
+    assert!(
+        PairingBody::from_account_governance_request_for_bootstrap(
+            &fixture.transcript,
+            &envelope,
+            &fixture.bundle,
+            &wrong_target_request,
+        )
+        .is_err()
+    );
     let mut governance = fixture.governance.clone();
     governance.sort_by_key(|operation| operation.unsigned.governance_op_id);
     let evidence = AccountGovernanceEvidenceSetBody::from_envelopes(
@@ -484,6 +584,40 @@ fn opened_bootstrap_binds_verified_governance_closure_and_device_selectors() {
             complete: true,
         })
         .unwrap();
+    assert_eq!(
+        PairingBody::from_account_governance_page_for_request(
+            &fixture.transcript,
+            &request,
+            &page,
+        )
+            .unwrap()
+            .decode_account_governance_page_for_request(&fixture.transcript, &request)
+            .unwrap(),
+        page
+    );
+    let mut other_request_unsigned = request.unsigned.clone();
+    other_request_unsigned.request_nonce = AccountGovernanceRequestNonce::from_bytes([93; 32]);
+    let other_request = fixture
+        .initiator
+        .sign_account_governance_request(other_request_unsigned)
+        .unwrap();
+    assert!(
+        PairingBody::from_account_governance_page_for_request(
+            &fixture.transcript,
+            &other_request,
+            &page,
+        )
+        .is_err()
+    );
+    let mut wrong_kind =
+        PairingBody::from_account_governance_page_for_request(&fixture.transcript, &request, &page)
+            .unwrap();
+    wrong_kind.control_kind = PairingCarrierKind::BOOTSTRAP_CONFIRMATION;
+    assert!(
+        wrong_kind
+            .decode_account_governance_page_for_request(&fixture.transcript, &request)
+            .is_err()
+    );
     verify_account_governance_pages(&opened, &request, std::slice::from_ref(&page)).unwrap();
 
     let outsider = DeviceKeyBundle::generate(1, &mut PatternEntropy(95)).unwrap();

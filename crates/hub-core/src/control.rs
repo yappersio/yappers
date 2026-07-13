@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    account_governance::{AccountGovernancePage, AccountGovernanceRequest},
     bounded::BoundedBytes,
     codec::{
         CanonicalBody, CanonicalShapeError, WireBody, decode_canonical_body, encode_canonical_body,
@@ -14,7 +15,11 @@ use crate::{
     message::MessageType,
     pairing::{
         PairingAuthorizationProposal, PairingAuthorizationRequest, PairingCompletion,
-        PairingConfirmation, PairingPreAuthorizationTranscript,
+        PairingConfirmation, PairingPreAuthorizationTranscript, derive_pairing_transcript_digest,
+    },
+    pairing_bootstrap::{
+        PairingBootstrapBundle, PairingBootstrapConfirmation, PairingBootstrapEnvelope,
+        derive_pairing_bootstrap_hash,
     },
     wire::{MailboxCommandCarrierKind, PairingCarrierKind, WireVersion},
 };
@@ -225,6 +230,129 @@ impl PairingBody {
         Ok(proposal)
     }
 
+    pub fn from_bootstrap_envelope(
+        transcript: &PairingPreAuthorizationTranscript,
+        envelope: &PairingBootstrapEnvelope,
+    ) -> Result<Self, PairingControlError> {
+        validate_bootstrap_envelope_for_transcript(transcript, envelope)?;
+        Self::from_payload(PairingCarrierKind::BOOTSTRAP_ENVELOPE, transcript, envelope)
+    }
+
+    pub fn decode_bootstrap_envelope_for(
+        &self,
+        transcript: &PairingPreAuthorizationTranscript,
+    ) -> Result<PairingBootstrapEnvelope, PairingControlError> {
+        if self.control_kind != PairingCarrierKind::BOOTSTRAP_ENVELOPE {
+            return Err(PairingControlError::UnexpectedKind);
+        }
+        self.validate_transcript_envelope(transcript)?;
+        let envelope = decode_canonical_body::<PairingBootstrapEnvelope>(self.payload.as_slice())
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        validate_bootstrap_envelope_for_transcript(transcript, &envelope)?;
+        Ok(envelope)
+    }
+
+    pub fn from_account_governance_request_for_bootstrap(
+        transcript: &PairingPreAuthorizationTranscript,
+        envelope: &PairingBootstrapEnvelope,
+        bundle: &PairingBootstrapBundle,
+        request: &AccountGovernanceRequest,
+    ) -> Result<Self, PairingControlError> {
+        validate_governance_request_for_bootstrap(transcript, envelope, bundle, request)?;
+        Self::from_payload(
+            PairingCarrierKind::ACCOUNT_GOVERNANCE_REQUEST,
+            transcript,
+            request,
+        )
+    }
+
+    pub fn decode_account_governance_request_for_bootstrap(
+        &self,
+        transcript: &PairingPreAuthorizationTranscript,
+        envelope: &PairingBootstrapEnvelope,
+        bundle: &PairingBootstrapBundle,
+    ) -> Result<AccountGovernanceRequest, PairingControlError> {
+        if self.control_kind != PairingCarrierKind::ACCOUNT_GOVERNANCE_REQUEST {
+            return Err(PairingControlError::UnexpectedKind);
+        }
+        self.validate_transcript_envelope(transcript)?;
+        let request = decode_canonical_body(self.payload.as_slice())
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        validate_governance_request_for_bootstrap(transcript, envelope, bundle, &request)?;
+        Ok(request)
+    }
+
+    pub fn from_account_governance_page_for_request(
+        transcript: &PairingPreAuthorizationTranscript,
+        request: &AccountGovernanceRequest,
+        page: &AccountGovernancePage,
+    ) -> Result<Self, PairingControlError> {
+        page.validate_for_request(request)
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        Self::from_payload(
+            PairingCarrierKind::ACCOUNT_GOVERNANCE_PAGE,
+            transcript,
+            page,
+        )
+    }
+
+    pub fn decode_account_governance_page_for_request(
+        &self,
+        transcript: &PairingPreAuthorizationTranscript,
+        request: &AccountGovernanceRequest,
+    ) -> Result<AccountGovernancePage, PairingControlError> {
+        if self.control_kind != PairingCarrierKind::ACCOUNT_GOVERNANCE_PAGE {
+            return Err(PairingControlError::UnexpectedKind);
+        }
+        self.validate_transcript_envelope(transcript)?;
+        let page = decode_canonical_body::<AccountGovernancePage>(self.payload.as_slice())
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        page.validate_for_request(request)
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        Ok(page)
+    }
+
+    pub fn from_bootstrap_confirmation_for_envelope(
+        transcript: &PairingPreAuthorizationTranscript,
+        envelope: &PairingBootstrapEnvelope,
+        confirmation: &PairingBootstrapConfirmation,
+    ) -> Result<Self, PairingControlError> {
+        validate_bootstrap_envelope_for_transcript(transcript, envelope)?;
+        if confirmation.session_id != transcript.offer.session_id
+            || confirmation.authorization_operation_id != envelope.authorization_operation_id
+            || confirmation.bootstrap_hash != envelope.bootstrap_hash
+        {
+            return Err(PairingControlError::InvalidPayload);
+        }
+        Self::from_payload(
+            PairingCarrierKind::BOOTSTRAP_CONFIRMATION,
+            transcript,
+            confirmation,
+        )
+    }
+
+    pub fn decode_bootstrap_confirmation_for_envelope(
+        &self,
+        transcript: &PairingPreAuthorizationTranscript,
+        envelope: &PairingBootstrapEnvelope,
+    ) -> Result<PairingBootstrapConfirmation, PairingControlError> {
+        if self.control_kind != PairingCarrierKind::BOOTSTRAP_CONFIRMATION {
+            return Err(PairingControlError::UnexpectedKind);
+        }
+        self.validate_transcript_envelope(transcript)?;
+        validate_bootstrap_envelope_for_transcript(transcript, envelope)?;
+        let confirmation =
+            decode_canonical_body::<PairingBootstrapConfirmation>(self.payload.as_slice())
+                .map_err(|_| PairingControlError::InvalidPayload)?;
+        if confirmation.session_id != transcript.offer.session_id
+            || confirmation.authorization_operation_id != envelope.authorization_operation_id
+            || confirmation.bootstrap_hash != envelope.bootstrap_hash
+        {
+            return Err(PairingControlError::InvalidPayload);
+        }
+        Ok(confirmation)
+    }
+
     fn from_payload<T: CanonicalBody>(
         control_kind: PairingCarrierKind,
         transcript: &PairingPreAuthorizationTranscript,
@@ -268,6 +396,56 @@ impl PairingBody {
         }
         Ok(())
     }
+}
+
+fn validate_governance_request_for_bootstrap(
+    transcript: &PairingPreAuthorizationTranscript,
+    envelope: &PairingBootstrapEnvelope,
+    bundle: &PairingBootstrapBundle,
+    request: &AccountGovernanceRequest,
+) -> Result<(), PairingControlError> {
+    validate_bootstrap_envelope_for_transcript(transcript, envelope)?;
+    bundle
+        .validate_for_transcript(transcript)
+        .map_err(|_| PairingControlError::InvalidPayload)?;
+    let bootstrap_hash =
+        derive_pairing_bootstrap_hash(bundle).map_err(|_| PairingControlError::InvalidPayload)?;
+    if envelope.authorization_operation_id != bundle.authorization_operation_id
+        || envelope.bootstrap_hash != bootstrap_hash
+    {
+        return Err(PairingControlError::InvalidPayload);
+    }
+    request
+        .validate_shape()
+        .map_err(|_| PairingControlError::InvalidPayload)?;
+    let unsigned = &request.unsigned;
+    if unsigned.account_id != transcript.challenge.requested_account_id
+        || unsigned.target_manifest_id != bundle.manifest.manifest_id
+        || unsigned.target_heads.as_slice() != bundle.catch_up.governance_heads.as_slice()
+        || unsigned.bootstrap_hash != envelope.bootstrap_hash
+        || unsigned.requester_device_id != transcript.offer.initiator_device_id
+        || unsigned.requester_device_generation != transcript.offer.proposed_device_generation
+        || unsigned.initiator_endpoint_id != transcript.offer.initiator_endpoint_id
+        || unsigned.responder_endpoint_id != transcript.challenge.approver_endpoint_id
+    {
+        return Err(PairingControlError::InvalidPayload);
+    }
+    Ok(())
+}
+
+fn validate_bootstrap_envelope_for_transcript(
+    transcript: &PairingPreAuthorizationTranscript,
+    envelope: &PairingBootstrapEnvelope,
+) -> Result<(), PairingControlError> {
+    envelope
+        .validate_shape()
+        .map_err(|_| PairingControlError::InvalidPayload)?;
+    let digest = derive_pairing_transcript_digest(transcript)
+        .map_err(|_| PairingControlError::InvalidPayload)?;
+    if envelope.session_id != transcript.offer.session_id || envelope.transcript_digest != digest {
+        return Err(PairingControlError::InvalidPayload);
+    }
+    Ok(())
 }
 
 impl MailboxCommand {

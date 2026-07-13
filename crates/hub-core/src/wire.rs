@@ -685,6 +685,10 @@ closed_u16_registry!(
         COMPLETION = 3,
         AUTHORIZATION_REQUEST = 4,
         AUTHORIZATION_PROPOSAL = 5,
+        BOOTSTRAP_ENVELOPE = 6,
+        ACCOUNT_GOVERNANCE_REQUEST = 7,
+        ACCOUNT_GOVERNANCE_PAGE = 8,
+        BOOTSTRAP_CONFIRMATION = 9,
     }
 );
 closed_u16_registry!(

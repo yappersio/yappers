@@ -214,7 +214,11 @@ fn closed_u16_registries_accept_only_frozen_codes() {
         PairingCarrierKind::CONFIRMATION => 2,
         PairingCarrierKind::COMPLETION => 3,
         PairingCarrierKind::AUTHORIZATION_REQUEST => 4,
-        PairingCarrierKind::AUTHORIZATION_PROPOSAL => 5
+        PairingCarrierKind::AUTHORIZATION_PROPOSAL => 5,
+        PairingCarrierKind::BOOTSTRAP_ENVELOPE => 6,
+        PairingCarrierKind::ACCOUNT_GOVERNANCE_REQUEST => 7,
+        PairingCarrierKind::ACCOUNT_GOVERNANCE_PAGE => 8,
+        PairingCarrierKind::BOOTSTRAP_CONFIRMATION => 9
     ]);
     assert_registry!(PairingMode, [PairingMode::QR => 1]);
     assert_registry!(MailboxCommandCarrierKind, [MailboxCommandCarrierKind::OPAQUE_PAYLOAD => 1]);
