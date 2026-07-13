@@ -1,0 +1,296 @@
+use std::fmt;
+
+use hub_core::{
+    governance::GovernanceRefs,
+    ids::{AccountId, IrohEndpointId, MailboxInboxId},
+    manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
+    wire::WireVersion,
+};
+use hub_crypto::{
+    AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret, OsEntropy,
+    VaultError, VaultPassword, VaultRecord,
+};
+use hub_store::{InitialIdentity, LocalIdentity, StoreError};
+use hub_viewbase::ExternalContactEvidenceCatalog;
+use zeroize::Zeroizing;
+
+use crate::{HubAccountRebuildError, HubApp, RebuildAccountViewError};
+
+#[derive(Clone, Copy, Debug)]
+pub enum InitialVaultProtector<'password> {
+    WindowsUser,
+    Password(&'password VaultPassword),
+}
+
+pub struct InitializedAccount {
+    identity: LocalIdentity,
+    backup_words: Option<Zeroizing<String>>,
+}
+
+impl InitializedAccount {
+    #[must_use]
+    pub const fn identity(&self) -> LocalIdentity {
+        self.identity
+    }
+
+    #[must_use]
+    pub fn backup_words(&self) -> Option<&str> {
+        self.backup_words.as_ref().map(|words| words.as_str())
+    }
+
+    #[must_use]
+    pub fn has_backup_words(&self) -> bool {
+        self.backup_words.is_some()
+    }
+}
+
+impl fmt::Debug for InitializedAccount {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("InitializedAccount")
+            .field("identity", &self.identity)
+            .field(
+                "backup_words",
+                &self.backup_words.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
+}
+
+#[derive(Debug)]
+pub enum AccountInitializationOutcome {
+    Ready(InitializedAccount),
+    RecoveryRequired {
+        account: InitializedAccount,
+        error: LocalAccountActivationError,
+    },
+}
+
+impl AccountInitializationOutcome {
+    #[must_use]
+    pub const fn account(&self) -> &InitializedAccount {
+        match self {
+            Self::Ready(account) | Self::RecoveryRequired { account, .. } => account,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_ready(&self) -> bool {
+        matches!(self, Self::Ready(_))
+    }
+
+    #[must_use]
+    pub const fn recovery_error(&self) -> Option<&LocalAccountActivationError> {
+        match self {
+            Self::Ready(_) => None,
+            Self::RecoveryRequired { error, .. } => Some(error),
+        }
+    }
+
+    #[must_use]
+    pub fn into_account(self) -> InitializedAccount {
+        match self {
+            Self::Ready(account) | Self::RecoveryRequired { account, .. } => account,
+        }
+    }
+}
+
+impl HubApp {
+    pub fn create_account(
+        &self,
+        protector: InitialVaultProtector<'_>,
+    ) -> Result<AccountInitializationOutcome, AccountInitializationError> {
+        let mut entropy = OsEntropy;
+        self.create_account_with_entropy(protector, &mut entropy)
+    }
+
+    pub fn import_account(
+        &self,
+        words: &str,
+        protector: InitialVaultProtector<'_>,
+    ) -> Result<AccountInitializationOutcome, AccountInitializationError> {
+        let mnemonic = AccountMnemonic::import(words)?;
+        let mut entropy = OsEntropy;
+        self.initialize_account(mnemonic, protector, false, &mut entropy)
+    }
+
+    pub fn activate_local_account(
+        &self,
+    ) -> Result<Option<LocalIdentity>, LocalAccountActivationError> {
+        let Some(identity) = self.store().local_identity()? else {
+            return Ok(None);
+        };
+        self.activate_account(identity.account_id())?;
+        Ok(Some(identity))
+    }
+
+    fn create_account_with_entropy(
+        &self,
+        protector: InitialVaultProtector<'_>,
+        entropy: &mut impl EntropySource,
+    ) -> Result<AccountInitializationOutcome, AccountInitializationError> {
+        let mnemonic = AccountMnemonic::generate(entropy)?;
+        self.initialize_account(mnemonic, protector, true, entropy)
+    }
+
+    #[cfg(test)]
+    fn import_account_with_entropy(
+        &self,
+        words: &str,
+        protector: InitialVaultProtector<'_>,
+        entropy: &mut impl EntropySource,
+    ) -> Result<AccountInitializationOutcome, AccountInitializationError> {
+        let mnemonic = AccountMnemonic::import(words)?;
+        self.initialize_account(mnemonic, protector, false, entropy)
+    }
+
+    fn initialize_account(
+        &self,
+        mnemonic: AccountMnemonic,
+        protector: InitialVaultProtector<'_>,
+        reveal_backup: bool,
+        entropy: &mut impl EntropySource,
+    ) -> Result<AccountInitializationOutcome, AccountInitializationError> {
+        if self.store().local_identity()?.is_some() {
+            return Err(StoreError::IdentityInitConflict.into());
+        }
+        let root = mnemonic.derive_root_signing_key()?;
+        let account_id = root.account_id();
+        let device = DeviceKeyBundle::generate(1, entropy)?;
+        let endpoint_secret = IrohEndpointSecret::generate(entropy)?;
+        let endpoint_id = endpoint_id(&endpoint_secret);
+        let binding = device.sign_transport_binding(TransportBindingUnsigned {
+            version: WireVersion::new(),
+            account_id,
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+            iroh_endpoint_id: endpoint_id,
+            addressing_generation: 1,
+            direct_addresses: DirectAddresses::new(Vec::new())
+                .expect("an empty direct-address list is bounded"),
+            relay_urls: RelayUrls::new(Vec::new()).expect("an empty relay list is bounded"),
+        })?;
+        let mut mailbox_inbox_id = [0_u8; MailboxInboxId::BYTE_LEN];
+        entropy.fill(&mut mailbox_inbox_id)?;
+        let authorization = root.authorize_device(
+            &device,
+            binding,
+            MailboxInboxId::from_bytes(mailbox_inbox_id),
+            GovernanceRefs::new(Vec::new()).expect("an empty governance frontier is bounded"),
+            0,
+        )?;
+        let (root_vault, device_vault) = seal_vaults(
+            &mnemonic,
+            account_id,
+            &device,
+            &endpoint_secret,
+            protector,
+            entropy,
+        )?;
+        let backup_words = reveal_backup.then(|| mnemonic.expose_words());
+        self.store()
+            .install_initial_identity(&InitialIdentity::new(
+                root_vault,
+                device_vault,
+                authorization,
+            )?)?;
+        let identity = self
+            .store()
+            .local_identity()?
+            .ok_or(AccountInitializationError::IdentityMarkerMissing)?;
+        if identity.account_id() != account_id
+            || identity.device_id() != device.device_id()
+            || identity.device_generation() != device.generation()
+            || identity.iroh_endpoint_id() != endpoint_id
+        {
+            return Err(AccountInitializationError::IdentityMarkerMismatch);
+        }
+        let account = InitializedAccount {
+            identity,
+            backup_words,
+        };
+        Ok(match self.activate_account(account_id) {
+            Ok(()) => AccountInitializationOutcome::Ready(account),
+            Err(error) => AccountInitializationOutcome::RecoveryRequired { account, error },
+        })
+    }
+
+    fn activate_account(&self, account_id: AccountId) -> Result<(), LocalAccountActivationError> {
+        self.rebuild_account_view(account_id)?;
+        self.rebuild_account(account_id, &[], &ExternalContactEvidenceCatalog::empty())?;
+        Ok(())
+    }
+}
+
+fn endpoint_id(secret: &IrohEndpointSecret) -> IrohEndpointId {
+    let bytes = secret.to_bytes();
+    let secret = hub_net::IrohSecretKey::from_bytes(&bytes);
+    IrohEndpointId::from_bytes(*secret.public().as_bytes())
+}
+
+fn seal_vaults(
+    mnemonic: &AccountMnemonic,
+    account_id: AccountId,
+    device: &DeviceKeyBundle,
+    endpoint_secret: &IrohEndpointSecret,
+    protector: InitialVaultProtector<'_>,
+    entropy: &mut impl EntropySource,
+) -> Result<(VaultRecord, VaultRecord), VaultError> {
+    match protector {
+        InitialVaultProtector::WindowsUser => Ok((
+            VaultRecord::seal_root_windows(mnemonic, entropy)?,
+            VaultRecord::seal_device_windows(account_id, device, endpoint_secret, entropy)?,
+        )),
+        InitialVaultProtector::Password(password) => Ok((
+            VaultRecord::seal_root_password(mnemonic, password, entropy)?,
+            VaultRecord::seal_device_password(
+                account_id,
+                device,
+                endpoint_secret,
+                password,
+                entropy,
+            )?,
+        )),
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum AccountInitializationError {
+    #[error(transparent)]
+    Crypto(#[from] hub_crypto::CryptoError),
+    #[error(transparent)]
+    Entropy(#[from] EntropyError),
+    #[error(transparent)]
+    Vault(#[from] VaultError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error("durable initial identity marker is missing")]
+    IdentityMarkerMissing,
+    #[error("durable initial identity marker does not match generated device material")]
+    IdentityMarkerMismatch,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum LocalAccountActivationError {
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error("initial account-view publication failed")]
+    View(#[source] Box<RebuildAccountViewError>),
+    #[error("initial account runtime rebuild failed")]
+    Runtime(#[source] Box<HubAccountRebuildError>),
+}
+
+impl From<RebuildAccountViewError> for LocalAccountActivationError {
+    fn from(error: RebuildAccountViewError) -> Self {
+        Self::View(Box::new(error))
+    }
+}
+
+impl From<HubAccountRebuildError> for LocalAccountActivationError {
+    fn from(error: HubAccountRebuildError) -> Self {
+        Self::Runtime(Box::new(error))
+    }
+}
+
+#[cfg(test)]
+mod tests;

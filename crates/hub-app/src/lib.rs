@@ -1,5 +1,6 @@
 //! Product use-case and application-state orchestration boundary.
 
+mod account_initialization;
 mod account_view_publication;
 mod delivery;
 mod delivery_retry;
@@ -34,6 +35,10 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
+pub use account_initialization::{
+    AccountInitializationError, AccountInitializationOutcome, InitialVaultProtector,
+    InitializedAccount, LocalAccountActivationError,
+};
 pub use account_view_publication::{AccountViewPublicationError, RebuildAccountViewError};
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};
 pub use delivery_retry::{
