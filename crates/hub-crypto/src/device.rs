@@ -9,6 +9,7 @@ use hub_core::{
     ids::{DeviceId, EncryptionKeyId},
     manifest::{ManifestGovernanceProof, TransportBinding, TransportBindingUnsigned},
     packet::PacketSignable,
+    profile_card::{ProfileCard, ProfileCardUnsigned},
     relationship::{RelationshipEventUnsigned, SignedRelationshipEvent},
     wire::{Ed25519PublicKey, X25519PublicKey, derive_encryption_key_id},
 };
@@ -21,7 +22,7 @@ use crate::{
         sign_account_governance_page, sign_account_governance_request, sign_catalog_page,
         sign_catalog_request, sign_device_operation, sign_hub_card, sign_mailbox_device_command,
         sign_manifest_refresh_page, sign_manifest_refresh_request, sign_packet,
-        sign_peer_governance_page, sign_peer_governance_request, sign_receipt,
+        sign_peer_governance_page, sign_peer_governance_request, sign_profile_card, sign_receipt,
         sign_relationship_event, sign_transport_binding, verify_device_operation,
         verify_transport_binding,
     },
@@ -354,6 +355,19 @@ impl DeviceKeyBundle {
             crate::hub_card::verify_hub_card(&card, &proof.manifest)?;
         }
         Ok(card)
+    }
+
+    pub fn sign_profile_card(
+        &self,
+        unsigned: ProfileCardUnsigned,
+    ) -> Result<ProfileCard, CryptoError> {
+        if unsigned.signer_device_id != self.device_id
+            || unsigned.signer_device_generation != self.generation
+            || unsigned.signer_public_key != self.signing_key.public_key()
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        sign_profile_card(&self.signing_key.0, unsigned)
     }
 
     pub(crate) fn sign_packet(

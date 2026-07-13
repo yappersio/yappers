@@ -31,6 +31,7 @@ use hub_core::{
         PeerGovernanceRequestUnsigned, derive_peer_governance_page_id,
         derive_peer_governance_request_id,
     },
+    profile_card::{ProfileCard, ProfileCardUnsigned},
     receipt::{Receipt, ReceiptUnsigned},
     relationship::{RelationshipEventUnsigned, SignedRelationshipEvent},
     wire::{Ed25519PublicKey, Ed25519Signature, WireVersion},
@@ -543,6 +544,32 @@ pub(crate) fn verify_hub_card_signature(card: &HubCard) -> Result<(), CryptoErro
     verify_canonical(
         card.unsigned.signer_public_key,
         SignatureDomain::HubCard,
+        &card.unsigned,
+        card.device_signature,
+    )
+}
+
+pub(crate) fn sign_profile_card(
+    signing_key: &SigningSecret,
+    unsigned: ProfileCardUnsigned,
+) -> Result<ProfileCard, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let device_signature = sign_canonical(signing_key, SignatureDomain::ProfileCard, &unsigned)?;
+    Ok(ProfileCard {
+        version: WireVersion::new(),
+        unsigned,
+        device_signature,
+    })
+}
+
+pub(crate) fn verify_profile_card_signature(card: &ProfileCard) -> Result<(), CryptoError> {
+    card.validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    verify_canonical(
+        card.unsigned.signer_public_key,
+        SignatureDomain::ProfileCard,
         &card.unsigned,
         card.device_signature,
     )

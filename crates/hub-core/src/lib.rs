@@ -30,6 +30,7 @@ pub mod pairing_bootstrap;
 pub mod pairing_code;
 pub mod peer_governance;
 pub mod peer_governance_exchange;
+pub mod profile_card;
 pub mod receipt;
 pub mod relationship;
 pub mod relationship_policy;

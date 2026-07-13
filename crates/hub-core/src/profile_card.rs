@@ -1,0 +1,89 @@
+//! Device-signed presentation of the current account profile.
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    codec::{CanonicalBody, CanonicalShapeError, private},
+    domain::{ProfileDisplayName, ProfileSmallAvatar, ProfileText},
+    ids::{AccountId, DeviceId, ManifestId},
+    limits::PROFILE_CARD_BYTES,
+    wire::{Ed25519PublicKey, Ed25519Signature, WireVersion},
+};
+
+/// Shareable profile projection. Account Automerge state remains authoritative.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileCardUnsigned {
+    pub version: WireVersion,
+    pub account_id: AccountId,
+    pub manifest_id: ManifestId,
+    pub manifest_generation: u32,
+    pub signer_device_id: DeviceId,
+    pub signer_device_generation: u32,
+    pub signer_public_key: Ed25519PublicKey,
+    pub profile_revision: u64,
+    pub display_name: ProfileDisplayName,
+    pub about: Option<ProfileText>,
+    pub status: Option<ProfileText>,
+    pub small_avatar: Option<ProfileSmallAvatar>,
+    pub issued_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileCard {
+    pub version: WireVersion,
+    pub unsigned: ProfileCardUnsigned,
+    pub device_signature: Ed25519Signature,
+}
+
+impl ProfileCardUnsigned {
+    pub fn validate_shape(&self) -> Result<(), ProfileCardShapeError> {
+        if self.manifest_generation == 0 || self.signer_device_generation == 0 {
+            return Err(ProfileCardShapeError::InvalidGeneration);
+        }
+        if self.profile_revision == 0 {
+            return Err(ProfileCardShapeError::InvalidProfileRevision);
+        }
+        if self.issued_at_ms == 0 {
+            return Err(ProfileCardShapeError::InvalidIssueTime);
+        }
+        Ok(())
+    }
+}
+
+impl ProfileCard {
+    pub fn validate_shape(&self) -> Result<(), ProfileCardShapeError> {
+        self.unsigned.validate_shape()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ProfileCardShapeError {
+    #[error("profile card generation must be nonzero")]
+    InvalidGeneration,
+    #[error("profile revision must be nonzero")]
+    InvalidProfileRevision,
+    #[error("profile card issue time must be nonzero")]
+    InvalidIssueTime,
+}
+
+impl private::Sealed for ProfileCardUnsigned {}
+impl CanonicalBody for ProfileCardUnsigned {
+    const BODY_NAME: &'static str = "profile-card-unsigned-v1";
+    const MAX_BODY_BYTES: usize = PROFILE_CARD_BYTES;
+
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        ProfileCardUnsigned::validate_shape(self)
+            .map_err(|_| CanonicalShapeError::new("invalid profile card unsigned body"))
+    }
+}
+
+impl private::Sealed for ProfileCard {}
+impl CanonicalBody for ProfileCard {
+    const BODY_NAME: &'static str = "profile-card-v1";
+    const MAX_BODY_BYTES: usize = PROFILE_CARD_BYTES;
+
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        ProfileCard::validate_shape(self)
+            .map_err(|_| CanonicalShapeError::new("invalid profile card"))
+    }
+}

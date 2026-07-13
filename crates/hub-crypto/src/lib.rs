@@ -19,6 +19,7 @@ pub mod hub_card;
 pub mod outbox_payload;
 pub mod pairing;
 pub mod pairing_bootstrap;
+pub mod profile_card;
 pub mod root;
 pub mod seed;
 pub mod signing;
@@ -55,6 +56,7 @@ pub use pairing_bootstrap::{
     OpenedPairingBootstrap, open_pairing_bootstrap, open_pairing_bootstrap_confirmation,
     seal_pairing_bootstrap, seal_pairing_bootstrap_confirmation,
 };
+pub use profile_card::{CryptographicallyVerifiedProfileCard, verify_profile_card};
 pub use root::RootSigningKey;
 pub use seed::AccountMnemonic;
 pub use signing::{

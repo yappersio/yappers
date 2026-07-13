@@ -19,6 +19,7 @@ pub const PAYLOAD_AEAD_TAG_BYTES: usize = 16;
 pub const SIGNED_OP_DOMAIN_PAYLOAD_BYTES: usize = 65_536;
 pub const ACCOUNT_OPERATION_BODY_BYTES: usize = 64_506;
 pub const PROFILE_SMALL_AVATAR_BYTES: usize = 55_138;
+pub const PROFILE_CARD_BYTES: usize = 64 * 1024;
 pub const ACCOUNT_VIEW_SNAPSHOT_BYTES: usize = 16_777_216;
 pub const CANONICAL_DECODER_STATIC_NESTING: usize = 8;
 pub const PEAK_FRAME_HEAP_BYTES: usize = 3_145_728;
