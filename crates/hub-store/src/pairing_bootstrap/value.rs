@@ -16,7 +16,7 @@ pub(super) fn encode_value(
     snapshot: &PairingBootstrapSnapshot,
 ) -> Result<Vec<u8>, PairingBootstrapStoreError> {
     match (snapshot.stage, snapshot.ready.as_ref()) {
-        (PairingBootstrapStage::CatchingUp, None) => {}
+        (PairingBootstrapStage::CatchingUp | PairingBootstrapStage::HistoryUnavailable, None) => {}
         (PairingBootstrapStage::Ready, Some(ready)) => {
             validate_ready_state(&snapshot.bundle, ready)?;
         }
@@ -85,7 +85,7 @@ pub(super) fn decode_value(
         _ => unreachable!("ready length checked above"),
     };
     match (stage, ready.as_ref()) {
-        (PairingBootstrapStage::CatchingUp, None) => {}
+        (PairingBootstrapStage::CatchingUp | PairingBootstrapStage::HistoryUnavailable, None) => {}
         (PairingBootstrapStage::Ready, Some(ready)) => validate_ready_state(&bundle, ready)
             .map_err(|_| PairingBootstrapStoreError::Corrupt("ready pairing state is invalid"))?,
         _ => {

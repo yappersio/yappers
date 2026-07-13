@@ -20,8 +20,9 @@ use hub_core::{
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
 use hub_store::{
-    PairingCatchUpEvidence, PairingCatchUpStoreError, RelationshipStoreError, Store, StoreError,
-    TransportBindingInstallOutcome, TransportBindingSelector, TransportBindingStoreError,
+    PairingBootstrapStage, PairingCatchUpEvidence, PairingCatchUpStoreError,
+    RelationshipStoreError, Store, StoreError, TransportBindingInstallOutcome,
+    TransportBindingSelector, TransportBindingStoreError,
 };
 use hub_viewbase::validate_complete_governance;
 use redb::TableDefinition;
@@ -253,6 +254,10 @@ fn signed_complete_catalog_survives_restart_and_replay() {
         store.pairing_catch_up().get(fixture.account_id()).unwrap(),
         Some(evidence.clone())
     );
+    store
+        .pairing_bootstraps()
+        .mark_history_unavailable(fixture.account_id())
+        .unwrap();
     drop(store);
 
     let reopened = Store::open(Some(directory.path())).unwrap();
@@ -262,6 +267,28 @@ fn signed_complete_catalog_survives_restart_and_replay() {
             .get(fixture.account_id())
             .unwrap(),
         Some(evidence)
+    );
+    assert_eq!(
+        reopened
+            .pairing_bootstraps()
+            .get(fixture.account_id())
+            .unwrap()
+            .unwrap()
+            .stage,
+        PairingBootstrapStage::HistoryUnavailable
+    );
+    reopened
+        .pairing_bootstraps()
+        .mark_catching_up(fixture.account_id())
+        .unwrap();
+    assert_eq!(
+        reopened
+            .pairing_bootstraps()
+            .get(fixture.account_id())
+            .unwrap()
+            .unwrap()
+            .stage,
+        PairingBootstrapStage::CatchingUp
     );
 }
 

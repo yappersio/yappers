@@ -6,7 +6,7 @@ use hub_core::{
 use hub_crypto::{DeviceKeyBundle, EntropySource};
 use hub_net::{IrohEndpoint, IrohEndpointAddr};
 use hub_store::{
-    PairingBootstrapStage, PairingBootstrapStoreError, PairingReadyState, PairingWriterAuthority,
+    PairingBootstrapStoreError, PairingReadyState, PairingWriterAuthority,
     RelationshipDocumentDescriptor,
 };
 use hub_viewbase::ExternalContactEvidenceCatalog;
@@ -59,6 +59,38 @@ impl<'app> PairingCatchUpUseCases<'app> {
         fetched: &FetchedDeviceCatalog,
         entropy: &mut E,
     ) -> Result<PairingCatchUpReport, PairingCatchUpError> {
+        let account_id = fetched.account_id();
+        let result = self
+            .complete_once(
+                endpoint,
+                destination,
+                local_device,
+                local_manifest_proof,
+                fetched,
+                entropy,
+            )
+            .await;
+        if result
+            .as_ref()
+            .is_err_and(|error| error.history_is_unavailable())
+        {
+            self.app
+                .store()
+                .pairing_bootstraps()
+                .mark_history_unavailable(account_id)?;
+        }
+        result
+    }
+
+    async fn complete_once<E: EntropySource>(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+        local_device: &DeviceKeyBundle,
+        local_manifest_proof: &ManifestProofBytes,
+        fetched: &FetchedDeviceCatalog,
+        entropy: &mut E,
+    ) -> Result<PairingCatchUpReport, PairingCatchUpError> {
         if let Some(ready) = self.existing_ready(fetched)? {
             let PairingWriterAuthority::Enabled(writer_manifest_id) = ready.writer_authority else {
                 return Err(PairingCatchUpError::RequesterAuthorityMismatch);
@@ -88,8 +120,11 @@ impl<'app> PairingCatchUpUseCases<'app> {
             fetched.requester_manifest_id(),
             fetched,
         )?;
-
         self.app.device_catalog().record_pairing_catch_up(fetched)?;
+        self.app
+            .store()
+            .pairing_bootstraps()
+            .mark_catching_up(fetched.account_id())?;
         self.install_sync_authority(fetched)?;
 
         let mut refreshed_peer_governance = 0_u32;
@@ -177,7 +212,7 @@ impl<'app> PairingCatchUpUseCases<'app> {
             .pairing_bootstraps()
             .get(fetched.account_id())?
             .ok_or(PairingCatchUpError::BootstrapMissing)?;
-        if snapshot.stage == PairingBootstrapStage::CatchingUp {
+        if snapshot.stage.is_catching_up() {
             return Ok(None);
         }
         let ready = snapshot
@@ -377,6 +412,24 @@ impl PairingCatchUpError {
 
     fn account_view(error: RebuildAccountViewError) -> Self {
         Self::AccountView(Box::new(error))
+    }
+
+    fn history_is_unavailable(&self) -> bool {
+        match self {
+            Self::PeerGovernanceTargetUnavailable | Self::CatalogTargetMismatch => true,
+            Self::DeviceSync(error) => matches!(
+                error.as_ref(),
+                DeviceSyncNetworkError::Connect(_) | DeviceSyncNetworkError::ConnectionTimeout
+            ),
+            Self::PeerGovernance(error) => matches!(
+                error.as_ref(),
+                PeerGovernanceError::Network(
+                    hub_net::PeerGovernanceClientError::Connect(_)
+                        | hub_net::PeerGovernanceClientError::Timeout
+                ) | PeerGovernanceError::Unavailable
+            ),
+            _ => false,
+        }
     }
 }
 

@@ -236,6 +236,32 @@ fn atomic_install_survives_restart_and_exact_replay() {
 }
 
 #[test]
+fn history_unavailable_requires_durable_catch_up_evidence() {
+    let fixture = Fixture::new();
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    store
+        .pairing_bootstraps()
+        .install(&fixture.bundle, &fixture.governance)
+        .unwrap();
+    assert!(matches!(
+        store
+            .pairing_bootstraps()
+            .mark_history_unavailable(fixture.account_id()),
+        Err(PairingBootstrapStoreError::HistoryEvidenceMissing)
+    ));
+    assert_eq!(
+        store
+            .pairing_bootstraps()
+            .get(fixture.account_id())
+            .unwrap()
+            .unwrap()
+            .stage,
+        PairingBootstrapStage::CatchingUp
+    );
+}
+
+#[test]
 fn corrupt_persisted_bootstrap_fails_startup_audit() {
     let fixture = Fixture::new();
     let directory = tempfile::tempdir().unwrap();

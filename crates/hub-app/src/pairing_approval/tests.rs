@@ -241,7 +241,7 @@ async fn production_approval_reuses_exact_source_after_post_install_failure() {
             .unwrap()
             .unwrap()
             .stage,
-        PairingBootstrapStage::CatchingUp
+        PairingBootstrapStage::HistoryUnavailable
     );
     let stored_catalog = new_device_store
         .pairing_catch_up()

@@ -43,6 +43,7 @@ const MAX_PAIRING_BOOTSTRAP_BYTES_TOTAL: usize = 16 * 1024 * 1024;
 pub enum PairingBootstrapStage {
     CatchingUp = 1,
     Ready = 2,
+    HistoryUnavailable = 3,
 }
 
 impl PairingBootstrapStage {
@@ -50,10 +51,16 @@ impl PairingBootstrapStage {
         match value {
             1 => Ok(Self::CatchingUp),
             2 => Ok(Self::Ready),
+            3 => Ok(Self::HistoryUnavailable),
             _ => Err(PairingBootstrapStoreError::Corrupt(
                 "pairing bootstrap stage is invalid",
             )),
         }
+    }
+
+    #[must_use]
+    pub const fn is_catching_up(self) -> bool {
+        matches!(self, Self::CatchingUp | Self::HistoryUnavailable)
     }
 }
 
@@ -124,6 +131,61 @@ impl<'store> PairingBootstrapRepository<'store> {
             .map_err(StoreError::from)?
             .map(|value| decode_value(value.value(), account_id))
             .transpose()
+    }
+
+    pub fn mark_history_unavailable(
+        &self,
+        account_id: AccountId,
+    ) -> Result<(), PairingBootstrapStoreError> {
+        self.update_catch_up_stage(account_id, PairingBootstrapStage::HistoryUnavailable)
+    }
+
+    pub fn mark_catching_up(
+        &self,
+        account_id: AccountId,
+    ) -> Result<(), PairingBootstrapStoreError> {
+        self.update_catch_up_stage(account_id, PairingBootstrapStage::CatchingUp)
+    }
+
+    fn update_catch_up_stage(
+        &self,
+        account_id: AccountId,
+        stage: PairingBootstrapStage,
+    ) -> Result<(), PairingBootstrapStoreError> {
+        debug_assert!(stage.is_catching_up());
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        configure_write(&mut write)?;
+        let mut snapshot = bootstrap_snapshot_in_write(&write, account_id)?
+            .ok_or(PairingBootstrapStoreError::InvalidBootstrap)?;
+        if snapshot.stage == PairingBootstrapStage::Ready {
+            return Ok(());
+        }
+        if snapshot.stage == stage {
+            return Ok(());
+        }
+        if stage == PairingBootstrapStage::HistoryUnavailable
+            && write
+                .open_table(schema::PAIRING_CATCH_UP)
+                .map_err(StoreError::from)?
+                .get(account_id.as_bytes().as_slice())
+                .map_err(StoreError::from)?
+                .is_none()
+        {
+            return Err(PairingBootstrapStoreError::HistoryEvidenceMissing);
+        }
+        snapshot.stage = stage;
+        let encoded = encode_value(&snapshot)?;
+        write
+            .open_table(schema::PAIRING_BOOTSTRAPS)
+            .map_err(StoreError::from)?
+            .insert(account_id.as_bytes().as_slice(), encoded.as_slice())
+            .map_err(StoreError::from)?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(())
     }
 
     pub fn install(
@@ -502,6 +564,8 @@ pub enum PairingBootstrapStoreError {
     InstallConflict,
     #[error("pairing bootstrap storage quota is exceeded")]
     InstallQuotaExceeded,
+    #[error("history-unavailable pairing state requires durable catch-up evidence")]
+    HistoryEvidenceMissing,
     #[error("local device writer remains disabled while pairing catch-up is incomplete")]
     WriterCatchingUp,
     #[error("local writer does not match the paired ready device authority")]

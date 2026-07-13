@@ -95,7 +95,7 @@ impl<'store> PairingCatchUpRepository<'store> {
 
         let bootstrap = bootstrap_snapshot_in_write(&write, account_id)?
             .ok_or(PairingCatchUpStoreError::BootstrapMissing)?;
-        if bootstrap.stage != PairingBootstrapStage::CatchingUp {
+        if !bootstrap.stage.is_catching_up() {
             return Err(PairingCatchUpStoreError::WriterAlreadyReady);
         }
         let current_manifest = current_manifest_in_write(&write, account_id)?;
@@ -568,7 +568,7 @@ pub(crate) fn audit_pairing_catch_up(database: &redb::Database) -> Result<(), St
                 .ok_or(PairingCatchUpStoreError::BootstrapMissing)?;
             let trusted = trusted_snapshot_in_read(&read, account_id)?;
             match bootstrap.stage {
-                PairingBootstrapStage::CatchingUp => {
+                PairingBootstrapStage::CatchingUp | PairingBootstrapStage::HistoryUnavailable => {
                     let current_manifest = current_manifest_in_read(&read, account_id)?;
                     if !trusted.iter().any(|manifest| manifest == &current_manifest) {
                         return Err(PairingCatchUpStoreError::AuthorityMismatch);
@@ -664,11 +664,13 @@ pub(crate) fn audit_pairing_catch_up(database: &redb::Database) -> Result<(), St
             let account_id = AccountId::from_bytes(account_bytes);
             let bootstrap = bootstrap_snapshot_in_read(&read, account_id)?
                 .ok_or(PairingCatchUpStoreError::BootstrapMissing)?;
-            if bootstrap.stage == PairingBootstrapStage::Ready
-                && table
-                    .get(account_id.as_bytes().as_slice())
-                    .map_err(StoreError::from)?
-                    .is_none()
+            if matches!(
+                bootstrap.stage,
+                PairingBootstrapStage::Ready | PairingBootstrapStage::HistoryUnavailable
+            ) && table
+                .get(account_id.as_bytes().as_slice())
+                .map_err(StoreError::from)?
+                .is_none()
             {
                 return Err(PairingCatchUpStoreError::EvidenceMissing);
             }
@@ -700,7 +702,7 @@ pub(crate) fn relationship_catalog_in_read(
             .ok_or(PairingCatchUpStoreError::BootstrapMissing)?;
         let trusted = trusted_snapshot_in_read(read, account_id)?;
         let manifest = match bootstrap.stage {
-            PairingBootstrapStage::CatchingUp => {
+            PairingBootstrapStage::CatchingUp | PairingBootstrapStage::HistoryUnavailable => {
                 let manifest = current_manifest_in_read(read, account_id)?;
                 if !trusted.iter().any(|candidate| candidate == &manifest) {
                     return Err(PairingCatchUpStoreError::AuthorityMismatch);

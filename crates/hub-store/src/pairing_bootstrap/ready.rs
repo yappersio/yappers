@@ -99,7 +99,7 @@ fn enforce_writer(
     {
         let bootstrap = decode_value(value.value(), writer.account_id)?;
         match bootstrap.stage {
-            PairingBootstrapStage::CatchingUp => {
+            PairingBootstrapStage::CatchingUp | PairingBootstrapStage::HistoryUnavailable => {
                 return Err(PairingBootstrapStoreError::WriterCatchingUp);
             }
             PairingBootstrapStage::Ready => {
