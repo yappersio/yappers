@@ -9,7 +9,10 @@ use hub_core::{
     bounded::BoundedString,
     codec::encode_canonical_body,
     device_sync::SyncBudget,
-    domain::{AccountOperationBody, AccountOperationPayload, OperationCausalParents, ProfileSet},
+    domain::{
+        AccountContactBlocked, AccountOperationBody, AccountOperationPayload,
+        OperationCausalParents, ProfileSet,
+    },
     governance::{
         DocumentIdBody, DomainOperationPayload, GovernanceRefs, OperationIdBody,
         RootGovernanceEnvelope, ScopeIdBody, SignedOp, SignedOpUnsigned, derive_operation_id,
@@ -17,7 +20,9 @@ use hub_core::{
     },
     ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId, OperationId},
     manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
-    wire::{AccountOperationKind, DeviceOperationKind, DocumentKind, WireVersion},
+    wire::{
+        AccountOperationKind, DeviceOperationKind, DocumentKind, ReducedContactState, WireVersion,
+    },
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
 use hub_store::PeerSyncKey;
@@ -31,7 +36,7 @@ const MNEMONIC: &str =
 const MAX_EXCHANGE_ROUNDS: usize = 16;
 
 #[test]
-fn three_devices_converge_after_empty_multi_peer_catch_up() {
+fn three_devices_converge_profile_and_block_after_empty_multi_peer_catch_up() {
     let dir_a = tempfile::tempdir().unwrap();
     let dir_b = tempfile::tempdir().unwrap();
     let dir_c = tempfile::tempdir().unwrap();
@@ -92,8 +97,14 @@ fn three_devices_converge_after_empty_multi_peer_catch_up() {
 
     let operation_a =
         profile_operation(&device_a, &descriptor, manifest.manifest_id, "profile-a", 1);
-    let operation_b =
-        profile_operation(&device_b, &descriptor, manifest.manifest_id, "profile-b", 2);
+    let blocked_peer = AccountId::from_bytes([77; 32]);
+    let operation_b = contact_blocked_operation(
+        &device_b,
+        &descriptor,
+        manifest.manifest_id,
+        blocked_peer,
+        2,
+    );
     publish(&app_a, &device_a, &descriptor, &operation_a);
     publish(&app_b, &device_b, &descriptor, &operation_b);
     assert!(
@@ -234,6 +245,25 @@ fn three_devices_converge_after_empty_multi_peer_catch_up() {
         .unwrap();
     assert_eq!(rebuilt_b.account.snapshot(), rebuilt_a.account.snapshot());
     assert_eq!(rebuilt_c.account.snapshot(), rebuilt_a.account.snapshot());
+    let snapshot = rebuilt_a.account.snapshot();
+    assert_eq!(
+        snapshot
+            .id_body
+            .profile
+            .as_ref()
+            .unwrap()
+            .display_name
+            .as_str(),
+        "profile-c"
+    );
+    let blocked = snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .iter()
+        .find(|contact| contact.peer_account == blocked_peer)
+        .unwrap();
+    assert_eq!(blocked.state, ReducedContactState::BLOCKED);
 
     let mut manifests = ManifestCatalog::new();
     manifests
@@ -467,12 +497,51 @@ fn profile_operation(
         status: None,
         small_avatar: None,
     };
+    account_operation(
+        device,
+        descriptor,
+        manifest_id,
+        AccountOperationKind::PROFILE_SET,
+        encode_canonical_body(&profile).unwrap(),
+        created_at_ms,
+    )
+}
+
+fn contact_blocked_operation(
+    device: &DeviceKeyBundle,
+    descriptor: &AccountDocumentDescriptor,
+    manifest_id: ManifestId,
+    peer_account: AccountId,
+    created_at_ms: u64,
+) -> SignedOp {
+    let blocked = AccountContactBlocked {
+        version: WireVersion::new(),
+        peer_account,
+        request_id: None,
+    };
+    account_operation(
+        device,
+        descriptor,
+        manifest_id,
+        AccountOperationKind::CONTACT_BLOCKED,
+        encode_canonical_body(&blocked).unwrap(),
+        created_at_ms,
+    )
+}
+
+fn account_operation(
+    device: &DeviceKeyBundle,
+    descriptor: &AccountDocumentDescriptor,
+    manifest_id: ManifestId,
+    operation_kind: AccountOperationKind,
+    operation_body: Vec<u8>,
+    created_at_ms: u64,
+) -> SignedOp {
     let payload = AccountOperationPayload {
         version: WireVersion::new(),
-        operation_kind: AccountOperationKind::PROFILE_SET,
+        operation_kind,
         causal_parents: OperationCausalParents::new(Vec::new()).unwrap(),
-        operation_body: AccountOperationBody::new(encode_canonical_body(&profile).unwrap())
-            .unwrap(),
+        operation_body: AccountOperationBody::new(operation_body).unwrap(),
     };
     let id_body = OperationIdBody {
         version: WireVersion::new(),

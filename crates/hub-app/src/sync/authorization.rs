@@ -584,6 +584,19 @@ mod tests {
     }
 
     #[test]
+    fn revoked_peer_is_not_authorized_for_sync() {
+        let owner = owner(manifest(2, false));
+        assert!(matches!(
+            owner.authorize_peer(
+                DeviceId::from_bytes([3; 32]),
+                4,
+                IrohEndpointId::from_bytes([5; 32]),
+            ),
+            Err(AuthorizedPeerError::PeerNotActive)
+        ));
+    }
+
+    #[test]
     fn addressing_update_invalidates_context_and_rejects_rollback_or_conflict() {
         let mut owner = owner(manifest(1, true));
         let context = owner
