@@ -70,8 +70,8 @@ fn two_process_cli_pairs_and_persists_a_non_admin_device() {
         .unwrap();
     assert!(remaining_joiner_stdout.contains("paired=true"));
     assert!(!remaining_joiner_stdout.contains(&pairing_code));
-
     approver.kill_and_wait();
+
     let status = command(joiner_dir.path())
         .args(["--json", "account", "status"])
         .output()
@@ -87,6 +87,53 @@ fn two_process_cli_pairs_and_persists_a_non_admin_device() {
     assert_eq!(value["account_admin"], false);
     assert!(value["root_protector"].is_null());
     assert_eq!(value["device_protector"], "windows_user_dpapi");
+
+    let joiner_devices = json_command(joiner_dir.path(), &["device", "list"]);
+    let approver_device = joiner_devices["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|device| device["is_local"] == false)
+        .unwrap();
+    let approver_device_id = approver_device["device_id"].as_str().unwrap();
+    let approver_generation = approver_device["device_generation"]
+        .as_u64()
+        .unwrap()
+        .to_string();
+    let mut sync_server = ChildGuard::spawn(
+        command(approver_dir.path())
+            .args(["device", "sync-listen", "--local"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    );
+    let mut sync_server_stdout = BufReader::new(sync_server.stdout());
+    let mut sync_server_lines = String::new();
+    let sync_server_direct_address = loop {
+        let mut line = String::new();
+        assert_ne!(sync_server_stdout.read_line(&mut line).unwrap(), 0);
+        sync_server_lines.push_str(&line);
+        if let Some(address) = line.trim_end().strip_prefix("direct_address=") {
+            break address.to_owned();
+        }
+    };
+    assert!(sync_server_lines.contains("sync_listening=true"));
+    let synced = json_command(
+        joiner_dir.path(),
+        &[
+            "device",
+            "sync",
+            approver_device_id,
+            &approver_generation,
+            "--local",
+            "--direct-address",
+            &sync_server_direct_address,
+        ],
+    );
+    assert_eq!(synced["synced"], true);
+    assert_eq!(synced["peer_device_id"], approver_device_id);
+    let sync_status = json_command(joiner_dir.path(), &["device", "sync-status"]);
+    assert_eq!(sync_status["peers"].as_array().unwrap().len(), 1);
+    sync_server.kill_and_wait();
 
     let device_id = value["device_id"].as_str().unwrap();
     let generation = value["device_generation"].as_u64().unwrap().to_string();

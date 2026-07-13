@@ -1,10 +1,14 @@
 use std::io::{self, IsTerminal, Read, Write};
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use clap::Subcommand;
-use hub_app::{DeviceAuthorityStatus, HubApp, PairingApproverServer, PendingDevicePairing};
+use hub_app::{
+    AccountSyncServer, DeviceAuthorityStatus, HubApp, PairingApproverServer, PendingDevicePairing,
+};
 use hub_core::ids::DeviceId;
 use hub_core::pairing_code::{PairingCodeError, decode_pairing_qr};
+use hub_crypto::OsEntropy;
 use hub_net::EndpointMode;
 use zeroize::Zeroizing;
 
@@ -22,6 +26,27 @@ pub enum DeviceCommand {
         device_id: String,
         /// Exact device generation to revoke.
         generation: u32,
+    },
+    /// Show durable per-peer account sync state.
+    SyncStatus,
+    /// Serve account catalog, peer-governance, and document sync protocols.
+    SyncListen {
+        /// Use loopback-only transport for local multi-client testing.
+        #[arg(long)]
+        local: bool,
+    },
+    /// Pull and merge account documents with one active account device.
+    Sync {
+        /// Device id as 64 lowercase hexadecimal characters.
+        device_id: String,
+        /// Exact active device generation.
+        generation: u32,
+        /// Use loopback-only transport for local multi-client testing.
+        #[arg(long)]
+        local: bool,
+        /// Add a live direct address advertised by the target listener.
+        #[arg(long = "direct-address")]
+        direct_addresses: Vec<SocketAddr>,
     },
     /// Show a QR payload and wait for an existing root device to pair this device.
     PairListen {
@@ -44,6 +69,26 @@ pub async fn run(command: DeviceCommand, output: OutputMode) -> Result<(), Devic
             device_id,
             generation,
         } => revoke(&device_id, generation, output),
+        DeviceCommand::SyncStatus => sync_status(output),
+        DeviceCommand::SyncListen { local } => {
+            reject_json(output)?;
+            sync_listen(mode(local)).await
+        }
+        DeviceCommand::Sync {
+            device_id,
+            generation,
+            local,
+            direct_addresses,
+        } => {
+            sync(
+                &device_id,
+                generation,
+                mode(local),
+                &direct_addresses,
+                output,
+            )
+            .await
+        }
         DeviceCommand::PairListen { local } => {
             reject_json(output)?;
             pair_listen(mode(local)).await
@@ -53,6 +98,139 @@ pub async fn run(command: DeviceCommand, output: OutputMode) -> Result<(), Devic
             pair_approve(mode(local)).await
         }
     }
+}
+
+fn sync_status(output: OutputMode) -> Result<(), DeviceCommandError> {
+    let app = HubApp::open(None)?;
+    let status = app.account_sync().status()?;
+    if output.is_json() {
+        let peers = status
+            .peers
+            .iter()
+            .map(|peer| {
+                serde_json::json!({
+                    "device_id": encode_id(peer.device_id.as_bytes()),
+                    "device_generation": peer.device_generation,
+                    "recorded_documents": peer.recorded_documents,
+                    "total_documents": peer.total_documents,
+                })
+            })
+            .collect::<Vec<_>>();
+        super::write_json(&serde_json::json!({
+            "account_id": encode_id(status.account_id.as_bytes()),
+            "manifest_id": encode_id(status.manifest_id.as_bytes()),
+            "local_device_id": encode_id(status.local_device_id.as_bytes()),
+            "local_device_generation": status.local_device_generation,
+            "total_documents": status.total_documents,
+            "peers": peers,
+        }))?;
+        return Ok(());
+    }
+    println!("account_id={}", encode_id(status.account_id.as_bytes()));
+    println!("manifest_id={}", encode_id(status.manifest_id.as_bytes()));
+    println!("total_documents={}", status.total_documents);
+    for peer in status.peers {
+        println!(
+            "device_id={} generation={} recorded_documents={} total_documents={}",
+            encode_id(peer.device_id.as_bytes()),
+            peer.device_generation,
+            peer.recorded_documents,
+            peer.total_documents,
+        );
+    }
+    Ok(())
+}
+
+async fn sync_listen(mode: EndpointMode) -> Result<(), DeviceCommandError> {
+    let app = Arc::new(HubApp::open(None)?);
+    let server = AccountSyncServer::start(app, mode).await?;
+    let identity = server.identity();
+    let address = server.endpoint_addr();
+    println!("sync_listening=true");
+    println!("account_id={}", encode_id(identity.account_id().as_bytes()));
+    println!("device_id={}", encode_id(identity.device_id().as_bytes()));
+    println!("device_generation={}", identity.device_generation());
+    println!(
+        "iroh_endpoint_id={}",
+        encode_id(identity.iroh_endpoint_id().as_bytes())
+    );
+    for direct in address.ip_addrs() {
+        println!("direct_address={direct}");
+    }
+    for relay in address.relay_urls() {
+        println!("relay_url={relay}");
+    }
+    io::stdout().flush()?;
+    tokio::signal::ctrl_c().await?;
+    server.shutdown().await?;
+    Ok(())
+}
+
+async fn sync(
+    encoded_device_id: &str,
+    generation: u32,
+    mode: EndpointMode,
+    direct_addresses: &[SocketAddr],
+    output: OutputMode,
+) -> Result<(), DeviceCommandError> {
+    let peer_device_id = parse_device_id(encoded_device_id)?;
+    let app = HubApp::open(None)?;
+    let mut destination = app.account_sync().destination(peer_device_id, generation)?;
+    for address in direct_addresses {
+        destination = destination.with_ip_addr(*address);
+    }
+    let node = app.unlock_local_device_windows()?.bind(mode).await?;
+    node.refresh_transport_binding(&app)?;
+    let report = app
+        .account_sync()
+        .sync_peer(
+            &node,
+            destination,
+            peer_device_id,
+            generation,
+            &mut OsEntropy,
+        )
+        .await;
+    node.shutdown().await;
+    let report = report?;
+    if output.is_json() {
+        let documents = report
+            .documents
+            .iter()
+            .map(|document| {
+                serde_json::json!({
+                    "document_id": encode_id(document.document_id.as_bytes()),
+                    "sent_messages": document.sync.sent_messages,
+                    "received_messages": document.sync.received_messages,
+                    "applied_changes": document.sync.applied_changes,
+                    "turns": document.sync.turns,
+                })
+            })
+            .collect::<Vec<_>>();
+        super::write_json(&serde_json::json!({
+            "synced": true,
+            "account_id": encode_id(report.account_id.as_bytes()),
+            "manifest_id": encode_id(report.manifest_id.as_bytes()),
+            "peer_device_id": encode_id(report.peer_device_id.as_bytes()),
+            "peer_device_generation": report.peer_device_generation,
+            "catalog_id": encode_id(report.catalog_id.as_bytes()),
+            "refreshed_peer_governance": report.refreshed_peer_governance,
+            "documents": documents,
+        }))?;
+        return Ok(());
+    }
+    println!("synced=true");
+    println!(
+        "peer_device_id={}",
+        encode_id(report.peer_device_id.as_bytes())
+    );
+    println!("peer_device_generation={}", report.peer_device_generation);
+    println!("documents={}", report.documents.len());
+    println!(
+        "refreshed_peer_governance={}",
+        report.refreshed_peer_governance
+    );
+    Ok(())
 }
 
 fn list(output: OutputMode) -> Result<(), DeviceCommandError> {
@@ -210,6 +388,9 @@ async fn pair_approve(mode: EndpointMode) -> Result<(), DeviceCommandError> {
     println!("account_id={}", encode_id(report.account_id.as_bytes()));
     println!("device_id={}", encode_id(report.device_id.as_bytes()));
     println!("device_generation={}", report.device_generation);
+    for direct in server.endpoint_addr().ip_addrs() {
+        println!("direct_address={direct}");
+    }
     println!("serving_catch_up=true");
     io::stdout().flush()?;
     tokio::signal::ctrl_c().await?;
@@ -272,7 +453,17 @@ pub enum DeviceCommandError {
     #[error(transparent)]
     DeviceManagement(Box<hub_app::DeviceManagementError>),
     #[error(transparent)]
+    AccountSync(Box<hub_app::AccountSyncError>),
+    #[error(transparent)]
+    AccountSyncServer(Box<hub_app::AccountSyncServerError>),
+    #[error(transparent)]
     RootUnlock(#[from] hub_app::LocalRootUnlockError),
+    #[error(transparent)]
+    DeviceUnlock(#[from] hub_app::LocalDeviceUnlockError),
+    #[error(transparent)]
+    DeviceBind(#[from] hub_app::LocalDeviceBindError),
+    #[error(transparent)]
+    TransportBinding(#[from] hub_app::LocalTransportBindingError),
     #[error(transparent)]
     Store(#[from] hub_store::StoreError),
 }
@@ -280,6 +471,18 @@ pub enum DeviceCommandError {
 impl From<hub_app::DeviceManagementError> for DeviceCommandError {
     fn from(error: hub_app::DeviceManagementError) -> Self {
         Self::DeviceManagement(Box::new(error))
+    }
+}
+
+impl From<hub_app::AccountSyncError> for DeviceCommandError {
+    fn from(error: hub_app::AccountSyncError) -> Self {
+        Self::AccountSync(Box::new(error))
+    }
+}
+
+impl From<hub_app::AccountSyncServerError> for DeviceCommandError {
+    fn from(error: hub_app::AccountSyncServerError) -> Self {
+        Self::AccountSyncServer(Box::new(error))
     }
 }
 
