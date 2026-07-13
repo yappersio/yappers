@@ -1,4 +1,4 @@
-use std::fmt;
+use std::{fmt, sync::Arc};
 
 use hub_core::{
     bounded::{BoundedString, LimitError},
@@ -24,7 +24,8 @@ impl UnlockedLocalDevice {
     }
 
     pub async fn bind(self, mode: EndpointMode) -> Result<LocalDeviceNode, LocalDeviceBindError> {
-        let secret = endpoint_secret(&self.vault);
+        let (device, endpoint_secret) = self.vault.into_parts();
+        let secret = iroh_secret(&endpoint_secret);
         let endpoint = EndpointConfig::new(secret, mode).bind().await?;
         let actual = IrohEndpointId::from_bytes(*endpoint.id().as_bytes());
         if actual != self.identity.iroh_endpoint_id() {
@@ -33,7 +34,7 @@ impl UnlockedLocalDevice {
         }
         Ok(LocalDeviceNode {
             identity: self.identity,
-            _vault: self.vault,
+            device: Arc::new(device),
             endpoint,
         })
     }
@@ -51,7 +52,7 @@ impl fmt::Debug for UnlockedLocalDevice {
 
 pub struct LocalDeviceNode {
     identity: LocalIdentity,
-    _vault: DeviceVaultSession,
+    device: Arc<hub_crypto::DeviceKeyBundle>,
     endpoint: IrohEndpoint,
 }
 
@@ -67,7 +68,12 @@ impl LocalDeviceNode {
     }
 
     pub(crate) fn signing_device(&self) -> &hub_crypto::DeviceKeyBundle {
-        self._vault.device()
+        &self.device
+    }
+
+    #[must_use]
+    pub fn shared_signing_device(&self) -> Arc<hub_crypto::DeviceKeyBundle> {
+        Arc::clone(&self.device)
     }
 
     pub fn refresh_transport_binding(
@@ -105,8 +111,7 @@ impl LocalDeviceNode {
             .checked_add(1)
             .ok_or(LocalTransportBindingError::GenerationExhausted)?;
         let binding = self
-            ._vault
-            .device()
+            .device
             .sign_transport_binding(TransportBindingUnsigned {
                 version: WireVersion::new(),
                 account_id: self.identity.account_id(),
@@ -186,7 +191,11 @@ fn validate_unlocked(
 }
 
 fn endpoint_secret(vault: &DeviceVaultSession) -> IrohSecretKey {
-    let bytes = vault.iroh_endpoint_secret().to_bytes();
+    iroh_secret(vault.iroh_endpoint_secret())
+}
+
+fn iroh_secret(secret: &hub_crypto::IrohEndpointSecret) -> IrohSecretKey {
+    let bytes = secret.to_bytes();
     IrohSecretKey::from_bytes(&bytes)
 }
 

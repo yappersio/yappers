@@ -308,6 +308,11 @@ impl DeviceVaultSession {
         &self.iroh_endpoint_secret
     }
 
+    #[must_use]
+    pub fn into_parts(self) -> (DeviceKeyBundle, IrohEndpointSecret) {
+        (self.device, self.iroh_endpoint_secret)
+    }
+
     pub fn lock(self) {}
 }
 
