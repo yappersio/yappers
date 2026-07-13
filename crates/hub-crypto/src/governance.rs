@@ -43,6 +43,15 @@ impl RootSigningKey {
             initial_transport_binding,
             mailbox_inbox_id,
         };
+        self.authorize_device_payload(payload, parents, logical_height)
+    }
+
+    pub fn authorize_device_payload(
+        &self,
+        payload: DeviceAuthorizedPayload,
+        parents: GovernanceRefs,
+        logical_height: u64,
+    ) -> Result<RootGovernanceEnvelope, CryptoError> {
         payload
             .validate_for_account(self.account_id())
             .map_err(|_| CryptoError::InvalidProtocolBody)?;

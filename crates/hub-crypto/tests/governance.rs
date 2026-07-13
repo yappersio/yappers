@@ -191,6 +191,23 @@ fn root_governance_constructors_reject_invalid_binding_and_freeze_points() {
     verify_governance_operation_crypto(fixture.root.account_id(), &revoke_with_lanes).unwrap();
 }
 
+#[test]
+fn root_can_authorize_verified_public_device_material_without_device_secrets() {
+    let fixture = Fixture::new();
+    let expected = fixture.proof.governance_operations.as_slice()[0].clone();
+    let payload = hub_core::codec::decode_canonical_body::<DeviceAuthorizedPayload>(
+        expected.unsigned.id_body.action_payload.as_slice(),
+    )
+    .unwrap();
+
+    let authorized = fixture
+        .root
+        .authorize_device_payload(payload, GovernanceRefs::new(Vec::new()).unwrap(), 0)
+        .unwrap();
+
+    assert_eq!(authorized, expected);
+}
+
 struct Fixture {
     root: RootSigningKey,
     device: DeviceKeyBundle,
