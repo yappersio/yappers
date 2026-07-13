@@ -1,0 +1,280 @@
+use std::{
+    fs::{File, OpenOptions},
+    io::{Read, Write},
+    path::Path,
+};
+
+use hub_core::{
+    governance::RootGovernanceEnvelope,
+    ids::{AccountId, DeviceId, GovernanceOpId, IrohEndpointId, ManifestId},
+    manifest::DeviceManifest,
+};
+use hub_crypto::VaultRecordKind;
+use hub_viewbase::validate_complete_governance;
+use serde::{Deserialize, Serialize};
+
+use crate::{Store, StoreError, StoreResult, VaultKey};
+
+pub(super) const MARKER_FILE: &str = "identity.current";
+const MARKER_TEMP_FILE: &str = "identity.current.tmp";
+const MARKER_MAGIC: &[u8; 8] = b"HUBIDENT";
+const MAX_MARKER_BYTES: usize = 512;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalIdentity {
+    account_id: AccountId,
+    device_id: DeviceId,
+    device_generation: u32,
+    governance_op_id: GovernanceOpId,
+    manifest_id: ManifestId,
+    iroh_endpoint_id: IrohEndpointId,
+}
+
+impl LocalIdentity {
+    pub(super) fn from_initial_authority(
+        authorization: &RootGovernanceEnvelope,
+        manifest: &DeviceManifest,
+    ) -> StoreResult<Self> {
+        let account_id = authorization.unsigned.id_body.account_id;
+        let governance =
+            validate_complete_governance(account_id, std::slice::from_ref(authorization)).map_err(
+                |_| StoreError::IdentityInitCorrupt("local identity authority is invalid"),
+            )?;
+        let derived = governance
+            .authority_snapshot()
+            .map_err(|_| StoreError::IdentityInitCorrupt("local identity manifest is unavailable"))?
+            .manifest()
+            .clone();
+        if &derived != manifest {
+            return Err(StoreError::IdentityInitCorrupt(
+                "local identity authority and manifest differ",
+            ));
+        }
+        let [device] = manifest.id_body.active_devices.as_slice() else {
+            return Err(StoreError::IdentityInitCorrupt(
+                "local identity manifest must contain one device",
+            ));
+        };
+        Ok(Self {
+            account_id,
+            device_id: device.device_id,
+            device_generation: device.device_generation,
+            governance_op_id: authorization.unsigned.governance_op_id,
+            manifest_id: manifest.manifest_id,
+            iroh_endpoint_id: device.transport_binding.unsigned.iroh_endpoint_id,
+        })
+    }
+
+    #[must_use]
+    pub const fn account_id(self) -> AccountId {
+        self.account_id
+    }
+
+    #[must_use]
+    pub const fn device_id(self) -> DeviceId {
+        self.device_id
+    }
+
+    #[must_use]
+    pub const fn device_generation(self) -> u32 {
+        self.device_generation
+    }
+
+    #[must_use]
+    pub const fn governance_op_id(self) -> GovernanceOpId {
+        self.governance_op_id
+    }
+
+    #[must_use]
+    pub const fn manifest_id(self) -> ManifestId {
+        self.manifest_id
+    }
+
+    #[must_use]
+    pub const fn iroh_endpoint_id(self) -> IrohEndpointId {
+        self.iroh_endpoint_id
+    }
+}
+
+pub(super) fn ensure(store: &Store, identity: &LocalIdentity) -> StoreResult<()> {
+    let encoded = encode(identity)?;
+    let path = store.data_dir().join(MARKER_FILE);
+    if let Some(existing) = read_optional(&path)? {
+        if existing == encoded {
+            return Ok(());
+        }
+        return Err(StoreError::IdentityInitConflict);
+    }
+    remove_stale_temp(store.data_dir())?;
+    let temp = store.data_dir().join(MARKER_TEMP_FILE);
+    let mut options = OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(&temp)
+        .map_err(|source| super::identity_io("create marker", &temp, source))?;
+    file.write_all(&encoded)
+        .map_err(|source| super::identity_io("write marker", &temp, source))?;
+    file.sync_all()
+        .map_err(|source| super::identity_io("sync marker", &temp, source))?;
+    super::publish_pending(&temp, &path)
+        .map_err(|source| super::identity_io("publish marker", &path, source))?;
+    super::sync_parent(store.data_dir())
+        .map_err(|source| super::identity_io("sync identity directory", store.data_dir(), source))
+}
+
+pub(super) fn load(store: &Store) -> StoreResult<Option<LocalIdentity>> {
+    read_optional(&store.data_dir().join(MARKER_FILE))?
+        .as_deref()
+        .map(decode)
+        .transpose()
+}
+
+pub(super) fn load_and_audit(store: &Store) -> StoreResult<Option<LocalIdentity>> {
+    let identity = load(store)?;
+    if let Some(identity) = identity {
+        audit_identity(store, identity)?;
+    } else if store.vault().has_any_records()? {
+        return Err(StoreError::IdentityInitCorrupt(
+            "local identity marker is missing",
+        ));
+    }
+    Ok(identity)
+}
+
+pub(crate) fn audit(store: &Store) -> StoreResult<()> {
+    if let Some(identity) = load(store)? {
+        audit_identity(store, identity)?;
+    }
+    Ok(())
+}
+
+fn audit_identity(store: &Store, identity: LocalIdentity) -> StoreResult<()> {
+    for kind in [VaultRecordKind::Root, VaultRecordKind::Device] {
+        store
+            .vault()
+            .load(VaultKey::new(identity.account_id, kind))?;
+    }
+    let authorization = store
+        .governance()
+        .get(identity.account_id, identity.governance_op_id)
+        .map_err(super::map_governance_error)?
+        .ok_or(StoreError::IdentityInitCorrupt(
+            "local identity authorization is missing",
+        ))?;
+    let manifest = store
+        .manifests()
+        .get_trusted(identity.account_id, identity.manifest_id)
+        .map_err(super::map_manifest_error)?
+        .ok_or(StoreError::IdentityInitCorrupt(
+            "local identity manifest is missing",
+        ))?;
+    let durable = LocalIdentity::from_initial_authority(&authorization, &manifest)?;
+    if durable != identity {
+        return Err(StoreError::IdentityInitCorrupt(
+            "local identity marker does not match durable authority",
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Serialize, Deserialize)]
+struct MarkerWire {
+    version: u16,
+    account_id: AccountId,
+    device_id: DeviceId,
+    device_generation: u32,
+    governance_op_id: GovernanceOpId,
+    manifest_id: ManifestId,
+    iroh_endpoint_id: IrohEndpointId,
+}
+
+fn encode(identity: &LocalIdentity) -> StoreResult<Vec<u8>> {
+    let wire = MarkerWire {
+        version: 1,
+        account_id: identity.account_id,
+        device_id: identity.device_id,
+        device_generation: identity.device_generation,
+        governance_op_id: identity.governance_op_id,
+        manifest_id: identity.manifest_id,
+        iroh_endpoint_id: identity.iroh_endpoint_id,
+    };
+    let body = postcard::to_allocvec(&wire)
+        .map_err(|_| StoreError::IdentityInitCorrupt("local identity encoding failed"))?;
+    let mut encoded = Vec::with_capacity(MARKER_MAGIC.len() + body.len());
+    encoded.extend_from_slice(MARKER_MAGIC);
+    encoded.extend_from_slice(&body);
+    if encoded.len() > MAX_MARKER_BYTES {
+        return Err(StoreError::IdentityInitCorrupt(
+            "local identity marker exceeds its limit",
+        ));
+    }
+    Ok(encoded)
+}
+
+fn decode(encoded: &[u8]) -> StoreResult<LocalIdentity> {
+    if encoded.len() > MAX_MARKER_BYTES || !encoded.starts_with(MARKER_MAGIC) {
+        return Err(StoreError::IdentityInitCorrupt(
+            "invalid local identity marker header",
+        ));
+    }
+    let body = &encoded[MARKER_MAGIC.len()..];
+    let (wire, trailing) = postcard::take_from_bytes::<MarkerWire>(body)
+        .map_err(|_| StoreError::IdentityInitCorrupt("local identity decoding failed"))?;
+    if wire.version != 1 || wire.device_generation == 0 || !trailing.is_empty() {
+        return Err(StoreError::IdentityInitCorrupt(
+            "invalid local identity marker fields",
+        ));
+    }
+    if postcard::to_allocvec(&wire)
+        .map_err(|_| StoreError::IdentityInitCorrupt("local identity encoding failed"))?
+        != body
+    {
+        return Err(StoreError::IdentityInitCorrupt(
+            "local identity marker is not canonical",
+        ));
+    }
+    Ok(LocalIdentity {
+        account_id: wire.account_id,
+        device_id: wire.device_id,
+        device_generation: wire.device_generation,
+        governance_op_id: wire.governance_op_id,
+        manifest_id: wire.manifest_id,
+        iroh_endpoint_id: wire.iroh_endpoint_id,
+    })
+}
+
+fn read_optional(path: &Path) -> StoreResult<Option<Vec<u8>>> {
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(super::identity_io("open marker", path, source)),
+    };
+    let length = file
+        .metadata()
+        .map_err(|source| super::identity_io("read marker metadata", path, source))?
+        .len();
+    if length > MAX_MARKER_BYTES as u64 {
+        return Err(StoreError::IdentityInitCorrupt(
+            "local identity marker exceeds its limit",
+        ));
+    }
+    let mut encoded = Vec::with_capacity(length as usize);
+    file.read_to_end(&mut encoded)
+        .map_err(|source| super::identity_io("read marker", path, source))?;
+    Ok(Some(encoded))
+}
+
+fn remove_stale_temp(data_dir: &Path) -> StoreResult<()> {
+    let path = data_dir.join(MARKER_TEMP_FILE);
+    match std::fs::remove_file(&path) {
+        Ok(()) => super::sync_parent(data_dir)
+            .map_err(|source| super::identity_io("sync identity directory", data_dir, source)),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(super::identity_io("remove stale marker", &path, source)),
+    }
+}

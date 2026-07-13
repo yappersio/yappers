@@ -32,6 +32,7 @@ impl Store {
             _lock: instance_lock,
         };
         crate::identity_init::recover_pending(&store)?;
+        crate::identity_init::marker::audit(&store)?;
         crate::pairing_bootstrap::audit_pairing_bootstraps(&store.database)?;
         crate::pairing_catch_up::audit_pairing_catch_up(&store.database)?;
         crate::relationship::audit(&store.database)?;

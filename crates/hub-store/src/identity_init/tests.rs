@@ -13,6 +13,8 @@ use super::*;
 
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+const OTHER_MNEMONIC: &str =
+    "legal winner thank year wave sausage worth useful legal winner thank yellow";
 
 struct PatternEntropy(u8);
 
@@ -45,7 +47,18 @@ fn initial_identity_installs_vaults_and_authority_across_restart() {
                 .manifests()
                 .get_trusted(account_id, manifest_id)
                 .unwrap(),
-            Some(manifest)
+            Some(manifest.clone())
+        );
+        let local = store.local_identity().unwrap().unwrap();
+        let device = manifest.id_body.active_devices.as_slice().first().unwrap();
+        assert_eq!(local.account_id(), account_id);
+        assert_eq!(local.device_id(), device.device_id);
+        assert_eq!(local.device_generation(), device.device_generation);
+        assert_eq!(local.governance_op_id(), operation_id);
+        assert_eq!(local.manifest_id(), manifest_id);
+        assert_eq!(
+            local.iroh_endpoint_id(),
+            device.transport_binding.unsigned.iroh_endpoint_id
         );
     }
     let reopened = Store::open(Some(directory.path())).unwrap();
@@ -60,6 +73,10 @@ fn initial_identity_installs_vaults_and_authority_across_restart() {
             .get_trusted(account_id, manifest_id)
             .unwrap()
             .is_some()
+    );
+    assert_eq!(
+        reopened.local_identity().unwrap().unwrap().manifest_id(),
+        manifest_id
     );
 }
 
@@ -104,6 +121,68 @@ fn conflicting_initial_identity_fails_before_writing_journal() {
 }
 
 #[test]
+fn initialized_data_directory_rejects_a_different_account() {
+    let directory = tempfile::tempdir().unwrap();
+    let (first, first_account) = identity(72);
+    let (second, second_account) = identity_with_mnemonic(82, OTHER_MNEMONIC);
+    assert_ne!(first_account, second_account);
+    let store = Store::open(Some(directory.path())).unwrap();
+    store.install_initial_identity(&first).unwrap();
+    assert!(matches!(
+        store.install_initial_identity(&second),
+        Err(StoreError::IdentityInitConflict)
+    ));
+    assert_eq!(
+        store.local_identity().unwrap().unwrap().account_id(),
+        first_account
+    );
+    assert!(!directory.path().join(JOURNAL_FILE).exists());
+}
+
+#[test]
+fn corrupted_local_identity_marker_blocks_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let (identity, _) = identity(84);
+    {
+        let store = Store::open(Some(directory.path())).unwrap();
+        store.install_initial_identity(&identity).unwrap();
+    }
+    let path = directory.path().join(marker::MARKER_FILE);
+    let mut encoded = std::fs::read(&path).unwrap();
+    let last = encoded.last_mut().unwrap();
+    *last ^= 0xff;
+    std::fs::write(path, encoded).unwrap();
+    assert!(matches!(
+        Store::open(Some(directory.path())),
+        Err(StoreError::IdentityInitCorrupt(_))
+    ));
+}
+
+#[test]
+fn missing_local_identity_marker_blocks_account_access_and_reinitialization() {
+    let directory = tempfile::tempdir().unwrap();
+    let (first, _) = identity(86);
+    let (second, _) = identity_with_mnemonic(88, OTHER_MNEMONIC);
+    {
+        let store = Store::open(Some(directory.path())).unwrap();
+        store.install_initial_identity(&first).unwrap();
+    }
+    std::fs::remove_file(directory.path().join(marker::MARKER_FILE)).unwrap();
+    let reopened = Store::open(Some(directory.path())).unwrap();
+    assert!(matches!(
+        reopened.local_identity(),
+        Err(StoreError::IdentityInitCorrupt(
+            "local identity marker is missing"
+        ))
+    ));
+    assert!(matches!(
+        reopened.install_initial_identity(&second),
+        Err(StoreError::IdentityInitConflict)
+    ));
+    assert!(!directory.path().join(JOURNAL_FILE).exists());
+}
+
+#[test]
 fn corrupted_pending_journal_blocks_restart_without_partial_authority() {
     let directory = tempfile::tempdir().unwrap();
     let (identity, account_id) = identity(90);
@@ -124,7 +203,11 @@ fn corrupted_pending_journal_blocks_restart_without_partial_authority() {
 }
 
 fn identity(seed: u8) -> (InitialIdentity, AccountId) {
-    let mnemonic = AccountMnemonic::import(MNEMONIC).unwrap();
+    identity_with_mnemonic(seed, MNEMONIC)
+}
+
+fn identity_with_mnemonic(seed: u8, words: &str) -> (InitialIdentity, AccountId) {
+    let mnemonic = AccountMnemonic::import(words).unwrap();
     let root = mnemonic.derive_root_signing_key().unwrap();
     let account_id = root.account_id();
     let mut entropy = PatternEntropy(seed);

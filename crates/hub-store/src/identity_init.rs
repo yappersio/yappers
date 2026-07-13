@@ -19,6 +19,10 @@ use crate::{
     StoreResult, VaultKey,
 };
 
+pub(crate) mod marker;
+
+pub use marker::LocalIdentity;
+
 const JOURNAL_FILE: &str = "identity-init.pending";
 const JOURNAL_TEMP_FILE: &str = "identity-init.pending.tmp";
 const JOURNAL_MAGIC: &[u8; 8] = b"HUBINIT\0";
@@ -56,13 +60,20 @@ impl Store {
     ) -> StoreResult<DeviceManifest> {
         let prepared = PreparedIdentity::new(identity)?;
         let journal_path = self.data_dir().join(JOURNAL_FILE);
-        if !journal_path.exists() && durable_identity_exists(self, identity)? {
+        if marker::load(self)?.is_some()
+            || (!journal_path.exists()
+                && (self.vault().has_any_records()? || durable_identity_exists(self, identity)?))
+        {
             return Err(StoreError::IdentityInitConflict);
         }
         let encoded = encode_journal(identity)?;
         stage_journal(self.data_dir(), &encoded)?;
         recover_pending(self)?;
         Ok(prepared.manifest.manifest().clone())
+    }
+
+    pub fn local_identity(&self) -> StoreResult<Option<LocalIdentity>> {
+        marker::load_and_audit(self)
     }
 }
 
@@ -78,6 +89,13 @@ pub(crate) fn recover_pending(store: &Store) -> StoreResult<()> {
     ensure_vault(store, &identity.root_vault)?;
     ensure_vault(store, &identity.device_vault)?;
     ensure_authority(store, &identity.authorization, &prepared.manifest)?;
+    marker::ensure(
+        store,
+        &LocalIdentity::from_initial_authority(
+            &identity.authorization,
+            prepared.manifest.manifest(),
+        )?,
+    )?;
     remove_journal(store.data_dir())
 }
 

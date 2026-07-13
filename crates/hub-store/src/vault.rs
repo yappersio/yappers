@@ -89,6 +89,26 @@ impl<'store> VaultRepository<'store> {
         Self { store }
     }
 
+    pub(crate) fn has_any_records(&self) -> StoreResult<bool> {
+        let directory = self.store.data_dir().join(VAULT_DIR);
+        let entries = match fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(source) => return Err(vault_io("read directory", &directory, source)),
+        };
+        for entry in entries {
+            let entry = entry.map_err(|source| vault_io("read directory", &directory, source))?;
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.ends_with(".vault"))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub fn create(
         &self,
         record: &VaultRecord,
