@@ -7,6 +7,7 @@ rust-version.workspace = true
 
 [dependencies]
 clap.workspace = true
+data-encoding.workspace = true
 hub-app.workspace = true
 hub-core.workspace = true
 hub-crypto.workspace = true
@@ -14,7 +15,11 @@ hub-mailbox = { path = "../hub-mailbox" }
 hub-net.workspace = true
 hub-store.workspace = true
 hub-viewbase.workspace = true
+rpassword.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
 tokio.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 tempfile = "=3.20.0"

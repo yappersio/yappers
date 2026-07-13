@@ -1,15 +1,20 @@
+mod commands;
 mod direct_spike;
 
-use std::path::PathBuf;
+use std::{path::PathBuf, process::ExitCode};
 
 use clap::{Parser, Subcommand};
-use hub_app::HubApp;
 use hub_net::{alpn_label, hub_alpns};
+
+use commands::{OutputMode, account::AccountCommand, store::StoreCommand};
 
 #[derive(Debug, Parser)]
 #[command(name = "hub-dev")]
 #[command(about = "Development harness for the Iroh Hub MVP")]
 struct Cli {
+    /// Emit machine-readable JSON where the command supports it.
+    #[arg(long, global = true)]
+    json: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -23,6 +28,11 @@ enum Command {
         #[command(subcommand)]
         command: StoreCommand,
     },
+    /// Create, import, or inspect the local account.
+    Account {
+        #[command(subcommand)]
+        command: AccountCommand,
+    },
     /// Run the two-node direct and offline-mailbox delivery spike.
     DirectSpike {
         /// Fresh root under which node-a and node-b stores are created.
@@ -31,37 +41,48 @@ enum Command {
     },
 }
 
-#[derive(Debug, Subcommand)]
-enum StoreCommand {
-    /// Open, audit, and report the effective durable store.
-    Status,
+#[tokio::main]
+async fn main() -> ExitCode {
+    match run().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let cli = Cli::parse();
+    let output = OutputMode::new(cli.json);
 
     match cli.command {
         Command::Alpns => {
-            for alpn in hub_alpns() {
-                let label = alpn_label(alpn).expect("MVP ALPN must have a label");
-                println!("{label} {}", String::from_utf8_lossy(alpn));
+            if output.is_json() {
+                let values = hub_alpns()
+                    .map(|alpn| {
+                        serde_json::json!({
+                            "label": alpn_label(alpn).expect("MVP ALPN must have a label"),
+                            "alpn": String::from_utf8_lossy(alpn),
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                commands::write_json(&serde_json::Value::Array(values))?;
+            } else {
+                for alpn in hub_alpns() {
+                    let label = alpn_label(alpn).expect("MVP ALPN must have a label");
+                    println!("{label} {}", String::from_utf8_lossy(alpn));
+                }
             }
         }
-        Command::Store {
-            command: StoreCommand::Status,
-        } => {
-            let app = HubApp::open(None)?;
-            println!("store_open=true");
-            println!("data_dir={}", app.store().data_dir().display());
-            println!("database_path={}", app.store().database_path().display());
-            println!("schema_version={}", app.store().schema_version()?);
-            println!(
-                "supported_schema_version={}",
-                hub_store::Store::supported_schema_version()
-            );
+        Command::Store { command } => commands::store::run(command, output)?,
+        Command::Account { command } => commands::account::run(command, output)?,
+        Command::DirectSpike { data_root } => {
+            if output.is_json() {
+                return Err("direct-spike does not support --json".into());
+            }
+            direct_spike::run(&data_root).await?;
         }
-        Command::DirectSpike { data_root } => direct_spike::run(&data_root).await?,
     }
 
     Ok(())

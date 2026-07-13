@@ -45,8 +45,15 @@ For local multi-client runs, give every process a distinct data directory:
 
 ```powershell
 $env:HUB_DATA_DIR = "$PWD/.hub-data/client-a"
-cargo run -p dev-cli -- baseline
+cargo run -p dev-cli -- store status
+cargo run -p dev-cli -- account create
+cargo run -p dev-cli -- account status
 ```
+
+`account import` reads the mnemonic from a hidden terminal prompt, or from
+bounded stdin when automated. Mnemonics are never accepted as command-line
+arguments. `--json` output omits secret material; `account create --json` is
+rejected before initialization because its one-time backup must be shown.
 
 Never point two live processes at the same `HUB_DATA_DIR`. The application is
 required to enforce an exclusive process lock on the effective data directory.
