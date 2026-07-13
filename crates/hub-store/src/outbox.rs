@@ -28,6 +28,8 @@ const MAX_ATTEMPTS_PER_DELIVERY: u32 = 64;
 const MAX_ATTEMPT_QUERY: usize = 50;
 const MAX_DELIVERY_ID_ATTEMPTS: usize = 4;
 const MAX_REVISIONS_PER_DELIVERY: u32 = 8;
+const PAYLOAD_SOURCE_REVISION: u32 = u32::MAX;
+const MAX_PAYLOAD_SOURCE_BYTES: usize = hub_core::limits::INLINE_PLAINTEXT_PAYLOAD_BYTES + 256;
 const MAX_PACKET_SEQUENCES: u64 = 1_000_000;
 const USAGE_KEY: &str = "pending";
 const EVIDENCE_USAGE_KEY: &str = "count";
@@ -132,6 +134,8 @@ pub enum OutboxStoreError {
     #[error(transparent)]
     Crypto(#[from] CryptoError),
     #[error(transparent)]
+    OutboxPayload(#[from] hub_crypto::OutboxPayloadError),
+    #[error(transparent)]
     Entropy(#[from] EntropyError),
     #[error(transparent)]
     Relationship(#[from] crate::RelationshipStoreError),
@@ -165,6 +169,8 @@ pub enum OutboxStoreError {
     RevisionQuotaExceeded,
     #[error("outbox envelope does not match its allocated identity")]
     EnvelopeMismatch,
+    #[error("outbox payload source exceeds its bounded size")]
+    PayloadSourceTooLarge,
     #[error("verified receipt does not match the pending delivery revision")]
     ReceiptMismatch,
     #[error("outbox nonce was already used by this sender generation")]

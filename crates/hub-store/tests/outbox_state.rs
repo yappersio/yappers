@@ -301,7 +301,7 @@ fn receipt_state_binding() {
     let mut enqueue_entropy = TwoFillEntropy::new(122, 123);
     let queued = store
         .outbox()
-        .enqueue_new(
+        .enqueue_new_with_payload_source(
             sender(),
             recipient(),
             &mut enqueue_entropy,
@@ -309,7 +309,7 @@ fn receipt_state_binding() {
                 let mut envelope = build_envelope(allocation, entropy)?;
                 envelope.recipient_manifest_id = recipient_manifest.manifest_id;
                 envelope.packet_id = derive_packet_id(&envelope.packet_id_body()).unwrap();
-                Ok(envelope)
+                Ok((envelope, b"sealed-source".to_vec()))
             },
         )
         .unwrap();
@@ -376,6 +376,13 @@ fn receipt_state_binding() {
     );
     assert_eq!(
         store.outbox().get(queued.envelope.delivery_id).unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .outbox()
+            .payload_source(queued.envelope.delivery_id)
+            .unwrap(),
         None
     );
     drop(store);

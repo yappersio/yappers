@@ -16,7 +16,39 @@ impl<'store> OutboxRepository<'store> {
         E: EntropySource,
         F: FnOnce(OutboxAllocation, &mut E) -> Result<PacketEnvelope, CryptoError>,
     {
-        self.enqueue_new_inner(sender, to_account, entropy, build, None)
+        self.enqueue_new_inner(
+            sender,
+            to_account,
+            entropy,
+            |allocation, entropy| {
+                build(allocation, entropy)
+                    .map(|envelope| (envelope, None))
+                    .map_err(Into::into)
+            },
+            None,
+        )
+    }
+
+    pub fn enqueue_new_with_payload_source<E, F>(
+        &self,
+        sender: SenderSelector,
+        to_account: AccountId,
+        entropy: &mut E,
+        build: F,
+    ) -> Result<OutboxDelivery, OutboxStoreError>
+    where
+        E: EntropySource,
+        F: FnOnce(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
+    {
+        self.enqueue_new_inner(
+            sender,
+            to_account,
+            entropy,
+            |allocation, entropy| {
+                build(allocation, entropy).map(|(envelope, source)| (envelope, Some(source)))
+            },
+            None,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -39,7 +71,11 @@ impl<'store> OutboxRepository<'store> {
             sender,
             to_account,
             entropy,
-            build,
+            |allocation, entropy| {
+                build(allocation, entropy)
+                    .map(|envelope| (envelope, None))
+                    .map_err(Into::into)
+            },
             Some((local_account, target_event_id, verified_lane, records)),
         )
     }
@@ -59,7 +95,10 @@ impl<'store> OutboxRepository<'store> {
     ) -> Result<OutboxDelivery, OutboxStoreError>
     where
         E: EntropySource,
-        F: FnOnce(OutboxAllocation, &mut E) -> Result<PacketEnvelope, CryptoError>,
+        F: FnOnce(
+            OutboxAllocation,
+            &mut E,
+        ) -> Result<(PacketEnvelope, Option<Vec<u8>>), OutboxStoreError>,
     {
         if sender.device_generation == 0 {
             return Err(OutboxStoreError::InvalidSender);
@@ -150,7 +189,7 @@ impl<'store> OutboxRepository<'store> {
                 packet_seq,
                 nonce: PacketNonce::from_bytes(nonce),
             };
-            let envelope = build(allocation, entropy)?;
+            let (envelope, payload_source) = build(allocation, entropy)?;
             validate_envelope(&envelope, allocation, sender, to_account)?;
             crate::pairing_bootstrap::enforce_writer_in_write(
                 &write,
@@ -163,8 +202,17 @@ impl<'store> OutboxRepository<'store> {
             )?;
             let canonical = encode_canonical_body(&envelope)?;
             let encoded_revision = encode_revision(&canonical)?;
-            let envelope_bytes = u64::try_from(encoded_revision.len())
-                .map_err(|_| OutboxStoreError::ByteQuotaExceeded)?;
+            let encoded_payload_source = payload_source
+                .as_deref()
+                .map(encode_payload_source)
+                .transpose()?;
+            let envelope_bytes = encoded_payload_source
+                .as_ref()
+                .map_or(encoded_revision.len(), |source| {
+                    encoded_revision.len() + source.len()
+                });
+            let envelope_bytes =
+                u64::try_from(envelope_bytes).map_err(|_| OutboxStoreError::ByteQuotaExceeded)?;
             let next_bytes = usage
                 .bytes
                 .checked_add(envelope_bytes)
@@ -204,6 +252,12 @@ impl<'store> OutboxRepository<'store> {
             revisions
                 .insert(revision_key.as_slice(), encoded_revision.as_slice())
                 .map_err(StoreError::from)?;
+            if let Some(source) = encoded_payload_source.as_deref() {
+                let source_key = payload_source_key(delivery_id);
+                revisions
+                    .insert(source_key.as_slice(), source)
+                    .map_err(StoreError::from)?;
+            }
             allocators
                 .insert(allocator_key.as_slice(), allocator_value.as_slice())
                 .map_err(StoreError::from)?;
@@ -243,6 +297,36 @@ impl<'store> OutboxRepository<'store> {
         }
         write.commit().map_err(StoreError::from)?;
         Ok(delivery)
+    }
+
+    pub fn payload_source(
+        &self,
+        delivery_id: DeliveryId,
+    ) -> Result<Option<Vec<u8>>, OutboxStoreError> {
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let outbox = read.open_table(schema::OUTBOX).map_err(StoreError::from)?;
+        let Some(meta) = outbox
+            .get(delivery_id.as_bytes().as_slice())
+            .map_err(StoreError::from)?
+        else {
+            return Ok(None);
+        };
+        if decode_meta(meta.value())?.state != OutboxState::Pending {
+            return Ok(None);
+        }
+        let revisions = read
+            .open_table(schema::OUTBOX_REVISIONS)
+            .map_err(StoreError::from)?;
+        let key = payload_source_key(delivery_id);
+        revisions
+            .get(key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| decode_payload_source(value.value()).map(ToOwned::to_owned))
+            .transpose()
     }
 
     pub fn refresh_revision<E, F>(

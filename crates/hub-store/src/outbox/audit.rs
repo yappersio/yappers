@@ -180,6 +180,15 @@ pub(crate) fn audit_delivery_history(database: &redb::Database) -> Result<(), Ou
                         OutboxStoreError::Corrupt("stored envelope identity is invalid")
                     })?;
                 }
+                if let Some(source) = revisions
+                    .get(payload_source_key(delivery_id).as_slice())
+                    .map_err(StoreError::from)?
+                {
+                    decode_payload_source(source.value())?;
+                    observed_bytes = observed_bytes
+                        .checked_add(source.value().len() as u64)
+                        .ok_or(OutboxStoreError::Corrupt("payload source size overflow"))?;
+                }
                 if observed_bytes != meta.envelope_bytes {
                     return Err(OutboxStoreError::Corrupt(
                         "outbox metadata byte count does not match revisions",
@@ -203,6 +212,15 @@ pub(crate) fn audit_delivery_history(database: &redb::Database) -> Result<(), Ou
                             "terminal delivery retains payload revision",
                         ));
                     }
+                }
+                if revisions
+                    .get(payload_source_key(delivery_id).as_slice())
+                    .map_err(StoreError::from)?
+                    .is_some()
+                {
+                    return Err(OutboxStoreError::Corrupt(
+                        "terminal delivery retains payload source",
+                    ));
                 }
             }
         }
@@ -327,7 +345,7 @@ fn audit_revision_rows(
             return Err(OutboxStoreError::Corrupt("outbox revision key is invalid"));
         }
         count += 1;
-        if count > MAX_PENDING_DELIVERIES as usize * MAX_REVISIONS_PER_DELIVERY as usize {
+        if count > MAX_PENDING_DELIVERIES as usize * (MAX_REVISIONS_PER_DELIVERY as usize + 1) {
             return Err(OutboxStoreError::Corrupt(
                 "outbox revision history exceeds quota",
             ));
@@ -338,8 +356,17 @@ fn audit_revision_rows(
             .ok_or(OutboxStoreError::Corrupt("orphan outbox revision"))?;
         let meta = decode_meta(meta.value())?;
         let revision = u32::from_be_bytes(key[16..].try_into().expect("fixed revision key"));
-        if meta.state != OutboxState::Pending || revision > meta.active_revision {
+        if meta.state != OutboxState::Pending
+            || (revision != PAYLOAD_SOURCE_REVISION && revision > meta.active_revision)
+        {
             return Err(OutboxStoreError::Corrupt("orphan outbox revision"));
+        }
+        if revision == PAYLOAD_SOURCE_REVISION {
+            let value = revisions
+                .get(key)
+                .map_err(StoreError::from)?
+                .ok_or(OutboxStoreError::Corrupt("payload source disappeared"))?;
+            decode_payload_source(value.value())?;
         }
     }
     Ok(())

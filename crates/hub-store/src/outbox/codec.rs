@@ -27,6 +27,41 @@ pub(super) fn revision_key(delivery_id: DeliveryId, revision: u32) -> [u8; 20] {
     key
 }
 
+pub(super) fn payload_source_key(delivery_id: DeliveryId) -> [u8; 20] {
+    revision_key(delivery_id, PAYLOAD_SOURCE_REVISION)
+}
+
+pub(super) fn encode_payload_source(source: &[u8]) -> Result<Vec<u8>, OutboxStoreError> {
+    if source.is_empty() || source.len() > MAX_PAYLOAD_SOURCE_BYTES {
+        return Err(OutboxStoreError::PayloadSourceTooLarge);
+    }
+    let length =
+        u32::try_from(source.len()).map_err(|_| OutboxStoreError::PayloadSourceTooLarge)?;
+    let mut bytes = Vec::with_capacity(6 + source.len());
+    bytes.extend_from_slice(&VALUE_VERSION.to_be_bytes());
+    bytes.extend_from_slice(&length.to_be_bytes());
+    bytes.extend_from_slice(source);
+    Ok(bytes)
+}
+
+pub(super) fn decode_payload_source(bytes: &[u8]) -> Result<&[u8], OutboxStoreError> {
+    if bytes.len() < 7 || bytes[..2] != VALUE_VERSION.to_be_bytes() {
+        return Err(OutboxStoreError::Corrupt(
+            "outbox payload source is invalid",
+        ));
+    }
+    let length = usize::try_from(u32::from_be_bytes(
+        bytes[2..6].try_into().expect("fixed payload source length"),
+    ))
+    .map_err(|_| OutboxStoreError::Corrupt("outbox payload source length is invalid"))?;
+    if length == 0 || length > MAX_PAYLOAD_SOURCE_BYTES || bytes.len() != 6 + length {
+        return Err(OutboxStoreError::Corrupt(
+            "outbox payload source length is invalid",
+        ));
+    }
+    Ok(&bytes[6..])
+}
+
 pub(super) fn attempt_key(delivery_id: DeliveryId, attempt_number: u32) -> [u8; 20] {
     revision_key(delivery_id, attempt_number)
 }

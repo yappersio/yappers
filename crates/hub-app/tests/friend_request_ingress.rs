@@ -39,7 +39,7 @@ use hub_core::{
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, PacketMetadata, RootSigningKey,
-    encrypt_packet, verify_receipt_for_manifest,
+    decrypt_packet, encrypt_packet, verify_receipt_for_manifest,
 };
 use hub_net::{
     AuthenticatedTransportPeer, EndpointConfig, EndpointMode, FriendControlBody,
@@ -124,27 +124,47 @@ impl AccountFixture {
     }
 
     fn card(&self) -> hub_core::hub_card::HubCard {
-        let entry = &self.proof.manifest.id_body.active_devices.as_slice()[0];
-        self.device
-            .sign_hub_card(HubCardUnsigned {
-                version: WireVersion::new(),
-                account_id: self.root.account_id(),
-                rotation_epoch: 1,
-                signer_device_id: self.device.device_id(),
-                signer_device_generation: self.device.generation(),
-                signer_public_key: self.device.signing_key().public_key(),
-                transport_binding: entry.transport_binding.clone(),
-                manifest_id: self.proof.manifest.manifest_id,
-                manifest_generation: self.proof.manifest.id_body.generation,
-                inline_manifest_proof: Some(self.proof_bytes()),
-                mailbox_service_endpoint_id: IrohEndpointId::from_bytes([90; 32]),
-                mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-                mailbox_inbox_id: self.proof.manifest.id_body.mailbox_inbox_id,
-                friend_submission_secret: FriendSubmissionSecret::from_bytes([91; 16]),
-            })
-            .unwrap()
+        card_for(&self.root, &self.device, &self.proof, 1)
     }
+}
+
+fn card_for(
+    root: &RootSigningKey,
+    device: &DeviceKeyBundle,
+    proof: &ManifestGovernanceProof,
+    rotation_epoch: u32,
+) -> hub_core::hub_card::HubCard {
+    let entry = proof
+        .manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| {
+            entry.device_id == device.device_id() && entry.device_generation == device.generation()
+        })
+        .unwrap();
+    device
+        .sign_hub_card(HubCardUnsigned {
+            version: WireVersion::new(),
+            account_id: root.account_id(),
+            rotation_epoch,
+            signer_device_id: device.device_id(),
+            signer_device_generation: device.generation(),
+            signer_public_key: device.signing_key().public_key(),
+            transport_binding: entry.transport_binding.clone(),
+            manifest_id: proof.manifest.manifest_id,
+            manifest_generation: proof.manifest.id_body.generation,
+            inline_manifest_proof: Some(
+                ManifestProofBytes::new(encode_canonical_body(proof).unwrap()).unwrap(),
+            ),
+            mailbox_service_endpoint_id: IrohEndpointId::from_bytes([90; 32]),
+            mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+            mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+            mailbox_inbox_id: proof.manifest.id_body.mailbox_inbox_id,
+            friend_submission_secret: FriendSubmissionSecret::from_bytes([91; 16]),
+        })
+        .unwrap()
 }
 
 fn request_body(sender: &AccountFixture, receiver: &AccountFixture) -> FriendRequestBody {
@@ -514,6 +534,267 @@ fn generic_friend_packet_authoring_requires_accepted_contact() {
             .pending_due(u64::MAX, 10)
             .unwrap()
             .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn stale_manifest_refreshes_and_reencrypts_after_restart() {
+    let sender = AccountFixture::new(SENDER_MNEMONIC, 21);
+    let mut receiver = AccountFixture::new(RECEIVER_MNEMONIC, 51);
+    let sender_account = sender.root.account_id();
+    let receiver_account = receiver.root.account_id();
+    let sender_proof = sender.proof_bytes();
+    let sender_manifest = sender.proof.manifest.clone();
+    let sender_card = sender.card();
+
+    let second_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(151)).unwrap();
+    let second_endpoint = SecretKey::from_bytes(&[152; 32]).public();
+    let second_binding = second_device
+        .sign_transport_binding(TransportBindingUnsigned {
+            version: WireVersion::new(),
+            account_id: receiver_account,
+            device_id: second_device.device_id(),
+            device_generation: second_device.generation(),
+            iroh_endpoint_id: IrohEndpointId::from_bytes(*second_endpoint.as_bytes()),
+            addressing_generation: 1,
+            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+        })
+        .unwrap();
+    let authorize_first = receiver.proof.governance_operations.as_slice()[0].clone();
+    let receiver_mailbox = receiver.proof.manifest.id_body.mailbox_inbox_id;
+    let authorize_second = receiver
+        .root
+        .authorize_device(
+            &second_device,
+            second_binding,
+            receiver_mailbox,
+            GovernanceRefs::new(vec![authorize_first.unsigned.governance_op_id]).unwrap(),
+            1,
+        )
+        .unwrap();
+    let mut old_operations = vec![authorize_first.clone(), authorize_second.clone()];
+    old_operations.sort_unstable_by_key(|operation| operation.unsigned.governance_op_id);
+    let old_governance = validate_complete_governance(receiver_account, &old_operations).unwrap();
+    receiver.proof = ManifestGovernanceProof {
+        version: WireVersion::new(),
+        manifest: old_governance
+            .authority_snapshot()
+            .unwrap()
+            .manifest()
+            .clone(),
+        governance_operations: GovernanceProofOperations::new(old_operations.clone()).unwrap(),
+        checkpoint: None,
+    };
+    assert_eq!(receiver.proof.manifest.id_body.active_devices.len(), 2);
+    let receiver_old_proof = receiver.proof_bytes();
+    let receiver_old_card = receiver.card();
+
+    let sender_directory = tempfile::tempdir().unwrap();
+    let receiver_directory = tempfile::tempdir().unwrap();
+    let sender_app = Arc::new(HubApp::open(Some(sender_directory.path())).unwrap());
+    let receiver_app = Arc::new(HubApp::open(Some(receiver_directory.path())).unwrap());
+    install_local_account(&sender_app, &sender);
+    receiver_app
+        .store()
+        .governance()
+        .append(&authorize_first, &[])
+        .unwrap();
+    receiver_app
+        .store()
+        .governance()
+        .append(
+            &authorize_second,
+            &[authorize_first.unsigned.governance_op_id],
+        )
+        .unwrap();
+    let mut receiver_catalog = ManifestCatalog::new();
+    receiver_catalog
+        .validate_and_insert(&receiver.proof.manifest, &old_operations)
+        .unwrap();
+    receiver_app
+        .persist_validated_manifest(&receiver_catalog, receiver.proof.manifest.manifest_id)
+        .unwrap();
+    receiver_app.rebuild_account_view(receiver_account).unwrap();
+
+    let sender_live = support::live_authenticated_peer(sender.endpoint_secret.clone()).await;
+    let receiver_live = support::live_authenticated_peer(receiver.endpoint_secret.clone()).await;
+    let sender_device = Arc::new(sender.device);
+    let receiver_device = Arc::new(receiver.device);
+    let authored_request = sender_app
+        .friend_authoring()
+        .request(
+            Arc::clone(&sender_device),
+            sender_proof.clone(),
+            &sender_card,
+            &receiver_old_card,
+            FriendDisplayName::new("Sender".to_owned()).unwrap(),
+            None,
+            1_000,
+            &mut PatternEntropy(160),
+        )
+        .unwrap();
+    let receiver_ingress = FriendRequestIngress::with_clock(
+        Arc::clone(&receiver_app),
+        Arc::clone(&receiver_device),
+        receiver_old_proof.clone(),
+        fixed_time,
+    )
+    .unwrap();
+    let request_receipt = receiver_ingress
+        .receive(
+            sender_live.peer(),
+            FriendControlBody::Request(authored_request.request),
+        )
+        .unwrap();
+    sender_app
+        .deliveries()
+        .apply_receipt_body(&request_receipt, 2_100)
+        .unwrap();
+    let accepted = receiver_app
+        .friend_authoring()
+        .accept(
+            Arc::clone(&receiver_device),
+            receiver_old_proof,
+            &receiver_old_card,
+            sender_account,
+            authored_request.request_id,
+            2_500,
+            &mut PatternEntropy(170),
+        )
+        .unwrap();
+    let sender_ingress = FriendRequestIngress::with_clock(
+        Arc::clone(&sender_app),
+        Arc::clone(&sender_device),
+        sender_proof.clone(),
+        later_time,
+    )
+    .unwrap();
+    let decision_receipt = sender_ingress
+        .receive(
+            receiver_live.peer(),
+            FriendControlBody::Decision(accepted.decision),
+        )
+        .unwrap();
+    receiver_app
+        .deliveries()
+        .apply_receipt_body(&decision_receipt, 3_100)
+        .unwrap();
+    assert_eq!(
+        sender_app
+            .store()
+            .hub_cards()
+            .current(receiver_account)
+            .unwrap()
+            .unwrap()
+            .manifest()
+            .id_body
+            .active_devices
+            .len(),
+        2
+    );
+
+    let payload = b"survives restart and excludes revoked slot";
+    let authored_packet = sender_app
+        .friend_packet_authoring()
+        .enqueue(
+            Arc::clone(&sender_device),
+            sender_proof.clone(),
+            receiver_account,
+            ContentType::new("application/octet-stream".to_owned()).unwrap(),
+            payload,
+            3_200,
+            &mut PatternEntropy(180),
+        )
+        .unwrap();
+    let delivery_id = authored_packet.delivery.envelope.delivery_id;
+    assert_eq!(
+        authored_packet.delivery.envelope.recipient_key_slots.len(),
+        2
+    );
+    assert!(
+        sender_app
+            .store()
+            .outbox()
+            .payload_source(delivery_id)
+            .unwrap()
+            .is_some()
+    );
+    drop(sender_ingress);
+    drop(sender_app);
+
+    let revoke_second = receiver
+        .root
+        .revoke_device(
+            second_device.device_id(),
+            second_device.generation(),
+            0,
+            None,
+            GovernanceRefs::new(vec![authorize_second.unsigned.governance_op_id]).unwrap(),
+            2,
+        )
+        .unwrap();
+    let mut new_operations = vec![authorize_first, authorize_second, revoke_second];
+    new_operations.sort_unstable_by_key(|operation| operation.unsigned.governance_op_id);
+    let new_governance = validate_complete_governance(receiver_account, &new_operations).unwrap();
+    let receiver_new_proof = ManifestGovernanceProof {
+        version: WireVersion::new(),
+        manifest: new_governance
+            .authority_snapshot()
+            .unwrap()
+            .manifest()
+            .clone(),
+        governance_operations: GovernanceProofOperations::new(new_operations).unwrap(),
+        checkpoint: None,
+    };
+    let receiver_new_card = card_for(&receiver.root, &receiver_device, &receiver_new_proof, 2);
+
+    let reopened = HubApp::open(Some(sender_directory.path())).unwrap();
+    reopened.import_hub_card(&receiver_new_card).unwrap();
+    let refreshed = reopened
+        .friend_packet_authoring()
+        .refresh_stale_recipient_manifest(
+            Arc::clone(&sender_device),
+            sender_proof,
+            delivery_id,
+            &mut PatternEntropy(190),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(refreshed.envelope.delivery_id, delivery_id);
+    assert_eq!(refreshed.envelope.delivery_revision, 1);
+    assert_ne!(
+        refreshed.envelope.packet_id,
+        authored_packet.delivery.envelope.packet_id
+    );
+    assert_eq!(
+        refreshed.envelope.recipient_manifest_id,
+        receiver_new_proof.manifest.manifest_id
+    );
+    assert_eq!(refreshed.envelope.recipient_key_slots.len(), 1);
+    assert_eq!(
+        refreshed.envelope.recipient_key_slots.as_slice()[0].target_device,
+        receiver_device.device_id()
+    );
+    assert!(
+        refreshed
+            .envelope
+            .recipient_key_slots
+            .as_slice()
+            .iter()
+            .all(|slot| slot.target_device != second_device.device_id())
+    );
+    assert_eq!(
+        decrypt_packet(
+            &receiver_device,
+            &receiver_new_proof.manifest,
+            &sender_manifest,
+            &refreshed.envelope,
+        )
+        .unwrap(),
+        payload
     );
 }
 

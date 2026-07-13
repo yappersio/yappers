@@ -2,11 +2,14 @@ use std::sync::Arc;
 
 use hub_core::{
     friend::FriendPacketBody,
-    ids::AccountId,
+    ids::{AccountId, DeliveryId},
     manifest::ManifestProofBytes,
     wire::{ContactState, ContentType, PacketKind, PayloadClass, WireVersion},
 };
-use hub_crypto::{DeviceKeyBundle, EntropySource, PacketMetadata, encrypt_packet_with_nonce};
+use hub_crypto::{
+    DeviceKeyBundle, EntropySource, PacketMetadata, SealedOutboxPayload, encrypt_packet_with_nonce,
+    open_outbox_payload, seal_outbox_payload,
+};
 use hub_store::{OutboxDelivery, SenderSelector};
 
 use crate::{HubApp, friend_ingress::validate_manifest_proof};
@@ -46,12 +49,12 @@ impl<'app> FriendPacketAuthoring<'app> {
             device_id: device.device_id(),
             device_generation: device.generation(),
         };
-        let delivery = self.app.deliveries().enqueue(
+        let delivery = self.app.deliveries().enqueue_with_payload_source(
             sender,
             peer_account,
             entropy,
             |allocation, entropy| {
-                encrypt_packet_with_nonce(
+                let envelope = encrypt_packet_with_nonce(
                     &device,
                     &local.manifest,
                     peer_route.manifest(),
@@ -69,7 +72,16 @@ impl<'app> FriendPacketAuthoring<'app> {
                     allocation.nonce,
                     payload,
                     entropy,
-                )
+                )?;
+                let source = seal_outbox_payload(
+                    &device,
+                    local_account,
+                    allocation.delivery_id,
+                    payload,
+                    entropy,
+                )?
+                .encode()?;
+                Ok((envelope, source))
             },
         )?;
         Ok(AuthoredFriendPacket {
@@ -80,6 +92,85 @@ impl<'app> FriendPacketAuthoring<'app> {
             },
             delivery,
         })
+    }
+
+    pub async fn refresh_stale_recipient_manifest<E: EntropySource>(
+        &self,
+        device: Arc<DeviceKeyBundle>,
+        local_manifest_proof: ManifestProofBytes,
+        delivery_id: DeliveryId,
+        entropy: &mut E,
+    ) -> Result<Option<OutboxDelivery>, FriendPacketAuthoringError> {
+        let lock = self
+            .app
+            .delivery_lock(delivery_id)
+            .ok_or(FriendPacketAuthoringError::CoordinationUnavailable)?;
+        let _guard = lock.lock().await;
+        let delivery = self
+            .app
+            .store()
+            .outbox()
+            .get(delivery_id)?
+            .ok_or(FriendPacketAuthoringError::DeliveryUnavailable)?;
+        let envelope = &delivery.envelope;
+        if envelope.kind != PacketKind::GENERIC {
+            return Err(FriendPacketAuthoringError::UnsupportedDeliveryKind);
+        }
+
+        let local = validate_manifest_proof(&local_manifest_proof)?;
+        let local_account = local.manifest.id_body.account_id;
+        validate_local_device(&local.manifest, &device)?;
+        if envelope.from_account != local_account
+            || envelope.from_device != device.device_id()
+            || envelope.from_device_generation != device.generation()
+        {
+            return Err(FriendPacketAuthoringError::DeliverySenderMismatch);
+        }
+        require_accepted_contact(self.app, local_account, envelope.to_account)?;
+        let peer_route = self
+            .app
+            .store()
+            .hub_cards()
+            .current(envelope.to_account)?
+            .ok_or(FriendPacketAuthoringError::PeerRouteUnavailable)?;
+        if envelope.recipient_manifest_id == peer_route.manifest_id() {
+            return Ok(None);
+        }
+
+        let source = self
+            .app
+            .store()
+            .outbox()
+            .payload_source(delivery_id)?
+            .ok_or(FriendPacketAuthoringError::PayloadSourceUnavailable)?;
+        let sealed = SealedOutboxPayload::decode(&source)?;
+        let plaintext = open_outbox_payload(&device, local_account, delivery_id, &sealed)?;
+        let old = envelope.clone();
+        let refreshed =
+            self.app
+                .deliveries()
+                .refresh(delivery_id, entropy, |allocation, entropy| {
+                    encrypt_packet_with_nonce(
+                        &device,
+                        &local.manifest,
+                        peer_route.manifest(),
+                        PacketMetadata {
+                            delivery_id: allocation.delivery_id,
+                            delivery_revision: allocation.delivery_revision,
+                            packet_seq: allocation.packet_seq,
+                            created_at_ms: old.created_at_ms,
+                            expires_at_ms: old.expires_at_ms,
+                            kind: old.kind,
+                            content_type: old.content_type.clone(),
+                            schema_version: old.schema_version,
+                            payload_class: old.payload_class,
+                        },
+                        allocation.nonce,
+                        &plaintext,
+                        entropy,
+                    )
+                })?;
+        Ok(Some(refreshed))
     }
 }
 
@@ -147,6 +238,8 @@ pub enum FriendPacketAuthoringError {
     AccountView(#[from] hub_store::AccountViewCheckpointStoreError),
     #[error(transparent)]
     Outbox(#[from] hub_store::OutboxStoreError),
+    #[error(transparent)]
+    OutboxPayload(#[from] hub_crypto::OutboxPayloadError),
     #[error("local device is not active in proved manifest")]
     LocalDeviceInactive,
     #[error("local device keys do not match proved manifest")]
@@ -157,4 +250,14 @@ pub enum FriendPacketAuthoringError {
     ContactNotAccepted,
     #[error("current peer route is unavailable")]
     PeerRouteUnavailable,
+    #[error("delivery coordination is unavailable")]
+    CoordinationUnavailable,
+    #[error("pending delivery is unavailable")]
+    DeliveryUnavailable,
+    #[error("only generic friend packets support recipient-manifest refresh")]
+    UnsupportedDeliveryKind,
+    #[error("pending delivery does not belong to the supplied local device")]
+    DeliverySenderMismatch,
+    #[error("durable local payload source is unavailable")]
+    PayloadSourceUnavailable,
 }

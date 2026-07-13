@@ -152,6 +152,18 @@ where
                 }));
             }
         }
+        if let Some(source) = revisions
+            .get(payload_source_key(delivery_id).as_slice())
+            .map_err(StoreError::from)?
+        {
+            decode_payload_source(source.value())?;
+            revision_bytes = revision_bytes
+                .checked_add(
+                    u64::try_from(source.value().len())
+                        .map_err(|_| OutboxStoreError::Corrupt("payload source size overflow"))?,
+                )
+                .ok_or(OutboxStoreError::Corrupt("payload source size overflow"))?;
+        }
         if revision_bytes != meta.envelope_bytes {
             return Err(OutboxStoreError::Corrupt(
                 "outbox metadata byte count does not match revisions",
@@ -393,6 +405,19 @@ pub(super) fn remove_revisions(
                     .map_err(|_| OutboxStoreError::Corrupt("revision size overflow"))?,
             )
             .ok_or(OutboxStoreError::Corrupt("revision size overflow"))?;
+    }
+    let source_key = payload_source_key(delivery_id);
+    if let Some(source) = revisions
+        .remove(source_key.as_slice())
+        .map_err(StoreError::from)?
+    {
+        decode_payload_source(source.value())?;
+        removed_bytes = removed_bytes
+            .checked_add(
+                u64::try_from(source.value().len())
+                    .map_err(|_| OutboxStoreError::Corrupt("payload source size overflow"))?,
+            )
+            .ok_or(OutboxStoreError::Corrupt("payload source size overflow"))?;
     }
     if removed_bytes != expected_bytes {
         return Err(OutboxStoreError::Corrupt(

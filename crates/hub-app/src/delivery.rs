@@ -48,6 +48,22 @@ impl<'store> DeliveryUseCases<'store> {
             .refresh_revision(delivery_id, entropy, build)
     }
 
+    pub fn enqueue_with_payload_source<E, F>(
+        &self,
+        sender: SenderSelector,
+        to_account: hub_core::ids::AccountId,
+        entropy: &mut E,
+        build: F,
+    ) -> Result<OutboxDelivery, OutboxStoreError>
+    where
+        E: EntropySource,
+        F: FnOnce(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
+    {
+        self.store
+            .outbox()
+            .enqueue_new_with_payload_source(sender, to_account, entropy, build)
+    }
+
     pub fn record_retry(
         &self,
         delivery_id: DeliveryId,

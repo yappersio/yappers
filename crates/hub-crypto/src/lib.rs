@@ -15,6 +15,7 @@ pub mod envelope;
 pub mod error;
 pub mod governance;
 pub mod hub_card;
+pub mod outbox_payload;
 pub mod pairing;
 pub mod pairing_bootstrap;
 pub mod root;
@@ -39,6 +40,10 @@ pub use governance::{
     verify_manifest_governance_proof,
 };
 pub use hub_card::{CryptographicallyVerifiedHubCard, verify_hub_card};
+pub use outbox_payload::{
+    MAX_SEALED_OUTBOX_PAYLOAD_BYTES, OutboxPayloadError, SealedOutboxPayload, open_outbox_payload,
+    seal_outbox_payload,
+};
 pub use pairing::{
     PAIRING_EXPORTER_LABEL, PairingExporterSecret, VerifiedPairingAuthorizationProposal,
     create_pairing_authorization_proposal, open_pairing_confirmation, pairing_exporter_context,
