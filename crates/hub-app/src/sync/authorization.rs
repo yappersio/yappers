@@ -11,7 +11,6 @@ use hub_core::{
 };
 
 use super::AccountDocumentDescriptor;
-use crate::PersistedAccountRebuild;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct AuthorizedPeerContext {
@@ -33,31 +32,22 @@ pub(crate) struct AccountAuthorityOwner {
 }
 
 impl AccountAuthorityOwner {
-    pub(crate) fn new(
-        rebuilt: &PersistedAccountRebuild,
+    pub(crate) fn from_governance_authority(
+        authority: &hub_viewbase::GovernanceAuthoritySnapshot,
+        durable_governance_frontier: Vec<GovernanceOpId>,
         current_bindings: CurrentTransportBindings,
     ) -> Result<Self, AuthorizedPeerError> {
-        let snapshot = rebuilt.account.snapshot();
-        validate_binding_set(&snapshot.id_body.manifest, &current_bindings)?;
+        let manifest = authority.manifest();
+        if manifest.id_body.governance_heads.as_slice() != durable_governance_frontier {
+            return Err(AuthorizedPeerError::DurableGovernanceChanged);
+        }
+        validate_binding_set(manifest, &current_bindings)?;
         Ok(Self {
-            account_id: snapshot.id_body.account_id,
-            current_manifest: snapshot.id_body.manifest.clone(),
+            account_id: manifest.id_body.account_id,
+            current_manifest: manifest.clone(),
             current_bindings,
-            durable_governance_frontier: rebuilt.durable_governance_frontier.clone(),
+            durable_governance_frontier,
         })
-    }
-
-    pub(crate) fn install_full_rebuild(
-        &mut self,
-        rebuilt: &PersistedAccountRebuild,
-        current_bindings: CurrentTransportBindings,
-    ) -> Result<(), AuthorizedPeerError> {
-        let snapshot = rebuilt.account.snapshot();
-        validate_binding_set(&snapshot.id_body.manifest, &current_bindings)?;
-        self.install_manifest(snapshot.id_body.account_id, &snapshot.id_body.manifest)?;
-        self.current_bindings = current_bindings;
-        self.durable_governance_frontier = rebuilt.durable_governance_frontier.clone();
-        Ok(())
     }
 
     pub(crate) fn ensure_durable_frontier(
@@ -66,30 +56,6 @@ impl AccountAuthorityOwner {
     ) -> Result<(), AuthorizedPeerError> {
         if durable_frontier != self.durable_governance_frontier {
             return Err(AuthorizedPeerError::DurableGovernanceChanged);
-        }
-        Ok(())
-    }
-
-    fn install_manifest(
-        &mut self,
-        account_id: AccountId,
-        manifest: &DeviceManifest,
-    ) -> Result<(), AuthorizedPeerError> {
-        if account_id != self.account_id || manifest.id_body.account_id != self.account_id {
-            return Err(AuthorizedPeerError::CurrentViewInvalid);
-        }
-        let current_generation = self.current_manifest.id_body.generation;
-        let next_generation = manifest.id_body.generation;
-        if next_generation < current_generation {
-            return Err(AuthorizedPeerError::ManifestRollback);
-        }
-        if next_generation == current_generation
-            && manifest.manifest_id != self.current_manifest.manifest_id
-        {
-            return Err(AuthorizedPeerError::ManifestEpochConflict);
-        }
-        if next_generation > current_generation {
-            self.current_manifest = manifest.clone();
         }
         Ok(())
     }
@@ -420,10 +386,6 @@ impl NegotiatedSyncBudget {
 pub enum AuthorizedPeerError {
     #[error("current account view is internally inconsistent")]
     CurrentViewInvalid,
-    #[error("account manifest generation cannot move backward")]
-    ManifestRollback,
-    #[error("account manifest changed without advancing its generation")]
-    ManifestEpochConflict,
     #[error("current account manifest changed after peer authorization")]
     CurrentManifestChanged,
     #[error("durable governance changed after the account authority rebuild")]
@@ -588,39 +550,6 @@ mod tests {
             negotiated.max_message_bytes,
             remote.budget.max_message_bytes
         );
-    }
-
-    #[test]
-    fn revoke_advance_invalidates_cached_context_and_blocks_rollback() {
-        let old = manifest(1, true);
-        let mut owner = owner(old.clone());
-        let context = owner
-            .authorize_peer(
-                DeviceId::from_bytes([3; 32]),
-                4,
-                IrohEndpointId::from_bytes([5; 32]),
-            )
-            .unwrap();
-        owner
-            .install_manifest(AccountId::from_bytes([1; 32]), &manifest(2, false))
-            .unwrap();
-        assert!(matches!(
-            owner.revalidate(&context),
-            Err(AuthorizedPeerError::CurrentManifestChanged)
-        ));
-        assert!(matches!(
-            owner.install_manifest(AccountId::from_bytes([1; 32]), &old),
-            Err(AuthorizedPeerError::ManifestRollback)
-        ));
-    }
-
-    #[test]
-    fn same_generation_manifest_fork_is_rejected() {
-        let mut owner = owner(manifest(1, true));
-        assert!(matches!(
-            owner.install_manifest(AccountId::from_bytes([1; 32]), &manifest(1, false)),
-            Err(AuthorizedPeerError::ManifestEpochConflict)
-        ));
     }
 
     #[test]

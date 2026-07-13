@@ -357,12 +357,12 @@ fn load_document_evidence(
     Ok(operations)
 }
 
-struct LoadedGovernance {
-    operations: Vec<RootGovernanceEnvelope>,
-    frontier: Vec<hub_core::ids::GovernanceOpId>,
+pub(crate) struct LoadedGovernance {
+    pub(crate) operations: Vec<RootGovernanceEnvelope>,
+    pub(crate) frontier: Vec<hub_core::ids::GovernanceOpId>,
 }
 
-fn load_governance(
+pub(crate) fn load_governance(
     store: &Store,
     account_id: AccountId,
 ) -> Result<LoadedGovernance, AccountRebuildError> {

@@ -11,6 +11,7 @@ mod friend_packet_ingress;
 mod friends;
 mod mailbox_inbox;
 mod mailbox_poll_runtime;
+mod manifest_refresh;
 mod pairing_admission;
 mod pairing_approval;
 mod pairing_authorization;
@@ -65,6 +66,7 @@ pub use mailbox_poll_runtime::{
     MailboxPollDestinations, MailboxPollRuntime, MailboxPollRuntimeConfig, MailboxPollRuntimeError,
     MailboxPollRuntimeOutcome, MailboxPollRuntimeSnapshot, MailboxPollTrigger,
 };
+pub use manifest_refresh::{CurrentAccountAuthorityError, CurrentAccountAuthorityReport};
 pub use pairing_admission::{
     PairingApproverAdmissionError, VerifiedPairingApproverProof, validate_pairing_approver,
 };
@@ -217,7 +219,6 @@ impl HubApp {
         rebuilt: &PersistedAccountRebuild,
         durable_frontier: &[hub_core::ids::GovernanceOpId],
     ) -> Result<(), SyncAuthorityStateError> {
-        let account_id = rebuilt.account.snapshot().id_body.account_id;
         if durable_frontier != rebuilt.durable_governance_frontier {
             return Err(sync::AuthorizedPeerError::DurableGovernanceChanged.into());
         }
@@ -230,37 +231,53 @@ impl HubApp {
         {
             return Err(sync::AuthorizedPeerError::CurrentViewInvalid.into());
         }
-        let mut owners = self
-            .account_authority
-            .lock()
-            .map_err(|_| SyncAuthorityStateError::Unavailable)?;
-        let current_bindings = self.resolve_current_bindings(rebuilt, &transport)?;
-        match owners.get_mut(&account_id) {
-            Some(state) => {
-                state
-                    .owner
-                    .install_full_rebuild(rebuilt, current_bindings)?;
-                state.transport = transport;
-            }
-            None => {
-                owners.insert(
-                    account_id,
-                    AccountAuthorityState {
-                        owner: sync::AccountAuthorityOwner::new(rebuilt, current_bindings)?,
-                        transport,
-                    },
-                );
-            }
+        self.install_authority_snapshot(transport, durable_frontier)
+    }
+
+    fn install_authority_snapshot(
+        &self,
+        transport: hub_viewbase::GovernanceAuthoritySnapshot,
+        durable_frontier: &[hub_core::ids::GovernanceOpId],
+    ) -> Result<(), SyncAuthorityStateError> {
+        let account_id = transport.account_id();
+        if transport.governance_heads() != durable_frontier
+            || self
+                .store
+                .governance()
+                .persisted_frontier_token(account_id)?
+                != durable_frontier
+        {
+            return Err(sync::AuthorizedPeerError::DurableGovernanceChanged.into());
         }
-        Ok(())
+        let current_bindings = self.resolve_current_bindings(&transport)?;
+        let owner = sync::AccountAuthorityOwner::from_governance_authority(
+            &transport,
+            durable_frontier.to_vec(),
+            current_bindings,
+        )?;
+        {
+            let mut owners = self
+                .account_authority
+                .lock()
+                .map_err(|_| SyncAuthorityStateError::Unavailable)?;
+            if self
+                .store
+                .governance()
+                .persisted_frontier_token(account_id)?
+                != durable_frontier
+            {
+                return Err(sync::AuthorizedPeerError::DurableGovernanceChanged.into());
+            }
+            owners.insert(account_id, AccountAuthorityState { owner, transport });
+        }
+        self.ensure_governance_stable(account_id, durable_frontier)
     }
 
     fn resolve_current_bindings(
         &self,
-        rebuilt: &PersistedAccountRebuild,
         authority: &hub_viewbase::GovernanceAuthoritySnapshot,
     ) -> Result<sync::CurrentTransportBindings, SyncAuthorityStateError> {
-        let manifest = &rebuilt.account.snapshot().id_body.manifest;
+        let manifest = authority.manifest();
         let repository = self.store.transport_bindings();
         let mut current = sync::CurrentTransportBindings::new();
         for entry in manifest.id_body.active_devices.as_slice() {

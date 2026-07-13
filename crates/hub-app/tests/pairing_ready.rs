@@ -1,4 +1,4 @@
-use hub_app::HubApp;
+use hub_app::{HubApp, SyncAuthorityStateError, sync::AuthorizedPeerError};
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     device_catalog::{
@@ -59,6 +59,16 @@ fn same_account_manifest_refresh_advances_paired_writer_atomically() {
     let evidence = fixture.empty_evidence();
     fixture.install_and_record(&app, &evidence);
     app.complete_pairing_catch_up(fixture.account_id()).unwrap();
+    app.rebuild_current_account_authority(fixture.account_id())
+        .unwrap();
+    let old_context = app
+        .authorize_sync_peer(
+            fixture.account_id(),
+            fixture.first.device_id(),
+            fixture.first.generation(),
+            FIRST_ENDPOINT,
+        )
+        .unwrap();
 
     let third = DeviceKeyBundle::generate(1, &mut PatternEntropy(60)).unwrap();
     let authorization = fixture
@@ -81,6 +91,30 @@ fn same_account_manifest_refresh_advances_paired_writer_atomically() {
         .unwrap();
     assert_eq!(adopted.manifest_id, target.manifest_id);
     assert_eq!(adopted.writer, PairingWriterManifestOutcome::Advanced);
+    assert!(matches!(
+        app.revalidate_sync_peer(&old_context),
+        Err(SyncAuthorityStateError::Authorization(
+            AuthorizedPeerError::DurableGovernanceChanged
+        ))
+    ));
+    let live = app
+        .rebuild_current_account_authority(fixture.account_id())
+        .unwrap();
+    assert_eq!(live.manifest_id, target.manifest_id);
+    assert_eq!(live.governance_frontier, adopted.governance_frontier);
+    assert!(matches!(
+        app.revalidate_sync_peer(&old_context),
+        Err(SyncAuthorityStateError::Authorization(
+            AuthorizedPeerError::CurrentManifestChanged
+        ))
+    ));
+    app.authorize_sync_peer(
+        fixture.account_id(),
+        third.device_id(),
+        third.generation(),
+        THIRD_ENDPOINT,
+    )
+    .unwrap();
     assert_eq!(
         app.store()
             .adopt_same_account_manifest(fixture.bundle.manifest.manifest_id, &refresh)
@@ -125,6 +159,21 @@ fn same_account_manifest_refresh_advances_paired_writer_atomically() {
     drop(app);
 
     let reopened = HubApp::open(Some(directory.path())).unwrap();
+    assert_eq!(
+        reopened
+            .rebuild_current_account_authority(fixture.account_id())
+            .unwrap()
+            .manifest_id,
+        target.manifest_id
+    );
+    reopened
+        .authorize_sync_peer(
+            fixture.account_id(),
+            third.device_id(),
+            third.generation(),
+            THIRD_ENDPOINT,
+        )
+        .unwrap();
     let ready = reopened
         .store()
         .pairing_bootstraps()
@@ -235,6 +284,19 @@ fn revoke_manifest_disables_paired_writer_across_restart() {
         .adopt_same_account_manifest(fixture.bundle.manifest.manifest_id, &refresh)
         .unwrap();
     assert_eq!(adopted.writer, PairingWriterManifestOutcome::Disabled);
+    app.rebuild_current_account_authority(fixture.account_id())
+        .unwrap();
+    assert!(matches!(
+        app.authorize_sync_peer(
+            fixture.account_id(),
+            fixture.second.device_id(),
+            fixture.second.generation(),
+            SECOND_ENDPOINT,
+        ),
+        Err(SyncAuthorityStateError::Authorization(
+            AuthorizedPeerError::PeerNotActive
+        ))
+    ));
     assert_eq!(
         app.store()
             .adopt_same_account_manifest(fixture.bundle.manifest.manifest_id, &refresh)
