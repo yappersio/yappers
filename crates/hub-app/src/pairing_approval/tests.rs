@@ -391,7 +391,7 @@ async fn production_approval_reuses_exact_source_after_post_install_failure() {
 }
 
 #[test]
-fn expired_prepared_stage_cannot_authorize_governance() {
+fn expired_root_stage_needs_fresh_unlock_for_clean_retry() {
     let fixture = Fixture::new();
     let approver_directory = tempfile::tempdir().unwrap();
     let approver_app = HubApp::open(Some(approver_directory.path())).unwrap();
@@ -403,7 +403,7 @@ fn expired_prepared_stage_cannot_authorize_governance() {
     let approval = PairingApprovalUseCases::with_clock(&approver_app, clock.clone());
     let received = ReceivedPairingAuthorization {
         transcript: fixture.transcript.clone(),
-        proposal: verified,
+        proposal: verified.clone(),
         clock: Arc::new(clock.clone()),
         root_authorization_deadline_ms: deadline(0, ROOT_AUTHORIZATION_STAGE_TTL_MS).unwrap(),
         bootstrap_deadline_ms: deadline(0, 300_000).unwrap(),
@@ -423,6 +423,24 @@ fn expired_prepared_stage_cannot_authorize_governance() {
         .load_page(fixture.root.account_id(), None, 512)
         .unwrap();
     assert_eq!(page.operations.len(), 1);
+
+    let retry_clock = FixedClock::new(PairingNow::new(0, 0));
+    let retry = PairingApprovalUseCases::with_clock(&approver_app, retry_clock.clone());
+    let retry_received = ReceivedPairingAuthorization {
+        transcript: fixture.transcript.clone(),
+        proposal: verified,
+        clock: Arc::new(retry_clock),
+        root_authorization_deadline_ms: deadline(0, ROOT_AUTHORIZATION_STAGE_TTL_MS).unwrap(),
+        bootstrap_deadline_ms: deadline(0, 300_000).unwrap(),
+    };
+    let retry_prepared = retry.prepare_root_authorization(retry_received).unwrap();
+    retry
+        .authorize_with_root(unlock_root_session(), retry_prepared)
+        .unwrap();
+    assert_eq!(
+        governance_operations(&approver_app, fixture.root.account_id()).len(),
+        2
+    );
 }
 
 fn install_initial_governance(app: &HubApp, fixture: &Fixture) {

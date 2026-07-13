@@ -265,6 +265,85 @@ async fn authenticated_handoff_expires_at_monotonic_deadline() {
 }
 
 #[tokio::test]
+async fn expired_iroh_session_leaves_endpoints_clean_for_fresh_qr_retry() {
+    let fixture = Fixture::new();
+    let (service, clock) = fixture.service_with_clock();
+    service.create_local(fixture.qr_payload()).unwrap();
+    let server = EndpointConfig::new(fixture.initiator_transport.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(HubProtocol::Pairing, PairingHandler::new(service.clone()))
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(fixture.approver_transport.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+
+    clock.set(PairingNow::new(
+        fixture.transcript.offer.expires_at_ms,
+        PAIRING_SESSION_CONTROL_TTL_MS,
+    ));
+    assert!(
+        PairingClient::new()
+            .confirm(
+                &client,
+                router.endpoint().addr(),
+                &fixture.transcript,
+                &fixture.session_secret(),
+                fixture.approver.encryption_key(),
+                &mut PatternEntropy(90),
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        service
+            .authenticated_claim(fixture.session_id())
+            .unwrap()
+            .is_none()
+    );
+
+    let retry_session = PairingSessionId::from_bytes([90; 16]);
+    let mut retry_transcript = fixture.transcript.clone();
+    retry_transcript.offer.session_id = retry_session;
+    retry_transcript.offer.expires_at_ms = fixture.transcript.offer.expires_at_ms * 2;
+    retry_transcript.offer.initiator_nonce = PairingNonce::from_bytes([91; 32]);
+    retry_transcript.challenge.session_id = retry_session;
+    retry_transcript.challenge.approver_nonce = PairingNonce::from_bytes([92; 32]);
+    service
+        .create_local(PairingQrPayload {
+            version: WireVersion::new(),
+            offer: retry_transcript.offer.clone(),
+            session_secret: PairingSessionSecret::from_bytes([93; 32]),
+        })
+        .unwrap();
+    PairingClient::new()
+        .confirm(
+            &client,
+            router.endpoint().addr(),
+            &retry_transcript,
+            &PairingSessionSecret::from_bytes([93; 32]),
+            fixture.approver.encryption_key(),
+            &mut PatternEntropy(94),
+        )
+        .await
+        .unwrap();
+    assert!(
+        service
+            .authenticated_claim(retry_session)
+            .unwrap()
+            .is_some()
+    );
+
+    client.close().await;
+    router.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn tampered_confirmation_leaves_no_handoff_and_terminally_consumes_session() {
     let fixture = Fixture::new();
     let service = fixture.service();
