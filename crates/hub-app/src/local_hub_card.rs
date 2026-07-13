@@ -93,6 +93,18 @@ impl PublishedLocalHubCard {
     }
 }
 
+impl HubApp {
+    pub fn prepared_local_hub_card(
+        &self,
+        now_ms: u64,
+    ) -> Result<Option<PreparedLocalHubCard>, LocalHubCardError> {
+        let Some(identity) = self.store().local_identity()? else {
+            return Ok(None);
+        };
+        Ok(current_local_card(self, identity.account_id(), now_ms)?.map(prepared))
+    }
+}
+
 impl LocalDeviceNode {
     pub fn prepare_local_hub_card(
         &self,

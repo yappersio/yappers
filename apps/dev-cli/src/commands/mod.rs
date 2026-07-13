@@ -1,6 +1,7 @@
 use std::io::{self, Write};
 
 pub mod account;
+pub mod hub_key;
 pub mod store;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

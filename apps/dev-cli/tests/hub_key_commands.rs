@@ -1,0 +1,96 @@
+#![cfg(windows)]
+
+use std::{
+    io::Write,
+    process::{Command, Stdio},
+};
+
+use hub_mailbox::{MailboxService, MailboxServiceConfig};
+use hub_net::EndpointMode;
+
+const MNEMONIC: &str =
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn publish_then_show_reuses_cli_friend_code() {
+    let mailbox_directory = tempfile::tempdir().unwrap();
+    let mailbox = MailboxService::start(
+        MailboxServiceConfig::load_or_create(
+            Some(mailbox_directory.path()),
+            EndpointMode::LocalOnly,
+        )
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    let account_directory = tempfile::tempdir().unwrap();
+    import_account(account_directory.path());
+    let address = mailbox.endpoint_addr();
+    let config_path = account_directory.path().join("mailbox-client.json");
+    std::fs::write(
+        &config_path,
+        serde_json::to_vec(&serde_json::json!({
+            "endpoint_id": data_encoding::HEXLOWER.encode(address.id.as_bytes()),
+            "direct_addresses": address.ip_addrs().map(|value| value.to_string()).collect::<Vec<_>>(),
+            "relay_urls": address.relay_urls().map(|value| value.to_string()).collect::<Vec<_>>(),
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let published = command(account_directory.path())
+        .args(["--json", "hub-key", "publish", "--mailbox-config"])
+        .arg(&config_path)
+        .arg("--local-only")
+        .output()
+        .unwrap();
+    assert_success(&published);
+    let published: serde_json::Value = serde_json::from_slice(&published.stdout).unwrap();
+    assert_eq!(published["published_now"], true);
+    assert_eq!(published["rotation_epoch"], 1);
+    let friend_code = published["friend_code"].as_str().unwrap();
+    assert!(friend_code.starts_with("hub1-"));
+
+    let shown = command(account_directory.path())
+        .args(["--json", "hub-key", "show"])
+        .output()
+        .unwrap();
+    assert_success(&shown);
+    let shown: serde_json::Value = serde_json::from_slice(&shown.stdout).unwrap();
+    assert_eq!(shown["friend_code"], friend_code);
+    assert_eq!(shown["published_now"], false);
+    assert_eq!(shown["rotation_epoch"], 1);
+
+    mailbox.shutdown().await.unwrap();
+}
+
+fn import_account(data_dir: &std::path::Path) {
+    let mut child = command(data_dir)
+        .args(["--json", "account", "import"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(format!("{MNEMONIC}\n").as_bytes())
+        .unwrap();
+    assert_success(&child.wait_with_output().unwrap());
+}
+
+fn command(data_dir: &std::path::Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dev-cli"));
+    command.env("HUB_DATA_DIR", data_dir);
+    command
+}
+
+fn assert_success(output: &std::process::Output) {
+    assert!(
+        output.status.success(),
+        "command failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

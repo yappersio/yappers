@@ -16,6 +16,7 @@ hub-net.workspace = true
 hub-store.workspace = true
 hub-viewbase.workspace = true
 rpassword.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

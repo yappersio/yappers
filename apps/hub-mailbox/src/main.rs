@@ -1,4 +1,9 @@
-use std::{net::SocketAddr, path::PathBuf};
+use std::{
+    fs::File,
+    io::Write,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+};
 
 use clap::Parser;
 use hub_mailbox::{
@@ -23,6 +28,9 @@ struct Cli {
     /// Loopback health and metrics bind address.
     #[arg(long, default_value = DEFAULT_MAILBOX_OBSERVABILITY_ADDR)]
     health_bind: SocketAddr,
+    /// Write Hub client endpoint JSON after the Iroh endpoint binds.
+    #[arg(long)]
+    write_client_config: Option<PathBuf>,
 }
 
 #[tokio::main]
@@ -40,6 +48,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         config
     };
     let service = MailboxService::start(config).await?;
+    if let Some(path) = &cli.write_client_config {
+        write_client_config(path, &service.endpoint_addr())?;
+        println!("mailbox_client_config={}", path.display());
+    }
     println!("mailbox_endpoint_id={}", service.endpoint_id());
     println!("mailbox_data_dir={}", service.data_dir().display());
     println!("mailbox_mode={}", service.mode().as_str());
@@ -54,6 +66,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     Ok(())
 }
 
+fn write_client_config(path: &Path, address: &iroh::EndpointAddr) -> Result<(), std::io::Error> {
+    let mut direct_addresses = address
+        .ip_addrs()
+        .map(|value| value.to_string())
+        .collect::<Vec<_>>();
+    direct_addresses.sort();
+    direct_addresses.dedup();
+    let mut relay_urls = address
+        .relay_urls()
+        .map(|value| value.to_string())
+        .collect::<Vec<_>>();
+    relay_urls.sort();
+    relay_urls.dedup();
+    let value = serde_json::json!({
+        "endpoint_id": data_encoding::HEXLOWER.encode(address.id.as_bytes()),
+        "direct_addresses": direct_addresses,
+        "relay_urls": relay_urls,
+    });
+    let mut file = File::create(path)?;
+    serde_json::to_writer_pretty(&mut file, &value).map_err(std::io::Error::other)?;
+    writeln!(file)?;
+    file.sync_all()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -64,6 +100,7 @@ mod tests {
         assert!(!defaults.local_only);
         assert!(!defaults.drain_only);
         assert!(defaults.data_dir.is_none());
+        assert!(defaults.write_client_config.is_none());
         assert_eq!(
             defaults.health_bind,
             DEFAULT_MAILBOX_OBSERVABILITY_ADDR
@@ -79,11 +116,31 @@ mod tests {
             "test-data",
             "--health-bind",
             "127.0.0.1:0",
+            "--write-client-config",
+            "mailbox-client.json",
         ])
         .unwrap();
         assert!(configured.local_only);
         assert!(configured.drain_only);
         assert_eq!(configured.data_dir, Some(PathBuf::from("test-data")));
         assert_eq!(configured.health_bind, "127.0.0.1:0".parse().unwrap());
+        assert_eq!(
+            configured.write_client_config,
+            Some(PathBuf::from("mailbox-client.json"))
+        );
+    }
+
+    #[test]
+    fn client_config_uses_stable_hub_owned_json_fields() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("client.json");
+        let address = iroh::EndpointAddr::new(iroh::SecretKey::from_bytes(&[41; 32]).public())
+            .with_ip_addr("127.0.0.1:4433".parse().unwrap());
+        write_client_config(&path, &address).unwrap();
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(value["endpoint_id"].as_str().unwrap().len(), 64);
+        assert_eq!(value["direct_addresses"][0], "127.0.0.1:4433");
+        assert_eq!(value["relay_urls"], serde_json::json!([]));
     }
 }
