@@ -112,6 +112,16 @@ struct StoredDocumentSnapshot {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+struct StoredDocumentMetadata {
+    account_id: AccountId,
+    document_id: DocumentId,
+    descriptor: PersistedDocumentDescriptor,
+    revision: u64,
+    heads: Vec<DocumentHead>,
+    payload_offset: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RelationshipDocumentAuditSummary {
     pub(crate) descriptor: RelationshipDocumentDescriptor,
     pub(crate) revision: u64,
@@ -140,6 +150,20 @@ pub struct DocumentSummary {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocumentPage {
     pub documents: Vec<DocumentSummary>,
+    pub next_document_id: Option<DocumentId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentCatalogEntry {
+    pub document_id: DocumentId,
+    pub descriptor: SyncDocumentDescriptor,
+    pub revision: u64,
+    pub heads: Vec<DocumentHead>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentCatalogPage {
+    pub documents: Vec<DocumentCatalogEntry>,
     pub next_document_id: Option<DocumentId>,
 }
 
@@ -712,6 +736,76 @@ impl<'store> DocumentRepository<'store> {
             .into_iter()
             .map(|snapshot| snapshot.descriptor)
             .collect())
+    }
+
+    pub fn catalog_page(
+        &self,
+        account_id: AccountId,
+        after_document_id: Option<DocumentId>,
+        max_records: usize,
+    ) -> Result<DocumentCatalogPage, DocumentStoreError> {
+        if max_records == 0 || max_records > MAX_DOCUMENT_PAGE_RECORDS {
+            return Err(DocumentStoreError::InvalidPageRequest);
+        }
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let documents = read
+            .open_table(schema::DOCUMENTS)
+            .map_err(StoreError::from)?;
+        if let Some(cursor) = after_document_id {
+            let key = document_key(account_id, cursor);
+            let value = documents
+                .get(key.as_slice())
+                .map_err(StoreError::from)?
+                .ok_or(DocumentStoreError::InvalidPageCursor)?;
+            decode_stored_document_metadata(account_id, cursor, value.value())?;
+        }
+
+        let start = document_key(
+            account_id,
+            after_document_id.unwrap_or_else(|| DocumentId::from_bytes([0; 32])),
+        );
+        let end = document_key(account_id, DocumentId::from_bytes([0xff; 32]));
+        let mut entries = Vec::with_capacity(max_records);
+        let mut has_more = false;
+        for entry in documents
+            .range(start.as_slice()..=end.as_slice())
+            .map_err(StoreError::from)?
+        {
+            let (key, value) = entry.map_err(StoreError::from)?;
+            let (key_account_id, document_id) = decode_document_key(key.value())?;
+            if key_account_id != account_id {
+                return Err(DocumentStoreError::Corrupt(
+                    "document catalog key escapes account range",
+                ));
+            }
+            if after_document_id == Some(document_id) {
+                continue;
+            }
+            let metadata = decode_stored_document_metadata(account_id, document_id, value.value())?;
+            if entries.len() == max_records {
+                has_more = true;
+                break;
+            }
+            entries.push(DocumentCatalogEntry {
+                document_id,
+                descriptor: sync_document_descriptor(metadata.descriptor)?,
+                revision: metadata.revision,
+                heads: metadata.heads,
+            });
+        }
+        Ok(DocumentCatalogPage {
+            next_document_id: has_more.then(|| {
+                entries
+                    .last()
+                    .expect("non-empty bounded document catalog page")
+                    .document_id
+            }),
+            documents: entries,
+        })
     }
 
     pub fn checkpoint(
@@ -1695,6 +1789,22 @@ fn decode_stored_document(
     key_document_id: DocumentId,
     encoded: &[u8],
 ) -> Result<StoredDocumentSnapshot, DocumentStoreError> {
+    let metadata = decode_stored_document_metadata(key_account_id, key_document_id, encoded)?;
+    Ok(StoredDocumentSnapshot {
+        account_id: metadata.account_id,
+        document_id: metadata.document_id,
+        descriptor: metadata.descriptor,
+        revision: metadata.revision,
+        heads: metadata.heads,
+        bytes: encoded[metadata.payload_offset..].to_vec(),
+    })
+}
+
+fn decode_stored_document_metadata(
+    key_account_id: AccountId,
+    key_document_id: DocumentId,
+    encoded: &[u8],
+) -> Result<StoredDocumentMetadata, DocumentStoreError> {
     if encoded.len() < DOCUMENT_HEADER_BYTES {
         return Err(DocumentStoreError::Corrupt("document value is truncated"));
     }
@@ -1762,14 +1872,28 @@ fn decode_stored_document(
     .map_err(|_| DocumentStoreError::Corrupt("document descriptor binding is invalid"))?;
     let heads_end = descriptor_end + heads_bytes;
     let heads = decode_heads(&encoded[descriptor_end..heads_end])?;
-    Ok(StoredDocumentSnapshot {
+    Ok(StoredDocumentMetadata {
         account_id,
         document_id,
         descriptor: persisted,
         revision,
         heads,
-        bytes: encoded[heads_end..].to_vec(),
+        payload_offset: heads_end,
     })
+}
+
+fn sync_document_descriptor(
+    persisted: PersistedDocumentDescriptor,
+) -> Result<SyncDocumentDescriptor, DocumentStoreError> {
+    if let Some(body) = persisted.account {
+        Ok(SyncDocumentDescriptor::account(body))
+    } else {
+        Ok(SyncDocumentDescriptor::relationship(
+            persisted.relationship.ok_or(DocumentStoreError::Corrupt(
+                "stored document descriptor has no selected body",
+            ))?,
+        ))
+    }
 }
 
 fn account_snapshot(
@@ -2104,6 +2228,213 @@ mod tests {
             Store::open(Some(temp.path())),
             Err(StoreError::Corrupt("relationship repository audit failed"))
         ));
+    }
+
+    #[test]
+    fn catalog_page_atomically_lists_account_and_relationship_metadata() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let account_id = AccountId::from_bytes([101; 32]);
+        let relationship = RelationshipDocumentDescriptor::new(RelationshipDocumentIdBody {
+            version: WireVersion::new(),
+            owner_account: account_id,
+            peer_account: AccountId::from_bytes([102; 32]),
+            generation: 1,
+        })
+        .unwrap();
+        let mut below = None;
+        let mut above = None;
+        for partition in 1..=10_000 {
+            let candidate = DocumentDescriptor::new(
+                account_id,
+                DocumentIdBody {
+                    version: WireVersion::new(),
+                    scope_id: derive_scope_id(&ScopeIdBody::account(account_id)).unwrap(),
+                    document_kind: DocumentKind::NOTE,
+                    partition,
+                    generation: 1,
+                },
+            )
+            .unwrap();
+            if candidate.document_id < relationship.document_id && below.is_none() {
+                below = Some(candidate);
+            } else if candidate.document_id > relationship.document_id && above.is_none() {
+                above = Some(candidate);
+            }
+            if below.is_some() && above.is_some() {
+                break;
+            }
+        }
+        let mut accounts = [below.unwrap(), above.unwrap()];
+        accounts.sort_by_key(|descriptor| descriptor.document_id);
+        assert!(
+            accounts[0].document_id < relationship.document_id
+                && relationship.document_id < accounts[1].document_id
+        );
+
+        let first_account = store
+            .documents()
+            .compare_and_replace(&accounts[0], None, &[[11; 32]], b"first-account")
+            .unwrap();
+        store
+            .documents()
+            .compare_and_replace(&accounts[1], None, &[[21; 32]], b"second-account-1")
+            .unwrap();
+        let second_account = store
+            .documents()
+            .compare_and_replace(
+                &accounts[1],
+                Some(1),
+                &[[22; 32], [23; 32]],
+                b"second-account-2",
+            )
+            .unwrap();
+
+        let relationship_first = {
+            let mut write = store.database().begin_write().unwrap();
+            durable_write(&mut write).unwrap();
+            let snapshot = replace_relationship_document_in_transaction(
+                &write,
+                &relationship,
+                None,
+                &[[31; 32]],
+                b"relationship-1",
+            )
+            .unwrap();
+            write.commit().unwrap();
+            snapshot
+        };
+        let relationship_second = {
+            let mut write = store.database().begin_write().unwrap();
+            durable_write(&mut write).unwrap();
+            let snapshot = replace_relationship_document_in_transaction(
+                &write,
+                &relationship,
+                Some(relationship_first.revision),
+                &[[32; 32]],
+                b"relationship-2",
+            )
+            .unwrap();
+            write.commit().unwrap();
+            snapshot
+        };
+
+        let expected = [
+            DocumentCatalogEntry {
+                document_id: first_account.descriptor.document_id,
+                descriptor: SyncDocumentDescriptor::account(
+                    first_account.descriptor.id_body.clone(),
+                ),
+                revision: first_account.revision,
+                heads: first_account.heads.clone(),
+            },
+            DocumentCatalogEntry {
+                document_id: relationship_second.descriptor.document_id,
+                descriptor: SyncDocumentDescriptor::relationship(
+                    relationship_second.descriptor.id_body.clone(),
+                ),
+                revision: relationship_second.revision,
+                heads: relationship_second.heads.clone(),
+            },
+            DocumentCatalogEntry {
+                document_id: second_account.descriptor.document_id,
+                descriptor: SyncDocumentDescriptor::account(
+                    second_account.descriptor.id_body.clone(),
+                ),
+                revision: second_account.revision,
+                heads: second_account.heads.clone(),
+            },
+        ];
+        let first = store.documents().catalog_page(account_id, None, 2).unwrap();
+        assert_eq!(first.documents, expected[..2]);
+        assert_eq!(first.next_document_id, Some(relationship.document_id));
+        let second = store
+            .documents()
+            .catalog_page(account_id, first.next_document_id, 2)
+            .unwrap();
+        assert_eq!(second.documents, expected[2..]);
+        assert_eq!(second.next_document_id, None);
+
+        let foreign_account = AccountId::from_bytes([103; 32]);
+        let foreign = DocumentDescriptor::new(
+            foreign_account,
+            DocumentIdBody {
+                version: WireVersion::new(),
+                scope_id: derive_scope_id(&ScopeIdBody::account(foreign_account)).unwrap(),
+                document_kind: DocumentKind::NOTE,
+                partition: 1,
+                generation: 1,
+            },
+        )
+        .unwrap();
+        store
+            .documents()
+            .compare_and_replace(&foreign, None, &[], b"foreign")
+            .unwrap();
+        assert!(matches!(
+            store
+                .documents()
+                .catalog_page(account_id, Some(foreign.document_id), 1),
+            Err(DocumentStoreError::InvalidPageCursor)
+        ));
+        assert!(matches!(
+            store.documents().catalog_page(account_id, None, 0),
+            Err(DocumentStoreError::InvalidPageRequest)
+        ));
+        assert!(matches!(
+            store
+                .documents()
+                .catalog_page(account_id, None, MAX_DOCUMENT_PAGE_RECORDS + 1,),
+            Err(DocumentStoreError::InvalidPageRequest)
+        ));
+    }
+
+    #[test]
+    fn metadata_decoder_preserves_full_decoder_corruption_checks() {
+        let descriptor = DocumentDescriptor::new(
+            AccountId::from_bytes([111; 32]),
+            DocumentIdBody {
+                version: WireVersion::new(),
+                scope_id: derive_scope_id(&ScopeIdBody::account(AccountId::from_bytes([111; 32])))
+                    .unwrap(),
+                document_kind: DocumentKind::NOTE,
+                partition: 1,
+                generation: 1,
+            },
+        )
+        .unwrap();
+        let valid = encode_document(&descriptor, 1, &[[1; 32], [2; 32]], b"payload").unwrap();
+        let mut corruptions = vec![valid[..DOCUMENT_HEADER_BYTES - 1].to_vec()];
+
+        let mut wrong_identity = valid.clone();
+        wrong_identity[2] ^= 1;
+        corruptions.push(wrong_identity);
+
+        let mut wrong_length = valid.clone();
+        let payload_len = u32::from_be_bytes(wrong_length[78..82].try_into().unwrap());
+        wrong_length[78..82].copy_from_slice(&payload_len.saturating_add(1).to_be_bytes());
+        corruptions.push(wrong_length);
+
+        let mut invalid_descriptor = valid.clone();
+        invalid_descriptor[DOCUMENT_HEADER_BYTES] ^= 0xff;
+        corruptions.push(invalid_descriptor);
+
+        corruptions.push(encode_document(&descriptor, 1, &[[2; 32], [1; 32]], b"payload").unwrap());
+
+        for encoded in corruptions {
+            assert!(
+                decode_stored_document_metadata(
+                    descriptor.account_id,
+                    descriptor.document_id,
+                    &encoded,
+                )
+                .is_err()
+            );
+            assert!(
+                decode_stored_document(descriptor.account_id, descriptor.document_id, &encoded,)
+                    .is_err()
+            );
+        }
     }
 
     #[test]
