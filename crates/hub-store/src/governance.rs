@@ -196,23 +196,6 @@ impl<'store> GovernanceRepository<'store> {
         envelope: &RootGovernanceEnvelope,
         expected_frontier: &[GovernanceOpId],
     ) -> Result<Vec<GovernanceOpId>, GovernanceStoreError> {
-        validate_frontier(
-            expected_frontier,
-            "expected governance frontier is not sorted and unique",
-        )?;
-        envelope
-            .validate_integrity()
-            .map_err(|_| GovernanceStoreError::InvalidOperation)?;
-
-        let body = &envelope.unsigned.id_body;
-        let account_id = body.account_id;
-        verify_root_governance(account_id, envelope)
-            .map_err(|_| GovernanceStoreError::InvalidOperation)?;
-        let operation_id = envelope.unsigned.governance_op_id;
-        let canonical = encode_canonical_body(envelope)?;
-        let encoded_operation = encode_operation(&canonical)?;
-        let operation_storage_key = operation_key(account_id, operation_id);
-
         let mut write = self
             .store
             .database()
@@ -223,106 +206,7 @@ impl<'store> GovernanceRepository<'store> {
             .map_err(StoreError::from)?;
         write.set_two_phase_commit(true);
         write.set_quick_repair(true);
-
-        let resulting_frontier;
-        {
-            let mut operations = write
-                .open_table(schema::GOVERNANCE)
-                .map_err(StoreError::from)?;
-            let mut frontiers = write
-                .open_table(schema::GOVERNANCE_FRONTIER)
-                .map_err(StoreError::from)?;
-            let mut referenced = write
-                .open_table(schema::GOVERNANCE_REFERENCED)
-                .map_err(StoreError::from)?;
-            let current_bytes = frontiers
-                .get(account_id.as_bytes().as_slice())
-                .map_err(StoreError::from)?
-                .map(|value| value.value().to_vec());
-            let current = current_bytes
-                .as_deref()
-                .map(decode_frontier)
-                .transpose()?
-                .unwrap_or_default();
-            let usage = validate_frontier_graph(account_id, &current, &operations, &referenced)?;
-            if usage.operation_count >= MAX_GOVERNANCE_OPERATIONS {
-                return Err(GovernanceStoreError::OperationQuotaExceeded);
-            }
-            if checked_bounded_add(
-                usage.encoded_bytes,
-                encoded_operation.len(),
-                MAX_GOVERNANCE_BYTES_PER_ACCOUNT,
-            )
-            .is_none()
-            {
-                return Err(GovernanceStoreError::EncodedByteQuotaExceeded);
-            }
-            if current != expected_frontier {
-                return Err(GovernanceStoreError::FrontierConflict {
-                    expected: expected_frontier.to_vec(),
-                    actual: current,
-                });
-            }
-            if operations
-                .get(operation_storage_key.as_slice())
-                .map_err(StoreError::from)?
-                .is_some()
-            {
-                return Err(GovernanceStoreError::DuplicateOperation);
-            }
-
-            let parents = body.parents.as_slice();
-            if parents.is_empty() {
-                if body.logical_height != 0 {
-                    return Err(GovernanceStoreError::LogicalHeightMismatch {
-                        expected: 0,
-                        actual: body.logical_height,
-                    });
-                }
-            } else {
-                let mut max_parent_height = 0;
-                for parent_id in parents {
-                    let parent_key = operation_key(account_id, *parent_id);
-                    let parent = operations
-                        .get(parent_key.as_slice())
-                        .map_err(StoreError::from)?
-                        .ok_or(GovernanceStoreError::MissingParent(*parent_id))?;
-                    let parent = decode_operation(parent.value(), account_id, *parent_id)?;
-                    max_parent_height =
-                        max_parent_height.max(parent.unsigned.id_body.logical_height);
-                }
-                let required_height = max_parent_height
-                    .checked_add(1)
-                    .ok_or(GovernanceStoreError::LogicalHeightOverflow)?;
-                if body.logical_height != required_height {
-                    return Err(GovernanceStoreError::LogicalHeightMismatch {
-                        expected: required_height,
-                        actual: body.logical_height,
-                    });
-                }
-            }
-
-            resulting_frontier = next_frontier(&current, body.parents.as_slice(), operation_id)?;
-            let encoded_frontier = encode_frontier(&resulting_frontier)?;
-            for parent_id in parents {
-                let parent_key = operation_key(account_id, *parent_id);
-                referenced
-                    .insert(parent_key.as_slice(), REFERENCED_VALUE)
-                    .map_err(StoreError::from)?;
-            }
-            operations
-                .insert(
-                    operation_storage_key.as_slice(),
-                    encoded_operation.as_slice(),
-                )
-                .map_err(StoreError::from)?;
-            frontiers
-                .insert(
-                    account_id.as_bytes().as_slice(),
-                    encoded_frontier.as_slice(),
-                )
-                .map_err(StoreError::from)?;
-        }
+        let resulting_frontier = append_in_write(&write, envelope, expected_frontier)?;
         write.commit().map_err(StoreError::from)?;
         Ok(resulting_frontier)
     }
@@ -334,10 +218,6 @@ impl<'store> GovernanceRepository<'store> {
         account_id: AccountId,
         expected_frontier: &[GovernanceOpId],
     ) -> Result<(), GovernanceStoreError> {
-        validate_frontier(
-            expected_frontier,
-            "expected governance frontier is not sorted and unique",
-        )?;
         let mut write = self
             .store
             .database()
@@ -346,26 +226,156 @@ impl<'store> GovernanceRepository<'store> {
         write
             .set_durability(redb::Durability::Immediate)
             .map_err(StoreError::from)?;
-        {
-            let frontiers = write
-                .open_table(schema::GOVERNANCE_FRONTIER)
-                .map_err(StoreError::from)?;
-            let current = frontiers
-                .get(account_id.as_bytes().as_slice())
-                .map_err(StoreError::from)?
-                .map(|value| decode_frontier(value.value()))
-                .transpose()?
-                .unwrap_or_default();
-            if current != expected_frontier {
-                return Err(GovernanceStoreError::FrontierConflict {
-                    expected: expected_frontier.to_vec(),
-                    actual: current,
-                });
-            }
-        }
+        assert_frontier_in_write(&write, account_id, expected_frontier)?;
         write.commit().map_err(StoreError::from)?;
         Ok(())
     }
+}
+
+pub(crate) fn assert_frontier_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    expected_frontier: &[GovernanceOpId],
+) -> Result<(), GovernanceStoreError> {
+    validate_frontier(
+        expected_frontier,
+        "expected governance frontier is not sorted and unique",
+    )?;
+    let frontiers = write
+        .open_table(schema::GOVERNANCE_FRONTIER)
+        .map_err(StoreError::from)?;
+    let current = frontiers
+        .get(account_id.as_bytes().as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| decode_frontier(value.value()))
+        .transpose()?
+        .unwrap_or_default();
+    if current != expected_frontier {
+        return Err(GovernanceStoreError::FrontierConflict {
+            expected: expected_frontier.to_vec(),
+            actual: current,
+        });
+    }
+    Ok(())
+}
+
+pub(crate) fn append_in_write(
+    write: &redb::WriteTransaction,
+    envelope: &RootGovernanceEnvelope,
+    expected_frontier: &[GovernanceOpId],
+) -> Result<Vec<GovernanceOpId>, GovernanceStoreError> {
+    validate_frontier(
+        expected_frontier,
+        "expected governance frontier is not sorted and unique",
+    )?;
+    envelope
+        .validate_integrity()
+        .map_err(|_| GovernanceStoreError::InvalidOperation)?;
+    let body = &envelope.unsigned.id_body;
+    let account_id = body.account_id;
+    verify_root_governance(account_id, envelope)
+        .map_err(|_| GovernanceStoreError::InvalidOperation)?;
+    let operation_id = envelope.unsigned.governance_op_id;
+    let canonical = encode_canonical_body(envelope)?;
+    let encoded_operation = encode_operation(&canonical)?;
+    let operation_storage_key = operation_key(account_id, operation_id);
+
+    let mut operations = write
+        .open_table(schema::GOVERNANCE)
+        .map_err(StoreError::from)?;
+    let mut frontiers = write
+        .open_table(schema::GOVERNANCE_FRONTIER)
+        .map_err(StoreError::from)?;
+    let mut referenced = write
+        .open_table(schema::GOVERNANCE_REFERENCED)
+        .map_err(StoreError::from)?;
+    let current_bytes = frontiers
+        .get(account_id.as_bytes().as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| value.value().to_vec());
+    let current = current_bytes
+        .as_deref()
+        .map(decode_frontier)
+        .transpose()?
+        .unwrap_or_default();
+    let usage = validate_frontier_graph(account_id, &current, &operations, &referenced)?;
+    if usage.operation_count >= MAX_GOVERNANCE_OPERATIONS {
+        return Err(GovernanceStoreError::OperationQuotaExceeded);
+    }
+    if checked_bounded_add(
+        usage.encoded_bytes,
+        encoded_operation.len(),
+        MAX_GOVERNANCE_BYTES_PER_ACCOUNT,
+    )
+    .is_none()
+    {
+        return Err(GovernanceStoreError::EncodedByteQuotaExceeded);
+    }
+    if current != expected_frontier {
+        return Err(GovernanceStoreError::FrontierConflict {
+            expected: expected_frontier.to_vec(),
+            actual: current,
+        });
+    }
+    if operations
+        .get(operation_storage_key.as_slice())
+        .map_err(StoreError::from)?
+        .is_some()
+    {
+        return Err(GovernanceStoreError::DuplicateOperation);
+    }
+
+    let parents = body.parents.as_slice();
+    if parents.is_empty() {
+        if body.logical_height != 0 {
+            return Err(GovernanceStoreError::LogicalHeightMismatch {
+                expected: 0,
+                actual: body.logical_height,
+            });
+        }
+    } else {
+        let mut max_parent_height = 0;
+        for parent_id in parents {
+            let parent_key = operation_key(account_id, *parent_id);
+            let parent = operations
+                .get(parent_key.as_slice())
+                .map_err(StoreError::from)?
+                .ok_or(GovernanceStoreError::MissingParent(*parent_id))?;
+            let parent = decode_operation(parent.value(), account_id, *parent_id)?;
+            max_parent_height = max_parent_height.max(parent.unsigned.id_body.logical_height);
+        }
+        let required_height = max_parent_height
+            .checked_add(1)
+            .ok_or(GovernanceStoreError::LogicalHeightOverflow)?;
+        if body.logical_height != required_height {
+            return Err(GovernanceStoreError::LogicalHeightMismatch {
+                expected: required_height,
+                actual: body.logical_height,
+            });
+        }
+    }
+
+    let resulting_frontier = next_frontier(&current, parents, operation_id)?;
+    let encoded_frontier = encode_frontier(&resulting_frontier)?;
+    for parent_id in parents {
+        let parent_key = operation_key(account_id, *parent_id);
+        referenced
+            .insert(parent_key.as_slice(), REFERENCED_VALUE)
+            .map_err(StoreError::from)?;
+    }
+    operations
+        .insert(
+            operation_storage_key.as_slice(),
+            encoded_operation.as_slice(),
+        )
+        .map_err(StoreError::from)?;
+    frontiers
+        .insert(
+            account_id.as_bytes().as_slice(),
+            encoded_frontier.as_slice(),
+        )
+        .map_err(StoreError::from)?;
+    Ok(resulting_frontier)
 }
 
 pub(crate) fn get_operation_in_read(

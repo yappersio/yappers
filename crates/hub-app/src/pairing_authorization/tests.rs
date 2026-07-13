@@ -21,12 +21,12 @@ use hub_crypto::{
     VaultPassword, VaultRecord, create_pairing_authorization_proposal,
     verify_pairing_authorization_proposal,
 };
-use hub_store::{GovernanceStoreError, Store};
-use hub_viewbase::validate_complete_governance;
+use hub_store::{GovernanceManifestCommitError, GovernanceStoreError, Store};
+use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 
 use super::{
-    PairingRootAuthorizationError, authorize_prepared_pairing_device, authorize_prepared_with_ttl,
-    prepare_pairing_authorization,
+    AuthorizationPlan, PairingRootAuthorizationError, authorize_prepared_pairing_device,
+    authorize_prepared_with_ttl, plan_authorization, prepare_pairing_authorization,
 };
 
 const MNEMONIC: &str =
@@ -77,6 +77,13 @@ fn ceremony_uses_current_heads_height_and_mailbox_not_stale_pairing_proof() {
             .as_slice()
             .iter()
             .any(|entry| entry.device_id == fixture.new_device.device_id())
+    );
+    assert_eq!(
+        store
+            .manifests()
+            .get_trusted(fixture.root.account_id(), prepared.manifest().manifest_id)
+            .unwrap(),
+        Some(prepared.manifest().clone())
     );
 }
 
@@ -188,10 +195,103 @@ fn durable_frontier_race_rejects_prepared_authorization() {
 
     assert!(matches!(
         authorize_prepared_pairing_device(unlock_root_session(), ceremony, &store),
-        Err(PairingRootAuthorizationError::Store(
-            GovernanceStoreError::FrontierConflict { .. }
+        Err(PairingRootAuthorizationError::Commit(
+            GovernanceManifestCommitError::Governance(
+                GovernanceStoreError::FrontierConflict { .. }
+            )
         ))
     ));
+}
+
+#[test]
+fn manifest_authority_mismatch_rolls_back_governance_append() {
+    let fixture = Fixture::new();
+    let (directory, store) = fixture.store();
+    let output = match plan_authorization(
+        &fixture.root,
+        &fixture.verified,
+        &fixture.current_operations,
+    )
+    .unwrap()
+    {
+        AuthorizationPlan::Append(output) => output,
+        AuthorizationPlan::Existing(_) => panic!("new device unexpectedly existed"),
+    };
+    let current =
+        validate_complete_governance(fixture.root.account_id(), &fixture.current_operations)
+            .unwrap();
+    let current_manifest = current.authority_snapshot().unwrap().manifest().clone();
+    let mut catalog = ManifestCatalog::new();
+    catalog
+        .validate_and_insert(&current_manifest, &fixture.current_operations)
+        .unwrap();
+    let validated = catalog
+        .validated_manifest(current_manifest.manifest_id)
+        .unwrap();
+
+    assert!(matches!(
+        store.append_governance_with_manifest(
+            output.operation(),
+            &[fixture.current_head],
+            &validated,
+        ),
+        Err(GovernanceManifestCommitError::AuthorityMismatch)
+    ));
+    drop(store);
+
+    let reopened = Store::open(Some(directory.path())).unwrap();
+    assert_eq!(
+        reopened
+            .governance()
+            .frontier(fixture.root.account_id())
+            .unwrap(),
+        vec![fixture.current_head]
+    );
+    assert!(
+        reopened
+            .governance()
+            .get(
+                fixture.root.account_id(),
+                output.operation().unsigned.governance_op_id,
+            )
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        reopened
+            .manifests()
+            .get_trusted(fixture.root.account_id(), current_manifest.manifest_id)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn authorization_and_manifest_survive_restart_together() {
+    let fixture = Fixture::new();
+    let (directory, store) = fixture.store();
+    let ceremony = prepare_pairing_authorization(&fixture.verified, &store).unwrap();
+    let output =
+        authorize_prepared_pairing_device(unlock_root_session(), ceremony, &store).unwrap();
+    let operation_id = output.operation().unsigned.governance_op_id;
+    let manifest = output.manifest().clone();
+    drop(store);
+
+    let reopened = Store::open(Some(directory.path())).unwrap();
+    assert!(
+        reopened
+            .governance()
+            .get(fixture.root.account_id(), operation_id)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        reopened
+            .manifests()
+            .get_trusted(fixture.root.account_id(), manifest.manifest_id)
+            .unwrap(),
+        Some(manifest)
+    );
 }
 
 struct Fixture {

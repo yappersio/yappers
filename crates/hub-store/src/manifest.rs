@@ -52,11 +52,19 @@ impl<'store> ManifestRepository<'store> {
         &self,
         validated: &ValidatedManifest,
     ) -> Result<ManifestPutOutcome, ManifestStoreError> {
-        self.put_into(
-            schema::MANIFESTS,
-            StorageClass::Trusted,
-            validated.manifest(),
-        )
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        write
+            .set_durability(redb::Durability::Immediate)
+            .map_err(StoreError::from)?;
+        write.set_two_phase_commit(true);
+        write.set_quick_repair(true);
+        let outcome = put_trusted_in_write(&write, validated)?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(outcome)
     }
 
     pub fn put_candidate(
@@ -395,6 +403,44 @@ impl<'store> ManifestRepository<'store> {
             manifests,
         })
     }
+}
+
+pub(crate) fn put_trusted_in_write(
+    write: &redb::WriteTransaction,
+    validated: &ValidatedManifest,
+) -> Result<ManifestPutOutcome, ManifestStoreError> {
+    let manifest = validated.manifest();
+    manifest
+        .validate_integrity()
+        .map_err(|_| ManifestStoreError::InvalidManifest)?;
+    let canonical = encode_canonical_body(manifest)?;
+    let encoded = encode_value(&canonical)?;
+    let account_id = manifest.id_body.account_id;
+    let manifest_id = manifest.manifest_id;
+    let key = manifest_key(account_id, manifest_id);
+    let mut trusted = write
+        .open_table(schema::MANIFESTS)
+        .map_err(StoreError::from)?;
+    let usage = scan_account_usage(&trusted, account_id, StorageClass::Trusted)?;
+    let outcome = if let Some(existing) = trusted.get(key.as_slice()).map_err(StoreError::from)? {
+        let existing = existing.value();
+        decode_value(existing, account_id, manifest_id)?;
+        if existing != encoded.as_slice() {
+            return Err(ManifestStoreError::ManifestCollision);
+        }
+        ManifestPutOutcome::AlreadyPresent
+    } else {
+        validate_insert_usage(StorageClass::Trusted, usage, encoded.len())?;
+        trusted
+            .insert(key.as_slice(), encoded.as_slice())
+            .map_err(StoreError::from)?;
+        ManifestPutOutcome::Inserted
+    };
+    drop(trusted);
+    if outcome == ManifestPutOutcome::Inserted {
+        invalidate_account_view_checkpoints(write)?;
+    }
+    Ok(outcome)
 }
 
 fn invalidate_account_view_checkpoints(

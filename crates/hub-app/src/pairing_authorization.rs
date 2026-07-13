@@ -9,8 +9,13 @@ use hub_core::{
 use hub_crypto::{
     CryptoError, RootSigningKey, RootVaultSession, VerifiedPairingAuthorizationProposal,
 };
-use hub_store::{GovernanceStoreError, MAX_GOVERNANCE_OPERATIONS, Store};
-use hub_viewbase::{CompleteGovernanceError, GovernanceReduction, validate_complete_governance};
+use hub_store::{
+    GovernanceManifestCommitError, GovernanceStoreError, MAX_GOVERNANCE_OPERATIONS, Store,
+};
+use hub_viewbase::{
+    CompleteGovernanceError, GovernanceReduction, ManifestCatalog, ManifestCatalogError,
+    ValidatedManifest, validate_complete_governance,
+};
 
 const ROOT_AUTHORIZATION_SESSION_TTL: Duration = Duration::from_secs(60);
 const GOVERNANCE_PAGE_RECORDS: usize = 512;
@@ -96,24 +101,36 @@ fn authorize_prepared_with_ttl(
     root.lock();
     let plan = result?;
 
-    match plan {
+    let output = match plan {
         AuthorizationPlan::Existing(output) => {
-            store.governance().assert_frontier(
-                prepared.proposal.proposal().requested_account_id,
-                &prepared.snapshot.frontier,
-            )?;
-            Ok(output)
+            let manifest = validated_manifest(&output, &prepared.snapshot.operations)?;
+            store.put_manifest_at_governance_frontier(&prepared.snapshot.frontier, &manifest)?;
+            output
         }
         AuthorizationPlan::Append(output) => {
-            let resulting_frontier = store
-                .governance()
-                .append(output.operation(), &prepared.snapshot.frontier)?;
-            if resulting_frontier != output.manifest().id_body.governance_heads.as_slice() {
-                return Err(PairingRootAuthorizationError::PersistedFrontierMismatch);
-            }
-            Ok(output)
+            let mut operations = prepared.snapshot.operations.clone();
+            operations.push(output.operation().clone());
+            let manifest = validated_manifest(&output, &operations)?;
+            store.append_governance_with_manifest(
+                output.operation(),
+                &prepared.snapshot.frontier,
+                &manifest,
+            )?;
+            output
         }
-    }
+    };
+    Ok(output)
+}
+
+fn validated_manifest(
+    output: &QuarantinedDeviceAuthorization,
+    operations: &[RootGovernanceEnvelope],
+) -> Result<ValidatedManifest, PairingRootAuthorizationError> {
+    let mut catalog = ManifestCatalog::new();
+    catalog.validate_and_insert(output.manifest(), operations)?;
+    catalog
+        .validated_manifest(output.manifest.manifest_id)
+        .ok_or(PairingRootAuthorizationError::AuthorizationRejected)
 }
 
 struct RootLockGuard(Option<RootVaultSession>);
@@ -402,8 +419,6 @@ pub(crate) enum PairingRootAuthorizationError {
     LogicalHeightOverflow,
     #[error("signed device authorization was not accepted by governance reduction")]
     AuthorizationRejected,
-    #[error("persisted governance frontier differs from the prepared manifest")]
-    PersistedFrontierMismatch,
     #[error(transparent)]
     Crypto(#[from] CryptoError),
     #[error(transparent)]
@@ -412,6 +427,10 @@ pub(crate) enum PairingRootAuthorizationError {
     Manifest(#[from] hub_viewbase::ManifestError),
     #[error(transparent)]
     Store(#[from] GovernanceStoreError),
+    #[error(transparent)]
+    Commit(#[from] GovernanceManifestCommitError),
+    #[error(transparent)]
+    Catalog(#[from] ManifestCatalogError),
 }
 
 #[cfg(test)]

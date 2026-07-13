@@ -2,6 +2,7 @@
 
 mod account_view;
 mod activity;
+mod authority_commit;
 mod data_dir;
 mod db;
 mod documents;
@@ -21,6 +22,7 @@ mod source_log;
 mod transport_binding;
 mod vault;
 
+pub use authority_commit::{GovernanceManifestCommit, GovernanceManifestCommitError};
 pub use data_dir::{DataDir, HUB_DATA_DIR_ENV};
 pub use db::Store;
 pub use documents::{
