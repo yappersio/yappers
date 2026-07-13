@@ -9,7 +9,7 @@ mod support;
 use support::outbox::{ConstantEntropy, TwoFillEntropy, build_envelope, recipient, sender};
 
 #[test]
-fn outbox_enqueue_restart_preserves_exact_envelope() {
+fn store_atomic_enqueue_restart() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     let mut entropy = TwoFillEntropy::new(20, 21);

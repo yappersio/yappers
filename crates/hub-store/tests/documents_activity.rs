@@ -152,7 +152,7 @@ fn activity_is_newest_first_and_survives_restart() {
 }
 
 #[test]
-fn activity_prunes_oldest_at_bounded_quota() {
+fn activity_document_rotation() {
     let temp = tempfile::tempdir().expect("tempdir");
     let account_id = AccountId::from_bytes([10; 32]);
     let store = Store::open(Some(temp.path())).expect("store");

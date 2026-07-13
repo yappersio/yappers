@@ -80,7 +80,7 @@ fn unfrozen_fork_rejects_divergence_and_descendants() {
 }
 
 #[test]
-fn single_freeze_selects_exact_fork_prefix_and_rejects_future() {
+fn revoke_rejects_unseen_device_branch() {
     let fixture = Fixture::new();
     let first = fixture.operation(1, None, 10);
     let selected = fixture.operation(2, Some(id(&first)), 11);

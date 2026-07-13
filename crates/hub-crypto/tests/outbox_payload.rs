@@ -146,7 +146,7 @@ fn tampered_durable_payload_cannot_open() {
 }
 
 #[test]
-fn plaintext_limit_matches_inline_payload_limit() {
+fn inline_payload_rejects_bulk_content() {
     let device = make_device(1, 1);
     let account_id = AccountId::from_bytes([7; 32]);
     let delivery_id = DeliveryId::from_bytes([9; 16]);

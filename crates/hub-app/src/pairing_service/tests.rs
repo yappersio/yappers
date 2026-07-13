@@ -19,10 +19,7 @@ use hub_core::{
         PairingPreAuthorizationTranscript, PairingQrPayload, PairingRelayUrls, PairingSessionOffer,
         PairingSessionSecret,
     },
-    wire::{
-        PairingConfirmationCiphertext, PairingConfirmationRole, PairingMode, PairingNonce,
-        WireVersion,
-    },
+    wire::{PairingConfirmationRole, PairingMode, PairingNonce, WireVersion},
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, PairingExporterSecret,
@@ -344,16 +341,20 @@ async fn expired_iroh_session_leaves_endpoints_clean_for_fresh_qr_retry() {
 }
 
 #[tokio::test]
-async fn tampered_confirmation_leaves_no_handoff_and_terminally_consumes_session() {
+async fn pairing_rejects_wrong_code_and_replay() {
     let fixture = Fixture::new();
     let service = fixture.service();
     service.create_local(fixture.qr_payload()).unwrap();
     let live = live_authenticated_peer(fixture.approver_transport.clone()).await;
     let exporter = PairingExporterSecret::try_from_bytes([71; 32]).unwrap();
-    let mut confirmation = fixture.approver_confirmation(&exporter);
-    let mut ciphertext = *confirmation.ciphertext.as_bytes();
-    ciphertext[0] ^= 1;
-    confirmation.ciphertext = PairingConfirmationCiphertext::from_bytes(ciphertext);
+    let confirmation = seal_pairing_confirmation(
+        &PairingSessionSecret::from_bytes([99; 32]),
+        &exporter,
+        &fixture.transcript,
+        PairingConfirmationRole::APPROVER,
+        &mut PatternEntropy(70),
+    )
+    .unwrap();
 
     assert!(
         service

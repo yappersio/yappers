@@ -198,7 +198,7 @@ fn invalid_transport_binding_is_rejected_before_signing() {
 }
 
 #[test]
-fn receipt_signature_is_bound_to_the_referenced_manifest_device() {
+fn receipt_requires_target_manifest_device() {
     let mut entropy = PatternEntropy(80);
     let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
     let receiver = AccountId::from_bytes([2; 32]);

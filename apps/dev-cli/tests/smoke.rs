@@ -38,7 +38,7 @@ fn alpns_command_lists_mailbox_protocol() {
 }
 
 #[test]
-fn direct_spike_reports_end_to_end_delivery() {
+fn direct_friend_packet() {
     let temp = tempfile::tempdir().expect("temp data root");
     let output = Command::new(env!("CARGO_BIN_EXE_dev-cli"))
         .args(["direct-spike", "--data-root"])
