@@ -1,16 +1,42 @@
-use hub_core::{governance::RootGovernanceEnvelope, ids::GovernanceOpId};
-use hub_viewbase::ValidatedManifest;
+use std::collections::BTreeSet;
+
+use hub_core::{
+    codec::decode_canonical_body,
+    governance::{DeviceRevokedWithLanesPayload, RootGovernanceEnvelope},
+    ids::GovernanceOpId,
+    relationship_publication::{RelationshipDocumentRecord, RelationshipDocumentRecordKind},
+    relationship_smt::{RelationshipLaneFreezeOpening, RelationshipLaneMap},
+    wire::GovernanceActionKind,
+};
+use hub_viewbase::{RelationshipDocument, RelationshipRecordApply, ValidatedManifest};
+use redb::ReadableTable;
 
 use crate::{
-    GovernanceStoreError, ManifestPutOutcome, ManifestStoreError, Store, StoreError,
+    GovernanceStoreError, ManifestPutOutcome, ManifestStoreError, RelationshipDocumentDescriptor,
+    RelationshipStoreError, Store, StoreError,
+    documents::{
+        load_relationship_document_in_write, replace_relationship_document_in_transaction,
+    },
     governance::{append_in_write, assert_frontier_in_write},
     manifest::put_trusted_in_write,
+    relationship::{
+        apply_document_usage, keys, persist_usage, quarantine, read_account_usage,
+        read_directory_usage, reservation,
+    },
+    schema,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GovernanceManifestCommit {
     pub frontier: Vec<GovernanceOpId>,
     pub manifest: ManifestPutOutcome,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelationshipFreezePublication {
+    pub descriptor: RelationshipDocumentDescriptor,
+    pub expected_revision: u64,
+    pub opening: RelationshipLaneFreezeOpening,
 }
 
 impl Store {
@@ -25,6 +51,45 @@ impl Store {
         let frontier = append_in_write(&write, operation, expected_frontier)?;
         validate_manifest_frontier(operation, &frontier, manifest)?;
         let manifest_outcome = put_trusted_in_write(&write, manifest)?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(GovernanceManifestCommit {
+            frontier,
+            manifest: manifest_outcome,
+        })
+    }
+
+    pub fn append_revoke_with_manifest_and_relationship_freezes(
+        &self,
+        operation: &RootGovernanceEnvelope,
+        expected_frontier: &[GovernanceOpId],
+        manifest: &ValidatedManifest,
+        publications: &[RelationshipFreezePublication],
+    ) -> Result<GovernanceManifestCommit, GovernanceManifestCommitError> {
+        validate_freeze_publications(operation, publications)?;
+        let account_id = operation.unsigned.id_body.account_id;
+        let mut write = self.database().begin_write().map_err(StoreError::from)?;
+        configure_write(&mut write)?;
+        let frontier = append_in_write(&write, operation, expected_frontier)?;
+        validate_manifest_frontier(operation, &frontier, manifest)?;
+        let manifest_outcome = put_trusted_in_write(&write, manifest)?;
+
+        if !publications.is_empty() {
+            quarantine::ensure_empty_frontier(&write, account_id)?;
+            let quarantine_frontier = quarantine::validate_frontier_in_write(&write, account_id)?;
+            let mut account_usage = read_account_usage(&write, account_id)?;
+            let mut directory_usage = read_directory_usage(&write)?;
+            for publication in publications {
+                commit_freeze_publication(
+                    &write,
+                    &mut account_usage,
+                    &mut directory_usage,
+                    publication,
+                )?;
+            }
+            persist_usage(&write, &account_usage, &directory_usage)?;
+            quarantine::advance_frontier(&write, quarantine_frontier)?;
+        }
+        crate::account_view::invalidate_in_write(&write, account_id)?;
         write.commit().map_err(StoreError::from)?;
         Ok(GovernanceManifestCommit {
             frontier,
@@ -51,6 +116,134 @@ impl Store {
             manifest: manifest_outcome,
         })
     }
+}
+
+fn validate_freeze_publications(
+    operation: &RootGovernanceEnvelope,
+    publications: &[RelationshipFreezePublication],
+) -> Result<(), GovernanceManifestCommitError> {
+    if operation.unsigned.id_body.action_kind != GovernanceActionKind::REVOKE_WITH_LANES {
+        return Err(GovernanceManifestCommitError::InvalidFreezePublication);
+    }
+    let payload = decode_canonical_body::<DeviceRevokedWithLanesPayload>(
+        operation.unsigned.id_body.action_payload.as_slice(),
+    )
+    .map_err(|_| GovernanceManifestCommitError::InvalidFreezePublication)?;
+    let account_id = operation.unsigned.id_body.account_id;
+    let operation_id = operation.unsigned.governance_op_id;
+    let mut documents = BTreeSet::new();
+    let mut heads = Vec::with_capacity(publications.len());
+    for publication in publications {
+        let opening = &publication.opening;
+        if publication.expected_revision == 0
+            || publication.descriptor.account_id() != account_id
+            || publication.descriptor.id_body.peer_account != opening.lane_head.peer_account
+            || opening.revoke_governance_op_id != operation_id
+            || opening.lane_head.account_id != account_id
+            || opening.lane_head.device_id != payload.device_id
+            || opening.lane_head.device_generation != payload.device_generation
+            || !opening
+                .verify_membership_for_root(payload.lane_map_root)
+                .map_err(|_| GovernanceManifestCommitError::InvalidFreezePublication)?
+            || !documents.insert(publication.descriptor.document_id)
+        {
+            return Err(GovernanceManifestCommitError::InvalidFreezePublication);
+        }
+        heads.push(opening.lane_head.clone());
+    }
+    if RelationshipLaneMap::from_heads(&heads)
+        .map_err(|_| GovernanceManifestCommitError::InvalidFreezePublication)?
+        .root()
+        != payload.lane_map_root
+    {
+        return Err(GovernanceManifestCommitError::InvalidFreezePublication);
+    }
+    Ok(())
+}
+
+fn commit_freeze_publication(
+    write: &redb::WriteTransaction,
+    account_usage: &mut crate::repository_usage::RelationshipUsage,
+    directory_usage: &mut crate::repository_usage::RelationshipDirectoryUsage,
+    publication: &RelationshipFreezePublication,
+) -> Result<(), GovernanceManifestCommitError> {
+    let descriptor = &publication.descriptor;
+    let reservation_key = keys::reservation_key(descriptor.account_id(), descriptor.document_id);
+    let stored_reservation = write
+        .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
+        .map_err(StoreError::from)?
+        .get(reservation_key.as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| reservation::decode(value.value()))
+        .transpose()?
+        .ok_or(RelationshipStoreError::MissingPeerReservation)?;
+    if stored_reservation.descriptor != descriptor.id_body
+        || !stored_reservation.is_materialized()
+        || stored_reservation.publication_gate_count != 0
+        || stored_reservation.hold.is_some()
+    {
+        return Err(RelationshipStoreError::PublicationCasConflict.into());
+    }
+
+    let baseline = load_relationship_document_in_write(write, descriptor)
+        .map_err(RelationshipStoreError::from)?
+        .ok_or(RelationshipStoreError::InvalidDocumentPublication)?;
+    if baseline.revision != publication.expected_revision {
+        return Err(
+            RelationshipStoreError::from(crate::DocumentStoreError::DocumentConflict {
+                expected: Some(publication.expected_revision),
+                actual: Some(baseline.revision),
+            })
+            .into(),
+        );
+    }
+    let mut candidate = RelationshipDocument::load(descriptor.id_body.clone(), &baseline.bytes)
+        .map_err(RelationshipStoreError::from)?;
+    let records = candidate.records().map_err(RelationshipStoreError::from)?;
+    let head_exists = records.iter().any(|record| {
+        if record.record_kind != RelationshipDocumentRecordKind::RELATIONSHIP_EVENT
+            || record.event_id != Some(publication.opening.lane_head.event_id)
+        {
+            return false;
+        }
+        decode_canonical_body(record.value.as_slice())
+            .is_ok_and(|event| publication.opening.lane_head.validate_event(&event).is_ok())
+    });
+    if !head_exists {
+        return Err(RelationshipStoreError::InvalidDocumentPublication.into());
+    }
+    let previous_metrics = candidate.metrics();
+    let record =
+        RelationshipDocumentRecord::freeze_opening(&descriptor.id_body, &publication.opening)
+            .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
+    if !matches!(
+        candidate
+            .apply_record(&record)
+            .map_err(RelationshipStoreError::from)?,
+        RelationshipRecordApply::Inserted(_)
+    ) {
+        return Err(RelationshipStoreError::InvalidDocumentPublication.into());
+    }
+    let candidate_metrics = candidate.metrics();
+    let snapshot = candidate.save().map_err(RelationshipStoreError::from)?;
+    let document = replace_relationship_document_in_transaction(
+        write,
+        descriptor,
+        Some(publication.expected_revision),
+        &snapshot.heads,
+        &snapshot.bytes,
+    )
+    .map_err(RelationshipStoreError::from)?;
+    apply_document_usage(
+        account_usage,
+        directory_usage,
+        previous_metrics.change_count,
+        candidate_metrics.change_count,
+        baseline.bytes.len(),
+        document.bytes.len(),
+        false,
+    )?;
+    Ok(())
 }
 
 fn configure_write(write: &mut redb::WriteTransaction) -> Result<(), StoreError> {
@@ -80,10 +273,20 @@ fn validate_manifest_frontier(
 pub enum GovernanceManifestCommitError {
     #[error("governance operation and trusted manifest authority do not match")]
     AuthorityMismatch,
+    #[error("relationship freeze publications do not exactly match the revoke lane map")]
+    InvalidFreezePublication,
     #[error(transparent)]
     Governance(#[from] GovernanceStoreError),
     #[error(transparent)]
     Manifest(#[from] ManifestStoreError),
     #[error(transparent)]
+    Relationship(Box<RelationshipStoreError>),
+    #[error(transparent)]
     Store(#[from] StoreError),
+}
+
+impl From<RelationshipStoreError> for GovernanceManifestCommitError {
+    fn from(error: RelationshipStoreError) -> Self {
+        Self::Relationship(Box::new(error))
+    }
 }

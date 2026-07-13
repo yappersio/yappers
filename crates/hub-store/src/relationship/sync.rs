@@ -258,7 +258,7 @@ fn pair_matches(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn apply_document_usage(
+pub(crate) fn apply_document_usage(
     account: &mut crate::repository_usage::RelationshipUsage,
     directory: &mut crate::repository_usage::RelationshipDirectoryUsage,
     previous_records: usize,

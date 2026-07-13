@@ -3,10 +3,14 @@ use std::time::Duration;
 use hub_core::{
     governance::GovernanceRefs,
     ids::{AccountId, DeviceId, GovernanceOpId, IrohEndpointId, ManifestId, OperationId},
-    relationship_smt::{RelationshipLaneHead, RelationshipLaneMap},
+    relationship_smt::{
+        RelationshipLaneFreezeOpening, RelationshipLaneHead, RelationshipLaneMap,
+        derive_relationship_lane_map_key,
+    },
     wire::WireVersion,
 };
 use hub_crypto::RootVaultSession;
+use hub_store::{RelationshipDocumentDescriptor, RelationshipFreezePublication};
 use hub_viewbase::{
     CompleteGovernanceError, ManifestCatalog, ManifestCatalogError, validate_complete_governance,
 };
@@ -49,9 +53,15 @@ pub struct PreparedDeviceRevoke {
     target_device_generation: u32,
     frozen_seq: u64,
     frozen_head: Option<OperationId>,
-    lane_heads: Vec<RelationshipLaneHead>,
+    relationship_freezes: Vec<PreparedRelationshipFreeze>,
     account_documents: Vec<hub_core::governance::DocumentIdBody>,
     governance: GovernanceSnapshot,
+}
+
+struct PreparedRelationshipFreeze {
+    lane_head: RelationshipLaneHead,
+    descriptor: RelationshipDocumentDescriptor,
+    expected_revision: u64,
 }
 
 impl PreparedDeviceRevoke {
@@ -221,9 +231,39 @@ impl<'app> DeviceManagementUseCases<'app> {
                 event_id: head.event_id,
             })
             .collect::<Vec<_>>();
-        if !lane_heads.is_empty() {
-            return Err(DeviceManagementError::RelationshipFreezePublicationPending);
-        }
+        let relationship_freezes = lane_heads
+            .into_iter()
+            .map(|lane_head| {
+                let frontier = checkpoint
+                    .frontier
+                    .documents
+                    .as_slice()
+                    .iter()
+                    .find(|frontier| {
+                        frontier
+                            .descriptor
+                            .relationship
+                            .as_ref()
+                            .is_some_and(|descriptor| {
+                                descriptor.owner_account == account_id
+                                    && descriptor.peer_account == lane_head.peer_account
+                            })
+                    })
+                    .ok_or(DeviceManagementError::StaleAccountView)?;
+                let descriptor = RelationshipDocumentDescriptor::new(
+                    frontier
+                        .descriptor
+                        .relationship
+                        .clone()
+                        .ok_or(DeviceManagementError::StaleAccountView)?,
+                )?;
+                Ok(PreparedRelationshipFreeze {
+                    lane_head,
+                    descriptor,
+                    expected_revision: frontier.revision,
+                })
+            })
+            .collect::<Result<Vec<_>, DeviceManagementError>>()?;
         let account_documents = checkpoint
             .frontier
             .documents
@@ -237,7 +277,7 @@ impl<'app> DeviceManagementUseCases<'app> {
             target_device_generation,
             frozen_seq,
             frozen_head,
-            lane_heads,
+            relationship_freezes,
             account_documents,
             governance,
         })
@@ -261,7 +301,13 @@ impl<'app> DeviceManagementUseCases<'app> {
         let parents = GovernanceRefs::new(reduction.reduction().governance_heads.clone())
             .map_err(|_| DeviceManagementError::InvalidCurrentGovernance)?;
         let logical_height = next_logical_height(reduction.reduction())?;
-        let lane_map_root = RelationshipLaneMap::from_heads(&prepared.lane_heads)?.root();
+        let lane_heads = prepared
+            .relationship_freezes
+            .iter()
+            .map(|freeze| freeze.lane_head.clone())
+            .collect::<Vec<_>>();
+        let lane_map = RelationshipLaneMap::from_heads(&lane_heads)?;
+        let lane_map_root = lane_map.root();
         let operation = root.root().revoke_device_with_lanes(
             prepared.target_device_id,
             prepared.target_device_generation,
@@ -305,11 +351,32 @@ impl<'app> DeviceManagementUseCases<'app> {
         let validated = catalog
             .validated_manifest(manifest.manifest_id)
             .ok_or(DeviceManagementError::RevokeRejected)?;
-        self.app.store().append_governance_with_manifest(
-            &operation,
-            prepared.governance.frontier(),
-            &validated,
-        )?;
+        let freeze_publications = prepared
+            .relationship_freezes
+            .iter()
+            .map(|freeze| {
+                let map_key = derive_relationship_lane_map_key(&freeze.lane_head.key_body())?;
+                Ok(RelationshipFreezePublication {
+                    descriptor: freeze.descriptor.clone(),
+                    expected_revision: freeze.expected_revision,
+                    opening: RelationshipLaneFreezeOpening {
+                        version: WireVersion::new(),
+                        revoke_governance_op_id: operation_id,
+                        map_key,
+                        lane_head: freeze.lane_head.clone(),
+                        proof: lane_map.opening(map_key)?,
+                    },
+                })
+            })
+            .collect::<Result<Vec<_>, DeviceManagementError>>()?;
+        self.app
+            .store()
+            .append_revoke_with_manifest_and_relationship_freezes(
+                &operation,
+                prepared.governance.frontier(),
+                &validated,
+                &freeze_publications,
+            )?;
 
         self.app.rebuild_account(
             prepared.account_id,
@@ -366,8 +433,6 @@ pub enum DeviceManagementError {
     CannotRevokeLocalDevice,
     #[error("account view is stale relative to current governance")]
     StaleAccountView,
-    #[error("relationship freeze publication must complete before this device can be revoked")]
-    RelationshipFreezePublicationPending,
     #[error("unlocked root belongs to a different account")]
     WrongRootAccount,
     #[error("root revoke ceremony expired")]
@@ -392,6 +457,8 @@ pub enum DeviceManagementError {
     AccountView(Box<AccountViewPublicationError>),
     #[error(transparent)]
     RelationshipMap(#[from] hub_core::relationship_smt::RelationshipSmtError),
+    #[error(transparent)]
+    Document(#[from] hub_store::DocumentStoreError),
     #[error(transparent)]
     Crypto(#[from] hub_crypto::CryptoError),
     #[error(transparent)]

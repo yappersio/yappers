@@ -59,10 +59,10 @@ pub(crate) struct RelationshipPeerReservation {
     pub(super) version: WireVersion,
     pub(super) local_account: AccountId,
     pub(crate) document_id: DocumentId,
-    pub(super) descriptor: RelationshipDocumentIdBody,
+    pub(crate) descriptor: RelationshipDocumentIdBody,
     pub(super) state: RelationshipPeerReservationState,
     pub(crate) publication_gate_count: u32,
-    pub(super) hold: Option<RelationshipPeerHold>,
+    pub(crate) hold: Option<RelationshipPeerHold>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
