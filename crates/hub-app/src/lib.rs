@@ -10,6 +10,7 @@ mod friend_code_resolution;
 mod friend_ingress;
 mod friend_packet_authoring;
 mod friend_packet_ingress;
+mod friend_packet_outbound;
 mod friend_request_outbound;
 mod friends;
 mod local_device;
@@ -66,9 +67,12 @@ pub use friend_packet_authoring::{
     AuthoredFriendPacket, FriendPacketAuthoring, FriendPacketAuthoringError,
 };
 pub use friend_packet_ingress::{FriendPacketIngress, FriendPacketIngressError};
+pub use friend_packet_outbound::{
+    FriendPacketDelivery, FriendPacketOutboundError, retry_friend_deliveries, send_friend_packet,
+};
 pub use friend_request_outbound::{
-    FriendControlDelivery, FriendControlDeliveryPath, FriendControlOutboundError,
-    send_friend_accept, send_friend_request,
+    FriendControlDelivery, FriendControlOutboundError, FriendDeliveryPath, send_friend_accept,
+    send_friend_request,
 };
 pub use friends::{ImportHubCardError, ImportedHubCard, LocalMailboxRouteError};
 use hub_store::{

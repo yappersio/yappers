@@ -1,8 +1,8 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hub_app::{
-    DefaultMailboxRoute, FriendControlDeliveryPath, HubApp, InitialVaultProtector,
-    resolve_friend_code, send_friend_request,
+    DefaultMailboxRoute, FriendDeliveryPath, HubApp, InitialVaultProtector, resolve_friend_code,
+    send_friend_request,
 };
 use hub_core::friend::FriendDisplayName;
 use hub_crypto::VaultPassword;
@@ -93,7 +93,7 @@ async fn offline_friend_request_stays_in_outbox_after_mailbox_ack() {
     .await
     .unwrap();
     assert_eq!(delivery.peer_account, account_b);
-    assert_eq!(delivery.path, FriendControlDeliveryPath::MailboxQueued);
+    assert_eq!(delivery.path, FriendDeliveryPath::MailboxQueued);
     let stored = app_a
         .store()
         .outbox()

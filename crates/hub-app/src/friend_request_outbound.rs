@@ -20,7 +20,7 @@ use hub_store::{AccountViewCheckpointStoreError, OutboxMailboxCopyState, OutboxS
 use crate::{AcceptFriendRequestError, HubApp, LocalDeviceNode, LocalHubCardError, RetryPolicy};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FriendControlDeliveryPath {
+pub enum FriendDeliveryPath {
     DirectReceipt,
     MailboxQueued,
     Deferred,
@@ -32,7 +32,7 @@ pub struct FriendControlDelivery {
     pub request_id: FriendRequestId,
     pub delivery_id: DeliveryId,
     pub packet_id: PacketId,
-    pub path: FriendControlDeliveryPath,
+    pub path: FriendDeliveryPath,
 }
 
 pub async fn send_friend_request(
@@ -204,7 +204,7 @@ async fn deliver_friend_control(
     body: &FriendControlBody,
     routes: FriendControlRoutes,
     now_ms: u64,
-) -> Result<FriendControlDeliveryPath, FriendControlOutboundError> {
+) -> Result<FriendDeliveryPath, FriendControlOutboundError> {
     if let Some(direct) = routes.direct
         && let Ok(receipt) = FriendRequestClient::new()
             .send(node.endpoint(), direct, body)
@@ -214,7 +214,7 @@ async fn deliver_friend_control(
             .apply_receipt_body(&receipt, now_ms)
             .is_ok()
     {
-        return Ok(FriendControlDeliveryPath::DirectReceipt);
+        return Ok(FriendDeliveryPath::DirectReceipt);
     }
 
     let mailbox = routes.mailbox;
@@ -264,9 +264,9 @@ async fn deliver_friend_control(
         RetryPolicy::default().next_retry_at(now_ms, 0, envelope.delivery_id),
     )?;
     Ok(if mailbox_accepted {
-        FriendControlDeliveryPath::MailboxQueued
+        FriendDeliveryPath::MailboxQueued
     } else {
-        FriendControlDeliveryPath::Deferred
+        FriendDeliveryPath::Deferred
     })
 }
 

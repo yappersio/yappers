@@ -193,6 +193,98 @@ async fn publish_then_show_reuses_cli_friend_code() {
     );
     drop(reopened_recipient);
 
+    let payload = b"generic cli packet bytes";
+    let payload_base64 = data_encoding::BASE64URL_NOPAD.encode(payload);
+    let mut packet = command(resolver_directory.path())
+        .args([
+            "--json",
+            "friend",
+            "send",
+            published_account,
+            "--mailbox-config",
+        ])
+        .arg(&config_path)
+        .arg("--local-only")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    packet
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(format!("{payload_base64}\n").as_bytes())
+        .unwrap();
+    let packet = packet.wait_with_output().unwrap();
+    assert_success(&packet);
+    let packet: serde_json::Value = serde_json::from_slice(&packet.stdout).unwrap();
+    assert_eq!(packet["payload_bytes"], payload.len());
+    assert_eq!(packet["delivery_path"], "mailbox_queued");
+    assert_eq!(packet["receipt_verified"], false);
+    assert_eq!(packet["outbox_pending"], true);
+
+    let outbox = command(resolver_directory.path())
+        .args(["--json", "friend", "outbox"])
+        .output()
+        .unwrap();
+    assert_success(&outbox);
+    let outbox: serde_json::Value = serde_json::from_slice(&outbox.stdout).unwrap();
+    assert_eq!(outbox["pending_count"], 1);
+    assert_eq!(outbox["deliveries"][0]["kind"], "generic");
+    assert_eq!(outbox["deliveries"][0]["mailbox_queued"], true);
+
+    let retried = command(resolver_directory.path())
+        .args([
+            "--json",
+            "friend",
+            "retry",
+            published_account,
+            "--mailbox-config",
+        ])
+        .arg(&config_path)
+        .arg("--local-only")
+        .output()
+        .unwrap();
+    assert_success(&retried);
+    let retried: serde_json::Value = serde_json::from_slice(&retried.stdout).unwrap();
+    assert_eq!(retried["attempted"], 1);
+    assert_eq!(retried["deferred"], 1);
+
+    let packet_poll = command(account_directory.path())
+        .args(["--json", "friend", "poll", "--mailbox-config"])
+        .arg(&config_path)
+        .arg("--local-only")
+        .output()
+        .unwrap();
+    assert_success(&packet_poll);
+    let packet_poll: serde_json::Value = serde_json::from_slice(&packet_poll.stdout).unwrap();
+    assert_eq!(packet_poll["fetched"], 1);
+    assert_eq!(packet_poll["packets_admitted"], 1);
+    assert_eq!(packet_poll["receipt_returns_acknowledged"], 1);
+    assert_eq!(packet_poll["lease_items_acknowledged"], 1);
+
+    let packet_receipt_poll = command(resolver_directory.path())
+        .args(["--json", "friend", "poll", "--mailbox-config"])
+        .arg(&config_path)
+        .arg("--local-only")
+        .output()
+        .unwrap();
+    assert_success(&packet_receipt_poll);
+    let packet_receipt_poll: serde_json::Value =
+        serde_json::from_slice(&packet_receipt_poll.stdout).unwrap();
+    assert_eq!(packet_receipt_poll["fetched"], 1);
+    assert_eq!(packet_receipt_poll["receipts_applied"], 1);
+    assert_eq!(packet_receipt_poll["lease_items_acknowledged"], 1);
+
+    let cleared_outbox = command(resolver_directory.path())
+        .args(["--json", "friend", "outbox"])
+        .output()
+        .unwrap();
+    assert_success(&cleared_outbox);
+    let cleared_outbox: serde_json::Value = serde_json::from_slice(&cleared_outbox.stdout).unwrap();
+    assert_eq!(cleared_outbox["pending_count"], 0);
+
     let shown = command(account_directory.path())
         .args(["--json", "hub-key", "show"])
         .output()

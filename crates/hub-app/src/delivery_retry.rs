@@ -297,6 +297,12 @@ impl<'app> DeliveryRetry<'app> {
                 continue;
             }
             let envelope = delivery.envelope.clone();
+            if envelope.kind == PacketKind::GENERIC
+                && !contact_is_accepted(self.app, local_account, peer_account)?
+            {
+                report.unsupported = report.unsupported.saturating_add(1);
+                continue;
+            }
             let receipt = match envelope.kind {
                 PacketKind::FRIEND_REQUEST => self
                     .friend_control
@@ -617,6 +623,30 @@ impl<'app> DeliveryRetry<'app> {
     }
 }
 
+fn contact_is_accepted(
+    app: &HubApp,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<bool, DeliveryRetryError> {
+    Ok(app
+        .store()
+        .account_views()
+        .load_current_checkpoint(local_account)?
+        .is_some_and(|checkpoint| {
+            checkpoint
+                .snapshot
+                .id_body
+                .contacts
+                .as_slice()
+                .binary_search_by_key(&peer_account, |contact| contact.peer_account)
+                .ok()
+                .is_some_and(|index| {
+                    checkpoint.snapshot.id_body.contacts.as_slice()[index].state
+                        == hub_core::wire::ContactState::ACCEPTED
+                })
+        }))
+}
+
 impl DeliveryMailboxTarget {
     pub fn new(
         app: &HubApp,
@@ -820,6 +850,8 @@ pub enum DeliveryRetryError {
     #[error(transparent)]
     HubCard(#[from] hub_store::HubCardStoreError),
     #[error(transparent)]
+    AccountView(Box<hub_store::AccountViewCheckpointStoreError>),
+    #[error(transparent)]
     Governance(#[from] hub_store::GovernanceStoreError),
     #[error("delivery retry manifest proof is invalid: {0}")]
     ManifestProof(Box<crate::FriendIngressError>),
@@ -833,6 +865,12 @@ pub enum DeliveryRetryError {
     PacketExpired,
     #[error("retry policy requires a positive base delay bounded by its maximum")]
     InvalidPolicy,
+}
+
+impl From<hub_store::AccountViewCheckpointStoreError> for DeliveryRetryError {
+    fn from(error: hub_store::AccountViewCheckpointStoreError) -> Self {
+        Self::AccountView(Box::new(error))
+    }
 }
 
 #[cfg(test)]
