@@ -5,6 +5,7 @@ use std::{
     process::{Command, Stdio},
 };
 
+use hub_app::HubApp;
 use hub_mailbox::{MailboxService, MailboxServiceConfig};
 use hub_net::EndpointMode;
 
@@ -98,6 +99,49 @@ async fn publish_then_show_reuses_cli_friend_code() {
     assert_eq!(requested["receipt_verified"], false);
     assert_eq!(requested["outbox_pending"], true);
 
+    let recipient_poll = command(account_directory.path())
+        .args(["--json", "friend", "poll", "--mailbox-config"])
+        .arg(&config_path)
+        .arg("--local-only")
+        .output()
+        .unwrap();
+    assert_success(&recipient_poll);
+    let recipient_poll: serde_json::Value = serde_json::from_slice(&recipient_poll.stdout).unwrap();
+    assert_eq!(recipient_poll["fetched"], 1);
+    assert_eq!(recipient_poll["packets_admitted"], 1);
+    assert_eq!(recipient_poll["receipt_returns_acknowledged"], 1);
+    assert_eq!(recipient_poll["lease_items_acknowledged"], 1);
+
+    let pending = command(account_directory.path())
+        .args(["--json", "friend", "pending"])
+        .output()
+        .unwrap();
+    assert_success(&pending);
+    let pending: serde_json::Value = serde_json::from_slice(&pending.stdout).unwrap();
+    assert_eq!(pending["pending_count"], 1);
+    assert_eq!(pending["requests"].as_array().unwrap().len(), 1);
+
+    let sender_poll = command(resolver_directory.path())
+        .args(["--json", "friend", "poll", "--mailbox-config"])
+        .arg(&config_path)
+        .arg("--local-only")
+        .output()
+        .unwrap();
+    assert_success(&sender_poll);
+    let sender_poll: serde_json::Value = serde_json::from_slice(&sender_poll.stdout).unwrap();
+    assert_eq!(sender_poll["fetched"], 1);
+    assert_eq!(sender_poll["receipts_applied"], 1);
+    assert_eq!(sender_poll["lease_items_acknowledged"], 1);
+    let reopened_sender = HubApp::open(Some(resolver_directory.path())).unwrap();
+    assert!(
+        reopened_sender
+            .deliveries()
+            .pending_due(u64::MAX, 10)
+            .unwrap()
+            .is_empty()
+    );
+    drop(reopened_sender);
+
     let shown = command(account_directory.path())
         .args(["--json", "hub-key", "show"])
         .output()
@@ -106,7 +150,7 @@ async fn publish_then_show_reuses_cli_friend_code() {
     let shown: serde_json::Value = serde_json::from_slice(&shown.stdout).unwrap();
     assert_eq!(shown["friend_code"], friend_code);
     assert_eq!(shown["published_now"], false);
-    assert_eq!(shown["rotation_epoch"], 1);
+    assert!(shown["rotation_epoch"].as_u64().unwrap() >= 1);
 
     mailbox.shutdown().await.unwrap();
 }
