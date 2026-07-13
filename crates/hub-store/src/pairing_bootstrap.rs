@@ -28,10 +28,10 @@ use crate::{
 mod ready;
 mod value;
 
-pub use ready::{PairingReadyState, PairingWriterAuthority};
+pub use ready::{PairingReadyState, PairingWriterAuthority, PairingWriterManifestOutcome};
 pub(crate) use ready::{
-    PairingWriterSelector, enforce_writer_in_write, enforce_writer_selector_in_write,
-    mark_ready_in_write, target_device,
+    PairingWriterSelector, advance_writer_manifest_in_write, enforce_writer_in_write,
+    enforce_writer_selector_in_write, mark_ready_in_write, target_device,
 };
 use value::{decode_value, encode_value};
 

@@ -342,6 +342,7 @@ impl<'store> PeerGovernanceRefreshRepository<'store> {
 
         merge_in_write(&write, local, peer, &operations)?;
         put_trusted_in_write(&write, &validated_manifest)?;
+        crate::account_view::invalidate_in_write(&write, local)?;
         let mut account_usage = account_usage(&write, local)?;
         let mut directory_usage = directory_usage(&write)?;
         remove_staging(&write, &marker, &mut account_usage, &mut directory_usage)?;

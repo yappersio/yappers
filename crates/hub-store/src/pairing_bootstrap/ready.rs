@@ -45,6 +45,15 @@ pub enum PairingWriterAuthority {
     Disabled,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairingWriterManifestOutcome {
+    NotManaged,
+    Advanced,
+    AlreadyCurrent,
+    Disabled,
+    AlreadyDisabled,
+}
+
 impl PairingWriterAuthority {
     #[must_use]
     pub const fn manifest_id(self) -> Option<ManifestId> {
@@ -143,6 +152,89 @@ pub(crate) fn mark_ready_in_write(
         .map_err(StoreError::from)?;
     replace_within_quota(&mut table, account_id, encoded.as_slice())?;
     Ok(())
+}
+
+pub(crate) fn advance_writer_manifest_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    expected_manifest_id: ManifestId,
+    target_manifest: &hub_core::manifest::DeviceManifest,
+) -> Result<PairingWriterManifestOutcome, PairingBootstrapStoreError> {
+    let Some(current) = bootstrap_snapshot_in_write(write, account_id)? else {
+        return Ok(PairingWriterManifestOutcome::NotManaged);
+    };
+    let mut ready = current
+        .ready
+        .ok_or(PairingBootstrapStoreError::WriterCatchingUp)?;
+    if current.stage != PairingBootstrapStage::Ready
+        || target_manifest.id_body.account_id != account_id
+    {
+        return Err(PairingBootstrapStoreError::WriterUnauthorized);
+    }
+    let original = current
+        .bundle
+        .manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| {
+            entry.device_id == ready.writer_device_id
+                && entry.device_generation == ready.writer_device_generation
+        })
+        .ok_or(PairingBootstrapStoreError::WriterUnauthorized)?;
+    let target = target_manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| {
+            entry.device_id == ready.writer_device_id
+                && entry.device_generation == ready.writer_device_generation
+        });
+    let (next_authority, outcome) = match (ready.writer_authority, target) {
+        (PairingWriterAuthority::Disabled, None) => {
+            return Ok(PairingWriterManifestOutcome::AlreadyDisabled);
+        }
+        (PairingWriterAuthority::Disabled, Some(_)) => {
+            return Err(PairingBootstrapStoreError::WriterUnauthorized);
+        }
+        (PairingWriterAuthority::Enabled(current), None) if current == expected_manifest_id => (
+            PairingWriterAuthority::Disabled,
+            PairingWriterManifestOutcome::Disabled,
+        ),
+        (PairingWriterAuthority::Enabled(current), Some(target)) => {
+            if original.signing_public_key != target.signing_public_key
+                || original.encryption_public_key != target.encryption_public_key
+            {
+                return Err(PairingBootstrapStoreError::WriterUnauthorized);
+            }
+            if current == target_manifest.manifest_id {
+                return Ok(PairingWriterManifestOutcome::AlreadyCurrent);
+            }
+            if current != expected_manifest_id {
+                return Err(PairingBootstrapStoreError::WriterUnauthorized);
+            }
+            (
+                PairingWriterAuthority::Enabled(target_manifest.manifest_id),
+                PairingWriterManifestOutcome::Advanced,
+            )
+        }
+        _ => return Err(PairingBootstrapStoreError::WriterUnauthorized),
+    };
+
+    ready.writer_authority = next_authority;
+    let next = PairingBootstrapSnapshot {
+        stage: PairingBootstrapStage::Ready,
+        ready: Some(ready),
+        bundle: current.bundle,
+    };
+    let encoded = encode_value(&next)?;
+    let mut table = write
+        .open_table(schema::PAIRING_BOOTSTRAPS)
+        .map_err(StoreError::from)?;
+    replace_within_quota(&mut table, account_id, encoded.as_slice())?;
+    Ok(outcome)
 }
 
 fn replace_within_quota(

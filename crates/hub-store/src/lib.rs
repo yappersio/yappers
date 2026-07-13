@@ -11,6 +11,7 @@ mod governance;
 mod hub_card;
 mod inbox;
 mod manifest;
+mod manifest_adoption;
 mod outbox;
 mod pairing_bootstrap;
 mod pairing_catch_up;
@@ -58,6 +59,7 @@ pub use manifest::{
     ManifestPage, ManifestPutOutcome, ManifestRepository, ManifestStoreError,
     TrustedManifestUsageSnapshot,
 };
+pub use manifest_adoption::{SameAccountManifestAdoption, SameAccountManifestAdoptionError};
 pub use outbox::{
     OutboxAllocation, OutboxAttempt, OutboxDelivery, OutboxMailboxCopyState, OutboxRepository,
     OutboxState, OutboxStatus, OutboxStoreError, SenderSelector,
@@ -65,6 +67,7 @@ pub use outbox::{
 pub use pairing_bootstrap::{
     PairingBootstrapInstallOutcome, PairingBootstrapRepository, PairingBootstrapSnapshot,
     PairingBootstrapStage, PairingBootstrapStoreError, PairingReadyState, PairingWriterAuthority,
+    PairingWriterManifestOutcome,
 };
 pub use pairing_catch_up::{
     MAX_PAIRING_CATCH_UP_BYTES, PairingCatchUpEvidence, PairingCatchUpRepository,

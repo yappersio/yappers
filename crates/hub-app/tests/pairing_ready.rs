@@ -10,21 +10,28 @@ use hub_core::{
         DocumentIdBody, GovernanceRefs, OperationIdBody, RootGovernanceEnvelope, ScopeIdBody,
         SignedOpUnsigned, derive_document_id, derive_operation_id, derive_scope_id,
     },
+    hub_card::HubCardUnsigned,
     ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId, PairingSessionId},
     manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
+    manifest_refresh::{
+        AssembledManifestRefreshClosure, ManifestRefreshClosureIdBody,
+        ManifestRefreshEvidenceEntry, ManifestRefreshEvidenceSetHashBody,
+        derive_manifest_refresh_envelope_digest, derive_manifest_refresh_evidence_set_hash,
+        derive_manifest_refresh_route_hash,
+    },
     pairing_bootstrap::{
         PairingBootstrapBundle, PairingBootstrapCatchUpPlan, PairingBootstrapDocuments,
     },
     wire::{
-        CatalogRequestNonce, DeviceOperationKind, DocumentKind, PairingTranscriptDigest,
-        WireVersion,
+        CatalogRequestNonce, DeviceOperationKind, DocumentKind, FriendSubmissionSecret,
+        PairingTranscriptDigest, WireVersion,
     },
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
 use hub_store::{
     OutboxStoreError, PairingBootstrapStage, PairingBootstrapStoreError, PairingCatchUpEvidence,
-    PairingWriterAuthority, SenderSelector, SourceSelector, SourceStoreError,
-    TransportBindingInstallOutcome, TransportBindingSelector,
+    PairingWriterAuthority, PairingWriterManifestOutcome, SenderSelector, SourceSelector,
+    SourceStoreError, TransportBindingInstallOutcome, TransportBindingSelector,
 };
 use hub_viewbase::validate_complete_governance;
 
@@ -32,6 +39,7 @@ const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 const FIRST_ENDPOINT: IrohEndpointId = IrohEndpointId::from_bytes([31; 32]);
 const SECOND_ENDPOINT: IrohEndpointId = IrohEndpointId::from_bytes([32; 32]);
+const THIRD_ENDPOINT: IrohEndpointId = IrohEndpointId::from_bytes([33; 32]);
 
 struct PatternEntropy(u8);
 
@@ -41,6 +49,220 @@ impl EntropySource for PatternEntropy {
         destination.fill(self.0);
         Ok(())
     }
+}
+
+#[test]
+fn same_account_manifest_refresh_advances_paired_writer_atomically() {
+    let fixture = Fixture::new();
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    let evidence = fixture.empty_evidence();
+    fixture.install_and_record(&app, &evidence);
+    app.complete_pairing_catch_up(fixture.account_id()).unwrap();
+
+    let third = DeviceKeyBundle::generate(1, &mut PatternEntropy(60)).unwrap();
+    let authorization = fixture
+        .root
+        .authorize_device(
+            &third,
+            binding(&fixture.root, &third, THIRD_ENDPOINT),
+            fixture.bundle.manifest.id_body.mailbox_inbox_id,
+            fixture.bundle.manifest.id_body.governance_heads.clone(),
+            2,
+        )
+        .unwrap();
+    let mut governance = fixture.governance.clone();
+    governance.push(authorization);
+    let (target, refresh) = fixture.refresh(governance);
+
+    let adopted = app
+        .store()
+        .adopt_same_account_manifest(fixture.bundle.manifest.manifest_id, &refresh)
+        .unwrap();
+    assert_eq!(adopted.manifest_id, target.manifest_id);
+    assert_eq!(adopted.writer, PairingWriterManifestOutcome::Advanced);
+    assert_eq!(
+        app.store()
+            .adopt_same_account_manifest(fixture.bundle.manifest.manifest_id, &refresh)
+            .unwrap()
+            .writer,
+        PairingWriterManifestOutcome::AlreadyCurrent
+    );
+    assert!(
+        app.store()
+            .account_views()
+            .load_current_checkpoint(fixture.account_id())
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        app.store()
+            .transport_bindings()
+            .get(TransportBindingSelector {
+                account_id: fixture.account_id(),
+                device_id: third.device_id(),
+                device_generation: third.generation(),
+            })
+            .unwrap()
+            .is_some()
+    );
+    assert!(matches!(
+        app.store().local_sources().append_idempotent(
+            &fixture.operation(&fixture.second, fixture.bundle.manifest.manifest_id),
+            None,
+        ),
+        Err(SourceStoreError::PairingBootstrap(
+            PairingBootstrapStoreError::WriterUnauthorized
+        ))
+    ));
+    app.store()
+        .local_sources()
+        .append_idempotent(
+            &fixture.operation(&fixture.second, target.manifest_id),
+            None,
+        )
+        .unwrap();
+    drop(app);
+
+    let reopened = HubApp::open(Some(directory.path())).unwrap();
+    let ready = reopened
+        .store()
+        .pairing_bootstraps()
+        .get(fixture.account_id())
+        .unwrap()
+        .unwrap()
+        .ready
+        .unwrap();
+    assert_eq!(
+        ready.writer_authority,
+        PairingWriterAuthority::Enabled(target.manifest_id)
+    );
+}
+
+#[test]
+fn invalid_manifest_refresh_commitment_leaves_ready_state_unchanged() {
+    let fixture = Fixture::new();
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    let evidence = fixture.empty_evidence();
+    fixture.install_and_record(&app, &evidence);
+    app.complete_pairing_catch_up(fixture.account_id()).unwrap();
+
+    let third = DeviceKeyBundle::generate(1, &mut PatternEntropy(61)).unwrap();
+    let authorization = fixture
+        .root
+        .authorize_device(
+            &third,
+            binding(&fixture.root, &third, THIRD_ENDPOINT),
+            fixture.bundle.manifest.id_body.mailbox_inbox_id,
+            fixture.bundle.manifest.id_body.governance_heads.clone(),
+            2,
+        )
+        .unwrap();
+    let mut governance = fixture.governance.clone();
+    governance.push(authorization);
+    let (target, mut refresh) = fixture.refresh(governance);
+    refresh.closure.evidence_set_hash =
+        hub_core::ids::ManifestRefreshEvidenceSetHash::from_bytes([99; 32]);
+
+    assert!(matches!(
+        app.store()
+            .adopt_same_account_manifest(fixture.bundle.manifest.manifest_id, &refresh,),
+        Err(hub_store::SameAccountManifestAdoptionError::CommitmentMismatch)
+    ));
+    assert!(
+        app.store()
+            .manifests()
+            .get(fixture.account_id(), target.manifest_id)
+            .unwrap()
+            .is_none()
+    );
+    let ready = app
+        .store()
+        .pairing_bootstraps()
+        .get(fixture.account_id())
+        .unwrap()
+        .unwrap()
+        .ready
+        .unwrap();
+    assert_eq!(
+        ready.writer_authority,
+        PairingWriterAuthority::Enabled(fixture.bundle.manifest.manifest_id)
+    );
+    assert!(
+        app.store()
+            .account_views()
+            .load_current_checkpoint(fixture.account_id())
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn revoke_manifest_disables_paired_writer_across_restart() {
+    let fixture = Fixture::new();
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    let evidence = fixture.empty_evidence();
+    fixture.install_and_record(&app, &evidence);
+    app.complete_pairing_catch_up(fixture.account_id()).unwrap();
+
+    let revoke = fixture
+        .root
+        .revoke_device(
+            fixture.second.device_id(),
+            fixture.second.generation(),
+            0,
+            None,
+            fixture.bundle.manifest.id_body.governance_heads.clone(),
+            2,
+        )
+        .unwrap();
+    let mut governance = fixture.governance.clone();
+    governance.push(revoke);
+    let (target, refresh) = fixture.refresh(governance);
+    assert!(
+        !target
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .any(|entry| entry.device_id == fixture.second.device_id())
+    );
+
+    let adopted = app
+        .store()
+        .adopt_same_account_manifest(fixture.bundle.manifest.manifest_id, &refresh)
+        .unwrap();
+    assert_eq!(adopted.writer, PairingWriterManifestOutcome::Disabled);
+    assert_eq!(
+        app.store()
+            .adopt_same_account_manifest(fixture.bundle.manifest.manifest_id, &refresh)
+            .unwrap()
+            .writer,
+        PairingWriterManifestOutcome::AlreadyDisabled
+    );
+    assert!(matches!(
+        app.store().local_sources().append_idempotent(
+            &fixture.operation(&fixture.second, target.manifest_id),
+            None,
+        ),
+        Err(SourceStoreError::PairingBootstrap(
+            PairingBootstrapStoreError::WriterUnauthorized
+        ))
+    ));
+    drop(app);
+
+    let reopened = HubApp::open(Some(directory.path())).unwrap();
+    let ready = reopened
+        .store()
+        .pairing_bootstraps()
+        .get(fixture.account_id())
+        .unwrap()
+        .unwrap()
+        .ready
+        .unwrap();
+    assert_eq!(ready.writer_authority, PairingWriterAuthority::Disabled);
 }
 
 struct Fixture {
@@ -241,6 +463,74 @@ impl Fixture {
             })
             .unwrap();
         device.prove_locally_authored(&operation).unwrap()
+    }
+
+    fn refresh(
+        &self,
+        mut governance: Vec<RootGovernanceEnvelope>,
+    ) -> (
+        hub_core::manifest::DeviceManifest,
+        AssembledManifestRefreshClosure,
+    ) {
+        let target = validate_complete_governance(self.account_id(), &governance)
+            .unwrap()
+            .authority_snapshot()
+            .unwrap()
+            .manifest()
+            .clone();
+        let signer = target
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .find(|entry| entry.device_id == self.first.device_id())
+            .unwrap();
+        let route_card = self
+            .first
+            .sign_hub_card(HubCardUnsigned {
+                version: WireVersion::new(),
+                account_id: self.account_id(),
+                rotation_epoch: 1,
+                signer_device_id: self.first.device_id(),
+                signer_device_generation: self.first.generation(),
+                signer_public_key: self.first.signing_key().public_key(),
+                transport_binding: signer.transport_binding.clone(),
+                manifest_id: target.manifest_id,
+                manifest_generation: target.id_body.generation,
+                inline_manifest_proof: None,
+                mailbox_service_endpoint_id: IrohEndpointId::from_bytes([90; 32]),
+                mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+                mailbox_inbox_id: target.id_body.mailbox_inbox_id,
+                friend_submission_secret: FriendSubmissionSecret::from_bytes([91; 16]),
+            })
+            .unwrap();
+        governance.sort_by_key(|operation| operation.unsigned.governance_op_id);
+        let evidence = ManifestRefreshEvidenceSetHashBody::new(
+            self.account_id(),
+            governance
+                .iter()
+                .map(|envelope| ManifestRefreshEvidenceEntry {
+                    governance_op_id: envelope.unsigned.governance_op_id,
+                    envelope_digest: derive_manifest_refresh_envelope_digest(envelope).unwrap(),
+                })
+                .collect(),
+        )
+        .unwrap();
+        let refresh = AssembledManifestRefreshClosure {
+            closure: ManifestRefreshClosureIdBody {
+                version: WireVersion::new(),
+                responder_account: self.account_id(),
+                target_manifest_id: target.manifest_id,
+                target_governance_heads: target.id_body.governance_heads.clone(),
+                evidence_set_hash: derive_manifest_refresh_evidence_set_hash(&evidence).unwrap(),
+                route_hash: derive_manifest_refresh_route_hash(&route_card).unwrap(),
+                record_count: governance.len() as u64,
+            },
+            envelopes: governance,
+            route_card,
+        };
+        (target, refresh)
     }
 }
 
@@ -449,6 +739,57 @@ fn changed_responder_binding_keeps_writer_catching_up() {
             .unwrap()
             .is_none()
     );
+}
+
+#[test]
+fn pairing_ready_restart_preserves_transport_conflict_as_fail_closed_state() {
+    let fixture = Fixture::new();
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    let evidence = fixture.empty_evidence();
+    fixture.install_and_record(&app, &evidence);
+    app.complete_pairing_catch_up(fixture.account_id()).unwrap();
+    let authority = validate_complete_governance(fixture.account_id(), &fixture.governance)
+        .unwrap()
+        .authority_snapshot()
+        .unwrap();
+    let conflicting = fixture
+        .first
+        .sign_transport_binding(TransportBindingUnsigned {
+            version: WireVersion::new(),
+            account_id: fixture.account_id(),
+            device_id: fixture.first.device_id(),
+            device_generation: fixture.first.generation(),
+            iroh_endpoint_id: IrohEndpointId::from_bytes([71; 32]),
+            addressing_generation: 1,
+            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+        })
+        .unwrap();
+    assert!(matches!(
+        app.store()
+            .transport_bindings()
+            .install_update(&authority, &conflicting),
+        Err(
+            hub_store::TransportBindingStoreError::AddressingGenerationConflicted { generation: 1 }
+        )
+    ));
+    drop(app);
+
+    let reopened = HubApp::open(Some(directory.path())).unwrap();
+    assert!(matches!(
+        reopened
+            .store()
+            .transport_bindings()
+            .get(TransportBindingSelector {
+                account_id: fixture.account_id(),
+                device_id: fixture.first.device_id(),
+                device_generation: fixture.first.generation(),
+            }),
+        Err(
+            hub_store::TransportBindingStoreError::AddressingGenerationConflicted { generation: 1 }
+        )
+    ));
 }
 
 fn binding(

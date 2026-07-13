@@ -154,7 +154,7 @@ impl<'store> ManifestRepository<'store> {
             }
         }
         if outcome == ManifestPutOutcome::Inserted {
-            invalidate_account_view_checkpoints(&write)?;
+            invalidate_account_view_checkpoint(&write, account_id)?;
         }
         write.commit().map_err(StoreError::from)?;
         Ok(outcome)
@@ -223,7 +223,7 @@ impl<'store> ManifestRepository<'store> {
                 .map_err(StoreError::from)?;
         }
         if class == StorageClass::Trusted {
-            invalidate_account_view_checkpoints(&write)?;
+            invalidate_account_view_checkpoint(&write, account_id)?;
         }
         write.commit().map_err(StoreError::from)?;
         Ok(ManifestPutOutcome::Inserted)
@@ -438,36 +438,16 @@ pub(crate) fn put_trusted_in_write(
     };
     drop(trusted);
     if outcome == ManifestPutOutcome::Inserted {
-        invalidate_account_view_checkpoints(write)?;
+        invalidate_account_view_checkpoint(write, account_id)?;
     }
     Ok(outcome)
 }
 
-fn invalidate_account_view_checkpoints(
+fn invalidate_account_view_checkpoint(
     write: &redb::WriteTransaction,
+    account_id: AccountId,
 ) -> Result<(), ManifestStoreError> {
-    let mut checkpoints = write
-        .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
-        .map_err(StoreError::from)?;
-    let keys = checkpoints
-        .iter()
-        .map_err(StoreError::from)?
-        .map(|entry| {
-            let (key, _) = entry.map_err(StoreError::from)?;
-            Ok(key.value().to_vec())
-        })
-        .collect::<Result<Vec<_>, ManifestStoreError>>()?;
-    if keys.len() > 4_096 {
-        return Err(ManifestStoreError::Corrupt(
-            "account-view checkpoint count exceeds account bound",
-        ));
-    }
-    for key in keys {
-        checkpoints
-            .remove(key.as_slice())
-            .map_err(StoreError::from)?;
-    }
-    Ok(())
+    crate::account_view::invalidate_in_write(write, account_id).map_err(ManifestStoreError::Store)
 }
 
 pub(crate) fn trusted_snapshot_in_read(
