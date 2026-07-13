@@ -15,8 +15,10 @@ use hub_store::{
 use crate::HubApp;
 
 mod authoring;
+mod recovery;
 
 pub use authoring::{ActivityAuthoringError, ActivityPublishKind, ActivityPublishOutcome};
+pub use recovery::{ActivityRecoveryCursor, ActivityRecoveryError, ActivityRecoveryPage};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NetworkActivityState {
