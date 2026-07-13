@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "apps/desktop/src-tauri",
     "apps/dev-cli",
     "apps/hub-mailbox",
     "crates/hub-app",
