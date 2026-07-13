@@ -158,7 +158,7 @@ fn reduce_account_with_limits(
         input.external_contacts.causal_nodes().len(),
         limits.max_domain_evidence,
     )?;
-    let domain = decode_domain_operation_iter(
+    let mut domain = decode_domain_operation_iter(
         input.account_id,
         input
             .sources
@@ -189,6 +189,9 @@ fn reduce_account_with_limits(
         input.external_contacts.causal_nodes(),
     )?;
     let activity = project_activity(input.account_id, &domain.decoded);
+    domain
+        .decoded
+        .retain(|operation| activity.retains(operation));
     let id_body = AccountReductionIdBody {
         version: WireVersion::new(),
         account_id: input.account_id,
@@ -198,6 +201,10 @@ fn reduce_account_with_limits(
         profile: profile.profile.clone(),
         contacts: ReducedContactViews::new(contacts.contacts.clone())
             .map_err(|_| AccountReduceError::SnapshotLimit)?,
+        activity_retention: activity
+            .retention_floor
+            .as_ref()
+            .map(crate::activity::ActivityRetentionFloor::as_view),
         activity: ActivityViews::new(activity.activity.clone())
             .map_err(|_| AccountReduceError::SnapshotLimit)?,
     };

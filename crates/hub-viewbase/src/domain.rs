@@ -4,8 +4,8 @@ use hub_core::{
     codec::decode_canonical_body,
     domain::{
         AccountContactBlocked, AccountContactUnblocked, AccountOperationPayload,
-        AccountRequestExpired, AccountRequestIgnored, ContactAccepted, ContactRemoved,
-        ContactRequested, PacketActivity, ProfileSet, RequestWithdrawn,
+        AccountRequestExpired, AccountRequestIgnored, ActivityRetentionCheckpoint, ContactAccepted,
+        ContactRemoved, ContactRequested, PacketActivity, ProfileSet, RequestWithdrawn,
     },
     governance::{DocumentIdBody, ScopeIdBody, derive_document_id, derive_scope_id},
     ids::{AccountId, DocumentId, OperationId},
@@ -94,12 +94,14 @@ pub enum DecodedDomainBody {
     RequestExpired(AccountRequestExpired),
     ContactRemoved(ContactRemoved),
     PacketActivity(PacketActivity),
+    ActivityRetentionCheckpoint(ActivityRetentionCheckpoint),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DecodedDomainOperation {
     operation: hub_core::governance::SignedOp,
     payload: AccountOperationPayload,
+    document_descriptor: DocumentIdBody,
     body: DecodedDomainBody,
 }
 
@@ -163,6 +165,11 @@ impl DecodedDomainOperation {
     #[must_use]
     pub fn payload(&self) -> &AccountOperationPayload {
         &self.payload
+    }
+
+    #[must_use]
+    pub fn document_descriptor(&self) -> &DocumentIdBody {
+        &self.document_descriptor
     }
 
     #[must_use]
@@ -322,7 +329,8 @@ fn decode_one(
             DomainOperationRejectionReason::WrongDocumentPlacement,
         ));
     }
-    validate_document_placement(id_body.document_id, payload.operation_kind, documents)?;
+    let document_descriptor =
+        validate_document_placement(id_body.document_id, payload.operation_kind, documents)?;
     let bytes = payload.operation_body.as_slice();
     let body = if payload.operation_kind == AccountOperationKind::PROFILE_SET {
         DecodedDomainBody::ProfileSet(decode_selected(bytes)?)
@@ -342,12 +350,15 @@ fn decode_one(
         DecodedDomainBody::RequestExpired(decode_selected(bytes)?)
     } else if payload.operation_kind == AccountOperationKind::CONTACT_REMOVED {
         DecodedDomainBody::ContactRemoved(decode_selected(bytes)?)
+    } else if payload.operation_kind == AccountOperationKind::ACTIVITY_RETENTION_CHECKPOINT {
+        DecodedDomainBody::ActivityRetentionCheckpoint(decode_selected(bytes)?)
     } else {
         DecodedDomainBody::PacketActivity(decode_selected(bytes)?)
     };
     Ok(DecodedDomainOperation {
         operation: operation.clone(),
         payload,
+        document_descriptor,
         body,
     })
 }
@@ -361,7 +372,7 @@ fn validate_document_placement(
     document_id: DocumentId,
     kind: AccountOperationKind,
     documents: &DocumentCatalog,
-) -> Result<(), DecodeFailure> {
+) -> Result<DocumentIdBody, DecodeFailure> {
     let scope_id = derive_scope_id(&ScopeIdBody::account(documents.account_id)).map_err(|_| {
         DecodeFailure::Rejected(DomainOperationRejectionReason::WrongDocumentPlacement)
     })?;
@@ -371,14 +382,12 @@ fn validate_document_placement(
                 document_id,
             })
         })?;
-        if descriptor.scope_id != scope_id
-            || descriptor.document_kind != DocumentKind::ACTIVITY
-            || descriptor.generation != 1
-        {
+        if descriptor.scope_id != scope_id || descriptor.document_kind != DocumentKind::ACTIVITY {
             return Err(DecodeFailure::Rejected(
                 DomainOperationRejectionReason::WrongDocumentPlacement,
             ));
         }
+        Ok(descriptor.clone())
     } else {
         let account_core = DocumentIdBody {
             version: hub_core::wire::WireVersion::new(),
@@ -395,8 +404,8 @@ fn validate_document_placement(
                 DomainOperationRejectionReason::WrongDocumentPlacement,
             ));
         }
+        Ok(account_core)
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -436,12 +445,20 @@ mod tests {
     }
 
     fn descriptor(kind: DocumentKind, partition: u32) -> DocumentIdBody {
+        descriptor_with_generation(kind, partition, 1)
+    }
+
+    fn descriptor_with_generation(
+        kind: DocumentKind,
+        partition: u32,
+        generation: u32,
+    ) -> DocumentIdBody {
         DocumentIdBody {
             version: WireVersion::new(),
             scope_id: scope_id(),
             document_kind: kind,
             partition,
-            generation: 1,
+            generation,
         }
     }
 
@@ -517,7 +534,7 @@ mod tests {
 
     #[test]
     fn activity_waits_for_hash_committed_descriptor() {
-        let activity = descriptor(DocumentKind::ACTIVITY, 202607);
+        let activity = descriptor_with_generation(DocumentKind::ACTIVITY, 202607, 7);
         let document_id = derive_document_id(&activity).unwrap();
         let body = PacketActivity {
             version: WireVersion::new(),
@@ -548,9 +565,10 @@ mod tests {
         let decoded = decode_domain_operations(
             account(),
             &[accepted],
-            &DocumentCatalog::new(account(), &[activity]).unwrap(),
+            &DocumentCatalog::new(account(), std::slice::from_ref(&activity)).unwrap(),
         );
         assert_eq!(decoded.decoded.len(), 1);
+        assert_eq!(decoded.decoded[0].document_descriptor(), &activity);
     }
 
     #[test]

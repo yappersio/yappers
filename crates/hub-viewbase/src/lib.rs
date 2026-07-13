@@ -29,8 +29,8 @@ pub use account::{
     project_account_relationship,
 };
 pub use activity::{
-    ActivityProjection, ActivityRejectionReason, MAX_ACTIVITY_PER_DEVICE, MAX_ACTIVITY_VIEWS,
-    RejectedActivityOperation, project_activity,
+    ActivityProjection, ActivityRejectionReason, ActivityRetentionFloor, MAX_ACTIVITY_PER_DEVICE,
+    MAX_ACTIVITY_VIEWS, RejectedActivityOperation, project_activity,
 };
 pub use contacts::{
     AcceptedContactEvidence, BufferedContactEvidence, ContactBufferReason, ContactEvidenceKind,

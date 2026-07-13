@@ -163,6 +163,7 @@ pub fn build_account_view(
         relationship_heads: TrustedRelationshipLaneHeads::new(relationship_heads)?,
         profile: base.id_body.profile.clone(),
         contacts: ContactViews::new(contacts)?,
+        activity_retention: base.id_body.activity_retention.clone(),
         activity: base.id_body.activity.clone(),
     };
     let snapshot = AccountViewSnapshot {
