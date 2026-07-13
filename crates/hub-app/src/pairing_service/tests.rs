@@ -111,6 +111,12 @@ async fn acknowledged_iroh_exchange_yields_one_authenticated_handoff() {
         fixture.approver.device_id()
     );
     assert_eq!(authenticated.transcript(), &fixture.transcript);
+    assert_eq!(
+        service.state.lock().unwrap().authenticated[&fixture.session_id()]
+            ._session_secret
+            .as_bytes(),
+        fixture.session_secret().as_bytes()
+    );
     assert!(
         service
             .authenticated_claim(fixture.session_id())

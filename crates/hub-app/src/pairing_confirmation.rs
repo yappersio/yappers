@@ -89,6 +89,17 @@ impl AuthenticatedPairingClaim {
     }
 }
 
+pub(crate) struct CompletedPairingClaim {
+    claim: AuthenticatedPairingClaim,
+    session_secret: PairingSessionSecret,
+}
+
+impl CompletedPairingClaim {
+    pub(crate) fn into_parts(self) -> (AuthenticatedPairingClaim, PairingSessionSecret) {
+        (self.claim, self.session_secret)
+    }
+}
+
 impl fmt::Debug for AuthenticatedPairingClaim {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -230,18 +241,27 @@ fn prepare_validated_pairing_claim(
     Ok(initiator_confirmation)
 }
 
-pub fn complete_pairing_confirmation(
+pub(crate) fn complete_pairing_confirmation(
     registry: &mut PairingSessionRegistry,
     prepared: PreparedPairingClaim,
     now_wall_ms: u64,
     now_monotonic_ms: u64,
-) -> Result<AuthenticatedPairingClaim, PairingConfirmationError> {
+) -> Result<CompletedPairingClaim, PairingConfirmationError> {
     registry.mark_confirmation_validated(prepared.claim_token, now_wall_ms, now_monotonic_ms)?;
-    Ok(AuthenticatedPairingClaim {
-        claim_token: prepared.claim_token,
-        approver: prepared.approver,
-        transcript: prepared.transcript,
-        expires_at_monotonic_ms: now_monotonic_ms.saturating_add(PAIRING_SESSION_CONTROL_TTL_MS),
+    let session_secret = registry.take_confirmed_session_secret(
+        prepared.claim_token,
+        now_wall_ms,
+        now_monotonic_ms,
+    )?;
+    Ok(CompletedPairingClaim {
+        claim: AuthenticatedPairingClaim {
+            claim_token: prepared.claim_token,
+            approver: prepared.approver,
+            transcript: prepared.transcript,
+            expires_at_monotonic_ms: now_monotonic_ms
+                .saturating_add(PAIRING_SESSION_CONTROL_TTL_MS),
+        },
+        session_secret,
     })
 }
 

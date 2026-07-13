@@ -69,7 +69,7 @@ pub use pairing_admission::{
 };
 pub use pairing_confirmation::{
     AuthenticatedPairingClaim, PairingConfirmationError, PreparedPairingClaim,
-    abort_pairing_confirmation, complete_pairing_confirmation, prepare_pairing_confirmation,
+    abort_pairing_confirmation, prepare_pairing_confirmation,
 };
 pub use pairing_service::{
     PairingClock, PairingConfirmationService, PairingConfirmationServiceError, PairingNow,

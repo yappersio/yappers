@@ -9,7 +9,7 @@ use hub_core::{
     ids::PairingSessionId,
     pairing::{
         PairingAuthorizationProposal, PairingAuthorizationRequest, PairingConfirmation,
-        PairingPreAuthorizationTranscript, PairingQrPayload,
+        PairingPreAuthorizationTranscript, PairingQrPayload, PairingSessionSecret,
     },
 };
 use hub_crypto::{
@@ -22,11 +22,12 @@ use hub_net::{
 };
 
 use crate::pairing_admission::{validate_pairing_claim_offer, verify_pairing_approver_proof};
+use crate::pairing_confirmation::complete_pairing_confirmation;
 use crate::pairing_confirmation::prepare_verified_pairing_confirmation;
 use crate::{
     AuthenticatedPairingClaim, MAX_ACTIVE_PAIRING_SESSIONS, PairingClaimReservation,
     PairingConfirmationError, PairingSessionRegistry, PairingSessionRegistryError,
-    PreparedPairingClaim, abort_pairing_confirmation, complete_pairing_confirmation,
+    PreparedPairingClaim, abort_pairing_confirmation,
 };
 
 const MAX_AUTHENTICATED_HANDOFFS: usize = MAX_ACTIVE_PAIRING_SESSIONS;
@@ -144,7 +145,12 @@ struct PairingServiceState<E> {
     registry: PairingSessionRegistry,
     entropy: E,
     pending_handoffs: BTreeSet<PairingSessionId>,
-    authenticated: BTreeMap<PairingSessionId, AuthenticatedPairingClaim>,
+    authenticated: BTreeMap<PairingSessionId, AuthenticatedPairingHandoff>,
+}
+
+struct AuthenticatedPairingHandoff {
+    claim: AuthenticatedPairingClaim,
+    _session_secret: PairingSessionSecret,
 }
 
 pub struct PairingConfirmationService<E, C> {
@@ -211,7 +217,10 @@ impl<E, C> PairingConfirmationService<E, C> {
         let now = self.clock.now();
         let mut state = self.lock_state()?;
         prune_authenticated(&mut state.authenticated, now.monotonic_ms());
-        Ok(state.authenticated.get(&session_id).cloned())
+        Ok(state
+            .authenticated
+            .get(&session_id)
+            .map(|handoff| handoff.claim.clone()))
     }
 
     pub fn authorization_proposal(
@@ -225,13 +234,14 @@ impl<E, C> PairingConfirmationService<E, C> {
         let now = self.clock.now();
         let authenticated = {
             let mut state = self.lock_state()?;
-            let Some(authenticated) = state.authenticated.get(&request.session_id) else {
+            let Some(handoff) = state.authenticated.get(&request.session_id) else {
                 return Err(PairingConfirmationServiceError::MissingAuthenticatedHandoff);
             };
-            if authenticated.is_expired(now.monotonic_ms()) {
+            if handoff.claim.is_expired(now.monotonic_ms()) {
                 state.authenticated.remove(&request.session_id);
                 return Err(PairingConfirmationServiceError::ExpiredAuthenticatedHandoff);
             }
+            let authenticated = &handoff.claim;
             if authenticated.transcript().challenge.approver_endpoint_id != peer.endpoint_id() {
                 return Err(PairingConfirmationServiceError::AuthenticatedPeerMismatch);
             }
@@ -517,20 +527,20 @@ where
             PairingResponseDelivery::Acknowledged => {
                 debug_assert!(!state.authenticated.contains_key(&pending.session_id));
                 debug_assert!(state.authenticated.len() < MAX_AUTHENTICATED_HANDOFFS);
-                let authenticated = complete_pairing_confirmation(
+                let completed = complete_pairing_confirmation(
                     &mut state.registry,
                     pending.prepared,
                     now.wall_ms(),
                     now.monotonic_ms(),
                 )?;
-                state.registry.terminalize_validated_claim(
-                    authenticated.claim_token(),
-                    now.wall_ms(),
-                    now.monotonic_ms(),
-                )?;
-                let replaced = state
-                    .authenticated
-                    .insert(pending.session_id, authenticated);
+                let (authenticated, session_secret) = completed.into_parts();
+                let replaced = state.authenticated.insert(
+                    pending.session_id,
+                    AuthenticatedPairingHandoff {
+                        claim: authenticated,
+                        _session_secret: session_secret,
+                    },
+                );
                 debug_assert!(replaced.is_none());
             }
             PairingResponseDelivery::Failed => abort_pairing_confirmation(
@@ -575,10 +585,10 @@ pub enum PairingConfirmationServiceError {
 }
 
 fn prune_authenticated(
-    authenticated: &mut BTreeMap<PairingSessionId, AuthenticatedPairingClaim>,
+    authenticated: &mut BTreeMap<PairingSessionId, AuthenticatedPairingHandoff>,
     now_monotonic_ms: u64,
 ) {
-    authenticated.retain(|_, claim| !claim.is_expired(now_monotonic_ms));
+    authenticated.retain(|_, handoff| !handoff.claim.is_expired(now_monotonic_ms));
 }
 
 fn duration_ms(duration: Duration) -> u64 {

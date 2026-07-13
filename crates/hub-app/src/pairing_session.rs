@@ -292,6 +292,34 @@ impl PairingSessionRegistry {
         }
     }
 
+    pub(crate) fn take_confirmed_session_secret(
+        &mut self,
+        token: PairingClaimToken,
+        now_wall_ms: u64,
+        now_monotonic_ms: u64,
+    ) -> Result<PairingSessionSecret, PairingSessionRegistryError> {
+        self.prune(now_wall_ms, now_monotonic_ms);
+        let missing = self.missing_error(token.session_id);
+        let entry = self.active.get(&token.session_id).ok_or(missing)?;
+        match entry.provisional_claim {
+            Some(claim) if claim.matches(token) && claim.state == PairingClaimState::Confirmed => {}
+            Some(claim) if claim.matches(token) => {
+                return Err(PairingSessionRegistryError::ClaimNotAwaitingConfirmation);
+            }
+            Some(_) => return Err(PairingSessionRegistryError::ClaimTokenMismatch),
+            None => return Err(PairingSessionRegistryError::NoProvisionalClaim),
+        }
+        let entry = self
+            .active
+            .remove(&token.session_id)
+            .expect("confirmed pairing entry was checked above");
+        self.terminal.insert(
+            token.session_id,
+            now_monotonic_ms.saturating_add(PAIRING_SESSION_CONTROL_TTL_MS),
+        );
+        Ok(entry.payload.session_secret)
+    }
+
     pub(crate) fn terminalize_validated_claim(
         &mut self,
         token: PairingClaimToken,
