@@ -14,8 +14,8 @@ use hub_core::{
     manifest::derive_manifest_id,
     packet::derive_packet_id,
     wire::{
-        AccountOperationKind, ActivityDirection, PacketKind, WireVersion, derive_capability_id,
-        derive_encryption_key_id,
+        AccountOperationKind, ActivityDirection, ContentType, PacketKind, WireVersion,
+        derive_capability_id, derive_encryption_key_id,
     },
 };
 
@@ -433,6 +433,7 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         packet_id: PacketId::from_bytes([39; 32]),
         delivery_revision: 2,
         packet_kind: PacketKind::GENERIC,
+        content_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
         byte_count: 512,
     };
     domain_body_and_payload(

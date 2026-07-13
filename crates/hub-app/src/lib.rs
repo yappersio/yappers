@@ -3,6 +3,7 @@
 mod account_initialization;
 mod account_sync;
 mod account_view_publication;
+mod activity;
 mod delivery;
 mod delivery_retry;
 mod delivery_retry_runtime;
@@ -54,6 +55,10 @@ pub use account_sync::{
     AccountSyncServerError, AccountSyncStatus, AccountSyncUseCases, PeerAccountSyncStatus,
 };
 pub use account_view_publication::{AccountViewPublicationError, RebuildAccountViewError};
+pub use activity::{
+    LocalDeliveryDetails, NetworkActivityError, NetworkActivityItem, NetworkActivityState,
+    NetworkActivityUseCases,
+};
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};
 pub use delivery_retry::{
     DeliveryCancelReport, DeliveryMailboxDeleteTarget, DeliveryMailboxTarget, DeliveryRetry,
@@ -554,6 +559,11 @@ impl HubApp {
     #[must_use]
     pub fn deliveries(&self) -> DeliveryUseCases<'_> {
         DeliveryUseCases::new(&self.store)
+    }
+
+    #[must_use]
+    pub const fn activity(&self) -> NetworkActivityUseCases<'_> {
+        NetworkActivityUseCases::new(self)
     }
 
     #[must_use]

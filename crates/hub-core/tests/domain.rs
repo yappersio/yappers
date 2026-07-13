@@ -11,7 +11,7 @@ use hub_core::{
         ACCOUNT_OPERATION_BODY_BYTES, ACCOUNT_OPERATION_CAUSAL_REFS, PROFILE_SMALL_AVATAR_BYTES,
         SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
     },
-    wire::{AccountOperationKind, ActivityDirection, PacketKind, WireVersion},
+    wire::{AccountOperationKind, ActivityDirection, ContentType, PacketKind, WireVersion},
 };
 use serde::Serialize;
 
@@ -175,6 +175,7 @@ fn every_kind_accepts_its_selected_canonical_body() {
             packet_id: PacketId::from_bytes([12; 32]),
             delivery_revision: 3,
             packet_kind: PacketKind::GENERIC,
+            content_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
             byte_count: 1,
         },
     );
@@ -248,6 +249,7 @@ fn profile_revision_and_activity_bytes_must_be_nonzero() {
         packet_id: PacketId::from_bytes([3; 32]),
         delivery_revision: 0,
         packet_kind: PacketKind::GENERIC,
+        content_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
         byte_count: 0,
     };
     assert!(encode_canonical_body(&activity).is_err());

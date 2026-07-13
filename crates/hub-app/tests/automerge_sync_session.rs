@@ -29,7 +29,7 @@ use hub_core::{
     },
     manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
     wire::{
-        AccountOperationKind, ActivityDirection, DeviceOperationKind, DocumentKind,
+        AccountOperationKind, ActivityDirection, ContentType, DeviceOperationKind, DocumentKind,
         Ed25519Signature, PacketKind, WireVersion,
     },
 };
@@ -1304,6 +1304,7 @@ fn activity_operation(
         packet_id: PacketId::from_bytes([46; 32]),
         delivery_revision: 1,
         packet_kind: PacketKind::GENERIC,
+        content_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
         byte_count: 42,
     };
     let payload = AccountOperationPayload {

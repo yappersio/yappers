@@ -10,7 +10,7 @@ use crate::{
         ABOUT_STATUS_BYTES, ACCOUNT_OPERATION_BODY_BYTES, ACCOUNT_OPERATION_CAUSAL_REFS,
         DISPLAY_NAME_BYTES, PROFILE_SMALL_AVATAR_BYTES, SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
     },
-    wire::{AccountOperationKind, ActivityDirection, PacketKind, WireVersion},
+    wire::{AccountOperationKind, ActivityDirection, ContentType, PacketKind, WireVersion},
 };
 
 pub type OperationCausalParents = BoundedVec<OperationId, ACCOUNT_OPERATION_CAUSAL_REFS>;
@@ -121,6 +121,7 @@ pub struct PacketActivity {
     pub packet_id: PacketId,
     pub delivery_revision: u32,
     pub packet_kind: PacketKind,
+    pub content_type: ContentType,
     pub byte_count: u64,
 }
 

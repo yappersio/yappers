@@ -18,8 +18,8 @@ use hub_core::{
     manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
     view::derive_account_view_id,
     wire::{
-        AccountOperationKind, ActivityDirection, DeviceOperationKind, DocumentKind, PacketKind,
-        ReducedContactState, WireVersion,
+        AccountOperationKind, ActivityDirection, ContentType, DeviceOperationKind, DocumentKind,
+        PacketKind, ReducedContactState, WireVersion,
     },
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
@@ -857,6 +857,7 @@ impl Fixture {
             packet_id: PacketId::from_bytes([5; 32]),
             delivery_revision: 0,
             packet_kind: PacketKind::GENERIC,
+            content_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
             byte_count: 512,
         };
         self.domain_operation(

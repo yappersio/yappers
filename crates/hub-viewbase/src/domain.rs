@@ -527,6 +527,8 @@ mod tests {
             packet_id: hub_core::ids::PacketId::from_bytes([6; 32]),
             delivery_revision: 0,
             packet_kind: hub_core::wire::PacketKind::GENERIC,
+            content_type: hub_core::wire::ContentType::new("application/octet-stream".to_owned())
+                .unwrap(),
             byte_count: 42,
         };
         let accepted = operation(
