@@ -188,13 +188,23 @@ impl PairingBootstrapService for BootstrapService {
         ))
     }
 
-    async fn prepare_bootstrap_confirmation(
+    async fn verify_bootstrap_pages(
         &self,
         pending: &mut Self::BootstrapPending,
         pages: Vec<AccountGovernancePage>,
-    ) -> Result<PairingBootstrapConfirmation, PairingServiceError> {
+    ) -> Result<(), PairingServiceError> {
         verify_account_governance_pages(&pending.opened, &pending.request, &pages)
             .map_err(|_| PairingServiceError::Rejected)?;
+        Ok(())
+    }
+
+    async fn prepare_bootstrap_confirmation(
+        &self,
+        pending: &mut Self::BootstrapPending,
+    ) -> Result<PairingBootstrapConfirmation, PairingServiceError> {
+        if !self.finished.load(Ordering::SeqCst) {
+            return Err(PairingServiceError::Rejected);
+        }
         let mut entropy = self.entropy.lock().await;
         let mut confirmation = seal_pairing_bootstrap_confirmation(
             &PairingSessionSecret::from_bytes(SESSION_SECRET),

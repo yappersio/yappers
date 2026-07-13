@@ -90,11 +90,11 @@ pub trait PairingBootstrapService: PairingService {
         Output = Result<PreparedPairingBootstrap<Self::BootstrapPending>, PairingServiceError>,
     > + Send;
 
-    fn prepare_bootstrap_confirmation(
+    fn verify_bootstrap_pages(
         &self,
         pending: &mut Self::BootstrapPending,
         pages: Vec<AccountGovernancePage>,
-    ) -> impl Future<Output = Result<PairingBootstrapConfirmation, PairingServiceError>> + Send;
+    ) -> impl Future<Output = Result<(), PairingServiceError>> + Send;
 
     /// Atomically installs verified quarantine state. After `Ok`, delivery
     /// failure must never reopen a pre-install handoff.
@@ -102,6 +102,12 @@ pub trait PairingBootstrapService: PairingService {
         &self,
         pending: &mut Self::BootstrapPending,
     ) -> Result<(), PairingServiceError>;
+
+    /// Seals reverse confirmation only after durable installation succeeds.
+    fn prepare_bootstrap_confirmation(
+        &self,
+        pending: &mut Self::BootstrapPending,
+    ) -> impl Future<Output = Result<PairingBootstrapConfirmation, PairingServiceError>> + Send;
 
     fn finalize_bootstrap(
         &self,
@@ -305,11 +311,14 @@ async fn handle_bootstrap_reconnect<S: PairingBootstrapService>(
 
     let pages = read_bootstrap_governance_pages(&mut stream, &transcript, &request, limits).await?;
     stream.require_request_end(FINISH_TIMEOUT).await?;
-    let confirmation = service
-        .prepare_bootstrap_confirmation(pending.get_mut(), pages)
+    service
+        .verify_bootstrap_pages(pending.get_mut(), pages)
         .await?;
     service.install_bootstrap(pending.get_mut())?;
     pending.mark_installed();
+    let confirmation = service
+        .prepare_bootstrap_confirmation(pending.get_mut())
+        .await?;
 
     let confirmation_body = PairingBody::from_bootstrap_confirmation_for_envelope(
         &transcript,

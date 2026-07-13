@@ -168,11 +168,11 @@ impl PairingBootstrapService for ConfirmService {
         Err(PairingServiceError::Rejected)
     }
 
-    async fn prepare_bootstrap_confirmation(
+    async fn verify_bootstrap_pages(
         &self,
         _pending: &mut Self::BootstrapPending,
         _pages: Vec<AccountGovernancePage>,
-    ) -> Result<PairingBootstrapConfirmation, PairingServiceError> {
+    ) -> Result<(), PairingServiceError> {
         Err(PairingServiceError::Rejected)
     }
 
@@ -180,6 +180,13 @@ impl PairingBootstrapService for ConfirmService {
         &self,
         _pending: &mut Self::BootstrapPending,
     ) -> Result<(), PairingServiceError> {
+        Err(PairingServiceError::Rejected)
+    }
+
+    async fn prepare_bootstrap_confirmation(
+        &self,
+        _pending: &mut Self::BootstrapPending,
+    ) -> Result<PairingBootstrapConfirmation, PairingServiceError> {
         Err(PairingServiceError::Rejected)
     }
 

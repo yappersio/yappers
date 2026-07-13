@@ -1,0 +1,339 @@
+use std::sync::Arc;
+
+use hub_core::{
+    account_governance::{
+        AccountGovernanceClosureBody, AccountGovernanceEvidenceSetBody, AccountGovernancePage,
+        AccountGovernancePageEnvelopes, AccountGovernancePageUnsigned, AccountGovernanceRequest,
+        derive_account_governance_closure_id,
+    },
+    codec::decode_canonical_body,
+    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    manifest::{
+        DeviceManifest, DirectAddresses, ManifestGovernanceProof, RelayUrls,
+        TransportBindingUnsigned,
+    },
+    pairing::derive_pairing_transcript_digest,
+    pairing_bootstrap::{
+        PairingBootstrapBundle, PairingBootstrapCatchUpPlan, PairingBootstrapDocuments,
+    },
+    wire::{Ed25519Signature, WireVersion},
+};
+use hub_net::{
+    EndpointConfig, EndpointMode, HubProtocol, HubRouterBuilder, PairingClient,
+    PairingGovernanceProvider, PairingHandler,
+};
+use hub_store::{PairingBootstrapStage, Store};
+use hub_viewbase::validate_complete_governance;
+
+use super::{FixedClock, Fixture, PairingNow, PatternEntropy};
+use crate::PairingConfirmationService;
+
+struct FailOnceEntropy {
+    value: u8,
+    calls: usize,
+    fail_at: usize,
+}
+
+impl hub_crypto::EntropySource for FailOnceEntropy {
+    fn fill(&mut self, destination: &mut [u8]) -> Result<(), hub_crypto::EntropyError> {
+        let call = self.calls;
+        self.calls += 1;
+        if call == self.fail_at {
+            return Err(hub_crypto::EntropyError::Unavailable);
+        }
+        destination.fill(self.value);
+        self.value = self.value.wrapping_add(1);
+        Ok(())
+    }
+}
+
+struct GovernanceProvider<'device> {
+    approver: &'device hub_crypto::DeviceKeyBundle,
+    manifest: DeviceManifest,
+    governance: Vec<RootGovernanceEnvelope>,
+    tamper_signature: bool,
+}
+
+impl PairingGovernanceProvider for GovernanceProvider<'_> {
+    async fn governance_pages(
+        &self,
+        request: &AccountGovernanceRequest,
+    ) -> Option<Vec<AccountGovernancePage>> {
+        let mut governance = self.governance.clone();
+        governance.sort_by_key(|operation| operation.unsigned.governance_op_id);
+        let evidence = AccountGovernanceEvidenceSetBody::from_envelopes(
+            request.unsigned.account_id,
+            &governance,
+        )
+        .ok()?;
+        let closure = AccountGovernanceClosureBody::from_evidence(
+            request.unsigned.account_id,
+            request.unsigned.target_manifest_id,
+            request.unsigned.target_heads.clone(),
+            request.unsigned.bootstrap_hash,
+            &evidence,
+        )
+        .ok()?;
+        let mut page = self
+            .approver
+            .sign_account_governance_page(AccountGovernancePageUnsigned {
+                version: WireVersion::new(),
+                request_id: request.request_id,
+                request_nonce: request.unsigned.request_nonce,
+                account_id: request.unsigned.account_id,
+                target_manifest_id: request.unsigned.target_manifest_id,
+                target_heads: request.unsigned.target_heads.clone(),
+                bootstrap_hash: request.unsigned.bootstrap_hash,
+                responder_device_id: self.approver.device_id(),
+                responder_device_generation: self.approver.generation(),
+                responder_manifest_id: self.manifest.manifest_id,
+                initiator_endpoint_id: request.unsigned.initiator_endpoint_id,
+                responder_endpoint_id: request.unsigned.responder_endpoint_id,
+                closure_id: derive_account_governance_closure_id(&closure).ok()?,
+                closure,
+                page_index: 0,
+                envelopes: AccountGovernancePageEnvelopes::new(governance).ok()?,
+                next_cursor: None,
+                complete: true,
+            })
+            .ok()?;
+        if self.tamper_signature {
+            let mut signature = *page.responder_signature.as_bytes();
+            signature[0] ^= 1;
+            page.responder_signature = Ed25519Signature::from_bytes(signature);
+        }
+        Some(vec![page])
+    }
+}
+
+#[tokio::test]
+async fn production_bootstrap_retries_before_and_after_install_then_survives_restart() {
+    let fixture = Fixture::new();
+    let (bundle, governance) = bootstrap_bundle(&fixture);
+    let account_id = bundle.manifest.id_body.account_id;
+    let directory = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(Some(directory.path())).unwrap());
+    let service = PairingConfirmationService::with_bootstrap_store(
+        Arc::clone(&fixture.initiator),
+        FailOnceEntropy {
+            value: 80,
+            calls: 0,
+            fail_at: 3,
+        },
+        FixedClock::new(PairingNow::new(0, 0)),
+        Arc::clone(&store),
+    );
+    service.create_local(fixture.qr_payload()).unwrap();
+
+    let server = EndpointConfig::new(fixture.initiator_transport.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(HubProtocol::Pairing, PairingHandler::new(service.clone()))
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(fixture.approver_transport.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let pairing = PairingClient::new();
+
+    pairing
+        .confirm(
+            &client,
+            router.endpoint().addr(),
+            &fixture.transcript,
+            &fixture.session_secret(),
+            fixture.approver.encryption_key(),
+            &mut PatternEntropy(90),
+        )
+        .await
+        .unwrap();
+
+    let tampered = GovernanceProvider {
+        approver: &fixture.approver,
+        manifest: bundle.manifest.clone(),
+        governance: governance.clone(),
+        tamper_signature: true,
+    };
+    assert!(
+        pairing
+            .bootstrap(
+                &client,
+                router.endpoint().addr(),
+                &fixture.transcript,
+                &fixture.session_secret(),
+                &bundle,
+                fixture.approver.encryption_key(),
+                &mut PatternEntropy(100),
+                &tampered,
+            )
+            .await
+            .is_err()
+    );
+    super::take_eventually(&service, fixture.session_id()).await;
+    assert!(
+        store
+            .pairing_bootstraps()
+            .get(account_id)
+            .unwrap()
+            .is_none()
+    );
+
+    let provider = GovernanceProvider {
+        approver: &fixture.approver,
+        manifest: bundle.manifest.clone(),
+        governance,
+        tamper_signature: false,
+    };
+    assert!(
+        pairing
+            .bootstrap(
+                &client,
+                router.endpoint().addr(),
+                &fixture.transcript,
+                &fixture.session_secret(),
+                &bundle,
+                fixture.approver.encryption_key(),
+                &mut PatternEntropy(110),
+                &provider,
+            )
+            .await
+            .is_err()
+    );
+
+    wait_for_installed_retry(&service, fixture.session_id()).await;
+    let installed = store.pairing_bootstraps().get(account_id).unwrap().unwrap();
+    assert_eq!(installed.stage, PairingBootstrapStage::CatchingUp);
+    assert_eq!(installed.bundle, bundle);
+
+    pairing
+        .bootstrap(
+            &client,
+            router.endpoint().addr(),
+            &fixture.transcript,
+            &fixture.session_secret(),
+            &bundle,
+            fixture.approver.encryption_key(),
+            &mut PatternEntropy(120),
+            &provider,
+        )
+        .await
+        .unwrap();
+
+    assert!(
+        service
+            .authenticated_claim(fixture.session_id())
+            .unwrap()
+            .is_none()
+    );
+
+    client.close().await;
+    router.shutdown().await.unwrap();
+    drop(router);
+    drop(service);
+    drop(store);
+
+    let reopened = Store::open(Some(directory.path())).unwrap();
+    let restarted = reopened
+        .pairing_bootstraps()
+        .get(account_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(restarted.stage, PairingBootstrapStage::CatchingUp);
+    assert_eq!(restarted.bundle, installed.bundle);
+}
+
+async fn wait_for_installed_retry<E, C>(
+    service: &PairingConfirmationService<E, C>,
+    session_id: hub_core::ids::PairingSessionId,
+) where
+    E: hub_crypto::EntropySource,
+    C: super::PairingClock,
+{
+    for _ in 0..50 {
+        if service
+            .state
+            .lock()
+            .unwrap()
+            .installed_bootstraps
+            .contains_key(&session_id)
+        {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+    panic!("installed bootstrap retry handoff was not produced");
+}
+
+fn bootstrap_bundle(fixture: &Fixture) -> (PairingBootstrapBundle, Vec<RootGovernanceEnvelope>) {
+    let proof = decode_canonical_body::<ManifestGovernanceProof>(
+        fixture
+            .transcript
+            .challenge
+            .manifest_governance_proof
+            .as_slice(),
+    )
+    .unwrap();
+    let authorize_approver = proof.governance_operations.as_slice()[0].clone();
+    let binding = fixture
+        .initiator
+        .sign_transport_binding(TransportBindingUnsigned {
+            version: WireVersion::new(),
+            account_id: fixture.root.account_id(),
+            device_id: fixture.initiator.device_id(),
+            device_generation: fixture.initiator.generation(),
+            iroh_endpoint_id: fixture.transcript.offer.initiator_endpoint_id,
+            addressing_generation: 1,
+            direct_addresses: DirectAddresses::new(
+                fixture
+                    .transcript
+                    .offer
+                    .direct_addresses
+                    .clone()
+                    .into_inner(),
+            )
+            .unwrap(),
+            relay_urls: RelayUrls::new(fixture.transcript.offer.relay_urls.clone().into_inner())
+                .unwrap(),
+        })
+        .unwrap();
+    let authorization = fixture
+        .root
+        .authorize_device(
+            &fixture.initiator,
+            binding,
+            proof.manifest.id_body.mailbox_inbox_id,
+            GovernanceRefs::new(vec![authorize_approver.unsigned.governance_op_id]).unwrap(),
+            1,
+        )
+        .unwrap();
+    let governance = vec![authorize_approver, authorization.clone()];
+    let complete = validate_complete_governance(fixture.root.account_id(), &governance).unwrap();
+    assert!(
+        complete.reduction().rejected.is_empty(),
+        "governance rejected: {:?}",
+        complete.reduction().rejected
+    );
+    let manifest = complete.authority_snapshot().unwrap().manifest().clone();
+    let bundle = PairingBootstrapBundle {
+        version: WireVersion::new(),
+        session_id: fixture.session_id(),
+        transcript_digest: derive_pairing_transcript_digest(&fixture.transcript).unwrap(),
+        authorization_operation_id: authorization.unsigned.governance_op_id,
+        authorization_operation: authorization,
+        manifest: manifest.clone(),
+        catch_up: PairingBootstrapCatchUpPlan {
+            governance_heads: manifest.id_body.governance_heads.clone(),
+            governance_page_records: 512,
+            document_catalog_page_records: 256,
+            require_complete_governance: true,
+            require_complete_document_catalog: true,
+        },
+        document_hints: PairingBootstrapDocuments::new(Vec::new()).unwrap(),
+    };
+    bundle.validate_for_transcript(&fixture.transcript).unwrap();
+    (bundle, governance)
+}

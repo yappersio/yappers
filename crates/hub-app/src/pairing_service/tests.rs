@@ -113,7 +113,7 @@ async fn acknowledged_iroh_exchange_yields_one_authenticated_handoff() {
     assert_eq!(authenticated.transcript(), &fixture.transcript);
     assert_eq!(
         service.state.lock().unwrap().authenticated[&fixture.session_id()]
-            ._session_secret
+            .session_secret
             .as_bytes(),
         fixture.session_secret().as_bytes()
     );
@@ -410,8 +410,29 @@ async fn handoff_capacity_is_reserved_before_response_and_releases_claim() {
         Err(PairingConfirmationServiceError::AuthenticatedHandoffLimit)
     ));
 
-    service.state.lock().unwrap().pending_handoffs.clear();
+    {
+        let mut state = service.state.lock().unwrap();
+        state.pending_handoffs.clear();
+        for marker in 1..=MAX_AUTHENTICATED_HANDOFFS {
+            state.bootstrapping.insert(PairingSessionId::from_bytes(
+                [u8::try_from(marker).unwrap(); 16],
+            ));
+        }
+    }
     let exporter = PairingExporterSecret::try_from_bytes([78; 32]).unwrap();
+    let confirmation = fixture.approver_confirmation(&exporter);
+    assert!(matches!(
+        service.prepare_locked(
+            live.peer(),
+            fixture.transcript.clone(),
+            exporter,
+            confirmation,
+        ),
+        Err(PairingConfirmationServiceError::AuthenticatedHandoffLimit)
+    ));
+
+    service.state.lock().unwrap().bootstrapping.clear();
+    let exporter = PairingExporterSecret::try_from_bytes([79; 32]).unwrap();
     let confirmation = fixture.approver_confirmation(&exporter);
     let (_, pending) = service
         .prepare_locked(
@@ -461,10 +482,14 @@ fn local_session_rejects_mismatched_initiator_bundle() {
     ));
 }
 
-async fn take_eventually(
-    service: &PairingConfirmationService<PatternEntropy, FixedClock>,
+async fn take_eventually<E, C>(
+    service: &PairingConfirmationService<E, C>,
     session_id: PairingSessionId,
-) -> crate::AuthenticatedPairingClaim {
+) -> crate::AuthenticatedPairingClaim
+where
+    E: EntropySource,
+    C: PairingClock,
+{
     for _ in 0..50 {
         if let Some(authenticated) = service.authenticated_claim(session_id).unwrap() {
             return authenticated;
@@ -487,6 +512,7 @@ fn assert_terminal_replay(
 }
 
 struct Fixture {
+    root: RootSigningKey,
     initiator_transport: SecretKey,
     approver_transport: SecretKey,
     initiator: Arc<DeviceKeyBundle>,
@@ -500,7 +526,7 @@ impl Fixture {
     fn new() -> Self {
         let initiator_transport = SecretKey::from_bytes(&[41; 32]);
         let approver_transport = SecretKey::from_bytes(&[42; 32]);
-        let initiator = Arc::new(DeviceKeyBundle::generate(2, &mut PatternEntropy(10)).unwrap());
+        let initiator = Arc::new(DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap());
         let approver = DeviceKeyBundle::generate(1, &mut PatternEntropy(20)).unwrap();
         let root = AccountMnemonic::import(MNEMONIC)
             .unwrap()
@@ -548,6 +574,7 @@ impl Fixture {
             .unwrap(),
         };
         Self {
+            root,
             initiator_transport,
             approver_transport,
             initiator,
@@ -609,6 +636,8 @@ impl Fixture {
         .unwrap()
     }
 }
+
+mod bootstrap;
 
 fn approver_proof(
     root: &RootSigningKey,

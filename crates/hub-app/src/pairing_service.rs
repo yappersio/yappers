@@ -6,23 +6,21 @@ use std::{
 };
 
 use hub_core::{
-    account_governance::AccountGovernancePage,
     ids::PairingSessionId,
     pairing::{
         PairingAuthorizationProposal, PairingAuthorizationRequest, PairingConfirmation,
         PairingPreAuthorizationTranscript, PairingQrPayload, PairingSessionSecret,
     },
-    pairing_bootstrap::{PairingBootstrapConfirmation, PairingBootstrapEnvelope},
 };
 use hub_crypto::{
     CryptoError, DeviceKeyBundle, EntropySource, PairingExporterSecret,
     create_pairing_authorization_proposal,
 };
 use hub_net::{
-    AuthenticatedTransportPeer, PairingBootstrapDelivery, PairingBootstrapService,
-    PairingResponseDelivery, PairingService, PairingServiceError, PreparedPairingBootstrap,
+    AuthenticatedTransportPeer, PairingResponseDelivery, PairingService, PairingServiceError,
     PreparedPairingResponse,
 };
+use hub_store::Store;
 
 use crate::pairing_admission::{validate_pairing_claim_offer, verify_pairing_approver_proof};
 use crate::pairing_confirmation::complete_pairing_confirmation;
@@ -149,15 +147,18 @@ struct PairingServiceState<E> {
     entropy: E,
     pending_handoffs: BTreeSet<PairingSessionId>,
     authenticated: BTreeMap<PairingSessionId, AuthenticatedPairingHandoff>,
+    bootstrapping: BTreeSet<PairingSessionId>,
+    installed_bootstraps: BTreeMap<PairingSessionId, AuthenticatedPairingHandoff>,
 }
 
 struct AuthenticatedPairingHandoff {
     claim: AuthenticatedPairingClaim,
-    _session_secret: PairingSessionSecret,
+    session_secret: PairingSessionSecret,
 }
 
 pub struct PairingConfirmationService<E, C> {
     initiator: Arc<DeviceKeyBundle>,
+    bootstrap_store: Option<Arc<Store>>,
     state: Arc<Mutex<PairingServiceState<E>>>,
     clock: Arc<C>,
 }
@@ -166,6 +167,7 @@ impl<E, C> Clone for PairingConfirmationService<E, C> {
     fn clone(&self) -> Self {
         Self {
             initiator: Arc::clone(&self.initiator),
+            bootstrap_store: self.bootstrap_store.as_ref().map(Arc::clone),
             state: Arc::clone(&self.state),
             clock: Arc::clone(&self.clock),
         }
@@ -177,14 +179,29 @@ impl<E, C> PairingConfirmationService<E, C> {
     pub fn new(initiator: Arc<DeviceKeyBundle>, entropy: E, clock: C) -> Self {
         Self {
             initiator,
+            bootstrap_store: None,
             state: Arc::new(Mutex::new(PairingServiceState {
                 registry: PairingSessionRegistry::new(),
                 entropy,
                 pending_handoffs: BTreeSet::new(),
                 authenticated: BTreeMap::new(),
+                bootstrapping: BTreeSet::new(),
+                installed_bootstraps: BTreeMap::new(),
             })),
             clock: Arc::new(clock),
         }
+    }
+
+    #[must_use]
+    pub fn with_bootstrap_store(
+        initiator: Arc<DeviceKeyBundle>,
+        entropy: E,
+        clock: C,
+        store: Arc<Store>,
+    ) -> Self {
+        let mut service = Self::new(initiator, entropy, clock);
+        service.bootstrap_store = Some(store);
+        service
     }
 
     pub fn create_local(
@@ -204,6 +221,7 @@ impl<E, C> PairingConfirmationService<E, C> {
         let now = self.clock.now();
         let mut state = self.lock_state()?;
         prune_authenticated(&mut state.authenticated, now.monotonic_ms());
+        prune_authenticated(&mut state.installed_bootstraps, now.monotonic_ms());
         state
             .registry
             .create_local(payload, now.wall_ms(), now.monotonic_ms())?;
@@ -220,6 +238,7 @@ impl<E, C> PairingConfirmationService<E, C> {
         let now = self.clock.now();
         let mut state = self.lock_state()?;
         prune_authenticated(&mut state.authenticated, now.monotonic_ms());
+        prune_authenticated(&mut state.installed_bootstraps, now.monotonic_ms());
         Ok(state
             .authenticated
             .get(&session_id)
@@ -275,6 +294,7 @@ impl<E, C> fmt::Debug for PairingConfirmationService<E, C> {
         formatter
             .debug_struct("PairingConfirmationService")
             .field("initiator_device_id", &self.initiator.device_id())
+            .field("bootstrap_enabled", &self.bootstrap_store.is_some())
             .field("state", &"[REDACTED]")
             .finish_non_exhaustive()
     }
@@ -346,54 +366,6 @@ where
     }
 }
 
-impl<E, C> PairingBootstrapService for PairingConfirmationService<E, C>
-where
-    E: EntropySource + Send + 'static,
-    C: PairingClock,
-{
-    type BootstrapPending = ();
-
-    async fn bootstrap_transcript(
-        &self,
-        _peer: AuthenticatedTransportPeer,
-        _session_id: PairingSessionId,
-    ) -> Result<PairingPreAuthorizationTranscript, PairingServiceError> {
-        Err(PairingServiceError::Rejected)
-    }
-
-    async fn prepare_bootstrap(
-        &self,
-        _peer: AuthenticatedTransportPeer,
-        _transcript: PairingPreAuthorizationTranscript,
-        _exporter_secret: PairingExporterSecret,
-        _envelope: PairingBootstrapEnvelope,
-    ) -> Result<PreparedPairingBootstrap<Self::BootstrapPending>, PairingServiceError> {
-        Err(PairingServiceError::Rejected)
-    }
-
-    async fn prepare_bootstrap_confirmation(
-        &self,
-        _pending: &mut Self::BootstrapPending,
-        _pages: Vec<AccountGovernancePage>,
-    ) -> Result<PairingBootstrapConfirmation, PairingServiceError> {
-        Err(PairingServiceError::Rejected)
-    }
-
-    fn install_bootstrap(
-        &self,
-        _pending: &mut Self::BootstrapPending,
-    ) -> Result<(), PairingServiceError> {
-        Err(PairingServiceError::Rejected)
-    }
-
-    fn finalize_bootstrap(
-        &self,
-        _pending: Self::BootstrapPending,
-        _delivery: PairingBootstrapDelivery,
-    ) {
-    }
-}
-
 impl<E, C> PairingConfirmationService<E, C>
 where
     E: EntropySource,
@@ -433,6 +405,7 @@ where
         let session_id = transcript.offer.session_id;
         let mut state = self.lock_state()?;
         prune_authenticated(&mut state.authenticated, now.monotonic_ms());
+        prune_authenticated(&mut state.installed_bootstraps, now.monotonic_ms());
         let claim_token = match state.registry.reserve_claim(
             session_id,
             peer.endpoint_id(),
@@ -461,6 +434,8 @@ where
         }
         if state.authenticated.contains_key(&session_id)
             || state.pending_handoffs.contains(&session_id)
+            || state.bootstrapping.contains(&session_id)
+            || state.installed_bootstraps.contains_key(&session_id)
         {
             state
                 .registry
@@ -471,6 +446,8 @@ where
             .authenticated
             .len()
             .saturating_add(state.pending_handoffs.len())
+            .saturating_add(state.bootstrapping.len())
+            .saturating_add(state.installed_bootstraps.len())
             >= MAX_AUTHENTICATED_HANDOFFS
         {
             state
@@ -577,7 +554,14 @@ where
         match delivery {
             PairingResponseDelivery::Acknowledged => {
                 debug_assert!(!state.authenticated.contains_key(&pending.session_id));
-                debug_assert!(state.authenticated.len() < MAX_AUTHENTICATED_HANDOFFS);
+                debug_assert!(
+                    state
+                        .authenticated
+                        .len()
+                        .saturating_add(state.bootstrapping.len())
+                        .saturating_add(state.installed_bootstraps.len())
+                        < MAX_AUTHENTICATED_HANDOFFS
+                );
                 let completed = complete_pairing_confirmation(
                     &mut state.registry,
                     pending.prepared,
@@ -589,7 +573,7 @@ where
                     pending.session_id,
                     AuthenticatedPairingHandoff {
                         claim: authenticated,
-                        _session_secret: session_secret,
+                        session_secret,
                     },
                 );
                 debug_assert!(replaced.is_none());
@@ -627,6 +611,14 @@ pub enum PairingConfirmationServiceError {
     AuthenticatedPeerMismatch,
     #[error("pairing authorization request does not match authenticated transcript")]
     AuthorizationRequestMismatch,
+    #[error("durable pairing bootstrap installation is disabled")]
+    BootstrapDisabled,
+    #[error("pairing bootstrap proof is invalid")]
+    InvalidBootstrap,
+    #[error("pairing bootstrap state transition is invalid")]
+    InvalidBootstrapState,
+    #[error(transparent)]
+    BootstrapStore(#[from] hub_store::PairingBootstrapStoreError),
     #[error(transparent)]
     Crypto(#[from] CryptoError),
     #[error(transparent)]
@@ -650,5 +642,6 @@ fn system_time_ms(time: SystemTime) -> u64 {
     time.duration_since(UNIX_EPOCH).map_or(0, duration_ms)
 }
 
+mod bootstrap;
 #[cfg(test)]
 mod tests;
