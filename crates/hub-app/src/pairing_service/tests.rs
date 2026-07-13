@@ -1,11 +1,15 @@
-use std::{fmt, sync::Arc, time::Duration};
+use std::{
+    fmt,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use hub_core::{
     bounded::BoundedString,
     codec::encode_canonical_body,
     governance::GovernanceRefs,
     ids::{DeviceId, IrohEndpointId, MailboxInboxId, PairingSessionId},
-    limits::DIRECT_ADDRESS_STRING_BYTES,
+    limits::{DIRECT_ADDRESS_STRING_BYTES, PAIRING_SESSION_CONTROL_TTL_MS},
     manifest::{
         DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
         RelayUrls, TransportBindingUnsigned,
@@ -21,7 +25,7 @@ use hub_core::{
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, PairingExporterSecret,
-    RootSigningKey, seal_pairing_confirmation,
+    RootSigningKey, seal_pairing_confirmation, verify_pairing_authorization_proposal,
 };
 use hub_net::{
     AuthenticatedTransportPeer, EndpointConfig, EndpointMode, HubConnection, HubDialer,
@@ -50,12 +54,22 @@ impl EntropySource for PatternEntropy {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-struct FixedClock(PairingNow);
+#[derive(Clone, Debug)]
+struct FixedClock(Arc<Mutex<PairingNow>>);
+
+impl FixedClock {
+    fn new(now: PairingNow) -> Self {
+        Self(Arc::new(Mutex::new(now)))
+    }
+
+    fn set(&self, now: PairingNow) {
+        *self.0.lock().unwrap() = now;
+    }
+}
 
 impl PairingClock for FixedClock {
     fn now(&self) -> PairingNow {
-        self.0
+        *self.0.lock().unwrap()
     }
 }
 
@@ -95,16 +109,95 @@ async fn acknowledged_iroh_exchange_yields_one_authenticated_handoff() {
         authenticated.approver().device().device_id,
         fixture.approver.device_id()
     );
+    assert_eq!(authenticated.transcript(), &fixture.transcript);
     assert!(
         service
-            .take_authenticated(fixture.session_id())
+            .authenticated_claim(fixture.session_id())
             .unwrap()
-            .is_none()
+            .is_some()
     );
     assert_terminal_replay(&service, fixture.qr_payload());
 
     client.close().await;
     router.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn same_approver_reconnect_gets_exact_device_signed_proposal() {
+    let fixture = Fixture::new();
+    let service = fixture.service();
+    service.create_local(fixture.qr_payload()).unwrap();
+    let approver = live_authenticated_peer(fixture.approver_transport.clone()).await;
+    let exporter = PairingExporterSecret::try_from_bytes([72; 32]).unwrap();
+    let confirmation = fixture.approver_confirmation(&exporter);
+    let (_, pending) = service
+        .prepare_locked(
+            approver.peer(),
+            fixture.transcript.clone(),
+            exporter,
+            confirmation,
+        )
+        .unwrap();
+    PairingService::finalize(&service, pending, PairingResponseDelivery::Acknowledged).unwrap();
+
+    let proposal = service
+        .authorization_proposal(fixture.session_id(), approver.peer(), 1)
+        .unwrap();
+    verify_pairing_authorization_proposal(&proposal, &fixture.transcript).unwrap();
+    assert_eq!(
+        service
+            .authorization_proposal(fixture.session_id(), approver.peer(), 1)
+            .unwrap(),
+        proposal
+    );
+
+    let wrong = live_authenticated_peer(SecretKey::from_bytes(&[99; 32])).await;
+    assert!(matches!(
+        service.authorization_proposal(fixture.session_id(), wrong.peer(), 1),
+        Err(PairingConfirmationServiceError::AuthenticatedPeerMismatch)
+    ));
+}
+
+#[tokio::test]
+async fn authenticated_handoff_expires_at_monotonic_deadline() {
+    let fixture = Fixture::new();
+    let (service, clock) = fixture.service_with_clock();
+    service.create_local(fixture.qr_payload()).unwrap();
+    let approver = live_authenticated_peer(fixture.approver_transport.clone()).await;
+    let exporter = PairingExporterSecret::try_from_bytes([73; 32]).unwrap();
+    let confirmation = fixture.approver_confirmation(&exporter);
+    let (_, pending) = service
+        .prepare_locked(
+            approver.peer(),
+            fixture.transcript.clone(),
+            exporter,
+            confirmation,
+        )
+        .unwrap();
+    PairingService::finalize(&service, pending, PairingResponseDelivery::Acknowledged).unwrap();
+
+    let claim = service
+        .authenticated_claim(fixture.session_id())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        claim.expires_at_monotonic_ms(),
+        PAIRING_SESSION_CONTROL_TTL_MS
+    );
+    clock.set(PairingNow::new(
+        PAIRING_SESSION_CONTROL_TTL_MS,
+        PAIRING_SESSION_CONTROL_TTL_MS,
+    ));
+    assert!(matches!(
+        service.authorization_proposal(fixture.session_id(), approver.peer(), 1),
+        Err(PairingConfirmationServiceError::ExpiredAuthenticatedHandoff)
+    ));
+    assert!(
+        service
+            .authenticated_claim(fixture.session_id())
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -131,7 +224,7 @@ async fn tampered_confirmation_leaves_no_handoff_and_terminally_consumes_session
     );
     assert!(
         service
-            .take_authenticated(fixture.session_id())
+            .authenticated_claim(fixture.session_id())
             .unwrap()
             .is_none()
     );
@@ -159,7 +252,7 @@ async fn failed_response_delivery_leaves_no_handoff_and_terminally_consumes_sess
 
     assert!(
         service
-            .take_authenticated(fixture.session_id())
+            .authenticated_claim(fixture.session_id())
             .unwrap()
             .is_none()
     );
@@ -309,7 +402,7 @@ async fn take_eventually(
     session_id: PairingSessionId,
 ) -> crate::AuthenticatedPairingClaim {
     for _ in 0..50 {
-        if let Some(authenticated) = service.take_authenticated(session_id).unwrap() {
+        if let Some(authenticated) = service.authenticated_claim(session_id).unwrap() {
             return authenticated;
         }
         tokio::time::sleep(Duration::from_millis(1)).await;
@@ -404,11 +497,22 @@ impl Fixture {
     }
 
     fn service(&self) -> PairingConfirmationService<PatternEntropy, FixedClock> {
-        PairingConfirmationService::new(
+        self.service_with_clock().0
+    }
+
+    fn service_with_clock(
+        &self,
+    ) -> (
+        PairingConfirmationService<PatternEntropy, FixedClock>,
+        FixedClock,
+    ) {
+        let clock = FixedClock::new(PairingNow::new(0, 0));
+        let service = PairingConfirmationService::new(
             Arc::clone(&self.initiator),
             PatternEntropy(80),
-            FixedClock(PairingNow::new(0, 0)),
-        )
+            clock.clone(),
+        );
+        (service, clock)
     }
 
     fn qr_payload(&self) -> PairingQrPayload {

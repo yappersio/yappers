@@ -1,7 +1,8 @@
 use std::fmt;
 
-use hub_core::pairing::{
-    PairingConfirmation, PairingPreAuthorizationTranscript, PairingSessionSecret,
+use hub_core::{
+    limits::PAIRING_SESSION_CONTROL_TTL_MS,
+    pairing::{PairingConfirmation, PairingPreAuthorizationTranscript, PairingSessionSecret},
 };
 use hub_crypto::{
     CryptoError, DeviceEncryptionKey, EntropySource, PairingExporterSecret,
@@ -19,6 +20,7 @@ use crate::{
 pub struct PreparedPairingClaim {
     claim_token: PairingClaimToken,
     approver: VerifiedPairingApproverProof,
+    transcript: PairingPreAuthorizationTranscript,
     initiator_confirmation: PairingConfirmation,
 }
 
@@ -50,11 +52,14 @@ impl fmt::Debug for PreparedPairingClaim {
     }
 }
 
-/// A session whose reverse confirmation was acknowledged by the peer.
+/// A bounded session whose reverse confirmation was acknowledged by the peer.
 /// Root authorization has not happened yet.
+#[derive(Clone)]
 pub struct AuthenticatedPairingClaim {
     claim_token: PairingClaimToken,
     approver: VerifiedPairingApproverProof,
+    transcript: PairingPreAuthorizationTranscript,
+    expires_at_monotonic_ms: u64,
 }
 
 impl AuthenticatedPairingClaim {
@@ -67,6 +72,21 @@ impl AuthenticatedPairingClaim {
     pub fn approver(&self) -> &VerifiedPairingApproverProof {
         &self.approver
     }
+
+    #[must_use]
+    pub fn transcript(&self) -> &PairingPreAuthorizationTranscript {
+        &self.transcript
+    }
+
+    #[must_use]
+    pub const fn expires_at_monotonic_ms(&self) -> u64 {
+        self.expires_at_monotonic_ms
+    }
+
+    #[must_use]
+    pub const fn is_expired(&self, now_monotonic_ms: u64) -> bool {
+        now_monotonic_ms >= self.expires_at_monotonic_ms
+    }
 }
 
 impl fmt::Debug for AuthenticatedPairingClaim {
@@ -75,6 +95,8 @@ impl fmt::Debug for AuthenticatedPairingClaim {
             .debug_struct("AuthenticatedPairingClaim")
             .field("claim_token", &"[REDACTED]")
             .field("approver", &self.approver)
+            .field("transcript", &"[REDACTED]")
+            .field("expires_at_monotonic_ms", &self.expires_at_monotonic_ms)
             .finish()
     }
 }
@@ -169,6 +191,7 @@ fn build_prepared_pairing_claim(
     Ok(PreparedPairingClaim {
         claim_token,
         approver,
+        transcript: transcript.clone(),
         initiator_confirmation,
     })
 }
@@ -217,6 +240,8 @@ pub fn complete_pairing_confirmation(
     Ok(AuthenticatedPairingClaim {
         claim_token: prepared.claim_token,
         approver: prepared.approver,
+        transcript: prepared.transcript,
+        expires_at_monotonic_ms: now_monotonic_ms.saturating_add(PAIRING_SESSION_CONTROL_TTL_MS),
     })
 }
 
