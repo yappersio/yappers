@@ -678,6 +678,8 @@ closed_u16_registry!(
         PRE_AUTHORIZATION = 1,
         CONFIRMATION = 2,
         COMPLETION = 3,
+        AUTHORIZATION_REQUEST = 4,
+        AUTHORIZATION_PROPOSAL = 5,
     }
 );
 closed_u16_registry!(

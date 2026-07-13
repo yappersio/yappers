@@ -4,12 +4,16 @@ use hub_core::{
     control::{PairingBody, PairingControlError},
     ids::IrohEndpointId,
     message::MessageType,
-    pairing::{PairingConfirmation, PairingPreAuthorizationTranscript, PairingSessionSecret},
-    wire::PairingConfirmationRole,
+    pairing::{
+        PairingAuthorizationProposal, PairingAuthorizationRequest, PairingConfirmation,
+        PairingPreAuthorizationTranscript, PairingSessionSecret,
+    },
+    wire::{PairingCarrierKind, PairingConfirmationRole},
 };
 use hub_crypto::{
     CryptoError, DeviceEncryptionKey, EntropySource, PAIRING_EXPORTER_LABEL, PairingExporterSecret,
-    open_pairing_confirmation, pairing_exporter_context, seal_pairing_confirmation,
+    VerifiedPairingAuthorizationProposal, open_pairing_confirmation, pairing_exporter_context,
+    seal_pairing_confirmation, verify_pairing_authorization_proposal,
 };
 use iroh::protocol::AcceptError;
 use zeroize::Zeroizing;
@@ -43,6 +47,14 @@ pub trait PairingService: Send + Sync + std::fmt::Debug + 'static {
         pending: Self::Pending,
         delivery: PairingResponseDelivery,
     ) -> Result<(), PairingServiceError>;
+
+    /// Returns a proposal only when `request` matches a completed, unexpired
+    /// application handoff for this exact authenticated approver peer.
+    fn authorization_proposal(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        request: PairingAuthorizationRequest,
+    ) -> impl Future<Output = Result<PairingAuthorizationProposal, PairingServiceError>> + Send;
 }
 
 pub struct PreparedPairingResponse<P> {
@@ -115,9 +127,11 @@ async fn handle_pairing<S: PairingService>(
 ) -> Result<(), PairingServiceError> {
     let peer = AuthenticatedTransportPeer::from_connection(connection);
     let mut stream = connection.accept_bi().await?;
-    let transcript = read_pairing_body(&mut stream, limits)
-        .await?
-        .decode_pre_authorization()?;
+    let first = read_pairing_body(&mut stream, limits).await?;
+    if first.control_kind == PairingCarrierKind::AUTHORIZATION_REQUEST {
+        return handle_authorization_reconnect(peer, stream, first, service, limits).await;
+    }
+    let transcript = first.decode_pre_authorization()?;
     transcript.validate_shape()?;
 
     if peer.endpoint_id() != transcript.challenge.approver_endpoint_id {
@@ -148,6 +162,24 @@ async fn handle_pairing<S: PairingService>(
     stream.require_request_end(FINISH_TIMEOUT).await?;
     stream.finish_response(FINISH_TIMEOUT).await?;
     pending.acknowledge()?;
+    Ok(())
+}
+
+async fn handle_authorization_reconnect<S: PairingService>(
+    peer: AuthenticatedTransportPeer,
+    mut stream: crate::HubBiStream,
+    request_body: PairingBody,
+    service: &S,
+    limits: ProtocolLimits,
+) -> Result<(), PairingServiceError> {
+    let request = request_body.decode_authorization_request()?;
+    stream.require_request_end(FINISH_TIMEOUT).await?;
+    let proposal = service
+        .authorization_proposal(peer, request.clone())
+        .await?;
+    let response = PairingBody::from_authorization_proposal_for_request(&request, &proposal)?;
+    write_wire_body(stream.send_mut(), &response, limits.frame_write_timeout).await?;
+    stream.finish_response(FINISH_TIMEOUT).await?;
     Ok(())
 }
 
@@ -266,6 +298,39 @@ impl PairingClient {
         connection.close(0u8.into(), b"pairing confirmation complete");
         result
     }
+
+    pub async fn request_authorization_proposal(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+        transcript: &PairingPreAuthorizationTranscript,
+    ) -> Result<VerifiedPairingAuthorizationProposal, PairingClientError> {
+        transcript.validate_shape()?;
+        let expected_initiator = iroh_endpoint_id(transcript.offer.initiator_endpoint_id)
+            .map_err(|_| PairingClientError::EndpointMismatch)?;
+        let expected_approver = iroh_endpoint_id(transcript.challenge.approver_endpoint_id)
+            .map_err(|_| PairingClientError::EndpointMismatch)?;
+        if destination.id != expected_initiator || endpoint.id() != expected_approver {
+            return Err(PairingClientError::EndpointMismatch);
+        }
+
+        let connection = self.dialer.connect(endpoint, destination).await?;
+        if connection.remote_id() != expected_initiator {
+            connection.close(1u8.into(), b"pairing endpoint mismatch");
+            return Err(PairingClientError::EndpointMismatch);
+        }
+        let result = match tokio::time::timeout(
+            self.dialer.limits().connection_timeout,
+            exchange_authorization_proposal(&connection, transcript, self.dialer.limits()),
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => Err(PairingClientError::Timeout),
+        };
+        connection.close(0u8.into(), b"pairing authorization proposal complete");
+        result
+    }
 }
 
 impl Default for PairingClient {
@@ -326,6 +391,31 @@ async fn exchange_pairing(
     stream.finish_request()?;
     stream.require_response_end(FINISH_TIMEOUT).await?;
     Ok(())
+}
+
+async fn exchange_authorization_proposal(
+    connection: &HubConnection,
+    transcript: &PairingPreAuthorizationTranscript,
+    limits: ProtocolLimits,
+) -> Result<VerifiedPairingAuthorizationProposal, PairingClientError> {
+    let request = PairingAuthorizationRequest::for_transcript(transcript)
+        .map_err(|_| PairingClientError::AuthorizationProposalMismatch)?;
+    let request_body = PairingBody::from_authorization_request(transcript)?;
+    let mut stream = connection.open_bi().await?;
+    write_wire_body(stream.send_mut(), &request_body, limits.frame_write_timeout).await?;
+    stream.finish_request()?;
+
+    let proposal = read_pairing_body(&mut stream, limits)
+        .await?
+        .decode_authorization_proposal_for(transcript)?;
+    if proposal.session_id != request.session_id
+        || proposal.transcript_digest != request.transcript_digest
+    {
+        return Err(PairingClientError::AuthorizationProposalMismatch);
+    }
+    let verified = verify_pairing_authorization_proposal(&proposal, transcript)?;
+    stream.require_response_end(FINISH_TIMEOUT).await?;
+    Ok(verified)
 }
 
 fn export_pairing_secret(
@@ -394,6 +484,8 @@ pub enum PairingClientError {
     EndpointMismatch,
     #[error("pairing confirmation role is invalid for message direction")]
     UnexpectedConfirmationRole,
+    #[error("pairing authorization proposal does not match request")]
+    AuthorizationProposalMismatch,
     #[error("pairing exchange deadline elapsed")]
     Timeout,
 }

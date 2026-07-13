@@ -8,8 +8,8 @@ use std::{
 use hub_core::{
     ids::PairingSessionId,
     pairing::{
-        PairingAuthorizationProposal, PairingConfirmation, PairingPreAuthorizationTranscript,
-        PairingQrPayload,
+        PairingAuthorizationProposal, PairingAuthorizationRequest, PairingConfirmation,
+        PairingPreAuthorizationTranscript, PairingQrPayload,
     },
 };
 use hub_crypto::{
@@ -30,6 +30,7 @@ use crate::{
 };
 
 const MAX_AUTHENTICATED_HANDOFFS: usize = MAX_ACTIVE_PAIRING_SESSIONS;
+const INITIAL_ADDRESSING_GENERATION: u32 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PairingNow {
@@ -215,9 +216,8 @@ impl<E, C> PairingConfirmationService<E, C> {
 
     pub fn authorization_proposal(
         &self,
-        session_id: PairingSessionId,
         peer: AuthenticatedTransportPeer,
-        addressing_generation: u32,
+        request: &PairingAuthorizationRequest,
     ) -> Result<PairingAuthorizationProposal, PairingConfirmationServiceError>
     where
         C: PairingClock,
@@ -225,22 +225,25 @@ impl<E, C> PairingConfirmationService<E, C> {
         let now = self.clock.now();
         let authenticated = {
             let mut state = self.lock_state()?;
-            let Some(authenticated) = state.authenticated.get(&session_id) else {
+            let Some(authenticated) = state.authenticated.get(&request.session_id) else {
                 return Err(PairingConfirmationServiceError::MissingAuthenticatedHandoff);
             };
             if authenticated.is_expired(now.monotonic_ms()) {
-                state.authenticated.remove(&session_id);
+                state.authenticated.remove(&request.session_id);
                 return Err(PairingConfirmationServiceError::ExpiredAuthenticatedHandoff);
             }
             if authenticated.transcript().challenge.approver_endpoint_id != peer.endpoint_id() {
                 return Err(PairingConfirmationServiceError::AuthenticatedPeerMismatch);
             }
+            request
+                .validate_for_transcript(authenticated.transcript())
+                .map_err(|_| PairingConfirmationServiceError::AuthorizationRequestMismatch)?;
             authenticated.clone()
         };
         create_pairing_authorization_proposal(
             &self.initiator,
             authenticated.transcript(),
-            addressing_generation,
+            INITIAL_ADDRESSING_GENERATION,
         )
         .map_err(PairingConfirmationServiceError::Crypto)
     }
@@ -317,6 +320,15 @@ where
         delivery: PairingResponseDelivery,
     ) -> Result<(), PairingServiceError> {
         self.finalize_locked(pending, delivery)
+            .map_err(|_| PairingServiceError::Rejected)
+    }
+
+    async fn authorization_proposal(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        request: PairingAuthorizationRequest,
+    ) -> Result<PairingAuthorizationProposal, PairingServiceError> {
+        PairingConfirmationService::authorization_proposal(self, peer, &request)
             .map_err(|_| PairingServiceError::Rejected)
     }
 }
@@ -552,6 +564,8 @@ pub enum PairingConfirmationServiceError {
     ExpiredAuthenticatedHandoff,
     #[error("authenticated pairing reconnect peer does not match")]
     AuthenticatedPeerMismatch,
+    #[error("pairing authorization request does not match authenticated transcript")]
+    AuthorizationRequestMismatch,
     #[error(transparent)]
     Crypto(#[from] CryptoError),
     #[error(transparent)]

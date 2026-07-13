@@ -14,9 +14,10 @@ use crate::{
     ids::{AccountId, DeviceId, IrohEndpointId, ManifestId, PairingSessionId},
     limits::{
         DIRECT_ADDRESS_STRING_BYTES, PAIRING_APPROVER_CHALLENGE_BYTES,
-        PAIRING_AUTHORIZATION_PROPOSAL_BYTES, PAIRING_COMPLETION_BYTES, PAIRING_CONFIRMATION_BYTES,
-        PAIRING_DIRECT_ADDRESSES, PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES,
-        PAIRING_QR_PAYLOAD_BYTES, PAIRING_RELAY_URLS, PAIRING_SESSION_OFFER_BYTES, RELAY_URL_BYTES,
+        PAIRING_AUTHORIZATION_PROPOSAL_BYTES, PAIRING_AUTHORIZATION_REQUEST_BYTES,
+        PAIRING_COMPLETION_BYTES, PAIRING_CONFIRMATION_BYTES, PAIRING_DIRECT_ADDRESSES,
+        PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES, PAIRING_QR_PAYLOAD_BYTES, PAIRING_RELAY_URLS,
+        PAIRING_SESSION_OFFER_BYTES, RELAY_URL_BYTES,
     },
     manifest::{ManifestGovernanceProof, ManifestProofBytes, TransportBinding},
     wire::{
@@ -124,6 +125,14 @@ pub struct PairingAuthorizationProposal {
     pub encryption_public_key: X25519PublicKey,
     pub transcript_digest: PairingTranscriptDigest,
     pub initial_transport_binding: TransportBinding,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairingAuthorizationRequest {
+    pub version: WireVersion,
+    pub session_id: PairingSessionId,
+    pub expires_at_ms: u64,
+    pub transcript_digest: PairingTranscriptDigest,
 }
 
 impl std::fmt::Debug for PairingSessionOffer {
@@ -366,6 +375,49 @@ pub fn derive_pairing_transcript_digest(
         "hub.pairing-transcript-digest.v1",
         &canonical,
     )))
+}
+
+impl PairingAuthorizationRequest {
+    pub fn for_transcript(
+        transcript: &PairingPreAuthorizationTranscript,
+    ) -> Result<Self, CanonicalWireError> {
+        Ok(Self {
+            version: WireVersion::new(),
+            session_id: transcript.offer.session_id,
+            expires_at_ms: transcript.offer.expires_at_ms,
+            transcript_digest: derive_pairing_transcript_digest(transcript)?,
+        })
+    }
+
+    pub fn validate_shape(&self) -> Result<(), PairingShapeError> {
+        if all_zero(self.session_id.as_bytes()) {
+            return Err(PairingShapeError::ZeroSessionId);
+        }
+        if self.expires_at_ms == 0 {
+            return Err(PairingShapeError::ZeroExpiry);
+        }
+        if all_zero(self.transcript_digest.as_bytes()) {
+            return Err(PairingShapeError::ZeroTranscriptDigest);
+        }
+        Ok(())
+    }
+
+    pub fn validate_for_transcript(
+        &self,
+        transcript: &PairingPreAuthorizationTranscript,
+    ) -> Result<(), PairingShapeError> {
+        self.validate_shape()?;
+        transcript.validate_shape()?;
+        let digest = derive_pairing_transcript_digest(transcript)
+            .map_err(|_| PairingShapeError::AuthorizationTranscriptMismatch)?;
+        if self.session_id != transcript.offer.session_id
+            || self.expires_at_ms != transcript.offer.expires_at_ms
+            || self.transcript_digest != digest
+        {
+            return Err(PairingShapeError::AuthorizationTranscriptMismatch);
+        }
+        Ok(())
+    }
 }
 
 impl PairingAuthorizationProposal {
@@ -632,5 +684,17 @@ impl CanonicalBody for PairingAuthorizationProposal {
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_shape()
             .map_err(|_| CanonicalShapeError::new("invalid pairing authorization proposal"))
+    }
+}
+
+impl private::Sealed for PairingAuthorizationRequest {}
+
+impl CanonicalBody for PairingAuthorizationRequest {
+    const BODY_NAME: &'static str = "pairing-authorization-request-v1";
+    const MAX_BODY_BYTES: usize = PAIRING_AUTHORIZATION_REQUEST_BYTES;
+
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        self.validate_shape()
+            .map_err(|_| CanonicalShapeError::new("invalid pairing authorization request"))
     }
 }

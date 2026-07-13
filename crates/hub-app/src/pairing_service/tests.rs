@@ -15,8 +15,9 @@ use hub_core::{
         RelayUrls, TransportBindingUnsigned,
     },
     pairing::{
-        PairingApproverChallenge, PairingDirectAddresses, PairingPreAuthorizationTranscript,
-        PairingQrPayload, PairingRelayUrls, PairingSessionOffer, PairingSessionSecret,
+        PairingApproverChallenge, PairingAuthorizationRequest, PairingDirectAddresses,
+        PairingPreAuthorizationTranscript, PairingQrPayload, PairingRelayUrls, PairingSessionOffer,
+        PairingSessionSecret,
     },
     wire::{
         PairingConfirmationCiphertext, PairingConfirmationRole, PairingMode, PairingNonce,
@@ -116,7 +117,48 @@ async fn acknowledged_iroh_exchange_yields_one_authenticated_handoff() {
             .unwrap()
             .is_some()
     );
+    let verified = PairingClient::new()
+        .request_authorization_proposal(&client, router.endpoint().addr(), &fixture.transcript)
+        .await
+        .unwrap();
+    verify_pairing_authorization_proposal(verified.proposal(), &fixture.transcript).unwrap();
     assert_terminal_replay(&service, fixture.qr_payload());
+
+    client.close().await;
+    router.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn authorization_reconnect_before_confirmation_is_rejected() {
+    let fixture = Fixture::new();
+    let service = fixture.service();
+    service.create_local(fixture.qr_payload()).unwrap();
+    let server = EndpointConfig::new(fixture.initiator_transport.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(HubProtocol::Pairing, PairingHandler::new(service.clone()))
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(fixture.approver_transport.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+
+    assert!(
+        PairingClient::new()
+            .request_authorization_proposal(&client, router.endpoint().addr(), &fixture.transcript,)
+            .await
+            .is_err()
+    );
+    assert!(
+        service
+            .authenticated_claim(fixture.session_id())
+            .unwrap()
+            .is_none()
+    );
 
     client.close().await;
     router.shutdown().await.unwrap();
@@ -140,20 +182,28 @@ async fn same_approver_reconnect_gets_exact_device_signed_proposal() {
         .unwrap();
     PairingService::finalize(&service, pending, PairingResponseDelivery::Acknowledged).unwrap();
 
+    let request = PairingAuthorizationRequest::for_transcript(&fixture.transcript).unwrap();
     let proposal = service
-        .authorization_proposal(fixture.session_id(), approver.peer(), 1)
+        .authorization_proposal(approver.peer(), &request)
         .unwrap();
     verify_pairing_authorization_proposal(&proposal, &fixture.transcript).unwrap();
     assert_eq!(
         service
-            .authorization_proposal(fixture.session_id(), approver.peer(), 1)
+            .authorization_proposal(approver.peer(), &request)
             .unwrap(),
         proposal
     );
 
+    let mut changed_request = request.clone();
+    changed_request.expires_at_ms += 1;
+    assert!(matches!(
+        service.authorization_proposal(approver.peer(), &changed_request),
+        Err(PairingConfirmationServiceError::AuthorizationRequestMismatch)
+    ));
+
     let wrong = live_authenticated_peer(SecretKey::from_bytes(&[99; 32])).await;
     assert!(matches!(
-        service.authorization_proposal(fixture.session_id(), wrong.peer(), 1),
+        service.authorization_proposal(wrong.peer(), &request),
         Err(PairingConfirmationServiceError::AuthenticatedPeerMismatch)
     ));
 }
@@ -184,12 +234,20 @@ async fn authenticated_handoff_expires_at_monotonic_deadline() {
         claim.expires_at_monotonic_ms(),
         PAIRING_SESSION_CONTROL_TTL_MS
     );
+    let request = PairingAuthorizationRequest::for_transcript(&fixture.transcript).unwrap();
     clock.set(PairingNow::new(
-        PAIRING_SESSION_CONTROL_TTL_MS,
+        fixture.transcript.offer.expires_at_ms + 1,
+        PAIRING_SESSION_CONTROL_TTL_MS - 1,
+    ));
+    service
+        .authorization_proposal(approver.peer(), &request)
+        .unwrap();
+    clock.set(PairingNow::new(
+        fixture.transcript.offer.expires_at_ms + 2,
         PAIRING_SESSION_CONTROL_TTL_MS,
     ));
     assert!(matches!(
-        service.authorization_proposal(fixture.session_id(), approver.peer(), 1),
+        service.authorization_proposal(approver.peer(), &request),
         Err(PairingConfirmationServiceError::ExpiredAuthenticatedHandoff)
     ));
     assert!(

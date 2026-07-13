@@ -16,8 +16,9 @@ use hub_core::{
         ManifestProofBytes, TransportBinding, TransportBindingUnsigned, derive_manifest_id,
     },
     pairing::{
-        PairingApproverChallenge, PairingDirectAddresses, PairingPreAuthorizationTranscript,
-        PairingRelayUrls, PairingSessionOffer, PairingSessionSecret,
+        PairingApproverChallenge, PairingAuthorizationProposal, PairingAuthorizationRequest,
+        PairingDirectAddresses, PairingPreAuthorizationTranscript, PairingRelayUrls,
+        PairingSessionOffer, PairingSessionSecret,
     },
     wire::{
         Ed25519Signature, PairingConfirmationCiphertext, PairingConfirmationRole, PairingMode,
@@ -25,8 +26,8 @@ use hub_core::{
     },
 };
 use hub_crypto::{
-    DeviceKeyBundle, EntropyError, EntropySource, PairingExporterSecret, open_pairing_confirmation,
-    seal_pairing_confirmation,
+    DeviceKeyBundle, EntropyError, EntropySource, PairingExporterSecret,
+    create_pairing_authorization_proposal, open_pairing_confirmation, seal_pairing_confirmation,
 };
 use hub_net::{
     AuthenticatedTransportPeer, EndpointConfig, EndpointMode, HubProtocol, HubRouterBuilder,
@@ -48,6 +49,7 @@ impl EntropySource for PatternEntropy {
 
 struct ConfirmService {
     initiator: DeviceKeyBundle,
+    transcript: PairingPreAuthorizationTranscript,
     session_secret: PairingSessionSecret,
     entropy: Mutex<PatternEntropy>,
     tamper_response: bool,
@@ -114,6 +116,31 @@ impl PairingService for ConfirmService {
             );
         }
         Ok(())
+    }
+
+    async fn authorization_proposal(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        request: PairingAuthorizationRequest,
+    ) -> Result<PairingAuthorizationProposal, PairingServiceError> {
+        if peer.endpoint_id() != self.transcript.challenge.approver_endpoint_id
+            || request.validate_for_transcript(&self.transcript).is_err()
+        {
+            return Err(PairingServiceError::Rejected);
+        }
+        let mut proposal =
+            create_pairing_authorization_proposal(&self.initiator, &self.transcript, 1)
+                .map_err(|_| PairingServiceError::Rejected)?;
+        if self.tamper_response {
+            let mut signature = *proposal
+                .initial_transport_binding
+                .device_signature
+                .as_bytes();
+            signature[0] ^= 1;
+            proposal.initial_transport_binding.device_signature =
+                Ed25519Signature::from_bytes(signature);
+        }
+        Ok(proposal)
     }
 }
 
@@ -218,6 +245,77 @@ async fn pairing_client_rejects_tampered_initiator_confirmation() {
         tokio::time::sleep(std::time::Duration::from_millis(1)).await;
     }
     assert_eq!(delivery.load(Ordering::SeqCst), 2);
+
+    client.close().await;
+    router.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn pairing_reconnect_returns_verified_authorization_proposal() {
+    let fixture = Fixture::new();
+    let server = EndpointConfig::new(fixture.initiator_transport.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(
+            HubProtocol::Pairing,
+            PairingHandler::new(fixture.service(false)),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(fixture.approver_transport.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+
+    let verified = PairingClient::new()
+        .request_authorization_proposal(&client, router.endpoint().addr(), &fixture.transcript)
+        .await
+        .unwrap();
+    assert_eq!(
+        verified.proposal().session_id,
+        fixture.transcript.offer.session_id
+    );
+    assert_eq!(
+        verified
+            .proposal()
+            .initial_transport_binding
+            .unsigned
+            .addressing_generation,
+        1
+    );
+
+    client.close().await;
+    router.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn pairing_reconnect_rejects_tampered_device_signature() {
+    let fixture = Fixture::new();
+    let server = EndpointConfig::new(fixture.initiator_transport.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(
+            HubProtocol::Pairing,
+            PairingHandler::new(fixture.service(true)),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(fixture.approver_transport.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+
+    let error = PairingClient::new()
+        .request_authorization_proposal(&client, router.endpoint().addr(), &fixture.transcript)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, PairingClientError::Crypto(_)));
 
     client.close().await;
     router.shutdown().await.unwrap();
@@ -335,6 +433,7 @@ impl Fixture {
     fn service(&self, tamper_response: bool) -> ConfirmService {
         ConfirmService {
             initiator: DeviceKeyBundle::generate(2, &mut PatternEntropy(10)).unwrap(),
+            transcript: self.transcript.clone(),
             session_secret: PairingSessionSecret::from_bytes(Self::SESSION_SECRET),
             entropy: Mutex::new(PatternEntropy(80)),
             tamper_response,

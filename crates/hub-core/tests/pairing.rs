@@ -7,11 +7,11 @@ use hub_core::{
     ids::{AccountId, DeviceId, IrohEndpointId, MailboxInboxId, PairingSessionId},
     limits::{
         DIRECT_ADDRESS_STRING_BYTES, PAIRING_APPROVER_CHALLENGE_BYTES,
-        PAIRING_AUTHORIZATION_PROPOSAL_BYTES, PAIRING_COMPLETION_BYTES, PAIRING_CONFIRMATION_BYTES,
-        PAIRING_DIRECT_ADDRESSES, PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES,
-        PAIRING_QR_PAYLOAD_BYTES, PAIRING_QR_VISIBLE_CHARS, PAIRING_QR_ZBASE32_CHARS,
-        PAIRING_RELAY_URLS, PAIRING_SESSION_CONTROL_TTL_MS, PAIRING_SESSION_OFFER_BYTES,
-        RELAY_URL_BYTES,
+        PAIRING_AUTHORIZATION_PROPOSAL_BYTES, PAIRING_AUTHORIZATION_REQUEST_BYTES,
+        PAIRING_COMPLETION_BYTES, PAIRING_CONFIRMATION_BYTES, PAIRING_DIRECT_ADDRESSES,
+        PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES, PAIRING_QR_PAYLOAD_BYTES,
+        PAIRING_QR_VISIBLE_CHARS, PAIRING_QR_ZBASE32_CHARS, PAIRING_RELAY_URLS,
+        PAIRING_SESSION_CONTROL_TTL_MS, PAIRING_SESSION_OFFER_BYTES, RELAY_URL_BYTES,
     },
     manifest::{
         ActiveDeviceEntry, DeviceManifest, ManifestGovernanceProof, ManifestIdBody,
@@ -19,14 +19,15 @@ use hub_core::{
     },
     pairing::{
         PAIRING_SESSION_SECRET_BYTES, PairingApproverChallenge, PairingAuthorizationProposal,
-        PairingCompletion, PairingConfirmation, PairingDirectAddresses,
-        PairingPreAuthorizationTranscript, PairingQrPayload, PairingRelayUrls, PairingSessionOffer,
-        PairingSessionSecret, PairingShapeError, derive_pairing_transcript_digest,
+        PairingAuthorizationRequest, PairingCompletion, PairingConfirmation,
+        PairingDirectAddresses, PairingPreAuthorizationTranscript, PairingQrPayload,
+        PairingRelayUrls, PairingSessionOffer, PairingSessionSecret, PairingShapeError,
+        derive_pairing_transcript_digest,
     },
     wire::{
-        Ed25519PublicKey, Ed25519Signature, HpkeEncapsulation, PairingConfirmationCiphertext,
-        PairingConfirmationDigest, PairingConfirmationRole, PairingMode, PairingNonce,
-        PairingTranscriptDigest, WireVersion, X25519PublicKey,
+        Ed25519PublicKey, Ed25519Signature, HpkeEncapsulation, PairingCarrierKind,
+        PairingConfirmationCiphertext, PairingConfirmationDigest, PairingConfirmationRole,
+        PairingMode, PairingNonce, PairingTranscriptDigest, WireVersion, X25519PublicKey,
     },
 };
 use zeroize::ZeroizeOnDrop;
@@ -194,6 +195,67 @@ fn pairing_exchange_carriers_bind_kind_session_and_expiry() {
         wrong_expiry.decode_confirmation_for(&transcript),
         Err(PairingControlError::ExpiryMismatch)
     );
+
+    let request_body = PairingBody::from_authorization_request(&transcript).unwrap();
+    let request = request_body
+        .decode_authorization_request_for(&transcript)
+        .unwrap();
+    assert_eq!(
+        request,
+        PairingAuthorizationRequest::for_transcript(&transcript).unwrap()
+    );
+    assert_eq!(
+        request_body.decode_authorization_request().unwrap(),
+        request
+    );
+    let mut wrong_session = request_body.clone();
+    wrong_session.session_id = PairingSessionId::from_bytes([92; 16]);
+    assert_eq!(
+        wrong_session.decode_authorization_request(),
+        Err(PairingControlError::SessionMismatch)
+    );
+    let mut wrong_expiry = request_body.clone();
+    wrong_expiry.expires_at_ms += 1;
+    assert_eq!(
+        wrong_expiry.decode_authorization_request(),
+        Err(PairingControlError::ExpiryMismatch)
+    );
+    let mut wrong_kind = request_body.clone();
+    wrong_kind.control_kind = PairingCarrierKind::AUTHORIZATION_PROPOSAL;
+    assert_eq!(
+        wrong_kind.decode_authorization_request(),
+        Err(PairingControlError::UnexpectedKind)
+    );
+    let mut changed_request = request.clone();
+    changed_request.transcript_digest = PairingTranscriptDigest::from_bytes([93; 32]);
+    assert_eq!(
+        changed_request.validate_for_transcript(&transcript),
+        Err(PairingShapeError::AuthorizationTranscriptMismatch)
+    );
+
+    let proposal = authorization_proposal();
+    let proposal_body = PairingBody::from_authorization_proposal(&transcript, &proposal).unwrap();
+    assert_eq!(
+        proposal_body
+            .decode_authorization_proposal_for(&transcript)
+            .unwrap(),
+        proposal
+    );
+    assert_eq!(
+        proposal_body.decode_authorization_request(),
+        Err(PairingControlError::UnexpectedKind)
+    );
+    assert_eq!(
+        request_body.decode_authorization_proposal_for(&transcript),
+        Err(PairingControlError::UnexpectedKind)
+    );
+    assert_eq!(
+        PairingBody::from_authorization_proposal_for_request(&request, &proposal)
+            .unwrap()
+            .decode_authorization_proposal_for(&transcript)
+            .unwrap(),
+        proposal
+    );
 }
 
 #[test]
@@ -341,6 +403,7 @@ fn pairing_limits_and_secret_ownership_are_explicit() {
     assert_eq!(PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES, 66_800);
     assert_eq!(PAIRING_CONFIRMATION_BYTES, 96);
     assert_eq!(PAIRING_COMPLETION_BYTES, 64);
+    assert_eq!(PAIRING_AUTHORIZATION_REQUEST_BYTES, 64);
     assert_eq!(PAIRING_AUTHORIZATION_PROPOSAL_BYTES, 8_192);
     assert_eq!(PAIRING_QR_ZBASE32_CHARS, 1_639);
     assert_eq!(PAIRING_QR_VISIBLE_CHARS, 1_647);
@@ -434,6 +497,10 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
             encode_canonical_body(&confirmation()).unwrap(),
         ),
         ("completion", encode_canonical_body(&completion()).unwrap()),
+        (
+            "authorization-request",
+            encode_canonical_body(&authorization_request()).unwrap(),
+        ),
         (
             "authorization-proposal",
             encode_canonical_body(&authorization_proposal()).unwrap(),
@@ -582,6 +649,10 @@ fn authorization_proposal() -> PairingAuthorizationProposal {
             device_signature: Ed25519Signature::from_bytes([17; 64]),
         },
     }
+}
+
+fn authorization_request() -> PairingAuthorizationRequest {
+    PairingAuthorizationRequest::for_transcript(&transcript()).unwrap()
 }
 
 fn direct(value: &str) -> BoundedString<DIRECT_ADDRESS_STRING_BYTES> {

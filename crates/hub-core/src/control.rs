@@ -12,7 +12,10 @@ use crate::{
     limits::{CONTROL_PAYLOAD_BYTES, DEVICE_SYNC_CONTROL_BODY_BYTES},
     mailbox::{MailboxError, MailboxRecord},
     message::MessageType,
-    pairing::{PairingCompletion, PairingConfirmation, PairingPreAuthorizationTranscript},
+    pairing::{
+        PairingAuthorizationProposal, PairingAuthorizationRequest, PairingCompletion,
+        PairingConfirmation, PairingPreAuthorizationTranscript,
+    },
     wire::{MailboxCommandCarrierKind, PairingCarrierKind, WireVersion},
 };
 
@@ -121,6 +124,105 @@ impl PairingBody {
             return Err(PairingControlError::ConfirmationDigestMismatch);
         }
         Ok(completion)
+    }
+
+    pub fn from_authorization_request(
+        transcript: &PairingPreAuthorizationTranscript,
+    ) -> Result<Self, PairingControlError> {
+        let request = PairingAuthorizationRequest::for_transcript(transcript)
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        Self::from_payload(
+            PairingCarrierKind::AUTHORIZATION_REQUEST,
+            transcript,
+            &request,
+        )
+    }
+
+    pub fn decode_authorization_request_for(
+        &self,
+        transcript: &PairingPreAuthorizationTranscript,
+    ) -> Result<PairingAuthorizationRequest, PairingControlError> {
+        let request = self.decode_authorization_request()?;
+        request
+            .validate_for_transcript(transcript)
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        Ok(request)
+    }
+
+    pub fn decode_authorization_request(
+        &self,
+    ) -> Result<PairingAuthorizationRequest, PairingControlError> {
+        if self.control_kind != PairingCarrierKind::AUTHORIZATION_REQUEST {
+            return Err(PairingControlError::UnexpectedKind);
+        }
+        let request = decode_canonical_body::<PairingAuthorizationRequest>(self.payload.as_slice())
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        if self.session_id != request.session_id {
+            return Err(PairingControlError::SessionMismatch);
+        }
+        if self.expires_at_ms != request.expires_at_ms {
+            return Err(PairingControlError::ExpiryMismatch);
+        }
+        Ok(request)
+    }
+
+    pub fn from_authorization_proposal(
+        transcript: &PairingPreAuthorizationTranscript,
+        proposal: &PairingAuthorizationProposal,
+    ) -> Result<Self, PairingControlError> {
+        proposal
+            .validate_for_transcript(transcript)
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        Self::from_payload(
+            PairingCarrierKind::AUTHORIZATION_PROPOSAL,
+            transcript,
+            proposal,
+        )
+    }
+
+    pub fn from_authorization_proposal_for_request(
+        request: &PairingAuthorizationRequest,
+        proposal: &PairingAuthorizationProposal,
+    ) -> Result<Self, PairingControlError> {
+        request
+            .validate_shape()
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        proposal
+            .validate_shape()
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        if proposal.session_id != request.session_id
+            || proposal.transcript_digest != request.transcript_digest
+        {
+            return Err(PairingControlError::InvalidPayload);
+        }
+        Ok(Self {
+            version: WireVersion::new(),
+            control_kind: PairingCarrierKind::AUTHORIZATION_PROPOSAL,
+            session_id: request.session_id,
+            expires_at_ms: request.expires_at_ms,
+            schema_version: 1,
+            payload: ControlPayload::new(
+                encode_canonical_body(proposal).map_err(|_| PairingControlError::InvalidPayload)?,
+            )
+            .map_err(|_| PairingControlError::InvalidPayload)?,
+        })
+    }
+
+    pub fn decode_authorization_proposal_for(
+        &self,
+        transcript: &PairingPreAuthorizationTranscript,
+    ) -> Result<PairingAuthorizationProposal, PairingControlError> {
+        if self.control_kind != PairingCarrierKind::AUTHORIZATION_PROPOSAL {
+            return Err(PairingControlError::UnexpectedKind);
+        }
+        self.validate_transcript_envelope(transcript)?;
+        let proposal =
+            decode_canonical_body::<PairingAuthorizationProposal>(self.payload.as_slice())
+                .map_err(|_| PairingControlError::InvalidPayload)?;
+        proposal
+            .validate_for_transcript(transcript)
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        Ok(proposal)
     }
 
     fn from_payload<T: CanonicalBody>(
