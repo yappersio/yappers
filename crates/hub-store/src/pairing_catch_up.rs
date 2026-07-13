@@ -1,7 +1,9 @@
 //! Durable authenticated catalog and terminal document-head evidence for pairing catch-up.
 
 use hub_core::{
+    account_view::AccountViewCheckpoint,
     bounded::BoundedVec,
+    codec::decode_canonical_body,
     device_catalog::{
         CatalogIdBody, CatalogPage, CatalogRequest, MAX_CATALOG_ENTRIES, derive_catalog_id,
     },
@@ -16,14 +18,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     GovernanceStoreError, ManifestStoreError, PairingBootstrapStage, PairingBootstrapStoreError,
-    Store, StoreError, TransportBindingCommitToken, TransportBindingStoreError,
+    PairingReadyState, Store, StoreError, TransportBindingCommitToken, TransportBindingStoreError,
     governance::{
         snapshot_in_read as governance_in_read, snapshot_in_write as governance_in_write,
     },
     manifest::{trusted_snapshot_in_read, trusted_snapshot_in_write},
-    pairing_bootstrap::{bootstrap_snapshot_in_read, bootstrap_snapshot_in_write, target_device},
+    pairing_bootstrap::{
+        bootstrap_snapshot_in_read, bootstrap_snapshot_in_write, mark_ready_in_write, target_device,
+    },
     schema,
-    transport_binding::enforce_commit_token_for_binding,
+    transport_binding::{enforce_commit_token_for_binding, enforce_current_binding_in_write},
 };
 
 const VALUE_VERSION: u16 = 1;
@@ -132,6 +136,7 @@ impl<'store> PairingCatchUpRepository<'store> {
 struct PreparedEvidence {
     requester_binding: TransportBinding,
     responder_binding: TransportBinding,
+    catalog: CatalogIdBody,
 }
 
 fn validate_evidence(
@@ -256,6 +261,103 @@ fn validate_evidence(
     Ok(PreparedEvidence {
         requester_binding: requester.transport_binding.clone(),
         responder_binding: responder.transport_binding.clone(),
+        catalog,
+    })
+}
+
+pub(crate) fn transition_ready_in_write(
+    write: &redb::WriteTransaction,
+    checkpoint: &AccountViewCheckpoint,
+) -> Result<PairingReadyState, PairingCatchUpStoreError> {
+    checkpoint
+        .validate_integrity()
+        .map_err(|_| PairingCatchUpStoreError::CheckpointMismatch)?;
+    let account_id = checkpoint.account_id;
+    let bootstrap = bootstrap_snapshot_in_write(write, account_id)?
+        .ok_or(PairingCatchUpStoreError::BootstrapMissing)?;
+    let evidence =
+        evidence_in_write(write, account_id)?.ok_or(PairingCatchUpStoreError::EvidenceMissing)?;
+    let current_manifest = current_manifest_in_write(write, account_id)?;
+    if !trusted_snapshot_in_write(write, account_id)?
+        .iter()
+        .any(|manifest| manifest == &current_manifest)
+    {
+        return Err(PairingCatchUpStoreError::AuthorityMismatch);
+    }
+    let prepared = validate_evidence(&evidence, &bootstrap, &current_manifest)?;
+    enforce_current_binding_in_write(write, &prepared.requester_binding)?;
+    enforce_current_binding_in_write(write, &prepared.responder_binding)?;
+    let ready = validate_ready_checkpoint(checkpoint, &current_manifest, &prepared)?;
+    mark_ready_in_write(write, account_id, ready)?;
+    Ok(ready)
+}
+
+fn evidence_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+) -> Result<Option<PairingCatchUpEvidence>, PairingCatchUpStoreError> {
+    write
+        .open_table(schema::PAIRING_CATCH_UP)
+        .map_err(StoreError::from)?
+        .get(account_id.as_bytes().as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| decode_value(value.value()))
+        .transpose()
+}
+
+fn validate_ready_checkpoint(
+    checkpoint: &AccountViewCheckpoint,
+    manifest: &DeviceManifest,
+    prepared: &PreparedEvidence,
+) -> Result<PairingReadyState, PairingCatchUpStoreError> {
+    let account_id = manifest.id_body.account_id;
+    if checkpoint.account_id != account_id
+        || checkpoint.frontier.account_id != account_id
+        || checkpoint.snapshot.id_body.account_id != account_id
+        || checkpoint.snapshot.id_body.manifest != *manifest
+        || checkpoint.frontier.governance_heads != manifest.id_body.governance_heads
+        || checkpoint.frontier.documents.len() != prepared.catalog.entries.len()
+        || checkpoint
+            .frontier
+            .documents
+            .as_slice()
+            .iter()
+            .zip(prepared.catalog.entries.as_slice())
+            .any(|(frontier, entry)| {
+                frontier.document_id != entry.document_id
+                    || frontier.descriptor != entry.descriptor
+                    || frontier.heads != entry.heads
+            })
+        || checkpoint.frontier.peer_governance.len()
+            != prepared.catalog.peer_governance_summaries.len()
+        || checkpoint
+            .frontier
+            .peer_governance
+            .as_slice()
+            .iter()
+            .zip(prepared.catalog.peer_governance_summaries.as_slice())
+            .any(|(frontier, summary)| {
+                frontier.local_account != account_id
+                    || frontier.peer_account != summary.peer_account
+                    || frontier.evidence_set_hash != summary.evidence_set_hash
+                    || frontier.record_count != summary.record_count
+                    || frontier.canonical_bytes != summary.canonical_bytes
+                    || frontier.refresh_required
+            })
+    {
+        return Err(PairingCatchUpStoreError::CheckpointMismatch);
+    }
+    let requester = &prepared.requester_binding.unsigned;
+    let responder = &prepared.responder_binding.unsigned;
+    Ok(PairingReadyState {
+        catalog_id: derive_catalog_id(&prepared.catalog)
+            .map_err(|_| PairingCatchUpStoreError::InvalidEvidence)?,
+        writer_manifest_id: manifest.manifest_id,
+        checkpoint_id: checkpoint.snapshot.view_id,
+        writer_device_id: requester.device_id,
+        writer_device_generation: requester.device_generation,
+        responder_device_id: responder.device_id,
+        responder_device_generation: responder.device_generation,
     })
 }
 
@@ -346,14 +448,64 @@ pub(crate) fn audit_pairing_catch_up(database: &redb::Database) -> Result<(), St
             }
             let bootstrap = bootstrap_snapshot_in_read(&read, account_id)?
                 .ok_or(PairingCatchUpStoreError::BootstrapMissing)?;
-            let current_manifest = current_manifest_in_read(&read, account_id)?;
-            if !trusted_snapshot_in_read(&read, account_id)?
-                .iter()
-                .any(|manifest| manifest == &current_manifest)
-            {
-                return Err(PairingCatchUpStoreError::AuthorityMismatch);
+            let trusted = trusted_snapshot_in_read(&read, account_id)?;
+            match bootstrap.stage {
+                PairingBootstrapStage::CatchingUp => {
+                    let current_manifest = current_manifest_in_read(&read, account_id)?;
+                    if !trusted.iter().any(|manifest| manifest == &current_manifest) {
+                        return Err(PairingCatchUpStoreError::AuthorityMismatch);
+                    }
+                    validate_evidence(&evidence, &bootstrap, &current_manifest)?;
+                }
+                PairingBootstrapStage::Ready => {
+                    let ready = bootstrap
+                        .ready
+                        .ok_or(PairingCatchUpStoreError::CheckpointMismatch)?;
+                    let manifest = trusted
+                        .iter()
+                        .find(|manifest| manifest.manifest_id == ready.writer_manifest_id)
+                        .ok_or(PairingCatchUpStoreError::AuthorityMismatch)?;
+                    let prepared = validate_evidence(&evidence, &bootstrap, manifest)?;
+                    let catalog_id = derive_catalog_id(&prepared.catalog)
+                        .map_err(|_| PairingCatchUpStoreError::InvalidEvidence)?;
+                    let requester = &prepared.requester_binding.unsigned;
+                    let responder = &prepared.responder_binding.unsigned;
+                    if ready.catalog_id != catalog_id
+                        || ready.writer_device_id != requester.device_id
+                        || ready.writer_device_generation != requester.device_generation
+                        || ready.responder_device_id != responder.device_id
+                        || ready.responder_device_generation != responder.device_generation
+                    {
+                        return Err(PairingCatchUpStoreError::CheckpointMismatch);
+                    }
+                    if let Some(checkpoint) = checkpoint_in_read(&read, account_id)?
+                        && validate_ready_checkpoint(&checkpoint, manifest, &prepared)? != ready
+                    {
+                        return Err(PairingCatchUpStoreError::CheckpointMismatch);
+                    }
+                }
             }
-            validate_evidence(&evidence, &bootstrap, &current_manifest)?;
+        }
+        let bootstraps = read
+            .open_table(schema::PAIRING_BOOTSTRAPS)
+            .map_err(StoreError::from)?;
+        for entry in bootstraps.iter().map_err(StoreError::from)? {
+            let (key, _) = entry.map_err(StoreError::from)?;
+            let account_bytes: [u8; AccountId::BYTE_LEN] =
+                key.value().try_into().map_err(|_| {
+                    PairingCatchUpStoreError::Corrupt("pairing bootstrap key is invalid")
+                })?;
+            let account_id = AccountId::from_bytes(account_bytes);
+            let bootstrap = bootstrap_snapshot_in_read(&read, account_id)?
+                .ok_or(PairingCatchUpStoreError::BootstrapMissing)?;
+            if bootstrap.stage == PairingBootstrapStage::Ready
+                && table
+                    .get(account_id.as_bytes().as_slice())
+                    .map_err(StoreError::from)?
+                    .is_none()
+            {
+                return Err(PairingCatchUpStoreError::EvidenceMissing);
+            }
         }
         Ok(())
     })();
@@ -361,6 +513,21 @@ pub(crate) fn audit_pairing_catch_up(database: &redb::Database) -> Result<(), St
         PairingCatchUpStoreError::Store(error) => error,
         _ => StoreError::Corrupt("pairing catch-up startup audit failed"),
     })
+}
+
+fn checkpoint_in_read(
+    read: &redb::ReadTransaction,
+    account_id: AccountId,
+) -> Result<Option<AccountViewCheckpoint>, PairingCatchUpStoreError> {
+    read.open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
+        .map_err(StoreError::from)?
+        .get(account_id.as_bytes().as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| {
+            decode_canonical_body::<AccountViewCheckpoint>(value.value())
+                .map_err(|_| PairingCatchUpStoreError::CheckpointMismatch)
+        })
+        .transpose()
 }
 
 fn encode_value(evidence: &PairingCatchUpEvidence) -> Result<Vec<u8>, PairingCatchUpStoreError> {
@@ -427,6 +594,10 @@ pub enum PairingCatchUpStoreError {
     AuthorityMismatch,
     #[error("pairing bootstrap is missing")]
     BootstrapMissing,
+    #[error("pairing catch-up evidence is missing")]
+    EvidenceMissing,
+    #[error("pairing catch-up does not match the trusted rebuilt checkpoint")]
+    CheckpointMismatch,
     #[error("pairing writer is already ready")]
     WriterAlreadyReady,
     #[error("pairing catch-up storage quota is exceeded")]

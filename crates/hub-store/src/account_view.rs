@@ -443,6 +443,49 @@ impl<'store> AccountViewRepository<'store> {
         write.commit().map_err(StoreError::from)?;
         Ok(())
     }
+
+    pub fn publish_pairing_ready_checkpoint(
+        &self,
+        candidate: &UntrustedAccountViewEvidence,
+        validated: &ValidatedAccountViewCheckpoint,
+    ) -> Result<(), AccountViewCheckpointStoreError> {
+        if candidate.publication.is_some() {
+            return Err(AccountViewCheckpointStoreError::InvalidPublication);
+        }
+        let checkpoint = validated.checkpoint();
+        if checkpoint.account_id != candidate.account_id
+            || checkpoint.frontier.account_id != candidate.account_id
+            || checkpoint.snapshot.id_body.account_id != candidate.account_id
+            || checkpoint.frontier.quarantine != candidate.quarantine_frontier
+            || validated.evidence_token() != candidate.evidence_token
+        {
+            return Err(AccountViewCheckpointStoreError::CandidateMismatch);
+        }
+        checkpoint
+            .validate_integrity()
+            .map_err(|_| AccountViewCheckpointStoreError::InvalidCheckpoint)?;
+        validate_checkpoint_candidate_shape(checkpoint, candidate)?;
+        let checkpoint_bytes = encode_canonical_body(checkpoint)
+            .map_err(|_| AccountViewCheckpointStoreError::InvalidCheckpoint)?;
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        crate::relationship::durable_write(&mut write)?;
+        compare_candidate_in_write(&write, candidate)?;
+        crate::pairing_catch_up::transition_ready_in_write(&write, checkpoint)?;
+        write
+            .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
+            .map_err(StoreError::from)?
+            .insert(
+                candidate.account_id.as_bytes().as_slice(),
+                checkpoint_bytes.as_slice(),
+            )
+            .map_err(StoreError::from)?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(())
+    }
 }
 
 fn load_evidence_in_read(
@@ -943,6 +986,8 @@ pub enum AccountViewCheckpointStoreError {
     Document(#[from] DocumentStoreError),
     #[error(transparent)]
     Relationship(#[from] RelationshipStoreError),
+    #[error(transparent)]
+    PairingCatchUp(#[from] crate::PairingCatchUpStoreError),
     #[error("account-view publication candidate changed")]
     CandidateChanged,
     #[error("account-view checkpoint does not match its publication candidate")]

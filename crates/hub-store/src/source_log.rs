@@ -369,7 +369,15 @@ impl<'store> LocalSourceRepository<'store> {
             .map_err(StoreError::from)?;
         write.set_two_phase_commit(true);
         write.set_quick_repair(true);
-        crate::pairing_bootstrap::enforce_writer_in_write(&write, body.account_id)?;
+        crate::pairing_bootstrap::enforce_writer_in_write(
+            &write,
+            crate::pairing_bootstrap::PairingWriterSelector {
+                account_id: body.account_id,
+                device_id: body.author_device_id,
+                device_generation: body.author_device_generation,
+            },
+            body.author_manifest_id,
+        )?;
         let outcome = {
             let mut heads = write
                 .open_table(schema::LOCAL_SOURCE_HEADS)

@@ -60,6 +60,18 @@ impl HubApp {
             .publish_rebuilt_checkpoint(&prepared.evidence, &prepared.checkpoint)?;
         Ok(checkpoint)
     }
+
+    pub fn complete_pairing_catch_up(
+        &self,
+        account_id: AccountId,
+    ) -> Result<hub_core::account_view::AccountViewCheckpoint, RebuildAccountViewError> {
+        let prepared = prepare_rebuilt_account_view(self.store(), account_id)?;
+        let checkpoint = prepared.checkpoint.checkpoint().clone();
+        self.store()
+            .account_views()
+            .publish_pairing_ready_checkpoint(&prepared.evidence, &prepared.checkpoint)?;
+        Ok(checkpoint)
+    }
 }
 
 pub(crate) fn prepare_account_view_publication(

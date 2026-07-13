@@ -3,9 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
-    codec::{decode_canonical_body, encode_canonical_body},
-    governance::{DeviceAuthorizedPayload, RootGovernanceEnvelope},
-    ids::{AccountId, DeviceId, GovernanceOpId},
+    governance::RootGovernanceEnvelope,
+    ids::{AccountId, GovernanceOpId},
     pairing_bootstrap::PairingBootstrapBundle,
 };
 use hub_viewbase::{
@@ -26,8 +25,16 @@ use crate::{
     },
 };
 
-const VALUE_VERSION: u16 = 1;
-const VALUE_HEADER_BYTES: usize = 8;
+mod ready;
+mod value;
+
+pub use ready::PairingReadyState;
+pub(crate) use ready::{
+    PairingWriterSelector, enforce_writer_in_write, enforce_writer_selector_in_write,
+    mark_ready_in_write, target_device,
+};
+use value::{decode_value, encode_value};
+
 const MAX_PAIRING_BOOTSTRAPS_TOTAL: usize = 64;
 const MAX_PAIRING_BOOTSTRAP_BYTES_TOTAL: usize = 16 * 1024 * 1024;
 
@@ -35,12 +42,14 @@ const MAX_PAIRING_BOOTSTRAP_BYTES_TOTAL: usize = 16 * 1024 * 1024;
 #[repr(u16)]
 pub enum PairingBootstrapStage {
     CatchingUp = 1,
+    Ready = 2,
 }
 
 impl PairingBootstrapStage {
     fn from_u16(value: u16) -> Result<Self, PairingBootstrapStoreError> {
         match value {
             1 => Ok(Self::CatchingUp),
+            2 => Ok(Self::Ready),
             _ => Err(PairingBootstrapStoreError::Corrupt(
                 "pairing bootstrap stage is invalid",
             )),
@@ -48,53 +57,11 @@ impl PairingBootstrapStage {
     }
 }
 
-pub(crate) fn enforce_writer_in_write(
-    write: &redb::WriteTransaction,
-    account_id: AccountId,
-) -> Result<(), PairingBootstrapStoreError> {
-    let table = write
-        .open_table(schema::PAIRING_BOOTSTRAPS)
-        .map_err(StoreError::from)?;
-    if let Some(value) = table
-        .get(account_id.as_bytes().as_slice())
-        .map_err(StoreError::from)?
-    {
-        let bootstrap = decode_value(value.value(), account_id)?;
-        debug_assert_eq!(bootstrap.stage, PairingBootstrapStage::CatchingUp);
-        return Err(PairingBootstrapStoreError::WriterCatchingUp);
-    }
-    Ok(())
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PairingBootstrapSnapshot {
     pub stage: PairingBootstrapStage,
+    pub ready: Option<PairingReadyState>,
     pub bundle: PairingBootstrapBundle,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PairingTargetDevice {
-    pub(crate) device_id: DeviceId,
-    pub(crate) device_generation: u32,
-}
-
-pub(crate) fn target_device(
-    snapshot: &PairingBootstrapSnapshot,
-) -> Result<PairingTargetDevice, PairingBootstrapStoreError> {
-    let payload = decode_canonical_body::<DeviceAuthorizedPayload>(
-        snapshot
-            .bundle
-            .authorization_operation
-            .unsigned
-            .id_body
-            .action_payload
-            .as_slice(),
-    )
-    .map_err(|_| PairingBootstrapStoreError::InvalidBootstrap)?;
-    Ok(PairingTargetDevice {
-        device_id: payload.device_id,
-        device_generation: payload.device_generation,
-    })
 }
 
 pub(crate) fn bootstrap_snapshot_in_read(
@@ -209,6 +176,7 @@ impl<'store> PairingBootstrapRepository<'store> {
 
         let snapshot = PairingBootstrapSnapshot {
             stage: PairingBootstrapStage::CatchingUp,
+            ready: None,
             bundle: bundle.clone(),
         };
         let encoded = encode_value(&snapshot)?;
@@ -518,55 +486,6 @@ fn configure_write(write: &mut redb::WriteTransaction) -> Result<(), StoreError>
     Ok(())
 }
 
-fn encode_value(
-    snapshot: &PairingBootstrapSnapshot,
-) -> Result<Vec<u8>, PairingBootstrapStoreError> {
-    let bundle = encode_canonical_body(&snapshot.bundle)
-        .map_err(|_| PairingBootstrapStoreError::InvalidBootstrap)?;
-    let length =
-        u32::try_from(bundle.len()).map_err(|_| PairingBootstrapStoreError::InvalidBootstrap)?;
-    let mut encoded = Vec::with_capacity(VALUE_HEADER_BYTES + bundle.len());
-    encoded.extend_from_slice(&VALUE_VERSION.to_be_bytes());
-    encoded.extend_from_slice(&(snapshot.stage as u16).to_be_bytes());
-    encoded.extend_from_slice(&length.to_be_bytes());
-    encoded.extend_from_slice(&bundle);
-    Ok(encoded)
-}
-
-fn decode_value(
-    encoded: &[u8],
-    account_id: AccountId,
-) -> Result<PairingBootstrapSnapshot, PairingBootstrapStoreError> {
-    if encoded.len() < VALUE_HEADER_BYTES {
-        return Err(PairingBootstrapStoreError::Corrupt(
-            "pairing bootstrap value is truncated",
-        ));
-    }
-    let version = u16::from_be_bytes(encoded[0..2].try_into().expect("fixed version"));
-    let stage = u16::from_be_bytes(encoded[2..4].try_into().expect("fixed stage"));
-    let length = u32::from_be_bytes(encoded[4..8].try_into().expect("fixed length")) as usize;
-    if version != VALUE_VERSION
-        || VALUE_HEADER_BYTES
-            .checked_add(length)
-            .is_none_or(|expected| encoded.len() != expected)
-    {
-        return Err(PairingBootstrapStoreError::Corrupt(
-            "pairing bootstrap value layout is invalid",
-        ));
-    }
-    let bundle = decode_canonical_body::<PairingBootstrapBundle>(&encoded[VALUE_HEADER_BYTES..])
-        .map_err(|_| PairingBootstrapStoreError::Corrupt("pairing bootstrap body is invalid"))?;
-    if bundle.manifest.id_body.account_id != account_id {
-        return Err(PairingBootstrapStoreError::Corrupt(
-            "pairing bootstrap account key mismatches body",
-        ));
-    }
-    Ok(PairingBootstrapSnapshot {
-        stage: PairingBootstrapStage::from_u16(stage)?,
-        bundle,
-    })
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum PairingBootstrapStoreError {
     #[error("pairing bootstrap body is invalid")]
@@ -585,6 +504,10 @@ pub enum PairingBootstrapStoreError {
     InstallQuotaExceeded,
     #[error("local device writer remains disabled while pairing catch-up is incomplete")]
     WriterCatchingUp,
+    #[error("local writer does not match the paired ready device authority")]
+    WriterUnauthorized,
+    #[error("pairing ready state conflicts with the durable state")]
+    ReadyConflict,
     #[error("pairing bootstrap storage is corrupt: {0}")]
     Corrupt(&'static str),
     #[error(transparent)]

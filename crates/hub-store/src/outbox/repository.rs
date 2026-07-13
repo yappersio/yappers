@@ -74,7 +74,14 @@ impl<'store> OutboxRepository<'store> {
             .map_err(StoreError::from)?;
         write.set_two_phase_commit(true);
         write.set_quick_repair(true);
-        crate::pairing_bootstrap::enforce_writer_in_write(&write, sender.account_id)?;
+        crate::pairing_bootstrap::enforce_writer_selector_in_write(
+            &write,
+            crate::pairing_bootstrap::PairingWriterSelector {
+                account_id: sender.account_id,
+                device_id: sender.device_id,
+                device_generation: sender.device_generation,
+            },
+        )?;
 
         let delivery;
         {
@@ -145,6 +152,15 @@ impl<'store> OutboxRepository<'store> {
             };
             let envelope = build(allocation, entropy)?;
             validate_envelope(&envelope, allocation, sender, to_account)?;
+            crate::pairing_bootstrap::enforce_writer_in_write(
+                &write,
+                crate::pairing_bootstrap::PairingWriterSelector {
+                    account_id: sender.account_id,
+                    device_id: sender.device_id,
+                    device_generation: sender.device_generation,
+                },
+                envelope.sender_manifest_id,
+            )?;
             let canonical = encode_canonical_body(&envelope)?;
             let encoded_revision = encode_revision(&canonical)?;
             let envelope_bytes = u64::try_from(encoded_revision.len())

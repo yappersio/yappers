@@ -880,7 +880,21 @@ pub(crate) fn publish_authored_relationship_in_write(
     verified_lane: &RelationshipLaneReduction,
     records: &[RelationshipDocumentRecord],
 ) -> Result<AuthoredRelationshipPublication, RelationshipStoreError> {
-    crate::pairing_bootstrap::enforce_writer_in_write(write, local_account)?;
+    let target = verified_lane
+        .verified_events()
+        .iter()
+        .find(|event| event.unsigned.event_id == target_event_id)
+        .ok_or(RelationshipStoreError::InvalidDocumentPublication)?;
+    let body = &target.unsigned.id_body;
+    crate::pairing_bootstrap::enforce_writer_in_write(
+        write,
+        crate::pairing_bootstrap::PairingWriterSelector {
+            account_id: local_account,
+            device_id: body.author_device_id,
+            device_generation: body.author_device_generation,
+        },
+        body.author_manifest_id,
+    )?;
     validate_authored_lane_authority(local_account, target_event_id, verified_lane, records)?;
     let selector = verified_lane.selector();
     let (descriptor_body, document_id) =
