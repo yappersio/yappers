@@ -15,7 +15,8 @@ use hub_viewbase::{
 use crate::{
     GovernanceStoreError, ManifestPutOutcome, ManifestStoreError, PairingBootstrapStoreError,
     PairingWriterManifestOutcome, Store, StoreError, TransportBindingSelector,
-    TransportBindingStoreError, governance::merge_closure_in_write, manifest::put_trusted_in_write,
+    TransportBindingStoreError, governance::merge_closure_in_write,
+    hub_card::local_route::put_refresh_route_in_write, manifest::put_trusted_in_write,
     pairing_bootstrap::advance_writer_manifest_in_write,
     transport_binding::reconcile_manifest_baselines_in_write,
 };
@@ -35,6 +36,7 @@ impl Store {
         &self,
         expected_writer_manifest_id: ManifestId,
         refresh: &AssembledManifestRefreshClosure,
+        now_ms: u64,
     ) -> Result<SameAccountManifestAdoption, SameAccountManifestAdoptionError> {
         refresh.closure.validate_shape()?;
         let account_id = refresh.closure.responder_account;
@@ -70,6 +72,7 @@ impl Store {
             expected_writer_manifest_id,
             target_manifest,
         )?;
+        put_refresh_route_in_write(&write, target_manifest, &refresh.route_card, now_ms)?;
         crate::account_view::invalidate_in_write(&write, account_id)?;
         write.commit().map_err(StoreError::from)?;
 
@@ -145,6 +148,8 @@ pub enum SameAccountManifestAdoptionError {
     TransportBinding(#[from] TransportBindingStoreError),
     #[error(transparent)]
     Pairing(#[from] PairingBootstrapStoreError),
+    #[error(transparent)]
+    HubCard(#[from] crate::HubCardStoreError),
     #[error(transparent)]
     Store(#[from] StoreError),
 }

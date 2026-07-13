@@ -470,6 +470,44 @@ pub(crate) fn trusted_snapshot_in_write(
     trusted_snapshot_from_table(&table, account_id)
 }
 
+pub(crate) fn trusted_manifest_in_read(
+    read: &redb::ReadTransaction,
+    account_id: AccountId,
+    manifest_id: ManifestId,
+) -> Result<Option<DeviceManifest>, ManifestStoreError> {
+    let table = read
+        .open_table(schema::MANIFESTS)
+        .map_err(StoreError::from)?;
+    trusted_manifest_from_table(&table, account_id, manifest_id)
+}
+
+pub(crate) fn trusted_manifest_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    manifest_id: ManifestId,
+) -> Result<Option<DeviceManifest>, ManifestStoreError> {
+    let table = write
+        .open_table(schema::MANIFESTS)
+        .map_err(StoreError::from)?;
+    trusted_manifest_from_table(&table, account_id, manifest_id)
+}
+
+fn trusted_manifest_from_table<T>(
+    table: &T,
+    account_id: AccountId,
+    manifest_id: ManifestId,
+) -> Result<Option<DeviceManifest>, ManifestStoreError>
+where
+    T: ReadableTable<&'static [u8], &'static [u8]>,
+{
+    let key = manifest_key(account_id, manifest_id);
+    table
+        .get(key.as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| decode_value(value.value(), account_id, manifest_id))
+        .transpose()
+}
+
 fn trusted_snapshot_from_table<T>(
     table: &T,
     account_id: AccountId,

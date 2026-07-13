@@ -67,7 +67,8 @@ pub use mailbox_poll_runtime::{
     MailboxPollRuntimeOutcome, MailboxPollRuntimeSnapshot, MailboxPollTrigger,
 };
 pub use manifest_refresh::{
-    CurrentAccountAuthorityError, CurrentAccountAuthorityReport,
+    CurrentAccountAuthorityError, CurrentAccountAuthorityReport, ManifestRefreshIngress,
+    ManifestRefreshNetworkError, ManifestRefreshRoute, ManifestRefreshUseCases,
     SameAccountManifestRefreshConnection, SameAccountManifestRefreshError,
     SameAccountManifestRefreshReport,
 };
@@ -526,6 +527,11 @@ impl HubApp {
     #[must_use]
     pub fn peer_governance(&self) -> PeerGovernanceUseCases<'_> {
         PeerGovernanceUseCases::new(self)
+    }
+
+    #[must_use]
+    pub fn manifest_refresh(self: &Arc<Self>) -> ManifestRefreshUseCases {
+        ManifestRefreshUseCases::new(Arc::clone(self))
     }
 
     #[must_use]

@@ -10,6 +10,13 @@ use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 
 use crate::{AccountRebuildError, HubApp, SyncAuthorityStateError, rebuild::load_governance};
 
+mod network;
+
+pub use network::{
+    ManifestRefreshIngress, ManifestRefreshNetworkError, ManifestRefreshRoute,
+    ManifestRefreshUseCases,
+};
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CurrentAccountAuthorityReport {
     pub account_id: AccountId,
@@ -48,6 +55,7 @@ impl HubApp {
         connection: SameAccountManifestRefreshConnection,
         request: &ManifestRefreshRequest,
         pages: &[ManifestRefreshPage],
+        now_ms: u64,
     ) -> Result<SameAccountManifestRefreshReport, SameAccountManifestRefreshError> {
         request.validate_shape()?;
         let unsigned = &request.unsigned;
@@ -115,20 +123,30 @@ impl HubApp {
         {
             return Err(SameAccountManifestRefreshError::RequesterKeyChanged);
         }
+        if target_requester.transport_binding.unsigned.iroh_endpoint_id
+            != unsigned.initiator_endpoint_id
+        {
+            return Err(SameAccountManifestRefreshError::EndpointMismatch);
+        }
         let responder = active_device(
             target.manifest(),
             unsigned.responder_device_id,
             unsigned.responder_device_generation,
         )
         .ok_or(SameAccountManifestRefreshError::ResponderNotActive)?;
+        if responder.transport_binding.unsigned.iroh_endpoint_id != unsigned.responder_endpoint_id {
+            return Err(SameAccountManifestRefreshError::EndpointMismatch);
+        }
         for page in pages {
             hub_crypto::verify_manifest_refresh_page_signature(responder.signing_public_key, page)?;
         }
         hub_crypto::verify_hub_card(&assembled.route_card, target.manifest())?;
 
-        let durable = self
-            .store
-            .adopt_same_account_manifest(unsigned.requester_manifest_id, &assembled)?;
+        let durable = self.store.adopt_same_account_manifest(
+            unsigned.requester_manifest_id,
+            &assembled,
+            now_ms,
+        )?;
         let live = match self.rebuild_current_account_authority(unsigned.requester_account) {
             Ok(live) => live,
             Err(source) => {

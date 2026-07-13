@@ -16,6 +16,7 @@ use redb::{ReadableDatabase, ReadableTable};
 use crate::{Store, StoreError, schema};
 
 mod grace;
+pub(crate) mod local_route;
 mod state;
 
 use state::{
@@ -304,6 +305,14 @@ impl<'store> HubCardRepository<'store> {
             .map_err(StoreError::from)?;
         write.set_two_phase_commit(true);
         write.set_quick_repair(true);
+        if let Some(current_card) = local_route::current_in_write(&write, account_id)? {
+            let grace = local_route::grace_in_write(&write, &current_card, now_ms)?;
+            write.commit().map_err(StoreError::from)?;
+            return Ok(Some(MailboxPollRoutesSnapshot {
+                current: current_card,
+                grace,
+            }));
+        }
         let current = {
             let table = write
                 .open_table(schema::HUB_CARDS)
@@ -419,6 +428,7 @@ impl<'store> HubCardRepository<'store> {
                 .remove(account_id.as_bytes().as_slice())
                 .map_err(StoreError::from)?;
         }
+        local_route::remove_in_write(&write, account_id)?;
         write.commit().map_err(StoreError::from)?;
         Ok(removed)
     }
@@ -710,6 +720,14 @@ pub enum HubCardStoreError {
     GraceCapabilityMismatch,
     #[error("mailbox route grace expiry overflow")]
     GraceExpiryOverflow,
+    #[error("local mailbox route table exceeds the record quota")]
+    LocalRouteQuotaExceeded,
+    #[error("local mailbox route table exceeds the byte quota")]
+    LocalRouteByteQuotaExceeded,
+    #[error(transparent)]
+    Manifest(#[from] crate::ManifestStoreError),
+    #[error(transparent)]
+    Governance(#[from] crate::GovernanceStoreError),
     #[error("HubCard storage is corrupt: {0}")]
     Corrupt(&'static str),
 }

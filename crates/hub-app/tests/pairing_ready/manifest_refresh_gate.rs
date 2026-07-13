@@ -160,7 +160,7 @@ async fn binds_signatures_endpoints_and_live_authority() {
         AuthenticatedTransportPeer::from_connection(&connection),
     );
     assert!(matches!(
-        app.adopt_same_account_manifest_refresh(wrong_endpoint, &request, &pages),
+        app.adopt_same_account_manifest_refresh(wrong_endpoint, &request, &pages, 1),
         Err(SameAccountManifestRefreshError::EndpointMismatch)
     ));
     let wrong_remote = SameAccountManifestRefreshConnection::new(
@@ -168,7 +168,7 @@ async fn binds_signatures_endpoints_and_live_authority() {
         AuthenticatedTransportPeer::from_connection(&decoy_connection),
     );
     assert!(matches!(
-        app.adopt_same_account_manifest_refresh(wrong_remote, &request, &pages),
+        app.adopt_same_account_manifest_refresh(wrong_remote, &request, &pages, 1),
         Err(SameAccountManifestRefreshError::EndpointMismatch)
     ));
     let mut wrong_manifest_unsigned = request.unsigned.clone();
@@ -178,7 +178,7 @@ async fn binds_signatures_endpoints_and_live_authority() {
         .sign_manifest_refresh_request(wrong_manifest_unsigned)
         .unwrap();
     assert!(matches!(
-        app.adopt_same_account_manifest_refresh(transport, &wrong_manifest_request, &pages),
+        app.adopt_same_account_manifest_refresh(transport, &wrong_manifest_request, &pages, 1),
         Err(SameAccountManifestRefreshError::Authority(
             SyncAuthorityStateError::Authorization(AuthorizedPeerError::CurrentManifestChanged)
         ))
@@ -186,13 +186,13 @@ async fn binds_signatures_endpoints_and_live_authority() {
     let mut bad_request = request.clone();
     bad_request.requester_signature = Ed25519Signature::from_bytes([98; 64]);
     assert!(matches!(
-        app.adopt_same_account_manifest_refresh(transport, &bad_request, &pages),
+        app.adopt_same_account_manifest_refresh(transport, &bad_request, &pages, 1),
         Err(SameAccountManifestRefreshError::Crypto(_))
     ));
     let mut bad_pages = pages.clone();
     bad_pages[0].responder_signature = Ed25519Signature::from_bytes([97; 64]);
     assert!(matches!(
-        app.adopt_same_account_manifest_refresh(transport, &request, &bad_pages),
+        app.adopt_same_account_manifest_refresh(transport, &request, &bad_pages, 1),
         Err(SameAccountManifestRefreshError::Crypto(_))
     ));
     assert!(
@@ -205,7 +205,7 @@ async fn binds_signatures_endpoints_and_live_authority() {
     app.revalidate_sync_peer(&old_context).unwrap();
 
     let report = app
-        .adopt_same_account_manifest_refresh(transport, &request, &pages)
+        .adopt_same_account_manifest_refresh(transport, &request, &pages, 1)
         .unwrap();
     assert_eq!(report.durable.manifest_id, target.manifest_id);
     assert_eq!(report.live.manifest_id, target.manifest_id);
@@ -252,6 +252,7 @@ async fn binds_signatures_endpoints_and_live_authority() {
             transport,
             &revoked_request,
             &revoked_pages,
+            1,
         ),
         Err(SameAccountManifestRefreshError::RequesterRevoked)
     ));
@@ -300,7 +301,7 @@ async fn binds_signatures_endpoints_and_live_authority() {
         )
     ));
     let post_commit = conflict_app
-        .adopt_same_account_manifest_refresh(transport, &request, &pages)
+        .adopt_same_account_manifest_refresh(transport, &request, &pages, 1)
         .unwrap_err();
     match post_commit {
         SameAccountManifestRefreshError::PostCommit { adoption, .. } => {

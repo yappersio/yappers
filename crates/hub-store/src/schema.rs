@@ -53,6 +53,10 @@ pub(crate) const ACTIVITY_ALLOCATORS: TableDefinition<&[u8], &[u8]> =
 pub(crate) const TRANSPORT_BINDINGS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("transport_bindings");
 pub(crate) const HUB_CARDS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("hub_cards");
+pub(crate) const LOCAL_MAILBOX_ROUTES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("local_mailbox_routes");
+pub(crate) const LOCAL_MAILBOX_ROUTE_GRACE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("local_mailbox_route_grace");
 pub(crate) const MAILBOX_ROUTE_GRACE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("mailbox_route_grace");
 pub(crate) const RELATIONSHIP_EVENTS: TableDefinition<&[u8], &[u8]> =
@@ -116,7 +120,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 19] = [
     PEER_GOVERNANCE_DIRECTORY_USAGE,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 52] = [
+pub(crate) const TABLE_NAMES: [&str; 54] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -149,6 +153,8 @@ pub(crate) const TABLE_NAMES: [&str; 52] = [
     "activity_allocators",
     "transport_bindings",
     "hub_cards",
+    "local_mailbox_routes",
+    "local_mailbox_route_grace",
     "mailbox_route_grace",
     "relationship_events",
     "relationship_lane_index",

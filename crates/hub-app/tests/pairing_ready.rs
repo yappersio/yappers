@@ -53,6 +53,8 @@ impl EntropySource for PatternEntropy {
 
 #[path = "pairing_ready/manifest_refresh_gate.rs"]
 mod manifest_refresh_gate;
+#[path = "pairing_ready/manifest_refresh_network.rs"]
+mod manifest_refresh_network;
 
 #[test]
 fn same_account_manifest_refresh_advances_paired_writer_atomically() {
@@ -90,7 +92,7 @@ fn same_account_manifest_refresh_advances_paired_writer_atomically() {
 
     let adopted = app
         .store()
-        .adopt_same_account_manifest(fixture.bundle.manifest.manifest_id, &refresh)
+        .adopt_same_account_manifest(fixture.bundle.manifest.manifest_id, &refresh, 1)
         .unwrap();
     assert_eq!(adopted.manifest_id, target.manifest_id);
     assert_eq!(adopted.writer, PairingWriterManifestOutcome::Advanced);
@@ -120,7 +122,7 @@ fn same_account_manifest_refresh_advances_paired_writer_atomically() {
     .unwrap();
     assert_eq!(
         app.store()
-            .adopt_same_account_manifest(fixture.bundle.manifest.manifest_id, &refresh)
+            .adopt_same_account_manifest(fixture.bundle.manifest.manifest_id, &refresh, 1)
             .unwrap()
             .writer,
         PairingWriterManifestOutcome::AlreadyCurrent
@@ -219,7 +221,7 @@ fn invalid_manifest_refresh_commitment_leaves_ready_state_unchanged() {
 
     assert!(matches!(
         app.store()
-            .adopt_same_account_manifest(fixture.bundle.manifest.manifest_id, &refresh,),
+            .adopt_same_account_manifest(fixture.bundle.manifest.manifest_id, &refresh, 1),
         Err(hub_store::SameAccountManifestAdoptionError::CommitmentMismatch)
     ));
     assert!(
@@ -284,7 +286,7 @@ fn revoke_manifest_disables_paired_writer_across_restart() {
 
     let adopted = app
         .store()
-        .adopt_same_account_manifest(fixture.bundle.manifest.manifest_id, &refresh)
+        .adopt_same_account_manifest(fixture.bundle.manifest.manifest_id, &refresh, 1)
         .unwrap();
     assert_eq!(adopted.writer, PairingWriterManifestOutcome::Disabled);
     app.rebuild_current_account_authority(fixture.account_id())
@@ -302,7 +304,7 @@ fn revoke_manifest_disables_paired_writer_across_restart() {
     ));
     assert_eq!(
         app.store()
-            .adopt_same_account_manifest(fixture.bundle.manifest.manifest_id, &refresh)
+            .adopt_same_account_manifest(fixture.bundle.manifest.manifest_id, &refresh, 1)
             .unwrap()
             .writer,
         PairingWriterManifestOutcome::AlreadyDisabled

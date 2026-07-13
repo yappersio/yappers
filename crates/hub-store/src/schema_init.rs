@@ -75,6 +75,8 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ACTIVITY_ALLOCATORS)?;
     write.open_table(schema::TRANSPORT_BINDINGS)?;
     write.open_table(schema::HUB_CARDS)?;
+    write.open_table(schema::LOCAL_MAILBOX_ROUTES)?;
+    write.open_table(schema::LOCAL_MAILBOX_ROUTE_GRACE)?;
     write.open_table(schema::MAILBOX_ROUTE_GRACE)?;
     for definition in schema::REPOSITORY_TABLES {
         write.open_table(definition)?;
