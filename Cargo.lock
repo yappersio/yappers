@@ -1604,9 +1604,11 @@ name = "hub-net"
 version = "0.1.0"
 dependencies = [
  "hub-core",
+ "hub-crypto",
  "iroh",
  "thiserror 2.0.18",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]

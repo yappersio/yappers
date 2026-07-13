@@ -34,9 +34,10 @@ pub use protocols::{
     FriendRequestServiceError, MailboxClient, MailboxClientError, MailboxFetchFrame,
     MailboxFetchFrames, MailboxItemFrame, MailboxPeer, MailboxProtocolHandler,
     MailboxProtocolRequest, MailboxProtocolResponse, MailboxProtocolService,
-    MailboxProtocolServiceError, PeerGovernanceClient, PeerGovernanceClientError,
-    PeerGovernanceHandler, PeerGovernanceService, PeerGovernanceServiceError,
-    UnverifiedMailboxFetchResult, UnverifiedMailboxResolveResult,
+    MailboxProtocolServiceError, PairingClient, PairingClientError, PairingHandler, PairingService,
+    PairingServiceError, PeerGovernanceClient, PeerGovernanceClientError, PeerGovernanceHandler,
+    PeerGovernanceService, PeerGovernanceServiceError, UnverifiedMailboxFetchResult,
+    UnverifiedMailboxResolveResult,
 };
 pub use resources::{
     HubBiStream, HubConnectError, HubConnection, HubConnectionEvent, HubConnectionEvents,

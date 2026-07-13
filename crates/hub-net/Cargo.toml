@@ -7,6 +7,8 @@ rust-version.workspace = true
 
 [dependencies]
 hub-core.workspace = true
+hub-crypto.workspace = true
 iroh.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+zeroize.workspace = true

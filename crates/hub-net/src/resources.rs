@@ -277,6 +277,16 @@ impl HubConnection {
             })
     }
 
+    /// Derives connection-bound secret material using Iroh's TLS exporter.
+    pub fn export_keying_material(
+        &self,
+        output: &mut [u8],
+        label: &[u8],
+        context: &[u8],
+    ) -> Result<(), iroh::endpoint::ExportKeyingMaterialError> {
+        self.inner.export_keying_material(output, label, context)
+    }
+
     pub async fn accept_bi(&self) -> Result<HubBiStream, HubStreamError> {
         let (mut send, mut recv) = self
             .inner

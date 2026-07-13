@@ -1,0 +1,318 @@
+use std::{future::Future, time::Duration};
+
+use hub_core::{
+    control::{PairingBody, PairingControlError},
+    ids::IrohEndpointId,
+    message::MessageType,
+    pairing::{PairingConfirmation, PairingPreAuthorizationTranscript, PairingSessionSecret},
+    wire::PairingConfirmationRole,
+};
+use hub_crypto::{
+    CryptoError, DeviceEncryptionKey, EntropySource, PAIRING_EXPORTER_LABEL, PairingExporterSecret,
+    open_pairing_confirmation, pairing_exporter_context, seal_pairing_confirmation,
+};
+use iroh::protocol::AcceptError;
+use zeroize::Zeroizing;
+
+use crate::{
+    AuthenticatedTransportPeer, FrameIoError, HubConnectError, HubConnection, HubDialer,
+    HubProtocol, HubProtocolHandler, HubStreamError, IrohEndpoint, IrohEndpointAddr,
+    ProtocolLimits, read_frame, write_wire_body,
+};
+
+const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
+const EXPORTER_BYTES: usize = 32;
+
+/// Application boundary for QR-secret verification and initiator confirmation.
+///
+/// `peer` and `exporter_secret` belong to the exact authenticated Iroh
+/// connection carrying `transcript` and `approver_confirmation`.
+pub trait PairingService: Send + Sync + std::fmt::Debug + 'static {
+    fn handle(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        transcript: PairingPreAuthorizationTranscript,
+        exporter_secret: PairingExporterSecret,
+        approver_confirmation: PairingConfirmation,
+    ) -> impl Future<Output = Result<PairingConfirmation, PairingServiceError>> + Send;
+}
+
+#[derive(Debug)]
+pub struct PairingHandler<S> {
+    service: S,
+    limits: ProtocolLimits,
+}
+
+impl<S> PairingHandler<S> {
+    #[must_use]
+    pub fn new(service: S) -> Self {
+        Self {
+            service,
+            limits: ProtocolLimits::for_protocol(HubProtocol::Pairing),
+        }
+    }
+}
+
+impl<S: PairingService> HubProtocolHandler for PairingHandler<S> {
+    async fn accept(&self, connection: HubConnection) -> Result<(), AcceptError> {
+        let result = tokio::time::timeout(
+            self.limits.connection_timeout,
+            handle_pairing(&connection, &self.service, self.limits),
+        )
+        .await
+        .map_err(|_| AcceptError::from_err(PairingServiceError::Timeout))?;
+        result.map_err(AcceptError::from_err)
+    }
+}
+
+async fn handle_pairing<S: PairingService>(
+    connection: &HubConnection,
+    service: &S,
+    limits: ProtocolLimits,
+) -> Result<(), PairingServiceError> {
+    let peer = AuthenticatedTransportPeer::from_connection(connection);
+    let mut stream = connection.accept_bi().await?;
+    let transcript = read_pairing_body(&mut stream, limits)
+        .await?
+        .decode_pre_authorization()?;
+    transcript.validate_shape()?;
+
+    if peer.endpoint_id() != transcript.challenge.approver_endpoint_id {
+        return Err(PairingServiceError::AuthenticatedPeerMismatch);
+    }
+
+    let approver_confirmation = read_pairing_body(&mut stream, limits)
+        .await?
+        .decode_confirmation_for(&transcript)?;
+    if approver_confirmation.role != PairingConfirmationRole::APPROVER {
+        return Err(PairingServiceError::UnexpectedConfirmationRole);
+    }
+    stream.require_request_end(FINISH_TIMEOUT).await?;
+
+    let exporter_secret = export_pairing_secret(connection, &transcript)?;
+    let initiator_confirmation = service
+        .handle(
+            peer,
+            transcript.clone(),
+            exporter_secret,
+            approver_confirmation,
+        )
+        .await?;
+    if initiator_confirmation.role != PairingConfirmationRole::INITIATOR {
+        return Err(PairingServiceError::UnexpectedConfirmationRole);
+    }
+    let response = PairingBody::from_confirmation(&transcript, &initiator_confirmation)?;
+    write_wire_body(stream.send_mut(), &response, limits.frame_write_timeout).await?;
+    stream.finish_response(FINISH_TIMEOUT).await?;
+    Ok(())
+}
+
+async fn read_pairing_body(
+    stream: &mut crate::HubBiStream,
+    limits: ProtocolLimits,
+) -> Result<PairingBody, FrameIoError> {
+    read_frame(
+        stream.recv_mut(),
+        &[MessageType::Pairing],
+        limits.frame_read_timeout,
+    )
+    .await?
+    .decode::<PairingBody>()
+}
+
+#[derive(Clone, Debug)]
+pub struct PairingClient {
+    dialer: HubDialer,
+}
+
+impl PairingClient {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            dialer: HubDialer::new(HubProtocol::Pairing),
+        }
+    }
+
+    pub async fn confirm(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+        transcript: &PairingPreAuthorizationTranscript,
+        session_secret: &PairingSessionSecret,
+        approver_encryption_key: &DeviceEncryptionKey,
+        entropy: &mut impl EntropySource,
+    ) -> Result<(), PairingClientError> {
+        transcript.validate_shape()?;
+        let expected_initiator = iroh_endpoint_id(transcript.offer.initiator_endpoint_id)
+            .map_err(|_| PairingClientError::EndpointMismatch)?;
+        let expected_approver = iroh_endpoint_id(transcript.challenge.approver_endpoint_id)
+            .map_err(|_| PairingClientError::EndpointMismatch)?;
+        if destination.id != expected_initiator || endpoint.id() != expected_approver {
+            return Err(PairingClientError::EndpointMismatch);
+        }
+
+        let connection = self.dialer.connect(endpoint, destination).await?;
+        if connection.remote_id() != expected_initiator {
+            connection.close(1u8.into(), b"pairing endpoint mismatch");
+            return Err(PairingClientError::EndpointMismatch);
+        }
+        let result = match tokio::time::timeout(
+            self.dialer.limits().connection_timeout,
+            exchange_pairing(
+                &connection,
+                transcript,
+                session_secret,
+                approver_encryption_key,
+                entropy,
+                self.dialer.limits(),
+            ),
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => Err(PairingClientError::Timeout),
+        };
+        connection.close(0u8.into(), b"pairing confirmation complete");
+        result
+    }
+}
+
+impl Default for PairingClient {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+async fn exchange_pairing(
+    connection: &HubConnection,
+    transcript: &PairingPreAuthorizationTranscript,
+    session_secret: &PairingSessionSecret,
+    approver_encryption_key: &DeviceEncryptionKey,
+    entropy: &mut impl EntropySource,
+    limits: ProtocolLimits,
+) -> Result<(), PairingClientError> {
+    let exporter_secret = export_pairing_secret(connection, transcript)?;
+    let approver_confirmation = seal_pairing_confirmation(
+        session_secret,
+        &exporter_secret,
+        transcript,
+        PairingConfirmationRole::APPROVER,
+        entropy,
+    )?;
+    let transcript_body = PairingBody::from_pre_authorization(transcript)?;
+    let confirmation_body = PairingBody::from_confirmation(transcript, &approver_confirmation)?;
+
+    let mut stream = connection.open_bi().await?;
+    write_wire_body(
+        stream.send_mut(),
+        &transcript_body,
+        limits.frame_write_timeout,
+    )
+    .await?;
+    write_wire_body(
+        stream.send_mut(),
+        &confirmation_body,
+        limits.frame_write_timeout,
+    )
+    .await?;
+    stream.finish_request()?;
+
+    let initiator_confirmation = read_pairing_body(&mut stream, limits)
+        .await?
+        .decode_confirmation_for(transcript)?;
+    if initiator_confirmation.role != PairingConfirmationRole::INITIATOR {
+        return Err(PairingClientError::UnexpectedConfirmationRole);
+    }
+    open_pairing_confirmation(
+        approver_encryption_key,
+        session_secret,
+        &exporter_secret,
+        transcript,
+        PairingConfirmationRole::INITIATOR,
+        &initiator_confirmation,
+    )?;
+    stream.require_response_end(FINISH_TIMEOUT).await?;
+    Ok(())
+}
+
+fn export_pairing_secret(
+    connection: &HubConnection,
+    transcript: &PairingPreAuthorizationTranscript,
+) -> Result<PairingExporterSecret, PairingExporterError> {
+    let context = pairing_exporter_context(transcript)?;
+    let mut output = Zeroizing::new([0_u8; EXPORTER_BYTES]);
+    connection
+        .export_keying_material(&mut output[..], PAIRING_EXPORTER_LABEL, &context)
+        .map_err(|_| PairingExporterError::Export)?;
+    PairingExporterSecret::try_from_bytes(*output).map_err(PairingExporterError::Crypto)
+}
+
+fn iroh_endpoint_id(value: IrohEndpointId) -> Result<iroh::EndpointId, iroh::KeyParsingError> {
+    iroh::EndpointId::from_bytes(value.as_bytes())
+}
+
+#[derive(Debug, thiserror::Error)]
+enum PairingExporterError {
+    #[error(transparent)]
+    Crypto(#[from] CryptoError),
+    #[error("Iroh pairing exporter failed")]
+    Export,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PairingServiceError {
+    #[error(transparent)]
+    Stream(#[from] HubStreamError),
+    #[error(transparent)]
+    Frame(#[from] FrameIoError),
+    #[error(transparent)]
+    Body(#[from] PairingControlError),
+    #[error(transparent)]
+    Shape(#[from] hub_core::pairing::PairingShapeError),
+    #[error("pairing connection exporter failed")]
+    Exporter,
+    #[error("authenticated pairing peer does not match transcript")]
+    AuthenticatedPeerMismatch,
+    #[error("pairing confirmation role is invalid for message direction")]
+    UnexpectedConfirmationRole,
+    #[error("pairing application rejected confirmation")]
+    Rejected,
+    #[error("pairing exchange deadline elapsed")]
+    Timeout,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PairingClientError {
+    #[error(transparent)]
+    Connect(#[from] HubConnectError),
+    #[error(transparent)]
+    Stream(#[from] HubStreamError),
+    #[error(transparent)]
+    Frame(#[from] FrameIoError),
+    #[error(transparent)]
+    Body(#[from] PairingControlError),
+    #[error(transparent)]
+    Shape(#[from] hub_core::pairing::PairingShapeError),
+    #[error(transparent)]
+    Crypto(#[from] CryptoError),
+    #[error("pairing connection exporter failed")]
+    Exporter,
+    #[error("pairing endpoint does not match transcript")]
+    EndpointMismatch,
+    #[error("pairing confirmation role is invalid for message direction")]
+    UnexpectedConfirmationRole,
+    #[error("pairing exchange deadline elapsed")]
+    Timeout,
+}
+
+impl From<PairingExporterError> for PairingServiceError {
+    fn from(_: PairingExporterError) -> Self {
+        Self::Exporter
+    }
+}
+
+impl From<PairingExporterError> for PairingClientError {
+    fn from(_: PairingExporterError) -> Self {
+        Self::Exporter
+    }
+}

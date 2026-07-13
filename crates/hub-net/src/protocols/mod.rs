@@ -2,6 +2,7 @@ mod device_catalog;
 mod friend_packet;
 mod friend_request;
 mod mailbox;
+mod pairing;
 mod peer_governance;
 
 pub use device_catalog::{
@@ -21,6 +22,9 @@ pub use mailbox::{
     MailboxPeer, MailboxProtocolHandler, MailboxProtocolRequest, MailboxProtocolResponse,
     MailboxProtocolService, MailboxProtocolServiceError, UnverifiedMailboxFetchResult,
     UnverifiedMailboxResolveResult,
+};
+pub use pairing::{
+    PairingClient, PairingClientError, PairingHandler, PairingService, PairingServiceError,
 };
 pub use peer_governance::{
     PeerGovernanceClient, PeerGovernanceClientError, PeerGovernanceHandler, PeerGovernanceService,
