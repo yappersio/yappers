@@ -1,0 +1,86 @@
+use hub_core::{
+    friend_code::FriendCode,
+    ids::MailboxRequestId,
+    mailbox::MailboxResolveRequest,
+    wire::{MailboxOutcome, WireVersion},
+};
+use hub_crypto::{EntropyError, EntropySource, OsEntropy};
+use hub_net::{MailboxClient, MailboxClientError};
+
+use crate::{DefaultMailboxRoute, HubApp, ImportHubCardError, ImportedHubCard, LocalDeviceNode};
+
+#[derive(Clone, Debug)]
+pub struct ResolvedFriendCode {
+    imported: ImportedHubCard,
+}
+
+impl ResolvedFriendCode {
+    #[must_use]
+    pub const fn imported(&self) -> &ImportedHubCard {
+        &self.imported
+    }
+}
+
+pub async fn resolve_friend_code(
+    app: &HubApp,
+    node: &LocalDeviceNode,
+    mailbox: &DefaultMailboxRoute,
+    code: FriendCode,
+) -> Result<ResolvedFriendCode, FriendCodeResolutionError> {
+    let mut request_id = [0_u8; 16];
+    OsEntropy.fill(&mut request_id)?;
+    let result = MailboxClient::new()
+        .resolve(
+            node.endpoint(),
+            mailbox.destination(),
+            MailboxRequestId::from_bytes(request_id),
+            &MailboxResolveRequest {
+                version: WireVersion::new(),
+                friend_submission_secret: code.secret(),
+            },
+        )
+        .await?;
+    match result.response.outcome {
+        MailboxOutcome::FOUND => {}
+        MailboxOutcome::NOT_FOUND => return Err(FriendCodeResolutionError::NotFound),
+        outcome => return Err(FriendCodeResolutionError::ResolverRejected(outcome)),
+    }
+    let card = result
+        .card
+        .as_deref()
+        .ok_or(FriendCodeResolutionError::InvalidResolverResponse)?;
+    if card.unsigned.friend_submission_secret != code.secret()
+        || result.response.manifest_proof.as_ref() != card.unsigned.inline_manifest_proof.as_ref()
+    {
+        return Err(FriendCodeResolutionError::InvalidResolverResponse);
+    }
+    if app
+        .store()
+        .local_identity()?
+        .is_some_and(|identity| identity.account_id() == card.unsigned.account_id)
+    {
+        return Err(FriendCodeResolutionError::SelfCode);
+    }
+    let imported = app.import_hub_card(card)?;
+    Ok(ResolvedFriendCode { imported })
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum FriendCodeResolutionError {
+    #[error("friend code was not found")]
+    NotFound,
+    #[error("mailbox resolver returned outcome {0:?}")]
+    ResolverRejected(MailboxOutcome),
+    #[error("mailbox resolver response does not match the requested friend code")]
+    InvalidResolverResponse,
+    #[error("cannot add your own friend code")]
+    SelfCode,
+    #[error(transparent)]
+    Entropy(#[from] EntropyError),
+    #[error(transparent)]
+    Network(#[from] MailboxClientError),
+    #[error(transparent)]
+    Store(#[from] hub_store::StoreError),
+    #[error(transparent)]
+    Import(#[from] ImportHubCardError),
+}

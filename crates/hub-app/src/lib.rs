@@ -6,6 +6,7 @@ mod delivery;
 mod delivery_retry;
 mod delivery_retry_runtime;
 mod device_catalog;
+mod friend_code_resolution;
 mod friend_ingress;
 mod friend_packet_authoring;
 mod friend_packet_ingress;
@@ -55,6 +56,9 @@ pub use delivery_retry_runtime::{
 pub use device_catalog::{
     DeviceCatalogError, DeviceCatalogIngress, DeviceCatalogUseCases, FetchedDeviceCatalog,
     PeerGovernanceRefreshRequirement,
+};
+pub use friend_code_resolution::{
+    FriendCodeResolutionError, ResolvedFriendCode, resolve_friend_code,
 };
 pub use friend_ingress::{FriendIngressError, FriendRequestIngress};
 pub use friend_packet_authoring::{

@@ -105,7 +105,9 @@ fn emit(
     Ok(())
 }
 
-fn load_mailbox_route(path: Option<&Path>) -> Result<DefaultMailboxRoute, HubKeyCommandError> {
+pub(super) fn load_mailbox_route(
+    path: Option<&Path>,
+) -> Result<DefaultMailboxRoute, HubKeyCommandError> {
     let path = match path {
         Some(path) => path.to_path_buf(),
         None => env::var_os(HUB_DEFAULT_MAILBOX_CONFIG_ENV)
@@ -145,7 +147,7 @@ fn load_mailbox_route(path: Option<&Path>) -> Result<DefaultMailboxRoute, HubKey
     Ok(DefaultMailboxRoute::from_endpoint_addr(destination)?)
 }
 
-fn current_time_ms() -> Result<u64, HubKeyCommandError> {
+pub(super) fn current_time_ms() -> Result<u64, HubKeyCommandError> {
     let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| HubKeyCommandError::SystemClockBeforeEpoch)?

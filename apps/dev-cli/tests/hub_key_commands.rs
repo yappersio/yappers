@@ -10,6 +10,8 @@ use hub_net::EndpointMode;
 
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+const RESOLVER_MNEMONIC: &str =
+    "legal winner thank year wave sausage worth useful legal winner thank yellow";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn publish_then_show_reuses_cli_friend_code() {
@@ -24,7 +26,7 @@ async fn publish_then_show_reuses_cli_friend_code() {
     .await
     .unwrap();
     let account_directory = tempfile::tempdir().unwrap();
-    import_account(account_directory.path());
+    import_account(account_directory.path(), MNEMONIC);
     let address = mailbox.endpoint_addr();
     let config_path = account_directory.path().join("mailbox-client.json");
     std::fs::write(
@@ -50,6 +52,28 @@ async fn publish_then_show_reuses_cli_friend_code() {
     assert_eq!(published["rotation_epoch"], 1);
     let friend_code = published["friend_code"].as_str().unwrap();
     assert!(friend_code.starts_with("hub1-"));
+    let published_account = published["account_id"].as_str().unwrap();
+
+    let resolver_directory = tempfile::tempdir().unwrap();
+    import_account(resolver_directory.path(), RESOLVER_MNEMONIC);
+    let resolved = command(resolver_directory.path())
+        .args([
+            "--json",
+            "friend",
+            "resolve",
+            friend_code,
+            "--mailbox-config",
+        ])
+        .arg(&config_path)
+        .arg("--local-only")
+        .output()
+        .unwrap();
+    assert_success(&resolved);
+    let resolved_stdout = String::from_utf8(resolved.stdout.clone()).unwrap();
+    assert!(!resolved_stdout.contains(friend_code));
+    let resolved: serde_json::Value = serde_json::from_slice(&resolved.stdout).unwrap();
+    assert_eq!(resolved["account_id"], published_account);
+    assert_eq!(resolved["import_outcome"], "inserted");
 
     let shown = command(account_directory.path())
         .args(["--json", "hub-key", "show"])
@@ -64,7 +88,7 @@ async fn publish_then_show_reuses_cli_friend_code() {
     mailbox.shutdown().await.unwrap();
 }
 
-fn import_account(data_dir: &std::path::Path) {
+fn import_account(data_dir: &std::path::Path, mnemonic: &str) {
     let mut child = command(data_dir)
         .args(["--json", "account", "import"])
         .stdin(Stdio::piped())
@@ -76,7 +100,7 @@ fn import_account(data_dir: &std::path::Path) {
         .stdin
         .take()
         .unwrap()
-        .write_all(format!("{MNEMONIC}\n").as_bytes())
+        .write_all(format!("{mnemonic}\n").as_bytes())
         .unwrap();
     assert_success(&child.wait_with_output().unwrap());
 }

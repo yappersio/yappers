@@ -6,7 +6,10 @@ use std::{path::PathBuf, process::ExitCode};
 use clap::{Parser, Subcommand};
 use hub_net::{alpn_label, hub_alpns};
 
-use commands::{OutputMode, account::AccountCommand, hub_key::HubKeyCommand, store::StoreCommand};
+use commands::{
+    OutputMode, account::AccountCommand, friend::FriendCommand, hub_key::HubKeyCommand,
+    store::StoreCommand,
+};
 
 #[derive(Debug, Parser)]
 #[command(name = "hub-dev")]
@@ -37,6 +40,11 @@ enum Command {
     HubKey {
         #[command(subcommand)]
         command: HubKeyCommand,
+    },
+    /// Resolve friend codes and manage friendship state.
+    Friend {
+        #[command(subcommand)]
+        command: FriendCommand,
     },
     /// Run the two-node direct and offline-mailbox delivery spike.
     DirectSpike {
@@ -83,6 +91,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         Command::Store { command } => commands::store::run(command, output)?,
         Command::Account { command } => commands::account::run(command, output)?,
         Command::HubKey { command } => commands::hub_key::run(command, output).await?,
+        Command::Friend { command } => commands::friend::run(command, output).await?,
         Command::DirectSpike { data_root } => {
             if output.is_json() {
                 return Err("direct-spike does not support --json".into());
