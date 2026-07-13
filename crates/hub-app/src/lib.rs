@@ -15,6 +15,7 @@ mod pairing_admission;
 mod pairing_approval;
 mod pairing_authorization;
 mod pairing_bootstrap_source;
+mod pairing_catch_up;
 mod pairing_confirmation;
 mod pairing_service;
 mod pairing_session;
@@ -73,6 +74,9 @@ pub use pairing_approval::{
 };
 pub use pairing_authorization::PairingRootAuthorizationError;
 pub use pairing_bootstrap_source::PairingBootstrapSourceError;
+pub use pairing_catch_up::{
+    PairingCatchUpError, PairingCatchUpReport, PairingCatchUpUseCases, PairingDocumentSyncReport,
+};
 pub use pairing_confirmation::{
     AuthenticatedPairingClaim, PairingConfirmationError, PreparedPairingClaim,
     abort_pairing_confirmation, prepare_pairing_confirmation,
@@ -166,6 +170,11 @@ impl HubApp {
     #[must_use]
     pub fn pairing_approval(&self) -> PairingApprovalUseCases<'_> {
         PairingApprovalUseCases::new(self)
+    }
+
+    #[must_use]
+    pub fn pairing_catch_up(&self) -> PairingCatchUpUseCases<'_> {
+        PairingCatchUpUseCases::new(self)
     }
 
     pub fn open_document_sync_session(

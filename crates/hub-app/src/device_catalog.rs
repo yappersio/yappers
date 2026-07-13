@@ -401,7 +401,7 @@ fn make_catalog_page(
     Some(page)
 }
 
-fn current_manifest_and_summaries(
+pub(crate) fn current_manifest_and_summaries(
     app: &HubApp,
     account_id: AccountId,
 ) -> Result<(hub_core::manifest::DeviceManifest, PeerGovernanceSummaries), DeviceCatalogError> {
@@ -511,8 +511,58 @@ pub struct FetchedDeviceCatalog {
 
 impl FetchedDeviceCatalog {
     #[must_use]
+    pub const fn account_id(&self) -> AccountId {
+        self.evidence.request.unsigned.account_id
+    }
+
+    #[must_use]
     pub const fn catalog_id(&self) -> hub_core::ids::CatalogId {
         self.catalog_id
+    }
+
+    #[must_use]
+    pub const fn requester_device_id(&self) -> DeviceId {
+        self.evidence.request.unsigned.requester_device_id
+    }
+
+    #[must_use]
+    pub const fn requester_device_generation(&self) -> u32 {
+        self.evidence.request.unsigned.requester_device_generation
+    }
+
+    #[must_use]
+    pub const fn requester_manifest_id(&self) -> hub_core::ids::ManifestId {
+        self.evidence.request.unsigned.requester_manifest_id
+    }
+
+    #[must_use]
+    pub const fn requester_endpoint_id(&self) -> IrohEndpointId {
+        self.evidence.request.unsigned.initiator_endpoint_id
+    }
+
+    #[must_use]
+    pub fn responder_device_id(&self) -> DeviceId {
+        self.evidence
+            .pages
+            .first()
+            .expect("validated fetched catalog has a page")
+            .unsigned
+            .responder_device_id
+    }
+
+    #[must_use]
+    pub fn responder_device_generation(&self) -> u32 {
+        self.evidence
+            .pages
+            .first()
+            .expect("validated fetched catalog has a page")
+            .unsigned
+            .responder_device_generation
+    }
+
+    #[must_use]
+    pub const fn responder_endpoint_id(&self) -> IrohEndpointId {
+        self.evidence.request.unsigned.responder_endpoint_id
     }
 
     #[must_use]

@@ -28,9 +28,12 @@ use super::{
 };
 use crate::{
     DeviceCatalogError, DeviceCatalogIngress, HubApp, PairingBootstrapSourceError,
-    PairingConfirmationService, PairingNow,
+    PairingCatchUpError, PairingConfirmationService, PairingNow,
     pairing_service::tests::{FixedClock, Fixture, PatternEntropy},
-    sync::{AccountDocumentDescriptor, DocumentActor, DocumentLimits, SignedOpDocument},
+    sync::{
+        AccountDocumentDescriptor, DeviceSyncHandler, DeviceSyncRuntimeConfig, DocumentActor,
+        DocumentLimits, SignedOpDocument,
+    },
 };
 
 const MNEMONIC: &str =
@@ -155,7 +158,14 @@ async fn production_approval_reuses_exact_source_after_post_install_failure() {
         PairingBootstrapStage::CatchingUp
     );
 
-    add_account_document(&approver_app, &fixture, authorized.account_id());
+    let account_document = add_account_document(&approver_app, &fixture, authorized.account_id());
+    approver_app
+        .rebuild_account(
+            authorized.account_id(),
+            std::slice::from_ref(&account_document.body),
+            &hub_viewbase::ExternalContactEvidenceCatalog::empty(),
+        )
+        .unwrap();
     let report = approval
         .send_bootstrap(
             &endpoint,
@@ -210,10 +220,29 @@ async fn production_approval_reuses_exact_source_after_post_install_failure() {
     let stale_fetched = fetched.clone();
     assert_eq!(fetched.entries().len(), 1);
     assert!(!fetched.entries()[0].heads.as_slice().is_empty());
-    new_device_app
-        .device_catalog()
-        .record_pairing_catch_up(&fetched)
-        .unwrap();
+    assert!(matches!(
+        new_device_app
+            .pairing_catch_up()
+            .complete(
+                router.endpoint(),
+                catalog_router.endpoint().addr(),
+                &fixture.initiator,
+                &new_device_proof,
+                &fetched,
+                &mut PatternEntropy(118),
+            )
+            .await,
+        Err(PairingCatchUpError::DeviceSync(_))
+    ));
+    assert_eq!(
+        new_device_store
+            .pairing_bootstraps()
+            .get(authorized.account_id())
+            .unwrap()
+            .unwrap()
+            .stage,
+        PairingBootstrapStage::CatchingUp
+    );
     let stored_catalog = new_device_store
         .pairing_catch_up()
         .get(authorized.account_id())
@@ -237,6 +266,84 @@ async fn production_approval_reuses_exact_source_after_post_install_failure() {
         stored_catalog.pages[0].unsigned.responder_device_id,
         fixture.approver.device_id()
     );
+
+    catalog_router.shutdown().await.unwrap();
+    let sync_catalog_ingress = DeviceCatalogIngress::new(
+        Arc::clone(&approver_app),
+        Arc::clone(&fixture.approver),
+        manifest_proof(&approver_app, authorized.account_id()),
+    )
+    .unwrap();
+    let sync_endpoint =
+        EndpointConfig::new(fixture.approver_transport.clone(), EndpointMode::LocalOnly)
+            .bind()
+            .await
+            .unwrap();
+    let sync_router = HubRouterBuilder::new(sync_endpoint.clone())
+        .accept_handler(
+            HubProtocol::DeviceCatalog,
+            DeviceCatalogHandler::new(sync_catalog_ingress),
+        )
+        .unwrap()
+        .accept_handler(
+            HubProtocol::DeviceSync,
+            DeviceSyncHandler::new(
+                Arc::clone(&approver_app),
+                Arc::clone(&fixture.approver),
+                DeviceSyncRuntimeConfig::production(),
+            ),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let catch_up = new_device_app
+        .pairing_catch_up()
+        .complete(
+            router.endpoint(),
+            sync_router.endpoint().addr(),
+            &fixture.initiator,
+            &new_device_proof,
+            &fetched,
+            &mut PatternEntropy(119),
+        )
+        .await
+        .unwrap();
+    assert!(!catch_up.already_ready);
+    assert_eq!(catch_up.documents.len(), 1);
+    assert_eq!(catch_up.refreshed_peer_governance, 0);
+    let local_catalog = new_device_store
+        .documents()
+        .catalog_entries(authorized.account_id())
+        .unwrap();
+    assert_eq!(local_catalog.len(), 1);
+    assert_eq!(
+        local_catalog[0].heads.as_slice(),
+        fetched.entries()[0].heads.as_slice()
+    );
+    assert_eq!(
+        new_device_store
+            .pairing_bootstraps()
+            .get(authorized.account_id())
+            .unwrap()
+            .unwrap()
+            .stage,
+        PairingBootstrapStage::Ready
+    );
+    let repeated = new_device_app
+        .pairing_catch_up()
+        .complete(
+            router.endpoint(),
+            sync_router.endpoint().addr(),
+            &fixture.initiator,
+            &new_device_proof,
+            &fetched,
+            &mut PatternEntropy(120),
+        )
+        .await
+        .unwrap();
+    assert!(repeated.already_ready);
+    assert!(repeated.documents.is_empty());
+    assert_eq!(repeated.ready, catch_up.ready);
 
     append_target_revoke(
         &approver_app,
@@ -278,7 +385,8 @@ async fn production_approval_reuses_exact_source_after_post_install_failure() {
     ));
 
     endpoint.close().await;
-    catalog_router.shutdown().await.unwrap();
+    sync_endpoint.close().await;
+    sync_router.shutdown().await.unwrap();
     router.shutdown().await.unwrap();
 }
 
@@ -331,7 +439,11 @@ fn install_initial_governance(app: &HubApp, fixture: &Fixture) {
     assert_eq!(frontier, vec![operation.unsigned.governance_op_id]);
 }
 
-fn add_account_document(app: &HubApp, fixture: &Fixture, account_id: hub_core::ids::AccountId) {
+fn add_account_document(
+    app: &HubApp,
+    fixture: &Fixture,
+    account_id: hub_core::ids::AccountId,
+) -> AccountDocumentDescriptor {
     let body = DocumentIdBody {
         version: WireVersion::new(),
         scope_id: derive_scope_id(&ScopeIdBody::account(account_id)).unwrap(),
@@ -392,6 +504,7 @@ fn add_account_document(app: &HubApp, fixture: &Fixture, account_id: hub_core::i
             &bytes,
         )
         .unwrap();
+    descriptor
 }
 
 fn manifest_proof(app: &HubApp, account_id: hub_core::ids::AccountId) -> ManifestProofBytes {

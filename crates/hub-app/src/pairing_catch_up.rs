@@ -1,0 +1,373 @@
+use hub_core::{
+    device_catalog::CatalogEntry,
+    ids::{CatalogId, DocumentId, IrohEndpointId},
+    manifest::ManifestProofBytes,
+};
+use hub_crypto::{DeviceKeyBundle, EntropySource};
+use hub_net::{IrohEndpoint, IrohEndpointAddr};
+use hub_store::{
+    PairingBootstrapStage, PairingBootstrapStoreError, PairingReadyState,
+    RelationshipDocumentDescriptor,
+};
+use hub_viewbase::ExternalContactEvidenceCatalog;
+
+use crate::{
+    DeviceCatalogError, FetchedDeviceCatalog, HubAccountRebuildError, HubApp, PeerGovernanceError,
+    RebuildAccountViewError,
+    device_catalog::current_manifest_and_summaries,
+    friend_ingress::validate_manifest_proof,
+    sync::{
+        AccountDocumentDescriptor, DeviceSyncClient, DeviceSyncNetworkError, DeviceSyncReport,
+        DeviceSyncRuntimeConfig, DeviceSyncTarget,
+    },
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PairingDocumentSyncReport {
+    pub document_id: DocumentId,
+    pub sync: DeviceSyncReport,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PairingCatchUpReport {
+    pub catalog_id: CatalogId,
+    pub ready: PairingReadyState,
+    pub refreshed_peer_governance: u32,
+    pub documents: Vec<PairingDocumentSyncReport>,
+    pub already_ready: bool,
+}
+
+pub struct PairingCatchUpUseCases<'app> {
+    app: &'app HubApp,
+    sync_client: DeviceSyncClient,
+}
+
+impl<'app> PairingCatchUpUseCases<'app> {
+    pub(crate) fn new(app: &'app HubApp) -> Self {
+        Self {
+            app,
+            sync_client: DeviceSyncClient::new(DeviceSyncRuntimeConfig::production()),
+        }
+    }
+
+    pub async fn complete<E: EntropySource>(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+        local_device: &DeviceKeyBundle,
+        local_manifest_proof: &ManifestProofBytes,
+        fetched: &FetchedDeviceCatalog,
+        entropy: &mut E,
+    ) -> Result<PairingCatchUpReport, PairingCatchUpError> {
+        validate_source(
+            endpoint,
+            &destination,
+            local_device,
+            local_manifest_proof,
+            fetched,
+        )?;
+        if let Some(ready) = self.existing_ready(fetched)? {
+            return Ok(PairingCatchUpReport {
+                catalog_id: fetched.catalog_id(),
+                ready,
+                refreshed_peer_governance: 0,
+                documents: Vec::new(),
+                already_ready: true,
+            });
+        }
+
+        self.app.device_catalog().record_pairing_catch_up(fetched)?;
+        self.install_sync_authority(fetched)?;
+
+        let mut refreshed_peer_governance = 0_u32;
+        for requirement in fetched.refresh_requirements() {
+            let remote = requirement
+                .remote
+                .as_ref()
+                .ok_or(PairingCatchUpError::PeerGovernanceTargetUnavailable)?;
+            let target_manifest_id = remote
+                .target_manifest_id
+                .ok_or(PairingCatchUpError::PeerGovernanceTargetUnavailable)?;
+            let result = self
+                .app
+                .peer_governance()
+                .refresh(
+                    endpoint,
+                    destination.clone(),
+                    local_device,
+                    local_manifest_proof,
+                    fetched.responder_device_id(),
+                    fetched.responder_device_generation(),
+                    requirement.peer_account,
+                    target_manifest_id,
+                    remote.target_governance_op_ids.as_slice().to_vec(),
+                    entropy,
+                )
+                .await
+                .map_err(PairingCatchUpError::peer_governance)?;
+            if result.manifest_id != target_manifest_id
+                || result.frontier.local_account != fetched.account_id()
+                || result.frontier.peer_account != remote.peer_account
+                || result.frontier.evidence_set_hash != remote.evidence_set_hash
+                || result.frontier.record_count != remote.record_count
+                || result.frontier.canonical_bytes != remote.canonical_bytes
+                || result.frontier.refresh_required
+            {
+                return Err(PairingCatchUpError::PeerGovernanceTargetMismatch);
+            }
+            refreshed_peer_governance = refreshed_peer_governance
+                .checked_add(1)
+                .ok_or(PairingCatchUpError::ReportOverflow)?;
+        }
+
+        let mut documents = Vec::with_capacity(fetched.entries().len());
+        for entry in fetched.entries() {
+            let sync = self
+                .sync_entry(endpoint, destination.clone(), local_device, fetched, entry)
+                .await?;
+            documents.push(PairingDocumentSyncReport {
+                document_id: entry.document_id,
+                sync,
+            });
+        }
+
+        self.verify_exact_targets(fetched)?;
+        self.app
+            .complete_pairing_catch_up(fetched.account_id())
+            .map_err(PairingCatchUpError::account_view)?;
+        let ready = self
+            .app
+            .store()
+            .pairing_bootstraps()
+            .get(fetched.account_id())?
+            .and_then(|snapshot| snapshot.ready)
+            .ok_or(PairingCatchUpError::ReadyStateMissing)?;
+        if !ready_matches_catalog(ready, fetched) {
+            return Err(PairingCatchUpError::ReadyProofMismatch);
+        }
+        Ok(PairingCatchUpReport {
+            catalog_id: fetched.catalog_id(),
+            ready,
+            refreshed_peer_governance,
+            documents,
+            already_ready: false,
+        })
+    }
+
+    fn existing_ready(
+        &self,
+        fetched: &FetchedDeviceCatalog,
+    ) -> Result<Option<PairingReadyState>, PairingCatchUpError> {
+        let snapshot = self
+            .app
+            .store()
+            .pairing_bootstraps()
+            .get(fetched.account_id())?
+            .ok_or(PairingCatchUpError::BootstrapMissing)?;
+        if snapshot.stage == PairingBootstrapStage::CatchingUp {
+            return Ok(None);
+        }
+        let ready = snapshot
+            .ready
+            .ok_or(PairingCatchUpError::ReadyStateMissing)?;
+        if !ready_matches_catalog(ready, fetched) {
+            return Err(PairingCatchUpError::ReadyProofMismatch);
+        }
+        Ok(Some(ready))
+    }
+
+    fn install_sync_authority(
+        &self,
+        fetched: &FetchedDeviceCatalog,
+    ) -> Result<(), PairingCatchUpError> {
+        let descriptors = fetched
+            .entries()
+            .iter()
+            .filter_map(|entry| entry.descriptor.account.clone())
+            .collect::<Vec<_>>();
+        self.app.rebuild_account(
+            fetched.account_id(),
+            descriptors.as_slice(),
+            &ExternalContactEvidenceCatalog::empty(),
+        )?;
+        Ok(())
+    }
+
+    async fn sync_entry(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+        local_device: &DeviceKeyBundle,
+        fetched: &FetchedDeviceCatalog,
+        entry: &CatalogEntry,
+    ) -> Result<DeviceSyncReport, PairingCatchUpError> {
+        let target = DeviceSyncTarget::new(
+            fetched.responder_device_id(),
+            fetched.responder_device_generation(),
+            destination,
+        )
+        .map_err(PairingCatchUpError::device_sync)?;
+        if let Some(body) = entry.descriptor.account.clone() {
+            let descriptor = AccountDocumentDescriptor::new(fetched.account_id(), body)
+                .map_err(|_| PairingCatchUpError::InvalidCatalogEntry)?;
+            if descriptor.document_id != entry.document_id {
+                return Err(PairingCatchUpError::InvalidCatalogEntry);
+            }
+            self.sync_client
+                .sync_document(self.app, endpoint, target, local_device, descriptor)
+                .await
+                .map_err(PairingCatchUpError::device_sync)
+        } else if let Some(body) = entry.descriptor.relationship.clone() {
+            let descriptor = RelationshipDocumentDescriptor::new(body)
+                .map_err(|_| PairingCatchUpError::InvalidCatalogEntry)?;
+            if descriptor.account_id() != fetched.account_id()
+                || descriptor.document_id != entry.document_id
+            {
+                return Err(PairingCatchUpError::InvalidCatalogEntry);
+            }
+            self.sync_client
+                .sync_relationship_document(self.app, endpoint, target, local_device, descriptor)
+                .await
+                .map_err(PairingCatchUpError::device_sync)
+        } else {
+            Err(PairingCatchUpError::InvalidCatalogEntry)
+        }
+    }
+
+    fn verify_exact_targets(
+        &self,
+        fetched: &FetchedDeviceCatalog,
+    ) -> Result<(), PairingCatchUpError> {
+        let local = self
+            .app
+            .store()
+            .documents()
+            .catalog_entries(fetched.account_id())?;
+        let exact_catalog = local.len() == fetched.entries().len()
+            && local.iter().zip(fetched.entries()).all(|(local, remote)| {
+                local.document_id == remote.document_id
+                    && local.descriptor == remote.descriptor
+                    && local.heads.as_slice() == remote.heads.as_slice()
+            });
+        if !exact_catalog {
+            return Err(PairingCatchUpError::CatalogTargetMismatch);
+        }
+        let (manifest, summaries) = current_manifest_and_summaries(self.app, fetched.account_id())?;
+        if manifest.manifest_id != fetched.requester_manifest_id() {
+            return Err(PairingCatchUpError::AuthorityChanged);
+        }
+        if summaries.as_slice() != fetched.peer_governance_summaries() {
+            return Err(PairingCatchUpError::PeerGovernanceTargetMismatch);
+        }
+        Ok(())
+    }
+}
+
+fn validate_source(
+    endpoint: &IrohEndpoint,
+    destination: &IrohEndpointAddr,
+    local_device: &DeviceKeyBundle,
+    local_manifest_proof: &ManifestProofBytes,
+    fetched: &FetchedDeviceCatalog,
+) -> Result<(), PairingCatchUpError> {
+    let initiator_endpoint_id = IrohEndpointId::from_bytes(*endpoint.id().as_bytes());
+    let responder_endpoint_id = IrohEndpointId::from_bytes(*destination.id.as_bytes());
+    let proof = validate_manifest_proof(local_manifest_proof).map_err(DeviceCatalogError::from)?;
+    let requester = proof
+        .manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| {
+            entry.device_id == fetched.requester_device_id()
+                && entry.device_generation == fetched.requester_device_generation()
+        });
+    if initiator_endpoint_id != fetched.requester_endpoint_id()
+        || responder_endpoint_id != fetched.responder_endpoint_id()
+    {
+        return Err(PairingCatchUpError::TargetEndpointMismatch);
+    }
+    if proof.manifest.id_body.account_id != fetched.account_id()
+        || proof.manifest.manifest_id != fetched.requester_manifest_id()
+        || local_device.device_id() != fetched.requester_device_id()
+        || local_device.generation() != fetched.requester_device_generation()
+        || requester.is_none_or(|entry| {
+            entry.signing_public_key != local_device.signing_key().public_key()
+                || entry.encryption_public_key != local_device.encryption_key().public_key()
+                || entry.transport_binding.unsigned.iroh_endpoint_id != initiator_endpoint_id
+        })
+    {
+        return Err(PairingCatchUpError::RequesterAuthorityMismatch);
+    }
+    Ok(())
+}
+
+fn ready_matches_catalog(ready: PairingReadyState, fetched: &FetchedDeviceCatalog) -> bool {
+    ready.catalog_id == fetched.catalog_id()
+        && ready.writer_manifest_id == fetched.requester_manifest_id()
+        && ready.writer_device_id == fetched.requester_device_id()
+        && ready.writer_device_generation == fetched.requester_device_generation()
+        && ready.responder_device_id == fetched.responder_device_id()
+        && ready.responder_device_generation == fetched.responder_device_generation()
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PairingCatchUpError {
+    #[error("pairing bootstrap is missing")]
+    BootstrapMissing,
+    #[error("pairing catch-up target endpoint does not match the signed catalog")]
+    TargetEndpointMismatch,
+    #[error("pairing catch-up requester authority does not match the signed catalog")]
+    RequesterAuthorityMismatch,
+    #[error("pairing catalog entry is invalid")]
+    InvalidCatalogEntry,
+    #[error("peer-governance catch-up target is unavailable")]
+    PeerGovernanceTargetUnavailable,
+    #[error("peer-governance catch-up did not reach the signed target")]
+    PeerGovernanceTargetMismatch,
+    #[error("document catch-up did not reach the signed catalog target")]
+    CatalogTargetMismatch,
+    #[error("pairing ready state is missing")]
+    ReadyStateMissing,
+    #[error("pairing ready proof does not match the signed catalog exchange")]
+    ReadyProofMismatch,
+    #[error("pairing catch-up report counter overflowed")]
+    ReportOverflow,
+    #[error("pairing account authority changed during catch-up")]
+    AuthorityChanged,
+    #[error(transparent)]
+    Catalog(Box<DeviceCatalogError>),
+    #[error(transparent)]
+    Bootstrap(#[from] PairingBootstrapStoreError),
+    #[error(transparent)]
+    Rebuild(#[from] HubAccountRebuildError),
+    #[error(transparent)]
+    Store(#[from] hub_store::DocumentStoreError),
+    #[error(transparent)]
+    DeviceSync(Box<DeviceSyncNetworkError>),
+    #[error(transparent)]
+    PeerGovernance(Box<PeerGovernanceError>),
+    #[error(transparent)]
+    AccountView(Box<RebuildAccountViewError>),
+}
+
+impl PairingCatchUpError {
+    fn device_sync(error: DeviceSyncNetworkError) -> Self {
+        Self::DeviceSync(Box::new(error))
+    }
+
+    fn peer_governance(error: PeerGovernanceError) -> Self {
+        Self::PeerGovernance(Box::new(error))
+    }
+
+    fn account_view(error: RebuildAccountViewError) -> Self {
+        Self::AccountView(Box::new(error))
+    }
+}
+
+impl From<DeviceCatalogError> for PairingCatchUpError {
+    fn from(error: DeviceCatalogError) -> Self {
+        Self::Catalog(Box::new(error))
+    }
+}
