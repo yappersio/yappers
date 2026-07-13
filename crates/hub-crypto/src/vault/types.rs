@@ -1,4 +1,7 @@
-use std::fmt;
+use std::{
+    fmt,
+    time::{Duration, Instant},
+};
 
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
@@ -257,6 +260,7 @@ impl From<EntropyError> for VaultError {
 pub struct RootVaultSession {
     pub(super) mnemonic: AccountMnemonic,
     pub(super) root: RootSigningKey,
+    pub(super) unlocked_at: Instant,
 }
 
 impl RootVaultSession {
@@ -268,6 +272,11 @@ impl RootVaultSession {
     #[must_use]
     pub fn backup_words(&self) -> Zeroizing<String> {
         self.mnemonic.expose_words()
+    }
+
+    #[must_use]
+    pub fn unlocked_elapsed(&self) -> Duration {
+        self.unlocked_at.elapsed()
     }
 
     pub fn lock(self) {}

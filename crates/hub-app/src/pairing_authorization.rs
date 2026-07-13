@@ -1,0 +1,418 @@
+use std::{fmt, time::Duration};
+
+use hub_core::{
+    governance::{DeviceAuthorizedPayload, GovernanceRefs, RootGovernanceEnvelope},
+    ids::{AccountId, GovernanceOpId, PairingSessionId},
+    manifest::DeviceManifest,
+    wire::{PairingTranscriptDigest, WireVersion},
+};
+use hub_crypto::{
+    CryptoError, RootSigningKey, RootVaultSession, VerifiedPairingAuthorizationProposal,
+};
+use hub_store::{GovernanceStoreError, MAX_GOVERNANCE_OPERATIONS, Store};
+use hub_viewbase::{CompleteGovernanceError, GovernanceReduction, validate_complete_governance};
+
+const ROOT_AUTHORIZATION_SESSION_TTL: Duration = Duration::from_secs(60);
+const GOVERNANCE_PAGE_RECORDS: usize = 512;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct QuarantinedDeviceAuthorization {
+    session_id: PairingSessionId,
+    transcript_digest: PairingTranscriptDigest,
+    operation: RootGovernanceEnvelope,
+    manifest: DeviceManifest,
+}
+
+impl QuarantinedDeviceAuthorization {
+    pub(crate) const fn session_id(&self) -> PairingSessionId {
+        self.session_id
+    }
+
+    pub(crate) const fn transcript_digest(&self) -> PairingTranscriptDigest {
+        self.transcript_digest
+    }
+
+    pub(crate) fn operation(&self) -> &RootGovernanceEnvelope {
+        &self.operation
+    }
+
+    pub(crate) fn manifest(&self) -> &DeviceManifest {
+        &self.manifest
+    }
+}
+
+pub(crate) struct PreparedPairingAuthorizationCeremony {
+    proposal: VerifiedPairingAuthorizationProposal,
+    snapshot: GovernanceSnapshot,
+}
+
+/// Loads and validates durable governance before the UI unlocks root authority.
+pub(crate) fn prepare_pairing_authorization(
+    proposal: &VerifiedPairingAuthorizationProposal,
+    store: &Store,
+) -> Result<PreparedPairingAuthorizationCeremony, PairingRootAuthorizationError> {
+    let snapshot = load_current_governance(store, proposal.proposal().requested_account_id)?;
+    Ok(PreparedPairingAuthorizationCeremony {
+        proposal: proposal.clone(),
+        snapshot,
+    })
+}
+
+/// Consumes one freshly unlocked root session and persists at most one
+/// frontier-CAS-protected authorization operation. Output remains quarantined.
+pub(crate) fn authorize_prepared_pairing_device(
+    vault: RootVaultSession,
+    prepared: PreparedPairingAuthorizationCeremony,
+    store: &Store,
+) -> Result<QuarantinedDeviceAuthorization, PairingRootAuthorizationError> {
+    authorize_prepared_with_ttl(vault, prepared, store, ROOT_AUTHORIZATION_SESSION_TTL)
+}
+
+fn authorize_prepared_with_ttl(
+    vault: RootVaultSession,
+    prepared: PreparedPairingAuthorizationCeremony,
+    store: &Store,
+    ttl: Duration,
+) -> Result<QuarantinedDeviceAuthorization, PairingRootAuthorizationError> {
+    let mut root = RootLockGuard::new(vault);
+    let result = (|| {
+        let account_id = root.root().account_id();
+        if account_id != prepared.proposal.proposal().requested_account_id {
+            return Err(PairingRootAuthorizationError::WrongRootAccount);
+        }
+        if root.unlocked_elapsed() >= ttl {
+            return Err(PairingRootAuthorizationError::Expired);
+        }
+        let plan = plan_authorization(
+            root.root(),
+            &prepared.proposal,
+            &prepared.snapshot.operations,
+        )?;
+        if root.unlocked_elapsed() >= ttl {
+            return Err(PairingRootAuthorizationError::Expired);
+        }
+        Ok(plan)
+    })();
+    root.lock();
+    let plan = result?;
+
+    match plan {
+        AuthorizationPlan::Existing(output) => {
+            store.governance().assert_frontier(
+                prepared.proposal.proposal().requested_account_id,
+                &prepared.snapshot.frontier,
+            )?;
+            Ok(output)
+        }
+        AuthorizationPlan::Append(output) => {
+            let resulting_frontier = store
+                .governance()
+                .append(output.operation(), &prepared.snapshot.frontier)?;
+            if resulting_frontier != output.manifest().id_body.governance_heads.as_slice() {
+                return Err(PairingRootAuthorizationError::PersistedFrontierMismatch);
+            }
+            Ok(output)
+        }
+    }
+}
+
+struct RootLockGuard(Option<RootVaultSession>);
+
+impl RootLockGuard {
+    fn new(vault: RootVaultSession) -> Self {
+        Self(Some(vault))
+    }
+
+    fn root(&self) -> &RootSigningKey {
+        self.0
+            .as_ref()
+            .expect("root lock guard is consumed once")
+            .root()
+    }
+
+    fn unlocked_elapsed(&self) -> Duration {
+        self.0
+            .as_ref()
+            .expect("root lock guard is consumed once")
+            .unlocked_elapsed()
+    }
+
+    fn lock(&mut self) {
+        if let Some(vault) = self.0.take() {
+            vault.lock();
+        }
+    }
+}
+
+impl Drop for RootLockGuard {
+    fn drop(&mut self) {
+        self.lock();
+    }
+}
+
+impl fmt::Debug for RootLockGuard {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("RootLockGuard([REDACTED])")
+    }
+}
+
+struct GovernanceSnapshot {
+    frontier: Vec<GovernanceOpId>,
+    operations: Vec<RootGovernanceEnvelope>,
+}
+
+fn load_current_governance(
+    store: &Store,
+    account_id: AccountId,
+) -> Result<GovernanceSnapshot, PairingRootAuthorizationError> {
+    let first = store
+        .governance()
+        .load_page(account_id, None, GOVERNANCE_PAGE_RECORDS)?;
+    let frontier = first.frontier.clone();
+    let mut operations = first.operations;
+    let mut cursor = first.next_operation_id;
+    while let Some(after) = cursor {
+        let page = store.governance().load_continuation_page(
+            account_id,
+            after,
+            &frontier,
+            GOVERNANCE_PAGE_RECORDS,
+        )?;
+        operations.extend(page.operations);
+        if operations.len() > MAX_GOVERNANCE_OPERATIONS {
+            return Err(PairingRootAuthorizationError::InvalidCurrentGovernance);
+        }
+        cursor = page.next_operation_id;
+    }
+    let complete = validate_complete_governance(account_id, &operations)?;
+    if complete.reduction().governance_heads != frontier {
+        return Err(PairingRootAuthorizationError::InvalidCurrentGovernance);
+    }
+    Ok(GovernanceSnapshot {
+        frontier,
+        operations,
+    })
+}
+
+enum AuthorizationPlan {
+    Existing(QuarantinedDeviceAuthorization),
+    Append(QuarantinedDeviceAuthorization),
+}
+
+fn plan_authorization(
+    root: &RootSigningKey,
+    verified: &VerifiedPairingAuthorizationProposal,
+    current_operations: &[RootGovernanceEnvelope],
+) -> Result<AuthorizationPlan, PairingRootAuthorizationError> {
+    let proposal = verified.proposal();
+    let current = validate_complete_governance(root.account_id(), current_operations)?;
+    let reduction = current.reduction();
+    let mailbox_inbox_id = reduction
+        .mailbox_inbox_id
+        .ok_or(PairingRootAuthorizationError::MissingMailbox)?;
+    let payload = DeviceAuthorizedPayload {
+        version: WireVersion::new(),
+        device_id: proposal.initiator_device_id,
+        device_generation: proposal.proposed_device_generation,
+        signing_public_key: proposal.signing_public_key,
+        encryption_public_key: proposal.encryption_public_key,
+        initial_transport_binding: proposal.initial_transport_binding.clone(),
+        mailbox_inbox_id,
+    };
+
+    if let Some(existing) = existing_authorization(reduction, &payload, current_operations)? {
+        let manifest = current.authority_snapshot()?.manifest().clone();
+        return Ok(AuthorizationPlan::Existing(output(
+            proposal, existing, manifest,
+        )));
+    }
+    validate_new_device(reduction, proposal)?;
+
+    let parents = GovernanceRefs::new(reduction.governance_heads.clone())
+        .map_err(|_| PairingRootAuthorizationError::InvalidCurrentGovernance)?;
+    let logical_height = next_logical_height(reduction)?;
+    let operation = root.authorize_device_payload(payload.clone(), parents, logical_height)?;
+    let mut candidate = current_operations.to_vec();
+    candidate.push(operation.clone());
+    let updated = validate_complete_governance(root.account_id(), &candidate)?;
+    let operation_id = operation.unsigned.governance_op_id;
+    if !updated
+        .reduction()
+        .accepted
+        .iter()
+        .any(|node| node.governance_op_id == operation_id)
+    {
+        return Err(PairingRootAuthorizationError::AuthorizationRejected);
+    }
+    let manifest = updated.authority_snapshot()?.manifest().clone();
+    if !manifest_has_payload(&manifest, &payload) {
+        return Err(PairingRootAuthorizationError::AuthorizationRejected);
+    }
+    Ok(AuthorizationPlan::Append(output(
+        proposal, operation, manifest,
+    )))
+}
+
+fn existing_authorization(
+    reduction: &GovernanceReduction,
+    payload: &DeviceAuthorizedPayload,
+    current_operations: &[RootGovernanceEnvelope],
+) -> Result<Option<RootGovernanceEnvelope>, PairingRootAuthorizationError> {
+    let Some(generation) = reduction
+        .devices
+        .iter()
+        .find(|device| device.device_id == payload.device_id)
+        .and_then(|device| {
+            device
+                .generations
+                .iter()
+                .find(|generation| generation.device_generation == payload.device_generation)
+        })
+    else {
+        return Ok(None);
+    };
+    if !generation.active || generation.authorization.as_ref() != Some(payload) {
+        return Err(PairingRootAuthorizationError::DeviceGenerationConflict);
+    }
+    let operation_id = generation
+        .selected_authorization_id
+        .ok_or(PairingRootAuthorizationError::DeviceGenerationConflict)?;
+    let operation = current_operations
+        .iter()
+        .find(|operation| operation.unsigned.governance_op_id == operation_id)
+        .cloned()
+        .ok_or(PairingRootAuthorizationError::InvalidCurrentGovernance)?;
+    Ok(Some(operation))
+}
+
+fn output(
+    proposal: &hub_core::pairing::PairingAuthorizationProposal,
+    operation: RootGovernanceEnvelope,
+    manifest: DeviceManifest,
+) -> QuarantinedDeviceAuthorization {
+    QuarantinedDeviceAuthorization {
+        session_id: proposal.session_id,
+        transcript_digest: proposal.transcript_digest,
+        operation,
+        manifest,
+    }
+}
+
+fn validate_new_device(
+    reduction: &GovernanceReduction,
+    proposal: &hub_core::pairing::PairingAuthorizationProposal,
+) -> Result<(), PairingRootAuthorizationError> {
+    if let Some(device) = reduction
+        .devices
+        .iter()
+        .find(|device| device.device_id == proposal.initiator_device_id)
+    {
+        let expected = device
+            .generations
+            .last()
+            .and_then(|generation| generation.device_generation.checked_add(1))
+            .ok_or(PairingRootAuthorizationError::DeviceGenerationConflict)?;
+        let last_is_frozen = device
+            .generations
+            .last()
+            .is_some_and(|generation| !generation.freezes.is_empty());
+        if !last_is_frozen || proposal.proposed_device_generation != expected {
+            return Err(PairingRootAuthorizationError::DeviceGenerationConflict);
+        }
+    } else if proposal.proposed_device_generation != 1 {
+        return Err(PairingRootAuthorizationError::DeviceGenerationConflict);
+    }
+
+    let manifest = reduction
+        .manifest
+        .as_ref()
+        .map_err(|_| PairingRootAuthorizationError::InvalidCurrentGovernance)?;
+    if manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .any(|entry| {
+            entry.signing_public_key == proposal.signing_public_key
+                || entry.encryption_public_key == proposal.encryption_public_key
+                || entry.transport_binding.unsigned.iroh_endpoint_id
+                    == proposal.initial_transport_binding.unsigned.iroh_endpoint_id
+        })
+    {
+        return Err(PairingRootAuthorizationError::ActiveIdentityReuse);
+    }
+    Ok(())
+}
+
+fn manifest_has_payload(manifest: &DeviceManifest, payload: &DeviceAuthorizedPayload) -> bool {
+    manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .any(|entry| {
+            entry.device_id == payload.device_id
+                && entry.device_generation == payload.device_generation
+                && entry.signing_public_key == payload.signing_public_key
+                && entry.encryption_public_key == payload.encryption_public_key
+                && entry.transport_binding == payload.initial_transport_binding
+        })
+}
+
+fn next_logical_height(
+    reduction: &GovernanceReduction,
+) -> Result<u64, PairingRootAuthorizationError> {
+    if reduction.governance_heads.is_empty() {
+        return Ok(0);
+    }
+    let maximum = reduction
+        .governance_heads
+        .iter()
+        .map(|head| {
+            reduction
+                .accepted
+                .iter()
+                .find_map(|node| (node.governance_op_id == *head).then_some(node.logical_height))
+                .ok_or(PairingRootAuthorizationError::InvalidCurrentGovernance)
+        })
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .max()
+        .ok_or(PairingRootAuthorizationError::InvalidCurrentGovernance)?;
+    maximum
+        .checked_add(1)
+        .ok_or(PairingRootAuthorizationError::LogicalHeightOverflow)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum PairingRootAuthorizationError {
+    #[error("root authorization ceremony expired")]
+    Expired,
+    #[error("unlocked root belongs to a different account")]
+    WrongRootAccount,
+    #[error("current governance has no mailbox")]
+    MissingMailbox,
+    #[error("current durable governance is incomplete or inconsistent")]
+    InvalidCurrentGovernance,
+    #[error("proposed device generation conflicts with current governance")]
+    DeviceGenerationConflict,
+    #[error("proposed device reuses an active key or EndpointId")]
+    ActiveIdentityReuse,
+    #[error("governance logical height overflowed")]
+    LogicalHeightOverflow,
+    #[error("signed device authorization was not accepted by governance reduction")]
+    AuthorizationRejected,
+    #[error("persisted governance frontier differs from the prepared manifest")]
+    PersistedFrontierMismatch,
+    #[error(transparent)]
+    Crypto(#[from] CryptoError),
+    #[error(transparent)]
+    Governance(#[from] CompleteGovernanceError),
+    #[error(transparent)]
+    Manifest(#[from] hub_viewbase::ManifestError),
+    #[error(transparent)]
+    Store(#[from] GovernanceStoreError),
+}
+
+#[cfg(test)]
+mod tests;

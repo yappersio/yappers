@@ -326,6 +326,46 @@ impl<'store> GovernanceRepository<'store> {
         write.commit().map_err(StoreError::from)?;
         Ok(resulting_frontier)
     }
+
+    /// Establishes a transactional linearization point for an unchanged
+    /// durable governance frontier without mutating governance state.
+    pub fn assert_frontier(
+        &self,
+        account_id: AccountId,
+        expected_frontier: &[GovernanceOpId],
+    ) -> Result<(), GovernanceStoreError> {
+        validate_frontier(
+            expected_frontier,
+            "expected governance frontier is not sorted and unique",
+        )?;
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        write
+            .set_durability(redb::Durability::Immediate)
+            .map_err(StoreError::from)?;
+        {
+            let frontiers = write
+                .open_table(schema::GOVERNANCE_FRONTIER)
+                .map_err(StoreError::from)?;
+            let current = frontiers
+                .get(account_id.as_bytes().as_slice())
+                .map_err(StoreError::from)?
+                .map(|value| decode_frontier(value.value()))
+                .transpose()?
+                .unwrap_or_default();
+            if current != expected_frontier {
+                return Err(GovernanceStoreError::FrontierConflict {
+                    expected: expected_frontier.to_vec(),
+                    actual: current,
+                });
+            }
+        }
+        write.commit().map_err(StoreError::from)?;
+        Ok(())
+    }
 }
 
 pub(crate) fn get_operation_in_read(

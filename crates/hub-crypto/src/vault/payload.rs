@@ -113,7 +113,11 @@ pub(super) fn decode_root_session(
     if root.account_id() != account_id {
         return Err(VaultError::InvalidPayload);
     }
-    Ok(RootVaultSession { mnemonic, root })
+    Ok(RootVaultSession {
+        mnemonic,
+        root,
+        unlocked_at: std::time::Instant::now(),
+    })
 }
 
 pub(super) fn decode_device_session(plaintext: &[u8]) -> Result<DeviceVaultSession, VaultError> {
