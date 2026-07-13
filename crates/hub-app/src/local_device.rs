@@ -66,6 +66,10 @@ impl LocalDeviceNode {
         &self.endpoint
     }
 
+    pub(crate) fn signing_device(&self) -> &hub_crypto::DeviceKeyBundle {
+        self._vault.device()
+    }
+
     pub fn refresh_transport_binding(
         &self,
         app: &HubApp,

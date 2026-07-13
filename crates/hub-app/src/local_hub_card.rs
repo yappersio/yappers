@@ -1,0 +1,341 @@
+use hub_core::{
+    bounded::{BoundedString, LimitError},
+    codec::{CanonicalWireError, encode_canonical_body},
+    friend_code::FriendCode,
+    hub_card::{HubCard, HubCardUnsigned},
+    ids::{AccountId, IrohEndpointId, MailboxRequestId},
+    mailbox::{
+        MAX_MAILBOX_COMMAND_LIFETIME_MS, MailboxAuthorizedRequest, MailboxError,
+        MailboxResolverUpdateIntent, derive_mailbox_payload_hash,
+    },
+    manifest::{
+        DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
+        RelayUrls, TransportBinding,
+    },
+    wire::{FriendSubmissionSecret, MailboxOperation, MailboxOutcome, WireVersion},
+};
+use hub_crypto::{CryptoError, EntropyError, EntropySource, OsEntropy};
+use hub_net::{IrohEndpointAddr, MailboxClient, MailboxClientError};
+use hub_store::{GovernanceStoreError, HubCardStoreError, StoreError};
+use hub_viewbase::{CompleteGovernanceError, ManifestError, validate_complete_governance};
+
+use crate::{
+    AccountRebuildError, HubApp, ImportHubCardError, LocalDeviceNode, LocalTransportBindingError,
+    rebuild::load_governance,
+};
+
+#[derive(Clone, Debug)]
+pub struct DefaultMailboxRoute {
+    destination: IrohEndpointAddr,
+    endpoint_id: IrohEndpointId,
+    direct_addresses: DirectAddresses,
+    relay_urls: RelayUrls,
+}
+
+impl DefaultMailboxRoute {
+    pub fn from_endpoint_addr(destination: IrohEndpointAddr) -> Result<Self, LocalHubCardError> {
+        let endpoint_id = IrohEndpointId::from_bytes(*destination.id.as_bytes());
+        let direct_addresses =
+            bounded_addresses(destination.ip_addrs().map(|address| address.to_string()))?;
+        let relay_urls = bounded_relays(destination.relay_urls().map(|relay| relay.to_string()))?;
+        Ok(Self {
+            destination,
+            endpoint_id,
+            direct_addresses,
+            relay_urls,
+        })
+    }
+
+    #[must_use]
+    pub fn destination(&self) -> IrohEndpointAddr {
+        self.destination.clone()
+    }
+}
+
+#[derive(Clone)]
+pub struct PreparedLocalHubCard {
+    card: HubCard,
+    friend_code: FriendCode,
+}
+
+impl PreparedLocalHubCard {
+    #[must_use]
+    pub const fn card(&self) -> &HubCard {
+        &self.card
+    }
+
+    #[must_use]
+    pub const fn friend_code(&self) -> FriendCode {
+        self.friend_code
+    }
+}
+
+impl std::fmt::Debug for PreparedLocalHubCard {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PreparedLocalHubCard")
+            .field("account_id", &self.card.unsigned.account_id)
+            .field("rotation_epoch", &self.card.unsigned.rotation_epoch)
+            .field("friend_code", &"[REDACTED]")
+            .finish()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PublishedLocalHubCard {
+    prepared: PreparedLocalHubCard,
+}
+
+impl PublishedLocalHubCard {
+    #[must_use]
+    pub const fn prepared(&self) -> &PreparedLocalHubCard {
+        &self.prepared
+    }
+}
+
+impl LocalDeviceNode {
+    pub fn prepare_local_hub_card(
+        &self,
+        app: &HubApp,
+        mailbox: &DefaultMailboxRoute,
+        now_ms: u64,
+    ) -> Result<PreparedLocalHubCard, LocalHubCardError> {
+        let mut entropy = OsEntropy;
+        self.prepare_local_hub_card_with_entropy(app, mailbox, now_ms, &mut entropy)
+    }
+
+    pub async fn publish_local_hub_card(
+        &self,
+        app: &HubApp,
+        mailbox: &DefaultMailboxRoute,
+        prepared: &PreparedLocalHubCard,
+        now_ms: u64,
+    ) -> Result<PublishedLocalHubCard, LocalHubCardError> {
+        let current = current_local_card(app, self.identity().account_id(), now_ms)?
+            .ok_or(LocalHubCardError::LocalRouteUnavailable)?;
+        if current != prepared.card || !card_uses_mailbox(&current, mailbox) {
+            return Err(LocalHubCardError::PreparedCardStale);
+        }
+
+        let proof = current
+            .unsigned
+            .inline_manifest_proof
+            .clone()
+            .ok_or(LocalHubCardError::ManifestProofUnavailable)?;
+        let intent = MailboxResolverUpdateIntent {
+            version: WireVersion::new(),
+            hub_card_hash: derive_mailbox_payload_hash(&encode_canonical_body(&current)?),
+        };
+        let payload = encode_canonical_body(&intent)?;
+        let mut request_id = [0_u8; 16];
+        OsEntropy.fill(&mut request_id)?;
+        let command = self.signing_device().sign_mailbox_device_command(
+            hub_core::mailbox::MailboxDeviceCommandUnsigned {
+                version: WireVersion::new(),
+                operation: MailboxOperation::RESOLVER_UPDATE,
+                request_id: MailboxRequestId::from_bytes(request_id),
+                account_id: self.identity().account_id(),
+                device_id: self.identity().device_id(),
+                device_generation: self.identity().device_generation(),
+                manifest_id: current.unsigned.manifest_id,
+                client_endpoint_id: self.identity().iroh_endpoint_id(),
+                mailbox_inbox_id: current.unsigned.mailbox_inbox_id,
+                issued_at_ms: now_ms,
+                expires_at_ms: now_ms
+                    .checked_add(MAX_MAILBOX_COMMAND_LIFETIME_MS)
+                    .ok_or(LocalHubCardError::CommandExpiryOverflow)?,
+                payload_hash: derive_mailbox_payload_hash(&payload),
+            },
+        )?;
+        let request = MailboxAuthorizedRequest::new(command, proof, &intent)?;
+        let outcome = MailboxClient::new()
+            .resolver_update(self.endpoint(), mailbox.destination(), &request, &current)
+            .await?;
+        if outcome.outcome != MailboxOutcome::ACCEPTED {
+            return Err(LocalHubCardError::ResolverRejected(outcome.outcome));
+        }
+        Ok(PublishedLocalHubCard {
+            prepared: prepared.clone(),
+        })
+    }
+
+    fn prepare_local_hub_card_with_entropy(
+        &self,
+        app: &HubApp,
+        mailbox: &DefaultMailboxRoute,
+        now_ms: u64,
+        entropy: &mut impl EntropySource,
+    ) -> Result<PreparedLocalHubCard, LocalHubCardError> {
+        if app.store().local_identity()? != Some(self.identity()) {
+            return Err(LocalHubCardError::LocalIdentityMismatch);
+        }
+        let transport_binding = self.refresh_transport_binding(app)?;
+        let account_id = self.identity().account_id();
+        let current = current_local_card(app, account_id, now_ms)?;
+        let loaded = load_governance(app.store(), account_id)?;
+        let governance = validate_complete_governance(account_id, &loaded.operations)?;
+        if governance.reduction().governance_heads != loaded.frontier {
+            return Err(LocalHubCardError::GovernanceFrontierMismatch);
+        }
+        let manifest = governance.authority_snapshot()?.manifest().clone();
+
+        if let Some(card) = current
+            .as_ref()
+            .filter(|card| card_matches_current(card, self, mailbox, &transport_binding, &manifest))
+        {
+            return Ok(prepared(card.clone()));
+        }
+
+        let rotation_epoch = current.as_ref().map_or(Ok(1), |card| {
+            card.unsigned
+                .rotation_epoch
+                .checked_add(1)
+                .ok_or(LocalHubCardError::RotationEpochExhausted)
+        })?;
+        let friend_submission_secret = match &current {
+            Some(card) => card.unsigned.friend_submission_secret,
+            None => {
+                let mut bytes = [0_u8; 16];
+                entropy.fill(&mut bytes)?;
+                FriendSubmissionSecret::from_bytes(bytes)
+            }
+        };
+        let proof = ManifestGovernanceProof {
+            version: WireVersion::new(),
+            manifest: manifest.clone(),
+            governance_operations: GovernanceProofOperations::new(loaded.operations)?,
+            checkpoint: None,
+        };
+        let proof = ManifestProofBytes::new(encode_canonical_body(&proof)?)?;
+        let card = self.signing_device().sign_hub_card(HubCardUnsigned {
+            version: WireVersion::new(),
+            account_id,
+            rotation_epoch,
+            signer_device_id: self.identity().device_id(),
+            signer_device_generation: self.identity().device_generation(),
+            signer_public_key: self.signing_device().signing_key().public_key(),
+            transport_binding,
+            manifest_id: manifest.manifest_id,
+            manifest_generation: manifest.id_body.generation,
+            inline_manifest_proof: Some(proof),
+            mailbox_service_endpoint_id: mailbox.endpoint_id,
+            mailbox_service_direct_addresses: mailbox.direct_addresses.clone(),
+            mailbox_service_relay_urls: mailbox.relay_urls.clone(),
+            mailbox_inbox_id: manifest.id_body.mailbox_inbox_id,
+            friend_submission_secret,
+        })?;
+        app.install_local_hub_card(&card, now_ms)?;
+        Ok(prepared(card))
+    }
+}
+
+fn prepared(card: HubCard) -> PreparedLocalHubCard {
+    PreparedLocalHubCard {
+        friend_code: FriendCode::new(card.unsigned.friend_submission_secret),
+        card,
+    }
+}
+
+fn current_local_card(
+    app: &HubApp,
+    account_id: AccountId,
+    now_ms: u64,
+) -> Result<Option<HubCard>, HubCardStoreError> {
+    Ok(app
+        .store()
+        .hub_cards()
+        .mailbox_poll_routes(account_id, now_ms)?
+        .map(|routes| routes.current().clone()))
+}
+
+fn card_matches_current(
+    card: &HubCard,
+    node: &LocalDeviceNode,
+    mailbox: &DefaultMailboxRoute,
+    binding: &TransportBinding,
+    manifest: &hub_core::manifest::DeviceManifest,
+) -> bool {
+    card.unsigned.account_id == node.identity().account_id()
+        && card.unsigned.signer_device_id == node.identity().device_id()
+        && card.unsigned.signer_device_generation == node.identity().device_generation()
+        && card.unsigned.transport_binding == *binding
+        && card.unsigned.manifest_id == manifest.manifest_id
+        && card.unsigned.manifest_generation == manifest.id_body.generation
+        && card.unsigned.mailbox_inbox_id == manifest.id_body.mailbox_inbox_id
+        && card_uses_mailbox(card, mailbox)
+}
+
+fn card_uses_mailbox(card: &HubCard, mailbox: &DefaultMailboxRoute) -> bool {
+    card.unsigned.mailbox_service_endpoint_id == mailbox.endpoint_id
+        && card.unsigned.mailbox_service_direct_addresses == mailbox.direct_addresses
+        && card.unsigned.mailbox_service_relay_urls == mailbox.relay_urls
+}
+
+fn bounded_addresses(values: impl Iterator<Item = String>) -> Result<DirectAddresses, LimitError> {
+    let mut values = values
+        .map(BoundedString::new)
+        .collect::<Result<Vec<_>, _>>()?;
+    values.sort_by(|left, right| left.as_str().cmp(right.as_str()));
+    values.dedup_by(|left, right| left.as_str() == right.as_str());
+    DirectAddresses::new(values)
+}
+
+fn bounded_relays(values: impl Iterator<Item = String>) -> Result<RelayUrls, LimitError> {
+    let mut values = values
+        .map(BoundedString::new)
+        .collect::<Result<Vec<_>, _>>()?;
+    values.sort_by(|left, right| left.as_str().cmp(right.as_str()));
+    values.dedup_by(|left, right| left.as_str() == right.as_str());
+    RelayUrls::new(values)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum LocalHubCardError {
+    #[error("local node and application identity differ")]
+    LocalIdentityMismatch,
+    #[error("local HubCard route is unavailable")]
+    LocalRouteUnavailable,
+    #[error("prepared HubCard is no longer the current local route")]
+    PreparedCardStale,
+    #[error("current governance frontier changed during HubCard preparation")]
+    GovernanceFrontierMismatch,
+    #[error("current governance proof does not fit the inline HubCard limit")]
+    ManifestProofUnavailable,
+    #[error("HubCard rotation epoch is exhausted")]
+    RotationEpochExhausted,
+    #[error("mailbox command expiry overflow")]
+    CommandExpiryOverflow,
+    #[error("mailbox resolver rejected HubCard publication with outcome {0:?}")]
+    ResolverRejected(MailboxOutcome),
+    #[error(transparent)]
+    Entropy(#[from] EntropyError),
+    #[error(transparent)]
+    Limit(#[from] LimitError),
+    #[error(transparent)]
+    Canonical(#[from] CanonicalWireError),
+    #[error(transparent)]
+    Crypto(#[from] CryptoError),
+    #[error(transparent)]
+    Mailbox(#[from] MailboxError),
+    #[error(transparent)]
+    MailboxClient(#[from] MailboxClientError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    GovernanceStore(#[from] GovernanceStoreError),
+    #[error(transparent)]
+    Governance(#[from] CompleteGovernanceError),
+    #[error(transparent)]
+    Manifest(#[from] ManifestError),
+    #[error(transparent)]
+    Rebuild(#[from] AccountRebuildError),
+    #[error(transparent)]
+    LocalBinding(#[from] LocalTransportBindingError),
+    #[error(transparent)]
+    HubCardStore(#[from] HubCardStoreError),
+    #[error(transparent)]
+    Import(#[from] ImportHubCardError),
+}
+
+#[cfg(test)]
+mod tests;
