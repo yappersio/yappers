@@ -35,8 +35,9 @@ pub use governance::{
 };
 pub use hub_card::{CryptographicallyVerifiedHubCard, verify_hub_card};
 pub use pairing::{
-    PAIRING_EXPORTER_LABEL, PairingExporterSecret, open_pairing_confirmation,
-    pairing_exporter_context, seal_pairing_confirmation,
+    PAIRING_EXPORTER_LABEL, PairingExporterSecret, VerifiedPairingAuthorizationProposal,
+    create_pairing_authorization_proposal, open_pairing_confirmation, pairing_exporter_context,
+    seal_pairing_confirmation, verify_pairing_authorization_proposal,
 };
 pub use root::RootSigningKey;
 pub use seed::AccountMnemonic;

@@ -6,26 +6,27 @@ use hub_core::{
     control::{PairingBody, PairingControlError},
     ids::{AccountId, DeviceId, IrohEndpointId, MailboxInboxId, PairingSessionId},
     limits::{
-        DIRECT_ADDRESS_STRING_BYTES, PAIRING_APPROVER_CHALLENGE_BYTES, PAIRING_COMPLETION_BYTES,
-        PAIRING_CONFIRMATION_BYTES, PAIRING_DIRECT_ADDRESSES,
-        PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES, PAIRING_QR_PAYLOAD_BYTES,
-        PAIRING_QR_VISIBLE_CHARS, PAIRING_QR_ZBASE32_CHARS, PAIRING_RELAY_URLS,
-        PAIRING_SESSION_CONTROL_TTL_MS, PAIRING_SESSION_OFFER_BYTES, RELAY_URL_BYTES,
+        DIRECT_ADDRESS_STRING_BYTES, PAIRING_APPROVER_CHALLENGE_BYTES,
+        PAIRING_AUTHORIZATION_PROPOSAL_BYTES, PAIRING_COMPLETION_BYTES, PAIRING_CONFIRMATION_BYTES,
+        PAIRING_DIRECT_ADDRESSES, PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES,
+        PAIRING_QR_PAYLOAD_BYTES, PAIRING_QR_VISIBLE_CHARS, PAIRING_QR_ZBASE32_CHARS,
+        PAIRING_RELAY_URLS, PAIRING_SESSION_CONTROL_TTL_MS, PAIRING_SESSION_OFFER_BYTES,
+        RELAY_URL_BYTES,
     },
     manifest::{
         ActiveDeviceEntry, DeviceManifest, ManifestGovernanceProof, ManifestIdBody,
         ManifestProofBytes, TransportBinding, TransportBindingUnsigned, derive_manifest_id,
     },
     pairing::{
-        PAIRING_SESSION_SECRET_BYTES, PairingApproverChallenge, PairingCompletion,
-        PairingConfirmation, PairingDirectAddresses, PairingPreAuthorizationTranscript,
-        PairingQrPayload, PairingRelayUrls, PairingSessionOffer, PairingSessionSecret,
-        PairingShapeError,
+        PAIRING_SESSION_SECRET_BYTES, PairingApproverChallenge, PairingAuthorizationProposal,
+        PairingCompletion, PairingConfirmation, PairingDirectAddresses,
+        PairingPreAuthorizationTranscript, PairingQrPayload, PairingRelayUrls, PairingSessionOffer,
+        PairingSessionSecret, PairingShapeError, derive_pairing_transcript_digest,
     },
     wire::{
         Ed25519PublicKey, Ed25519Signature, HpkeEncapsulation, PairingConfirmationCiphertext,
-        PairingConfirmationDigest, PairingConfirmationRole, PairingMode, PairingNonce, WireVersion,
-        X25519PublicKey,
+        PairingConfirmationDigest, PairingConfirmationRole, PairingMode, PairingNonce,
+        PairingTranscriptDigest, WireVersion, X25519PublicKey,
     },
 };
 use zeroize::ZeroizeOnDrop;
@@ -196,6 +197,42 @@ fn pairing_exchange_carriers_bind_kind_session_and_expiry() {
 }
 
 #[test]
+fn authorization_proposal_binds_exact_transcript_and_transport() {
+    let transcript = transcript();
+    let proposal = authorization_proposal();
+    proposal.validate_for_transcript(&transcript).unwrap();
+
+    let encoded = encode_canonical_body(&proposal).unwrap();
+    assert!(encoded.len() <= PAIRING_AUTHORIZATION_PROPOSAL_BYTES);
+    assert_eq!(
+        decode_canonical_body::<PairingAuthorizationProposal>(&encoded).unwrap(),
+        proposal
+    );
+
+    let mut changed = proposal.clone();
+    changed.initial_transport_binding.unsigned.iroh_endpoint_id =
+        IrohEndpointId::from_bytes([90; 32]);
+    assert_eq!(
+        changed.validate_for_transcript(&transcript),
+        Err(PairingShapeError::AuthorizationTranscriptMismatch)
+    );
+
+    let mut changed = proposal.clone();
+    changed.transcript_digest = PairingTranscriptDigest::from_bytes([91; 32]);
+    assert_eq!(
+        changed.validate_for_transcript(&transcript),
+        Err(PairingShapeError::AuthorizationTranscriptMismatch)
+    );
+
+    let mut changed = proposal;
+    changed.initial_transport_binding.device_signature = Ed25519Signature::from_bytes([0; 64]);
+    assert_eq!(
+        changed.validate_shape(),
+        Err(PairingShapeError::InvalidAuthorizationBinding)
+    );
+}
+
+#[test]
 fn pairing_shapes_fail_closed() {
     let mut value = offer();
     value.session_id = PairingSessionId::from_bytes([0; 16]);
@@ -304,6 +341,7 @@ fn pairing_limits_and_secret_ownership_are_explicit() {
     assert_eq!(PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES, 66_800);
     assert_eq!(PAIRING_CONFIRMATION_BYTES, 96);
     assert_eq!(PAIRING_COMPLETION_BYTES, 64);
+    assert_eq!(PAIRING_AUTHORIZATION_PROPOSAL_BYTES, 8_192);
     assert_eq!(PAIRING_QR_ZBASE32_CHARS, 1_639);
     assert_eq!(PAIRING_QR_VISIBLE_CHARS, 1_647);
     assert!(
@@ -396,6 +434,10 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
             encode_canonical_body(&confirmation()).unwrap(),
         ),
         ("completion", encode_canonical_body(&completion()).unwrap()),
+        (
+            "authorization-proposal",
+            encode_canonical_body(&authorization_proposal()).unwrap(),
+        ),
         (
             "session-ttl-ms",
             PAIRING_SESSION_CONTROL_TTL_MS.to_be_bytes().to_vec(),
@@ -510,6 +552,36 @@ fn confirmation() -> PairingConfirmation {
 fn completion() -> PairingCompletion {
     PairingCompletion::for_confirmation(PairingSessionId::from_bytes([1; 16]), &confirmation())
         .unwrap()
+}
+
+fn authorization_proposal() -> PairingAuthorizationProposal {
+    let transcript = transcript();
+    let offer = &transcript.offer;
+    PairingAuthorizationProposal {
+        version: WireVersion::new(),
+        session_id: offer.session_id,
+        requested_account_id: transcript.challenge.requested_account_id,
+        initiator_device_id: offer.initiator_device_id,
+        proposed_device_generation: offer.proposed_device_generation,
+        signing_public_key: offer.signing_public_key,
+        encryption_public_key: offer.encryption_public_key,
+        transcript_digest: derive_pairing_transcript_digest(&transcript).unwrap(),
+        initial_transport_binding: TransportBinding {
+            version: WireVersion::new(),
+            unsigned: TransportBindingUnsigned {
+                version: WireVersion::new(),
+                account_id: transcript.challenge.requested_account_id,
+                device_id: offer.initiator_device_id,
+                device_generation: offer.proposed_device_generation,
+                iroh_endpoint_id: offer.initiator_endpoint_id,
+                addressing_generation: 1,
+                direct_addresses: BoundedVec::new(offer.direct_addresses.clone().into_inner())
+                    .unwrap(),
+                relay_urls: BoundedVec::new(offer.relay_urls.clone().into_inner()).unwrap(),
+            },
+            device_signature: Ed25519Signature::from_bytes([17; 64]),
+        },
+    }
 }
 
 fn direct(value: &str) -> BoundedString<DIRECT_ADDRESS_STRING_BYTES> {

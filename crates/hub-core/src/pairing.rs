@@ -13,16 +13,16 @@ use crate::{
     },
     ids::{AccountId, DeviceId, IrohEndpointId, ManifestId, PairingSessionId},
     limits::{
-        DIRECT_ADDRESS_STRING_BYTES, PAIRING_APPROVER_CHALLENGE_BYTES, PAIRING_COMPLETION_BYTES,
-        PAIRING_CONFIRMATION_BYTES, PAIRING_DIRECT_ADDRESSES,
-        PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES, PAIRING_QR_PAYLOAD_BYTES, PAIRING_RELAY_URLS,
-        PAIRING_SESSION_OFFER_BYTES, RELAY_URL_BYTES,
+        DIRECT_ADDRESS_STRING_BYTES, PAIRING_APPROVER_CHALLENGE_BYTES,
+        PAIRING_AUTHORIZATION_PROPOSAL_BYTES, PAIRING_COMPLETION_BYTES, PAIRING_CONFIRMATION_BYTES,
+        PAIRING_DIRECT_ADDRESSES, PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES,
+        PAIRING_QR_PAYLOAD_BYTES, PAIRING_RELAY_URLS, PAIRING_SESSION_OFFER_BYTES, RELAY_URL_BYTES,
     },
-    manifest::{ManifestGovernanceProof, ManifestProofBytes},
+    manifest::{ManifestGovernanceProof, ManifestProofBytes, TransportBinding},
     wire::{
         Ed25519PublicKey, HpkeEncapsulation, PairingConfirmationCiphertext,
-        PairingConfirmationDigest, PairingConfirmationRole, PairingMode, PairingNonce, WireVersion,
-        X25519PublicKey,
+        PairingConfirmationDigest, PairingConfirmationRole, PairingMode, PairingNonce,
+        PairingTranscriptDigest, WireVersion, X25519PublicKey,
     },
 };
 
@@ -111,6 +111,19 @@ pub struct PairingCompletion {
     pub version: WireVersion,
     pub session_id: PairingSessionId,
     pub initiator_confirmation_digest: PairingConfirmationDigest,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairingAuthorizationProposal {
+    pub version: WireVersion,
+    pub session_id: PairingSessionId,
+    pub requested_account_id: AccountId,
+    pub initiator_device_id: DeviceId,
+    pub proposed_device_generation: u32,
+    pub signing_public_key: Ed25519PublicKey,
+    pub encryption_public_key: X25519PublicKey,
+    pub transcript_digest: PairingTranscriptDigest,
+    pub initial_transport_binding: TransportBinding,
 }
 
 impl std::fmt::Debug for PairingSessionOffer {
@@ -345,6 +358,79 @@ impl PairingCompletion {
     }
 }
 
+pub fn derive_pairing_transcript_digest(
+    transcript: &PairingPreAuthorizationTranscript,
+) -> Result<PairingTranscriptDigest, CanonicalWireError> {
+    let canonical = crate::codec::encode_canonical_body(transcript)?;
+    Ok(PairingTranscriptDigest::from_bytes(blake3::derive_key(
+        "hub.pairing-transcript-digest.v1",
+        &canonical,
+    )))
+}
+
+impl PairingAuthorizationProposal {
+    pub fn validate_shape(&self) -> Result<(), PairingShapeError> {
+        if all_zero(self.session_id.as_bytes()) {
+            return Err(PairingShapeError::ZeroSessionId);
+        }
+        if all_zero(self.requested_account_id.as_bytes()) {
+            return Err(PairingShapeError::ZeroRequestedAccountId);
+        }
+        if all_zero(self.initiator_device_id.as_bytes()) {
+            return Err(PairingShapeError::ZeroDeviceId);
+        }
+        if self.proposed_device_generation == 0 {
+            return Err(PairingShapeError::ZeroDeviceGeneration);
+        }
+        if all_zero(self.signing_public_key.as_bytes()) {
+            return Err(PairingShapeError::ZeroSigningKey);
+        }
+        if all_zero(self.encryption_public_key.as_bytes()) {
+            return Err(PairingShapeError::ZeroEncryptionKey);
+        }
+        if all_zero(self.transcript_digest.as_bytes()) {
+            return Err(PairingShapeError::ZeroTranscriptDigest);
+        }
+        let binding = &self.initial_transport_binding;
+        if binding.unsigned.account_id != self.requested_account_id
+            || binding.unsigned.device_id != self.initiator_device_id
+            || binding.unsigned.device_generation != self.proposed_device_generation
+            || all_zero(binding.unsigned.iroh_endpoint_id.as_bytes())
+            || all_zero(binding.device_signature.as_bytes())
+            || binding.unsigned.validate_hint_order().is_err()
+        {
+            return Err(PairingShapeError::InvalidAuthorizationBinding);
+        }
+        Ok(())
+    }
+
+    pub fn validate_for_transcript(
+        &self,
+        transcript: &PairingPreAuthorizationTranscript,
+    ) -> Result<(), PairingShapeError> {
+        self.validate_shape()?;
+        transcript.validate_shape()?;
+        let offer = &transcript.offer;
+        let binding = &self.initial_transport_binding.unsigned;
+        let digest = derive_pairing_transcript_digest(transcript)
+            .map_err(|_| PairingShapeError::AuthorizationTranscriptMismatch)?;
+        if self.session_id != offer.session_id
+            || self.requested_account_id != transcript.challenge.requested_account_id
+            || self.initiator_device_id != offer.initiator_device_id
+            || self.proposed_device_generation != offer.proposed_device_generation
+            || self.signing_public_key != offer.signing_public_key
+            || self.encryption_public_key != offer.encryption_public_key
+            || self.transcript_digest != digest
+            || binding.iroh_endpoint_id != offer.initiator_endpoint_id
+            || binding.direct_addresses.as_slice() != offer.direct_addresses.as_slice()
+            || binding.relay_urls.as_slice() != offer.relay_urls.as_slice()
+        {
+            return Err(PairingShapeError::AuthorizationTranscriptMismatch);
+        }
+        Ok(())
+    }
+}
+
 fn validate_routes(
     direct_addresses: &PairingDirectAddresses,
     relay_urls: &PairingRelayUrls,
@@ -451,6 +537,12 @@ pub enum PairingShapeError {
     ZeroConfirmationCiphertext,
     #[error("pairing completion confirmation digest must not be zero")]
     ZeroConfirmationDigest,
+    #[error("pairing transcript digest must not be zero")]
+    ZeroTranscriptDigest,
+    #[error("pairing authorization transport binding is invalid")]
+    InvalidAuthorizationBinding,
+    #[error("pairing authorization proposal does not match the transcript")]
+    AuthorizationTranscriptMismatch,
     #[error("pairing offer must contain at least one route")]
     MissingRoute,
     #[error("pairing direct addresses must be nonempty, sorted, and unique")]
@@ -528,5 +620,17 @@ impl CanonicalBody for PairingCompletion {
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_shape()
             .map_err(|_| CanonicalShapeError::new("invalid pairing completion"))
+    }
+}
+
+impl private::Sealed for PairingAuthorizationProposal {}
+
+impl CanonicalBody for PairingAuthorizationProposal {
+    const BODY_NAME: &'static str = "pairing-authorization-proposal-v1";
+    const MAX_BODY_BYTES: usize = PAIRING_AUTHORIZATION_PROPOSAL_BYTES;
+
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        self.validate_shape()
+            .map_err(|_| CanonicalShapeError::new("invalid pairing authorization proposal"))
     }
 }

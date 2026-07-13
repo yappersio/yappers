@@ -193,6 +193,11 @@ fixed_wire_bytes!(
     32
 );
 fixed_wire_bytes!(
+    /// Domain-separated digest of one canonical pairing transcript.
+    PairingTranscriptDigest,
+    32
+);
+fixed_wire_bytes!(
     /// HPKE-wrapped packet key ciphertext bytes.
     WrappedKeyCiphertext,
     48

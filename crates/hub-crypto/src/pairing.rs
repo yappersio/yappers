@@ -3,8 +3,11 @@
 use std::fmt;
 
 use hub_core::{
-    codec::encode_canonical_body,
-    pairing::{PairingConfirmation, PairingPreAuthorizationTranscript, PairingSessionSecret},
+    manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
+    pairing::{
+        PairingAuthorizationProposal, PairingConfirmation, PairingPreAuthorizationTranscript,
+        PairingSessionSecret, derive_pairing_transcript_digest,
+    },
     wire::{
         HpkeEncapsulation, PairingConfirmationCiphertext, PairingConfirmationRole, X25519PublicKey,
     },
@@ -12,14 +15,16 @@ use hub_core::{
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::{
-    CryptoError, DeviceEncryptionKey, EntropySource,
-    provider::{open_pairing_psk_confirmation, seal_pairing_psk_confirmation},
+    CryptoError, DeviceEncryptionKey, DeviceKeyBundle, EntropySource,
+    provider::{
+        open_pairing_psk_confirmation, seal_pairing_psk_confirmation, validate_hpke_public_key,
+    },
+    signing::verify_transport_binding,
 };
 
 /// Fixed Iroh TLS-exporter label for QR pairing connection binding.
 pub const PAIRING_EXPORTER_LABEL: &[u8] = b"EXPORTER-hub-pairing-v1";
 
-const TRANSCRIPT_DIGEST_CONTEXT: &str = "hub.pairing-transcript-digest.v1";
 const HPKE_INFO_DOMAIN: &[u8] = b"hub.pairing-hpke-info.v1";
 const CONFIRMATION_AAD_DOMAIN: &[u8] = b"hub.pairing-confirmation-aad.v1";
 const CONFIRMATION_BODY: &[u8; 32] = b"hub.pairing.confirmation.body.v1";
@@ -45,6 +50,83 @@ impl fmt::Debug for PairingExporterSecret {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("PairingExporterSecret([REDACTED])")
     }
+}
+
+#[derive(Clone, Debug)]
+pub struct VerifiedPairingAuthorizationProposal(PairingAuthorizationProposal);
+
+impl VerifiedPairingAuthorizationProposal {
+    #[must_use]
+    pub fn proposal(&self) -> &PairingAuthorizationProposal {
+        &self.0
+    }
+
+    #[must_use]
+    pub fn into_proposal(self) -> PairingAuthorizationProposal {
+        self.0
+    }
+}
+
+pub fn create_pairing_authorization_proposal(
+    initiator: &DeviceKeyBundle,
+    transcript: &PairingPreAuthorizationTranscript,
+    addressing_generation: u32,
+) -> Result<PairingAuthorizationProposal, CryptoError> {
+    transcript
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let offer = &transcript.offer;
+    if initiator.device_id() != offer.initiator_device_id
+        || initiator.generation() != offer.proposed_device_generation
+        || initiator.signing_key().public_key() != offer.signing_public_key
+        || initiator.encryption_key().public_key() != offer.encryption_public_key
+    {
+        return Err(CryptoError::SelectorMismatch);
+    }
+    let unsigned = TransportBindingUnsigned {
+        version: hub_core::wire::WireVersion::new(),
+        account_id: transcript.challenge.requested_account_id,
+        device_id: initiator.device_id(),
+        device_generation: initiator.generation(),
+        iroh_endpoint_id: offer.initiator_endpoint_id,
+        addressing_generation,
+        direct_addresses: DirectAddresses::new(offer.direct_addresses.clone().into_inner())
+            .map_err(|_| CryptoError::InvalidProtocolBody)?,
+        relay_urls: RelayUrls::new(offer.relay_urls.clone().into_inner())
+            .map_err(|_| CryptoError::InvalidProtocolBody)?,
+    };
+    let initial_transport_binding = initiator.sign_transport_binding(unsigned)?;
+    let proposal = PairingAuthorizationProposal {
+        version: hub_core::wire::WireVersion::new(),
+        session_id: offer.session_id,
+        requested_account_id: transcript.challenge.requested_account_id,
+        initiator_device_id: initiator.device_id(),
+        proposed_device_generation: initiator.generation(),
+        signing_public_key: initiator.signing_key().public_key(),
+        encryption_public_key: initiator.encryption_key().public_key(),
+        transcript_digest: derive_pairing_transcript_digest(transcript)
+            .map_err(|_| CryptoError::CanonicalTranscriptFailed)?,
+        initial_transport_binding,
+    };
+    proposal
+        .validate_for_transcript(transcript)
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    Ok(proposal)
+}
+
+pub fn verify_pairing_authorization_proposal(
+    proposal: &PairingAuthorizationProposal,
+    transcript: &PairingPreAuthorizationTranscript,
+) -> Result<VerifiedPairingAuthorizationProposal, CryptoError> {
+    proposal
+        .validate_for_transcript(transcript)
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    verify_transport_binding(
+        proposal.signing_public_key,
+        &proposal.initial_transport_binding,
+    )?;
+    validate_hpke_public_key(proposal.encryption_public_key)?;
+    Ok(VerifiedPairingAuthorizationProposal(proposal.clone()))
 }
 
 /// Canonical connection-exporter context for this pre-authorization transcript.
@@ -137,9 +219,9 @@ fn validate_pairing_secrets(
 fn transcript_digest(
     transcript: &PairingPreAuthorizationTranscript,
 ) -> Result<[u8; 32], CryptoError> {
-    let canonical =
-        encode_canonical_body(transcript).map_err(|_| CryptoError::CanonicalTranscriptFailed)?;
-    Ok(blake3::derive_key(TRANSCRIPT_DIGEST_CONTEXT, &canonical))
+    derive_pairing_transcript_digest(transcript)
+        .map(|digest| digest.into_bytes())
+        .map_err(|_| CryptoError::CanonicalTranscriptFailed)
 }
 
 fn recipient_public_key(

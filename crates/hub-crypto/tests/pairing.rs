@@ -17,8 +17,9 @@ use hub_core::{
     },
 };
 use hub_crypto::{
-    DeviceKeyBundle, EntropyError, EntropySource, PairingExporterSecret, open_pairing_confirmation,
-    pairing_exporter_context, seal_pairing_confirmation,
+    DeviceKeyBundle, EntropyError, EntropySource, PairingExporterSecret,
+    create_pairing_authorization_proposal, open_pairing_confirmation, pairing_exporter_context,
+    seal_pairing_confirmation, verify_pairing_authorization_proposal,
 };
 
 const PAIRING_VECTOR: &str =
@@ -268,6 +269,50 @@ fn zero_qr_secret_and_zero_exporter_fail_closed() {
             &mut PatternEntropy(80),
         )
         .is_err()
+    );
+}
+
+#[test]
+fn authorization_proposal_is_device_signed_and_transcript_bound() {
+    let fixture = Fixture::new();
+    let proposal =
+        create_pairing_authorization_proposal(&fixture.initiator, &fixture.transcript, 1).unwrap();
+    let verified = verify_pairing_authorization_proposal(&proposal, &fixture.transcript).unwrap();
+    assert_eq!(verified.proposal(), &proposal);
+    assert_eq!(
+        proposal.initial_transport_binding.unsigned.iroh_endpoint_id,
+        fixture.transcript.offer.initiator_endpoint_id
+    );
+    assert_eq!(
+        proposal
+            .initial_transport_binding
+            .unsigned
+            .direct_addresses
+            .as_slice(),
+        fixture.transcript.offer.direct_addresses.as_slice()
+    );
+    assert_eq!(
+        proposal
+            .initial_transport_binding
+            .unsigned
+            .relay_urls
+            .as_slice(),
+        fixture.transcript.offer.relay_urls.as_slice()
+    );
+
+    let mut tampered = proposal.clone();
+    tampered.initial_transport_binding.device_signature = Ed25519Signature::from_bytes([99; 64]);
+    assert!(verify_pairing_authorization_proposal(&tampered, &fixture.transcript).is_err());
+
+    let mut changed_transcript = fixture.transcript.clone();
+    changed_transcript.offer.initiator_nonce = PairingNonce::from_bytes([98; 32]);
+    assert!(verify_pairing_authorization_proposal(&proposal, &changed_transcript).is_err());
+
+    assert!(
+        create_pairing_authorization_proposal(&fixture.approver, &fixture.transcript, 1).is_err()
+    );
+    assert!(
+        create_pairing_authorization_proposal(&fixture.initiator, &fixture.transcript, 0).is_err()
     );
 }
 
