@@ -18,7 +18,7 @@ use hub_net::{
     DeviceCatalogHandler, EndpointConfig, EndpointMode, HubProtocol, HubRouterBuilder,
     PairingClient, PairingClientError, PairingHandler,
 };
-use hub_store::{DocumentDescriptor, PairingBootstrapStage};
+use hub_store::PairingBootstrapStage;
 use hub_viewbase::validate_complete_governance;
 use iroh::{EndpointAddr, SecretKey};
 
@@ -32,7 +32,7 @@ use crate::{
     pairing_service::tests::{FixedClock, Fixture, PatternEntropy},
     sync::{
         AccountDocumentDescriptor, DeviceSyncHandler, DeviceSyncRuntimeConfig, DocumentActor,
-        DocumentLimits, SignedOpDocument,
+        DocumentLimits,
     },
 };
 
@@ -479,12 +479,6 @@ fn add_account_document(
         .unwrap()
         .manifest()
         .manifest_id;
-    let mut document = SignedOpDocument::create(
-        descriptor.clone(),
-        DocumentActor::new(fixture.approver.device_id(), fixture.approver.generation()).unwrap(),
-        DocumentLimits::production(),
-    )
-    .unwrap();
     let id_body = OperationIdBody {
         version: WireVersion::new(),
         account_id,
@@ -508,20 +502,15 @@ fn add_account_document(
             id_body,
         })
         .unwrap();
-    document.append(&operation).unwrap();
-    let heads = document
-        .heads()
-        .into_iter()
-        .map(|head| head.0)
-        .collect::<Vec<_>>();
-    let bytes = document.save().unwrap();
-    app.store()
-        .documents()
-        .compare_and_replace(
-            &DocumentDescriptor::new(account_id, body).unwrap(),
+    let local = fixture.approver.prove_locally_authored(&operation).unwrap();
+    app.local_documents()
+        .publish(
+            &local,
             None,
-            &heads,
-            &bytes,
+            descriptor.clone(),
+            DocumentActor::new(fixture.approver.device_id(), fixture.approver.generation())
+                .unwrap(),
+            DocumentLimits::production(),
         )
         .unwrap();
     descriptor
