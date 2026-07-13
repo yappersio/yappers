@@ -25,6 +25,8 @@ impl Store {
                 source,
             })?;
         schema_init::initialize(&database)?;
+        crate::pairing_bootstrap::audit_pairing_bootstraps(&database)?;
+        crate::pairing_catch_up::audit_pairing_catch_up(&database)?;
         crate::relationship::audit(&database)?;
         crate::account_view::audit(&database)?;
         crate::peer_governance::audit(&database)?;
@@ -37,8 +39,6 @@ impl Store {
         crate::hub_card::audit_hub_cards(&database)?;
         crate::hub_card::audit_mailbox_route_grace(&database)?;
         crate::transport_binding::audit_transport_bindings(&database)?;
-        crate::pairing_bootstrap::audit_pairing_bootstraps(&database)?;
-        crate::pairing_catch_up::audit_pairing_catch_up(&database)?;
         Ok(Self {
             data_dir,
             database,

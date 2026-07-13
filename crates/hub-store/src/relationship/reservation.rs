@@ -1,4 +1,7 @@
+use std::collections::BTreeMap;
+
 use hub_core::{
+    device_catalog::CatalogEntry,
     document::RelationshipDocumentIdBody,
     ids::{AccountId, DocumentId},
     relationship_store::{RelationshipPeerHold, RelationshipPeerSafetyGate},
@@ -7,9 +10,15 @@ use hub_core::{
 use redb::ReadableTable;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
-use crate::{StoreError, schema};
+use crate::{StoreError, documents::account_document_count, schema};
 
-use super::{RelationshipStoreError, keys};
+use super::{
+    RelationshipStoreError, keys,
+    repository::{
+        MAX_ACCOUNT_DOCUMENTS_WITH_RELATIONSHIPS, apply_usage_delta, persist_usage,
+        read_account_usage, read_directory_usage,
+    },
+};
 
 pub(super) const RESERVATION_QUOTA_BYTES: u64 = 512;
 
@@ -115,6 +124,84 @@ pub(crate) fn account_snapshot_in_write(
         .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
         .map_err(StoreError::from)?;
     account_snapshot_from_table(&table, local_account)
+}
+
+pub(crate) fn reserve_pairing_catalog_in_write(
+    write: &redb::WriteTransaction,
+    local_account: AccountId,
+    entries: &[CatalogEntry],
+) -> Result<(), RelationshipStoreError> {
+    let mut requested = BTreeMap::new();
+    let mut requested_peers = std::collections::BTreeSet::new();
+    for entry in entries {
+        let Some(descriptor) = entry.descriptor.relationship.as_ref() else {
+            continue;
+        };
+        if descriptor.owner_account != local_account
+            || hub_core::document::derive_relationship_document_id(descriptor).ok()
+                != Some(entry.document_id)
+            || !requested_peers.insert(descriptor.peer_account)
+            || requested
+                .insert(entry.document_id, descriptor.clone())
+                .is_some()
+        {
+            return Err(RelationshipStoreError::PairingCatalogMismatch);
+        }
+    }
+
+    let existing = account_snapshot_in_write(write, local_account)?;
+    for reservation in &existing {
+        if requested.get(&reservation.document_id) != Some(&reservation.descriptor) {
+            return Err(RelationshipStoreError::PairingCatalogMismatch);
+        }
+    }
+    let existing = existing
+        .into_iter()
+        .map(|reservation| reservation.document_id)
+        .collect::<std::collections::BTreeSet<_>>();
+    let additions = requested
+        .into_iter()
+        .filter(|(document_id, _)| !existing.contains(document_id))
+        .collect::<Vec<_>>();
+    if additions.is_empty() {
+        return Ok(());
+    }
+
+    let documents = write
+        .open_table(schema::DOCUMENTS)
+        .map_err(StoreError::from)?;
+    if account_document_count(local_account, &documents)? > MAX_ACCOUNT_DOCUMENTS_WITH_RELATIONSHIPS
+    {
+        return Err(RelationshipStoreError::AccountDocumentReserveUnavailable);
+    }
+    drop(documents);
+
+    let mut account_usage = read_account_usage(write, local_account)?;
+    let mut directory_usage = read_directory_usage(write)?;
+    let encoded = additions
+        .into_iter()
+        .map(|(document_id, descriptor)| {
+            apply_usage_delta(&mut account_usage, &mut directory_usage, 0, 0, true)?;
+            let reservation =
+                RelationshipPeerReservation::reserved(local_account, document_id, descriptor);
+            Ok((document_id, encode(&reservation)?))
+        })
+        .collect::<Result<Vec<_>, RelationshipStoreError>>()?;
+    {
+        let mut reservations = write
+            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
+            .map_err(StoreError::from)?;
+        for (document_id, value) in encoded {
+            reservations
+                .insert(
+                    keys::reservation_key(local_account, document_id).as_slice(),
+                    value.as_slice(),
+                )
+                .map_err(StoreError::from)?;
+        }
+    }
+    super::quarantine::ensure_empty_frontier(write, local_account)?;
+    persist_usage(write, &account_usage, &directory_usage)
 }
 
 pub(crate) fn is_materialized_in_write(

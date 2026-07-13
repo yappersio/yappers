@@ -4,7 +4,9 @@ use hub_core::{
         CatalogEntry, CatalogIdBody, CatalogPageUnsigned, CatalogRequestUnsigned, derive_catalog_id,
     },
     device_sync::SyncHeads,
-    document::SyncDocumentDescriptor,
+    document::{
+        RelationshipDocumentIdBody, SyncDocumentDescriptor, derive_relationship_document_id,
+    },
     governance::{
         DocumentIdBody, GovernanceRefs, RootGovernanceEnvelope, ScopeIdBody, derive_scope_id,
     },
@@ -18,7 +20,7 @@ use hub_core::{
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
 use hub_store::{
-    PairingCatchUpEvidence, PairingCatchUpStoreError, Store, StoreError,
+    PairingCatchUpEvidence, PairingCatchUpStoreError, RelationshipStoreError, Store, StoreError,
     TransportBindingInstallOutcome, TransportBindingSelector, TransportBindingStoreError,
 };
 use hub_viewbase::validate_complete_governance;
@@ -111,6 +113,13 @@ impl Fixture {
     }
 
     fn evidence(&self) -> PairingCatchUpEvidence {
+        self.evidence_with_entries(Vec::new())
+    }
+
+    fn evidence_with_entries(
+        &self,
+        mut extra_entries: Vec<CatalogEntry>,
+    ) -> PairingCatchUpEvidence {
         let scope_id = derive_scope_id(&ScopeIdBody::account(self.account_id())).unwrap();
         let descriptor = SyncDocumentDescriptor::account(DocumentIdBody {
             version: WireVersion::new(),
@@ -119,12 +128,13 @@ impl Fixture {
             partition: 0,
             generation: 1,
         });
-        let entry = CatalogEntry {
+        extra_entries.push(CatalogEntry {
             version: WireVersion::new(),
             document_id: descriptor.derive_document_id().unwrap(),
             descriptor,
             heads: SyncHeads::new(vec![[40; 32]]).unwrap(),
-        };
+        });
+        extra_entries.sort_by_key(|entry| entry.document_id);
         let request = self
             .second
             .sign_catalog_request(CatalogRequestUnsigned {
@@ -143,33 +153,41 @@ impl Fixture {
         let catalog = CatalogIdBody {
             version: WireVersion::new(),
             account_id: self.account_id(),
-            entries: BoundedVec::new(vec![entry.clone()]).unwrap(),
+            entries: BoundedVec::new(extra_entries.clone()).unwrap(),
             peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
         };
-        let page = self
-            .first
-            .sign_catalog_page(CatalogPageUnsigned {
-                version: WireVersion::new(),
-                request_id: request.request_id,
-                request_nonce: request.unsigned.request_nonce,
-                account_id: self.account_id(),
-                responder_device_id: self.first.device_id(),
-                responder_device_generation: self.first.generation(),
-                responder_manifest_id: self.bundle.manifest.manifest_id,
-                initiator_endpoint_id: SECOND_ENDPOINT,
-                responder_endpoint_id: FIRST_ENDPOINT,
-                catalog_id: derive_catalog_id(&catalog).unwrap(),
-                page_index: 0,
-                entries: BoundedVec::new(vec![entry]).unwrap(),
-                peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
-                next_cursor: None,
-                complete: true,
+        let catalog_id = derive_catalog_id(&catalog).unwrap();
+        let page_count = extra_entries.len().div_ceil(256);
+        let pages = extra_entries
+            .chunks(256)
+            .enumerate()
+            .map(|(page_index, entries)| {
+                let complete = page_index + 1 == page_count;
+                self.first
+                    .sign_catalog_page(CatalogPageUnsigned {
+                        version: WireVersion::new(),
+                        request_id: request.request_id,
+                        request_nonce: request.unsigned.request_nonce,
+                        account_id: self.account_id(),
+                        responder_device_id: self.first.device_id(),
+                        responder_device_generation: self.first.generation(),
+                        responder_manifest_id: self.bundle.manifest.manifest_id,
+                        initiator_endpoint_id: SECOND_ENDPOINT,
+                        responder_endpoint_id: FIRST_ENDPOINT,
+                        catalog_id,
+                        page_index: u32::try_from(page_index).unwrap(),
+                        entries: BoundedVec::new(entries.to_vec()).unwrap(),
+                        peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
+                        next_cursor: (!complete).then(|| entries.last().unwrap().document_id),
+                        complete,
+                    })
+                    .unwrap()
             })
-            .unwrap();
+            .collect();
         PairingCatchUpEvidence {
             version: WireVersion::new(),
             request,
-            pages: vec![page],
+            pages,
         }
     }
 
@@ -245,6 +263,178 @@ fn signed_complete_catalog_survives_restart_and_replay() {
             .unwrap(),
         Some(evidence)
     );
+}
+
+#[test]
+fn relationship_catalog_reservation_is_atomic_idempotent_and_survives_restart() {
+    let fixture = Fixture::new();
+    let descriptor = RelationshipDocumentIdBody {
+        version: WireVersion::new(),
+        owner_account: fixture.account_id(),
+        peer_account: AccountId::from_bytes([60; 32]),
+        generation: 1,
+    };
+    let document_id = derive_relationship_document_id(&descriptor).unwrap();
+    let relationship_entry = CatalogEntry {
+        version: WireVersion::new(),
+        document_id,
+        descriptor: SyncDocumentDescriptor::relationship(descriptor.clone()),
+        heads: SyncHeads::new(vec![[61; 32]]).unwrap(),
+    };
+    let evidence = fixture.evidence_with_entries(vec![relationship_entry]);
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    fixture.install(&store);
+    let (requester, responder) = fixture.tokens(&store);
+
+    store
+        .pairing_catch_up()
+        .record(&evidence, &requester, &responder)
+        .unwrap();
+    store
+        .pairing_catch_up()
+        .record(&evidence, &requester, &responder)
+        .unwrap();
+    let candidate = store
+        .account_views()
+        .load_checkpoint_candidate(fixture.account_id())
+        .unwrap();
+    assert_eq!(candidate.reservations().len(), 1);
+    assert_eq!(candidate.reservations()[0].document_id, document_id);
+    assert_eq!(candidate.reservations()[0].descriptor, descriptor);
+    assert!(!candidate.reservations()[0].materialized);
+    assert_eq!(
+        store
+            .relationships()
+            .usage(fixture.account_id())
+            .unwrap()
+            .peer_reservation_count,
+        1
+    );
+    drop(store);
+
+    let reopened = Store::open(Some(directory.path())).unwrap();
+    let candidate = reopened
+        .account_views()
+        .load_checkpoint_candidate(fixture.account_id())
+        .unwrap();
+    assert_eq!(candidate.reservations().len(), 1);
+    assert_eq!(candidate.reservations()[0].document_id, document_id);
+    assert_eq!(
+        reopened
+            .pairing_catch_up()
+            .get(fixture.account_id())
+            .unwrap(),
+        Some(evidence)
+    );
+}
+
+#[test]
+fn replacement_catalog_cannot_remove_reserved_relationship() {
+    let fixture = Fixture::new();
+    let descriptor = RelationshipDocumentIdBody {
+        version: WireVersion::new(),
+        owner_account: fixture.account_id(),
+        peer_account: AccountId::from_bytes([62; 32]),
+        generation: 1,
+    };
+    let evidence = fixture.evidence_with_entries(vec![CatalogEntry {
+        version: WireVersion::new(),
+        document_id: derive_relationship_document_id(&descriptor).unwrap(),
+        descriptor: SyncDocumentDescriptor::relationship(descriptor),
+        heads: SyncHeads::new(vec![[63; 32]]).unwrap(),
+    }]);
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    fixture.install(&store);
+    let (requester, responder) = fixture.tokens(&store);
+    store
+        .pairing_catch_up()
+        .record(&evidence, &requester, &responder)
+        .unwrap();
+
+    assert!(matches!(
+        store
+            .pairing_catch_up()
+            .record(&fixture.evidence(), &requester, &responder),
+        Err(PairingCatchUpStoreError::Relationship(
+            RelationshipStoreError::PairingCatalogMismatch
+        ))
+    ));
+    assert_eq!(
+        store.pairing_catch_up().get(fixture.account_id()).unwrap(),
+        Some(evidence)
+    );
+    assert_eq!(
+        store
+            .relationships()
+            .usage(fixture.account_id())
+            .unwrap()
+            .peer_reservation_count,
+        1
+    );
+}
+
+#[test]
+fn relationship_catalog_quota_failure_rolls_back_every_row() {
+    let fixture = Fixture::new();
+    let relationships = (0_u16..513)
+        .map(|index| {
+            let mut peer = [70; 32];
+            peer[..2].copy_from_slice(&index.to_le_bytes());
+            let descriptor = RelationshipDocumentIdBody {
+                version: WireVersion::new(),
+                owner_account: fixture.account_id(),
+                peer_account: AccountId::from_bytes(peer),
+                generation: 1,
+            };
+            CatalogEntry {
+                version: WireVersion::new(),
+                document_id: derive_relationship_document_id(&descriptor).unwrap(),
+                descriptor: SyncDocumentDescriptor::relationship(descriptor),
+                heads: SyncHeads::new(vec![[71; 32]]).unwrap(),
+            }
+        })
+        .collect();
+    let evidence = fixture.evidence_with_entries(relationships);
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    fixture.install(&store);
+    let (requester, responder) = fixture.tokens(&store);
+
+    assert!(matches!(
+        store
+            .pairing_catch_up()
+            .record(&evidence, &requester, &responder),
+        Err(PairingCatchUpStoreError::Relationship(
+            RelationshipStoreError::PeerQuotaExceeded
+        ))
+    ));
+    assert!(
+        store
+            .pairing_catch_up()
+            .get(fixture.account_id())
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        store
+            .relationships()
+            .usage(fixture.account_id())
+            .unwrap()
+            .peer_reservation_count,
+        0
+    );
+    assert!(
+        store
+            .account_views()
+            .load_checkpoint_candidate(fixture.account_id())
+            .unwrap()
+            .reservations()
+            .is_empty()
+    );
+    drop(store);
+    Store::open(Some(directory.path())).unwrap();
 }
 
 #[test]

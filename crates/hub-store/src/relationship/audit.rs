@@ -464,13 +464,34 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
         &mut account_usage,
         &mut expected_directory,
     )?;
+    let catalog_reservations = crate::pairing_catch_up::relationship_catalog_in_read(&read)
+        .map_err(|_| {
+            RelationshipStoreError::Corrupt("pairing catalog reservation evidence is invalid")
+        })?;
+    for (key, descriptor) in &catalog_reservations {
+        if reservations
+            .get(key)
+            .is_some_and(|reservation| reservation.descriptor != *descriptor)
+        {
+            return Err(RelationshipStoreError::Corrupt(
+                "pairing catalog relationship descriptor mismatches reservation",
+            ));
+        }
+    }
+    let catalog_documents = catalog_reservations
+        .keys()
+        .copied()
+        .collect::<BTreeSet<_>>();
     let expected_reservations = event_documents
         .union(&publication_documents)
+        .copied()
+        .collect::<BTreeSet<_>>()
+        .union(&catalog_documents)
         .copied()
         .collect::<BTreeSet<_>>();
     if reservation_keys != expected_reservations {
         return Err(RelationshipStoreError::Corrupt(
-            "relationship reservation set mismatches event/publication documents",
+            "relationship reservation set mismatches event/publication/catalog documents",
         ));
     }
     super::quarantine::audit_quarantine(

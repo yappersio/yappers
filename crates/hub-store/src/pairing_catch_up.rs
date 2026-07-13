@@ -1,5 +1,7 @@
 //! Durable authenticated catalog and terminal document-head evidence for pairing catch-up.
 
+use std::collections::BTreeMap;
+
 use hub_core::{
     account_view::AccountViewCheckpoint,
     bounded::BoundedVec,
@@ -7,6 +9,7 @@ use hub_core::{
     device_catalog::{
         CatalogIdBody, CatalogPage, CatalogRequest, MAX_CATALOG_ENTRIES, derive_catalog_id,
     },
+    document::RelationshipDocumentIdBody,
     ids::{AccountId, DeviceId, DocumentId},
     manifest::{ActiveDeviceEntry, DeviceManifest, TransportBinding},
     wire::WireVersion,
@@ -26,6 +29,7 @@ use crate::{
     pairing_bootstrap::{
         bootstrap_snapshot_in_read, bootstrap_snapshot_in_write, mark_ready_in_write, target_device,
     },
+    relationship::reserve_pairing_catalog_in_write,
     schema,
     transport_binding::{enforce_commit_token_for_binding, enforce_current_binding_in_write},
 };
@@ -123,6 +127,7 @@ impl<'store> PairingCatchUpRepository<'store> {
         if next_rows > MAX_PAIRING_CATCH_UP_ROWS || next_bytes > MAX_PAIRING_CATCH_UP_BYTES_TOTAL {
             return Err(PairingCatchUpStoreError::QuotaExceeded);
         }
+        reserve_pairing_catalog_in_write(&write, account_id, prepared.catalog.entries.as_slice())?;
         write
             .open_table(schema::PAIRING_CATCH_UP)
             .map_err(StoreError::from)?
@@ -515,6 +520,59 @@ pub(crate) fn audit_pairing_catch_up(database: &redb::Database) -> Result<(), St
     })
 }
 
+pub(crate) fn relationship_catalog_in_read(
+    read: &redb::ReadTransaction,
+) -> Result<BTreeMap<(AccountId, DocumentId), RelationshipDocumentIdBody>, PairingCatchUpStoreError>
+{
+    let table = read
+        .open_table(schema::PAIRING_CATCH_UP)
+        .map_err(StoreError::from)?;
+    let mut relationships = BTreeMap::new();
+    for entry in table.iter().map_err(StoreError::from)? {
+        let (key, value) = entry.map_err(StoreError::from)?;
+        let account_id =
+            AccountId::from_bytes(key.value().try_into().map_err(|_| {
+                PairingCatchUpStoreError::Corrupt("pairing catch-up key is invalid")
+            })?);
+        let evidence = decode_value(value.value())?;
+        let bootstrap = bootstrap_snapshot_in_read(read, account_id)?
+            .ok_or(PairingCatchUpStoreError::BootstrapMissing)?;
+        let trusted = trusted_snapshot_in_read(read, account_id)?;
+        let manifest = match bootstrap.stage {
+            PairingBootstrapStage::CatchingUp => {
+                let manifest = current_manifest_in_read(read, account_id)?;
+                if !trusted.iter().any(|candidate| candidate == &manifest) {
+                    return Err(PairingCatchUpStoreError::AuthorityMismatch);
+                }
+                manifest
+            }
+            PairingBootstrapStage::Ready => {
+                let ready = bootstrap
+                    .ready
+                    .ok_or(PairingCatchUpStoreError::CheckpointMismatch)?;
+                trusted
+                    .into_iter()
+                    .find(|manifest| manifest.manifest_id == ready.writer_manifest_id)
+                    .ok_or(PairingCatchUpStoreError::AuthorityMismatch)?
+            }
+        };
+        let prepared = validate_evidence(&evidence, &bootstrap, &manifest)?;
+        for catalog_entry in prepared.catalog.entries.as_slice() {
+            let Some(descriptor) = catalog_entry.descriptor.relationship.as_ref() else {
+                continue;
+            };
+            if descriptor.owner_account != account_id
+                || relationships
+                    .insert((account_id, catalog_entry.document_id), descriptor.clone())
+                    .is_some()
+            {
+                return Err(PairingCatchUpStoreError::InvalidEvidence);
+            }
+        }
+    }
+    Ok(relationships)
+}
+
 fn checkpoint_in_read(
     read: &redb::ReadTransaction,
     account_id: AccountId,
@@ -616,6 +674,8 @@ pub enum PairingCatchUpStoreError {
     GovernanceManifest(#[from] ManifestError),
     #[error(transparent)]
     Manifest(#[from] ManifestStoreError),
+    #[error(transparent)]
+    Relationship(#[from] crate::RelationshipStoreError),
     #[error(transparent)]
     TransportBinding(#[from] TransportBindingStoreError),
     #[error(transparent)]
