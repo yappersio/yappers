@@ -987,7 +987,7 @@ pub enum AccountViewCheckpointStoreError {
     #[error(transparent)]
     Relationship(#[from] RelationshipStoreError),
     #[error(transparent)]
-    PairingCatchUp(#[from] crate::PairingCatchUpStoreError),
+    PairingCatchUp(Box<crate::PairingCatchUpStoreError>),
     #[error("account-view publication candidate changed")]
     CandidateChanged,
     #[error("account-view checkpoint does not match its publication candidate")]
@@ -1000,6 +1000,12 @@ pub enum AccountViewCheckpointStoreError {
     UsageMismatch,
     #[error("peer-governance evidence is invalid")]
     PeerGovernance,
+}
+
+impl From<crate::PairingCatchUpStoreError> for AccountViewCheckpointStoreError {
+    fn from(error: crate::PairingCatchUpStoreError) -> Self {
+        Self::PairingCatchUp(Box::new(error))
+    }
 }
 
 impl From<crate::peer_governance::PeerGovernanceStoreError> for AccountViewCheckpointStoreError {

@@ -17,12 +17,13 @@ use hub_core::{
     wire::WireVersion,
 };
 use hub_crypto::verify_governance_operation_crypto;
-use hub_viewbase::validate_complete_governance;
+use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 use redb::{ReadableDatabase, ReadableTable, WriteTransaction};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Store, StoreError,
+    ManifestStoreError, Store, StoreError,
+    manifest::put_trusted_in_write,
     peer_governance::{PeerGovernanceStoreError, mark_refresh_required_in_write, merge_in_write},
     repository_usage, schema,
 };
@@ -326,16 +327,21 @@ impl<'store> PeerGovernanceRefreshRepository<'store> {
         }
         let complete = validate_complete_governance(peer, &operations)
             .map_err(|_| PeerGovernanceRefreshStoreError::InvalidEvidence)?;
-        let manifest_id = complete
+        let authority = complete
             .authority_snapshot()
-            .map_err(|_| PeerGovernanceRefreshStoreError::InvalidEvidence)?
-            .manifest()
-            .manifest_id;
+            .map_err(|_| PeerGovernanceRefreshStoreError::InvalidEvidence)?;
+        let manifest_id = authority.manifest().manifest_id;
         if manifest_id != closure.target_manifest_id {
             return Err(PeerGovernanceRefreshStoreError::TargetManifestMismatch);
         }
+        let mut catalog = ManifestCatalog::new();
+        catalog.validate_and_insert(authority.manifest(), &operations)?;
+        let validated_manifest = catalog
+            .validated_manifest(manifest_id)
+            .ok_or(PeerGovernanceRefreshStoreError::InvalidEvidence)?;
 
         merge_in_write(&write, local, peer, &operations)?;
+        put_trusted_in_write(&write, &validated_manifest)?;
         let mut account_usage = account_usage(&write, local)?;
         let mut directory_usage = directory_usage(&write)?;
         remove_staging(&write, &marker, &mut account_usage, &mut directory_usage)?;
@@ -460,6 +466,10 @@ pub enum PeerGovernanceRefreshStoreError {
     Store(#[from] StoreError),
     #[error(transparent)]
     PeerGovernance(#[from] PeerGovernanceStoreError),
+    #[error(transparent)]
+    ManifestCatalog(#[from] hub_viewbase::ManifestCatalogError),
+    #[error(transparent)]
+    ManifestStore(#[from] ManifestStoreError),
     #[error("peer-governance refresh request is invalid")]
     InvalidRequest,
     #[error("peer-governance refresh page is invalid")]

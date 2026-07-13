@@ -8,18 +8,21 @@ use crate::{
     },
     device_sync::SyncHeads,
     document::SyncDocumentDescriptor,
+    governance::GovernanceRefs,
     ids::{
         AccountId, CatalogId, CatalogPageId, CatalogRequestId, DeviceId, DocumentId,
         IrohEndpointId, ManifestId, PeerGovernanceEvidenceSetHash,
     },
     limits::{CONTROL_PAYLOAD_BYTES, DEVICE_CATALOG_BODY_BYTES},
     message::MessageType,
+    peer_governance::MAX_PEER_GOVERNANCE_RECORDS,
     wire::{CatalogRequestNonce, DeviceCatalogKind, Ed25519Signature, WireVersion},
 };
 
 pub const MAX_CATALOG_ENTRIES: usize = 1_024;
 pub const MAX_CATALOG_PAGE_ENTRIES: usize = 256;
 pub const MAX_PEER_GOVERNANCE_SUMMARIES: usize = 512;
+pub const MAX_PEER_GOVERNANCE_TARGETS: usize = 4_096;
 pub const MAX_CATALOG_SELECTED_BODY_BYTES: usize = 262_000;
 pub const MAX_CATALOG_ID_BODY_BYTES: usize = 36 * 1024 * 1024;
 pub const MAX_CATALOG_ENTRY_BYTES: usize = 35_000;
@@ -33,9 +36,34 @@ pub type DeviceCatalogPayload = BoundedBytes<CONTROL_PAYLOAD_BYTES>;
 pub struct PeerGovernanceSummary {
     pub version: WireVersion,
     pub peer_account: AccountId,
+    pub target_manifest_id: Option<ManifestId>,
+    pub target_governance_op_ids: GovernanceRefs,
     pub evidence_set_hash: PeerGovernanceEvidenceSetHash,
     pub record_count: u64,
     pub canonical_bytes: u64,
+}
+
+impl PeerGovernanceSummary {
+    pub fn validate_shape(&self) -> Result<(), DeviceCatalogShapeError> {
+        let has_target = self.target_manifest_id.is_some();
+        if self.version != WireVersion::new()
+            || (self.record_count == 0) != (self.canonical_bytes == 0)
+            || self.record_count > MAX_PEER_GOVERNANCE_RECORDS as u64
+            || has_target == self.target_governance_op_ids.is_empty()
+            || has_target && self.record_count == 0
+            || self
+                .target_manifest_id
+                .is_some_and(|manifest_id| manifest_id.as_bytes().iter().all(|byte| *byte == 0))
+            || self
+                .target_governance_op_ids
+                .as_slice()
+                .windows(2)
+                .any(|pair| pair[0] >= pair[1])
+        {
+            return Err(DeviceCatalogShapeError::InvalidPeerGovernanceSummary);
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,7 +144,7 @@ impl CatalogRequestUnsigned {
         if self.requester_device_generation == 0 || !(1..=256).contains(&self.limit) {
             return Err(DeviceCatalogShapeError::InvalidRequest);
         }
-        validate_summaries(self.peer_governance_summaries.as_slice())
+        validate_summaries(self.account_id, self.peer_governance_summaries.as_slice())
     }
 }
 
@@ -133,7 +161,7 @@ impl CatalogRequest {
 impl CatalogIdBody {
     pub fn validate_shape(&self) -> Result<(), DeviceCatalogShapeError> {
         validate_entries(self.entries.as_slice())?;
-        validate_summaries(self.peer_governance_summaries.as_slice())
+        validate_summaries(self.account_id, self.peer_governance_summaries.as_slice())
     }
 }
 
@@ -143,7 +171,7 @@ impl CatalogPageUnsigned {
             return Err(DeviceCatalogShapeError::InvalidPage);
         }
         validate_entries(self.entries.as_slice())?;
-        validate_summaries(self.peer_governance_summaries.as_slice())?;
+        validate_summaries(self.account_id, self.peer_governance_summaries.as_slice())?;
         if self.page_index > 0 && !self.peer_governance_summaries.is_empty() {
             return Err(DeviceCatalogShapeError::InvalidPage);
         }
@@ -289,10 +317,25 @@ fn validate_entries(entries: &[CatalogEntry]) -> Result<(), DeviceCatalogShapeEr
     Ok(())
 }
 
-fn validate_summaries(summaries: &[PeerGovernanceSummary]) -> Result<(), DeviceCatalogShapeError> {
+fn validate_summaries(
+    account_id: AccountId,
+    summaries: &[PeerGovernanceSummary],
+) -> Result<(), DeviceCatalogShapeError> {
+    let target_count = summaries.iter().try_fold(0_usize, |total, summary| {
+        summary.validate_shape()?;
+        total
+            .checked_add(summary.target_governance_op_ids.len())
+            .ok_or(DeviceCatalogShapeError::PeerGovernanceTargetsExceeded)
+    })?;
+    if target_count > MAX_PEER_GOVERNANCE_TARGETS {
+        return Err(DeviceCatalogShapeError::PeerGovernanceTargetsExceeded);
+    }
     if summaries
-        .windows(2)
-        .any(|pair| pair[0].peer_account >= pair[1].peer_account)
+        .iter()
+        .any(|summary| summary.peer_account == account_id)
+        || summaries
+            .windows(2)
+            .any(|pair| pair[0].peer_account >= pair[1].peer_account)
     {
         return Err(DeviceCatalogShapeError::SummariesNotSortedUnique);
     }
@@ -321,8 +364,8 @@ canonical!(
 canonical!(
     PeerGovernanceSummary,
     "peer-governance-summary-v1",
-    128,
-    |_| Ok::<(), DeviceCatalogShapeError>(())
+    1_200,
+    PeerGovernanceSummary::validate_shape
 );
 canonical!(
     CatalogRequestUnsigned,
@@ -381,6 +424,10 @@ pub enum DeviceCatalogShapeError {
     DescriptorsNotSortedUnique,
     #[error("peer governance summaries are not strictly peer-sorted and unique")]
     SummariesNotSortedUnique,
+    #[error("peer governance summary target metadata is invalid")]
+    InvalidPeerGovernanceSummary,
+    #[error("peer governance summary target budget is exceeded")]
+    PeerGovernanceTargetsExceeded,
     #[error("device catalog page cursor or completion marker is invalid")]
     InvalidCursor,
     #[error("device catalog derived identifier mismatches its body")]

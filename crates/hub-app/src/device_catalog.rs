@@ -413,18 +413,48 @@ fn current_manifest_and_summaries(
         .peer_governance
         .as_slice()
         .iter()
-        .map(|frontier| PeerGovernanceSummary {
-            version: WireVersion::new(),
-            peer_account: frontier.peer_account,
-            evidence_set_hash: frontier.evidence_set_hash,
-            record_count: frontier.record_count,
-            canonical_bytes: frontier.canonical_bytes,
-        })
-        .collect::<Vec<_>>();
+        .map(|frontier| peer_governance_summary(app, frontier))
+        .collect::<Result<Vec<_>, _>>()?;
     Ok((
         checkpoint.snapshot.id_body.manifest.clone(),
         BoundedVec::new(summaries)?,
     ))
+}
+
+fn peer_governance_summary(
+    app: &HubApp,
+    frontier: &hub_core::peer_governance::PeerGovernanceFrontier,
+) -> Result<PeerGovernanceSummary, DeviceCatalogError> {
+    let (target_manifest_id, target_governance_op_ids) = if frontier.refresh_required {
+        (None, hub_core::governance::GovernanceRefs::new(Vec::new())?)
+    } else {
+        let snapshot = app
+            .store()
+            .peer_governance()
+            .snapshot(frontier.local_account, frontier.peer_account)?
+            .filter(|snapshot| snapshot.frontier == *frontier)
+            .ok_or(DeviceCatalogError::InvalidPeerGovernanceTarget)?;
+        let authority = hub_viewbase::validate_complete_governance(
+            frontier.peer_account,
+            &snapshot.operations,
+        )?
+        .authority_snapshot()?;
+        (
+            Some(authority.manifest().manifest_id),
+            authority.manifest().id_body.governance_heads.clone(),
+        )
+    };
+    let summary = PeerGovernanceSummary {
+        version: WireVersion::new(),
+        peer_account: frontier.peer_account,
+        target_manifest_id,
+        target_governance_op_ids,
+        evidence_set_hash: frontier.evidence_set_hash,
+        record_count: frontier.record_count,
+        canonical_bytes: frontier.canonical_bytes,
+    };
+    summary.validate_shape()?;
+    Ok(summary)
 }
 
 fn ensure_governance_frontier(
@@ -570,12 +600,20 @@ pub enum DeviceCatalogError {
     TransportBinding(#[from] hub_store::TransportBindingStoreError),
     #[error(transparent)]
     PairingCatchUp(#[from] hub_store::PairingCatchUpStoreError),
+    #[error(transparent)]
+    PeerGovernanceStore(#[from] hub_store::PeerGovernanceStoreError),
+    #[error(transparent)]
+    CompleteGovernance(#[from] hub_viewbase::CompleteGovernanceError),
+    #[error(transparent)]
+    GovernanceManifest(#[from] hub_viewbase::ManifestError),
     #[error("device catalog authority changed during the operation")]
     AuthorityChanged,
     #[error("device catalog peer is not authorized by the current account manifest")]
     Unauthorized,
     #[error("device catalog pagination or final snapshot is invalid")]
     InvalidPagination,
+    #[error("device catalog peer-governance target is unavailable or stale")]
+    InvalidPeerGovernanceTarget,
 }
 
 impl From<crate::AccountViewPublicationError> for DeviceCatalogError {
@@ -586,8 +624,12 @@ impl From<crate::AccountViewPublicationError> for DeviceCatalogError {
 
 #[cfg(test)]
 mod tests {
-    use hub_core::ids::PeerGovernanceEvidenceSetHash;
-    use hub_crypto::{EntropyError, EntropySource};
+    use hub_core::{
+        governance::GovernanceRefs,
+        ids::{MailboxInboxId, PeerGovernanceEvidenceSetHash},
+        manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
+    };
+    use hub_crypto::{AccountMnemonic, EntropyError, EntropySource};
 
     use super::*;
 
@@ -605,6 +647,11 @@ mod tests {
         PeerGovernanceSummary {
             version: WireVersion::new(),
             peer_account: AccountId::from_bytes([peer; 32]),
+            target_manifest_id: Some(hub_core::ids::ManifestId::from_bytes([hash; 32])),
+            target_governance_op_ids: hub_core::governance::GovernanceRefs::new(vec![
+                hub_core::ids::GovernanceOpId::from_bytes([hash; 32]),
+            ])
+            .unwrap(),
             evidence_set_hash: PeerGovernanceEvidenceSetHash::from_bytes([hash; 32]),
             record_count: 1,
             canonical_bytes: 100,
@@ -630,6 +677,74 @@ mod tests {
         assert!(plan[1].local.is_some() && plan[1].remote.is_some());
         assert!(plan[2].local.is_none());
         assert!(plan_refreshes(&local, &local).is_empty());
+    }
+
+    #[test]
+    fn peer_summary_derives_exact_target_and_hides_stale_target() {
+        let root = AccountMnemonic::import(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+        )
+        .unwrap()
+        .derive_root_signing_key()
+        .unwrap();
+        let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(40)).unwrap();
+        let endpoint_id = IrohEndpointId::from_bytes([41; 32]);
+        let binding = device
+            .sign_transport_binding(TransportBindingUnsigned {
+                version: WireVersion::new(),
+                account_id: root.account_id(),
+                device_id: device.device_id(),
+                device_generation: device.generation(),
+                iroh_endpoint_id: endpoint_id,
+                addressing_generation: 1,
+                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+            })
+            .unwrap();
+        let authorization = root
+            .authorize_device(
+                &device,
+                binding,
+                MailboxInboxId::from_bytes([42; 32]),
+                GovernanceRefs::new(Vec::new()).unwrap(),
+                0,
+            )
+            .unwrap();
+        let manifest = hub_viewbase::validate_complete_governance(
+            root.account_id(),
+            std::slice::from_ref(&authorization),
+        )
+        .unwrap()
+        .authority_snapshot()
+        .unwrap()
+        .manifest()
+        .clone();
+        let directory = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        let frontier = app
+            .store()
+            .peer_governance()
+            .merge_verified_closure(
+                AccountId::from_bytes([43; 32]),
+                root.account_id(),
+                &[authorization],
+            )
+            .unwrap();
+
+        let summary = peer_governance_summary(&app, &frontier).unwrap();
+        assert_eq!(summary.target_manifest_id, Some(manifest.manifest_id));
+        assert_eq!(
+            summary.target_governance_op_ids,
+            manifest.id_body.governance_heads
+        );
+
+        let stale = hub_core::peer_governance::PeerGovernanceFrontier {
+            refresh_required: true,
+            ..frontier
+        };
+        let summary = peer_governance_summary(&app, &stale).unwrap();
+        assert_eq!(summary.target_manifest_id, None);
+        assert!(summary.target_governance_op_ids.is_empty());
     }
 
     #[test]

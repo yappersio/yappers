@@ -8,7 +8,7 @@ use hub_core::{
     },
     device_sync::SyncHeads,
     document::SyncDocumentDescriptor,
-    governance::{DocumentIdBody, ScopeIdBody, derive_scope_id},
+    governance::{DocumentIdBody, GovernanceRefs, ScopeIdBody, derive_scope_id},
     ids::{
         AccountId, CatalogPageId, CatalogRequestId, DeviceId, IrohEndpointId, ManifestId,
         PeerGovernanceEvidenceSetHash,
@@ -55,10 +55,75 @@ fn summary() -> PeerGovernanceSummary {
     PeerGovernanceSummary {
         version: WireVersion::new(),
         peer_account: AccountId::from_bytes([9; 32]),
+        target_manifest_id: Some(ManifestId::from_bytes([13; 32])),
+        target_governance_op_ids: GovernanceRefs::new(vec![
+            hub_core::ids::GovernanceOpId::from_bytes([14; 32]),
+        ])
+        .unwrap(),
         evidence_set_hash: PeerGovernanceEvidenceSetHash::from_bytes([8; 32]),
         record_count: 2,
         canonical_bytes: 200,
     }
+}
+
+#[test]
+fn peer_governance_targets_are_consistent_and_aggregate_bounded() {
+    let mut missing_manifest = summary();
+    missing_manifest.target_manifest_id = None;
+    assert!(encode_canonical_body(&missing_manifest).is_err());
+
+    let mut unsorted = summary();
+    unsorted.target_governance_op_ids = GovernanceRefs::new(vec![
+        hub_core::ids::GovernanceOpId::from_bytes([2; 32]),
+        hub_core::ids::GovernanceOpId::from_bytes([1; 32]),
+    ])
+    .unwrap();
+    assert!(encode_canonical_body(&unsorted).is_err());
+
+    let mut too_many_records = summary();
+    too_many_records.record_count =
+        u64::try_from(hub_core::peer_governance::MAX_PEER_GOVERNANCE_RECORDS).unwrap() + 1;
+    assert!(encode_canonical_body(&too_many_records).is_err());
+
+    let self_account = summary().peer_account;
+    let self_summary = CatalogIdBody {
+        version: WireVersion::new(),
+        account_id: self_account,
+        entries: BoundedVec::new(Vec::new()).unwrap(),
+        peer_governance_summaries: BoundedVec::new(vec![summary()]).unwrap(),
+    };
+    assert!(encode_canonical_body(&self_summary).is_err());
+
+    let heads = (0_u8..32)
+        .map(|value| hub_core::ids::GovernanceOpId::from_bytes([value + 1; 32]))
+        .collect::<Vec<_>>();
+    let summaries = (0_u16..129)
+        .map(|index| {
+            let mut peer = [0_u8; 32];
+            peer[..2].copy_from_slice(&index.to_be_bytes());
+            PeerGovernanceSummary {
+                version: WireVersion::new(),
+                peer_account: AccountId::from_bytes(peer),
+                target_manifest_id: Some(ManifestId::from_bytes([15; 32])),
+                target_governance_op_ids: GovernanceRefs::new(heads.clone()).unwrap(),
+                evidence_set_hash: PeerGovernanceEvidenceSetHash::from_bytes([16; 32]),
+                record_count: 1,
+                canonical_bytes: 1,
+            }
+        })
+        .collect::<Vec<_>>();
+    let allowed = CatalogIdBody {
+        version: WireVersion::new(),
+        account_id: AccountId::from_bytes([17; 32]),
+        entries: BoundedVec::new(Vec::new()).unwrap(),
+        peer_governance_summaries: BoundedVec::new(summaries[..128].to_vec()).unwrap(),
+    };
+    assert!(encode_canonical_body(&allowed).is_ok());
+    let exceeded = CatalogIdBody {
+        peer_governance_summaries: BoundedVec::new(summaries).unwrap(),
+        ..allowed
+    };
+    assert!(encode_canonical_body(&exceeded).is_err());
 }
 
 fn request() -> CatalogRequest {

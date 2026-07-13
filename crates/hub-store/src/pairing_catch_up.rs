@@ -7,7 +7,8 @@ use hub_core::{
     bounded::BoundedVec,
     codec::decode_canonical_body,
     device_catalog::{
-        CatalogIdBody, CatalogPage, CatalogRequest, MAX_CATALOG_ENTRIES, derive_catalog_id,
+        CatalogIdBody, CatalogPage, CatalogRequest, MAX_CATALOG_ENTRIES, PeerGovernanceSummary,
+        derive_catalog_id,
     },
     document::RelationshipDocumentIdBody,
     ids::{AccountId, DeviceId, DocumentId},
@@ -29,6 +30,7 @@ use crate::{
     pairing_bootstrap::{
         bootstrap_snapshot_in_read, bootstrap_snapshot_in_write, mark_ready_in_write, target_device,
     },
+    peer_governance::{pair_snapshot_in_read, pair_snapshot_in_write},
     relationship::reserve_pairing_catalog_in_write,
     schema,
     transport_binding::{enforce_commit_token_for_binding, enforce_current_binding_in_write},
@@ -292,9 +294,54 @@ pub(crate) fn transition_ready_in_write(
     let prepared = validate_evidence(&evidence, &bootstrap, &current_manifest)?;
     enforce_current_binding_in_write(write, &prepared.requester_binding)?;
     enforce_current_binding_in_write(write, &prepared.responder_binding)?;
+    validate_peer_governance_targets_in_write(
+        write,
+        account_id,
+        prepared.catalog.peer_governance_summaries.as_slice(),
+    )?;
     let ready = validate_ready_checkpoint(checkpoint, &current_manifest, &prepared)?;
     mark_ready_in_write(write, account_id, ready)?;
     Ok(ready)
+}
+
+fn validate_peer_governance_targets_in_write(
+    write: &redb::WriteTransaction,
+    local_account: AccountId,
+    summaries: &[PeerGovernanceSummary],
+) -> Result<(), PairingCatchUpStoreError> {
+    for summary in summaries {
+        let snapshot = pair_snapshot_in_write(write, local_account, summary.peer_account)?
+            .ok_or(PairingCatchUpStoreError::CheckpointMismatch)?;
+        validate_peer_governance_target(summary, &snapshot.operations)?;
+    }
+    Ok(())
+}
+
+fn validate_peer_governance_targets_in_read(
+    read: &redb::ReadTransaction,
+    local_account: AccountId,
+    summaries: &[PeerGovernanceSummary],
+) -> Result<(), PairingCatchUpStoreError> {
+    for summary in summaries {
+        let snapshot = pair_snapshot_in_read(read, local_account, summary.peer_account)?
+            .ok_or(PairingCatchUpStoreError::CheckpointMismatch)?;
+        validate_peer_governance_target(summary, &snapshot.operations)?;
+    }
+    Ok(())
+}
+
+fn validate_peer_governance_target(
+    summary: &PeerGovernanceSummary,
+    operations: &[hub_core::governance::RootGovernanceEnvelope],
+) -> Result<(), PairingCatchUpStoreError> {
+    let authority =
+        validate_complete_governance(summary.peer_account, operations)?.authority_snapshot()?;
+    if summary.target_manifest_id != Some(authority.manifest().manifest_id)
+        || summary.target_governance_op_ids != authority.manifest().id_body.governance_heads
+    {
+        return Err(PairingCatchUpStoreError::CheckpointMismatch);
+    }
+    Ok(())
 }
 
 fn evidence_in_write(
@@ -471,6 +518,11 @@ pub(crate) fn audit_pairing_catch_up(database: &redb::Database) -> Result<(), St
                         .find(|manifest| manifest.manifest_id == ready.writer_manifest_id)
                         .ok_or(PairingCatchUpStoreError::AuthorityMismatch)?;
                     let prepared = validate_evidence(&evidence, &bootstrap, manifest)?;
+                    validate_peer_governance_targets_in_read(
+                        &read,
+                        account_id,
+                        prepared.catalog.peer_governance_summaries.as_slice(),
+                    )?;
                     let catalog_id = derive_catalog_id(&prepared.catalog)
                         .map_err(|_| PairingCatchUpStoreError::InvalidEvidence)?;
                     let requester = &prepared.requester_binding.unsigned;
@@ -675,9 +727,94 @@ pub enum PairingCatchUpStoreError {
     #[error(transparent)]
     Manifest(#[from] ManifestStoreError),
     #[error(transparent)]
+    PeerGovernance(Box<crate::PeerGovernanceStoreError>),
+    #[error(transparent)]
     Relationship(#[from] crate::RelationshipStoreError),
     #[error(transparent)]
     TransportBinding(#[from] TransportBindingStoreError),
     #[error(transparent)]
     Store(#[from] StoreError),
+}
+
+impl From<crate::PeerGovernanceStoreError> for PairingCatchUpStoreError {
+    fn from(error: crate::PeerGovernanceStoreError) -> Self {
+        Self::PeerGovernance(Box::new(error))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hub_core::{
+        governance::GovernanceRefs,
+        ids::{IrohEndpointId, MailboxInboxId, PeerGovernanceEvidenceSetHash},
+        manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
+    };
+    use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
+
+    use super::*;
+
+    struct PatternEntropy(u8);
+
+    impl EntropySource for PatternEntropy {
+        fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+            self.0 = self.0.wrapping_add(1);
+            destination.fill(self.0);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn ready_target_must_match_derived_peer_manifest_and_heads() {
+        let root = AccountMnemonic::import(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+        )
+        .unwrap()
+        .derive_root_signing_key()
+        .unwrap();
+        let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(50)).unwrap();
+        let binding = device
+            .sign_transport_binding(TransportBindingUnsigned {
+                version: WireVersion::new(),
+                account_id: root.account_id(),
+                device_id: device.device_id(),
+                device_generation: device.generation(),
+                iroh_endpoint_id: IrohEndpointId::from_bytes([51; 32]),
+                addressing_generation: 1,
+                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+            })
+            .unwrap();
+        let authorization = root
+            .authorize_device(
+                &device,
+                binding,
+                MailboxInboxId::from_bytes([52; 32]),
+                GovernanceRefs::new(Vec::new()).unwrap(),
+                0,
+            )
+            .unwrap();
+        let manifest =
+            validate_complete_governance(root.account_id(), std::slice::from_ref(&authorization))
+                .unwrap()
+                .authority_snapshot()
+                .unwrap()
+                .manifest()
+                .clone();
+        let mut summary = PeerGovernanceSummary {
+            version: WireVersion::new(),
+            peer_account: root.account_id(),
+            target_manifest_id: Some(manifest.manifest_id),
+            target_governance_op_ids: manifest.id_body.governance_heads,
+            evidence_set_hash: PeerGovernanceEvidenceSetHash::from_bytes([53; 32]),
+            record_count: 1,
+            canonical_bytes: 1,
+        };
+        validate_peer_governance_target(&summary, std::slice::from_ref(&authorization)).unwrap();
+
+        summary.target_manifest_id = Some(hub_core::ids::ManifestId::from_bytes([54; 32]));
+        assert!(matches!(
+            validate_peer_governance_target(&summary, &[authorization]),
+            Err(PairingCatchUpStoreError::CheckpointMismatch)
+        ));
+    }
 }

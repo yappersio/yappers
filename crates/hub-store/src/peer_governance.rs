@@ -303,7 +303,7 @@ pub(crate) fn pair_snapshot_in_write(
     }
 }
 
-fn pair_snapshot_in_read(
+pub(crate) fn pair_snapshot_in_read(
     read: &ReadTransaction,
     local_account: AccountId,
     peer_account: AccountId,

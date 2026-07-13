@@ -86,6 +86,13 @@ fn staged_refresh_is_non_authoritative_and_promotes_after_restart() {
     let temp = tempfile::tempdir().unwrap();
     let local_account = AccountId::from_bytes([9; 32]);
     let (peer_account, responder, authorize, target_manifest_id) = peer_closure();
+    let target_manifest =
+        validate_complete_governance(peer_account, std::slice::from_ref(&authorize))
+            .unwrap()
+            .authority_snapshot()
+            .unwrap()
+            .manifest()
+            .clone();
     let requester = DeviceKeyBundle::generate(
         1,
         &mut ScriptEntropy {
@@ -186,6 +193,13 @@ fn staged_refresh_is_non_authoritative_and_promotes_after_restart() {
             .unwrap()
             .is_none()
     );
+    assert!(
+        reopened
+            .manifests()
+            .get_trusted(peer_account, target_manifest_id)
+            .unwrap()
+            .is_none()
+    );
     let mut wrong = closure.clone();
     wrong.record_count = 2;
     assert!(matches!(
@@ -208,6 +222,13 @@ fn staged_refresh_is_non_authoritative_and_promotes_after_restart() {
         .unwrap();
     assert_eq!(snapshot.operations, vec![authorize]);
     assert!(!snapshot.frontier.refresh_required);
+    assert_eq!(
+        reopened
+            .manifests()
+            .get_trusted(peer_account, target_manifest_id)
+            .unwrap(),
+        Some(target_manifest.clone())
+    );
     assert!(
         reopened
             .peer_governance_refresh()
@@ -217,7 +238,14 @@ fn staged_refresh_is_non_authoritative_and_promotes_after_restart() {
     );
     drop(reopened);
 
-    Store::open(Some(temp.path())).unwrap();
+    let reopened = Store::open(Some(temp.path())).unwrap();
+    assert_eq!(
+        reopened
+            .manifests()
+            .get_trusted(peer_account, target_manifest_id)
+            .unwrap(),
+        Some(target_manifest)
+    );
 }
 
 #[test]
