@@ -103,7 +103,7 @@ fn stale_prerelease_schema_is_rejected() {
     write
         .open_table(TableDefinition::<&str, u64>::new("meta"))
         .unwrap()
-        .insert("schema_version", 3)
+        .insert("schema_version", 2)
         .unwrap();
     write.commit().unwrap();
     drop(database);
@@ -111,14 +111,14 @@ fn stale_prerelease_schema_is_rejected() {
     assert!(matches!(
         Store::open(Some(temp.path())),
         Err(StoreError::UnsupportedSchema {
-            found: 3,
-            supported: 2
+            found: 2,
+            supported: 1
         })
     ));
 }
 
 #[test]
-fn legacy_schema_adds_document_recovery_table() {
+fn stale_baseline_without_document_recovery_is_rejected() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     let path = store.database_path();
@@ -131,25 +131,13 @@ fn legacy_schema_adds_document_recovery_table() {
             .delete_table(TableDefinition::<&[u8], u64>::new("document_recovery"))
             .unwrap()
     );
-    write
-        .open_table(TableDefinition::<&str, u64>::new("meta"))
-        .unwrap()
-        .insert("schema_version", 1)
-        .unwrap();
     write.commit().unwrap();
     drop(database);
 
-    let migrated = Store::open(Some(temp.path())).unwrap();
-    assert_eq!(migrated.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
-    let path = migrated.database_path();
-    drop(migrated);
-    let database = redb::Database::open(path).unwrap();
-    let read = database.begin_read().unwrap();
-    assert!(
-        read.list_tables()
-            .unwrap()
-            .any(|table| table.name() == "document_recovery")
-    );
+    assert!(matches!(
+        Store::open(Some(temp.path())),
+        Err(StoreError::TableSetMismatch)
+    ));
 }
 
 #[test]
