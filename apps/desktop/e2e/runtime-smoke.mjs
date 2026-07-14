@@ -14,17 +14,31 @@ const executable =
   process.env.HUB_DESKTOP_EXE ?? path.join(repoRoot, "target", "release", "hub-desktop.exe");
 const artifacts = path.join(repoRoot, "target", "desktop-runtime-smoke");
 const startupTimeoutMs = 30_000;
+const explicitTempRoot = process.env.HUB_RUNTIME_SMOKE_ROOT;
+const keepTempRoot = process.env.HUB_RUNTIME_SMOKE_KEEP === "1";
+const verifyExisting = process.env.HUB_RUNTIME_SMOKE_VERIFY_EXISTING === "1";
+const useDefaultDataDir = process.env.HUB_RUNTIME_SMOKE_USE_DEFAULT_DATA_DIR === "1";
 
 await access(executable);
 await mkdir(artifacts, { recursive: true });
-const tempRoot = await mkdtemp(path.join(os.tmpdir(), "hub-desktop-runtime-"));
+const tempRoot = explicitTempRoot
+  ? path.resolve(explicitTempRoot)
+  : await mkdtemp(path.join(os.tmpdir(), "hub-desktop-runtime-"));
+if (explicitTempRoot) assertSafeExplicitRoot(tempRoot);
+if (explicitTempRoot && !verifyExisting) {
+  await rm(tempRoot, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+}
+await mkdir(tempRoot, { recursive: true });
 const raceDataDir = path.join(tempRoot, "race-data");
-const primaryDataDir = path.join(tempRoot, "primary-data");
+const primaryDataDir = useDefaultDataDir ? null : path.join(tempRoot, "primary-data");
 const secondaryDataDir = path.join(tempRoot, "secondary-data");
 const running = new Set();
 let browser = null;
 let runFailure = null;
 
+if (verifyExisting) {
+  await runExistingSmoke();
+} else {
 try {
   await proveColdStartSingleInstanceRace();
 
@@ -36,6 +50,15 @@ try {
   await assertLayout(page);
   await page.waitForTimeout(250);
   await page.screenshot({ path: path.join(artifacts, "onboarding.png") });
+
+  await page.getByRole("button", { name: "Seed ile içe aktar" }).click();
+  await page
+    .getByText("Seed hesabını geri getirir. Geçmiş veriler için önceki cihaz gerekir.", {
+      exact: true,
+    })
+    .waitFor();
+  await page.getByRole("button", { name: "Geri" }).click();
+  await page.getByRole("heading", { name: "Hub hesabın" }).waitFor();
 
   await page.getByRole("button", { name: "Yeni hesap" }).click();
   await page.getByRole("heading", { name: "Seed kelimelerini yedekle" }).waitFor();
@@ -147,10 +170,48 @@ try {
     if (child.exitCode === null && child.pid !== undefined) killTree(child.pid);
   }
   await new Promise((resolve) => setTimeout(resolve, 500));
+  if (!keepTempRoot) {
+    try {
+      await rm(tempRoot, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    } catch (error) {
+      if (runFailure === null) throw error;
+    }
+  }
+}
+}
+
+async function runExistingSmoke() {
+  let installed = null;
   try {
-    await rm(tempRoot, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    installed = await startApp(primaryDataDir, "installed-reinstall");
+    browser = installed.browser;
+    await installed.page.getByRole("heading", { name: "Arkadaşlar", exact: true }).waitFor();
+    assert.equal(await installed.page.locator(".seed-grid").count(), 0);
+    assert.equal(await installed.page.locator(".backup-flow").count(), 0);
+    await assertLayout(installed.page);
+    await installed.page.screenshot({ path: path.join(artifacts, "installed-reinstall.png") });
+    await assertNoPageErrors(installed, "installed-reinstall");
+    process.stdout.write(`desktop reinstall runtime smoke passed; screenshots: ${artifacts}\n`);
   } catch (error) {
-    if (runFailure === null) throw error;
+    runFailure = error;
+    throw error;
+  } finally {
+    if (browser !== null) {
+      await browser.close().catch(() => {});
+      browser = null;
+    }
+    if (installed?.process.pid !== undefined && installed.process.exitCode === null) {
+      killTree(installed.process.pid);
+      running.delete(installed.process);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    if (!keepTempRoot) {
+      try {
+        await rm(tempRoot, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+      } catch (error) {
+        if (runFailure === null) throw error;
+      }
+    }
   }
 }
 
@@ -220,14 +281,35 @@ function launchApp(dataDir, label, reservedPort = null) {
   const webviewData = path.join(tempRoot, `webview-${label}`);
   const env = { ...process.env };
   delete env.HUB_DEFAULT_MAILBOX_CONFIG;
+  delete env.HUB_DATA_DIR;
+  if (dataDir === null) {
+    env.LOCALAPPDATA = path.join(tempRoot, "local-app-data");
+  } else {
+    env.HUB_DATA_DIR = dataDir;
+  }
   Object.assign(env, {
-    HUB_DATA_DIR: dataDir,
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
     WEBVIEW2_USER_DATA_FOLDER: webviewData,
   });
   const child = spawn(executable, [], { env, stdio: "ignore", windowsHide: false });
   running.add(child);
   return { process: child, port };
+}
+
+function assertSafeExplicitRoot(candidate) {
+  const safeParents = [path.join(repoRoot, "target"), os.tmpdir()].map((parent) =>
+    path.resolve(parent),
+  );
+  const safe = safeParents.some((parent) => {
+    const relative = path.relative(parent, candidate);
+    return (
+      relative.length > 0 &&
+      relative !== ".." &&
+      !relative.startsWith(`..${path.sep}`) &&
+      !path.isAbsolute(relative)
+    );
+  });
+  assert.ok(safe, "HUB_RUNTIME_SMOKE_ROOT must be a child of target or OS temp");
 }
 
 function reservePortSync() {
