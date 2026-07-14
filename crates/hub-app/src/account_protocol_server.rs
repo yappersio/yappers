@@ -1,0 +1,214 @@
+use std::{fmt, sync::Arc, time::SystemTime};
+
+use hub_net::{
+    DeviceCatalogHandler, EndpointMode, FriendPacketHandler, FriendRequestHandler,
+    HubConnectionEvents, HubProtocol, HubRouter, HubRouterBuilder, IrohEndpoint, IrohEndpointAddr,
+    ManifestRefreshHandler, PeerGovernanceHandler,
+};
+use hub_store::LocalIdentity;
+
+use crate::{
+    DefaultMailboxRoute, DeviceCatalogError, DeviceCatalogIngress, FriendIngressError,
+    FriendPacketIngress, FriendPacketIngressError, FriendRequestIngress, HubApp,
+    LocalDeviceBindError, LocalDeviceUnlockError, LocalHubCardError, LocalTransportBindingError,
+    ManifestRefreshIngress, ManifestRefreshRoute, PairingRuntimeError, PeerGovernanceError,
+    PeerGovernanceIngress,
+    sync::{DeviceSyncHandler, DeviceSyncRuntimeConfig},
+};
+
+/// Owns one unlocked account device endpoint and its configured inbound account ALPNs.
+pub struct AccountProtocolServer {
+    identity: LocalIdentity,
+    connection_events: HubConnectionEvents,
+    router: HubRouter,
+}
+
+impl AccountProtocolServer {
+    pub async fn start(
+        app: Arc<HubApp>,
+        mode: EndpointMode,
+    ) -> Result<Self, AccountProtocolServerError> {
+        Self::start_inner(app, mode, None).await
+    }
+
+    pub async fn start_with_mailbox_route(
+        app: Arc<HubApp>,
+        mode: EndpointMode,
+        mailbox: &DefaultMailboxRoute,
+    ) -> Result<Self, AccountProtocolServerError> {
+        Self::start_inner(app, mode, Some(mailbox)).await
+    }
+
+    async fn start_inner(
+        app: Arc<HubApp>,
+        mode: EndpointMode,
+        mailbox: Option<&DefaultMailboxRoute>,
+    ) -> Result<Self, AccountProtocolServerError> {
+        let node = app.unlock_local_device_windows()?.bind(mode).await?;
+        node.refresh_transport_binding(&app)?;
+        let now_ms = system_now_ms()?;
+        let prepared_card = match mailbox {
+            Some(mailbox) => Some(node.prepare_local_hub_card(&app, mailbox, now_ms)?),
+            None => app.prepared_local_hub_card(now_ms)?,
+        };
+        let identity = node.identity();
+        let proof = app.current_manifest_proof(identity.account_id())?;
+        let device = node.shared_signing_device();
+        let friend_request =
+            FriendRequestIngress::new(Arc::clone(&app), Arc::clone(&device), proof.clone())?;
+        let friend_packet =
+            FriendPacketIngress::new(Arc::clone(&app), Arc::clone(&device), proof.clone())?;
+        let catalog =
+            DeviceCatalogIngress::new(Arc::clone(&app), Arc::clone(&device), proof.clone())?;
+        let peer_governance =
+            PeerGovernanceIngress::new(Arc::clone(&app), Arc::clone(&device), proof)?;
+        let manifest_refresh_route = prepared_card.map(|prepared| {
+            let card = prepared.card();
+            ManifestRefreshRoute::new(
+                card.unsigned.rotation_epoch,
+                card.unsigned.mailbox_service_endpoint_id,
+                card.unsigned.mailbox_service_direct_addresses.clone(),
+                card.unsigned.mailbox_service_relay_urls.clone(),
+                card.unsigned.friend_submission_secret,
+            )
+        });
+        let (_, _, endpoint) = node.into_runtime_parts();
+        let connection_events = HubConnectionEvents::new();
+        let mut builder = HubRouterBuilder::new(endpoint)
+            .with_connection_events(connection_events.clone())
+            .accept_handler(
+                HubProtocol::FriendRequest,
+                FriendRequestHandler::new(friend_request),
+            )?
+            .accept_handler(
+                HubProtocol::FriendPacket,
+                FriendPacketHandler::new(friend_packet),
+            )?
+            .accept_handler(
+                HubProtocol::DeviceCatalog,
+                DeviceCatalogHandler::new(catalog),
+            )?
+            .accept_handler(
+                HubProtocol::DeviceSync,
+                DeviceSyncHandler::new(
+                    Arc::clone(&app),
+                    Arc::clone(&device),
+                    DeviceSyncRuntimeConfig::production(),
+                )
+                .with_local_diagnostics(identity.account_id()),
+            )?
+            .accept_handler(
+                HubProtocol::PeerGovernance,
+                PeerGovernanceHandler::new(peer_governance),
+            )?;
+        if let Some(route) = manifest_refresh_route {
+            builder = builder.accept_handler(
+                HubProtocol::ManifestRefresh,
+                ManifestRefreshHandler::new(ManifestRefreshIngress::new(
+                    Arc::clone(&app),
+                    Arc::clone(&device),
+                    route,
+                )),
+            )?;
+        }
+        let router = builder.spawn()?;
+        Ok(Self {
+            identity,
+            connection_events,
+            router,
+        })
+    }
+
+    #[must_use]
+    pub const fn identity(&self) -> LocalIdentity {
+        self.identity
+    }
+
+    #[must_use]
+    pub fn endpoint(&self) -> &IrohEndpoint {
+        self.router.endpoint()
+    }
+
+    #[must_use]
+    pub fn endpoint_addr(&self) -> IrohEndpointAddr {
+        self.router.endpoint().addr()
+    }
+
+    #[must_use]
+    pub fn connection_events(&self) -> HubConnectionEvents {
+        self.connection_events.clone()
+    }
+
+    pub async fn shutdown(self) -> Result<(), AccountProtocolServerError> {
+        self.router
+            .shutdown()
+            .await
+            .map_err(|_| AccountProtocolServerError::RouterShutdown)
+    }
+}
+
+impl fmt::Debug for AccountProtocolServer {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("AccountProtocolServer")
+            .field("identity", &self.identity)
+            .field("endpoint_id", &self.router.endpoint().id())
+            .finish_non_exhaustive()
+    }
+}
+
+fn system_now_ms() -> Result<u64, AccountProtocolServerError> {
+    let millis = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_err(|_| AccountProtocolServerError::ClockUnavailable)?
+        .as_millis();
+    u64::try_from(millis).map_err(|_| AccountProtocolServerError::ClockOverflow)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum AccountProtocolServerError {
+    #[error("account network runtime failed to shut down")]
+    RouterShutdown,
+    #[error("system clock is unavailable")]
+    ClockUnavailable,
+    #[error("system clock exceeds the supported range")]
+    ClockOverflow,
+    #[error(transparent)]
+    DeviceUnlock(#[from] LocalDeviceUnlockError),
+    #[error(transparent)]
+    DeviceBind(#[from] LocalDeviceBindError),
+    #[error(transparent)]
+    TransportBinding(#[from] LocalTransportBindingError),
+    #[error(transparent)]
+    PairingRuntime(#[from] PairingRuntimeError),
+    #[error(transparent)]
+    LocalHubCard(#[from] LocalHubCardError),
+    #[error(transparent)]
+    FriendRequest(Box<FriendIngressError>),
+    #[error(transparent)]
+    FriendPacket(Box<FriendPacketIngressError>),
+    #[error(transparent)]
+    Catalog(Box<DeviceCatalogError>),
+    #[error(transparent)]
+    PeerGovernance(#[from] PeerGovernanceError),
+    #[error(transparent)]
+    RouterBuild(#[from] hub_net::HubRouterBuildError),
+}
+
+impl From<FriendIngressError> for AccountProtocolServerError {
+    fn from(error: FriendIngressError) -> Self {
+        Self::FriendRequest(Box::new(error))
+    }
+}
+
+impl From<FriendPacketIngressError> for AccountProtocolServerError {
+    fn from(error: FriendPacketIngressError) -> Self {
+        Self::FriendPacket(Box::new(error))
+    }
+}
+
+impl From<DeviceCatalogError> for AccountProtocolServerError {
+    fn from(error: DeviceCatalogError) -> Self {
+        Self::Catalog(Box::new(error))
+    }
+}

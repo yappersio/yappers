@@ -2,6 +2,7 @@
 
 mod account_initialization;
 mod account_projection;
+mod account_protocol_server;
 mod account_sync;
 mod account_view_publication;
 mod activity;
@@ -58,9 +59,10 @@ pub use account_projection::{
     AccountContact, AccountContactState, AccountPeerProfile, AccountProfile, AccountProjection,
     AccountProjectionError,
 };
+pub use account_protocol_server::{AccountProtocolServer, AccountProtocolServerError};
 pub use account_sync::{
-    AccountDocumentSyncReport, AccountSyncError, AccountSyncReport, AccountSyncServer,
-    AccountSyncServerError, AccountSyncStatus, AccountSyncUseCases, PeerAccountSyncStatus,
+    AccountDocumentSyncReport, AccountSyncError, AccountSyncReport, AccountSyncStatus,
+    AccountSyncUseCases, PeerAccountSyncStatus,
 };
 pub use account_view_publication::{AccountViewPublicationError, RebuildAccountViewError};
 pub use activity::{

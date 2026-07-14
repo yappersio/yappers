@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fmt, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc};
 
 use hub_core::{
     device_catalog::CatalogEntry,
@@ -6,26 +6,19 @@ use hub_core::{
     wire::DocumentKind,
 };
 use hub_crypto::EntropySource;
-use hub_net::{
-    DeviceCatalogHandler, EndpointMode, HubProtocol, HubRouter, HubRouterBuilder, IrohEndpointAddr,
-    ManifestRefreshHandler, PeerGovernanceHandler, endpoint_addr_from_hints,
-};
-use hub_store::{
-    LocalIdentity, PeerSyncKey, RelationshipDocumentDescriptor, TransportBindingSelector,
-};
+use hub_net::{IrohEndpointAddr, endpoint_addr_from_hints};
+use hub_store::{PeerSyncKey, RelationshipDocumentDescriptor, TransportBindingSelector};
 use hub_viewbase::ExternalContactEvidenceCatalog;
 
 use crate::{
-    DeviceCatalogError, DeviceCatalogIngress, HubAccountRebuildError, HubApp,
-    LocalAccountActivationError, LocalDeviceBindError, LocalDeviceNode, LocalDeviceUnlockError,
-    LocalHubCardError, LocalTransportBindingError, ManifestRefreshIngress,
-    ManifestRefreshNetworkError, ManifestRefreshRoute, PairingRootAuthorizationError,
-    PairingRuntimeError, PeerGovernanceError, PeerGovernanceIngress, RebuildAccountViewError,
+    DeviceCatalogError, HubAccountRebuildError, HubApp, LocalAccountActivationError,
+    LocalDeviceNode, ManifestRefreshNetworkError, PairingRootAuthorizationError,
+    PairingRuntimeError, PeerGovernanceError, RebuildAccountViewError,
     device_catalog::FetchedDeviceCatalog,
     pairing_authorization::load_current_governance,
     sync::{
-        AccountDocumentDescriptor, DeviceSyncClient, DeviceSyncHandler, DeviceSyncNetworkError,
-        DeviceSyncReport, DeviceSyncRuntimeConfig, DeviceSyncTarget,
+        AccountDocumentDescriptor, DeviceSyncClient, DeviceSyncNetworkError, DeviceSyncReport,
+        DeviceSyncRuntimeConfig, DeviceSyncTarget,
     },
 };
 
@@ -490,105 +483,6 @@ fn entry_is_retained(entry: &CatalogEntry, ready: &hub_store::ActivityRetentionR
     })
 }
 
-pub struct AccountSyncServer {
-    identity: LocalIdentity,
-    router: HubRouter,
-}
-
-impl AccountSyncServer {
-    pub async fn start(
-        app: Arc<HubApp>,
-        mode: EndpointMode,
-    ) -> Result<Self, AccountSyncServerError> {
-        let node = app.unlock_local_device_windows()?.bind(mode).await?;
-        node.refresh_transport_binding(&app)?;
-        let identity = node.identity();
-        let proof = app.current_manifest_proof(identity.account_id())?;
-        let manifest_refresh_route =
-            app.prepared_local_hub_card(system_now_ms()?)?
-                .map(|prepared| {
-                    let card = prepared.card();
-                    ManifestRefreshRoute::new(
-                        card.unsigned.rotation_epoch,
-                        card.unsigned.mailbox_service_endpoint_id,
-                        card.unsigned.mailbox_service_direct_addresses.clone(),
-                        card.unsigned.mailbox_service_relay_urls.clone(),
-                        card.unsigned.friend_submission_secret,
-                    )
-                });
-        let catalog = DeviceCatalogIngress::new(
-            Arc::clone(&app),
-            node.shared_signing_device(),
-            proof.clone(),
-        )?;
-        let peer_governance =
-            PeerGovernanceIngress::new(Arc::clone(&app), node.shared_signing_device(), proof)?;
-        let (_, device, endpoint) = node.into_runtime_parts();
-        let mut builder = HubRouterBuilder::new(endpoint)
-            .accept_handler(
-                HubProtocol::DeviceCatalog,
-                DeviceCatalogHandler::new(catalog),
-            )?
-            .accept_handler(
-                HubProtocol::DeviceSync,
-                DeviceSyncHandler::new(
-                    Arc::clone(&app),
-                    Arc::clone(&device),
-                    DeviceSyncRuntimeConfig::production(),
-                )
-                .with_local_diagnostics(identity.account_id()),
-            )?
-            .accept_handler(
-                HubProtocol::PeerGovernance,
-                PeerGovernanceHandler::new(peer_governance),
-            )?;
-        if let Some(route) = manifest_refresh_route {
-            let ingress = ManifestRefreshIngress::new(Arc::clone(&app), Arc::clone(&device), route);
-            builder = builder.accept_handler(
-                HubProtocol::ManifestRefresh,
-                ManifestRefreshHandler::new(ingress),
-            )?;
-        }
-        let router = builder.spawn()?;
-        Ok(Self { identity, router })
-    }
-
-    #[must_use]
-    pub const fn identity(&self) -> LocalIdentity {
-        self.identity
-    }
-
-    #[must_use]
-    pub fn endpoint_addr(&self) -> IrohEndpointAddr {
-        self.router.endpoint().addr()
-    }
-
-    pub async fn shutdown(self) -> Result<(), AccountSyncServerError> {
-        self.router
-            .shutdown()
-            .await
-            .map_err(|_| AccountSyncServerError::RouterShutdown)
-    }
-}
-
-fn system_now_ms() -> Result<u64, AccountSyncServerError> {
-    let millis = std::time::SystemTime::now()
-        .duration_since(std::time::SystemTime::UNIX_EPOCH)
-        .map_err(|_| AccountSyncServerError::ClockUnavailable)?
-        .as_millis();
-    u64::try_from(millis).map_err(|_| AccountSyncServerError::ClockOverflow)
-}
-
-impl fmt::Debug for AccountSyncServer {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("AccountSyncServer")
-            .field("identity", &self.identity)
-            .field("endpoint_id", &self.router.endpoint().id())
-            .finish()
-    }
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum AccountSyncError {
     #[error("local account is not initialized")]
@@ -679,37 +573,5 @@ impl AccountSyncError {
             self,
             Self::Catalog(error) if matches!(error.as_ref(), DeviceCatalogError::Network(_))
         )
-    }
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum AccountSyncServerError {
-    #[error("account sync server failed to shut down")]
-    RouterShutdown,
-    #[error("system clock is unavailable")]
-    ClockUnavailable,
-    #[error("system clock exceeds the supported range")]
-    ClockOverflow,
-    #[error(transparent)]
-    DeviceUnlock(#[from] LocalDeviceUnlockError),
-    #[error(transparent)]
-    DeviceBind(#[from] LocalDeviceBindError),
-    #[error(transparent)]
-    TransportBinding(#[from] LocalTransportBindingError),
-    #[error(transparent)]
-    PairingRuntime(#[from] PairingRuntimeError),
-    #[error(transparent)]
-    LocalHubCard(#[from] LocalHubCardError),
-    #[error(transparent)]
-    Catalog(Box<DeviceCatalogError>),
-    #[error(transparent)]
-    PeerGovernance(#[from] PeerGovernanceError),
-    #[error(transparent)]
-    RouterBuild(#[from] hub_net::HubRouterBuildError),
-}
-
-impl From<DeviceCatalogError> for AccountSyncServerError {
-    fn from(error: DeviceCatalogError) -> Self {
-        Self::Catalog(Box::new(error))
     }
 }

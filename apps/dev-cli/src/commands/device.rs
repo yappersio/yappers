@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use clap::Subcommand;
 use hub_app::{
-    AccountSyncServer, DeviceAuthorityStatus, HubApp, PairingApproverServer, PendingDevicePairing,
+    AccountProtocolServer, DeviceAuthorityStatus, HubApp, PairingApproverServer,
+    PendingDevicePairing,
 };
 use hub_core::ids::DeviceId;
 use hub_core::pairing_code::{PairingCodeError, decode_pairing_qr};
@@ -29,7 +30,7 @@ pub enum DeviceCommand {
     },
     /// Show durable per-peer account sync state.
     SyncStatus,
-    /// Serve account catalog, peer-governance, and document sync protocols.
+    /// Serve the account's shared friend, governance, and sync endpoint.
     SyncListen {
         /// Use loopback-only transport for local multi-client testing.
         #[arg(long)]
@@ -143,7 +144,7 @@ fn sync_status(output: OutputMode) -> Result<(), DeviceCommandError> {
 
 async fn sync_listen(mode: EndpointMode) -> Result<(), DeviceCommandError> {
     let app = Arc::new(HubApp::open(None)?);
-    let server = AccountSyncServer::start(app, mode).await?;
+    let server = AccountProtocolServer::start(app, mode).await?;
     let identity = server.identity();
     let address = server.endpoint_addr();
     println!("sync_listening=true");
@@ -457,7 +458,7 @@ pub enum DeviceCommandError {
     #[error(transparent)]
     AccountSync(Box<hub_app::AccountSyncError>),
     #[error(transparent)]
-    AccountSyncServer(Box<hub_app::AccountSyncServerError>),
+    AccountProtocolServer(Box<hub_app::AccountProtocolServerError>),
     #[error(transparent)]
     RootUnlock(#[from] hub_app::LocalRootUnlockError),
     #[error(transparent)]
@@ -482,9 +483,9 @@ impl From<hub_app::AccountSyncError> for DeviceCommandError {
     }
 }
 
-impl From<hub_app::AccountSyncServerError> for DeviceCommandError {
-    fn from(error: hub_app::AccountSyncServerError) -> Self {
-        Self::AccountSyncServer(Box::new(error))
+impl From<hub_app::AccountProtocolServerError> for DeviceCommandError {
+    fn from(error: hub_app::AccountProtocolServerError) -> Self {
+        Self::AccountProtocolServer(Box::new(error))
     }
 }
 
