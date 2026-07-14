@@ -326,6 +326,8 @@ async fn account_network_continuously_syncs_later_profile_changes() {
         approver_network.refresh_after_mutation().await.unwrap();
         joiner_network.refresh_after_mutation().await.unwrap();
 
+        let mut approver_changes = approver.subscribe_account_state_changes();
+        let mut joiner_changes = joiner.subscribe_account_state_changes();
         let device = approver.unlock_local_device_windows().unwrap();
         approver
             .profile_authoring()
@@ -360,17 +362,18 @@ async fn account_network_continuously_syncs_later_profile_changes() {
         .await
         .expect("profile must sync without a manual device-sync command");
 
-        let mut approver_changes = approver.subscribe_account_state_changes();
-        let mut joiner_changes = joiner.subscribe_account_state_changes();
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        assert!(matches!(
-            approver_changes.try_recv(),
-            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
-        ));
-        assert!(matches!(
-            joiner_changes.try_recv(),
-            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
-        ));
+        let approver_change = tokio::time::timeout(Duration::from_secs(2), approver_changes.recv())
+            .await
+            .expect("local profile change must publish account state")
+            .unwrap();
+        assert_eq!(approver_change.account_id(), account_id);
+        let joiner_change = tokio::time::timeout(Duration::from_secs(2), joiner_changes.recv())
+            .await
+            .expect("synced profile change must publish account state")
+            .unwrap();
+        assert_eq!(joiner_change.account_id(), account_id);
+        assert_account_changes_quiesce(&mut approver_changes, account_id).await;
+        assert_account_changes_quiesce(&mut joiner_changes, account_id).await;
 
         joiner_network.shutdown().await.unwrap();
         approver_network.shutdown().await.unwrap();
@@ -378,4 +381,17 @@ async fn account_network_continuously_syncs_later_profile_changes() {
     })
     .await
     .expect("continuous account sync must not hang");
+}
+
+async fn assert_account_changes_quiesce(
+    changes: &mut tokio::sync::broadcast::Receiver<hub_app::AccountStateChange>,
+    account_id: hub_core::ids::AccountId,
+) {
+    loop {
+        match tokio::time::timeout(Duration::from_millis(500), changes.recv()).await {
+            Err(_) => return,
+            Ok(Ok(change)) => assert_eq!(change.account_id(), account_id),
+            Ok(Err(error)) => panic!("account state stream failed before quiescence: {error}"),
+        }
+    }
 }
