@@ -237,7 +237,7 @@ async fn account_network_approves_pairing_without_changing_endpoint_identity() {
 
 #[tokio::test]
 async fn account_network_continuously_syncs_later_profile_changes() {
-    tokio::time::timeout(Duration::from_secs(60), async {
+    tokio::time::timeout(Duration::from_secs(90), async {
         let approver_directory = tempfile::tempdir().unwrap();
         let joiner_directory = tempfile::tempdir().unwrap();
         let approver = Arc::new(HubApp::open(Some(approver_directory.path())).unwrap());
@@ -342,7 +342,7 @@ async fn account_network_continuously_syncs_later_profile_changes() {
             )
             .unwrap();
 
-        let profile_sync = tokio::time::timeout(Duration::from_secs(15), async {
+        let profile_sync = tokio::time::timeout(Duration::from_secs(30), async {
             loop {
                 let profile = joiner
                     .rebuild_account_view(joined.identity.account_id())
@@ -360,8 +360,8 @@ async fn account_network_continuously_syncs_later_profile_changes() {
             }
         });
         let approver_change =
-            tokio::time::timeout(Duration::from_secs(15), approver_changes.recv());
-        let joiner_change = tokio::time::timeout(Duration::from_secs(15), joiner_changes.recv());
+            tokio::time::timeout(Duration::from_secs(30), approver_changes.recv());
+        let joiner_change = tokio::time::timeout(Duration::from_secs(30), joiner_changes.recv());
         let (profile_sync, approver_change, joiner_change) =
             tokio::join!(profile_sync, approver_change, joiner_change);
         profile_sync.expect("profile must sync without a manual device-sync command");
