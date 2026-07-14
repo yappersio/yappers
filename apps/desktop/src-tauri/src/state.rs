@@ -11,6 +11,7 @@ use std::{
 use hub_app::{
     AccountInitializationError, AccountInitializationOutcome, AccountPairingApprovalError,
     AccountStateChange, FriendPrivateDecisionError, HubApp, InitialVaultProtector,
+    ProfileAuthoringError,
 };
 use hub_core::{
     ids::{AccountId, DeliveryId, FriendRequestId},
@@ -46,6 +47,7 @@ pub use packet::{
 };
 mod device;
 pub use device::DeviceRevokeResponse;
+mod profile;
 
 pub struct DesktopState {
     app: Arc<HubApp>,
@@ -217,6 +219,19 @@ pub enum DesktopStateError {
     DeviceRevoke,
     DeviceUnlock,
     FriendDecision,
+    ProfileTextTooLong,
+    ProfileUpdate,
+    ProfileRefreshPending,
+}
+
+fn map_profile_authoring_error(error: ProfileAuthoringError) -> DesktopStateError {
+    match error {
+        ProfileAuthoringError::CommittedProjectionPending { .. }
+        | ProfileAuthoringError::CommittedRecoveryPending { .. } => {
+            DesktopStateError::ProfileRefreshPending
+        }
+        _ => DesktopStateError::ProfileUpdate,
+    }
 }
 
 #[derive(Debug, thiserror::Error)]

@@ -70,6 +70,9 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::DeviceRevoke => "device_revoke_failed",
             DesktopStateError::DeviceUnlock => "device_unlock_failed",
             DesktopStateError::FriendDecision => "friend_decision_failed",
+            DesktopStateError::ProfileTextTooLong => "profile_text_too_long",
+            DesktopStateError::ProfileUpdate => "profile_update_failed",
+            DesktopStateError::ProfileRefreshPending => "profile_refresh_pending",
         };
         Self { code }
     }
@@ -239,6 +242,18 @@ pub async fn block_contact(
             Err(error.into())
         }
     }
+}
+
+#[tauri::command]
+pub async fn update_profile(
+    display_name: String,
+    about: String,
+    status: String,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<AppSnapshot, CommandError> {
+    let result = state.update_profile(display_name, about, status).await;
+    emit_snapshot_result(&app, &state, result)
 }
 
 #[tauri::command]

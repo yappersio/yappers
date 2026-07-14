@@ -33,7 +33,8 @@ pub fn run() {
             commands::cancel_delivery,
             commands::revoke_device,
             commands::ignore_contact,
-            commands::block_contact
+            commands::block_contact,
+            commands::update_profile
         ])
         .build(tauri::generate_context!())
         .expect("desktop runtime build failed");
