@@ -83,6 +83,13 @@ impl AccountNetworkSupervisor {
         self.restart_count
     }
 
+    #[must_use]
+    pub fn authority_manifest_id(&self) -> Option<ManifestId> {
+        self.runtime
+            .as_ref()
+            .map(AccountNetworkRuntime::authority_manifest_id)
+    }
+
     pub(crate) fn shared_app(&self) -> Arc<HubApp> {
         Arc::clone(&self.app)
     }

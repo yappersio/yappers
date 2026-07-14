@@ -6,7 +6,10 @@ use hub_core::{
     manifest::{DirectAddresses, RelayUrls, TransportBinding, TransportBindingUnsigned},
     wire::WireVersion,
 };
-use hub_crypto::{DeviceVaultSession, RootVaultSession, VaultPassword, VaultRecordKind};
+use hub_crypto::{
+    AccountMnemonic, DeviceVaultSession, EntropyError, OsEntropy, RootVaultSession, UnlockThrottle,
+    VaultError, VaultPassword, VaultRecord, VaultRecordKind,
+};
 use hub_net::{EndpointConfig, EndpointMode, IrohEndpoint, IrohSecretKey};
 use hub_store::{LocalIdentity, StoreError, TransportBindingSelector, VaultAccessError, VaultKey};
 
@@ -171,6 +174,42 @@ impl fmt::Debug for LocalDeviceNode {
 }
 
 impl HubApp {
+    pub fn has_local_root(&self, account_id: hub_core::ids::AccountId) -> Result<bool, StoreError> {
+        match self
+            .store()
+            .vault()
+            .load(VaultKey::new(account_id, VaultRecordKind::Root))
+        {
+            Ok(_) => Ok(true),
+            Err(StoreError::VaultNotFound) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn import_local_root_windows(&self, words: &str) -> Result<(), LocalRootImportError> {
+        let identity = self
+            .activate_local_account()?
+            .ok_or(LocalRootImportError::AccountNotInitialized)?;
+        if self.has_local_root(identity.account_id())? {
+            return Err(LocalRootImportError::RootAlreadyAvailable);
+        }
+
+        let mnemonic = AccountMnemonic::import(words)?;
+        if mnemonic.derive_root_signing_key()?.account_id() != identity.account_id() {
+            return Err(LocalRootImportError::AccountMismatch);
+        }
+        let record = VaultRecord::seal_root_windows(&mnemonic, &mut OsEntropy)?;
+        match self
+            .store()
+            .vault()
+            .create(&record, UnlockThrottle::default())
+        {
+            Ok(_) => Ok(()),
+            Err(StoreError::VaultAlreadyExists) => Err(LocalRootImportError::RootAlreadyAvailable),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     pub fn unlock_local_root_windows(&self) -> Result<RootVaultSession, LocalRootUnlockError> {
         let identity = self
             .activate_local_account()?
@@ -268,6 +307,26 @@ pub enum LocalRootUnlockError {
     RootIdentityMismatch,
     #[error(transparent)]
     Vault(#[from] VaultAccessError),
+    #[error(transparent)]
+    Activation(#[from] LocalAccountActivationError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum LocalRootImportError {
+    #[error("local account is not initialized")]
+    AccountNotInitialized,
+    #[error("the imported root belongs to another account")]
+    AccountMismatch,
+    #[error("a local root vault already exists")]
+    RootAlreadyAvailable,
+    #[error(transparent)]
+    Crypto(#[from] hub_crypto::CryptoError),
+    #[error(transparent)]
+    Entropy(#[from] EntropyError),
+    #[error(transparent)]
+    Vault(#[from] VaultError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
     #[error(transparent)]
     Activation(#[from] LocalAccountActivationError),
 }

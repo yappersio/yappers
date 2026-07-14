@@ -100,6 +100,7 @@ pub struct DeviceRevokeReport {
     pub manifest_id: ManifestId,
     pub frozen_seq: u64,
     pub frozen_head: Option<OperationId>,
+    pub view_refresh_degraded: bool,
 }
 
 pub struct DeviceManagementUseCases<'app> {
@@ -378,12 +379,16 @@ impl<'app> DeviceManagementUseCases<'app> {
                 &freeze_publications,
             )?;
 
-        self.app.rebuild_account(
-            prepared.account_id,
-            &prepared.account_documents,
-            &hub_viewbase::ExternalContactEvidenceCatalog::empty(),
-        )?;
-        self.app.rebuild_account_view(prepared.account_id)?;
+        let account_rebuild_failed = self
+            .app
+            .rebuild_account(
+                prepared.account_id,
+                &prepared.account_documents,
+                &hub_viewbase::ExternalContactEvidenceCatalog::empty(),
+            )
+            .is_err();
+        let view_rebuild_failed = self.app.rebuild_account_view(prepared.account_id).is_err();
+        let view_refresh_degraded = account_rebuild_failed || view_rebuild_failed;
         Ok(DeviceRevokeReport {
             account_id: prepared.account_id,
             device_id: prepared.target_device_id,
@@ -392,6 +397,7 @@ impl<'app> DeviceManagementUseCases<'app> {
             manifest_id: manifest.manifest_id,
             frozen_seq: prepared.frozen_seq,
             frozen_head: prepared.frozen_head,
+            view_refresh_degraded,
         })
     }
 }

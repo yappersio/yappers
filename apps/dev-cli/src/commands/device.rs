@@ -299,6 +299,7 @@ fn revoke(
             "manifest_id": encode_id(report.manifest_id.as_bytes()),
             "frozen_seq": report.frozen_seq,
             "frozen_head": report.frozen_head.map(|id| encode_id(id.as_bytes())),
+            "view_refresh_degraded": report.view_refresh_degraded,
         }))?;
         return Ok(());
     }
@@ -313,6 +314,7 @@ fn revoke(
             .map_or_else(|| "none".to_owned(), |id| encode_id(id.as_bytes()))
     );
     println!("manifest_id={}", encode_id(report.manifest_id.as_bytes()));
+    println!("view_refresh_degraded={}", report.view_refresh_degraded);
     Ok(())
 }
 

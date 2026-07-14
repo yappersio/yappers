@@ -135,8 +135,8 @@ use hub_store::{
     TransportBindingInstallOutcome, TransportBindingStoreError,
 };
 pub use local_device::{
-    LocalDeviceBindError, LocalDeviceNode, LocalDeviceUnlockError, LocalRootUnlockError,
-    LocalTransportBindingError, UnlockedLocalDevice,
+    LocalDeviceBindError, LocalDeviceNode, LocalDeviceUnlockError, LocalRootImportError,
+    LocalRootUnlockError, LocalTransportBindingError, UnlockedLocalDevice,
 };
 pub use local_hub_card::{
     DefaultMailboxRoute, LocalHubCardError, PreparedLocalHubCard, PublishedLocalHubCard,

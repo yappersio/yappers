@@ -2,7 +2,7 @@
 
 use hub_core::{
     codec::decode_canonical_body,
-    ids::{AccountId, FriendRequestId},
+    ids::{AccountId, FriendRequestId, ManifestId},
     relationship::RelationshipContactRequested,
     view::{ContactView, ProfileView},
     wire::{ContactState, RelationshipEventKind},
@@ -15,6 +15,7 @@ use crate::{HubApp, LocalHubCardError};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountProjection {
+    pub manifest_id: Option<ManifestId>,
     pub profile: Option<AccountProfile>,
     pub friend_code: Option<String>,
     pub contacts: Vec<AccountContact>,
@@ -73,6 +74,7 @@ impl HubApp {
             .load_current_checkpoint(account_id)?;
         let Some(checkpoint) = checkpoint else {
             return Ok(AccountProjection {
+                manifest_id: None,
                 profile: None,
                 friend_code: self
                     .prepared_local_hub_card(now_ms)?
@@ -113,6 +115,7 @@ impl HubApp {
             .collect::<Result<Vec<_>, AccountProjectionError>>()?;
 
         Ok(AccountProjection {
+            manifest_id: Some(checkpoint.snapshot.id_body.manifest.manifest_id),
             profile,
             friend_code: self
                 .prepared_local_hub_card(now_ms)?

@@ -127,6 +127,7 @@ fn lists_and_revokes_active_device_at_validated_empty_head() {
         .commit_revoke(unlock_root(&app, account_id, &password), prepared)
         .unwrap();
     assert_eq!(report.device_id, target.device_id());
+    assert!(!report.view_refresh_degraded);
 
     let after = app.devices().list().unwrap();
     assert!(after.devices.iter().any(|device| {
@@ -267,6 +268,7 @@ fn revoke_atomically_publishes_accepted_relationship_lane_freeze() {
         .devices()
         .commit_revoke(unlock_root(&app, account_id, &password), prepared)
         .unwrap();
+    assert!(!report.view_refresh_degraded);
     let descriptor = RelationshipDocumentDescriptor::new(RelationshipDocumentIdBody {
         version: WireVersion::new(),
         owner_account: account_id,
