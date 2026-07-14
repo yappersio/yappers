@@ -9,7 +9,8 @@
     "build": "tauri build",
     "build:web": "tsc && vite build",
     "check": "tsc --noEmit",
-    "test:runtime": "node e2e/runtime-smoke.mjs"
+    "test:runtime": "node e2e/runtime-smoke.mjs",
+    "test:staging-mailbox": "node e2e/staging-mailbox-smoke.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "2.11.1",
