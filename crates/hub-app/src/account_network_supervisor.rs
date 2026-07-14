@@ -83,6 +83,18 @@ impl AccountNetworkSupervisor {
         self.restart_count
     }
 
+    pub(crate) fn shared_app(&self) -> Arc<HubApp> {
+        Arc::clone(&self.app)
+    }
+
+    pub(crate) fn active_runtime(
+        &self,
+    ) -> Result<&AccountNetworkRuntime, AccountNetworkSupervisorError> {
+        self.runtime
+            .as_ref()
+            .ok_or(AccountNetworkSupervisorError::Stopped)
+    }
+
     pub async fn refresh_after_mutation(
         &mut self,
     ) -> Result<AccountNetworkRefresh, AccountNetworkSupervisorError> {

@@ -1,7 +1,9 @@
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
-use crate::state::{AppSnapshot, CreatedAccountResponse, DesktopState, DesktopStateError};
+use crate::state::{
+    AppSnapshot, ApprovedPairingResponse, CreatedAccountResponse, DesktopState, DesktopStateError,
+};
 
 #[derive(Debug, Serialize)]
 pub struct CommandError {
@@ -29,6 +31,10 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::ClockUnavailable => "clock_unavailable",
             DesktopStateError::InvalidAccountId => "invalid_account_id",
             DesktopStateError::InvalidRequestId => "invalid_request_id",
+            DesktopStateError::InvalidPairingCode => "invalid_pairing_code",
+            DesktopStateError::PairingCodeTooLong => "pairing_code_too_long",
+            DesktopStateError::PairingUnavailable => "pairing_unavailable",
+            DesktopStateError::PairingApproval => "pairing_approval_failed",
             DesktopStateError::DeviceUnlock => "device_unlock_failed",
             DesktopStateError::FriendDecision => "friend_decision_failed",
         };
@@ -98,6 +104,25 @@ pub async fn block_contact(
         Ok(snapshot) => {
             emit_revision(&app, snapshot.revision());
             Ok(snapshot)
+        }
+        Err(error) => {
+            emit_revision(&app, state.revision());
+            Err(error.into())
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn approve_pairing(
+    pairing_code: String,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<ApprovedPairingResponse, CommandError> {
+    let result = state.approve_pairing(pairing_code).await;
+    match result {
+        Ok(response) => {
+            emit_revision(&app, response.revision());
+            Ok(response)
         }
         Err(error) => {
             emit_revision(&app, state.revision());

@@ -99,21 +99,36 @@ impl LocalDeviceNode {
         &self,
         app: &HubApp,
     ) -> Result<TransportBinding, LocalTransportBindingError> {
-        if app.store().local_identity()? != Some(self.identity) {
+        app.refresh_local_transport_binding(self.identity, &self.endpoint, &self.device)
+    }
+
+    pub async fn shutdown(self) {
+        self.endpoint.close().await;
+    }
+}
+
+impl HubApp {
+    pub(crate) fn refresh_local_transport_binding(
+        &self,
+        identity: LocalIdentity,
+        endpoint: &IrohEndpoint,
+        device: &hub_crypto::DeviceKeyBundle,
+    ) -> Result<TransportBinding, LocalTransportBindingError> {
+        if self.store().local_identity()? != Some(identity) {
             return Err(LocalTransportBindingError::LocalIdentityMismatch);
         }
         let selector = TransportBindingSelector {
-            account_id: self.identity.account_id(),
-            device_id: self.identity.device_id(),
-            device_generation: self.identity.device_generation(),
+            account_id: identity.account_id(),
+            device_id: identity.device_id(),
+            device_generation: identity.device_generation(),
         };
-        let current = app
+        let current = self
             .store()
             .transport_bindings()
             .get(selector)?
             .ok_or(LocalTransportBindingError::MissingBaseline)?;
-        let endpoint_addr = self.endpoint.addr();
-        if endpoint_addr.id.as_bytes() != self.identity.iroh_endpoint_id().as_bytes() {
+        let endpoint_addr = endpoint.addr();
+        if endpoint_addr.id.as_bytes() != identity.iroh_endpoint_id().as_bytes() {
             return Err(LocalTransportBindingError::EndpointIdentityMismatch);
         }
         let direct_addresses =
@@ -129,24 +144,18 @@ impl LocalDeviceNode {
             .addressing_generation
             .checked_add(1)
             .ok_or(LocalTransportBindingError::GenerationExhausted)?;
-        let binding = self
-            .device
-            .sign_transport_binding(TransportBindingUnsigned {
-                version: WireVersion::new(),
-                account_id: self.identity.account_id(),
-                device_id: self.identity.device_id(),
-                device_generation: self.identity.device_generation(),
-                iroh_endpoint_id: self.identity.iroh_endpoint_id(),
-                addressing_generation,
-                direct_addresses,
-                relay_urls,
-            })?;
-        app.install_transport_binding(self.identity.account_id(), &binding)?;
+        let binding = device.sign_transport_binding(TransportBindingUnsigned {
+            version: WireVersion::new(),
+            account_id: identity.account_id(),
+            device_id: identity.device_id(),
+            device_generation: identity.device_generation(),
+            iroh_endpoint_id: identity.iroh_endpoint_id(),
+            addressing_generation,
+            direct_addresses,
+            relay_urls,
+        })?;
+        self.install_transport_binding(identity.account_id(), &binding)?;
         Ok(binding)
-    }
-
-    pub async fn shutdown(self) {
-        self.endpoint.close().await;
     }
 }
 

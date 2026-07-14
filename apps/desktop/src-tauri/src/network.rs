@@ -8,12 +8,13 @@ use std::{
 
 use hub_app::{
     AccountNetworkRefresh, AccountNetworkSupervisor, AccountNetworkSupervisorError,
-    DefaultMailboxRoute, HubApp,
+    AccountPairingApprovalError, AccountPairingApprovalReport, DefaultMailboxRoute, HubApp,
 };
 use hub_core::{
     bounded::BoundedString,
     ids::IrohEndpointId,
     manifest::{DirectAddresses, RelayUrls},
+    pairing::PairingQrPayload,
 };
 use hub_net::{EndpointMode, endpoint_addr_from_hints};
 use serde::Deserialize;
@@ -97,6 +98,12 @@ impl DesktopNetwork {
         self.config.is_some()
     }
 
+    pub fn is_running(&self) -> bool {
+        self.supervisor
+            .as_ref()
+            .is_some_and(|supervisor| supervisor.identity().is_some())
+    }
+
     pub async fn ensure_running(
         &mut self,
         app: Arc<HubApp>,
@@ -136,6 +143,22 @@ impl DesktopNetwork {
         Ok(true)
     }
 
+    pub async fn approve_pairing(
+        &mut self,
+        app: Arc<HubApp>,
+        qr: &PairingQrPayload,
+    ) -> Result<AccountPairingApprovalReport, DesktopPairingNetworkError> {
+        if !self.ensure_running(app).await? {
+            return Err(DesktopPairingNetworkError::Unconfigured);
+        }
+        self.supervisor
+            .as_mut()
+            .ok_or(DesktopPairingNetworkError::Unconfigured)?
+            .approve_pairing(qr)
+            .await
+            .map_err(Into::into)
+    }
+
     pub async fn shutdown(&mut self) -> Result<bool, AccountNetworkSupervisorError> {
         let Some(supervisor) = self.supervisor.take() else {
             return Ok(false);
@@ -171,6 +194,16 @@ pub enum DesktopNetworkConfigError {
     EndpointHints(#[from] hub_net::EndpointHintError),
     #[error(transparent)]
     MailboxRoute(#[from] hub_app::LocalHubCardError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum DesktopPairingNetworkError {
+    #[error("desktop network is not configured")]
+    Unconfigured,
+    #[error(transparent)]
+    Supervisor(#[from] AccountNetworkSupervisorError),
+    #[error(transparent)]
+    Approval(#[from] AccountPairingApprovalError),
 }
 
 #[cfg(test)]

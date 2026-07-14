@@ -18,6 +18,7 @@ pub fn run() {
             commands::get_app_snapshot,
             commands::create_account,
             commands::import_account,
+            commands::approve_pairing,
             commands::ignore_contact,
             commands::block_contact
         ])

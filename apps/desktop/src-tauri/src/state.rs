@@ -12,17 +12,23 @@ use hub_app::{
     AccountInitializationError, AccountInitializationOutcome, AccountStateChange,
     FriendPrivateDecisionError, HubApp, InitialVaultProtector,
 };
-use hub_core::ids::{AccountId, FriendRequestId};
+use hub_core::{
+    ids::{AccountId, FriendRequestId},
+    pairing_code::decode_pairing_qr,
+};
 use hub_crypto::CryptoError;
 use hub_store::{LocalIdentity, StoreError};
 use serde::{Serialize, Serializer};
 use tokio::sync::Mutex as AsyncMutex;
 use zeroize::Zeroizing;
 
-use crate::network::{DesktopNetwork, DesktopNetworkConfig, DesktopNetworkConfigError};
+use crate::network::{
+    DesktopNetwork, DesktopNetworkConfig, DesktopNetworkConfigError, DesktopPairingNetworkError,
+};
 use crate::projection::{ReadyAccountSnapshot, ready_account_snapshot};
 
 const MAX_SEED_INPUT_BYTES: usize = 512;
+const MAX_PAIRING_CODE_INPUT_BYTES: usize = 2 * 1024;
 
 pub struct DesktopState {
     app: Arc<HubApp>,
@@ -108,6 +114,21 @@ pub struct CreatedAccountResponse {
     backup_words: Zeroizing<String>,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovedPairingResponse {
+    snapshot: AppSnapshot,
+    paired_device_id: String,
+    paired_device_generation: u32,
+}
+
+impl ApprovedPairingResponse {
+    #[must_use]
+    pub const fn revision(&self) -> u64 {
+        self.snapshot.revision()
+    }
+}
+
 impl CreatedAccountResponse {
     #[must_use]
     pub const fn revision(&self) -> u64 {
@@ -137,6 +158,10 @@ pub enum DesktopStateError {
     ClockUnavailable,
     InvalidAccountId,
     InvalidRequestId,
+    InvalidPairingCode,
+    PairingCodeTooLong,
+    PairingUnavailable,
+    PairingApproval,
     DeviceUnlock,
     FriendDecision,
 }
@@ -339,6 +364,59 @@ impl DesktopState {
             return Err(self.fail_contact_mutation(error).await);
         }
         self.snapshot_after_contact_mutation().await
+    }
+
+    pub async fn approve_pairing(
+        &self,
+        pairing_code: String,
+    ) -> Result<ApprovedPairingResponse, DesktopStateError> {
+        let pairing_code = Zeroizing::new(pairing_code);
+        if pairing_code.len() > MAX_PAIRING_CODE_INPUT_BYTES {
+            return Err(DesktopStateError::PairingCodeTooLong);
+        }
+        let qr = decode_pairing_qr(pairing_code.trim())
+            .map_err(|_| DesktopStateError::InvalidPairingCode)?;
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(DesktopStateError::PairingUnavailable);
+        }
+        let _operation = self.operations.lock().await;
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(DesktopStateError::PairingUnavailable);
+        }
+        let account = *self
+            .account
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        if !matches!(account, StartupAccount::Ready(_)) {
+            return Err(DesktopStateError::PairingUnavailable);
+        }
+
+        let (result, network_running, network_configured) = {
+            let mut network = self.network.lock().await;
+            let result = network.approve_pairing(Arc::clone(&self.app), &qr).await;
+            (result, network.is_running(), network.is_configured())
+        };
+        self.set_network_status(if !network_configured {
+            NetworkStatus::Unconfigured
+        } else if network_running {
+            NetworkStatus::Ready
+        } else {
+            NetworkStatus::Error
+        });
+        let report = result.map_err(|error| {
+            self.revision.fetch_add(1, Ordering::AcqRel);
+            if matches!(error, DesktopPairingNetworkError::Unconfigured) {
+                DesktopStateError::PairingUnavailable
+            } else {
+                DesktopStateError::PairingApproval
+            }
+        })?;
+        let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        Ok(ApprovedPairingResponse {
+            snapshot: self.build_snapshot(account, revision)?,
+            paired_device_id: encode_id(report.bootstrap.device_id.as_bytes()),
+            paired_device_generation: report.bootstrap.device_generation,
+        })
     }
 
     async fn fail_contact_mutation(&self, error: FriendPrivateDecisionError) -> DesktopStateError {

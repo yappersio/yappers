@@ -96,6 +96,65 @@ async fn contact_commands_reject_malformed_ids_before_unlock() {
     ));
 }
 
+#[tokio::test]
+async fn pairing_rejects_oversized_or_malformed_code_before_network_work() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+
+    assert!(matches!(
+        state
+            .approve_pairing("x".repeat(MAX_PAIRING_CODE_INPUT_BYTES + 1))
+            .await,
+        Err(DesktopStateError::PairingCodeTooLong)
+    ));
+    assert!(matches!(
+        state.approve_pairing("not-a-pairing-code".to_owned()).await,
+        Err(DesktopStateError::InvalidPairingCode)
+    ));
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn queued_pairing_cannot_restart_network_after_shutdown_begins() {
+    use std::sync::Arc;
+
+    use hub_app::{HubApp, PendingDevicePairing};
+    use hub_net::EndpointMode;
+
+    let account_directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(account_directory.path())).unwrap();
+    state.import_account(MNEMONIC.to_owned()).await.unwrap();
+    let joiner_directory = tempfile::tempdir().unwrap();
+    let joiner = Arc::new(HubApp::open(Some(joiner_directory.path())).unwrap());
+    let pending = PendingDevicePairing::start(joiner, EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let pairing_code = pending.pairing_code().to_owned();
+
+    let operation = state.operations.lock().await;
+    let approve = state.approve_pairing(pairing_code);
+    tokio::pin!(approve);
+    tokio::select! {
+        result = &mut approve => panic!("pairing completed while operation lock held: {result:?}"),
+        () = tokio::task::yield_now() => {}
+    }
+    let shutdown = state.shutdown_network();
+    tokio::pin!(shutdown);
+    tokio::select! {
+        result = &mut shutdown => panic!("shutdown completed while operation lock held: {result:?}"),
+        () = tokio::task::yield_now() => {}
+    }
+    drop(operation);
+
+    assert!(matches!(
+        approve.await,
+        Err(DesktopStateError::PairingUnavailable)
+    ));
+    let _ = shutdown.await;
+    assert!(!state.network.lock().await.is_running());
+    drop(pending);
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn serialized_create_response_contains_seed_but_not_debug_label() {
@@ -181,4 +240,65 @@ async fn account_network_starts_after_onboarding_and_stops_explicitly() {
     assert!(matches!(stopped.backend.network, NetworkSnapshot::Stopped));
 
     mailbox.shutdown().await.unwrap();
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn desktop_pairing_reuses_account_network_and_returns_real_device() {
+    use std::sync::Arc;
+
+    use hub_app::{HubApp, PendingDevicePairing};
+    use hub_mailbox::{MailboxService, MailboxServiceConfig};
+    use hub_net::EndpointMode;
+
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        let mailbox_directory = tempfile::tempdir().unwrap();
+        let mailbox = MailboxService::start(
+            MailboxServiceConfig::load_or_create(
+                Some(mailbox_directory.path()),
+                EndpointMode::LocalOnly,
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        let route =
+            hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
+        let approver_directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open_with_network(
+            Some(approver_directory.path()),
+            Some(DesktopNetworkConfig::local(route)),
+        )
+        .unwrap();
+        state.import_account(MNEMONIC.to_owned()).await.unwrap();
+        state.start_network().await.unwrap();
+
+        let joiner_directory = tempfile::tempdir().unwrap();
+        let joiner = Arc::new(HubApp::open(Some(joiner_directory.path())).unwrap());
+        let pending = PendingDevicePairing::start(Arc::clone(&joiner), EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+        let pairing_code = pending.pairing_code().to_owned();
+        let joiner_task = tokio::spawn(pending.complete());
+
+        let approved = state.approve_pairing(pairing_code).await.unwrap();
+        let joined = joiner_task.await.unwrap().unwrap();
+        assert_eq!(
+            approved.paired_device_id,
+            encode_id(joined.identity.device_id().as_bytes())
+        );
+        assert_eq!(
+            approved.paired_device_generation,
+            joined.identity.device_generation()
+        );
+        assert!(matches!(
+            approved.snapshot.backend.network,
+            NetworkSnapshot::Ready
+        ));
+
+        state.shutdown_network().await.unwrap();
+        mailbox.shutdown().await.unwrap();
+    })
+    .await
+    .expect("desktop pairing must not hang");
 }

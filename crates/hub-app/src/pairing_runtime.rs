@@ -10,8 +10,9 @@ use hub_core::{
     },
     wire::{PairingMode, PairingNonce, WireVersion},
 };
-use hub_crypto::{EntropyError, EntropySource};
-use hub_net::{EndpointHintError, IrohEndpointAddr, endpoint_addr_from_hints};
+use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource};
+use hub_net::{EndpointHintError, IrohEndpoint, IrohEndpointAddr, endpoint_addr_from_hints};
+use hub_store::LocalIdentity;
 use hub_viewbase::{CompleteGovernanceError, ManifestError, validate_complete_governance};
 
 use crate::{
@@ -50,12 +51,30 @@ impl HubApp {
         now_ms: u64,
         entropy: &mut E,
     ) -> Result<PreparedPairingTranscript, PairingRuntimeError> {
+        self.prepare_pairing_transcript_for_active_device(
+            node.identity(),
+            node.endpoint(),
+            node.signing_device(),
+            qr,
+            now_ms,
+            entropy,
+        )
+    }
+
+    pub(crate) fn prepare_pairing_transcript_for_active_device<E: EntropySource>(
+        &self,
+        identity: LocalIdentity,
+        endpoint: &IrohEndpoint,
+        device: &DeviceKeyBundle,
+        qr: &PairingQrPayload,
+        now_ms: u64,
+        entropy: &mut E,
+    ) -> Result<PreparedPairingTranscript, PairingRuntimeError> {
         qr.validate_shape()?;
         if qr.offer.mode != PairingMode::QR || now_ms >= qr.offer.expires_at_ms {
             return Err(PairingRuntimeError::ExpiredOffer);
         }
-        node.refresh_transport_binding(self)?;
-        let identity = node.identity();
+        self.refresh_local_transport_binding(identity, endpoint, device)?;
         let proof = self.current_manifest_proof(identity.account_id())?;
         let decoded =
             hub_core::codec::decode_canonical_body::<ManifestGovernanceProof>(proof.as_slice())?;
@@ -70,10 +89,10 @@ impl HubApp {
                     && entry.device_generation == identity.device_generation()
             })
             .ok_or(PairingRuntimeError::ApproverNotActive)?;
-        if approver.signing_public_key != node.signing_device().signing_key().public_key()
-            || approver.encryption_public_key != node.signing_device().encryption_key().public_key()
+        if approver.signing_public_key != device.signing_key().public_key()
+            || approver.encryption_public_key != device.encryption_key().public_key()
             || approver.transport_binding.unsigned.iroh_endpoint_id != identity.iroh_endpoint_id()
-            || node.endpoint().id().as_bytes() != identity.iroh_endpoint_id().as_bytes()
+            || endpoint.id().as_bytes() != identity.iroh_endpoint_id().as_bytes()
         {
             return Err(PairingRuntimeError::ApproverIdentityMismatch);
         }

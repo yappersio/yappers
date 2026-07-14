@@ -158,6 +158,10 @@ impl AccountNetworkRuntime {
         self.server.endpoint()
     }
 
+    pub(crate) fn signing_device(&self) -> Arc<hub_crypto::DeviceKeyBundle> {
+        self.server.signing_device()
+    }
+
     #[must_use]
     pub const fn route_report(&self) -> AccountNetworkRouteReport {
         self.route_report
