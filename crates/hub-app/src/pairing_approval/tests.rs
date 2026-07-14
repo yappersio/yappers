@@ -457,6 +457,19 @@ fn install_initial_governance(app: &HubApp, fixture: &Fixture) {
     let operation = &proof.governance_operations.as_slice()[0];
     let frontier = app.store().governance().append(operation, &[]).unwrap();
     assert_eq!(frontier, vec![operation.unsigned.governance_op_id]);
+    let authority = validate_complete_governance(
+        fixture.root.account_id(),
+        proof.governance_operations.as_slice(),
+    )
+    .unwrap()
+    .authority_snapshot()
+    .unwrap();
+    for entry in authority.manifest().id_body.active_devices.as_slice() {
+        app.store()
+            .transport_bindings()
+            .reconcile_baseline(&authority, entry.device_id, entry.device_generation)
+            .unwrap();
+    }
 }
 
 fn add_account_document(

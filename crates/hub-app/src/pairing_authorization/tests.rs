@@ -418,6 +418,17 @@ impl Fixture {
             frontier = store.governance().append(operation, &frontier).unwrap();
         }
         assert_eq!(frontier, vec![self.current_head]);
+        let authority =
+            validate_complete_governance(self.root.account_id(), &self.current_operations)
+                .unwrap()
+                .authority_snapshot()
+                .unwrap();
+        for entry in authority.manifest().id_body.active_devices.as_slice() {
+            store
+                .transport_bindings()
+                .reconcile_baseline(&authority, entry.device_id, entry.device_generation)
+                .unwrap();
+        }
         (directory, store)
     }
 
