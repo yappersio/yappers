@@ -1,0 +1,204 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - master
+  pull_request: {}
+  workflow_dispatch: {}
+  schedule:
+    - cron: "0 5 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-core:
+    name: Windows core
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Install Rust 1.91.0
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.91.0 --profile minimal --component clippy --component rustfmt
+          rustup default 1.91.0
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Check Rust formatting
+        shell: pwsh
+        run: cargo fmt --all -- --check
+
+      - name: Lint Rust workspace
+        shell: pwsh
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test Rust workspace
+        shell: pwsh
+        run: cargo test --workspace
+
+      - name: Check documentation
+        shell: pwsh
+        run: ./scripts/docs-checks.ps1
+
+      - name: Install desktop dependencies
+        working-directory: apps/desktop
+        shell: pwsh
+        run: npm ci
+
+      - name: Check desktop types
+        working-directory: apps/desktop
+        shell: pwsh
+        run: npm run check
+
+      - name: Build desktop web UI
+        working-directory: apps/desktop
+        shell: pwsh
+        run: npm run build:web
+
+  windows-package:
+    name: Windows package
+    needs: windows-core
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Install Rust 1.91.0
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.91.0 --profile minimal
+          rustup default 1.91.0
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Install desktop dependencies
+        working-directory: apps/desktop
+        shell: pwsh
+        run: npm ci
+
+      - name: Build Windows package
+        working-directory: apps/desktop
+        shell: pwsh
+        run: npm run build
+
+      - name: Smoke test Windows installer
+        shell: pwsh
+        run: ./scripts/windows-install-smoke.ps1
+
+  android-core:
+    name: Android core
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Install Rust 1.91.0 and Android target
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.91.0 --profile minimal
+          rustup default 1.91.0
+          rustup target add aarch64-linux-android --toolchain 1.91.0
+
+      - name: Check Android core portability
+        shell: pwsh
+        run: ./scripts/mobile-core-check.ps1
+
+  supply-chain:
+    name: Supply chain
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Install Rust 1.91.0
+        run: |
+          rustup toolchain install 1.91.0 --profile minimal
+          rustup default 1.91.0
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Install cargo-deny 0.20.2
+        run: cargo install cargo-deny --version 0.20.2 --locked
+
+      - name: Install desktop dependencies
+        working-directory: apps/desktop
+        run: npm ci
+
+      - name: Create dependency reports
+        run: |
+          mkdir -p supply-chain-reports
+          cargo tree --workspace --all-features --locked > supply-chain-reports/cargo-tree.txt
+          cargo metadata --format-version 1 --locked > supply-chain-reports/cargo-metadata.json
+          npm ls --all --json --prefix apps/desktop > supply-chain-reports/npm-ls.json 2>&1 || true
+          npm audit --audit-level=high --json --prefix apps/desktop > supply-chain-reports/npm-audit.json 2>&1 || true
+
+      - name: Check Rust advisories, bans, licenses, and sources
+        run: cargo deny --locked -L error check advisories bans licenses sources
+
+      - name: Check npm dependency tree
+        if: always()
+        working-directory: apps/desktop
+        run: npm ls --all
+
+      - name: Audit npm dependencies
+        if: always()
+        working-directory: apps/desktop
+        run: npm audit --audit-level=high
+
+      - name: Upload supply-chain reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: supply-chain-reports
+          path: supply-chain-reports
+          if-no-files-found: error
+          retention-days: 14
+
+  fuzz:
+    name: Fuzz smoke
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Install pinned nightly Rust
+        run: rustup toolchain install nightly-2026-07-10 --profile minimal
+
+      - name: Install cargo-fuzz 0.13.2
+        run: cargo +nightly-2026-07-10 install cargo-fuzz --version 0.13.2 --locked
+
+      - name: Run fuzz smoke corpus
+        run: bash scripts/fuzz-smoke.sh
