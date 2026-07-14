@@ -101,6 +101,7 @@ fn fixture(path_a: &std::path::Path, path_b: &std::path::Path) -> Fixture {
             &ExternalContactEvidenceCatalog::empty(),
         )
         .unwrap();
+        app.rebuild_account_view(account_id).unwrap();
     }
     Fixture {
         app_a,
