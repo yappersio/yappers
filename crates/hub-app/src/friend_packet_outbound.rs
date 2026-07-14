@@ -3,13 +3,14 @@ use hub_core::{
     manifest::ManifestProofBytes,
     wire::ContentType,
 };
-use hub_crypto::{EntropyError, OsEntropy};
-use hub_net::{IrohEndpointAddr, IrohEndpointId, endpoint_addr_from_hints};
-use hub_store::{OutboxState, OutboxStoreError};
+use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource, OsEntropy};
+use hub_net::{IrohEndpoint, IrohEndpointAddr, IrohEndpointId, endpoint_addr_from_hints};
+use hub_store::{LocalIdentity, OutboxState};
 
 use crate::{
-    DeliveryMailboxTarget, DeliveryRetryError, DeliveryRetryReport, DeliveryRetryTarget,
-    FriendDeliveryPath, FriendPacketAuthoringError, HubApp, LocalDeviceNode, LocalHubCardError,
+    DefaultMailboxRoute, DeliveryMailboxTarget, DeliveryRetryError, DeliveryRetryReport,
+    DeliveryRetryTarget, FriendDeliveryPath, FriendPacketAuthoringError, HubApp, LocalDeviceNode,
+    LocalHubCardError,
 };
 
 const ROUTE_FLUSH_LIMIT: usize = 100;
@@ -20,6 +21,7 @@ pub struct FriendPacketDelivery {
     pub delivery_id: DeliveryId,
     pub packet_id: PacketId,
     pub path: FriendDeliveryPath,
+    pub delivery_state_degraded: bool,
 }
 
 pub async fn send_friend_packet(
@@ -31,11 +33,58 @@ pub async fn send_friend_packet(
     now_ms: u64,
 ) -> Result<FriendPacketDelivery, FriendPacketOutboundError> {
     let route = FriendPacketRoute::prepare(app, node, peer_account, now_ms)?;
+    send_friend_packet_with_route(
+        app,
+        node.endpoint(),
+        node.shared_signing_device(),
+        route,
+        content_type,
+        payload,
+        now_ms,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn send_friend_packet_on_endpoint(
+    app: &HubApp,
+    identity: LocalIdentity,
+    endpoint: &IrohEndpoint,
+    device: std::sync::Arc<DeviceKeyBundle>,
+    mailbox: &DefaultMailboxRoute,
+    peer_account: AccountId,
+    content_type: ContentType,
+    payload: &[u8],
+    now_ms: u64,
+) -> Result<FriendPacketDelivery, FriendPacketOutboundError> {
+    let mut entropy = OsEntropy;
+    let route = FriendPacketRoute::prepare_for_active_device(
+        app,
+        identity,
+        endpoint,
+        &device,
+        mailbox,
+        peer_account,
+        now_ms,
+        &mut entropy,
+    )?;
+    send_friend_packet_with_route(app, endpoint, device, route, content_type, payload, now_ms).await
+}
+
+async fn send_friend_packet_with_route(
+    app: &HubApp,
+    endpoint: &IrohEndpoint,
+    device: std::sync::Arc<DeviceKeyBundle>,
+    route: FriendPacketRoute,
+    content_type: ContentType,
+    payload: &[u8],
+    now_ms: u64,
+) -> Result<FriendPacketDelivery, FriendPacketOutboundError> {
     let mut entropy = OsEntropy;
     let authored = app.friend_packet_authoring().enqueue(
-        node.shared_signing_device(),
+        device,
         route.local_manifest_proof.clone(),
-        peer_account,
+        route.peer_account,
         content_type,
         payload,
         now_ms,
@@ -43,23 +92,14 @@ pub async fn send_friend_packet(
     )?;
     let delivery_id = authored.delivery.envelope.delivery_id;
     let packet_id = authored.delivery.envelope.packet_id;
-    route.flush(app, node, now_ms, false).await?;
-    let current = app
-        .store()
-        .outbox()
-        .get(delivery_id)?
-        .ok_or(FriendPacketOutboundError::DeliveryUnavailable)?;
-    let path = match current.state {
-        OutboxState::Delivered => FriendDeliveryPath::DirectReceipt,
-        OutboxState::Pending if current.mailbox_copy.is_some() => FriendDeliveryPath::MailboxQueued,
-        OutboxState::Pending => FriendDeliveryPath::Deferred,
-        _ => return Err(FriendPacketOutboundError::UnexpectedDeliveryState),
-    };
+    let flush_failed = route.flush(app, endpoint, now_ms, false).await.is_err();
+    let (path, state_degraded) = delivery_path(app, delivery_id);
     Ok(FriendPacketDelivery {
-        peer_account,
+        peer_account: route.peer_account,
         delivery_id,
         packet_id,
         path,
+        delivery_state_degraded: flush_failed || state_degraded,
     })
 }
 
@@ -70,9 +110,27 @@ pub async fn retry_friend_deliveries(
     now_ms: u64,
 ) -> Result<DeliveryRetryReport, FriendPacketOutboundError> {
     FriendPacketRoute::prepare(app, node, peer_account, now_ms)?
-        .flush(app, node, now_ms, true)
+        .flush(app, node.endpoint(), now_ms, true)
         .await
         .map_err(Into::into)
+}
+
+fn delivery_path(app: &HubApp, delivery_id: DeliveryId) -> (FriendDeliveryPath, bool) {
+    match app.store().outbox().status(delivery_id) {
+        Ok(Some(status)) if status.state == OutboxState::Delivered => {
+            (FriendDeliveryPath::DirectReceipt, false)
+        }
+        Ok(Some(status)) if status.state == OutboxState::Pending => {
+            match app.store().outbox().get(delivery_id) {
+                Ok(Some(current)) if current.mailbox_copy.is_some() => {
+                    (FriendDeliveryPath::MailboxQueued, false)
+                }
+                Ok(Some(_)) => (FriendDeliveryPath::Deferred, false),
+                Ok(None) | Err(_) => (FriendDeliveryPath::Deferred, true),
+            }
+        }
+        Ok(Some(_)) | Ok(None) | Err(_) => (FriendDeliveryPath::Deferred, true),
+    }
 }
 
 struct FriendPacketRoute {
@@ -99,6 +157,51 @@ impl FriendPacketRoute {
             .inline_manifest_proof
             .clone()
             .ok_or(FriendPacketOutboundError::LocalManifestProofUnavailable)?;
+        Self::from_local_proof(
+            app,
+            node.identity().account_id(),
+            peer_account,
+            local_manifest_proof,
+            node.shared_signing_device(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_for_active_device(
+        app: &HubApp,
+        identity: LocalIdentity,
+        endpoint: &IrohEndpoint,
+        device: &std::sync::Arc<DeviceKeyBundle>,
+        mailbox: &DefaultMailboxRoute,
+        peer_account: AccountId,
+        now_ms: u64,
+        entropy: &mut impl EntropySource,
+    ) -> Result<Self, FriendPacketOutboundError> {
+        let local = app.prepare_local_hub_card_for_active_device(
+            identity, endpoint, device, mailbox, now_ms, entropy,
+        )?;
+        let local_manifest_proof = local
+            .card()
+            .unsigned
+            .inline_manifest_proof
+            .clone()
+            .ok_or(FriendPacketOutboundError::LocalManifestProofUnavailable)?;
+        Self::from_local_proof(
+            app,
+            identity.account_id(),
+            peer_account,
+            local_manifest_proof,
+            std::sync::Arc::clone(device),
+        )
+    }
+
+    fn from_local_proof(
+        app: &HubApp,
+        local_account: AccountId,
+        peer_account: AccountId,
+        local_manifest_proof: ManifestProofBytes,
+        device: std::sync::Arc<DeviceKeyBundle>,
+    ) -> Result<Self, FriendPacketOutboundError> {
         let peer = app
             .store()
             .hub_cards()
@@ -129,13 +232,12 @@ impl FriendPacketRoute {
             .map(IrohEndpointAddr::new)
             .map_err(|_| hub_net::EndpointHintError::InvalidEndpointId)
         })?;
-        let local_account = node.identity().account_id();
         let mailbox = DeliveryMailboxTarget::new(
             app,
             local_account,
             peer_account,
             mailbox_destination,
-            node.shared_signing_device(),
+            device,
             local_manifest_proof.clone(),
         )?;
         Ok(Self {
@@ -150,7 +252,7 @@ impl FriendPacketRoute {
     async fn flush(
         &self,
         app: &HubApp,
-        node: &LocalDeviceNode,
+        endpoint: &IrohEndpoint,
         now_ms: u64,
         force: bool,
     ) -> Result<DeliveryRetryReport, DeliveryRetryError> {
@@ -163,11 +265,11 @@ impl FriendPacketRoute {
         };
         if force {
             app.delivery_retry()
-                .flush_route_after_recovery(node.endpoint(), target, now_ms, ROUTE_FLUSH_LIMIT)
+                .flush_route_after_recovery(endpoint, target, now_ms, ROUTE_FLUSH_LIMIT)
                 .await
         } else {
             app.delivery_retry()
-                .flush_route(node.endpoint(), target, now_ms, ROUTE_FLUSH_LIMIT)
+                .flush_route(endpoint, target, now_ms, ROUTE_FLUSH_LIMIT)
                 .await
         }
     }
@@ -181,10 +283,6 @@ pub enum FriendPacketOutboundError {
     LocalManifestProofUnavailable,
     #[error("current peer HubCard is unavailable")]
     PeerHubCardUnavailable,
-    #[error("authored delivery is unavailable")]
-    DeliveryUnavailable,
-    #[error("authored delivery entered an unexpected terminal state")]
-    UnexpectedDeliveryState,
     #[error(transparent)]
     LocalHubCard(#[from] LocalHubCardError),
     #[error(transparent)]
@@ -195,8 +293,6 @@ pub enum FriendPacketOutboundError {
     Authoring(Box<FriendPacketAuthoringError>),
     #[error(transparent)]
     Retry(Box<DeliveryRetryError>),
-    #[error(transparent)]
-    Outbox(#[from] OutboxStoreError),
     #[error(transparent)]
     Entropy(#[from] EntropyError),
 }

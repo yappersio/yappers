@@ -4,6 +4,7 @@ mod account_friendship;
 mod account_initialization;
 mod account_network_runtime;
 mod account_network_supervisor;
+mod account_packet;
 mod account_pairing_approval;
 mod account_projection;
 mod account_protocol_server;
@@ -69,6 +70,7 @@ pub use account_network_runtime::{
 pub use account_network_supervisor::{
     AccountNetworkRefresh, AccountNetworkSupervisor, AccountNetworkSupervisorError,
 };
+pub use account_packet::AccountPacketError;
 pub use account_pairing_approval::{AccountPairingApprovalError, AccountPairingApprovalReport};
 pub use account_projection::{
     AccountContact, AccountContactState, AccountPeerProfile, AccountProfile, AccountProjection,

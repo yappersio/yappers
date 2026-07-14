@@ -4,9 +4,12 @@ use std::{sync::Arc, time::SystemTime};
 
 use hub_app::{
     AccountContactState, AccountNetworkSupervisor, FriendDeliveryPath, HubApp,
-    InitialVaultProtector,
+    InitialVaultProtector, NetworkActivityState,
 };
-use hub_core::friend::FriendDisplayName;
+use hub_core::{
+    friend::FriendDisplayName,
+    wire::{ActivityDirection, ContentType},
+};
 use hub_mailbox::{MailboxService, MailboxServiceConfig};
 use hub_net::EndpointMode;
 
@@ -16,7 +19,7 @@ const ACCOUNT_B_MNEMONIC: &str =
     "legal winner thank year wave sausage worth useful legal winner thank yellow";
 
 #[tokio::test]
-async fn account_supervisors_publish_request_and_accept_over_existing_endpoints() {
+async fn account_supervisors_publish_request_accept_and_packet_over_existing_endpoints() {
     tokio::time::timeout(std::time::Duration::from_secs(60), async {
         let mailbox_directory = tempfile::tempdir().unwrap();
         let mailbox = MailboxService::start(
@@ -103,6 +106,36 @@ async fn account_supervisors_publish_request_and_accept_over_existing_endpoints(
         assert_eq!(accepted_b.contacts[0].state, AccountContactState::Accepted);
         assert_eq!(network_a.endpoint_addr().unwrap().id, endpoint_a);
         assert_eq!(network_b.endpoint_addr().unwrap().id, endpoint_b);
+
+        let packet = network_a
+            .send_packet(
+                account_b,
+                ContentType::new("text/plain; charset=utf-8".to_owned()).unwrap(),
+                b"hello from account A",
+                now_ms + 5,
+            )
+            .await
+            .unwrap();
+        assert_eq!(packet.path, FriendDeliveryPath::DirectReceipt);
+        assert!(!packet.delivery_state_degraded);
+        let outgoing = app_a
+            .activity()
+            .recent(account_a, 50)
+            .unwrap()
+            .into_iter()
+            .find(|item| item.delivery_id == packet.delivery_id)
+            .unwrap();
+        assert_eq!(outgoing.direction, ActivityDirection::SENT);
+        assert_eq!(outgoing.state, NetworkActivityState::Received);
+        let incoming = app_b
+            .activity()
+            .recent(account_b, 50)
+            .unwrap()
+            .into_iter()
+            .find(|item| item.delivery_id == packet.delivery_id)
+            .unwrap();
+        assert_eq!(incoming.direction, ActivityDirection::RECEIVED);
+        assert_eq!(incoming.state, NetworkActivityState::Received);
 
         network_a.shutdown().await.unwrap();
         network_b.shutdown().await.unwrap();
