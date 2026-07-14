@@ -15,6 +15,7 @@ mod friend_ingress;
 mod friend_packet_authoring;
 mod friend_packet_ingress;
 mod friend_packet_outbound;
+mod friend_private_decision;
 mod friend_request_outbound;
 mod friends;
 mod local_device;
@@ -100,6 +101,10 @@ pub use friend_packet_authoring::{
 pub use friend_packet_ingress::{FriendPacketIngress, FriendPacketIngressError};
 pub use friend_packet_outbound::{
     FriendPacketDelivery, FriendPacketOutboundError, retry_friend_deliveries, send_friend_packet,
+};
+pub use friend_private_decision::{
+    FriendPrivateDecisionAuthoring, FriendPrivateDecisionError, FriendPrivateDecisionKind,
+    FriendPrivateDecisionOutcome, FriendPrivateDecisionWrite,
 };
 pub use friend_request_outbound::{
     FriendControlDelivery, FriendControlOutboundError, FriendDeliveryPath, send_friend_accept,
@@ -654,6 +659,11 @@ impl HubApp {
     #[must_use]
     pub const fn friend_authoring(&self) -> FriendRequestAuthoring<'_> {
         FriendRequestAuthoring::new(self)
+    }
+
+    #[must_use]
+    pub const fn friend_private_decisions(&self) -> FriendPrivateDecisionAuthoring<'_> {
+        FriendPrivateDecisionAuthoring::new(self)
     }
 
     #[must_use]

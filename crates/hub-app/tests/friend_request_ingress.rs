@@ -9,9 +9,9 @@ use std::{
 use hub_app::{
     DeliveryRetryRoute, DeliveryRetryRuntime, DeliveryRetryRuntimeConfig, DeliveryRetryTrigger,
     FriendIngressError, FriendPacketAuthoringError, FriendPacketIngress, FriendPacketIngressError,
-    FriendRequestIngress, HubApp, LocalDiagnosticDirection, LocalDiagnosticOutcome,
-    LocalDiagnosticProtocol, LocalDiagnosticRuntime, ManifestRefreshIngress, ManifestRefreshRoute,
-    NetworkActivityState, RetryPolicy,
+    FriendPrivateDecisionWrite, FriendRequestIngress, HubApp, LocalDiagnosticDirection,
+    LocalDiagnosticOutcome, LocalDiagnosticProtocol, LocalDiagnosticRuntime,
+    ManifestRefreshIngress, ManifestRefreshRoute, NetworkActivityState, RetryPolicy,
 };
 use hub_core::{
     bounded::BoundedBytes,
@@ -23,7 +23,7 @@ use hub_core::{
     },
     governance::GovernanceRefs,
     hub_card::HubCardUnsigned,
-    ids::{DeliveryId, FriendRequestId, IrohEndpointId, MailboxInboxId},
+    ids::{AccountId, DeliveryId, FriendRequestId, IrohEndpointId, MailboxInboxId},
     manifest::{
         DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
         RelayUrls, TransportBindingUnsigned,
@@ -41,8 +41,9 @@ use hub_core::{
     },
 };
 use hub_crypto::{
-    AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, PacketMetadata, RootSigningKey,
-    decrypt_packet, encrypt_packet, verify_receipt_for_manifest,
+    AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
+    PacketMetadata, RootSigningKey, VaultPassword, VaultRecord, decrypt_packet, encrypt_packet,
+    verify_receipt_for_manifest,
 };
 use hub_net::{
     AuthenticatedTransportPeer, EndpointConfig, EndpointMode, FriendControlBody,
@@ -51,6 +52,7 @@ use hub_net::{
     HubTransportDiagnosticEvents, ManifestRefreshHandler, ProtocolLimits, read_frame,
     write_wire_body,
 };
+use hub_store::InitialIdentity;
 use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 use iroh::SecretKey;
 
@@ -249,6 +251,80 @@ fn request_payload_with_preview(
         display_name: FriendDisplayName::new(packet_display_name.to_owned()).unwrap(),
         small_avatar: None,
     }
+}
+
+async fn pending_request_fixture(
+    sender_marker: u8,
+    receiver_marker: u8,
+) -> (
+    tempfile::TempDir,
+    Arc<HubApp>,
+    Arc<DeviceKeyBundle>,
+    AccountId,
+    AccountId,
+    FriendRequestId,
+) {
+    let sender = AccountFixture::new(SENDER_MNEMONIC, sender_marker);
+    let receiver = AccountFixture::new(RECEIVER_MNEMONIC, receiver_marker);
+    let live = support::live_authenticated_peer(sender.endpoint_secret.clone()).await;
+    let body = request_body(&sender, &receiver);
+    let receiver_proof_bytes = receiver.proof_bytes();
+    let receiver_account = receiver.root.account_id();
+    let sender_account = sender.root.account_id();
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    install_initial_account(&app, &receiver, RECEIVER_MNEMONIC, receiver_marker);
+    let receiver_device = Arc::new(receiver.device);
+    FriendRequestIngress::with_clock(
+        Arc::clone(&app),
+        Arc::clone(&receiver_device),
+        receiver_proof_bytes,
+        fixed_time,
+    )
+    .unwrap()
+    .receive(live.peer(), FriendControlBody::Request(body))
+    .unwrap();
+    (
+        directory,
+        app,
+        receiver_device,
+        receiver_account,
+        sender_account,
+        FriendRequestId::from_bytes([41; 16]),
+    )
+}
+
+fn install_initial_account(
+    app: &HubApp,
+    account: &AccountFixture,
+    mnemonic_words: &str,
+    marker: u8,
+) {
+    let mnemonic = AccountMnemonic::import(mnemonic_words).unwrap();
+    let password = VaultPassword::new("friend-private-decision-test");
+    let mut vault_entropy = PatternEntropy(marker.wrapping_add(80));
+    let root_vault =
+        VaultRecord::seal_root_password(&mnemonic, &password, &mut vault_entropy).unwrap();
+    let endpoint_secret = IrohEndpointSecret::from_bytes([marker.wrapping_add(20); 32]);
+    let device_vault = VaultRecord::seal_device_password(
+        account.root.account_id(),
+        &account.device,
+        &endpoint_secret,
+        &password,
+        &mut vault_entropy,
+    )
+    .unwrap();
+    app.store()
+        .install_initial_identity(
+            &InitialIdentity::new(
+                root_vault,
+                device_vault,
+                account.proof.governance_operations.as_slice()[0].clone(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    app.rebuild_account_view(account.root.account_id()).unwrap();
 }
 
 fn generic_body(sender: &AccountFixture, receiver: &AccountFixture) -> FriendPacketBody {
@@ -1096,6 +1172,114 @@ fn marker_free_account_view_rebuild_survives_restart() {
 }
 
 #[tokio::test]
+async fn private_ignore_is_idempotent_and_survives_restart() {
+    let (directory, app, device, receiver_account, sender_account, request_id) =
+        pending_request_fixture(42, 43).await;
+
+    let inserted = app
+        .friend_private_decisions()
+        .ignore(&device, sender_account, request_id, 2_500)
+        .unwrap();
+    assert_eq!(inserted.peer_account, sender_account);
+    assert_eq!(inserted.write, FriendPrivateDecisionWrite::Inserted);
+
+    let repeated = app
+        .friend_private_decisions()
+        .ignore(&device, sender_account, request_id, 2_600)
+        .unwrap();
+    assert_eq!(repeated.write, FriendPrivateDecisionWrite::AlreadyApplied);
+    assert_eq!(repeated.operation_id, inserted.operation_id);
+    assert!(
+        app.deliveries()
+            .pending_due(u64::MAX, 10)
+            .unwrap()
+            .is_empty()
+    );
+
+    let checkpoint = app
+        .store()
+        .account_views()
+        .load_current_checkpoint(receiver_account)
+        .unwrap()
+        .unwrap();
+    let contact = &checkpoint.snapshot.id_body.contacts.as_slice()[0];
+    assert_eq!(contact.state, hub_core::wire::ContactState::IGNORED);
+    assert_eq!(
+        contact.private_policy_operation_id,
+        Some(inserted.operation_id)
+    );
+    drop(app);
+
+    let reopened = HubApp::open(Some(directory.path())).unwrap();
+    let checkpoint = reopened
+        .store()
+        .account_views()
+        .load_current_checkpoint(receiver_account)
+        .unwrap()
+        .unwrap();
+    let contact = &checkpoint.snapshot.id_body.contacts.as_slice()[0];
+    assert_eq!(contact.state, hub_core::wire::ContactState::IGNORED);
+    assert_eq!(
+        contact.private_policy_operation_id,
+        Some(inserted.operation_id)
+    );
+}
+
+#[tokio::test]
+async fn private_block_is_idempotent_and_survives_restart() {
+    let (directory, app, device, receiver_account, sender_account, _request_id) =
+        pending_request_fixture(44, 45).await;
+
+    let inserted = app
+        .friend_private_decisions()
+        .block(&device, sender_account, 2_500)
+        .unwrap();
+    assert_eq!(inserted.peer_account, sender_account);
+    assert_eq!(inserted.write, FriendPrivateDecisionWrite::Inserted);
+
+    let repeated = app
+        .friend_private_decisions()
+        .block(&device, sender_account, 2_600)
+        .unwrap();
+    assert_eq!(repeated.write, FriendPrivateDecisionWrite::AlreadyApplied);
+    assert_eq!(repeated.operation_id, inserted.operation_id);
+    assert!(
+        app.deliveries()
+            .pending_due(u64::MAX, 10)
+            .unwrap()
+            .is_empty()
+    );
+
+    let checkpoint = app
+        .store()
+        .account_views()
+        .load_current_checkpoint(receiver_account)
+        .unwrap()
+        .unwrap();
+    let contact = &checkpoint.snapshot.id_body.contacts.as_slice()[0];
+    assert_eq!(contact.state, hub_core::wire::ContactState::BLOCKED);
+    assert_eq!(
+        contact.private_policy_operation_id,
+        Some(inserted.operation_id)
+    );
+    drop(app);
+
+    let reopened = HubApp::open(Some(directory.path())).unwrap();
+    let checkpoint = reopened
+        .store()
+        .account_views()
+        .load_current_checkpoint(receiver_account)
+        .unwrap()
+        .unwrap();
+    let contact = &checkpoint.snapshot.id_body.contacts.as_slice()[0];
+    assert_eq!(contact.state, hub_core::wire::ContactState::BLOCKED);
+    assert_eq!(
+        contact.private_policy_operation_id,
+        Some(inserted.operation_id)
+    );
+}
+
+#[tokio::test]
 async fn accept_publishes_relationship_and_decision_outbox_atomically() {
     let sender = AccountFixture::new(SENDER_MNEMONIC, 14);
     let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 35);
@@ -1176,7 +1360,7 @@ async fn accept_publishes_relationship_and_decision_outbox_atomically() {
 }
 
 #[tokio::test]
-async fn authored_request_accept_and_receipts_converge_both_accounts() {
+async fn authored_request_accept_then_outbound_origin_block_converges() {
     let sender = AccountFixture::new(SENDER_MNEMONIC, 15);
     let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 36);
     let sender_live = support::live_authenticated_peer(sender.endpoint_secret.clone()).await;
@@ -1191,7 +1375,7 @@ async fn authored_request_accept_and_receipts_converge_both_accounts() {
     let receiver_dir = tempfile::tempdir().unwrap();
     let sender_app = Arc::new(HubApp::open(Some(sender_dir.path())).unwrap());
     let receiver_app = Arc::new(HubApp::open(Some(receiver_dir.path())).unwrap());
-    install_local_account(&sender_app, &sender);
+    install_initial_account(&sender_app, &sender, SENDER_MNEMONIC, 15);
     install_local_account(&receiver_app, &receiver);
     let sender_device = Arc::new(sender.device);
     let receiver_device = Arc::new(receiver.device);
@@ -1252,7 +1436,7 @@ async fn authored_request_accept_and_receipts_converge_both_accounts() {
         .unwrap();
     let sender_ingress = FriendRequestIngress::with_clock(
         Arc::clone(&sender_app),
-        sender_device,
+        Arc::clone(&sender_device),
         sender_proof,
         later_time,
     )
@@ -1295,6 +1479,23 @@ async fn authored_request_accept_and_receipts_converge_both_accounts() {
                 .is_empty()
         );
     }
+
+    let blocked = sender_app
+        .friend_private_decisions()
+        .block(&sender_device, receiver_account, 3_500)
+        .unwrap();
+    assert_eq!(blocked.peer_account, receiver_account);
+    assert_eq!(blocked.write, FriendPrivateDecisionWrite::Inserted);
+    let checkpoint = sender_app
+        .store()
+        .account_views()
+        .load_current_checkpoint(sender_account)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        checkpoint.snapshot.id_body.contacts.as_slice()[0].state,
+        hub_core::wire::ContactState::BLOCKED
+    );
 }
 
 #[tokio::test]
