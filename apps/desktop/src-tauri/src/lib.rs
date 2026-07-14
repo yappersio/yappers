@@ -2,6 +2,7 @@ mod commands;
 mod network;
 mod projection;
 mod state;
+mod window_lifecycle;
 
 use tauri::{AppHandle, Manager};
 
@@ -10,6 +11,7 @@ pub fn run() {
     let app = tauri::Builder::default()
         .setup(|app| {
             app.manage(state::DesktopState::open(None)?);
+            window_lifecycle::install(app)?;
             spawn_account_state_listener(app.handle().clone());
             spawn_network_start(app.handle().clone());
             Ok(())
@@ -38,13 +40,7 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("desktop runtime build failed");
-    app.run(|app, event| {
-        if matches!(event, tauri::RunEvent::Exit) {
-            let _ = tauri::async_runtime::block_on(
-                app.state::<state::DesktopState>().shutdown_network(),
-            );
-        }
-    });
+    app.run(window_lifecycle::handle_run_event);
 }
 
 fn spawn_network_start(app: AppHandle) {

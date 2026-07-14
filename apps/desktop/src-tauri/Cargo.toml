@@ -20,7 +20,7 @@ hub-net.workspace = true
 hub-store.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tauri = { version = "=2.11.5", features = [] }
+tauri = { version = "=2.11.5", features = ["tray-icon"] }
 thiserror.workspace = true
 tokio.workspace = true
 zeroize.workspace = true
