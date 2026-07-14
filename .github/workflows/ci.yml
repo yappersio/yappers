@@ -22,7 +22,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
 
@@ -33,7 +33,7 @@ jobs:
           rustup default 1.91.0
 
       - name: Set up Node.js 24
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 24
           cache: npm
@@ -76,7 +76,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
 
@@ -87,7 +87,7 @@ jobs:
           rustup default 1.91.0
 
       - name: Set up Node.js 24
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 24
           cache: npm
@@ -107,12 +107,108 @@ jobs:
         shell: pwsh
         run: ./scripts/windows-install-smoke.ps1
 
+      - name: Stage exact provenance subjects
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        id: package-subjects
+        shell: pwsh
+        run: |
+          $installer = Join-Path $env:GITHUB_WORKSPACE "target\release\bundle\nsis\Hub_0.1.0_x64-setup.exe"
+          $executable = Join-Path $env:GITHUB_WORKSPACE "target\release\hub-desktop.exe"
+          if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) {
+            throw "expected NSIS installer is missing: $installer"
+          }
+          if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
+            throw "expected desktop executable is missing: $executable"
+          }
+          $stage = Join-Path $env:RUNNER_TEMP "hub-provenance-subjects"
+          New-Item -ItemType Directory -Path (Join-Path $stage "installer") -Force | Out-Null
+          New-Item -ItemType Directory -Path (Join-Path $stage "executable") -Force | Out-Null
+          Copy-Item -LiteralPath $installer -Destination (Join-Path $stage "installer\Hub_0.1.0_x64-setup.exe")
+          Copy-Item -LiteralPath $executable -Destination (Join-Path $stage "executable\hub-desktop.exe")
+          "directory=$stage" >> $env:GITHUB_OUTPUT
+
+      - name: Upload exact unsigned package subjects
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: unsigned-windows-package-${{ github.sha }}
+          path: ${{ steps.package-subjects.outputs.directory }}
+          if-no-files-found: error
+          retention-days: 14
+
+  windows-provenance:
+    name: Windows package provenance
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    needs: windows-package
+    runs-on: ubuntu-latest
+    permissions:
+      artifact-metadata: write
+      attestations: write
+      contents: read
+      id-token: write
+    steps:
+      - name: Download exact unsigned package subjects
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: unsigned-windows-package-${{ github.sha }}
+          path: provenance-subjects
+
+      - name: Validate provenance subject set
+        id: provenance-subjects
+        shell: bash
+        run: |
+          set -euo pipefail
+          installer="$GITHUB_WORKSPACE/provenance-subjects/installer/Hub_0.1.0_x64-setup.exe"
+          executable="$GITHUB_WORKSPACE/provenance-subjects/executable/hub-desktop.exe"
+          test -f "$installer"
+          test -f "$executable"
+          test "$(find "$GITHUB_WORKSPACE/provenance-subjects" -type f | wc -l)" -eq 2
+          printf 'installer=%s\n' "$installer" >> "$GITHUB_OUTPUT"
+          printf 'executable=%s\n' "$executable" >> "$GITHUB_OUTPUT"
+
+      - name: Attest exact Windows package subjects
+        id: attest
+        uses: actions/attest@a1948c3f048ba23858d222213b7c278aabede763 # v4.1.1
+        with:
+          subject-path: |
+            ${{ steps.provenance-subjects.outputs.installer }}
+            ${{ steps.provenance-subjects.outputs.executable }}
+
+      - name: Verify attestation source and builder identity
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          common=(
+            --bundle "${{ steps.attest.outputs.bundle-path }}"
+            --repo "$GITHUB_REPOSITORY"
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/ci.yml"
+            --source-digest "$GITHUB_SHA"
+            --source-ref "$GITHUB_REF"
+            --deny-self-hosted-runners
+            --format json
+          )
+          gh attestation verify "${{ steps.provenance-subjects.outputs.installer }}" "${common[@]}" > installer-verification.json
+          gh attestation verify "${{ steps.provenance-subjects.outputs.executable }}" "${common[@]}" > executable-verification.json
+
+      - name: Preserve provenance bundle and verification results
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: windows-provenance-${{ github.sha }}
+          path: |
+            ${{ steps.attest.outputs.bundle-path }}
+            installer-verification.json
+            executable-verification.json
+          if-no-files-found: error
+          retention-days: 14
+
   android-core:
     name: Android core
     runs-on: windows-latest
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
 
@@ -132,7 +228,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
 
@@ -142,7 +238,7 @@ jobs:
           rustup default 1.91.0
 
       - name: Set up Node.js 24
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 24
           cache: npm
@@ -178,7 +274,7 @@ jobs:
 
       - name: Upload supply-chain reports
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: supply-chain-reports
           path: supply-chain-reports
@@ -190,7 +286,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
 
