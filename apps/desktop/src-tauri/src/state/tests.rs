@@ -97,6 +97,40 @@ async fn contact_commands_reject_malformed_ids_before_unlock() {
 }
 
 #[tokio::test]
+async fn packet_command_bounds_inputs_before_network_work() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    let account_id = "00".repeat(32);
+
+    assert!(matches!(
+        state
+            .send_packet("invalid".to_owned(), "text/plain".to_owned(), Vec::new())
+            .await,
+        Err(DesktopStateError::InvalidAccountId)
+    ));
+    assert!(matches!(
+        state
+            .send_packet(
+                account_id.clone(),
+                "x".repeat(hub_core::wire::ContentType::MAX_BYTES + 1),
+                Vec::new(),
+            )
+            .await,
+        Err(DesktopStateError::ContentTypeTooLong)
+    ));
+    assert!(matches!(
+        state
+            .send_packet(
+                account_id,
+                "text/plain".to_owned(),
+                vec![0; hub_core::limits::INLINE_PLAINTEXT_PAYLOAD_BYTES + 1],
+            )
+            .await,
+        Err(DesktopStateError::PacketPayloadTooLarge)
+    ));
+}
+
+#[tokio::test]
 async fn pairing_rejects_oversized_or_malformed_code_before_network_work() {
     let directory = tempfile::tempdir().unwrap();
     let state = DesktopState::open(Some(directory.path())).unwrap();
@@ -401,6 +435,7 @@ async fn desktop_friend_code_request_and_accept_use_real_account_networks() {
         let AccountSnapshot::Ready(account_b) = published_b.account else {
             panic!("account B should be ready");
         };
+        let account_b_id = account_b.account_id.clone();
         let friend_code = account_b.friend_code.unwrap();
         let requested = state_a
             .request_friend(friend_code, "Account A".to_owned())
@@ -442,6 +477,34 @@ async fn desktop_friend_code_request_and_accept_use_real_account_networks() {
             accepted.snapshot.backend.network,
             NetworkSnapshot::Ready
         ));
+
+        let packet = state_a
+            .send_packet(
+                account_b_id,
+                "text/plain; charset=utf-8".to_owned(),
+                b"hello from desktop A".to_vec(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            packet.delivery_path,
+            FriendDeliveryPathSnapshot::DirectReceipt
+        ));
+        assert!(packet.receipt_verified);
+        assert!(!packet.outbox_pending);
+        assert!(!packet.delivery_state_degraded);
+        let recent = serde_json::to_value(state_a.recent_activity().await.unwrap()).unwrap();
+        let sent = recent["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["deliveryId"] == packet.delivery_id)
+            .unwrap();
+        assert_eq!(sent["direction"], "outgoing");
+        assert_eq!(sent["state"], "received");
+        assert_eq!(sent["contentType"], "text/plain; charset=utf-8");
+        assert!(sent.get("payload").is_none());
+        assert!(sent.get("ciphertext").is_none());
 
         state_a.shutdown_network().await.unwrap();
         state_b.shutdown_network().await.unwrap();

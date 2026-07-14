@@ -22,6 +22,8 @@ pub fn run() {
             commands::publish_friend_code,
             commands::request_friend,
             commands::accept_contact,
+            commands::send_packet,
+            commands::get_recent_activity,
             commands::ignore_contact,
             commands::block_contact
         ])

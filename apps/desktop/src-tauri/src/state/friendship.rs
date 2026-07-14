@@ -153,7 +153,7 @@ impl DesktopState {
         )
     }
 
-    fn ready_account(&self) -> Result<StartupAccount, DesktopStateError> {
+    pub(super) fn ready_account(&self) -> Result<StartupAccount, DesktopStateError> {
         let account = *self
             .account
             .lock()
@@ -196,7 +196,7 @@ impl DesktopState {
         })
     }
 
-    fn set_runtime_network_status(&self, configured: bool, running: bool) {
+    pub(super) fn set_runtime_network_status(&self, configured: bool, running: bool) {
         self.set_network_status(if !configured {
             NetworkStatus::Unconfigured
         } else if running {

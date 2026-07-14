@@ -3,7 +3,7 @@ use tauri::{AppHandle, Emitter, State};
 
 use crate::state::{
     AppSnapshot, ApprovedPairingResponse, CreatedAccountResponse, DesktopState, DesktopStateError,
-    FriendControlResponse,
+    FriendControlResponse, PacketDeliveryResponse, RecentActivityResponse,
 };
 
 #[derive(Debug, Serialize)]
@@ -43,6 +43,12 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::FriendNetworkUnavailable => "friend_network_unavailable",
             DesktopStateError::FriendCodePublication => "friend_code_publication_failed",
             DesktopStateError::FriendControl => "friend_control_failed",
+            DesktopStateError::ContentTypeTooLong => "content_type_too_long",
+            DesktopStateError::InvalidContentType => "invalid_content_type",
+            DesktopStateError::PacketPayloadTooLarge => "packet_payload_too_large",
+            DesktopStateError::PacketNetworkUnavailable => "packet_network_unavailable",
+            DesktopStateError::PacketDelivery => "packet_delivery_failed",
+            DesktopStateError::ActivityProjection => "activity_projection_failed",
             DesktopStateError::DeviceUnlock => "device_unlock_failed",
             DesktopStateError::FriendDecision => "friend_decision_failed",
         };
@@ -168,6 +174,36 @@ pub async fn accept_contact(
     state: State<'_, DesktopState>,
 ) -> Result<FriendControlResponse, CommandError> {
     emit_friend_result(&app, &state, state.accept_contact(request_id).await)
+}
+
+#[tauri::command]
+pub async fn send_packet(
+    peer_account_id: String,
+    content_type: String,
+    payload: Vec<u8>,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<PacketDeliveryResponse, CommandError> {
+    let result = state
+        .send_packet(peer_account_id, content_type, payload)
+        .await;
+    match result {
+        Ok(response) => {
+            emit_revision(&app, response.revision());
+            Ok(response)
+        }
+        Err(error) => {
+            emit_revision(&app, state.revision());
+            Err(error.into())
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn get_recent_activity(
+    state: State<'_, DesktopState>,
+) -> Result<RecentActivityResponse, CommandError> {
+    state.recent_activity().await.map_err(Into::into)
 }
 
 fn emit_snapshot_result(

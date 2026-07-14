@@ -1,0 +1,273 @@
+use std::sync::{Arc, atomic::Ordering};
+
+use hub_app::{FriendPacketDelivery, NetworkActivityItem, NetworkActivityState};
+use hub_core::{
+    limits::INLINE_PLAINTEXT_PAYLOAD_BYTES,
+    wire::{ActivityDirection, ContentType, PacketKind},
+};
+use serde::Serialize;
+
+use crate::network::DesktopPacketNetworkError;
+
+use super::{
+    AppSnapshot, DesktopState, DesktopStateError, StartupAccount, encode_id,
+    friendship::FriendDeliveryPathSnapshot, now_ms, parse_account_id,
+};
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PacketDeliveryResponse {
+    pub(super) revision: u64,
+    pub(super) snapshot: Option<AppSnapshot>,
+    pub(super) delivery_id: String,
+    pub(super) packet_id: String,
+    pub(super) delivery_path: FriendDeliveryPathSnapshot,
+    pub(super) receipt_verified: bool,
+    pub(super) outbox_pending: bool,
+    pub(super) delivery_state_degraded: bool,
+    pub(super) snapshot_refresh_failed: bool,
+}
+
+impl PacketDeliveryResponse {
+    #[must_use]
+    pub const fn revision(&self) -> u64 {
+        self.revision
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentActivityResponse {
+    pub(super) revision: u64,
+    pub(super) items: Vec<ActivityItemSnapshot>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ActivityItemSnapshot {
+    delivery_id: String,
+    packet_id: String,
+    local_device_id: String,
+    local_device_generation: u32,
+    direction: ActivityDirectionSnapshot,
+    peer_account_id: String,
+    delivery_revision: u32,
+    packet_kind: PacketKindSnapshot,
+    content_type: String,
+    byte_count: u64,
+    created_at_ms: u64,
+    state: ActivityStateSnapshot,
+    local_delivery: Option<LocalDeliverySnapshot>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalDeliverySnapshot {
+    attempt_count: u32,
+    last_attempt_at_ms: Option<u64>,
+    next_retry_at_ms: Option<u64>,
+    terminal_at_ms: Option<u64>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ActivityDirectionSnapshot {
+    Incoming,
+    Outgoing,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum PacketKindSnapshot {
+    Generic,
+    FriendRequest,
+    FriendDecision,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ActivityStateSnapshot {
+    Sent,
+    Pending,
+    Retrying,
+    Received,
+    Failed,
+    Expired,
+    Unavailable,
+    Ignored,
+    Blocked,
+}
+
+impl DesktopState {
+    pub async fn send_packet(
+        &self,
+        peer_account_id: String,
+        content_type: String,
+        payload: Vec<u8>,
+    ) -> Result<PacketDeliveryResponse, DesktopStateError> {
+        let peer_account = parse_account_id(&peer_account_id)?;
+        if content_type.len() > ContentType::MAX_BYTES {
+            return Err(DesktopStateError::ContentTypeTooLong);
+        }
+        let content_type =
+            ContentType::new(content_type).map_err(|_| DesktopStateError::InvalidContentType)?;
+        if payload.len() > INLINE_PLAINTEXT_PAYLOAD_BYTES {
+            return Err(DesktopStateError::PacketPayloadTooLarge);
+        }
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(DesktopStateError::PacketNetworkUnavailable);
+        }
+        let _operation = self.operations.lock().await;
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(DesktopStateError::PacketNetworkUnavailable);
+        }
+        let account = self.ready_account()?;
+        let (result, network_running, network_configured) = {
+            let mut network = self.network.lock().await;
+            let result = network
+                .send_packet(
+                    Arc::clone(&self.app),
+                    peer_account,
+                    content_type,
+                    &payload,
+                    now_ms()?,
+                )
+                .await;
+            (result, network.is_running(), network.is_configured())
+        };
+        self.set_runtime_network_status(network_configured, network_running);
+        let delivery = result.map_err(|error| self.map_packet_network_error(error))?;
+        Ok(self.packet_delivery_response(account, delivery))
+    }
+
+    pub async fn recent_activity(&self) -> Result<RecentActivityResponse, DesktopStateError> {
+        let _operation = self.operations.lock().await;
+        let StartupAccount::Ready(identity) = self.ready_account()? else {
+            unreachable!("ready_account returned a non-ready account")
+        };
+        let items = self
+            .app
+            .activity()
+            .recent(identity.account_id(), 50)
+            .map_err(|_| DesktopStateError::ActivityProjection)?;
+        Ok(RecentActivityResponse {
+            revision: self.revision.load(Ordering::Acquire),
+            items: items.into_iter().map(ActivityItemSnapshot::from).collect(),
+        })
+    }
+
+    fn packet_delivery_response(
+        &self,
+        account: StartupAccount,
+        delivery: FriendPacketDelivery,
+    ) -> PacketDeliveryResponse {
+        let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        packet_delivery_response_from(revision, delivery, self.build_snapshot(account, revision))
+    }
+
+    fn map_packet_network_error(&self, error: DesktopPacketNetworkError) -> DesktopStateError {
+        self.revision.fetch_add(1, Ordering::AcqRel);
+        if matches!(error, DesktopPacketNetworkError::Unconfigured) {
+            DesktopStateError::PacketNetworkUnavailable
+        } else {
+            DesktopStateError::PacketDelivery
+        }
+    }
+}
+
+fn packet_delivery_response_from(
+    revision: u64,
+    delivery: FriendPacketDelivery,
+    snapshot: Result<AppSnapshot, DesktopStateError>,
+) -> PacketDeliveryResponse {
+    let snapshot_refresh_failed = snapshot.is_err();
+    PacketDeliveryResponse {
+        revision,
+        snapshot: snapshot.ok(),
+        delivery_id: encode_id(delivery.delivery_id.as_bytes()),
+        packet_id: encode_id(delivery.packet_id.as_bytes()),
+        delivery_path: delivery.path.into(),
+        receipt_verified: matches!(delivery.path, hub_app::FriendDeliveryPath::DirectReceipt),
+        outbox_pending: !matches!(delivery.path, hub_app::FriendDeliveryPath::DirectReceipt),
+        delivery_state_degraded: delivery.delivery_state_degraded,
+        snapshot_refresh_failed,
+    }
+}
+
+impl From<NetworkActivityItem> for ActivityItemSnapshot {
+    fn from(item: NetworkActivityItem) -> Self {
+        Self {
+            delivery_id: encode_id(item.delivery_id.as_bytes()),
+            packet_id: encode_id(item.packet_id.as_bytes()),
+            local_device_id: encode_id(item.author_device_id.as_bytes()),
+            local_device_generation: item.author_device_generation,
+            direction: if item.direction == ActivityDirection::SENT {
+                ActivityDirectionSnapshot::Outgoing
+            } else {
+                ActivityDirectionSnapshot::Incoming
+            },
+            peer_account_id: encode_id(item.peer_account.as_bytes()),
+            delivery_revision: item.delivery_revision,
+            packet_kind: if item.packet_kind == PacketKind::GENERIC {
+                PacketKindSnapshot::Generic
+            } else if item.packet_kind == PacketKind::FRIEND_REQUEST {
+                PacketKindSnapshot::FriendRequest
+            } else {
+                PacketKindSnapshot::FriendDecision
+            },
+            content_type: item.content_type.as_str().to_owned(),
+            byte_count: item.byte_count,
+            created_at_ms: item.created_at_ms,
+            state: item.state.into(),
+            local_delivery: item.local_delivery.map(|details| LocalDeliverySnapshot {
+                attempt_count: details.attempt_count,
+                last_attempt_at_ms: details.last_attempt_at_ms,
+                next_retry_at_ms: details.next_retry_at_ms,
+                terminal_at_ms: details.terminal_at_ms,
+            }),
+        }
+    }
+}
+
+impl From<NetworkActivityState> for ActivityStateSnapshot {
+    fn from(state: NetworkActivityState) -> Self {
+        match state {
+            NetworkActivityState::Sent => Self::Sent,
+            NetworkActivityState::Pending => Self::Pending,
+            NetworkActivityState::Retrying => Self::Retrying,
+            NetworkActivityState::Received => Self::Received,
+            NetworkActivityState::Failed => Self::Failed,
+            NetworkActivityState::Expired => Self::Expired,
+            NetworkActivityState::Unavailable => Self::Unavailable,
+            NetworkActivityState::Ignored => Self::Ignored,
+            NetworkActivityState::Blocked => Self::Blocked,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hub_app::{FriendDeliveryPath, FriendPacketDelivery};
+    use hub_core::ids::{AccountId, DeliveryId, PacketId};
+
+    use super::*;
+
+    #[test]
+    fn post_authoring_snapshot_failure_preserves_delivery_ids() {
+        let delivery = FriendPacketDelivery {
+            peer_account: AccountId::from_bytes([1; 32]),
+            delivery_id: DeliveryId::from_bytes([2; 16]),
+            packet_id: PacketId::from_bytes([3; 32]),
+            path: FriendDeliveryPath::Deferred,
+            delivery_state_degraded: false,
+        };
+        let response =
+            packet_delivery_response_from(9, delivery, Err(DesktopStateError::ActivityProjection));
+
+        assert_eq!(response.revision, 9);
+        assert_eq!(response.delivery_id, encode_id(&[2; 16]));
+        assert_eq!(response.packet_id, encode_id(&[3; 32]));
+        assert!(response.snapshot.is_none());
+        assert!(response.snapshot_refresh_failed);
+    }
+}

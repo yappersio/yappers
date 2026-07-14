@@ -9,16 +9,17 @@ use std::{
 use hub_app::{
     AccountFriendCodeReport, AccountFriendControlError, AccountFriendControlReport,
     AccountNetworkRefresh, AccountNetworkSupervisor, AccountNetworkSupervisorError,
-    AccountPairingApprovalError, AccountPairingApprovalReport, DefaultMailboxRoute, HubApp,
+    AccountPacketError, AccountPairingApprovalError, AccountPairingApprovalReport,
+    DefaultMailboxRoute, FriendPacketDelivery, HubApp,
 };
 use hub_core::{
     bounded::BoundedString,
     friend::FriendDisplayName,
     friend_code::FriendCode,
-    ids::FriendRequestId,
-    ids::IrohEndpointId,
+    ids::{AccountId, FriendRequestId, IrohEndpointId},
     manifest::{DirectAddresses, RelayUrls},
     pairing::PairingQrPayload,
+    wire::ContentType,
 };
 use hub_net::{EndpointMode, endpoint_addr_from_hints};
 use serde::Deserialize;
@@ -214,6 +215,25 @@ impl DesktopNetwork {
             .map_err(Into::into)
     }
 
+    pub async fn send_packet(
+        &mut self,
+        app: Arc<HubApp>,
+        peer_account: AccountId,
+        content_type: ContentType,
+        payload: &[u8],
+        now_ms: u64,
+    ) -> Result<FriendPacketDelivery, DesktopPacketNetworkError> {
+        if !self.ensure_running(app).await? {
+            return Err(DesktopPacketNetworkError::Unconfigured);
+        }
+        self.supervisor
+            .as_ref()
+            .ok_or(DesktopPacketNetworkError::Unconfigured)?
+            .send_packet(peer_account, content_type, payload, now_ms)
+            .await
+            .map_err(Into::into)
+    }
+
     pub async fn shutdown(&mut self) -> Result<bool, AccountNetworkSupervisorError> {
         let Some(supervisor) = self.supervisor.take() else {
             return Ok(false);
@@ -269,6 +289,16 @@ pub enum DesktopFriendNetworkError {
     Supervisor(#[from] AccountNetworkSupervisorError),
     #[error(transparent)]
     Friend(#[from] AccountFriendControlError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum DesktopPacketNetworkError {
+    #[error("desktop network is not configured")]
+    Unconfigured,
+    #[error(transparent)]
+    Supervisor(#[from] AccountNetworkSupervisorError),
+    #[error(transparent)]
+    Packet(#[from] AccountPacketError),
 }
 
 #[cfg(test)]

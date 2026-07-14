@@ -32,10 +32,12 @@ const MAX_PAIRING_CODE_INPUT_BYTES: usize = 2 * 1024;
 
 mod friendship;
 pub use friendship::FriendControlResponse;
+mod packet;
 #[cfg(test)]
 use friendship::{
     FriendDeliveryPathSnapshot, MAX_DISPLAY_NAME_INPUT_BYTES, MAX_FRIEND_CODE_INPUT_BYTES,
 };
+pub use packet::{PacketDeliveryResponse, RecentActivityResponse};
 
 pub struct DesktopState {
     app: Arc<HubApp>,
@@ -177,6 +179,12 @@ pub enum DesktopStateError {
     FriendNetworkUnavailable,
     FriendCodePublication,
     FriendControl,
+    ContentTypeTooLong,
+    InvalidContentType,
+    PacketPayloadTooLarge,
+    PacketNetworkUnavailable,
+    PacketDelivery,
+    ActivityProjection,
     DeviceUnlock,
     FriendDecision,
 }
