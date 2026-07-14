@@ -4,9 +4,7 @@ use hub_core::{
     control::{MailboxCommand, PairingBody},
     device_sync::{DeviceSyncBody, DeviceSyncRecord, SyncBudget, SyncHeads, SyncOpen},
     document::SyncDocumentDescriptor,
-    friend::{
-        FRIEND_REQUEST_CONTENT_TYPE, FriendDisplayName, FriendRequestBody, FriendRequestPayload,
-    },
+    friend::{FRIEND_REQUEST_CONTENT_TYPE, FriendRequestBody, FriendRequestPayload},
     governance::{
         DeviceAuthorizedPayload, DeviceRevokedPayload, DocumentIdBody, GovernanceOpIdBody,
         OperationIdBody, RootGovernanceEnvelope, RootGovernanceUnsigned, ScopeIdBody, SignedOp,
@@ -374,8 +372,7 @@ impl FixtureGraph {
                     .expect("fixture relationship lane fits"),
             }),
             return_hub_card: hub_card.clone(),
-            display_name: FriendDisplayName::new("A".to_owned())
-                .expect("fixture display name fits"),
+            display_name: requested_body.display_name.clone(),
             small_avatar: None,
         };
 
