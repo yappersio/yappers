@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { access, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,6 +32,7 @@ await mkdir(tempRoot, { recursive: true });
 const raceDataDir = path.join(tempRoot, "race-data");
 const primaryDataDir = useDefaultDataDir ? null : path.join(tempRoot, "primary-data");
 const secondaryDataDir = path.join(tempRoot, "secondary-data");
+const restoredDataDir = path.join(tempRoot, "restored-data");
 const running = new Set();
 let browser = null;
 let runFailure = null;
@@ -84,6 +85,39 @@ try {
     !(await page.locator("body").innerText()).includes(phrase),
     "confirmed mnemonic must leave the DOM",
   );
+
+  const authoredProfile = await page.evaluate(() =>
+    window.__TAURI_INTERNALS__.invoke("update_profile", {
+      displayName: "Runtime profile",
+      about: "must not restore from seed",
+      status: "",
+    }),
+  );
+  assert.equal(authoredProfile.account.state, "ready");
+  assert.equal(authoredProfile.account.profile.displayName, "Runtime profile");
+
+  const restored = await startApp(restoredDataDir, "seed-restore");
+  await restored.page.getByRole("heading", { name: "Hub hesabın" }).waitFor();
+  await restored.page.getByRole("button", { name: "Seed ile içe aktar" }).click();
+  await restored.page.locator('input[data-1p-ignore="true"]').fill(phrase);
+  await restored.page.getByRole("button", { name: "İçe aktar", exact: true }).click();
+  await restored.page.getByRole("heading", { name: "Arkadaşlar", exact: true }).waitFor();
+  const restoredSnapshot = await restored.page.evaluate(() =>
+    window.__TAURI_INTERNALS__.invoke("get_app_snapshot"),
+  );
+  assert.equal(restoredSnapshot.account.state, "ready");
+  assert.equal(restoredSnapshot.account.accountId, authoredProfile.account.accountId);
+  assert.equal(restoredSnapshot.account.isAdmin, true);
+  assert.equal(restoredSnapshot.account.profile, null, "seed restore must not recreate profile history");
+  assert.deepEqual(restoredSnapshot.account.contacts, []);
+  await assertSecretAbsentFromPage(restored.page, phrase, "seed restore");
+  await restored.page.screenshot({ path: path.join(artifacts, "seed-restore.png") });
+  await assertNoPageErrors(restored, "seed-restore");
+  await restored.browser.close();
+  await forceTerminateTree(restored.process, "seed restore");
+  running.delete(restored.process);
+  await assertSecretAbsentFromDirectory(restoredDataDir, phrase);
+
   seedWords.fill("");
 
   const activityButton = page.getByRole("button", { name: "Ağ etkinliği" });
@@ -138,16 +172,16 @@ try {
   await assertNoPageErrors(distinct, "distinct");
   await distinct.browser.close();
   browser = primary.browser;
-  killTree(distinct.process.pid);
+  await forceTerminateTree(distinct.process, "distinct data directory");
   running.delete(distinct.process);
 
   await assertNoPageErrors(primary, "primary");
   await browser.close();
   browser = null;
-  killTree(primary.process.pid);
+  await forceTerminateTree(primary.process, "primary forced restart");
   running.delete(primary.process);
 
-  const restarted = await startApp(primaryDataDir, "restart");
+  const restarted = await startApp(primaryDataDir, "forced-restart");
   browser = restarted.browser;
   await restarted.page
     .getByRole("heading", { name: "Arkadaşlar", exact: true })
@@ -156,7 +190,7 @@ try {
   assert.ok(!(await restarted.page.locator("body").innerText()).includes(phrase));
   await assertLayout(restarted.page);
   await restarted.page.screenshot({ path: path.join(artifacts, "restart.png") });
-  await assertNoPageErrors(restarted, "restarted");
+  await assertNoPageErrors(restarted, "forced-restart");
 
   process.stdout.write(`desktop runtime smoke passed; screenshots: ${artifacts}\n`);
 } catch (error) {
@@ -201,7 +235,7 @@ async function runExistingSmoke() {
       browser = null;
     }
     if (installed?.process.pid !== undefined && installed.process.exitCode === null) {
-      killTree(installed.process.pid);
+      await forceTerminateTree(installed.process, "installed app cleanup");
       running.delete(installed.process);
     }
     await new Promise((resolve) => setTimeout(resolve, 500));
@@ -272,7 +306,7 @@ async function proveColdStartSingleInstanceRace() {
   await winner.page.getByRole("heading", { name: "Hub hesabın" }).waitFor();
   await assertNoPageErrors(winner, "cold-start winner");
   await winner.browser.close();
-  killTree(winner.process.pid);
+  await forceTerminateTree(winner.process, "cold-start race winner");
   running.delete(winner.process);
 }
 
@@ -384,14 +418,71 @@ function killTree(pid) {
   spawnSync("taskkill.exe", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore" });
 }
 
-async function waitForExit(child, timeoutMs) {
+async function forceTerminateTree(child, label) {
+  if (child.exitCode !== null) return;
+  assert.ok(child.pid !== undefined, `${label} process has no pid`);
+  const result = spawnSync("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], {
+    encoding: "utf8",
+  });
+  assert.equal(
+    result.status,
+    0,
+    `${label} taskkill failed: ${(result.stderr || result.stdout).trim()}`,
+  );
+  await waitForExit(child, 5_000, `${label} did not exit after taskkill`);
+  assert.notEqual(child.exitCode, null, `${label} exit was not observed`);
+}
+
+async function waitForExit(child, timeoutMs, message = "secondary instance did not exit") {
   if (child.exitCode !== null) return;
   await Promise.race([
     new Promise((resolve) => child.once("exit", resolve)),
     new Promise((_, reject) =>
-      setTimeout(() => reject(new Error("secondary instance did not exit")), timeoutMs),
+      setTimeout(() => reject(new Error(message)), timeoutMs),
     ),
   ]);
+}
+
+async function assertSecretAbsentFromPage(page, secret, label) {
+  const surfaces = await page.evaluate(() => {
+    const storageEntries = (storage) =>
+      Array.from({ length: storage.length }, (_, index) => {
+        const key = storage.key(index) ?? "";
+        return `${key}\n${storage.getItem(key) ?? ""}`;
+      });
+    return [
+      document.body?.innerText ?? "",
+      document.documentElement?.outerHTML ?? "",
+      ...Array.from(document.querySelectorAll("input, textarea"), (element) => element.value),
+      ...storageEntries(localStorage),
+      ...storageEntries(sessionStorage),
+    ];
+  });
+  assert.equal(
+    surfaces.some((surface) => surface.includes(secret)),
+    false,
+    `${label} exposed mnemonic in page or web storage`,
+  );
+}
+
+async function assertSecretAbsentFromDirectory(directory, secret) {
+  const needle = Buffer.from(secret, "utf8");
+  const pending = [directory];
+  while (pending.length > 0) {
+    const current = pending.pop();
+    for (const entry of await readdir(current, { withFileTypes: true })) {
+      const candidate = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        pending.push(candidate);
+      } else if (entry.isFile()) {
+        assert.equal(
+          (await readFile(candidate)).includes(needle),
+          false,
+          `mnemonic leaked as plaintext in ${candidate}`,
+        );
+      }
+    }
+  }
 }
 
 async function waitFor(predicate, timeoutMs, message) {
