@@ -114,8 +114,25 @@ impl ManifestRefreshRetryRuntime {
         initial_routes: Vec<ManifestRefreshRetryRoute>,
         config: ManifestRefreshRetryRuntimeConfig,
     ) -> Result<Self, ManifestRefreshRetryRuntimeError> {
+        Self::spawn_with_connection_events(
+            app,
+            endpoint,
+            local_device,
+            initial_routes,
+            config,
+            HubConnectionEvents::new(),
+        )
+    }
+
+    pub(crate) fn spawn_with_connection_events(
+        app: Arc<HubApp>,
+        endpoint: IrohEndpoint,
+        local_device: Arc<DeviceKeyBundle>,
+        initial_routes: Vec<ManifestRefreshRetryRoute>,
+        config: ManifestRefreshRetryRuntimeConfig,
+        connection_events: HubConnectionEvents,
+    ) -> Result<Self, ManifestRefreshRetryRuntimeError> {
         ManifestRefreshRetryRuntimeConfig::new(config.interval)?;
-        let connection_events = HubConnectionEvents::new();
         let connection_rx = connection_events.subscribe();
         let (commands, command_rx) = mpsc::channel(COMMAND_CAPACITY);
         let (snapshot_tx, snapshots) = watch::channel(None);

@@ -180,8 +180,23 @@ impl DeliveryRetryRuntime {
         initial_routes: Vec<DeliveryRetryRoute>,
         config: DeliveryRetryRuntimeConfig,
     ) -> Result<Self, DeliveryRetryRuntimeError> {
+        Self::spawn_with_connection_events(
+            app,
+            endpoint,
+            initial_routes,
+            config,
+            HubConnectionEvents::new(),
+        )
+    }
+
+    pub(crate) fn spawn_with_connection_events(
+        app: Arc<HubApp>,
+        endpoint: IrohEndpoint,
+        initial_routes: Vec<DeliveryRetryRoute>,
+        config: DeliveryRetryRuntimeConfig,
+        connection_events: HubConnectionEvents,
+    ) -> Result<Self, DeliveryRetryRuntimeError> {
         DeliveryRetryRuntimeConfig::new(config.interval, config.batch_limit, config.policy)?;
-        let connection_events = HubConnectionEvents::new();
         let connection_rx = connection_events.subscribe();
         let (commands, command_rx) = mpsc::channel(COMMAND_CAPACITY);
         let (snapshot_tx, snapshots) = watch::channel(None);

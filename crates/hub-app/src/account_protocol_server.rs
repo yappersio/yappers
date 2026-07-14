@@ -19,6 +19,7 @@ use crate::{
 /// Owns one unlocked account device endpoint and its configured inbound account ALPNs.
 pub struct AccountProtocolServer {
     identity: LocalIdentity,
+    device: Arc<hub_crypto::DeviceKeyBundle>,
     connection_events: HubConnectionEvents,
     router: HubRouter,
 }
@@ -114,6 +115,7 @@ impl AccountProtocolServer {
         let router = builder.spawn()?;
         Ok(Self {
             identity,
+            device,
             connection_events,
             router,
         })
@@ -135,8 +137,12 @@ impl AccountProtocolServer {
     }
 
     #[must_use]
-    pub fn connection_events(&self) -> HubConnectionEvents {
+    pub(crate) fn connection_events(&self) -> HubConnectionEvents {
         self.connection_events.clone()
+    }
+
+    pub(crate) fn signing_device(&self) -> Arc<hub_crypto::DeviceKeyBundle> {
+        Arc::clone(&self.device)
     }
 
     pub async fn shutdown(self) -> Result<(), AccountProtocolServerError> {

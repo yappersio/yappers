@@ -1,6 +1,7 @@
 //! Product use-case and application-state orchestration boundary.
 
 mod account_initialization;
+mod account_network_runtime;
 mod account_projection;
 mod account_protocol_server;
 mod account_sync;
@@ -54,6 +55,10 @@ use std::{
 pub use account_initialization::{
     AccountInitializationError, AccountInitializationOutcome, InitialVaultProtector,
     InitializedAccount, LocalAccountActivationError,
+};
+pub use account_network_runtime::{
+    AccountNetworkRouteReport, AccountNetworkRuntime, AccountNetworkRuntimeConfig,
+    AccountNetworkRuntimeError,
 };
 pub use account_projection::{
     AccountContact, AccountContactState, AccountPeerProfile, AccountProfile, AccountProjection,
