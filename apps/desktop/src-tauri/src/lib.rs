@@ -1,6 +1,8 @@
 mod commands;
 mod network;
 mod projection;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod single_instance;
 mod state;
 mod window_lifecycle;
 
@@ -8,7 +10,16 @@ use tauri::{AppHandle, Manager};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let app = tauri::Builder::default()
+    let mut context = tauri::generate_context!();
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let startup_guard = single_instance::prepare_context(&mut context)
+        .expect("desktop instance scope must initialize before startup");
+    let builder = tauri::Builder::default();
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        window_lifecycle::show_main_window(app);
+    }));
+    let app = builder
         .setup(|app| {
             app.manage(state::DesktopState::open(None)?);
             window_lifecycle::install(app)?;
@@ -40,9 +51,19 @@ pub fn run() {
             commands::block_contact,
             commands::update_profile
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("desktop runtime build failed");
-    app.run(window_lifecycle::handle_run_event);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    app.manage(startup_guard);
+    app.run(|app, event| {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let ready = matches!(&event, tauri::RunEvent::Ready);
+        window_lifecycle::handle_run_event(app, event);
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if ready {
+            single_instance::release_startup_guard(app);
+        }
+    });
 }
 
 fn spawn_network_start(app: AppHandle) {

@@ -139,7 +139,7 @@ fn should_prevent_exit(phase: QuitPhase) -> bool {
     phase != QuitPhase::ReadyToExit
 }
 
-fn show_main_window(app: &AppHandle) {
+pub(crate) fn show_main_window(app: &AppHandle) {
     if app.state::<QuitCoordinator>().phase() != QuitPhase::Running {
         return;
     }

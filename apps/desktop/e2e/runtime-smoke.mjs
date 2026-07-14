@@ -1,0 +1,322 @@
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { access, mkdir, mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { chromium } from "playwright-core";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const desktopDir = path.resolve(here, "..");
+const repoRoot = path.resolve(desktopDir, "..", "..");
+const executable =
+  process.env.HUB_DESKTOP_EXE ?? path.join(repoRoot, "target", "release", "hub-desktop.exe");
+const artifacts = path.join(repoRoot, "target", "desktop-runtime-smoke");
+const startupTimeoutMs = 30_000;
+
+await access(executable);
+await mkdir(artifacts, { recursive: true });
+const tempRoot = await mkdtemp(path.join(os.tmpdir(), "hub-desktop-runtime-"));
+const raceDataDir = path.join(tempRoot, "race-data");
+const primaryDataDir = path.join(tempRoot, "primary-data");
+const secondaryDataDir = path.join(tempRoot, "secondary-data");
+const running = new Set();
+let browser = null;
+let runFailure = null;
+
+try {
+  await proveColdStartSingleInstanceRace();
+
+  const primary = await startApp(primaryDataDir, "primary");
+  browser = primary.browser;
+  const page = primary.page;
+
+  await page.getByRole("heading", { name: "Hub hesabın" }).waitFor();
+  await assertLayout(page);
+  await page.waitForTimeout(250);
+  await page.screenshot({ path: path.join(artifacts, "onboarding.png") });
+
+  await page.getByRole("button", { name: "Yeni hesap" }).click();
+  await page.getByRole("heading", { name: "Seed kelimelerini yedekle" }).waitFor();
+  const seedWords = await page.locator(".seed-grid li strong").allTextContents();
+  assert.ok(seedWords.length >= 12, "backend must return a complete mnemonic");
+  const phrase = seedWords.join(" ");
+
+  await page.getByRole("button", { name: "Yedekledim" }).click();
+  await page.getByRole("heading", { name: "Yedeğini doğrula" }).waitFor();
+  const verificationFields = page.locator(".verify-grid label");
+  for (let index = 0; index < (await verificationFields.count()); index += 1) {
+    const field = verificationFields.nth(index);
+    const label = await field.locator("span").innerText();
+    const position = Number.parseInt(label, 10);
+    assert.ok(Number.isInteger(position) && position > 0 && position <= seedWords.length);
+    await field.locator("input").fill(seedWords[position - 1]);
+  }
+  await page.getByRole("button", { name: "Doğrula ve devam et" }).click();
+  await page.getByRole("heading", { name: "Arkadaşlar", exact: true }).waitFor();
+  assert.equal(await page.locator(".seed-grid").count(), 0);
+  assert.equal(await page.locator(".backup-flow").count(), 0);
+  assert.ok(
+    !(await page.locator("body").innerText()).includes(phrase),
+    "confirmed mnemonic must leave the DOM",
+  );
+  seedWords.fill("");
+
+  const activityButton = page.getByRole("button", { name: "Ağ etkinliği" });
+  await activityButton.click();
+  await page.getByRole("heading", { name: "Ağ aktivitesi" }).waitFor();
+  await page.screenshot({ path: path.join(artifacts, "activity-sidebar.png") });
+  await page.keyboard.press("Escape");
+  await page.locator("#activity-sidebar").waitFor({ state: "detached" });
+  await waitFor(
+    () => activityButton.evaluate((button) => document.activeElement === button),
+    1_000,
+    "activity sidebar did not restore trigger focus",
+  );
+
+  await activityButton.click();
+  await page.getByRole("button", { name: "Tüm aktiviteyi göster" }).click();
+  await page.getByRole("dialog", { name: "Tüm ağ aktivitesi" }).waitFor();
+  await page.keyboard.press("Escape");
+  await page.getByRole("dialog", { name: "Tüm ağ aktivitesi" }).waitFor({ state: "detached" });
+  await waitFor(
+    () => activityButton.evaluate((button) => document.activeElement === button),
+    1_000,
+    "activity history did not restore trigger focus",
+  );
+
+  await page.setViewportSize({ width: 720, height: 520 });
+  await assertLayout(page);
+  await page.screenshot({ path: path.join(artifacts, "compact.png") });
+  await page.setViewportSize({ width: 1060, height: 720 });
+
+  await closeMainWindow(page);
+  await waitFor(
+    async () => !(await isMainWindowVisible(page)),
+    5_000,
+    "main window did not hide",
+  );
+  assert.equal(primary.process.exitCode, null, "close-to-tray must keep the process alive");
+
+  const duplicate = launchApp(primaryDataDir, "duplicate");
+  await waitForExit(duplicate.process, 10_000);
+  assert.equal(duplicate.process.exitCode, 0, "secondary instance must exit successfully");
+  running.delete(duplicate.process);
+  await waitFor(
+    () => isMainWindowVisible(page),
+    5_000,
+    "second launch did not restore the first window",
+  );
+
+  const distinct = await startApp(secondaryDataDir, "distinct");
+  assert.equal(primary.process.exitCode, null);
+  assert.equal(distinct.process.exitCode, null, "distinct HUB_DATA_DIR processes must coexist");
+  await assertNoPageErrors(distinct, "distinct");
+  await distinct.browser.close();
+  browser = primary.browser;
+  killTree(distinct.process.pid);
+  running.delete(distinct.process);
+
+  await assertNoPageErrors(primary, "primary");
+  await browser.close();
+  browser = null;
+  killTree(primary.process.pid);
+  running.delete(primary.process);
+
+  const restarted = await startApp(primaryDataDir, "restart");
+  browser = restarted.browser;
+  await restarted.page
+    .getByRole("heading", { name: "Arkadaşlar", exact: true })
+    .waitFor();
+  assert.equal(await restarted.page.locator(".seed-grid").count(), 0);
+  assert.ok(!(await restarted.page.locator("body").innerText()).includes(phrase));
+  await assertLayout(restarted.page);
+  await restarted.page.screenshot({ path: path.join(artifacts, "restart.png") });
+  await assertNoPageErrors(restarted, "restarted");
+
+  process.stdout.write(`desktop runtime smoke passed; screenshots: ${artifacts}\n`);
+} catch (error) {
+  runFailure = error;
+  throw error;
+} finally {
+  if (browser !== null) {
+    await browser.close().catch(() => {});
+  }
+  for (const child of running) {
+    if (child.exitCode === null && child.pid !== undefined) killTree(child.pid);
+  }
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  try {
+    await rm(tempRoot, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+  } catch (error) {
+    if (runFailure === null) throw error;
+  }
+}
+
+async function startApp(dataDir, label) {
+  const launched = launchApp(dataDir, label);
+  return attachApp(launched, label);
+}
+
+async function attachApp(launched, label) {
+  const endpoint = `http://127.0.0.1:${launched.port}`;
+  await waitFor(async () => {
+    if (launched.process.exitCode !== null) {
+      throw new Error(`${label} exited before WebView2 initialized`);
+    }
+    try {
+      const response = await fetch(`${endpoint}/json/version`);
+      return response.ok;
+    } catch {
+      return false;
+    }
+  }, startupTimeoutMs, `${label} WebView2 CDP endpoint did not start`);
+  const attached = await chromium.connectOverCDP(endpoint);
+  const context = attached.contexts()[0];
+  assert.ok(context, `${label} did not expose a WebView2 context`);
+  await waitFor(() => context.pages().length > 0, 5_000, `${label} did not expose a page`);
+  const page = context.pages()[0];
+  const pageErrors = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  page.on("console", (message) => {
+    if (message.type() === "error") pageErrors.push(`console: ${message.text()}`);
+  });
+  await page.waitForLoadState("domcontentloaded");
+  return { ...launched, browser: attached, page, pageErrors };
+}
+
+async function proveColdStartSingleInstanceRace() {
+  const firstPort = reservePortSync();
+  const secondPort = reservePortSync();
+  const first = launchApp(raceDataDir, "race-first", firstPort);
+  const second = launchApp(raceDataDir, "race-second", secondPort);
+  await waitFor(
+    () => first.process.exitCode !== null || second.process.exitCode !== null,
+    10_000,
+    "cold-start secondary instance did not exit",
+  );
+  const alive = [first, second].filter((candidate) => candidate.process.exitCode === null);
+  const exited = [first, second].filter((candidate) => candidate.process.exitCode !== null);
+  assert.equal(
+    alive.length,
+    1,
+    `cold-start race must leave one process alive; exit codes: ${first.process.exitCode}, ${second.process.exitCode}`,
+  );
+  assert.equal(exited.length, 1);
+  assert.equal(exited[0].process.exitCode, 0, "cold-start secondary must exit successfully");
+  running.delete(exited[0].process);
+
+  const winner = await attachApp(alive[0], "race-winner");
+  await winner.page.getByRole("heading", { name: "Hub hesabın" }).waitFor();
+  await assertNoPageErrors(winner, "cold-start winner");
+  await winner.browser.close();
+  killTree(winner.process.pid);
+  running.delete(winner.process);
+}
+
+function launchApp(dataDir, label, reservedPort = null) {
+  const port = reservedPort ?? reservePortSync();
+  const webviewData = path.join(tempRoot, `webview-${label}`);
+  const env = { ...process.env };
+  delete env.HUB_DEFAULT_MAILBOX_CONFIG;
+  Object.assign(env, {
+    HUB_DATA_DIR: dataDir,
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
+    WEBVIEW2_USER_DATA_FOLDER: webviewData,
+  });
+  const child = spawn(executable, [], { env, stdio: "ignore", windowsHide: false });
+  running.add(child);
+  return { process: child, port };
+}
+
+function reservePortSync() {
+  const script = [
+    "$listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)",
+    "$listener.Start()",
+    "$port = ([System.Net.IPEndPoint]$listener.LocalEndpoint).Port",
+    "$listener.Stop()",
+    "Write-Output $port",
+  ].join("; ");
+  const result = spawnSync("powershell.exe", ["-NoProfile", "-Command", script], {
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0, "failed to reserve a CDP port");
+  const port = Number.parseInt(result.stdout.trim(), 10);
+  assert.ok(Number.isInteger(port) && port > 0);
+  return port;
+}
+
+async function assertLayout(page) {
+  const result = await page.evaluate(() => {
+    const visibleControls = Array.from(document.querySelectorAll("button, input, textarea"))
+      .filter((element) => {
+        const style = getComputedStyle(element);
+        const rect = element.getBoundingClientRect();
+        return (
+          style.visibility !== "hidden" &&
+          style.display !== "none" &&
+          rect.width > 0 &&
+          rect.height > 0
+        );
+      })
+      .map((element) => {
+        const rect = element.getBoundingClientRect();
+        return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
+      });
+    return {
+      innerWidth,
+      innerHeight,
+      scrollWidth: document.documentElement.scrollWidth,
+      controlsInsideViewport: visibleControls.every(
+        (rect) =>
+          rect.left >= -1 &&
+          rect.top >= -1 &&
+          rect.right <= innerWidth + 1 &&
+          rect.bottom <= innerHeight + 1,
+      ),
+    };
+  });
+  assert.ok(result.scrollWidth <= result.innerWidth + 1, "layout has horizontal overflow");
+  assert.equal(result.controlsInsideViewport, true, "a visible control is clipped outside viewport");
+}
+
+async function closeMainWindow(page) {
+  await page.evaluate(() =>
+    window.__TAURI_INTERNALS__.invoke("plugin:window|close", { label: "main" }),
+  );
+}
+
+async function isMainWindowVisible(page) {
+  return page.evaluate(() =>
+    window.__TAURI_INTERNALS__.invoke("plugin:window|is_visible", { label: "main" }),
+  );
+}
+
+async function assertNoPageErrors(app, label) {
+  await app.page.waitForTimeout(250);
+  assert.deepEqual(app.pageErrors, [], `${label} runtime emitted a page error`);
+}
+
+function killTree(pid) {
+  spawnSync("taskkill.exe", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore" });
+}
+
+async function waitForExit(child, timeoutMs) {
+  if (child.exitCode !== null) return;
+  await Promise.race([
+    new Promise((resolve) => child.once("exit", resolve)),
+    new Promise((_, reject) =>
+      setTimeout(() => reject(new Error("secondary instance did not exit")), timeoutMs),
+    ),
+  ]);
+}
+
+async function waitFor(predicate, timeoutMs, message) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error(message);
+}

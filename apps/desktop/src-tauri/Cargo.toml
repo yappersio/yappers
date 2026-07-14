@@ -6,6 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [lib]
+name = "hub_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
@@ -24,6 +25,10 @@ tauri = { version = "=2.11.5", features = ["tray-icon"] }
 thiserror.workspace = true
 tokio.workspace = true
 zeroize.workspace = true
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+blake3.workspace = true
+tauri-plugin-single-instance = "=2.4.3"
 
 [dev-dependencies]
 hub-mailbox = { path = "../../hub-mailbox" }

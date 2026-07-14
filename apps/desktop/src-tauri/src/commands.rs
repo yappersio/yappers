@@ -481,12 +481,17 @@ mod tests {
     }
 
     #[test]
-    fn main_capability_allows_only_event_subscription() {
+    fn main_capability_keeps_minimal_runtime_permissions() {
         let capability: serde_json::Value =
             serde_json::from_str(include_str!("../capabilities/main.json")).unwrap();
         assert_eq!(
             capability["permissions"],
-            serde_json::json!(["core:event:allow-listen", "core:event:allow-unlisten"])
+            serde_json::json!([
+                "core:event:allow-listen",
+                "core:event:allow-unlisten",
+                "core:window:allow-close",
+                "core:window:allow-is-visible"
+            ])
         );
     }
 }
