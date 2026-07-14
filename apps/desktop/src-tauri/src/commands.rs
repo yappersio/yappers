@@ -27,6 +27,10 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::AccountInitialization => "account_initialization_failed",
             DesktopStateError::AccountProjection => "account_projection_failed",
             DesktopStateError::ClockUnavailable => "clock_unavailable",
+            DesktopStateError::InvalidAccountId => "invalid_account_id",
+            DesktopStateError::InvalidRequestId => "invalid_request_id",
+            DesktopStateError::DeviceUnlock => "device_unlock_failed",
+            DesktopStateError::FriendDecision => "friend_decision_failed",
         };
         Self { code }
     }
@@ -38,27 +42,71 @@ pub fn get_app_snapshot(state: State<'_, DesktopState>) -> Result<AppSnapshot, C
 }
 
 #[tauri::command]
-pub fn create_account(
+pub async fn create_account(
     app: AppHandle,
     state: State<'_, DesktopState>,
 ) -> Result<CreatedAccountResponse, CommandError> {
-    let response = state.create_account().map_err(CommandError::from)?;
+    let response = state.create_account().await.map_err(CommandError::from)?;
     emit_revision(&app, response.revision());
+    crate::spawn_network_start(app);
     Ok(response)
 }
 
 #[tauri::command]
-pub fn import_account(
+pub async fn import_account(
     words: String,
     app: AppHandle,
     state: State<'_, DesktopState>,
 ) -> Result<AppSnapshot, CommandError> {
-    let snapshot = state.import_account(words).map_err(CommandError::from)?;
+    let snapshot = state
+        .import_account(words)
+        .await
+        .map_err(CommandError::from)?;
     emit_revision(&app, snapshot.revision());
+    crate::spawn_network_start(app);
     Ok(snapshot)
 }
 
-fn emit_revision(app: &AppHandle, revision: u64) {
+#[tauri::command]
+pub async fn ignore_contact(
+    peer_account_id: String,
+    request_id: String,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<AppSnapshot, CommandError> {
+    let result = state.ignore_contact(peer_account_id, request_id).await;
+    match result {
+        Ok(snapshot) => {
+            emit_revision(&app, snapshot.revision());
+            Ok(snapshot)
+        }
+        Err(error) => {
+            emit_revision(&app, state.revision());
+            Err(error.into())
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn block_contact(
+    peer_account_id: String,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<AppSnapshot, CommandError> {
+    let result = state.block_contact(peer_account_id).await;
+    match result {
+        Ok(snapshot) => {
+            emit_revision(&app, snapshot.revision());
+            Ok(snapshot)
+        }
+        Err(error) => {
+            emit_revision(&app, state.revision());
+            Err(error.into())
+        }
+    }
+}
+
+pub(crate) fn emit_revision(app: &AppHandle, revision: u64) {
     let _ = app.emit(STATE_CHANGED_EVENT, StateChangedEvent { revision });
 }
 

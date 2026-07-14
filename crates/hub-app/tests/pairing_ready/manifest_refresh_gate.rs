@@ -203,10 +203,15 @@ async fn binds_signatures_endpoints_and_live_authority() {
             .is_none()
     );
     app.revalidate_sync_peer(&old_context).unwrap();
+    let mut account_changes = app.subscribe_account_state_changes();
 
     let report = app
         .adopt_same_account_manifest_refresh(transport, &request, &pages, 1)
         .unwrap();
+    assert_eq!(
+        account_changes.try_recv().unwrap().account_id(),
+        fixture.account_id()
+    );
     assert_eq!(report.durable.manifest_id, target.manifest_id);
     assert_eq!(report.live.manifest_id, target.manifest_id);
     assert!(matches!(
@@ -300,9 +305,14 @@ async fn binds_signatures_endpoints_and_live_authority() {
             hub_store::TransportBindingStoreError::AddressingGenerationConflicted { generation: 1 }
         )
     ));
+    let mut conflict_changes = conflict_app.subscribe_account_state_changes();
     let post_commit = conflict_app
         .adopt_same_account_manifest_refresh(transport, &request, &pages, 1)
         .unwrap_err();
+    assert_eq!(
+        conflict_changes.try_recv().unwrap().account_id(),
+        fixture.account_id()
+    );
     match post_commit {
         SameAccountManifestRefreshError::PostCommit { adoption, .. } => {
             assert_eq!(adoption.manifest_id, target.manifest_id);

@@ -166,11 +166,15 @@ impl DeviceSyncHandler {
         } else {
             Ok(())
         };
-        match (result, final_rebuild) {
+        let outcome = match (result, final_rebuild) {
             (Ok(()), Ok(())) => Ok(()),
             (Ok(_), Err(error)) => Err(error.into()),
             (Err(error), _) => Err(error),
+        };
+        if report.applied_changes > 0 {
+            self.app.notify_account_state_changed(account_id);
         }
+        outcome
     }
 }
 
@@ -338,6 +342,9 @@ impl DeviceSyncClient {
             &result,
             report.total_bytes(),
         );
+        if report.applied_changes > 0 {
+            app.notify_account_state_changed(account_id);
+        }
         result.map(|()| report)
     }
 
@@ -413,6 +420,9 @@ impl DeviceSyncClient {
             &result,
             report.total_bytes(),
         );
+        if report.applied_changes > 0 {
+            app.notify_account_state_changed(account_id);
+        }
         result.map(|()| report)
     }
 }

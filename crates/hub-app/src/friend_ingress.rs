@@ -239,6 +239,7 @@ impl FriendRequestIngress {
         receipt
             .validate_shape()
             .map_err(|_| FriendIngressError::InvalidReceiptCarrier)?;
+        self.app.notify_account_state_changed(envelope.to_account);
         Ok(receipt)
     }
 

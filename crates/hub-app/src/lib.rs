@@ -234,6 +234,21 @@ pub struct HubApp {
     account_authority: Mutex<BTreeMap<hub_core::ids::AccountId, AccountAuthorityState>>,
     document_owners: sync::DocumentOwners,
     delivery_locks: Mutex<BTreeMap<hub_core::ids::DeliveryId, Weak<tokio::sync::Mutex<()>>>>,
+    account_changes: tokio::sync::broadcast::Sender<AccountStateChange>,
+}
+
+const ACCOUNT_STATE_CHANGE_CAPACITY: usize = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AccountStateChange {
+    account_id: hub_core::ids::AccountId,
+}
+
+impl AccountStateChange {
+    #[must_use]
+    pub const fn account_id(self) -> hub_core::ids::AccountId {
+        self.account_id
+    }
 }
 
 struct AccountAuthorityState {
@@ -247,12 +262,25 @@ impl HubApp {
     }
 
     fn from_shared_store(store: Arc<Store>) -> Self {
+        let (account_changes, _) = tokio::sync::broadcast::channel(ACCOUNT_STATE_CHANGE_CAPACITY);
         Self {
             store,
             account_authority: Mutex::new(BTreeMap::new()),
             document_owners: sync::DocumentOwners::default(),
             delivery_locks: Mutex::new(BTreeMap::new()),
+            account_changes,
         }
+    }
+
+    #[must_use]
+    pub fn subscribe_account_state_changes(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<AccountStateChange> {
+        self.account_changes.subscribe()
+    }
+
+    pub(crate) fn notify_account_state_changed(&self, account_id: hub_core::ids::AccountId) {
+        let _ = self.account_changes.send(AccountStateChange { account_id });
     }
 
     #[must_use]

@@ -432,6 +432,7 @@ async fn friend_request_ingress_persists_receipt_and_replays_it() {
     let receiver_account = receiver.root.account_id();
     let temp = tempfile::tempdir().unwrap();
     let app = Arc::new(HubApp::open(Some(temp.path())).unwrap());
+    let mut account_changes = app.subscribe_account_state_changes();
     let ingress = FriendRequestIngress::with_clock(
         Arc::clone(&app),
         Arc::new(receiver.device),
@@ -444,6 +445,10 @@ async fn friend_request_ingress_persists_receipt_and_replays_it() {
     let first = ingress
         .receive(peer, FriendControlBody::Request(body.clone()))
         .unwrap();
+    assert_eq!(
+        account_changes.recv().await.unwrap().account_id(),
+        receiver_account
+    );
     let second = ingress
         .receive(peer, FriendControlBody::Request(body))
         .unwrap();
@@ -505,6 +510,7 @@ fn mailbox_friend_request_ingress_verifies_and_persists_without_direct_peer() {
     let receiver_proof = receiver.proof_bytes();
     let temp = tempfile::tempdir().unwrap();
     let app = Arc::new(HubApp::open(Some(temp.path())).unwrap());
+    let mut account_changes = app.subscribe_account_state_changes();
     let ingress = FriendRequestIngress::with_clock(
         Arc::clone(&app),
         Arc::new(receiver.device),
@@ -516,6 +522,10 @@ fn mailbox_friend_request_ingress_verifies_and_persists_without_direct_peer() {
     let receipt = ingress
         .receive_from_mailbox(FriendControlBody::Request(body))
         .unwrap();
+    assert_eq!(
+        account_changes.try_recv().unwrap().account_id(),
+        receiver.root.account_id()
+    );
 
     verify_receipt_for_manifest(&receipt.receipt, &receiver_manifest).unwrap();
     assert_eq!(

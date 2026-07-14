@@ -214,6 +214,7 @@ async fn relationship_document_sync_commits_lane_rows_and_survives_restart() {
             &[RelationshipDocumentRecord::relationship_event(&second).unwrap()],
         )
         .unwrap();
+    let mut account_changes = fixture.app_a.subscribe_account_state_changes();
 
     let router = HubRouterBuilder::new(fixture.endpoint_b)
         .accept_handler(
@@ -245,6 +246,11 @@ async fn relationship_document_sync_commits_lane_rows_and_survives_restart() {
     .await
     .unwrap()
     .unwrap();
+    let change = timeout(TEST_TIMEOUT, account_changes.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(change.account_id(), account_id);
     assert_eq!(
         fixture
             .app_a

@@ -2355,14 +2355,20 @@ dependencies = [
 name = "hub-desktop"
 version = "0.1.0"
 dependencies = [
+ "data-encoding",
  "hub-app",
+ "hub-core",
  "hub-crypto",
+ "hub-mailbox",
+ "hub-net",
  "hub-store",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
  "zeroize",
 ]
 

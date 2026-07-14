@@ -141,6 +141,7 @@ impl HubApp {
             &validated_manifest,
             &verified_card,
         )?;
+        self.notify_account_state_changed(unsigned.requester_account);
         if let Err(source) = self.rebuild_account_view(unsigned.requester_account) {
             return Err(AcceptedContactManifestRefreshError::PostCommit {
                 adoption: Box::new(durable),
@@ -247,6 +248,7 @@ impl HubApp {
             &assembled,
             now_ms,
         )?;
+        self.notify_account_state_changed(unsigned.requester_account);
         let live = match self.rebuild_current_account_authority(unsigned.requester_account) {
             Ok(live) => live,
             Err(source) => {

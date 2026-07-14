@@ -12,13 +12,19 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "=2.6.3", features = [] }
 
 [dependencies]
+data-encoding.workspace = true
 hub-app.workspace = true
+hub-core.workspace = true
 hub-crypto.workspace = true
+hub-net.workspace = true
 hub-store.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 tauri = { version = "=2.11.5", features = [] }
+thiserror.workspace = true
+tokio.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
+hub-mailbox = { path = "../../hub-mailbox" }
 tempfile = "=3.20.0"

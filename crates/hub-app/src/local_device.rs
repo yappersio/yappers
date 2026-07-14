@@ -23,6 +23,15 @@ impl UnlockedLocalDevice {
         self.identity
     }
 
+    #[must_use]
+    pub fn signing_device(&self) -> &hub_crypto::DeviceKeyBundle {
+        self.vault.device()
+    }
+
+    pub fn lock(self) {
+        self.vault.lock();
+    }
+
     pub async fn bind(self, mode: EndpointMode) -> Result<LocalDeviceNode, LocalDeviceBindError> {
         let (device, endpoint_secret) = self.vault.into_parts();
         let secret = iroh_secret(&endpoint_secret);

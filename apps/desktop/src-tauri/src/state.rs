@@ -3,19 +3,23 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use hub_app::{
-    AccountInitializationError, AccountInitializationOutcome, HubApp, InitialVaultProtector,
+    AccountInitializationError, AccountInitializationOutcome, AccountStateChange,
+    FriendPrivateDecisionError, HubApp, InitialVaultProtector,
 };
+use hub_core::ids::{AccountId, FriendRequestId};
 use hub_crypto::CryptoError;
-use hub_store::{LocalIdentity, StoreError, StoreResult};
+use hub_store::{LocalIdentity, StoreError};
 use serde::{Serialize, Serializer};
+use tokio::sync::Mutex as AsyncMutex;
 use zeroize::Zeroizing;
 
+use crate::network::{DesktopNetwork, DesktopNetworkConfig, DesktopNetworkConfigError};
 use crate::projection::{ReadyAccountSnapshot, ready_account_snapshot};
 
 const MAX_SEED_INPUT_BYTES: usize = 512;
@@ -25,6 +29,10 @@ pub struct DesktopState {
     revision: AtomicU64,
     schema_version: u64,
     account: Mutex<StartupAccount>,
+    operations: AsyncMutex<()>,
+    network: AsyncMutex<DesktopNetwork>,
+    network_status: AtomicU8,
+    shutting_down: AtomicBool,
 }
 
 #[derive(Clone, Copy)]
@@ -32,6 +40,17 @@ enum StartupAccount {
     Uninitialized,
     Ready(LocalIdentity),
     RecoveryRequired(Option<LocalIdentity>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum NetworkStatus {
+    Unconfigured,
+    WaitingForAccount,
+    Starting,
+    Ready,
+    Error,
+    Stopped,
 }
 
 #[derive(Debug, Serialize)]
@@ -55,6 +74,18 @@ struct BackendSnapshot {
     store_open: bool,
     schema_version: u64,
     supported_schema_version: u64,
+    network: NetworkSnapshot,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+enum NetworkSnapshot {
+    Unconfigured,
+    WaitingForAccount,
+    Starting,
+    Ready,
+    Error,
+    Stopped,
 }
 
 #[derive(Debug, Serialize)]
@@ -104,10 +135,29 @@ pub enum DesktopStateError {
     AccountInitialization,
     AccountProjection,
     ClockUnavailable,
+    InvalidAccountId,
+    InvalidRequestId,
+    DeviceUnlock,
+    FriendDecision,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum DesktopOpenError {
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    NetworkConfig(#[from] DesktopNetworkConfigError),
 }
 
 impl DesktopState {
-    pub fn open(data_dir: Option<&Path>) -> StoreResult<Self> {
+    pub fn open(data_dir: Option<&Path>) -> Result<Self, DesktopOpenError> {
+        Self::open_with_network(data_dir, DesktopNetworkConfig::from_environment()?)
+    }
+
+    fn open_with_network(
+        data_dir: Option<&Path>,
+        network_config: Option<DesktopNetworkConfig>,
+    ) -> Result<Self, DesktopOpenError> {
         let app = Arc::new(HubApp::open(data_dir)?);
         let schema_version = app.store().schema_version()?;
         let account = match app.activate_local_account() {
@@ -115,11 +165,16 @@ impl DesktopState {
             Ok(None) => StartupAccount::Uninitialized,
             Err(_) => StartupAccount::RecoveryRequired(app.store().local_identity()?),
         };
+        let network_status = initial_network_status(account, network_config.is_some());
         Ok(Self {
             app,
             revision: AtomicU64::new(0),
             schema_version,
             account: Mutex::new(account),
+            operations: AsyncMutex::new(()),
+            network: AsyncMutex::new(DesktopNetwork::new(network_config)),
+            network_status: AtomicU8::new(network_status as u8),
+            shutting_down: AtomicBool::new(false),
         })
     }
 
@@ -131,47 +186,219 @@ impl DesktopState {
         self.build_snapshot(account, self.revision.load(Ordering::Acquire))
     }
 
-    pub fn create_account(&self) -> Result<CreatedAccountResponse, DesktopStateError> {
-        let mut account = self
-            .account
-            .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)?;
-        require_uninitialized(*account)?;
-        let outcome = self
-            .app
-            .create_account(InitialVaultProtector::WindowsUser)
-            .map_err(map_initialization_error)?;
-        let backup_words = outcome
-            .account()
-            .backup_words()
-            .map(str::to_owned)
-            .map(Zeroizing::new)
-            .ok_or(DesktopStateError::BackupUnavailable)?;
-        *account = account_from_outcome(&outcome);
+    #[must_use]
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
+    }
+
+    #[must_use]
+    pub fn subscribe_account_state_changes(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<AccountStateChange> {
+        self.app.subscribe_account_state_changes()
+    }
+
+    pub async fn create_account(&self) -> Result<CreatedAccountResponse, DesktopStateError> {
+        let _operation = self.operations.lock().await;
+        let (account, backup_words) = {
+            let mut account = self
+                .account
+                .lock()
+                .map_err(|_| DesktopStateError::StateUnavailable)?;
+            require_uninitialized(*account)?;
+            let outcome = self
+                .app
+                .create_account(InitialVaultProtector::WindowsUser)
+                .map_err(map_initialization_error)?;
+            let backup_words = outcome
+                .account()
+                .backup_words()
+                .map(str::to_owned)
+                .map(Zeroizing::new)
+                .ok_or(DesktopStateError::BackupUnavailable)?;
+            *account = account_from_outcome(&outcome);
+            (*account, backup_words)
+        };
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         Ok(CreatedAccountResponse {
-            snapshot: self.build_snapshot(*account, revision)?,
+            snapshot: self.build_snapshot(account, revision)?,
             backup_words,
         })
     }
 
-    pub fn import_account(&self, words: String) -> Result<AppSnapshot, DesktopStateError> {
+    pub async fn import_account(&self, words: String) -> Result<AppSnapshot, DesktopStateError> {
         if words.len() > MAX_SEED_INPUT_BYTES {
             return Err(DesktopStateError::SeedInputTooLong);
         }
         let words = Zeroizing::new(words);
-        let mut account = self
+        let _operation = self.operations.lock().await;
+        let account = {
+            let mut account = self
+                .account
+                .lock()
+                .map_err(|_| DesktopStateError::StateUnavailable)?;
+            require_uninitialized(*account)?;
+            let outcome = self
+                .app
+                .import_account(words.as_str(), InitialVaultProtector::WindowsUser)
+                .map_err(map_initialization_error)?;
+            *account = account_from_outcome(&outcome);
+            *account
+        };
+        let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        self.build_snapshot(account, revision)
+    }
+
+    pub async fn start_network(&self) -> Option<u64> {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return None;
+        }
+        let _operation = self.operations.lock().await;
+        if self.shutting_down.load(Ordering::Acquire) {
+            return None;
+        }
+        let account = match self.account.lock() {
+            Ok(account) => *account,
+            Err(_) => return self.set_network_status(NetworkStatus::Error),
+        };
+        if !matches!(account, StartupAccount::Ready(_)) {
+            return self.set_network_status(NetworkStatus::WaitingForAccount);
+        }
+
+        let mut network = self.network.lock().await;
+        if !network.is_configured() {
+            return self.set_network_status(NetworkStatus::Unconfigured);
+        }
+        let mut revision = self.set_network_status(NetworkStatus::Starting);
+        let status = match network.ensure_running(Arc::clone(&self.app)).await {
+            Ok(true) => NetworkStatus::Ready,
+            Ok(false) => NetworkStatus::Unconfigured,
+            Err(_) => NetworkStatus::Error,
+        };
+        revision = self.set_network_status(status).or(revision);
+        revision
+    }
+
+    async fn refresh_network_after_mutation(&self) -> Option<u64> {
+        let mut network = self.network.lock().await;
+        if !network.is_configured() {
+            return self.set_network_status(NetworkStatus::Unconfigured);
+        }
+        let mut revision = self.set_network_status(NetworkStatus::Starting);
+        let status = match network.refresh_after_mutation(Arc::clone(&self.app)).await {
+            Ok(true) => NetworkStatus::Ready,
+            Ok(false) => NetworkStatus::Unconfigured,
+            Err(_) => NetworkStatus::Error,
+        };
+        revision = self.set_network_status(status).or(revision);
+        revision
+    }
+
+    pub async fn ignore_contact(
+        &self,
+        peer_account_id: String,
+        request_id: String,
+    ) -> Result<AppSnapshot, DesktopStateError> {
+        let peer_account = parse_account_id(&peer_account_id)?;
+        let request_id = parse_request_id(&request_id)?;
+        let _operation = self.operations.lock().await;
+        let device = self
+            .app
+            .unlock_local_device_windows()
+            .map_err(|_| DesktopStateError::DeviceUnlock)?;
+        let result = self.app.friend_private_decisions().ignore(
+            device.signing_device(),
+            peer_account,
+            request_id,
+            now_ms()?,
+        );
+        device.lock();
+        if let Err(error) = result {
+            return Err(self.fail_contact_mutation(error).await);
+        }
+        self.snapshot_after_contact_mutation().await
+    }
+
+    pub async fn block_contact(
+        &self,
+        peer_account_id: String,
+    ) -> Result<AppSnapshot, DesktopStateError> {
+        let peer_account = parse_account_id(&peer_account_id)?;
+        let _operation = self.operations.lock().await;
+        let device = self
+            .app
+            .unlock_local_device_windows()
+            .map_err(|_| DesktopStateError::DeviceUnlock)?;
+        let result = self.app.friend_private_decisions().block(
+            device.signing_device(),
+            peer_account,
+            now_ms()?,
+        );
+        device.lock();
+        if let Err(error) = result {
+            return Err(self.fail_contact_mutation(error).await);
+        }
+        self.snapshot_after_contact_mutation().await
+    }
+
+    async fn fail_contact_mutation(&self, error: FriendPrivateDecisionError) -> DesktopStateError {
+        self.revision.fetch_add(1, Ordering::AcqRel);
+        let _ = self.refresh_network_after_mutation().await;
+        map_friend_decision_error(error)
+    }
+
+    async fn snapshot_after_contact_mutation(&self) -> Result<AppSnapshot, DesktopStateError> {
+        let mutation_revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        let revision = self
+            .refresh_network_after_mutation()
+            .await
+            .unwrap_or(mutation_revision);
+        let account = *self
             .account
             .lock()
             .map_err(|_| DesktopStateError::StateUnavailable)?;
-        require_uninitialized(*account)?;
-        let outcome = self
-            .app
-            .import_account(words.as_str(), InitialVaultProtector::WindowsUser)
-            .map_err(map_initialization_error)?;
-        *account = account_from_outcome(&outcome);
-        let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-        self.build_snapshot(*account, revision)
+        self.build_snapshot(account, revision)
+    }
+
+    pub async fn apply_account_state_change(
+        &self,
+        change: Option<AccountStateChange>,
+    ) -> Option<u64> {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return None;
+        }
+        let _operation = self.operations.lock().await;
+        if self.shutting_down.load(Ordering::Acquire) {
+            return None;
+        }
+        let account_id = match self.account.lock() {
+            Ok(account) => match *account {
+                StartupAccount::Ready(identity) => identity.account_id(),
+                _ => return None,
+            },
+            Err(_) => return self.set_network_status(NetworkStatus::Error),
+        };
+        if change.is_some_and(|change| change.account_id() != account_id) {
+            return None;
+        }
+        let mutation_revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        self.refresh_network_after_mutation()
+            .await
+            .or(Some(mutation_revision))
+    }
+
+    pub async fn shutdown_network(&self) -> Option<u64> {
+        self.shutting_down.store(true, Ordering::Release);
+        let _operation = self.operations.lock().await;
+        let mut network = self.network.lock().await;
+        if !network.is_configured() {
+            return self.set_network_status(NetworkStatus::Unconfigured);
+        }
+        let status = match network.shutdown().await {
+            Ok(_) => NetworkStatus::Stopped,
+            Err(_) => NetworkStatus::Error,
+        };
+        self.set_network_status(status)
     }
 
     fn build_snapshot(
@@ -185,9 +412,31 @@ impl DesktopState {
                 store_open: true,
                 schema_version: self.schema_version,
                 supported_schema_version: hub_store::Store::supported_schema_version(),
+                network: self.network_status().into(),
             },
             account: account_snapshot(&self.app, account, now_ms()?)?,
         })
+    }
+
+    fn network_status(&self) -> NetworkStatus {
+        match self.network_status.load(Ordering::Acquire) {
+            value if value == NetworkStatus::Unconfigured as u8 => NetworkStatus::Unconfigured,
+            value if value == NetworkStatus::WaitingForAccount as u8 => {
+                NetworkStatus::WaitingForAccount
+            }
+            value if value == NetworkStatus::Starting as u8 => NetworkStatus::Starting,
+            value if value == NetworkStatus::Ready as u8 => NetworkStatus::Ready,
+            value if value == NetworkStatus::Stopped as u8 => NetworkStatus::Stopped,
+            _ => NetworkStatus::Error,
+        }
+    }
+
+    fn set_network_status(&self, status: NetworkStatus) -> Option<u64> {
+        let previous = self.network_status.swap(status as u8, Ordering::AcqRel);
+        if previous == status as u8 {
+            return None;
+        }
+        Some(self.revision.fetch_add(1, Ordering::AcqRel) + 1)
     }
 }
 
@@ -196,6 +445,32 @@ fn require_uninitialized(account: StartupAccount) -> Result<(), DesktopStateErro
         Ok(())
     } else {
         Err(DesktopStateError::AccountExists)
+    }
+}
+
+const fn initial_network_status(
+    account: StartupAccount,
+    network_configured: bool,
+) -> NetworkStatus {
+    if !network_configured {
+        NetworkStatus::Unconfigured
+    } else if matches!(account, StartupAccount::Ready(_)) {
+        NetworkStatus::Stopped
+    } else {
+        NetworkStatus::WaitingForAccount
+    }
+}
+
+impl From<NetworkStatus> for NetworkSnapshot {
+    fn from(status: NetworkStatus) -> Self {
+        match status {
+            NetworkStatus::Unconfigured => Self::Unconfigured,
+            NetworkStatus::WaitingForAccount => Self::WaitingForAccount,
+            NetworkStatus::Starting => Self::Starting,
+            NetworkStatus::Ready => Self::Ready,
+            NetworkStatus::Error => Self::Error,
+            NetworkStatus::Stopped => Self::Stopped,
+        }
     }
 }
 
@@ -218,6 +493,36 @@ fn map_initialization_error(error: AccountInitializationError) -> DesktopStateEr
         }
         _ => DesktopStateError::AccountInitialization,
     }
+}
+
+fn map_friend_decision_error(_: FriendPrivateDecisionError) -> DesktopStateError {
+    DesktopStateError::FriendDecision
+}
+
+fn parse_account_id(value: &str) -> Result<AccountId, DesktopStateError> {
+    if value.len() != 64 {
+        return Err(DesktopStateError::InvalidAccountId);
+    }
+    let bytes = data_encoding::HEXLOWER
+        .decode(value.as_bytes())
+        .map_err(|_| DesktopStateError::InvalidAccountId)?;
+    let bytes: [u8; 32] = bytes
+        .try_into()
+        .map_err(|_| DesktopStateError::InvalidAccountId)?;
+    Ok(AccountId::from_bytes(bytes))
+}
+
+fn parse_request_id(value: &str) -> Result<FriendRequestId, DesktopStateError> {
+    if value.len() != 32 {
+        return Err(DesktopStateError::InvalidRequestId);
+    }
+    let bytes = data_encoding::HEXLOWER
+        .decode(value.as_bytes())
+        .map_err(|_| DesktopStateError::InvalidRequestId)?;
+    let bytes: [u8; 16] = bytes
+        .try_into()
+        .map_err(|_| DesktopStateError::InvalidRequestId)?;
+    Ok(FriendRequestId::from_bytes(bytes))
 }
 
 fn account_snapshot(
@@ -264,89 +569,4 @@ pub(crate) fn encode_id(bytes: &[u8]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-
-    #[test]
-    fn empty_store_reports_uninitialized_account() {
-        let directory = tempfile::tempdir().unwrap();
-        let state = DesktopState::open(Some(directory.path())).unwrap();
-        let snapshot = state.snapshot().unwrap();
-
-        assert_eq!(snapshot.revision, 0);
-        assert!(snapshot.backend.store_open);
-        assert_eq!(
-            snapshot.backend.schema_version,
-            snapshot.backend.supported_schema_version
-        );
-        assert!(matches!(snapshot.account, AccountSnapshot::Uninitialized));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn create_returns_seed_once_and_redacts_debug() {
-        let directory = tempfile::tempdir().unwrap();
-        let state = DesktopState::open(Some(directory.path())).unwrap();
-        let created = state.create_account().unwrap();
-
-        assert_eq!(created.snapshot.revision, 1);
-        let AccountSnapshot::Ready(ready) = &created.snapshot.account else {
-            panic!("created account should be ready");
-        };
-        assert!(ready.profile.is_none());
-        assert!(ready.friend_code.is_none());
-        assert!(ready.contacts.is_empty());
-        let serialized = serde_json::to_value(&created.snapshot.account).unwrap();
-        assert_eq!(serialized["state"], "ready");
-        assert_eq!(serialized["accountId"], ready.account_id);
-        assert_eq!(serialized["profile"], serde_json::Value::Null);
-        assert_eq!(serialized["contacts"], serde_json::json!([]));
-        assert_eq!(created.backup_words.split_whitespace().count(), 12);
-        assert!(!format!("{created:?}").contains(created.backup_words.as_str()));
-        assert!(matches!(
-            state.create_account(),
-            Err(DesktopStateError::AccountExists)
-        ));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn import_validates_seed_and_advances_revision() {
-        let directory = tempfile::tempdir().unwrap();
-        let state = DesktopState::open(Some(directory.path())).unwrap();
-
-        assert!(matches!(
-            state.import_account("not a seed phrase".to_owned()),
-            Err(DesktopStateError::InvalidSeedPhrase)
-        ));
-        let imported = state.import_account(MNEMONIC.to_owned()).unwrap();
-        assert_eq!(imported.revision, 1);
-        assert!(matches!(imported.account, AccountSnapshot::Ready(_)));
-    }
-
-    #[test]
-    fn import_rejects_oversized_input_before_parsing() {
-        let directory = tempfile::tempdir().unwrap();
-        let state = DesktopState::open(Some(directory.path())).unwrap();
-
-        assert!(matches!(
-            state.import_account("x".repeat(MAX_SEED_INPUT_BYTES + 1)),
-            Err(DesktopStateError::SeedInputTooLong)
-        ));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn serialized_create_response_contains_seed_but_not_debug_label() {
-        let directory = tempfile::tempdir().unwrap();
-        let state = DesktopState::open(Some(directory.path())).unwrap();
-        let created = state.create_account().unwrap();
-        let encoded = serde_json::to_string(&created).unwrap();
-
-        assert!(encoded.contains("backupWords"));
-        assert!(encoded.contains(created.backup_words.as_str()));
-        assert!(!encoded.contains("[REDACTED]"));
-    }
-}
+mod tests;
