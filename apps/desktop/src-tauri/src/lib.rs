@@ -4,13 +4,20 @@ mod projection;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod single_instance;
 mod state;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[path = "mobile_lifecycle.rs"]
+mod window_lifecycle;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod window_lifecycle;
 
 use tauri::{AppHandle, Manager};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let mut context = tauri::generate_context!();
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let context = tauri::generate_context!();
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let startup_guard = single_instance::prepare_context(&mut context)
         .expect("desktop instance scope must initialize before startup");
