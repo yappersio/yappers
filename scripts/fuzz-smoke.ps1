@@ -92,6 +92,11 @@ if ($errorSeedCount -ne 16) {
 
 Push-Location $repoRoot
 try {
+    cargo "+$toolchain" metadata --manifest-path fuzz/Cargo.toml --format-version 1 --locked | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "fuzz Cargo.lock is stale"
+    }
+
     cargo "+$toolchain" fuzz build wire_decode --fuzz-dir fuzz
     if ($LASTEXITCODE -ne 0) {
         throw "cargo fuzz build failed"

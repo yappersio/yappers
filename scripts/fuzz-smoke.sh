@@ -41,6 +41,7 @@ done < testdata/wire/error-vectors.txt
 
 [[ "$error_seed_count" -eq 16 ]] || { echo "expected 16 error seeds, got $error_seed_count" >&2; exit 1; }
 
+cargo "+$toolchain" metadata --manifest-path fuzz/Cargo.toml --format-version 1 --locked >/dev/null
 cargo "+$toolchain" fuzz build wire_decode --fuzz-dir fuzz
 cargo "+$toolchain" fuzz run wire_decode "$smoke_corpus" fuzz/corpus/wire_decode --fuzz-dir fuzz -- \
     -runs=512 -max_len=1048576 -timeout=5
