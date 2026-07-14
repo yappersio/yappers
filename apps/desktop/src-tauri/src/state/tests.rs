@@ -416,7 +416,7 @@ async fn friend_commands_bound_code_and_display_name_before_network_work() {
 #[tokio::test]
 async fn unpublished_friend_code_stays_hidden_when_network_is_unavailable() {
     let directory = tempfile::tempdir().unwrap();
-    let state = DesktopState::open(Some(directory.path())).unwrap();
+    let state = DesktopState::open_with_network(Some(directory.path()), None).unwrap();
     state.import_account(MNEMONIC.to_owned()).await.unwrap();
 
     assert!(matches!(
