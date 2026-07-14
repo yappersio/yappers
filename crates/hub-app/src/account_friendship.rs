@@ -1,0 +1,203 @@
+//! Friend-code and friendship mutations through the active account network.
+
+use hub_core::{friend::FriendDisplayName, friend_code::FriendCode, ids::FriendRequestId};
+use hub_crypto::OsEntropy;
+
+use crate::{
+    AccountNetworkRefresh, AccountNetworkSupervisor, AccountNetworkSupervisorError,
+    FriendCodeResolutionError, FriendControlDelivery, FriendControlOutboundError,
+    LocalHubCardError,
+    friend_code_resolution::resolve_friend_code_on_endpoint,
+    friend_request_outbound::{send_friend_accept_on_endpoint, send_friend_request_on_endpoint},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AccountFriendCodeReport {
+    pub friend_code: FriendCode,
+    pub network_refresh: Option<AccountNetworkRefresh>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AccountFriendControlReport {
+    pub delivery: FriendControlDelivery,
+    pub local_friend_code_published: bool,
+    pub network_refresh: Option<AccountNetworkRefresh>,
+}
+
+impl AccountNetworkSupervisor {
+    pub async fn publish_friend_code(
+        &mut self,
+        now_ms: u64,
+    ) -> Result<AccountFriendCodeReport, AccountFriendControlError> {
+        let app = self.shared_app();
+        let mailbox = self.mailbox_route();
+        let (identity, endpoint, device) = {
+            let runtime = self.active_runtime()?;
+            (
+                runtime.identity(),
+                runtime.endpoint().clone(),
+                runtime.signing_device(),
+            )
+        };
+        let mut entropy = OsEntropy;
+        let operation = async {
+            let prepared = app.prepare_local_hub_card_for_active_device(
+                identity,
+                &endpoint,
+                &device,
+                &mailbox,
+                now_ms,
+                &mut entropy,
+            )?;
+            app.publish_local_hub_card_for_active_device(
+                identity, &endpoint, &device, &mailbox, &prepared, now_ms,
+            )
+            .await?;
+            Ok::<_, AccountFriendControlError>(prepared.friend_code())
+        }
+        .await;
+        let (friend_code, network_refresh) = self.finish_friend_operation(operation).await?;
+        Ok(AccountFriendCodeReport {
+            friend_code,
+            network_refresh,
+        })
+    }
+
+    pub async fn request_friend(
+        &mut self,
+        code: FriendCode,
+        display_name: FriendDisplayName,
+        now_ms: u64,
+    ) -> Result<AccountFriendControlReport, AccountFriendControlError> {
+        let app = self.shared_app();
+        let mailbox = self.mailbox_route();
+        let (identity, endpoint, device) = {
+            let runtime = self.active_runtime()?;
+            (
+                runtime.identity(),
+                runtime.endpoint().clone(),
+                runtime.signing_device(),
+            )
+        };
+        let mut entropy = OsEntropy;
+        let operation = async {
+            let peer = resolve_friend_code_on_endpoint(&app, &endpoint, &mailbox, code).await?;
+            let local = app.prepare_local_hub_card_for_active_device(
+                identity,
+                &endpoint,
+                &device,
+                &mailbox,
+                now_ms,
+                &mut entropy,
+            )?;
+            let local_friend_code_published = app
+                .publish_local_hub_card_for_active_device(
+                    identity, &endpoint, &device, &mailbox, &local, now_ms,
+                )
+                .await
+                .is_ok();
+            let delivery = send_friend_request_on_endpoint(
+                &app,
+                &endpoint,
+                &device,
+                peer.imported().card(),
+                display_name,
+                now_ms,
+            )
+            .await
+            .map_err(AccountFriendControlError::from)?;
+            Ok::<_, AccountFriendControlError>((delivery, local_friend_code_published))
+        }
+        .await;
+        let ((delivery, local_friend_code_published), network_refresh) =
+            self.finish_friend_operation(operation).await?;
+        Ok(AccountFriendControlReport {
+            delivery,
+            local_friend_code_published,
+            network_refresh,
+        })
+    }
+
+    pub async fn accept_friend(
+        &mut self,
+        request_id: FriendRequestId,
+        now_ms: u64,
+    ) -> Result<AccountFriendControlReport, AccountFriendControlError> {
+        let app = self.shared_app();
+        let mailbox = self.mailbox_route();
+        let (identity, endpoint, device) = {
+            let runtime = self.active_runtime()?;
+            (
+                runtime.identity(),
+                runtime.endpoint().clone(),
+                runtime.signing_device(),
+            )
+        };
+        let mut entropy = OsEntropy;
+        let operation = async {
+            let local = app.prepare_local_hub_card_for_active_device(
+                identity,
+                &endpoint,
+                &device,
+                &mailbox,
+                now_ms,
+                &mut entropy,
+            )?;
+            let local_friend_code_published = app
+                .publish_local_hub_card_for_active_device(
+                    identity, &endpoint, &device, &mailbox, &local, now_ms,
+                )
+                .await
+                .is_ok();
+            let delivery = send_friend_accept_on_endpoint(
+                &app, identity, &endpoint, &device, request_id, now_ms,
+            )
+            .await
+            .map_err(AccountFriendControlError::from)?;
+            Ok::<_, AccountFriendControlError>((delivery, local_friend_code_published))
+        }
+        .await;
+        let ((delivery, local_friend_code_published), network_refresh) =
+            self.finish_friend_operation(operation).await?;
+        Ok(AccountFriendControlReport {
+            delivery,
+            local_friend_code_published,
+            network_refresh,
+        })
+    }
+
+    async fn finish_friend_operation<T>(
+        &mut self,
+        operation: Result<T, AccountFriendControlError>,
+    ) -> Result<(T, Option<AccountNetworkRefresh>), AccountFriendControlError> {
+        let refresh = self.refresh_after_mutation().await;
+        match (operation, refresh) {
+            (Ok(value), Ok(refresh)) => Ok((value, Some(refresh))),
+            (Ok(value), Err(_)) => Ok((value, None)),
+            (Err(operation), Ok(_)) => Err(operation),
+            (Err(operation), Err(refresh)) => {
+                Err(AccountFriendControlError::OperationAndRefreshFailed {
+                    operation: Box::new(operation),
+                    refresh: Box::new(refresh),
+                })
+            }
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum AccountFriendControlError {
+    #[error("friend operation failed ({operation}) and account network refresh failed ({refresh})")]
+    OperationAndRefreshFailed {
+        operation: Box<AccountFriendControlError>,
+        refresh: Box<AccountNetworkSupervisorError>,
+    },
+    #[error(transparent)]
+    Network(#[from] AccountNetworkSupervisorError),
+    #[error(transparent)]
+    LocalHubCard(#[from] LocalHubCardError),
+    #[error(transparent)]
+    Resolution(#[from] FriendCodeResolutionError),
+    #[error(transparent)]
+    Outbound(#[from] FriendControlOutboundError),
+}

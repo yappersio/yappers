@@ -87,6 +87,10 @@ impl AccountNetworkSupervisor {
         Arc::clone(&self.app)
     }
 
+    pub(crate) fn mailbox_route(&self) -> DefaultMailboxRoute {
+        self.mailbox.clone()
+    }
+
     pub(crate) fn active_runtime(
         &self,
     ) -> Result<&AccountNetworkRuntime, AccountNetworkSupervisorError> {

@@ -3,6 +3,7 @@ use tauri::{AppHandle, Emitter, State};
 
 use crate::state::{
     AppSnapshot, ApprovedPairingResponse, CreatedAccountResponse, DesktopState, DesktopStateError,
+    FriendControlResponse,
 };
 
 #[derive(Debug, Serialize)]
@@ -35,6 +36,13 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::PairingCodeTooLong => "pairing_code_too_long",
             DesktopStateError::PairingUnavailable => "pairing_unavailable",
             DesktopStateError::PairingApproval => "pairing_approval_failed",
+            DesktopStateError::FriendCodeTooLong => "friend_code_too_long",
+            DesktopStateError::InvalidFriendCode => "invalid_friend_code",
+            DesktopStateError::DisplayNameTooLong => "display_name_too_long",
+            DesktopStateError::InvalidDisplayName => "invalid_display_name",
+            DesktopStateError::FriendNetworkUnavailable => "friend_network_unavailable",
+            DesktopStateError::FriendCodePublication => "friend_code_publication_failed",
+            DesktopStateError::FriendControl => "friend_control_failed",
             DesktopStateError::DeviceUnlock => "device_unlock_failed",
             DesktopStateError::FriendDecision => "friend_decision_failed",
         };
@@ -126,6 +134,71 @@ pub async fn approve_pairing(
         }
         Err(error) => {
             emit_revision(&app, state.revision());
+            Err(error.into())
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn publish_friend_code(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<AppSnapshot, CommandError> {
+    emit_snapshot_result(&app, &state, state.publish_friend_code().await)
+}
+
+#[tauri::command]
+pub async fn request_friend(
+    friend_code: String,
+    display_name: String,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<FriendControlResponse, CommandError> {
+    emit_friend_result(
+        &app,
+        &state,
+        state.request_friend(friend_code, display_name).await,
+    )
+}
+
+#[tauri::command]
+pub async fn accept_contact(
+    request_id: String,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<FriendControlResponse, CommandError> {
+    emit_friend_result(&app, &state, state.accept_contact(request_id).await)
+}
+
+fn emit_snapshot_result(
+    app: &AppHandle,
+    state: &DesktopState,
+    result: Result<AppSnapshot, DesktopStateError>,
+) -> Result<AppSnapshot, CommandError> {
+    match result {
+        Ok(snapshot) => {
+            emit_revision(app, snapshot.revision());
+            Ok(snapshot)
+        }
+        Err(error) => {
+            emit_revision(app, state.revision());
+            Err(error.into())
+        }
+    }
+}
+
+fn emit_friend_result(
+    app: &AppHandle,
+    state: &DesktopState,
+    result: Result<FriendControlResponse, DesktopStateError>,
+) -> Result<FriendControlResponse, CommandError> {
+    match result {
+        Ok(response) => {
+            emit_revision(app, response.revision());
+            Ok(response)
+        }
+        Err(error) => {
+            emit_revision(app, state.revision());
             Err(error.into())
         }
     }

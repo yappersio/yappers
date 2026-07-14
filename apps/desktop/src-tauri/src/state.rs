@@ -30,6 +30,13 @@ use crate::projection::{ReadyAccountSnapshot, ready_account_snapshot};
 const MAX_SEED_INPUT_BYTES: usize = 512;
 const MAX_PAIRING_CODE_INPUT_BYTES: usize = 2 * 1024;
 
+mod friendship;
+pub use friendship::FriendControlResponse;
+#[cfg(test)]
+use friendship::{
+    FriendDeliveryPathSnapshot, MAX_DISPLAY_NAME_INPUT_BYTES, MAX_FRIEND_CODE_INPUT_BYTES,
+};
+
 pub struct DesktopState {
     app: Arc<HubApp>,
     revision: AtomicU64,
@@ -38,6 +45,7 @@ pub struct DesktopState {
     operations: AsyncMutex<()>,
     network: AsyncMutex<DesktopNetwork>,
     network_status: AtomicU8,
+    friend_code_published: AtomicBool,
     shutting_down: AtomicBool,
 }
 
@@ -162,6 +170,13 @@ pub enum DesktopStateError {
     PairingCodeTooLong,
     PairingUnavailable,
     PairingApproval,
+    FriendCodeTooLong,
+    InvalidFriendCode,
+    DisplayNameTooLong,
+    InvalidDisplayName,
+    FriendNetworkUnavailable,
+    FriendCodePublication,
+    FriendControl,
     DeviceUnlock,
     FriendDecision,
 }
@@ -199,6 +214,7 @@ impl DesktopState {
             operations: AsyncMutex::new(()),
             network: AsyncMutex::new(DesktopNetwork::new(network_config)),
             network_status: AtomicU8::new(network_status as u8),
+            friend_code_published: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
         })
     }
@@ -411,6 +427,7 @@ impl DesktopState {
                 DesktopStateError::PairingApproval
             }
         })?;
+        self.friend_code_published.store(false, Ordering::Release);
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         Ok(ApprovedPairingResponse {
             snapshot: self.build_snapshot(account, revision)?,
@@ -492,7 +509,12 @@ impl DesktopState {
                 supported_schema_version: hub_store::Store::supported_schema_version(),
                 network: self.network_status().into(),
             },
-            account: account_snapshot(&self.app, account, now_ms()?)?,
+            account: account_snapshot(
+                &self.app,
+                account,
+                now_ms()?,
+                self.friend_code_published.load(Ordering::Acquire),
+            )?,
         })
     }
 
@@ -607,12 +629,16 @@ fn account_snapshot(
     app: &HubApp,
     account: StartupAccount,
     now_ms: u64,
+    friend_code_published: bool,
 ) -> Result<AccountSnapshot, DesktopStateError> {
     Ok(match account {
         StartupAccount::Uninitialized => AccountSnapshot::Uninitialized,
-        StartupAccount::Ready(identity) => {
-            AccountSnapshot::Ready(ready_account_snapshot(app, identity, now_ms)?)
-        }
+        StartupAccount::Ready(identity) => AccountSnapshot::Ready(ready_account_snapshot(
+            app,
+            identity,
+            now_ms,
+            friend_code_published,
+        )?),
         StartupAccount::RecoveryRequired(identity) => AccountSnapshot::RecoveryRequired {
             account_id: identity.map(|value| encode_id(value.account_id().as_bytes())),
             device_id: identity.map(|value| encode_id(value.device_id().as_bytes())),

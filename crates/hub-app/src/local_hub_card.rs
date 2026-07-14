@@ -14,9 +14,9 @@ use hub_core::{
     },
     wire::{FriendSubmissionSecret, MailboxOperation, MailboxOutcome, WireVersion},
 };
-use hub_crypto::{CryptoError, EntropyError, EntropySource, OsEntropy};
-use hub_net::{IrohEndpointAddr, MailboxClient, MailboxClientError};
-use hub_store::{GovernanceStoreError, HubCardStoreError, StoreError};
+use hub_crypto::{CryptoError, DeviceKeyBundle, EntropyError, EntropySource, OsEntropy};
+use hub_net::{IrohEndpoint, IrohEndpointAddr, MailboxClient, MailboxClientError};
+use hub_store::{GovernanceStoreError, HubCardStoreError, LocalIdentity, StoreError};
 use hub_viewbase::{CompleteGovernanceError, ManifestError, validate_complete_governance};
 
 use crate::{
@@ -123,7 +123,49 @@ impl LocalDeviceNode {
         prepared: &PreparedLocalHubCard,
         now_ms: u64,
     ) -> Result<PublishedLocalHubCard, LocalHubCardError> {
-        let current = current_local_card(app, self.identity().account_id(), now_ms)?
+        app.publish_local_hub_card_for_active_device(
+            self.identity(),
+            self.endpoint(),
+            self.signing_device(),
+            mailbox,
+            prepared,
+            now_ms,
+        )
+        .await
+    }
+
+    fn prepare_local_hub_card_with_entropy(
+        &self,
+        app: &HubApp,
+        mailbox: &DefaultMailboxRoute,
+        now_ms: u64,
+        entropy: &mut impl EntropySource,
+    ) -> Result<PreparedLocalHubCard, LocalHubCardError> {
+        app.prepare_local_hub_card_for_active_device(
+            self.identity(),
+            self.endpoint(),
+            self.signing_device(),
+            mailbox,
+            now_ms,
+            entropy,
+        )
+    }
+}
+
+impl HubApp {
+    pub(crate) async fn publish_local_hub_card_for_active_device(
+        &self,
+        identity: LocalIdentity,
+        endpoint: &IrohEndpoint,
+        device: &DeviceKeyBundle,
+        mailbox: &DefaultMailboxRoute,
+        prepared: &PreparedLocalHubCard,
+        now_ms: u64,
+    ) -> Result<PublishedLocalHubCard, LocalHubCardError> {
+        if self.store().local_identity()? != Some(identity) {
+            return Err(LocalHubCardError::LocalIdentityMismatch);
+        }
+        let current = current_local_card(self, identity.account_id(), now_ms)?
             .ok_or(LocalHubCardError::LocalRouteUnavailable)?;
         if current != prepared.card || !card_uses_mailbox(&current, mailbox) {
             return Err(LocalHubCardError::PreparedCardStale);
@@ -141,16 +183,16 @@ impl LocalDeviceNode {
         let payload = encode_canonical_body(&intent)?;
         let mut request_id = [0_u8; 16];
         OsEntropy.fill(&mut request_id)?;
-        let command = self.signing_device().sign_mailbox_device_command(
+        let command = device.sign_mailbox_device_command(
             hub_core::mailbox::MailboxDeviceCommandUnsigned {
                 version: WireVersion::new(),
                 operation: MailboxOperation::RESOLVER_UPDATE,
                 request_id: MailboxRequestId::from_bytes(request_id),
-                account_id: self.identity().account_id(),
-                device_id: self.identity().device_id(),
-                device_generation: self.identity().device_generation(),
+                account_id: identity.account_id(),
+                device_id: identity.device_id(),
+                device_generation: identity.device_generation(),
                 manifest_id: current.unsigned.manifest_id,
-                client_endpoint_id: self.identity().iroh_endpoint_id(),
+                client_endpoint_id: identity.iroh_endpoint_id(),
                 mailbox_inbox_id: current.unsigned.mailbox_inbox_id,
                 issued_at_ms: now_ms,
                 expires_at_ms: now_ms
@@ -161,7 +203,7 @@ impl LocalDeviceNode {
         )?;
         let request = MailboxAuthorizedRequest::new(command, proof, &intent)?;
         let outcome = MailboxClient::new()
-            .resolver_update(self.endpoint(), mailbox.destination(), &request, &current)
+            .resolver_update(endpoint, mailbox.destination(), &request, &current)
             .await?;
         if outcome.outcome != MailboxOutcome::ACCEPTED {
             return Err(LocalHubCardError::ResolverRejected(outcome.outcome));
@@ -171,30 +213,38 @@ impl LocalDeviceNode {
         })
     }
 
-    fn prepare_local_hub_card_with_entropy(
+    pub(crate) fn prepare_local_hub_card_for_active_device(
         &self,
-        app: &HubApp,
+        identity: LocalIdentity,
+        endpoint: &IrohEndpoint,
+        device: &DeviceKeyBundle,
         mailbox: &DefaultMailboxRoute,
         now_ms: u64,
         entropy: &mut impl EntropySource,
     ) -> Result<PreparedLocalHubCard, LocalHubCardError> {
-        if app.store().local_identity()? != Some(self.identity()) {
+        if self.store().local_identity()? != Some(identity) {
             return Err(LocalHubCardError::LocalIdentityMismatch);
         }
-        let transport_binding = self.refresh_transport_binding(app)?;
-        let account_id = self.identity().account_id();
-        let current = current_local_card(app, account_id, now_ms)?;
-        let loaded = load_governance(app.store(), account_id)?;
+        let transport_binding = self.refresh_local_transport_binding(identity, endpoint, device)?;
+        let account_id = identity.account_id();
+        let current = current_local_card(self, account_id, now_ms)?;
+        let loaded = load_governance(self.store(), account_id)?;
         let governance = validate_complete_governance(account_id, &loaded.operations)?;
         if governance.reduction().governance_heads != loaded.frontier {
             return Err(LocalHubCardError::GovernanceFrontierMismatch);
         }
         let manifest = governance.authority_snapshot()?.manifest().clone();
 
-        if let Some(card) = current
-            .as_ref()
-            .filter(|card| card_matches_current(card, self, mailbox, &transport_binding, &manifest))
-        {
+        if let Some(card) = current.as_ref().filter(|card| {
+            card_matches_current(
+                card,
+                identity,
+                device,
+                mailbox,
+                &transport_binding,
+                &manifest,
+            )
+        }) {
             return Ok(prepared(card.clone()));
         }
 
@@ -219,13 +269,13 @@ impl LocalDeviceNode {
             checkpoint: None,
         };
         let proof = ManifestProofBytes::new(encode_canonical_body(&proof)?)?;
-        let card = self.signing_device().sign_hub_card(HubCardUnsigned {
+        let card = device.sign_hub_card(HubCardUnsigned {
             version: WireVersion::new(),
             account_id,
             rotation_epoch,
-            signer_device_id: self.identity().device_id(),
-            signer_device_generation: self.identity().device_generation(),
-            signer_public_key: self.signing_device().signing_key().public_key(),
+            signer_device_id: identity.device_id(),
+            signer_device_generation: identity.device_generation(),
+            signer_public_key: device.signing_key().public_key(),
             transport_binding,
             manifest_id: manifest.manifest_id,
             manifest_generation: manifest.id_body.generation,
@@ -236,7 +286,7 @@ impl LocalDeviceNode {
             mailbox_inbox_id: manifest.id_body.mailbox_inbox_id,
             friend_submission_secret,
         })?;
-        app.install_local_hub_card(&card, now_ms)?;
+        self.install_local_hub_card(&card, now_ms)?;
         Ok(prepared(card))
     }
 }
@@ -262,14 +312,16 @@ fn current_local_card(
 
 fn card_matches_current(
     card: &HubCard,
-    node: &LocalDeviceNode,
+    identity: LocalIdentity,
+    device: &DeviceKeyBundle,
     mailbox: &DefaultMailboxRoute,
     binding: &TransportBinding,
     manifest: &hub_core::manifest::DeviceManifest,
 ) -> bool {
-    card.unsigned.account_id == node.identity().account_id()
-        && card.unsigned.signer_device_id == node.identity().device_id()
-        && card.unsigned.signer_device_generation == node.identity().device_generation()
+    card.unsigned.account_id == identity.account_id()
+        && card.unsigned.signer_device_id == identity.device_id()
+        && card.unsigned.signer_device_generation == identity.device_generation()
+        && card.unsigned.signer_public_key == device.signing_key().public_key()
         && card.unsigned.transport_binding == *binding
         && card.unsigned.manifest_id == manifest.manifest_id
         && card.unsigned.manifest_generation == manifest.id_body.generation

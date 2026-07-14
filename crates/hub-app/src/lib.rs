@@ -1,5 +1,6 @@
 //! Product use-case and application-state orchestration boundary.
 
+mod account_friendship;
 mod account_initialization;
 mod account_network_runtime;
 mod account_network_supervisor;
@@ -54,6 +55,9 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
+pub use account_friendship::{
+    AccountFriendCodeReport, AccountFriendControlError, AccountFriendControlReport,
+};
 pub use account_initialization::{
     AccountInitializationError, AccountInitializationOutcome, InitialVaultProtector,
     InitializedAccount, LocalAccountActivationError,

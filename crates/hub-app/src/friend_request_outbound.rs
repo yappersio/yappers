@@ -12,10 +12,10 @@ use hub_core::{
 };
 use hub_crypto::{EntropyError, OsEntropy};
 use hub_net::{
-    FriendControlBody, FriendRequestClient, IrohEndpointAddr, MailboxClient, MailboxItemFrame,
-    endpoint_addr_from_hints,
+    FriendControlBody, FriendRequestClient, IrohEndpoint, IrohEndpointAddr, MailboxClient,
+    MailboxItemFrame, endpoint_addr_from_hints,
 };
-use hub_store::{AccountViewCheckpointStoreError, OutboxMailboxCopyState, OutboxStoreError};
+use hub_store::{AccountViewCheckpointStoreError, LocalIdentity, OutboxMailboxCopyState};
 
 use crate::{AcceptFriendRequestError, HubApp, LocalDeviceNode, LocalHubCardError, RetryPolicy};
 
@@ -33,6 +33,7 @@ pub struct FriendControlDelivery {
     pub delivery_id: DeliveryId,
     pub packet_id: PacketId,
     pub path: FriendDeliveryPath,
+    pub delivery_state_degraded: bool,
 }
 
 pub async fn send_friend_request(
@@ -42,7 +43,27 @@ pub async fn send_friend_request(
     display_name: FriendDisplayName,
     now_ms: u64,
 ) -> Result<FriendControlDelivery, FriendControlOutboundError> {
+    send_friend_request_on_endpoint(
+        app,
+        node.endpoint(),
+        node.signing_device(),
+        peer_card,
+        display_name,
+        now_ms,
+    )
+    .await
+}
+
+pub(crate) async fn send_friend_request_on_endpoint(
+    app: &HubApp,
+    endpoint: &IrohEndpoint,
+    device: &hub_crypto::DeviceKeyBundle,
+    peer_card: &HubCard,
+    display_name: FriendDisplayName,
+    now_ms: u64,
+) -> Result<FriendControlDelivery, FriendControlOutboundError> {
     let routes = FriendControlRoutes::from_card(peer_card)?;
+    let requested_copy_expires_at_ms = mailbox_copy_expiry(now_ms)?;
     let local = app
         .prepared_local_hub_card(now_ms)?
         .ok_or(FriendControlOutboundError::LocalHubCardUnavailable)?;
@@ -54,7 +75,7 @@ pub async fn send_friend_request(
         .ok_or(FriendControlOutboundError::LocalManifestProofUnavailable)?;
     let mut entropy = OsEntropy;
     let authored = app.friend_authoring().request(
-        node.signing_device(),
+        device,
         local_proof.clone(),
         local.card(),
         peer_card,
@@ -64,23 +85,25 @@ pub async fn send_friend_request(
         &mut entropy,
     )?;
     let envelope = authored.delivery.envelope;
-    let path = deliver_friend_control(
+    let delivery = deliver_friend_control(
         app,
-        node,
+        endpoint,
         peer_card,
         local_proof,
         &envelope,
         &FriendControlBody::Request(authored.request),
         routes,
         now_ms,
+        requested_copy_expires_at_ms,
     )
-    .await?;
+    .await;
     Ok(FriendControlDelivery {
         peer_account: peer_card.unsigned.account_id,
         request_id: authored.request_id,
         delivery_id: envelope.delivery_id,
         packet_id: envelope.packet_id,
-        path,
+        path: delivery.path,
+        delivery_state_degraded: delivery.state_degraded,
     })
 }
 
@@ -90,7 +113,26 @@ pub async fn send_friend_accept(
     request_id: FriendRequestId,
     now_ms: u64,
 ) -> Result<FriendControlDelivery, FriendControlOutboundError> {
-    let local_account = node.identity().account_id();
+    send_friend_accept_on_endpoint(
+        app,
+        node.identity(),
+        node.endpoint(),
+        node.signing_device(),
+        request_id,
+        now_ms,
+    )
+    .await
+}
+
+pub(crate) async fn send_friend_accept_on_endpoint(
+    app: &HubApp,
+    identity: LocalIdentity,
+    endpoint: &IrohEndpoint,
+    device: &hub_crypto::DeviceKeyBundle,
+    request_id: FriendRequestId,
+    now_ms: u64,
+) -> Result<FriendControlDelivery, FriendControlOutboundError> {
+    let local_account = identity.account_id();
     let peer_account = pending_peer_account(app, local_account, request_id)?;
     let peer_route = app
         .store()
@@ -102,6 +144,7 @@ pub async fn send_friend_accept(
         .first()
         .ok_or(FriendControlOutboundError::PeerHubCardUnavailable)?;
     let routes = FriendControlRoutes::from_card(peer_card)?;
+    let requested_copy_expires_at_ms = mailbox_copy_expiry(now_ms)?;
     let local = app
         .prepared_local_hub_card(now_ms)?
         .ok_or(FriendControlOutboundError::LocalHubCardUnavailable)?;
@@ -113,7 +156,7 @@ pub async fn send_friend_accept(
         .ok_or(FriendControlOutboundError::LocalManifestProofUnavailable)?;
     let mut entropy = OsEntropy;
     let authored = app.friend_authoring().accept(
-        node.signing_device(),
+        device,
         local_proof.clone(),
         local.card(),
         peer_account,
@@ -122,23 +165,25 @@ pub async fn send_friend_accept(
         &mut entropy,
     )?;
     let envelope = authored.delivery.envelope;
-    let path = deliver_friend_control(
+    let delivery = deliver_friend_control(
         app,
-        node,
+        endpoint,
         peer_card,
         local_proof,
         &envelope,
         &FriendControlBody::Decision(authored.decision),
         routes,
         now_ms,
+        requested_copy_expires_at_ms,
     )
-    .await?;
+    .await;
     Ok(FriendControlDelivery {
         peer_account,
         request_id,
         delivery_id: envelope.delivery_id,
         packet_id: envelope.packet_id,
-        path,
+        path: delivery.path,
+        delivery_state_degraded: delivery.state_degraded,
     })
 }
 
@@ -177,6 +222,11 @@ struct FriendControlRoutes {
     mailbox: IrohEndpointAddr,
 }
 
+struct FriendControlDeliveryState {
+    path: FriendDeliveryPath,
+    state_degraded: bool,
+}
+
 impl FriendControlRoutes {
     fn from_card(card: &HubCard) -> Result<Self, hub_net::EndpointHintError> {
         let direct = endpoint_addr_from_hints(
@@ -197,30 +247,31 @@ impl FriendControlRoutes {
 #[allow(clippy::too_many_arguments)]
 async fn deliver_friend_control(
     app: &HubApp,
-    node: &LocalDeviceNode,
+    endpoint: &IrohEndpoint,
     peer_card: &HubCard,
     local_proof: ManifestProofBytes,
     envelope: &PacketEnvelope,
     body: &FriendControlBody,
     routes: FriendControlRoutes,
     now_ms: u64,
-) -> Result<FriendDeliveryPath, FriendControlOutboundError> {
+    requested_copy_expires_at_ms: u64,
+) -> FriendControlDeliveryState {
     if let Some(direct) = routes.direct
         && let Ok(receipt) = FriendRequestClient::new()
-            .send(node.endpoint(), direct, body)
+            .send(endpoint, direct, body)
             .await
         && app
             .deliveries()
             .apply_receipt_body(&receipt, now_ms)
             .is_ok()
     {
-        return Ok(FriendDeliveryPath::DirectReceipt);
+        return FriendControlDeliveryState {
+            path: FriendDeliveryPath::DirectReceipt,
+            state_degraded: false,
+        };
     }
 
     let mailbox = routes.mailbox;
-    let requested_copy_expires_at_ms = now_ms
-        .checked_add(DEFAULT_MAILBOX_COPY_TTL_MS)
-        .ok_or(FriendControlOutboundError::MailboxExpiryOverflow)?;
     let item_id = mailbox_packet_item_id(envelope.packet_id);
     let mut request_id = [0_u8; 16];
     request_id.copy_from_slice(&envelope.packet_id.as_bytes()[..16]);
@@ -235,7 +286,7 @@ async fn deliver_friend_control(
     };
     let mailbox_accepted = MailboxClient::new()
         .submit(
-            node.endpoint(),
+            endpoint,
             mailbox.clone(),
             MailboxRequestId::from_bytes(request_id),
             &request,
@@ -243,31 +294,45 @@ async fn deliver_friend_control(
         )
         .await
         .is_ok_and(|response| response.outcome == MailboxOutcome::ACCEPTED);
-    if mailbox_accepted {
-        app.deliveries().record_mailbox_acknowledgement(
+    let acknowledgement_failed = mailbox_accepted
+        && app
+            .deliveries()
+            .record_mailbox_acknowledgement(
+                envelope.delivery_id,
+                OutboxMailboxCopyState {
+                    delivery_revision: envelope.delivery_revision,
+                    mailbox_endpoint_id: IrohEndpointId::from_bytes(*mailbox.id.as_bytes()),
+                    mailbox_inbox_id: peer_card.unsigned.mailbox_inbox_id,
+                    submission_capability_id: derive_friend_submission_capability_id(
+                        peer_card.unsigned.friend_submission_secret,
+                    ),
+                    acknowledged_at_ms: now_ms,
+                    requested_copy_expires_at_ms,
+                },
+            )
+            .is_err();
+    let retry_failed = app
+        .deliveries()
+        .record_retry(
             envelope.delivery_id,
-            OutboxMailboxCopyState {
-                delivery_revision: envelope.delivery_revision,
-                mailbox_endpoint_id: IrohEndpointId::from_bytes(*mailbox.id.as_bytes()),
-                mailbox_inbox_id: peer_card.unsigned.mailbox_inbox_id,
-                submission_capability_id: derive_friend_submission_capability_id(
-                    peer_card.unsigned.friend_submission_secret,
-                ),
-                acknowledged_at_ms: now_ms,
-                requested_copy_expires_at_ms,
-            },
-        )?;
+            now_ms,
+            RetryPolicy::default().next_retry_at(now_ms, 0, envelope.delivery_id),
+        )
+        .is_err();
+    FriendControlDeliveryState {
+        path: if mailbox_accepted {
+            FriendDeliveryPath::MailboxQueued
+        } else {
+            FriendDeliveryPath::Deferred
+        },
+        state_degraded: acknowledgement_failed || retry_failed,
     }
-    app.deliveries().record_retry(
-        envelope.delivery_id,
-        now_ms,
-        RetryPolicy::default().next_retry_at(now_ms, 0, envelope.delivery_id),
-    )?;
-    Ok(if mailbox_accepted {
-        FriendDeliveryPath::MailboxQueued
-    } else {
-        FriendDeliveryPath::Deferred
-    })
+}
+
+fn mailbox_copy_expiry(now_ms: u64) -> Result<u64, FriendControlOutboundError> {
+    now_ms
+        .checked_add(DEFAULT_MAILBOX_COPY_TTL_MS)
+        .ok_or(FriendControlOutboundError::MailboxExpiryOverflow)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -290,8 +355,6 @@ pub enum FriendControlOutboundError {
     LocalHubCard(#[from] LocalHubCardError),
     #[error(transparent)]
     EndpointHints(#[from] hub_net::EndpointHintError),
-    #[error(transparent)]
-    Outbox(#[from] OutboxStoreError),
     #[error(transparent)]
     AccountView(#[from] AccountViewCheckpointStoreError),
     #[error(transparent)]

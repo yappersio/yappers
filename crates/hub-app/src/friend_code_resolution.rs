@@ -5,7 +5,7 @@ use hub_core::{
     wire::{MailboxOutcome, WireVersion},
 };
 use hub_crypto::{EntropyError, EntropySource, OsEntropy};
-use hub_net::{MailboxClient, MailboxClientError};
+use hub_net::{IrohEndpoint, MailboxClient, MailboxClientError};
 
 use crate::{DefaultMailboxRoute, HubApp, ImportHubCardError, ImportedHubCard, LocalDeviceNode};
 
@@ -27,11 +27,20 @@ pub async fn resolve_friend_code(
     mailbox: &DefaultMailboxRoute,
     code: FriendCode,
 ) -> Result<ResolvedFriendCode, FriendCodeResolutionError> {
+    resolve_friend_code_on_endpoint(app, node.endpoint(), mailbox, code).await
+}
+
+pub(crate) async fn resolve_friend_code_on_endpoint(
+    app: &HubApp,
+    endpoint: &IrohEndpoint,
+    mailbox: &DefaultMailboxRoute,
+    code: FriendCode,
+) -> Result<ResolvedFriendCode, FriendCodeResolutionError> {
     let mut request_id = [0_u8; 16];
     OsEntropy.fill(&mut request_id)?;
     let result = MailboxClient::new()
         .resolve(
-            node.endpoint(),
+            endpoint,
             mailbox.destination(),
             MailboxRequestId::from_bytes(request_id),
             &MailboxResolveRequest {

@@ -19,6 +19,9 @@ pub fn run() {
             commands::create_account,
             commands::import_account,
             commands::approve_pairing,
+            commands::publish_friend_code,
+            commands::request_friend,
+            commands::accept_contact,
             commands::ignore_contact,
             commands::block_contact
         ])

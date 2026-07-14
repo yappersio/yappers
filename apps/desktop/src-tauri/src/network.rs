@@ -7,11 +7,15 @@ use std::{
 };
 
 use hub_app::{
+    AccountFriendCodeReport, AccountFriendControlError, AccountFriendControlReport,
     AccountNetworkRefresh, AccountNetworkSupervisor, AccountNetworkSupervisorError,
     AccountPairingApprovalError, AccountPairingApprovalReport, DefaultMailboxRoute, HubApp,
 };
 use hub_core::{
     bounded::BoundedString,
+    friend::FriendDisplayName,
+    friend_code::FriendCode,
+    ids::FriendRequestId,
     ids::IrohEndpointId,
     manifest::{DirectAddresses, RelayUrls},
     pairing::PairingQrPayload,
@@ -159,6 +163,57 @@ impl DesktopNetwork {
             .map_err(Into::into)
     }
 
+    pub async fn publish_friend_code(
+        &mut self,
+        app: Arc<HubApp>,
+        now_ms: u64,
+    ) -> Result<AccountFriendCodeReport, DesktopFriendNetworkError> {
+        if !self.ensure_running(app).await? {
+            return Err(DesktopFriendNetworkError::Unconfigured);
+        }
+        self.supervisor
+            .as_mut()
+            .ok_or(DesktopFriendNetworkError::Unconfigured)?
+            .publish_friend_code(now_ms)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn request_friend(
+        &mut self,
+        app: Arc<HubApp>,
+        code: FriendCode,
+        display_name: FriendDisplayName,
+        now_ms: u64,
+    ) -> Result<AccountFriendControlReport, DesktopFriendNetworkError> {
+        if !self.ensure_running(app).await? {
+            return Err(DesktopFriendNetworkError::Unconfigured);
+        }
+        self.supervisor
+            .as_mut()
+            .ok_or(DesktopFriendNetworkError::Unconfigured)?
+            .request_friend(code, display_name, now_ms)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn accept_friend(
+        &mut self,
+        app: Arc<HubApp>,
+        request_id: FriendRequestId,
+        now_ms: u64,
+    ) -> Result<AccountFriendControlReport, DesktopFriendNetworkError> {
+        if !self.ensure_running(app).await? {
+            return Err(DesktopFriendNetworkError::Unconfigured);
+        }
+        self.supervisor
+            .as_mut()
+            .ok_or(DesktopFriendNetworkError::Unconfigured)?
+            .accept_friend(request_id, now_ms)
+            .await
+            .map_err(Into::into)
+    }
+
     pub async fn shutdown(&mut self) -> Result<bool, AccountNetworkSupervisorError> {
         let Some(supervisor) = self.supervisor.take() else {
             return Ok(false);
@@ -204,6 +259,16 @@ pub enum DesktopPairingNetworkError {
     Supervisor(#[from] AccountNetworkSupervisorError),
     #[error(transparent)]
     Approval(#[from] AccountPairingApprovalError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum DesktopFriendNetworkError {
+    #[error("desktop network is not configured")]
+    Unconfigured,
+    #[error(transparent)]
+    Supervisor(#[from] AccountNetworkSupervisorError),
+    #[error(transparent)]
+    Friend(#[from] AccountFriendControlError),
 }
 
 #[cfg(test)]

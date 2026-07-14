@@ -57,14 +57,19 @@ pub fn ready_account_snapshot(
     app: &HubApp,
     identity: LocalIdentity,
     now_ms: u64,
+    friend_code_published: bool,
 ) -> Result<ReadyAccountSnapshot, DesktopStateError> {
     let projection = app
         .project_account(identity.account_id(), now_ms)
         .map_err(|_| DesktopStateError::AccountProjection)?;
-    Ok(map_projection(identity, projection))
+    Ok(map_projection(identity, projection, friend_code_published))
 }
 
-fn map_projection(identity: LocalIdentity, projection: AccountProjection) -> ReadyAccountSnapshot {
+fn map_projection(
+    identity: LocalIdentity,
+    projection: AccountProjection,
+    friend_code_published: bool,
+) -> ReadyAccountSnapshot {
     ReadyAccountSnapshot {
         account_id: encode_id(identity.account_id().as_bytes()),
         device_id: encode_id(identity.device_id().as_bytes()),
@@ -76,7 +81,11 @@ fn map_projection(identity: LocalIdentity, projection: AccountProjection) -> Rea
             has_avatar: profile.has_avatar,
             revision: profile.revision,
         }),
-        friend_code: projection.friend_code,
+        friend_code: if friend_code_published {
+            projection.friend_code
+        } else {
+            None
+        },
         contacts: projection
             .contacts
             .into_iter()
