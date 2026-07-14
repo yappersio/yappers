@@ -3,6 +3,7 @@ use std::{
     io::Write,
     net::SocketAddr,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use clap::Parser;
@@ -11,6 +12,8 @@ use hub_mailbox::{
     MailboxServiceConfig,
 };
 use hub_net::EndpointMode;
+
+const PUBLIC_ENDPOINT_ONLINE_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Parser)]
 #[command(name = "hub-mailbox")]
@@ -28,7 +31,7 @@ struct Cli {
     /// Loopback health and metrics bind address.
     #[arg(long, default_value = DEFAULT_MAILBOX_OBSERVABILITY_ADDR)]
     health_bind: SocketAddr,
-    /// Write Hub client endpoint JSON after the Iroh endpoint binds.
+    /// Write Hub client endpoint JSON after the Iroh endpoint becomes dialable.
     #[arg(long)]
     write_client_config: Option<PathBuf>,
 }
@@ -49,7 +52,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     };
     let service = MailboxService::start(config).await?;
     if let Some(path) = &cli.write_client_config {
-        write_client_config(path, &service.endpoint_addr())?;
+        if !cli.local_only {
+            tokio::time::timeout(PUBLIC_ENDPOINT_ONLINE_TIMEOUT, service.wait_until_online())
+                .await
+                .map_err(|_| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "public mailbox endpoint did not connect to a relay within 30 seconds",
+                    )
+                })?;
+        }
+        write_client_config(path, &service.endpoint_addr(), !cli.local_only)?;
         println!("mailbox_client_config={}", path.display());
     }
     println!("mailbox_endpoint_id={}", service.endpoint_id());
@@ -66,7 +79,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     Ok(())
 }
 
-fn write_client_config(path: &Path, address: &iroh::EndpointAddr) -> Result<(), std::io::Error> {
+fn write_client_config(
+    path: &Path,
+    address: &iroh::EndpointAddr,
+    require_relay: bool,
+) -> Result<(), std::io::Error> {
     let mut direct_addresses = address
         .ip_addrs()
         .map(|value| value.to_string())
@@ -79,6 +96,12 @@ fn write_client_config(path: &Path, address: &iroh::EndpointAddr) -> Result<(), 
         .collect::<Vec<_>>();
     relay_urls.sort();
     relay_urls.dedup();
+    if require_relay && relay_urls.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotConnected,
+            "public mailbox client config requires a relay URL",
+        ));
+    }
     let value = serde_json::json!({
         "endpoint_id": data_encoding::HEXLOWER.encode(address.id.as_bytes()),
         "direct_addresses": direct_addresses,
@@ -136,11 +159,24 @@ mod tests {
         let path = directory.path().join("client.json");
         let address = iroh::EndpointAddr::new(iroh::SecretKey::from_bytes(&[41; 32]).public())
             .with_ip_addr("127.0.0.1:4433".parse().unwrap());
-        write_client_config(&path, &address).unwrap();
+        write_client_config(&path, &address, false).unwrap();
         let value: serde_json::Value =
             serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         assert_eq!(value["endpoint_id"].as_str().unwrap().len(), 64);
         assert_eq!(value["direct_addresses"][0], "127.0.0.1:4433");
         assert_eq!(value["relay_urls"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn public_client_config_rejects_missing_relay_url() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("client.json");
+        let address = iroh::EndpointAddr::new(iroh::SecretKey::from_bytes(&[42; 32]).public())
+            .with_ip_addr("127.0.0.1:4433".parse().unwrap());
+
+        let error = write_client_config(&path, &address, true).unwrap_err();
+
+        assert_eq!(error.kind(), std::io::ErrorKind::NotConnected);
+        assert!(!path.exists());
     }
 }

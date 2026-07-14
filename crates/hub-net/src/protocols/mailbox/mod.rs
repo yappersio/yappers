@@ -24,7 +24,7 @@ use iroh::protocol::AcceptError;
 
 use crate::{
     AuthenticatedTransportPeer, FrameIoError, HubConnection, HubProtocol, HubProtocolHandler,
-    HubStreamError, ProtocolLimits, read_wire_body, write_wire_body,
+    HubStreamError, HubTransportPath, ProtocolLimits, read_wire_body, write_wire_body,
 };
 
 mod client;
@@ -188,6 +188,7 @@ impl fmt::Debug for MailboxProtocolResponse {
 pub struct MailboxPeer {
     transport: AuthenticatedTransportPeer,
     direct_ip: Option<IpAddr>,
+    selected_path: HubTransportPath,
 }
 
 impl fmt::Debug for MailboxPeer {
@@ -200,9 +201,11 @@ impl fmt::Debug for MailboxPeer {
 
 impl MailboxPeer {
     fn from_connection(connection: &HubConnection) -> Self {
+        let selected = connection.selected_transport();
         Self {
             transport: AuthenticatedTransportPeer::from_connection(connection),
-            direct_ip: connection.direct_remote_ip(),
+            direct_ip: selected.direct_ip,
+            selected_path: selected.path,
         }
     }
 
@@ -214,6 +217,11 @@ impl MailboxPeer {
     #[must_use]
     pub const fn direct_ip(self) -> Option<IpAddr> {
         self.direct_ip
+    }
+
+    #[must_use]
+    pub const fn selected_path(self) -> HubTransportPath {
+        self.selected_path
     }
 }
 

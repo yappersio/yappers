@@ -51,7 +51,8 @@ pub use protocols::{
 };
 pub use resources::{
     HubBiStream, HubConnectError, HubConnection, HubConnectionEvent, HubConnectionEvents,
-    HubDialer, HubStreamError, wait_for_endpoint_addr_change,
+    HubDialer, HubStreamError, HubTransportObservation, HubTransportPath,
+    wait_for_endpoint_addr_change,
 };
 pub use resources::{ProtocolLimits, ProtocolResourceError, ProtocolRuntime};
 pub use router::{HubProtocol, HubProtocolHandler, HubRouterBuildError, HubRouterBuilder};

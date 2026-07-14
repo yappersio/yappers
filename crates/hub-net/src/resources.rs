@@ -18,6 +18,20 @@ pub enum HubConnectionEvent {
     },
 }
 
+/// Selected Iroh transport path observed for one Hub connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HubTransportPath {
+    Direct,
+    Relay,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HubTransportObservation {
+    pub path: HubTransportPath,
+    pub direct_ip: Option<IpAddr>,
+}
+
 /// Bounded process-local notifications for successful outbound connections.
 #[derive(Clone, Debug)]
 pub struct HubConnectionEvents {
@@ -263,18 +277,35 @@ impl HubConnection {
         self.inner.remote_id()
     }
 
-    /// Returns a validated direct-path IP when the connection has one.
-    /// Relay and custom-only connections intentionally return `None`.
     #[must_use]
-    pub fn direct_remote_ip(&self) -> Option<IpAddr> {
+    pub fn selected_transport(&self) -> HubTransportObservation {
         let paths = self.inner.paths();
-        paths
-            .iter()
-            .find(|path| path.is_selected() && path.is_ip())
-            .and_then(|path| match path.remote_addr() {
+        let Some(path) = paths.iter().find(|path| path.is_selected()) else {
+            return HubTransportObservation {
+                path: HubTransportPath::Unknown,
+                direct_ip: None,
+            };
+        };
+        if path.is_ip() {
+            let direct_ip = match path.remote_addr() {
                 iroh::TransportAddr::Ip(address) => Some(address.ip()),
                 _ => None,
-            })
+            };
+            HubTransportObservation {
+                path: HubTransportPath::Direct,
+                direct_ip,
+            }
+        } else if path.is_relay() {
+            HubTransportObservation {
+                path: HubTransportPath::Relay,
+                direct_ip: None,
+            }
+        } else {
+            HubTransportObservation {
+                path: HubTransportPath::Unknown,
+                direct_ip: None,
+            }
+        }
     }
 
     /// Derives connection-bound secret material using Iroh's TLS exporter.
