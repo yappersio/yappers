@@ -18,6 +18,27 @@ pub struct ActivityQueryCursor {
     delivery_id: DeliveryId,
 }
 
+impl ActivityQueryCursor {
+    #[must_use]
+    pub const fn new(account_id: AccountId, created_at_ms: u64, delivery_id: DeliveryId) -> Self {
+        Self {
+            account_id,
+            created_at_ms,
+            delivery_id,
+        }
+    }
+
+    #[must_use]
+    pub const fn created_at_ms(self) -> u64 {
+        self.created_at_ms
+    }
+
+    #[must_use]
+    pub const fn delivery_id(self) -> DeliveryId {
+        self.delivery_id
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActivityQueryPage {
     pub items: Vec<NetworkActivityItem>,
@@ -99,11 +120,7 @@ fn paginate(
     }
     let next_cursor = has_more.then(|| {
         let last = filtered.last().expect("non-empty full activity page");
-        ActivityQueryCursor {
-            account_id,
-            created_at_ms: last.created_at_ms,
-            delivery_id: last.delivery_id,
-        }
+        ActivityQueryCursor::new(account_id, last.created_at_ms, last.delivery_id)
     });
     ActivityQueryPage {
         items: filtered,

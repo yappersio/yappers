@@ -8,9 +8,9 @@ use hub_net::{IrohEndpoint, IrohEndpointAddr, IrohEndpointId, endpoint_addr_from
 use hub_store::{LocalIdentity, OutboxState};
 
 use crate::{
-    DefaultMailboxRoute, DeliveryMailboxTarget, DeliveryRetryError, DeliveryRetryReport,
-    DeliveryRetryTarget, FriendDeliveryPath, FriendPacketAuthoringError, HubApp, LocalDeviceNode,
-    LocalHubCardError,
+    DefaultMailboxRoute, DeliveryCancelReport, DeliveryMailboxTarget, DeliveryRetryError,
+    DeliveryRetryReport, DeliveryRetryTarget, FriendDeliveryPath, FriendPacketAuthoringError,
+    HubApp, LocalDeviceNode, LocalHubCardError,
 };
 
 const ROUTE_FLUSH_LIMIT: usize = 100;
@@ -69,6 +69,81 @@ pub(crate) async fn send_friend_packet_on_endpoint(
         &mut entropy,
     )?;
     send_friend_packet_with_route(app, endpoint, device, route, content_type, payload, now_ms).await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn retry_friend_delivery_on_endpoint(
+    app: &HubApp,
+    identity: LocalIdentity,
+    endpoint: &IrohEndpoint,
+    device: std::sync::Arc<DeviceKeyBundle>,
+    mailbox: &DefaultMailboxRoute,
+    peer_account: AccountId,
+    delivery_id: DeliveryId,
+    now_ms: u64,
+) -> Result<DeliveryRetryReport, FriendPacketOutboundError> {
+    let mut entropy = OsEntropy;
+    FriendPacketRoute::prepare_for_active_device(
+        app,
+        identity,
+        endpoint,
+        &device,
+        mailbox,
+        peer_account,
+        now_ms,
+        &mut entropy,
+    )?
+    .flush_delivery(app, endpoint, delivery_id, now_ms)
+    .await
+    .map_err(Into::into)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn cancel_friend_delivery_on_endpoint(
+    app: &HubApp,
+    identity: LocalIdentity,
+    endpoint: &IrohEndpoint,
+    device: std::sync::Arc<DeviceKeyBundle>,
+    mailbox: &DefaultMailboxRoute,
+    peer_account: AccountId,
+    delivery_id: DeliveryId,
+    now_ms: u64,
+) -> Result<DeliveryCancelReport, FriendPacketOutboundError> {
+    let local_account = identity.account_id();
+    let (mut report, mailbox_copy) = app
+        .delivery_retry()
+        .cancel_local_capture(local_account, peer_account, delivery_id, now_ms)
+        .await?;
+    let Some((envelope, copy)) = mailbox_copy else {
+        return Ok(report);
+    };
+    let mut entropy = OsEntropy;
+    let Ok(route) = FriendPacketRoute::prepare_for_active_device(
+        app,
+        identity,
+        endpoint,
+        &device,
+        mailbox,
+        peer_account,
+        now_ms,
+        &mut entropy,
+    ) else {
+        return Ok(report);
+    };
+    if app
+        .delivery_retry()
+        .delete_cancelled_mailbox_copy(
+            endpoint,
+            &route.mailbox.delete_target(),
+            &envelope,
+            copy,
+            now_ms,
+        )
+        .await
+    {
+        report.mailbox_delete = crate::MailboxDeleteResult::Deleted;
+    }
+    Ok(report)
 }
 
 async fn send_friend_packet_with_route(
@@ -272,6 +347,29 @@ impl FriendPacketRoute {
                 .flush_route(endpoint, target, now_ms, ROUTE_FLUSH_LIMIT)
                 .await
         }
+    }
+
+    async fn flush_delivery(
+        &self,
+        app: &HubApp,
+        endpoint: &IrohEndpoint,
+        delivery_id: DeliveryId,
+        now_ms: u64,
+    ) -> Result<DeliveryRetryReport, DeliveryRetryError> {
+        app.delivery_retry()
+            .flush_delivery_after_recovery(
+                endpoint,
+                DeliveryRetryTarget {
+                    destination: &self.direct,
+                    mailbox: Some(&self.mailbox),
+                    local_account: self.local_account,
+                    peer_account: self.peer_account,
+                    local_manifest_proof: &self.local_manifest_proof,
+                },
+                delivery_id,
+                now_ms,
+            )
+            .await
     }
 }
 

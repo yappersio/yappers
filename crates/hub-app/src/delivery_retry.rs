@@ -26,7 +26,7 @@ use hub_net::{
 };
 use hub_store::{
     LocalDiagnosticDirection, LocalDiagnosticObservation, LocalDiagnosticOutcome,
-    LocalDiagnosticProtocol, OutboxStatus, OutboxStoreError,
+    LocalDiagnosticProtocol, OutboxState, OutboxStatus, OutboxStoreError,
 };
 
 use crate::{ApplyReceiptError, HubApp};
@@ -242,6 +242,83 @@ impl<'app> DeliveryRetry<'app> {
         })
     }
 
+    pub async fn cancel_local(
+        &self,
+        local_account: AccountId,
+        peer_account: AccountId,
+        delivery_id: DeliveryId,
+        cancelled_at_ms: u64,
+    ) -> Result<DeliveryCancelReport, DeliveryRetryError> {
+        self.cancel_local_capture(local_account, peer_account, delivery_id, cancelled_at_ms)
+            .await
+            .map(|(report, _)| report)
+    }
+
+    pub(crate) async fn cancel_local_capture(
+        &self,
+        local_account: AccountId,
+        peer_account: AccountId,
+        delivery_id: DeliveryId,
+        cancelled_at_ms: u64,
+    ) -> Result<
+        (
+            DeliveryCancelReport,
+            Option<(
+                hub_core::packet::PacketEnvelope,
+                hub_store::OutboxMailboxCopyState,
+            )>,
+        ),
+        DeliveryRetryError,
+    > {
+        let lock = self
+            .app
+            .delivery_lock(delivery_id)
+            .ok_or(DeliveryRetryError::CoordinationUnavailable)?;
+        let _guard = lock.lock().await;
+        let delivery = self
+            .app
+            .store()
+            .outbox()
+            .get(delivery_id)?
+            .ok_or(OutboxStoreError::DeliveryNotFound)?;
+        if delivery.state != OutboxState::Pending {
+            return Err(OutboxStoreError::NotPending.into());
+        }
+        if delivery.envelope.from_account != local_account
+            || delivery.envelope.to_account != peer_account
+        {
+            return Err(DeliveryRetryError::DeliveryRouteMismatch);
+        }
+        let mailbox_copy = delivery
+            .mailbox_copy
+            .map(|copy| (delivery.envelope.clone(), copy));
+        let mailbox_delete = if mailbox_copy.is_some() {
+            MailboxDeleteResult::Failed
+        } else {
+            MailboxDeleteResult::NotQueued
+        };
+        let status = self.app.deliveries().cancel(delivery_id, cancelled_at_ms)?;
+        Ok((
+            DeliveryCancelReport {
+                status,
+                mailbox_delete,
+            },
+            mailbox_copy,
+        ))
+    }
+
+    pub(crate) async fn delete_cancelled_mailbox_copy(
+        &self,
+        endpoint: &IrohEndpoint,
+        target: &DeliveryMailboxDeleteTarget,
+        envelope: &hub_core::packet::PacketEnvelope,
+        copy: hub_store::OutboxMailboxCopyState,
+        now_ms: u64,
+    ) -> bool {
+        self.delete_mailbox_copy(endpoint, target, envelope, copy, now_ms)
+            .await
+    }
+
     pub async fn flush_route(
         &self,
         endpoint: &IrohEndpoint,
@@ -249,7 +326,7 @@ impl<'app> DeliveryRetry<'app> {
         now_ms: u64,
         limit: usize,
     ) -> Result<DeliveryRetryReport, DeliveryRetryError> {
-        self.flush_route_inner(endpoint, target, now_ms, limit, false)
+        self.flush_route_inner(endpoint, target, now_ms, limit, false, None)
             .await
     }
 
@@ -260,7 +337,18 @@ impl<'app> DeliveryRetry<'app> {
         now_ms: u64,
         limit: usize,
     ) -> Result<DeliveryRetryReport, DeliveryRetryError> {
-        self.flush_route_inner(endpoint, target, now_ms, limit, true)
+        self.flush_route_inner(endpoint, target, now_ms, limit, true, None)
+            .await
+    }
+
+    pub async fn flush_delivery_after_recovery(
+        &self,
+        endpoint: &IrohEndpoint,
+        target: DeliveryRetryTarget<'_>,
+        delivery_id: DeliveryId,
+        now_ms: u64,
+    ) -> Result<DeliveryRetryReport, DeliveryRetryError> {
+        self.flush_route_inner(endpoint, target, now_ms, 1, true, Some(delivery_id))
             .await
     }
 
@@ -271,6 +359,7 @@ impl<'app> DeliveryRetry<'app> {
         now_ms: u64,
         limit: usize,
         reset_backoff: bool,
+        delivery_id: Option<DeliveryId>,
     ) -> Result<DeliveryRetryReport, DeliveryRetryError> {
         let DeliveryRetryTarget {
             destination,
@@ -279,12 +368,31 @@ impl<'app> DeliveryRetry<'app> {
             peer_account,
             local_manifest_proof,
         } = target;
-        let due = self.app.deliveries().pending_due_for_route(
-            if reset_backoff { u64::MAX } else { now_ms },
-            local_account,
-            peer_account,
-            limit,
-        )?;
+        let due = match delivery_id {
+            Some(delivery_id) => {
+                let delivery = self
+                    .app
+                    .store()
+                    .outbox()
+                    .get(delivery_id)?
+                    .ok_or(OutboxStoreError::DeliveryNotFound)?;
+                if delivery.state != OutboxState::Pending {
+                    return Err(OutboxStoreError::NotPending.into());
+                }
+                if delivery.envelope.from_account != local_account
+                    || delivery.envelope.to_account != peer_account
+                {
+                    return Err(DeliveryRetryError::DeliveryRouteMismatch);
+                }
+                vec![delivery]
+            }
+            None => self.app.deliveries().pending_due_for_route(
+                if reset_backoff { u64::MAX } else { now_ms },
+                local_account,
+                peer_account,
+                limit,
+            )?,
+        };
         let mut report = DeliveryRetryReport::default();
         for queued_delivery in due {
             let delivery_id = queued_delivery.envelope.delivery_id;
@@ -296,6 +404,9 @@ impl<'app> DeliveryRetry<'app> {
             let Some(delivery) = self.app.store().outbox().get(delivery_id)? else {
                 continue;
             };
+            if delivery.state != OutboxState::Pending {
+                continue;
+            }
             if !reset_backoff && delivery.next_retry_at_ms > now_ms {
                 continue;
             }
@@ -873,6 +984,21 @@ impl DeliveryMailboxDeleteTarget {
     }
 }
 
+impl DeliveryMailboxTarget {
+    pub(crate) fn delete_target(&self) -> DeliveryMailboxDeleteTarget {
+        DeliveryMailboxDeleteTarget {
+            destination: self.destination.clone(),
+            local_account: self.local_account,
+            peer_account: self.peer_account,
+            sender: Arc::clone(&self.sender),
+            sender_manifest_id: self.sender_manifest_id,
+            sender_mailbox_inbox_id: self.sender_mailbox_inbox_id,
+            sender_endpoint_id: self.sender_endpoint_id,
+            sender_manifest_proof: self.sender_manifest_proof.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MailboxMaintenance {
     NotDue,
@@ -900,6 +1026,8 @@ pub enum DeliveryRetryError {
     MailboxRouteStale,
     #[error("delivery retry packet has no renewable mailbox lifetime")]
     PacketExpired,
+    #[error("delivery does not belong to the selected account route")]
+    DeliveryRouteMismatch,
     #[error("retry policy requires a positive base delay bounded by its maximum")]
     InvalidPolicy,
 }
