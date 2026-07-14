@@ -57,8 +57,8 @@ pub use account_initialization::{
     InitializedAccount, LocalAccountActivationError,
 };
 pub use account_network_runtime::{
-    AccountNetworkRouteReport, AccountNetworkRuntime, AccountNetworkRuntimeConfig,
-    AccountNetworkRuntimeError,
+    AccountNetworkReconcileReport, AccountNetworkRouteReport, AccountNetworkRuntime,
+    AccountNetworkRuntimeConfig, AccountNetworkRuntimeError,
 };
 pub use account_projection::{
     AccountContact, AccountContactState, AccountPeerProfile, AccountProfile, AccountProjection,

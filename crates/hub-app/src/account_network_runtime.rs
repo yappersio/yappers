@@ -1,6 +1,9 @@
-use std::{sync::Arc, time::SystemTime};
+use std::{collections::BTreeSet, sync::Arc, time::SystemTime};
 
-use hub_core::wire::ContactState;
+use hub_core::{
+    ids::{AccountId, DeviceId, ManifestId},
+    wire::ContactState,
+};
 use hub_net::{
     EndpointMode, IrohEndpoint, IrohEndpointAddr, IrohEndpointId, endpoint_addr_from_hints,
 };
@@ -24,6 +27,16 @@ pub struct AccountNetworkRouteReport {
     pub unresolved_manifest_devices: u16,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AccountNetworkReconcileReport {
+    pub routes: AccountNetworkRouteReport,
+    pub mailbox_destinations_changed: bool,
+    pub delivery_routes_applied: u16,
+    pub delivery_routes_removed: u16,
+    pub manifest_routes_applied: u16,
+    pub manifest_routes_removed: u16,
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AccountNetworkRuntimeConfig {
     pub delivery_retry: DeliveryRetryRuntimeConfig,
@@ -32,6 +45,10 @@ pub struct AccountNetworkRuntimeConfig {
 }
 
 pub struct AccountNetworkRuntime {
+    app: Arc<HubApp>,
+    authority_manifest_id: ManifestId,
+    delivery_peers: BTreeSet<AccountId>,
+    manifest_devices: BTreeSet<(DeviceId, u32)>,
     route_report: AccountNetworkRouteReport,
     delivery_retry: DeliveryRetryRuntime,
     mailbox_poll: MailboxPollRuntime,
@@ -57,8 +74,12 @@ impl AccountNetworkRuntime {
         let server =
             AccountProtocolServer::start_with_mailbox_route(Arc::clone(&app), mode, mailbox)
                 .await?;
-        match Self::start_backgrounds(app, &server, config) {
+        match Self::start_backgrounds(Arc::clone(&app), &server, config) {
             Ok(backgrounds) => Ok(Self {
+                app,
+                authority_manifest_id: backgrounds.authority_manifest_id,
+                delivery_peers: backgrounds.delivery_peers,
+                manifest_devices: backgrounds.manifest_devices,
                 route_report: backgrounds.route_report,
                 delivery_retry: backgrounds.delivery_retry,
                 mailbox_poll: backgrounds.mailbox_poll,
@@ -81,6 +102,9 @@ impl AccountNetworkRuntime {
         let device = server.signing_device();
         let proof = app.current_manifest_proof(identity.account_id())?;
         let routes = build_routes(&app, identity, Arc::clone(&device), proof.clone())?;
+        let authority_manifest_id = routes.authority_manifest_id;
+        let delivery_peers = routes.delivery_peers.clone();
+        let manifest_devices = routes.manifest_devices.clone();
         let endpoint = server.endpoint().clone();
         let inbound_events = server.connection_events();
         let delivery_retry = DeliveryRetryRuntime::spawn_with_connection_events(
@@ -103,6 +127,9 @@ impl AccountNetworkRuntime {
         let mailbox_poll =
             MailboxPollRuntime::spawn_many(inbox, endpoint, destinations, config.mailbox_poll)?;
         Ok(AccountNetworkBackgrounds {
+            authority_manifest_id,
+            delivery_peers,
+            manifest_devices,
             route_report: routes.report,
             delivery_retry,
             mailbox_poll,
@@ -130,6 +157,68 @@ impl AccountNetworkRuntime {
         self.route_report
     }
 
+    pub async fn reconcile_routes(
+        &mut self,
+    ) -> Result<AccountNetworkReconcileReport, AccountNetworkRuntimeError> {
+        let identity = self.identity();
+        let proof = self.app.current_manifest_proof(identity.account_id())?;
+        let current = crate::friend_ingress::validate_manifest_proof(&proof)
+            .map_err(|error| AccountNetworkRuntimeError::ManifestProof(Box::new(error)))?;
+        if current.manifest.manifest_id != self.authority_manifest_id {
+            return Err(AccountNetworkRuntimeError::AuthorityRestartRequired {
+                started_manifest_id: self.authority_manifest_id,
+                current_manifest_id: current.manifest.manifest_id,
+            });
+        }
+        let routes = build_routes(&self.app, identity, self.server.signing_device(), proof)?;
+        let mailbox_destinations = self
+            .app
+            .mailbox_poll_destinations(identity.account_id(), now_ms()?)?;
+        let stale_delivery = self
+            .delivery_peers
+            .difference(&routes.delivery_peers)
+            .copied()
+            .collect::<Vec<_>>();
+        let stale_manifest = self
+            .manifest_devices
+            .difference(&routes.manifest_devices)
+            .copied()
+            .collect::<Vec<_>>();
+        let delivery_routes_applied = routes.delivery.len() as u16;
+        let manifest_routes_applied = routes.manifest_refresh.len() as u16;
+        let mailbox_destinations_changed = self
+            .mailbox_poll
+            .replace_destinations(mailbox_destinations)
+            .await?;
+        for route in routes.delivery {
+            self.delivery_retry.upsert_route(route).await?;
+        }
+        for route in routes.manifest_refresh {
+            self.manifest_refresh.upsert_route(route).await?;
+        }
+        for peer_account in &stale_delivery {
+            self.delivery_retry
+                .remove_route(identity.account_id(), *peer_account)
+                .await?;
+        }
+        for (device_id, device_generation) in &stale_manifest {
+            self.manifest_refresh
+                .remove_route(identity.account_id(), *device_id, *device_generation)
+                .await?;
+        }
+        self.route_report = routes.report;
+        self.delivery_peers = routes.delivery_peers;
+        self.manifest_devices = routes.manifest_devices;
+        Ok(AccountNetworkReconcileReport {
+            routes: self.route_report,
+            mailbox_destinations_changed,
+            delivery_routes_applied,
+            delivery_routes_removed: stale_delivery.len() as u16,
+            manifest_routes_applied,
+            manifest_routes_removed: stale_manifest.len() as u16,
+        })
+    }
+
     pub async fn shutdown(self) -> Result<(), AccountNetworkRuntimeError> {
         let Self {
             delivery_retry,
@@ -150,6 +239,9 @@ impl AccountNetworkRuntime {
 }
 
 struct AccountNetworkBackgrounds {
+    authority_manifest_id: ManifestId,
+    delivery_peers: BTreeSet<AccountId>,
+    manifest_devices: BTreeSet<(DeviceId, u32)>,
     route_report: AccountNetworkRouteReport,
     delivery_retry: DeliveryRetryRuntime,
     mailbox_poll: MailboxPollRuntime,
@@ -157,6 +249,9 @@ struct AccountNetworkBackgrounds {
 }
 
 struct AccountNetworkRoutes {
+    authority_manifest_id: ManifestId,
+    delivery_peers: BTreeSet<AccountId>,
+    manifest_devices: BTreeSet<(DeviceId, u32)>,
     report: AccountNetworkRouteReport,
     delivery: Vec<DeliveryRetryRoute>,
     manifest_refresh: Vec<ManifestRefreshRetryRoute>,
@@ -171,7 +266,14 @@ fn build_routes(
     let checkpoint = app.rebuild_account_view(identity.account_id())?;
     let validated_proof = crate::friend_ingress::validate_manifest_proof(&proof)
         .map_err(|error| AccountNetworkRuntimeError::ManifestProof(Box::new(error)))?;
+    if checkpoint.snapshot.id_body.manifest.manifest_id != validated_proof.manifest.manifest_id {
+        return Err(AccountNetworkRuntimeError::AuthorityRestartRequired {
+            started_manifest_id: validated_proof.manifest.manifest_id,
+            current_manifest_id: checkpoint.snapshot.id_body.manifest.manifest_id,
+        });
+    }
     let mut delivery = Vec::new();
+    let mut delivery_peers = BTreeSet::new();
     let mut direct_only_peers = 0_u16;
     let mut unresolved_delivery_peers = 0_u16;
     for contact in checkpoint
@@ -225,9 +327,11 @@ fn build_routes(
                 route
             }
         });
+        delivery_peers.insert(contact.peer_account);
     }
 
     let mut manifest_refresh = Vec::new();
+    let mut manifest_devices = BTreeSet::new();
     let mut unresolved_manifest_devices = 0_u16;
     for entry in validated_proof.manifest.id_body.active_devices.as_slice() {
         if entry.device_id == identity.device_id()
@@ -254,6 +358,7 @@ fn build_routes(
             entry.device_generation,
             destination,
         ));
+        manifest_devices.insert((entry.device_id, entry.device_generation));
     }
 
     let report = AccountNetworkRouteReport {
@@ -264,6 +369,9 @@ fn build_routes(
         unresolved_manifest_devices,
     };
     Ok(AccountNetworkRoutes {
+        authority_manifest_id: validated_proof.manifest.manifest_id,
+        delivery_peers,
+        manifest_devices,
         report,
         delivery,
         manifest_refresh,
@@ -300,6 +408,13 @@ pub enum AccountNetworkRuntimeError {
     ClockOverflow,
     #[error("account network runtime failed to shut down cleanly")]
     Shutdown,
+    #[error(
+        "account network authority changed from {started_manifest_id:?} to {current_manifest_id:?}; runtime restart is required"
+    )]
+    AuthorityRestartRequired {
+        started_manifest_id: ManifestId,
+        current_manifest_id: ManifestId,
+    },
     #[error(transparent)]
     Protocol(Box<AccountProtocolServerError>),
     #[error(transparent)]

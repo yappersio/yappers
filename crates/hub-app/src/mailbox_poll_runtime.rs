@@ -22,7 +22,7 @@ pub const MAX_MAILBOX_POLL_DESTINATIONS: usize = 2;
 pub const MAX_MAILBOX_POLL_ITEMS_PER_TRIGGER: usize =
     MAX_MAILBOX_FETCH_ITEMS * MAX_MAILBOX_POLL_DESTINATIONS;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MailboxPollDestinations(Vec<IrohEndpointAddr>);
 
 impl MailboxPollDestinations {
@@ -85,6 +85,7 @@ pub enum MailboxPollTrigger {
     Startup,
     Interval,
     EndpointAddressChanged,
+    DestinationsChanged,
     ConnectionEstablished,
     ConnectionEventsLagged,
     Manual,
@@ -187,6 +188,23 @@ impl MailboxPollRuntime {
             .map_err(|_| MailboxPollRuntimeError::RuntimeClosed)?
     }
 
+    pub async fn replace_destinations(
+        &self,
+        destinations: MailboxPollDestinations,
+    ) -> Result<bool, MailboxPollRuntimeError> {
+        let (reply, response) = oneshot::channel();
+        self.commands
+            .send(RuntimeCommand::ReplaceDestinations {
+                destinations,
+                reply,
+            })
+            .await
+            .map_err(|_| MailboxPollRuntimeError::RuntimeClosed)?;
+        response
+            .await
+            .map_err(|_| MailboxPollRuntimeError::RuntimeClosed)
+    }
+
     pub async fn wait_startup(&mut self) -> Result<MailboxPollReport, MailboxPollRuntimeError> {
         self.startup
             .take()
@@ -224,6 +242,10 @@ enum RuntimeCommand {
     PollNow {
         reply: oneshot::Sender<Result<MailboxPollReport, MailboxPollRuntimeError>>,
     },
+    ReplaceDestinations {
+        destinations: MailboxPollDestinations,
+        reply: oneshot::Sender<bool>,
+    },
     Shutdown {
         reply: oneshot::Sender<()>,
     },
@@ -239,7 +261,7 @@ struct ActivePoll {
 async fn run_runtime(
     inbox: Arc<MailboxInbox>,
     endpoint: IrohEndpoint,
-    destinations: MailboxPollDestinations,
+    mut destinations: MailboxPollDestinations,
     config: MailboxPollRuntimeConfig,
     startup_reply: oneshot::Sender<Result<MailboxPollReport, MailboxPollRuntimeError>>,
     mut connection_rx: tokio::sync::broadcast::Receiver<HubConnectionEvent>,
@@ -287,6 +309,25 @@ async fn run_runtime(
                     } else {
                         let _ = reply.send(Err(MailboxPollRuntimeError::RuntimeBusy));
                     }
+                }
+                Some(RuntimeCommand::ReplaceDestinations { destinations: next, reply }) => {
+                    let changed = destinations != next;
+                    if changed {
+                        destinations = next;
+                        start_automatic_poll(
+                            &mut active,
+                            &mut pending_trigger,
+                            &mut entropy,
+                            Arc::clone(&inbox),
+                            endpoint.clone(),
+                            destinations.clone(),
+                            config.max_items,
+                            MailboxPollTrigger::DestinationsChanged,
+                            &snapshots,
+                            &completions,
+                        );
+                    }
+                    let _ = reply.send(changed);
                 }
                 Some(RuntimeCommand::Shutdown { reply }) => {
                     if let Some(active) = active.take() {

@@ -6,11 +6,17 @@ use std::{
 };
 
 use hub_app::{
-    AccountNetworkRouteReport, AccountNetworkRuntime, DefaultMailboxRoute, FriendRequestIngress,
-    HubApp, InitialVaultProtector,
+    AccountNetworkRouteReport, AccountNetworkRuntime, AccountNetworkRuntimeError,
+    DefaultMailboxRoute, FriendRequestIngress, HubApp, InitialVaultProtector,
 };
-use hub_core::{friend::FriendDisplayName, wire::ContactState};
-use hub_crypto::OsEntropy;
+use hub_core::{
+    codec::decode_canonical_body,
+    friend::FriendDisplayName,
+    ids::IrohEndpointId,
+    manifest::{DirectAddresses, ManifestGovernanceProof, RelayUrls, TransportBindingUnsigned},
+    wire::{ContactState, WireVersion},
+};
+use hub_crypto::{DeviceKeyBundle, OsEntropy};
 use hub_net::{
     EndpointConfig, EndpointMode, FriendRequestHandler, HubDialer, HubProtocol, HubRouterBuilder,
 };
@@ -29,7 +35,7 @@ async fn account_network_runtime_composes_six_alpns_and_background_workers() {
         .await
         .unwrap();
     let mailbox_route = DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
-    let runtime =
+    let mut runtime =
         AccountNetworkRuntime::start(Arc::clone(&app), EndpointMode::LocalOnly, &mailbox_route)
             .await
             .unwrap();
@@ -62,6 +68,48 @@ async fn account_network_runtime_composes_six_alpns_and_background_workers() {
         connection.close(0u8.into(), b"protocol registered");
     }
 
+    let proof = app
+        .current_manifest_proof(runtime.identity().account_id())
+        .unwrap();
+    let proof = decode_canonical_body::<ManifestGovernanceProof>(proof.as_slice()).unwrap();
+    let mut entropy = OsEntropy;
+    let added_device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
+    let added_endpoint = SecretKey::from_bytes(&[74; 32]).public();
+    let binding = added_device
+        .sign_transport_binding(TransportBindingUnsigned {
+            version: WireVersion::new(),
+            account_id: runtime.identity().account_id(),
+            device_id: added_device.device_id(),
+            device_generation: added_device.generation(),
+            iroh_endpoint_id: IrohEndpointId::from_bytes(*added_endpoint.as_bytes()),
+            addressing_generation: 1,
+            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+        })
+        .unwrap();
+    let root = app.unlock_local_root_windows().unwrap();
+    let authorization = root
+        .root()
+        .authorize_device(
+            &added_device,
+            binding,
+            proof.manifest.id_body.mailbox_inbox_id,
+            proof.manifest.id_body.governance_heads.clone(),
+            1,
+        )
+        .unwrap();
+    app.store()
+        .governance()
+        .append(
+            &authorization,
+            proof.manifest.id_body.governance_heads.as_slice(),
+        )
+        .unwrap();
+    assert!(matches!(
+        runtime.reconcile_routes().await,
+        Err(AccountNetworkRuntimeError::AuthorityRestartRequired { .. })
+    ));
+
     runtime.shutdown().await.unwrap();
     assert!(runtime_endpoint.is_closed());
     client.close().await;
@@ -69,7 +117,7 @@ async fn account_network_runtime_composes_six_alpns_and_background_workers() {
 }
 
 #[tokio::test]
-async fn startup_restores_pending_route_and_delivers_directly() {
+async fn live_reconcile_adds_connection_retry_route_and_removes_blocked_peer() {
     let sender_directory = tempfile::tempdir().unwrap();
     let receiver_directory = tempfile::tempdir().unwrap();
     let sender = Arc::new(HubApp::open(Some(sender_directory.path())).unwrap());
@@ -127,10 +175,18 @@ async fn startup_restores_pending_route_and_delivers_directly() {
     let sender_proof = sender
         .current_manifest_proof(sender_identity.account_id())
         .unwrap();
+    let sender_device = sender_node.shared_signing_device();
+    sender_node.shutdown().await;
+
+    let mut runtime =
+        AccountNetworkRuntime::start(Arc::clone(&sender), EndpointMode::LocalOnly, &mailbox_route)
+            .await
+            .unwrap();
+    assert_eq!(runtime.route_report().delivery_routes, 0);
     let authored = sender
         .friend_authoring()
         .request(
-            sender_node.shared_signing_device(),
+            Arc::clone(&sender_device),
             sender_proof,
             sender_card.card(),
             receiver_card.card(),
@@ -141,13 +197,19 @@ async fn startup_restores_pending_route_and_delivers_directly() {
         )
         .unwrap();
     let delivery_id = authored.delivery.envelope.delivery_id;
-    sender_node.shutdown().await;
-
-    let runtime =
-        AccountNetworkRuntime::start(Arc::clone(&sender), EndpointMode::LocalOnly, &mailbox_route)
-            .await
-            .unwrap();
-    assert_eq!(runtime.route_report().delivery_routes, 1);
+    let reconciled = runtime.reconcile_routes().await.unwrap();
+    assert_eq!(reconciled.routes.delivery_routes, 1);
+    assert_eq!(reconciled.delivery_routes_applied, 1);
+    assert_eq!(reconciled.delivery_routes_removed, 0);
+    let connection = timeout(
+        Duration::from_secs(5),
+        HubDialer::new(HubProtocol::DeviceCatalog)
+            .connect(receiver_node.endpoint(), runtime.endpoint_addr()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    connection.close(0u8.into(), b"trigger retry");
     timeout(Duration::from_secs(10), async {
         loop {
             let status = sender
@@ -179,6 +241,14 @@ async fn startup_restores_pending_route_and_delivers_directly() {
                     && contact.state == ContactState::PENDING
             )
     );
+    sender
+        .friend_private_decisions()
+        .block(&sender_device, receiver_identity.account_id(), now_ms())
+        .unwrap();
+    let reconciled = runtime.reconcile_routes().await.unwrap();
+    assert_eq!(reconciled.routes.delivery_routes, 0);
+    assert_eq!(reconciled.delivery_routes_applied, 0);
+    assert_eq!(reconciled.delivery_routes_removed, 1);
 
     runtime.shutdown().await.unwrap();
     receiver_router.shutdown().await.unwrap();
