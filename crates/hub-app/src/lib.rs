@@ -1,5 +1,6 @@
 //! Product use-case and application-state orchestration boundary.
 
+mod account_backup;
 mod account_core_recovery;
 mod account_friendship;
 mod account_initialization;
@@ -58,6 +59,9 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
+pub use account_backup::{
+    AccountBackupError, BACKUP_VERIFICATION_POSITIONS, BACKUP_VERIFICATION_WORDS,
+};
 pub use account_core_recovery::AccountCoreRecoveryError;
 pub use account_friendship::{
     AccountFriendCodeReport, AccountFriendControlError, AccountFriendControlReport,
@@ -252,6 +256,7 @@ pub struct HubApp {
     document_recovery_validations: Mutex<BTreeMap<hub_store::DocumentRecoveryCursor, u64>>,
     document_owners: sync::DocumentOwners,
     delivery_locks: Mutex<BTreeMap<hub_core::ids::DeliveryId, Weak<tokio::sync::Mutex<()>>>>,
+    account_backup_operations: Mutex<()>,
     account_changes: tokio::sync::broadcast::Sender<AccountStateChange>,
 }
 
@@ -287,6 +292,7 @@ impl HubApp {
             document_recovery_validations: Mutex::new(BTreeMap::new()),
             document_owners: sync::DocumentOwners::default(),
             delivery_locks: Mutex::new(BTreeMap::new()),
+            account_backup_operations: Mutex::new(()),
             account_changes,
         }
     }

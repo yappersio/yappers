@@ -60,7 +60,32 @@ impl Store {
         &self,
         identity: &InitialIdentity,
     ) -> StoreResult<DeviceManifest> {
+        self.install_initial_identity_inner(identity, false)
+    }
+
+    pub fn install_initial_identity_with_backup(
+        &self,
+        identity: &InitialIdentity,
+    ) -> StoreResult<DeviceManifest> {
+        self.install_initial_identity_inner(identity, true)
+    }
+
+    fn install_initial_identity_inner(
+        &self,
+        identity: &InitialIdentity,
+        backup_pending: bool,
+    ) -> StoreResult<DeviceManifest> {
         let prepared = PreparedIdentity::new(identity)?;
+        let account_id = identity.authorization.unsigned.id_body.account_id;
+        let _backup_guard = self
+            .account_backup_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if backup_pending {
+            crate::account_backup::ensure_bound(self, account_id)?;
+        } else {
+            crate::account_backup::ensure_absent(self)?;
+        }
         let journal_path = self.data_dir().join(JOURNAL_FILE);
         if marker::load(self)?.is_some()
             || (!journal_path.exists()
@@ -100,6 +125,17 @@ pub(crate) fn recover_pending(store: &Store) -> StoreResult<()> {
     )?;
     remove_journal(store.data_dir())?;
     paired::recover_pending(store)
+}
+
+pub(crate) fn has_pending_install(store: &Store) -> StoreResult<bool> {
+    Ok(
+        read_optional(&store.data_dir().join(JOURNAL_FILE))?.is_some()
+            || paired::has_pending(store)?,
+    )
+}
+
+pub(crate) fn current_identity_marker(store: &Store) -> StoreResult<Option<LocalIdentity>> {
+    marker::load(store)
 }
 
 fn stage_journal(data_dir: &Path, encoded: &[u8]) -> StoreResult<()> {

@@ -1,6 +1,7 @@
 //! Durable source-chain, document, inbox, and outbox storage.
 
 mod accepted_contact_manifest_adoption;
+mod account_backup;
 mod account_view;
 mod activity_publication;
 mod activity_retention;
@@ -34,6 +35,7 @@ mod vault;
 pub use accepted_contact_manifest_adoption::{
     AcceptedContactManifestAdoption, AcceptedContactManifestAdoptionError,
 };
+pub use account_backup::AccountBackupRepository;
 pub use authority_commit::{
     GovernanceManifestCommit, GovernanceManifestCommitError, RelationshipFreezePublication,
 };

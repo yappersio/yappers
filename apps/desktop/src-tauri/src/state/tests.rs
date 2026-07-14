@@ -44,11 +44,57 @@ async fn create_returns_seed_once_and_redacts_debug() {
     assert_eq!(serialized["devices"]["items"][0]["isLocal"], true);
     assert_eq!(serialized["devices"]["items"][0]["status"], "active");
     assert_eq!(serialized["isAdmin"], true);
+    assert_eq!(serialized["backupPending"], true);
     assert_eq!(created.backup_words.split_whitespace().count(), 12);
     assert!(!format!("{created:?}").contains(created.backup_words.as_str()));
     assert!(matches!(
         state.create_account().await,
         Err(DesktopStateError::AccountExists)
+    ));
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn backup_resume_requires_backend_verification_and_survives_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    let created = state.create_account().await.unwrap();
+    let phrase = created
+        .backup_words
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    drop(created);
+    drop(state);
+
+    let reopened = DesktopState::open(Some(directory.path())).unwrap();
+    let snapshot = reopened.snapshot().unwrap();
+    let AccountSnapshot::Ready(ready) = snapshot.account else {
+        panic!("reopened account should be ready");
+    };
+    assert!(ready.backup_pending);
+    let resumed = reopened.resume_account_backup().await.unwrap();
+    assert_eq!(
+        resumed.backup_words.split_whitespace().count(),
+        phrase.len()
+    );
+    assert!(matches!(
+        reopened
+            .confirm_account_backup(vec!["wrong".to_owned(); 3])
+            .await,
+        Err(DesktopStateError::BackupVerificationFailed)
+    ));
+    let verified = hub_app::BACKUP_VERIFICATION_POSITIONS
+        .map(|position| phrase[position].clone())
+        .to_vec();
+    let confirmed = reopened.confirm_account_backup(verified).await.unwrap();
+    let AccountSnapshot::Ready(ready) = confirmed.account else {
+        panic!("confirmed account should be ready");
+    };
+    assert!(!ready.backup_pending);
+    assert!(matches!(
+        reopened.resume_account_backup().await,
+        Err(DesktopStateError::BackupNotPending)
     ));
 }
 

@@ -74,4 +74,15 @@ pub enum StoreError {
         #[source]
         source: io::Error,
     },
+    #[error("account backup marker conflicts with durable local identity")]
+    AccountBackupConflict,
+    #[error("account backup marker is corrupt: {0}")]
+    AccountBackupCorrupt(&'static str),
+    #[error("account backup marker I/O operation {operation} failed for {path}: {source}")]
+    AccountBackupIo {
+        operation: &'static str,
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
 }

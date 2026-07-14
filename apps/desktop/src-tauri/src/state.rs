@@ -9,9 +9,9 @@ use std::{
 };
 
 use hub_app::{
-    AccountInitializationError, AccountInitializationOutcome, AccountPairingApprovalError,
-    AccountStateChange, FriendPrivateDecisionError, HubApp, InitialVaultProtector,
-    ProfileAuthoringError,
+    AccountBackupError, AccountInitializationError, AccountInitializationOutcome,
+    AccountPairingApprovalError, AccountStateChange, BACKUP_VERIFICATION_WORDS,
+    FriendPrivateDecisionError, HubApp, InitialVaultProtector, ProfileAuthoringError,
 };
 use hub_core::{
     ids::{AccountId, DeliveryId, FriendRequestId},
@@ -29,6 +29,7 @@ use crate::network::{
 use crate::projection::{ReadyAccountSnapshot, ready_account_snapshot};
 
 const MAX_SEED_INPUT_BYTES: usize = 512;
+const MAX_BACKUP_WORD_INPUT_BYTES: usize = 32;
 const MAX_PAIRING_CODE_INPUT_BYTES: usize = 2 * 1024;
 
 mod friendship;
@@ -128,12 +129,13 @@ enum AccountSnapshot {
         account_id: Option<String>,
         device_id: Option<String>,
         device_generation: Option<u32>,
+        backup_pending: bool,
     },
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CreatedAccountResponse {
+pub struct AccountBackupResponse {
     snapshot: AppSnapshot,
     #[serde(serialize_with = "serialize_secret")]
     backup_words: Zeroizing<String>,
@@ -154,17 +156,17 @@ impl ApprovedPairingResponse {
     }
 }
 
-impl CreatedAccountResponse {
+impl AccountBackupResponse {
     #[must_use]
     pub const fn revision(&self) -> u64 {
         self.snapshot.revision()
     }
 }
 
-impl fmt::Debug for CreatedAccountResponse {
+impl fmt::Debug for AccountBackupResponse {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("CreatedAccountResponse")
+            .debug_struct("AccountBackupResponse")
             .field("snapshot", &self.snapshot)
             .field("backup_words", &"[REDACTED]")
             .finish()
@@ -178,6 +180,11 @@ pub enum DesktopStateError {
     InvalidSeedPhrase,
     SeedInputTooLong,
     BackupUnavailable,
+    BackupNotPending,
+    BackupInputInvalid,
+    BackupVerificationFailed,
+    BackupResumeFailed,
+    BackupProjection,
     AccountInitialization,
     AccountProjection,
     DeviceProjection,
@@ -302,7 +309,7 @@ impl DesktopState {
         self.app.subscribe_account_state_changes()
     }
 
-    pub async fn create_account(&self) -> Result<CreatedAccountResponse, DesktopStateError> {
+    pub async fn create_account(&self) -> Result<AccountBackupResponse, DesktopStateError> {
         let _operation = self.operations.lock().await;
         self.require_joiner_pairing_inactive()?;
         let (account, backup_words) = {
@@ -325,10 +332,56 @@ impl DesktopState {
             (*account, backup_words)
         };
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-        Ok(CreatedAccountResponse {
+        Ok(AccountBackupResponse {
             snapshot: self.build_snapshot(account, revision)?,
             backup_words,
         })
+    }
+
+    pub async fn resume_account_backup(&self) -> Result<AccountBackupResponse, DesktopStateError> {
+        let _operation = self.operations.lock().await;
+        let account = *self
+            .account
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        require_local_account(account)?;
+        let backup_words = self
+            .app
+            .reveal_pending_backup_windows()
+            .map_err(map_backup_resume_error)?;
+        Ok(AccountBackupResponse {
+            snapshot: self.build_snapshot(account, self.revision())?,
+            backup_words,
+        })
+    }
+
+    pub async fn confirm_account_backup(
+        &self,
+        verification_words: Vec<String>,
+    ) -> Result<AppSnapshot, DesktopStateError> {
+        if verification_words.len() != BACKUP_VERIFICATION_WORDS
+            || verification_words
+                .iter()
+                .any(|word| word.is_empty() || word.len() > MAX_BACKUP_WORD_INPUT_BYTES)
+        {
+            return Err(DesktopStateError::BackupInputInvalid);
+        }
+        let verification_words = Zeroizing::new(verification_words);
+        let _operation = self.operations.lock().await;
+        let account = *self
+            .account
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        require_local_account(account)?;
+        self.app
+            .confirm_pending_backup_windows([
+                verification_words[0].as_str(),
+                verification_words[1].as_str(),
+                verification_words[2].as_str(),
+            ])
+            .map_err(map_backup_confirmation_error)?;
+        let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        self.build_snapshot(account, revision)
     }
 
     pub async fn import_account(&self, words: String) -> Result<AppSnapshot, DesktopStateError> {
@@ -617,6 +670,17 @@ fn require_uninitialized(account: StartupAccount) -> Result<(), DesktopStateErro
     }
 }
 
+fn require_local_account(account: StartupAccount) -> Result<(), DesktopStateError> {
+    if matches!(
+        account,
+        StartupAccount::Ready(_) | StartupAccount::RecoveryRequired(Some(_))
+    ) {
+        Ok(())
+    } else {
+        Err(DesktopStateError::BackupNotPending)
+    }
+}
+
 const fn initial_network_status(
     account: StartupAccount,
     network_configured: bool,
@@ -661,6 +725,25 @@ fn map_initialization_error(error: AccountInitializationError) -> DesktopStateEr
             DesktopStateError::AccountExists
         }
         _ => DesktopStateError::AccountInitialization,
+    }
+}
+
+fn map_backup_resume_error(error: AccountBackupError) -> DesktopStateError {
+    match error {
+        AccountBackupError::AccountNotInitialized | AccountBackupError::NotPending => {
+            DesktopStateError::BackupNotPending
+        }
+        _ => DesktopStateError::BackupResumeFailed,
+    }
+}
+
+fn map_backup_confirmation_error(error: AccountBackupError) -> DesktopStateError {
+    match error {
+        AccountBackupError::VerificationMismatch => DesktopStateError::BackupVerificationFailed,
+        AccountBackupError::AccountNotInitialized | AccountBackupError::NotPending => {
+            DesktopStateError::BackupNotPending
+        }
+        _ => DesktopStateError::BackupResumeFailed,
     }
 }
 
@@ -726,6 +809,11 @@ fn account_snapshot(
             account_id: identity.map(|value| encode_id(value.account_id().as_bytes())),
             device_id: identity.map(|value| encode_id(value.device_id().as_bytes())),
             device_generation: identity.map(|value| value.device_generation()),
+            backup_pending: identity
+                .map(|value| app.account_backup_pending(value.account_id()))
+                .transpose()
+                .map_err(|_| DesktopStateError::BackupProjection)?
+                .unwrap_or(false),
         },
     })
 }

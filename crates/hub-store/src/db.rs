@@ -11,6 +11,7 @@ pub struct Store {
     data_dir: DataDir,
     database: redb::Database,
     pub(crate) vault_guard: Mutex<()>,
+    pub(crate) account_backup_guard: Mutex<()>,
     _lock: InstanceLock,
 }
 
@@ -29,10 +30,12 @@ impl Store {
             data_dir,
             database,
             vault_guard: Mutex::new(()),
+            account_backup_guard: Mutex::new(()),
             _lock: instance_lock,
         };
         crate::identity_init::recover_pending(&store)?;
         crate::identity_init::marker::audit(&store)?;
+        crate::account_backup::reconcile(&store)?;
         crate::pairing_bootstrap::audit_pairing_bootstraps(&store.database)?;
         crate::pairing_catch_up::audit_pairing_catch_up(&store.database)?;
         crate::relationship::audit(&store.database)?;
@@ -78,6 +81,11 @@ impl Store {
     #[must_use]
     pub fn vault(&self) -> crate::VaultRepository<'_> {
         crate::VaultRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn account_backup(&self) -> crate::AccountBackupRepository<'_> {
+        crate::AccountBackupRepository::new(self)
     }
 
     #[must_use]

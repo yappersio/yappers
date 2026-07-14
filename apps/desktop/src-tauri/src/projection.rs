@@ -17,6 +17,7 @@ pub struct ReadyAccountSnapshot {
     pub contacts: Vec<ContactSnapshot>,
     pub devices: DeviceListSnapshot,
     pub is_admin: bool,
+    pub backup_pending: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -105,12 +106,16 @@ pub fn ready_account_snapshot(
     let is_admin = app
         .has_local_root(identity.account_id())
         .map_err(|_| DesktopStateError::DeviceProjection)?;
+    let backup_pending = app
+        .account_backup_pending(identity.account_id())
+        .map_err(|_| DesktopStateError::BackupProjection)?;
     Ok(map_projection(
         identity,
         projection,
         devices,
         is_admin,
         friend_code_published,
+        backup_pending,
     ))
 }
 
@@ -120,6 +125,7 @@ fn map_projection(
     devices: AccountDeviceList,
     is_admin: bool,
     friend_code_published: bool,
+    backup_pending: bool,
 ) -> ReadyAccountSnapshot {
     ReadyAccountSnapshot {
         account_id: encode_id(identity.account_id().as_bytes()),
@@ -180,5 +186,6 @@ fn map_projection(
                 .collect(),
         },
         is_admin,
+        backup_pending,
     }
 }

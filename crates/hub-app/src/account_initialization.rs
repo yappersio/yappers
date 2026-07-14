@@ -101,7 +101,18 @@ impl HubApp {
         protector: InitialVaultProtector<'_>,
     ) -> Result<AccountInitializationOutcome, AccountInitializationError> {
         let mut entropy = OsEntropy;
-        self.create_account_with_entropy(protector, &mut entropy)
+        if !matches!(protector, InitialVaultProtector::WindowsUser) {
+            return self.create_account_with_entropy(protector, &mut entropy);
+        }
+
+        let _backup_operation = self
+            .account_backup_operations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mnemonic = AccountMnemonic::generate(&mut entropy)?;
+        let account_id = mnemonic.derive_root_signing_key()?.account_id();
+        self.store().account_backup().begin(account_id)?;
+        self.initialize_account(mnemonic, protector, true, true, &mut entropy)
     }
 
     pub fn import_account(
@@ -111,7 +122,7 @@ impl HubApp {
     ) -> Result<AccountInitializationOutcome, AccountInitializationError> {
         let mnemonic = AccountMnemonic::import(words)?;
         let mut entropy = OsEntropy;
-        self.initialize_account(mnemonic, protector, false, &mut entropy)
+        self.initialize_account(mnemonic, protector, false, false, &mut entropy)
     }
 
     pub fn activate_local_account(
@@ -130,7 +141,7 @@ impl HubApp {
         entropy: &mut impl EntropySource,
     ) -> Result<AccountInitializationOutcome, AccountInitializationError> {
         let mnemonic = AccountMnemonic::generate(entropy)?;
-        self.initialize_account(mnemonic, protector, true, entropy)
+        self.initialize_account(mnemonic, protector, true, false, entropy)
     }
 
     #[cfg(test)]
@@ -141,7 +152,7 @@ impl HubApp {
         entropy: &mut impl EntropySource,
     ) -> Result<AccountInitializationOutcome, AccountInitializationError> {
         let mnemonic = AccountMnemonic::import(words)?;
-        self.initialize_account(mnemonic, protector, false, entropy)
+        self.initialize_account(mnemonic, protector, false, false, entropy)
     }
 
     fn initialize_account(
@@ -149,6 +160,7 @@ impl HubApp {
         mnemonic: AccountMnemonic,
         protector: InitialVaultProtector<'_>,
         reveal_backup: bool,
+        backup_pending: bool,
         entropy: &mut impl EntropySource,
     ) -> Result<AccountInitializationOutcome, AccountInitializationError> {
         if self.store().local_identity()?.is_some() {
@@ -188,12 +200,13 @@ impl HubApp {
             entropy,
         )?;
         let backup_words = reveal_backup.then(|| mnemonic.expose_words());
-        self.store()
-            .install_initial_identity(&InitialIdentity::new(
-                root_vault,
-                device_vault,
-                authorization,
-            )?)?;
+        let identity = InitialIdentity::new(root_vault, device_vault, authorization)?;
+        if backup_pending {
+            self.store()
+                .install_initial_identity_with_backup(&identity)?;
+        } else {
+            self.store().install_initial_identity(&identity)?;
+        }
         let identity = self
             .store()
             .local_identity()?

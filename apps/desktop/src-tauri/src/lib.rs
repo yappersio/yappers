@@ -19,6 +19,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_app_snapshot,
             commands::create_account,
+            commands::resume_account_backup,
+            commands::confirm_account_backup,
             commands::import_account,
             commands::enable_device_admin,
             commands::start_device_pairing,

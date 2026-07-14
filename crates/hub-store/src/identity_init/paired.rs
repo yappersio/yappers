@@ -79,6 +79,11 @@ impl Store {
     }
 
     pub fn stage_paired_identity(&self, paired: &PairedIdentity) -> StoreResult<()> {
+        let _backup_guard = self
+            .account_backup_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::account_backup::ensure_absent(self)?;
         if self.data_dir().join(super::JOURNAL_FILE).exists() {
             return Err(StoreError::IdentityInitConflict);
         }

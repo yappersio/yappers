@@ -2,8 +2,8 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::state::{
-    ActivityCursorSnapshot, ActivityPageResponse, AppSnapshot, ApprovedPairingResponse,
-    CreatedAccountResponse, DeliveryActionResponse, DesktopState, DesktopStateError,
+    AccountBackupResponse, ActivityCursorSnapshot, ActivityPageResponse, AppSnapshot,
+    ApprovedPairingResponse, DeliveryActionResponse, DesktopState, DesktopStateError,
     DeviceRevokeResponse, FriendControlResponse, JoinerPairingAttemptError, PacketDeliveryResponse,
     RecentActivityResponse, StartedJoinerPairing,
 };
@@ -29,6 +29,11 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::InvalidSeedPhrase => "invalid_seed_phrase",
             DesktopStateError::SeedInputTooLong => "seed_input_too_long",
             DesktopStateError::BackupUnavailable => "backup_unavailable",
+            DesktopStateError::BackupNotPending => "backup_not_pending",
+            DesktopStateError::BackupInputInvalid => "backup_input_invalid",
+            DesktopStateError::BackupVerificationFailed => "backup_verification_failed",
+            DesktopStateError::BackupResumeFailed => "backup_resume_failed",
+            DesktopStateError::BackupProjection => "backup_projection_failed",
             DesktopStateError::AccountInitialization => "account_initialization_failed",
             DesktopStateError::AccountProjection => "account_projection_failed",
             DesktopStateError::DeviceProjection => "device_projection_failed",
@@ -87,11 +92,35 @@ pub fn get_app_snapshot(state: State<'_, DesktopState>) -> Result<AppSnapshot, C
 pub async fn create_account(
     app: AppHandle,
     state: State<'_, DesktopState>,
-) -> Result<CreatedAccountResponse, CommandError> {
+) -> Result<AccountBackupResponse, CommandError> {
     let response = state.create_account().await.map_err(CommandError::from)?;
     emit_revision(&app, response.revision());
     crate::spawn_network_start(app);
     Ok(response)
+}
+
+#[tauri::command]
+pub async fn resume_account_backup(
+    state: State<'_, DesktopState>,
+) -> Result<AccountBackupResponse, CommandError> {
+    state
+        .resume_account_backup()
+        .await
+        .map_err(CommandError::from)
+}
+
+#[tauri::command]
+pub async fn confirm_account_backup(
+    verification_words: Vec<String>,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<AppSnapshot, CommandError> {
+    let snapshot = state
+        .confirm_account_backup(verification_words)
+        .await
+        .map_err(CommandError::from)?;
+    emit_revision(&app, snapshot.revision());
+    Ok(snapshot)
 }
 
 #[tauri::command]
