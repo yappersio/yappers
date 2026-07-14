@@ -157,6 +157,7 @@ fn genesis_profile_is_presented() {
     let result = reduce_profile(account(), &[genesis]).unwrap();
 
     assert_eq!(accepted_ids(&result), vec![id(1)]);
+    assert_eq!(result.heads, vec![id(1)]);
     assert!(result.buffered.is_empty());
     assert!(result.rejected.is_empty());
     assert_eq!(result.profile.unwrap().display_name.as_str(), "alice");
@@ -338,6 +339,7 @@ fn concurrent_profiles_use_greatest_revision_then_operation_id() {
     let result = reduce_profile(account(), &[higher_id, genesis, lower_id]).unwrap();
 
     assert_eq!(result.accepted.len(), 3);
+    assert_eq!(result.heads, vec![id(2), id(3)]);
     assert_eq!(result.profile.unwrap().operation_id, id(3));
 }
 

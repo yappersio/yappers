@@ -44,6 +44,7 @@ impl Store {
         crate::peer_governance::audit(&store.database)?;
         crate::peer_governance_refresh::audit(&store.database)?;
         crate::documents::audit_documents(&store.database)?;
+        crate::document_recovery::audit(&store.database)?;
         crate::outbox::audit_packet_evidence(&store.database)?;
         crate::outbox::audit_delivery_history(&store.database)
             .map_err(|_| StoreError::Corrupt("outbox delivery history audit failed"))?;
@@ -107,6 +108,11 @@ impl Store {
     #[must_use]
     pub fn documents(&self) -> crate::DocumentRepository<'_> {
         crate::DocumentRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn document_recovery(&self) -> crate::DocumentRecoveryRepository<'_> {
+        crate::DocumentRecoveryRepository::new(self)
     }
 
     #[must_use]

@@ -1,5 +1,6 @@
 //! Product use-case and application-state orchestration boundary.
 
+mod account_core_recovery;
 mod account_friendship;
 mod account_initialization;
 mod account_network_runtime;
@@ -42,6 +43,7 @@ mod pairing_runtime;
 mod pairing_service;
 mod pairing_session;
 mod peer_governance;
+mod profile_authoring;
 mod rebuild;
 mod relationship_authoring;
 #[allow(dead_code)] // Called by the direct friend handler after durable receipt commit.
@@ -56,6 +58,7 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
+pub use account_core_recovery::AccountCoreRecoveryError;
 pub use account_friendship::{
     AccountFriendCodeReport, AccountFriendControlError, AccountFriendControlReport,
 };
@@ -195,6 +198,9 @@ pub use pairing_session::{
 pub use peer_governance::{
     PeerGovernanceError, PeerGovernanceIngress, PeerGovernanceRefreshResult, PeerGovernanceUseCases,
 };
+pub use profile_authoring::{
+    ProfileAuthoring, ProfileAuthoringError, ProfileTextUpdate, ProfileWrite, ProfileWriteOutcome,
+};
 pub use rebuild::{
     AccountRebuildError, DeferredPersistedSource, DeferredPersistedSourceReason,
     PersistedAccountRebuild, RejectedPersistedManifest, rebuild_account_from_store,
@@ -243,6 +249,7 @@ pub fn baseline_status() -> BaselineStatus {
 pub struct HubApp {
     store: Arc<Store>,
     account_authority: Mutex<BTreeMap<hub_core::ids::AccountId, AccountAuthorityState>>,
+    document_recovery_validations: Mutex<BTreeMap<hub_store::DocumentRecoveryCursor, u64>>,
     document_owners: sync::DocumentOwners,
     delivery_locks: Mutex<BTreeMap<hub_core::ids::DeliveryId, Weak<tokio::sync::Mutex<()>>>>,
     account_changes: tokio::sync::broadcast::Sender<AccountStateChange>,
@@ -277,6 +284,7 @@ impl HubApp {
         Self {
             store,
             account_authority: Mutex::new(BTreeMap::new()),
+            document_recovery_validations: Mutex::new(BTreeMap::new()),
             document_owners: sync::DocumentOwners::default(),
             delivery_locks: Mutex::new(BTreeMap::new()),
             account_changes,
@@ -719,6 +727,11 @@ impl HubApp {
     #[must_use]
     pub const fn friend_packet_authoring(&self) -> FriendPacketAuthoring<'_> {
         FriendPacketAuthoring::new(self)
+    }
+
+    #[must_use]
+    pub const fn profile_authoring(&self) -> ProfileAuthoring<'_> {
+        ProfileAuthoring::new(self)
     }
 
     pub fn rebuild_account(

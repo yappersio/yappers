@@ -1,0 +1,381 @@
+use hub_core::{
+    bounded::LimitError,
+    codec::{CanonicalWireError, encode_canonical_body},
+    domain::{
+        AccountOperationBody, AccountOperationPayload, OperationCausalParents, ProfileDisplayName,
+        ProfileSet, ProfileText,
+    },
+    governance::{DomainOperationPayload, OperationIdBody, SignedOpUnsigned, derive_operation_id},
+    ids::OperationId,
+    view::ProfileView,
+    wire::{AccountOperationKind, DeviceOperationKind, WireVersion},
+};
+use hub_crypto::{CryptoError, DeviceKeyBundle};
+use hub_store::{SourceHead, SourceSelector, SourceStoreError, StoreError};
+
+use crate::{
+    AccountCoreRecoveryError, HubApp, RebuildAccountViewError,
+    sync::{
+        AccountDocumentDescriptor, DocumentActor, DocumentError, DocumentLimits, PublicationError,
+    },
+};
+
+const MAX_SOURCE_HEAD_RETRIES: usize = 4;
+
+pub struct ProfileAuthoring<'app> {
+    app: &'app HubApp,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileTextUpdate {
+    pub display_name: ProfileDisplayName,
+    pub about: Option<ProfileText>,
+    pub status: Option<ProfileText>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProfileWrite {
+    Inserted,
+    AlreadyApplied,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileWriteOutcome {
+    pub operation_id: OperationId,
+    pub write: ProfileWrite,
+    pub profile: ProfileView,
+}
+
+impl<'app> ProfileAuthoring<'app> {
+    pub(crate) const fn new(app: &'app HubApp) -> Self {
+        Self { app }
+    }
+
+    pub fn set_text(
+        &self,
+        device: &DeviceKeyBundle,
+        update: ProfileTextUpdate,
+        created_at_ms: u64,
+    ) -> Result<ProfileWriteOutcome, ProfileAuthoringError> {
+        let identity = self
+            .app
+            .store()
+            .local_identity()?
+            .ok_or(ProfileAuthoringError::AccountNotInitialized)?;
+        if identity.device_id() != device.device_id()
+            || identity.device_generation() != device.generation()
+        {
+            return Err(ProfileAuthoringError::LocalDeviceMismatch);
+        }
+        let account_id = identity.account_id();
+        let descriptor = AccountDocumentDescriptor::account_core(account_id)?;
+        let selector = SourceSelector {
+            account_id,
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+        };
+        let actor = DocumentActor::new(device.device_id(), device.generation())?;
+
+        for _ in 0..MAX_SOURCE_HEAD_RETRIES {
+            let reduction = self.app.rebuild_account_reduction(account_id)?;
+            let manifest = &reduction.snapshot().id_body.manifest;
+            validate_device(manifest, device)?;
+            let expected_head = self.app.store().local_sources().head(selector)?;
+            if reduction_source_head(&reduction, selector) != expected_head {
+                continue;
+            }
+            self.app.recover_local_account_core_document(identity)?;
+            if let Some(profile) = reduction.profile().profile.as_ref()
+                && text_matches(profile, &update)
+            {
+                return Ok(ProfileWriteOutcome {
+                    operation_id: profile.operation_id,
+                    write: ProfileWrite::AlreadyApplied,
+                    profile: profile.clone(),
+                });
+            }
+
+            let operation = build_operation(
+                device,
+                manifest.manifest_id,
+                &descriptor,
+                expected_head,
+                reduction.profile(),
+                &update,
+                created_at_ms,
+            )?;
+            let local = device.prove_locally_authored(&operation)?;
+            match self.app.local_documents().publish_at_governance_frontier(
+                &local,
+                expected_head,
+                manifest.id_body.governance_heads.as_slice(),
+                descriptor.clone(),
+                actor.clone(),
+                DocumentLimits::production(),
+            ) {
+                Ok(_) => {
+                    let profile =
+                        finish_committed(self.app, account_id, operation.unsigned.operation_id)?;
+                    self.app.notify_account_state_changed(account_id);
+                    return Ok(ProfileWriteOutcome {
+                        operation_id: operation.unsigned.operation_id,
+                        write: ProfileWrite::Inserted,
+                        profile,
+                    });
+                }
+                Err(PublicationError::Source(SourceStoreError::HeadConflict { .. })) => continue,
+                Err(error) => {
+                    if source_contains_operation(self.app, selector, &operation)? {
+                        match self.app.recover_local_account_core_document(identity) {
+                            Ok(()) => {
+                                let profile = finish_committed(
+                                    self.app,
+                                    account_id,
+                                    operation.unsigned.operation_id,
+                                )?;
+                                self.app.notify_account_state_changed(account_id);
+                                return Ok(ProfileWriteOutcome {
+                                    operation_id: operation.unsigned.operation_id,
+                                    write: ProfileWrite::Inserted,
+                                    profile,
+                                });
+                            }
+                            Err(source) => {
+                                self.app.notify_account_state_changed(account_id);
+                                return Err(ProfileAuthoringError::CommittedRecoveryPending {
+                                    operation_id: operation.unsigned.operation_id,
+                                    source: Box::new(source),
+                                });
+                            }
+                        }
+                    }
+                    return Err(ProfileAuthoringError::Publication(Box::new(error)));
+                }
+            }
+        }
+        Err(ProfileAuthoringError::ConcurrentSourceUpdates)
+    }
+}
+
+fn reduction_source_head(
+    reduction: &hub_viewbase::AccountReduction,
+    selector: SourceSelector,
+) -> Option<SourceHead> {
+    reduction
+        .snapshot()
+        .id_body
+        .source_heads
+        .as_slice()
+        .iter()
+        .find(|head| {
+            head.device_id == selector.device_id
+                && head.device_generation == selector.device_generation
+        })
+        .map(|head| SourceHead {
+            source_seq: head.source_seq,
+            operation_id: head.operation_id,
+        })
+}
+
+fn source_contains_operation(
+    app: &HubApp,
+    selector: SourceSelector,
+    operation: &hub_core::governance::SignedOp,
+) -> Result<bool, ProfileAuthoringError> {
+    let page = app.store().local_sources().load_page(
+        selector,
+        operation.unsigned.id_body.source_seq,
+        1,
+    )?;
+    Ok(page.operations.first() == Some(operation))
+}
+
+fn finish_committed(
+    app: &HubApp,
+    account_id: hub_core::ids::AccountId,
+    operation_id: OperationId,
+) -> Result<ProfileView, ProfileAuthoringError> {
+    let rebuilt = match rebuild_after_commit(app, account_id) {
+        Ok(rebuilt) => rebuilt,
+        Err(source) => {
+            app.notify_account_state_changed(account_id);
+            return Err(ProfileAuthoringError::CommittedProjectionPending {
+                operation_id,
+                source: Box::new(source),
+            });
+        }
+    };
+    if !rebuilt
+        .profile()
+        .accepted
+        .iter()
+        .any(|accepted| accepted.operation_id == operation_id)
+    {
+        return Err(ProfileAuthoringError::OperationRejected);
+    }
+    rebuilt
+        .profile()
+        .profile
+        .clone()
+        .ok_or(ProfileAuthoringError::OperationRejected)
+}
+
+fn rebuild_after_commit(
+    app: &HubApp,
+    account_id: hub_core::ids::AccountId,
+) -> Result<hub_viewbase::AccountReduction, RebuildAccountViewError> {
+    let mut last_error = None;
+    for _ in 0..MAX_SOURCE_HEAD_RETRIES {
+        match app.rebuild_account_reduction(account_id) {
+            Ok(rebuilt) => return Ok(rebuilt),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    Err(last_error.expect("bounded retry count is nonzero"))
+}
+
+fn text_matches(profile: &ProfileView, update: &ProfileTextUpdate) -> bool {
+    profile.display_name == update.display_name
+        && profile.about == update.about
+        && profile.status == update.status
+}
+
+fn validate_device(
+    manifest: &hub_core::manifest::DeviceManifest,
+    device: &DeviceKeyBundle,
+) -> Result<(), ProfileAuthoringError> {
+    let entry = manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| {
+            entry.device_id == device.device_id() && entry.device_generation == device.generation()
+        })
+        .ok_or(ProfileAuthoringError::LocalDeviceInactive)?;
+    if entry.signing_public_key != device.signing_key().public_key()
+        || entry.encryption_public_key != device.encryption_key().public_key()
+    {
+        return Err(ProfileAuthoringError::LocalDeviceMismatch);
+    }
+    Ok(())
+}
+
+fn build_operation(
+    device: &DeviceKeyBundle,
+    manifest_id: hub_core::ids::ManifestId,
+    descriptor: &AccountDocumentDescriptor,
+    expected_head: Option<SourceHead>,
+    reduction: &hub_viewbase::ProfileReduction,
+    update: &ProfileTextUpdate,
+    created_at_ms: u64,
+) -> Result<hub_core::governance::SignedOp, ProfileAuthoringError> {
+    let revision = reduction
+        .accepted
+        .iter()
+        .map(|accepted| accepted.revision)
+        .max()
+        .map_or(Ok(1), |revision| {
+            revision
+                .checked_add(1)
+                .ok_or(ProfileAuthoringError::RevisionExhausted)
+        })?;
+    let profile_parents = OperationCausalParents::new(reduction.heads.clone())?;
+    let profile = ProfileSet {
+        version: WireVersion::new(),
+        revision,
+        profile_parents: profile_parents.clone(),
+        display_name: update.display_name.clone(),
+        about: update.about.clone(),
+        status: update.status.clone(),
+        small_avatar: reduction
+            .profile
+            .as_ref()
+            .and_then(|profile| profile.small_avatar.clone()),
+    };
+    let payload = AccountOperationPayload {
+        version: WireVersion::new(),
+        operation_kind: AccountOperationKind::PROFILE_SET,
+        causal_parents: profile_parents,
+        operation_body: AccountOperationBody::new(encode_canonical_body(&profile)?)?,
+    };
+    let source_seq = expected_head.map_or(1, |head| head.source_seq.checked_add(1).unwrap_or(0));
+    if source_seq == 0 {
+        return Err(ProfileAuthoringError::SourceSequenceExhausted);
+    }
+    let id_body = OperationIdBody {
+        version: WireVersion::new(),
+        account_id: descriptor.account_id,
+        scope_id: descriptor.body.scope_id,
+        document_id: descriptor.document_id,
+        author_device_id: device.device_id(),
+        author_device_generation: device.generation(),
+        author_manifest_id: manifest_id,
+        source_seq,
+        previous_operation_id: expected_head.map(|head| head.operation_id),
+        created_at_ms,
+        carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
+        schema_version: 1,
+        payload: DomainOperationPayload::new(encode_canonical_body(&payload)?)?,
+    };
+    Ok(device.sign_operation(SignedOpUnsigned {
+        version: WireVersion::new(),
+        operation_id: derive_operation_id(&id_body)?,
+        id_body,
+    })?)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ProfileAuthoringError {
+    #[error("local account is not initialized")]
+    AccountNotInitialized,
+    #[error("unlocked local device does not match the durable identity")]
+    LocalDeviceMismatch,
+    #[error("local device is not active in the current manifest")]
+    LocalDeviceInactive,
+    #[error("profile revision is exhausted")]
+    RevisionExhausted,
+    #[error("local source sequence is exhausted")]
+    SourceSequenceExhausted,
+    #[error("signed profile operation was not accepted")]
+    OperationRejected,
+    #[error("local source changed too often while publishing the profile")]
+    ConcurrentSourceUpdates,
+    #[error("profile was committed but projection refresh is pending")]
+    CommittedProjectionPending {
+        operation_id: OperationId,
+        source: Box<RebuildAccountViewError>,
+    },
+    #[error("profile was committed but account-core recovery is pending")]
+    CommittedRecoveryPending {
+        operation_id: OperationId,
+        source: Box<AccountCoreRecoveryError>,
+    },
+    #[error(transparent)]
+    Canonical(#[from] CanonicalWireError),
+    #[error(transparent)]
+    Limit(#[from] LimitError),
+    #[error(transparent)]
+    Crypto(#[from] CryptoError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Source(#[from] SourceStoreError),
+    #[error(transparent)]
+    Document(#[from] DocumentError),
+    #[error(transparent)]
+    Publication(Box<PublicationError>),
+    #[error(transparent)]
+    Rebuild(#[from] RebuildAccountViewError),
+    #[error("account-core recovery failed")]
+    Recovery(#[source] Box<AccountCoreRecoveryError>),
+}
+
+impl From<AccountCoreRecoveryError> for ProfileAuthoringError {
+    fn from(error: AccountCoreRecoveryError) -> Self {
+        Self::Recovery(Box::new(error))
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -7,6 +7,7 @@ mod activity_retention;
 mod authority_commit;
 mod data_dir;
 mod db;
+mod document_recovery;
 mod documents;
 mod error;
 mod governance;
@@ -38,6 +39,9 @@ pub use authority_commit::{
 };
 pub use data_dir::{DataDir, HUB_DATA_DIR_ENV};
 pub use db::Store;
+pub use document_recovery::{
+    DocumentRecoveryCursor, DocumentRecoveryRepository, DocumentRecoveryStoreError,
+};
 pub use documents::{
     ActivityRetentionGcReport, CheckpointKind, CheckpointSnapshot, DocumentCatalogEntry,
     DocumentCatalogPage, DocumentDescriptor, DocumentHead, DocumentPage, DocumentPeerCommit,

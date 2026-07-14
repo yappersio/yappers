@@ -4,19 +4,18 @@ use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableHandle};
 
 use crate::{StoreError, StoreResult, repository_usage, schema, source_log};
 
-pub const CURRENT_SCHEMA_VERSION: u64 = 1;
+const LEGACY_SCHEMA_VERSION: u64 = 1;
+pub const CURRENT_SCHEMA_VERSION: u64 = 2;
+
+enum SchemaState {
+    Fresh,
+    Legacy,
+    Current,
+}
 
 pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
-    let fresh = require_current_table_set(database)?;
-    if !fresh {
-        let found = read_version(database)?;
-        if found != CURRENT_SCHEMA_VERSION {
-            return Err(StoreError::UnsupportedSchema {
-                found,
-                supported: CURRENT_SCHEMA_VERSION,
-            });
-        }
-    }
+    let state = inspect_schema(database)?;
+    let fresh = matches!(state, SchemaState::Fresh);
 
     let mut write = database.begin_write()?;
     write.set_durability(redb::Durability::Immediate)?;
@@ -34,6 +33,8 @@ pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
         write
             .open_table(schema::PACKET_EVIDENCE_USAGE)?
             .insert("count", &[0, 1, 0, 0, 0, 0, 0, 0, 0, 0][..])?;
+    }
+    if !matches!(state, SchemaState::Current) {
         write
             .open_table(schema::META)?
             .insert(schema::SCHEMA_VERSION_KEY, CURRENT_SCHEMA_VERSION)?;
@@ -69,6 +70,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::INBOX_RECEIPTS)?;
     write.open_table(schema::OUTBOX_RECEIPTS)?;
     write.open_table(schema::DOCUMENTS)?;
+    write.open_table(schema::DOCUMENT_RECOVERY)?;
     write.open_table(schema::CHECKPOINTS)?;
     write.open_table(schema::PEER_SYNC_STATES)?;
     write.open_table(schema::LOCAL_DIAGNOSTICS)?;
@@ -136,23 +138,44 @@ fn initialize_or_audit_repository_usage(
     Ok(())
 }
 
-fn require_current_table_set(database: &redb::Database) -> StoreResult<bool> {
+fn inspect_schema(database: &redb::Database) -> StoreResult<SchemaState> {
     let read = database.begin_read()?;
     let found = read
         .list_tables()?
         .map(|table| table.name().to_owned())
         .collect::<BTreeSet<_>>();
     if found.is_empty() {
-        return Ok(true);
+        return Ok(SchemaState::Fresh);
     }
-    let expected = schema::TABLE_NAMES
+    if !found.contains("meta") {
+        return Err(StoreError::TableSetMismatch);
+    }
+    drop(read);
+    let version = read_version(database)?;
+    let current = schema::TABLE_NAMES
         .into_iter()
         .map(str::to_owned)
         .collect::<BTreeSet<_>>();
-    if found != expected {
-        return Err(StoreError::TableSetMismatch);
+    if version == CURRENT_SCHEMA_VERSION {
+        return if found == current {
+            Ok(SchemaState::Current)
+        } else {
+            Err(StoreError::TableSetMismatch)
+        };
     }
-    Ok(false)
+    if version == LEGACY_SCHEMA_VERSION {
+        let mut legacy = current;
+        legacy.remove("document_recovery");
+        return if found == legacy {
+            Ok(SchemaState::Legacy)
+        } else {
+            Err(StoreError::TableSetMismatch)
+        };
+    }
+    Err(StoreError::UnsupportedSchema {
+        found: version,
+        supported: CURRENT_SCHEMA_VERSION,
+    })
 }
 
 fn map_source_usage_error(error: crate::SourceStoreError) -> StoreError {

@@ -62,6 +62,18 @@ impl HubApp {
         Ok(checkpoint)
     }
 
+    pub(crate) fn rebuild_account_reduction(
+        &self,
+        account_id: AccountId,
+    ) -> Result<hub_viewbase::AccountReduction, RebuildAccountViewError> {
+        let prepared = prepare_rebuilt_account_view(self.store(), account_id)?;
+        let base = prepared.base.clone();
+        self.store()
+            .account_views()
+            .publish_rebuilt_checkpoint(&prepared.evidence, &prepared.checkpoint)?;
+        Ok(base)
+    }
+
     pub fn complete_pairing_catch_up(
         &self,
         account_id: AccountId,

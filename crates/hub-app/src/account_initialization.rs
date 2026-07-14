@@ -14,7 +14,7 @@ use hub_store::{InitialIdentity, LocalIdentity, StoreError};
 use hub_viewbase::ExternalContactEvidenceCatalog;
 use zeroize::Zeroizing;
 
-use crate::{HubAccountRebuildError, HubApp, RebuildAccountViewError};
+use crate::{AccountCoreRecoveryError, HubAccountRebuildError, HubApp, RebuildAccountViewError};
 
 #[derive(Clone, Copy, Debug)]
 pub enum InitialVaultProtector<'password> {
@@ -216,6 +216,14 @@ impl HubApp {
     }
 
     fn activate_account(&self, account_id: AccountId) -> Result<(), LocalAccountActivationError> {
+        let identity = self
+            .store()
+            .local_identity()?
+            .ok_or(LocalAccountActivationError::IdentityUnavailable)?;
+        if identity.account_id() != account_id {
+            return Err(LocalAccountActivationError::IdentityMismatch);
+        }
+        self.recover_local_account_core_document(identity)?;
         self.rebuild_account_view(account_id)?;
         self.rebuild_account(account_id, &[], &ExternalContactEvidenceCatalog::empty())?;
         Ok(())
@@ -274,10 +282,22 @@ pub enum AccountInitializationError {
 pub enum LocalAccountActivationError {
     #[error(transparent)]
     Store(#[from] StoreError),
+    #[error("local identity is unavailable during account activation")]
+    IdentityUnavailable,
+    #[error("local identity does not match the account being activated")]
+    IdentityMismatch,
+    #[error("local account-core recovery failed")]
+    Recovery(#[source] Box<AccountCoreRecoveryError>),
     #[error("initial account-view publication failed")]
     View(#[source] Box<RebuildAccountViewError>),
     #[error("initial account runtime rebuild failed")]
     Runtime(#[source] Box<HubAccountRebuildError>),
+}
+
+impl From<AccountCoreRecoveryError> for LocalAccountActivationError {
+    fn from(error: AccountCoreRecoveryError) -> Self {
+        Self::Recovery(Box::new(error))
+    }
 }
 
 impl From<RebuildAccountViewError> for LocalAccountActivationError {

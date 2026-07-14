@@ -50,6 +50,7 @@ pub struct RejectedProfileOperation {
 pub struct ProfileReduction {
     pub account_id: AccountId,
     pub profile: Option<ProfileView>,
+    pub heads: Vec<OperationId>,
     pub accepted: Vec<AcceptedProfileOperation>,
     pub buffered: Vec<BufferedProfileOperation>,
     pub rejected: Vec<RejectedProfileOperation>,
@@ -347,14 +348,35 @@ fn reduce_profile_iter<'a>(
     buffered.sort_by_key(|evidence| evidence.operation_id);
     rejected.sort_by_key(|evidence| evidence.operation_id);
     let profile = select_profile(&accepted, &indexed);
+    let heads = profile_heads(&accepted, &indexed);
 
     Ok(ProfileReduction {
         account_id,
         profile,
+        heads,
         accepted,
         buffered,
         rejected,
     })
+}
+
+fn profile_heads(
+    accepted: &[AcceptedProfileOperation],
+    indexed: &BTreeMap<OperationId, IndexedOperation<'_>>,
+) -> Vec<OperationId> {
+    let mut heads = accepted
+        .iter()
+        .map(|evidence| evidence.operation_id)
+        .collect::<BTreeSet<_>>();
+    for evidence in accepted {
+        for parent in profile_body(evidence.operation_id, indexed)
+            .profile_parents
+            .as_slice()
+        {
+            heads.remove(parent);
+        }
+    }
+    heads.into_iter().collect()
 }
 
 fn index_operations<'a>(
