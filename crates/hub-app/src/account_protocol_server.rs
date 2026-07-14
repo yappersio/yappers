@@ -1,5 +1,6 @@
 use std::{fmt, sync::Arc, time::SystemTime};
 
+use hub_core::ids::ManifestId;
 use hub_net::{
     DeviceCatalogHandler, EndpointMode, FriendPacketHandler, FriendRequestHandler,
     HubConnectionEvents, HubProtocol, HubRouter, HubRouterBuilder, IrohEndpoint, IrohEndpointAddr,
@@ -19,6 +20,7 @@ use crate::{
 /// Owns one unlocked account device endpoint and its configured inbound account ALPNs.
 pub struct AccountProtocolServer {
     identity: LocalIdentity,
+    authority_manifest_id: ManifestId,
     device: Arc<hub_crypto::DeviceKeyBundle>,
     connection_events: HubConnectionEvents,
     router: HubRouter,
@@ -54,6 +56,9 @@ impl AccountProtocolServer {
         };
         let identity = node.identity();
         let proof = app.current_manifest_proof(identity.account_id())?;
+        let authority_manifest_id = crate::friend_ingress::validate_manifest_proof(&proof)?
+            .manifest
+            .manifest_id;
         let device = node.shared_signing_device();
         let friend_request =
             FriendRequestIngress::new(Arc::clone(&app), Arc::clone(&device), proof.clone())?;
@@ -115,6 +120,7 @@ impl AccountProtocolServer {
         let router = builder.spawn()?;
         Ok(Self {
             identity,
+            authority_manifest_id,
             device,
             connection_events,
             router,
@@ -143,6 +149,10 @@ impl AccountProtocolServer {
 
     pub(crate) fn signing_device(&self) -> Arc<hub_crypto::DeviceKeyBundle> {
         Arc::clone(&self.device)
+    }
+
+    pub(crate) const fn authority_manifest_id(&self) -> ManifestId {
+        self.authority_manifest_id
     }
 
     pub async fn shutdown(self) -> Result<(), AccountProtocolServerError> {

@@ -102,7 +102,13 @@ impl AccountNetworkRuntime {
         let device = server.signing_device();
         let proof = app.current_manifest_proof(identity.account_id())?;
         let routes = build_routes(&app, identity, Arc::clone(&device), proof.clone())?;
-        let authority_manifest_id = routes.authority_manifest_id;
+        let authority_manifest_id = server.authority_manifest_id();
+        if routes.authority_manifest_id != authority_manifest_id {
+            return Err(AccountNetworkRuntimeError::AuthorityRestartRequired {
+                started_manifest_id: authority_manifest_id,
+                current_manifest_id: routes.authority_manifest_id,
+            });
+        }
         let delivery_peers = routes.delivery_peers.clone();
         let manifest_devices = routes.manifest_devices.clone();
         let endpoint = server.endpoint().clone();
@@ -155,6 +161,11 @@ impl AccountNetworkRuntime {
     #[must_use]
     pub const fn route_report(&self) -> AccountNetworkRouteReport {
         self.route_report
+    }
+
+    #[must_use]
+    pub(crate) const fn authority_manifest_id(&self) -> ManifestId {
+        self.authority_manifest_id
     }
 
     pub async fn reconcile_routes(

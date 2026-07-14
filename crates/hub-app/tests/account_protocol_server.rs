@@ -6,8 +6,9 @@ use std::{
 };
 
 use hub_app::{
-    AccountNetworkRouteReport, AccountNetworkRuntime, AccountNetworkRuntimeError,
-    DefaultMailboxRoute, FriendRequestIngress, HubApp, InitialVaultProtector,
+    AccountNetworkRefresh, AccountNetworkRouteReport, AccountNetworkSupervisor,
+    AccountNetworkSupervisorError, DefaultMailboxRoute, FriendRequestIngress, HubApp,
+    InitialVaultProtector,
 };
 use hub_core::{
     codec::decode_canonical_body,
@@ -25,7 +26,7 @@ use iroh::SecretKey;
 use tokio::time::timeout;
 
 #[tokio::test]
-async fn account_network_runtime_composes_six_alpns_and_background_workers() {
+async fn account_network_supervisor_restarts_all_alpns_after_authority_change() {
     let directory = tempfile::tempdir().unwrap();
     let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
     app.create_account(InitialVaultProtector::WindowsUser)
@@ -35,16 +36,22 @@ async fn account_network_runtime_composes_six_alpns_and_background_workers() {
         .await
         .unwrap();
     let mailbox_route = DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
-    let mut runtime =
-        AccountNetworkRuntime::start(Arc::clone(&app), EndpointMode::LocalOnly, &mailbox_route)
-            .await
-            .unwrap();
-    let runtime_endpoint = runtime.endpoint().clone();
+    let mut supervisor = AccountNetworkSupervisor::start(
+        Arc::clone(&app),
+        EndpointMode::LocalOnly,
+        mailbox_route.clone(),
+    )
+    .await
+    .unwrap();
     assert_eq!(
-        runtime.identity().iroh_endpoint_id().as_bytes(),
-        runtime.endpoint().id().as_bytes()
+        supervisor.identity().unwrap().iroh_endpoint_id().as_bytes(),
+        supervisor.endpoint_addr().unwrap().id.as_bytes()
     );
-    assert_eq!(runtime.route_report(), AccountNetworkRouteReport::default());
+    let responder_identity = supervisor.identity().unwrap();
+    assert_eq!(
+        supervisor.route_report(),
+        Some(AccountNetworkRouteReport::default())
+    );
 
     let client = EndpointConfig::new(SecretKey::from_bytes(&[72; 32]), EndpointMode::LocalOnly)
         .bind()
@@ -60,7 +67,7 @@ async fn account_network_runtime_composes_six_alpns_and_background_workers() {
     ] {
         let connection = timeout(
             Duration::from_secs(5),
-            HubDialer::new(protocol).connect(&client, runtime.endpoint_addr()),
+            HubDialer::new(protocol).connect(&client, supervisor.endpoint_addr().unwrap()),
         )
         .await
         .unwrap()
@@ -69,7 +76,7 @@ async fn account_network_runtime_composes_six_alpns_and_background_workers() {
     }
 
     let proof = app
-        .current_manifest_proof(runtime.identity().account_id())
+        .current_manifest_proof(supervisor.identity().unwrap().account_id())
         .unwrap();
     let proof = decode_canonical_body::<ManifestGovernanceProof>(proof.as_slice()).unwrap();
     let mut entropy = OsEntropy;
@@ -78,7 +85,7 @@ async fn account_network_runtime_composes_six_alpns_and_background_workers() {
     let binding = added_device
         .sign_transport_binding(TransportBindingUnsigned {
             version: WireVersion::new(),
-            account_id: runtime.identity().account_id(),
+            account_id: supervisor.identity().unwrap().account_id(),
             device_id: added_device.device_id(),
             device_generation: added_device.generation(),
             iroh_endpoint_id: IrohEndpointId::from_bytes(*added_endpoint.as_bytes()),
@@ -105,13 +112,66 @@ async fn account_network_runtime_composes_six_alpns_and_background_workers() {
             proof.manifest.id_body.governance_heads.as_slice(),
         )
         .unwrap();
-    assert!(matches!(
-        runtime.reconcile_routes().await,
-        Err(AccountNetworkRuntimeError::AuthorityRestartRequired { .. })
-    ));
+    let refresh = supervisor.refresh_after_mutation().await.unwrap();
+    let AccountNetworkRefresh::Restarted {
+        previous_manifest_id,
+        current_manifest_id,
+        restart_count,
+        routes,
+    } = refresh
+    else {
+        panic!("authority mutation must restart the account network runtime");
+    };
+    assert_eq!(previous_manifest_id, proof.manifest.manifest_id);
+    assert_ne!(current_manifest_id, previous_manifest_id);
+    assert_eq!(restart_count, 1);
+    assert_eq!(
+        routes.manifest_refresh_routes + routes.unresolved_manifest_devices,
+        1
+    );
+    assert_eq!(supervisor.restart_count(), 1);
+    for protocol in [
+        HubProtocol::FriendRequest,
+        HubProtocol::FriendPacket,
+        HubProtocol::DeviceCatalog,
+        HubProtocol::DeviceSync,
+        HubProtocol::PeerGovernance,
+        HubProtocol::ManifestRefresh,
+    ] {
+        let connection = timeout(
+            Duration::from_secs(5),
+            HubDialer::new(protocol).connect(&client, supervisor.endpoint_addr().unwrap()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        connection.close(0u8.into(), b"restarted protocol registered");
+    }
+    let added_client =
+        EndpointConfig::new(SecretKey::from_bytes(&[74; 32]), EndpointMode::LocalOnly)
+            .bind()
+            .await
+            .unwrap();
+    let current_proof = app
+        .current_manifest_proof(responder_identity.account_id())
+        .unwrap();
+    let fetched = app
+        .device_catalog()
+        .fetch(
+            &added_client,
+            supervisor.endpoint_addr().unwrap(),
+            &added_device,
+            &current_proof,
+            responder_identity.device_id(),
+            responder_identity.device_generation(),
+            &mut OsEntropy,
+        )
+        .await
+        .unwrap();
+    assert_eq!(fetched.requester_manifest_id(), current_manifest_id);
+    added_client.close().await;
 
-    runtime.shutdown().await.unwrap();
-    assert!(runtime_endpoint.is_closed());
+    supervisor.shutdown().await.unwrap();
     client.close().await;
     mailbox.close().await;
 }
@@ -178,11 +238,14 @@ async fn live_reconcile_adds_connection_retry_route_and_removes_blocked_peer() {
     let sender_device = sender_node.shared_signing_device();
     sender_node.shutdown().await;
 
-    let mut runtime =
-        AccountNetworkRuntime::start(Arc::clone(&sender), EndpointMode::LocalOnly, &mailbox_route)
-            .await
-            .unwrap();
-    assert_eq!(runtime.route_report().delivery_routes, 0);
+    let mut supervisor = AccountNetworkSupervisor::start(
+        Arc::clone(&sender),
+        EndpointMode::LocalOnly,
+        mailbox_route.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(supervisor.route_report().unwrap().delivery_routes, 0);
     let authored = sender
         .friend_authoring()
         .request(
@@ -197,14 +260,20 @@ async fn live_reconcile_adds_connection_retry_route_and_removes_blocked_peer() {
         )
         .unwrap();
     let delivery_id = authored.delivery.envelope.delivery_id;
-    let reconciled = runtime.reconcile_routes().await.unwrap();
+    let AccountNetworkRefresh::Reconciled(reconciled) =
+        supervisor.refresh_after_mutation().await.unwrap()
+    else {
+        panic!("contact mutation must not restart unchanged authority");
+    };
     assert_eq!(reconciled.routes.delivery_routes, 1);
     assert_eq!(reconciled.delivery_routes_applied, 1);
     assert_eq!(reconciled.delivery_routes_removed, 0);
     let connection = timeout(
         Duration::from_secs(5),
-        HubDialer::new(HubProtocol::DeviceCatalog)
-            .connect(receiver_node.endpoint(), runtime.endpoint_addr()),
+        HubDialer::new(HubProtocol::DeviceCatalog).connect(
+            receiver_node.endpoint(),
+            supervisor.endpoint_addr().unwrap(),
+        ),
     )
     .await
     .unwrap()
@@ -245,13 +314,54 @@ async fn live_reconcile_adds_connection_retry_route_and_removes_blocked_peer() {
         .friend_private_decisions()
         .block(&sender_device, receiver_identity.account_id(), now_ms())
         .unwrap();
-    let reconciled = runtime.reconcile_routes().await.unwrap();
+    let AccountNetworkRefresh::Reconciled(reconciled) =
+        supervisor.refresh_after_mutation().await.unwrap()
+    else {
+        panic!("block mutation must not restart unchanged authority");
+    };
     assert_eq!(reconciled.routes.delivery_routes, 0);
     assert_eq!(reconciled.delivery_routes_applied, 0);
     assert_eq!(reconciled.delivery_routes_removed, 1);
 
-    runtime.shutdown().await.unwrap();
+    supervisor.shutdown().await.unwrap();
     receiver_router.shutdown().await.unwrap();
+    mailbox.close().await;
+}
+
+#[tokio::test]
+async fn reconciliation_failure_stops_network_and_recover_restarts_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    app.create_account(InitialVaultProtector::WindowsUser)
+        .unwrap();
+    let identity = app.store().local_identity().unwrap().unwrap();
+    let mailbox = EndpointConfig::new(SecretKey::from_bytes(&[75; 32]), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let mailbox_route = DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
+    let mut supervisor =
+        AccountNetworkSupervisor::start(Arc::clone(&app), EndpointMode::LocalOnly, mailbox_route)
+            .await
+            .unwrap();
+    app.store()
+        .hub_cards()
+        .remove_account(identity.account_id())
+        .unwrap();
+
+    assert!(matches!(
+        supervisor.refresh_after_mutation().await,
+        Err(AccountNetworkSupervisorError::RefreshStopped(_))
+    ));
+    assert_eq!(supervisor.identity(), None);
+    assert_eq!(supervisor.endpoint_addr(), None);
+    assert_eq!(supervisor.route_report(), None);
+
+    let recovered = supervisor.recover().await.unwrap();
+    assert_eq!(recovered, AccountNetworkRouteReport::default());
+    assert_eq!(supervisor.identity(), Some(identity));
+    assert!(supervisor.endpoint_addr().is_some());
+    supervisor.shutdown().await.unwrap();
     mailbox.close().await;
 }
 

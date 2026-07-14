@@ -2,6 +2,7 @@
 
 mod account_initialization;
 mod account_network_runtime;
+mod account_network_supervisor;
 mod account_projection;
 mod account_protocol_server;
 mod account_sync;
@@ -59,6 +60,9 @@ pub use account_initialization::{
 pub use account_network_runtime::{
     AccountNetworkReconcileReport, AccountNetworkRouteReport, AccountNetworkRuntime,
     AccountNetworkRuntimeConfig, AccountNetworkRuntimeError,
+};
+pub use account_network_supervisor::{
+    AccountNetworkRefresh, AccountNetworkSupervisor, AccountNetworkSupervisorError,
 };
 pub use account_projection::{
     AccountContact, AccountContactState, AccountPeerProfile, AccountProfile, AccountProjection,
