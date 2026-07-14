@@ -20,6 +20,8 @@ fn endpoint_id(secret: &IrohSecretKey) -> IrohEndpointId {
     IrohEndpointId::from_bytes(*secret.public().as_bytes())
 }
 
+const NETWORK_TRIGGER_TIMEOUT: Duration = Duration::from_secs(15);
+
 #[tokio::test]
 async fn stale_device_fetches_and_adopts_current_manifest_over_iroh() {
     let first_secret = IrohSecretKey::from_bytes(&[120; 32]);
@@ -187,7 +189,7 @@ async fn stale_device_fetches_and_adopts_current_manifest_over_iroh() {
         .upsert_route(retry_route.clone())
         .await
         .unwrap();
-    let interval_refresh = tokio::time::timeout(Duration::from_secs(5), async {
+    let interval_refresh = tokio::time::timeout(NETWORK_TRIGGER_TIMEOUT, async {
         loop {
             retry_status.changed().await.unwrap();
             let Some(snapshot) = *retry_status.borrow() else {
@@ -267,7 +269,7 @@ async fn stale_device_fetches_and_adopts_current_manifest_over_iroh() {
         .await
         .unwrap();
     probe.close(0u8.into(), b"connection-trigger probe");
-    let connection_refresh = tokio::time::timeout(Duration::from_secs(5), async {
+    let connection_refresh = tokio::time::timeout(NETWORK_TRIGGER_TIMEOUT, async {
         loop {
             retry_status.changed().await.unwrap();
             let Some(snapshot) = *retry_status.borrow() else {

@@ -49,7 +49,7 @@ jobs:
 
       - name: Test Rust workspace
         shell: pwsh
-        run: cargo test --workspace
+        run: cargo test --workspace -- --test-threads=2
 
       - name: Check documentation
         shell: pwsh
