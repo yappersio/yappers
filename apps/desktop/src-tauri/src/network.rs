@@ -109,6 +109,15 @@ impl DesktopNetwork {
             .is_some_and(|supervisor| supervisor.identity().is_some())
     }
 
+    #[cfg(test)]
+    pub fn authority_checkpoint(&self) -> Option<(hub_core::ids::ManifestId, u64)> {
+        let supervisor = self.supervisor.as_ref()?;
+        Some((
+            supervisor.authority_manifest_id()?,
+            supervisor.restart_count(),
+        ))
+    }
+
     pub async fn ensure_running(
         &mut self,
         app: Arc<HubApp>,

@@ -18,6 +18,7 @@ pub fn run() {
             commands::get_app_snapshot,
             commands::create_account,
             commands::import_account,
+            commands::enable_device_admin,
             commands::approve_pairing,
             commands::publish_friend_code,
             commands::request_friend,
@@ -27,6 +28,7 @@ pub fn run() {
             commands::get_activity_page,
             commands::retry_delivery,
             commands::cancel_delivery,
+            commands::revoke_device,
             commands::ignore_contact,
             commands::block_contact
         ])

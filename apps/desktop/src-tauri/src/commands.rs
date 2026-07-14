@@ -4,7 +4,7 @@ use tauri::{AppHandle, Emitter, State};
 use crate::state::{
     ActivityCursorSnapshot, ActivityPageResponse, AppSnapshot, ApprovedPairingResponse,
     CreatedAccountResponse, DeliveryActionResponse, DesktopState, DesktopStateError,
-    FriendControlResponse, PacketDeliveryResponse, RecentActivityResponse,
+    DeviceRevokeResponse, FriendControlResponse, PacketDeliveryResponse, RecentActivityResponse,
 };
 
 #[derive(Debug, Serialize)]
@@ -30,6 +30,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::BackupUnavailable => "backup_unavailable",
             DesktopStateError::AccountInitialization => "account_initialization_failed",
             DesktopStateError::AccountProjection => "account_projection_failed",
+            DesktopStateError::DeviceProjection => "device_projection_failed",
             DesktopStateError::ClockUnavailable => "clock_unavailable",
             DesktopStateError::InvalidAccountId => "invalid_account_id",
             DesktopStateError::InvalidRequestId => "invalid_request_id",
@@ -53,6 +54,15 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::ActivityProjection => "activity_projection_failed",
             DesktopStateError::DeliveryAction => "delivery_action_failed",
             DesktopStateError::DeliveryNotRetryable => "delivery_not_retryable",
+            DesktopStateError::InvalidDeviceId => "invalid_device_id",
+            DesktopStateError::CannotRevokeLocalDevice => "cannot_revoke_local_device",
+            DesktopStateError::DeviceGenerationUnknown => "device_generation_unknown",
+            DesktopStateError::DeviceGenerationNotActive => "device_generation_not_active",
+            DesktopStateError::DeviceAdminRequired => "device_admin_required",
+            DesktopStateError::DeviceAdminUnavailable => "device_admin_unavailable",
+            DesktopStateError::RootSeedMismatch => "root_seed_mismatch",
+            DesktopStateError::DeviceAdminImport => "device_admin_import_failed",
+            DesktopStateError::DeviceRevoke => "device_revoke_failed",
             DesktopStateError::DeviceUnlock => "device_unlock_failed",
             DesktopStateError::FriendDecision => "friend_decision_failed",
         };
@@ -88,6 +98,20 @@ pub async fn import_account(
         .map_err(CommandError::from)?;
     emit_revision(&app, snapshot.revision());
     crate::spawn_network_start(app);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub async fn enable_device_admin(
+    words: String,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<AppSnapshot, CommandError> {
+    let snapshot = state
+        .enable_device_admin(words)
+        .await
+        .map_err(CommandError::from)?;
+    emit_revision(&app, snapshot.revision());
     Ok(snapshot)
 }
 
@@ -208,6 +232,26 @@ pub async fn get_recent_activity(
     state: State<'_, DesktopState>,
 ) -> Result<RecentActivityResponse, CommandError> {
     state.recent_activity().await.map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn revoke_device(
+    device_id: String,
+    device_generation: u32,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<DeviceRevokeResponse, CommandError> {
+    let result = state.revoke_device(device_id, device_generation).await;
+    match result {
+        Ok(response) => {
+            emit_revision(&app, response.revision());
+            Ok(response)
+        }
+        Err(error) => {
+            emit_revision(&app, state.revision());
+            Err(error.into())
+        }
+    }
 }
 
 #[tauri::command]

@@ -9,8 +9,8 @@ use std::{
 };
 
 use hub_app::{
-    AccountInitializationError, AccountInitializationOutcome, AccountStateChange,
-    FriendPrivateDecisionError, HubApp, InitialVaultProtector,
+    AccountInitializationError, AccountInitializationOutcome, AccountPairingApprovalError,
+    AccountStateChange, FriendPrivateDecisionError, HubApp, InitialVaultProtector,
 };
 use hub_core::{
     ids::{AccountId, DeliveryId, FriendRequestId},
@@ -41,6 +41,8 @@ pub use packet::{
     ActivityCursorSnapshot, ActivityPageResponse, DeliveryActionResponse, PacketDeliveryResponse,
     RecentActivityResponse,
 };
+mod device;
+pub use device::DeviceRevokeResponse;
 
 pub struct DesktopState {
     app: Arc<HubApp>,
@@ -168,6 +170,7 @@ pub enum DesktopStateError {
     BackupUnavailable,
     AccountInitialization,
     AccountProjection,
+    DeviceProjection,
     ClockUnavailable,
     InvalidAccountId,
     InvalidRequestId,
@@ -191,6 +194,15 @@ pub enum DesktopStateError {
     ActivityProjection,
     DeliveryAction,
     DeliveryNotRetryable,
+    InvalidDeviceId,
+    CannotRevokeLocalDevice,
+    DeviceGenerationUnknown,
+    DeviceGenerationNotActive,
+    DeviceAdminRequired,
+    DeviceAdminUnavailable,
+    RootSeedMismatch,
+    DeviceAdminImport,
+    DeviceRevoke,
     DeviceUnlock,
     FriendDecision,
 }
@@ -435,10 +447,12 @@ impl DesktopState {
         });
         let report = result.map_err(|error| {
             self.revision.fetch_add(1, Ordering::AcqRel);
-            if matches!(error, DesktopPairingNetworkError::Unconfigured) {
-                DesktopStateError::PairingUnavailable
-            } else {
-                DesktopStateError::PairingApproval
+            match error {
+                DesktopPairingNetworkError::Unconfigured => DesktopStateError::PairingUnavailable,
+                DesktopPairingNetworkError::Approval(AccountPairingApprovalError::RootUnlock(
+                    error,
+                )) => device::map_root_unlock_error(error),
+                _ => DesktopStateError::PairingApproval,
             }
         })?;
         self.friend_code_published.store(false, Ordering::Release);

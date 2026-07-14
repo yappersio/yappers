@@ -1,4 +1,6 @@
-use hub_app::{AccountContactState, AccountProjection, HubApp};
+use hub_app::{
+    AccountContactState, AccountDeviceList, AccountProjection, DeviceAuthorityStatus, HubApp,
+};
 use hub_store::LocalIdentity;
 use serde::Serialize;
 
@@ -13,6 +15,8 @@ pub struct ReadyAccountSnapshot {
     pub profile: Option<ProfileSnapshot>,
     pub friend_code: Option<String>,
     pub contacts: Vec<ContactSnapshot>,
+    pub devices: DeviceListSnapshot,
+    pub is_admin: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -53,6 +57,32 @@ enum ContactSnapshotState {
     Blocked,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceListSnapshot {
+    manifest_id: String,
+    items: Vec<DeviceSnapshot>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeviceSnapshot {
+    device_id: String,
+    device_generation: u32,
+    status: DeviceStatusSnapshot,
+    is_local: bool,
+    iroh_endpoint_id: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum DeviceStatusSnapshot {
+    Active,
+    Revoked,
+    Conflict,
+    Inactive,
+}
+
 pub fn ready_account_snapshot(
     app: &HubApp,
     identity: LocalIdentity,
@@ -62,12 +92,33 @@ pub fn ready_account_snapshot(
     let projection = app
         .project_account(identity.account_id(), now_ms)
         .map_err(|_| DesktopStateError::AccountProjection)?;
-    Ok(map_projection(identity, projection, friend_code_published))
+    let devices = app
+        .devices()
+        .list()
+        .map_err(|_| DesktopStateError::DeviceProjection)?;
+    if projection
+        .manifest_id
+        .is_some_and(|manifest_id| manifest_id != devices.manifest_id)
+    {
+        return Err(DesktopStateError::DeviceProjection);
+    }
+    let is_admin = app
+        .has_local_root(identity.account_id())
+        .map_err(|_| DesktopStateError::DeviceProjection)?;
+    Ok(map_projection(
+        identity,
+        projection,
+        devices,
+        is_admin,
+        friend_code_published,
+    ))
 }
 
 fn map_projection(
     identity: LocalIdentity,
     projection: AccountProjection,
+    devices: AccountDeviceList,
+    is_admin: bool,
     friend_code_published: bool,
 ) -> ReadyAccountSnapshot {
     ReadyAccountSnapshot {
@@ -109,5 +160,25 @@ fn map_projection(
                 }),
             })
             .collect(),
+        devices: DeviceListSnapshot {
+            manifest_id: encode_id(devices.manifest_id.as_bytes()),
+            items: devices
+                .devices
+                .into_iter()
+                .map(|device| DeviceSnapshot {
+                    device_id: encode_id(device.device_id.as_bytes()),
+                    device_generation: device.device_generation,
+                    status: match device.status {
+                        DeviceAuthorityStatus::Active => DeviceStatusSnapshot::Active,
+                        DeviceAuthorityStatus::Revoked => DeviceStatusSnapshot::Revoked,
+                        DeviceAuthorityStatus::Conflict => DeviceStatusSnapshot::Conflict,
+                        DeviceAuthorityStatus::Inactive => DeviceStatusSnapshot::Inactive,
+                    },
+                    is_local: device.is_local,
+                    iroh_endpoint_id: device.iroh_endpoint_id.map(|id| encode_id(id.as_bytes())),
+                })
+                .collect(),
+        },
+        is_admin,
     }
 }

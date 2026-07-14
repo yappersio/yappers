@@ -37,6 +37,10 @@ async fn create_returns_seed_once_and_redacts_debug() {
     assert_eq!(serialized["accountId"], ready.account_id);
     assert_eq!(serialized["profile"], serde_json::Value::Null);
     assert_eq!(serialized["contacts"], serde_json::json!([]));
+    assert_eq!(serialized["devices"]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(serialized["devices"]["items"][0]["isLocal"], true);
+    assert_eq!(serialized["devices"]["items"][0]["status"], "active");
+    assert_eq!(serialized["isAdmin"], true);
     assert_eq!(created.backup_words.split_whitespace().count(), 12);
     assert!(!format!("{created:?}").contains(created.backup_words.as_str()));
     assert!(matches!(
@@ -147,6 +151,35 @@ async fn delivery_actions_reject_malformed_ids_before_network_work() {
             .cancel_delivery(account_id, "invalid".to_owned())
             .await,
         Err(DesktopStateError::InvalidDeliveryId)
+    ));
+}
+
+#[tokio::test]
+async fn revoke_rejects_malformed_device_id_before_unlock() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+
+    assert!(matches!(
+        state.revoke_device("invalid".to_owned(), 0).await,
+        Err(DesktopStateError::InvalidDeviceId)
+    ));
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn revoke_rejects_the_running_local_device() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    let snapshot = state.import_account(MNEMONIC.to_owned()).await.unwrap();
+    let AccountSnapshot::Ready(ready) = snapshot.account else {
+        panic!("imported account should be ready");
+    };
+
+    assert!(matches!(
+        state
+            .revoke_device(ready.device_id, ready.device_generation)
+            .await,
+        Err(DesktopStateError::CannotRevokeLocalDevice)
     ));
 }
 
@@ -401,6 +434,58 @@ async fn desktop_pairing_reuses_account_network_and_returns_real_device() {
             approved.snapshot.backend.network,
             NetworkSnapshot::Ready
         ));
+        assert!(!joiner.has_local_root(joined.identity.account_id()).unwrap());
+        drop(joiner);
+        let joiner_state = DesktopState::open(Some(joiner_directory.path())).unwrap();
+        assert!(matches!(
+            joiner_state
+                .enable_device_admin(
+                    "legal winner thank year wave sausage worth useful legal winner thank yellow"
+                        .to_owned()
+                )
+                .await,
+            Err(DesktopStateError::RootSeedMismatch)
+        ));
+        let elevated = joiner_state
+            .enable_device_admin(MNEMONIC.to_owned())
+            .await
+            .unwrap();
+        let AccountSnapshot::Ready(elevated) = elevated.account else {
+            panic!("paired account should remain ready");
+        };
+        assert!(elevated.is_admin);
+        joiner_state.app.unlock_local_root_windows().unwrap().lock();
+        drop(joiner_state);
+
+        let before_revoke = state.network.lock().await.authority_checkpoint().unwrap();
+
+        let revoked = state
+            .revoke_device(
+                approved.paired_device_id.clone(),
+                approved.paired_device_generation,
+            )
+            .await
+            .unwrap();
+        let revoked = serde_json::to_value(revoked).unwrap();
+        assert_eq!(revoked["deviceId"], approved.paired_device_id);
+        assert_eq!(revoked["viewRefreshDegraded"], false);
+        assert_eq!(revoked["snapshotRefreshFailed"], false);
+        assert_eq!(revoked["networkRefreshFailed"], false);
+        let after_revoke = state.network.lock().await.authority_checkpoint().unwrap();
+        assert_eq!(
+            data_encoding::HEXLOWER.encode(after_revoke.0.as_bytes()),
+            revoked["manifestId"].as_str().unwrap()
+        );
+        assert!(after_revoke.1 > before_revoke.1);
+        assert!(
+            revoked["snapshot"]["account"]["devices"]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|device| {
+                    device["deviceId"] == approved.paired_device_id && device["status"] == "revoked"
+                })
+        );
 
         state.shutdown_network().await.unwrap();
         mailbox.shutdown().await.unwrap();
