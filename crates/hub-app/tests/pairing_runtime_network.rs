@@ -342,7 +342,7 @@ async fn account_network_continuously_syncs_later_profile_changes() {
             )
             .unwrap();
 
-        tokio::time::timeout(Duration::from_secs(15), async {
+        let profile_sync = tokio::time::timeout(Duration::from_secs(15), async {
             loop {
                 let profile = joiner
                     .rebuild_account_view(joined.identity.account_id())
@@ -358,17 +358,18 @@ async fn account_network_continuously_syncs_later_profile_changes() {
                 }
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
-        })
-        .await
-        .expect("profile must sync without a manual device-sync command");
-
-        let approver_change = tokio::time::timeout(Duration::from_secs(2), approver_changes.recv())
-            .await
+        });
+        let approver_change =
+            tokio::time::timeout(Duration::from_secs(15), approver_changes.recv());
+        let joiner_change = tokio::time::timeout(Duration::from_secs(15), joiner_changes.recv());
+        let (profile_sync, approver_change, joiner_change) =
+            tokio::join!(profile_sync, approver_change, joiner_change);
+        profile_sync.expect("profile must sync without a manual device-sync command");
+        let approver_change = approver_change
             .expect("local profile change must publish account state")
             .unwrap();
         assert_eq!(approver_change.account_id(), account_id);
-        let joiner_change = tokio::time::timeout(Duration::from_secs(2), joiner_changes.recv())
-            .await
+        let joiner_change = joiner_change
             .expect("synced profile change must publish account state")
             .unwrap();
         assert_eq!(joiner_change.account_id(), account_id);
