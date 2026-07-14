@@ -13,7 +13,7 @@ use hub_app::{
     FriendPrivateDecisionError, HubApp, InitialVaultProtector,
 };
 use hub_core::{
-    ids::{AccountId, FriendRequestId},
+    ids::{AccountId, DeliveryId, FriendRequestId},
     pairing_code::decode_pairing_qr,
 };
 use hub_crypto::CryptoError;
@@ -37,7 +37,10 @@ mod packet;
 use friendship::{
     FriendDeliveryPathSnapshot, MAX_DISPLAY_NAME_INPUT_BYTES, MAX_FRIEND_CODE_INPUT_BYTES,
 };
-pub use packet::{PacketDeliveryResponse, RecentActivityResponse};
+pub use packet::{
+    ActivityCursorSnapshot, ActivityPageResponse, DeliveryActionResponse, PacketDeliveryResponse,
+    RecentActivityResponse,
+};
 
 pub struct DesktopState {
     app: Arc<HubApp>,
@@ -168,6 +171,7 @@ pub enum DesktopStateError {
     ClockUnavailable,
     InvalidAccountId,
     InvalidRequestId,
+    InvalidDeliveryId,
     InvalidPairingCode,
     PairingCodeTooLong,
     PairingUnavailable,
@@ -185,6 +189,8 @@ pub enum DesktopStateError {
     PacketNetworkUnavailable,
     PacketDelivery,
     ActivityProjection,
+    DeliveryAction,
+    DeliveryNotRetryable,
     DeviceUnlock,
     FriendDecision,
 }
@@ -631,6 +637,19 @@ fn parse_request_id(value: &str) -> Result<FriendRequestId, DesktopStateError> {
         .try_into()
         .map_err(|_| DesktopStateError::InvalidRequestId)?;
     Ok(FriendRequestId::from_bytes(bytes))
+}
+
+fn parse_delivery_id(value: &str) -> Result<DeliveryId, DesktopStateError> {
+    if value.len() != 32 {
+        return Err(DesktopStateError::InvalidDeliveryId);
+    }
+    let bytes = data_encoding::HEXLOWER
+        .decode(value.as_bytes())
+        .map_err(|_| DesktopStateError::InvalidDeliveryId)?;
+    let bytes: [u8; 16] = bytes
+        .try_into()
+        .map_err(|_| DesktopStateError::InvalidDeliveryId)?;
+    Ok(DeliveryId::from_bytes(bytes))
 }
 
 fn account_snapshot(

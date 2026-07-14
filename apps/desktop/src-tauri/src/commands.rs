@@ -2,7 +2,8 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
 use crate::state::{
-    AppSnapshot, ApprovedPairingResponse, CreatedAccountResponse, DesktopState, DesktopStateError,
+    ActivityCursorSnapshot, ActivityPageResponse, AppSnapshot, ApprovedPairingResponse,
+    CreatedAccountResponse, DeliveryActionResponse, DesktopState, DesktopStateError,
     FriendControlResponse, PacketDeliveryResponse, RecentActivityResponse,
 };
 
@@ -32,6 +33,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::ClockUnavailable => "clock_unavailable",
             DesktopStateError::InvalidAccountId => "invalid_account_id",
             DesktopStateError::InvalidRequestId => "invalid_request_id",
+            DesktopStateError::InvalidDeliveryId => "invalid_delivery_id",
             DesktopStateError::InvalidPairingCode => "invalid_pairing_code",
             DesktopStateError::PairingCodeTooLong => "pairing_code_too_long",
             DesktopStateError::PairingUnavailable => "pairing_unavailable",
@@ -49,6 +51,8 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::PacketNetworkUnavailable => "packet_network_unavailable",
             DesktopStateError::PacketDelivery => "packet_delivery_failed",
             DesktopStateError::ActivityProjection => "activity_projection_failed",
+            DesktopStateError::DeliveryAction => "delivery_action_failed",
+            DesktopStateError::DeliveryNotRetryable => "delivery_not_retryable",
             DesktopStateError::DeviceUnlock => "device_unlock_failed",
             DesktopStateError::FriendDecision => "friend_decision_failed",
         };
@@ -206,6 +210,36 @@ pub async fn get_recent_activity(
     state.recent_activity().await.map_err(Into::into)
 }
 
+#[tauri::command]
+pub async fn get_activity_page(
+    after: Option<ActivityCursorSnapshot>,
+    state: State<'_, DesktopState>,
+) -> Result<ActivityPageResponse, CommandError> {
+    state.activity_page(after).await.map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn retry_delivery(
+    peer_account_id: String,
+    delivery_id: String,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<DeliveryActionResponse, CommandError> {
+    let result = state.retry_delivery(peer_account_id, delivery_id).await;
+    emit_delivery_action_result(&app, &state, result)
+}
+
+#[tauri::command]
+pub async fn cancel_delivery(
+    peer_account_id: String,
+    delivery_id: String,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<DeliveryActionResponse, CommandError> {
+    let result = state.cancel_delivery(peer_account_id, delivery_id).await;
+    emit_delivery_action_result(&app, &state, result)
+}
+
 fn emit_snapshot_result(
     app: &AppHandle,
     state: &DesktopState,
@@ -228,6 +262,23 @@ fn emit_friend_result(
     state: &DesktopState,
     result: Result<FriendControlResponse, DesktopStateError>,
 ) -> Result<FriendControlResponse, CommandError> {
+    match result {
+        Ok(response) => {
+            emit_revision(app, response.revision());
+            Ok(response)
+        }
+        Err(error) => {
+            emit_revision(app, state.revision());
+            Err(error.into())
+        }
+    }
+}
+
+fn emit_delivery_action_result(
+    app: &AppHandle,
+    state: &DesktopState,
+    result: Result<DeliveryActionResponse, DesktopStateError>,
+) -> Result<DeliveryActionResponse, CommandError> {
     match result {
         Ok(response) => {
             emit_revision(app, response.revision());

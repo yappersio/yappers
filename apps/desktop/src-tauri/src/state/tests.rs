@@ -131,6 +131,26 @@ async fn packet_command_bounds_inputs_before_network_work() {
 }
 
 #[tokio::test]
+async fn delivery_actions_reject_malformed_ids_before_network_work() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    let account_id = "00".repeat(32);
+
+    assert!(matches!(
+        state
+            .retry_delivery("invalid".to_owned(), "00".repeat(16))
+            .await,
+        Err(DesktopStateError::InvalidAccountId)
+    ));
+    assert!(matches!(
+        state
+            .cancel_delivery(account_id, "invalid".to_owned())
+            .await,
+        Err(DesktopStateError::InvalidDeliveryId)
+    ));
+}
+
+#[tokio::test]
 async fn pairing_rejects_oversized_or_malformed_code_before_network_work() {
     let directory = tempfile::tempdir().unwrap();
     let state = DesktopState::open(Some(directory.path())).unwrap();

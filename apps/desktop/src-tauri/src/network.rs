@@ -10,13 +10,13 @@ use hub_app::{
     AccountFriendCodeReport, AccountFriendControlError, AccountFriendControlReport,
     AccountNetworkRefresh, AccountNetworkSupervisor, AccountNetworkSupervisorError,
     AccountPacketError, AccountPairingApprovalError, AccountPairingApprovalReport,
-    DefaultMailboxRoute, FriendPacketDelivery, HubApp,
+    DefaultMailboxRoute, DeliveryCancelReport, DeliveryRetryReport, FriendPacketDelivery, HubApp,
 };
 use hub_core::{
     bounded::BoundedString,
     friend::FriendDisplayName,
     friend_code::FriendCode,
-    ids::{AccountId, FriendRequestId, IrohEndpointId},
+    ids::{AccountId, DeliveryId, FriendRequestId, IrohEndpointId},
     manifest::{DirectAddresses, RelayUrls},
     pairing::PairingQrPayload,
     wire::ContentType,
@@ -230,6 +230,42 @@ impl DesktopNetwork {
             .as_ref()
             .ok_or(DesktopPacketNetworkError::Unconfigured)?
             .send_packet(peer_account, content_type, payload, now_ms)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn retry_delivery(
+        &mut self,
+        app: Arc<HubApp>,
+        peer_account: AccountId,
+        delivery_id: DeliveryId,
+        now_ms: u64,
+    ) -> Result<DeliveryRetryReport, DesktopPacketNetworkError> {
+        if !self.ensure_running(app).await? {
+            return Err(DesktopPacketNetworkError::Unconfigured);
+        }
+        self.supervisor
+            .as_ref()
+            .ok_or(DesktopPacketNetworkError::Unconfigured)?
+            .retry_delivery(peer_account, delivery_id, now_ms)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn cancel_delivery(
+        &mut self,
+        app: Arc<HubApp>,
+        peer_account: AccountId,
+        delivery_id: DeliveryId,
+        now_ms: u64,
+    ) -> Result<DeliveryCancelReport, DesktopPacketNetworkError> {
+        if !self.ensure_running(app).await? {
+            return Err(DesktopPacketNetworkError::Unconfigured);
+        }
+        self.supervisor
+            .as_ref()
+            .ok_or(DesktopPacketNetworkError::Unconfigured)?
+            .cancel_delivery(peer_account, delivery_id, now_ms)
             .await
             .map_err(Into::into)
     }

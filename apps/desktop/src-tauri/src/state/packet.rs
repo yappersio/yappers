@@ -1,18 +1,23 @@
 use std::sync::{Arc, atomic::Ordering};
 
-use hub_app::{FriendPacketDelivery, NetworkActivityItem, NetworkActivityState};
+use hub_app::{
+    ActivityQueryCursor, DeliveryCancelReport, DeliveryRetryReport, FriendPacketDelivery,
+    MailboxDeleteResult, NetworkActivityItem, NetworkActivityState,
+};
 use hub_core::{
     limits::INLINE_PLAINTEXT_PAYLOAD_BYTES,
     wire::{ActivityDirection, ContentType, PacketKind},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::network::DesktopPacketNetworkError;
 
 use super::{
     AppSnapshot, DesktopState, DesktopStateError, StartupAccount, encode_id,
-    friendship::FriendDeliveryPathSnapshot, now_ms, parse_account_id,
+    friendship::FriendDeliveryPathSnapshot, now_ms, parse_account_id, parse_delivery_id,
 };
+
+const ACTIVITY_PAGE_ITEMS: usize = 100;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -40,6 +45,53 @@ impl PacketDeliveryResponse {
 pub struct RecentActivityResponse {
     pub(super) revision: u64,
     pub(super) items: Vec<ActivityItemSnapshot>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ActivityCursorSnapshot {
+    created_at_ms: u64,
+    delivery_id: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityPageResponse {
+    revision: u64,
+    items: Vec<ActivityItemSnapshot>,
+    next_cursor: Option<ActivityCursorSnapshot>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeliveryActionResponse {
+    revision: u64,
+    attempted: u32,
+    delivered: u32,
+    deferred: u32,
+    state: Option<DeliveryActionState>,
+    mailbox_delete: Option<MailboxDeleteSnapshot>,
+}
+
+impl DeliveryActionResponse {
+    #[must_use]
+    pub const fn revision(&self) -> u64 {
+        self.revision
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum DeliveryActionState {
+    Cancelled,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum MailboxDeleteSnapshot {
+    NotQueued,
+    Deleted,
+    Failed,
 }
 
 #[derive(Debug, Serialize)]
@@ -156,6 +208,104 @@ impl DesktopState {
         })
     }
 
+    pub async fn activity_page(
+        &self,
+        after: Option<ActivityCursorSnapshot>,
+    ) -> Result<ActivityPageResponse, DesktopStateError> {
+        let _operation = self.operations.lock().await;
+        let StartupAccount::Ready(identity) = self.ready_account()? else {
+            unreachable!("ready_account returned a non-ready account")
+        };
+        let after = after
+            .map(|cursor| {
+                Ok(ActivityQueryCursor::new(
+                    identity.account_id(),
+                    cursor.created_at_ms,
+                    parse_delivery_id(&cursor.delivery_id)?,
+                ))
+            })
+            .transpose()?;
+        let page = self
+            .app
+            .activity()
+            .history_page(identity.account_id(), after, ACTIVITY_PAGE_ITEMS)
+            .map_err(|_| DesktopStateError::ActivityProjection)?;
+        Ok(ActivityPageResponse {
+            revision: self.revision.load(Ordering::Acquire),
+            items: page
+                .items
+                .into_iter()
+                .map(ActivityItemSnapshot::from)
+                .collect(),
+            next_cursor: page.next_cursor.map(ActivityCursorSnapshot::from),
+        })
+    }
+
+    pub async fn retry_delivery(
+        &self,
+        peer_account_id: String,
+        delivery_id: String,
+    ) -> Result<DeliveryActionResponse, DesktopStateError> {
+        let peer_account = parse_account_id(&peer_account_id)?;
+        let delivery_id = parse_delivery_id(&delivery_id)?;
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(DesktopStateError::PacketNetworkUnavailable);
+        }
+        let _operation = self.operations.lock().await;
+        self.ready_account()?;
+        let (result, network_running, network_configured) = {
+            let mut network = self.network.lock().await;
+            let result = network
+                .retry_delivery(Arc::clone(&self.app), peer_account, delivery_id, now_ms()?)
+                .await;
+            (result, network.is_running(), network.is_configured())
+        };
+        self.set_runtime_network_status(network_configured, network_running);
+        let report = result.map_err(|error| self.map_delivery_action_error(error))?;
+        if report.unsupported > 0 {
+            return Err(DesktopStateError::DeliveryNotRetryable);
+        }
+        let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        Ok(DeliveryActionResponse::from_retry((revision, report)))
+    }
+
+    pub async fn cancel_delivery(
+        &self,
+        peer_account_id: String,
+        delivery_id: String,
+    ) -> Result<DeliveryActionResponse, DesktopStateError> {
+        let peer_account = parse_account_id(&peer_account_id)?;
+        let delivery_id = parse_delivery_id(&delivery_id)?;
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(DesktopStateError::PacketNetworkUnavailable);
+        }
+        let _operation = self.operations.lock().await;
+        let StartupAccount::Ready(identity) = self.ready_account()? else {
+            unreachable!("ready_account returned a non-ready account")
+        };
+        let now_ms = now_ms()?;
+        let (report, network_running, network_configured) = {
+            let mut network = self.network.lock().await;
+            let configured = network.is_configured();
+            let network_cancel = network
+                .cancel_delivery(Arc::clone(&self.app), peer_account, delivery_id, now_ms)
+                .await;
+            let report = match network_cancel {
+                Ok(report) => report,
+                Err(_) => self
+                    .app
+                    .delivery_retry()
+                    .cancel_local(identity.account_id(), peer_account, delivery_id, now_ms)
+                    .await
+                    .map_err(|_| DesktopStateError::DeliveryAction)?,
+            };
+            (report, network.is_running(), configured)
+        };
+        self.set_runtime_network_status(network_configured, network_running);
+        let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        Ok(DeliveryActionResponse::from_cancel((revision, report)))
+    }
+
     fn packet_delivery_response(
         &self,
         account: StartupAccount,
@@ -171,6 +321,52 @@ impl DesktopState {
             DesktopStateError::PacketNetworkUnavailable
         } else {
             DesktopStateError::PacketDelivery
+        }
+    }
+
+    fn map_delivery_action_error(&self, error: DesktopPacketNetworkError) -> DesktopStateError {
+        self.revision.fetch_add(1, Ordering::AcqRel);
+        if matches!(error, DesktopPacketNetworkError::Unconfigured) {
+            DesktopStateError::PacketNetworkUnavailable
+        } else {
+            DesktopStateError::DeliveryAction
+        }
+    }
+}
+
+impl From<ActivityQueryCursor> for ActivityCursorSnapshot {
+    fn from(cursor: ActivityQueryCursor) -> Self {
+        Self {
+            created_at_ms: cursor.created_at_ms(),
+            delivery_id: encode_id(cursor.delivery_id().as_bytes()),
+        }
+    }
+}
+
+impl DeliveryActionResponse {
+    fn from_retry((revision, report): (u64, DeliveryRetryReport)) -> Self {
+        Self {
+            revision,
+            attempted: report.attempted,
+            delivered: report.delivered,
+            deferred: report.deferred,
+            state: None,
+            mailbox_delete: None,
+        }
+    }
+
+    fn from_cancel((revision, report): (u64, DeliveryCancelReport)) -> Self {
+        Self {
+            revision,
+            attempted: 0,
+            delivered: 0,
+            deferred: 0,
+            state: Some(DeliveryActionState::Cancelled),
+            mailbox_delete: Some(match report.mailbox_delete {
+                MailboxDeleteResult::NotQueued => MailboxDeleteSnapshot::NotQueued,
+                MailboxDeleteResult::Deleted => MailboxDeleteSnapshot::Deleted,
+                MailboxDeleteResult::Failed => MailboxDeleteSnapshot::Failed,
+            }),
         }
     }
 }
