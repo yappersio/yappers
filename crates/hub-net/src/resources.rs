@@ -107,7 +107,7 @@ impl ProtocolLimits {
     #[must_use]
     pub const fn for_protocol(protocol: HubProtocol) -> Self {
         match protocol {
-            HubProtocol::FriendRequest => Self::new(8, 1, 5, 15, 5, 5),
+            HubProtocol::FriendRequest => Self::new(8, 1, 5, 30, 15, 15),
             HubProtocol::FriendPacket => Self::new(16, 4, 10, 60, 15, 15),
             HubProtocol::DeviceSync => Self::new(8, 2, 10, 65, 15, 15),
             HubProtocol::Pairing => Self::new(8, 2, 10, 60, 15, 15),
