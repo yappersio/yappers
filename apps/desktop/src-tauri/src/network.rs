@@ -4,6 +4,7 @@ use std::{
     io::{self, Read},
     path::Path,
     sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use hub_app::{
@@ -25,7 +26,9 @@ use hub_net::{EndpointMode, endpoint_addr_from_hints};
 use serde::Deserialize;
 
 pub const HUB_DEFAULT_MAILBOX_CONFIG_ENV: &str = "HUB_DEFAULT_MAILBOX_CONFIG";
+pub const HUB_NETWORK_DISABLED_ENV: &str = "HUB_NETWORK_DISABLED";
 const MAX_MAILBOX_CONFIG_BYTES: u64 = 16 * 1024;
+const DEFAULT_MAILBOX_CONFIG: &str = include_str!("../resources/default-mailbox.json");
 
 #[derive(Clone)]
 pub struct DesktopNetworkConfig {
@@ -35,10 +38,30 @@ pub struct DesktopNetworkConfig {
 
 impl DesktopNetworkConfig {
     pub fn from_environment() -> Result<Option<Self>, DesktopNetworkConfigError> {
-        let Some(path) = env::var_os(HUB_DEFAULT_MAILBOX_CONFIG_ENV) else {
+        if env::var_os(HUB_NETWORK_DISABLED_ENV).is_some_and(|value| value == "1") {
             return Ok(None);
+        }
+        match env::var_os(HUB_DEFAULT_MAILBOX_CONFIG_ENV) {
+            Some(path) => Self::load(Path::new(&path), EndpointMode::Public).map(Some),
+            None => Self::decode(DEFAULT_MAILBOX_CONFIG, EndpointMode::Public).map(Some),
+        }
+    }
+
+    pub(crate) fn preserve_existing_route(
+        mut self,
+        app: &HubApp,
+    ) -> Result<Self, DesktopNetworkConfigError> {
+        let Some(prepared) = app.prepared_local_hub_card(current_time_ms()?)? else {
+            return Ok(self);
         };
-        Self::load(Path::new(&path), EndpointMode::Public).map(Some)
+        let card = prepared.card();
+        let destination = endpoint_addr_from_hints(
+            card.unsigned.mailbox_service_endpoint_id,
+            &card.unsigned.mailbox_service_direct_addresses,
+            &card.unsigned.mailbox_service_relay_urls,
+        )?;
+        self.mailbox = DefaultMailboxRoute::from_endpoint_addr(destination)?;
+        Ok(self)
     }
 
     fn load(path: &Path, mode: EndpointMode) -> Result<Self, DesktopNetworkConfigError> {
@@ -50,7 +73,11 @@ impl DesktopNetworkConfig {
             return Err(DesktopNetworkConfigError::TooLarge);
         }
 
-        let config: MailboxClientConfig = serde_json::from_str(&encoded)?;
+        Self::decode(&encoded, mode)
+    }
+
+    fn decode(encoded: &str, mode: EndpointMode) -> Result<Self, DesktopNetworkConfigError> {
+        let config: MailboxClientConfig = serde_json::from_str(encoded)?;
         let endpoint_bytes = data_encoding::HEXLOWER
             .decode(config.endpoint_id.as_bytes())
             .map_err(|_| DesktopNetworkConfigError::InvalidEndpointId)?;
@@ -320,6 +347,16 @@ pub enum DesktopNetworkConfigError {
     EndpointHints(#[from] hub_net::EndpointHintError),
     #[error(transparent)]
     MailboxRoute(#[from] hub_app::LocalHubCardError),
+    #[error("system clock is before the Unix epoch or exceeds protocol range")]
+    Clock,
+}
+
+fn current_time_ms() -> Result<u64, DesktopNetworkConfigError> {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| DesktopNetworkConfigError::Clock)?
+        .as_millis();
+    u64::try_from(millis).map_err(|_| DesktopNetworkConfigError::Clock)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -370,5 +407,15 @@ mod tests {
             DesktopNetworkConfig::load(&path, EndpointMode::LocalOnly),
             Err(DesktopNetworkConfigError::Json(_))
         ));
+    }
+
+    #[test]
+    fn bundled_default_mailbox_is_public_and_relay_dialable() {
+        let config =
+            DesktopNetworkConfig::decode(DEFAULT_MAILBOX_CONFIG, EndpointMode::Public).unwrap();
+
+        assert_eq!(config.mode, EndpointMode::Public);
+        assert_eq!(config.mailbox.destination().ip_addrs().count(), 0);
+        assert_eq!(config.mailbox.destination().relay_urls().count(), 1);
     }
 }

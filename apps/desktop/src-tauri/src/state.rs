@@ -261,6 +261,9 @@ impl DesktopState {
         network_config: Option<DesktopNetworkConfig>,
     ) -> Result<Self, DesktopOpenError> {
         let app = Arc::new(HubApp::open(data_dir)?);
+        let network_config = network_config
+            .map(|config| config.preserve_existing_route(&app))
+            .transpose()?;
         let schema_version = app.store().schema_version()?;
         let account = match app.activate_local_account() {
             Ok(Some(identity)) => StartupAccount::Ready(identity),

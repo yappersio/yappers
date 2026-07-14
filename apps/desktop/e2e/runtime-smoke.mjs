@@ -315,6 +315,7 @@ function launchApp(dataDir, label, reservedPort = null) {
   const webviewData = path.join(tempRoot, `webview-${label}`);
   const env = { ...process.env };
   delete env.HUB_DEFAULT_MAILBOX_CONFIG;
+  env.HUB_NETWORK_DISABLED = "1";
   delete env.HUB_DATA_DIR;
   if (dataDir === null) {
     env.LOCALAPPDATA = path.join(tempRoot, "local-app-data");

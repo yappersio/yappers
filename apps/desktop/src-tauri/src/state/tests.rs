@@ -565,6 +565,95 @@ async fn account_network_starts_after_onboarding_and_stops_explicitly() {
 
 #[cfg(windows)]
 #[tokio::test]
+async fn existing_account_keeps_its_signed_mailbox_route_on_reopen() {
+    use hub_mailbox::{MailboxService, MailboxServiceConfig};
+    use hub_net::EndpointMode;
+
+    let mailbox_a_directory = tempfile::tempdir().unwrap();
+    let mailbox_a = MailboxService::start(
+        MailboxServiceConfig::load_or_create(
+            Some(mailbox_a_directory.path()),
+            EndpointMode::LocalOnly,
+        )
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    let route_a =
+        hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox_a.endpoint_addr()).unwrap();
+    let mailbox_a_id = mailbox_a.endpoint_id();
+
+    let account_directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open_with_network(
+        Some(account_directory.path()),
+        Some(DesktopNetworkConfig::local(route_a)),
+    )
+    .unwrap();
+    state.create_account().await.unwrap();
+    state.start_network().await.unwrap();
+    state.publish_friend_code().await.unwrap();
+    let original = state
+        .app
+        .prepared_local_hub_card(now_ms().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        original
+            .card()
+            .unsigned
+            .mailbox_service_endpoint_id
+            .as_bytes(),
+        mailbox_a_id.as_bytes()
+    );
+    assert_eq!(original.card().unsigned.rotation_epoch, 1);
+    let original_submission_secret = original.card().unsigned.friend_submission_secret;
+    state.shutdown_network().await.unwrap();
+    drop(state);
+
+    let mailbox_b_directory = tempfile::tempdir().unwrap();
+    let mailbox_b = MailboxService::start(
+        MailboxServiceConfig::load_or_create(
+            Some(mailbox_b_directory.path()),
+            EndpointMode::LocalOnly,
+        )
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    let route_b =
+        hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox_b.endpoint_addr()).unwrap();
+    let reopened = DesktopState::open_with_network(
+        Some(account_directory.path()),
+        Some(DesktopNetworkConfig::local(route_b)),
+    )
+    .unwrap();
+    reopened.start_network().await.unwrap();
+    let preserved = reopened
+        .app
+        .prepared_local_hub_card(now_ms().unwrap())
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(
+        preserved
+            .card()
+            .unsigned
+            .mailbox_service_endpoint_id
+            .as_bytes(),
+        mailbox_a_id.as_bytes()
+    );
+    assert_eq!(
+        preserved.card().unsigned.friend_submission_secret,
+        original_submission_secret
+    );
+
+    reopened.shutdown_network().await.unwrap();
+    mailbox_a.shutdown().await.unwrap();
+    mailbox_b.shutdown().await.unwrap();
+}
+
+#[cfg(windows)]
+#[tokio::test]
 async fn desktop_pairing_reuses_account_network_and_returns_real_device() {
     use std::sync::Arc;
 

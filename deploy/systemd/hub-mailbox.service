@@ -1,0 +1,40 @@
+[Unit]
+Description=Iroh Hub default mailbox
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=60s
+StartLimitBurst=3
+
+[Service]
+Type=simple
+User=hub-mailbox
+Group=hub-mailbox
+UMask=0077
+StateDirectory=iroh-hub-mailbox
+StateDirectoryMode=0700
+ExecStart=/opt/iroh-hub/current/hub-mailbox --data-dir /var/lib/iroh-hub-mailbox --health-bind 127.0.0.1:9464 --write-client-config /var/lib/iroh-hub-mailbox/mailbox-client.json
+Restart=on-failure
+RestartSec=5s
+KillSignal=SIGINT
+TimeoutStopSec=15s
+
+NoNewPrivileges=true
+PrivateDevices=true
+PrivateTmp=true
+ProtectClock=true
+ProtectControlGroups=true
+ProtectHome=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target
