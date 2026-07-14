@@ -7,7 +7,7 @@ use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     device_sync::SyncHeads,
     document::RelationshipDocumentIdBody,
-    friend::{FRIEND_REQUEST_CONTENT_TYPE, FriendDisplayName, FriendRequestPayload},
+    friend::{FRIEND_REQUEST_CONTENT_TYPE, FriendRequestPayload},
     governance::{DocumentIdBody, ScopeIdBody, derive_scope_id},
     governance::{GovernanceRefs, RootGovernanceEnvelope},
     hub_card::HubCardUnsigned,
@@ -209,6 +209,13 @@ fn pairing_catch_up_blocks_authored_relationship_before_mutation() {
         transcript_digest: PairingTranscriptDigest::from_bytes([91; 32]),
         authorization_operation_id: authorization.unsigned.governance_op_id,
         authorization_operation: authorization,
+        source_transport_binding: fixture
+            .initial_sender_manifest
+            .id_body
+            .active_devices
+            .as_slice()[0]
+            .transport_binding
+            .clone(),
         manifest: fixture.initial_sender_manifest.clone(),
         catch_up: PairingBootstrapCatchUpPlan {
             governance_heads: fixture
@@ -2029,7 +2036,7 @@ impl Fixture {
             request_id: selected.request_id,
             proof: self.proof(event),
             return_hub_card: card,
-            display_name: FriendDisplayName::new("Sender".to_owned()).unwrap(),
+            display_name: selected.display_name,
             small_avatar: None,
         };
         let plaintext = encode_canonical_body(&payload).unwrap();

@@ -35,7 +35,7 @@ use hub_core::{
         PairingBootstrapEnvelope,
     },
     wire::{
-        AccountGovernanceRequestNonce, DocumentKind, PairingCarrierKind,
+        AccountGovernanceRequestNonce, DocumentKind, Ed25519Signature, PairingCarrierKind,
         PairingConfirmationCiphertext, PairingMode, PairingNonce, PairingTranscriptDigest,
         WireVersion,
     },
@@ -376,6 +376,24 @@ fn bootstrap_rejects_secret_exporter_binding_and_ciphertext_swaps() {
             &fixture.transcript,
             &envelope,
             &changed_confirmation_hash,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn bootstrap_rejects_forged_recovery_source_binding() {
+    let fixture = Fixture::new();
+    let mut forged = fixture.bundle.clone();
+    forged.source_transport_binding.device_signature = Ed25519Signature::from_bytes([0; 64]);
+
+    assert!(
+        seal_pairing_bootstrap(
+            &PairingSessionSecret::from_bytes([70; 32]),
+            &PairingExporterSecret::try_from_bytes([71; 32]).unwrap(),
+            &fixture.transcript,
+            &forged,
+            &mut PatternEntropy(80),
         )
         .is_err()
     );
@@ -891,6 +909,15 @@ impl Fixture {
             transcript_digest: derive_pairing_transcript_digest(&transcript).unwrap(),
             authorization_operation_id: authorization.unsigned.governance_op_id,
             authorization_operation: authorization,
+            source_transport_binding: current_manifest
+                .id_body
+                .active_devices
+                .as_slice()
+                .iter()
+                .find(|entry| entry.device_id == transcript.challenge.approver_device_id)
+                .unwrap()
+                .transport_binding
+                .clone(),
             manifest: current_manifest,
             catch_up: PairingBootstrapCatchUpPlan {
                 governance_heads,

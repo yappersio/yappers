@@ -28,7 +28,10 @@ use hub_crypto::{
     verify_account_governance_request_signature,
 };
 use hub_net::PairingGovernanceProvider;
-use hub_store::{DocumentStoreError, GovernanceStoreError, ManifestStoreError, Store};
+use hub_store::{
+    DocumentStoreError, GovernanceStoreError, ManifestStoreError, Store, TransportBindingSelector,
+    TransportBindingStoreError,
+};
 use hub_viewbase::{CompleteGovernanceError, ManifestError, validate_complete_governance};
 
 use crate::pairing_authorization::{
@@ -93,6 +96,14 @@ impl PairingBootstrapSource {
             return Err(PairingBootstrapSourceError::TrustedManifestMismatch);
         }
         validate_approver(&transcript, &derived_manifest, &approver)?;
+        let source_transport_binding = store
+            .transport_bindings()
+            .get(TransportBindingSelector {
+                account_id,
+                device_id: transcript.challenge.approver_device_id,
+                device_generation: transcript.challenge.approver_device_generation,
+            })?
+            .ok_or(PairingBootstrapSourceError::ApproverRouteMissing)?;
 
         let catalog = store.documents().catalog_page(
             account_id,
@@ -121,6 +132,7 @@ impl PairingBootstrapSource {
             authorization_operation_id: operation_id,
             authorization_operation: authorization.operation().clone(),
             manifest: derived_manifest,
+            source_transport_binding,
             catch_up: PairingBootstrapCatchUpPlan {
                 governance_heads: authorization.manifest().id_body.governance_heads.clone(),
                 governance_page_records: PAIRING_BOOTSTRAP_GOVERNANCE_PAGE_RECORDS as u16,
@@ -443,6 +455,8 @@ pub enum PairingBootstrapSourceError {
     GovernanceChanged,
     #[error("approver device does not match transcript and current manifest")]
     ApproverMismatch,
+    #[error("approver transport route is missing")]
+    ApproverRouteMissing,
     #[error("pairing bootstrap bundle is invalid")]
     InvalidBootstrap,
     #[error(transparent)]
@@ -457,6 +471,8 @@ pub enum PairingBootstrapSourceError {
     Document(#[from] DocumentStoreError),
     #[error(transparent)]
     GovernanceStore(#[from] GovernanceStoreError),
+    #[error(transparent)]
+    TransportBindingStore(#[from] TransportBindingStoreError),
     #[error(transparent)]
     Crypto(#[from] CryptoError),
 }

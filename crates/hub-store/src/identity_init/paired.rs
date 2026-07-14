@@ -17,6 +17,10 @@ const JOURNAL_TEMP_FILE: &str = "paired-identity.pending.tmp";
 const JOURNAL_MAGIC: &[u8; 8] = b"HUBPAIR\0";
 const MAX_JOURNAL_BYTES: usize = 20 * 1024;
 
+pub(super) fn has_pending(store: &Store) -> StoreResult<bool> {
+    Ok(read_optional(&store.data_dir().join(JOURNAL_FILE))?.is_some())
+}
+
 #[derive(Clone, Debug)]
 pub struct PairedIdentity {
     device_vault: VaultRecord,
@@ -44,35 +48,81 @@ impl PairedIdentity {
             iroh_endpoint_id,
         })
     }
+
+    #[must_use]
+    pub fn account_id(&self) -> hub_core::ids::AccountId {
+        self.device_vault.account_id()
+    }
+
+    #[must_use]
+    pub const fn device_id(&self) -> DeviceId {
+        self.device_id
+    }
+
+    #[must_use]
+    pub const fn device_generation(&self) -> u32 {
+        self.device_generation
+    }
+
+    #[must_use]
+    pub const fn iroh_endpoint_id(&self) -> IrohEndpointId {
+        self.iroh_endpoint_id
+    }
 }
 
 impl Store {
-    pub fn install_paired_identity(
-        &self,
-        paired: &PairedIdentity,
-    ) -> StoreResult<super::LocalIdentity> {
-        if self.data_dir().join(JOURNAL_FILE).exists() {
-            recover_pending(self)?;
+    pub fn pending_paired_identity(&self) -> StoreResult<Option<PairedIdentity>> {
+        remove_stale_temp(self.data_dir())?;
+        read_optional(&self.data_dir().join(JOURNAL_FILE))?
+            .map(|encoded| decode(&encoded))
+            .transpose()
+    }
+
+    pub fn stage_paired_identity(&self, paired: &PairedIdentity) -> StoreResult<()> {
+        if self.data_dir().join(super::JOURNAL_FILE).exists() {
+            return Err(StoreError::IdentityInitConflict);
         }
-        let prepared = prepare(self, paired)?;
         if let Some(existing) = marker::load(self)? {
+            let prepared = prepare_ready(self, paired)?.ok_or(StoreError::IdentityInitCorrupt(
+                "paired bootstrap is not ready",
+            ))?;
             return if existing == prepared {
-                super::ensure_vault(self, &paired.device_vault).map(|()| existing)
+                super::ensure_vault(self, &paired.device_vault)
             } else {
                 Err(StoreError::IdentityInitConflict)
             };
         }
-        if self.data_dir().join(super::JOURNAL_FILE).exists()
-            || (!self.data_dir().join(JOURNAL_FILE).exists() && self.vault().has_any_records()?)
-        {
+        let journal_path = self.data_dir().join(JOURNAL_FILE);
+        let encoded = encode(paired)?;
+        if let Some(existing) = read_optional(&journal_path)? {
+            if existing != encoded {
+                return Err(StoreError::IdentityInitConflict);
+            }
+            super::ensure_vault(self, &paired.device_vault)?;
+            return recover_pending(self);
+        }
+        if self.vault().has_any_records()? {
             return Err(StoreError::IdentityInitConflict);
         }
-        stage(self.data_dir(), &encode(paired)?)?;
+        stage(self.data_dir(), &encoded)?;
+        super::ensure_vault(self, &paired.device_vault)?;
+        recover_pending(self)
+    }
+
+    pub fn finalize_paired_identity(&self) -> StoreResult<super::LocalIdentity> {
         recover_pending(self)?;
         self.local_identity()?
             .ok_or(StoreError::IdentityInitCorrupt(
-                "paired local identity marker was not published",
+                "paired local identity is not ready",
             ))
+    }
+
+    pub fn install_paired_identity(
+        &self,
+        paired: &PairedIdentity,
+    ) -> StoreResult<super::LocalIdentity> {
+        self.stage_paired_identity(paired)?;
+        self.finalize_paired_identity()
     }
 }
 
@@ -86,13 +136,18 @@ pub(super) fn recover_pending(store: &Store) -> StoreResult<()> {
         return Err(StoreError::IdentityInitConflict);
     }
     let paired = decode(&encoded)?;
-    let identity = prepare(store, &paired)?;
     super::ensure_vault(store, &paired.device_vault)?;
+    let Some(identity) = prepare_ready(store, &paired)? else {
+        return Ok(());
+    };
     marker::ensure(store, &identity)?;
     remove_journal(store.data_dir())
 }
 
-fn prepare(store: &Store, paired: &PairedIdentity) -> StoreResult<super::LocalIdentity> {
+fn prepare_ready(
+    store: &Store,
+    paired: &PairedIdentity,
+) -> StoreResult<Option<super::LocalIdentity>> {
     let account_id = paired.device_vault.account_id();
     let bootstrap = store
         .pairing_bootstraps()
@@ -101,9 +156,9 @@ fn prepare(store: &Store, paired: &PairedIdentity) -> StoreResult<super::LocalId
         .ok_or(StoreError::IdentityInitCorrupt(
             "paired bootstrap is missing",
         ))?;
-    let ready = bootstrap.ready.ok_or(StoreError::IdentityInitCorrupt(
-        "paired bootstrap is not ready",
-    ))?;
+    let Some(ready) = bootstrap.ready else {
+        return Ok(None);
+    };
     let manifest_id = ready.ready_manifest_id;
     let manifest = store
         .manifests()
@@ -121,7 +176,7 @@ fn prepare(store: &Store, paired: &PairedIdentity) -> StoreResult<super::LocalId
             "paired identity selector does not match ready authority",
         ));
     }
-    Ok(identity)
+    Ok(Some(identity))
 }
 
 fn stage(data_dir: &Path, encoded: &[u8]) -> StoreResult<()> {

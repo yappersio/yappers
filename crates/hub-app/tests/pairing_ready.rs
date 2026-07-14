@@ -386,6 +386,9 @@ impl Fixture {
             transcript_digest: PairingTranscriptDigest::from_bytes([34; 32]),
             authorization_operation_id: second_authorization.unsigned.governance_op_id,
             authorization_operation: second_authorization,
+            source_transport_binding: manifest.id_body.active_devices.as_slice()[0]
+                .transport_binding
+                .clone(),
             catch_up: PairingBootstrapCatchUpPlan {
                 governance_heads: manifest.id_body.governance_heads.clone(),
                 governance_page_records: 512,

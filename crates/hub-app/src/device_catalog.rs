@@ -684,6 +684,19 @@ pub enum DeviceCatalogError {
     InvalidAccountCore,
 }
 
+impl DeviceCatalogError {
+    #[must_use]
+    pub fn source_is_unavailable(&self) -> bool {
+        matches!(
+            self,
+            Self::Network(
+                hub_net::DeviceCatalogClientError::Connect(_)
+                    | hub_net::DeviceCatalogClientError::Timeout
+            )
+        )
+    }
+}
+
 impl From<crate::AccountViewPublicationError> for DeviceCatalogError {
     fn from(error: crate::AccountViewPublicationError) -> Self {
         Self::AccountView(Box::new(error))

@@ -224,6 +224,19 @@ fn verify_bundle_crypto(bundle: &PairingBootstrapBundle) -> Result<(), CryptoErr
         verify_transport_binding(entry.signing_public_key, &entry.transport_binding)?;
         validate_hpke_public_key(entry.encryption_public_key)?;
     }
+    let source = bundle
+        .manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| {
+            entry.device_id == bundle.source_transport_binding.unsigned.device_id
+                && entry.device_generation
+                    == bundle.source_transport_binding.unsigned.device_generation
+        })
+        .ok_or(CryptoError::PairingConfirmationFailed)?;
+    verify_transport_binding(source.signing_public_key, &bundle.source_transport_binding)?;
     Ok(())
 }
 

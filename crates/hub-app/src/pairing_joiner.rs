@@ -2,6 +2,7 @@
 
 use std::{
     fmt,
+    future::{Future, pending},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -38,12 +39,21 @@ use crate::{
     SystemPairingClock,
 };
 
+mod recovery;
+pub use recovery::{PairingRecoveryError, PairingRecoveryStatus, PendingPairingRecovery};
+
 const PUBLIC_ENDPOINT_ONLINE_WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DevicePairingReport {
     pub identity: LocalIdentity,
     pub catch_up: PairingCatchUpReport,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DevicePairingProgress {
+    CatchingUp,
+    Installing,
 }
 
 pub struct PendingDevicePairing {
@@ -53,6 +63,7 @@ pub struct PendingDevicePairing {
     router: HubRouter,
     bootstrap_installs: broadcast::Receiver<crate::PairingBootstrapInstalled>,
     session_id: PairingSessionId,
+    expires_at_ms: u64,
     pairing_code: Zeroizing<String>,
 }
 
@@ -60,6 +71,9 @@ impl PendingDevicePairing {
     pub async fn start(app: Arc<HubApp>, mode: EndpointMode) -> Result<Self, DevicePairingError> {
         if app.store().local_identity()?.is_some() {
             return Err(DevicePairingError::IdentityAlreadyInitialized);
+        }
+        if app.store().pending_paired_identity()?.is_some() {
+            return Err(DevicePairingError::RecoveryRequired);
         }
 
         let mut entropy = OsEntropy;
@@ -75,6 +89,7 @@ impl PendingDevicePairing {
 
         let payload = pairing_payload(&endpoint, &device, &mut entropy)?;
         let session_id = payload.offer.session_id;
+        let expires_at_ms = payload.offer.expires_at_ms;
         let pairing_code = Zeroizing::new(encode_pairing_qr(&payload)?);
         let service = PairingConfirmationService::with_bootstrap_store(
             Arc::clone(&device),
@@ -95,6 +110,7 @@ impl PendingDevicePairing {
             router,
             bootstrap_installs,
             session_id,
+            expires_at_ms,
             pairing_code,
         })
     }
@@ -104,16 +120,47 @@ impl PendingDevicePairing {
         self.pairing_code.as_str()
     }
 
-    pub async fn complete(mut self) -> Result<DevicePairingReport, DevicePairingError> {
-        self.pairing_code.zeroize();
-        let result = self.complete_inner().await;
-        if self.router.shutdown().await.is_err() && result.is_ok() {
-            return Err(DevicePairingError::RouterShutdown);
-        }
-        result
+    #[must_use]
+    pub const fn expires_at_ms(&self) -> u64 {
+        self.expires_at_ms
     }
 
-    async fn complete_inner(&mut self) -> Result<DevicePairingReport, DevicePairingError> {
+    pub async fn complete(self) -> Result<DevicePairingReport, DevicePairingError> {
+        self.complete_until(pending(), |_| {}).await
+    }
+
+    pub async fn complete_until<C, F>(
+        mut self,
+        cancel: C,
+        mut on_progress: F,
+    ) -> Result<DevicePairingReport, DevicePairingError>
+    where
+        C: Future<Output = ()> + Send,
+        F: FnMut(DevicePairingProgress) + Send,
+    {
+        self.pairing_code.zeroize();
+        tokio::pin!(cancel);
+        let result = tokio::select! {
+            biased;
+            result = self.complete_inner(&mut on_progress) => result,
+            () = &mut cancel => Err(DevicePairingError::Cancelled),
+        };
+        if self.router.shutdown().await.is_err()
+            && (result.is_ok() || matches!(&result, Err(DevicePairingError::Cancelled)))
+        {
+            Err(DevicePairingError::RouterShutdown)
+        } else {
+            result
+        }
+    }
+
+    async fn complete_inner<F>(
+        &mut self,
+        on_progress: &mut F,
+    ) -> Result<DevicePairingReport, DevicePairingError>
+    where
+        F: FnMut(DevicePairingProgress),
+    {
         let installed = tokio::time::timeout(
             Duration::from_millis(PAIRING_SESSION_CONTROL_TTL_MS),
             async {
@@ -127,6 +174,21 @@ impl PendingDevicePairing {
         )
         .await
         .map_err(|_| DevicePairingError::Timeout)??;
+        let mut entropy = OsEntropy;
+        let device_vault = VaultRecord::seal_device_windows(
+            installed.account_id,
+            &self.device,
+            &self.endpoint_secret,
+            &mut entropy,
+        )?;
+        let paired = PairedIdentity::new(
+            device_vault,
+            self.device.device_id(),
+            self.device.generation(),
+            IrohEndpointId::from_bytes(*self.router.endpoint().id().as_bytes()),
+        )?;
+        self.app.store().stage_paired_identity(&paired)?;
+        on_progress(DevicePairingProgress::CatchingUp);
 
         let selector = TransportBindingSelector {
             account_id: installed.account_id,
@@ -145,7 +207,6 @@ impl PendingDevicePairing {
             &binding.unsigned.relay_urls,
         )?;
         let local_proof = self.app.current_manifest_proof(installed.account_id)?;
-        let mut entropy = OsEntropy;
         let fetched = self
             .app
             .device_catalog()
@@ -172,19 +233,8 @@ impl PendingDevicePairing {
                 &mut entropy,
             )
             .await?;
-        let device_vault = VaultRecord::seal_device_windows(
-            installed.account_id,
-            &self.device,
-            &self.endpoint_secret,
-            &mut entropy,
-        )?;
-        let paired = PairedIdentity::new(
-            device_vault,
-            self.device.device_id(),
-            self.device.generation(),
-            IrohEndpointId::from_bytes(*self.router.endpoint().id().as_bytes()),
-        )?;
-        let identity = self.app.store().install_paired_identity(&paired)?;
+        on_progress(DevicePairingProgress::Installing);
+        let identity = self.app.store().finalize_paired_identity()?;
         Ok(DevicePairingReport { identity, catch_up })
     }
 }
@@ -279,6 +329,8 @@ fn wall_time_ms() -> Result<u64, DevicePairingError> {
 pub enum DevicePairingError {
     #[error("local identity is already initialized")]
     IdentityAlreadyInitialized,
+    #[error("an interrupted pairing must be recovered before starting a new session")]
+    RecoveryRequired,
     #[error("pairing session generated an invalid all-zero random value")]
     InvalidRandomValue,
     #[error("system clock is unavailable")]
@@ -287,6 +339,8 @@ pub enum DevicePairingError {
     ClockOverflow,
     #[error("pairing session timed out")]
     Timeout,
+    #[error("pairing session was cancelled")]
+    Cancelled,
     #[error("paired approver route is missing")]
     ApproverRouteMissing,
     #[error("pairing router failed to shut down")]

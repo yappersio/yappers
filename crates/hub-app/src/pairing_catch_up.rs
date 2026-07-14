@@ -474,7 +474,7 @@ impl PairingCatchUpError {
         Self::AccountView(Box::new(error))
     }
 
-    fn history_is_unavailable(&self) -> bool {
+    pub fn history_is_unavailable(&self) -> bool {
         match self {
             Self::PeerGovernanceTargetUnavailable | Self::CatalogTargetMismatch => true,
             Self::DeviceSync(error) => matches!(

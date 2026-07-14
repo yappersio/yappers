@@ -558,6 +558,15 @@ impl Fixture {
             transcript_digest: derive_pairing_transcript_digest(&transcript).unwrap(),
             authorization_operation_id: authorization.unsigned.governance_op_id,
             authorization_operation: authorization.clone(),
+            source_transport_binding: current_manifest
+                .id_body
+                .active_devices
+                .as_slice()
+                .iter()
+                .find(|entry| entry.device_id == transcript.challenge.approver_device_id)
+                .unwrap()
+                .transport_binding
+                .clone(),
             manifest: current_manifest,
             catch_up: PairingBootstrapCatchUpPlan {
                 governance_heads: GovernanceRefs::new(vec![

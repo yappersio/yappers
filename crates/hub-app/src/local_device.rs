@@ -276,7 +276,7 @@ fn endpoint_secret(vault: &DeviceVaultSession) -> IrohSecretKey {
     iroh_secret(vault.iroh_endpoint_secret())
 }
 
-fn iroh_secret(secret: &hub_crypto::IrohEndpointSecret) -> IrohSecretKey {
+pub(crate) fn iroh_secret(secret: &hub_crypto::IrohEndpointSecret) -> IrohSecretKey {
     let bytes = secret.to_bytes();
     IrohSecretKey::from_bytes(&bytes)
 }

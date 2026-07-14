@@ -178,7 +178,10 @@ pub use pairing_confirmation::{
     AuthenticatedPairingClaim, PairingConfirmationError, PreparedPairingClaim,
     abort_pairing_confirmation, prepare_pairing_confirmation,
 };
-pub use pairing_joiner::{DevicePairingError, DevicePairingReport, PendingDevicePairing};
+pub use pairing_joiner::{
+    DevicePairingError, DevicePairingProgress, DevicePairingReport, PairingRecoveryError,
+    PairingRecoveryStatus, PendingDevicePairing, PendingPairingRecovery,
+};
 pub use pairing_runtime::{PairingRuntimeError, PreparedPairingTranscript};
 pub use pairing_service::{
     PairingBootstrapInstalled, PairingClock, PairingConfirmationService,
