@@ -32,6 +32,9 @@ const MAX_PAIRING_CODE_INPUT_BYTES: usize = 2 * 1024;
 
 mod friendship;
 pub use friendship::FriendControlResponse;
+mod joiner_pairing;
+pub(crate) use joiner_pairing::{JoinerPairingAttemptError, StartedJoinerPairing};
+use joiner_pairing::{JoinerPairingSnapshot, JoinerPairingState};
 mod packet;
 #[cfg(test)]
 use friendship::{
@@ -50,6 +53,9 @@ pub struct DesktopState {
     schema_version: u64,
     account: Mutex<StartupAccount>,
     operations: AsyncMutex<()>,
+    joiner_pairing: Mutex<JoinerPairingState>,
+    joiner_pairing_task: Mutex<Option<joiner_pairing::JoinerPairingTaskSlot>>,
+    next_pairing_attempt: AtomicU64,
     network: AsyncMutex<DesktopNetwork>,
     network_status: AtomicU8,
     friend_code_published: AtomicBool,
@@ -112,7 +118,9 @@ enum NetworkSnapshot {
 #[derive(Debug, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 enum AccountSnapshot {
-    Uninitialized,
+    Uninitialized {
+        pairing: Option<JoinerPairingSnapshot>,
+    },
     Ready(ReadyAccountSnapshot),
     RecoveryRequired {
         account_id: Option<String>,
@@ -179,6 +187,10 @@ pub enum DesktopStateError {
     PairingCodeTooLong,
     PairingUnavailable,
     PairingApproval,
+    PairingInProgress,
+    PairingNotActive,
+    PairingStart,
+    PairingRecovery,
     FriendCodeTooLong,
     InvalidFriendCode,
     DisplayNameTooLong,
@@ -213,6 +225,8 @@ pub enum DesktopOpenError {
     Store(#[from] StoreError),
     #[error(transparent)]
     NetworkConfig(#[from] DesktopNetworkConfigError),
+    #[error(transparent)]
+    PairingRecovery(#[from] hub_app::PairingRecoveryError),
 }
 
 impl DesktopState {
@@ -232,12 +246,20 @@ impl DesktopState {
             Err(_) => StartupAccount::RecoveryRequired(app.store().local_identity()?),
         };
         let network_status = initial_network_status(account, network_config.is_some());
+        let joiner_pairing = if matches!(account, StartupAccount::Uninitialized) {
+            JoinerPairingState::from_recovery(app.pairing_recovery_status()?)
+        } else {
+            JoinerPairingState::Idle
+        };
         Ok(Self {
             app,
             revision: AtomicU64::new(0),
             schema_version,
             account: Mutex::new(account),
             operations: AsyncMutex::new(()),
+            joiner_pairing: Mutex::new(joiner_pairing),
+            joiner_pairing_task: Mutex::new(None),
+            next_pairing_attempt: AtomicU64::new(0),
             network: AsyncMutex::new(DesktopNetwork::new(network_config)),
             network_status: AtomicU8::new(network_status as u8),
             friend_code_published: AtomicBool::new(false),
@@ -267,6 +289,7 @@ impl DesktopState {
 
     pub async fn create_account(&self) -> Result<CreatedAccountResponse, DesktopStateError> {
         let _operation = self.operations.lock().await;
+        self.require_joiner_pairing_inactive()?;
         let (account, backup_words) = {
             let mut account = self
                 .account
@@ -299,6 +322,7 @@ impl DesktopState {
         }
         let words = Zeroizing::new(words);
         let _operation = self.operations.lock().await;
+        self.require_joiner_pairing_inactive()?;
         let account = {
             let mut account = self
                 .account
@@ -512,6 +536,7 @@ impl DesktopState {
 
     pub async fn shutdown_network(&self) -> Option<u64> {
         self.shutting_down.store(true, Ordering::Release);
+        self.shutdown_joiner_pairing().await;
         let _operation = self.operations.lock().await;
         let mut network = self.network.lock().await;
         if !network.is_configured() {
@@ -542,6 +567,7 @@ impl DesktopState {
                 account,
                 now_ms()?,
                 self.friend_code_published.load(Ordering::Acquire),
+                self.joiner_pairing_snapshot()?,
             )?,
         })
     }
@@ -671,9 +697,10 @@ fn account_snapshot(
     account: StartupAccount,
     now_ms: u64,
     friend_code_published: bool,
+    pairing: Option<JoinerPairingSnapshot>,
 ) -> Result<AccountSnapshot, DesktopStateError> {
     Ok(match account {
-        StartupAccount::Uninitialized => AccountSnapshot::Uninitialized,
+        StartupAccount::Uninitialized => AccountSnapshot::Uninitialized { pairing },
         StartupAccount::Ready(identity) => AccountSnapshot::Ready(ready_account_snapshot(
             app,
             identity,

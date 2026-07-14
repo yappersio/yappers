@@ -15,7 +15,10 @@ fn empty_store_reports_uninitialized_account() {
         snapshot.backend.schema_version,
         snapshot.backend.supported_schema_version
     );
-    assert!(matches!(snapshot.account, AccountSnapshot::Uninitialized));
+    assert!(matches!(
+        snapshot.account,
+        AccountSnapshot::Uninitialized { pairing: None }
+    ));
 }
 
 #[cfg(windows)]
@@ -198,6 +201,139 @@ async fn pairing_rejects_oversized_or_malformed_code_before_network_work() {
         state.approve_pairing("not-a-pairing-code".to_owned()).await,
         Err(DesktopStateError::InvalidPairingCode)
     ));
+}
+
+#[tokio::test]
+async fn queued_joiner_pairing_cannot_start_after_shutdown_begins() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    let operation = state.operations.lock().await;
+    let start = state.prepare_joiner_pairing();
+    let shutdown = state.shutdown_network();
+    tokio::pin!(start);
+    tokio::pin!(shutdown);
+    tokio::select! {
+        biased;
+        _ = &mut start => panic!("pairing started while operation lock held"),
+        result = &mut shutdown => panic!("shutdown completed while operation lock held: {result:?}"),
+        () = tokio::task::yield_now() => {}
+    }
+    drop(operation);
+
+    assert!(matches!(start.await, Err(DesktopStateError::PairingStart)));
+    let _ = shutdown.await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn cancelling_joiner_pairing_clears_waiting_code_and_returns_to_idle() {
+    use std::sync::Arc;
+
+    use hub_mailbox::{MailboxService, MailboxServiceConfig};
+    use hub_net::EndpointMode;
+
+    let mailbox_directory = tempfile::tempdir().unwrap();
+    let mailbox = MailboxService::start(
+        MailboxServiceConfig::load_or_create(
+            Some(mailbox_directory.path()),
+            EndpointMode::LocalOnly,
+        )
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    let route = hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
+    let account_directory = tempfile::tempdir().unwrap();
+    let state = Arc::new(
+        DesktopState::open_with_network(
+            Some(account_directory.path()),
+            Some(DesktopNetworkConfig::local(route)),
+        )
+        .unwrap(),
+    );
+    let started = state.prepare_joiner_pairing().await.unwrap();
+    let attempt_id = started.attempt_id;
+    let attempt = started.attempt;
+    let cancel = started.cancel;
+    let task_registration = started.task_registration;
+    let task_state = Arc::clone(&state);
+    let progress_state = Arc::clone(&state);
+    let task = tokio::spawn(async move {
+        let result = attempt
+            .complete(cancel, move |progress| {
+                progress_state.update_joiner_pairing_progress(attempt_id, progress);
+            })
+            .await;
+        task_state.finish_joiner_pairing(attempt_id, result).await;
+    });
+    task_registration.send(task).unwrap();
+
+    let cancelling = serde_json::to_value(state.cancel_joiner_pairing().await.unwrap()).unwrap();
+    assert_eq!(cancelling["account"]["pairing"]["state"], "cancelling");
+    assert!(
+        cancelling["account"]["pairing"]
+            .get("pairing_code")
+            .is_none()
+    );
+    state.shutdown_joiner_pairing().await;
+    let idle = serde_json::to_value(state.snapshot().unwrap()).unwrap();
+    assert_eq!(idle["account"]["state"], "uninitialized");
+    assert_eq!(idle["account"]["pairing"], serde_json::Value::Null);
+
+    mailbox.shutdown().await.unwrap();
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn shutdown_waits_for_pending_joiner_task_registration() {
+    use std::sync::Arc;
+
+    use hub_mailbox::{MailboxService, MailboxServiceConfig};
+    use hub_net::EndpointMode;
+
+    let mailbox_directory = tempfile::tempdir().unwrap();
+    let mailbox = MailboxService::start(
+        MailboxServiceConfig::load_or_create(
+            Some(mailbox_directory.path()),
+            EndpointMode::LocalOnly,
+        )
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    let route = hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
+    let account_directory = tempfile::tempdir().unwrap();
+    let state = Arc::new(
+        DesktopState::open_with_network(
+            Some(account_directory.path()),
+            Some(DesktopNetworkConfig::local(route)),
+        )
+        .unwrap(),
+    );
+    let started = state.prepare_joiner_pairing().await.unwrap();
+    let attempt_id = started.attempt_id;
+    let attempt = started.attempt;
+    let cancel = started.cancel;
+    let task_registration = started.task_registration;
+    let task_state = Arc::clone(&state);
+    let task = tokio::spawn(async move {
+        let result = attempt.complete(cancel, |_| {}).await;
+        task_state.finish_joiner_pairing(attempt_id, result).await;
+    });
+    let shutdown = state.shutdown_network();
+    tokio::pin!(shutdown);
+    tokio::select! {
+        result = &mut shutdown => panic!("shutdown skipped pending task registration: {result:?}"),
+        () = tokio::task::yield_now() => {}
+    }
+    task_registration.send(task).unwrap();
+    shutdown.await.unwrap();
+    assert!(matches!(
+        state.snapshot().unwrap().account,
+        AccountSnapshot::Uninitialized { pairing: None }
+    ));
+
+    mailbox.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -386,7 +522,6 @@ async fn account_network_starts_after_onboarding_and_stops_explicitly() {
 async fn desktop_pairing_reuses_account_network_and_returns_real_device() {
     use std::sync::Arc;
 
-    use hub_app::{HubApp, PendingDevicePairing};
     use hub_mailbox::{MailboxService, MailboxServiceConfig};
     use hub_net::EndpointMode;
 
@@ -406,37 +541,98 @@ async fn desktop_pairing_reuses_account_network_and_returns_real_device() {
         let approver_directory = tempfile::tempdir().unwrap();
         let state = DesktopState::open_with_network(
             Some(approver_directory.path()),
-            Some(DesktopNetworkConfig::local(route)),
+            Some(DesktopNetworkConfig::local(route.clone())),
         )
         .unwrap();
         state.import_account(MNEMONIC.to_owned()).await.unwrap();
         state.start_network().await.unwrap();
 
         let joiner_directory = tempfile::tempdir().unwrap();
-        let joiner = Arc::new(HubApp::open(Some(joiner_directory.path())).unwrap());
-        let pending = PendingDevicePairing::start(Arc::clone(&joiner), EndpointMode::LocalOnly)
-            .await
-            .unwrap();
-        let pairing_code = pending.pairing_code().to_owned();
-        let joiner_task = tokio::spawn(pending.complete());
+        let joiner_state = Arc::new(
+            DesktopState::open_with_network(
+                Some(joiner_directory.path()),
+                Some(DesktopNetworkConfig::local(route)),
+            )
+            .unwrap(),
+        );
+        let started = joiner_state.prepare_joiner_pairing().await.unwrap();
+        let AccountSnapshot::Uninitialized {
+            pairing:
+                Some(JoinerPairingSnapshot::Waiting {
+                    pairing_code,
+                    expires_at_ms,
+                }),
+        } = &started.snapshot.account
+        else {
+            panic!("joiner should expose a waiting pairing code");
+        };
+        assert!(*expires_at_ms > 0);
+        let pairing_code = pairing_code.to_string();
+        assert!(matches!(
+            joiner_state.prepare_joiner_pairing().await,
+            Err(DesktopStateError::PairingInProgress)
+        ));
+        assert!(matches!(
+            joiner_state.create_account().await,
+            Err(DesktopStateError::PairingInProgress)
+        ));
+
+        let attempt_id = started.attempt_id;
+        let attempt = started.attempt;
+        let cancel = started.cancel;
+        let task_registration = started.task_registration;
+        let task_state = Arc::clone(&joiner_state);
+        let progress_state = Arc::clone(&joiner_state);
+        let task = tokio::spawn(async move {
+            let result = attempt
+                .complete(cancel, move |progress| {
+                    progress_state.update_joiner_pairing_progress(attempt_id, progress);
+                })
+                .await;
+            if let Some(completion) = task_state.finish_joiner_pairing(attempt_id, result).await
+                && completion.account_ready
+            {
+                task_state.start_network().await.unwrap();
+            }
+        });
+        task_registration.send(task).unwrap();
 
         let approved = state.approve_pairing(pairing_code).await.unwrap();
-        let joined = joiner_task.await.unwrap().unwrap();
-        assert_eq!(
-            approved.paired_device_id,
-            encode_id(joined.identity.device_id().as_bytes())
-        );
-        assert_eq!(
-            approved.paired_device_generation,
-            joined.identity.device_generation()
-        );
+        let joined = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                let snapshot = joiner_state.snapshot().unwrap();
+                if let AccountSnapshot::Ready(account) = snapshot.account {
+                    break account;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("joiner should become ready");
+        assert_eq!(approved.paired_device_id, joined.device_id);
+        assert_eq!(approved.paired_device_generation, joined.device_generation);
         assert!(matches!(
             approved.snapshot.backend.network,
             NetworkSnapshot::Ready
         ));
-        assert!(!joiner.has_local_root(joined.identity.account_id()).unwrap());
-        drop(joiner);
-        let joiner_state = DesktopState::open(Some(joiner_directory.path())).unwrap();
+        assert!(matches!(
+            joiner_state.snapshot().unwrap().backend.network,
+            NetworkSnapshot::Ready
+        ));
+        assert!(
+            !joiner_state
+                .app
+                .has_local_root(
+                    joiner_state
+                        .app
+                        .store()
+                        .local_identity()
+                        .unwrap()
+                        .unwrap()
+                        .account_id(),
+                )
+                .unwrap()
+        );
         assert!(matches!(
             joiner_state
                 .enable_device_admin(
@@ -455,6 +651,7 @@ async fn desktop_pairing_reuses_account_network_and_returns_real_device() {
         };
         assert!(elevated.is_admin);
         joiner_state.app.unlock_local_root_windows().unwrap().lock();
+        joiner_state.shutdown_network().await.unwrap();
         drop(joiner_state);
 
         let before_revoke = state.network.lock().await.authority_checkpoint().unwrap();

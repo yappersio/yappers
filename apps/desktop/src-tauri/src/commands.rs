@@ -1,10 +1,11 @@
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::state::{
     ActivityCursorSnapshot, ActivityPageResponse, AppSnapshot, ApprovedPairingResponse,
     CreatedAccountResponse, DeliveryActionResponse, DesktopState, DesktopStateError,
-    DeviceRevokeResponse, FriendControlResponse, PacketDeliveryResponse, RecentActivityResponse,
+    DeviceRevokeResponse, FriendControlResponse, JoinerPairingAttemptError, PacketDeliveryResponse,
+    RecentActivityResponse, StartedJoinerPairing,
 };
 
 #[derive(Debug, Serialize)]
@@ -39,6 +40,10 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::PairingCodeTooLong => "pairing_code_too_long",
             DesktopStateError::PairingUnavailable => "pairing_unavailable",
             DesktopStateError::PairingApproval => "pairing_approval_failed",
+            DesktopStateError::PairingInProgress => "pairing_in_progress",
+            DesktopStateError::PairingNotActive => "pairing_not_active",
+            DesktopStateError::PairingStart => "pairing_start_failed",
+            DesktopStateError::PairingRecovery => "pairing_recovery_required",
             DesktopStateError::FriendCodeTooLong => "friend_code_too_long",
             DesktopStateError::InvalidFriendCode => "invalid_friend_code",
             DesktopStateError::DisplayNameTooLong => "display_name_too_long",
@@ -113,6 +118,88 @@ pub async fn enable_device_admin(
         .map_err(CommandError::from)?;
     emit_revision(&app, snapshot.revision());
     Ok(snapshot)
+}
+
+#[tauri::command]
+pub async fn start_device_pairing(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<AppSnapshot, CommandError> {
+    let started = state
+        .prepare_joiner_pairing()
+        .await
+        .map_err(CommandError::from)?;
+    Ok(spawn_joiner_pairing(app, started))
+}
+
+#[tauri::command]
+pub async fn resume_device_pairing(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<AppSnapshot, CommandError> {
+    let started = state
+        .prepare_pairing_recovery()
+        .await
+        .map_err(CommandError::from)?;
+    Ok(spawn_joiner_pairing(app, started))
+}
+
+#[tauri::command]
+pub async fn cancel_device_pairing(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<AppSnapshot, CommandError> {
+    let snapshot = state
+        .cancel_joiner_pairing()
+        .await
+        .map_err(CommandError::from)?;
+    emit_revision(&app, snapshot.revision());
+    Ok(snapshot)
+}
+
+fn spawn_joiner_pairing(app: AppHandle, started: StartedJoinerPairing) -> AppSnapshot {
+    let StartedJoinerPairing {
+        attempt_id,
+        attempt,
+        cancel,
+        task_registration,
+        snapshot,
+    } = started;
+    let task_app = app.clone();
+    let progress_app = app.clone();
+    let pairing_task = tokio::spawn(async move {
+        attempt
+            .complete(cancel, move |progress| {
+                if let Some(revision) = progress_app
+                    .state::<DesktopState>()
+                    .update_joiner_pairing_progress(attempt_id, progress)
+                {
+                    emit_revision(&progress_app, revision);
+                }
+            })
+            .await
+    });
+    let task = tokio::spawn(async move {
+        let result = match pairing_task.await {
+            Ok(result) => result,
+            Err(_) => Err(JoinerPairingAttemptError::TaskFailed),
+        };
+        if let Some(completion) = task_app
+            .state::<DesktopState>()
+            .finish_joiner_pairing(attempt_id, result)
+            .await
+        {
+            emit_revision(&task_app, completion.revision);
+            if completion.account_ready {
+                crate::spawn_network_start(task_app.clone());
+            }
+        }
+    });
+    if let Err(task) = task_registration.send(task) {
+        task.abort();
+    }
+    emit_revision(&app, snapshot.revision());
+    snapshot
 }
 
 #[tauri::command]

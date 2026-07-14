@@ -103,6 +103,12 @@ impl DesktopNetwork {
         self.config.is_some()
     }
 
+    pub fn endpoint_mode(&self) -> EndpointMode {
+        self.config
+            .as_ref()
+            .map_or(EndpointMode::Public, |config| config.mode)
+    }
+
     pub fn is_running(&self) -> bool {
         self.supervisor
             .as_ref()
