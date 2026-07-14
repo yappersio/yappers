@@ -170,18 +170,26 @@ fn profile_revision_rollback_and_same_revision_conflict_are_rejected() {
 }
 
 #[test]
-fn profile_for_unknown_peer_is_not_cached_or_searched() {
+fn profile_search_privacy() {
     let temp = tempfile::tempdir().unwrap();
     let fixture = Fixture::new();
     let (manifest, profile) = fixture.profile(1, "Ada", 100);
     let store = Store::open(Some(temp.path())).unwrap();
+    let unknown_owner = AccountId::from_bytes([99; 32]);
 
     assert!(matches!(
         store
             .profile_cache()
-            .put(AccountId::from_bytes([99; 32]), &manifest, &profile, 200,),
+            .put(unknown_owner, &manifest, &profile, 200,),
         Err(ProfileCacheStoreError::ProfileNotVisible)
     ));
+    assert!(
+        store
+            .profile_cache()
+            .search(unknown_owner, "ada", 50)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]

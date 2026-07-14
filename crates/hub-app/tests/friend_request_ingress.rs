@@ -798,8 +798,25 @@ fn generic_friend_packet_authoring_requires_accepted_contact() {
     );
 }
 
+static STALE_MANIFEST_SCENARIO: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
+
 #[tokio::test]
-async fn stale_manifest_refreshes_and_reencrypts_after_restart() {
+async fn stale_manifest_refreshes_and_reencrypts() {
+    run_stale_manifest_scenario().await;
+}
+
+#[tokio::test]
+async fn retrieve_reconnect_friend() {
+    run_stale_manifest_scenario().await;
+}
+
+async fn run_stale_manifest_scenario() {
+    STALE_MANIFEST_SCENARIO
+        .get_or_init(stale_manifest_refresh_and_retrieve_scenario)
+        .await;
+}
+
+async fn stale_manifest_refresh_and_retrieve_scenario() {
     let sender = AccountFixture::new(SENDER_MNEMONIC, 21);
     let mut receiver = AccountFixture::new(RECEIVER_MNEMONIC, 51);
     let sender_endpoint_secret = sender.endpoint_secret.clone();

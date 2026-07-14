@@ -7,7 +7,7 @@ use support::golden_vectors;
 const GOLDEN_VECTORS: &str = include_str!("../../../testdata/wire/golden-vectors.txt");
 
 #[test]
-fn checked_in_wire_golden_vectors_are_exact() {
+fn wire_golden_vectors() {
     let expected = parse_vectors(GOLDEN_VECTORS);
     let actual = golden_vectors();
 
