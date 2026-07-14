@@ -246,6 +246,20 @@ async fn stale_device_fetches_and_adopts_current_manifest_over_iroh() {
         PairingWriterAuthority::Enabled(current_manifest.manifest_id)
     );
 
+    retry_runtime.shutdown().await.unwrap();
+    drop(retry_status);
+
+    let mut retry_runtime = ManifestRefreshRetryRuntime::spawn(
+        Arc::clone(&requester_app),
+        client.clone(),
+        Arc::clone(&requester_device),
+        Vec::new(),
+        ManifestRefreshRetryRuntimeConfig::new(Duration::from_secs(60)).unwrap(),
+    )
+    .unwrap();
+    let startup = retry_runtime.wait_startup().await.unwrap();
+    assert_eq!(startup.routes_considered, 0);
+    let mut retry_status = retry_runtime.subscribe();
     retry_runtime.upsert_route(retry_route).await.unwrap();
     let probe = HubDialer::new(HubProtocol::ManifestRefresh)
         .with_connection_events(retry_runtime.connection_events())
