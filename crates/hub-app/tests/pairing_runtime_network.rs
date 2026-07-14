@@ -3,14 +3,16 @@
 use std::{sync::Arc, time::Duration};
 
 use hub_app::{
-    AccountNetworkRefresh, AccountNetworkSupervisor, DefaultMailboxRoute, DevicePairingError,
-    DevicePairingProgress, HubApp, InitialVaultProtector, PairingApproverServer,
-    PendingDevicePairing, PendingPairingRecovery,
+    AccountNetworkRefresh, AccountNetworkRuntimeConfig, AccountNetworkSupervisor,
+    AccountSyncRuntimeConfig, DefaultMailboxRoute, DevicePairingError, DevicePairingProgress,
+    HubApp, InitialVaultProtector, PairingApproverServer, PendingDevicePairing,
+    PendingPairingRecovery, ProfileTextUpdate,
 };
+use hub_core::domain::ProfileDisplayName;
 use hub_core::pairing_code::decode_pairing_qr;
 use hub_crypto::VaultRecordKind;
 use hub_net::{EndpointConfig, EndpointMode};
-use hub_store::{LocalIdentityKind, VaultKey};
+use hub_store::{LocalIdentityKind, TransportBindingSelector, VaultKey};
 use iroh::SecretKey;
 
 const MNEMONIC: &str =
@@ -231,4 +233,149 @@ async fn account_network_approves_pairing_without_changing_endpoint_identity() {
     })
     .await
     .expect("account-network pairing must not hang");
+}
+
+#[tokio::test]
+async fn account_network_continuously_syncs_later_profile_changes() {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let approver_directory = tempfile::tempdir().unwrap();
+        let joiner_directory = tempfile::tempdir().unwrap();
+        let approver = Arc::new(HubApp::open(Some(approver_directory.path())).unwrap());
+        approver
+            .import_account(MNEMONIC, InitialVaultProtector::WindowsUser)
+            .unwrap();
+        let mailbox =
+            EndpointConfig::new(SecretKey::from_bytes(&[92; 32]), EndpointMode::LocalOnly)
+                .bind()
+                .await
+                .unwrap();
+        let mailbox_route = DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
+        let config = AccountNetworkRuntimeConfig {
+            account_sync: AccountSyncRuntimeConfig::new(
+                Duration::from_millis(100),
+                Duration::from_millis(50),
+            )
+            .unwrap(),
+            ..AccountNetworkRuntimeConfig::default()
+        };
+        let mut approver_network = AccountNetworkSupervisor::start_with_config(
+            Arc::clone(&approver),
+            EndpointMode::LocalOnly,
+            mailbox_route.clone(),
+            config,
+        )
+        .await
+        .unwrap();
+
+        let joiner = Arc::new(HubApp::open(Some(joiner_directory.path())).unwrap());
+        let pending = PendingDevicePairing::start(Arc::clone(&joiner), EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+        let qr = decode_pairing_qr(pending.pairing_code()).unwrap();
+        let joiner_task = tokio::spawn(pending.complete());
+        approver_network.approve_pairing(&qr).await.unwrap();
+        let joined = joiner_task.await.unwrap().unwrap();
+
+        let mut joiner_network = AccountNetworkSupervisor::start_with_config(
+            Arc::clone(&joiner),
+            EndpointMode::LocalOnly,
+            mailbox_route,
+            config,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            approver_network.route_report().unwrap().account_sync_routes,
+            1
+        );
+        assert_eq!(
+            joiner_network.route_report().unwrap().account_sync_routes,
+            1
+        );
+
+        // LocalOnly intentionally has no EndpointId discovery. Exchange the latest signed
+        // direct-address hints after both stable endpoint identities have rebound.
+        let account_id = joined.identity.account_id();
+        let approver_identity = approver_network.identity().unwrap();
+        let approver_binding = approver
+            .store()
+            .transport_bindings()
+            .get(TransportBindingSelector {
+                account_id,
+                device_id: approver_identity.device_id(),
+                device_generation: approver_identity.device_generation(),
+            })
+            .unwrap()
+            .unwrap();
+        let joiner_binding = joiner
+            .store()
+            .transport_bindings()
+            .get(TransportBindingSelector {
+                account_id,
+                device_id: joined.identity.device_id(),
+                device_generation: joined.identity.device_generation(),
+            })
+            .unwrap()
+            .unwrap();
+        approver
+            .install_transport_binding(account_id, &joiner_binding)
+            .unwrap();
+        joiner
+            .install_transport_binding(account_id, &approver_binding)
+            .unwrap();
+        approver_network.refresh_after_mutation().await.unwrap();
+        joiner_network.refresh_after_mutation().await.unwrap();
+
+        let device = approver.unlock_local_device_windows().unwrap();
+        approver
+            .profile_authoring()
+            .set_text(
+                device.signing_device(),
+                ProfileTextUpdate {
+                    display_name: ProfileDisplayName::new("Ada".to_owned()).unwrap(),
+                    about: None,
+                    status: None,
+                },
+                1,
+            )
+            .unwrap();
+
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let profile = joiner
+                    .rebuild_account_view(joined.identity.account_id())
+                    .unwrap()
+                    .snapshot
+                    .id_body
+                    .profile;
+                if profile
+                    .as_ref()
+                    .is_some_and(|profile| profile.display_name.as_str() == "Ada")
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("profile must sync without a manual device-sync command");
+
+        let mut approver_changes = approver.subscribe_account_state_changes();
+        let mut joiner_changes = joiner.subscribe_account_state_changes();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(matches!(
+            approver_changes.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
+        assert!(matches!(
+            joiner_changes.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
+
+        joiner_network.shutdown().await.unwrap();
+        approver_network.shutdown().await.unwrap();
+        mailbox.close().await;
+    })
+    .await
+    .expect("continuous account sync must not hang");
 }

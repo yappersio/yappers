@@ -11,6 +11,7 @@ mod account_pairing_approval;
 mod account_projection;
 mod account_protocol_server;
 mod account_sync;
+mod account_sync_runtime;
 mod account_view_publication;
 mod activity;
 mod delivery;
@@ -87,6 +88,11 @@ pub use account_protocol_server::{AccountProtocolServer, AccountProtocolServerEr
 pub use account_sync::{
     AccountDocumentSyncReport, AccountSyncError, AccountSyncReport, AccountSyncStatus,
     AccountSyncUseCases, PeerAccountSyncStatus,
+};
+pub use account_sync_runtime::{
+    AccountSyncRoute, AccountSyncRuntime, AccountSyncRuntimeConfig, AccountSyncRuntimeError,
+    AccountSyncRuntimeReport, AccountSyncRuntimeSnapshot, AccountSyncTrigger,
+    MAX_ACCOUNT_SYNC_ROUTES,
 };
 pub use account_view_publication::{AccountViewPublicationError, RebuildAccountViewError};
 pub use activity::{

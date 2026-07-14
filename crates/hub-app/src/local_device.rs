@@ -69,6 +69,18 @@ pub struct LocalDeviceNode {
 }
 
 impl LocalDeviceNode {
+    pub(crate) fn from_runtime_parts(
+        identity: LocalIdentity,
+        device: Arc<hub_crypto::DeviceKeyBundle>,
+        endpoint: IrohEndpoint,
+    ) -> Self {
+        Self {
+            identity,
+            device,
+            endpoint,
+        }
+    }
+
     #[must_use]
     pub const fn identity(&self) -> LocalIdentity {
         self.identity

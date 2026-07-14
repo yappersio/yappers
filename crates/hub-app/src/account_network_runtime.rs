@@ -10,7 +10,8 @@ use hub_net::{
 use hub_store::{LocalIdentity, TransportBindingSelector};
 
 use crate::{
-    AccountProtocolServer, AccountProtocolServerError, DefaultMailboxRoute, DeliveryRetryRoute,
+    AccountProtocolServer, AccountProtocolServerError, AccountSyncRoute, AccountSyncRuntime,
+    AccountSyncRuntimeConfig, AccountSyncRuntimeError, DefaultMailboxRoute, DeliveryRetryRoute,
     DeliveryRetryRuntime, DeliveryRetryRuntimeConfig, DeliveryRetryRuntimeError, HubApp,
     LocalMailboxRouteError, MailboxInbox, MailboxInboxError, MailboxPollRuntime,
     MailboxPollRuntimeConfig, MailboxPollRuntimeError, ManifestRefreshRetryRoute,
@@ -25,6 +26,8 @@ pub struct AccountNetworkRouteReport {
     pub unresolved_delivery_peers: u16,
     pub manifest_refresh_routes: u16,
     pub unresolved_manifest_devices: u16,
+    pub account_sync_routes: u16,
+    pub unresolved_account_sync_devices: u16,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -35,6 +38,8 @@ pub struct AccountNetworkReconcileReport {
     pub delivery_routes_removed: u16,
     pub manifest_routes_applied: u16,
     pub manifest_routes_removed: u16,
+    pub account_sync_routes_applied: u16,
+    pub account_sync_routes_removed: u16,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -42,6 +47,7 @@ pub struct AccountNetworkRuntimeConfig {
     pub delivery_retry: DeliveryRetryRuntimeConfig,
     pub mailbox_poll: MailboxPollRuntimeConfig,
     pub manifest_refresh: ManifestRefreshRetryRuntimeConfig,
+    pub account_sync: AccountSyncRuntimeConfig,
 }
 
 pub struct AccountNetworkRuntime {
@@ -53,6 +59,7 @@ pub struct AccountNetworkRuntime {
     delivery_retry: DeliveryRetryRuntime,
     mailbox_poll: MailboxPollRuntime,
     manifest_refresh: ManifestRefreshRetryRuntime,
+    account_sync: AccountSyncRuntime,
     server: AccountProtocolServer,
 }
 
@@ -84,6 +91,7 @@ impl AccountNetworkRuntime {
                 delivery_retry: backgrounds.delivery_retry,
                 mailbox_poll: backgrounds.mailbox_poll,
                 manifest_refresh: backgrounds.manifest_refresh,
+                account_sync: backgrounds.account_sync,
                 server,
             }),
             Err(error) => {
@@ -126,6 +134,15 @@ impl AccountNetworkRuntime {
             Arc::clone(&device),
             routes.manifest_refresh,
             config.manifest_refresh,
+            inbound_events.clone(),
+        )?;
+        let account_sync = AccountSyncRuntime::spawn_with_connection_events(
+            Arc::clone(&app),
+            endpoint.clone(),
+            identity,
+            Arc::clone(&device),
+            routes.account_sync,
+            config.account_sync,
             inbound_events,
         )?;
         let inbox = Arc::new(MailboxInbox::new(Arc::clone(&app), device, proof)?);
@@ -140,6 +157,7 @@ impl AccountNetworkRuntime {
             delivery_retry,
             mailbox_poll,
             manifest_refresh,
+            account_sync,
         })
     }
 
@@ -201,6 +219,7 @@ impl AccountNetworkRuntime {
             .collect::<Vec<_>>();
         let delivery_routes_applied = routes.delivery.len() as u16;
         let manifest_routes_applied = routes.manifest_refresh.len() as u16;
+        let account_sync_routes_applied = routes.account_sync.len() as u16;
         let mailbox_destinations_changed = self
             .mailbox_poll
             .replace_destinations(mailbox_destinations)
@@ -211,6 +230,9 @@ impl AccountNetworkRuntime {
         for route in routes.manifest_refresh {
             self.manifest_refresh.upsert_route(route).await?;
         }
+        for route in routes.account_sync {
+            self.account_sync.upsert_route(route).await?;
+        }
         for peer_account in &stale_delivery {
             self.delivery_retry
                 .remove_route(identity.account_id(), *peer_account)
@@ -218,6 +240,9 @@ impl AccountNetworkRuntime {
         }
         for (device_id, device_generation) in &stale_manifest {
             self.manifest_refresh
+                .remove_route(identity.account_id(), *device_id, *device_generation)
+                .await?;
+            self.account_sync
                 .remove_route(identity.account_id(), *device_id, *device_generation)
                 .await?;
         }
@@ -231,6 +256,8 @@ impl AccountNetworkRuntime {
             delivery_routes_removed: stale_delivery.len() as u16,
             manifest_routes_applied,
             manifest_routes_removed: stale_manifest.len() as u16,
+            account_sync_routes_applied,
+            account_sync_routes_removed: stale_manifest.len() as u16,
         })
     }
 
@@ -239,10 +266,12 @@ impl AccountNetworkRuntime {
             delivery_retry,
             mailbox_poll,
             manifest_refresh,
+            account_sync,
             server,
             ..
         } = self;
         let mut failed = mailbox_poll.shutdown().await.is_err();
+        failed |= account_sync.shutdown().await.is_err();
         failed |= manifest_refresh.shutdown().await.is_err();
         failed |= delivery_retry.shutdown().await.is_err();
         failed |= server.shutdown().await.is_err();
@@ -261,6 +290,7 @@ struct AccountNetworkBackgrounds {
     delivery_retry: DeliveryRetryRuntime,
     mailbox_poll: MailboxPollRuntime,
     manifest_refresh: ManifestRefreshRetryRuntime,
+    account_sync: AccountSyncRuntime,
 }
 
 struct AccountNetworkRoutes {
@@ -270,6 +300,7 @@ struct AccountNetworkRoutes {
     report: AccountNetworkRouteReport,
     delivery: Vec<DeliveryRetryRoute>,
     manifest_refresh: Vec<ManifestRefreshRetryRoute>,
+    account_sync: Vec<AccountSyncRoute>,
 }
 
 fn build_routes(
@@ -346,6 +377,7 @@ fn build_routes(
     }
 
     let mut manifest_refresh = Vec::new();
+    let mut account_sync = Vec::new();
     let mut manifest_devices = BTreeSet::new();
     let mut unresolved_manifest_devices = 0_u16;
     for entry in validated_proof.manifest.id_body.active_devices.as_slice() {
@@ -367,6 +399,12 @@ fn build_routes(
             unresolved_manifest_devices = unresolved_manifest_devices.saturating_add(1);
             continue;
         };
+        account_sync.push(AccountSyncRoute::new(
+            identity.account_id(),
+            entry.device_id,
+            entry.device_generation,
+            destination.clone(),
+        ));
         manifest_refresh.push(ManifestRefreshRetryRoute::new(
             identity.account_id(),
             entry.device_id,
@@ -382,6 +420,8 @@ fn build_routes(
         unresolved_delivery_peers,
         manifest_refresh_routes: manifest_refresh.len() as u16,
         unresolved_manifest_devices,
+        account_sync_routes: account_sync.len() as u16,
+        unresolved_account_sync_devices: unresolved_manifest_devices,
     };
     Ok(AccountNetworkRoutes {
         authority_manifest_id: validated_proof.manifest.manifest_id,
@@ -390,6 +430,7 @@ fn build_routes(
         report,
         delivery,
         manifest_refresh,
+        account_sync,
     })
 }
 
@@ -452,6 +493,8 @@ pub enum AccountNetworkRuntimeError {
     MailboxPoll(#[from] MailboxPollRuntimeError),
     #[error(transparent)]
     ManifestRefresh(#[from] ManifestRefreshRetryRuntimeError),
+    #[error(transparent)]
+    AccountSync(#[from] AccountSyncRuntimeError),
     #[error(transparent)]
     PairingRuntime(#[from] crate::PairingRuntimeError),
 }
