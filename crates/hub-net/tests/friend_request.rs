@@ -10,7 +10,7 @@ use hub_core::{frame::FrameHeader, message::MessageType};
 use hub_net::{
     EndpointConfig, EndpointMode, FriendControlBody, FriendRequestHandler, FriendRequestService,
     FriendRequestServiceError, HubDialer, HubProtocol, HubRouterBuilder,
-    HubTransportDiagnosticEvents, HubTransportDiagnosticOutcome,
+    HubTransportDiagnosticEvents, HubTransportDiagnosticOutcome, ProtocolLimits,
 };
 use iroh::SecretKey;
 
@@ -153,7 +153,10 @@ async fn friend_request_reports_peer_that_never_opens_stream() {
         .await
         .unwrap();
 
-    let event = tokio::time::timeout(Duration::from_secs(7), diagnostic_receiver.recv())
+    let observation_timeout = ProtocolLimits::for_protocol(HubProtocol::FriendRequest)
+        .frame_read_timeout
+        + Duration::from_secs(5);
+    let event = tokio::time::timeout(observation_timeout, diagnostic_receiver.recv())
         .await
         .unwrap()
         .unwrap();
