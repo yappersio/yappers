@@ -31,6 +31,9 @@ mod segment_staging;
 mod staging_document;
 #[cfg(test)]
 mod staging_document_tests;
+mod sync_document;
+#[cfg(test)]
+mod sync_document_tests;
 
 pub use admission::{
     AcceptedRoomCoreCandidate, AcceptedRoomLaneCatalog, AcceptedRoomLaneHead,
@@ -92,6 +95,9 @@ pub use staging_document::{
     MAX_ROOM_CORE_TOTAL_OPERATION_BYTES, RoomCoreStagingApply, RoomCoreStagingDocument,
     RoomCoreStagingDocumentError, RoomCoreStagingLimits, RoomCoreStagingMetrics,
     RoomCoreStagingSnapshot,
+};
+pub use sync_document::{
+    RoomDocumentSyncApply, RoomDocumentSyncError, RoomDocumentSyncSnapshot, RoomDocumentSyncStaging,
 };
 
 pub const CRATE_ROLE: &str = "room authority, convergent history, and durability";
