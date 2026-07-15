@@ -34,6 +34,7 @@ pub enum SignatureDomain {
     RelationshipEvent,
     RoomOperation,
     RoomProviderHint,
+    RoomDurabilityClaim,
     RoomSessionInitiatorProof,
     RoomSessionResponderProof,
     DeviceCatalogRequest,
@@ -63,6 +64,7 @@ impl SignatureDomain {
             Self::RelationshipEvent => b"hub.relationship-event-signature.v1",
             Self::RoomOperation => b"hub.room-operation-signature.v1",
             Self::RoomProviderHint => b"hub.room-provider-hint-signature.v1",
+            Self::RoomDurabilityClaim => b"hub.room-durability-claim-signature.v1",
             Self::RoomSessionInitiatorProof => b"hub.room-session-initiator-proof-signature.v1",
             Self::RoomSessionResponderProof => b"hub.room-session-responder-proof-signature.v1",
             Self::DeviceCatalogRequest => b"hub.device-catalog-request.v1",
@@ -92,7 +94,7 @@ impl SignatureDomain {
             Self::PairingControl => MessageType::Pairing,
             Self::RelationshipEvent => MessageType::DeviceOperation,
             Self::RoomOperation => MessageType::Room,
-            Self::RoomProviderHint => MessageType::RoomLive,
+            Self::RoomProviderHint | Self::RoomDurabilityClaim => MessageType::RoomLive,
             Self::RoomSessionInitiatorProof | Self::RoomSessionResponderProof => {
                 MessageType::RoomSession
             }
@@ -137,6 +139,7 @@ pub enum IdentifierDomain {
     RoomOperation,
     RoomChannel,
     RoomSegment,
+    RoomCheckpoint,
     RoomDocument,
     RoomMessage,
     RoomLaneMapKey,
@@ -171,6 +174,7 @@ impl IdentifierDomain {
             Self::RoomOperation => "hub.room-operation-id.v1",
             Self::RoomChannel => "hub.room-channel-id.v1",
             Self::RoomSegment => "hub.room-segment-id.v1",
+            Self::RoomCheckpoint => "hub.room-checkpoint-id.v1",
             Self::RoomDocument => "hub.room-document-id.v1",
             Self::RoomMessage => "hub.room-message-id.v1",
             Self::RoomLaneMapKey => "hub.room-lane-map-key.v1",

@@ -34,6 +34,7 @@ use hub_core::{
     profile_card::{ProfileCard, ProfileCardUnsigned},
     receipt::{Receipt, ReceiptUnsigned},
     relationship::{RelationshipEventUnsigned, SignedRelationshipEvent},
+    room_durability::{RoomDurabilityClaimUnsigned, SignedRoomDurabilityClaim},
     room_live::{RoomProviderHintUnsigned, SignedRoomProviderHint},
     room_operation::{RoomOperationUnsigned, SignedRoomOperation},
     room_session::{RoomSessionProofUnsigned, SignedRoomSessionProof},
@@ -275,6 +276,41 @@ pub fn verify_room_provider_hint_signature(
     )?;
     verify_transport_binding(signing_public_key, &hint.unsigned.transport_binding)?;
     Ok(())
+}
+
+pub(crate) fn sign_room_durability_claim(
+    signing_key: &SigningSecret,
+    unsigned: RoomDurabilityClaimUnsigned,
+) -> Result<SignedRoomDurabilityClaim, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let device_signature =
+        sign_canonical(signing_key, SignatureDomain::RoomDurabilityClaim, &unsigned)?;
+    Ok(SignedRoomDurabilityClaim {
+        version: WireVersion::new(),
+        unsigned,
+        device_signature,
+    })
+}
+
+/// Verifies one durability-claim signature against a supplied device key.
+///
+/// Current manifest, room membership, accepted checkpoint, and replay state
+/// remain separate checks.
+pub fn verify_room_durability_claim_signature(
+    signing_public_key: Ed25519PublicKey,
+    claim: &SignedRoomDurabilityClaim,
+) -> Result<(), CryptoError> {
+    claim
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    verify_canonical(
+        signing_public_key,
+        SignatureDomain::RoomDurabilityClaim,
+        &claim.unsigned,
+        claim.device_signature,
+    )
 }
 
 pub(crate) fn sign_room_session_proof(

@@ -225,6 +225,11 @@ fixed_id!(
     32
 );
 fixed_id!(
+    /// Domain-separated identity of one exact accepted room segment checkpoint.
+    RoomCheckpointId,
+    32
+);
+fixed_id!(
     /// Domain-separated identity of one room Automerge document.
     RoomDocumentId,
     32
