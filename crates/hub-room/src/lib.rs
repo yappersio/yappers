@@ -16,6 +16,9 @@ mod governance_dag;
 mod governance_dag_tests;
 #[cfg(test)]
 mod governance_tests;
+mod segment_admission;
+#[cfg(test)]
+mod segment_admission_tests;
 mod segment_index;
 mod segment_staging;
 mod staging_document;
@@ -25,7 +28,7 @@ mod staging_document_tests;
 pub use admission::{
     AcceptedRoomCoreCandidate, AcceptedRoomLaneHead, AcceptedRoomLaneIndex,
     MAX_ROOM_ACCOUNT_AUTHORITIES, RoomAccountAuthority, RoomAccountAuthorityBinding,
-    RoomCoreAdmissionError, RoomCoreAdmissionInput, admit_room_core_candidate,
+    RoomAuthorityHead, RoomCoreAdmissionError, RoomCoreAdmissionInput, admit_room_core_candidate,
 };
 pub use author_lane::{
     AccountAuthorizedRoomLaneReduction, BufferedRoomOperation, RejectedRoomOperation,
@@ -49,6 +52,10 @@ pub use governance_dag::{
     BufferedRoomGovernance, CausallyAdmittedRoomGovernance, RejectedRoomGovernance,
     RoomGovernanceDagBufferReason, RoomGovernanceDagInput, RoomGovernanceDagReduceError,
     RoomGovernanceDagReduction, RoomGovernanceDagRejectionReason, reduce_room_governance_dag,
+};
+pub use segment_admission::{
+    AcceptedRoomSegmentCandidate, RoomSegmentAdmissionError, RoomSegmentAdmissionInput,
+    admit_room_segment_candidate,
 };
 pub use segment_index::{
     RoomSegmentIndexInput, RoomSegmentIndexReduceError, RoomSegmentIndexReduction,
