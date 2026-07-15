@@ -62,9 +62,9 @@ pub use room_registry::{
     RoomDocumentRegistryError,
 };
 pub use room_session::{
-    AuthorizedRoomSyncPeer, PendingRoomDocumentSync, RoomDocumentSyncReceive,
-    RoomDocumentSyncSession, RoomDocumentSyncSessionError, RoomSyncPeerAuthorizationError,
-    RoomSyncPeerAuthorizer,
+    AuthorizedRoomSyncPeer, PendingRoomDocumentSync, RecoveringRoomSyncPeer,
+    RoomDocumentSyncReceive, RoomDocumentSyncSession, RoomDocumentSyncSessionError,
+    RoomSyncPeerAccess, RoomSyncPeerAuthorizationError, RoomSyncPeerAuthorizer,
 };
 pub use session::{
     DocumentSyncProgress, DocumentSyncReceive, DocumentSyncSession, DocumentSyncSessionError,
