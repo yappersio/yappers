@@ -43,6 +43,7 @@ pub mod room_channel;
 pub mod room_cutoff;
 pub mod room_document;
 pub mod room_governance;
+pub mod room_message;
 pub mod room_operation;
 pub mod sparse_merkle;
 pub mod view;

@@ -230,6 +230,11 @@ fixed_id!(
     32
 );
 fixed_id!(
+    /// Domain-separated identity of one logical room message.
+    RoomMessageId,
+    32
+);
+fixed_id!(
     /// Domain-separated identity of one signed same-account governance page.
     AccountGovernancePageId,
     32

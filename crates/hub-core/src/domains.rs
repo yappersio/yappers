@@ -128,6 +128,7 @@ pub enum IdentifierDomain {
     RoomChannel,
     RoomSegment,
     RoomDocument,
+    RoomMessage,
     RoomLaneMapKey,
     RoomLaneMapValue,
 }
@@ -161,6 +162,7 @@ impl IdentifierDomain {
             Self::RoomChannel => "hub.room-channel-id.v1",
             Self::RoomSegment => "hub.room-segment-id.v1",
             Self::RoomDocument => "hub.room-document-id.v1",
+            Self::RoomMessage => "hub.room-message-id.v1",
             Self::RoomLaneMapKey => "hub.room-lane-map-key.v1",
             Self::RoomLaneMapValue => "hub.room-lane-map-value.v1",
         }

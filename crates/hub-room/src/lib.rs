@@ -17,6 +17,7 @@ mod governance_dag_tests;
 #[cfg(test)]
 mod governance_tests;
 mod segment_index;
+mod segment_staging;
 mod staging_document;
 #[cfg(test)]
 mod staging_document_tests;
@@ -52,6 +53,10 @@ pub use governance_dag::{
 pub use segment_index::{
     RoomSegmentIndexInput, RoomSegmentIndexReduceError, RoomSegmentIndexReduction,
     RoomSegmentIndexState, RoomSegmentRecord, reduce_room_segment_index,
+};
+pub use segment_staging::{
+    RoomSegmentStagingApply, RoomSegmentStagingDocument, RoomSegmentStagingError,
+    RoomSegmentStagingMetrics, RoomSegmentStagingSnapshot, derive_room_segment_snapshot_hash,
 };
 pub use staging_document::{
     MAX_ROOM_CORE_CHANGE_BYTES, MAX_ROOM_CORE_CHANGES, MAX_ROOM_CORE_DOCUMENT_BYTES,

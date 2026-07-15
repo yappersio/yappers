@@ -2613,6 +2613,7 @@ name = "hub-room"
 version = "0.1.0"
 dependencies = [
  "automerge",
+ "blake3",
  "hub-core",
  "hub-crypto",
  "hub-viewbase",
