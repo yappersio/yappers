@@ -40,6 +40,7 @@ pub use relationship_registry::{
     PersistedRelationshipDocument, RelationshipDocumentRegistry, RelationshipDocumentRegistryError,
 };
 pub use relationship_session::{RelationshipSyncSession, RelationshipSyncSessionError};
+pub(crate) use room_admission::admit_local_room_core_update;
 pub use room_admission::{AdmittedRoomDocument, RoomDocumentAdmissionError};
 pub(crate) use room_authority::RoomAuthorityRegistry;
 pub use room_authority::{
