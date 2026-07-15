@@ -102,7 +102,8 @@ impl RootSigningKey {
         device_generation: u32,
         frozen_seq: u64,
         frozen_head: Option<OperationId>,
-        lane_map_root: SparseMerkleRoot,
+        relationship_lane_map_root: SparseMerkleRoot,
+        room_lane_map_root: Option<SparseMerkleRoot>,
         parents: GovernanceRefs,
         logical_height: u64,
     ) -> Result<RootGovernanceEnvelope, CryptoError> {
@@ -112,7 +113,8 @@ impl RootSigningKey {
             device_generation,
             frozen_seq,
             frozen_head,
-            lane_map_root,
+            relationship_lane_map_root,
+            room_lane_map_root,
         };
         payload
             .validate_freeze_point()

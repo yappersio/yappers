@@ -52,7 +52,8 @@ pub struct DeviceRevokedWithLanesPayload {
     pub device_generation: u32,
     pub frozen_seq: u64,
     pub frozen_head: Option<OperationId>,
-    pub lane_map_root: SparseMerkleRoot,
+    pub relationship_lane_map_root: SparseMerkleRoot,
+    pub room_lane_map_root: Option<SparseMerkleRoot>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

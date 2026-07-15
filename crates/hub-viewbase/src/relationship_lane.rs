@@ -446,7 +446,7 @@ pub fn reduce_relationship_lane(
         .iter()
         .map(|freeze| EffectiveRelationshipFreeze {
             governance_op_id: freeze.governance_op_id,
-            provenance: if freeze.lane_map_root.is_some() {
+            provenance: if freeze.relationship_lane_map_root.is_some() {
                 RelationshipFreezeProvenance::CodeThree
             } else {
                 RelationshipFreezeProvenance::LegacyCodeTwo
@@ -460,7 +460,7 @@ pub fn reduce_relationship_lane(
     if generation
         .freezes
         .iter()
-        .any(|freeze| freeze.lane_map_root.is_none())
+        .any(|freeze| freeze.relationship_lane_map_root.is_none())
     {
         reject_all_valid(
             &mut output,
@@ -938,7 +938,11 @@ fn reduce_frozen(
         if head.validate_event(head_event).is_err()
             || opening.validate_shape().is_err()
             || !opening
-                .verify_membership_for_root(freeze.lane_map_root.expect("code-three freeze"))
+                .verify_membership_for_root(
+                    freeze
+                        .relationship_lane_map_root
+                        .expect("code-three freeze"),
+                )
                 .unwrap_or(false)
         {
             reject_all_valid(

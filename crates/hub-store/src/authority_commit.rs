@@ -129,6 +129,9 @@ fn validate_freeze_publications(
         operation.unsigned.id_body.action_payload.as_slice(),
     )
     .map_err(|_| GovernanceManifestCommitError::InvalidFreezePublication)?;
+    if payload.room_lane_map_root.is_some() {
+        return Err(GovernanceManifestCommitError::RoomFreezePublicationUnavailable);
+    }
     let account_id = operation.unsigned.id_body.account_id;
     let operation_id = operation.unsigned.governance_op_id;
     let mut documents = BTreeSet::new();
@@ -143,7 +146,7 @@ fn validate_freeze_publications(
             || opening.lane_head.device_id != payload.device_id
             || opening.lane_head.device_generation != payload.device_generation
             || !opening
-                .verify_membership_for_root(payload.lane_map_root)
+                .verify_membership_for_root(payload.relationship_lane_map_root)
                 .map_err(|_| GovernanceManifestCommitError::InvalidFreezePublication)?
             || !documents.insert(publication.descriptor.document_id)
         {
@@ -154,7 +157,7 @@ fn validate_freeze_publications(
     if RelationshipLaneMap::from_heads(&heads)
         .map_err(|_| GovernanceManifestCommitError::InvalidFreezePublication)?
         .root()
-        != payload.lane_map_root
+        != payload.relationship_lane_map_root
     {
         return Err(GovernanceManifestCommitError::InvalidFreezePublication);
     }
@@ -275,6 +278,8 @@ pub enum GovernanceManifestCommitError {
     AuthorityMismatch,
     #[error("relationship freeze publications do not exactly match the revoke lane map")]
     InvalidFreezePublication,
+    #[error("room freeze publication is not available yet")]
+    RoomFreezePublicationUnavailable,
     #[error(transparent)]
     Governance(#[from] GovernanceStoreError),
     #[error(transparent)]

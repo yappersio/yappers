@@ -25,12 +25,14 @@ fn code_three_revoke_preserves_lane_map_commitment() {
     let fixture = Fixture::new();
     let authorize = fixture.authorize(&fixture.device_a, fixture.mailbox, refs([]), 0, 10);
     let root = SparseMerkleRoot::from_bytes([77; 32]);
+    let room_root = SparseMerkleRoot::from_bytes([78; 32]);
     let revoke = fixture.revoke_with_lanes(
         fixture.device_a.device_id(),
         1,
         4,
         Some(OperationId::from_bytes([9; 32])),
         root,
+        Some(room_root),
         refs([id(&authorize)]),
         1,
     );
@@ -38,7 +40,8 @@ fn code_three_revoke_preserves_lane_map_commitment() {
     let generation = &reduction.devices[0].generations[0];
     assert!(!generation.active);
     assert_eq!(generation.freezes.len(), 1);
-    assert_eq!(generation.freezes[0].lane_map_root, Some(root));
+    assert_eq!(generation.freezes[0].relationship_lane_map_root, Some(root));
+    assert_eq!(generation.freezes[0].room_lane_map_root, Some(room_root));
 }
 
 #[test]
@@ -775,7 +778,8 @@ impl Fixture {
         generation: u32,
         frozen_seq: u64,
         frozen_head: Option<OperationId>,
-        lane_map_root: SparseMerkleRoot,
+        relationship_lane_map_root: SparseMerkleRoot,
+        room_lane_map_root: Option<SparseMerkleRoot>,
         parents: GovernanceRefs,
         height: u64,
     ) -> RootGovernanceEnvelope {
@@ -785,7 +789,8 @@ impl Fixture {
                 generation,
                 frozen_seq,
                 frozen_head,
-                lane_map_root,
+                relationship_lane_map_root,
+                room_lane_map_root,
                 parents,
                 height,
             )

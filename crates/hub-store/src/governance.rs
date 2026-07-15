@@ -2,9 +2,10 @@ use std::collections::BTreeMap;
 
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
-    governance::RootGovernanceEnvelope,
+    governance::{DeviceRevokedWithLanesPayload, RootGovernanceEnvelope},
     ids::{AccountId, GovernanceOpId},
     limits::GOVERNANCE_SIGNED_OP_BODY_BYTES,
+    wire::GovernanceActionKind,
 };
 use hub_crypto::verify_root_governance;
 use redb::{ReadableDatabase, ReadableTable};
@@ -277,6 +278,7 @@ pub(crate) fn append_in_write(
     let account_id = body.account_id;
     verify_root_governance(account_id, envelope)
         .map_err(|_| GovernanceStoreError::InvalidOperation)?;
+    reject_unpublished_room_freeze(envelope)?;
     let operation_id = envelope.unsigned.governance_op_id;
     let canonical = encode_canonical_body(envelope)?;
     let encoded_operation = encode_operation(&canonical)?;
@@ -382,6 +384,22 @@ pub(crate) fn append_in_write(
     Ok(resulting_frontier)
 }
 
+fn reject_unpublished_room_freeze(
+    envelope: &RootGovernanceEnvelope,
+) -> Result<(), GovernanceStoreError> {
+    if envelope.unsigned.id_body.action_kind != GovernanceActionKind::REVOKE_WITH_LANES {
+        return Ok(());
+    }
+    let payload = decode_canonical_body::<DeviceRevokedWithLanesPayload>(
+        envelope.unsigned.id_body.action_payload.as_slice(),
+    )
+    .map_err(|_| GovernanceStoreError::InvalidOperation)?;
+    if payload.room_lane_map_root.is_some() {
+        return Err(GovernanceStoreError::RoomFreezePublicationUnavailable);
+    }
+    Ok(())
+}
+
 pub(crate) fn install_closure_in_empty_account_in_write(
     write: &redb::WriteTransaction,
     operations: &[RootGovernanceEnvelope],
@@ -432,6 +450,7 @@ pub(crate) fn merge_closure_in_write(
         }
         verify_root_governance(account_id, operation)
             .map_err(|_| GovernanceStoreError::InvalidOperation)?;
+        reject_unpublished_room_freeze(operation)?;
 
         let operation_id = operation.unsigned.governance_op_id;
         let canonical = encode_canonical_body(operation)?;
@@ -1068,6 +1087,8 @@ pub enum GovernanceStoreError {
     Store(#[from] StoreError),
     #[error("governance operation is structurally invalid")]
     InvalidOperation,
+    #[error("room freeze publication is not available yet")]
+    RoomFreezePublicationUnavailable,
     #[error("governance canonical value is invalid: {0}")]
     Canonical(#[from] CanonicalWireError),
     #[error("{0}")]
@@ -1108,6 +1129,7 @@ mod tests {
     use hub_core::{
         governance::{GovernanceRefs, RootGovernanceEnvelope},
         ids::{DeviceId, GovernanceOpId},
+        wire::SparseMerkleRoot,
     };
     use hub_crypto::{AccountMnemonic, RootSigningKey};
 
@@ -1243,5 +1265,39 @@ mod tests {
             merge(&store, &[first, second], &[]),
             Err(GovernanceStoreError::InvalidOperation)
         ));
+    }
+
+    #[test]
+    fn closure_merge_rejects_room_freeze_without_mutation() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = root(PHRASE);
+        let account_id = root.account_id();
+        let blocked = root
+            .revoke_device_with_lanes(
+                DeviceId::from_bytes([31; 32]),
+                1,
+                0,
+                None,
+                SparseMerkleRoot::from_bytes([32; 32]),
+                Some(SparseMerkleRoot::from_bytes([33; 32])),
+                GovernanceRefs::new(Vec::new()).unwrap(),
+                0,
+            )
+            .unwrap();
+
+        assert!(matches!(
+            merge(
+                &Store::open(Some(temp.path())).unwrap(),
+                std::slice::from_ref(&blocked),
+                &[id(&blocked)]
+            ),
+            Err(GovernanceStoreError::RoomFreezePublicationUnavailable)
+        ));
+        let store = Store::open(Some(temp.path())).unwrap();
+        assert!(store.governance().frontier(account_id).unwrap().is_empty());
+        assert_eq!(
+            store.governance().get(account_id, id(&blocked)).unwrap(),
+            None
+        );
     }
 }

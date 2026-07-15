@@ -58,7 +58,8 @@ pub struct FreezeConstraint {
     pub governance_op_id: GovernanceOpId,
     pub frozen_seq: u64,
     pub frozen_head: Option<OperationId>,
-    pub lane_map_root: Option<SparseMerkleRoot>,
+    pub relationship_lane_map_root: Option<SparseMerkleRoot>,
+    pub room_lane_map_root: Option<SparseMerkleRoot>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -175,7 +176,8 @@ struct Revocation {
     governance_op_id: GovernanceOpId,
     frozen_seq: u64,
     frozen_head: Option<OperationId>,
-    lane_map_root: Option<SparseMerkleRoot>,
+    relationship_lane_map_root: Option<SparseMerkleRoot>,
+    room_lane_map_root: Option<SparseMerkleRoot>,
 }
 
 #[derive(Clone)]
@@ -526,7 +528,8 @@ fn reduce_devices(
                         governance_op_id: *id,
                         frozen_seq: payload.frozen_seq,
                         frozen_head: payload.frozen_head,
-                        lane_map_root: None,
+                        relationship_lane_map_root: None,
+                        room_lane_map_root: None,
                     });
             }
             Action::RevokeWithLanes(payload) => {
@@ -537,7 +540,8 @@ fn reduce_devices(
                         governance_op_id: *id,
                         frozen_seq: payload.frozen_seq,
                         frozen_head: payload.frozen_head,
-                        lane_map_root: Some(payload.lane_map_root),
+                        relationship_lane_map_root: Some(payload.relationship_lane_map_root),
+                        room_lane_map_root: payload.room_lane_map_root,
                     });
             }
             Action::Authorize(_) => {}
@@ -594,7 +598,8 @@ fn reduce_devices(
                         governance_op_id: revocation.governance_op_id,
                         frozen_seq: revocation.frozen_seq,
                         frozen_head: revocation.frozen_head,
-                        lane_map_root: revocation.lane_map_root,
+                        relationship_lane_map_root: revocation.relationship_lane_map_root,
+                        room_lane_map_root: revocation.room_lane_map_root,
                     });
                 }
             }

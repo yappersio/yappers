@@ -180,6 +180,7 @@ fn root_governance_constructors_reject_invalid_binding_and_freeze_points() {
             1,
             Some(OperationId::from_bytes([8; 32])),
             SparseMerkleRoot::from_bytes([9; 32]),
+            None,
             GovernanceRefs::new(vec![fixture.authorize_id]).unwrap(),
             1,
         )

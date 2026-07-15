@@ -4,7 +4,7 @@ use hub_core::{
     codec::encode_canonical_body,
     governance::{GovernanceRefs, RootGovernanceEnvelope},
     ids::{DeviceId, GovernanceOpId},
-    wire::Ed25519Signature,
+    wire::{Ed25519Signature, SparseMerkleRoot},
 };
 use hub_crypto::{AccountMnemonic, RootSigningKey};
 use hub_store::{GovernanceStoreError, Store};
@@ -182,6 +182,37 @@ fn invalid_root_signature_rejects_without_mutation() {
     assert!(matches!(
         store.governance().append(&invalid, &[]),
         Err(GovernanceStoreError::InvalidOperation)
+    ));
+    assert!(store.governance().frontier(account_id).unwrap().is_empty());
+    assert_eq!(
+        store.governance().get(account_id, operation_id).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn room_freeze_root_rejects_without_mutating_frontier() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = root();
+    let account_id = root.account_id();
+    let operation = root
+        .revoke_device_with_lanes(
+            DeviceId::from_bytes([81; 32]),
+            1,
+            0,
+            None,
+            SparseMerkleRoot::from_bytes([82; 32]),
+            Some(SparseMerkleRoot::from_bytes([83; 32])),
+            GovernanceRefs::new(Vec::new()).unwrap(),
+            0,
+        )
+        .unwrap();
+    let operation_id = id(&operation);
+    let store = Store::open(Some(temp.path())).expect("store");
+
+    assert!(matches!(
+        store.governance().append(&operation, &[]),
+        Err(GovernanceStoreError::RoomFreezePublicationUnavailable)
     ));
     assert!(store.governance().frontier(account_id).unwrap().is_empty());
     assert_eq!(

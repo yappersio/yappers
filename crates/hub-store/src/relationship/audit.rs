@@ -593,7 +593,7 @@ fn validate_freeze_governance(
     if payload.device_id != opening.lane_head.device_id
         || payload.device_generation != opening.lane_head.device_generation
         || !opening
-            .verify_membership_for_root(payload.lane_map_root)
+            .verify_membership_for_root(payload.relationship_lane_map_root)
             .map_err(|_| RelationshipStoreError::Corrupt("relationship freeze proof is invalid"))?
     {
         return Err(RelationshipStoreError::Corrupt(

@@ -247,6 +247,7 @@ fn map_commit_error(error: GovernanceManifestCommitError) -> StoreError {
             StoreError::IdentityInitCorrupt("authorization and manifest frontier differ")
         }
         GovernanceManifestCommitError::InvalidFreezePublication
+        | GovernanceManifestCommitError::RoomFreezePublicationUnavailable
         | GovernanceManifestCommitError::Relationship(_) => {
             StoreError::IdentityInitCorrupt("initial identity commit used relationship freeze data")
         }
@@ -256,6 +257,9 @@ fn map_commit_error(error: GovernanceManifestCommitError) -> StoreError {
 fn map_governance_error(error: GovernanceStoreError) -> StoreError {
     match error {
         GovernanceStoreError::Store(error) => error,
+        GovernanceStoreError::RoomFreezePublicationUnavailable => {
+            StoreError::IdentityInitCorrupt("initial identity used room freeze data")
+        }
         _ => StoreError::Corrupt("initial identity governance state is invalid"),
     }
 }

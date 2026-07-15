@@ -315,6 +315,7 @@ impl<'app> DeviceManagementUseCases<'app> {
             prepared.frozen_seq,
             prepared.frozen_head,
             lane_map_root,
+            None,
             parents,
             logical_height,
         )?;

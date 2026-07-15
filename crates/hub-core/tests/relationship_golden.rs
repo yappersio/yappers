@@ -141,7 +141,8 @@ fn append_governance_vectors(output: &mut Vec<(&'static str, Vec<u8>)>) {
         device_generation: legacy.device_generation,
         frozen_seq: legacy.frozen_seq,
         frozen_head: legacy.frozen_head,
-        lane_map_root: SparseMerkleRoot::from_bytes([7; 32]),
+        relationship_lane_map_root: SparseMerkleRoot::from_bytes([7; 32]),
+        room_lane_map_root: None,
     };
     let id_body = GovernanceOpIdBody {
         version: WireVersion::new(),
@@ -160,6 +161,22 @@ fn append_governance_vectors(output: &mut Vec<(&'static str, Vec<u8>)>) {
     let envelope = RootGovernanceEnvelope {
         version: WireVersion::new(),
         unsigned: unsigned.clone(),
+        root_signature: Ed25519Signature::from_bytes([0xa5; 64]),
+    };
+    let mut room_payload = payload.clone();
+    room_payload.room_lane_map_root = Some(SparseMerkleRoot::from_bytes([9; 32]));
+    let room_id_body = GovernanceOpIdBody {
+        action_payload: BoundedBytes::new(encode_canonical_body(&room_payload).unwrap()).unwrap(),
+        ..unsigned.id_body.clone()
+    };
+    let room_unsigned = RootGovernanceUnsigned {
+        version: WireVersion::new(),
+        governance_op_id: derive_governance_op_id(&room_id_body).unwrap(),
+        id_body: room_id_body,
+    };
+    let room_envelope = RootGovernanceEnvelope {
+        version: WireVersion::new(),
+        unsigned: room_unsigned.clone(),
         root_signature: Ed25519Signature::from_bytes([0xa5; 64]),
     };
     output.extend([
@@ -182,6 +199,22 @@ fn append_governance_vectors(output: &mut Vec<(&'static str, Vec<u8>)>) {
         (
             "code-three-envelope",
             encode_canonical_body(&envelope).unwrap(),
+        ),
+        (
+            "code-three-room-payload",
+            encode_canonical_body(&room_payload).unwrap(),
+        ),
+        (
+            "code-three-room-id-body",
+            encode_canonical_body(&room_unsigned.id_body).unwrap(),
+        ),
+        (
+            "code-three-room-unsigned",
+            encode_canonical_body(&room_unsigned).unwrap(),
+        ),
+        (
+            "code-three-room-envelope",
+            encode_canonical_body(&room_envelope).unwrap(),
         ),
     ]);
 }

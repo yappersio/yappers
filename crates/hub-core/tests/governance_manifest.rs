@@ -202,7 +202,8 @@ fn code_three_freezes_source_and_commits_lane_map() {
         device_generation: 2,
         frozen_seq: 7,
         frozen_head: Some(OperationId::from_bytes(bytes32(2))),
-        lane_map_root: SparseMerkleRoot::from_bytes(bytes32(3)),
+        relationship_lane_map_root: SparseMerkleRoot::from_bytes(bytes32(3)),
+        room_lane_map_root: Some(SparseMerkleRoot::from_bytes(bytes32(4))),
     };
     payload.validate_freeze_point().unwrap();
 
