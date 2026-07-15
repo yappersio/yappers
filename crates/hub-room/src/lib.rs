@@ -1,5 +1,8 @@
 //! Space governance, documents, moderation, and durability boundary.
 
+mod admission;
+#[cfg(test)]
+mod admission_tests;
 mod author_lane;
 mod authority;
 #[cfg(test)]
@@ -16,6 +19,11 @@ mod staging_document;
 #[cfg(test)]
 mod staging_document_tests;
 
+pub use admission::{
+    AcceptedRoomCoreCandidate, AcceptedRoomLaneHead, AcceptedRoomLaneIndex,
+    MAX_ROOM_ACCOUNT_AUTHORITIES, RoomAccountAuthority, RoomCoreAdmissionError,
+    RoomCoreAdmissionInput, admit_room_core_candidate,
+};
 pub use author_lane::{
     AccountAuthorizedRoomLaneReduction, BufferedRoomOperation, RejectedRoomOperation,
     RoomAuthorLaneBufferReason, RoomAuthorLaneInput, RoomAuthorLaneReduceError,
