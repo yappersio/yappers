@@ -45,7 +45,8 @@ pub use room_authority::{
 };
 pub use room_network::{
     AuthorizedRoomSyncIoError, AuthorizedRoomSyncSession, RoomSyncNetworkAuth,
-    RoomSyncNetworkClientError, RoomSyncNetworkError,
+    RoomSyncNetworkClientError, RoomSyncNetworkError, RoomSyncNetworkResponder,
+    RoomSyncResponderSessionHandler,
 };
 pub use room_registry::{
     AcceptedRoomDocument, PersistedRoomDocument, RoomDocumentCommit, RoomDocumentRegistry,
