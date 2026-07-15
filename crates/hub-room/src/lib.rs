@@ -21,8 +21,8 @@ mod staging_document_tests;
 
 pub use admission::{
     AcceptedRoomCoreCandidate, AcceptedRoomLaneHead, AcceptedRoomLaneIndex,
-    MAX_ROOM_ACCOUNT_AUTHORITIES, RoomAccountAuthority, RoomCoreAdmissionError,
-    RoomCoreAdmissionInput, admit_room_core_candidate,
+    MAX_ROOM_ACCOUNT_AUTHORITIES, RoomAccountAuthority, RoomAccountAuthorityBinding,
+    RoomCoreAdmissionError, RoomCoreAdmissionInput, admit_room_core_candidate,
 };
 pub use author_lane::{
     AccountAuthorizedRoomLaneReduction, BufferedRoomOperation, RejectedRoomOperation,
@@ -44,7 +44,7 @@ pub use governance_dag::{
 };
 pub use staging_document::{
     MAX_ROOM_CORE_CHANGE_BYTES, MAX_ROOM_CORE_CHANGES, MAX_ROOM_CORE_DOCUMENT_BYTES,
-    MAX_ROOM_CORE_INCOMING_CHANGE_BYTES, MAX_ROOM_CORE_OPERATION_BYTES,
+    MAX_ROOM_CORE_HEADS, MAX_ROOM_CORE_INCOMING_CHANGE_BYTES, MAX_ROOM_CORE_OPERATION_BYTES,
     MAX_ROOM_CORE_TOTAL_OPERATION_BYTES, RoomCoreStagingApply, RoomCoreStagingDocument,
     RoomCoreStagingDocumentError, RoomCoreStagingLimits, RoomCoreStagingMetrics,
     RoomCoreStagingSnapshot,

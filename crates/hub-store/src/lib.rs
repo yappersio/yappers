@@ -26,6 +26,7 @@ mod peer_governance_refresh;
 mod profile_cache;
 mod relationship;
 mod repository_usage;
+mod room_core;
 mod schema;
 mod schema_init;
 mod source_log;
@@ -116,6 +117,10 @@ pub use relationship::{
     RelationshipLaneSnapshot, RelationshipQuarantineOutcome, RelationshipRepository,
     RelationshipSelectorQuarantineSnapshot, RelationshipStoreError, RelationshipUsageSnapshot,
     StagedRelationshipPublication, SyncedRelationshipCommit,
+};
+pub use room_core::{
+    MAX_ROOM_CORE_RECORDS, MAX_ROOM_CORE_STORED_BYTES_TOTAL, PersistedRoomCoreSnapshot,
+    RoomCoreRepository, RoomCoreStoreError,
 };
 pub use schema_init::CURRENT_SCHEMA_VERSION;
 pub use source_log::{

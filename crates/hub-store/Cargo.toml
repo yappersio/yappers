@@ -10,6 +10,7 @@ rust-version.workspace = true
 blake3.workspace = true
 hub-core.workspace = true
 hub-crypto.workspace = true
+hub-room.workspace = true
 hub-viewbase.workspace = true
 redb.workspace = true
 postcard.workspace = true

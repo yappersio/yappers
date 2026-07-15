@@ -85,6 +85,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     for definition in schema::REPOSITORY_TABLES {
         write.open_table(definition)?;
     }
+    write.open_table(schema::ROOM_CORE)?;
     Ok(())
 }
 

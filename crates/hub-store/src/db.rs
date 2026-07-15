@@ -56,6 +56,7 @@ impl Store {
         crate::hub_card::local_route::audit(&store.database)?;
         crate::hub_card::audit_mailbox_route_grace(&store.database)?;
         crate::transport_binding::audit_transport_bindings(&store.database)?;
+        crate::room_core::audit(&store.database)?;
         Ok(store)
     }
 
@@ -181,6 +182,11 @@ impl Store {
     #[must_use]
     pub fn pairing_catch_up(&self) -> crate::PairingCatchUpRepository<'_> {
         crate::PairingCatchUpRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn room_core(&self) -> crate::RoomCoreRepository<'_> {
+        crate::RoomCoreRepository::new(self)
     }
 
     pub(crate) fn database(&self) -> &redb::Database {

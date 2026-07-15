@@ -2627,6 +2627,7 @@ dependencies = [
  "blake3",
  "hub-core",
  "hub-crypto",
+ "hub-room",
  "hub-viewbase",
  "postcard",
  "redb",
