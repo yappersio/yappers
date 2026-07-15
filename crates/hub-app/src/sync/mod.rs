@@ -7,6 +7,7 @@ mod publication;
 mod registry;
 mod relationship_registry;
 mod relationship_session;
+mod room_authority;
 mod room_registry;
 #[cfg(test)]
 mod room_registry_tests;
@@ -37,6 +38,10 @@ pub use relationship_registry::{
     PersistedRelationshipDocument, RelationshipDocumentRegistry, RelationshipDocumentRegistryError,
 };
 pub use relationship_session::{RelationshipSyncSession, RelationshipSyncSessionError};
+pub(crate) use room_authority::RoomAuthorityRegistry;
+pub use room_authority::{
+    CurrentAcceptedRoomDocument, CurrentRoomAuthority, RoomAuthorityRegistryError,
+};
 pub use room_registry::{
     AcceptedRoomDocument, PersistedRoomDocument, RoomDocumentCommit, RoomDocumentRegistry,
     RoomDocumentRegistryError,

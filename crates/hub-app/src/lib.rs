@@ -262,6 +262,7 @@ pub struct HubApp {
     document_recovery_validations: Mutex<BTreeMap<hub_store::DocumentRecoveryCursor, u64>>,
     document_owners: sync::DocumentOwners,
     room_owners: sync::RoomOwners,
+    room_authority: sync::RoomAuthorityRegistry,
     delivery_locks: Mutex<BTreeMap<hub_core::ids::DeliveryId, Weak<tokio::sync::Mutex<()>>>>,
     account_backup_operations: Mutex<()>,
     account_changes: tokio::sync::broadcast::Sender<AccountStateChange>,
@@ -299,6 +300,7 @@ impl HubApp {
             document_recovery_validations: Mutex::new(BTreeMap::new()),
             document_owners: sync::DocumentOwners::default(),
             room_owners: sync::RoomOwners::default(),
+            room_authority: sync::RoomAuthorityRegistry::default(),
             delivery_locks: Mutex::new(BTreeMap::new()),
             account_backup_operations: Mutex::new(()),
             account_changes,
@@ -317,7 +319,7 @@ impl HubApp {
     }
 
     #[must_use]
-    pub fn shared_store(&self) -> Arc<Store> {
+    pub(crate) fn shared_store(&self) -> Arc<Store> {
         Arc::clone(&self.store)
     }
 
@@ -374,10 +376,60 @@ impl HubApp {
     pub fn open_room_document_sync_session(
         &self,
         peer: &sync::AuthorizedRoomSyncPeer,
+        authenticated_endpoint_id: hub_core::ids::IrohEndpointId,
         selector: hub_core::room_document::RoomDocumentIdBody,
         budget: hub_core::device_sync::SyncBudget,
     ) -> Result<sync::RoomDocumentSyncSession<'_>, sync::RoomDocumentSyncSessionError> {
-        sync::RoomDocumentSyncSession::open(self, peer, selector, budget)
+        sync::RoomDocumentSyncSession::open(self, peer, authenticated_endpoint_id, selector, budget)
+    }
+
+    pub fn commit_room_document(
+        &self,
+        expected_revision: Option<u64>,
+        candidate: sync::AcceptedRoomDocument,
+    ) -> Result<u64, sync::RoomAuthorityRegistryError> {
+        let room_id = candidate.selector().room_id;
+        let owner = self
+            .room_owners
+            .owner(room_id)
+            .map_err(|_| sync::RoomAuthorityRegistryError::Unavailable)?;
+        let _guard = owner
+            .lock()
+            .map_err(|_| sync::RoomAuthorityRegistryError::Unavailable)?;
+        self.room_authority
+            .commit(self.store(), expected_revision, candidate, None)
+    }
+
+    pub fn install_recovered_room(
+        &self,
+        recovery: hub_room::AcceptedRoomRecovery,
+        channel_indexes: Vec<hub_room::AcceptedRoomChannelIndexCandidate>,
+        segments: Vec<hub_room::AcceptedRoomSegmentCandidate>,
+    ) -> Result<u64, sync::RoomAuthorityRegistryError> {
+        let room_id = recovery.room_core().room_id();
+        let owner = self
+            .room_owners
+            .owner(room_id)
+            .map_err(|_| sync::RoomAuthorityRegistryError::Unavailable)?;
+        let _guard = owner
+            .lock()
+            .map_err(|_| sync::RoomAuthorityRegistryError::Unavailable)?;
+        self.room_authority
+            .install_recovered(self.store(), recovery, channel_indexes, segments)
+    }
+
+    pub fn current_room_authority(
+        &self,
+        room_id: hub_core::ids::RoomId,
+    ) -> Result<sync::CurrentRoomAuthority, sync::RoomAuthorityRegistryError> {
+        self.room_authority.current(room_id)
+    }
+
+    pub fn current_room_document(
+        &self,
+        selector: hub_core::room_document::RoomDocumentIdBody,
+    ) -> Result<sync::CurrentAcceptedRoomDocument, sync::RoomAuthorityRegistryError> {
+        self.room_authority.current_document(selector)
     }
 
     #[must_use]
