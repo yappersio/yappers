@@ -7,6 +7,7 @@ mod pairing;
 mod peer_governance;
 mod room_live;
 mod room_live_admission;
+mod room_live_io;
 
 pub use device_catalog::{
     DeviceCatalogClient, DeviceCatalogClientError, DeviceCatalogHandler, DeviceCatalogService,
@@ -44,3 +45,4 @@ pub use room_live::{
     RoomLiveClient, RoomLiveClientError, RoomLiveHandler, RoomLiveInitiatorService,
     RoomLiveProtocolError, RoomLiveResponderService, RoomLiveServiceError, RoomLiveSession,
 };
+pub use room_live_io::{RoomLiveIoError, RoomLiveSessionIo};

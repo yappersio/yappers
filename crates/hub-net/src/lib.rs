@@ -48,8 +48,8 @@ pub use protocols::{
     PeerGovernanceClient, PeerGovernanceClientError, PeerGovernanceHandler, PeerGovernanceService,
     PeerGovernanceServiceError, PreparedManifestRefreshResponse, PreparedPairingBootstrap,
     PreparedPairingResponse, RoomLiveClient, RoomLiveClientError, RoomLiveHandler,
-    RoomLiveInitiatorService, RoomLiveProtocolError, RoomLiveResponderService,
-    RoomLiveServiceError, RoomLiveSession, UnverifiedMailboxFetchResult,
+    RoomLiveInitiatorService, RoomLiveIoError, RoomLiveProtocolError, RoomLiveResponderService,
+    RoomLiveServiceError, RoomLiveSession, RoomLiveSessionIo, UnverifiedMailboxFetchResult,
     UnverifiedMailboxResolveResult,
 };
 pub use resources::{

@@ -72,6 +72,7 @@ pub const ROOM_SESSION_CLOCK_SKEW_MS: u64 = 5_000;
 pub const ROOM_LIVE_PAYLOAD_BYTES: usize = 24 * 1_024;
 pub const ROOM_LIVE_BODY_BYTES: usize = ROOM_LIVE_PAYLOAD_BYTES + 64;
 pub const ROOM_LIVE_HEADS: usize = 64;
+pub const ROOM_LIVE_EPHEMERAL_TTL_MS: u64 = 15_000;
 pub const INLINE_HUB_CARD_BYTES: usize = 65_536;
 pub const FRIEND_SMALL_AVATAR_BYTES: usize = 32_768;
 
