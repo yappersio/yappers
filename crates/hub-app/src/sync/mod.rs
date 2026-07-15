@@ -10,9 +10,12 @@ mod relationship_session;
 mod room_registry;
 #[cfg(test)]
 mod room_registry_tests;
+mod room_session;
+#[cfg(test)]
+mod room_session_tests;
 mod session;
 
-pub(crate) use account::{DocumentOwnerError, DocumentOwners};
+pub(crate) use account::{DocumentOwnerError, DocumentOwners, RoomDocumentOwners};
 pub(crate) use authorization::{AccountAuthorityOwner, CurrentTransportBindings};
 pub use authorization::{AuthorizedPeerContext, AuthorizedPeerError, NegotiatedSyncBudget};
 pub use catch_up::{AuthorizedDocumentSyncOffer, DocumentCatchUpError, DocumentCatchUpPlan};
@@ -37,6 +40,10 @@ pub use relationship_session::{RelationshipSyncSession, RelationshipSyncSessionE
 pub use room_registry::{
     AcceptedRoomDocument, PersistedRoomDocument, RoomDocumentCommit, RoomDocumentRegistry,
     RoomDocumentRegistryError,
+};
+pub use room_session::{
+    AuthorizedRoomSyncPeer, PendingRoomDocumentSync, RoomDocumentSyncReceive,
+    RoomDocumentSyncSession, RoomDocumentSyncSessionError,
 };
 pub use session::{
     DocumentSyncProgress, DocumentSyncReceive, DocumentSyncSession, DocumentSyncSessionError,

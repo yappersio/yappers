@@ -3,7 +3,7 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
-use hub_core::ids::{AccountId, DocumentId};
+use hub_core::ids::{AccountId, DocumentId, RoomDocumentId};
 
 type DocumentOwnerKey = (AccountId, DocumentId);
 type WeakDocumentOwner = Weak<Mutex<()>>;
@@ -40,4 +40,28 @@ impl DocumentOwners {
 pub(crate) enum DocumentOwnerError {
     #[error("document owner registry is unavailable")]
     RegistryUnavailable,
+}
+
+#[derive(Default)]
+pub(crate) struct RoomDocumentOwners {
+    owners: Mutex<BTreeMap<RoomDocumentId, WeakDocumentOwner>>,
+}
+
+impl RoomDocumentOwners {
+    pub(crate) fn owner(
+        &self,
+        document_id: RoomDocumentId,
+    ) -> Result<Arc<Mutex<()>>, DocumentOwnerError> {
+        let mut owners = self
+            .owners
+            .lock()
+            .map_err(|_| DocumentOwnerError::RegistryUnavailable)?;
+        owners.retain(|_, owner| owner.strong_count() > 0);
+        if let Some(owner) = owners.get(&document_id).and_then(Weak::upgrade) {
+            return Ok(owner);
+        }
+        let owner = Arc::new(Mutex::new(()));
+        owners.insert(document_id, Arc::downgrade(&owner));
+        Ok(owner)
+    }
 }

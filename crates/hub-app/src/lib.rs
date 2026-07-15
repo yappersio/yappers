@@ -261,6 +261,7 @@ pub struct HubApp {
     account_authority: Mutex<BTreeMap<hub_core::ids::AccountId, AccountAuthorityState>>,
     document_recovery_validations: Mutex<BTreeMap<hub_store::DocumentRecoveryCursor, u64>>,
     document_owners: sync::DocumentOwners,
+    room_document_owners: sync::RoomDocumentOwners,
     delivery_locks: Mutex<BTreeMap<hub_core::ids::DeliveryId, Weak<tokio::sync::Mutex<()>>>>,
     account_backup_operations: Mutex<()>,
     account_changes: tokio::sync::broadcast::Sender<AccountStateChange>,
@@ -297,6 +298,7 @@ impl HubApp {
             account_authority: Mutex::new(BTreeMap::new()),
             document_recovery_validations: Mutex::new(BTreeMap::new()),
             document_owners: sync::DocumentOwners::default(),
+            room_document_owners: sync::RoomDocumentOwners::default(),
             delivery_locks: Mutex::new(BTreeMap::new()),
             account_backup_operations: Mutex::new(()),
             account_changes,
@@ -367,6 +369,15 @@ impl HubApp {
         local_budget: hub_core::device_sync::SyncBudget,
     ) -> Result<sync::RelationshipSyncSession<'_>, sync::RelationshipSyncSessionError> {
         sync::RelationshipSyncSession::open(self, context, open, descriptor, local_budget)
+    }
+
+    pub fn open_room_document_sync_session(
+        &self,
+        peer: &sync::AuthorizedRoomSyncPeer,
+        selector: hub_core::room_document::RoomDocumentIdBody,
+        budget: hub_core::device_sync::SyncBudget,
+    ) -> Result<sync::RoomDocumentSyncSession<'_>, sync::RoomDocumentSyncSessionError> {
+        sync::RoomDocumentSyncSession::open(self, peer, selector, budget)
     }
 
     #[must_use]
