@@ -215,6 +215,21 @@ fixed_id!(
     32
 );
 fixed_id!(
+    /// Domain-separated identity of one room channel.
+    RoomChannelId,
+    32
+);
+fixed_id!(
+    /// Domain-separated identity of one immutable room channel segment.
+    RoomSegmentId,
+    32
+);
+fixed_id!(
+    /// Domain-separated identity of one room Automerge document.
+    RoomDocumentId,
+    32
+);
+fixed_id!(
     /// Domain-separated identity of one signed same-account governance page.
     AccountGovernancePageId,
     32

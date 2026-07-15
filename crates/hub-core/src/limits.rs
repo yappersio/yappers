@@ -55,6 +55,7 @@ pub const ROOM_AUTHOR_LANE_OPERATIONS: usize = 10_000;
 pub const ROOM_AUTHOR_LANE_BYTES: usize = 67_108_864;
 pub const ROOM_GOVERNANCE_ACTION_BYTES: usize = 512;
 pub const ROOM_BAN_LANE_CUTOFFS: usize = 128;
+pub const ROOM_DOCUMENT_ID_BODY_BYTES: usize = 256;
 pub const INLINE_HUB_CARD_BYTES: usize = 65_536;
 pub const FRIEND_SMALL_AVATAR_BYTES: usize = 32_768;
 
