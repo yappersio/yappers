@@ -34,6 +34,7 @@ use hub_core::{
     profile_card::{ProfileCard, ProfileCardUnsigned},
     receipt::{Receipt, ReceiptUnsigned},
     relationship::{RelationshipEventUnsigned, SignedRelationshipEvent},
+    room_live::{RoomProviderHintUnsigned, SignedRoomProviderHint},
     room_operation::{RoomOperationUnsigned, SignedRoomOperation},
     room_session::{RoomSessionProofUnsigned, SignedRoomSessionProof},
     wire::{Ed25519PublicKey, Ed25519Signature, WireVersion},
@@ -238,6 +239,42 @@ pub fn verify_room_operation_signature(
         &operation.unsigned,
         operation.device_signature,
     )
+}
+
+pub(crate) fn sign_room_provider_hint(
+    signing_key: &SigningSecret,
+    unsigned: RoomProviderHintUnsigned,
+) -> Result<SignedRoomProviderHint, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let device_signature =
+        sign_canonical(signing_key, SignatureDomain::RoomProviderHint, &unsigned)?;
+    Ok(SignedRoomProviderHint {
+        version: WireVersion::new(),
+        unsigned,
+        device_signature,
+    })
+}
+
+/// Verifies provider and nested route signatures against one supplied device key.
+///
+/// Current manifest, room membership, ban state, replay high-water, and actual
+/// retained content remain separate checks.
+pub fn verify_room_provider_hint_signature(
+    signing_public_key: Ed25519PublicKey,
+    hint: &SignedRoomProviderHint,
+) -> Result<(), CryptoError> {
+    hint.validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    verify_canonical(
+        signing_public_key,
+        SignatureDomain::RoomProviderHint,
+        &hint.unsigned,
+        hint.device_signature,
+    )?;
+    verify_transport_binding(signing_public_key, &hint.unsigned.transport_binding)?;
+    Ok(())
 }
 
 pub(crate) fn sign_room_session_proof(

@@ -33,6 +33,7 @@ pub enum SignatureDomain {
     PairingControl,
     RelationshipEvent,
     RoomOperation,
+    RoomProviderHint,
     RoomSessionInitiatorProof,
     RoomSessionResponderProof,
     DeviceCatalogRequest,
@@ -61,6 +62,7 @@ impl SignatureDomain {
             Self::PairingControl => b"hub.pairing-control.v1",
             Self::RelationshipEvent => b"hub.relationship-event-signature.v1",
             Self::RoomOperation => b"hub.room-operation-signature.v1",
+            Self::RoomProviderHint => b"hub.room-provider-hint-signature.v1",
             Self::RoomSessionInitiatorProof => b"hub.room-session-initiator-proof-signature.v1",
             Self::RoomSessionResponderProof => b"hub.room-session-responder-proof-signature.v1",
             Self::DeviceCatalogRequest => b"hub.device-catalog-request.v1",
@@ -90,6 +92,7 @@ impl SignatureDomain {
             Self::PairingControl => MessageType::Pairing,
             Self::RelationshipEvent => MessageType::DeviceOperation,
             Self::RoomOperation => MessageType::Room,
+            Self::RoomProviderHint => MessageType::RoomLive,
             Self::RoomSessionInitiatorProof | Self::RoomSessionResponderProof => {
                 MessageType::RoomSession
             }

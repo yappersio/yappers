@@ -73,7 +73,8 @@ pub use signing::{
     verify_packet_signature, verify_peer_governance_page_signature,
     verify_peer_governance_request_signature, verify_receipt_for_manifest,
     verify_relationship_event_signature, verify_room_operation_signature,
-    verify_room_session_proof_signature, verify_root_governance, verify_transport_binding,
+    verify_room_provider_hint_signature, verify_room_session_proof_signature,
+    verify_root_governance, verify_transport_binding,
 };
 pub use vault::{
     DeviceVaultSession, PasswordKdfParams, RootVaultSession, UnlockThrottle, VaultCapabilities,
