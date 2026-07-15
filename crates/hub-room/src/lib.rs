@@ -14,6 +14,7 @@ mod channel_index_admission;
 #[cfg(test)]
 mod channel_index_admission_tests;
 mod channel_index_staging;
+mod channel_metadata;
 mod durability;
 #[cfg(test)]
 mod durability_tests;
@@ -67,6 +68,11 @@ pub use channel_index_staging::{
     MAX_ROOM_CHANNEL_INDEX_DOCUMENT_BYTES, MAX_ROOM_CHANNEL_INDEX_OPERATION_BYTES,
     MAX_ROOM_CHANNEL_INDEX_OPERATIONS, RoomChannelIndexCheckpoint, RoomChannelIndexStagingDocument,
     RoomChannelIndexStagingError, RoomChannelIndexStagingSnapshot,
+};
+pub use channel_metadata::{
+    AcceptedRoomChannelMetadataInput, RejectedRoomChannelOperation, RoomChannelMetadataError,
+    RoomChannelMetadataReduction, RoomChannelRejectionReason, RoomChannelView,
+    reduce_room_channel_metadata,
 };
 pub use durability::{
     MAX_ROOM_DURABILITY_CANDIDATES, MAX_ROOM_DURABILITY_REPLICAS, RoomDurabilityAccountAuthority,
