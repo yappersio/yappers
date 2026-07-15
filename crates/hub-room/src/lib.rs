@@ -2,9 +2,16 @@
 
 mod author_lane;
 mod authority;
+#[cfg(test)]
+mod ban_cutoff;
+#[cfg(test)]
+mod ban_cutoff_tests;
+mod governance;
 mod governance_dag;
 #[cfg(test)]
 mod governance_dag_tests;
+#[cfg(test)]
+mod governance_tests;
 
 pub use author_lane::{
     AccountAuthorizedRoomLaneReduction, BufferedRoomOperation, RejectedRoomOperation,
@@ -13,6 +20,11 @@ pub use author_lane::{
 };
 pub use authority::{
     RoomGenesisAuthorityError, VerifiedRoomGenesis, verify_room_genesis_authority,
+};
+pub use governance::{
+    AcceptedRoomGovernance, RejectedSemanticRoomGovernance, RoomGovernanceInput,
+    RoomGovernanceReduceError, RoomGovernanceReduction, RoomGovernanceRejectionReason,
+    RoomGovernanceState, RoomGovernanceStateBan, reduce_room_governance,
 };
 pub use governance_dag::{
     BufferedRoomGovernance, CausallyAdmittedRoomGovernance, RejectedRoomGovernance,
