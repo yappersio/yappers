@@ -60,6 +60,11 @@ impl Store {
         crate::room_segment::audit(&store.database)?;
         crate::room_channel_index::audit(&store.database)?;
         crate::room_peer_sync_state::audit(&store.database)?;
+        match crate::room_durability_store::audit(&store.database) {
+            Ok(()) => {}
+            Err(crate::RoomDurabilityStoreError::Store(error)) => return Err(error),
+            Err(_) => return Err(StoreError::Corrupt("room durability audit failed")),
+        }
         crate::room_revision_audit::audit(&store.database)?;
         Ok(store)
     }
@@ -211,6 +216,11 @@ impl Store {
     #[must_use]
     pub fn room_peer_sync_states(&self) -> crate::RoomPeerSyncRepository<'_> {
         crate::RoomPeerSyncRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn room_durability(&self) -> crate::RoomDurabilityRepository<'_> {
+        crate::RoomDurabilityRepository::new(self)
     }
 
     pub(crate) fn database(&self) -> &redb::Database {

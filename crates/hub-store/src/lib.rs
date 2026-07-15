@@ -30,6 +30,7 @@ mod room_authority_guard;
 mod room_channel_catch_up;
 mod room_channel_index;
 mod room_core;
+mod room_durability_store;
 mod room_peer_sync_state;
 mod room_revision_audit;
 mod room_segment;
@@ -135,6 +136,11 @@ pub use room_channel_index::{
 pub use room_core::{
     MAX_ROOM_CORE_RECORDS, MAX_ROOM_CORE_STORED_BYTES_TOTAL, PersistedRoomCoreSnapshot,
     RoomCoreRepository, RoomCoreStoreError,
+};
+pub use room_durability_store::{
+    MAX_ROOM_DURABILITY_BOOK_BYTES_TOTAL, MAX_ROOM_DURABILITY_BOOK_RECORD_BYTES,
+    MAX_ROOM_DURABILITY_BOOK_RECORDS, PersistedRoomDurabilityBook, RoomDurabilityRepository,
+    RoomDurabilityStoreError,
 };
 pub use room_peer_sync_state::{
     MAX_ROOM_PEER_SYNC_STATE_BYTES_TOTAL, MAX_ROOM_PEER_SYNC_STATES_PER_DOCUMENT,

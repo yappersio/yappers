@@ -70,7 +70,8 @@ pub use channel_index_staging::{
 };
 pub use durability::{
     MAX_ROOM_DURABILITY_CANDIDATES, MAX_ROOM_DURABILITY_REPLICAS, RoomDurabilityAccountAuthority,
-    RoomDurabilityAdmissionInput, RoomDurabilityApply, RoomDurabilityBook, RoomDurabilityError,
+    RoomDurabilityAdmissionInput, RoomDurabilityApply, RoomDurabilityBook,
+    RoomDurabilityBookSnapshot, RoomDurabilityError, RoomDurabilityLaneSnapshot,
     RoomDurabilityProviderKey, RoomDurabilitySelectionInput, RoomDurabilityStatus,
 };
 pub use governance::{
