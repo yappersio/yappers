@@ -95,7 +95,7 @@ pub use provider::{
 };
 pub use segment_admission::{
     AcceptedRoomSegmentCandidate, RoomSegmentAdmissionError, RoomSegmentAdmissionInput,
-    RoomSegmentRecoveryInput, admit_room_segment_candidate, recover_room_segment,
+    admit_room_segment_candidate,
 };
 pub use segment_index::{
     RoomSegmentIndexInput, RoomSegmentIndexReduceError, RoomSegmentIndexReduction,
