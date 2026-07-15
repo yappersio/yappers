@@ -15,7 +15,7 @@ mod room_session;
 mod room_session_tests;
 mod session;
 
-pub(crate) use account::{DocumentOwnerError, DocumentOwners, RoomDocumentOwners};
+pub(crate) use account::{DocumentOwnerError, DocumentOwners, RoomOwners};
 pub(crate) use authorization::{AccountAuthorityOwner, CurrentTransportBindings};
 pub use authorization::{AuthorizedPeerContext, AuthorizedPeerError, NegotiatedSyncBudget};
 pub use catch_up::{AuthorizedDocumentSyncOffer, DocumentCatchUpError, DocumentCatchUpPlan};
