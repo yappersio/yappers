@@ -8,6 +8,7 @@ mod peer_governance;
 mod room_live;
 mod room_live_admission;
 mod room_live_io;
+mod room_session_transport;
 
 pub use device_catalog::{
     DeviceCatalogClient, DeviceCatalogClientError, DeviceCatalogHandler, DeviceCatalogService,
