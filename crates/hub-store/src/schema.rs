@@ -116,6 +116,7 @@ pub(crate) const ROOM_PEER_SYNC_STATES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_peer_sync_states");
 pub(crate) const ROOM_DURABILITY_BOOKS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_durability_books");
+pub(crate) const ROOM_OUTBOX: TableDefinition<&[u8], &[u8]> = TableDefinition::new("room_outbox");
 
 pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 20] = [
     RELATIONSHIP_EVENTS,
@@ -140,7 +141,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 20] = [
     PEER_GOVERNANCE_DIRECTORY_USAGE,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 64] = [
+pub(crate) const TABLE_NAMES: [&str; 65] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -205,6 +206,7 @@ pub(crate) const TABLE_NAMES: [&str; 64] = [
     "room_segment",
     "room_peer_sync_states",
     "room_durability_books",
+    "room_outbox",
 ];
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";

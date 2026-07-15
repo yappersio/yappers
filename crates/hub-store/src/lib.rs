@@ -31,6 +31,7 @@ mod room_channel_catch_up;
 mod room_channel_index;
 mod room_core;
 mod room_durability_store;
+mod room_outbox_store;
 mod room_peer_sync_state;
 mod room_revision_audit;
 mod room_segment;
@@ -139,8 +140,13 @@ pub use room_core::{
 };
 pub use room_durability_store::{
     MAX_ROOM_DURABILITY_BOOK_BYTES_TOTAL, MAX_ROOM_DURABILITY_BOOK_RECORD_BYTES,
-    MAX_ROOM_DURABILITY_BOOK_RECORDS, PersistedRoomDurabilityBook, RoomDurabilityRepository,
-    RoomDurabilityStoreError,
+    MAX_ROOM_DURABILITY_BOOK_RECORDS, PersistedRoomDurabilityBook, RoomDurabilityCommitContext,
+    RoomDurabilityRepository, RoomDurabilityStoreError,
+};
+pub use room_outbox_store::{
+    MAX_ROOM_OUTBOX_BYTES_TOTAL, MAX_ROOM_OUTBOX_QUERY_RECORDS, MAX_ROOM_OUTBOX_RECORD_BYTES,
+    MAX_ROOM_OUTBOX_RECORDS, RoomOutboxEnqueueOutcome, RoomOutboxRecord, RoomOutboxRepository,
+    RoomOutboxState, RoomOutboxStoreError,
 };
 pub use room_peer_sync_state::{
     MAX_ROOM_PEER_SYNC_STATE_BYTES_TOTAL, MAX_ROOM_PEER_SYNC_STATES_PER_DOCUMENT,

@@ -65,6 +65,11 @@ impl Store {
             Err(crate::RoomDurabilityStoreError::Store(error)) => return Err(error),
             Err(_) => return Err(StoreError::Corrupt("room durability audit failed")),
         }
+        match crate::room_outbox_store::audit(&store.database) {
+            Ok(()) => {}
+            Err(crate::RoomOutboxStoreError::Store(error)) => return Err(error),
+            Err(_) => return Err(StoreError::Corrupt("room outbox audit failed")),
+        }
         crate::room_revision_audit::audit(&store.database)?;
         Ok(store)
     }
@@ -221,6 +226,11 @@ impl Store {
     #[must_use]
     pub fn room_durability(&self) -> crate::RoomDurabilityRepository<'_> {
         crate::RoomDurabilityRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn room_outbox(&self) -> crate::RoomOutboxRepository<'_> {
+        crate::RoomOutboxRepository::new(self)
     }
 
     pub(crate) fn database(&self) -> &redb::Database {
