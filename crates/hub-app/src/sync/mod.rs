@@ -43,7 +43,10 @@ pub(crate) use room_authority::RoomAuthorityRegistry;
 pub use room_authority::{
     CurrentAcceptedRoomDocument, CurrentRoomAuthority, RoomAuthorityRegistryError,
 };
-pub use room_network::{RoomSyncNetworkAuth, RoomSyncNetworkError};
+pub use room_network::{
+    AuthorizedRoomSyncIoError, AuthorizedRoomSyncSession, RoomSyncNetworkAuth,
+    RoomSyncNetworkClientError, RoomSyncNetworkError,
+};
 pub use room_registry::{
     AcceptedRoomDocument, PersistedRoomDocument, RoomDocumentCommit, RoomDocumentRegistry,
     RoomDocumentRegistryError,
