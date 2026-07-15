@@ -230,6 +230,11 @@ fixed_id!(
     32
 );
 fixed_id!(
+    /// Domain-separated hash of one historical room-sync checkpoint frontier.
+    RoomSyncCheckpointHeadsHash,
+    32
+);
+fixed_id!(
     /// Domain-separated identity of one logical room message.
     RoomMessageId,
     32
