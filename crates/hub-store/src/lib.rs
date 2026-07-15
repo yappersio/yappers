@@ -27,6 +27,7 @@ mod profile_cache;
 mod relationship;
 mod repository_usage;
 mod room_authority_guard;
+mod room_channel_catch_up;
 mod room_channel_index;
 mod room_core;
 mod room_peer_sync_state;
@@ -124,6 +125,9 @@ pub use relationship::{
     StagedRelationshipPublication, SyncedRelationshipCommit,
 };
 pub use room_authority_guard::{RoomAccountAuthorityGuard, RoomAuthorityGuardError};
+pub use room_channel_catch_up::{
+    RoomChannelCatchUpCommit, RoomChannelCatchUpRepository, RoomChannelCatchUpStoreError,
+};
 pub use room_channel_index::{
     MAX_ROOM_CHANNEL_INDEX_RECORDS, MAX_ROOM_CHANNEL_INDEX_STORED_BYTES_TOTAL,
     PersistedRoomChannelIndexSnapshot, RoomChannelIndexRepository, RoomChannelIndexStoreError,

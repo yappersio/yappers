@@ -204,6 +204,11 @@ impl Store {
     }
 
     #[must_use]
+    pub fn room_channel_catch_up(&self) -> crate::RoomChannelCatchUpRepository<'_> {
+        crate::RoomChannelCatchUpRepository::new(self)
+    }
+
+    #[must_use]
     pub fn room_peer_sync_states(&self) -> crate::RoomPeerSyncRepository<'_> {
         crate::RoomPeerSyncRepository::new(self)
     }
