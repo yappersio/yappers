@@ -4,7 +4,7 @@ use hub_core::domains::{
 };
 use hub_core::ids::{
     AccountId, DeliveryId, DeviceId, MailboxItemId, MailboxLeaseId, MailboxRequestId,
-    PairingSessionId, RelationshipEventId, RoomId,
+    PairingSessionId, RelationshipEventId, RoomId, RoomOperationId,
 };
 use hub_core::limits;
 use hub_core::message::MessageType;
@@ -26,6 +26,7 @@ fn fixed_ids_preserve_exact_bytes_and_postcard_shape() {
     assert_eq!(MailboxItemId::BYTE_LEN, 32);
     assert_eq!(RelationshipEventId::BYTE_LEN, 32);
     assert_eq!(RoomId::BYTE_LEN, 32);
+    assert_eq!(RoomOperationId::BYTE_LEN, 32);
 
     let delivery = DeliveryId::from_bytes([0xa5; 16]);
     assert_eq!(
@@ -289,6 +290,12 @@ fn identifier_domain_registry_is_exact() {
             "hub.relationship-selector-overflow-witness.v1",
         ),
         (IdentifierDomain::Room, "hub.room-id.v1"),
+        (IdentifierDomain::RoomOperation, "hub.room-operation-id.v1"),
+        (IdentifierDomain::RoomLaneMapKey, "hub.room-lane-map-key.v1"),
+        (
+            IdentifierDomain::RoomLaneMapValue,
+            "hub.room-lane-map-value.v1",
+        ),
     ];
 
     for (domain, expected) in registry {
@@ -331,6 +338,8 @@ fn key_v1_limits_and_type_profiles_are_exact() {
     assert_eq!(limits::RELATIONSHIP_FREEZE_OPENING_BYTES, 21_504);
     assert_eq!(limits::FROZEN_RELATIONSHIP_LANE_PROOF_BYTES, 196_608);
     assert_eq!(limits::RELATIONSHIP_LANE_MAP_HEADS, 10_000);
+    assert_eq!(limits::ROOM_FREEZE_OPENING_BYTES, 21_504);
+    assert_eq!(limits::ROOM_LANE_MAP_HEADS, 10_000);
     assert_eq!(limits::SPARSE_MERKLE_SIBLINGS, 256);
     assert_eq!(limits::RELATIONSHIP_FREEZE_OPENINGS, 3);
     assert_eq!(limits::PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES, 512);

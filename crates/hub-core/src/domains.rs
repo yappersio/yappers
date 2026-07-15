@@ -121,6 +121,9 @@ pub enum IdentifierDomain {
     RelationshipLaneOverflowWitness,
     RelationshipSelectorOverflowWitness,
     Room,
+    RoomOperation,
+    RoomLaneMapKey,
+    RoomLaneMapValue,
 }
 
 impl IdentifierDomain {
@@ -148,6 +151,9 @@ impl IdentifierDomain {
                 "hub.relationship-selector-overflow-witness.v1"
             }
             Self::Room => "hub.room-id.v1",
+            Self::RoomOperation => "hub.room-operation-id.v1",
+            Self::RoomLaneMapKey => "hub.room-lane-map-key.v1",
+            Self::RoomLaneMapValue => "hub.room-lane-map-value.v1",
         }
     }
 }

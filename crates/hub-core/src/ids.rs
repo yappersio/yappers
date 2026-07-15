@@ -210,6 +210,11 @@ fixed_id!(
     32
 );
 fixed_id!(
+    /// Domain-separated identifier of one signed room author operation.
+    RoomOperationId,
+    32
+);
+fixed_id!(
     /// Domain-separated identity of one signed same-account governance page.
     AccountGovernancePageId,
     32

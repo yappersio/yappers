@@ -15,6 +15,7 @@ use hub_core::{
         SparseMerkleSiblings, derive_relationship_lane_map_key, derive_relationship_lane_map_value,
         verify_relationship_lane_opening,
     },
+    sparse_merkle::SparseMerkleProofError,
     wire::{
         Ed25519Signature, RelationshipEventKind, SparseMerkleRoot, SparseMerkleSiblingKind,
         WireVersion,
@@ -327,7 +328,7 @@ fn malformed_bitmap_path_zero_and_reversed_siblings_are_rejected() {
     };
     assert_eq!(
         invalid_shape.validate_shape(),
-        Err(RelationshipSmtError::InvalidSiblingShape)
+        Err(SparseMerkleProofError::InvalidSiblingShape)
     );
 
     let mut height_five = [0; 32];
@@ -346,7 +347,7 @@ fn malformed_bitmap_path_zero_and_reversed_siblings_are_rejected() {
     };
     assert_eq!(
         invalid_merge.validate_shape(),
-        Err(RelationshipSmtError::InvalidSiblingShape)
+        Err(SparseMerkleProofError::InvalidSiblingShape)
     );
 
     let mut reversed_siblings = proof.siblings.as_slice().to_vec();

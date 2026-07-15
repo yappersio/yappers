@@ -46,6 +46,8 @@ pub const MANIFEST_REFRESH_BODY_BYTES: usize = 262_144;
 pub const ROOM_CONTROL_BODY_BYTES: usize = 262_144;
 pub const ROOM_GENESIS_BODY_BYTES: usize = 2_048;
 pub const ROOM_NAME_BYTES: usize = 128;
+pub const ROOM_FREEZE_OPENING_BYTES: usize = 21_504;
+pub const ROOM_LANE_MAP_HEADS: usize = 10_000;
 pub const INLINE_HUB_CARD_BYTES: usize = 65_536;
 pub const FRIEND_SMALL_AVATAR_BYTES: usize = 32_768;
 
