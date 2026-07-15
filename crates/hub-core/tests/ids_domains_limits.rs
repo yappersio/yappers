@@ -54,6 +54,7 @@ fn message_codes_are_explicit_and_closed() {
         (MessageType::PeerGovernance, 0x000e),
         (MessageType::ManifestRefresh, 0x000f),
         (MessageType::Room, 0x0010),
+        (MessageType::RoomSession, 0x0011),
     ];
 
     for (message_type, code) in registered {
@@ -61,10 +62,10 @@ fn message_codes_are_explicit_and_closed() {
         assert_eq!(MessageType::from_code(code), Some(message_type));
     }
     assert_eq!(MessageType::from_code(0), None);
-    assert_eq!(MessageType::from_code(0x0011), None);
+    assert_eq!(MessageType::from_code(0x0012), None);
     assert_eq!(MessageType::from_code(u16::MAX), None);
 
-    let invalid_postcard_code = [0x11];
+    let invalid_postcard_code = [0x12];
     assert!(postcard::from_bytes::<MessageType>(&invalid_postcard_code).is_err());
 }
 
@@ -210,6 +211,16 @@ fn signature_domain_registry_is_exact() {
             SignatureDomain::RoomOperation,
             b"hub.room-operation-signature.v1".as_slice(),
             MessageType::Room,
+        ),
+        (
+            SignatureDomain::RoomSessionInitiatorProof,
+            b"hub.room-session-initiator-proof-signature.v1".as_slice(),
+            MessageType::RoomSession,
+        ),
+        (
+            SignatureDomain::RoomSessionResponderProof,
+            b"hub.room-session-responder-proof-signature.v1".as_slice(),
+            MessageType::RoomSession,
         ),
         (
             SignatureDomain::ManifestRefreshRequest,

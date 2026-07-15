@@ -25,6 +25,7 @@ pub enum MessageType {
     PeerGovernance = 0x000e,
     ManifestRefresh = 0x000f,
     Room = 0x0010,
+    RoomSession = 0x0011,
 }
 
 impl MessageType {
@@ -48,6 +49,7 @@ impl MessageType {
             0x000e => Some(Self::PeerGovernance),
             0x000f => Some(Self::ManifestRefresh),
             0x0010 => Some(Self::Room),
+            0x0011 => Some(Self::RoomSession),
             _ => None,
         }
     }

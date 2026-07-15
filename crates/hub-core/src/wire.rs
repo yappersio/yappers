@@ -238,6 +238,21 @@ fixed_wire_bytes!(
     32
 );
 fixed_wire_bytes!(
+    /// Fresh public nonce contributed by one authenticated room-session peer.
+    RoomSessionNonce,
+    32
+);
+fixed_wire_bytes!(
+    /// Domain-separated digest of one canonical room-session transcript.
+    RoomSessionTranscriptDigest,
+    32
+);
+fixed_wire_bytes!(
+    /// Domain-separated binding to one room-session transcript and Iroh TLS exporter.
+    RoomSessionExporterBinding,
+    32
+);
+fixed_wire_bytes!(
     /// Domain-separated hash of one mailbox command's selected payload.
     MailboxPayloadHash,
     32

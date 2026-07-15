@@ -33,6 +33,8 @@ pub enum SignatureDomain {
     PairingControl,
     RelationshipEvent,
     RoomOperation,
+    RoomSessionInitiatorProof,
+    RoomSessionResponderProof,
     DeviceCatalogRequest,
     DeviceCatalogPage,
     PeerGovernanceRequest,
@@ -59,6 +61,8 @@ impl SignatureDomain {
             Self::PairingControl => b"hub.pairing-control.v1",
             Self::RelationshipEvent => b"hub.relationship-event-signature.v1",
             Self::RoomOperation => b"hub.room-operation-signature.v1",
+            Self::RoomSessionInitiatorProof => b"hub.room-session-initiator-proof-signature.v1",
+            Self::RoomSessionResponderProof => b"hub.room-session-responder-proof-signature.v1",
             Self::DeviceCatalogRequest => b"hub.device-catalog-request.v1",
             Self::DeviceCatalogPage => b"hub.device-catalog-page.v1",
             Self::PeerGovernanceRequest => b"hub.peer-governance-request.v1",
@@ -86,6 +90,9 @@ impl SignatureDomain {
             Self::PairingControl => MessageType::Pairing,
             Self::RelationshipEvent => MessageType::DeviceOperation,
             Self::RoomOperation => MessageType::Room,
+            Self::RoomSessionInitiatorProof | Self::RoomSessionResponderProof => {
+                MessageType::RoomSession
+            }
             Self::DeviceCatalogRequest | Self::DeviceCatalogPage => MessageType::DeviceCatalog,
             Self::PeerGovernanceRequest | Self::PeerGovernancePage => MessageType::PeerGovernance,
             Self::AccountGovernanceRequest | Self::AccountGovernancePage => MessageType::Pairing,

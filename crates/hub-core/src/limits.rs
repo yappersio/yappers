@@ -64,6 +64,9 @@ pub const ROOM_MESSAGE_ID_BODY_BYTES: usize = 128;
 pub const ROOM_MESSAGE_CONTENT_BYTES: usize = 16_384;
 pub const ROOM_REACTION_BYTES: usize = 128;
 pub const ROOM_MESSAGE_ACTION_BYTES: usize = 18_432;
+pub const ROOM_SESSION_HELLO_BYTES: usize = MANIFEST_PROOF_BYTES + (DOCUMENT_SYNC_HEADS * 32) + 512;
+pub const ROOM_SESSION_TRANSCRIPT_BYTES: usize = (ROOM_SESSION_HELLO_BYTES * 2) + 64;
+pub const ROOM_SESSION_PROOF_BYTES: usize = 192;
 pub const INLINE_HUB_CARD_BYTES: usize = 65_536;
 pub const FRIEND_SMALL_AVATAR_BYTES: usize = 32_768;
 
@@ -160,6 +163,7 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         MessageType::PeerGovernance => PEER_GOVERNANCE_BODY_BYTES,
         MessageType::ManifestRefresh => MANIFEST_REFRESH_BODY_BYTES,
         MessageType::Room => ROOM_CONTROL_BODY_BYTES,
+        MessageType::RoomSession => ROOM_SESSION_HELLO_BYTES,
         MessageType::TransportBinding
         | MessageType::FriendDecision
         | MessageType::DeviceSync

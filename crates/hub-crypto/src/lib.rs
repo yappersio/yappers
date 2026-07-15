@@ -20,6 +20,7 @@ pub mod outbox_payload;
 pub mod pairing;
 pub mod pairing_bootstrap;
 pub mod profile_card;
+pub mod room_session;
 pub mod root;
 pub mod seed;
 pub mod signing;
@@ -57,6 +58,10 @@ pub use pairing_bootstrap::{
     seal_pairing_bootstrap, seal_pairing_bootstrap_confirmation,
 };
 pub use profile_card::{CryptographicallyVerifiedProfileCard, verify_profile_card};
+pub use room_session::{
+    ROOM_SESSION_EXPORTER_LABEL, RoomSessionExporterSecret, create_room_session_proof,
+    room_session_exporter_context, verify_room_session_proof,
+};
 pub use root::RootSigningKey;
 pub use seed::AccountMnemonic;
 pub use signing::{
@@ -67,8 +72,8 @@ pub use signing::{
     verify_manifest_refresh_page_signature, verify_manifest_refresh_request_signature,
     verify_packet_signature, verify_peer_governance_page_signature,
     verify_peer_governance_request_signature, verify_receipt_for_manifest,
-    verify_relationship_event_signature, verify_room_operation_signature, verify_root_governance,
-    verify_transport_binding,
+    verify_relationship_event_signature, verify_room_operation_signature,
+    verify_room_session_proof_signature, verify_root_governance, verify_transport_binding,
 };
 pub use vault::{
     DeviceVaultSession, PasswordKdfParams, RootVaultSession, UnlockThrottle, VaultCapabilities,

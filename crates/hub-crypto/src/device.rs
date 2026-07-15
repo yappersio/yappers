@@ -12,6 +12,7 @@ use hub_core::{
     profile_card::{ProfileCard, ProfileCardUnsigned},
     relationship::{RelationshipEventUnsigned, SignedRelationshipEvent},
     room_operation::{RoomOperationUnsigned, SignedRoomOperation},
+    room_session::{RoomSessionProofUnsigned, SignedRoomSessionProof},
     wire::{Ed25519PublicKey, X25519PublicKey, derive_encryption_key_id},
 };
 use zeroize::Zeroizing;
@@ -24,8 +25,8 @@ use crate::{
         sign_catalog_request, sign_device_operation, sign_hub_card, sign_mailbox_device_command,
         sign_manifest_refresh_page, sign_manifest_refresh_request, sign_packet,
         sign_peer_governance_page, sign_peer_governance_request, sign_profile_card, sign_receipt,
-        sign_relationship_event, sign_room_operation, sign_transport_binding,
-        verify_device_operation, verify_transport_binding,
+        sign_relationship_event, sign_room_operation, sign_room_session_proof,
+        sign_transport_binding, verify_device_operation, verify_transport_binding,
     },
 };
 
@@ -228,6 +229,13 @@ impl DeviceKeyBundle {
             return Err(CryptoError::SigningIdentityMismatch);
         }
         sign_room_operation(&self.signing_key.0, unsigned)
+    }
+
+    pub(crate) fn sign_room_session_proof(
+        &self,
+        unsigned: RoomSessionProofUnsigned,
+    ) -> Result<SignedRoomSessionProof, CryptoError> {
+        sign_room_session_proof(&self.signing_key.0, unsigned)
     }
 
     pub fn sign_catalog_request(

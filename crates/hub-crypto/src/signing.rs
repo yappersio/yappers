@@ -35,6 +35,7 @@ use hub_core::{
     receipt::{Receipt, ReceiptUnsigned},
     relationship::{RelationshipEventUnsigned, SignedRelationshipEvent},
     room_operation::{RoomOperationUnsigned, SignedRoomOperation},
+    room_session::{RoomSessionProofUnsigned, SignedRoomSessionProof},
     wire::{Ed25519PublicKey, Ed25519Signature, WireVersion},
 };
 
@@ -236,6 +237,49 @@ pub fn verify_room_operation_signature(
         SignatureDomain::RoomOperation,
         &operation.unsigned,
         operation.device_signature,
+    )
+}
+
+pub(crate) fn sign_room_session_proof(
+    signing_key: &SigningSecret,
+    unsigned: RoomSessionProofUnsigned,
+) -> Result<SignedRoomSessionProof, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let domain = if unsigned.role == hub_core::room_session::RoomSessionRole::INITIATOR {
+        SignatureDomain::RoomSessionInitiatorProof
+    } else {
+        SignatureDomain::RoomSessionResponderProof
+    };
+    let device_signature = sign_canonical(signing_key, domain, &unsigned)?;
+    Ok(SignedRoomSessionProof {
+        version: WireVersion::new(),
+        unsigned,
+        device_signature,
+    })
+}
+
+/// Verifies one room-session proof against a supplied device key only.
+///
+/// Current manifest and room membership authority remain separate checks.
+pub fn verify_room_session_proof_signature(
+    signing_public_key: Ed25519PublicKey,
+    proof: &SignedRoomSessionProof,
+) -> Result<(), CryptoError> {
+    proof
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let domain = if proof.unsigned.role == hub_core::room_session::RoomSessionRole::INITIATOR {
+        SignatureDomain::RoomSessionInitiatorProof
+    } else {
+        SignatureDomain::RoomSessionResponderProof
+    };
+    verify_canonical(
+        signing_public_key,
+        domain,
+        &proof.unsigned,
+        proof.device_signature,
     )
 }
 
