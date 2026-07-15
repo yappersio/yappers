@@ -9,6 +9,9 @@ mod room_live;
 mod room_live_admission;
 mod room_live_io;
 mod room_session_transport;
+mod room_sync;
+mod room_sync_flow;
+mod room_sync_io;
 
 pub use device_catalog::{
     DeviceCatalogClient, DeviceCatalogClientError, DeviceCatalogHandler, DeviceCatalogService,
@@ -47,3 +50,8 @@ pub use room_live::{
     RoomLiveProtocolError, RoomLiveResponderService, RoomLiveServiceError, RoomLiveSession,
 };
 pub use room_live_io::{RoomLiveIoError, RoomLiveSessionIo};
+pub use room_sync::{
+    RoomSyncClient, RoomSyncClientError, RoomSyncHandler, RoomSyncInitiatorService,
+    RoomSyncProtocolError, RoomSyncResponderService, RoomSyncServiceError, RoomSyncSession,
+};
+pub use room_sync_io::{RoomSyncIoError, RoomSyncSessionIo};

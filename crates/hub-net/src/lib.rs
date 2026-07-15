@@ -50,8 +50,10 @@ pub use protocols::{
     PeerGovernanceServiceError, PreparedManifestRefreshResponse, PreparedPairingBootstrap,
     PreparedPairingResponse, RoomLiveClient, RoomLiveClientError, RoomLiveHandler,
     RoomLiveInitiatorService, RoomLiveIoError, RoomLiveProtocolError, RoomLiveResponderService,
-    RoomLiveServiceError, RoomLiveSession, RoomLiveSessionIo, UnverifiedMailboxFetchResult,
-    UnverifiedMailboxResolveResult,
+    RoomLiveServiceError, RoomLiveSession, RoomLiveSessionIo, RoomSyncClient, RoomSyncClientError,
+    RoomSyncHandler, RoomSyncInitiatorService, RoomSyncIoError, RoomSyncProtocolError,
+    RoomSyncResponderService, RoomSyncServiceError, RoomSyncSession, RoomSyncSessionIo,
+    UnverifiedMailboxFetchResult, UnverifiedMailboxResolveResult,
 };
 pub use resources::{
     HubBiStream, HubConnectError, HubConnection, HubConnectionEvent, HubConnectionEvents,

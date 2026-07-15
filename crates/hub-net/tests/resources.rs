@@ -92,7 +92,7 @@ fn protocol_limits_are_nonzero_and_request_path_is_tighter() {
     assert_eq!(HubProtocol::RoomSync.label(), "room-sync");
     assert_eq!(
         ProtocolLimits::for_protocol(HubProtocol::RoomSync).handler_timeout,
-        Some(Duration::from_secs(65))
+        Some(Duration::from_secs(125))
     );
 
     assert!(

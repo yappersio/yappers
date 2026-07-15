@@ -117,7 +117,7 @@ impl ProtocolLimits {
             | HubProtocol::PeerGovernance
             | HubProtocol::ManifestRefresh => Self::new(8, 1, 10, 60, 15, 15),
             HubProtocol::RoomLive => Self::new_long_lived(32, 1, 5, 15, 5, 5),
-            HubProtocol::RoomSync => Self::new(8, 1, 10, 65, 15, 15),
+            HubProtocol::RoomSync => Self::new(8, 1, 10, 125, 15, 15),
         }
     }
 
