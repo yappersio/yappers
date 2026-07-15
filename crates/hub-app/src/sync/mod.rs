@@ -8,6 +8,7 @@ mod registry;
 mod relationship_registry;
 mod relationship_session;
 mod room_authority;
+mod room_network;
 mod room_registry;
 #[cfg(test)]
 mod room_registry_tests;
@@ -42,6 +43,7 @@ pub(crate) use room_authority::RoomAuthorityRegistry;
 pub use room_authority::{
     CurrentAcceptedRoomDocument, CurrentRoomAuthority, RoomAuthorityRegistryError,
 };
+pub use room_network::{RoomSyncNetworkAuth, RoomSyncNetworkError};
 pub use room_registry::{
     AcceptedRoomDocument, PersistedRoomDocument, RoomDocumentCommit, RoomDocumentRegistry,
     RoomDocumentRegistryError,
