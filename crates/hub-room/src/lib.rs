@@ -39,7 +39,8 @@ pub use admission::{
     AcceptedRoomCoreCandidate, AcceptedRoomLaneCatalog, AcceptedRoomLaneHead,
     AcceptedRoomLaneIndex, MAX_ROOM_ACCOUNT_AUTHORITIES, RoomAccountAuthority,
     RoomAccountAuthorityBinding, RoomAuthorityHead, RoomCoreAdmissionError, RoomCoreAdmissionInput,
-    RoomCoreUpdateAdmissionInput, admit_room_core_candidate, admit_room_core_update_candidate,
+    RoomCoreRecoveryInput, RoomCoreUpdateAdmissionInput, admit_room_core_candidate,
+    admit_room_core_update_candidate, recover_room_core_candidate,
 };
 pub use author_lane::{
     AccountAuthorizedRoomLaneReduction, BufferedRoomOperation, RejectedRoomOperation,
