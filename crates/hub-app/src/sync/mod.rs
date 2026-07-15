@@ -7,6 +7,7 @@ mod publication;
 mod registry;
 mod relationship_registry;
 mod relationship_session;
+mod room_admission;
 mod room_authority;
 mod room_network;
 mod room_registry;
@@ -39,6 +40,7 @@ pub use relationship_registry::{
     PersistedRelationshipDocument, RelationshipDocumentRegistry, RelationshipDocumentRegistryError,
 };
 pub use relationship_session::{RelationshipSyncSession, RelationshipSyncSessionError};
+pub use room_admission::RoomDocumentAdmissionError;
 pub(crate) use room_authority::RoomAuthorityRegistry;
 pub use room_authority::{
     CurrentAcceptedRoomDocument, CurrentRoomAuthority, RoomAuthorityRegistryError,
