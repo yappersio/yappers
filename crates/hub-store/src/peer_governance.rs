@@ -4,6 +4,7 @@ use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     governance::RootGovernanceEnvelope,
     ids::{AccountId, GovernanceOpId},
+    manifest::ManifestGovernanceProof,
     peer_governance::{
         MAX_PEER_GOVERNANCE_RECORDS, PeerGovernanceEvidenceEntry,
         PeerGovernanceEvidenceSetHashBody, PeerGovernanceFrontier,
@@ -11,8 +12,8 @@ use hub_core::{
     },
     wire::WireVersion,
 };
-use hub_crypto::verify_governance_operation_crypto;
-use hub_viewbase::validate_complete_governance;
+use hub_crypto::{verify_governance_operation_crypto, verify_manifest_governance_proof};
+use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 use redb::{
     ReadTransaction, ReadableDatabase, ReadableTable, ReadableTableMetadata, WriteTransaction,
 };
@@ -88,6 +89,62 @@ impl<'store> PeerGovernanceRepository<'store> {
             return Err(PeerGovernanceStoreError::RefreshInProgress);
         }
         let frontier = merge_in_write(&write, local_account, peer_account, governance)?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(frontier)
+    }
+
+    pub fn merge_manifest_proof(
+        &self,
+        local_account: AccountId,
+        proof: &ManifestGovernanceProof,
+    ) -> Result<PeerGovernanceFrontier, PeerGovernanceStoreError> {
+        verify_manifest_governance_proof(proof)
+            .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?;
+        let peer_account = proof.manifest.id_body.account_id;
+        let governance = proof.governance_operations.as_slice();
+        validate_closure(local_account, peer_account, governance)?;
+        let complete = validate_complete_governance(peer_account, governance)
+            .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?;
+        let derived = complete
+            .authority_snapshot()
+            .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?;
+        if derived.manifest() != &proof.manifest {
+            return Err(PeerGovernanceStoreError::InvalidEvidence);
+        }
+        let mut manifests = ManifestCatalog::new();
+        if let Some(checkpoint) = &proof.checkpoint {
+            manifests
+                .validate_and_insert_with_checkpoint(&proof.manifest, governance, checkpoint)
+                .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?;
+        } else {
+            manifests
+                .validate_and_insert(&proof.manifest, governance)
+                .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?;
+        }
+        let manifest = manifests
+            .validated_manifest(proof.manifest.manifest_id)
+            .ok_or(PeerGovernanceStoreError::InvalidEvidence)?;
+
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        write
+            .set_durability(redb::Durability::Immediate)
+            .map_err(StoreError::from)?;
+        write.set_two_phase_commit(true);
+        write.set_quick_repair(true);
+        if crate::peer_governance_refresh::refresh_exists_in_write(
+            &write,
+            local_account,
+            peer_account,
+        )? {
+            return Err(PeerGovernanceStoreError::RefreshInProgress);
+        }
+        let frontier = merge_in_write(&write, local_account, peer_account, governance)?;
+        crate::manifest::put_trusted_in_write(&write, &manifest)?;
+        crate::account_view::invalidate_in_write(&write, local_account)?;
         write.commit().map_err(StoreError::from)?;
         Ok(frontier)
     }
@@ -949,6 +1006,8 @@ fn frontier_key(local: AccountId, peer: AccountId) -> [u8; FRONTIER_KEY_BYTES] {
 pub enum PeerGovernanceStoreError {
     #[error(transparent)]
     Store(#[from] StoreError),
+    #[error(transparent)]
+    Manifest(#[from] crate::ManifestStoreError),
     #[error("peer-governance evidence is invalid")]
     InvalidEvidence,
     #[error("peer-governance evidence conflicts with persisted bytes")]
