@@ -184,12 +184,7 @@ impl DagGraph {
                 .map(|node| {
                     (
                         node.operation().unsigned.operation_id,
-                        node.operation()
-                            .unsigned
-                            .id_body
-                            .causal_parents
-                            .as_slice()
-                            .to_vec(),
+                        node.causal_governance_parents().to_vec(),
                     )
                 })
                 .collect(),
@@ -398,7 +393,7 @@ fn reduce_once(
     for node in dag.admitted() {
         let operation = node.operation();
         let operation_id = operation.unsigned.operation_id;
-        let parents = operation.unsigned.id_body.causal_parents.as_slice();
+        let parents = node.causal_governance_parents();
         let mut state = merge_parent_states(parents, &output.states, &genesis, graph)?;
         if let Some(reason) = forced.get(&operation_id) {
             output.rejected.insert(operation_id, *reason);
