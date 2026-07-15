@@ -9,6 +9,7 @@ mod authority;
 mod ban_cutoff;
 #[cfg(test)]
 mod ban_cutoff_tests;
+mod channel_index_staging;
 mod governance;
 mod governance_dag;
 #[cfg(test)]
@@ -31,6 +32,11 @@ pub use author_lane::{
 };
 pub use authority::{
     RoomGenesisAuthorityError, VerifiedRoomGenesis, verify_room_genesis_authority,
+};
+pub use channel_index_staging::{
+    MAX_ROOM_CHANNEL_INDEX_DOCUMENT_BYTES, MAX_ROOM_CHANNEL_INDEX_OPERATION_BYTES,
+    MAX_ROOM_CHANNEL_INDEX_OPERATIONS, RoomChannelIndexStagingDocument,
+    RoomChannelIndexStagingError, RoomChannelIndexStagingSnapshot,
 };
 pub use governance::{
     AcceptedRoomGovernance, RejectedSemanticRoomGovernance, RoomGovernanceInput,
