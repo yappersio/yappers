@@ -73,6 +73,7 @@ pub fn session_fixture(
         issued_at_ms: now,
         expires_at_ms: now + 30_000,
         room_core_heads: RoomSessionAuthorityHeads::new(heads).unwrap(),
+        room_sync_inventory_cursor: None,
         manifest_governance_proof: proof_bytes.clone(),
     };
     let hello_a = hello(&device_a, endpoint_a, 50, heads_a);
