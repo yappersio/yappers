@@ -20,6 +20,9 @@ mod governance_dag_tests;
 #[cfg(test)]
 mod governance_tests;
 mod message_reducer;
+mod provider;
+#[cfg(test)]
+mod provider_tests;
 mod segment_admission;
 #[cfg(test)]
 mod segment_admission_tests;
@@ -66,6 +69,10 @@ pub use message_reducer::{
     MAX_REDUCED_MESSAGE_OPERATIONS, RejectedRoomMessageOperation, RoomMessageReactionView,
     RoomMessageReduceError, RoomMessageReduceInput, RoomMessageReduction,
     RoomMessageRejectionReason, RoomMessageView, reduce_room_messages,
+};
+pub use provider::{
+    MAX_ROOM_PROVIDER_CANDIDATES, RoomProviderAdmissionInput, RoomProviderApply, RoomProviderBook,
+    RoomProviderError, RoomProviderKey, RoomProviderSelectionInput,
 };
 pub use segment_admission::{
     AcceptedRoomSegmentCandidate, RoomSegmentAdmissionError, RoomSegmentAdmissionInput,
