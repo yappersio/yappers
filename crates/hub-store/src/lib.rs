@@ -147,7 +147,8 @@ pub use room_durability_store::{
 };
 pub use room_freeze::{
     MAX_ROOM_FREEZE_OPENING_RECORDS, MAX_ROOM_FREEZE_OPENING_RECORDS_PER_ROOM,
-    MAX_ROOM_FREEZE_OPENING_STORED_BYTES_TOTAL, RoomFreezeRepository, RoomFreezeStoreError,
+    MAX_ROOM_FREEZE_OPENING_STORED_BYTES_TOTAL, ReceivedRoomFreezeCommit, RoomFreezeRepository,
+    RoomFreezeStoreError,
 };
 pub use room_outbox_store::{
     MAX_ROOM_OUTBOX_BYTES_TOTAL, MAX_ROOM_OUTBOX_QUERY_RECORDS, MAX_ROOM_OUTBOX_RECORD_BYTES,
