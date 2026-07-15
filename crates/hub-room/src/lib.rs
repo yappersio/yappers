@@ -16,6 +16,7 @@ mod governance_dag;
 mod governance_dag_tests;
 #[cfg(test)]
 mod governance_tests;
+mod message_reducer;
 mod segment_admission;
 #[cfg(test)]
 mod segment_admission_tests;
@@ -53,6 +54,11 @@ pub use governance_dag::{
     BufferedRoomGovernance, CausallyAdmittedRoomGovernance, RejectedRoomGovernance,
     RoomGovernanceDagBufferReason, RoomGovernanceDagInput, RoomGovernanceDagReduceError,
     RoomGovernanceDagReduction, RoomGovernanceDagRejectionReason, reduce_room_governance_dag,
+};
+pub use message_reducer::{
+    MAX_REDUCED_MESSAGE_OPERATIONS, RejectedRoomMessageOperation, RoomMessageReactionView,
+    RoomMessageReduceError, RoomMessageReduceInput, RoomMessageReduction,
+    RoomMessageRejectionReason, RoomMessageView, reduce_room_messages,
 };
 pub use segment_admission::{
     AcceptedRoomSegmentCandidate, RoomSegmentAdmissionError, RoomSegmentAdmissionInput,
