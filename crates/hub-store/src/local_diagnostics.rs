@@ -32,6 +32,8 @@ pub enum LocalDiagnosticProtocol {
     PeerGovernance,
     Mailbox,
     Resolver,
+    RoomLive,
+    RoomSync,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -458,6 +460,8 @@ const fn protocol_tag(value: LocalDiagnosticProtocol) -> u8 {
         LocalDiagnosticProtocol::PeerGovernance => 7,
         LocalDiagnosticProtocol::Mailbox => 8,
         LocalDiagnosticProtocol::Resolver => 9,
+        LocalDiagnosticProtocol::RoomLive => 10,
+        LocalDiagnosticProtocol::RoomSync => 11,
     }
 }
 
@@ -472,6 +476,8 @@ fn decode_protocol(tag: u8) -> Result<LocalDiagnosticProtocol, LocalDiagnosticSt
         7 => Ok(LocalDiagnosticProtocol::PeerGovernance),
         8 => Ok(LocalDiagnosticProtocol::Mailbox),
         9 => Ok(LocalDiagnosticProtocol::Resolver),
+        10 => Ok(LocalDiagnosticProtocol::RoomLive),
+        11 => Ok(LocalDiagnosticProtocol::RoomSync),
         _ => Err(LocalDiagnosticStoreError::Corrupt(
             "diagnostic protocol is invalid",
         )),
@@ -549,6 +555,20 @@ mod tests {
                 occurred_at_ms: 0x1112_1314_1516_1718,
                 observation,
             }
+        );
+    }
+
+    #[test]
+    fn room_protocol_tags_are_stable() {
+        assert_eq!(protocol_tag(LocalDiagnosticProtocol::RoomLive), 10);
+        assert_eq!(protocol_tag(LocalDiagnosticProtocol::RoomSync), 11);
+        assert_eq!(
+            decode_protocol(10).unwrap(),
+            LocalDiagnosticProtocol::RoomLive
+        );
+        assert_eq!(
+            decode_protocol(11).unwrap(),
+            LocalDiagnosticProtocol::RoomSync
         );
     }
 }

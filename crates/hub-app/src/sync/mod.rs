@@ -7,6 +7,9 @@ mod publication;
 mod registry;
 mod relationship_registry;
 mod relationship_session;
+mod room_registry;
+#[cfg(test)]
+mod room_registry_tests;
 mod session;
 
 pub(crate) use account::{DocumentOwnerError, DocumentOwners};
@@ -31,6 +34,10 @@ pub use relationship_registry::{
     PersistedRelationshipDocument, RelationshipDocumentRegistry, RelationshipDocumentRegistryError,
 };
 pub use relationship_session::{RelationshipSyncSession, RelationshipSyncSessionError};
+pub use room_registry::{
+    AcceptedRoomDocument, PersistedRoomDocument, RoomDocumentCommit, RoomDocumentRegistry,
+    RoomDocumentRegistryError,
+};
 pub use session::{
     DocumentSyncProgress, DocumentSyncReceive, DocumentSyncSession, DocumentSyncSessionError,
 };
