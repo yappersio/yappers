@@ -8,6 +8,7 @@ use hub_core::{
     wire::GovernanceActionKind,
 };
 use hub_crypto::verify_root_governance;
+use hub_viewbase::validate_complete_governance;
 use redb::{ReadableDatabase, ReadableTable};
 
 use crate::{Store, StoreError, schema};
@@ -174,6 +175,33 @@ impl<'store> GovernanceRepository<'store> {
             .open_table(schema::GOVERNANCE_REFERENCED)
             .map_err(StoreError::from)?;
         read_validated_frontier(account_id, &frontiers, &operations, &referenced)
+    }
+
+    pub fn room_authority_guard(
+        &self,
+        account_id: AccountId,
+        operations: &[RootGovernanceEnvelope],
+        expected_frontier: &[GovernanceOpId],
+    ) -> Result<crate::RoomAccountAuthorityGuard, GovernanceStoreError> {
+        let complete = validate_complete_governance(account_id, operations)
+            .map_err(|_| GovernanceStoreError::InvalidOperation)?;
+        if complete.reduction().governance_heads != expected_frontier {
+            return Err(GovernanceStoreError::FrontierConflict {
+                expected: expected_frontier.to_vec(),
+                actual: complete.reduction().governance_heads.clone(),
+            });
+        }
+        let actual = self.frontier(account_id)?;
+        if actual != expected_frontier {
+            return Err(GovernanceStoreError::FrontierConflict {
+                expected: expected_frontier.to_vec(),
+                actual,
+            });
+        }
+        Ok(crate::RoomAccountAuthorityGuard::local(
+            account_id,
+            expected_frontier.to_vec(),
+        ))
     }
 
     /// Reads only the bounded persisted frontier row for optimistic change detection.

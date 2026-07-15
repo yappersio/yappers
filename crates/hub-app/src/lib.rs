@@ -397,7 +397,7 @@ impl HubApp {
             .lock()
             .map_err(|_| sync::RoomAuthorityRegistryError::Unavailable)?;
         self.room_authority
-            .commit(self.store(), expected_revision, candidate, None)
+            .commit(self.store(), expected_revision, candidate, None, &[], None)
     }
 
     pub fn install_recovered_room(
