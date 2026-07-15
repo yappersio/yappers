@@ -7,7 +7,7 @@ use std::{
 
 use hub_core::{
     ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC, ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_MAILBOX,
-    ALPN_MANIFEST_REFRESH, ALPN_PAIRING, ALPN_PEER_GOVERNANCE,
+    ALPN_MANIFEST_REFRESH, ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_ROOM_LIVE,
 };
 use iroh::{
     Endpoint,
@@ -34,6 +34,7 @@ pub enum HubProtocol {
     DeviceCatalog,
     PeerGovernance,
     ManifestRefresh,
+    RoomLive,
 }
 
 impl HubProtocol {
@@ -48,6 +49,7 @@ impl HubProtocol {
             Self::DeviceCatalog => ALPN_DEVICE_CATALOG,
             Self::PeerGovernance => ALPN_PEER_GOVERNANCE,
             Self::ManifestRefresh => ALPN_MANIFEST_REFRESH,
+            Self::RoomLive => ALPN_ROOM_LIVE,
         }
     }
 
@@ -62,6 +64,7 @@ impl HubProtocol {
             Self::DeviceCatalog => "device-catalog",
             Self::PeerGovernance => "peer-governance",
             Self::ManifestRefresh => "manifest-refresh",
+            Self::RoomLive => "room-live",
         }
     }
 }
@@ -189,15 +192,16 @@ impl<H: HubProtocolHandler> ProtocolHandler for BoundedProtocolHandler<H> {
                 protocol: self.protocol,
             });
         }
-        timeout(
-            self.runtime.limits().connection_timeout,
-            self.inner
-                .accept(HubConnection::new(connection, self.runtime.clone(), permit)),
-        )
-        .await
-        .map_err(|_| {
-            iroh::protocol::AcceptError::from_err(ProtocolResourceError::ConnectionTimeout)
-        })?
+        let connection = HubConnection::new(connection, self.runtime.clone(), permit);
+        if let Some(handler_timeout) = self.runtime.limits().handler_timeout {
+            timeout(handler_timeout, self.inner.accept(connection))
+                .await
+                .map_err(|_| {
+                    iroh::protocol::AcceptError::from_err(ProtocolResourceError::ConnectionTimeout)
+                })?
+        } else {
+            self.inner.accept(connection).await
+        }
     }
 
     async fn shutdown(&self) {

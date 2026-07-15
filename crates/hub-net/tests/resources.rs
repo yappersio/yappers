@@ -67,6 +67,7 @@ fn protocol_limits_are_nonzero_and_request_path_is_tighter() {
         HubProtocol::DeviceCatalog,
         HubProtocol::PeerGovernance,
         HubProtocol::ManifestRefresh,
+        HubProtocol::RoomLive,
     ] {
         let limits = ProtocolLimits::for_protocol(protocol);
         assert!(limits.max_connections > 0);
@@ -76,6 +77,16 @@ fn protocol_limits_are_nonzero_and_request_path_is_tighter() {
         assert!(!limits.frame_read_timeout.is_zero());
         assert!(!limits.frame_write_timeout.is_zero());
     }
+    assert!(
+        ProtocolLimits::for_protocol(HubProtocol::RoomLive)
+            .handler_timeout
+            .is_none()
+    );
+    assert!(
+        ProtocolLimits::for_protocol(HubProtocol::FriendPacket)
+            .handler_timeout
+            .is_some()
+    );
 
     assert!(
         ProtocolLimits::for_protocol(HubProtocol::FriendRequest).max_connections

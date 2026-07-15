@@ -98,6 +98,7 @@ pub struct ProtocolLimits {
     pub max_connections: usize,
     pub max_streams: usize,
     pub post_alpn_accept_timeout: Duration,
+    pub handler_timeout: Option<Duration>,
     pub connection_timeout: Duration,
     pub frame_read_timeout: Duration,
     pub frame_write_timeout: Duration,
@@ -115,6 +116,7 @@ impl ProtocolLimits {
             HubProtocol::DeviceCatalog
             | HubProtocol::PeerGovernance
             | HubProtocol::ManifestRefresh => Self::new(8, 1, 10, 60, 15, 15),
+            HubProtocol::RoomLive => Self::new_long_lived(32, 1, 5, 15, 5, 5),
         }
     }
 
@@ -130,10 +132,31 @@ impl ProtocolLimits {
             max_connections,
             max_streams,
             post_alpn_accept_timeout: Duration::from_secs(handshake_seconds),
+            handler_timeout: Some(Duration::from_secs(connection_seconds)),
             connection_timeout: Duration::from_secs(connection_seconds),
             frame_read_timeout: Duration::from_secs(read_seconds),
             frame_write_timeout: Duration::from_secs(write_seconds),
         }
+    }
+
+    const fn new_long_lived(
+        max_connections: usize,
+        max_streams: usize,
+        handshake_seconds: u64,
+        connection_seconds: u64,
+        read_seconds: u64,
+        write_seconds: u64,
+    ) -> Self {
+        let mut limits = Self::new(
+            max_connections,
+            max_streams,
+            handshake_seconds,
+            connection_seconds,
+            read_seconds,
+            write_seconds,
+        );
+        limits.handler_timeout = None;
+        limits
     }
 }
 
