@@ -45,6 +45,8 @@ pub(crate) use room_authority::RoomAuthorityRegistry;
 pub use room_authority::{
     CurrentAcceptedRoomDocument, CurrentRoomAuthority, RoomAuthorityRegistryError,
 };
+#[cfg(test)]
+pub(crate) use room_network::test_support::RoomNetworkFixture;
 pub use room_network::{
     AuthorizedRoomSyncIoError, AuthorizedRoomSyncSession, RoomSyncDriverError,
     RoomSyncDriverResponder, RoomSyncInventoryError, RoomSyncNetworkAuth,
