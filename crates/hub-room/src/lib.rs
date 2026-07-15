@@ -37,10 +37,10 @@ mod sync_document_tests;
 
 pub use admission::{
     AcceptedRoomCoreCandidate, AcceptedRoomLaneCatalog, AcceptedRoomLaneHead,
-    AcceptedRoomLaneIndex, MAX_ROOM_ACCOUNT_AUTHORITIES, RoomAccountAuthority,
-    RoomAccountAuthorityBinding, RoomAuthorityHead, RoomCoreAdmissionError, RoomCoreAdmissionInput,
-    RoomCoreRecoveryInput, RoomCoreUpdateAdmissionInput, admit_room_core_candidate,
-    admit_room_core_update_candidate, recover_room_core_candidate,
+    AcceptedRoomLaneIndex, AcceptedRoomRecovery, MAX_ROOM_ACCOUNT_AUTHORITIES,
+    RoomAccountAuthority, RoomAccountAuthorityBinding, RoomAuthorityHead, RoomCoreAdmissionError,
+    RoomCoreAdmissionInput, RoomCoreUpdateAdmissionInput, RoomRecoveryInput,
+    admit_room_core_candidate, admit_room_core_update_candidate, recover_room,
 };
 pub use author_lane::{
     AccountAuthorizedRoomLaneReduction, BufferedRoomOperation, RejectedRoomOperation,
@@ -52,7 +52,8 @@ pub use authority::{
 };
 pub use channel_index_admission::{
     AcceptedRoomChannelIndexCandidate, RoomChannelIndexAdmissionError,
-    RoomChannelIndexAdmissionInput, admit_room_channel_index_candidate,
+    RoomChannelIndexAdmissionInput, RoomChannelIndexRecoveryInput,
+    admit_room_channel_index_candidate, recover_room_channel_index,
 };
 pub use channel_index_staging::{
     MAX_ROOM_CHANNEL_INDEX_DOCUMENT_BYTES, MAX_ROOM_CHANNEL_INDEX_OPERATION_BYTES,
@@ -80,7 +81,7 @@ pub use provider::{
 };
 pub use segment_admission::{
     AcceptedRoomSegmentCandidate, RoomSegmentAdmissionError, RoomSegmentAdmissionInput,
-    admit_room_segment_candidate,
+    RoomSegmentRecoveryInput, admit_room_segment_candidate, recover_room_segment,
 };
 pub use segment_index::{
     RoomSegmentIndexInput, RoomSegmentIndexReduceError, RoomSegmentIndexReduction,
