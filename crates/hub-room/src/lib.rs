@@ -62,7 +62,7 @@ pub use channel_index_admission::{
 };
 pub use channel_index_staging::{
     MAX_ROOM_CHANNEL_INDEX_DOCUMENT_BYTES, MAX_ROOM_CHANNEL_INDEX_OPERATION_BYTES,
-    MAX_ROOM_CHANNEL_INDEX_OPERATIONS, RoomChannelIndexStagingDocument,
+    MAX_ROOM_CHANNEL_INDEX_OPERATIONS, RoomChannelIndexCheckpoint, RoomChannelIndexStagingDocument,
     RoomChannelIndexStagingError, RoomChannelIndexStagingSnapshot,
 };
 pub use governance::{
