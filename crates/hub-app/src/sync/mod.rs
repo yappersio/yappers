@@ -51,11 +51,11 @@ pub use room_authority::{
 #[cfg(test)]
 pub(crate) use room_network::test_support::RoomNetworkFixture;
 pub use room_network::{
-    AuthorizedRoomSyncIoError, AuthorizedRoomSyncSession, RoomSyncDriverError,
-    RoomSyncDriverResponder, RoomSyncInventoryError, RoomSyncNetworkAuth,
-    RoomSyncNetworkClientError, RoomSyncNetworkError, RoomSyncNetworkResponder,
-    RoomSyncResponderSessionHandler, RoomSyncRunOutcome, run_room_sync_initiator,
-    run_room_sync_responder,
+    AuthorizedRoomSyncIoError, AuthorizedRoomSyncSession, RecoveringRoomSyncSession,
+    RoomSyncDriverError, RoomSyncDriverResponder, RoomSyncEstablishedSession,
+    RoomSyncInventoryError, RoomSyncNetworkAuth, RoomSyncNetworkClientError, RoomSyncNetworkError,
+    RoomSyncNetworkResponder, RoomSyncRecoveryRecord, RoomSyncResponderSessionHandler,
+    RoomSyncRunOutcome, run_room_sync_initiator, run_room_sync_responder,
 };
 pub use room_registry::{
     AcceptedRoomDocument, PersistedRoomDocument, RoomDocumentCommit, RoomDocumentRegistry,
