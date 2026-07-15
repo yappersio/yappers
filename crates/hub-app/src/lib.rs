@@ -431,14 +431,46 @@ impl HubApp {
         &self,
         room_id: hub_core::ids::RoomId,
     ) -> Result<sync::CurrentRoomAuthority, sync::RoomAuthorityRegistryError> {
-        self.room_authority.current(room_id)
+        let local_account_id = self
+            .store()
+            .local_identity()?
+            .ok_or(sync::RoomAuthorityRegistryError::StaleAccountAuthority)?
+            .account_id();
+        self.room_authority.assert_current_account_authority(
+            self.store(),
+            local_account_id,
+            room_id,
+        )?;
+        let current = self.room_authority.current(room_id)?;
+        self.room_authority.assert_current_account_authority(
+            self.store(),
+            local_account_id,
+            room_id,
+        )?;
+        let stable = self.room_authority.current(room_id)?;
+        if stable.revision() != current.revision() {
+            return Err(sync::RoomAuthorityRegistryError::RevisionChanged {
+                expected: Some(current.revision()),
+                actual: Some(stable.revision()),
+            });
+        }
+        Ok(stable)
     }
 
     pub fn current_room_document(
         &self,
         selector: hub_core::room_document::RoomDocumentIdBody,
     ) -> Result<sync::CurrentAcceptedRoomDocument, sync::RoomAuthorityRegistryError> {
-        self.room_authority.current_document(selector)
+        let before = self.current_room_authority(selector.room_id)?.revision();
+        let document = self.room_authority.current_document(selector)?;
+        let after = self.current_room_authority(selector.room_id)?.revision();
+        if before != after {
+            return Err(sync::RoomAuthorityRegistryError::RevisionChanged {
+                expected: Some(before),
+                actual: Some(after),
+            });
+        }
+        Ok(document)
     }
 
     #[must_use]
