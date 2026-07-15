@@ -365,6 +365,8 @@ fn key_v1_limits_and_type_profiles_are_exact() {
     assert_eq!(limits::ROOM_OPERATION_CAUSAL_PARENTS, 32);
     assert_eq!(limits::ROOM_AUTHOR_LANE_OPERATIONS, 10_000);
     assert_eq!(limits::ROOM_AUTHOR_LANE_BYTES, 67_108_864);
+    assert_eq!(limits::ROOM_GOVERNANCE_ACTION_BYTES, 512);
+    assert_eq!(limits::ROOM_BAN_LANE_CUTOFFS, 128);
     assert_eq!(limits::SPARSE_MERKLE_SIBLINGS, 256);
     assert_eq!(limits::RELATIONSHIP_FREEZE_OPENINGS, 3);
     assert_eq!(limits::PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES, 512);

@@ -53,6 +53,8 @@ pub const SIGNED_ROOM_OPERATION_BYTES: usize = 67_584;
 pub const ROOM_OPERATION_CAUSAL_PARENTS: usize = 32;
 pub const ROOM_AUTHOR_LANE_OPERATIONS: usize = 10_000;
 pub const ROOM_AUTHOR_LANE_BYTES: usize = 67_108_864;
+pub const ROOM_GOVERNANCE_ACTION_BYTES: usize = 512;
+pub const ROOM_BAN_LANE_CUTOFFS: usize = 128;
 pub const INLINE_HUB_CARD_BYTES: usize = 65_536;
 pub const FRIEND_SMALL_AVATAR_BYTES: usize = 32_768;
 
