@@ -68,6 +68,7 @@ fn protocol_limits_are_nonzero_and_request_path_is_tighter() {
         HubProtocol::PeerGovernance,
         HubProtocol::ManifestRefresh,
         HubProtocol::RoomLive,
+        HubProtocol::RoomSync,
     ] {
         let limits = ProtocolLimits::for_protocol(protocol);
         assert!(limits.max_connections > 0);
@@ -86,6 +87,12 @@ fn protocol_limits_are_nonzero_and_request_path_is_tighter() {
         ProtocolLimits::for_protocol(HubProtocol::FriendPacket)
             .handler_timeout
             .is_some()
+    );
+    assert_eq!(HubProtocol::RoomSync.alpn(), b"/hub/room-sync/1");
+    assert_eq!(HubProtocol::RoomSync.label(), "room-sync");
+    assert_eq!(
+        ProtocolLimits::for_protocol(HubProtocol::RoomSync).handler_timeout,
+        Some(Duration::from_secs(65))
     );
 
     assert!(

@@ -13,7 +13,8 @@ pub mod router;
 
 use hub_core::{
     ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC, ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_MAILBOX,
-    ALPN_MANIFEST_REFRESH, ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_ROOM_LIVE, MVP_ALPNS,
+    ALPN_MANIFEST_REFRESH, ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_ROOM_LIVE, ALPN_ROOM_SYNC,
+    MVP_ALPNS,
 };
 
 pub type IrohEndpoint = iroh::Endpoint;
@@ -77,6 +78,7 @@ pub fn alpn_label(alpn: &[u8]) -> Option<&'static str> {
         ALPN_PEER_GOVERNANCE => Some("peer-governance"),
         ALPN_MANIFEST_REFRESH => Some("manifest-refresh"),
         ALPN_ROOM_LIVE => Some("room-live"),
+        ALPN_ROOM_SYNC => Some("room-sync"),
         _ => None,
     }
 }
