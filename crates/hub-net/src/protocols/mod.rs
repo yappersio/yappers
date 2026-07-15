@@ -5,6 +5,8 @@ mod mailbox;
 mod manifest_refresh;
 mod pairing;
 mod peer_governance;
+mod room_live;
+mod room_live_admission;
 
 pub use device_catalog::{
     DeviceCatalogClient, DeviceCatalogClientError, DeviceCatalogHandler, DeviceCatalogService,
@@ -37,4 +39,8 @@ pub use pairing::{
 pub use peer_governance::{
     PeerGovernanceClient, PeerGovernanceClientError, PeerGovernanceHandler, PeerGovernanceService,
     PeerGovernanceServiceError,
+};
+pub use room_live::{
+    RoomLiveClient, RoomLiveClientError, RoomLiveHandler, RoomLiveInitiatorService,
+    RoomLiveProtocolError, RoomLiveResponderService, RoomLiveServiceError, RoomLiveSession,
 };
