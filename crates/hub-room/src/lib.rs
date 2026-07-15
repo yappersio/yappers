@@ -26,9 +26,10 @@ mod staging_document;
 mod staging_document_tests;
 
 pub use admission::{
-    AcceptedRoomCoreCandidate, AcceptedRoomLaneHead, AcceptedRoomLaneIndex,
-    MAX_ROOM_ACCOUNT_AUTHORITIES, RoomAccountAuthority, RoomAccountAuthorityBinding,
-    RoomAuthorityHead, RoomCoreAdmissionError, RoomCoreAdmissionInput, admit_room_core_candidate,
+    AcceptedRoomCoreCandidate, AcceptedRoomLaneCatalog, AcceptedRoomLaneHead,
+    AcceptedRoomLaneIndex, MAX_ROOM_ACCOUNT_AUTHORITIES, RoomAccountAuthority,
+    RoomAccountAuthorityBinding, RoomAuthorityHead, RoomCoreAdmissionError, RoomCoreAdmissionInput,
+    RoomCoreUpdateAdmissionInput, admit_room_core_candidate, admit_room_core_update_candidate,
 };
 pub use author_lane::{
     AccountAuthorizedRoomLaneReduction, BufferedRoomOperation, RejectedRoomOperation,
