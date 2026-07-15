@@ -9,6 +9,7 @@ mod authority;
 mod ban_cutoff;
 #[cfg(test)]
 mod ban_cutoff_tests;
+mod channel_catch_up;
 mod channel_index_admission;
 #[cfg(test)]
 mod channel_index_admission_tests;
@@ -49,6 +50,10 @@ pub use author_lane::{
 };
 pub use authority::{
     RoomGenesisAuthorityError, VerifiedRoomGenesis, verify_room_genesis_authority,
+};
+pub use channel_catch_up::{
+    AcceptedRoomChannelCatchUp, RoomChannelCatchUpAdmissionError, RoomChannelCatchUpAdmissionInput,
+    admit_room_channel_catch_up,
 };
 pub use channel_index_admission::{
     AcceptedRoomChannelIndexCandidate, RoomChannelIndexAdmissionError,
