@@ -74,6 +74,11 @@ pub const ROOM_LIVE_BODY_BYTES: usize = ROOM_LIVE_PAYLOAD_BYTES + 64;
 pub const ROOM_LIVE_HEADS: usize = 64;
 pub const ROOM_LIVE_EPHEMERAL_TTL_MS: u64 = 15_000;
 pub const ROOM_LIVE_PROVIDER_HINT_TTL_MS: u64 = 5 * 60_000;
+pub const ROOM_SYNC_PAYLOAD_BYTES: usize = 262_000;
+pub const ROOM_SYNC_BODY_BYTES: usize = DEVICE_SYNC_CONTROL_BODY_BYTES;
+pub const ROOM_SYNC_INVENTORY_PAGE_DOCUMENTS: usize = 32;
+pub const ROOM_SYNC_SESSION_DOCUMENTS: usize = 256;
+pub const ROOM_SYNC_DOCUMENT_HEADS: usize = 64;
 pub const INLINE_HUB_CARD_BYTES: usize = 65_536;
 pub const FRIEND_SMALL_AVATAR_BYTES: usize = 32_768;
 
@@ -172,6 +177,7 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         MessageType::Room => ROOM_CONTROL_BODY_BYTES,
         MessageType::RoomSession => ROOM_SESSION_HELLO_BYTES,
         MessageType::RoomLive => ROOM_LIVE_BODY_BYTES,
+        MessageType::RoomSync => ROOM_SYNC_BODY_BYTES,
         MessageType::TransportBinding
         | MessageType::FriendDecision
         | MessageType::DeviceSync

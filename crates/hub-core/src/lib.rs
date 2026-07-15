@@ -47,6 +47,7 @@ pub mod room_live;
 pub mod room_message;
 pub mod room_operation;
 pub mod room_session;
+pub mod room_sync;
 pub mod sparse_merkle;
 pub mod view;
 pub mod wire;
