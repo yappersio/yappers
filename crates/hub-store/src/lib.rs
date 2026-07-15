@@ -134,8 +134,9 @@ pub use room_core::{
 };
 pub use room_peer_sync_state::{
     MAX_ROOM_PEER_SYNC_STATE_BYTES_TOTAL, MAX_ROOM_PEER_SYNC_STATES_PER_DOCUMENT,
-    MAX_ROOM_PEER_SYNC_STATES_TOTAL, RoomPeerSyncKey, RoomPeerSyncRepository,
-    RoomPeerSyncStateSnapshot, RoomPeerSyncStateUpdate, RoomPeerSyncStoreError,
+    MAX_ROOM_PEER_SYNC_STATES_TOTAL, RoomPeerSyncCommitError, RoomPeerSyncKey,
+    RoomPeerSyncRepository, RoomPeerSyncStateSnapshot, RoomPeerSyncStateUpdate,
+    RoomPeerSyncStoreError,
 };
 pub use room_segment::{
     MAX_ROOM_SEGMENT_RECORDS, MAX_ROOM_SEGMENT_STORED_BYTES_TOTAL, PersistedRoomSegmentSnapshot,
