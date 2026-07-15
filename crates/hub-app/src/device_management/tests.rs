@@ -2,7 +2,7 @@ use hub_core::{
     bounded::BoundedBytes,
     codec::{decode_canonical_body, encode_canonical_body},
     document::RelationshipDocumentIdBody,
-    governance::{DeviceAuthorizedPayload, GovernanceRefs},
+    governance::{DeviceAuthorizedPayload, DeviceRevokedWithLanesPayload, GovernanceRefs},
     ids::{FriendRequestId, IrohEndpointId},
     manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
     relationship::{
@@ -11,6 +11,7 @@ use hub_core::{
     },
     relationship_publication::{RelationshipDocumentRecord, RelationshipDocumentRecordKind},
     relationship_smt::RelationshipLaneFreezeOpening,
+    room_cutoff::RoomLaneMap,
     wire::{GovernanceActionKind, RelationshipEventKind, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource, VaultPassword, VaultRecordKind};
@@ -142,6 +143,14 @@ fn lists_and_revokes_active_device_at_validated_empty_head() {
     assert_eq!(
         revoke.unsigned.id_body.action_kind,
         GovernanceActionKind::REVOKE_WITH_LANES
+    );
+    let payload = decode_canonical_body::<DeviceRevokedWithLanesPayload>(
+        revoke.unsigned.id_body.action_payload.as_slice(),
+    )
+    .unwrap();
+    assert_eq!(
+        payload.room_lane_map_root,
+        Some(RoomLaneMap::from_untrusted_heads(&[]).unwrap().root())
     );
 }
 

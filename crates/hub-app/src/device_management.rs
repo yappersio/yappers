@@ -7,10 +7,15 @@ use hub_core::{
         RelationshipLaneFreezeOpening, RelationshipLaneHead, RelationshipLaneMap,
         derive_relationship_lane_map_key,
     },
+    room_cutoff::{
+        RoomAuthorLaneHead, RoomLaneFreezeOpening, RoomLaneMap, derive_room_lane_map_key,
+    },
     wire::WireVersion,
 };
 use hub_crypto::RootVaultSession;
-use hub_store::{RelationshipDocumentDescriptor, RelationshipFreezePublication};
+use hub_store::{
+    RelationshipDocumentDescriptor, RelationshipFreezePublication, RoomFreezePublication,
+};
 use hub_viewbase::{
     CompleteGovernanceError, ManifestCatalog, ManifestCatalogError, validate_complete_governance,
 };
@@ -54,6 +59,7 @@ pub struct PreparedDeviceRevoke {
     frozen_seq: u64,
     frozen_head: Option<OperationId>,
     relationship_freezes: Vec<PreparedRelationshipFreeze>,
+    room_freezes: Vec<PreparedRoomFreeze>,
     account_documents: Vec<hub_core::governance::DocumentIdBody>,
     governance: GovernanceSnapshot,
 }
@@ -62,6 +68,12 @@ struct PreparedRelationshipFreeze {
     lane_head: RelationshipLaneHead,
     descriptor: RelationshipDocumentDescriptor,
     expected_revision: u64,
+}
+
+struct PreparedRoomFreeze {
+    room_id: hub_core::ids::RoomId,
+    lane_head: RoomAuthorLaneHead,
+    expected_room_core_revision: u64,
 }
 
 impl PreparedDeviceRevoke {
@@ -265,6 +277,25 @@ impl<'app> DeviceManagementUseCases<'app> {
                 })
             })
             .collect::<Result<Vec<_>, DeviceManagementError>>()?;
+        let mut room_freezes = Vec::new();
+        for snapshot in self.app.store().room_core().list()? {
+            let mut matching = snapshot.room_lanes.iter().filter(|lane| {
+                lane.account_id == account_id
+                    && lane.head.device_id == target_device_id
+                    && lane.head.device_generation == target_device_generation
+            });
+            let Some(lane) = matching.next() else {
+                continue;
+            };
+            if matching.next().is_some() {
+                return Err(DeviceManagementError::InvalidCurrentRoomState);
+            }
+            room_freezes.push(PreparedRoomFreeze {
+                room_id: snapshot.room_id,
+                lane_head: lane.head.clone(),
+                expected_room_core_revision: snapshot.revision,
+            });
+        }
         let account_documents = checkpoint
             .frontier
             .documents
@@ -279,6 +310,7 @@ impl<'app> DeviceManagementUseCases<'app> {
             frozen_seq,
             frozen_head,
             relationship_freezes,
+            room_freezes,
             account_documents,
             governance,
         })
@@ -309,13 +341,19 @@ impl<'app> DeviceManagementUseCases<'app> {
             .collect::<Vec<_>>();
         let lane_map = RelationshipLaneMap::from_heads(&lane_heads)?;
         let lane_map_root = lane_map.root();
+        let room_lane_heads = prepared
+            .room_freezes
+            .iter()
+            .map(|freeze| freeze.lane_head.clone())
+            .collect::<Vec<_>>();
+        let room_lane_map = RoomLaneMap::from_untrusted_heads(&room_lane_heads)?;
         let operation = root.root().revoke_device_with_lanes(
             prepared.target_device_id,
             prepared.target_device_generation,
             prepared.frozen_seq,
             prepared.frozen_head,
             lane_map_root,
-            None,
+            Some(room_lane_map.root()),
             parents,
             logical_height,
         )?;
@@ -371,14 +409,32 @@ impl<'app> DeviceManagementUseCases<'app> {
                 })
             })
             .collect::<Result<Vec<_>, DeviceManagementError>>()?;
-        self.app
-            .store()
-            .append_revoke_with_manifest_and_relationship_freezes(
-                &operation,
-                prepared.governance.frontier(),
-                &validated,
-                &freeze_publications,
-            )?;
+        let room_freeze_publications = prepared
+            .room_freezes
+            .iter()
+            .map(|freeze| {
+                let map_key = derive_room_lane_map_key(&freeze.lane_head.key_body())?;
+                Ok(RoomFreezePublication {
+                    account_id: prepared.account_id,
+                    room_id: freeze.room_id,
+                    expected_room_core_revision: freeze.expected_room_core_revision,
+                    opening: RoomLaneFreezeOpening {
+                        version: WireVersion::new(),
+                        revoke_governance_op_id: operation_id,
+                        map_key,
+                        lane_head: freeze.lane_head.clone(),
+                        proof: room_lane_map.opening(map_key)?,
+                    },
+                })
+            })
+            .collect::<Result<Vec<_>, DeviceManagementError>>()?;
+        self.app.store().append_revoke_with_manifest_and_freezes(
+            &operation,
+            prepared.governance.frontier(),
+            &validated,
+            &freeze_publications,
+            &room_freeze_publications,
+        )?;
 
         let account_rebuild_failed = self
             .app
@@ -446,6 +502,8 @@ pub enum DeviceManagementError {
     RootSessionExpired,
     #[error("current durable governance is incomplete or inconsistent")]
     InvalidCurrentGovernance,
+    #[error("current durable room state is incomplete or inconsistent")]
+    InvalidCurrentRoomState,
     #[error("governance logical height overflowed")]
     LogicalHeightOverflow,
     #[error("signed device revoke was not accepted by governance reduction")]
@@ -465,7 +523,11 @@ pub enum DeviceManagementError {
     #[error(transparent)]
     RelationshipMap(#[from] hub_core::relationship_smt::RelationshipSmtError),
     #[error(transparent)]
+    RoomMap(#[from] hub_core::room_cutoff::RoomCutoffError),
+    #[error(transparent)]
     Document(#[from] hub_store::DocumentStoreError),
+    #[error(transparent)]
+    RoomCore(#[from] hub_store::RoomCoreStoreError),
     #[error(transparent)]
     Crypto(#[from] hub_crypto::CryptoError),
     #[error(transparent)]
