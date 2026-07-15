@@ -28,6 +28,7 @@ mod relationship;
 mod repository_usage;
 mod room_channel_index;
 mod room_core;
+mod room_peer_sync_state;
 mod room_revision_audit;
 mod room_segment;
 mod schema;
@@ -128,6 +129,11 @@ pub use room_channel_index::{
 pub use room_core::{
     MAX_ROOM_CORE_RECORDS, MAX_ROOM_CORE_STORED_BYTES_TOTAL, PersistedRoomCoreSnapshot,
     RoomCoreRepository, RoomCoreStoreError,
+};
+pub use room_peer_sync_state::{
+    MAX_ROOM_PEER_SYNC_STATE_BYTES_TOTAL, MAX_ROOM_PEER_SYNC_STATES_PER_DOCUMENT,
+    MAX_ROOM_PEER_SYNC_STATES_TOTAL, RoomPeerSyncKey, RoomPeerSyncRepository,
+    RoomPeerSyncStateSnapshot, RoomPeerSyncStateUpdate, RoomPeerSyncStoreError,
 };
 pub use room_segment::{
     MAX_ROOM_SEGMENT_RECORDS, MAX_ROOM_SEGMENT_STORED_BYTES_TOTAL, PersistedRoomSegmentSnapshot,

@@ -59,6 +59,7 @@ impl Store {
         crate::room_core::audit(&store.database)?;
         crate::room_segment::audit(&store.database)?;
         crate::room_channel_index::audit(&store.database)?;
+        crate::room_peer_sync_state::audit(&store.database)?;
         crate::room_revision_audit::audit(&store.database)?;
         Ok(store)
     }
@@ -200,6 +201,11 @@ impl Store {
     #[must_use]
     pub fn room_channel_indexes(&self) -> crate::RoomChannelIndexRepository<'_> {
         crate::RoomChannelIndexRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn room_peer_sync_states(&self) -> crate::RoomPeerSyncRepository<'_> {
+        crate::RoomPeerSyncRepository::new(self)
     }
 
     pub(crate) fn database(&self) -> &redb::Database {
