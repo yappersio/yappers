@@ -7,6 +7,7 @@ members = [
     "crates/hub-core",
     "crates/hub-crypto",
     "crates/hub-net",
+    "crates/hub-room",
     "crates/hub-store",
     "crates/hub-viewbase",
 ]
@@ -53,6 +54,7 @@ hub-app = { path = "crates/hub-app" }
 hub-core = { path = "crates/hub-core" }
 hub-crypto = { path = "crates/hub-crypto" }
 hub-net = { path = "crates/hub-net" }
+hub-room = { path = "crates/hub-room" }
 hub-store = { path = "crates/hub-store" }
 hub-viewbase = { path = "crates/hub-viewbase" }
 

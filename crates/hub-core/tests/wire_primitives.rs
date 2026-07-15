@@ -163,6 +163,7 @@ fn closed_u16_registries_accept_only_frozen_codes() {
     ]);
     assert_registry!(DeviceOperationKind, [
         DeviceOperationKind::DOMAIN_OPERATION => 1,
+        DeviceOperationKind::ROOM_GENESIS => 2,
     ]);
     assert_registry!(ScopeKind, [ScopeKind::ACCOUNT => 1]);
     assert_registry!(DocumentKind, [

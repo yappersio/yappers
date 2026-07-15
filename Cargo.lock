@@ -2609,6 +2609,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hub-room"
+version = "0.1.0"
+dependencies = [
+ "hub-core",
+ "hub-crypto",
+ "hub-viewbase",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "hub-store"
 version = "0.1.0"
 dependencies = [

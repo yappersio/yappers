@@ -1,0 +1,15 @@
+[package]
+name = "hub-room"
+version = "0.1.0"
+publish = false
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+hub-core.workspace = true
+hub-viewbase.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+hub-crypto.workspace = true

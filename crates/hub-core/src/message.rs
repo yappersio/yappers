@@ -24,6 +24,7 @@ pub enum MessageType {
     DeviceCatalog = 0x000d,
     PeerGovernance = 0x000e,
     ManifestRefresh = 0x000f,
+    Room = 0x0010,
 }
 
 impl MessageType {
@@ -46,6 +47,7 @@ impl MessageType {
             0x000d => Some(Self::DeviceCatalog),
             0x000e => Some(Self::PeerGovernance),
             0x000f => Some(Self::ManifestRefresh),
+            0x0010 => Some(Self::Room),
             _ => None,
         }
     }

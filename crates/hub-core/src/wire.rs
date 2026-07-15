@@ -548,6 +548,7 @@ closed_u16_registry!(
     /// Device source-chain operation registry.
     DeviceOperationKind {
         DOMAIN_OPERATION = 1,
+        ROOM_GENESIS = 2,
     }
 );
 closed_u16_registry!(

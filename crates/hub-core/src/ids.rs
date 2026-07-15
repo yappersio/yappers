@@ -205,6 +205,11 @@ fixed_id!(
     32
 );
 fixed_id!(
+    /// Domain-separated hash of one signed immutable room genesis envelope.
+    RoomId,
+    32
+);
+fixed_id!(
     /// Domain-separated identity of one signed same-account governance page.
     AccountGovernancePageId,
     32

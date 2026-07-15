@@ -38,6 +38,7 @@ pub mod relationship_proof;
 pub mod relationship_publication;
 pub mod relationship_smt;
 pub mod relationship_store;
+pub mod room;
 pub mod view;
 pub mod wire;
 
@@ -52,6 +53,8 @@ pub const ALPN_MAILBOX: &[u8] = b"/hub/mailbox/1";
 pub const ALPN_DEVICE_CATALOG: &[u8] = b"/hub/device-catalog/1";
 pub const ALPN_PEER_GOVERNANCE: &[u8] = b"/hub/peer-governance/1";
 pub const ALPN_MANIFEST_REFRESH: &[u8] = b"/hub/manifest-refresh/1";
+pub const ALPN_ROOM_LIVE: &[u8] = b"/hub/room-live/1";
+pub const ALPN_ROOM_SYNC: &[u8] = b"/hub/room-sync/1";
 
 pub const MVP_ALPNS: [&[u8]; 8] = [
     ALPN_FRIEND_REQUEST,
