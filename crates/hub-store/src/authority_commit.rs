@@ -3,9 +3,10 @@ use std::collections::BTreeSet;
 use hub_core::{
     codec::decode_canonical_body,
     governance::{DeviceRevokedWithLanesPayload, RootGovernanceEnvelope},
-    ids::GovernanceOpId,
+    ids::{AccountId, GovernanceOpId, RoomId},
     relationship_publication::{RelationshipDocumentRecord, RelationshipDocumentRecordKind},
     relationship_smt::{RelationshipLaneFreezeOpening, RelationshipLaneMap},
+    room_cutoff::{RoomLaneFreezeOpening, RoomLaneMap},
     wire::GovernanceActionKind,
 };
 use hub_viewbase::{RelationshipDocument, RelationshipRecordApply, ValidatedManifest};
@@ -17,7 +18,7 @@ use crate::{
     documents::{
         load_relationship_document_in_write, replace_relationship_document_in_transaction,
     },
-    governance::{append_in_write, assert_frontier_in_write},
+    governance::{append_in_write, append_room_freeze_in_write, assert_frontier_in_write},
     manifest::put_trusted_in_write,
     relationship::{
         apply_document_usage, keys, persist_usage, quarantine, read_account_usage,
@@ -39,6 +40,14 @@ pub struct RelationshipFreezePublication {
     pub opening: RelationshipLaneFreezeOpening,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoomFreezePublication {
+    pub account_id: AccountId,
+    pub room_id: RoomId,
+    pub expected_room_core_revision: u64,
+    pub opening: RoomLaneFreezeOpening,
+}
+
 impl Store {
     pub fn append_governance_with_manifest(
         &self,
@@ -58,27 +67,33 @@ impl Store {
         })
     }
 
-    pub fn append_revoke_with_manifest_and_relationship_freezes(
+    pub fn append_revoke_with_manifest_and_freezes(
         &self,
         operation: &RootGovernanceEnvelope,
         expected_frontier: &[GovernanceOpId],
         manifest: &ValidatedManifest,
-        publications: &[RelationshipFreezePublication],
+        relationship_publications: &[RelationshipFreezePublication],
+        room_publications: &[RoomFreezePublication],
     ) -> Result<GovernanceManifestCommit, GovernanceManifestCommitError> {
-        validate_freeze_publications(operation, publications)?;
+        let payload =
+            validate_freeze_publications(operation, relationship_publications, room_publications)?;
         let account_id = operation.unsigned.id_body.account_id;
         let mut write = self.database().begin_write().map_err(StoreError::from)?;
         configure_write(&mut write)?;
-        let frontier = append_in_write(&write, operation, expected_frontier)?;
+        let frontier = if payload.room_lane_map_root.is_some() {
+            append_room_freeze_in_write(&write, operation, expected_frontier)?
+        } else {
+            append_in_write(&write, operation, expected_frontier)?
+        };
         validate_manifest_frontier(operation, &frontier, manifest)?;
         let manifest_outcome = put_trusted_in_write(&write, manifest)?;
 
-        if !publications.is_empty() {
+        if !relationship_publications.is_empty() {
             quarantine::ensure_empty_frontier(&write, account_id)?;
             let quarantine_frontier = quarantine::validate_frontier_in_write(&write, account_id)?;
             let mut account_usage = read_account_usage(&write, account_id)?;
             let mut directory_usage = read_directory_usage(&write)?;
-            for publication in publications {
+            for publication in relationship_publications {
                 commit_freeze_publication(
                     &write,
                     &mut account_usage,
@@ -88,6 +103,15 @@ impl Store {
             }
             persist_usage(&write, &account_usage, &directory_usage)?;
             quarantine::advance_frontier(&write, quarantine_frontier)?;
+        }
+        if payload.room_lane_map_root.is_some() {
+            crate::room_freeze::validate_and_persist_in_write(
+                &write,
+                account_id,
+                payload.device_id,
+                payload.device_generation,
+                room_publications,
+            )?;
         }
         crate::account_view::invalidate_in_write(&write, account_id)?;
         write.commit().map_err(StoreError::from)?;
@@ -120,8 +144,9 @@ impl Store {
 
 fn validate_freeze_publications(
     operation: &RootGovernanceEnvelope,
-    publications: &[RelationshipFreezePublication],
-) -> Result<(), GovernanceManifestCommitError> {
+    relationship_publications: &[RelationshipFreezePublication],
+    room_publications: &[RoomFreezePublication],
+) -> Result<DeviceRevokedWithLanesPayload, GovernanceManifestCommitError> {
     if operation.unsigned.id_body.action_kind != GovernanceActionKind::REVOKE_WITH_LANES {
         return Err(GovernanceManifestCommitError::InvalidFreezePublication);
     }
@@ -129,14 +154,11 @@ fn validate_freeze_publications(
         operation.unsigned.id_body.action_payload.as_slice(),
     )
     .map_err(|_| GovernanceManifestCommitError::InvalidFreezePublication)?;
-    if payload.room_lane_map_root.is_some() {
-        return Err(GovernanceManifestCommitError::RoomFreezePublicationUnavailable);
-    }
     let account_id = operation.unsigned.id_body.account_id;
     let operation_id = operation.unsigned.governance_op_id;
     let mut documents = BTreeSet::new();
-    let mut heads = Vec::with_capacity(publications.len());
-    for publication in publications {
+    let mut heads = Vec::with_capacity(relationship_publications.len());
+    for publication in relationship_publications {
         let opening = &publication.opening;
         if publication.expected_revision == 0
             || publication.descriptor.account_id() != account_id
@@ -160,6 +182,49 @@ fn validate_freeze_publications(
         != payload.relationship_lane_map_root
     {
         return Err(GovernanceManifestCommitError::InvalidFreezePublication);
+    }
+    validate_room_freeze_publications(account_id, operation_id, &payload, room_publications)?;
+    Ok(payload)
+}
+
+fn validate_room_freeze_publications(
+    account_id: AccountId,
+    operation_id: GovernanceOpId,
+    payload: &DeviceRevokedWithLanesPayload,
+    publications: &[RoomFreezePublication],
+) -> Result<(), GovernanceManifestCommitError> {
+    let Some(root) = payload.room_lane_map_root else {
+        return if publications.is_empty() {
+            Ok(())
+        } else {
+            Err(GovernanceManifestCommitError::InvalidRoomFreezePublication)
+        };
+    };
+    let mut rooms = BTreeSet::new();
+    let mut heads = Vec::with_capacity(publications.len());
+    for publication in publications {
+        let opening = &publication.opening;
+        if publication.expected_room_core_revision == 0
+            || publication.account_id != account_id
+            || publication.room_id != opening.lane_head.room_id
+            || opening.revoke_governance_op_id != operation_id
+            || opening.lane_head.device_id != payload.device_id
+            || opening.lane_head.device_generation != payload.device_generation
+            || !opening
+                .verify_membership_for_root(operation_id, root)
+                .map_err(|_| GovernanceManifestCommitError::InvalidRoomFreezePublication)?
+            || !rooms.insert(publication.room_id)
+        {
+            return Err(GovernanceManifestCommitError::InvalidRoomFreezePublication);
+        }
+        heads.push(opening.lane_head.clone());
+    }
+    if RoomLaneMap::from_untrusted_heads(&heads)
+        .map_err(|_| GovernanceManifestCommitError::InvalidRoomFreezePublication)?
+        .root()
+        != root
+    {
+        return Err(GovernanceManifestCommitError::InvalidRoomFreezePublication);
     }
     Ok(())
 }
@@ -278,14 +343,18 @@ pub enum GovernanceManifestCommitError {
     AuthorityMismatch,
     #[error("relationship freeze publications do not exactly match the revoke lane map")]
     InvalidFreezePublication,
-    #[error("room freeze publication is not available yet")]
-    RoomFreezePublicationUnavailable,
+    #[error(
+        "room freeze publications do not exactly match current room authority and revoke lane map"
+    )]
+    InvalidRoomFreezePublication,
     #[error(transparent)]
     Governance(#[from] GovernanceStoreError),
     #[error(transparent)]
     Manifest(#[from] ManifestStoreError),
     #[error(transparent)]
     Relationship(Box<RelationshipStoreError>),
+    #[error(transparent)]
+    RoomFreeze(#[from] crate::RoomFreezeStoreError),
     #[error(transparent)]
     Store(#[from] StoreError),
 }

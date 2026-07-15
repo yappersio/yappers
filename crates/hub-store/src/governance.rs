@@ -295,6 +295,23 @@ pub(crate) fn append_in_write(
     envelope: &RootGovernanceEnvelope,
     expected_frontier: &[GovernanceOpId],
 ) -> Result<Vec<GovernanceOpId>, GovernanceStoreError> {
+    append_in_write_inner(write, envelope, expected_frontier, false)
+}
+
+pub(crate) fn append_room_freeze_in_write(
+    write: &redb::WriteTransaction,
+    envelope: &RootGovernanceEnvelope,
+    expected_frontier: &[GovernanceOpId],
+) -> Result<Vec<GovernanceOpId>, GovernanceStoreError> {
+    append_in_write_inner(write, envelope, expected_frontier, true)
+}
+
+fn append_in_write_inner(
+    write: &redb::WriteTransaction,
+    envelope: &RootGovernanceEnvelope,
+    expected_frontier: &[GovernanceOpId],
+    allow_room_freeze: bool,
+) -> Result<Vec<GovernanceOpId>, GovernanceStoreError> {
     validate_frontier(
         expected_frontier,
         "expected governance frontier is not sorted and unique",
@@ -306,7 +323,9 @@ pub(crate) fn append_in_write(
     let account_id = body.account_id;
     verify_root_governance(account_id, envelope)
         .map_err(|_| GovernanceStoreError::InvalidOperation)?;
-    reject_unpublished_room_freeze(envelope)?;
+    if !allow_room_freeze {
+        reject_unpublished_room_freeze(envelope)?;
+    }
     let operation_id = envelope.unsigned.governance_op_id;
     let canonical = encode_canonical_body(envelope)?;
     let encoded_operation = encode_operation(&canonical)?;

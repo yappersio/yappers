@@ -109,6 +109,8 @@ pub(crate) const PEER_GOVERNANCE_USAGE: TableDefinition<&[u8], &[u8]> =
 pub(crate) const PEER_GOVERNANCE_DIRECTORY_USAGE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("peer_governance_directory_usage");
 pub(crate) const ROOM_CORE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("room_core");
+pub(crate) const ROOM_FREEZE_OPENINGS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_freeze_openings");
 pub(crate) const ROOM_CHANNEL_INDEX: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_channel_index");
 pub(crate) const ROOM_SEGMENT: TableDefinition<&[u8], &[u8]> = TableDefinition::new("room_segment");
@@ -141,7 +143,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 20] = [
     PEER_GOVERNANCE_DIRECTORY_USAGE,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 65] = [
+pub(crate) const TABLE_NAMES: [&str; 66] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -202,6 +204,7 @@ pub(crate) const TABLE_NAMES: [&str; 65] = [
     "peer_governance_usage",
     "peer_governance_directory_usage",
     "room_core",
+    "room_freeze_openings",
     "room_channel_index",
     "room_segment",
     "room_peer_sync_states",

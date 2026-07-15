@@ -247,8 +247,9 @@ fn map_commit_error(error: GovernanceManifestCommitError) -> StoreError {
             StoreError::IdentityInitCorrupt("authorization and manifest frontier differ")
         }
         GovernanceManifestCommitError::InvalidFreezePublication
-        | GovernanceManifestCommitError::RoomFreezePublicationUnavailable
-        | GovernanceManifestCommitError::Relationship(_) => {
+        | GovernanceManifestCommitError::InvalidRoomFreezePublication
+        | GovernanceManifestCommitError::Relationship(_)
+        | GovernanceManifestCommitError::RoomFreeze(_) => {
             StoreError::IdentityInitCorrupt("initial identity commit used relationship freeze data")
         }
     }
