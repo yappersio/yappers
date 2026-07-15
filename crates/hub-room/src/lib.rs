@@ -9,6 +9,11 @@ mod authority;
 mod ban_cutoff;
 #[cfg(test)]
 mod ban_cutoff_tests;
+// Store-gated until one atomic room revision consumes this capability.
+#[allow(dead_code)]
+mod channel_index_admission;
+#[cfg(test)]
+mod channel_index_admission_tests;
 mod channel_index_staging;
 mod governance;
 mod governance_dag;
