@@ -2615,6 +2615,7 @@ dependencies = [
  "hub-core",
  "hub-crypto",
  "hub-viewbase",
+ "postcard",
  "thiserror 2.0.18",
 ]
 

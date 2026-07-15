@@ -40,6 +40,7 @@ pub mod relationship_smt;
 pub mod relationship_store;
 pub mod room;
 pub mod room_cutoff;
+pub mod room_operation;
 pub mod sparse_merkle;
 pub mod view;
 pub mod wire;

@@ -34,6 +34,7 @@ use hub_core::{
     profile_card::{ProfileCard, ProfileCardUnsigned},
     receipt::{Receipt, ReceiptUnsigned},
     relationship::{RelationshipEventUnsigned, SignedRelationshipEvent},
+    room_operation::{RoomOperationUnsigned, SignedRoomOperation},
     wire::{Ed25519PublicKey, Ed25519Signature, WireVersion},
 };
 
@@ -201,6 +202,40 @@ pub fn verify_relationship_event_signature(
         SignatureDomain::RelationshipEvent,
         &event.unsigned,
         event.device_signature,
+    )
+}
+
+pub(crate) fn sign_room_operation(
+    signing_key: &SigningSecret,
+    unsigned: RoomOperationUnsigned,
+) -> Result<SignedRoomOperation, CryptoError> {
+    unsigned
+        .validate_integrity()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let device_signature = sign_canonical(signing_key, SignatureDomain::RoomOperation, &unsigned)?;
+    Ok(SignedRoomOperation {
+        version: WireVersion::new(),
+        unsigned,
+        device_signature,
+    })
+}
+
+/// Verifies integrity and signature against one supplied device key only.
+///
+/// Account manifest, current account governance, room membership, room
+/// governance, and author-lane authority remain separate checks.
+pub fn verify_room_operation_signature(
+    signing_public_key: Ed25519PublicKey,
+    operation: &SignedRoomOperation,
+) -> Result<(), CryptoError> {
+    operation
+        .validate_integrity()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    verify_canonical(
+        signing_public_key,
+        SignatureDomain::RoomOperation,
+        &operation.unsigned,
+        operation.device_signature,
     )
 }
 

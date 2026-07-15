@@ -11,6 +11,7 @@ use hub_core::{
     packet::PacketSignable,
     profile_card::{ProfileCard, ProfileCardUnsigned},
     relationship::{RelationshipEventUnsigned, SignedRelationshipEvent},
+    room_operation::{RoomOperationUnsigned, SignedRoomOperation},
     wire::{Ed25519PublicKey, X25519PublicKey, derive_encryption_key_id},
 };
 use zeroize::Zeroizing;
@@ -23,8 +24,8 @@ use crate::{
         sign_catalog_request, sign_device_operation, sign_hub_card, sign_mailbox_device_command,
         sign_manifest_refresh_page, sign_manifest_refresh_request, sign_packet,
         sign_peer_governance_page, sign_peer_governance_request, sign_profile_card, sign_receipt,
-        sign_relationship_event, sign_transport_binding, verify_device_operation,
-        verify_transport_binding,
+        sign_relationship_event, sign_room_operation, sign_transport_binding,
+        verify_device_operation, verify_transport_binding,
     },
 };
 
@@ -212,6 +213,21 @@ impl DeviceKeyBundle {
             return Err(CryptoError::SigningIdentityMismatch);
         }
         sign_relationship_event(&self.signing_key.0, unsigned)
+    }
+
+    pub fn sign_room_operation(
+        &self,
+        unsigned: RoomOperationUnsigned,
+    ) -> Result<SignedRoomOperation, CryptoError> {
+        unsigned
+            .validate_integrity()
+            .map_err(|_| CryptoError::InvalidProtocolBody)?;
+        if unsigned.id_body.author_device_id != self.device_id
+            || unsigned.id_body.author_device_generation != self.generation
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        sign_room_operation(&self.signing_key.0, unsigned)
     }
 
     pub fn sign_catalog_request(

@@ -207,6 +207,11 @@ fn signature_domain_registry_is_exact() {
             MessageType::DeviceOperation,
         ),
         (
+            SignatureDomain::RoomOperation,
+            b"hub.room-operation-signature.v1".as_slice(),
+            MessageType::Room,
+        ),
+        (
             SignatureDomain::ManifestRefreshRequest,
             b"hub.manifest-refresh-request.v1".as_slice(),
             MessageType::ManifestRefresh,
@@ -235,6 +240,21 @@ fn relationship_signature_domain_cannot_replay_as_device_operation() {
     let relationship = signature_preimage(SignatureDomain::RelationshipEvent, body).unwrap();
     let source = signature_preimage(SignatureDomain::DeviceOperation, body).unwrap();
     assert_ne!(relationship, source);
+}
+
+#[test]
+fn room_signature_domain_cannot_replay_as_other_device_domains() {
+    let body = b"same-canonical-body";
+    let room = signature_preimage(SignatureDomain::RoomOperation, body).unwrap();
+
+    assert_ne!(
+        room,
+        signature_preimage(SignatureDomain::DeviceOperation, body).unwrap()
+    );
+    assert_ne!(
+        room,
+        signature_preimage(SignatureDomain::RelationshipEvent, body).unwrap()
+    );
 }
 
 #[test]
@@ -340,6 +360,11 @@ fn key_v1_limits_and_type_profiles_are_exact() {
     assert_eq!(limits::RELATIONSHIP_LANE_MAP_HEADS, 10_000);
     assert_eq!(limits::ROOM_FREEZE_OPENING_BYTES, 21_504);
     assert_eq!(limits::ROOM_LANE_MAP_HEADS, 10_000);
+    assert_eq!(limits::ROOM_OPERATION_BODY_BYTES, 65_536);
+    assert_eq!(limits::SIGNED_ROOM_OPERATION_BYTES, 67_584);
+    assert_eq!(limits::ROOM_OPERATION_CAUSAL_PARENTS, 32);
+    assert_eq!(limits::ROOM_AUTHOR_LANE_OPERATIONS, 10_000);
+    assert_eq!(limits::ROOM_AUTHOR_LANE_BYTES, 67_108_864);
     assert_eq!(limits::SPARSE_MERKLE_SIBLINGS, 256);
     assert_eq!(limits::RELATIONSHIP_FREEZE_OPENINGS, 3);
     assert_eq!(limits::PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES, 512);

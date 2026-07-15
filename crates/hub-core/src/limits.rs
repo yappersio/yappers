@@ -48,6 +48,11 @@ pub const ROOM_GENESIS_BODY_BYTES: usize = 2_048;
 pub const ROOM_NAME_BYTES: usize = 128;
 pub const ROOM_FREEZE_OPENING_BYTES: usize = 21_504;
 pub const ROOM_LANE_MAP_HEADS: usize = 10_000;
+pub const ROOM_OPERATION_BODY_BYTES: usize = 65_536;
+pub const SIGNED_ROOM_OPERATION_BYTES: usize = 67_584;
+pub const ROOM_OPERATION_CAUSAL_PARENTS: usize = 32;
+pub const ROOM_AUTHOR_LANE_OPERATIONS: usize = 10_000;
+pub const ROOM_AUTHOR_LANE_BYTES: usize = 67_108_864;
 pub const INLINE_HUB_CARD_BYTES: usize = 65_536;
 pub const FRIEND_SMALL_AVATAR_BYTES: usize = 32_768;
 
