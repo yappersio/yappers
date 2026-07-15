@@ -5,7 +5,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use crate::{
     bounded::{BoundedString, BoundedVec},
     codec::{CanonicalBody, CanonicalShapeError, decode_canonical_body, private},
-    ids::{RoomChannelId, RoomId, RoomSegmentId},
+    ids::{RoomChannelId, RoomId, RoomOperationId, RoomSegmentId},
     limits::{
         DOCUMENT_SYNC_HEADS, ROOM_CHANNEL_ACTION_BYTES, ROOM_CHANNEL_NAME_BYTES,
         ROOM_CHANNEL_TOPIC_BYTES, ROOM_SEGMENT_INDEX_ACTION_BYTES,
@@ -97,6 +97,8 @@ pub struct RoomSegmentIndexAction {
     pub action_kind: RoomSegmentIndexActionKind,
     pub room_id: RoomId,
     pub channel_id: RoomChannelId,
+    pub index_sequence: u64,
+    pub previous_index_operation_id: Option<RoomOperationId>,
     pub segment_id: Option<RoomSegmentId>,
     pub segment_body: Option<RoomSegmentIdBody>,
     pub checkpoint: Option<RoomSegmentCheckpoint>,
@@ -186,6 +188,11 @@ impl RoomSegmentIndexAction {
     pub fn validate_shape(&self) -> Result<(), RoomChannelShapeError> {
         if self.room_id.as_bytes() == &[0; 32] || self.channel_id.as_bytes() == &[0; 32] {
             return Err(RoomChannelShapeError::InvalidSegmentScope);
+        }
+        match (self.index_sequence, self.previous_index_operation_id) {
+            (1, None) => {}
+            (2.., Some(operation_id)) if operation_id.as_bytes() != &[0; 32] => {}
+            _ => return Err(RoomChannelShapeError::InvalidSegmentIndexChain),
         }
         match self.action_kind {
             RoomSegmentIndexActionKind::OPENED => {
@@ -328,6 +335,8 @@ pub enum RoomChannelShapeError {
     InvalidChannelScope,
     #[error("room segment scope is invalid")]
     InvalidSegmentScope,
+    #[error("room segment-index sequence and predecessor are invalid")]
+    InvalidSegmentIndexChain,
     #[error("room segment open action is invalid")]
     InvalidSegmentOpen,
     #[error("room segment seal action is invalid")]
