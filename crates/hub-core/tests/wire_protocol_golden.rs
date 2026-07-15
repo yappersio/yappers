@@ -25,6 +25,7 @@ fn checked_in_header_vectors_are_exact() {
         MessageType::ManifestRefresh,
         MessageType::Room,
         MessageType::RoomSession,
+        MessageType::RoomLive,
     ];
     assert_eq!(expected.len(), types.len() + 1);
     for message_type in types {

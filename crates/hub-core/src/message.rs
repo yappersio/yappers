@@ -26,6 +26,7 @@ pub enum MessageType {
     ManifestRefresh = 0x000f,
     Room = 0x0010,
     RoomSession = 0x0011,
+    RoomLive = 0x0012,
 }
 
 impl MessageType {
@@ -50,6 +51,7 @@ impl MessageType {
             0x000f => Some(Self::ManifestRefresh),
             0x0010 => Some(Self::Room),
             0x0011 => Some(Self::RoomSession),
+            0x0012 => Some(Self::RoomLive),
             _ => None,
         }
     }

@@ -55,6 +55,7 @@ fn message_codes_are_explicit_and_closed() {
         (MessageType::ManifestRefresh, 0x000f),
         (MessageType::Room, 0x0010),
         (MessageType::RoomSession, 0x0011),
+        (MessageType::RoomLive, 0x0012),
     ];
 
     for (message_type, code) in registered {
@@ -62,10 +63,10 @@ fn message_codes_are_explicit_and_closed() {
         assert_eq!(MessageType::from_code(code), Some(message_type));
     }
     assert_eq!(MessageType::from_code(0), None);
-    assert_eq!(MessageType::from_code(0x0012), None);
+    assert_eq!(MessageType::from_code(0x0013), None);
     assert_eq!(MessageType::from_code(u16::MAX), None);
 
-    let invalid_postcard_code = [0x12];
+    let invalid_postcard_code = [0x13];
     assert!(postcard::from_bytes::<MessageType>(&invalid_postcard_code).is_err());
 }
 

@@ -5,7 +5,7 @@ use hub_core::{
         ABSOLUTE_FRAME_BODY_BYTES, DEVICE_CATALOG_BODY_BYTES, DEVICE_SYNC_CONTROL_BODY_BYTES,
         FRIEND_REQUEST_BODY_BYTES, HEADER_BYTES, MANIFEST_REFRESH_BODY_BYTES, PACKET_BODY_BYTES,
         PEER_GOVERNANCE_BODY_BYTES, RECEIPT_CARRIER_BODY_BYTES, ROOM_CONTROL_BODY_BYTES,
-        ROOM_SESSION_HELLO_BYTES, max_body_bytes,
+        ROOM_LIVE_BODY_BYTES, ROOM_SESSION_HELLO_BYTES, max_body_bytes,
     },
     message::MessageType,
     wire::WireVersion,
@@ -31,12 +31,13 @@ fn message_registry_is_exact_and_closed() {
         (MessageType::ManifestRefresh, 0x000f),
         (MessageType::Room, 0x0010),
         (MessageType::RoomSession, 0x0011),
+        (MessageType::RoomLive, 0x0012),
     ];
     for (message_type, code) in registered {
         assert_eq!(message_type.code(), code);
         assert_eq!(MessageType::from_code(code), Some(message_type));
     }
-    for code in [0, 0x0012, u16::MAX] {
+    for code in [0, 0x0013, u16::MAX] {
         assert_eq!(MessageType::from_code(code), None);
     }
 }
@@ -72,6 +73,7 @@ fn limits_and_alpns_are_exact() {
         max_body_bytes(MessageType::RoomSession),
         ROOM_SESSION_HELLO_BYTES
     );
+    assert_eq!(max_body_bytes(MessageType::RoomLive), ROOM_LIVE_BODY_BYTES);
 
     assert_eq!(ALPN_DEVICE_SYNC, b"/hub/device-sync/1");
     assert_eq!(ALPN_DEVICE_CATALOG, b"/hub/device-catalog/1");
