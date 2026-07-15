@@ -224,8 +224,8 @@ pub use relationship_authoring::{
 };
 pub use retrieve::{ContactRetrieveError, ContactRetrieveReport, ContactRetrieveUseCases};
 pub use rooms::{
-    MAX_ROOM_HISTORY_PAGE_MESSAGES, RoomChannelHistory, RoomHistoryCursor, RoomQueryError,
-    RoomUseCases,
+    MAX_ROOM_HISTORY_PAGE_MESSAGES, RoomChannelHistory, RoomChannelSummary, RoomHistoryCursor,
+    RoomList, RoomQueryError, RoomSummary, RoomUseCases,
 };
 pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileSearchUseCases};
 
