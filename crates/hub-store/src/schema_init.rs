@@ -86,6 +86,8 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
         write.open_table(definition)?;
     }
     write.open_table(schema::ROOM_CORE)?;
+    write.open_table(schema::ROOM_CHANNEL_INDEX)?;
+    write.open_table(schema::ROOM_SEGMENT)?;
     Ok(())
 }
 

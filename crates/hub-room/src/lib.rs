@@ -9,8 +9,6 @@ mod authority;
 mod ban_cutoff;
 #[cfg(test)]
 mod ban_cutoff_tests;
-// Store-gated until one atomic room revision consumes this capability.
-#[allow(dead_code)]
 mod channel_index_admission;
 #[cfg(test)]
 mod channel_index_admission_tests;
@@ -44,6 +42,10 @@ pub use author_lane::{
 };
 pub use authority::{
     RoomGenesisAuthorityError, VerifiedRoomGenesis, verify_room_genesis_authority,
+};
+pub use channel_index_admission::{
+    AcceptedRoomChannelIndexCandidate, RoomChannelIndexAdmissionError,
+    RoomChannelIndexAdmissionInput, admit_room_channel_index_candidate,
 };
 pub use channel_index_staging::{
     MAX_ROOM_CHANNEL_INDEX_DOCUMENT_BYTES, MAX_ROOM_CHANNEL_INDEX_OPERATION_BYTES,

@@ -26,7 +26,10 @@ mod peer_governance_refresh;
 mod profile_cache;
 mod relationship;
 mod repository_usage;
+mod room_channel_index;
 mod room_core;
+mod room_revision_audit;
+mod room_segment;
 mod schema;
 mod schema_init;
 mod source_log;
@@ -118,9 +121,17 @@ pub use relationship::{
     RelationshipSelectorQuarantineSnapshot, RelationshipStoreError, RelationshipUsageSnapshot,
     StagedRelationshipPublication, SyncedRelationshipCommit,
 };
+pub use room_channel_index::{
+    MAX_ROOM_CHANNEL_INDEX_RECORDS, MAX_ROOM_CHANNEL_INDEX_STORED_BYTES_TOTAL,
+    PersistedRoomChannelIndexSnapshot, RoomChannelIndexRepository, RoomChannelIndexStoreError,
+};
 pub use room_core::{
     MAX_ROOM_CORE_RECORDS, MAX_ROOM_CORE_STORED_BYTES_TOTAL, PersistedRoomCoreSnapshot,
     RoomCoreRepository, RoomCoreStoreError,
+};
+pub use room_segment::{
+    MAX_ROOM_SEGMENT_RECORDS, MAX_ROOM_SEGMENT_STORED_BYTES_TOTAL, PersistedRoomSegmentSnapshot,
+    RoomSegmentRepository, RoomSegmentStoreError,
 };
 pub use schema_init::CURRENT_SCHEMA_VERSION;
 pub use source_log::{
