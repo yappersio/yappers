@@ -14,6 +14,8 @@ mod room_durability;
 mod room_durability_tests;
 mod room_live_network;
 mod room_network;
+#[cfg(test)]
+mod room_outbox_tests;
 mod room_registry;
 #[cfg(test)]
 mod room_registry_tests;

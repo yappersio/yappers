@@ -226,7 +226,8 @@ pub use retrieve::{ContactRetrieveError, ContactRetrieveReport, ContactRetrieveU
 pub use rooms::{
     MAX_ROOM_HISTORY_PAGE_MESSAGES, RoomChannelAuthoringError, RoomChannelCreate,
     RoomChannelHistory, RoomChannelSummary, RoomChannelTopicChange, RoomChannelUpdate,
-    RoomChannelWrite, RoomChannelWriteOutcome, RoomHistoryCursor, RoomList, RoomQueryError,
+    RoomChannelWrite, RoomChannelWriteOutcome, RoomDeliveryError, RoomDeliveryRetryReport,
+    RoomDeliveryUseCases, RoomHistoryCursor, RoomList, RoomQueryError, RoomRetryPolicy,
     RoomSummary, RoomUseCases,
 };
 pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileSearchUseCases};
@@ -494,6 +495,11 @@ impl HubApp {
     #[must_use]
     pub const fn rooms(&self) -> RoomUseCases<'_> {
         RoomUseCases::new(self)
+    }
+
+    #[must_use]
+    pub const fn room_delivery(&self) -> RoomDeliveryUseCases<'_> {
+        RoomDeliveryUseCases::new(self)
     }
 
     #[must_use]
