@@ -229,11 +229,12 @@ pub use rooms::{
     RoomChannelWrite, RoomChannelWriteOutcome, RoomCreate, RoomCreateOutcome, RoomCreateWrite,
     RoomCreationError, RoomDeliveryError, RoomDeliveryRetryReport, RoomDeliveryUseCases,
     RoomGovernanceAuthoringError, RoomGovernanceChange, RoomGovernanceWrite,
-    RoomGovernanceWriteOutcome, RoomHistoryCursor, RoomList, RoomMessageActionOutcome,
-    RoomMessageActionRequest, RoomMessageActionWrite, RoomMessageAuthoringError, RoomMessageCreate,
-    RoomMessageWrite, RoomMessageWriteOutcome, RoomQueryError, RoomRetryPolicy,
-    RoomSegmentOpenOutcome, RoomSegmentOpenWrite, RoomSegmentRotateOutcome, RoomSegmentRotateWrite,
-    RoomSummary, RoomUseCases,
+    RoomGovernanceWriteOutcome, RoomHistoryCursor, RoomJoinApprovalError, RoomJoinApprovalOutcome,
+    RoomJoinApprovalWrite, RoomList, RoomMessageActionOutcome, RoomMessageActionRequest,
+    RoomMessageActionWrite, RoomMessageAuthoringError, RoomMessageCreate, RoomMessageWrite,
+    RoomMessageWriteOutcome, RoomQueryError, RoomRetryPolicy, RoomSegmentOpenOutcome,
+    RoomSegmentOpenWrite, RoomSegmentRotateOutcome, RoomSegmentRotateWrite, RoomSummary,
+    RoomUseCases,
 };
 pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileSearchUseCases};
 

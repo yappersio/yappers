@@ -11,7 +11,8 @@ use hub_app::{
     FriendIngressError, FriendPacketAuthoringError, FriendPacketIngress, FriendPacketIngressError,
     FriendPrivateDecisionWrite, FriendRequestIngress, HubApp, LocalDiagnosticDirection,
     LocalDiagnosticOutcome, LocalDiagnosticProtocol, LocalDiagnosticRuntime,
-    ManifestRefreshIngress, ManifestRefreshRoute, NetworkActivityState, RetryPolicy,
+    ManifestRefreshIngress, ManifestRefreshRoute, NetworkActivityState, RetryPolicy, RoomCreate,
+    RoomJoinApprovalWrite,
 };
 use hub_core::{
     bounded::BoundedBytes,
@@ -23,10 +24,7 @@ use hub_core::{
     },
     governance::GovernanceRefs,
     hub_card::HubCardUnsigned,
-    ids::{
-        AccountId, DeliveryId, FriendRequestId, IrohEndpointId, MailboxInboxId, RoomId,
-        RoomOperationId,
-    },
+    ids::{AccountId, DeliveryId, FriendRequestId, IrohEndpointId, MailboxInboxId},
     manifest::{
         DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
         RelayUrls, TransportBindingUnsigned,
@@ -38,6 +36,7 @@ use hub_core::{
         derive_relationship_event_id,
     },
     relationship_proof::RelationshipLaneProofCarrier,
+    room::{RoomLimitProfile, RoomVisibility},
     room_join::{ROOM_JOIN_REQUEST_CONTENT_TYPE, RoomJoinRequest},
     wire::{
         ActivityDirection, ContentType, FriendSubmissionSecret, PacketKind, PayloadClass,
@@ -809,17 +808,38 @@ async fn room_join_packet_persists_with_receipt_and_survives_restart() {
     let receiver_proof = receiver.proof_bytes();
     let receiver_card = receiver.card();
     let friend_request = request_body(&sender, &receiver);
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    install_initial_account(&app, &receiver, RECEIVER_MNEMONIC, 38);
+    let room = app
+        .rooms()
+        .create_room(
+            &receiver.device,
+            RoomCreate {
+                idempotency_key: [71; 32],
+                name: "Join test".to_owned(),
+                visibility: RoomVisibility::UNLISTED,
+                limits: RoomLimitProfile {
+                    max_channels: 8,
+                    segment_max_operations: 128,
+                    segment_max_bytes: RoomLimitProfile::MIN_SEGMENT_BYTES,
+                },
+            },
+            1_250,
+        )
+        .unwrap();
+    let invite = app
+        .rooms()
+        .create_invite(&receiver.device, room.room_id, sender_account, 1_300)
+        .unwrap();
     let request = RoomJoinRequest {
         version: WireVersion::new(),
-        room_id: RoomId::from_bytes([71; 32]),
-        invite_operation_id: RoomOperationId::from_bytes([72; 32]),
+        room_id: room.room_id,
+        invite_operation_id: invite.operation_id.unwrap(),
         requester_account_id: sender_account,
         request_nonce: [73; 32],
     };
     let body = room_join_body(&sender, &receiver, &request);
-    let directory = tempfile::tempdir().unwrap();
-    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
-    install_local_account(&app, &receiver);
     let receiver_device = Arc::new(receiver.device);
     let request_ingress = FriendRequestIngress::with_clock(
         Arc::clone(&app),
@@ -846,7 +866,7 @@ async fn room_join_packet_persists_with_receipt_and_survives_restart() {
     let packet_id = body.packet.packet_id;
     let packet_ingress = FriendPacketIngress::with_clock(
         Arc::clone(&app),
-        receiver_device,
+        Arc::clone(&receiver_device),
         receiver_proof,
         later_time,
     )
@@ -873,12 +893,56 @@ async fn room_join_packet_persists_with_receipt_and_survives_restart() {
         .unwrap()
         .unwrap();
     assert_eq!(stored.request, request);
+    assert_eq!(
+        app.rooms()
+            .pending_join_requests(receiver_account, room.room_id, 10)
+            .unwrap()
+            .len(),
+        1
+    );
+    let approved = app
+        .rooms()
+        .approve_join_request(
+            &receiver_device,
+            room.room_id,
+            sender_account,
+            request.request_nonce,
+            3_100,
+        )
+        .unwrap();
+    assert_eq!(approved.write, RoomJoinApprovalWrite::Inserted);
+    assert!(
+        app.rooms()
+            .pending_join_requests(receiver_account, room.room_id, 10)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        app.current_room_authority(room.room_id)
+            .unwrap()
+            .core()
+            .governance()
+            .state()
+            .is_member(sender_account)
+    );
+    let repeated = app
+        .rooms()
+        .approve_join_request(
+            &receiver_device,
+            room.room_id,
+            sender_account,
+            request.request_nonce,
+            3_200,
+        )
+        .unwrap();
+    assert_eq!(repeated.write, RoomJoinApprovalWrite::AlreadyApproved);
+    assert_eq!(repeated.grant_operation_id, approved.grant_operation_id);
     drop(packet_ingress);
     drop(request_ingress);
     drop(app);
 
     let reopened = HubApp::open(Some(directory.path())).unwrap();
-    assert!(
+    assert_eq!(
         reopened
             .store()
             .room_join_requests()
@@ -889,7 +953,13 @@ async fn room_join_packet_persists_with_receipt_and_survives_restart() {
                 request.request_nonce,
             )
             .unwrap()
-            .is_some()
+            .unwrap()
+            .status,
+        hub_store::RoomJoinRequestStatus::Approved {
+            grant_operation_id: approved.grant_operation_id,
+            room_revision: approved.room_revision,
+            approved_at_ms: 3_100,
+        }
     );
 }
 

@@ -153,8 +153,9 @@ pub use room_freeze::{
 };
 pub use room_join_request::{
     MAX_ROOM_JOIN_REQUEST_BYTES_TOTAL, MAX_ROOM_JOIN_REQUEST_RECORDS,
-    MAX_ROOM_JOIN_REQUEST_RESULTS, RoomJoinRequestInsertOutcome, RoomJoinRequestRecord,
-    RoomJoinRequestRepository, RoomJoinRequestStoreError,
+    MAX_ROOM_JOIN_REQUEST_RESULTS, RoomJoinApprovalCommit, RoomJoinRequestInsertOutcome,
+    RoomJoinRequestRecord, RoomJoinRequestRepository, RoomJoinRequestStatus,
+    RoomJoinRequestStoreError,
 };
 pub use room_outbox_store::{
     MAX_ROOM_OUTBOX_BYTES_TOTAL, MAX_ROOM_OUTBOX_QUERY_RECORDS, MAX_ROOM_OUTBOX_RECORD_BYTES,
