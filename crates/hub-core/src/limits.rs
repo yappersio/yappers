@@ -54,6 +54,7 @@ pub const ROOM_OPERATION_CAUSAL_PARENTS: usize = 32;
 pub const ROOM_AUTHOR_LANE_OPERATIONS: usize = 10_000;
 pub const ROOM_AUTHOR_LANE_BYTES: usize = 67_108_864;
 pub const ROOM_GOVERNANCE_ACTION_BYTES: usize = 512;
+pub const ROOM_JOIN_CONTROL_BYTES: usize = 2_048;
 pub const ROOM_BAN_LANE_CUTOFFS: usize = 128;
 pub const ROOM_DOCUMENT_ID_BODY_BYTES: usize = 256;
 pub const ROOM_CHANNEL_NAME_BYTES: usize = 100;
