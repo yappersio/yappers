@@ -154,8 +154,8 @@ pub use room_freeze::{
 };
 pub use room_genesis_freeze::{
     MAX_ROOM_GENESIS_FREEZE_OPENING_RECORDS, MAX_ROOM_GENESIS_FREEZE_OPENING_RECORDS_PER_ROOM,
-    MAX_ROOM_GENESIS_FREEZE_OPENING_STORED_BYTES_TOTAL, RoomGenesisFreezeRepository,
-    RoomGenesisFreezeStoreError,
+    MAX_ROOM_GENESIS_FREEZE_OPENING_STORED_BYTES_TOTAL, ReceivedRoomGenesisFreezeCommit,
+    RoomGenesisFreezeRepository, RoomGenesisFreezeStoreError,
 };
 pub use room_join_request::{
     MAX_ROOM_JOIN_REQUEST_BYTES_TOTAL, MAX_ROOM_JOIN_REQUEST_RECORDS,
