@@ -590,6 +590,19 @@ impl HubApp {
         sync::apply_room_durability_claim(self, claim, now_ms)
     }
 
+    pub fn author_room_durability_claim(
+        &self,
+        device: &hub_crypto::DeviceKeyBundle,
+        checkpoint: hub_core::room_durability::RoomCheckpointIdBody,
+        issued_at_ms: u64,
+        retain_until_ms: Option<u64>,
+    ) -> Result<
+        hub_core::room_durability::SignedRoomDurabilityClaim,
+        sync::RoomDurabilityAdmissionError,
+    > {
+        sync::author_room_durability_claim(self, device, checkpoint, issued_at_ms, retain_until_ms)
+    }
+
     fn refresh_current_binding(
         &self,
         state: &mut AccountAuthorityState,

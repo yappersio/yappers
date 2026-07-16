@@ -54,7 +54,7 @@ pub use room_authority::{
     CurrentAcceptedRoomDocument, CurrentRoomAuthority, RoomAuthorityRegistryError,
 };
 pub use room_durability::RoomDurabilityAdmissionError;
-pub(crate) use room_durability::apply_room_durability_claim;
+pub(crate) use room_durability::{apply_room_durability_claim, author_room_durability_claim};
 pub use room_live_network::{
     AuthorizedRoomLiveClientSession, AuthorizedRoomLiveResponderSession, RoomLiveNetworkAuth,
     RoomLiveNetworkError, RoomLiveNetworkResponder, RoomLiveResponderSessionHandler,
