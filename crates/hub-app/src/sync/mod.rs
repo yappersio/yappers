@@ -9,6 +9,9 @@ mod relationship_registry;
 mod relationship_session;
 mod room_admission;
 mod room_authority;
+mod room_durability;
+#[cfg(test)]
+mod room_durability_tests;
 mod room_network;
 mod room_registry;
 #[cfg(test)]
@@ -49,6 +52,8 @@ pub(crate) use room_authority::RoomAuthorityRegistry;
 pub use room_authority::{
     CurrentAcceptedRoomDocument, CurrentRoomAuthority, RoomAuthorityRegistryError,
 };
+pub use room_durability::RoomDurabilityAdmissionError;
+pub(crate) use room_durability::apply_room_durability_claim;
 #[cfg(test)]
 pub(crate) use room_network::test_support::RoomNetworkFixture;
 pub use room_network::{

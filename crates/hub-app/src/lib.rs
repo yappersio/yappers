@@ -582,6 +582,14 @@ impl HubApp {
         Ok(current)
     }
 
+    pub fn apply_room_durability_claim(
+        &self,
+        claim: hub_core::room_durability::SignedRoomDurabilityClaim,
+        now_ms: u64,
+    ) -> Result<hub_room::RoomDurabilityApply, sync::RoomDurabilityAdmissionError> {
+        sync::apply_room_durability_claim(self, claim, now_ms)
+    }
+
     fn refresh_current_binding(
         &self,
         state: &mut AccountAuthorityState,
