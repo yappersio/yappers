@@ -45,8 +45,8 @@ pub use admission::{
     AcceptedRoomLaneIndex, AcceptedRoomRecovery, MAX_ROOM_ACCOUNT_AUTHORITIES,
     ReboundRoomAuthority, RoomAccountAuthority, RoomAccountAuthorityBinding, RoomAuthorityHead,
     RoomAuthorityRebindInput, RoomCoreAdmissionError, RoomCoreAdmissionInput,
-    RoomCoreUpdateAdmissionInput, admit_room_core_candidate, admit_room_core_update_candidate,
-    rebind_room_authority,
+    RoomCoreRecoveryInput, RoomCoreUpdateAdmissionInput, admit_room_core_candidate,
+    admit_room_core_update_candidate, rebind_room_authority, recover_room_core,
 };
 pub use author_lane::{
     AccountAuthorizedRoomLaneReduction, BufferedRoomOperation, RejectedRoomOperation,
@@ -102,7 +102,7 @@ pub use provider::{
 };
 pub use segment_admission::{
     AcceptedRoomSegmentCandidate, RoomSegmentAdmissionError, RoomSegmentAdmissionInput,
-    admit_room_segment_candidate,
+    RoomSegmentRecoveryInput, admit_room_segment_candidate, recover_room_segment,
 };
 pub use segment_index::{
     RoomSegmentIndexInput, RoomSegmentIndexReduceError, RoomSegmentIndexReduction,

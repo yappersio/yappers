@@ -49,7 +49,7 @@ pub use relationship_session::{RelationshipSyncSession, RelationshipSyncSessionE
 pub(crate) use room_admission::{
     AdmittedJoinedRoomCore, admit_joined_room_core, admit_local_room_channel_index_update,
     admit_local_room_core_update, admit_local_room_creation, admit_local_room_segment_update,
-    prepare_received_room_authority_evidence, rebind_local_room_authority,
+    prepare_received_room_authority_evidence, rebind_local_room_authority, recover_persisted_room,
 };
 pub use room_admission::{AdmittedRoomDocument, RoomDocumentAdmissionError};
 pub(crate) use room_authority::RoomAuthorityRegistry;
