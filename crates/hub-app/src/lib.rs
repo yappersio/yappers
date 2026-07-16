@@ -226,8 +226,9 @@ pub use retrieve::{ContactRetrieveError, ContactRetrieveReport, ContactRetrieveU
 pub use rooms::{
     MAX_ROOM_HISTORY_PAGE_MESSAGES, RoomChannelAuthoringError, RoomChannelCreate,
     RoomChannelHistory, RoomChannelSummary, RoomChannelTopicChange, RoomChannelUpdate,
-    RoomChannelWrite, RoomChannelWriteOutcome, RoomDeliveryError, RoomDeliveryRetryReport,
-    RoomDeliveryUseCases, RoomGovernanceAuthoringError, RoomGovernanceChange, RoomGovernanceWrite,
+    RoomChannelWrite, RoomChannelWriteOutcome, RoomCreate, RoomCreateOutcome, RoomCreateWrite,
+    RoomCreationError, RoomDeliveryError, RoomDeliveryRetryReport, RoomDeliveryUseCases,
+    RoomGovernanceAuthoringError, RoomGovernanceChange, RoomGovernanceWrite,
     RoomGovernanceWriteOutcome, RoomHistoryCursor, RoomList, RoomMessageActionOutcome,
     RoomMessageActionRequest, RoomMessageActionWrite, RoomMessageAuthoringError, RoomMessageCreate,
     RoomMessageWrite, RoomMessageWriteOutcome, RoomQueryError, RoomRetryPolicy,
