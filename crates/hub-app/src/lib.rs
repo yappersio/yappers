@@ -227,8 +227,9 @@ pub use rooms::{
     MAX_ROOM_HISTORY_PAGE_MESSAGES, RoomChannelAuthoringError, RoomChannelCreate,
     RoomChannelHistory, RoomChannelSummary, RoomChannelTopicChange, RoomChannelUpdate,
     RoomChannelWrite, RoomChannelWriteOutcome, RoomDeliveryError, RoomDeliveryRetryReport,
-    RoomDeliveryUseCases, RoomHistoryCursor, RoomList, RoomQueryError, RoomRetryPolicy,
-    RoomSummary, RoomUseCases,
+    RoomDeliveryUseCases, RoomHistoryCursor, RoomList, RoomMessageAuthoringError,
+    RoomMessageCreate, RoomMessageWrite, RoomMessageWriteOutcome, RoomQueryError, RoomRetryPolicy,
+    RoomSegmentOpenOutcome, RoomSegmentOpenWrite, RoomSummary, RoomUseCases,
 };
 pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileSearchUseCases};
 
