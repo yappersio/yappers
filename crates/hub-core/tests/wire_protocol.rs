@@ -1,11 +1,12 @@
 use hub_core::{
     ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC, ALPN_MANIFEST_REFRESH, ALPN_PEER_GOVERNANCE,
-    ALPN_ROOM_LIVE, ALPN_ROOM_SYNC, MVP_ALPNS,
+    ALPN_ROOM_BOOTSTRAP, ALPN_ROOM_LIVE, ALPN_ROOM_SYNC, MVP_ALPNS,
     limits::{
         ABSOLUTE_FRAME_BODY_BYTES, DEVICE_CATALOG_BODY_BYTES, DEVICE_SYNC_CONTROL_BODY_BYTES,
         FRIEND_REQUEST_BODY_BYTES, HEADER_BYTES, MANIFEST_REFRESH_BODY_BYTES, PACKET_BODY_BYTES,
-        PEER_GOVERNANCE_BODY_BYTES, RECEIPT_CARRIER_BODY_BYTES, ROOM_CONTROL_BODY_BYTES,
-        ROOM_LIVE_BODY_BYTES, ROOM_SESSION_HELLO_BYTES, ROOM_SYNC_BODY_BYTES, max_body_bytes,
+        PEER_GOVERNANCE_BODY_BYTES, RECEIPT_CARRIER_BODY_BYTES, ROOM_BOOTSTRAP_BODY_BYTES,
+        ROOM_CONTROL_BODY_BYTES, ROOM_LIVE_BODY_BYTES, ROOM_SESSION_HELLO_BYTES,
+        ROOM_SYNC_BODY_BYTES, max_body_bytes,
     },
     message::MessageType,
     wire::WireVersion,
@@ -33,12 +34,13 @@ fn message_registry_is_exact_and_closed() {
         (MessageType::RoomSession, 0x0011),
         (MessageType::RoomLive, 0x0012),
         (MessageType::RoomSync, 0x0013),
+        (MessageType::RoomBootstrap, 0x0014),
     ];
     for (message_type, code) in registered {
         assert_eq!(message_type.code(), code);
         assert_eq!(MessageType::from_code(code), Some(message_type));
     }
-    for code in [0, 0x0014, u16::MAX] {
+    for code in [0, 0x0015, u16::MAX] {
         assert_eq!(MessageType::from_code(code), None);
     }
 }
@@ -76,6 +78,10 @@ fn limits_and_alpns_are_exact() {
     );
     assert_eq!(max_body_bytes(MessageType::RoomLive), ROOM_LIVE_BODY_BYTES);
     assert_eq!(max_body_bytes(MessageType::RoomSync), ROOM_SYNC_BODY_BYTES);
+    assert_eq!(
+        max_body_bytes(MessageType::RoomBootstrap),
+        ROOM_BOOTSTRAP_BODY_BYTES
+    );
 
     assert_eq!(ALPN_DEVICE_SYNC, b"/hub/device-sync/1");
     assert_eq!(ALPN_DEVICE_CATALOG, b"/hub/device-catalog/1");
@@ -83,5 +89,6 @@ fn limits_and_alpns_are_exact() {
     assert_eq!(ALPN_MANIFEST_REFRESH, b"/hub/manifest-refresh/1");
     assert_eq!(ALPN_ROOM_LIVE, b"/hub/room-live/1");
     assert_eq!(ALPN_ROOM_SYNC, b"/hub/room-sync/1");
+    assert_eq!(ALPN_ROOM_BOOTSTRAP, b"/hub/room-bootstrap/1");
     assert_eq!(MVP_ALPNS.len(), 8);
 }

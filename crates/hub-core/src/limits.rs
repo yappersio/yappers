@@ -83,6 +83,8 @@ pub const ROOM_DURABILITY_CLAIM_BYTES: usize = 2_048;
 pub const ROOM_DURABILITY_CLAIM_TTL_MS: u64 = 30 * 24 * 60 * 60_000;
 pub const ROOM_SYNC_PAYLOAD_BYTES: usize = 262_000;
 pub const ROOM_SYNC_BODY_BYTES: usize = DEVICE_SYNC_CONTROL_BODY_BYTES;
+pub const ROOM_BOOTSTRAP_PAYLOAD_BYTES: usize = ROOM_SYNC_PAYLOAD_BYTES;
+pub const ROOM_BOOTSTRAP_BODY_BYTES: usize = ROOM_SYNC_BODY_BYTES;
 pub const ROOM_SYNC_AUTHORITY_EVIDENCE_OPENINGS: usize = 3;
 pub const ROOM_SYNC_AUTHORITY_EVIDENCE_MANIFESTS: usize = 3;
 pub const ROOM_SYNC_AUTHORITY_EVIDENCE_BYTES: usize = ROOM_SYNC_BODY_BYTES;
@@ -198,6 +200,7 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         MessageType::RoomSession => ROOM_SESSION_HELLO_BYTES,
         MessageType::RoomLive => ROOM_LIVE_BODY_BYTES,
         MessageType::RoomSync => ROOM_SYNC_BODY_BYTES,
+        MessageType::RoomBootstrap => ROOM_BOOTSTRAP_BODY_BYTES,
         MessageType::TransportBinding
         | MessageType::FriendDecision
         | MessageType::DeviceSync

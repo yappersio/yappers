@@ -28,6 +28,7 @@ pub enum MessageType {
     RoomSession = 0x0011,
     RoomLive = 0x0012,
     RoomSync = 0x0013,
+    RoomBootstrap = 0x0014,
 }
 
 impl MessageType {
@@ -54,6 +55,7 @@ impl MessageType {
             0x0011 => Some(Self::RoomSession),
             0x0012 => Some(Self::RoomLive),
             0x0013 => Some(Self::RoomSync),
+            0x0014 => Some(Self::RoomBootstrap),
             _ => None,
         }
     }
