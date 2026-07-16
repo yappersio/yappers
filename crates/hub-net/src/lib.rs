@@ -13,8 +13,8 @@ pub mod router;
 
 use hub_core::{
     ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC, ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_MAILBOX,
-    ALPN_MANIFEST_REFRESH, ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_ROOM_LIVE, ALPN_ROOM_SYNC,
-    MVP_ALPNS,
+    ALPN_MANIFEST_REFRESH, ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_ROOM_BOOTSTRAP, ALPN_ROOM_LIVE,
+    ALPN_ROOM_SYNC, MVP_ALPNS,
 };
 
 pub type IrohEndpoint = iroh::Endpoint;
@@ -48,12 +48,15 @@ pub use protocols::{
     PairingHandler, PairingResponseDelivery, PairingService, PairingServiceError,
     PeerGovernanceClient, PeerGovernanceClientError, PeerGovernanceHandler, PeerGovernanceService,
     PeerGovernanceServiceError, PreparedManifestRefreshResponse, PreparedPairingBootstrap,
-    PreparedPairingResponse, RoomLiveClient, RoomLiveClientError, RoomLiveHandler,
-    RoomLiveInitiatorService, RoomLiveIoError, RoomLiveProtocolError, RoomLiveResponderService,
-    RoomLiveServiceError, RoomLiveSession, RoomLiveSessionIo, RoomSyncClient, RoomSyncClientError,
-    RoomSyncHandler, RoomSyncInitiatorService, RoomSyncIoError, RoomSyncProtocolError,
-    RoomSyncResponderService, RoomSyncServiceError, RoomSyncSession, RoomSyncSessionIo,
-    UnverifiedMailboxFetchResult, UnverifiedMailboxResolveResult,
+    PreparedPairingResponse, RoomBootstrapClient, RoomBootstrapClientError, RoomBootstrapHandler,
+    RoomBootstrapInitiatorService, RoomBootstrapProtocolError, RoomBootstrapResponderService,
+    RoomBootstrapServiceError, RoomBootstrapSession, RoomLiveClient, RoomLiveClientError,
+    RoomLiveHandler, RoomLiveInitiatorService, RoomLiveIoError, RoomLiveProtocolError,
+    RoomLiveResponderService, RoomLiveServiceError, RoomLiveSession, RoomLiveSessionIo,
+    RoomSyncClient, RoomSyncClientError, RoomSyncHandler, RoomSyncInitiatorService,
+    RoomSyncIoError, RoomSyncProtocolError, RoomSyncResponderService, RoomSyncServiceError,
+    RoomSyncSession, RoomSyncSessionIo, UnverifiedMailboxFetchResult,
+    UnverifiedMailboxResolveResult,
 };
 pub use resources::{
     HubBiStream, HubConnectError, HubConnection, HubConnectionEvent, HubConnectionEvents,
@@ -81,6 +84,7 @@ pub fn alpn_label(alpn: &[u8]) -> Option<&'static str> {
         ALPN_MANIFEST_REFRESH => Some("manifest-refresh"),
         ALPN_ROOM_LIVE => Some("room-live"),
         ALPN_ROOM_SYNC => Some("room-sync"),
+        ALPN_ROOM_BOOTSTRAP => Some("room-bootstrap"),
         _ => None,
     }
 }

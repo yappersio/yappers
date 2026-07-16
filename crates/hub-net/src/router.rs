@@ -7,7 +7,8 @@ use std::{
 
 use hub_core::{
     ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC, ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_MAILBOX,
-    ALPN_MANIFEST_REFRESH, ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_ROOM_LIVE, ALPN_ROOM_SYNC,
+    ALPN_MANIFEST_REFRESH, ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_ROOM_BOOTSTRAP, ALPN_ROOM_LIVE,
+    ALPN_ROOM_SYNC,
 };
 use iroh::{
     Endpoint,
@@ -36,6 +37,7 @@ pub enum HubProtocol {
     ManifestRefresh,
     RoomLive,
     RoomSync,
+    RoomBootstrap,
 }
 
 impl HubProtocol {
@@ -52,6 +54,7 @@ impl HubProtocol {
             Self::ManifestRefresh => ALPN_MANIFEST_REFRESH,
             Self::RoomLive => ALPN_ROOM_LIVE,
             Self::RoomSync => ALPN_ROOM_SYNC,
+            Self::RoomBootstrap => ALPN_ROOM_BOOTSTRAP,
         }
     }
 
@@ -68,6 +71,7 @@ impl HubProtocol {
             Self::ManifestRefresh => "manifest-refresh",
             Self::RoomLive => "room-live",
             Self::RoomSync => "room-sync",
+            Self::RoomBootstrap => "room-bootstrap",
         }
     }
 }

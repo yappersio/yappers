@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 use std::{
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
@@ -6,12 +8,13 @@ use std::{
 use hub_core::{
     codec::encode_canonical_body,
     governance::{GovernanceRefs, RootGovernanceEnvelope},
-    ids::{IrohEndpointId, MailboxInboxId, RoomId},
+    ids::{IrohEndpointId, MailboxInboxId, RoomId, RoomOperationId},
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, GovernanceProofOperations,
         ManifestGovernanceProof, ManifestIdBody, ManifestProofBytes, TransportBinding,
         TransportBindingUnsigned, derive_manifest_id,
     },
+    room_join::RoomJoinGranted,
     room_session::{RoomSessionAuthorityHeads, RoomSessionHello, RoomSessionProtocol},
     wire::{RoomSessionNonce, WireVersion},
 };
@@ -19,6 +22,8 @@ use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, 
 
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+const SECOND_MNEMONIC: &str =
+    "legal winner thank year wave sausage worth useful legal winner thank yellow";
 
 struct MarkerEntropy(u8);
 
@@ -74,11 +79,82 @@ pub fn session_fixture(
         expires_at_ms: now + 30_000,
         room_core_heads: RoomSessionAuthorityHeads::new(heads).unwrap(),
         room_sync_inventory_cursor: None,
+        bootstrap_grant: None,
         manifest_governance_proof: proof_bytes.clone(),
     };
     let hello_a = hello(&device_a, endpoint_a, 50, heads_a);
     let hello_b = hello(&device_b, endpoint_b, 51, heads_b);
     (device_a, device_b, hello_a, hello_b)
+}
+
+pub fn bootstrap_session_fixture(
+    endpoint_member: IrohEndpointId,
+    endpoint_provider: IrohEndpointId,
+) -> (
+    Arc<DeviceKeyBundle>,
+    Arc<DeviceKeyBundle>,
+    RoomSessionHello,
+    RoomSessionHello,
+) {
+    let member_root = AccountMnemonic::import(MNEMONIC)
+        .unwrap()
+        .derive_root_signing_key()
+        .unwrap();
+    let provider_root = AccountMnemonic::import(SECOND_MNEMONIC)
+        .unwrap()
+        .derive_root_signing_key()
+        .unwrap();
+    let member_device = Arc::new(DeviceKeyBundle::generate(1, &mut MarkerEntropy(40)).unwrap());
+    let provider_device = Arc::new(DeviceKeyBundle::generate(1, &mut MarkerEntropy(50)).unwrap());
+    let member_proof = single_device_manifest_proof(&member_root, &member_device, endpoint_member);
+    let provider_proof =
+        single_device_manifest_proof(&provider_root, &provider_device, endpoint_provider);
+    let grant = RoomJoinGranted {
+        version: WireVersion::new(),
+        room_id: RoomId::from_bytes([90; 32]),
+        member_account_id: member_root.account_id(),
+        member_grant_operation_id: RoomOperationId::from_bytes([91; 32]),
+        provider_account_id: provider_root.account_id(),
+        bootstrap_nonce: [92; 32],
+    };
+    let now = u64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    let hello = |device: &DeviceKeyBundle,
+                 endpoint_id: IrohEndpointId,
+                 proof: &ManifestGovernanceProof,
+                 nonce: u8,
+                 heads: Vec<[u8; 32]>| RoomSessionHello {
+        version: WireVersion::new(),
+        protocol: RoomSessionProtocol::BOOTSTRAP,
+        room_id: grant.room_id,
+        account_id: proof.manifest.id_body.account_id,
+        device_id: device.device_id(),
+        device_generation: device.generation(),
+        endpoint_id,
+        manifest_id: proof.manifest.manifest_id,
+        nonce: RoomSessionNonce::from_bytes([nonce; 32]),
+        issued_at_ms: now,
+        expires_at_ms: now + 30_000,
+        room_core_heads: RoomSessionAuthorityHeads::new(heads).unwrap(),
+        room_sync_inventory_cursor: None,
+        bootstrap_grant: Some(grant.clone()),
+        manifest_governance_proof: ManifestProofBytes::new(encode_canonical_body(proof).unwrap())
+            .unwrap(),
+    };
+    let member_hello = hello(&member_device, endpoint_member, &member_proof, 60, vec![]);
+    let provider_hello = hello(
+        &provider_device,
+        endpoint_provider,
+        &provider_proof,
+        61,
+        vec![[93; 32]],
+    );
+    (member_device, provider_device, member_hello, provider_hello)
 }
 
 fn manifest_proof(
@@ -129,6 +205,43 @@ fn manifest_proof(
             id_body,
         },
         governance_operations: GovernanceProofOperations::new(operations).unwrap(),
+        checkpoint: None,
+    }
+}
+
+fn single_device_manifest_proof(
+    root: &RootSigningKey,
+    device: &DeviceKeyBundle,
+    endpoint_id: IrohEndpointId,
+) -> ManifestGovernanceProof {
+    let mailbox = MailboxInboxId::from_bytes([31; 32]);
+    let transport_binding = binding(root, device, endpoint_id);
+    let authorization = root
+        .authorize_device(
+            device,
+            transport_binding.clone(),
+            mailbox,
+            GovernanceRefs::new(Vec::new()).unwrap(),
+            0,
+        )
+        .unwrap();
+    let id_body = ManifestIdBody {
+        version: WireVersion::new(),
+        account_id: root.account_id(),
+        generation: 1,
+        governance_heads: GovernanceRefs::new(vec![authorization.unsigned.governance_op_id])
+            .unwrap(),
+        active_devices: ActiveDevices::new(vec![entry(device, transport_binding)]).unwrap(),
+        mailbox_inbox_id: mailbox,
+    };
+    ManifestGovernanceProof {
+        version: WireVersion::new(),
+        manifest: DeviceManifest {
+            version: WireVersion::new(),
+            manifest_id: derive_manifest_id(&id_body).unwrap(),
+            id_body,
+        },
+        governance_operations: GovernanceProofOperations::new(vec![authorization]).unwrap(),
         checkpoint: None,
     }
 }

@@ -5,6 +5,7 @@ mod mailbox;
 mod manifest_refresh;
 mod pairing;
 mod peer_governance;
+mod room_bootstrap;
 mod room_live;
 mod room_live_admission;
 mod room_live_io;
@@ -44,6 +45,11 @@ pub use pairing::{
 pub use peer_governance::{
     PeerGovernanceClient, PeerGovernanceClientError, PeerGovernanceHandler, PeerGovernanceService,
     PeerGovernanceServiceError,
+};
+pub use room_bootstrap::{
+    RoomBootstrapClient, RoomBootstrapClientError, RoomBootstrapHandler,
+    RoomBootstrapInitiatorService, RoomBootstrapProtocolError, RoomBootstrapResponderService,
+    RoomBootstrapServiceError, RoomBootstrapSession,
 };
 pub use room_live::{
     RoomLiveClient, RoomLiveClientError, RoomLiveHandler, RoomLiveInitiatorService,
