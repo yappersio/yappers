@@ -8,13 +8,15 @@ use hub_core::{
         derive_relationship_lane_map_key,
     },
     room_cutoff::{
-        RoomAuthorLaneHead, RoomLaneFreezeOpening, RoomLaneMap, derive_room_lane_map_key,
+        RoomAuthorLaneHead, RoomGenesisAuthorityHead, RoomGenesisFreezeOpening,
+        RoomLaneFreezeOpening, RoomLaneMap, derive_room_genesis_map_key, derive_room_lane_map_key,
     },
     wire::WireVersion,
 };
 use hub_crypto::RootVaultSession;
 use hub_store::{
     RelationshipDocumentDescriptor, RelationshipFreezePublication, RoomFreezePublication,
+    RoomGenesisFreezePublication,
 };
 use hub_viewbase::{
     CompleteGovernanceError, ManifestCatalog, ManifestCatalogError, validate_complete_governance,
@@ -60,6 +62,7 @@ pub struct PreparedDeviceRevoke {
     frozen_head: Option<OperationId>,
     relationship_freezes: Vec<PreparedRelationshipFreeze>,
     room_freezes: Vec<PreparedRoomFreeze>,
+    room_genesis_freezes: Vec<PreparedRoomGenesisFreeze>,
     account_documents: Vec<hub_core::governance::DocumentIdBody>,
     governance: GovernanceSnapshot,
 }
@@ -73,6 +76,12 @@ struct PreparedRelationshipFreeze {
 struct PreparedRoomFreeze {
     room_id: hub_core::ids::RoomId,
     lane_head: RoomAuthorLaneHead,
+    expected_room_core_revision: u64,
+}
+
+struct PreparedRoomGenesisFreeze {
+    room_id: hub_core::ids::RoomId,
+    genesis_head: RoomGenesisAuthorityHead,
     expected_room_core_revision: u64,
 }
 
@@ -278,7 +287,19 @@ impl<'app> DeviceManagementUseCases<'app> {
             })
             .collect::<Result<Vec<_>, DeviceManagementError>>()?;
         let mut room_freezes = Vec::new();
+        let mut room_genesis_freezes = Vec::new();
         for snapshot in self.app.store().room_core().list()? {
+            let genesis_head = RoomGenesisAuthorityHead::from_genesis(&snapshot.genesis)?;
+            if genesis_head.creator_account_id == account_id
+                && genesis_head.creator_device_id == target_device_id
+                && genesis_head.creator_device_generation == target_device_generation
+            {
+                room_genesis_freezes.push(PreparedRoomGenesisFreeze {
+                    room_id: snapshot.room_id,
+                    genesis_head,
+                    expected_room_core_revision: snapshot.revision,
+                });
+            }
             let mut matching = snapshot.room_lanes.iter().filter(|lane| {
                 lane.account_id == account_id
                     && lane.head.device_id == target_device_id
@@ -311,6 +332,7 @@ impl<'app> DeviceManagementUseCases<'app> {
             frozen_head,
             relationship_freezes,
             room_freezes,
+            room_genesis_freezes,
             account_documents,
             governance,
         })
@@ -346,7 +368,13 @@ impl<'app> DeviceManagementUseCases<'app> {
             .iter()
             .map(|freeze| freeze.lane_head.clone())
             .collect::<Vec<_>>();
-        let room_lane_map = RoomLaneMap::from_untrusted_heads(&room_lane_heads)?;
+        let room_genesis_heads = prepared
+            .room_genesis_freezes
+            .iter()
+            .map(|freeze| freeze.genesis_head.clone())
+            .collect::<Vec<_>>();
+        let room_lane_map =
+            RoomLaneMap::from_untrusted_entries(&room_lane_heads, &room_genesis_heads)?;
         let operation = root.root().revoke_device_with_lanes(
             prepared.target_device_id,
             prepared.target_device_generation,
@@ -428,12 +456,32 @@ impl<'app> DeviceManagementUseCases<'app> {
                 })
             })
             .collect::<Result<Vec<_>, DeviceManagementError>>()?;
+        let room_genesis_freeze_publications = prepared
+            .room_genesis_freezes
+            .iter()
+            .map(|freeze| {
+                let map_key = derive_room_genesis_map_key(&freeze.genesis_head.key_body())?;
+                Ok(RoomGenesisFreezePublication {
+                    account_id: prepared.account_id,
+                    room_id: freeze.room_id,
+                    expected_room_core_revision: freeze.expected_room_core_revision,
+                    opening: RoomGenesisFreezeOpening {
+                        version: WireVersion::new(),
+                        revoke_governance_op_id: operation_id,
+                        map_key,
+                        genesis_head: freeze.genesis_head.clone(),
+                        proof: room_lane_map.genesis_opening(map_key)?,
+                    },
+                })
+            })
+            .collect::<Result<Vec<_>, DeviceManagementError>>()?;
         self.app.store().append_revoke_with_manifest_and_freezes(
             &operation,
             prepared.governance.frontier(),
             &validated,
             &freeze_publications,
             &room_freeze_publications,
+            &room_genesis_freeze_publications,
         )?;
 
         let account_rebuild_failed = self

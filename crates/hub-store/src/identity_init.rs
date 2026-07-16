@@ -249,7 +249,8 @@ fn map_commit_error(error: GovernanceManifestCommitError) -> StoreError {
         GovernanceManifestCommitError::InvalidFreezePublication
         | GovernanceManifestCommitError::InvalidRoomFreezePublication
         | GovernanceManifestCommitError::Relationship(_)
-        | GovernanceManifestCommitError::RoomFreeze(_) => {
+        | GovernanceManifestCommitError::RoomFreeze(_)
+        | GovernanceManifestCommitError::RoomGenesisFreeze(_) => {
             StoreError::IdentityInitCorrupt("initial identity commit used relationship freeze data")
         }
     }

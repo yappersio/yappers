@@ -32,6 +32,7 @@ mod room_channel_index;
 mod room_core;
 mod room_durability_store;
 mod room_freeze;
+mod room_genesis_freeze;
 mod room_join_request;
 mod room_outbox_store;
 mod room_peer_sync_state;
@@ -49,7 +50,7 @@ pub use accepted_contact_manifest_adoption::{
 pub use account_backup::AccountBackupRepository;
 pub use authority_commit::{
     GovernanceManifestCommit, GovernanceManifestCommitError, RelationshipFreezePublication,
-    RoomFreezePublication,
+    RoomFreezePublication, RoomGenesisFreezePublication,
 };
 pub use data_dir::{DataDir, HUB_DATA_DIR_ENV};
 pub use db::Store;
@@ -150,6 +151,11 @@ pub use room_freeze::{
     MAX_ROOM_FREEZE_OPENING_RECORDS, MAX_ROOM_FREEZE_OPENING_RECORDS_PER_ROOM,
     MAX_ROOM_FREEZE_OPENING_STORED_BYTES_TOTAL, ReceivedRoomFreezeCommit, RoomFreezeRepository,
     RoomFreezeStoreError,
+};
+pub use room_genesis_freeze::{
+    MAX_ROOM_GENESIS_FREEZE_OPENING_RECORDS, MAX_ROOM_GENESIS_FREEZE_OPENING_RECORDS_PER_ROOM,
+    MAX_ROOM_GENESIS_FREEZE_OPENING_STORED_BYTES_TOTAL, RoomGenesisFreezeRepository,
+    RoomGenesisFreezeStoreError,
 };
 pub use room_join_request::{
     MAX_ROOM_JOIN_REQUEST_BYTES_TOTAL, MAX_ROOM_JOIN_REQUEST_RECORDS,

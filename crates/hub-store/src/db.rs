@@ -57,6 +57,7 @@ impl Store {
         crate::hub_card::audit_mailbox_route_grace(&store.database)?;
         crate::transport_binding::audit_transport_bindings(&store.database)?;
         crate::room_core::audit(&store.database)?;
+        crate::room_genesis_freeze::audit(&store.database)?;
         crate::room_freeze::audit(&store.database)?;
         crate::room_segment::audit(&store.database)?;
         crate::room_channel_index::audit(&store.database)?;
@@ -208,6 +209,11 @@ impl Store {
     #[must_use]
     pub fn room_freezes(&self) -> crate::RoomFreezeRepository<'_> {
         crate::RoomFreezeRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn room_genesis_freezes(&self) -> crate::RoomGenesisFreezeRepository<'_> {
+        crate::RoomGenesisFreezeRepository::new(self)
     }
 
     #[must_use]
