@@ -230,7 +230,8 @@ pub use rooms::{
     RoomDeliveryUseCases, RoomHistoryCursor, RoomList, RoomMessageActionOutcome,
     RoomMessageActionRequest, RoomMessageActionWrite, RoomMessageAuthoringError, RoomMessageCreate,
     RoomMessageWrite, RoomMessageWriteOutcome, RoomQueryError, RoomRetryPolicy,
-    RoomSegmentOpenOutcome, RoomSegmentOpenWrite, RoomSummary, RoomUseCases,
+    RoomSegmentOpenOutcome, RoomSegmentOpenWrite, RoomSegmentRotateOutcome, RoomSegmentRotateWrite,
+    RoomSummary, RoomUseCases,
 };
 pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileSearchUseCases};
 
