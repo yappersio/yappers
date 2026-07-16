@@ -443,7 +443,14 @@ impl HubApp {
         &self,
         admitted: sync::AdmittedJoinedRoomCore,
     ) -> Result<u64, sync::RoomAuthorityRegistryError> {
-        let (candidate, authority_guards, freezes, genesis_freezes) = admitted.into_parts();
+        let (
+            candidate,
+            authority_guards,
+            provider_account_id,
+            provider_authority_guard,
+            freezes,
+            genesis_freezes,
+        ) = admitted.into_parts();
         let room_id = candidate.room_id();
         let owner = self
             .room_owners
@@ -458,6 +465,8 @@ impl HubApp {
                 .install_joined_with_authority_evidence(
                     &candidate,
                     &authority_guards,
+                    provider_account_id,
+                    &provider_authority_guard,
                     &freezes,
                     &genesis_freezes,
                 )?;
