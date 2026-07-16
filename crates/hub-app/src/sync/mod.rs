@@ -12,6 +12,7 @@ mod room_authority;
 mod room_durability;
 #[cfg(test)]
 mod room_durability_tests;
+mod room_live_network;
 mod room_network;
 mod room_registry;
 #[cfg(test)]
@@ -54,6 +55,10 @@ pub use room_authority::{
 };
 pub use room_durability::RoomDurabilityAdmissionError;
 pub(crate) use room_durability::apply_room_durability_claim;
+pub use room_live_network::{
+    AuthorizedRoomLiveClientSession, AuthorizedRoomLiveResponderSession, RoomLiveNetworkAuth,
+    RoomLiveNetworkError, RoomLiveNetworkResponder, RoomLiveResponderSessionHandler,
+};
 #[cfg(test)]
 pub(crate) use room_network::test_support::RoomNetworkFixture;
 pub use room_network::{
