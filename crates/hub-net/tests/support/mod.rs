@@ -6,17 +6,22 @@ use std::{
 };
 
 use hub_core::{
+    bounded::{BoundedBytes, BoundedString},
     codec::encode_canonical_body,
-    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    governance::{
+        DocumentIdBody, GovernanceRefs, OperationIdBody, RootGovernanceEnvelope, ScopeIdBody,
+        SignedOpUnsigned, derive_document_id, derive_operation_id, derive_scope_id,
+    },
     ids::{IrohEndpointId, MailboxInboxId, RoomId, RoomOperationId},
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, GovernanceProofOperations,
         ManifestGovernanceProof, ManifestIdBody, ManifestProofBytes, TransportBinding,
         TransportBindingUnsigned, derive_manifest_id,
     },
+    room::{RoomGenesis, RoomGenesisIntent, RoomLimitProfile, RoomVisibility, derive_room_id},
     room_join::RoomJoinGranted,
     room_session::{RoomSessionAuthorityHeads, RoomSessionHello, RoomSessionProtocol},
-    wire::{RoomSessionNonce, WireVersion},
+    wire::{DeviceOperationKind, DocumentKind, RoomSessionNonce, WireVersion},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
 
@@ -95,6 +100,7 @@ pub fn bootstrap_session_fixture(
     Arc<DeviceKeyBundle>,
     RoomSessionHello,
     RoomSessionHello,
+    RoomGenesis,
 ) {
     let member_root = AccountMnemonic::import(MNEMONIC)
         .unwrap()
@@ -109,9 +115,14 @@ pub fn bootstrap_session_fixture(
     let member_proof = single_device_manifest_proof(&member_root, &member_device, endpoint_member);
     let provider_proof =
         single_device_manifest_proof(&provider_root, &provider_device, endpoint_provider);
+    let genesis = signed_room_genesis(
+        &provider_root,
+        &provider_device,
+        provider_proof.manifest.manifest_id,
+    );
     let grant = RoomJoinGranted {
         version: WireVersion::new(),
-        room_id: RoomId::from_bytes([90; 32]),
+        room_id: derive_room_id(&genesis).unwrap(),
         member_account_id: member_root.account_id(),
         member_grant_operation_id: RoomOperationId::from_bytes([91; 32]),
         provider_account_id: provider_root.account_id(),
@@ -154,7 +165,65 @@ pub fn bootstrap_session_fixture(
         61,
         vec![[93; 32]],
     );
-    (member_device, provider_device, member_hello, provider_hello)
+    (
+        member_device,
+        provider_device,
+        member_hello,
+        provider_hello,
+        genesis,
+    )
+}
+
+fn signed_room_genesis(
+    root: &RootSigningKey,
+    creator: &DeviceKeyBundle,
+    manifest_id: hub_core::ids::ManifestId,
+) -> RoomGenesis {
+    let scope_id = derive_scope_id(&ScopeIdBody::account(root.account_id())).unwrap();
+    let document_id = derive_document_id(&DocumentIdBody {
+        version: WireVersion::new(),
+        scope_id,
+        document_kind: DocumentKind::ACCOUNT_CORE,
+        partition: 0,
+        generation: 1,
+    })
+    .unwrap();
+    let intent = RoomGenesisIntent {
+        version: WireVersion::new(),
+        nonce: [0x41; 32],
+        visibility: RoomVisibility::UNLISTED,
+        name: BoundedString::new("Bootstrap room".to_owned()).unwrap(),
+        limits: RoomLimitProfile {
+            max_channels: 8,
+            segment_max_operations: 128,
+            segment_max_bytes: RoomLimitProfile::MIN_SEGMENT_BYTES,
+        },
+    };
+    let id_body = OperationIdBody {
+        version: WireVersion::new(),
+        account_id: root.account_id(),
+        scope_id,
+        document_id,
+        author_device_id: creator.device_id(),
+        author_device_generation: creator.generation(),
+        author_manifest_id: manifest_id,
+        source_seq: 1,
+        previous_operation_id: None,
+        created_at_ms: 1,
+        carrier_kind: DeviceOperationKind::ROOM_GENESIS,
+        schema_version: 1,
+        payload: BoundedBytes::new(encode_canonical_body(&intent).unwrap()).unwrap(),
+    };
+    RoomGenesis {
+        version: WireVersion::new(),
+        source_operation: creator
+            .sign_operation(SignedOpUnsigned {
+                version: WireVersion::new(),
+                operation_id: derive_operation_id(&id_body).unwrap(),
+                id_body,
+            })
+            .unwrap(),
+    }
 }
 
 fn manifest_proof(
