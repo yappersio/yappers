@@ -556,10 +556,11 @@ fn load_evidence_in_read(
         peer.manifests = manifest::trusted_snapshot_in_read(read, peer_account)?;
         peer_governance.push(peer);
     }
-    peer_governance.sort_by_key(|peer| peer.peer_account);
-    if !persisted_by_peer.is_empty() {
-        return Err(AccountViewEvidenceStoreError::InvalidCrossEvidence);
+    for (peer_account, mut peer) in persisted_by_peer {
+        peer.manifests = manifest::trusted_snapshot_in_read(read, peer_account)?;
+        peer_governance.push(peer);
     }
+    peer_governance.sort_by_key(|peer| peer.peer_account);
     validate_cross_evidence(
         account_id,
         publication.as_ref(),
@@ -939,7 +940,7 @@ fn validate_cross_evidence(
         .iter()
         .map(|peer| peer.peer_account)
         .collect::<std::collections::BTreeSet<_>>();
-    if reservation_peers != frontier_peers
+    if !reservation_peers.is_subset(&frontier_peers)
         || peer_governance.iter().any(|peer| {
             peer.frontier.as_ref().is_some_and(|frontier| {
                 frontier.local_account != account_id || frontier.peer_account != peer.peer_account

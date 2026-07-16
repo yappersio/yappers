@@ -51,6 +51,7 @@ mod relationship_authoring;
 #[allow(dead_code)] // Called by the direct friend handler after durable receipt commit.
 mod relationship_publication;
 mod retrieve;
+mod room_membership_authoring;
 mod rooms;
 #[cfg(test)]
 mod rooms_tests;
@@ -223,6 +224,10 @@ pub use relationship_authoring::{
     AcceptFriendRequestError, AcceptedFriendRequest, AuthoredFriendRequest, FriendRequestAuthoring,
 };
 pub use retrieve::{ContactRetrieveError, ContactRetrieveReport, ContactRetrieveUseCases};
+pub use room_membership_authoring::{
+    RoomMembershipAuthoring, RoomMembershipAuthoringError, RoomMembershipWrite,
+    RoomMembershipWriteOutcome,
+};
 pub use rooms::{
     MAX_ROOM_HISTORY_PAGE_MESSAGES, RoomChannelAuthoringError, RoomChannelCreate,
     RoomChannelHistory, RoomChannelSummary, RoomChannelTopicChange, RoomChannelUpdate,
@@ -931,6 +936,11 @@ impl HubApp {
     #[must_use]
     pub const fn profile_authoring(&self) -> ProfileAuthoring<'_> {
         ProfileAuthoring::new(self)
+    }
+
+    #[must_use]
+    pub const fn room_membership_authoring(&self) -> RoomMembershipAuthoring<'_> {
+        RoomMembershipAuthoring::new(self)
     }
 
     pub fn rebuild_account(
