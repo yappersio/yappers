@@ -434,6 +434,33 @@ impl HubApp {
             .install_recovered(self.store(), recovery, channel_indexes, segments)
     }
 
+    pub(crate) fn install_joined_room(
+        &self,
+        admitted: sync::AdmittedJoinedRoomCore,
+    ) -> Result<u64, sync::RoomAuthorityRegistryError> {
+        let (candidate, authority_guards, freezes, genesis_freezes) = admitted.into_parts();
+        let room_id = candidate.room_id();
+        let owner = self
+            .room_owners
+            .owner(room_id)
+            .map_err(|_| sync::RoomAuthorityRegistryError::Unavailable)?;
+        let _guard = owner
+            .lock()
+            .map_err(|_| sync::RoomAuthorityRegistryError::Unavailable)?;
+        if self.store().room_core().get(room_id)?.is_none() {
+            self.store()
+                .room_core()
+                .install_joined_with_authority_evidence(
+                    &candidate,
+                    &authority_guards,
+                    &freezes,
+                    &genesis_freezes,
+                )?;
+        }
+        self.room_authority
+            .install_persisted_joined(self.store(), candidate)
+    }
+
     pub fn rebind_local_room_authority(
         &self,
         room_id: hub_core::ids::RoomId,

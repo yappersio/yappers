@@ -46,12 +46,12 @@ pub use relationship_registry::{
     PersistedRelationshipDocument, RelationshipDocumentRegistry, RelationshipDocumentRegistryError,
 };
 pub use relationship_session::{RelationshipSyncSession, RelationshipSyncSessionError};
-pub use room_admission::{AdmittedRoomDocument, RoomDocumentAdmissionError};
 pub(crate) use room_admission::{
-    admit_local_room_channel_index_update, admit_local_room_core_update, admit_local_room_creation,
-    admit_local_room_segment_update, prepare_received_room_authority_evidence,
-    rebind_local_room_authority,
+    AdmittedJoinedRoomCore, admit_joined_room_core, admit_local_room_channel_index_update,
+    admit_local_room_core_update, admit_local_room_creation, admit_local_room_segment_update,
+    prepare_received_room_authority_evidence, rebind_local_room_authority,
 };
+pub use room_admission::{AdmittedRoomDocument, RoomDocumentAdmissionError};
 pub(crate) use room_authority::RoomAuthorityRegistry;
 pub use room_authority::{
     CurrentAcceptedRoomDocument, CurrentRoomAuthority, RoomAuthorityRegistryError,
@@ -65,15 +65,18 @@ pub use room_live_network::{
 #[cfg(test)]
 pub(crate) use room_network::test_support::RoomNetworkFixture;
 pub use room_network::{
-    AuthorizedRoomBootstrapIoError, AuthorizedRoomBootstrapMember,
-    AuthorizedRoomBootstrapProviderSession, AuthorizedRoomSyncIoError, AuthorizedRoomSyncSession,
-    RecoveringRoomSyncSession, RoomBootstrapDriverError, RoomBootstrapNetworkResponder,
+    AuthorizedRoomBootstrapIoError, AuthorizedRoomBootstrapJoinerIoError,
+    AuthorizedRoomBootstrapJoinerSession, AuthorizedRoomBootstrapMember,
+    AuthorizedRoomBootstrapProviderSession, AuthorizedRoomBootstrapSource,
+    AuthorizedRoomSyncIoError, AuthorizedRoomSyncSession, RecoveringRoomSyncSession,
+    RoomBootstrapDriverError, RoomBootstrapDriverResponder, RoomBootstrapJoinOutcome,
+    RoomBootstrapJoinerError, RoomBootstrapNetworkClientError, RoomBootstrapNetworkResponder,
     RoomBootstrapResponderSessionHandler, RoomSyncDriverError, RoomSyncDriverResponder,
     RoomSyncEstablishedSession, RoomSyncInventoryError, RoomSyncNetworkAuth,
     RoomSyncNetworkClientError, RoomSyncNetworkError, RoomSyncNetworkResponder,
     RoomSyncRecoveryRecord, RoomSyncResponderSessionHandler, RoomSyncRunOutcome,
-    run_room_bootstrap_provider, run_room_sync_initiator, run_room_sync_recovery_initiator,
-    run_room_sync_responder,
+    run_room_bootstrap_joiner, run_room_bootstrap_provider, run_room_sync_initiator,
+    run_room_sync_recovery_initiator, run_room_sync_responder,
 };
 pub use room_registry::{
     AcceptedRoomDocument, PersistedRoomDocument, RoomDocumentCommit, RoomDocumentRegistry,
