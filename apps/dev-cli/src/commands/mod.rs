@@ -4,6 +4,7 @@ pub mod account;
 pub mod device;
 pub mod friend;
 pub mod hub_key;
+pub mod room;
 pub mod store;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

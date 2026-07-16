@@ -8,7 +8,7 @@ use hub_net::{alpn_label, hub_alpns};
 
 use commands::{
     OutputMode, account::AccountCommand, device::DeviceCommand, friend::FriendCommand,
-    hub_key::HubKeyCommand, store::StoreCommand,
+    hub_key::HubKeyCommand, room::RoomCommand, store::StoreCommand,
 };
 
 #[derive(Debug, Parser)]
@@ -51,6 +51,11 @@ enum Command {
         #[command(subcommand)]
         command: FriendCommand,
     },
+    /// Create, inspect, and write native rooms.
+    Room {
+        #[command(subcommand)]
+        command: RoomCommand,
+    },
     /// Run the two-node direct and offline-mailbox delivery spike.
     DirectSpike {
         /// Fresh root under which node-a and node-b stores are created.
@@ -65,6 +70,11 @@ async fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("error: {error}");
+            let mut source = error.source();
+            while let Some(cause) = source {
+                eprintln!("caused by: {cause}");
+                source = cause.source();
+            }
             ExitCode::FAILURE
         }
     }
@@ -98,6 +108,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         Command::Device { command } => commands::device::run(command, output).await?,
         Command::HubKey { command } => commands::hub_key::run(command, output).await?,
         Command::Friend { command } => commands::friend::run(command, output).await?,
+        Command::Room { command } => commands::room::run(command, output)?,
         Command::DirectSpike { data_root } => {
             if output.is_json() {
                 return Err("direct-spike does not support --json".into());
