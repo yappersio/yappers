@@ -144,6 +144,8 @@ pub enum IdentifierDomain {
     RoomMessage,
     RoomLaneMapKey,
     RoomLaneMapValue,
+    RoomGenesisMapKey,
+    RoomGenesisMapValue,
 }
 
 impl IdentifierDomain {
@@ -179,6 +181,8 @@ impl IdentifierDomain {
             Self::RoomMessage => "hub.room-message-id.v1",
             Self::RoomLaneMapKey => "hub.room-lane-map-key.v1",
             Self::RoomLaneMapValue => "hub.room-lane-map-value.v1",
+            Self::RoomGenesisMapKey => "hub.room-genesis-map-key.v1",
+            Self::RoomGenesisMapValue => "hub.room-genesis-map-value.v1",
         }
     }
 }

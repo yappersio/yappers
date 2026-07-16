@@ -330,6 +330,14 @@ fn identifier_domain_registry_is_exact() {
             IdentifierDomain::RoomLaneMapValue,
             "hub.room-lane-map-value.v1",
         ),
+        (
+            IdentifierDomain::RoomGenesisMapKey,
+            "hub.room-genesis-map-key.v1",
+        ),
+        (
+            IdentifierDomain::RoomGenesisMapValue,
+            "hub.room-genesis-map-value.v1",
+        ),
     ];
 
     for (domain, expected) in registry {
