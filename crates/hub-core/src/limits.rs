@@ -112,6 +112,7 @@ pub const ACCOUNT_OPERATION_CAUSAL_REFS: usize = 32;
 pub const TRUSTED_SOURCE_HEADS: usize = 100_000;
 pub const CONTACT_VIEWS: usize = 10_000;
 pub const ACTIVITY_VIEWS: usize = 1_000;
+pub const ROOM_MEMBERSHIP_VIEWS: usize = 1_024;
 pub const ENDPOINT_DIRECT_ADDRESSES: usize = 8;
 pub const RELAY_URLS: usize = 4;
 pub const SYNC_OFFER_DOCUMENTS: usize = 256;

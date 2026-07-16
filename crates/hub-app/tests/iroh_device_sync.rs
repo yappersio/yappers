@@ -22,11 +22,17 @@ use hub_core::{
     },
     document::RelationshipDocumentIdBody,
     document::SyncDocumentDescriptor,
-    governance::{
-        DocumentIdBody, GovernanceRefs, OperationIdBody, ScopeIdBody, SignedOp, SignedOpUnsigned,
-        derive_operation_id, derive_scope_id,
+    domain::{
+        AccountOperationBody, AccountOperationPayload, OperationCausalParents, RoomMembershipJoined,
     },
-    ids::{AccountId, FriendRequestId, IrohEndpointId, MailboxInboxId, ManifestId},
+    governance::{
+        DocumentIdBody, DomainOperationPayload, GovernanceRefs, OperationIdBody, ScopeIdBody,
+        SignedOp, SignedOpUnsigned, derive_operation_id, derive_scope_id,
+    },
+    ids::{
+        AccountId, FriendRequestId, IrohEndpointId, MailboxInboxId, ManifestId, RoomId,
+        RoomOperationId,
+    },
     manifest::{
         DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
         RelayUrls, TransportBindingUnsigned,
@@ -37,7 +43,9 @@ use hub_core::{
         RelationshipEventUnsigned, SignedRelationshipEvent, derive_relationship_event_id,
     },
     relationship_publication::RelationshipDocumentRecord,
-    wire::{DeviceOperationKind, DocumentKind, RelationshipEventKind, WireVersion},
+    wire::{
+        AccountOperationKind, DeviceOperationKind, DocumentKind, RelationshipEventKind, WireVersion,
+    },
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
 use hub_net::{
@@ -1049,6 +1057,121 @@ async fn local_iroh_device_sync_converges_one_sided_history() {
 }
 
 #[tokio::test]
+async fn concurrent_signed_room_membership_converges_across_account_devices() {
+    let fixture = Fixture::new(131, true).await;
+    let joined = RoomMembershipJoined {
+        version: WireVersion::new(),
+        room_id: RoomId::from_bytes([201; 32]),
+        member_grant_operation_id: RoomOperationId::from_bytes([202; 32]),
+        provider_account_id: AccountId::from_bytes([203; 32]),
+    };
+    let operation_a = signed_room_membership(
+        &fixture.device_a,
+        &fixture.descriptor,
+        fixture.manifest_id,
+        &joined,
+    );
+    let operation_b = signed_room_membership(
+        &fixture.device_b,
+        &fixture.descriptor,
+        fixture.manifest_id,
+        &joined,
+    );
+    for (app, device, operation) in [
+        (&fixture.app_a, &fixture.device_a, &operation_a),
+        (&fixture.app_b, &fixture.device_b, &operation_b),
+    ] {
+        app.local_documents()
+            .publish(
+                &device
+                    .prove_locally_authored(operation)
+                    .expect("prove room membership"),
+                None,
+                fixture.descriptor.clone(),
+                actor(device),
+                DocumentLimits::production(),
+            )
+            .expect("publish room membership");
+    }
+    let router = HubRouterBuilder::new(fixture.endpoint_b)
+        .accept_handler(
+            HubProtocol::DeviceSync,
+            DeviceSyncHandler::new(
+                fixture.app_b.clone(),
+                fixture.device_b.clone(),
+                DeviceSyncRuntimeConfig::production(),
+            ),
+        )
+        .expect("register device-sync handler")
+        .spawn()
+        .expect("spawn B router");
+
+    timeout(
+        TEST_TIMEOUT,
+        DeviceSyncClient::new(DeviceSyncRuntimeConfig::production()).sync_document(
+            &fixture.app_a,
+            &fixture.endpoint_a,
+            DeviceSyncTarget::new(
+                fixture.device_b.device_id(),
+                fixture.device_b.generation(),
+                router.endpoint().addr(),
+            )
+            .expect("B sync target"),
+            &fixture.device_a,
+            fixture.descriptor.clone(),
+        ),
+    )
+    .await
+    .expect("room membership sync timeout")
+    .expect("room membership sync succeeds");
+
+    let reduction_a = fixture
+        .app_a
+        .rebuild_account(
+            fixture.descriptor.account_id,
+            std::slice::from_ref(&fixture.descriptor.body),
+            &ExternalContactEvidenceCatalog::empty(),
+        )
+        .expect("rebuild A");
+    let reduction_b = fixture
+        .app_b
+        .rebuild_account(
+            fixture.descriptor.account_id,
+            std::slice::from_ref(&fixture.descriptor.body),
+            &ExternalContactEvidenceCatalog::empty(),
+        )
+        .expect("rebuild B");
+    assert_eq!(
+        reduction_a.account.room_memberships().memberships(),
+        reduction_b.account.room_memberships().memberships()
+    );
+    let memberships = reduction_a.account.room_memberships().memberships();
+    assert_eq!(memberships.len(), 1);
+    assert_eq!(memberships[0].room_id, joined.room_id);
+    assert_eq!(
+        memberships[0].member_grant_operation_id,
+        joined.member_grant_operation_id
+    );
+    assert_eq!(
+        memberships[0].provider_account_id,
+        joined.provider_account_id
+    );
+    assert_eq!(
+        memberships[0].joined_operation_id,
+        operation_a
+            .unsigned
+            .operation_id
+            .max(operation_b.unsigned.operation_id)
+    );
+
+    fixture.endpoint_a.close().await;
+    timeout(TEST_TIMEOUT, router.shutdown())
+        .await
+        .expect("router shutdown timeout")
+        .expect("router shutdown");
+}
+
+#[tokio::test]
 async fn endpoint_mismatch_rejects_without_advancing_local_sync_state() {
     let fixture = Fixture::new(71, false).await;
     let peer_key = peer_key(&fixture);
@@ -1287,6 +1410,42 @@ fn signed_operation(
             id_body,
         })
         .expect("sign operation")
+}
+
+fn signed_room_membership(
+    device: &DeviceKeyBundle,
+    descriptor: &AccountDocumentDescriptor,
+    manifest_id: ManifestId,
+    joined: &RoomMembershipJoined,
+) -> SignedOp {
+    let payload = AccountOperationPayload {
+        version: WireVersion::new(),
+        operation_kind: AccountOperationKind::ROOM_MEMBERSHIP_JOINED,
+        causal_parents: OperationCausalParents::new(Vec::new()).unwrap(),
+        operation_body: AccountOperationBody::new(encode_canonical_body(joined).unwrap()).unwrap(),
+    };
+    let id_body = OperationIdBody {
+        version: WireVersion::new(),
+        account_id: descriptor.account_id,
+        scope_id: descriptor.body.scope_id,
+        document_id: descriptor.document_id,
+        author_device_id: device.device_id(),
+        author_device_generation: device.generation(),
+        author_manifest_id: manifest_id,
+        source_seq: 1,
+        previous_operation_id: None,
+        created_at_ms: 1,
+        carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
+        schema_version: 1,
+        payload: DomainOperationPayload::new(encode_canonical_body(&payload).unwrap()).unwrap(),
+    };
+    device
+        .sign_operation(SignedOpUnsigned {
+            version: WireVersion::new(),
+            operation_id: derive_operation_id(&id_body).unwrap(),
+            id_body,
+        })
+        .unwrap()
 }
 
 fn relationship_event(

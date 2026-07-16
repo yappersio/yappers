@@ -40,6 +40,7 @@ fn body() -> AccountReductionIdBody {
         source_heads: BoundedVec::new(Vec::new()).expect("heads"),
         profile: None,
         contacts: BoundedVec::new(Vec::new()).expect("contacts"),
+        room_memberships: BoundedVec::new(Vec::new()).expect("memberships"),
         activity_retention: None,
         activity: BoundedVec::new(Vec::new()).expect("activity"),
     }

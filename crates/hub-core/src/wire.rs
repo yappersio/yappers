@@ -580,6 +580,7 @@ closed_u16_registry!(
         CONTACT_REMOVED = 9,
         ACTIVITY_PACKET = 10,
         ACTIVITY_RETENTION_CHECKPOINT = 11,
+        ROOM_MEMBERSHIP_JOINED = 12,
     }
 );
 closed_u16_registry!(

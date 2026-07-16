@@ -25,7 +25,7 @@ use crate::{
     relationship_store::RelationshipQuarantineFrontier,
     view::{
         ActivityRetentionView, ActivityView, ActivityViews, ContactView, ProfileView,
-        TrustedRelationshipLaneHead, TrustedSourceHeads,
+        RoomMembershipViews, TrustedRelationshipLaneHead, TrustedSourceHeads,
     },
     wire::WireVersion,
 };
@@ -48,6 +48,7 @@ pub struct AccountViewIdBody {
     pub relationship_heads: TrustedRelationshipLaneHeads,
     pub profile: Option<ProfileView>,
     pub contacts: ContactViews,
+    pub room_memberships: RoomMembershipViews,
     pub activity_retention: Option<ActivityRetentionView>,
     pub activity: ActivityViews,
 }
@@ -140,6 +141,19 @@ impl AccountViewIdBody {
             {
                 return Err(AccountViewError::InvalidContactProvenance);
             }
+        }
+        if !self
+            .room_memberships
+            .as_slice()
+            .windows(2)
+            .all(|pair| pair[0].room_id < pair[1].room_id)
+        {
+            return Err(AccountViewError::RoomMembershipsNotSortedUnique);
+        }
+        for membership in self.room_memberships.as_slice() {
+            membership
+                .validate_shape()
+                .map_err(|_| AccountViewError::InvalidRoomMembership)?;
         }
         if let Some(retention) = &self.activity_retention {
             retention
@@ -401,6 +415,10 @@ pub enum AccountViewError {
     InvalidContactProvenance,
     #[error("contacts are not sorted and unique")]
     ContactsNotSortedUnique,
+    #[error("room membership metadata is invalid")]
+    InvalidRoomMembership,
+    #[error("room memberships are not sorted and unique")]
+    RoomMembershipsNotSortedUnique,
     #[error("activity is invalid")]
     InvalidActivity,
     #[error("activity retention floor is invalid")]

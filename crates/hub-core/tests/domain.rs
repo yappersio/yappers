@@ -5,9 +5,9 @@ use hub_core::{
         AccountContactBlocked, AccountContactUnblocked, AccountOperationBody,
         AccountOperationPayload, AccountRequestExpired, AccountRequestIgnored,
         ActivityRetentionCheckpoint, ContactAccepted, ContactRemoved, ContactRequested,
-        PacketActivity, ProfileSet, RequestWithdrawn,
+        PacketActivity, ProfileSet, RequestWithdrawn, RoomMembershipJoined,
     },
-    ids::{AccountId, DeliveryId, FriendRequestId, OperationId, PacketId},
+    ids::{AccountId, DeliveryId, FriendRequestId, OperationId, PacketId, RoomId, RoomOperationId},
     limits::{
         ACCOUNT_OPERATION_BODY_BYTES, ACCOUNT_OPERATION_CAUSAL_REFS, PROFILE_SMALL_AVATAR_BYTES,
         SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
@@ -66,13 +66,14 @@ fn account_operation_and_activity_codes_are_exact_and_closed() {
         (AccountOperationKind::CONTACT_REMOVED, 9),
         (AccountOperationKind::ACTIVITY_PACKET, 10),
         (AccountOperationKind::ACTIVITY_RETENTION_CHECKPOINT, 11),
+        (AccountOperationKind::ROOM_MEMBERSHIP_JOINED, 12),
     ];
     for (kind, code) in operation_codes {
         assert_eq!(kind.code(), code);
         assert_eq!(AccountOperationKind::from_code(code).unwrap(), kind);
     }
     assert!(AccountOperationKind::from_code(0).is_err());
-    assert!(AccountOperationKind::from_code(12).is_err());
+    assert!(AccountOperationKind::from_code(13).is_err());
 
     assert_eq!(ActivityDirection::SENT.code(), 1);
     assert_eq!(ActivityDirection::RECEIVED.code(), 2);
@@ -189,6 +190,15 @@ fn every_kind_accepts_its_selected_canonical_body() {
             minimum_generation: 2,
         },
     );
+    assert_carrier_roundtrip(
+        AccountOperationKind::ROOM_MEMBERSHIP_JOINED,
+        RoomMembershipJoined {
+            version: WireVersion::new(),
+            room_id: RoomId::from_bytes([13; 32]),
+            member_grant_operation_id: RoomOperationId::from_bytes([14; 32]),
+            provider_account_id: account(15),
+        },
+    );
 }
 
 #[test]
@@ -217,7 +227,7 @@ fn carrier_rejects_unknown_kind_and_wrong_selected_body() {
 
     let valid = carrier(AccountOperationKind::CONTACT_REQUESTED, &requested);
     let mut encoded = encode_canonical_body(&valid).unwrap();
-    encoded[1] = 12;
+    encoded[1] = 13;
     assert!(matches!(
         decode_canonical_body::<AccountOperationPayload>(&encoded),
         Err(CanonicalWireError::Decode(_))

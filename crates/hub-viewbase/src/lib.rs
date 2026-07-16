@@ -16,6 +16,7 @@ pub mod relationship_lane;
 pub mod relationship_pair;
 pub mod relationship_private;
 pub mod relationship_projection;
+pub mod room_membership;
 pub mod source;
 
 #[cfg(test)]
@@ -106,6 +107,9 @@ pub use relationship_projection::{
     MAX_RELATIONSHIP_CONTACT_PROJECTION_TRAVERSAL_STEPS, RelationshipContactProjection,
     RelationshipContactProjectionError, RelationshipContactProjectionInput,
     project_relationship_contact,
+};
+pub use room_membership::{
+    RoomMembershipReduceError, RoomMembershipReduction, reduce_room_memberships,
 };
 pub use source::{
     AcceptedSourceOperation, BufferedSourceOperation, MAX_SOURCE_CANONICAL_BYTES,

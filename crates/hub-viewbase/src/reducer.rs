@@ -5,7 +5,7 @@ use hub_core::{
     limits::TRUSTED_SOURCE_HEADS,
     view::{
         AccountReductionIdBody, AccountReductionSnapshot, ActivityViews, ReducedContactViews,
-        TrustedSourceHead, TrustedSourceHeads, derive_account_view_id,
+        RoomMembershipViews, TrustedSourceHead, TrustedSourceHeads, derive_account_view_id,
     },
     wire::WireVersion,
 };
@@ -18,6 +18,9 @@ use crate::{
     external_evidence::ExternalContactEvidenceCatalog,
     governance::CompleteGovernance,
     profile::{ProfileReduceError, ProfileReduction, reduce_profile_with_external_causal},
+    room_membership::{
+        RoomMembershipReduceError, RoomMembershipReduction, reduce_room_memberships,
+    },
     source::SourceReduction,
 };
 
@@ -53,6 +56,7 @@ pub struct AccountReduction {
     profile: ProfileReduction,
     contacts: ContactProjection,
     activity: ActivityProjection,
+    room_memberships: RoomMembershipReduction,
 }
 
 impl AccountReduction {
@@ -79,6 +83,11 @@ impl AccountReduction {
     #[must_use]
     pub fn activity(&self) -> &ActivityProjection {
         &self.activity
+    }
+
+    #[must_use]
+    pub fn room_memberships(&self) -> &RoomMembershipReduction {
+        &self.room_memberships
     }
 }
 
@@ -112,6 +121,8 @@ pub enum AccountReduceError {
     Profile(#[from] ProfileReduceError),
     #[error(transparent)]
     Contacts(#[from] ContactProjectionError),
+    #[error(transparent)]
+    RoomMemberships(#[from] RoomMembershipReduceError),
     #[error("account snapshot exceeds a bounded vector limit")]
     SnapshotLimit,
     #[error("account view identifier encoding failed")]
@@ -189,6 +200,7 @@ fn reduce_account_with_limits(
         input.external_contacts.causal_nodes(),
     )?;
     let activity = project_activity(input.account_id, &domain.decoded);
+    let room_memberships = reduce_room_memberships(input.account_id, &domain.decoded)?;
     domain
         .decoded
         .retain(|operation| activity.retains(operation));
@@ -200,6 +212,8 @@ fn reduce_account_with_limits(
             .map_err(|_| AccountReduceError::SnapshotLimit)?,
         profile: profile.profile.clone(),
         contacts: ReducedContactViews::new(contacts.contacts.clone())
+            .map_err(|_| AccountReduceError::SnapshotLimit)?,
+        room_memberships: RoomMembershipViews::new(room_memberships.memberships().to_vec())
             .map_err(|_| AccountReduceError::SnapshotLimit)?,
         activity_retention: activity
             .retention_floor
@@ -224,6 +238,7 @@ fn reduce_account_with_limits(
         profile,
         contacts,
         activity,
+        room_memberships,
     })
 }
 

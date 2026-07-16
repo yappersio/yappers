@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
     codec::{CanonicalBody, CanonicalShapeError, decode_canonical_body, private},
-    ids::{AccountId, DeliveryId, FriendRequestId, OperationId, PacketId},
+    ids::{AccountId, DeliveryId, FriendRequestId, OperationId, PacketId, RoomId, RoomOperationId},
     limits::{
         ABOUT_STATUS_BYTES, ACCOUNT_OPERATION_BODY_BYTES, ACCOUNT_OPERATION_CAUSAL_REFS,
         DISPLAY_NAME_BYTES, PROFILE_SMALL_AVATAR_BYTES, SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
@@ -133,6 +133,15 @@ pub struct ActivityRetentionCheckpoint {
     pub minimum_generation: u32,
 }
 
+/// Personal-account navigation metadata. Room-core remains membership authority.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomMembershipJoined {
+    pub version: WireVersion,
+    pub room_id: RoomId,
+    pub member_grant_operation_id: RoomOperationId,
+    pub provider_account_id: AccountId,
+}
+
 pub(crate) fn activity_retention_coordinates_are_valid(
     minimum_partition: u32,
     minimum_generation: u32,
@@ -167,6 +176,8 @@ impl AccountOperationPayload {
             decode_canonical_body::<PacketActivity>(bytes).map(|_| ())
         } else if self.operation_kind == AccountOperationKind::ACTIVITY_RETENTION_CHECKPOINT {
             decode_canonical_body::<ActivityRetentionCheckpoint>(bytes).map(|_| ())
+        } else if self.operation_kind == AccountOperationKind::ROOM_MEMBERSHIP_JOINED {
+            decode_canonical_body::<RoomMembershipJoined>(bytes).map(|_| ())
         } else {
             return Err(CanonicalShapeError::new("unknown account operation kind"));
         };
@@ -233,6 +244,24 @@ canonical_domain_body!(
     AccountRequestExpired => "request-expired-v1",
     ContactRemoved => "contact-removed-v1",
 );
+
+impl private::Sealed for RoomMembershipJoined {}
+impl CanonicalBody for RoomMembershipJoined {
+    const BODY_NAME: &'static str = "room-membership-joined-v1";
+    const MAX_BODY_BYTES: usize = ACCOUNT_OPERATION_BODY_BYTES;
+
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        if self.room_id.as_bytes() == &[0; 32]
+            || self.member_grant_operation_id.as_bytes() == &[0; 32]
+            || self.provider_account_id.as_bytes() == &[0; 32]
+        {
+            return Err(CanonicalShapeError::new(
+                "room membership selectors must be nonzero",
+            ));
+        }
+        Ok(())
+    }
+}
 
 impl private::Sealed for PacketActivity {}
 impl CanonicalBody for PacketActivity {

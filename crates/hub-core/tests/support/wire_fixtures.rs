@@ -5,12 +5,13 @@ use hub_core::{
         AccountContactBlocked, AccountContactUnblocked, AccountOperationPayload,
         AccountRequestExpired, AccountRequestIgnored, ActivityRetentionCheckpoint, ContactAccepted,
         ContactRemoved, ContactRequested, PacketActivity, ProfileSet, RequestWithdrawn,
+        RoomMembershipJoined,
     },
     domains::{AadDomain, SignatureDomain, aad_transcript, signature_preimage},
     governance::{
         derive_document_id, derive_governance_op_id, derive_operation_id, derive_scope_id,
     },
-    ids::{AccountId, DeliveryId, FriendRequestId, OperationId, PacketId},
+    ids::{AccountId, DeliveryId, FriendRequestId, OperationId, PacketId, RoomId, RoomOperationId},
     manifest::derive_manifest_id,
     packet::derive_packet_id,
     wire::{
@@ -22,7 +23,7 @@ use hub_core::{
 use super::wire_fixture_graph::FixtureGraph;
 pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
     let graph = FixtureGraph::new();
-    let mut vectors = Vec::with_capacity(86);
+    let mut vectors = Vec::with_capacity(88);
 
     account_domain_vectors(&mut vectors);
 
@@ -271,7 +272,7 @@ pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
     ]);
 
     vectors.sort_unstable_by_key(|(name, _)| *name);
-    assert_eq!(vectors.len(), 86, "golden fixture vector count changed");
+    assert_eq!(vectors.len(), 88, "golden fixture vector count changed");
     assert!(
         vectors.windows(2).all(|pair| pair[0].0 != pair[1].0),
         "golden fixture names must be unique"
@@ -457,6 +458,21 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         AccountOperationKind::ACTIVITY_RETENTION_CHECKPOINT,
         empty_operation_parents(),
         &retention_checkpoint,
+    );
+
+    let room_membership = RoomMembershipJoined {
+        version,
+        room_id: RoomId::from_bytes([40; 32]),
+        member_grant_operation_id: RoomOperationId::from_bytes([41; 32]),
+        provider_account_id: AccountId::from_bytes([42; 32]),
+    };
+    domain_body_and_payload(
+        vectors,
+        "BODY_ROOM_MEMBERSHIP_JOINED",
+        "BODY_ACCOUNT_OPERATION_PAYLOAD_ROOM_MEMBERSHIP_JOINED",
+        AccountOperationKind::ROOM_MEMBERSHIP_JOINED,
+        empty_operation_parents(),
+        &room_membership,
     );
 }
 

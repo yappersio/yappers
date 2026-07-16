@@ -11,12 +11,12 @@ use crate::{
     domains::IdentifierDomain,
     ids::{
         AccountId, AccountViewId, DeviceId, FriendRequestId, GovernanceOpId, ManifestId,
-        OperationId, RelationshipEventId,
+        OperationId, RelationshipEventId, RoomId, RoomOperationId,
     },
     limits::{
         ABOUT_STATUS_BYTES, ACCOUNT_VIEW_SNAPSHOT_BYTES, ACTIVITY_VIEWS, CONTACT_VIEW_BYTES,
         CONTACT_VIEWS, DISPLAY_NAME_BYTES, GOVERNANCE_HEADS_PARENTS, PROFILE_SMALL_AVATAR_BYTES,
-        RELATIONSHIP_EVENT_PROVENANCE_BYTES, RELATIONSHIP_FREEZE_OPENINGS,
+        RELATIONSHIP_EVENT_PROVENANCE_BYTES, RELATIONSHIP_FREEZE_OPENINGS, ROOM_MEMBERSHIP_VIEWS,
         TRUSTED_RELATIONSHIP_LANE_HEAD_BYTES, TRUSTED_SOURCE_HEADS,
     },
     manifest::DeviceManifest,
@@ -26,6 +26,7 @@ use crate::{
 pub type TrustedSourceHeads = BoundedVec<TrustedSourceHead, TRUSTED_SOURCE_HEADS>;
 pub type ReducedContactViews = BoundedVec<ReducedContactView, CONTACT_VIEWS>;
 pub type ActivityViews = BoundedVec<ActivityView, ACTIVITY_VIEWS>;
+pub type RoomMembershipViews = BoundedVec<RoomMembershipView, ROOM_MEMBERSHIP_VIEWS>;
 pub type RelationshipGovernanceHeads = BoundedVec<GovernanceOpId, GOVERNANCE_HEADS_PARENTS>;
 pub type RelationshipFreezeGovernanceIds = BoundedVec<GovernanceOpId, RELATIONSHIP_FREEZE_OPENINGS>;
 
@@ -75,6 +76,15 @@ pub struct ActivityRetentionView {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomMembershipView {
+    pub room_id: RoomId,
+    pub member_grant_operation_id: RoomOperationId,
+    pub provider_account_id: AccountId,
+    pub joined_operation_id: OperationId,
+    pub joined_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrustedRelationshipLaneHead {
     pub version: WireVersion,
     pub event_account: AccountId,
@@ -114,6 +124,7 @@ pub struct AccountReductionIdBody {
     pub source_heads: TrustedSourceHeads,
     pub profile: Option<ProfileView>,
     pub contacts: ReducedContactViews,
+    pub room_memberships: RoomMembershipViews,
     pub activity_retention: Option<ActivityRetentionView>,
     pub activity: ActivityViews,
 }
@@ -185,6 +196,19 @@ impl ActivityRetentionView {
         activity_retention_coordinates_are_valid(self.minimum_partition, self.minimum_generation)
             .then_some(())
             .ok_or(ViewShapeError::InvalidActivityRetention)
+    }
+}
+
+impl RoomMembershipView {
+    pub fn validate_shape(&self) -> Result<(), ViewShapeError> {
+        if self.room_id.as_bytes() == &[0; 32]
+            || self.member_grant_operation_id.as_bytes() == &[0; 32]
+            || self.provider_account_id.as_bytes() == &[0; 32]
+            || self.joined_operation_id.as_bytes() == &[0; 32]
+        {
+            return Err(ViewShapeError::InvalidRoomMembership);
+        }
+        Ok(())
     }
 }
 
@@ -281,6 +305,17 @@ impl AccountReductionIdBody {
             }
             contact.validate_shape()?;
         }
+        if !self
+            .room_memberships
+            .as_slice()
+            .windows(2)
+            .all(|pair| pair[0].room_id < pair[1].room_id)
+        {
+            return Err(ViewShapeError::RoomMembershipsNotSortedUnique);
+        }
+        for membership in self.room_memberships.as_slice() {
+            membership.validate_shape()?;
+        }
         if let Some(retention) = &self.activity_retention {
             retention.validate_shape()?;
         }
@@ -346,6 +381,10 @@ pub enum ViewShapeError {
     ContactsNotSortedUnique,
     #[error("account cannot contain itself as a contact")]
     SelfContact,
+    #[error("room membership metadata is invalid")]
+    InvalidRoomMembership,
+    #[error("room memberships are not sorted and unique by room id")]
+    RoomMembershipsNotSortedUnique,
     #[error("activity is not in canonical selector and descending-sequence order")]
     ActivityNotSortedUnique,
     #[error("derived account view id does not match its canonical body")]
