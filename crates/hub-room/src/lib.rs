@@ -84,7 +84,7 @@ pub use durability::{
 pub use governance::{
     AcceptedRoomGovernance, RejectedSemanticRoomGovernance, RoomGovernanceInput,
     RoomGovernanceReduceError, RoomGovernanceReduction, RoomGovernanceRejectionReason,
-    RoomGovernanceState, RoomGovernanceStateBan, reduce_room_governance,
+    RoomGovernanceState, RoomGovernanceStateBan, RoomGovernanceStateInvite, reduce_room_governance,
 };
 pub use governance_dag::{
     BufferedRoomGovernance, CausallyAdmittedRoomGovernance, RejectedRoomGovernance,

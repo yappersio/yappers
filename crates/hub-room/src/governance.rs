@@ -29,6 +29,7 @@ pub enum RoomGovernanceRejectionReason {
     CannotTargetOwner,
     AdminCannotTargetAdmin,
     TargetMustBeMember,
+    TargetAlreadyMember,
     TargetBanned,
 }
 
@@ -45,11 +46,18 @@ pub struct RoomGovernanceStateBan {
     pub cutoff: RoomBanCutoff,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoomGovernanceStateInvite {
+    pub target_account_id: AccountId,
+    pub operation_id: RoomOperationId,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoomGovernanceState {
     pub owner_account_id: AccountId,
     pub members: Vec<AccountId>,
     pub admins: Vec<AccountId>,
+    pub invites: Vec<RoomGovernanceStateInvite>,
     pub bans: Vec<RoomGovernanceStateBan>,
 }
 
@@ -69,6 +77,14 @@ impl RoomGovernanceState {
         self.bans
             .binary_search_by_key(&account_id, |ban| ban.account_id)
             .is_ok()
+    }
+
+    #[must_use]
+    pub fn active_invite(&self, account_id: AccountId) -> Option<&RoomGovernanceStateInvite> {
+        self.invites
+            .binary_search_by_key(&account_id, |invite| invite.target_account_id)
+            .ok()
+            .map(|index| &self.invites[index])
     }
 }
 
@@ -129,6 +145,7 @@ struct InternalState {
     owner: OwnerClaim,
     members: BTreeMap<AccountId, RoleEvent>,
     admins: BTreeMap<AccountId, RoleEvent>,
+    invites: BTreeMap<AccountId, RoleEvent>,
     bans: BTreeMap<AccountId, BanRecord>,
 }
 
@@ -141,6 +158,7 @@ impl InternalState {
             },
             members: BTreeMap::new(),
             admins: BTreeMap::new(),
+            invites: BTreeMap::new(),
             bans: BTreeMap::new(),
         }
     }
@@ -315,6 +333,18 @@ fn reduce_room_governance_with_verifier(
                     );
                     changed = true;
                 }
+                if operation.action().action_kind == RoomGovernanceActionKind::INVITE_CREATED
+                    && operation.action().target_account_id == target
+                    && pass.accepted.contains(&operation_id)
+                    && graph.concurrent(denial_id, operation_id)?
+                    && !forced.contains_key(&operation_id)
+                {
+                    forced.insert(
+                        operation_id,
+                        RoomGovernanceRejectionReason::ConcurrentTargetDenial,
+                    );
+                    changed = true;
+                }
             }
         }
         if !changed {
@@ -447,6 +477,7 @@ fn apply_action(
                     }
                     state.members.insert(target, event(true));
                     state.admins.insert(target, event(true));
+                    state.invites.insert(target, event(false));
                 } else {
                     state.admins.insert(target, event(false));
                 }
@@ -463,6 +494,7 @@ fn apply_action(
                     return Ok(Err(RoomGovernanceRejectionReason::TargetBanned));
                 }
                 state.members.insert(target, event(true));
+                state.invites.insert(target, event(false));
             } else {
                 state.members.insert(target, event(false));
                 state.admins.insert(target, event(false));
@@ -490,6 +522,7 @@ fn apply_action(
             });
             state.members.insert(target, event(false));
             state.admins.insert(target, event(false));
+            state.invites.insert(target, event(false));
         }
         RoomGovernanceActionKind::OWNERSHIP_TRANSFERRED => {
             if !author_is_owner {
@@ -508,10 +541,29 @@ fn apply_action(
             state.admins.insert(author, event(true));
             state.members.insert(target, event(true));
             state.admins.insert(target, event(true));
+            state.invites.insert(target, event(false));
             state.owner = OwnerClaim {
                 operation_id: Some(operation_id),
                 account_id: target,
             };
+        }
+        RoomGovernanceActionKind::INVITE_CREATED => {
+            if !author_is_admin {
+                return Ok(Err(RoomGovernanceRejectionReason::AdminRequired));
+            }
+            if state.is_banned(target) {
+                return Ok(Err(RoomGovernanceRejectionReason::TargetBanned));
+            }
+            if state.is_member(target) {
+                return Ok(Err(RoomGovernanceRejectionReason::TargetAlreadyMember));
+            }
+            state.invites.insert(target, event(true));
+        }
+        RoomGovernanceActionKind::INVITE_REVOKED => {
+            if !author_is_admin {
+                return Ok(Err(RoomGovernanceRejectionReason::AdminRequired));
+            }
+            state.invites.insert(target, event(false));
         }
         _ => unreachable!("closed governance action registry"),
     }
@@ -542,6 +594,7 @@ fn merge_states(
     left.owner = merge_owner(&left.owner, &right.owner, graph)?;
     merge_role_maps(&mut left.members, &right.members, graph)?;
     merge_role_maps(&mut left.admins, &right.admins, graph)?;
+    merge_role_maps(&mut left.invites, &right.invites, graph)?;
     for (account, ban) in &right.bans {
         match left.bans.get(account) {
             None => {
@@ -668,10 +721,20 @@ fn public_state(state: &InternalState) -> RoomGovernanceState {
             cutoff: ban.cutoff,
         })
         .collect();
+    let invites = state
+        .invites
+        .iter()
+        .filter(|(account_id, event)| event.granted && !state.is_member(**account_id))
+        .map(|(target_account_id, event)| RoomGovernanceStateInvite {
+            target_account_id: *target_account_id,
+            operation_id: event.operation_id,
+        })
+        .collect();
     RoomGovernanceState {
         owner_account_id: state.owner.account_id,
         members,
         admins,
+        invites,
         bans,
     }
 }
