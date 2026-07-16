@@ -58,7 +58,7 @@ pub use authority::{
 };
 pub use channel_catch_up::{
     AcceptedRoomChannelCatchUp, RoomChannelCatchUpAdmissionError, RoomChannelCatchUpAdmissionInput,
-    admit_room_channel_catch_up,
+    admit_room_channel_catch_up, admit_room_channel_catch_up_recovery,
 };
 pub use channel_index_admission::{
     AcceptedRoomChannelIndexCandidate, RoomChannelIndexAdmissionError,
