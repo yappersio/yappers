@@ -55,7 +55,8 @@ pub use room_network::{
     RoomSyncDriverError, RoomSyncDriverResponder, RoomSyncEstablishedSession,
     RoomSyncInventoryError, RoomSyncNetworkAuth, RoomSyncNetworkClientError, RoomSyncNetworkError,
     RoomSyncNetworkResponder, RoomSyncRecoveryRecord, RoomSyncResponderSessionHandler,
-    RoomSyncRunOutcome, run_room_sync_initiator, run_room_sync_responder,
+    RoomSyncRunOutcome, run_room_sync_initiator, run_room_sync_recovery_initiator,
+    run_room_sync_responder,
 };
 pub use room_registry::{
     AcceptedRoomDocument, PersistedRoomDocument, RoomDocumentCommit, RoomDocumentRegistry,
