@@ -6,6 +6,8 @@ mod manifest_refresh;
 mod pairing;
 mod peer_governance;
 mod room_bootstrap;
+mod room_bootstrap_flow;
+mod room_bootstrap_io;
 mod room_live;
 mod room_live_admission;
 mod room_live_io;
@@ -51,6 +53,7 @@ pub use room_bootstrap::{
     RoomBootstrapInitiatorService, RoomBootstrapProtocolError, RoomBootstrapResponderService,
     RoomBootstrapServiceError, RoomBootstrapSession,
 };
+pub use room_bootstrap_io::{RoomBootstrapIoError, RoomBootstrapSessionIo};
 pub use room_live::{
     RoomLiveClient, RoomLiveClientError, RoomLiveHandler, RoomLiveInitiatorService,
     RoomLiveProtocolError, RoomLiveResponderService, RoomLiveServiceError, RoomLiveSession,
