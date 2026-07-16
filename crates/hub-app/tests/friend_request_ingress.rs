@@ -23,7 +23,10 @@ use hub_core::{
     },
     governance::GovernanceRefs,
     hub_card::HubCardUnsigned,
-    ids::{AccountId, DeliveryId, FriendRequestId, IrohEndpointId, MailboxInboxId},
+    ids::{
+        AccountId, DeliveryId, FriendRequestId, IrohEndpointId, MailboxInboxId, RoomId,
+        RoomOperationId,
+    },
     manifest::{
         DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
         RelayUrls, TransportBindingUnsigned,
@@ -35,6 +38,7 @@ use hub_core::{
         derive_relationship_event_id,
     },
     relationship_proof::RelationshipLaneProofCarrier,
+    room_join::{ROOM_JOIN_REQUEST_CONTENT_TYPE, RoomJoinRequest},
     wire::{
         ActivityDirection, ContentType, FriendSubmissionSecret, PacketKind, PayloadClass,
         RelationshipEventKind, WireVersion,
@@ -345,6 +349,38 @@ fn generic_body(sender: &AccountFixture, receiver: &AccountFixture) -> FriendPac
         },
         b"opaque generic bytes",
         &mut PatternEntropy(62),
+    )
+    .unwrap();
+    FriendPacketBody {
+        version: WireVersion::new(),
+        sender_manifest_governance_proof: sender.proof_bytes(),
+        packet,
+    }
+}
+
+fn room_join_body(
+    sender: &AccountFixture,
+    receiver: &AccountFixture,
+    request: &RoomJoinRequest,
+) -> FriendPacketBody {
+    let plaintext = encode_canonical_body(request).unwrap();
+    let packet = encrypt_packet(
+        &sender.device,
+        &sender.proof.manifest,
+        &receiver.proof.manifest,
+        PacketMetadata {
+            delivery_id: DeliveryId::from_bytes([63; 16]),
+            delivery_revision: 0,
+            packet_seq: 2,
+            created_at_ms: 1_200,
+            expires_at_ms: None,
+            kind: PacketKind::GENERIC,
+            content_type: ContentType::new(ROOM_JOIN_REQUEST_CONTENT_TYPE.to_owned()).unwrap(),
+            schema_version: 1,
+            payload_class: PayloadClass::INLINE,
+        },
+        &plaintext,
+        &mut PatternEntropy(64),
     )
     .unwrap();
     FriendPacketBody {
@@ -760,6 +796,100 @@ async fn generic_friend_packet_fails_closed_without_current_accepted_contact() {
     assert_eq!(
         diagnostic.observation.outcome,
         LocalDiagnosticOutcome::Rejected
+    );
+}
+
+#[tokio::test]
+async fn room_join_packet_persists_with_receipt_and_survives_restart() {
+    let sender = AccountFixture::new(SENDER_MNEMONIC, 17);
+    let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 38);
+    let live = support::live_authenticated_peer(sender.endpoint_secret.clone()).await;
+    let receiver_account = receiver.root.account_id();
+    let sender_account = sender.root.account_id();
+    let receiver_proof = receiver.proof_bytes();
+    let receiver_card = receiver.card();
+    let friend_request = request_body(&sender, &receiver);
+    let request = RoomJoinRequest {
+        version: WireVersion::new(),
+        room_id: RoomId::from_bytes([71; 32]),
+        invite_operation_id: RoomOperationId::from_bytes([72; 32]),
+        requester_account_id: sender_account,
+        request_nonce: [73; 32],
+    };
+    let body = room_join_body(&sender, &receiver, &request);
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    install_local_account(&app, &receiver);
+    let receiver_device = Arc::new(receiver.device);
+    let request_ingress = FriendRequestIngress::with_clock(
+        Arc::clone(&app),
+        Arc::clone(&receiver_device),
+        receiver_proof.clone(),
+        fixed_time,
+    )
+    .unwrap();
+    request_ingress
+        .receive(live.peer(), FriendControlBody::Request(friend_request))
+        .unwrap();
+    app.friend_authoring()
+        .accept(
+            Arc::clone(&receiver_device),
+            receiver_proof.clone(),
+            &receiver_card,
+            sender_account,
+            FriendRequestId::from_bytes([41; 16]),
+            2_500,
+            &mut PatternEntropy(91),
+        )
+        .unwrap();
+
+    let packet_id = body.packet.packet_id;
+    let packet_ingress = FriendPacketIngress::with_clock(
+        Arc::clone(&app),
+        receiver_device,
+        receiver_proof,
+        later_time,
+    )
+    .unwrap();
+    let first_receipt = packet_ingress.receive(live.peer(), body.clone()).unwrap();
+    let replayed_receipt = packet_ingress.receive(live.peer(), body).unwrap();
+    assert_eq!(first_receipt, replayed_receipt);
+    assert!(
+        app.store()
+            .inbox()
+            .lookup_receipt(packet_id)
+            .unwrap()
+            .is_some()
+    );
+    let stored = app
+        .store()
+        .room_join_requests()
+        .get(
+            receiver_account,
+            request.room_id,
+            sender_account,
+            request.request_nonce,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.request, request);
+    drop(packet_ingress);
+    drop(request_ingress);
+    drop(app);
+
+    let reopened = HubApp::open(Some(directory.path())).unwrap();
+    assert!(
+        reopened
+            .store()
+            .room_join_requests()
+            .get(
+                receiver_account,
+                request.room_id,
+                sender_account,
+                request.request_nonce,
+            )
+            .unwrap()
+            .is_some()
     );
 }
 

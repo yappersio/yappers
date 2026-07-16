@@ -179,6 +179,32 @@ impl<'store> InboxRepository<'store> {
         )
     }
 
+    pub fn receive_room_join_request<F>(
+        &self,
+        verified: &VerifiedPacket,
+        plaintext: &[u8],
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        if !verified.matches_plaintext(plaintext) {
+            return Err(InboxStoreError::RoomJoinPlaintextMismatch);
+        }
+        let request = decode_canonical_body::<hub_core::room_join::RoomJoinRequest>(plaintext)?;
+        let envelope = verified.envelope();
+        self.receive_with_hook(
+            verified,
+            build_receipt,
+            |write| {
+                require_accepted_contact(write, envelope.to_account, envelope.from_account)?;
+                crate::room_join_request::insert_in_write(write, envelope, &request)?;
+                Ok(())
+            },
+            |_| Ok(()),
+        )
+    }
+
     pub(crate) fn receive_with_hook<F, P, H>(
         &self,
         verified: &VerifiedPacket,
@@ -570,6 +596,8 @@ pub enum InboxStoreError {
     Relationship(#[from] crate::RelationshipStoreError),
     #[error(transparent)]
     ActivityPublication(#[from] crate::ActivityPublicationStoreError),
+    #[error(transparent)]
+    RoomJoinRequest(#[from] crate::RoomJoinRequestStoreError),
     #[error("packet id is already bound to different envelope bytes")]
     PacketConflict,
     #[error("delivery id is already bound to a different sender or recipient")]
@@ -606,4 +634,6 @@ pub enum InboxStoreError {
     InvalidAccountView,
     #[error("generic friend packet sender is not an Accepted contact")]
     ContactNotAccepted,
+    #[error("room join request plaintext does not match verified packet")]
+    RoomJoinPlaintextMismatch,
 }

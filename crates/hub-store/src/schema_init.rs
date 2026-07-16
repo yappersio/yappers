@@ -92,6 +92,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_PEER_SYNC_STATES)?;
     write.open_table(schema::ROOM_DURABILITY_BOOKS)?;
     write.open_table(schema::ROOM_OUTBOX)?;
+    write.open_table(schema::ROOM_JOIN_REQUESTS)?;
     Ok(())
 }
 

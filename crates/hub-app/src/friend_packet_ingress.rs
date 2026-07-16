@@ -7,6 +7,7 @@ use hub_core::{
     friend::{FriendPacketBody, ReceiptBody},
     manifest::{DeviceManifest, ManifestProofBytes},
     receipt::ReceiptUnsigned,
+    room_join::ROOM_JOIN_REQUEST_CONTENT_TYPE,
     wire::{ReceiptStatus, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, decrypt_verified_packet, verify_receipt_for_manifest};
@@ -131,33 +132,42 @@ impl FriendPacketIngress {
         }) {
             return Err(FriendPacketIngressError::TransportBindingMismatch);
         }
-        let (verified_packet, _) = decrypt_verified_packet(
+        let (verified_packet, plaintext) = decrypt_verified_packet(
             &self.recipient,
             &self.recipient_manifest,
             &sender.manifest,
             envelope,
             now_ms,
         )?;
-        let outcome = self.app.store().inbox().receive_from_accepted_contact(
-            &verified_packet,
-            |context| {
-                let receipt = self.recipient.sign_receipt(ReceiptUnsigned {
-                    version: WireVersion::new(),
-                    delivery_id: context.envelope.delivery_id,
-                    delivery_revision: context.envelope.delivery_revision,
-                    packet_id: context.envelope.packet_id,
-                    sender_account: context.envelope.from_account,
-                    receiver_account: context.envelope.to_account,
-                    receiving_device: self.recipient.device_id(),
-                    receiving_device_generation: self.recipient.generation(),
-                    recipient_manifest_id: context.envelope.recipient_manifest_id,
-                    receipt_seq: context.receipt_seq,
-                    status: ReceiptStatus::RECEIVED,
-                    received_at_ms: now_ms,
-                })?;
-                verify_receipt_for_manifest(&receipt, &self.recipient_manifest).map_err(Into::into)
-            },
-        )?;
+        let build_receipt = |context: hub_store::InboxReceiveContext<'_>| {
+            let receipt = self.recipient.sign_receipt(ReceiptUnsigned {
+                version: WireVersion::new(),
+                delivery_id: context.envelope.delivery_id,
+                delivery_revision: context.envelope.delivery_revision,
+                packet_id: context.envelope.packet_id,
+                sender_account: context.envelope.from_account,
+                receiver_account: context.envelope.to_account,
+                receiving_device: self.recipient.device_id(),
+                receiving_device_generation: self.recipient.generation(),
+                recipient_manifest_id: context.envelope.recipient_manifest_id,
+                receipt_seq: context.receipt_seq,
+                status: ReceiptStatus::RECEIVED,
+                received_at_ms: now_ms,
+            })?;
+            verify_receipt_for_manifest(&receipt, &self.recipient_manifest).map_err(Into::into)
+        };
+        let outcome = if envelope.content_type.as_str() == ROOM_JOIN_REQUEST_CONTENT_TYPE {
+            self.app.store().inbox().receive_room_join_request(
+                &verified_packet,
+                &plaintext,
+                build_receipt,
+            )?
+        } else {
+            self.app
+                .store()
+                .inbox()
+                .receive_from_accepted_contact(&verified_packet, build_receipt)?
+        };
         // Receipt and envelope are durable; a failed derived publication is restart-recoverable.
         let _ = self.app.activity().publish_received(
             &self.recipient,

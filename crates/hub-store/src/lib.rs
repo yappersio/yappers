@@ -32,6 +32,7 @@ mod room_channel_index;
 mod room_core;
 mod room_durability_store;
 mod room_freeze;
+mod room_join_request;
 mod room_outbox_store;
 mod room_peer_sync_state;
 mod room_revision_audit;
@@ -149,6 +150,11 @@ pub use room_freeze::{
     MAX_ROOM_FREEZE_OPENING_RECORDS, MAX_ROOM_FREEZE_OPENING_RECORDS_PER_ROOM,
     MAX_ROOM_FREEZE_OPENING_STORED_BYTES_TOTAL, ReceivedRoomFreezeCommit, RoomFreezeRepository,
     RoomFreezeStoreError,
+};
+pub use room_join_request::{
+    MAX_ROOM_JOIN_REQUEST_BYTES_TOTAL, MAX_ROOM_JOIN_REQUEST_RECORDS,
+    MAX_ROOM_JOIN_REQUEST_RESULTS, RoomJoinRequestInsertOutcome, RoomJoinRequestRecord,
+    RoomJoinRequestRepository, RoomJoinRequestStoreError,
 };
 pub use room_outbox_store::{
     MAX_ROOM_OUTBOX_BYTES_TOTAL, MAX_ROOM_OUTBOX_QUERY_RECORDS, MAX_ROOM_OUTBOX_RECORD_BYTES,

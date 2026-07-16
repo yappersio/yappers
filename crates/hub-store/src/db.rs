@@ -72,6 +72,7 @@ impl Store {
             Err(_) => return Err(StoreError::Corrupt("room outbox audit failed")),
         }
         crate::room_revision_audit::audit(&store.database)?;
+        crate::room_join_request::audit(&store.database)?;
         Ok(store)
     }
 
@@ -237,6 +238,11 @@ impl Store {
     #[must_use]
     pub fn room_outbox(&self) -> crate::RoomOutboxRepository<'_> {
         crate::RoomOutboxRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn room_join_requests(&self) -> crate::RoomJoinRequestRepository<'_> {
+        crate::RoomJoinRequestRepository::new(self)
     }
 
     pub(crate) fn database(&self) -> &redb::Database {
