@@ -43,9 +43,10 @@ mod sync_document_tests;
 pub use admission::{
     AcceptedRoomCoreCandidate, AcceptedRoomLaneCatalog, AcceptedRoomLaneHead,
     AcceptedRoomLaneIndex, AcceptedRoomRecovery, MAX_ROOM_ACCOUNT_AUTHORITIES,
-    RoomAccountAuthority, RoomAccountAuthorityBinding, RoomAuthorityHead, RoomCoreAdmissionError,
-    RoomCoreAdmissionInput, RoomCoreUpdateAdmissionInput, admit_room_core_candidate,
-    admit_room_core_update_candidate,
+    ReboundRoomAuthority, RoomAccountAuthority, RoomAccountAuthorityBinding, RoomAuthorityHead,
+    RoomAuthorityRebindInput, RoomCoreAdmissionError, RoomCoreAdmissionInput,
+    RoomCoreUpdateAdmissionInput, admit_room_core_candidate, admit_room_core_update_candidate,
+    rebind_room_authority,
 };
 pub use author_lane::{
     AccountAuthorizedRoomLaneReduction, BufferedRoomOperation, RejectedRoomOperation,

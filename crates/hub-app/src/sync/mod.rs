@@ -43,6 +43,7 @@ pub use relationship_session::{RelationshipSyncSession, RelationshipSyncSessionE
 pub use room_admission::{AdmittedRoomDocument, RoomDocumentAdmissionError};
 pub(crate) use room_admission::{
     admit_local_room_core_update, prepare_received_room_freeze_evidence,
+    rebind_local_room_authority,
 };
 pub(crate) use room_authority::RoomAuthorityRegistry;
 pub use room_authority::{

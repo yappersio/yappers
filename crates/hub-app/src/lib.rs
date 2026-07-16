@@ -427,6 +427,24 @@ impl HubApp {
             .install_recovered(self.store(), recovery, channel_indexes, segments)
     }
 
+    pub fn rebind_local_room_authority(
+        &self,
+        room_id: hub_core::ids::RoomId,
+    ) -> Result<u64, sync::RoomDocumentAdmissionError> {
+        let identity = self
+            .store()
+            .local_identity()?
+            .ok_or(sync::RoomDocumentAdmissionError::RoomCoreProofUnavailable)?;
+        let owner = self
+            .room_owners
+            .owner(room_id)
+            .map_err(|_| sync::RoomAuthorityRegistryError::Unavailable)?;
+        let _guard = owner
+            .lock()
+            .map_err(|_| sync::RoomAuthorityRegistryError::Unavailable)?;
+        sync::rebind_local_room_authority(self, identity.account_id(), room_id)
+    }
+
     pub fn current_room_authority(
         &self,
         room_id: hub_core::ids::RoomId,
