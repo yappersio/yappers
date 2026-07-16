@@ -67,11 +67,12 @@ pub(crate) use room_network::test_support::RoomNetworkFixture;
 pub use room_network::{
     AuthorizedRoomBootstrapIoError, AuthorizedRoomBootstrapMember,
     AuthorizedRoomBootstrapProviderSession, AuthorizedRoomSyncIoError, AuthorizedRoomSyncSession,
-    RecoveringRoomSyncSession, RoomBootstrapNetworkResponder, RoomBootstrapResponderSessionHandler,
-    RoomSyncDriverError, RoomSyncDriverResponder, RoomSyncEstablishedSession,
-    RoomSyncInventoryError, RoomSyncNetworkAuth, RoomSyncNetworkClientError, RoomSyncNetworkError,
-    RoomSyncNetworkResponder, RoomSyncRecoveryRecord, RoomSyncResponderSessionHandler,
-    RoomSyncRunOutcome, run_room_sync_initiator, run_room_sync_recovery_initiator,
+    RecoveringRoomSyncSession, RoomBootstrapDriverError, RoomBootstrapNetworkResponder,
+    RoomBootstrapResponderSessionHandler, RoomSyncDriverError, RoomSyncDriverResponder,
+    RoomSyncEstablishedSession, RoomSyncInventoryError, RoomSyncNetworkAuth,
+    RoomSyncNetworkClientError, RoomSyncNetworkError, RoomSyncNetworkResponder,
+    RoomSyncRecoveryRecord, RoomSyncResponderSessionHandler, RoomSyncRunOutcome,
+    run_room_bootstrap_provider, run_room_sync_initiator, run_room_sync_recovery_initiator,
     run_room_sync_responder,
 };
 pub use room_registry::{
