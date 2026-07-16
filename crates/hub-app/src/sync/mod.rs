@@ -65,7 +65,9 @@ pub use room_live_network::{
 #[cfg(test)]
 pub(crate) use room_network::test_support::RoomNetworkFixture;
 pub use room_network::{
-    AuthorizedRoomSyncIoError, AuthorizedRoomSyncSession, RecoveringRoomSyncSession,
+    AuthorizedRoomBootstrapIoError, AuthorizedRoomBootstrapMember,
+    AuthorizedRoomBootstrapProviderSession, AuthorizedRoomSyncIoError, AuthorizedRoomSyncSession,
+    RecoveringRoomSyncSession, RoomBootstrapNetworkResponder, RoomBootstrapResponderSessionHandler,
     RoomSyncDriverError, RoomSyncDriverResponder, RoomSyncEstablishedSession,
     RoomSyncInventoryError, RoomSyncNetworkAuth, RoomSyncNetworkClientError, RoomSyncNetworkError,
     RoomSyncNetworkResponder, RoomSyncRecoveryRecord, RoomSyncResponderSessionHandler,
