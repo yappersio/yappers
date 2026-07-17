@@ -97,7 +97,8 @@ pub use message_reducer::{
 };
 pub use provider::{
     MAX_ROOM_PROVIDER_CANDIDATES, RoomProviderAdmissionInput, RoomProviderApply, RoomProviderBook,
-    RoomProviderError, RoomProviderKey, RoomProviderSelectionInput,
+    RoomProviderBookSnapshot, RoomProviderError, RoomProviderKey, RoomProviderRecord,
+    RoomProviderSelectionInput,
 };
 pub use segment_admission::{
     AcceptedRoomSegmentCandidate, RoomSegmentAdmissionError, RoomSegmentAdmissionInput,
