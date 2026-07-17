@@ -27,6 +27,7 @@ mod message_reducer;
 mod provider;
 #[cfg(test)]
 mod provider_tests;
+mod retained_recovery;
 mod segment_admission;
 #[cfg(test)]
 mod segment_admission_tests;
@@ -99,6 +100,11 @@ pub use provider::{
     MAX_ROOM_PROVIDER_CANDIDATES, RoomProviderAdmissionInput, RoomProviderApply, RoomProviderBook,
     RoomProviderBookSnapshot, RoomProviderError, RoomProviderKey, RoomProviderRecord,
     RoomProviderSelectionInput,
+};
+pub use retained_recovery::{
+    AcceptedRetainedRoomClosure, RetainedRoomChannelIndexDocument,
+    RetainedRoomClosureRecoveryError, RetainedRoomClosureRecoveryInput, RetainedRoomCoreDocument,
+    RetainedRoomSegmentDocument, recover_retained_room_closure,
 };
 pub use segment_admission::{
     AcceptedRoomSegmentCandidate, RoomSegmentAdmissionError, RoomSegmentAdmissionInput,
