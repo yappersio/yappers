@@ -74,6 +74,7 @@ pub struct RoomDocumentIdBody {
     pub version: WireVersion,
     pub room_id: RoomId,
     pub document_kind: RoomDocumentKind,
+    pub generation: u32,
     pub channel_id: Option<RoomChannelId>,
     pub segment_id: Option<RoomSegmentId>,
 }
@@ -105,14 +106,19 @@ impl RoomSegmentIdBody {
 impl RoomDocumentIdBody {
     pub fn validate_shape(self) -> Result<(), RoomDocumentShapeError> {
         validate_room_id(self.room_id)?;
-        match (self.document_kind, self.channel_id, self.segment_id) {
-            (RoomDocumentKind::ROOM_CORE, None, None) => Ok(()),
-            (RoomDocumentKind::CHANNEL_INDEX, Some(channel), None)
+        match (
+            self.document_kind,
+            self.generation,
+            self.channel_id,
+            self.segment_id,
+        ) {
+            (RoomDocumentKind::ROOM_CORE, 1, None, None) => Ok(()),
+            (RoomDocumentKind::CHANNEL_INDEX, 1.., Some(channel), None)
                 if channel.as_bytes() != &[0; 32] =>
             {
                 Ok(())
             }
-            (RoomDocumentKind::CHANNEL_SEGMENT, Some(channel), Some(segment))
+            (RoomDocumentKind::CHANNEL_SEGMENT, 1, Some(channel), Some(segment))
                 if channel.as_bytes() != &[0; 32] && segment.as_bytes() != &[0; 32] =>
             {
                 Ok(())
@@ -127,6 +133,7 @@ impl RoomDocumentIdBody {
             version: WireVersion::new(),
             room_id,
             document_kind: RoomDocumentKind::ROOM_CORE,
+            generation: 1,
             channel_id: None,
             segment_id: None,
         }
@@ -134,10 +141,20 @@ impl RoomDocumentIdBody {
 
     #[must_use]
     pub const fn channel_index(room_id: RoomId, channel_id: RoomChannelId) -> Self {
+        Self::channel_index_generation(room_id, channel_id, 1)
+    }
+
+    #[must_use]
+    pub const fn channel_index_generation(
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        generation: u32,
+    ) -> Self {
         Self {
             version: WireVersion::new(),
             room_id,
             document_kind: RoomDocumentKind::CHANNEL_INDEX,
+            generation,
             channel_id: Some(channel_id),
             segment_id: None,
         }
@@ -153,6 +170,7 @@ impl RoomDocumentIdBody {
             version: WireVersion::new(),
             room_id,
             document_kind: RoomDocumentKind::CHANNEL_SEGMENT,
+            generation: 1,
             channel_id: Some(channel_id),
             segment_id: Some(segment_id),
         }
