@@ -14,6 +14,7 @@ use crate::{
         RoomChannelIdBody, RoomSegmentIdBody, derive_room_channel_id, derive_room_segment_id,
     },
     room_operation::{RoomOperationKind, SignedRoomOperation},
+    room_retention::RoomRetentionCheckpoint,
     wire::WireVersion,
 };
 
@@ -97,12 +98,13 @@ pub struct RoomSegmentIndexAction {
     pub action_kind: RoomSegmentIndexActionKind,
     pub room_id: RoomId,
     pub channel_id: RoomChannelId,
+    pub index_generation: u32,
     pub index_sequence: u64,
     pub previous_index_operation_id: Option<RoomOperationId>,
     pub segment_id: Option<RoomSegmentId>,
     pub segment_body: Option<RoomSegmentIdBody>,
     pub checkpoint: Option<RoomSegmentCheckpoint>,
-    pub retain_from_sequence: Option<u64>,
+    pub retention_checkpoint: Option<RoomRetentionCheckpoint>,
 }
 
 impl RoomChannelAction {
@@ -186,7 +188,10 @@ impl RoomSegmentCheckpoint {
 
 impl RoomSegmentIndexAction {
     pub fn validate_shape(&self) -> Result<(), RoomChannelShapeError> {
-        if self.room_id.as_bytes() == &[0; 32] || self.channel_id.as_bytes() == &[0; 32] {
+        if self.room_id.as_bytes() == &[0; 32]
+            || self.channel_id.as_bytes() == &[0; 32]
+            || self.index_generation == 0
+        {
             return Err(RoomChannelShapeError::InvalidSegmentScope);
         }
         match (self.index_sequence, self.previous_index_operation_id) {
@@ -208,7 +213,7 @@ impl RoomSegmentIndexAction {
                         .map_err(|_| RoomChannelShapeError::InvalidSegmentOpen)?
                         != segment_id
                     || self.checkpoint.is_some()
-                    || self.retain_from_sequence.is_some()
+                    || self.retention_checkpoint.is_some()
                 {
                     return Err(RoomChannelShapeError::InvalidSegmentOpen);
                 }
@@ -224,7 +229,7 @@ impl RoomSegmentIndexAction {
                 checkpoint.validate_shape()?;
                 if checkpoint.segment_id != segment_id
                     || self.segment_body.is_some()
-                    || self.retain_from_sequence.is_some()
+                    || self.retention_checkpoint.is_some()
                 {
                     return Err(RoomChannelShapeError::InvalidSegmentSeal);
                 }
@@ -233,9 +238,19 @@ impl RoomSegmentIndexAction {
                 if self.segment_id.is_some()
                     || self.segment_body.is_some()
                     || self.checkpoint.is_some()
-                    || self
-                        .retain_from_sequence
-                        .is_none_or(|sequence| sequence == 0)
+                {
+                    return Err(RoomChannelShapeError::InvalidRetentionAdvance);
+                }
+                let checkpoint = self
+                    .retention_checkpoint
+                    .as_ref()
+                    .ok_or(RoomChannelShapeError::InvalidRetentionAdvance)?;
+                checkpoint
+                    .validate_shape()
+                    .map_err(|_| RoomChannelShapeError::InvalidRetentionAdvance)?;
+                if checkpoint.room_id != self.room_id
+                    || checkpoint.channel_id != self.channel_id
+                    || checkpoint.next_index_generation != self.index_generation
                 {
                     return Err(RoomChannelShapeError::InvalidRetentionAdvance);
                 }
