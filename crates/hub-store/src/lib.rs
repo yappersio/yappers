@@ -36,6 +36,7 @@ mod room_genesis_freeze;
 mod room_join_request;
 mod room_outbox_store;
 mod room_peer_sync_state;
+mod room_provider_store;
 mod room_revision_audit;
 mod room_segment;
 mod schema;
@@ -173,6 +174,11 @@ pub use room_peer_sync_state::{
     MAX_ROOM_PEER_SYNC_STATES_TOTAL, RoomPeerSyncCommitError, RoomPeerSyncKey,
     RoomPeerSyncRepository, RoomPeerSyncStateSnapshot, RoomPeerSyncStateUpdate,
     RoomPeerSyncStoreError,
+};
+pub use room_provider_store::{
+    MAX_ROOM_PROVIDER_BOOK_BYTES_TOTAL, MAX_ROOM_PROVIDER_BOOK_RECORD_BYTES,
+    MAX_ROOM_PROVIDER_BOOK_RECORDS, PersistedRoomProviderBook, RoomProviderRepository,
+    RoomProviderStoreError,
 };
 pub use room_segment::{
     MAX_ROOM_SEGMENT_RECORDS, MAX_ROOM_SEGMENT_STORED_BYTES_TOTAL, PersistedRoomSegmentSnapshot,
