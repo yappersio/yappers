@@ -272,7 +272,6 @@ pub fn reduce_room_governance(
     reduce_room_governance_with_verifier(input.dag, |_, _| false)
 }
 
-#[cfg(test)]
 pub(crate) fn reduce_room_governance_with_cutoffs(
     dag: &RoomGovernanceDagReduction,
     cutoffs: &[crate::ban_cutoff::VerifiedRoomBanCutoff],

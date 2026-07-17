@@ -5,7 +5,6 @@ mod admission;
 mod admission_tests;
 mod author_lane;
 mod authority;
-#[cfg(test)]
 mod ban_cutoff;
 #[cfg(test)]
 mod ban_cutoff_tests;
