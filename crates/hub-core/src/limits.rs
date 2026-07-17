@@ -61,6 +61,7 @@ pub const ROOM_CHANNEL_NAME_BYTES: usize = 100;
 pub const ROOM_CHANNEL_TOPIC_BYTES: usize = 1_024;
 pub const ROOM_CHANNEL_ACTION_BYTES: usize = 4_096;
 pub const ROOM_SEGMENT_INDEX_ACTION_BYTES: usize = 49_152;
+pub const ROOM_ACTIVE_SEGMENT_MAX_AGE_MS: u64 = 7 * 24 * 60 * 60_000;
 pub const ROOM_MESSAGE_ID_BODY_BYTES: usize = 128;
 pub const ROOM_MESSAGE_CONTENT_BYTES: usize = 16_384;
 pub const ROOM_ATTACHMENT_REF_BYTES: usize = 1_024;
