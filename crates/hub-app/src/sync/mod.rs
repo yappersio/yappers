@@ -14,6 +14,9 @@ mod room_durability;
 mod room_durability_tests;
 mod room_live_network;
 mod room_network;
+mod room_provider;
+#[cfg(test)]
+mod room_provider_tests;
 #[cfg(test)]
 mod room_outbox_tests;
 mod room_registry;
@@ -61,6 +64,10 @@ pub(crate) use room_durability::{apply_room_durability_claim, author_room_durabi
 pub use room_live_network::{
     AuthorizedRoomLiveClientSession, AuthorizedRoomLiveResponderSession, RoomLiveNetworkAuth,
     RoomLiveNetworkError, RoomLiveNetworkResponder, RoomLiveResponderSessionHandler,
+};
+pub use room_provider::{RoomProviderLifecycleError, RoomProviderRoute};
+pub(crate) use room_provider::{
+    apply_room_provider_hint, author_room_provider_hint, room_provider_routes,
 };
 #[cfg(test)]
 pub(crate) use room_network::test_support::RoomNetworkFixture;

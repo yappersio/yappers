@@ -663,6 +663,35 @@ impl HubApp {
         sync::author_room_durability_claim(self, device, checkpoint, issued_at_ms, retain_until_ms)
     }
 
+    pub fn apply_room_provider_hint(
+        &self,
+        hint: hub_core::room_live::SignedRoomProviderHint,
+        now_ms: u64,
+    ) -> Result<hub_room::RoomProviderApply, sync::RoomProviderLifecycleError> {
+        sync::apply_room_provider_hint(self, hint, now_ms)
+    }
+
+    pub fn author_room_provider_hint(
+        &self,
+        device: &hub_crypto::DeviceKeyBundle,
+        room_id: hub_core::ids::RoomId,
+        available: bool,
+        issued_at_ms: u64,
+    ) -> Result<
+        hub_core::room_live::SignedRoomProviderHint,
+        sync::RoomProviderLifecycleError,
+    > {
+        sync::author_room_provider_hint(self, device, room_id, available, issued_at_ms)
+    }
+
+    pub fn room_provider_routes(
+        &self,
+        room_id: hub_core::ids::RoomId,
+        now_ms: u64,
+    ) -> Result<Vec<sync::RoomProviderRoute>, sync::RoomProviderLifecycleError> {
+        sync::room_provider_routes(self, room_id, now_ms)
+    }
+
     fn refresh_current_binding(
         &self,
         state: &mut AccountAuthorityState,
