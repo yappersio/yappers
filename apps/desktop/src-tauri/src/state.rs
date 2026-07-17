@@ -54,6 +54,7 @@ pub struct DesktopState {
     app: Arc<HubApp>,
     revision: AtomicU64,
     schema_version: u64,
+    prerelease_data_archived: bool,
     account: Mutex<StartupAccount>,
     operations: AsyncMutex<()>,
     joiner_pairing: Mutex<JoinerPairingState>,
@@ -104,6 +105,7 @@ struct BackendSnapshot {
     store_open: bool,
     schema_version: u64,
     supported_schema_version: u64,
+    prerelease_data_archived: bool,
     network: NetworkSnapshot,
 }
 
@@ -260,7 +262,8 @@ impl DesktopState {
         data_dir: Option<&Path>,
         network_config: Option<DesktopNetworkConfig>,
     ) -> Result<Self, DesktopOpenError> {
-        let app = Arc::new(HubApp::open(data_dir)?);
+        let (app, archived_data) = HubApp::open_with_prerelease_recovery(data_dir)?;
+        let app = Arc::new(app);
         let network_config = network_config
             .map(|config| config.preserve_existing_route(&app))
             .transpose()?;
@@ -280,6 +283,7 @@ impl DesktopState {
             app,
             revision: AtomicU64::new(0),
             schema_version,
+            prerelease_data_archived: archived_data.is_some(),
             account: Mutex::new(account),
             operations: AsyncMutex::new(()),
             joiner_pairing: Mutex::new(joiner_pairing),
@@ -631,6 +635,7 @@ impl DesktopState {
                 store_open: true,
                 schema_version: self.schema_version,
                 supported_schema_version: hub_store::Store::supported_schema_version(),
+                prerelease_data_archived: self.prerelease_data_archived,
                 network: self.network_status().into(),
             },
             account: account_snapshot(

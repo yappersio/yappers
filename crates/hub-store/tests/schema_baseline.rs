@@ -150,6 +150,40 @@ fn stale_baseline_without_document_recovery_is_rejected() {
 }
 
 #[test]
+fn prerelease_recovery_archives_stale_data_and_opens_fresh_baseline() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let path = store.database_path();
+    drop(store);
+
+    let database = redb::Database::open(path).unwrap();
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(TableDefinition::<&str, &str>::new("stale_table"))
+        .unwrap();
+    write.commit().unwrap();
+    drop(database);
+    std::fs::create_dir(temp.path().join("vault")).unwrap();
+    std::fs::write(temp.path().join("vault").join("device.vault"), b"old").unwrap();
+    std::fs::write(temp.path().join("identity.current"), b"old").unwrap();
+
+    let (store, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
+    let archive = archive.expect("stale data should be archived");
+
+    assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    assert!(archive.join("hub.redb").exists());
+    assert!(archive.join("vault").join("device.vault").exists());
+    assert!(archive.join("identity.current").exists());
+    assert!(temp.path().join("hub.redb").exists());
+    assert!(!temp.path().join("vault").exists());
+    assert!(temp.path().join(".hub.lock").exists());
+    drop(store);
+
+    let (_, second_archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
+    assert!(second_archive.is_none());
+}
+
+#[test]
 fn missing_or_extra_table_is_rejected_without_repair() {
     for extra in [false, true] {
         let temp = tempfile::tempdir().unwrap();

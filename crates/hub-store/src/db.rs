@@ -1,11 +1,14 @@
 use std::{
+    fs,
     path::{Path, PathBuf},
     sync::Mutex,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use crate::{DataDir, StoreError, StoreResult, data_dir::InstanceLock, schema_init};
 
 const DATABASE_FILE: &str = "hub.redb";
+const PRERELEASE_ARCHIVE_PREFIX: &str = "incompatible-data-";
 
 pub struct Store {
     data_dir: DataDir,
@@ -75,6 +78,22 @@ impl Store {
         crate::room_revision_audit::audit(&store.database)?;
         crate::room_join_request::audit(&store.database)?;
         Ok(store)
+    }
+
+    /// Archives an unreleased incompatible schema before opening a fresh baseline.
+    pub fn open_with_prerelease_recovery(
+        data_dir: Option<&Path>,
+    ) -> StoreResult<(Self, Option<PathBuf>)> {
+        match Self::open(data_dir) {
+            Ok(store) => Ok((store, None)),
+            Err(error) if is_prerelease_schema_incompatible(&error) => {
+                let data_dir = DataDir::resolve(data_dir)?;
+                let archive = archive_incompatible_data(&data_dir)?;
+                let store = Self::open(Some(data_dir.path()))?;
+                Ok((store, Some(archive)))
+            }
+            Err(error) => Err(error),
+        }
     }
 
     #[must_use]
@@ -253,5 +272,88 @@ impl Store {
 
     pub(crate) fn database(&self) -> &redb::Database {
         &self.database
+    }
+}
+
+fn is_prerelease_schema_incompatible(error: &StoreError) -> bool {
+    matches!(
+        error,
+        StoreError::UnsupportedSchema { .. }
+            | StoreError::MissingSchema
+            | StoreError::TableSetMismatch
+    )
+}
+
+fn archive_incompatible_data(data_dir: &DataDir) -> StoreResult<PathBuf> {
+    let _lock = data_dir.lock()?;
+    let archive = create_archive_directory(data_dir.path())?;
+    let entries = fs::read_dir(data_dir.path())
+        .map_err(|source| prerelease_archive_io("read data directory", data_dir.path(), source))?;
+
+    for entry in entries {
+        let entry = entry.map_err(|source| {
+            prerelease_archive_io("read data directory entry", data_dir.path(), source)
+        })?;
+        let name = entry.file_name();
+        let name_text = name.to_string_lossy();
+        if name_text.starts_with(".hub.") || name_text.starts_with(PRERELEASE_ARCHIVE_PREFIX) {
+            continue;
+        }
+        let destination = archive.join(&name);
+        fs::rename(entry.path(), &destination).map_err(|source| {
+            prerelease_archive_io("move incompatible data", &destination, source)
+        })?;
+    }
+
+    Ok(archive)
+}
+
+fn create_archive_directory(data_dir: &Path) -> StoreResult<PathBuf> {
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let stem = format!(
+        "{PRERELEASE_ARCHIVE_PREFIX}{timestamp}-{}",
+        std::process::id()
+    );
+    for suffix in 0..=100_u8 {
+        let name = if suffix == 0 {
+            stem.clone()
+        } else {
+            format!("{stem}-{suffix}")
+        };
+        let path = data_dir.join(name);
+        match fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(source) => {
+                return Err(prerelease_archive_io(
+                    "create archive directory",
+                    &path,
+                    source,
+                ));
+            }
+        }
+    }
+    Err(prerelease_archive_io(
+        "create archive directory",
+        data_dir,
+        std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "archive name collision limit reached",
+        ),
+    ))
+}
+
+fn prerelease_archive_io(
+    operation: &'static str,
+    path: &Path,
+    source: std::io::Error,
+) -> StoreError {
+    StoreError::PrereleaseArchiveIo {
+        operation,
+        path: path.to_path_buf(),
+        source,
     }
 }

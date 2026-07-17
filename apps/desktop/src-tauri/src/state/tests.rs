@@ -15,6 +15,7 @@ fn empty_store_reports_uninitialized_account() {
         snapshot.backend.schema_version,
         snapshot.backend.supported_schema_version
     );
+    assert!(!snapshot.backend.prerelease_data_archived);
     assert!(matches!(
         snapshot.account,
         AccountSnapshot::Uninitialized { pairing: None }
