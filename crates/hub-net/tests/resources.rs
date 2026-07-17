@@ -1,5 +1,7 @@
 use std::{fmt, future::pending, sync::Mutex, time::Duration};
 
+use hub_core::ids::{AccountId, IrohEndpointId};
+use hub_net::resources::RoomLiveInboundSessions;
 use hub_net::{
     EndpointConfig, EndpointMode, HubConnectError, HubConnection, HubDialer, HubProtocol,
     HubProtocolHandler, HubRouterBuilder, HubStreamError, ProtocolLimits, ProtocolResourceError,
@@ -84,6 +86,10 @@ fn protocol_limits_are_nonzero_and_request_path_is_tighter() {
             .handler_timeout
             .is_none()
     );
+    assert_eq!(
+        ProtocolLimits::for_protocol(HubProtocol::RoomLive).max_streams,
+        ProtocolLimits::for_protocol(HubProtocol::RoomLive).max_connections
+    );
     assert!(
         ProtocolLimits::for_protocol(HubProtocol::FriendPacket)
             .handler_timeout
@@ -127,6 +133,46 @@ fn runtime_fails_closed_at_connection_and_stream_limits() {
     );
     drop(streams);
     assert!(runtime.try_acquire_stream().is_ok());
+}
+
+#[test]
+fn room_live_inbound_sessions_enforce_endpoint_and_account_quotas_with_raii_release() {
+    let sessions = RoomLiveInboundSessions::new(2, 2);
+    let endpoint_a = IrohEndpointId::from_bytes([1; 32]);
+    let endpoint_b = IrohEndpointId::from_bytes([2; 32]);
+    let endpoint_c = IrohEndpointId::from_bytes([3; 32]);
+    let account = AccountId::from_bytes([4; 32]);
+
+    let endpoint_a_first = sessions.try_acquire_endpoint(endpoint_a).unwrap();
+    let endpoint_a_second = sessions.try_acquire_endpoint(endpoint_a).unwrap();
+    assert_eq!(
+        sessions.try_acquire_endpoint(endpoint_a).unwrap_err(),
+        ProtocolResourceError::RoomLiveEndpointSessionLimit
+    );
+    drop(endpoint_a_second);
+    let endpoint_a_second = sessions.try_acquire_endpoint(endpoint_a).unwrap();
+
+    let account_first = endpoint_a_first.try_acquire_account(account).unwrap();
+    let account_second = sessions
+        .try_acquire_endpoint(endpoint_b)
+        .unwrap()
+        .try_acquire_account(account)
+        .unwrap();
+    assert_eq!(
+        sessions
+            .try_acquire_endpoint(endpoint_c)
+            .unwrap()
+            .try_acquire_account(account)
+            .unwrap_err(),
+        ProtocolResourceError::RoomLiveAccountSessionLimit
+    );
+
+    let endpoint_c_permit = sessions.try_acquire_endpoint(endpoint_c).unwrap();
+    drop(account_second);
+    let account_second = endpoint_c_permit.try_acquire_account(account).unwrap();
+
+    drop((account_first, account_second, endpoint_a_second));
+    assert!(sessions.try_acquire_endpoint(endpoint_a).is_ok());
 }
 
 #[tokio::test]

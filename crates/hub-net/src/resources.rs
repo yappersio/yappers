@@ -1,5 +1,15 @@
-use std::{future::Future, net::IpAddr, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    future::Future,
+    net::IpAddr,
+    sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
+};
 
+use hub_core::{
+    ids::{AccountId, IrohEndpointId as CoreEndpointId},
+    limits::{ROOM_LIVE_INBOUND_SESSIONS_PER_ACCOUNT, ROOM_LIVE_INBOUND_SESSIONS_PER_ENDPOINT},
+};
 use iroh::{Endpoint, EndpointAddr, EndpointId, Watcher};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast};
 use tokio::time::timeout;
@@ -116,7 +126,7 @@ impl ProtocolLimits {
             HubProtocol::DeviceCatalog
             | HubProtocol::PeerGovernance
             | HubProtocol::ManifestRefresh => Self::new(8, 1, 10, 60, 15, 15),
-            HubProtocol::RoomLive => Self::new_long_lived(32, 1, 5, 15, 5, 5),
+            HubProtocol::RoomLive => Self::new_long_lived(32, 32, 5, 15, 5, 5),
             HubProtocol::RoomSync => Self::new(8, 1, 10, 125, 15, 15),
             HubProtocol::RoomBootstrap => Self::new(8, 1, 10, 125, 15, 15),
         }
@@ -199,12 +209,138 @@ impl ProtocolRuntime {
     }
 }
 
+/// Two-stage admission for authenticated inbound room-live sessions.
+#[derive(Clone, Debug)]
+pub struct RoomLiveInboundSessions {
+    inner: Arc<Mutex<RoomLiveInboundSessionCounts>>,
+    max_per_endpoint: usize,
+    max_per_account: usize,
+}
+
+impl RoomLiveInboundSessions {
+    #[must_use]
+    pub fn new(max_per_endpoint: usize, max_per_account: usize) -> Self {
+        assert!(
+            max_per_endpoint > 0,
+            "endpoint session limit must be nonzero"
+        );
+        assert!(max_per_account > 0, "account session limit must be nonzero");
+        Self {
+            inner: Arc::new(Mutex::new(RoomLiveInboundSessionCounts::default())),
+            max_per_endpoint,
+            max_per_account,
+        }
+    }
+
+    pub fn try_acquire_endpoint(
+        &self,
+        endpoint_id: CoreEndpointId,
+    ) -> Result<RoomLiveEndpointSessionPermit, ProtocolResourceError> {
+        let mut counts = self.counts();
+        let count = counts.by_endpoint.entry(endpoint_id).or_default();
+        if *count >= self.max_per_endpoint {
+            return Err(ProtocolResourceError::RoomLiveEndpointSessionLimit);
+        }
+        *count += 1;
+        drop(counts);
+        Ok(RoomLiveEndpointSessionPermit {
+            sessions: self.clone(),
+            endpoint_id,
+        })
+    }
+
+    fn counts(&self) -> MutexGuard<'_, RoomLiveInboundSessionCounts> {
+        self.inner.lock().unwrap_or_else(|error| error.into_inner())
+    }
+}
+
+impl Default for RoomLiveInboundSessions {
+    fn default() -> Self {
+        Self::new(
+            ROOM_LIVE_INBOUND_SESSIONS_PER_ENDPOINT,
+            ROOM_LIVE_INBOUND_SESSIONS_PER_ACCOUNT,
+        )
+    }
+}
+
+#[derive(Debug, Default)]
+struct RoomLiveInboundSessionCounts {
+    by_endpoint: HashMap<CoreEndpointId, usize>,
+    by_account: HashMap<AccountId, usize>,
+}
+
+#[derive(Debug)]
+pub struct RoomLiveEndpointSessionPermit {
+    sessions: RoomLiveInboundSessions,
+    endpoint_id: CoreEndpointId,
+}
+
+impl RoomLiveEndpointSessionPermit {
+    pub fn try_acquire_account(
+        self,
+        account_id: AccountId,
+    ) -> Result<RoomLiveSessionPermit, ProtocolResourceError> {
+        let mut counts = self.sessions.counts();
+        let count = counts.by_account.entry(account_id).or_default();
+        if *count >= self.sessions.max_per_account {
+            return Err(ProtocolResourceError::RoomLiveAccountSessionLimit);
+        }
+        *count += 1;
+        drop(counts);
+        Ok(RoomLiveSessionPermit {
+            endpoint: self,
+            account_id,
+        })
+    }
+}
+
+impl Drop for RoomLiveEndpointSessionPermit {
+    fn drop(&mut self) {
+        let mut counts = self.sessions.counts();
+        decrement_count(&mut counts.by_endpoint, self.endpoint_id);
+    }
+}
+
+#[derive(Debug)]
+pub struct RoomLiveSessionPermit {
+    endpoint: RoomLiveEndpointSessionPermit,
+    account_id: AccountId,
+}
+
+impl Drop for RoomLiveSessionPermit {
+    fn drop(&mut self) {
+        let mut counts = self.endpoint.sessions.counts();
+        decrement_count(&mut counts.by_account, self.account_id);
+    }
+}
+
+fn decrement_count<K: Eq + std::hash::Hash + Copy>(counts: &mut HashMap<K, usize>, key: K) {
+    let remove = match counts.get_mut(&key) {
+        Some(count) => {
+            debug_assert!(*count > 0, "room-live session count underflow");
+            *count = count.saturating_sub(1);
+            *count == 0
+        }
+        None => {
+            debug_assert!(false, "room-live session permit missing its count");
+            false
+        }
+    };
+    if remove {
+        counts.remove(&key);
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ProtocolResourceError {
     #[error("protocol connection limit reached")]
     ConnectionLimit,
     #[error("protocol stream limit reached")]
     StreamLimit,
+    #[error("room-live inbound session limit reached for authenticated endpoint")]
+    RoomLiveEndpointSessionLimit,
+    #[error("room-live inbound session limit reached for authenticated account")]
+    RoomLiveAccountSessionLimit,
     #[error("post-ALPN protocol accept deadline elapsed")]
     AcceptTimeout,
     #[error("protocol connection deadline elapsed")]
