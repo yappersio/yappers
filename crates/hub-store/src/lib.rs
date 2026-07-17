@@ -34,6 +34,7 @@ mod room_durability_store;
 mod room_freeze;
 mod room_genesis_freeze;
 mod room_join_request;
+mod room_joined_closure;
 mod room_outbox_store;
 mod room_peer_sync_state;
 mod room_provider_store;
@@ -163,6 +164,9 @@ pub use room_join_request::{
     MAX_ROOM_JOIN_REQUEST_RESULTS, RoomJoinApprovalCommit, RoomJoinRequestInsertOutcome,
     RoomJoinRequestRecord, RoomJoinRequestRepository, RoomJoinRequestStatus,
     RoomJoinRequestStoreError,
+};
+pub use room_joined_closure::{
+    InstalledJoinedRoomClosure, RoomJoinedClosureRepository, RoomJoinedClosureStoreError,
 };
 pub use room_outbox_store::{
     MAX_ROOM_OUTBOX_BYTES_TOTAL, MAX_ROOM_OUTBOX_QUERY_RECORDS, MAX_ROOM_OUTBOX_RECORD_BYTES,

@@ -260,6 +260,11 @@ impl Store {
     }
 
     #[must_use]
+    pub fn room_joined_closures(&self) -> crate::RoomJoinedClosureRepository<'_> {
+        crate::RoomJoinedClosureRepository::new(self)
+    }
+
+    #[must_use]
     pub fn room_peer_sync_states(&self) -> crate::RoomPeerSyncRepository<'_> {
         crate::RoomPeerSyncRepository::new(self)
     }
