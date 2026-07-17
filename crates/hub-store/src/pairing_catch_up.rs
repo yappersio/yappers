@@ -7,17 +7,23 @@ use hub_core::{
     bounded::BoundedVec,
     codec::{decode_canonical_body, encode_canonical_body},
     device_catalog::{
-        CatalogIdBody, CatalogManifestRef, CatalogPage, CatalogRequest, MAX_CATALOG_ENTRIES,
+        CatalogHubCardRef, CatalogIdBody, CatalogManifestRef, CatalogPage, CatalogRequest,
+        MAX_CATALOG_ENTRIES, MAX_CATALOG_HUB_CARD_BYTES, MAX_CATALOG_HUB_CARDS,
         MAX_CATALOG_MANIFEST_BYTES, MAX_CATALOG_MANIFESTS, PeerGovernanceSummary,
-        derive_catalog_id,
+        derive_catalog_hub_card_ref, derive_catalog_id,
     },
     document::RelationshipDocumentIdBody,
+    hub_card::HubCard,
     ids::{AccountId, DeviceId, DocumentId},
     manifest::{ActiveDeviceEntry, DeviceManifest, TransportBinding},
     wire::WireVersion,
 };
-use hub_crypto::{CryptoError, verify_catalog_page_signature, verify_catalog_request_signature};
-use hub_viewbase::{CompleteGovernanceError, ManifestError, validate_complete_governance};
+use hub_crypto::{
+    CryptoError, verify_catalog_page_signature, verify_catalog_request_signature, verify_hub_card,
+};
+use hub_viewbase::{
+    CompleteGovernanceError, ManifestCatalog, ManifestError, validate_complete_governance,
+};
 use redb::{ReadableDatabase, ReadableTable};
 use serde::{Deserialize, Serialize};
 
@@ -41,8 +47,8 @@ use crate::{
 const VALUE_VERSION: u16 = 1;
 const VALUE_HEADER_BYTES: usize = 6;
 const MAX_PAIRING_CATCH_UP_ROWS: usize = 64;
-pub const MAX_PAIRING_CATCH_UP_BYTES: usize = 40 * 1024 * 1024;
-const MAX_PAIRING_CATCH_UP_BYTES_TOTAL: usize = 128 * 1024 * 1024;
+pub const MAX_PAIRING_CATCH_UP_BYTES: usize = 80 * 1024 * 1024;
+const MAX_PAIRING_CATCH_UP_BYTES_TOTAL: usize = 256 * 1024 * 1024;
 
 /// Signed complete catalog with exact remote Automerge heads.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,6 +152,7 @@ struct PreparedEvidence {
     requester_binding: TransportBinding,
     responder_binding: TransportBinding,
     catalog: CatalogIdBody,
+    hub_cards: Vec<HubCard>,
 }
 
 fn validate_evidence(
@@ -155,7 +162,8 @@ fn validate_evidence(
 ) -> Result<PreparedEvidence, PairingCatchUpStoreError> {
     if evidence.version != WireVersion::new()
         || evidence.pages.is_empty()
-        || evidence.pages.len() > MAX_CATALOG_ENTRIES + MAX_CATALOG_MANIFESTS
+        || evidence.pages.len()
+            > 1 + MAX_CATALOG_ENTRIES + MAX_CATALOG_MANIFESTS + MAX_CATALOG_HUB_CARDS
         || !evidence
             .pages
             .last()
@@ -205,10 +213,14 @@ fn validate_evidence(
 
     let mut entries = Vec::new();
     let mut manifests = Vec::new();
+    let mut hub_cards = Vec::new();
     let mut prior_cursor: Option<DocumentId> = None;
     let mut prior_manifest_cursor: Option<CatalogManifestRef> = None;
+    let mut prior_hub_card_cursor: Option<CatalogHubCardRef> = None;
     let mut entries_started = false;
+    let mut hub_cards_started = false;
     let mut manifest_bytes = 0_usize;
+    let mut hub_card_bytes = 0_usize;
     let catalog_id = first.catalog_id;
     for (index, page) in evidence.pages.iter().enumerate() {
         let page_unsigned = &page.unsigned;
@@ -224,11 +236,14 @@ fn validate_evidence(
             || page_unsigned.page_index != index as u32
             || page_unsigned.entries.len() > usize::from(unsigned.limit)
             || page_unsigned.manifests.len() > usize::from(unsigned.limit)
-            || (entries_started && !page_unsigned.manifests.is_empty())
+            || page_unsigned.hub_cards.len() > usize::from(unsigned.limit)
+            || ((hub_cards_started || entries_started) && !page_unsigned.manifests.is_empty())
+            || (entries_started && !page_unsigned.hub_cards.is_empty())
             || (index + 1 < evidence.pages.len() && page_unsigned.complete)
         {
             return Err(PairingCatchUpStoreError::InvalidPagination);
         }
+        hub_cards_started |= !page_unsigned.hub_cards.is_empty();
         entries_started |= !page_unsigned.entries.is_empty();
         if let (Some(cursor), Some(first_id)) = (
             prior_cursor,
@@ -237,6 +252,19 @@ fn validate_evidence(
                 .as_slice()
                 .first()
                 .map(|entry| entry.document_id),
+        ) && first_id <= cursor
+        {
+            return Err(PairingCatchUpStoreError::InvalidPagination);
+        }
+        if let (Some(cursor), Some(first_id)) = (
+            prior_hub_card_cursor,
+            page_unsigned
+                .hub_cards
+                .as_slice()
+                .first()
+                .map(derive_catalog_hub_card_ref)
+                .transpose()
+                .map_err(|_| PairingCatchUpStoreError::InvalidEvidence)?,
         ) && first_id <= cursor
         {
             return Err(PairingCatchUpStoreError::InvalidPagination);
@@ -280,8 +308,26 @@ fn validate_evidence(
                 .ok_or(PairingCatchUpStoreError::QuotaExceeded)?;
         }
         manifests.extend(page_unsigned.manifests.as_slice().iter().cloned());
+        let next_hub_card_count = hub_cards
+            .len()
+            .checked_add(page_unsigned.hub_cards.len())
+            .filter(|count| *count <= MAX_CATALOG_HUB_CARDS)
+            .ok_or(PairingCatchUpStoreError::QuotaExceeded)?;
+        hub_cards.reserve(next_hub_card_count - hub_cards.len());
+        for card in page_unsigned.hub_cards.as_slice() {
+            hub_card_bytes = hub_card_bytes
+                .checked_add(
+                    encode_canonical_body(card)
+                        .map_err(|_| PairingCatchUpStoreError::InvalidEvidence)?
+                        .len(),
+                )
+                .filter(|bytes| *bytes <= MAX_CATALOG_HUB_CARD_BYTES)
+                .ok_or(PairingCatchUpStoreError::QuotaExceeded)?;
+        }
+        hub_cards.extend(page_unsigned.hub_cards.as_slice().iter().cloned());
         prior_cursor = page_unsigned.next_cursor;
         prior_manifest_cursor = page_unsigned.next_manifest_cursor;
+        prior_hub_card_cursor = page_unsigned.next_hub_card_cursor;
     }
     let entry_set =
         BoundedVec::new(entries).map_err(|_| PairingCatchUpStoreError::InvalidEvidence)?;
@@ -297,6 +343,14 @@ fn validate_evidence(
                     manifest_id: manifest.manifest_id,
                 })
                 .collect(),
+        )
+        .map_err(|_| PairingCatchUpStoreError::InvalidEvidence)?,
+        hub_card_refs: BoundedVec::new(
+            hub_cards
+                .iter()
+                .map(derive_catalog_hub_card_ref)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| PairingCatchUpStoreError::InvalidEvidence)?,
         )
         .map_err(|_| PairingCatchUpStoreError::InvalidEvidence)?,
         peer_governance_summaries: first.peer_governance_summaries.clone(),
@@ -320,6 +374,7 @@ fn validate_evidence(
         requester_binding: requester.transport_binding.clone(),
         responder_binding: responder.transport_binding.clone(),
         catalog,
+        hub_cards,
     })
 }
 
@@ -351,9 +406,73 @@ pub(crate) fn transition_ready_in_write(
         prepared.catalog.peer_governance_summaries.as_slice(),
     )?;
     validate_catalog_manifests_in_write(write, prepared.catalog.manifest_refs.as_slice())?;
+    install_catalog_hub_cards_in_write(
+        write,
+        checkpoint,
+        prepared.catalog.peer_governance_summaries.as_slice(),
+        &prepared.hub_cards,
+    )?;
     let ready = validate_ready_checkpoint(checkpoint, &current_manifest, &prepared)?;
     mark_ready_in_write(write, account_id, ready)?;
     Ok(ready)
+}
+
+fn install_catalog_hub_cards_in_write(
+    write: &redb::WriteTransaction,
+    checkpoint: &AccountViewCheckpoint,
+    summaries: &[PeerGovernanceSummary],
+    cards: &[HubCard],
+) -> Result<(), PairingCatchUpStoreError> {
+    let accepted = checkpoint
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .iter()
+        .filter(|contact| contact.state == hub_core::wire::ContactState::ACCEPTED)
+        .map(|contact| contact.peer_account)
+        .collect::<BTreeSet<_>>();
+    for card in cards {
+        let peer_account = card.unsigned.account_id;
+        if !accepted.contains(&peer_account) {
+            return Err(PairingCatchUpStoreError::CheckpointMismatch);
+        }
+        let summary = summaries
+            .binary_search_by_key(&peer_account, |summary| summary.peer_account)
+            .ok()
+            .map(|index| &summaries[index])
+            .ok_or(PairingCatchUpStoreError::CheckpointMismatch)?;
+        let target_manifest_id = summary
+            .target_manifest_id
+            .ok_or(PairingCatchUpStoreError::CheckpointMismatch)?;
+        let snapshot = pair_snapshot_in_write(write, checkpoint.account_id, peer_account)?
+            .filter(|snapshot| !snapshot.frontier.refresh_required)
+            .ok_or(PairingCatchUpStoreError::CheckpointMismatch)?;
+        validate_peer_governance_target(summary, &snapshot.operations)?;
+        let governance = validate_complete_governance(peer_account, &snapshot.operations)?;
+        let manifest = governance.authority_snapshot()?.manifest().clone();
+        if manifest.manifest_id != target_manifest_id
+            || card.unsigned.manifest_id != target_manifest_id
+        {
+            return Err(PairingCatchUpStoreError::AuthorityMismatch);
+        }
+        let verified = verify_hub_card(card, &manifest)?;
+        let mut catalog = ManifestCatalog::new();
+        catalog
+            .validate_and_insert(&manifest, &snapshot.operations)
+            .map_err(|_| PairingCatchUpStoreError::AuthorityMismatch)?;
+        let validated = catalog
+            .validated_manifest(manifest.manifest_id)
+            .ok_or(PairingCatchUpStoreError::AuthorityMismatch)?;
+        crate::hub_card::put_pairing_contact_in_write(
+            write,
+            checkpoint.account_id,
+            &validated,
+            &verified,
+            &snapshot.operations,
+        )?;
+    }
+    Ok(())
 }
 
 fn validate_catalog_manifests_in_write(
@@ -384,6 +503,32 @@ fn validate_catalog_manifests_in_read(
         if !expected.is_subset(&available) {
             return Err(PairingCatchUpStoreError::CheckpointMismatch);
         }
+    }
+    Ok(())
+}
+
+fn validate_catalog_hub_cards_in_read(
+    read: &redb::ReadTransaction,
+    summaries: &[PeerGovernanceSummary],
+    cards: &[HubCard],
+) -> Result<(), PairingCatchUpStoreError> {
+    for card in cards {
+        let summary = summaries
+            .binary_search_by_key(&card.unsigned.account_id, |summary| summary.peer_account)
+            .ok()
+            .map(|index| &summaries[index])
+            .ok_or(PairingCatchUpStoreError::CheckpointMismatch)?;
+        let target_manifest_id = summary
+            .target_manifest_id
+            .ok_or(PairingCatchUpStoreError::CheckpointMismatch)?;
+        if card.unsigned.manifest_id != target_manifest_id {
+            return Err(PairingCatchUpStoreError::AuthorityMismatch);
+        }
+        let manifest = trusted_snapshot_in_read(read, card.unsigned.account_id)?
+            .into_iter()
+            .find(|manifest| manifest.manifest_id == target_manifest_id)
+            .ok_or(PairingCatchUpStoreError::CheckpointMismatch)?;
+        verify_hub_card(card, &manifest)?;
     }
     Ok(())
 }
@@ -689,6 +834,11 @@ pub(crate) fn audit_pairing_catch_up(database: &redb::Database) -> Result<(), St
                         &read,
                         prepared.catalog.manifest_refs.as_slice(),
                     )?;
+                    validate_catalog_hub_cards_in_read(
+                        &read,
+                        prepared.catalog.peer_governance_summaries.as_slice(),
+                        &prepared.hub_cards,
+                    )?;
                     let current_manifest = current_manifest_in_read(&read, account_id)?;
                     match ready.writer_authority {
                         PairingWriterAuthority::Enabled(manifest_id) => {
@@ -947,6 +1097,8 @@ pub enum PairingCatchUpStoreError {
     GovernanceManifest(#[from] ManifestError),
     #[error(transparent)]
     Manifest(#[from] ManifestStoreError),
+    #[error(transparent)]
+    HubCard(#[from] crate::HubCardStoreError),
     #[error(transparent)]
     PeerGovernance(Box<crate::PeerGovernanceStoreError>),
     #[error(transparent)]

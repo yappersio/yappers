@@ -661,7 +661,7 @@ async fn desktop_pairing_reuses_account_network_and_returns_real_device() {
     use hub_mailbox::{MailboxService, MailboxServiceConfig};
     use hub_net::EndpointMode;
 
-    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+    tokio::time::timeout(std::time::Duration::from_secs(90), async {
         let mailbox_directory = tempfile::tempdir().unwrap();
         let mailbox = MailboxService::start(
             MailboxServiceConfig::load_or_create(
@@ -682,6 +682,51 @@ async fn desktop_pairing_reuses_account_network_and_returns_real_device() {
         .unwrap();
         state.import_account(MNEMONIC.to_owned()).await.unwrap();
         state.start_network().await.unwrap();
+
+        let peer_directory = tempfile::tempdir().unwrap();
+        let peer_state = DesktopState::open_with_network(
+            Some(peer_directory.path()),
+            Some(DesktopNetworkConfig::local(route.clone())),
+        )
+        .unwrap();
+        peer_state
+            .import_account(
+                "legal winner thank year wave sausage worth useful legal winner thank yellow"
+                    .to_owned(),
+            )
+            .await
+            .unwrap();
+        peer_state.start_network().await.unwrap();
+        let published = peer_state.publish_friend_code().await.unwrap();
+        let AccountSnapshot::Ready(peer_account) = published.account else {
+            panic!("peer account should be ready");
+        };
+        let peer_account_id = peer_state
+            .app
+            .store()
+            .local_identity()
+            .unwrap()
+            .unwrap()
+            .account_id();
+        let requested = state
+            .request_friend(
+                peer_account.friend_code.unwrap(),
+                "Owner account".to_owned(),
+            )
+            .await
+            .unwrap();
+        peer_state
+            .accept_contact(requested.request_id)
+            .await
+            .unwrap();
+        let AccountSnapshot::Ready(owner_account) = state.snapshot().unwrap().account else {
+            panic!("owner account should remain ready");
+        };
+        assert_eq!(
+            serde_json::to_value(owner_account).unwrap()["contacts"][0]["state"],
+            "accepted"
+        );
+        peer_state.shutdown_network().await.unwrap();
 
         let joiner_directory = tempfile::tempdir().unwrap();
         let joiner_state = Arc::new(
@@ -762,6 +807,22 @@ async fn desktop_pairing_reuses_account_network_and_returns_real_device() {
             joiner_state.snapshot().unwrap().backend.network,
             NetworkSnapshot::Ready
         ));
+        let inherited_peer = joiner_state
+            .app
+            .store()
+            .hub_cards()
+            .current(peer_account_id)
+            .unwrap()
+            .expect("paired device should inherit accepted peer route");
+        assert_eq!(inherited_peer.account_id(), peer_account_id);
+        let routes = joiner_state
+            .network
+            .lock()
+            .await
+            .route_report()
+            .expect("paired account network should be running");
+        assert_eq!(routes.delivery_routes, 1);
+        assert_eq!(routes.unresolved_delivery_peers, 0);
         let joiner_friend_code = joiner_state
             .network
             .lock()

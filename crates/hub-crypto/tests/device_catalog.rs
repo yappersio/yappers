@@ -49,6 +49,7 @@ fn device_catalog_request_and_page_signatures_are_domain_separated() {
         account_id: request.unsigned.account_id,
         entries: BoundedVec::new(Vec::new()).unwrap(),
         manifest_refs: BoundedVec::new(Vec::new()).unwrap(),
+        hub_card_refs: BoundedVec::new(Vec::new()).unwrap(),
         peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
     };
     let page = device
@@ -66,9 +67,11 @@ fn device_catalog_request_and_page_signatures_are_domain_separated() {
             page_index: 0,
             entries: BoundedVec::new(Vec::new()).unwrap(),
             manifests: BoundedVec::new(Vec::new()).unwrap(),
+            hub_cards: BoundedVec::new(Vec::new()).unwrap(),
             peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
             next_cursor: None,
             next_manifest_cursor: None,
+            next_hub_card_cursor: None,
             complete: true,
         })
         .unwrap();

@@ -27,6 +27,7 @@ impl DeviceCatalogService for OnePageService {
             account_id: request.unsigned.account_id,
             entries: BoundedVec::new(Vec::new()).unwrap(),
             manifest_refs: BoundedVec::new(Vec::new()).unwrap(),
+            hub_card_refs: BoundedVec::new(Vec::new()).unwrap(),
             peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
         };
         let unsigned = CatalogPageUnsigned {
@@ -43,9 +44,11 @@ impl DeviceCatalogService for OnePageService {
             page_index: 0,
             entries: BoundedVec::new(Vec::new()).unwrap(),
             manifests: BoundedVec::new(Vec::new()).unwrap(),
+            hub_cards: BoundedVec::new(Vec::new()).unwrap(),
             peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
             next_cursor: None,
             next_manifest_cursor: None,
+            next_hub_card_cursor: None,
             complete: true,
         };
         Ok(vec![CatalogPage {

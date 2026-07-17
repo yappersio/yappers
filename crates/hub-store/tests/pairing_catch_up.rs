@@ -160,6 +160,7 @@ impl Fixture {
             account_id: self.account_id(),
             entries: BoundedVec::new(extra_entries.clone()).unwrap(),
             manifest_refs: BoundedVec::new(Vec::new()).unwrap(),
+            hub_card_refs: BoundedVec::new(Vec::new()).unwrap(),
             peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
         };
         let catalog_id = derive_catalog_id(&catalog).unwrap();
@@ -184,9 +185,11 @@ impl Fixture {
                         page_index: u32::try_from(page_index).unwrap(),
                         entries: BoundedVec::new(entries.to_vec()).unwrap(),
                         manifests: BoundedVec::new(Vec::new()).unwrap(),
+                        hub_cards: BoundedVec::new(Vec::new()).unwrap(),
                         peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
                         next_cursor: (!complete).then(|| entries.last().unwrap().document_id),
                         next_manifest_cursor: None,
+                        next_hub_card_cursor: None,
                         complete,
                     })
                     .unwrap()

@@ -9,6 +9,7 @@ use crate::{
     device_sync::SyncHeads,
     document::SyncDocumentDescriptor,
     governance::GovernanceRefs,
+    hub_card::HubCard,
     ids::{
         AccountId, CatalogId, CatalogPageId, CatalogRequestId, DeviceId, DocumentId,
         IrohEndpointId, ManifestId, PeerGovernanceEvidenceSetHash,
@@ -25,6 +26,9 @@ pub const MAX_CATALOG_PAGE_ENTRIES: usize = 256;
 pub const MAX_CATALOG_MANIFESTS: usize = 256;
 pub const MAX_CATALOG_PAGE_MANIFESTS: usize = 256;
 pub const MAX_CATALOG_MANIFEST_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_CATALOG_HUB_CARDS: usize = 512;
+pub const MAX_CATALOG_PAGE_HUB_CARDS: usize = 256;
+pub const MAX_CATALOG_HUB_CARD_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_PEER_GOVERNANCE_SUMMARIES: usize = 512;
 pub const MAX_PEER_GOVERNANCE_TARGETS: usize = 4_096;
 pub const MAX_CATALOG_SELECTED_BODY_BYTES: usize = 262_000;
@@ -35,6 +39,8 @@ pub type CatalogEntries = BoundedVec<CatalogEntry, MAX_CATALOG_ENTRIES>;
 pub type CatalogPageEntries = BoundedVec<CatalogEntry, MAX_CATALOG_PAGE_ENTRIES>;
 pub type CatalogManifestRefs = BoundedVec<CatalogManifestRef, MAX_CATALOG_MANIFESTS>;
 pub type CatalogPageManifests = BoundedVec<DeviceManifest, MAX_CATALOG_PAGE_MANIFESTS>;
+pub type CatalogHubCardRefs = BoundedVec<CatalogHubCardRef, MAX_CATALOG_HUB_CARDS>;
+pub type CatalogPageHubCards = BoundedVec<HubCard, MAX_CATALOG_PAGE_HUB_CARDS>;
 pub type PeerGovernanceSummaries = BoundedVec<PeerGovernanceSummary, MAX_PEER_GOVERNANCE_SUMMARIES>;
 pub type DeviceCatalogPayload = BoundedBytes<CONTROL_PAYLOAD_BYTES>;
 
@@ -86,6 +92,28 @@ pub struct CatalogManifestRef {
     pub manifest_id: ManifestId,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct CatalogHubCardHash([u8; 32]);
+
+impl CatalogHubCardHash {
+    #[must_use]
+    pub const fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct CatalogHubCardRef {
+    pub account_id: AccountId,
+    pub card_hash: CatalogHubCardHash,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogRequestUnsigned {
     pub version: WireVersion,
@@ -114,6 +142,7 @@ pub struct CatalogIdBody {
     pub account_id: AccountId,
     pub entries: CatalogEntries,
     pub manifest_refs: CatalogManifestRefs,
+    pub hub_card_refs: CatalogHubCardRefs,
     pub peer_governance_summaries: PeerGovernanceSummaries,
 }
 
@@ -132,9 +161,11 @@ pub struct CatalogPageUnsigned {
     pub page_index: u32,
     pub entries: CatalogPageEntries,
     pub manifests: CatalogPageManifests,
+    pub hub_cards: CatalogPageHubCards,
     pub peer_governance_summaries: PeerGovernanceSummaries,
     pub next_cursor: Option<DocumentId>,
     pub next_manifest_cursor: Option<CatalogManifestRef>,
+    pub next_hub_card_cursor: Option<CatalogHubCardRef>,
     pub complete: bool,
 }
 
@@ -181,6 +212,7 @@ impl CatalogIdBody {
             self.manifest_refs.as_slice(),
             self.peer_governance_summaries.as_slice(),
         )?;
+        validate_hub_card_refs(self.account_id, self.hub_card_refs.as_slice())?;
         validate_summaries(self.account_id, self.peer_governance_summaries.as_slice())
     }
 }
@@ -192,11 +224,15 @@ impl CatalogPageUnsigned {
         }
         validate_entries(self.entries.as_slice())?;
         validate_manifests(self.manifests.as_slice())?;
+        validate_hub_cards(self.account_id, self.hub_cards.as_slice())?;
         validate_summaries(self.account_id, self.peer_governance_summaries.as_slice())?;
         if self.page_index > 0 && !self.peer_governance_summaries.is_empty() {
             return Err(DeviceCatalogShapeError::InvalidPage);
         }
-        if !self.entries.is_empty() && !self.manifests.is_empty() {
+        let populated_page_kinds = usize::from(!self.entries.is_empty())
+            + usize::from(!self.manifests.is_empty())
+            + usize::from(!self.hub_cards.is_empty());
+        if populated_page_kinds > 1 {
             return Err(DeviceCatalogShapeError::InvalidPage);
         }
         let last_entry = self
@@ -212,19 +248,36 @@ impl CatalogPageUnsigned {
                 account_id: manifest.id_body.account_id,
                 manifest_id: manifest.manifest_id,
             });
+        let last_hub_card = self
+            .hub_cards
+            .as_slice()
+            .last()
+            .map(derive_catalog_hub_card_ref)
+            .transpose()?;
         if self.complete {
             if self.next_cursor.is_some()
                 || self.next_manifest_cursor.is_some()
-                || (self.entries.is_empty() && self.manifests.is_empty() && self.page_index != 0)
+                || self.next_hub_card_cursor.is_some()
+                || (populated_page_kinds == 0 && self.page_index != 0)
             {
                 return Err(DeviceCatalogShapeError::InvalidCursor);
             }
         } else {
-            match (last_entry, last_manifest) {
-                (Some(last), None)
-                    if self.next_cursor == Some(last) && self.next_manifest_cursor.is_none() => {}
-                (None, Some(last))
-                    if self.next_manifest_cursor == Some(last) && self.next_cursor.is_none() => {}
+            match (last_entry, last_manifest, last_hub_card) {
+                (Some(last), None, None)
+                    if self.next_cursor == Some(last)
+                        && self.next_manifest_cursor.is_none()
+                        && self.next_hub_card_cursor.is_none() => {}
+                (None, Some(last), None)
+                    if self.next_manifest_cursor == Some(last)
+                        && self.next_cursor.is_none()
+                        && self.next_hub_card_cursor.is_none() => {}
+                (None, None, Some(last))
+                    if self.next_hub_card_cursor == Some(last)
+                        && self.next_cursor.is_none()
+                        && self.next_manifest_cursor.is_none() => {}
+                (None, None, None)
+                    if self.page_index == 0 && !self.peer_governance_summaries.is_empty() => {}
                 _ => return Err(DeviceCatalogShapeError::InvalidCursor),
             }
         }
@@ -321,6 +374,19 @@ pub fn derive_catalog_id(body: &CatalogIdBody) -> Result<CatalogId, DeviceCatalo
     )))
 }
 
+pub fn derive_catalog_hub_card_ref(
+    card: &HubCard,
+) -> Result<CatalogHubCardRef, DeviceCatalogShapeError> {
+    let bytes = encode_canonical_body(card).map_err(|_| DeviceCatalogShapeError::InvalidHubCard)?;
+    Ok(CatalogHubCardRef {
+        account_id: card.unsigned.account_id,
+        card_hash: CatalogHubCardHash::from_bytes(blake3::derive_key(
+            "hub.device-catalog-hub-card-hash.v1",
+            &bytes,
+        )),
+    })
+}
+
 pub fn derive_catalog_page_id(
     unsigned: &CatalogPageUnsigned,
 ) -> Result<CatalogPageId, DeviceCatalogShapeError> {
@@ -391,6 +457,55 @@ fn validate_manifests(manifests: &[DeviceManifest]) -> Result<(), DeviceCatalogS
             >= (pair[1].id_body.account_id, pair[1].manifest_id)
     }) {
         return Err(DeviceCatalogShapeError::ManifestsNotSortedUnique);
+    }
+    Ok(())
+}
+
+fn validate_hub_card_refs(
+    account_id: AccountId,
+    refs: &[CatalogHubCardRef],
+) -> Result<(), DeviceCatalogShapeError> {
+    if refs.iter().any(|reference| {
+        reference.account_id == account_id
+            || reference.card_hash.as_bytes().iter().all(|byte| *byte == 0)
+    }) || refs
+        .windows(2)
+        .any(|pair| pair[0].account_id >= pair[1].account_id)
+    {
+        return Err(DeviceCatalogShapeError::HubCardsNotSortedUnique);
+    }
+    Ok(())
+}
+
+fn validate_hub_cards(
+    account_id: AccountId,
+    cards: &[HubCard],
+) -> Result<(), DeviceCatalogShapeError> {
+    let mut previous = None;
+    let mut canonical_bytes = 0_usize;
+    for card in cards {
+        let bytes =
+            encode_canonical_body(card).map_err(|_| DeviceCatalogShapeError::InvalidHubCard)?;
+        canonical_bytes = canonical_bytes
+            .checked_add(bytes.len())
+            .ok_or(DeviceCatalogShapeError::HubCardBytesExceeded)?;
+        if canonical_bytes > MAX_CATALOG_HUB_CARD_BYTES {
+            return Err(DeviceCatalogShapeError::HubCardBytesExceeded);
+        }
+        let reference = CatalogHubCardRef {
+            account_id: card.unsigned.account_id,
+            card_hash: CatalogHubCardHash::from_bytes(blake3::derive_key(
+                "hub.device-catalog-hub-card-hash.v1",
+                &bytes,
+            )),
+        };
+        if reference.account_id == account_id
+            || previous
+                .is_some_and(|value: CatalogHubCardRef| value.account_id >= reference.account_id)
+        {
+            return Err(DeviceCatalogShapeError::HubCardsNotSortedUnique);
+        }
+        previous = Some(reference);
     }
     Ok(())
 }
@@ -504,6 +619,12 @@ pub enum DeviceCatalogShapeError {
     InvalidManifest,
     #[error("device catalog manifests are not strictly id-sorted and unique")]
     ManifestsNotSortedUnique,
+    #[error("device catalog HubCard is invalid")]
+    InvalidHubCard,
+    #[error("device catalog HubCards are not strictly account-sorted and unique")]
+    HubCardsNotSortedUnique,
+    #[error("device catalog HubCards exceed the canonical byte budget")]
+    HubCardBytesExceeded,
     #[error("peer governance summaries are not strictly peer-sorted and unique")]
     SummariesNotSortedUnique,
     #[error("peer governance summary target metadata is invalid")]

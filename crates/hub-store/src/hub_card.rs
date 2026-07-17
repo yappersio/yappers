@@ -680,7 +680,48 @@ pub(crate) fn put_accepted_contact_in_write(
     let authority = detached_authority(local_account, validated_manifest.manifest(), governance)?;
     let canonical = encode_canonical_body(card)?;
     let encoded = encode_detached_value(&canonical, &authority)?;
-    let key = card_key(card, &canonical);
+    put_cross_account_in_write(write, card, &authority, &canonical, &encoded)
+}
+
+pub(crate) fn put_pairing_contact_in_write(
+    write: &redb::WriteTransaction,
+    local_account: AccountId,
+    validated_manifest: &ValidatedManifest,
+    verified_card: &CryptographicallyVerifiedHubCard,
+    governance: &[RootGovernanceEnvelope],
+) -> Result<HubCardPutOutcome, HubCardStoreError> {
+    let card = verified_card.card();
+    if validated_manifest.manifest() != verified_card.resolved_manifest()
+        || card.unsigned.account_id != validated_manifest.manifest().id_body.account_id
+    {
+        return Err(HubCardStoreError::AuthorityMismatch);
+    }
+    verify_hub_card(card, validated_manifest.manifest())?;
+    let synced = detached_authority(local_account, validated_manifest.manifest(), governance)?;
+    let canonical = encode_canonical_body(card)?;
+    let (authority, encoded) = if card.unsigned.inline_manifest_proof.is_some() {
+        let authority = card_authority(card).ok_or(HubCardStoreError::AuthorityMismatch)?;
+        if authority.manifest != synced.manifest || authority.reachable != synced.reachable {
+            return Err(HubCardStoreError::AuthorityMismatch);
+        }
+        let encoded = encode_value(&canonical)?;
+        (authority, encoded)
+    } else {
+        let encoded = encode_detached_value(&canonical, &synced)?;
+        (synced, encoded)
+    };
+    crate::manifest::put_trusted_in_write(write, validated_manifest)?;
+    put_cross_account_in_write(write, card, &authority, &canonical, &encoded)
+}
+
+fn put_cross_account_in_write(
+    write: &redb::WriteTransaction,
+    card: &HubCard,
+    authority: &CardAuthority,
+    canonical: &[u8],
+    encoded: &[u8],
+) -> Result<HubCardPutOutcome, HubCardStoreError> {
+    let key = card_key(card, canonical);
     let account_id = card.unsigned.account_id;
     let outcome;
     {
@@ -689,7 +730,7 @@ pub(crate) fn put_accepted_contact_in_write(
             .map_err(StoreError::from)?;
         let audit = audit_table(&table)?;
         let existing = audit.accounts.get(&account_id).cloned().unwrap_or_default();
-        match evaluate_proposed(&existing, card, &authority) {
+        match evaluate_proposed(&existing, card, authority) {
             ProposedEvaluation::Reject(error) | ProposedEvaluation::RecordConflict(error) => {
                 return Err(error);
             }
@@ -703,13 +744,13 @@ pub(crate) fn put_accepted_contact_in_write(
             }
             return Ok(HubCardPutOutcome::AlreadyPresent);
         }
-        for stale_key in stale_route_keys(&existing, card, &authority) {
+        for stale_key in stale_route_keys(&existing, card, authority) {
             table
                 .remove(stale_key.as_slice())
                 .map_err(StoreError::from)?;
         }
         table
-            .insert(key.as_slice(), encoded.as_slice())
+            .insert(key.as_slice(), encoded)
             .map_err(StoreError::from)?;
         audit_table(&table)?;
         outcome = if existing.is_empty() {

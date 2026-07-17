@@ -151,6 +151,13 @@ impl DesktopNetwork {
         ))
     }
 
+    #[cfg(test)]
+    pub fn route_report(&self) -> Option<hub_app::AccountNetworkRouteReport> {
+        self.supervisor
+            .as_ref()
+            .and_then(AccountNetworkSupervisor::route_report)
+    }
+
     pub async fn ensure_running(
         &mut self,
         app: Arc<HubApp>,

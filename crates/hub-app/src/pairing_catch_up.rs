@@ -34,6 +34,7 @@ pub struct PairingCatchUpReport {
     pub catalog_id: CatalogId,
     pub ready: PairingReadyState,
     pub refreshed_peer_governance: u32,
+    pub restored_peer_routes: u32,
     pub documents: Vec<PairingDocumentSyncReport>,
     pub already_ready: bool,
 }
@@ -108,6 +109,7 @@ impl<'app> PairingCatchUpUseCases<'app> {
                 catalog_id: fetched.catalog_id(),
                 ready,
                 refreshed_peer_governance: 0,
+                restored_peer_routes: 0,
                 documents: Vec::new(),
                 already_ready: true,
             });
@@ -209,6 +211,8 @@ impl<'app> PairingCatchUpUseCases<'app> {
         self.app
             .complete_pairing_catch_up(fetched.account_id())
             .map_err(PairingCatchUpError::account_view)?;
+        let restored_peer_routes = u32::try_from(fetched.hub_cards().len())
+            .map_err(|_| PairingCatchUpError::ReportOverflow)?;
         let ready = self
             .app
             .store()
@@ -223,6 +227,7 @@ impl<'app> PairingCatchUpUseCases<'app> {
             catalog_id: fetched.catalog_id(),
             ready,
             refreshed_peer_governance,
+            restored_peer_routes,
             documents,
             already_ready: false,
         })

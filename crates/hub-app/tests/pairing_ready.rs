@@ -440,6 +440,7 @@ impl Fixture {
             account_id: self.account_id(),
             entries: BoundedVec::new(entries.clone()).unwrap(),
             manifest_refs: BoundedVec::new(Vec::new()).unwrap(),
+            hub_card_refs: BoundedVec::new(Vec::new()).unwrap(),
             peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
         };
         let page = self
@@ -458,9 +459,11 @@ impl Fixture {
                 page_index: 0,
                 entries: BoundedVec::new(entries).unwrap(),
                 manifests: BoundedVec::new(Vec::new()).unwrap(),
+                hub_cards: BoundedVec::new(Vec::new()).unwrap(),
                 peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
                 next_cursor: None,
                 next_manifest_cursor: None,
+                next_hub_card_cursor: None,
                 complete: true,
             })
             .unwrap();

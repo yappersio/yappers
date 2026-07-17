@@ -2,18 +2,25 @@ use hub_core::{
     bounded::BoundedVec,
     codec::{decode_canonical_body, encode_canonical_body},
     device_catalog::{
-        CatalogEntry, CatalogIdBody, CatalogPage, CatalogPageUnsigned, CatalogRequest,
-        CatalogRequestUnsigned, DeviceCatalogBody, PeerGovernanceSummary, derive_catalog_id,
+        CatalogEntry, CatalogHubCardHash, CatalogHubCardRef, CatalogIdBody, CatalogPage,
+        CatalogPageUnsigned, CatalogRequest, CatalogRequestUnsigned, DeviceCatalogBody,
+        MAX_CATALOG_HUB_CARD_BYTES, MAX_CATALOG_HUB_CARDS, MAX_CATALOG_PAGE_HUB_CARDS,
+        PeerGovernanceSummary, derive_catalog_hub_card_ref, derive_catalog_id,
         derive_catalog_page_id, derive_catalog_request_id,
     },
     device_sync::SyncHeads,
     document::SyncDocumentDescriptor,
     governance::{DocumentIdBody, GovernanceRefs, ScopeIdBody, derive_scope_id},
+    hub_card::{HubCard, HubCardUnsigned},
     ids::{
-        AccountId, CatalogPageId, CatalogRequestId, DeviceId, IrohEndpointId, ManifestId,
-        PeerGovernanceEvidenceSetHash,
+        AccountId, CatalogPageId, CatalogRequestId, DeviceId, IrohEndpointId, MailboxInboxId,
+        ManifestId, PeerGovernanceEvidenceSetHash,
     },
-    wire::{CatalogRequestNonce, DocumentKind, Ed25519Signature, WireVersion},
+    manifest::{DirectAddresses, RelayUrls, TransportBinding, TransportBindingUnsigned},
+    wire::{
+        CatalogRequestNonce, DocumentKind, Ed25519PublicKey, Ed25519Signature,
+        FriendSubmissionSecret, WireVersion,
+    },
 };
 
 fn descriptors(account: AccountId) -> Vec<SyncDocumentDescriptor> {
@@ -66,6 +73,49 @@ fn summary() -> PeerGovernanceSummary {
     }
 }
 
+fn hub_card(account_marker: u8) -> HubCard {
+    let account_id = AccountId::from_bytes([account_marker; 32]);
+    let device_id = DeviceId::from_bytes([account_marker.wrapping_add(1); 32]);
+    HubCard {
+        version: WireVersion::new(),
+        unsigned: HubCardUnsigned {
+            version: WireVersion::new(),
+            account_id,
+            rotation_epoch: 1,
+            signer_device_id: device_id,
+            signer_device_generation: 1,
+            signer_public_key: Ed25519PublicKey::from_bytes([account_marker; 32]),
+            transport_binding: TransportBinding {
+                version: WireVersion::new(),
+                unsigned: TransportBindingUnsigned {
+                    version: WireVersion::new(),
+                    account_id,
+                    device_id,
+                    device_generation: 1,
+                    iroh_endpoint_id: IrohEndpointId::from_bytes(
+                        [account_marker.wrapping_add(2); 32],
+                    ),
+                    addressing_generation: 1,
+                    direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                    relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+                },
+                device_signature: Ed25519Signature::from_bytes([account_marker; 64]),
+            },
+            manifest_id: ManifestId::from_bytes([account_marker.wrapping_add(3); 32]),
+            manifest_generation: 1,
+            inline_manifest_proof: None,
+            mailbox_service_endpoint_id: IrohEndpointId::from_bytes(
+                [account_marker.wrapping_add(4); 32],
+            ),
+            mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+            mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+            mailbox_inbox_id: MailboxInboxId::from_bytes([account_marker.wrapping_add(5); 32]),
+            friend_submission_secret: FriendSubmissionSecret::from_bytes([account_marker; 16]),
+        },
+        device_signature: Ed25519Signature::from_bytes([account_marker.wrapping_add(6); 64]),
+    }
+}
+
 #[test]
 fn peer_governance_targets_are_consistent_and_aggregate_bounded() {
     let mut missing_manifest = summary();
@@ -91,6 +141,7 @@ fn peer_governance_targets_are_consistent_and_aggregate_bounded() {
         account_id: self_account,
         entries: BoundedVec::new(Vec::new()).unwrap(),
         manifest_refs: BoundedVec::new(Vec::new()).unwrap(),
+        hub_card_refs: BoundedVec::new(Vec::new()).unwrap(),
         peer_governance_summaries: BoundedVec::new(vec![summary()]).unwrap(),
     };
     assert!(encode_canonical_body(&self_summary).is_err());
@@ -118,6 +169,7 @@ fn peer_governance_targets_are_consistent_and_aggregate_bounded() {
         account_id: AccountId::from_bytes([17; 32]),
         entries: BoundedVec::new(Vec::new()).unwrap(),
         manifest_refs: BoundedVec::new(Vec::new()).unwrap(),
+        hub_card_refs: BoundedVec::new(Vec::new()).unwrap(),
         peer_governance_summaries: BoundedVec::new(summaries[..128].to_vec()).unwrap(),
     };
     assert!(encode_canonical_body(&allowed).is_ok());
@@ -156,6 +208,7 @@ fn page(request: &CatalogRequest, complete: bool) -> CatalogPage {
         account_id: request.unsigned.account_id,
         entries: BoundedVec::new(values.clone()).unwrap(),
         manifest_refs: BoundedVec::new(Vec::new()).unwrap(),
+        hub_card_refs: BoundedVec::new(Vec::new()).unwrap(),
         peer_governance_summaries: BoundedVec::new(vec![summary()]).unwrap(),
     };
     let unsigned = CatalogPageUnsigned {
@@ -172,9 +225,11 @@ fn page(request: &CatalogRequest, complete: bool) -> CatalogPage {
         page_index: 0,
         entries: BoundedVec::new(values.clone()).unwrap(),
         manifests: BoundedVec::new(Vec::new()).unwrap(),
+        hub_cards: BoundedVec::new(Vec::new()).unwrap(),
         peer_governance_summaries: BoundedVec::new(vec![summary()]).unwrap(),
         next_cursor: (!complete).then(|| values.last().unwrap().document_id),
         next_manifest_cursor: None,
+        next_hub_card_cursor: None,
         complete,
     };
     CatalogPage {
@@ -208,6 +263,12 @@ fn request_and_page_round_trip_inside_typed_carriers() {
 #[test]
 fn identifiers_cursor_and_order_fail_closed() {
     let request = request();
+    let mut summary_only = page(&request, false);
+    summary_only.unsigned.entries = BoundedVec::new(Vec::new()).unwrap();
+    summary_only.unsigned.next_cursor = None;
+    summary_only.page_id = derive_catalog_page_id(&summary_only.unsigned).unwrap();
+    assert!(encode_canonical_body(&summary_only).is_ok());
+
     let mut wrong_request = request.clone();
     wrong_request.request_id = CatalogRequestId::from_bytes([0; 32]);
     assert!(encode_canonical_body(&wrong_request).is_err());
@@ -223,6 +284,107 @@ fn identifiers_cursor_and_order_fail_closed() {
     wrong_page.unsigned.entries = BoundedVec::new(reversed).unwrap();
     wrong_page.page_id = CatalogPageId::from_bytes([0; 32]);
     assert!(encode_canonical_body(&wrong_page).is_err());
+}
+
+#[test]
+fn hub_card_refs_and_pages_are_bounded_canonical_and_exclusive() {
+    assert_eq!(MAX_CATALOG_HUB_CARDS, 512);
+    assert_eq!(MAX_CATALOG_PAGE_HUB_CARDS, 256);
+    assert_eq!(MAX_CATALOG_HUB_CARD_BYTES, 16 * 1024 * 1024);
+
+    let first = hub_card(30);
+    let second = hub_card(31);
+    let first_ref = derive_catalog_hub_card_ref(&first).unwrap();
+    let second_ref = derive_catalog_hub_card_ref(&second).unwrap();
+    let first_bytes = encode_canonical_body(&first).unwrap();
+    assert_eq!(first_ref.account_id, first.unsigned.account_id);
+    assert_eq!(
+        first_ref.card_hash.as_bytes(),
+        &blake3::derive_key("hub.device-catalog-hub-card-hash.v1", &first_bytes)
+    );
+
+    let request = request();
+    let mut cards_page = page(&request, true).unsigned;
+    cards_page.entries = BoundedVec::new(Vec::new()).unwrap();
+    cards_page.hub_cards = BoundedVec::new(vec![first.clone(), second.clone()]).unwrap();
+    assert!(cards_page.validate_shape().is_ok());
+
+    cards_page.complete = false;
+    cards_page.next_hub_card_cursor = Some(second_ref);
+    assert!(cards_page.validate_shape().is_ok());
+
+    let mut missing_cursor = cards_page.clone();
+    missing_cursor.next_hub_card_cursor = None;
+    assert!(missing_cursor.validate_shape().is_err());
+
+    let mut reversed = cards_page.clone();
+    reversed.hub_cards = BoundedVec::new(vec![second, first.clone()]).unwrap();
+    reversed.next_hub_card_cursor = Some(first_ref);
+    assert!(reversed.validate_shape().is_err());
+
+    let mut mixed = cards_page;
+    mixed.entries = BoundedVec::new(entries(request.unsigned.account_id)).unwrap();
+    assert!(mixed.validate_shape().is_err());
+
+    let own_card = hub_card(request.unsigned.account_id.as_bytes()[0]);
+    let mut own_page = page(&request, true).unsigned;
+    own_page.entries = BoundedVec::new(Vec::new()).unwrap();
+    own_page.hub_cards = BoundedVec::new(vec![own_card]).unwrap();
+    assert!(own_page.validate_shape().is_err());
+
+    let refs = (0_u16..MAX_CATALOG_HUB_CARDS as u16)
+        .map(|index| {
+            let mut account = [0_u8; 32];
+            account[..2].copy_from_slice(&index.to_be_bytes());
+            let mut hash = [0_u8; 32];
+            hash[..2].copy_from_slice(&index.to_be_bytes());
+            hash[31] = 1;
+            CatalogHubCardRef {
+                account_id: AccountId::from_bytes(account),
+                card_hash: CatalogHubCardHash::from_bytes(hash),
+            }
+        })
+        .collect::<Vec<_>>();
+    let catalog = CatalogIdBody {
+        version: WireVersion::new(),
+        account_id: AccountId::from_bytes([255; 32]),
+        entries: BoundedVec::new(Vec::new()).unwrap(),
+        manifest_refs: BoundedVec::new(Vec::new()).unwrap(),
+        hub_card_refs: BoundedVec::new(refs.clone()).unwrap(),
+        peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
+    };
+    assert!(encode_canonical_body(&catalog).is_ok());
+
+    let mut duplicate = catalog.clone();
+    duplicate.hub_card_refs = BoundedVec::new(vec![first_ref, first_ref]).unwrap();
+    assert!(encode_canonical_body(&duplicate).is_err());
+
+    let mut duplicate_account = catalog.clone();
+    duplicate_account.hub_card_refs = BoundedVec::new(vec![
+        first_ref,
+        CatalogHubCardRef {
+            account_id: first_ref.account_id,
+            card_hash: CatalogHubCardHash::from_bytes([255; 32]),
+        },
+    ])
+    .unwrap();
+    assert!(encode_canonical_body(&duplicate_account).is_err());
+
+    let mut zero_hash = catalog;
+    zero_hash.hub_card_refs = BoundedVec::new(vec![CatalogHubCardRef {
+        account_id: first_ref.account_id,
+        card_hash: CatalogHubCardHash::from_bytes([0; 32]),
+    }])
+    .unwrap();
+    assert!(encode_canonical_body(&zero_hash).is_err());
+
+    assert!(
+        BoundedVec::<CatalogHubCardRef, MAX_CATALOG_HUB_CARDS>::new(
+            refs.into_iter().chain(std::iter::once(first_ref)).collect()
+        )
+        .is_err()
+    );
+    assert!(BoundedVec::<HubCard, MAX_CATALOG_PAGE_HUB_CARDS>::new(vec![first; 257]).is_err());
 }
 
 #[test]
@@ -259,6 +421,7 @@ fn maximum_catalog_head_set_fits_catalog_id_body_bound() {
         account_id,
         entries: BoundedVec::new(entries).unwrap(),
         manifest_refs: BoundedVec::new(Vec::new()).unwrap(),
+        hub_card_refs: BoundedVec::new(Vec::new()).unwrap(),
         peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
     };
     let encoded = encode_canonical_body(&body).unwrap();

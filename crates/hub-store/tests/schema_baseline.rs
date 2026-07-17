@@ -112,7 +112,7 @@ fn stale_prerelease_schema_is_rejected() {
     write
         .open_table(TableDefinition::<&str, u64>::new("meta"))
         .unwrap()
-        .insert("schema_version", 1)
+        .insert("schema_version", 2)
         .unwrap();
     write.commit().unwrap();
     drop(database);
@@ -120,8 +120,8 @@ fn stale_prerelease_schema_is_rejected() {
     assert!(matches!(
         Store::open(Some(temp.path())),
         Err(StoreError::UnsupportedSchema {
-            found: 1,
-            supported: 2
+            found: 2,
+            supported: 3
         })
     ));
 }

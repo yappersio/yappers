@@ -3,8 +3,9 @@ use std::{future::Future, time::Duration};
 use hub_core::{
     codec::encode_canonical_body,
     device_catalog::{
-        CatalogPage, CatalogRequest, DeviceCatalogBody, MAX_CATALOG_ENTRIES,
-        MAX_CATALOG_MANIFEST_BYTES, MAX_CATALOG_MANIFESTS,
+        CatalogHubCardRef, CatalogPage, CatalogRequest, DeviceCatalogBody, MAX_CATALOG_ENTRIES,
+        MAX_CATALOG_HUB_CARD_BYTES, MAX_CATALOG_HUB_CARDS, MAX_CATALOG_MANIFEST_BYTES,
+        MAX_CATALOG_MANIFESTS, derive_catalog_hub_card_ref,
     },
     ids::{CatalogId, DocumentId},
     message::MessageType,
@@ -18,7 +19,8 @@ use crate::{
 };
 
 const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
-const MAX_CATALOG_PAGES: usize = MAX_CATALOG_ENTRIES + MAX_CATALOG_MANIFESTS;
+const MAX_CATALOG_PAGES: usize =
+    1 + MAX_CATALOG_ENTRIES + MAX_CATALOG_MANIFESTS + MAX_CATALOG_HUB_CARDS;
 
 pub trait DeviceCatalogService: Send + Sync + std::fmt::Debug + 'static {
     fn handle(
@@ -179,10 +181,14 @@ fn validate_page_sequence(request: &CatalogRequest, pages: &[CatalogPage]) -> Re
     let mut catalog_id: Option<CatalogId> = None;
     let mut prior_cursor: Option<DocumentId> = None;
     let mut prior_manifest_cursor: Option<hub_core::device_catalog::CatalogManifestRef> = None;
+    let mut prior_hub_card_cursor: Option<CatalogHubCardRef> = None;
     let mut total_entries = 0_usize;
     let mut total_manifests = 0_usize;
+    let mut total_hub_cards = 0_usize;
     let mut total_manifest_bytes = 0_usize;
+    let mut total_hub_card_bytes = 0_usize;
     let mut entries_started = false;
+    let mut hub_cards_started = false;
     for (index, page) in pages.iter().enumerate() {
         let unsigned = &page.unsigned;
         if unsigned.request_id != request.request_id
@@ -198,10 +204,13 @@ fn validate_page_sequence(request: &CatalogRequest, pages: &[CatalogPage]) -> Re
         }
         if unsigned.entries.len() > usize::from(request.unsigned.limit)
             || unsigned.manifests.len() > usize::from(request.unsigned.limit)
-            || (entries_started && !unsigned.manifests.is_empty())
+            || unsigned.hub_cards.len() > usize::from(request.unsigned.limit)
+            || ((hub_cards_started || entries_started) && !unsigned.manifests.is_empty())
+            || (entries_started && !unsigned.hub_cards.is_empty())
         {
             return Err(());
         }
+        hub_cards_started |= !unsigned.hub_cards.is_empty();
         entries_started |= !unsigned.entries.is_empty();
         total_entries = total_entries
             .checked_add(unsigned.entries.len())
@@ -211,10 +220,20 @@ fn validate_page_sequence(request: &CatalogRequest, pages: &[CatalogPage]) -> Re
             .checked_add(unsigned.manifests.len())
             .filter(|count| *count <= MAX_CATALOG_MANIFESTS)
             .ok_or(())?;
+        total_hub_cards = total_hub_cards
+            .checked_add(unsigned.hub_cards.len())
+            .filter(|count| *count <= MAX_CATALOG_HUB_CARDS)
+            .ok_or(())?;
         for manifest in unsigned.manifests.as_slice() {
             total_manifest_bytes = total_manifest_bytes
                 .checked_add(encode_canonical_body(manifest).map_err(|_| ())?.len())
                 .filter(|bytes| *bytes <= MAX_CATALOG_MANIFEST_BYTES)
+                .ok_or(())?;
+        }
+        for card in unsigned.hub_cards.as_slice() {
+            total_hub_card_bytes = total_hub_card_bytes
+                .checked_add(encode_canonical_body(card).map_err(|_| ())?.len())
+                .filter(|bytes| *bytes <= MAX_CATALOG_HUB_CARD_BYTES)
                 .ok_or(())?;
         }
         if let (Some(cursor), Some(first)) = (
@@ -224,6 +243,19 @@ fn validate_page_sequence(request: &CatalogRequest, pages: &[CatalogPage]) -> Re
                 .as_slice()
                 .first()
                 .map(|entry| entry.document_id),
+        ) && first <= cursor
+        {
+            return Err(());
+        }
+        if let (Some(cursor), Some(first)) = (
+            prior_hub_card_cursor,
+            unsigned
+                .hub_cards
+                .as_slice()
+                .first()
+                .map(derive_catalog_hub_card_ref)
+                .transpose()
+                .map_err(|_| ())?,
         ) && first <= cursor
         {
             return Err(());
@@ -243,6 +275,7 @@ fn validate_page_sequence(request: &CatalogRequest, pages: &[CatalogPage]) -> Re
         catalog_id = Some(unsigned.catalog_id);
         prior_cursor = unsigned.next_cursor;
         prior_manifest_cursor = unsigned.next_manifest_cursor;
+        prior_hub_card_cursor = unsigned.next_hub_card_cursor;
     }
     Ok(())
 }
@@ -348,9 +381,11 @@ mod tests {
                         page_index: index as u32,
                         entries: BoundedVec::new(chunk.to_vec()).unwrap(),
                         manifests: BoundedVec::new(Vec::new()).unwrap(),
+                        hub_cards: BoundedVec::new(Vec::new()).unwrap(),
                         peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
                         next_cursor: (!complete).then(|| chunk.last().unwrap().document_id),
                         next_manifest_cursor: None,
+                        next_hub_card_cursor: None,
                         complete,
                     },
                     responder_signature: Ed25519Signature::from_bytes([12; 64]),

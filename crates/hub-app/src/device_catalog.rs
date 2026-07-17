@@ -6,10 +6,11 @@ use hub_core::{
     device_catalog::{
         CatalogEntry, CatalogIdBody, CatalogManifestRef, CatalogPage, CatalogPageUnsigned,
         CatalogRequest, CatalogRequestUnsigned, PeerGovernanceSummaries, PeerGovernanceSummary,
-        derive_catalog_id,
+        derive_catalog_hub_card_ref, derive_catalog_id,
     },
     device_sync::SyncHeads,
     document::SyncDocumentDescriptor,
+    hub_card::HubCard,
     ids::{AccountId, DeviceId, IrohEndpointId, ManifestId},
     manifest::ManifestProofBytes,
     wire::{CatalogRequestNonce, WireVersion},
@@ -58,8 +59,8 @@ impl DeviceCatalogIngress {
             .store()
             .governance()
             .persisted_frontier_token(unsigned.account_id)?;
-        let (current_manifest, summaries) =
-            current_manifest_and_summaries(&self.app, unsigned.account_id)?;
+        let (current_manifest, summaries, accepted_contacts) =
+            current_manifest_summaries_and_contacts(&self.app, unsigned.account_id)?;
         if current_manifest.manifest_id != self.local_manifest.manifest_id
             || unsigned.account_id != current_manifest.id_body.account_id
             || unsigned.requester_manifest_id != current_manifest.manifest_id
@@ -120,6 +121,7 @@ impl DeviceCatalogIngress {
             current_manifest.manifest_id,
             summaries.as_slice(),
         )?;
+        let hub_cards = load_peer_hub_cards(&self.app, summaries.as_slice(), &accepted_contacts)?;
         let catalog_body = CatalogIdBody {
             version: WireVersion::new(),
             account_id: unsigned.account_id,
@@ -133,6 +135,12 @@ impl DeviceCatalogIngress {
                     })
                     .collect(),
             )?,
+            hub_card_refs: BoundedVec::new(
+                hub_cards
+                    .iter()
+                    .map(derive_catalog_hub_card_ref)
+                    .collect::<Result<Vec<_>, _>>()?,
+            )?,
             peer_governance_summaries: summaries.clone(),
         };
         let catalog_id = derive_catalog_id(&catalog_body)?;
@@ -140,6 +148,7 @@ impl DeviceCatalogIngress {
             request,
             &entries,
             &historical_manifests,
+            &hub_cards,
             &summaries,
             catalog_id,
             current_manifest.manifest_id,
@@ -148,6 +157,49 @@ impl DeviceCatalogIngress {
         ensure_governance_frontier(&self.app, unsigned.account_id, &before)?;
         Ok(pages)
     }
+}
+
+fn load_peer_hub_cards(
+    app: &HubApp,
+    summaries: &[PeerGovernanceSummary],
+    accepted_contacts: &std::collections::BTreeSet<AccountId>,
+) -> Result<Vec<HubCard>, DeviceCatalogError> {
+    let mut cards = Vec::new();
+    let mut canonical_bytes = 0_usize;
+    for summary in summaries {
+        if !accepted_contacts.contains(&summary.peer_account) {
+            continue;
+        }
+        let Some(target_manifest_id) = summary.target_manifest_id else {
+            continue;
+        };
+        let Some(snapshot) = app.store().hub_cards().current(summary.peer_account)? else {
+            continue;
+        };
+        if snapshot.account_id() != summary.peer_account
+            || snapshot.manifest_id() != target_manifest_id
+        {
+            continue;
+        }
+        let selected = snapshot
+            .cards()
+            .first()
+            .filter(|card| card.unsigned.manifest_id == target_manifest_id)
+            .cloned();
+        let Some(card) = selected else {
+            continue;
+        };
+        canonical_bytes = canonical_bytes
+            .checked_add(encode_canonical_body(&card)?.len())
+            .filter(|bytes| *bytes <= hub_core::device_catalog::MAX_CATALOG_HUB_CARD_BYTES)
+            .ok_or(DeviceCatalogError::HubCardEvidenceLimit)?;
+        cards.push(card);
+    }
+    cards.sort_by_key(|card| card.unsigned.account_id);
+    if cards.len() > hub_core::device_catalog::MAX_CATALOG_HUB_CARDS {
+        return Err(DeviceCatalogError::InvalidPagination);
+    }
+    Ok(cards)
 }
 
 fn load_historical_manifests(
@@ -285,6 +337,7 @@ impl<'app> DeviceCatalogUseCases<'app> {
         let pages = self.client.fetch(endpoint, destination, &request).await?;
         let mut entries = Vec::new();
         let mut manifests = Vec::new();
+        let mut hub_cards = Vec::new();
         let mut response_summaries = None;
         for page in &pages {
             if page.unsigned.responder_device_id != responder_device_id
@@ -299,6 +352,7 @@ impl<'app> DeviceCatalogUseCases<'app> {
             }
             entries.extend(page.unsigned.entries.as_slice().iter().cloned());
             manifests.extend(page.unsigned.manifests.as_slice().iter().cloned());
+            hub_cards.extend(page.unsigned.hub_cards.as_slice().iter().cloned());
         }
         let response_summaries = response_summaries.ok_or(DeviceCatalogError::InvalidPagination)?;
         let refresh_requirements = plan_refreshes(
@@ -318,6 +372,12 @@ impl<'app> DeviceCatalogUseCases<'app> {
                     })
                     .collect(),
             )?,
+            hub_card_refs: BoundedVec::new(
+                hub_cards
+                    .iter()
+                    .map(derive_catalog_hub_card_ref)
+                    .collect::<Result<Vec<_>, _>>()?,
+            )?,
             peer_governance_summaries: response_summaries.clone(),
         };
         let catalog_id = derive_catalog_id(&catalog_body)?;
@@ -332,6 +392,7 @@ impl<'app> DeviceCatalogUseCases<'app> {
             catalog_id,
             entries,
             manifests,
+            hub_cards,
             peer_governance_summaries: response_summaries.into_inner(),
             refresh_requirements,
             evidence: PairingCatchUpEvidence {
@@ -451,20 +512,23 @@ impl<'app> DeviceCatalogUseCases<'app> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_catalog_pages(
     request: &CatalogRequest,
     entries: &[CatalogEntry],
     manifests: &[hub_core::manifest::DeviceManifest],
+    hub_cards: &[HubCard],
     summaries: &PeerGovernanceSummaries,
     catalog_id: hub_core::ids::CatalogId,
     manifest_id: hub_core::ids::ManifestId,
     local_device: &DeviceKeyBundle,
 ) -> Result<Vec<CatalogPage>, DeviceCatalogError> {
-    if entries.is_empty() && manifests.is_empty() {
+    if entries.is_empty() && manifests.is_empty() && hub_cards.is_empty() {
         return make_catalog_page(
             request,
             entries,
             manifests,
+            hub_cards,
             summaries,
             catalog_id,
             manifest_id,
@@ -478,6 +542,23 @@ fn build_catalog_pages(
 
     let limit = usize::from(request.unsigned.limit);
     let mut pages = Vec::new();
+    if !summaries.is_empty() {
+        pages.push(
+            make_catalog_page(
+                request,
+                &[],
+                &[],
+                &[],
+                summaries,
+                catalog_id,
+                manifest_id,
+                local_device,
+                0,
+                false,
+            )
+            .ok_or(DeviceCatalogError::InvalidPagination)?,
+        );
+    }
     let mut start = 0;
     while start < manifests.len() {
         let max_end = (start + limit).min(manifests.len());
@@ -490,12 +571,45 @@ fn build_catalog_pages(
                 request,
                 &[],
                 &manifests[start..end],
+                &[],
                 summaries,
                 catalog_id,
                 manifest_id,
                 local_device,
                 pages.len(),
-                end == manifests.len() && entries.is_empty(),
+                end == manifests.len() && hub_cards.is_empty() && entries.is_empty(),
+            );
+            if let Some(page) = page {
+                best = Some((end, page));
+                low = end + 1;
+            } else {
+                high = end - 1;
+            }
+        }
+        let (end, page) = best.ok_or(DeviceCatalogError::InvalidPagination)?;
+        pages.push(page);
+        start = end;
+    }
+
+    start = 0;
+    while start < hub_cards.len() {
+        let max_end = (start + limit).min(hub_cards.len());
+        let mut low = start + 1;
+        let mut high = max_end;
+        let mut best = None;
+        while low <= high {
+            let end = low + (high - low) / 2;
+            let page = make_catalog_page(
+                request,
+                &[],
+                &[],
+                &hub_cards[start..end],
+                summaries,
+                catalog_id,
+                manifest_id,
+                local_device,
+                pages.len(),
+                end == hub_cards.len() && entries.is_empty(),
             );
             if let Some(page) = page {
                 best = Some((end, page));
@@ -520,6 +634,7 @@ fn build_catalog_pages(
             let page = make_catalog_page(
                 request,
                 &entries[start..end],
+                &[],
                 &[],
                 summaries,
                 catalog_id,
@@ -547,6 +662,7 @@ fn make_catalog_page(
     request: &CatalogRequest,
     entries: &[CatalogEntry],
     manifests: &[hub_core::manifest::DeviceManifest],
+    hub_cards: &[HubCard],
     summaries: &PeerGovernanceSummaries,
     catalog_id: hub_core::ids::CatalogId,
     manifest_id: hub_core::ids::ManifestId,
@@ -568,6 +684,7 @@ fn make_catalog_page(
         page_index: u32::try_from(page_index).ok()?,
         entries: BoundedVec::new(entries.to_vec()).ok()?,
         manifests: BoundedVec::new(manifests.to_vec()).ok()?,
+        hub_cards: BoundedVec::new(hub_cards.to_vec()).ok()?,
         peer_governance_summaries: if page_index == 0 {
             summaries.clone()
         } else {
@@ -584,6 +701,11 @@ fn make_catalog_page(
                 })
             })
             .flatten(),
+        next_hub_card_cursor: (!complete)
+            .then(|| hub_cards.last().map(derive_catalog_hub_card_ref))
+            .flatten()
+            .transpose()
+            .ok()?,
         complete,
     };
     let page = local_device.sign_catalog_page(unsigned).ok()?;
@@ -595,6 +717,21 @@ pub(crate) fn current_manifest_and_summaries(
     app: &HubApp,
     account_id: AccountId,
 ) -> Result<(hub_core::manifest::DeviceManifest, PeerGovernanceSummaries), DeviceCatalogError> {
+    let (manifest, summaries, _) = current_manifest_summaries_and_contacts(app, account_id)?;
+    Ok((manifest, summaries))
+}
+
+fn current_manifest_summaries_and_contacts(
+    app: &HubApp,
+    account_id: AccountId,
+) -> Result<
+    (
+        hub_core::manifest::DeviceManifest,
+        PeerGovernanceSummaries,
+        std::collections::BTreeSet<AccountId>,
+    ),
+    DeviceCatalogError,
+> {
     let prepared =
         crate::account_view_publication::prepare_rebuilt_account_view(app.store(), account_id)?;
     let checkpoint = prepared.checkpoint.checkpoint();
@@ -605,9 +742,19 @@ pub(crate) fn current_manifest_and_summaries(
         .iter()
         .map(|frontier| peer_governance_summary(app, frontier))
         .collect::<Result<Vec<_>, _>>()?;
+    let accepted = checkpoint
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .iter()
+        .filter(|contact| contact.state == hub_core::wire::ContactState::ACCEPTED)
+        .map(|contact| contact.peer_account)
+        .collect();
     Ok((
         checkpoint.snapshot.id_body.manifest.clone(),
         BoundedVec::new(summaries)?,
+        accepted,
     ))
 }
 
@@ -695,6 +842,7 @@ pub struct FetchedDeviceCatalog {
     catalog_id: hub_core::ids::CatalogId,
     entries: Vec<CatalogEntry>,
     manifests: Vec<hub_core::manifest::DeviceManifest>,
+    hub_cards: Vec<HubCard>,
     peer_governance_summaries: Vec<PeerGovernanceSummary>,
     refresh_requirements: Vec<PeerGovernanceRefreshRequirement>,
     evidence: PairingCatchUpEvidence,
@@ -764,6 +912,11 @@ impl FetchedDeviceCatalog {
     #[must_use]
     pub fn manifests(&self) -> &[hub_core::manifest::DeviceManifest] {
         &self.manifests
+    }
+
+    #[must_use]
+    pub fn hub_cards(&self) -> &[HubCard] {
+        &self.hub_cards
     }
 
     #[must_use]
@@ -872,6 +1025,10 @@ pub enum DeviceCatalogError {
     InvalidAccountCore,
     #[error("device catalog historical-manifest evidence exceeds its byte limit")]
     ManifestEvidenceLimit,
+    #[error("device catalog HubCard evidence exceeds its byte limit")]
+    HubCardEvidenceLimit,
+    #[error(transparent)]
+    HubCardStore(#[from] hub_store::HubCardStoreError),
 }
 
 impl DeviceCatalogError {
@@ -896,9 +1053,15 @@ impl From<crate::AccountViewPublicationError> for DeviceCatalogError {
 #[cfg(test)]
 mod tests {
     use hub_core::{
+        codec::encode_canonical_body,
         governance::GovernanceRefs,
+        hub_card::HubCardUnsigned,
         ids::{MailboxInboxId, PeerGovernanceEvidenceSetHash},
-        manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
+        manifest::{
+            DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof,
+            ManifestProofBytes, RelayUrls, TransportBindingUnsigned,
+        },
+        wire::FriendSubmissionSecret,
     };
     use hub_crypto::{AccountMnemonic, EntropyError, EntropySource};
 
@@ -986,6 +1149,92 @@ mod tests {
         assert!(plan[1].local.is_some() && plan[1].remote.is_some());
         assert!(plan[2].local.is_none());
         assert!(plan_refreshes(&local, &local).is_empty());
+    }
+
+    #[test]
+    fn peer_hub_card_catalog_selects_accepted_contacts_only() {
+        let root = AccountMnemonic::import(
+            "legal winner thank year wave sausage worth useful legal winner thank yellow",
+        )
+        .unwrap()
+        .derive_root_signing_key()
+        .unwrap();
+        let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(100)).unwrap();
+        let binding = device
+            .sign_transport_binding(TransportBindingUnsigned {
+                version: WireVersion::new(),
+                account_id: root.account_id(),
+                device_id: device.device_id(),
+                device_generation: device.generation(),
+                iroh_endpoint_id: IrohEndpointId::from_bytes([101; 32]),
+                addressing_generation: 1,
+                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+            })
+            .unwrap();
+        let authorization = root
+            .authorize_device(
+                &device,
+                binding.clone(),
+                MailboxInboxId::from_bytes([102; 32]),
+                GovernanceRefs::new(Vec::new()).unwrap(),
+                0,
+            )
+            .unwrap();
+        let manifest =
+            validate_complete_governance(root.account_id(), std::slice::from_ref(&authorization))
+                .unwrap()
+                .authority_snapshot()
+                .unwrap()
+                .manifest()
+                .clone();
+        let proof = ManifestGovernanceProof {
+            version: WireVersion::new(),
+            manifest: manifest.clone(),
+            governance_operations: GovernanceProofOperations::new(vec![authorization]).unwrap(),
+            checkpoint: None,
+        };
+        let card = device
+            .sign_hub_card(HubCardUnsigned {
+                version: WireVersion::new(),
+                account_id: root.account_id(),
+                rotation_epoch: 1,
+                signer_device_id: device.device_id(),
+                signer_device_generation: device.generation(),
+                signer_public_key: device.signing_key().public_key(),
+                transport_binding: binding,
+                manifest_id: manifest.manifest_id,
+                manifest_generation: manifest.id_body.generation,
+                inline_manifest_proof: Some(
+                    ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap(),
+                ),
+                mailbox_service_endpoint_id: IrohEndpointId::from_bytes([103; 32]),
+                mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+                mailbox_inbox_id: manifest.id_body.mailbox_inbox_id,
+                friend_submission_secret: FriendSubmissionSecret::from_bytes([104; 16]),
+            })
+            .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        app.import_hub_card(&card).unwrap();
+        let summary = PeerGovernanceSummary {
+            peer_account: root.account_id(),
+            target_manifest_id: Some(manifest.manifest_id),
+            target_governance_op_ids: manifest.id_body.governance_heads.clone(),
+            ..summary(105, 106)
+        };
+
+        assert!(
+            load_peer_hub_cards(&app, std::slice::from_ref(&summary), &Default::default())
+                .unwrap()
+                .is_empty()
+        );
+        let accepted = std::collections::BTreeSet::from([root.account_id()]);
+        assert_eq!(
+            load_peer_hub_cards(&app, &[summary], &accepted).unwrap(),
+            vec![card]
+        );
     }
 
     #[test]
@@ -1112,12 +1361,14 @@ mod tests {
             account_id,
             entries: BoundedVec::new(entries.clone()).unwrap(),
             manifest_refs: BoundedVec::new(Vec::new()).unwrap(),
+            hub_card_refs: BoundedVec::new(Vec::new()).unwrap(),
             peer_governance_summaries: summaries.clone(),
         })
         .unwrap();
         let pages = build_catalog_pages(
             &request,
             &entries,
+            &[],
             &[],
             &summaries,
             catalog_id,
@@ -1182,6 +1433,7 @@ mod tests {
             account_id: local.id_body.account_id,
             entries: BoundedVec::new(Vec::new()).unwrap(),
             manifest_refs: BoundedVec::new(references.clone()).unwrap(),
+            hub_card_refs: BoundedVec::new(Vec::new()).unwrap(),
             peer_governance_summaries: summaries.clone(),
         })
         .unwrap();
@@ -1189,15 +1441,18 @@ mod tests {
             &request,
             &[],
             &manifests,
+            &[],
             &summaries,
             catalog_id,
             hub_core::ids::ManifestId::from_bytes([81; 32]),
             &device,
         )
         .unwrap();
-        assert_eq!(pages.len(), 2);
-        assert_eq!(pages[0].unsigned.next_manifest_cursor, Some(references[0]));
-        assert!(pages[1].unsigned.complete);
+        assert_eq!(pages.len(), 3);
+        assert!(pages[0].unsigned.manifests.is_empty());
+        assert!(!pages[0].unsigned.complete);
+        assert_eq!(pages[1].unsigned.next_manifest_cursor, Some(references[0]));
+        assert!(pages[2].unsigned.complete);
         assert!(pages.iter().all(|page| encode_canonical_body(page).is_ok()));
     }
 }

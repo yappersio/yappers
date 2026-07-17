@@ -242,6 +242,7 @@ mod tests {
         old_card: CryptographicallyVerifiedHubCard,
         manifest: ValidatedManifest,
         card: CryptographicallyVerifiedHubCard,
+        inline_card: CryptographicallyVerifiedHubCard,
     }
 
     impl PeerFixture {
@@ -370,10 +371,41 @@ mod tests {
                     signer_device_id: current_device.device_id(),
                     signer_device_generation: current_device.generation(),
                     signer_public_key: current_device.signing_key().public_key(),
-                    transport_binding: current_binding,
+                    transport_binding: current_binding.clone(),
                     manifest_id: manifest.manifest_id,
                     manifest_generation: manifest.id_body.generation,
                     inline_manifest_proof: None,
+                    mailbox_service_endpoint_id: IrohEndpointId::from_bytes([22; 32]),
+                    mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                    mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+                    mailbox_inbox_id: mailbox,
+                    friend_submission_secret: FriendSubmissionSecret::from_bytes([23; 16]),
+                })
+                .unwrap();
+            let mut current_proof_operations = governance.clone();
+            current_proof_operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
+            let current_proof = ManifestGovernanceProof {
+                version: WireVersion::new(),
+                manifest: manifest.clone(),
+                governance_operations: GovernanceProofOperations::new(current_proof_operations)
+                    .unwrap(),
+                checkpoint: None,
+            };
+            let inline_card = current_device
+                .sign_hub_card(HubCardUnsigned {
+                    version: WireVersion::new(),
+                    account_id: root.account_id(),
+                    rotation_epoch: 2,
+                    signer_device_id: current_device.device_id(),
+                    signer_device_generation: current_device.generation(),
+                    signer_public_key: current_device.signing_key().public_key(),
+                    transport_binding: current_binding,
+                    manifest_id: manifest.manifest_id,
+                    manifest_generation: manifest.id_body.generation,
+                    inline_manifest_proof: Some(
+                        ManifestProofBytes::new(encode_canonical_body(&current_proof).unwrap())
+                            .unwrap(),
+                    ),
                     mailbox_service_endpoint_id: IrohEndpointId::from_bytes([22; 32]),
                     mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
                     mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
@@ -388,8 +420,33 @@ mod tests {
                 old_card: verify_hub_card(&old_card, &old_manifest).unwrap(),
                 manifest: validated,
                 card: verify_hub_card(&card, &manifest).unwrap(),
+                inline_card: verify_hub_card(&inline_card, &manifest).unwrap(),
             }
         }
+    }
+
+    #[test]
+    fn pairing_contact_install_accepts_synced_inline_authority() {
+        let temp = tempfile::tempdir().unwrap();
+        let local = AccountId::from_bytes([2; 32]);
+        let peer = PeerFixture::new();
+        {
+            let store = Store::open(Some(temp.path())).unwrap();
+            let write = store.database().begin_write().unwrap();
+            crate::hub_card::put_pairing_contact_in_write(
+                &write,
+                local,
+                &peer.manifest,
+                &peer.inline_card,
+                &peer.governance,
+            )
+            .unwrap();
+            write.commit().unwrap();
+        }
+        let reopened = Store::open(Some(temp.path())).unwrap();
+        let current = reopened.hub_cards().current(peer.account).unwrap().unwrap();
+        assert_eq!(current.manifest(), peer.manifest.manifest());
+        assert!(current.cards()[0].unsigned.inline_manifest_proof.is_some());
     }
 
     fn validated_manifest(
