@@ -1,7 +1,11 @@
 use std::{future::Future, time::Duration};
 
 use hub_core::{
-    device_catalog::{CatalogPage, CatalogRequest, DeviceCatalogBody, MAX_CATALOG_ENTRIES},
+    codec::encode_canonical_body,
+    device_catalog::{
+        CatalogPage, CatalogRequest, DeviceCatalogBody, MAX_CATALOG_ENTRIES,
+        MAX_CATALOG_MANIFEST_BYTES, MAX_CATALOG_MANIFESTS,
+    },
     ids::{CatalogId, DocumentId},
     message::MessageType,
 };
@@ -14,7 +18,7 @@ use crate::{
 };
 
 const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
-const MAX_CATALOG_PAGES: usize = MAX_CATALOG_ENTRIES;
+const MAX_CATALOG_PAGES: usize = MAX_CATALOG_ENTRIES + MAX_CATALOG_MANIFESTS;
 
 pub trait DeviceCatalogService: Send + Sync + std::fmt::Debug + 'static {
     fn handle(
@@ -174,7 +178,11 @@ fn validate_page_prefix(
 fn validate_page_sequence(request: &CatalogRequest, pages: &[CatalogPage]) -> Result<(), ()> {
     let mut catalog_id: Option<CatalogId> = None;
     let mut prior_cursor: Option<DocumentId> = None;
+    let mut prior_manifest_cursor: Option<hub_core::device_catalog::CatalogManifestRef> = None;
     let mut total_entries = 0_usize;
+    let mut total_manifests = 0_usize;
+    let mut total_manifest_bytes = 0_usize;
+    let mut entries_started = false;
     for (index, page) in pages.iter().enumerate() {
         let unsigned = &page.unsigned;
         if unsigned.request_id != request.request_id
@@ -188,13 +196,27 @@ fn validate_page_sequence(request: &CatalogRequest, pages: &[CatalogPage]) -> Re
         {
             return Err(());
         }
-        if unsigned.entries.len() > usize::from(request.unsigned.limit) {
+        if unsigned.entries.len() > usize::from(request.unsigned.limit)
+            || unsigned.manifests.len() > usize::from(request.unsigned.limit)
+            || (entries_started && !unsigned.manifests.is_empty())
+        {
             return Err(());
         }
+        entries_started |= !unsigned.entries.is_empty();
         total_entries = total_entries
             .checked_add(unsigned.entries.len())
             .filter(|count| *count <= MAX_CATALOG_ENTRIES)
             .ok_or(())?;
+        total_manifests = total_manifests
+            .checked_add(unsigned.manifests.len())
+            .filter(|count| *count <= MAX_CATALOG_MANIFESTS)
+            .ok_or(())?;
+        for manifest in unsigned.manifests.as_slice() {
+            total_manifest_bytes = total_manifest_bytes
+                .checked_add(encode_canonical_body(manifest).map_err(|_| ())?.len())
+                .filter(|bytes| *bytes <= MAX_CATALOG_MANIFEST_BYTES)
+                .ok_or(())?;
+        }
         if let (Some(cursor), Some(first)) = (
             prior_cursor,
             unsigned
@@ -206,8 +228,21 @@ fn validate_page_sequence(request: &CatalogRequest, pages: &[CatalogPage]) -> Re
         {
             return Err(());
         }
+        if let (Some(cursor), Some(first)) = (
+            prior_manifest_cursor,
+            unsigned.manifests.as_slice().first().map(|manifest| {
+                hub_core::device_catalog::CatalogManifestRef {
+                    account_id: manifest.id_body.account_id,
+                    manifest_id: manifest.manifest_id,
+                }
+            }),
+        ) && first <= cursor
+        {
+            return Err(());
+        }
         catalog_id = Some(unsigned.catalog_id);
         prior_cursor = unsigned.next_cursor;
+        prior_manifest_cursor = unsigned.next_manifest_cursor;
     }
     Ok(())
 }
@@ -312,8 +347,10 @@ mod tests {
                         catalog_id,
                         page_index: index as u32,
                         entries: BoundedVec::new(chunk.to_vec()).unwrap(),
+                        manifests: BoundedVec::new(Vec::new()).unwrap(),
                         peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
                         next_cursor: (!complete).then(|| chunk.last().unwrap().document_id),
+                        next_manifest_cursor: None,
                         complete,
                     },
                     responder_signature: Ed25519Signature::from_bytes([12; 64]),

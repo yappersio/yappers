@@ -5,9 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use hub_core::{
     account_view::AccountViewCheckpoint,
     bounded::BoundedVec,
-    codec::decode_canonical_body,
+    codec::{decode_canonical_body, encode_canonical_body},
     device_catalog::{
-        CatalogIdBody, CatalogPage, CatalogRequest, MAX_CATALOG_ENTRIES, PeerGovernanceSummary,
+        CatalogIdBody, CatalogManifestRef, CatalogPage, CatalogRequest, MAX_CATALOG_ENTRIES,
+        MAX_CATALOG_MANIFEST_BYTES, MAX_CATALOG_MANIFESTS, PeerGovernanceSummary,
         derive_catalog_id,
     },
     document::RelationshipDocumentIdBody,
@@ -154,7 +155,7 @@ fn validate_evidence(
 ) -> Result<PreparedEvidence, PairingCatchUpStoreError> {
     if evidence.version != WireVersion::new()
         || evidence.pages.is_empty()
-        || evidence.pages.len() > MAX_CATALOG_ENTRIES
+        || evidence.pages.len() > MAX_CATALOG_ENTRIES + MAX_CATALOG_MANIFESTS
         || !evidence
             .pages
             .last()
@@ -203,7 +204,11 @@ fn validate_evidence(
     }
 
     let mut entries = Vec::new();
+    let mut manifests = Vec::new();
     let mut prior_cursor: Option<DocumentId> = None;
+    let mut prior_manifest_cursor: Option<CatalogManifestRef> = None;
+    let mut entries_started = false;
+    let mut manifest_bytes = 0_usize;
     let catalog_id = first.catalog_id;
     for (index, page) in evidence.pages.iter().enumerate() {
         let page_unsigned = &page.unsigned;
@@ -218,10 +223,13 @@ fn validate_evidence(
             || page_unsigned.catalog_id != catalog_id
             || page_unsigned.page_index != index as u32
             || page_unsigned.entries.len() > usize::from(unsigned.limit)
+            || page_unsigned.manifests.len() > usize::from(unsigned.limit)
+            || (entries_started && !page_unsigned.manifests.is_empty())
             || (index + 1 < evidence.pages.len() && page_unsigned.complete)
         {
             return Err(PairingCatchUpStoreError::InvalidPagination);
         }
+        entries_started |= !page_unsigned.entries.is_empty();
         if let (Some(cursor), Some(first_id)) = (
             prior_cursor,
             page_unsigned
@@ -229,6 +237,20 @@ fn validate_evidence(
                 .as_slice()
                 .first()
                 .map(|entry| entry.document_id),
+        ) && first_id <= cursor
+        {
+            return Err(PairingCatchUpStoreError::InvalidPagination);
+        }
+        if let (Some(cursor), Some(first_id)) = (
+            prior_manifest_cursor,
+            page_unsigned
+                .manifests
+                .as_slice()
+                .first()
+                .map(|manifest| CatalogManifestRef {
+                    account_id: manifest.id_body.account_id,
+                    manifest_id: manifest.manifest_id,
+                }),
         ) && first_id <= cursor
         {
             return Err(PairingCatchUpStoreError::InvalidPagination);
@@ -241,7 +263,25 @@ fn validate_evidence(
         verify_catalog_page_signature(responder.signing_public_key, page)?;
         entries.reserve(next_count - entries.len());
         entries.extend(page_unsigned.entries.as_slice().iter().cloned());
+        let next_manifest_count = manifests
+            .len()
+            .checked_add(page_unsigned.manifests.len())
+            .filter(|count| *count <= MAX_CATALOG_MANIFESTS)
+            .ok_or(PairingCatchUpStoreError::QuotaExceeded)?;
+        manifests.reserve(next_manifest_count - manifests.len());
+        for manifest in page_unsigned.manifests.as_slice() {
+            manifest_bytes = manifest_bytes
+                .checked_add(
+                    encode_canonical_body(manifest)
+                        .map_err(|_| PairingCatchUpStoreError::InvalidEvidence)?
+                        .len(),
+                )
+                .filter(|bytes| *bytes <= MAX_CATALOG_MANIFEST_BYTES)
+                .ok_or(PairingCatchUpStoreError::QuotaExceeded)?;
+        }
+        manifests.extend(page_unsigned.manifests.as_slice().iter().cloned());
         prior_cursor = page_unsigned.next_cursor;
+        prior_manifest_cursor = page_unsigned.next_manifest_cursor;
     }
     let entry_set =
         BoundedVec::new(entries).map_err(|_| PairingCatchUpStoreError::InvalidEvidence)?;
@@ -249,6 +289,16 @@ fn validate_evidence(
         version: WireVersion::new(),
         account_id,
         entries: entry_set,
+        manifest_refs: BoundedVec::new(
+            manifests
+                .iter()
+                .map(|manifest| CatalogManifestRef {
+                    account_id: manifest.id_body.account_id,
+                    manifest_id: manifest.manifest_id,
+                })
+                .collect(),
+        )
+        .map_err(|_| PairingCatchUpStoreError::InvalidEvidence)?,
         peer_governance_summaries: first.peer_governance_summaries.clone(),
     };
     if derive_catalog_id(&catalog).map_err(|_| PairingCatchUpStoreError::InvalidEvidence)?
@@ -300,9 +350,55 @@ pub(crate) fn transition_ready_in_write(
         account_id,
         prepared.catalog.peer_governance_summaries.as_slice(),
     )?;
+    validate_catalog_manifests_in_write(write, prepared.catalog.manifest_refs.as_slice())?;
     let ready = validate_ready_checkpoint(checkpoint, &current_manifest, &prepared)?;
     mark_ready_in_write(write, account_id, ready)?;
     Ok(ready)
+}
+
+fn validate_catalog_manifests_in_write(
+    write: &redb::WriteTransaction,
+    references: &[CatalogManifestRef],
+) -> Result<(), PairingCatchUpStoreError> {
+    for (account_id, expected) in group_manifest_references(references) {
+        let available = trusted_snapshot_in_write(write, account_id)?
+            .into_iter()
+            .map(|manifest| manifest.manifest_id)
+            .collect::<BTreeSet<_>>();
+        if !expected.is_subset(&available) {
+            return Err(PairingCatchUpStoreError::CheckpointMismatch);
+        }
+    }
+    Ok(())
+}
+
+fn validate_catalog_manifests_in_read(
+    read: &redb::ReadTransaction,
+    references: &[CatalogManifestRef],
+) -> Result<(), PairingCatchUpStoreError> {
+    for (account_id, expected) in group_manifest_references(references) {
+        let available = trusted_snapshot_in_read(read, account_id)?
+            .into_iter()
+            .map(|manifest| manifest.manifest_id)
+            .collect::<BTreeSet<_>>();
+        if !expected.is_subset(&available) {
+            return Err(PairingCatchUpStoreError::CheckpointMismatch);
+        }
+    }
+    Ok(())
+}
+
+fn group_manifest_references(
+    references: &[CatalogManifestRef],
+) -> BTreeMap<AccountId, BTreeSet<hub_core::ids::ManifestId>> {
+    let mut grouped = BTreeMap::<AccountId, BTreeSet<_>>::new();
+    for reference in references {
+        grouped
+            .entry(reference.account_id)
+            .or_default()
+            .insert(reference.manifest_id);
+    }
+    grouped
 }
 
 fn validate_peer_governance_targets_in_write(
@@ -588,6 +684,10 @@ pub(crate) fn audit_pairing_catch_up(database: &redb::Database) -> Result<(), St
                         &read,
                         account_id,
                         prepared.catalog.peer_governance_summaries.as_slice(),
+                    )?;
+                    validate_catalog_manifests_in_read(
+                        &read,
+                        prepared.catalog.manifest_refs.as_slice(),
                     )?;
                     let current_manifest = current_manifest_in_read(&read, account_id)?;
                     match ready.writer_authority {

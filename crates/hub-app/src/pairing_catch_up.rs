@@ -168,6 +168,9 @@ impl<'app> PairingCatchUpUseCases<'app> {
                 .checked_add(1)
                 .ok_or(PairingCatchUpError::ReportOverflow)?;
         }
+        self.app
+            .device_catalog()
+            .install_historical_manifests(fetched)?;
 
         let mut documents = Vec::with_capacity(fetched.entries().len());
         let core = account_core_entry(fetched.entries().iter())?;

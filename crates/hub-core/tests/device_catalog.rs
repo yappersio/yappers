@@ -90,6 +90,7 @@ fn peer_governance_targets_are_consistent_and_aggregate_bounded() {
         version: WireVersion::new(),
         account_id: self_account,
         entries: BoundedVec::new(Vec::new()).unwrap(),
+        manifest_refs: BoundedVec::new(Vec::new()).unwrap(),
         peer_governance_summaries: BoundedVec::new(vec![summary()]).unwrap(),
     };
     assert!(encode_canonical_body(&self_summary).is_err());
@@ -116,6 +117,7 @@ fn peer_governance_targets_are_consistent_and_aggregate_bounded() {
         version: WireVersion::new(),
         account_id: AccountId::from_bytes([17; 32]),
         entries: BoundedVec::new(Vec::new()).unwrap(),
+        manifest_refs: BoundedVec::new(Vec::new()).unwrap(),
         peer_governance_summaries: BoundedVec::new(summaries[..128].to_vec()).unwrap(),
     };
     assert!(encode_canonical_body(&allowed).is_ok());
@@ -153,6 +155,7 @@ fn page(request: &CatalogRequest, complete: bool) -> CatalogPage {
         version: WireVersion::new(),
         account_id: request.unsigned.account_id,
         entries: BoundedVec::new(values.clone()).unwrap(),
+        manifest_refs: BoundedVec::new(Vec::new()).unwrap(),
         peer_governance_summaries: BoundedVec::new(vec![summary()]).unwrap(),
     };
     let unsigned = CatalogPageUnsigned {
@@ -168,8 +171,10 @@ fn page(request: &CatalogRequest, complete: bool) -> CatalogPage {
         catalog_id: derive_catalog_id(&catalog_body).unwrap(),
         page_index: 0,
         entries: BoundedVec::new(values.clone()).unwrap(),
+        manifests: BoundedVec::new(Vec::new()).unwrap(),
         peer_governance_summaries: BoundedVec::new(vec![summary()]).unwrap(),
         next_cursor: (!complete).then(|| values.last().unwrap().document_id),
+        next_manifest_cursor: None,
         complete,
     };
     CatalogPage {
@@ -253,6 +258,7 @@ fn maximum_catalog_head_set_fits_catalog_id_body_bound() {
         version: WireVersion::new(),
         account_id,
         entries: BoundedVec::new(entries).unwrap(),
+        manifest_refs: BoundedVec::new(Vec::new()).unwrap(),
         peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
     };
     let encoded = encode_canonical_body(&body).unwrap();

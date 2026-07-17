@@ -14,6 +14,7 @@ use crate::{
         IrohEndpointId, ManifestId, PeerGovernanceEvidenceSetHash,
     },
     limits::{CONTROL_PAYLOAD_BYTES, DEVICE_CATALOG_BODY_BYTES},
+    manifest::DeviceManifest,
     message::MessageType,
     peer_governance::MAX_PEER_GOVERNANCE_RECORDS,
     wire::{CatalogRequestNonce, DeviceCatalogKind, Ed25519Signature, WireVersion},
@@ -21,6 +22,9 @@ use crate::{
 
 pub const MAX_CATALOG_ENTRIES: usize = 1_024;
 pub const MAX_CATALOG_PAGE_ENTRIES: usize = 256;
+pub const MAX_CATALOG_MANIFESTS: usize = 256;
+pub const MAX_CATALOG_PAGE_MANIFESTS: usize = 256;
+pub const MAX_CATALOG_MANIFEST_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_PEER_GOVERNANCE_SUMMARIES: usize = 512;
 pub const MAX_PEER_GOVERNANCE_TARGETS: usize = 4_096;
 pub const MAX_CATALOG_SELECTED_BODY_BYTES: usize = 262_000;
@@ -29,6 +33,8 @@ pub const MAX_CATALOG_ENTRY_BYTES: usize = 35_000;
 
 pub type CatalogEntries = BoundedVec<CatalogEntry, MAX_CATALOG_ENTRIES>;
 pub type CatalogPageEntries = BoundedVec<CatalogEntry, MAX_CATALOG_PAGE_ENTRIES>;
+pub type CatalogManifestRefs = BoundedVec<CatalogManifestRef, MAX_CATALOG_MANIFESTS>;
+pub type CatalogPageManifests = BoundedVec<DeviceManifest, MAX_CATALOG_PAGE_MANIFESTS>;
 pub type PeerGovernanceSummaries = BoundedVec<PeerGovernanceSummary, MAX_PEER_GOVERNANCE_SUMMARIES>;
 pub type DeviceCatalogPayload = BoundedBytes<CONTROL_PAYLOAD_BYTES>;
 
@@ -74,6 +80,12 @@ pub struct CatalogEntry {
     pub heads: SyncHeads,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct CatalogManifestRef {
+    pub account_id: AccountId,
+    pub manifest_id: ManifestId,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogRequestUnsigned {
     pub version: WireVersion,
@@ -101,6 +113,7 @@ pub struct CatalogIdBody {
     pub version: WireVersion,
     pub account_id: AccountId,
     pub entries: CatalogEntries,
+    pub manifest_refs: CatalogManifestRefs,
     pub peer_governance_summaries: PeerGovernanceSummaries,
 }
 
@@ -118,8 +131,10 @@ pub struct CatalogPageUnsigned {
     pub catalog_id: CatalogId,
     pub page_index: u32,
     pub entries: CatalogPageEntries,
+    pub manifests: CatalogPageManifests,
     pub peer_governance_summaries: PeerGovernanceSummaries,
     pub next_cursor: Option<DocumentId>,
+    pub next_manifest_cursor: Option<CatalogManifestRef>,
     pub complete: bool,
 }
 
@@ -161,6 +176,11 @@ impl CatalogRequest {
 impl CatalogIdBody {
     pub fn validate_shape(&self) -> Result<(), DeviceCatalogShapeError> {
         validate_entries(self.entries.as_slice())?;
+        validate_manifest_refs(
+            self.account_id,
+            self.manifest_refs.as_slice(),
+            self.peer_governance_summaries.as_slice(),
+        )?;
         validate_summaries(self.account_id, self.peer_governance_summaries.as_slice())
     }
 }
@@ -171,21 +191,42 @@ impl CatalogPageUnsigned {
             return Err(DeviceCatalogShapeError::InvalidPage);
         }
         validate_entries(self.entries.as_slice())?;
+        validate_manifests(self.manifests.as_slice())?;
         validate_summaries(self.account_id, self.peer_governance_summaries.as_slice())?;
         if self.page_index > 0 && !self.peer_governance_summaries.is_empty() {
             return Err(DeviceCatalogShapeError::InvalidPage);
         }
-        let last = self
+        if !self.entries.is_empty() && !self.manifests.is_empty() {
+            return Err(DeviceCatalogShapeError::InvalidPage);
+        }
+        let last_entry = self
             .entries
             .as_slice()
             .last()
             .map(|entry| entry.document_id);
+        let last_manifest = self
+            .manifests
+            .as_slice()
+            .last()
+            .map(|manifest| CatalogManifestRef {
+                account_id: manifest.id_body.account_id,
+                manifest_id: manifest.manifest_id,
+            });
         if self.complete {
-            if self.next_cursor.is_some() || (self.entries.is_empty() && self.page_index != 0) {
+            if self.next_cursor.is_some()
+                || self.next_manifest_cursor.is_some()
+                || (self.entries.is_empty() && self.manifests.is_empty() && self.page_index != 0)
+            {
                 return Err(DeviceCatalogShapeError::InvalidCursor);
             }
-        } else if last.is_none() || self.next_cursor != last {
-            return Err(DeviceCatalogShapeError::InvalidCursor);
+        } else {
+            match (last_entry, last_manifest) {
+                (Some(last), None)
+                    if self.next_cursor == Some(last) && self.next_manifest_cursor.is_none() => {}
+                (None, Some(last))
+                    if self.next_manifest_cursor == Some(last) && self.next_cursor.is_none() => {}
+                _ => return Err(DeviceCatalogShapeError::InvalidCursor),
+            }
         }
         Ok(())
     }
@@ -317,6 +358,43 @@ fn validate_entries(entries: &[CatalogEntry]) -> Result<(), DeviceCatalogShapeEr
     Ok(())
 }
 
+fn validate_manifest_refs(
+    account_id: AccountId,
+    refs: &[CatalogManifestRef],
+    summaries: &[PeerGovernanceSummary],
+) -> Result<(), DeviceCatalogShapeError> {
+    if refs.iter().any(|reference| {
+        reference
+            .manifest_id
+            .as_bytes()
+            .iter()
+            .all(|byte| *byte == 0)
+            || (reference.account_id != account_id
+                && summaries
+                    .binary_search_by_key(&reference.account_id, |summary| summary.peer_account)
+                    .is_err())
+    }) || refs.windows(2).any(|pair| pair[0] >= pair[1])
+    {
+        return Err(DeviceCatalogShapeError::ManifestsNotSortedUnique);
+    }
+    Ok(())
+}
+
+fn validate_manifests(manifests: &[DeviceManifest]) -> Result<(), DeviceCatalogShapeError> {
+    for manifest in manifests {
+        manifest
+            .validate_integrity()
+            .map_err(|_| DeviceCatalogShapeError::InvalidManifest)?;
+    }
+    if manifests.windows(2).any(|pair| {
+        (pair[0].id_body.account_id, pair[0].manifest_id)
+            >= (pair[1].id_body.account_id, pair[1].manifest_id)
+    }) {
+        return Err(DeviceCatalogShapeError::ManifestsNotSortedUnique);
+    }
+    Ok(())
+}
+
 fn validate_summaries(
     account_id: AccountId,
     summaries: &[PeerGovernanceSummary],
@@ -422,6 +500,10 @@ pub enum DeviceCatalogShapeError {
     InvalidDescriptor,
     #[error("device catalog descriptors are not strictly id-sorted and unique")]
     DescriptorsNotSortedUnique,
+    #[error("device catalog manifest is invalid")]
+    InvalidManifest,
+    #[error("device catalog manifests are not strictly id-sorted and unique")]
+    ManifestsNotSortedUnique,
     #[error("peer governance summaries are not strictly peer-sorted and unique")]
     SummariesNotSortedUnique,
     #[error("peer governance summary target metadata is invalid")]

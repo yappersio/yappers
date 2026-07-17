@@ -19,7 +19,7 @@ use hub_net::{
     PairingClient, PairingClientError, PairingHandler,
 };
 use hub_store::PairingBootstrapStage;
-use hub_viewbase::validate_complete_governance;
+use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 use iroh::{EndpointAddr, SecretKey};
 
 use super::{
@@ -66,6 +66,27 @@ async fn production_approval_reuses_exact_source_after_post_install_failure() {
     let approver_directory = tempfile::tempdir().unwrap();
     let approver_app = Arc::new(HubApp::open(Some(approver_directory.path())).unwrap());
     install_initial_governance(&approver_app, &fixture);
+    let pre_pairing_manifest = decode_canonical_body::<ManifestGovernanceProof>(
+        manifest_proof(&approver_app, fixture.root.account_id()).as_slice(),
+    )
+    .unwrap()
+    .manifest;
+    let mut pre_pairing_catalog = ManifestCatalog::new();
+    pre_pairing_catalog
+        .validate_and_insert(
+            &pre_pairing_manifest,
+            &governance_operations(&approver_app, fixture.root.account_id()),
+        )
+        .unwrap();
+    approver_app
+        .store()
+        .manifests()
+        .put_trusted(
+            &pre_pairing_catalog
+                .validated_manifest(pre_pairing_manifest.manifest_id)
+                .unwrap(),
+        )
+        .unwrap();
 
     let new_device_directory = tempfile::tempdir().unwrap();
     let new_device_app = Arc::new(HubApp::open(Some(new_device_directory.path())).unwrap());
@@ -220,6 +241,7 @@ async fn production_approval_reuses_exact_source_after_post_install_failure() {
         .await
         .unwrap();
     let stale_fetched = fetched.clone();
+    assert_eq!(fetched.manifests(), [pre_pairing_manifest.clone()]);
     assert_eq!(fetched.entries().len(), 1);
     assert!(!fetched.entries()[0].heads.as_slice().is_empty());
     assert!(matches!(
@@ -255,11 +277,13 @@ async fn production_approval_reuses_exact_source_after_post_install_failure() {
         stored_catalog.pages[0].unsigned.catalog_id,
         fetched.catalog_id()
     );
-    assert_eq!(stored_catalog.pages[0].unsigned.entries.len(), 1);
-    assert_eq!(
-        stored_catalog.pages[0].unsigned.entries.as_slice()[0].heads,
-        fetched.entries()[0].heads
-    );
+    let stored_entries = stored_catalog
+        .pages
+        .iter()
+        .flat_map(|page| page.unsigned.entries.as_slice())
+        .collect::<Vec<_>>();
+    assert_eq!(stored_entries.len(), 1);
+    assert_eq!(stored_entries[0].heads, fetched.entries()[0].heads);
     assert_eq!(
         stored_catalog.request.unsigned.requester_device_id,
         fixture.initiator.device_id()
@@ -313,6 +337,13 @@ async fn production_approval_reuses_exact_source_after_post_install_failure() {
     assert!(!catch_up.already_ready);
     assert_eq!(catch_up.documents.len(), 1);
     assert_eq!(catch_up.refreshed_peer_governance, 0);
+    assert_eq!(
+        new_device_store
+            .manifests()
+            .get_trusted(authorized.account_id(), pre_pairing_manifest.manifest_id)
+            .unwrap(),
+        Some(pre_pairing_manifest)
+    );
     let local_catalog = new_device_store
         .documents()
         .catalog_entries(authorized.account_id())

@@ -438,6 +438,7 @@ impl Fixture {
             version: WireVersion::new(),
             account_id: self.account_id(),
             entries: BoundedVec::new(entries.clone()).unwrap(),
+            manifest_refs: BoundedVec::new(Vec::new()).unwrap(),
             peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
         };
         let page = self
@@ -455,8 +456,10 @@ impl Fixture {
                 catalog_id: derive_catalog_id(&catalog).unwrap(),
                 page_index: 0,
                 entries: BoundedVec::new(entries).unwrap(),
+                manifests: BoundedVec::new(Vec::new()).unwrap(),
                 peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
                 next_cursor: None,
+                next_manifest_cursor: None,
                 complete: true,
             })
             .unwrap();
