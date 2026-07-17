@@ -28,6 +28,7 @@ mod provider;
 #[cfg(test)]
 mod provider_tests;
 mod retained_recovery;
+mod retention_evidence;
 mod segment_admission;
 #[cfg(test)]
 mod segment_admission_tests;
@@ -105,6 +106,10 @@ pub use retained_recovery::{
     AcceptedRetainedRoomClosure, RetainedRoomChannelIndexDocument,
     RetainedRoomClosureRecoveryError, RetainedRoomClosureRecoveryInput, RetainedRoomCoreDocument,
     RetainedRoomSegmentDocument, recover_retained_room_closure,
+};
+pub use retention_evidence::{
+    AcceptedRoomRetentionLaneEvidence, RoomRetentionLaneEvidenceError,
+    RoomRetentionLaneEvidenceInput, assemble_room_retention_lane_evidence,
 };
 pub use segment_admission::{
     AcceptedRoomSegmentCandidate, RoomSegmentAdmissionError, RoomSegmentAdmissionInput,
