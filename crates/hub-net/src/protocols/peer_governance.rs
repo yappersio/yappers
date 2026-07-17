@@ -59,6 +59,11 @@ impl<S: PeerGovernanceService> HubProtocolHandler for PeerGovernanceHandler<S> {
         .map_err(AcceptError::from_err)?
         .decode_request()
         .map_err(AcceptError::from_err)?;
+        if request.unsigned.initiator_endpoint_id != peer.endpoint_id() {
+            return Err(AcceptError::from_err(
+                PeerGovernanceServiceError::EndpointMismatch,
+            ));
+        }
         let pages = self
             .service
             .handle(peer, request.clone())
@@ -217,6 +222,8 @@ fn validate_page_sequence(
 pub enum PeerGovernanceServiceError {
     #[error("peer-governance application rejected or cannot serve the request")]
     Rejected,
+    #[error("peer-governance initiator EndpointId does not match the connection")]
+    EndpointMismatch,
     #[error("peer-governance service produced invalid pagination")]
     InvalidPagination,
 }

@@ -108,3 +108,53 @@ async fn catalog_client_reads_terminal_page_over_alpn() {
     client.close().await;
     router.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn catalog_handler_rejects_initiator_endpoint_mismatch() {
+    let server_key = SecretKey::from_bytes(&[51; 32]);
+    let client_key = SecretKey::from_bytes(&[52; 32]);
+    let server = EndpointConfig::new(server_key.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(
+            HubProtocol::DeviceCatalog,
+            DeviceCatalogHandler::new(OnePageService),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(client_key, EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let unsigned = CatalogRequestUnsigned {
+        version: WireVersion::new(),
+        account_id: AccountId::from_bytes([11; 32]),
+        requester_device_id: DeviceId::from_bytes([12; 32]),
+        requester_device_generation: 1,
+        requester_manifest_id: ManifestId::from_bytes([13; 32]),
+        initiator_endpoint_id: IrohEndpointId::from_bytes([99; 32]),
+        responder_endpoint_id: IrohEndpointId::from_bytes(*server_key.public().as_bytes()),
+        request_nonce: CatalogRequestNonce::from_bytes([14; 32]),
+        peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
+        limit: 16,
+    };
+    let request = CatalogRequest {
+        version: WireVersion::new(),
+        request_id: derive_catalog_request_id(&unsigned).unwrap(),
+        unsigned,
+        device_signature: Ed25519Signature::from_bytes([15; 64]),
+    };
+
+    assert!(
+        DeviceCatalogClient::new()
+            .fetch(&client, router.endpoint().addr(), &request)
+            .await
+            .is_err()
+    );
+
+    client.close().await;
+    router.shutdown().await.unwrap();
+}

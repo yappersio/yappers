@@ -64,6 +64,11 @@ impl<S: DeviceCatalogService> HubProtocolHandler for DeviceCatalogHandler<S> {
         .map_err(AcceptError::from_err)?
         .decode_request()
         .map_err(AcceptError::from_err)?;
+        if request.unsigned.initiator_endpoint_id != peer.endpoint_id() {
+            return Err(AcceptError::from_err(
+                DeviceCatalogServiceError::EndpointMismatch,
+            ));
+        }
         let pages = self
             .service
             .handle(peer, request.clone())
@@ -284,6 +289,8 @@ fn validate_page_sequence(request: &CatalogRequest, pages: &[CatalogPage]) -> Re
 pub enum DeviceCatalogServiceError {
     #[error("device catalog application rejected the request")]
     Rejected,
+    #[error("device catalog initiator EndpointId does not match the connection")]
+    EndpointMismatch,
     #[error("device catalog service produced invalid pagination")]
     InvalidPagination,
 }

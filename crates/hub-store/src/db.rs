@@ -22,13 +22,15 @@ impl Store {
     pub fn open(data_dir: Option<&Path>) -> StoreResult<Self> {
         let data_dir = DataDir::resolve(data_dir)?;
         let instance_lock = data_dir.lock()?;
-        let database_path = data_dir.path().join(DATABASE_FILE);
-        let database =
-            redb::Database::create(&database_path).map_err(|source| StoreError::DatabaseOpen {
-                path: database_path.clone(),
-                source,
-            })?;
-        schema_init::initialize(&database)?;
+        let database = open_database(&data_dir)?;
+        Self::finish_open(data_dir, database, instance_lock)
+    }
+
+    fn finish_open(
+        data_dir: DataDir,
+        database: redb::Database,
+        instance_lock: InstanceLock,
+    ) -> StoreResult<Self> {
         let store = Self {
             data_dir,
             database,
@@ -84,12 +86,14 @@ impl Store {
     pub fn open_with_prerelease_recovery(
         data_dir: Option<&Path>,
     ) -> StoreResult<(Self, Option<PathBuf>)> {
-        match Self::open(data_dir) {
-            Ok(store) => Ok((store, None)),
+        let data_dir = DataDir::resolve(data_dir)?;
+        let instance_lock = data_dir.lock()?;
+        match open_database(&data_dir) {
+            Ok(database) => Ok((Self::finish_open(data_dir, database, instance_lock)?, None)),
             Err(error) if is_prerelease_schema_incompatible(&error) => {
-                let data_dir = DataDir::resolve(data_dir)?;
                 let archive = archive_incompatible_data(&data_dir)?;
-                let store = Self::open(Some(data_dir.path()))?;
+                let database = open_database(&data_dir)?;
+                let store = Self::finish_open(data_dir, database, instance_lock)?;
                 Ok((store, Some(archive)))
             }
             Err(error) => Err(error),
@@ -275,6 +279,17 @@ impl Store {
     }
 }
 
+fn open_database(data_dir: &DataDir) -> StoreResult<redb::Database> {
+    let database_path = data_dir.path().join(DATABASE_FILE);
+    let database =
+        redb::Database::create(&database_path).map_err(|source| StoreError::DatabaseOpen {
+            path: database_path.clone(),
+            source,
+        })?;
+    schema_init::initialize(&database)?;
+    Ok(database)
+}
+
 fn is_prerelease_schema_incompatible(error: &StoreError) -> bool {
     matches!(
         error,
@@ -285,7 +300,6 @@ fn is_prerelease_schema_incompatible(error: &StoreError) -> bool {
 }
 
 fn archive_incompatible_data(data_dir: &DataDir) -> StoreResult<PathBuf> {
-    let _lock = data_dir.lock()?;
     let archive = create_archive_directory(data_dir.path())?;
     let entries = fs::read_dir(data_dir.path())
         .map_err(|source| prerelease_archive_io("read data directory", data_dir.path(), source))?;
