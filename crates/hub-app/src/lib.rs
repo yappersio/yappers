@@ -448,17 +448,17 @@ impl HubApp {
 
     pub(crate) fn install_joined_room(
         &self,
-        admitted: sync::AdmittedJoinedRoomCore,
+        admitted: sync::AdmittedJoinedRoomClosure,
     ) -> Result<u64, sync::RoomAuthorityRegistryError> {
         let (
-            candidate,
+            closure,
             authority_guards,
             provider_account_id,
             provider_authority_guard,
             freezes,
             genesis_freezes,
         ) = admitted.into_parts();
-        let room_id = candidate.room_id();
+        let room_id = closure.recovery().room_core().room_id();
         let owner = self
             .room_owners
             .owner(room_id)
@@ -468,9 +468,9 @@ impl HubApp {
             .map_err(|_| sync::RoomAuthorityRegistryError::Unavailable)?;
         if self.store().room_core().get(room_id)?.is_none() {
             self.store()
-                .room_core()
-                .install_joined_with_authority_evidence(
-                    &candidate,
+                .room_joined_closures()
+                .install_with_authority_evidence(
+                    &closure,
                     &authority_guards,
                     provider_account_id,
                     &provider_authority_guard,
@@ -478,8 +478,9 @@ impl HubApp {
                     &genesis_freezes,
                 )?;
         }
+        let (recovery, channel_indexes, segments) = closure.into_parts();
         self.room_authority
-            .install_persisted_joined(self.store(), candidate)
+            .install_recovered(self.store(), recovery, channel_indexes, segments)
     }
 
     pub fn rebind_local_room_authority(
@@ -677,10 +678,7 @@ impl HubApp {
         room_id: hub_core::ids::RoomId,
         available: bool,
         issued_at_ms: u64,
-    ) -> Result<
-        hub_core::room_live::SignedRoomProviderHint,
-        sync::RoomProviderLifecycleError,
-    > {
+    ) -> Result<hub_core::room_live::SignedRoomProviderHint, sync::RoomProviderLifecycleError> {
         sync::author_room_provider_hint(self, device, room_id, available, issued_at_ms)
     }
 

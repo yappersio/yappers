@@ -14,11 +14,11 @@ mod room_durability;
 mod room_durability_tests;
 mod room_live_network;
 mod room_network;
+#[cfg(test)]
+mod room_outbox_tests;
 mod room_provider;
 #[cfg(test)]
 mod room_provider_tests;
-#[cfg(test)]
-mod room_outbox_tests;
 mod room_registry;
 #[cfg(test)]
 mod room_registry_tests;
@@ -50,9 +50,10 @@ pub use relationship_registry::{
 };
 pub use relationship_session::{RelationshipSyncSession, RelationshipSyncSessionError};
 pub(crate) use room_admission::{
-    AdmittedJoinedRoomCore, admit_joined_room_core, admit_local_room_channel_index_update,
-    admit_local_room_core_update, admit_local_room_creation, admit_local_room_segment_update,
-    prepare_received_room_authority_evidence, rebind_local_room_authority, recover_persisted_room,
+    AdmittedJoinedRoomClosure, JoinedRoomClosureAdmissionInput, admit_joined_room_closure,
+    admit_local_room_channel_index_update, admit_local_room_core_update, admit_local_room_creation,
+    admit_local_room_segment_update, prepare_received_room_authority_evidence,
+    rebind_local_room_authority, recover_persisted_room,
 };
 pub use room_admission::{AdmittedRoomDocument, RoomDocumentAdmissionError};
 pub(crate) use room_authority::RoomAuthorityRegistry;
@@ -64,10 +65,6 @@ pub(crate) use room_durability::{apply_room_durability_claim, author_room_durabi
 pub use room_live_network::{
     AuthorizedRoomLiveClientSession, AuthorizedRoomLiveResponderSession, RoomLiveNetworkAuth,
     RoomLiveNetworkError, RoomLiveNetworkResponder, RoomLiveResponderSessionHandler,
-};
-pub use room_provider::{RoomProviderLifecycleError, RoomProviderRoute};
-pub(crate) use room_provider::{
-    apply_room_provider_hint, author_room_provider_hint, room_provider_routes,
 };
 #[cfg(test)]
 pub(crate) use room_network::test_support::RoomNetworkFixture;
@@ -85,6 +82,10 @@ pub use room_network::{
     RoomSyncRecoveryRecord, RoomSyncResponderSessionHandler, RoomSyncRunOutcome,
     run_room_bootstrap_joiner, run_room_bootstrap_provider, run_room_sync_initiator,
     run_room_sync_recovery_initiator, run_room_sync_responder,
+};
+pub use room_provider::{RoomProviderLifecycleError, RoomProviderRoute};
+pub(crate) use room_provider::{
+    apply_room_provider_hint, author_room_provider_hint, room_provider_routes,
 };
 pub use room_registry::{
     AcceptedRoomDocument, PersistedRoomDocument, RoomDocumentCommit, RoomDocumentRegistry,
