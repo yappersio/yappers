@@ -151,6 +151,16 @@ pub(super) fn current_in_write(
     Ok(route)
 }
 
+pub(super) fn stored_card<T>(
+    table: &T,
+    account_id: AccountId,
+) -> Result<Option<HubCard>, HubCardStoreError>
+where
+    T: ReadableTable<&'static [u8], &'static [u8]>,
+{
+    Ok(audit_routes(table)?.get(&account_id).cloned())
+}
+
 pub(super) fn grace_in_write(
     write: &redb::WriteTransaction,
     current: &HubCard,

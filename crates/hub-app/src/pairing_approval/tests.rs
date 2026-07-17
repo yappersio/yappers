@@ -241,7 +241,10 @@ async fn production_approval_reuses_exact_source_after_post_install_failure() {
         .await
         .unwrap();
     let stale_fetched = fetched.clone();
-    assert_eq!(fetched.manifests(), [pre_pairing_manifest.clone()]);
+    assert_eq!(
+        fetched.manifests(),
+        std::slice::from_ref(&pre_pairing_manifest)
+    );
     assert_eq!(fetched.entries().len(), 1);
     assert!(!fetched.entries()[0].heads.as_slice().is_empty());
     assert!(matches!(

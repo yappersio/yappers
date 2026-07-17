@@ -217,6 +217,7 @@ fn pairing_catch_up_blocks_authored_relationship_before_mutation() {
             .transport_binding
             .clone(),
         manifest: fixture.initial_sender_manifest.clone(),
+        account_route: None,
         catch_up: PairingBootstrapCatchUpPlan {
             governance_heads: fixture
                 .initial_sender_manifest

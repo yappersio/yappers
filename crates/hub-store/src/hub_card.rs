@@ -397,6 +397,21 @@ impl<'store> HubCardRepository<'store> {
         Ok(Some(snapshot))
     }
 
+    pub fn local_route_card(
+        &self,
+        account_id: AccountId,
+    ) -> Result<Option<HubCard>, HubCardStoreError> {
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let table = read
+            .open_table(schema::LOCAL_MAILBOX_ROUTES)
+            .map_err(StoreError::from)?;
+        local_route::stored_card(&table, account_id)
+    }
+
     pub fn remove_account(&self, account_id: AccountId) -> Result<usize, HubCardStoreError> {
         let mut write = self
             .store

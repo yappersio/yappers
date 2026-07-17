@@ -93,6 +93,7 @@ impl Fixture {
             source_transport_binding: manifest.id_body.active_devices.as_slice()[0]
                 .transport_binding
                 .clone(),
+            account_route: None,
             catch_up: PairingBootstrapCatchUpPlan {
                 governance_heads: manifest.id_body.governance_heads.clone(),
                 governance_page_records: 512,

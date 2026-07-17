@@ -734,6 +734,13 @@ async fn desktop_pairing_reuses_account_network_and_returns_real_device() {
         task_registration.send(task).unwrap();
 
         let approved = state.approve_pairing(pairing_code).await.unwrap();
+        let owner_card = state
+            .app
+            .prepared_local_hub_card(now_ms().unwrap())
+            .unwrap()
+            .unwrap()
+            .card()
+            .clone();
         let joined = tokio::time::timeout(std::time::Duration::from_secs(30), async {
             loop {
                 let snapshot = joiner_state.snapshot().unwrap();
@@ -755,6 +762,36 @@ async fn desktop_pairing_reuses_account_network_and_returns_real_device() {
             joiner_state.snapshot().unwrap().backend.network,
             NetworkSnapshot::Ready
         ));
+        let joiner_friend_code = joiner_state
+            .network
+            .lock()
+            .await
+            .publish_friend_code(Arc::clone(&joiner_state.app), now_ms().unwrap())
+            .await;
+        assert!(
+            joiner_friend_code.is_ok(),
+            "paired device should publish its friend code: {joiner_friend_code:?}"
+        );
+        let joiner_card = joiner_state
+            .app
+            .prepared_local_hub_card(now_ms().unwrap())
+            .unwrap()
+            .unwrap()
+            .card()
+            .clone();
+        assert_eq!(
+            joiner_card.unsigned.friend_submission_secret,
+            owner_card.unsigned.friend_submission_secret
+        );
+        assert_eq!(
+            joiner_card.unsigned.rotation_epoch,
+            owner_card.unsigned.rotation_epoch
+        );
+        assert_eq!(
+            joiner_card.unsigned.manifest_generation,
+            owner_card.unsigned.manifest_generation
+        );
+        state.publish_friend_code().await.unwrap();
         assert!(
             !joiner_state
                 .app

@@ -18,8 +18,9 @@ use hub_core::{
     limits::{PAIRING_BOOTSTRAP_CATALOG_PAGE_RECORDS, PAIRING_BOOTSTRAP_GOVERNANCE_PAGE_RECORDS},
     pairing::{PairingPreAuthorizationTranscript, derive_pairing_transcript_digest},
     pairing_bootstrap::{
-        PairingBootstrapBundle, PairingBootstrapCatchUpPlan, PairingBootstrapDocumentHint,
-        PairingBootstrapDocuments, PairingBootstrapHash, derive_pairing_bootstrap_hash,
+        PairingBootstrapAccountRoute, PairingBootstrapBundle, PairingBootstrapCatchUpPlan,
+        PairingBootstrapDocumentHint, PairingBootstrapDocuments, PairingBootstrapHash,
+        derive_pairing_bootstrap_hash,
     },
     wire::WireVersion,
 };
@@ -29,8 +30,8 @@ use hub_crypto::{
 };
 use hub_net::PairingGovernanceProvider;
 use hub_store::{
-    DocumentStoreError, GovernanceStoreError, ManifestStoreError, Store, TransportBindingSelector,
-    TransportBindingStoreError,
+    DocumentStoreError, GovernanceStoreError, HubCardStoreError, ManifestStoreError, Store,
+    TransportBindingSelector, TransportBindingStoreError,
 };
 use hub_viewbase::{CompleteGovernanceError, ManifestError, validate_complete_governance};
 
@@ -124,6 +125,16 @@ impl PairingBootstrapSource {
             .collect::<Result<Vec<_>, PairingBootstrapSourceError>>()?;
         let document_hints = PairingBootstrapDocuments::new(hints)
             .map_err(|_| PairingBootstrapSourceError::InvalidBootstrap)?;
+        let local_route = store
+            .hub_cards()
+            .local_route_card(account_id)?
+            .as_ref()
+            .map(account_route);
+        let current_route = store
+            .hub_cards()
+            .current(account_id)?
+            .and_then(|snapshot| snapshot.cards().first().map(account_route));
+        let account_route = select_account_route(local_route, current_route)?;
 
         let bundle = PairingBootstrapBundle {
             version: WireVersion::new(),
@@ -133,6 +144,7 @@ impl PairingBootstrapSource {
             authorization_operation: authorization.operation().clone(),
             manifest: derived_manifest,
             source_transport_binding,
+            account_route,
             catch_up: PairingBootstrapCatchUpPlan {
                 governance_heads: authorization.manifest().id_body.governance_heads.clone(),
                 governance_page_records: PAIRING_BOOTSTRAP_GOVERNANCE_PAGE_RECORDS as u16,
@@ -348,6 +360,33 @@ impl PairingBootstrapSource {
     }
 }
 
+fn account_route(card: &hub_core::hub_card::HubCard) -> PairingBootstrapAccountRoute {
+    PairingBootstrapAccountRoute {
+        rotation_epoch: card.unsigned.rotation_epoch,
+        mailbox_service_endpoint_id: card.unsigned.mailbox_service_endpoint_id,
+        mailbox_service_direct_addresses: card.unsigned.mailbox_service_direct_addresses.clone(),
+        mailbox_service_relay_urls: card.unsigned.mailbox_service_relay_urls.clone(),
+        mailbox_inbox_id: card.unsigned.mailbox_inbox_id,
+        friend_submission_secret: card.unsigned.friend_submission_secret,
+    }
+}
+
+fn select_account_route(
+    local: Option<PairingBootstrapAccountRoute>,
+    current: Option<PairingBootstrapAccountRoute>,
+) -> Result<Option<PairingBootstrapAccountRoute>, PairingBootstrapSourceError> {
+    match (local, current) {
+        (Some(local), Some(current)) => match local.rotation_epoch.cmp(&current.rotation_epoch) {
+            std::cmp::Ordering::Greater => Ok(Some(local)),
+            std::cmp::Ordering::Less => Ok(Some(current)),
+            std::cmp::Ordering::Equal if local == current => Ok(Some(local)),
+            std::cmp::Ordering::Equal => Err(PairingBootstrapSourceError::AccountRouteConflict),
+        },
+        (Some(route), None) | (None, Some(route)) => Ok(Some(route)),
+        (None, None) => Ok(None),
+    }
+}
+
 impl PairingGovernanceProvider for PairingBootstrapSource {
     async fn governance_pages(
         &self,
@@ -457,6 +496,8 @@ pub enum PairingBootstrapSourceError {
     ApproverMismatch,
     #[error("approver transport route is missing")]
     ApproverRouteMissing,
+    #[error("local account mailbox routes conflict at the same rotation epoch")]
+    AccountRouteConflict,
     #[error("pairing bootstrap bundle is invalid")]
     InvalidBootstrap,
     #[error(transparent)]
@@ -473,6 +514,8 @@ pub enum PairingBootstrapSourceError {
     GovernanceStore(#[from] GovernanceStoreError),
     #[error(transparent)]
     TransportBindingStore(#[from] TransportBindingStoreError),
+    #[error(transparent)]
+    HubCardStore(#[from] HubCardStoreError),
     #[error(transparent)]
     Crypto(#[from] CryptoError),
 }

@@ -3,9 +3,10 @@ use std::sync::Arc;
 use hub_core::{
     account_governance::{AccountGovernanceRequestUnsigned, assemble_account_governance_pages},
     governance::{DocumentIdBody, GovernanceRefs, ScopeIdBody, derive_scope_id},
-    ids::IrohEndpointId,
-    pairing_bootstrap::derive_pairing_bootstrap_hash,
-    wire::{AccountGovernanceRequestNonce, DocumentKind, WireVersion},
+    ids::{IrohEndpointId, MailboxInboxId},
+    manifest::{DirectAddresses, RelayUrls},
+    pairing_bootstrap::{PairingBootstrapAccountRoute, derive_pairing_bootstrap_hash},
+    wire::{AccountGovernanceRequestNonce, DocumentKind, FriendSubmissionSecret, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, verify_account_governance_page_signature};
 use hub_net::PairingGovernanceProvider;
@@ -54,6 +55,31 @@ fn request(
             limit: 1,
         })
         .unwrap()
+}
+
+fn route(epoch: u32, marker: u8) -> PairingBootstrapAccountRoute {
+    PairingBootstrapAccountRoute {
+        rotation_epoch: epoch,
+        mailbox_service_endpoint_id: IrohEndpointId::from_bytes([marker; 32]),
+        mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+        mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+        mailbox_inbox_id: MailboxInboxId::from_bytes([9; 32]),
+        friend_submission_secret: FriendSubmissionSecret::from_bytes([marker; 16]),
+    }
+}
+
+#[test]
+fn account_route_selection_uses_high_epoch_and_rejects_equal_conflict() {
+    let stale_local = route(1, 10);
+    let current = route(2, 11);
+    assert_eq!(
+        super::select_account_route(Some(stale_local), Some(current.clone())).unwrap(),
+        Some(current)
+    );
+    assert!(matches!(
+        super::select_account_route(Some(route(2, 12)), Some(route(2, 13))),
+        Err(PairingBootstrapSourceError::AccountRouteConflict)
+    ));
 }
 
 #[tokio::test]

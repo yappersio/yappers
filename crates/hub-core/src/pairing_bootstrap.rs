@@ -11,17 +11,18 @@ use crate::{
         DeviceAuthorizedPayload, GovernanceRefs, RootGovernanceEnvelope, ScopeIdBody,
         derive_scope_id,
     },
-    ids::{DocumentId, GovernanceOpId, PairingSessionId},
+    ids::{DocumentId, GovernanceOpId, IrohEndpointId, MailboxInboxId, PairingSessionId},
     limits::{
         PAIRING_BOOTSTRAP_BUNDLE_BYTES, PAIRING_BOOTSTRAP_CATALOG_PAGE_RECORDS,
         PAIRING_BOOTSTRAP_CIPHERTEXT_BYTES, PAIRING_BOOTSTRAP_CONFIRMATION_BYTES,
         PAIRING_BOOTSTRAP_ENVELOPE_BYTES, PAIRING_BOOTSTRAP_GOVERNANCE_PAGE_RECORDS,
         SYNC_OFFER_DOCUMENTS,
     },
-    manifest::{DeviceManifest, TransportBinding},
+    manifest::{DeviceManifest, DirectAddresses, RelayUrls, TransportBinding},
     pairing::{PairingPreAuthorizationTranscript, derive_pairing_transcript_digest},
     wire::{
-        HpkeEncapsulation, PairingConfirmationCiphertext, PairingTranscriptDigest, WireVersion,
+        FriendSubmissionSecret, HpkeEncapsulation, PairingConfirmationCiphertext,
+        PairingTranscriptDigest, WireVersion,
     },
 };
 
@@ -59,6 +60,16 @@ pub struct PairingBootstrapCatchUpPlan {
     pub require_complete_document_catalog: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairingBootstrapAccountRoute {
+    pub rotation_epoch: u32,
+    pub mailbox_service_endpoint_id: IrohEndpointId,
+    pub mailbox_service_direct_addresses: DirectAddresses,
+    pub mailbox_service_relay_urls: RelayUrls,
+    pub mailbox_inbox_id: MailboxInboxId,
+    pub friend_submission_secret: FriendSubmissionSecret,
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairingBootstrapBundle {
     pub version: WireVersion,
@@ -68,6 +79,7 @@ pub struct PairingBootstrapBundle {
     pub authorization_operation: RootGovernanceEnvelope,
     pub manifest: DeviceManifest,
     pub source_transport_binding: TransportBinding,
+    pub account_route: Option<PairingBootstrapAccountRoute>,
     pub catch_up: PairingBootstrapCatchUpPlan,
     pub document_hints: PairingBootstrapDocuments,
 }
@@ -170,6 +182,14 @@ impl PairingBootstrapBundle {
             || !self.catch_up.require_complete_document_catalog
         {
             return Err(PairingBootstrapShapeError::InvalidCatchUpPlan);
+        }
+        if self.account_route.as_ref().is_some_and(|route| {
+            route.rotation_epoch == 0
+                || route.mailbox_inbox_id != self.manifest.id_body.mailbox_inbox_id
+                || !strictly_sorted_unique(&route.mailbox_service_direct_addresses)
+                || !strictly_sorted_unique(&route.mailbox_service_relay_urls)
+        }) {
+            return Err(PairingBootstrapShapeError::InvalidAccountRoute);
         }
         if self
             .document_hints
@@ -362,6 +382,8 @@ pub enum PairingBootstrapShapeError {
     DocumentAccountMismatch,
     #[error("pairing bootstrap catch-up plan is incomplete or out of bounds")]
     InvalidCatchUpPlan,
+    #[error("pairing bootstrap account mailbox route is invalid")]
+    InvalidAccountRoute,
     #[error("pairing bootstrap transcript does not match")]
     TranscriptMismatch,
     #[error("pairing bootstrap target device is absent")]
@@ -370,6 +392,16 @@ pub enum PairingBootstrapShapeError {
     TargetDeviceMismatch,
     #[error("pairing bootstrap ciphertext is invalid")]
     InvalidCiphertext,
+}
+
+fn strictly_sorted_unique<T, const N: usize>(values: &BoundedVec<T, N>) -> bool
+where
+    T: AsRef<str>,
+{
+    values
+        .as_slice()
+        .windows(2)
+        .all(|pair| pair[0].as_ref() < pair[1].as_ref())
 }
 
 macro_rules! canonical {

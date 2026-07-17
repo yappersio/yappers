@@ -8,7 +8,7 @@ use hub_net::{PairingClient, PairingClientError};
 
 use crate::{
     AccountNetworkRefresh, AccountNetworkSupervisor, AccountNetworkSupervisorError,
-    LocalAccountActivationError, LocalRootUnlockError, PairingApprovalError,
+    LocalAccountActivationError, LocalHubCardError, LocalRootUnlockError, PairingApprovalError,
     PairingBootstrapReport, PairingRuntimeError,
 };
 
@@ -27,6 +27,7 @@ impl AccountNetworkSupervisor {
         qr: &PairingQrPayload,
     ) -> Result<AccountPairingApprovalReport, AccountPairingApprovalError> {
         let app = self.shared_app();
+        let mailbox = self.mailbox_route();
         let (identity, endpoint, device) = {
             let runtime = self.active_runtime()?;
             (
@@ -36,12 +37,21 @@ impl AccountNetworkSupervisor {
             )
         };
         let mut entropy = OsEntropy;
+        let now_ms = wall_time_ms()?;
+        app.prepare_local_hub_card_for_active_device(
+            identity,
+            &endpoint,
+            &device,
+            &mailbox,
+            now_ms,
+            &mut entropy,
+        )?;
         let prepared = app.prepare_pairing_transcript_for_active_device(
             identity,
             &endpoint,
             &device,
             qr,
-            wall_time_ms()?,
+            now_ms,
             &mut entropy,
         )?;
         let transcript = prepared.transcript().clone();
@@ -165,6 +175,8 @@ pub enum AccountPairingApprovalError {
     Activation(#[from] LocalAccountActivationError),
     #[error(transparent)]
     PairingRuntime(#[from] PairingRuntimeError),
+    #[error(transparent)]
+    LocalHubCard(#[from] LocalHubCardError),
     #[error(transparent)]
     PairingClient(#[from] PairingClientError),
     #[error(transparent)]

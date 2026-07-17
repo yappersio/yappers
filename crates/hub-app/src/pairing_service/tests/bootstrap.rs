@@ -350,6 +350,7 @@ fn bootstrap_bundle(fixture: &Fixture) -> (PairingBootstrapBundle, Vec<RootGover
             .transport_binding
             .clone(),
         manifest: manifest.clone(),
+        account_route: None,
         catch_up: PairingBootstrapCatchUpPlan {
             governance_heads: manifest.id_body.governance_heads.clone(),
             governance_page_records: 512,

@@ -12,11 +12,15 @@ use hub_core::{
         DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
         RelayUrls, TransportBinding,
     },
+    pairing_bootstrap::PairingBootstrapAccountRoute,
     wire::{FriendSubmissionSecret, MailboxOperation, MailboxOutcome, WireVersion},
 };
 use hub_crypto::{CryptoError, DeviceKeyBundle, EntropyError, EntropySource, OsEntropy};
 use hub_net::{IrohEndpoint, IrohEndpointAddr, MailboxClient, MailboxClientError};
-use hub_store::{GovernanceStoreError, HubCardStoreError, LocalIdentity, StoreError};
+use hub_store::{
+    GovernanceStoreError, HubCardStoreError, LocalIdentity, PairingBootstrapStage,
+    PairingBootstrapStoreError, PairingWriterAuthority, StoreError,
+};
 use hub_viewbase::{CompleteGovernanceError, ManifestError, validate_complete_governance};
 
 use crate::{
@@ -248,14 +252,20 @@ impl HubApp {
             return Ok(prepared(card.clone()));
         }
 
-        let rotation_epoch = current.as_ref().map_or(Ok(1), |card| {
-            card.unsigned
+        let previous_route = match current.as_ref() {
+            Some(card) => Some(account_route_from_card(card)),
+            None => inherited_pairing_account_route(self, identity, manifest.manifest_id)?,
+        };
+        let rotation_epoch = match &previous_route {
+            Some(route) if account_route_matches(route, mailbox, &manifest) => route.rotation_epoch,
+            Some(route) => route
                 .rotation_epoch
                 .checked_add(1)
-                .ok_or(LocalHubCardError::RotationEpochExhausted)
-        })?;
-        let friend_submission_secret = match &current {
-            Some(card) => card.unsigned.friend_submission_secret,
+                .ok_or(LocalHubCardError::RotationEpochExhausted)?,
+            None => 1,
+        };
+        let friend_submission_secret = match previous_route {
+            Some(route) => route.friend_submission_secret,
             None => {
                 let mut bytes = [0_u8; 16];
                 entropy.fill(&mut bytes)?;
@@ -289,6 +299,53 @@ impl HubApp {
         self.install_local_hub_card(&card, now_ms)?;
         Ok(prepared(card))
     }
+}
+
+fn account_route_from_card(card: &HubCard) -> PairingBootstrapAccountRoute {
+    PairingBootstrapAccountRoute {
+        rotation_epoch: card.unsigned.rotation_epoch,
+        mailbox_service_endpoint_id: card.unsigned.mailbox_service_endpoint_id,
+        mailbox_service_direct_addresses: card.unsigned.mailbox_service_direct_addresses.clone(),
+        mailbox_service_relay_urls: card.unsigned.mailbox_service_relay_urls.clone(),
+        mailbox_inbox_id: card.unsigned.mailbox_inbox_id,
+        friend_submission_secret: card.unsigned.friend_submission_secret,
+    }
+}
+
+fn inherited_pairing_account_route(
+    app: &HubApp,
+    identity: LocalIdentity,
+    manifest_id: hub_core::ids::ManifestId,
+) -> Result<Option<PairingBootstrapAccountRoute>, PairingBootstrapStoreError> {
+    let Some(snapshot) = app
+        .store()
+        .pairing_bootstraps()
+        .get(identity.account_id())?
+    else {
+        return Ok(None);
+    };
+    let Some(ready) = snapshot.ready else {
+        return Ok(None);
+    };
+    if snapshot.stage != PairingBootstrapStage::Ready
+        || ready.writer_device_id != identity.device_id()
+        || ready.writer_device_generation != identity.device_generation()
+        || ready.writer_authority != PairingWriterAuthority::Enabled(manifest_id)
+    {
+        return Ok(None);
+    }
+    Ok(snapshot.bundle.account_route)
+}
+
+fn account_route_matches(
+    route: &PairingBootstrapAccountRoute,
+    mailbox: &DefaultMailboxRoute,
+    manifest: &hub_core::manifest::DeviceManifest,
+) -> bool {
+    route.mailbox_service_endpoint_id == mailbox.endpoint_id
+        && route.mailbox_service_direct_addresses == mailbox.direct_addresses
+        && route.mailbox_service_relay_urls == mailbox.relay_urls
+        && route.mailbox_inbox_id == manifest.id_body.mailbox_inbox_id
 }
 
 fn prepared(card: HubCard) -> PreparedLocalHubCard {
@@ -397,6 +454,8 @@ pub enum LocalHubCardError {
     LocalBinding(#[from] LocalTransportBindingError),
     #[error(transparent)]
     HubCardStore(#[from] HubCardStoreError),
+    #[error(transparent)]
+    PairingBootstrapStore(#[from] PairingBootstrapStoreError),
     #[error(transparent)]
     Import(#[from] ImportHubCardError),
 }

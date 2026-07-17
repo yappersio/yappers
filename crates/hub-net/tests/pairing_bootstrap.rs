@@ -568,6 +568,7 @@ impl Fixture {
                 .transport_binding
                 .clone(),
             manifest: current_manifest,
+            account_route: None,
             catch_up: PairingBootstrapCatchUpPlan {
                 governance_heads: GovernanceRefs::new(vec![
                     authorization.unsigned.governance_op_id,
