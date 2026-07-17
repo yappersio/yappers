@@ -81,6 +81,7 @@ pub use room_network::{
     RoomBootstrapResponderSessionHandler, RoomSyncDriverError, RoomSyncDriverResponder,
     RoomSyncEstablishedSession, RoomSyncInventoryError, RoomSyncNetworkAuth,
     RoomSyncNetworkClientError, RoomSyncNetworkError, RoomSyncNetworkResponder,
+    RoomSyncProviderError, RoomSyncProviderFailure, RoomSyncProviderOutcome,
     RoomSyncRecoveryRecord, RoomSyncResponderSessionHandler, RoomSyncRunOutcome,
     run_room_bootstrap_joiner, run_room_bootstrap_provider, run_room_sync_initiator,
     run_room_sync_recovery_initiator, run_room_sync_responder,
