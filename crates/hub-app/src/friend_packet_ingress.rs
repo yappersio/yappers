@@ -6,6 +6,7 @@ use std::{
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body},
     content::{CONTENT_OFFER_CONTENT_TYPE, CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE, ContentOffer},
+    content_provider::CONTENT_PROVIDER_CLAIM_CONTENT_TYPE,
     friend::{FriendPacketBody, ReceiptBody},
     manifest::{DeviceManifest, ManifestProofBytes},
     receipt::ReceiptUnsigned,
@@ -177,6 +178,28 @@ impl FriendPacketIngress {
                     build_receipt,
                 )?
             }
+            CONTENT_PROVIDER_CLAIM_CONTENT_TYPE => {
+                let peer_authority = self
+                    .app
+                    .store()
+                    .peer_governance()
+                    .snapshot(envelope.to_account, envelope.from_account)?
+                    .ok_or(FriendPacketIngressError::PeerGovernanceUnavailable)?;
+                let authority_guard = self.app.store().peer_governance().room_authority_guard(
+                    envelope.to_account,
+                    envelope.from_account,
+                    sender.proof.governance_operations.as_slice(),
+                    &peer_authority.frontier,
+                )?;
+                self.app.store().inbox().receive_content_provider_claim(
+                    &verified_packet,
+                    &plaintext,
+                    &sender.governance,
+                    &authority_guard,
+                    now_ms,
+                    build_receipt,
+                )?
+            }
             CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE => {
                 self.app.store().inbox().receive_content_verified_receipt(
                     &verified_packet,
@@ -261,6 +284,8 @@ pub enum FriendPacketIngressError {
     Canonical(#[from] CanonicalWireError),
     #[error(transparent)]
     Inbox(#[from] hub_store::InboxStoreError),
+    #[error(transparent)]
+    PeerGovernance(#[from] hub_store::PeerGovernanceStoreError),
     #[error("local recipient device is not active in proved manifest")]
     RecipientDeviceInactive,
     #[error("local recipient keys do not match proved manifest")]
@@ -269,6 +294,8 @@ pub enum FriendPacketIngressError {
     SenderDeviceInactive,
     #[error("authenticated Iroh peer does not match sender transport binding")]
     TransportBindingMismatch,
+    #[error("current peer governance is unavailable for provider claim admission")]
+    PeerGovernanceUnavailable,
     #[error("generated receipt carrier is invalid")]
     InvalidReceiptCarrier,
 }

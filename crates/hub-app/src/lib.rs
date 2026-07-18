@@ -19,6 +19,7 @@ mod content_download;
 mod content_finalize;
 mod content_gc;
 mod content_prepare;
+mod content_provider;
 mod content_reconcile;
 mod content_transfer;
 mod delivery;
@@ -138,6 +139,9 @@ pub use content_gc::{
 pub use content_prepare::{
     ContentPreparationError, ContentPreparationRequest, PreparedOutgoingContent,
     prepare_outgoing_content,
+};
+pub use content_provider::{
+    ContentProviderLifecycleError, PublishedContactProviderClaim, publish_contact_provider_claim,
 };
 pub use content_reconcile::{
     ContentPinReconciliationError, ContentPinReconciliationReport, reconcile_content_pins,

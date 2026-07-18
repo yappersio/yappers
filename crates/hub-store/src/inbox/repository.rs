@@ -5,12 +5,14 @@ use hub_core::{
         CONTENT_OFFER_CONTENT_TYPE, CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE, ContentOffer,
         ContentVerifiedReceipt,
     },
+    content_provider::{CONTENT_PROVIDER_CLAIM_CONTENT_TYPE, ContentProviderClaim},
     ids::{AccountId, DeliveryId, DeviceId, PacketId},
     packet::PacketEnvelope,
     receipt::Receipt,
     wire::{ContactState, PacketKind, PayloadClass},
 };
 use hub_crypto::{CryptoError, VerifiedPacket, VerifiedReceipt};
+use hub_viewbase::CompleteGovernance;
 use redb::{ReadableDatabase, ReadableTable, WriteTransaction};
 
 use crate::{Store, StoreError, schema};
@@ -250,6 +252,53 @@ impl<'store> InboxRepository<'store> {
                     write,
                     &offer,
                     envelope.from_account,
+                    now_ms,
+                )?;
+                Ok(())
+            },
+        )
+    }
+
+    pub fn receive_content_provider_claim<F>(
+        &self,
+        verified: &VerifiedPacket,
+        plaintext: &[u8],
+        provider_governance: &CompleteGovernance,
+        provider_authority_guard: &crate::RoomAccountAuthorityGuard,
+        now_ms: u64,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        if !verified.matches_plaintext(plaintext) {
+            return Err(InboxStoreError::ContentProviderPlaintextMismatch);
+        }
+        let claim = decode_canonical_body::<ContentProviderClaim>(plaintext)?;
+        let envelope = verified.envelope();
+        if envelope.kind != PacketKind::GENERIC
+            || envelope.content_type.as_str() != CONTENT_PROVIDER_CLAIM_CONTENT_TYPE
+            || envelope.schema_version != 1
+            || envelope.payload_class != PayloadClass::INLINE
+            || claim.unsigned.provider_account_id != envelope.from_account
+            || claim.unsigned.provider_device_id != envelope.from_device
+            || claim.unsigned.provider_device_generation != envelope.from_device_generation
+            || claim.unsigned.audience.contact_account_id != Some(envelope.to_account)
+            || claim.unsigned.audience.room_id.is_some()
+        {
+            return Err(InboxStoreError::InvalidContentProviderCarrier);
+        }
+        self.receive_with_hook(
+            verified,
+            build_receipt,
+            |write| require_accepted_contact(write, envelope.to_account, envelope.from_account),
+            |write| {
+                crate::content_provider_store::apply_contact_claim_in_write(
+                    write,
+                    envelope.to_account,
+                    provider_governance,
+                    provider_authority_guard,
+                    claim,
                     now_ms,
                 )?;
                 Ok(())
@@ -690,6 +739,8 @@ pub enum InboxStoreError {
     RoomJoinRequest(#[from] crate::RoomJoinRequestStoreError),
     #[error(transparent)]
     ContentTransfer(#[from] crate::ContentTransferStoreError),
+    #[error(transparent)]
+    ContentProvider(#[from] crate::ContentProviderStoreError),
     #[error("packet id is already bound to different envelope bytes")]
     PacketConflict,
     #[error("delivery id is already bound to a different sender or recipient")]
@@ -734,6 +785,10 @@ pub enum InboxStoreError {
     InvalidContentOfferCarrier,
     #[error("content offer is expired")]
     ContentOfferExpired,
+    #[error("content provider claim plaintext does not match verified packet")]
+    ContentProviderPlaintextMismatch,
+    #[error("content provider claim carrier does not match its signed packet")]
+    InvalidContentProviderCarrier,
     #[error("content-verified receipt plaintext does not match verified packet")]
     ContentVerifiedPlaintextMismatch,
     #[error("content-verified receipt carrier does not match its signed packet")]

@@ -405,7 +405,7 @@ impl<'app> FriendPacketAuthoring<'app> {
     }
 }
 
-fn validate_local_device(
+pub(crate) fn validate_local_device(
     app: &HubApp,
     manifest: &hub_core::manifest::DeviceManifest,
     device: &DeviceKeyBundle,
@@ -437,7 +437,7 @@ fn validate_local_device(
     Ok(())
 }
 
-fn require_accepted_contact(
+pub(crate) fn require_accepted_contact(
     app: &HubApp,
     local_account: AccountId,
     peer_account: AccountId,

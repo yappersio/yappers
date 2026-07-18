@@ -26,7 +26,18 @@ use hub_net::FriendControlBody;
 
 use super::{LocalAccount, PatternEntropy, SECOND_MNEMONIC, support};
 
+#[allow(dead_code)]
 pub async fn establish_accepted_peer(app: &Arc<HubApp>, local: &LocalAccount) -> AccountId {
+    establish_accepted_peer_account(app, local)
+        .await
+        .root
+        .account_id()
+}
+
+pub(super) async fn establish_accepted_peer_account(
+    app: &Arc<HubApp>,
+    local: &LocalAccount,
+) -> LocalAccount {
     let peer = LocalAccount::new_with(SECOND_MNEMONIC, 70);
     let live = support::live_authenticated_peer(peer.endpoint_secret.clone()).await;
     let request_id = FriendRequestId::from_bytes([41; 16]);
@@ -55,7 +66,7 @@ pub async fn establish_accepted_peer(app: &Arc<HubApp>, local: &LocalAccount) ->
             &mut PatternEntropy(97),
         )
         .unwrap();
-    peer.root.account_id()
+    peer
 }
 
 fn request_body(
