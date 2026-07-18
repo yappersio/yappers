@@ -21,6 +21,7 @@ mod content_gc;
 mod content_prepare;
 mod content_provider;
 mod content_reconcile;
+mod content_resource_policy;
 mod content_transfer;
 mod delivery;
 mod delivery_retry;
@@ -145,6 +146,11 @@ pub use content_provider::{
 };
 pub use content_reconcile::{
     ContentPinReconciliationError, ContentPinReconciliationReport, reconcile_content_pins,
+};
+pub use content_resource_policy::{
+    ContentResourceCondition, ContentResourceDecision, ContentResourceEvaluation,
+    ContentResourcePolicyError, ContentResourceSignals, ContentResourceUsage,
+    evaluate_content_resource_policy, replace_content_resource_policy,
 };
 pub use content_transfer::{ContentOfferOutboundError, send_content_offer};
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};
