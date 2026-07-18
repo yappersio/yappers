@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use hub_store::{CURRENT_SCHEMA_VERSION, Store, StoreError};
 use redb::{ReadableDatabase, TableDefinition, TableHandle};
 
-const EXPECTED_TABLES: [&str; 68] = [
+const EXPECTED_TABLES: [&str; 69] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -69,6 +69,7 @@ const EXPECTED_TABLES: [&str; 68] = [
     "room_channel_index",
     "room_segment",
     "room_peer_sync_states",
+    "room_provider_books",
     "room_durability_books",
     "room_outbox",
     "room_join_requests",
@@ -121,8 +122,8 @@ fn stale_prerelease_schema_is_rejected() {
         Store::open(Some(temp.path())),
         Err(StoreError::UnsupportedSchema {
             found: 2,
-            supported: 3
-        })
+            supported
+        }) if supported == CURRENT_SCHEMA_VERSION
     ));
 }
 

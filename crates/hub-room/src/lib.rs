@@ -127,8 +127,9 @@ pub use segment_admission::{
     RoomSegmentRecoveryInput, admit_room_segment_candidate, recover_room_segment,
 };
 pub use segment_index::{
-    RoomSegmentIndexInput, RoomSegmentIndexReduceError, RoomSegmentIndexReduction,
-    RoomSegmentIndexState, RoomSegmentRecord, reduce_room_segment_index,
+    GeneratedRoomSegmentIndexInput, RoomSegmentIndexInput, RoomSegmentIndexReduceError,
+    RoomSegmentIndexReduction, RoomSegmentIndexState, RoomSegmentRecord,
+    reduce_generated_room_segment_index, reduce_room_segment_index,
 };
 pub use segment_staging::{
     RoomSegmentStagingApply, RoomSegmentStagingDocument, RoomSegmentStagingError,
