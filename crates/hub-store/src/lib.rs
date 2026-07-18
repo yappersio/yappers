@@ -38,6 +38,7 @@ mod room_joined_closure;
 mod room_outbox_store;
 mod room_peer_sync_state;
 mod room_provider_store;
+mod room_retention_store;
 mod room_revision_audit;
 mod room_segment;
 mod schema;
@@ -183,6 +184,10 @@ pub use room_provider_store::{
     MAX_ROOM_PROVIDER_BOOK_BYTES_TOTAL, MAX_ROOM_PROVIDER_BOOK_RECORD_BYTES,
     MAX_ROOM_PROVIDER_BOOK_RECORDS, PersistedRoomProviderBook, RoomProviderRepository,
     RoomProviderStoreError,
+};
+pub use room_retention_store::{
+    MAX_ROOM_RETENTION_BYTES_TOTAL, MAX_ROOM_RETENTION_RECORD_BYTES, MAX_ROOM_RETENTION_RECORDS,
+    PersistedRoomRetentionSnapshot, RoomRetentionRepository, RoomRetentionStoreError,
 };
 pub use room_segment::{
     MAX_ROOM_SEGMENT_RECORDS, MAX_ROOM_SEGMENT_STORED_BYTES_TOTAL, PersistedRoomSegmentSnapshot,

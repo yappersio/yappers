@@ -119,8 +119,9 @@ pub use retention_authority::{
     RoomRetentionAuthorityInput, import_room_retention_authorities,
 };
 pub use retention_evidence::{
-    AssembledRoomRetentionLaneEvidence, RoomRetentionLaneEvidenceError,
-    RoomRetentionLaneEvidenceInput, assemble_room_retention_lane_evidence,
+    AssembledRoomRetentionLaneEvidence, CompactRoomRetentionLaneEvidenceInput,
+    RoomRetentionLaneEvidenceError, RoomRetentionLaneEvidenceInput,
+    assemble_compact_room_retention_lane_evidence, assemble_room_retention_lane_evidence,
 };
 pub use segment_admission::{
     AcceptedRoomSegmentCandidate, RoomSegmentAdmissionError, RoomSegmentAdmissionInput,

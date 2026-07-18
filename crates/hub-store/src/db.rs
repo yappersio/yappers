@@ -66,6 +66,7 @@ impl Store {
         crate::room_freeze::audit(&store.database)?;
         crate::room_segment::audit(&store.database)?;
         crate::room_channel_index::audit(&store.database)?;
+        crate::room_retention_store::audit(&store.database)?;
         crate::room_peer_sync_state::audit(&store.database)?;
         match crate::room_provider_store::audit(&store.database) {
             Ok(()) => {}
@@ -252,6 +253,11 @@ impl Store {
     #[must_use]
     pub fn room_channel_indexes(&self) -> crate::RoomChannelIndexRepository<'_> {
         crate::RoomChannelIndexRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn room_retentions(&self) -> crate::RoomRetentionRepository<'_> {
+        crate::RoomRetentionRepository::new(self)
     }
 
     #[must_use]
