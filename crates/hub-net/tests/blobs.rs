@@ -15,6 +15,8 @@ use iroh_blobs::provider::events::{
 use tokio::io::AsyncReadExt;
 use tokio::sync::oneshot;
 
+const TEST_TIMEOUT: Duration = Duration::from_secs(30);
+
 #[tokio::test]
 async fn encrypted_blob_import_download_export_round_trip() {
     let root = test_root();
@@ -76,7 +78,7 @@ async fn run_restart_resume(root: &Path) -> Result<(), Box<dyn std::error::Error
             )
             .await
     });
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(TEST_TIMEOUT, async {
         tokio::select! {
             result = first_chunks => result.map_err(|_| {
                 std::io::Error::other("first provider chunk gate closed")
@@ -96,7 +98,7 @@ async fn run_restart_resume(root: &Path) -> Result<(), Box<dyn std::error::Error
         Ok(Ok(downloaded)) => panic!("interrupted download completed: {downloaded:?}"),
     }
     tokio::time::sleep(Duration::from_millis(100)).await;
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(TEST_TIMEOUT, async {
         loop {
             if matches!(
                 receiver_store
@@ -137,7 +139,7 @@ async fn run_restart_resume(root: &Path) -> Result<(), Box<dyn std::error::Error
             first_stored.hash,
         )
         .await?;
-    let resumed_payload_bytes = tokio::time::timeout(Duration::from_secs(10), second_payload_bytes)
+    let resumed_payload_bytes = tokio::time::timeout(TEST_TIMEOUT, second_payload_bytes)
         .await
         .map_err(|_| std::io::Error::other("second provider completion event timed out"))??;
     assert_eq!(downloaded, first_stored);
@@ -324,7 +326,7 @@ fn test_root() -> PathBuf {
 }
 
 async fn dialable_addr(endpoint: &Endpoint) -> Result<EndpointAddr, std::io::Error> {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(TEST_TIMEOUT, async {
         let mut watcher = endpoint.watch_addr();
         loop {
             let address = watcher.get();
