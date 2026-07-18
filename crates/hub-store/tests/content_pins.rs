@@ -1,0 +1,386 @@
+use hub_core::ids::{CiphertextBlobHash, ContentId};
+use hub_store::{
+    CONTENT_GC_GRACE_MS, ContentGcClaimToken, ContentLeaseKind, ContentLeaseToken,
+    ContentPinOwnerId, ContentPinReason, ContentPinReference, ContentPinStoreError,
+    MAX_CONTENT_LEASE_TTL_MS, Store,
+};
+
+const NOW_MS: u64 = 1_784_067_201_000;
+
+fn content(byte: u8) -> ContentId {
+    ContentId::from_bytes([byte; 32])
+}
+
+fn hash(byte: u8) -> CiphertextBlobHash {
+    CiphertextBlobHash::from_bytes([byte; 32])
+}
+
+fn reference(
+    owner: u8,
+    reason: ContentPinReason,
+    expires_at_ms: Option<u64>,
+    retain_until_ms: u64,
+) -> ContentPinReference {
+    ContentPinReference {
+        owner_id: ContentPinOwnerId::from_bytes([owner; 16]),
+        reason,
+        created_at_ms: NOW_MS,
+        expires_at_ms,
+        retain_until_ms,
+    }
+}
+
+#[test]
+fn restart_preserves_exact_gc_claim_and_release() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let reference = reference(1, ContentPinReason::User, None, NOW_MS);
+    store
+        .content_pins()
+        .add_reference(content(1), hash(2), 1_024, reference.clone(), NOW_MS)
+        .unwrap();
+    let removed = store
+        .content_pins()
+        .remove_reference(content(1), &reference, NOW_MS + 1)
+        .unwrap()
+        .unwrap();
+    let eligible = removed.eligible_after_ms.unwrap();
+    let token = ContentGcClaimToken::from_bytes([3; 16]);
+    let claim = store
+        .content_gc()
+        .claim(content(1), removed.revision, token, eligible)
+        .unwrap();
+    assert_eq!(
+        store
+            .content_gc()
+            .claim(content(1), removed.revision, token, eligible + 1)
+            .unwrap(),
+        claim
+    );
+    drop(store);
+
+    let reopened = Store::open(Some(directory.path())).unwrap();
+    assert_eq!(
+        reopened.content_gc().get_claim(content(1)).unwrap(),
+        Some(claim)
+    );
+    assert!(matches!(
+        reopened
+            .content_gc()
+            .release_claim(content(1), ContentGcClaimToken::from_bytes([4; 16])),
+        Err(ContentPinStoreError::GcClaimMismatch)
+    ));
+    assert!(
+        reopened
+            .content_gc()
+            .release_claim(content(1), token)
+            .unwrap()
+    );
+    assert!(
+        reopened
+            .content_gc()
+            .get_claim(content(1))
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn active_serve_lease_blocks_gc_and_restarts_grace_after_release() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let retained_until_ms = NOW_MS + CONTENT_GC_GRACE_MS + 500;
+    let reference = reference(1, ContentPinReason::Reseed, None, retained_until_ms);
+    store
+        .content_pins()
+        .add_reference(content(1), hash(2), 1_024, reference.clone(), NOW_MS)
+        .unwrap();
+    let removed = store
+        .content_pins()
+        .remove_reference(content(1), &reference, NOW_MS + 1)
+        .unwrap()
+        .unwrap();
+    let original_eligible = removed.eligible_after_ms.unwrap();
+    let lease = ContentLeaseToken::from_bytes([5; 16]);
+    store
+        .content_pins()
+        .acquire_lease(
+            content(1),
+            hash(2),
+            1_024,
+            lease,
+            ContentLeaseKind::Serve,
+            NOW_MS + 2,
+            100,
+        )
+        .unwrap();
+    assert!(
+        store
+            .content_gc()
+            .candidates(original_eligible, 1)
+            .unwrap()
+            .is_empty()
+    );
+
+    store
+        .content_pins()
+        .release_lease(content(1), lease, NOW_MS + 3)
+        .unwrap();
+    let record = store.content_pins().get(content(1)).unwrap().unwrap();
+    assert_eq!(record.retained_until_ms, retained_until_ms);
+    assert_eq!(record.eligible_after_ms, Some(retained_until_ms));
+}
+
+#[test]
+fn retention_may_outlive_reference_expiry() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let expires = NOW_MS + 10;
+    let retained = NOW_MS + CONTENT_GC_GRACE_MS + 500;
+    store
+        .content_pins()
+        .add_reference(
+            content(1),
+            hash(2),
+            1_024,
+            reference(1, ContentPinReason::RoomHistory, Some(expires), retained),
+            NOW_MS,
+        )
+        .unwrap();
+    assert_eq!(store.content_gc().refresh_eligibility(expires).unwrap(), 1);
+    let record = store.content_pins().get(content(1)).unwrap().unwrap();
+    assert_eq!(record.eligible_after_ms, Some(retained));
+}
+
+#[test]
+fn lease_renewal_uses_a_fresh_bounded_window() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let token = ContentLeaseToken::from_bytes([5; 16]);
+    store
+        .content_pins()
+        .acquire_lease(
+            content(1),
+            hash(2),
+            1_024,
+            token,
+            ContentLeaseKind::Download,
+            NOW_MS,
+            100,
+        )
+        .unwrap();
+    let renewed = store
+        .content_pins()
+        .renew_lease(content(1), token, NOW_MS + 50, MAX_CONTENT_LEASE_TTL_MS)
+        .unwrap();
+    assert_eq!(
+        renewed.expires_at_ms - renewed.acquired_at_ms,
+        MAX_CONTENT_LEASE_TTL_MS
+    );
+}
+
+#[test]
+fn unresolved_claim_blocks_repin_until_released() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let first = reference(1, ContentPinReason::User, None, NOW_MS);
+    store
+        .content_pins()
+        .add_reference(content(1), hash(2), 1_024, first.clone(), NOW_MS)
+        .unwrap();
+    let removed = store
+        .content_pins()
+        .remove_reference(content(1), &first, NOW_MS + 1)
+        .unwrap()
+        .unwrap();
+    let eligible = removed.eligible_after_ms.unwrap();
+    store
+        .content_gc()
+        .claim(
+            content(1),
+            removed.revision,
+            ContentGcClaimToken::from_bytes([3; 16]),
+            eligible,
+        )
+        .unwrap();
+
+    assert!(matches!(
+        store.content_pins().add_reference(
+            content(1),
+            hash(2),
+            1_024,
+            ContentPinReference {
+                created_at_ms: eligible,
+                retain_until_ms: eligible,
+                ..reference(2, ContentPinReason::User, None, NOW_MS)
+            },
+            eligible,
+        ),
+        Err(ContentPinStoreError::GcClaimConflict)
+    ));
+    store
+        .content_gc()
+        .release_claim(content(1), ContentGcClaimToken::from_bytes([3; 16]))
+        .unwrap();
+    store
+        .content_pins()
+        .add_reference(
+            content(1),
+            hash(2),
+            1_024,
+            ContentPinReference {
+                created_at_ms: eligible,
+                retain_until_ms: eligible,
+                ..reference(2, ContentPinReason::User, None, NOW_MS)
+            },
+            eligible,
+        )
+        .unwrap();
+}
+
+#[test]
+fn expired_lease_tokens_are_pruned_before_admission() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    for index in 1_u8..=128 {
+        let now_ms = NOW_MS + u64::from(index) * 2;
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        store
+            .content_pins()
+            .acquire_lease(
+                content(1),
+                hash(2),
+                1_024,
+                ContentLeaseToken::from_bytes([index; 16]),
+                ContentLeaseKind::Serve,
+                now_ms,
+                1,
+            )
+            .unwrap();
+    }
+    assert!(
+        store
+            .content_pins()
+            .list_active_leases(content(1))
+            .unwrap()
+            .len()
+            <= 1
+    );
+}
+
+#[test]
+fn restart_invalidates_process_leases_and_rearms_unreferenced_content() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    store
+        .content_pins()
+        .acquire_lease(
+            content(1),
+            hash(2),
+            1_024,
+            ContentLeaseToken::from_bytes([1; 16]),
+            ContentLeaseKind::Download,
+            NOW_MS,
+            MAX_CONTENT_LEASE_TTL_MS,
+        )
+        .unwrap();
+    drop(store);
+
+    let reopened = Store::open(Some(directory.path())).unwrap();
+    assert!(
+        reopened
+            .content_pins()
+            .list_active_leases(content(1))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        reopened
+            .content_pins()
+            .get(content(1))
+            .unwrap()
+            .unwrap()
+            .eligible_after_ms
+            .is_some()
+    );
+}
+
+#[test]
+fn refresh_prunes_expired_refs_while_permanent_owner_remains() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    store
+        .content_pins()
+        .add_reference(
+            content(1),
+            hash(2),
+            1_024,
+            reference(1, ContentPinReason::User, None, NOW_MS),
+            NOW_MS,
+        )
+        .unwrap();
+    for owner in 2_u8..=32 {
+        store
+            .content_pins()
+            .add_reference(
+                content(1),
+                hash(2),
+                1_024,
+                reference(owner, ContentPinReason::Reseed, Some(NOW_MS + 1), NOW_MS),
+                NOW_MS,
+            )
+            .unwrap();
+    }
+    assert_eq!(
+        store.content_gc().refresh_eligibility(NOW_MS + 1).unwrap(),
+        1
+    );
+    let record = store.content_pins().get(content(1)).unwrap().unwrap();
+    assert_eq!(record.references.len(), 1);
+    assert!(record.eligible_after_ms.is_none());
+    store
+        .content_pins()
+        .add_reference(
+            content(1),
+            hash(2),
+            1_024,
+            ContentPinReference {
+                owner_id: ContentPinOwnerId::from_bytes([33; 16]),
+                reason: ContentPinReason::Reseed,
+                created_at_ms: NOW_MS + 1,
+                expires_at_ms: None,
+                retain_until_ms: NOW_MS + 1,
+            },
+            NOW_MS + 1,
+        )
+        .unwrap();
+}
+
+#[test]
+fn regressing_operation_time_fails_closed() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let reference = reference(1, ContentPinReason::User, None, NOW_MS);
+    store
+        .content_pins()
+        .add_reference(content(1), hash(2), 1_024, reference.clone(), NOW_MS)
+        .unwrap();
+    assert!(matches!(
+        store
+            .content_pins()
+            .remove_reference(content(1), &reference, NOW_MS - 1),
+        Err(ContentPinStoreError::TimeRegression)
+    ));
+    assert!(matches!(
+        store.content_pins().acquire_lease(
+            content(1),
+            hash(2),
+            1_024,
+            ContentLeaseToken::from_bytes([2; 16]),
+            ContentLeaseKind::Serve,
+            NOW_MS - 1,
+            1,
+        ),
+        Err(ContentPinStoreError::TimeRegression)
+    ));
+}

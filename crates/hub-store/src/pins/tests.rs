@@ -1,0 +1,200 @@
+use super::*;
+
+fn content(byte: u8) -> ContentId {
+    ContentId::from_bytes([byte; 32])
+}
+
+fn hash(byte: u8) -> CiphertextBlobHash {
+    CiphertextBlobHash::from_bytes([byte; 32])
+}
+
+fn owner(byte: u8, expires_at_ms: Option<u64>) -> ContentPinReference {
+    ContentPinReference {
+        owner_id: ContentPinOwnerId::from_bytes([byte; 16]),
+        reason: ContentPinReason::User,
+        created_at_ms: 10,
+        expires_at_ms,
+        retain_until_ms: 10,
+    }
+}
+
+fn store() -> (tempfile::TempDir, Store) {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    (directory, store)
+}
+
+#[test]
+fn local_ids_have_redacted_debug_and_exact_bytes() {
+    let owner = ContentPinOwnerId::from_bytes([7; 16]);
+    let lease = ContentLeaseToken::from_bytes([8; 16]);
+    let claim = ContentGcClaimToken::from_bytes([9; 16]);
+    assert_eq!(owner.as_bytes(), &[7; 16]);
+    assert_eq!(format!("{owner:?}"), "ContentPinOwnerId([REDACTED])");
+    assert_eq!(format!("{lease:?}"), "ContentLeaseToken([REDACTED])");
+    assert_eq!(format!("{claim:?}"), "ContentGcClaimToken([REDACTED])");
+}
+
+#[test]
+fn reference_add_remove_is_exact_idempotent_and_arms_grace() {
+    let (_directory, store) = store();
+    let repository = ContentPinRepository::new(&store);
+    let reference = owner(1, None);
+    let first = repository
+        .add_reference(content(1), hash(2), 1_024, reference.clone(), 20)
+        .unwrap();
+    let duplicate = repository
+        .add_reference(content(1), hash(2), 1_024, reference.clone(), 30)
+        .unwrap();
+    assert_eq!(duplicate, first);
+    assert!(matches!(
+        repository.add_reference(content(1), hash(3), 1_024, owner(2, None), 30),
+        Err(ContentPinStoreError::BindingConflict)
+    ));
+
+    let removed = repository
+        .remove_reference(content(1), &reference, 40)
+        .unwrap()
+        .unwrap();
+    assert!(removed.references.is_empty());
+    assert_eq!(removed.eligible_after_ms, Some(40 + CONTENT_GC_GRACE_MS));
+    assert_eq!(
+        repository
+            .remove_reference(content(1), &reference, 50)
+            .unwrap()
+            .unwrap(),
+        removed
+    );
+}
+
+#[test]
+fn lease_exclusivity_ttl_and_concurrent_serves_are_enforced() {
+    let (_directory, store) = store();
+    let repository = ContentPinRepository::new(&store);
+    let first = repository
+        .acquire_lease(
+            content(1),
+            hash(2),
+            1_024,
+            ContentLeaseToken::from_bytes([1; 16]),
+            ContentLeaseKind::Serve,
+            100,
+            100,
+        )
+        .unwrap();
+    repository
+        .acquire_lease(
+            content(1),
+            hash(2),
+            1_024,
+            ContentLeaseToken::from_bytes([2; 16]),
+            ContentLeaseKind::Serve,
+            100,
+            100,
+        )
+        .unwrap();
+    assert!(matches!(
+        repository.acquire_lease(
+            content(1),
+            hash(2),
+            1_024,
+            ContentLeaseToken::from_bytes([3; 16]),
+            ContentLeaseKind::Download,
+            100,
+            100,
+        ),
+        Err(ContentPinStoreError::LeaseUnavailable)
+    ));
+    assert!(matches!(
+        repository.acquire_lease(
+            content(2),
+            hash(3),
+            1_024,
+            ContentLeaseToken::from_bytes([4; 16]),
+            ContentLeaseKind::Import,
+            100,
+            MAX_CONTENT_LEASE_TTL_MS + 1,
+        ),
+        Err(ContentPinStoreError::InvalidLease)
+    ));
+    repository
+        .release_lease(content(1), first.token, 150)
+        .unwrap();
+    assert_eq!(repository.list_active_leases(content(1)).unwrap().len(), 1);
+}
+
+#[test]
+fn pin_codec_rejects_tamper_and_noncanonical_reference_order() {
+    let mut record = ContentPinRecord {
+        revision: 1,
+        content_id: content(1),
+        hash: hash(2),
+        ciphertext_bytes: 10,
+        references: vec![owner(1, None)],
+        retained_until_ms: 0,
+        eligible_after_ms: None,
+        last_used_at_ms: 10,
+    };
+    let mut encoded = encode_pin(&record).unwrap();
+    encoded[0] ^= 1;
+    assert!(matches!(
+        decode_pin(content(1), &encoded),
+        Err(ContentPinStoreError::InvalidRecord)
+    ));
+    record.references = vec![owner(2, None), owner(1, None)];
+    assert!(matches!(
+        encode_pin(&record),
+        Err(ContentPinStoreError::InvalidRecord)
+    ));
+}
+
+#[test]
+fn persisted_record_golden_vectors() {
+    let pin = ContentPinRecord {
+        revision: 7,
+        content_id: content(1),
+        hash: hash(2),
+        ciphertext_bytes: 1_024,
+        references: vec![owner(3, Some(30))],
+        retained_until_ms: 40,
+        eligible_after_ms: None,
+        last_used_at_ms: 20,
+    };
+    let lease = ContentLease {
+        content_id: content(1),
+        token: ContentLeaseToken::from_bytes([4; 16]),
+        kind: ContentLeaseKind::Serve,
+        acquired_at_ms: 20,
+        expires_at_ms: 30,
+    };
+    let claim = ContentGcClaim {
+        content_id: content(1),
+        token: ContentGcClaimToken::from_bytes([5; 16]),
+        record_revision: 7,
+        hash: hash(2),
+        ciphertext_bytes: 1_024,
+        claimed_at_ms: 50,
+    };
+    let pin_bytes = encode_pin(&pin).unwrap();
+    let lease_bytes = encode_lease(&lease).unwrap();
+    let claim_bytes = encode_claim(&claim).unwrap();
+    assert_eq!(
+        hex(&pin_bytes),
+        "01070101010101010101010101010101010101010101010101010101010101010101020202020202020202020202020202020202020202020202020202020202020280080103030303030303030303030303030303030a011e0a280014a4c15b31e1d16a541ef0badba2625aeb2d7e9fb12ed455d6da93913ab6fc957e"
+    );
+    assert_eq!(
+        hex(&lease_bytes),
+        "0101010101010101010101010101010101010101010101010101010101010101010404040404040404040404040404040403141eca596017ff136e77fd52b3cf6515110a67e8af8b160b1f581fe41a65f33bfe20"
+    );
+    assert_eq!(
+        hex(&claim_bytes),
+        "01010101010101010101010101010101010101010101010101010101010101010105050505050505050505050505050505070202020202020202020202020202020202020202020202020202020202020202800832e9e1eb338269c568b9b7f39442988247fbaec4c6f3401e0a9fa6e1d8d7de7433"
+    );
+    assert_eq!(decode_pin(pin.content_id, &pin_bytes).unwrap(), pin);
+    assert_eq!(decode_lease(lease.token, &lease_bytes).unwrap(), lease);
+    assert_eq!(decode_claim(claim.content_id, &claim_bytes).unwrap(), claim);
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}

@@ -6,6 +6,7 @@ mod account_view;
 mod activity_publication;
 mod activity_retention;
 mod authority_commit;
+mod content_gc;
 mod content_meta;
 mod content_staging;
 mod data_dir;
@@ -25,6 +26,7 @@ mod pairing_bootstrap;
 mod pairing_catch_up;
 mod peer_governance;
 mod peer_governance_refresh;
+mod pins;
 mod profile_cache;
 mod relationship;
 mod repository_usage;
@@ -59,6 +61,7 @@ pub use authority_commit::{
     GovernanceManifestCommit, GovernanceManifestCommitError, RelationshipFreezePublication,
     RoomFreezePublication, RoomGenesisFreezePublication,
 };
+pub use content_gc::{ContentGcCandidate, ContentGcRepository, MAX_CONTENT_GC_CANDIDATES};
 pub use content_meta::{
     ContentStagingToken, ContentTransferDirection, ContentTransferLease, ContentTransferLeaseToken,
     ContentTransferRecord, ContentTransferRepository, ContentTransferState,
@@ -124,6 +127,13 @@ pub use peer_governance::{
 pub use peer_governance_refresh::{
     PeerGovernanceRefresh, PeerGovernanceRefreshRepository, PeerGovernanceRefreshState,
     PeerGovernanceRefreshStoreError,
+};
+pub use pins::{
+    CONTENT_GC_GRACE_MS, ContentGcClaim, ContentGcClaimToken, ContentLease, ContentLeaseKind,
+    ContentLeaseToken, ContentPinOwnerId, ContentPinReason, ContentPinRecord, ContentPinReference,
+    ContentPinRepository, ContentPinStoreError, MAX_CONTENT_CIPHERTEXT_BYTES_TOTAL,
+    MAX_CONTENT_LEASE_RECORDS, MAX_CONTENT_LEASE_TTL_MS, MAX_CONTENT_LEASES_PER_CONTENT,
+    MAX_CONTENT_PIN_RECORDS, MAX_CONTENT_PIN_REFERENCES,
 };
 pub use profile_cache::{
     MAX_PROFILE_CACHE_ENTRIES_PER_ACCOUNT, MAX_PROFILE_CACHE_ENTRIES_TOTAL,

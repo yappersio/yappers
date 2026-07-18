@@ -2,7 +2,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::Mutex,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 use crate::{DataDir, StoreError, StoreResult, data_dir::InstanceLock, schema_init};
@@ -15,6 +15,7 @@ pub struct Store {
     database: redb::Database,
     pub(crate) vault_guard: Mutex<()>,
     pub(crate) account_backup_guard: Mutex<()>,
+    content_lease_clock: Instant,
     _lock: InstanceLock,
 }
 
@@ -36,6 +37,7 @@ impl Store {
             database,
             vault_guard: Mutex::new(()),
             account_backup_guard: Mutex::new(()),
+            content_lease_clock: Instant::now(),
             _lock: instance_lock,
         };
         crate::identity_init::recover_pending(&store)?;
@@ -87,6 +89,10 @@ impl Store {
         crate::room_join_request::audit(&store.database)?;
         crate::content_meta::audit(&store.database)
             .map_err(|_| StoreError::Corrupt("content transfer audit failed"))?;
+        crate::pins::persistence::recover_process_leases(&store.database, unix_now_ms())
+            .map_err(|_| StoreError::Corrupt("content lease recovery failed"))?;
+        crate::pins::persistence::audit(&store.database)
+            .map_err(|_| StoreError::Corrupt("content pin audit failed"))?;
         Ok(store)
     }
 
@@ -302,8 +308,22 @@ impl Store {
         crate::ContentTransferRepository::new(self)
     }
 
+    #[must_use]
+    pub fn content_pins(&self) -> crate::ContentPinRepository<'_> {
+        crate::ContentPinRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn content_gc(&self) -> crate::ContentGcRepository<'_> {
+        crate::ContentGcRepository::new(self)
+    }
+
     pub(crate) fn database(&self) -> &redb::Database {
         &self.database
+    }
+
+    pub(crate) fn content_lease_now_ms(&self) -> u64 {
+        u64::try_from(self.content_lease_clock.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 }
 
@@ -386,6 +406,16 @@ fn create_archive_directory(data_dir: &Path) -> StoreResult<PathBuf> {
             "archive name collision limit reached",
         ),
     ))
+}
+
+fn unix_now_ms() -> u64 {
+    u64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis(),
+    )
+    .unwrap_or(u64::MAX)
 }
 
 fn prerelease_archive_io(

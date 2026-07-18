@@ -133,6 +133,11 @@ pub(crate) const ROOM_JOIN_REQUESTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_join_requests");
 pub(crate) const CONTENT_TRANSFERS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("content_transfers");
+pub(crate) const CONTENT_PINS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("content_pins");
+pub(crate) const CONTENT_LEASES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("content_leases");
+pub(crate) const CONTENT_GC_CLAIMS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("content_gc_claims");
 
 pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 20] = [
     RELATIONSHIP_EVENTS,
@@ -157,7 +162,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 20] = [
     PEER_GOVERNANCE_DIRECTORY_USAGE,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 73] = [
+pub(crate) const TABLE_NAMES: [&str; 76] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -231,6 +236,9 @@ pub(crate) const TABLE_NAMES: [&str; 73] = [
     "room_outbox",
     "room_join_requests",
     "content_transfers",
+    "content_pins",
+    "content_leases",
+    "content_gc_claims",
 ];
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";
