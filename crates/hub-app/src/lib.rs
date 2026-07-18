@@ -14,6 +14,7 @@ mod account_sync;
 mod account_sync_runtime;
 mod account_view_publication;
 mod activity;
+mod content_download;
 mod content_transfer;
 mod delivery;
 mod delivery_retry;
@@ -109,6 +110,10 @@ pub use activity::{
     LocalDiagnosticQueryError, LocalDiagnosticRecord, LocalDiagnosticRuntime,
     MAX_RECENT_LOCAL_DIAGNOSTICS, NetworkActivityError, NetworkActivityItem, NetworkActivityState,
     NetworkActivityUseCases,
+};
+pub use content_download::{
+    ContentCiphertextDownload, ContentDownloadError, ContentDownloadPlan,
+    download_content_ciphertext, prepare_content_download,
 };
 pub use content_transfer::{ContentOfferOutboundError, send_content_offer};
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};

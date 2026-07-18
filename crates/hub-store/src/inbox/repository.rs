@@ -243,10 +243,10 @@ impl<'store> InboxRepository<'store> {
             build_receipt,
             |write| require_accepted_contact(write, envelope.to_account, envelope.from_account),
             |write| {
-                crate::content_meta::insert_offer_in_write(
+                crate::content_meta::insert_incoming_offer_in_write(
                     write,
                     &offer,
-                    crate::ContentTransferDirection::Incoming,
+                    envelope.from_account,
                     now_ms,
                 )?;
                 Ok(())

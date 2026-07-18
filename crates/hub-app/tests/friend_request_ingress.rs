@@ -8,12 +8,12 @@ use std::{
 };
 
 use hub_app::{
-    DeliveryRetryRoute, DeliveryRetryRuntime, DeliveryRetryRuntimeConfig, DeliveryRetryTrigger,
-    FriendIngressError, FriendPacketAuthoringError, FriendPacketIngress, FriendPacketIngressError,
-    FriendPrivateDecisionWrite, FriendRequestIngress, HubApp, LocalDiagnosticDirection,
-    LocalDiagnosticOutcome, LocalDiagnosticProtocol, LocalDiagnosticRuntime,
-    ManifestRefreshIngress, ManifestRefreshRoute, NetworkActivityState, RetryPolicy, RoomCreate,
-    RoomJoinApprovalWrite,
+    ContentDownloadError, DeliveryRetryRoute, DeliveryRetryRuntime, DeliveryRetryRuntimeConfig,
+    DeliveryRetryTrigger, FriendIngressError, FriendPacketAuthoringError, FriendPacketIngress,
+    FriendPacketIngressError, FriendPrivateDecisionWrite, FriendRequestIngress, HubApp,
+    LocalDiagnosticDirection, LocalDiagnosticOutcome, LocalDiagnosticProtocol,
+    LocalDiagnosticRuntime, ManifestRefreshIngress, ManifestRefreshRoute, NetworkActivityState,
+    RetryPolicy, RoomCreate, RoomJoinApprovalWrite, prepare_content_download,
 };
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
@@ -869,6 +869,7 @@ async fn content_offer_ingress_commits_with_receipt_and_survives_restart() {
     let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 43);
     let live = support::live_authenticated_peer(sender.endpoint_secret.clone()).await;
     let sender_account = sender.root.account_id();
+    let receiver_manifest = receiver.proof.manifest.clone();
     let receiver_proof = receiver.proof_bytes();
     let receiver_card = receiver.card();
     let request = request_body(&sender, &receiver);
@@ -902,7 +903,7 @@ async fn content_offer_ingress_commits_with_receipt_and_survives_restart() {
 
     let ingress = FriendPacketIngress::with_clock(
         Arc::clone(&app),
-        receiver_device,
+        Arc::clone(&receiver_device),
         receiver_proof,
         later_time,
     )
@@ -924,8 +925,66 @@ async fn content_offer_ingress_commits_with_receipt_and_survives_restart() {
         .unwrap()
         .unwrap();
     assert_eq!(transfer.offer, offer);
+    assert_eq!(transfer.peer_account, sender_account);
     assert_eq!(transfer.direction, ContentTransferDirection::Incoming);
     assert_eq!(transfer.state, ContentTransferState::Offered);
+    let plan = prepare_content_download(
+        &app,
+        &receiver_device,
+        &receiver_manifest,
+        content_id,
+        4_000,
+    )
+    .unwrap();
+    assert_eq!(plan.peer_account(), sender_account);
+    assert_eq!(
+        plan.ciphertext_hash(),
+        offer.descriptor.binding.ciphertext_blob_hash
+    );
+    assert_eq!(plan.providers().len(), 1);
+    assert_eq!(plan.metadata().file_name.as_str(), "offer.bin");
+
+    let mut foreign_ciphertext = Cursor::new(Vec::new());
+    let foreign_content = encrypt_content_container(
+        &mut Cursor::new(b"foreign provider"),
+        16,
+        &mut foreign_ciphertext,
+        &mut PatternEntropy(94),
+    )
+    .unwrap();
+    let foreign_offer = seal_content_offer(
+        &foreign_content,
+        ContentOfferParameters {
+            ciphertext_blob_hash: CiphertextBlobHash::from_bytes([95; 32]),
+            revision: 1,
+            expires_at_ms: Some(10_000),
+            provider_hints: BoundedVec::new(vec![
+                receiver_manifest.id_body.active_devices.as_slice()[0]
+                    .transport_binding
+                    .clone(),
+            ])
+            .unwrap(),
+            file_name: ContentFileName::new("foreign.bin".to_owned()).unwrap(),
+            media_type: None,
+        },
+        &receiver_manifest,
+        &mut PatternEntropy(96),
+    )
+    .unwrap();
+    app.store()
+        .content_transfers()
+        .install_incoming_offer(foreign_offer, sender_account, 4_001)
+        .unwrap();
+    assert!(matches!(
+        prepare_content_download(
+            &app,
+            &receiver_device,
+            &receiver_manifest,
+            foreign_content.content_id(),
+            4_002,
+        ),
+        Err(ContentDownloadError::ProviderAccountMismatch)
+    ));
     drop(ingress);
     drop(app);
 
