@@ -32,6 +32,7 @@ mod retained_recovery;
 mod retention_admission;
 mod retention_authority;
 mod retention_evidence;
+mod retention_recovery;
 mod segment_admission;
 #[cfg(test)]
 mod segment_admission_tests;
@@ -49,8 +50,9 @@ pub use admission::{
     AcceptedRoomLaneIndex, AcceptedRoomRecovery, MAX_ROOM_ACCOUNT_AUTHORITIES,
     ReboundRoomAuthority, RoomAccountAuthority, RoomAccountAuthorityBinding, RoomAuthorityHead,
     RoomAuthorityRebindInput, RoomCoreAdmissionError, RoomCoreAdmissionInput,
-    RoomCoreRecoveryInput, RoomCoreUpdateAdmissionInput, admit_room_core_candidate,
-    admit_room_core_update_candidate, rebind_room_authority, recover_room_core,
+    RoomCoreRecoveryInput, RoomCoreRetentionRecoveryInput, RoomCoreUpdateAdmissionInput,
+    admit_room_core_candidate, admit_room_core_update_candidate, rebind_room_authority,
+    recover_room_core, recover_room_core_from_retention,
 };
 pub use author_lane::{
     AccountAuthorizedRoomLaneReduction, BufferedRoomOperation, RejectedRoomOperation,
@@ -127,6 +129,10 @@ pub use retention_evidence::{
     AssembledRoomRetentionLaneEvidence, CompactRoomRetentionLaneEvidenceInput,
     RoomRetentionLaneEvidenceError, RoomRetentionLaneEvidenceInput,
     assemble_compact_room_retention_lane_evidence, assemble_room_retention_lane_evidence,
+};
+pub use retention_recovery::{
+    AcceptedRoomRetentionRecovery, RoomRetentionRecoveryError, RoomRetentionRecoveryInput,
+    recover_room_retention_prefix,
 };
 pub use segment_admission::{
     AcceptedRoomSegmentCandidate, RoomSegmentAdmissionError, RoomSegmentAdmissionInput,
