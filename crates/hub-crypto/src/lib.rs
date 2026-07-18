@@ -76,8 +76,8 @@ pub use seed::AccountMnemonic;
 pub use signing::{
     VerifiedReceipt, VerifiedTransportBinding, verify_account_governance_page_signature,
     verify_account_governance_request_signature, verify_catalog_page_signature,
-    verify_catalog_request_signature, verify_device_operation,
-    verify_mailbox_device_command_signature, verify_manifest_checkpoint,
+    verify_catalog_request_signature, verify_content_provider_claim_signature,
+    verify_device_operation, verify_mailbox_device_command_signature, verify_manifest_checkpoint,
     verify_manifest_refresh_page_signature, verify_manifest_refresh_request_signature,
     verify_packet_signature, verify_peer_governance_page_signature,
     verify_peer_governance_request_signature, verify_receipt_for_manifest,

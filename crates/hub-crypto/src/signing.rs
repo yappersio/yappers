@@ -7,6 +7,7 @@ use hub_core::{
         derive_account_governance_request_id,
     },
     codec::{CanonicalBody, encode_canonical_body},
+    content_provider::{ContentProviderClaim, ContentProviderClaimUnsigned},
     device_catalog::{
         CatalogPage, CatalogPageUnsigned, CatalogRequest, CatalogRequestUnsigned,
         derive_catalog_page_id, derive_catalog_request_id,
@@ -256,6 +257,46 @@ pub(crate) fn sign_room_provider_hint(
         unsigned,
         device_signature,
     })
+}
+
+pub(crate) fn sign_content_provider_claim(
+    signing_key: &SigningSecret,
+    unsigned: ContentProviderClaimUnsigned,
+) -> Result<ContentProviderClaim, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let device_signature = sign_canonical(
+        signing_key,
+        SignatureDomain::ContentProviderClaim,
+        &unsigned,
+    )?;
+    Ok(ContentProviderClaim {
+        version: WireVersion::new(),
+        unsigned,
+        device_signature,
+    })
+}
+
+/// Verifies claim and nested route signatures against one supplied device key.
+///
+/// Audience authority, current manifest, replay high-water, and possession are
+/// separate admission checks.
+pub fn verify_content_provider_claim_signature(
+    signing_public_key: Ed25519PublicKey,
+    claim: &ContentProviderClaim,
+) -> Result<(), CryptoError> {
+    claim
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    verify_canonical(
+        signing_public_key,
+        SignatureDomain::ContentProviderClaim,
+        &claim.unsigned,
+        claim.device_signature,
+    )?;
+    verify_transport_binding(signing_public_key, &claim.unsigned.transport_binding)?;
+    Ok(())
 }
 
 /// Verifies provider and nested route signatures against one supplied device key.

@@ -45,6 +45,7 @@ pub enum SignatureDomain {
     AccountGovernancePage,
     ManifestRefreshRequest,
     ManifestRefreshPage,
+    ContentProviderClaim,
 }
 
 impl SignatureDomain {
@@ -75,6 +76,7 @@ impl SignatureDomain {
             Self::AccountGovernancePage => b"hub.account-governance-page.v1",
             Self::ManifestRefreshRequest => b"hub.manifest-refresh-request.v1",
             Self::ManifestRefreshPage => b"hub.manifest-refresh-page.v1",
+            Self::ContentProviderClaim => b"hub.content-provider-claim-signature.v1",
         }
     }
 
@@ -104,6 +106,7 @@ impl SignatureDomain {
             Self::ManifestRefreshRequest | Self::ManifestRefreshPage => {
                 MessageType::ManifestRefresh
             }
+            Self::ContentProviderClaim => MessageType::Content,
         }
     }
 }
