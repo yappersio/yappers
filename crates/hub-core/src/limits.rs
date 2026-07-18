@@ -127,6 +127,7 @@ pub const ROOM_SYNC_NEGOTIATION_TIMEOUT_MS: u64 = 30_000;
 pub const ROOM_SYNC_PEER_STATE_BYTES: usize = 256 * 1024;
 pub const INLINE_HUB_CARD_BYTES: usize = 65_536;
 pub const FRIEND_SMALL_AVATAR_BYTES: usize = 32_768;
+pub const CONTENT_AAD_BODY_BYTES: usize = 256;
 
 pub const ACTIVE_DEVICES: usize = 32;
 pub const RECIPIENT_SLOTS: usize = ACTIVE_DEVICES;
@@ -226,6 +227,7 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         MessageType::RoomLive => ROOM_LIVE_BODY_BYTES,
         MessageType::RoomSync => ROOM_SYNC_BODY_BYTES,
         MessageType::RoomBootstrap => ROOM_BOOTSTRAP_BODY_BYTES,
+        MessageType::Content => CONTENT_AAD_BODY_BYTES,
         MessageType::TransportBinding
         | MessageType::FriendDecision
         | MessageType::DeviceSync

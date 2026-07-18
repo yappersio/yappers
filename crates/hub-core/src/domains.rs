@@ -113,6 +113,8 @@ impl SignatureDomain {
 pub enum AadDomain {
     PacketPayload,
     HpkeKeySlot,
+    ContentManifest,
+    ContentChunk,
 }
 
 /// BLAKE3 derive-key contexts for V1 protocol identifiers.
@@ -194,13 +196,18 @@ impl AadDomain {
         match self {
             Self::PacketPayload => b"hub.packet-aad.v1",
             Self::HpkeKeySlot => b"hub.hpke-key-slot-aad.v1",
+            Self::ContentManifest => b"hub.content-manifest-aad.v1",
+            Self::ContentChunk => b"hub.content-chunk-aad.v1",
         }
     }
 
     /// Both V1 AAD bodies are packet sub-transcripts.
     #[must_use]
     pub const fn message_type(self) -> MessageType {
-        MessageType::Packet
+        match self {
+            Self::PacketPayload | Self::HpkeKeySlot => MessageType::Packet,
+            Self::ContentManifest | Self::ContentChunk => MessageType::Content,
+        }
     }
 }
 

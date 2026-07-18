@@ -7,6 +7,7 @@ pub mod account_governance;
 pub mod account_view;
 pub mod bounded;
 pub mod codec;
+pub mod content;
 pub mod control;
 pub mod device_catalog;
 pub mod device_sync;

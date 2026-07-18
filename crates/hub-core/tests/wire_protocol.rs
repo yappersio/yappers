@@ -35,12 +35,13 @@ fn message_registry_is_exact_and_closed() {
         (MessageType::RoomLive, 0x0012),
         (MessageType::RoomSync, 0x0013),
         (MessageType::RoomBootstrap, 0x0014),
+        (MessageType::Content, 0x0015),
     ];
     for (message_type, code) in registered {
         assert_eq!(message_type.code(), code);
         assert_eq!(MessageType::from_code(code), Some(message_type));
     }
-    for code in [0, 0x0015, u16::MAX] {
+    for code in [0, 0x0016, u16::MAX] {
         assert_eq!(MessageType::from_code(code), None);
     }
 }

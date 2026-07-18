@@ -58,6 +58,7 @@ fn message_codes_are_explicit_and_closed() {
         (MessageType::RoomLive, 0x0012),
         (MessageType::RoomSync, 0x0013),
         (MessageType::RoomBootstrap, 0x0014),
+        (MessageType::Content, 0x0015),
     ];
 
     for (message_type, code) in registered {
@@ -65,10 +66,10 @@ fn message_codes_are_explicit_and_closed() {
         assert_eq!(MessageType::from_code(code), Some(message_type));
     }
     assert_eq!(MessageType::from_code(0), None);
-    assert_eq!(MessageType::from_code(0x0015), None);
+    assert_eq!(MessageType::from_code(0x0016), None);
     assert_eq!(MessageType::from_code(u16::MAX), None);
 
-    let invalid_postcard_code = [0x15];
+    let invalid_postcard_code = [0x16];
     assert!(postcard::from_bytes::<MessageType>(&invalid_postcard_code).is_err());
 }
 
@@ -272,11 +273,24 @@ fn room_signature_domain_cannot_replay_as_other_device_domains() {
 }
 
 #[test]
-fn aad_domains_are_closed_packet_transcripts() {
+fn aad_domains_are_closed_transcripts() {
     let transcript = aad_transcript(AadDomain::PacketPayload, &[]).expect("empty body fits");
 
     assert_eq!(AadDomain::PacketPayload.message_type(), MessageType::Packet);
     assert_eq!(AadDomain::HpkeKeySlot.message_type(), MessageType::Packet);
+    assert_eq!(
+        AadDomain::ContentManifest.message_type(),
+        MessageType::Content
+    );
+    assert_eq!(AadDomain::ContentChunk.message_type(), MessageType::Content);
+    assert_eq!(
+        AadDomain::ContentManifest.as_bytes(),
+        b"hub.content-manifest-aad.v1"
+    );
+    assert_eq!(
+        AadDomain::ContentChunk.as_bytes(),
+        b"hub.content-chunk-aad.v1"
+    );
     assert!(
         transcript
             .windows(b"hub.packet-aad.v1".len())

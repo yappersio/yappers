@@ -1,0 +1,159 @@
+use std::io::Cursor;
+
+use hub_core::content::{
+    CONTENT_CHUNK_PLAINTEXT_BYTES, CONTENT_CONTAINER_HEADER_BYTES, CONTENT_CONTAINER_PREFIX_BYTES,
+};
+use hub_crypto::{
+    ContentCryptoError, ContentKey, EntropyError, EntropySource, decrypt_content_container,
+    encrypt_content_container,
+};
+use zeroize::Zeroizing;
+
+struct PatternEntropy(u8);
+
+impl EntropySource for PatternEntropy {
+    fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+        destination.fill(self.0);
+        self.0 = self.0.wrapping_add(1);
+        Ok(())
+    }
+}
+
+#[test]
+fn deterministic_container_matches_golden_hash() {
+    let plaintext = b"phase-14-golden";
+    let (container, encrypted) = encrypt(plaintext);
+
+    assert_eq!(container.header.content_id.as_bytes(), &[1; 32]);
+    assert_eq!(container.header.nonce_prefix, [3; 16]);
+    assert_eq!(container.ciphertext_bytes, encrypted.len() as u64);
+    assert_eq!(
+        blake3::hash(&encrypted).to_hex().as_str(),
+        "7a4700514e96f804d14dfa28de798965f1db4b32f4bd385174295d3e4caa96ca"
+    );
+
+    let mut output = Vec::new();
+    let verified = decrypt_content_container(
+        &mut Cursor::new(encrypted),
+        &mut output,
+        container.content_key(),
+    )
+    .unwrap();
+    assert_eq!(output, plaintext);
+    assert_eq!(
+        verified.plaintext_blake3,
+        *blake3::hash(plaintext).as_bytes()
+    );
+}
+
+#[test]
+fn empty_and_multi_chunk_content_round_trip() {
+    for plaintext in [
+        Vec::new(),
+        vec![0x5a; CONTENT_CHUNK_PLAINTEXT_BYTES as usize + 19],
+    ] {
+        let (container, encrypted) = encrypt(&plaintext);
+        let mut output = Vec::new();
+        let verified = decrypt_content_container(
+            &mut Cursor::new(encrypted),
+            &mut output,
+            container.content_key(),
+        )
+        .unwrap();
+
+        assert_eq!(output, plaintext);
+        assert_eq!(verified.plaintext_bytes, plaintext.len() as u64);
+    }
+}
+
+#[test]
+fn authentication_rejects_wrong_key_and_tampering() {
+    let plaintext = b"authenticated content";
+    let (container, encrypted) = encrypt(plaintext);
+    let wrong_key = ContentKey::from_secret_bytes(Zeroizing::new([9; 32]));
+    let mut output = Vec::new();
+    let error =
+        decrypt_content_container(&mut Cursor::new(encrypted.clone()), &mut output, &wrong_key)
+            .unwrap_err();
+    assert!(matches!(error, ContentCryptoError::AuthenticationFailed));
+    assert!(output.is_empty());
+
+    let mut manifest_tampered = encrypted.clone();
+    manifest_tampered[CONTENT_CONTAINER_HEADER_BYTES] ^= 1;
+    assert_authentication_failure(manifest_tampered, container.content_key(), true);
+
+    let mut chunk_tampered = encrypted;
+    chunk_tampered[CONTENT_CONTAINER_PREFIX_BYTES] ^= 1;
+    assert_authentication_failure(chunk_tampered, container.content_key(), true);
+}
+
+#[test]
+fn malformed_lengths_and_output_position_fail_closed() {
+    let plaintext = b"length checked";
+    let (container, encrypted) = encrypt(plaintext);
+
+    let mut trailing = encrypted.clone();
+    trailing.push(0);
+    let error = decrypt_error(trailing, container.content_key());
+    assert!(matches!(error, ContentCryptoError::TrailingCiphertext));
+
+    let mut truncated = encrypted;
+    truncated.pop();
+    let error = decrypt_error(truncated, container.content_key());
+    assert!(matches!(error, ContentCryptoError::TruncatedCiphertext));
+
+    let mut source = Cursor::new(plaintext);
+    let mut destination = Cursor::new(Vec::new());
+    let error = encrypt_content_container(
+        &mut source,
+        plaintext.len() as u64 + 1,
+        &mut destination,
+        &mut PatternEntropy(1),
+    )
+    .unwrap_err();
+    assert!(matches!(error, ContentCryptoError::PlaintextSizeMismatch));
+
+    let mut source = Cursor::new(plaintext);
+    let mut destination = Cursor::new(vec![0]);
+    destination.set_position(1);
+    let error = encrypt_content_container(
+        &mut source,
+        plaintext.len() as u64,
+        &mut destination,
+        &mut PatternEntropy(1),
+    )
+    .unwrap_err();
+    assert!(matches!(error, ContentCryptoError::OutputNotAtStart));
+}
+
+fn encrypt(plaintext: &[u8]) -> (hub_crypto::EncryptedContent, Vec<u8>) {
+    let mut source = Cursor::new(plaintext);
+    let mut destination = Cursor::new(Vec::new());
+    let encrypted = encrypt_content_container(
+        &mut source,
+        plaintext.len() as u64,
+        &mut destination,
+        &mut PatternEntropy(1),
+    )
+    .unwrap();
+    (encrypted, destination.into_inner())
+}
+
+fn assert_authentication_failure(
+    encrypted: Vec<u8>,
+    content_key: &ContentKey,
+    output_stays_empty: bool,
+) {
+    let mut output = Vec::new();
+    let error = decrypt_content_container(&mut Cursor::new(encrypted), &mut output, content_key)
+        .unwrap_err();
+    assert!(matches!(error, ContentCryptoError::AuthenticationFailed));
+    if output_stays_empty {
+        assert!(output.is_empty());
+    }
+}
+
+fn decrypt_error(encrypted: Vec<u8>, content_key: &ContentKey) -> ContentCryptoError {
+    decrypt_content_container(&mut Cursor::new(encrypted), &mut Vec::new(), content_key)
+        .unwrap_err()
+}

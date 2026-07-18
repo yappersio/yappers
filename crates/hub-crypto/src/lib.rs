@@ -4,6 +4,7 @@
 //! redacted errors.
 
 pub mod account_governance;
+pub mod content;
 mod provider;
 
 #[cfg(test)]
@@ -28,6 +29,10 @@ pub mod vault;
 
 pub use account_governance::{
     CryptographicallyVerifiedAccountGovernanceClosure, verify_account_governance_pages,
+};
+pub use content::{
+    ContentCryptoError, ContentKey, EncryptedContent, VerifiedContent, decrypt_content_container,
+    encrypt_content_container,
 };
 pub use device::{
     DeviceEncryptionKey, DeviceKeyBundle, DeviceSigningKey, LocallyAuthoredSourceOperation,
