@@ -134,6 +134,31 @@ pub fn authorize_content_reseeding(
     Ok(evaluation)
 }
 
+pub(crate) fn evaluate_content_resource_runtime(
+    app: &HubApp,
+    signals: ContentResourceSignals,
+    active_serves: u16,
+) -> Result<(ContentResourcePolicyRecord, ContentResourceDecision), ContentResourcePolicyError> {
+    let policy = app.store().content_resource_policy().get()?;
+    let settings = &policy.policy;
+    let decision = if !settings.enabled {
+        ContentResourceDecision::Disabled
+    } else if settings.paused {
+        ContentResourceDecision::Paused
+    } else if settings.max_upload_bytes_per_second == 0 {
+        ContentResourceDecision::BandwidthLimit
+    } else if !condition_permitted(settings.network_condition, signals.network) {
+        ContentResourceDecision::NetworkConstrained
+    } else if !condition_permitted(settings.battery_condition, signals.battery) {
+        ContentResourceDecision::BatteryConstrained
+    } else if active_serves >= settings.max_serve_concurrency {
+        ContentResourceDecision::ServeConcurrencyLimit
+    } else {
+        ContentResourceDecision::Allowed
+    };
+    Ok((policy, decision))
+}
+
 fn condition_permitted(
     policy: ContentResourceConditionPolicy,
     condition: ContentResourceCondition,

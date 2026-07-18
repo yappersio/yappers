@@ -22,6 +22,7 @@ mod content_prepare;
 mod content_provider;
 mod content_reconcile;
 mod content_resource_policy;
+mod content_serve;
 mod content_transfer;
 mod delivery;
 mod delivery_retry;
@@ -152,6 +153,7 @@ pub use content_resource_policy::{
     ContentResourcePolicyError, ContentResourceSignals, ContentResourceUsage,
     authorize_content_reseeding, evaluate_content_resource_policy, replace_content_resource_policy,
 };
+pub use content_serve::ContentServePolicyRuntime;
 pub use content_transfer::{ContentOfferOutboundError, send_content_offer};
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};
 pub use delivery_retry::{

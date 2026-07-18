@@ -15,6 +15,7 @@ hub-net.workspace = true
 hub-room.workspace = true
 hub-store.workspace = true
 hub-viewbase.workspace = true
+iroh-blobs.workspace = true
 thiserror.workspace = true
 time.workspace = true
 tokio.workspace = true
