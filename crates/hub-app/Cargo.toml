@@ -17,6 +17,7 @@ hub-viewbase.workspace = true
 thiserror.workspace = true
 time.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]

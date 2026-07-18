@@ -2597,6 +2597,7 @@ dependencies = [
  "thiserror 2.0.18",
  "time",
  "tokio",
+ "tokio-util",
  "zeroize",
 ]
 
@@ -2722,6 +2723,7 @@ dependencies = [
  "hub-crypto",
  "hub-room",
  "hub-viewbase",
+ "libc",
  "postcard",
  "redb",
  "serde",

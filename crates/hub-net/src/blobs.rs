@@ -4,7 +4,11 @@ use std::path::Path;
 
 use hub_core::ids::{CiphertextBlobHash, ContentId};
 use iroh::{Endpoint, EndpointAddr};
-use iroh_blobs::{BlobFormat, BlobsProtocol, Hash, api::blobs::BlobStatus, store::fs::FsStore};
+use iroh_blobs::{
+    BlobFormat, BlobsProtocol, Hash,
+    api::blobs::{BlobReader, BlobStatus},
+    store::fs::FsStore,
+};
 
 const CONTENT_PIN_PREFIX: &[u8] = b"hub/content/";
 
@@ -98,6 +102,32 @@ impl FilesystemBlobStore {
             .export(Hash::from_bytes(hash.into_bytes()), target)
             .await
             .map_err(|error| BlobStoreError::upstream("export ciphertext", error))
+    }
+
+    pub async fn open_verified_ciphertext(
+        &self,
+        hash: CiphertextBlobHash,
+    ) -> Result<(StoredCiphertextBlob, BlobReader), BlobStoreError> {
+        let hash = Hash::from_bytes(hash.into_bytes());
+        let ciphertext_size = match self
+            .inner
+            .blobs()
+            .status(hash)
+            .await
+            .map_err(|error| BlobStoreError::upstream("read ciphertext status", error))?
+        {
+            BlobStatus::Complete { size } => size,
+            BlobStatus::NotFound | BlobStatus::Partial { .. } => {
+                return Err(BlobStoreError::IncompleteDownload);
+            }
+        };
+        Ok((
+            StoredCiphertextBlob {
+                hash: CiphertextBlobHash::from_bytes(*hash.as_bytes()),
+                ciphertext_size,
+            },
+            self.inner.blobs().reader(hash),
+        ))
     }
 
     pub async fn unpin(&self, content_id: ContentId) -> Result<bool, BlobStoreError> {

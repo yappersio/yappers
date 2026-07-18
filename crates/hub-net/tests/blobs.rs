@@ -8,6 +8,7 @@ use hub_net::{
     BlobStoreError, EndpointConfig, EndpointMode, FilesystemBlobStore, HubRouterBuilder,
 };
 use iroh::SecretKey;
+use tokio::io::AsyncReadExt;
 
 #[tokio::test]
 async fn encrypted_blob_import_download_export_round_trip() {
@@ -60,6 +61,12 @@ async fn run_round_trip(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
     assert_eq!(downloaded, stored);
+
+    let (opened, mut reader) = receiver_store.open_verified_ciphertext(stored.hash).await?;
+    let mut opened_ciphertext = Vec::new();
+    reader.read_to_end(&mut opened_ciphertext).await?;
+    assert_eq!(opened, stored);
+    assert_eq!(opened_ciphertext, ciphertext);
 
     let exported_path = root.join("ciphertext.exported");
     let exported_size = receiver_store
