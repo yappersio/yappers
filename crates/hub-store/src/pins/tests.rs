@@ -178,6 +178,7 @@ fn persisted_record_golden_vectors() {
     let pin_bytes = encode_pin(&pin).unwrap();
     let lease_bytes = encode_lease(&lease).unwrap();
     let claim_bytes = encode_claim(&claim).unwrap();
+    let quarantine_bytes = encode_quarantine(content(1), hash(2)).unwrap();
     assert_eq!(
         hex(&pin_bytes),
         "01070101010101010101010101010101010101010101010101010101010101010101020202020202020202020202020202020202020202020202020202020202020280080103030303030303030303030303030303030a011e0a280014a4c15b31e1d16a541ef0badba2625aeb2d7e9fb12ed455d6da93913ab6fc957e"
@@ -193,6 +194,14 @@ fn persisted_record_golden_vectors() {
     assert_eq!(decode_pin(pin.content_id, &pin_bytes).unwrap(), pin);
     assert_eq!(decode_lease(lease.token, &lease_bytes).unwrap(), lease);
     assert_eq!(decode_claim(claim.content_id, &claim_bytes).unwrap(), claim);
+    assert_eq!(
+        hex(&quarantine_bytes),
+        "01010101010101010101010101010101010101010101010101010101010101010102020202020202020202020202020202020202020202020202020202020202025286bcdca8172105a08e785d9998bc0b64cc7728c8575318408d47b73ec07d9b"
+    );
+    assert_eq!(
+        decode_quarantine(content(1), &quarantine_bytes).unwrap(),
+        hash(2)
+    );
 }
 
 fn hex(bytes: &[u8]) -> String {

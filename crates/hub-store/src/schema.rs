@@ -138,6 +138,8 @@ pub(crate) const CONTENT_LEASES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("content_leases");
 pub(crate) const CONTENT_GC_CLAIMS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("content_gc_claims");
+pub(crate) const CONTENT_QUARANTINES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("content_quarantines");
 
 pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 20] = [
     RELATIONSHIP_EVENTS,
@@ -162,7 +164,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 20] = [
     PEER_GOVERNANCE_DIRECTORY_USAGE,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 76] = [
+pub(crate) const TABLE_NAMES: [&str; 77] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -239,6 +241,7 @@ pub(crate) const TABLE_NAMES: [&str; 76] = [
     "content_pins",
     "content_leases",
     "content_gc_claims",
+    "content_quarantines",
 ];
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";

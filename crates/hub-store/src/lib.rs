@@ -129,11 +129,12 @@ pub use peer_governance_refresh::{
     PeerGovernanceRefreshStoreError,
 };
 pub use pins::{
-    CONTENT_GC_GRACE_MS, ContentGcClaim, ContentGcClaimToken, ContentLease, ContentLeaseKind,
-    ContentLeaseToken, ContentPinOwnerId, ContentPinReason, ContentPinRecord, ContentPinReference,
-    ContentPinRepository, ContentPinStoreError, MAX_CONTENT_CIPHERTEXT_BYTES_TOTAL,
-    MAX_CONTENT_LEASE_RECORDS, MAX_CONTENT_LEASE_TTL_MS, MAX_CONTENT_LEASES_PER_CONTENT,
-    MAX_CONTENT_PIN_RECORDS, MAX_CONTENT_PIN_REFERENCES,
+    CONTENT_GC_GRACE_MS, CONTENT_QUARANTINE_RECORD_RESERVE, ContentGcClaim, ContentGcClaimToken,
+    ContentLease, ContentLeaseKind, ContentLeaseToken, ContentPinOwnerId, ContentPinReason,
+    ContentPinRecord, ContentPinReference, ContentPinRepository, ContentPinStoreError,
+    MAX_CONTENT_CIPHERTEXT_BYTES_TOTAL, MAX_CONTENT_LEASE_RECORDS, MAX_CONTENT_LEASE_TTL_MS,
+    MAX_CONTENT_LEASES_PER_CONTENT, MAX_CONTENT_PIN_RECORDS, MAX_CONTENT_PIN_RECORDS_TOTAL,
+    MAX_CONTENT_PIN_REFERENCES,
 };
 pub use profile_cache::{
     MAX_PROFILE_CACHE_ENTRIES_PER_ACCOUNT, MAX_PROFILE_CACHE_ENTRIES_TOTAL,

@@ -183,7 +183,7 @@ impl<'store> ContentGcRepository<'store> {
             let content_id = decode_content_key(key.value())?;
             claims.push(decode_claim(content_id, value.value())?);
         }
-        if claims.len() > crate::MAX_CONTENT_PIN_RECORDS {
+        if claims.len() > crate::MAX_CONTENT_PIN_RECORDS_TOTAL {
             return Err(ContentPinStoreError::RecordQuota);
         }
         claims.sort_by_key(|claim| claim.content_id);
@@ -285,7 +285,7 @@ fn read_all_pins_in_write(
         let (key, value) = row?;
         records.push(decode_pin(decode_content_key(key.value())?, value.value())?);
     }
-    if records.len() > crate::MAX_CONTENT_PIN_RECORDS {
+    if records.len() > crate::MAX_CONTENT_PIN_RECORDS_TOTAL {
         return Err(ContentPinStoreError::RecordQuota);
     }
     Ok(records)

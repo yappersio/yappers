@@ -14,20 +14,28 @@ use crate::{Store, StoreError, schema};
 const PIN_VALUE_VERSION: u16 = 1;
 const LEASE_VALUE_VERSION: u16 = 1;
 const CLAIM_VALUE_VERSION: u16 = 1;
+const QUARANTINE_VALUE_VERSION: u16 = 1;
 const CHECKSUM_BYTES: usize = 32;
 const PIN_CHECKSUM_CONTEXT: &str = "hub.content-pin-store.v1";
 const LEASE_CHECKSUM_CONTEXT: &str = "hub.content-lease-store.v1";
 const CLAIM_CHECKSUM_CONTEXT: &str = "hub.content-gc-claim-store.v1";
+const QUARANTINE_CHECKSUM_CONTEXT: &str = "hub.content-quarantine-store.v1";
 const MAX_PIN_RECORD_BYTES: usize = 16 * 1024;
 const MAX_LEASE_RECORD_BYTES: usize = 512;
 const MAX_CLAIM_RECORD_BYTES: usize = 512;
+const MAX_QUARANTINE_RECORD_BYTES: usize = 256;
 const MAX_CONTENT_PIN_METADATA_BYTES_TOTAL: usize = 64 * 1024 * 1024;
 
 pub const MAX_CONTENT_PIN_RECORDS: usize = 10_000;
+pub const CONTENT_QUARANTINE_RECORD_RESERVE: usize = 256;
+pub const MAX_CONTENT_PIN_RECORDS_TOTAL: usize =
+    MAX_CONTENT_PIN_RECORDS + CONTENT_QUARANTINE_RECORD_RESERVE;
 pub const MAX_CONTENT_PIN_REFERENCES: usize = 32;
 pub const MAX_CONTENT_LEASES_PER_CONTENT: usize = 64;
 pub const MAX_CONTENT_LEASE_RECORDS: usize = 100_000;
 pub const MAX_CONTENT_CIPHERTEXT_BYTES_TOTAL: u64 = 16 * 1024 * 1024 * 1024;
+pub const MAX_CONTENT_QUARANTINE_CIPHERTEXT_BYTES_TOTAL: u64 =
+    CONTENT_MAX_CIPHERTEXT_BYTES * CONTENT_QUARANTINE_RECORD_RESERVE as u64;
 pub const CONTENT_GC_GRACE_MS: u64 = 24 * 60 * 60 * 1_000;
 pub const MAX_CONTENT_LEASE_TTL_MS: u64 = 5 * 60 * 1_000;
 
@@ -204,10 +212,65 @@ impl<'store> ContentPinRepository<'store> {
             let (key, value) = row?;
             records.push(decode_pin(decode_content_key(key.value())?, value.value())?);
         }
-        if records.len() > MAX_CONTENT_PIN_RECORDS {
+        if records.len() > MAX_CONTENT_PIN_RECORDS_TOTAL {
             return Err(ContentPinStoreError::RecordQuota);
         }
         Ok(records)
+    }
+
+    /// Registers an unowned blob for grace-bound collection without granting ownership.
+    pub fn quarantine_orphan(
+        &self,
+        content_id: ContentId,
+        hash: CiphertextBlobHash,
+        ciphertext_bytes: u64,
+        now_ms: u64,
+    ) -> Result<ContentPinRecord, ContentPinStoreError> {
+        validate_binding(content_id, hash, ciphertext_bytes)?;
+        let write = self.store.database().begin_write()?;
+        if read_claim_in_write(&write, content_id)?.is_some() {
+            return Err(ContentPinStoreError::GcClaimConflict);
+        }
+        let current = read_pin_in_write(&write, content_id)?;
+        let marker = read_quarantine_marker_in_write(&write, content_id)?;
+        let mut record = match (current, marker) {
+            (Some(record), Some(marker_hash)) if marker_hash == hash => {
+                require_monotonic_time(&record, now_ms)?;
+                require_binding(&record, hash, ciphertext_bytes)?;
+                if !record.references.is_empty() {
+                    return Err(ContentPinStoreError::BindingConflict);
+                }
+                record
+            }
+            (Some(_), Some(_)) | (Some(_), None) => {
+                return Err(ContentPinStoreError::BindingConflict);
+            }
+            (None, Some(_)) => return Err(ContentPinStoreError::InvalidRecord),
+            (None, None) => {
+                enforce_orphan_quarantine_quota(&write, ciphertext_bytes)?;
+                ContentPinRecord {
+                    revision: 0,
+                    content_id,
+                    hash,
+                    ciphertext_bytes,
+                    references: Vec::new(),
+                    retained_until_ms: now_ms,
+                    eligible_after_ms: None,
+                    last_used_at_ms: now_ms,
+                }
+            }
+        };
+        if record.eligible_after_ms.is_none() {
+            record.revision = next_revision(record.revision)?;
+            record.last_used_at_ms = now_ms;
+            let retained_until_ms = record.retained_until_ms.max(now_ms);
+            record.retained_until_ms = retained_until_ms;
+            arm_eligibility_with_floor(&mut record, now_ms, retained_until_ms)?;
+            write_pin(&write, &record)?;
+        }
+        write_quarantine_marker(&write, content_id, hash)?;
+        write.commit()?;
+        Ok(record)
     }
 
     /// Caller must hold shared admission access from the process content-operation barrier.
@@ -473,6 +536,9 @@ pub(crate) fn add_reference_in_write(
         if record.references.len() >= MAX_CONTENT_PIN_REFERENCES {
             return Err(ContentPinStoreError::ReferenceQuota);
         }
+        if record.references.is_empty() {
+            enforce_existing_content_quota(write, content_id, ciphertext_bytes)?;
+        }
     } else {
         enforce_new_content_quota(write, ciphertext_bytes)?;
     }
@@ -495,6 +561,7 @@ pub(crate) fn add_reference_in_write(
     record.eligible_after_ms = None;
     record.last_used_at_ms = now_ms;
     write_pin(write, &record)?;
+    remove_quarantine_marker(write, content_id)?;
     Ok(record)
 }
 

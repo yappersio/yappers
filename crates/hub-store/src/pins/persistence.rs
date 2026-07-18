@@ -48,6 +48,13 @@ struct StoredClaim {
     claimed_at_ms: u64,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct StoredQuarantine {
+    version: u16,
+    content_id: ContentId,
+    hash: CiphertextBlobHash,
+}
+
 pub(crate) fn encode_pin(record: &ContentPinRecord) -> Result<Vec<u8>, ContentPinStoreError> {
     validate_pin(record)?;
     let stored = StoredPinRecord {
@@ -181,6 +188,38 @@ pub(crate) fn decode_claim(
     };
     validate_claim(&claim)?;
     Ok(claim)
+}
+
+pub(crate) fn encode_quarantine(
+    content_id: ContentId,
+    hash: CiphertextBlobHash,
+) -> Result<Vec<u8>, ContentPinStoreError> {
+    validate_binding(content_id, hash, 1)?;
+    encode_checked(
+        &StoredQuarantine {
+            version: QUARANTINE_VALUE_VERSION,
+            content_id,
+            hash,
+        },
+        QUARANTINE_CHECKSUM_CONTEXT,
+        MAX_QUARANTINE_RECORD_BYTES,
+    )
+}
+
+pub(crate) fn decode_quarantine(
+    key: ContentId,
+    bytes: &[u8],
+) -> Result<CiphertextBlobHash, ContentPinStoreError> {
+    let stored: StoredQuarantine = decode_checked(
+        bytes,
+        QUARANTINE_CHECKSUM_CONTEXT,
+        MAX_QUARANTINE_RECORD_BYTES,
+    )?;
+    if stored.version != QUARANTINE_VALUE_VERSION || stored.content_id != key {
+        return Err(ContentPinStoreError::InvalidRecord);
+    }
+    validate_binding(stored.content_id, stored.hash, 1)?;
+    Ok(stored.hash)
 }
 
 fn encode_checked<T: Serialize>(
@@ -413,6 +452,39 @@ pub(crate) fn remove_pin(
 ) -> Result<(), ContentPinStoreError> {
     let mut table = write.open_table(schema::CONTENT_PINS)?;
     table.remove(content_id.as_bytes().as_slice())?;
+    drop(table);
+    remove_quarantine_marker(write, content_id)?;
+    Ok(())
+}
+
+pub(crate) fn read_quarantine_marker_in_write(
+    write: &redb::WriteTransaction,
+    content_id: ContentId,
+) -> Result<Option<CiphertextBlobHash>, ContentPinStoreError> {
+    let table = write.open_table(schema::CONTENT_QUARANTINES)?;
+    table
+        .get(content_id.as_bytes().as_slice())?
+        .map(|value| decode_quarantine(content_id, value.value()))
+        .transpose()
+}
+
+pub(crate) fn write_quarantine_marker(
+    write: &redb::WriteTransaction,
+    content_id: ContentId,
+    hash: CiphertextBlobHash,
+) -> Result<(), ContentPinStoreError> {
+    let value = encode_quarantine(content_id, hash)?;
+    let mut table = write.open_table(schema::CONTENT_QUARANTINES)?;
+    table.insert(content_id.as_bytes().as_slice(), value.as_slice())?;
+    Ok(())
+}
+
+pub(crate) fn remove_quarantine_marker(
+    write: &redb::WriteTransaction,
+    content_id: ContentId,
+) -> Result<(), ContentPinStoreError> {
+    let mut table = write.open_table(schema::CONTENT_QUARANTINES)?;
+    table.remove(content_id.as_bytes().as_slice())?;
     Ok(())
 }
 
@@ -583,14 +655,19 @@ pub(crate) fn enforce_new_content_quota(
     requested: u64,
 ) -> Result<(), ContentPinStoreError> {
     let table = write.open_table(schema::CONTENT_PINS)?;
+    let quarantines = read_quarantines_in_write(write)?;
     let count = usize::try_from(table.len()?).map_err(|_| ContentPinStoreError::RecordQuota)?;
-    if count >= MAX_CONTENT_PIN_RECORDS {
+    if count.saturating_sub(quarantines.len()) >= MAX_CONTENT_PIN_RECORDS {
         return Err(ContentPinStoreError::RecordQuota);
     }
     let mut total = requested;
     for row in table.iter()? {
         let (key, value) = row?;
-        let record = decode_pin(decode_content_key(key.value())?, value.value())?;
+        let content_id = decode_content_key(key.value())?;
+        if quarantines.contains_key(&content_id) {
+            continue;
+        }
+        let record = decode_pin(content_id, value.value())?;
         total = total
             .checked_add(record.ciphertext_bytes)
             .ok_or(ContentPinStoreError::ByteQuota)?;
@@ -599,6 +676,93 @@ pub(crate) fn enforce_new_content_quota(
         }
     }
     Ok(())
+}
+
+pub(crate) fn enforce_existing_content_quota(
+    write: &redb::WriteTransaction,
+    excluded_content_id: ContentId,
+    requested: u64,
+) -> Result<(), ContentPinStoreError> {
+    let table = write.open_table(schema::CONTENT_PINS)?;
+    let quarantines = read_quarantines_in_write(write)?;
+    let count = usize::try_from(table.len()?).map_err(|_| ContentPinStoreError::RecordQuota)?;
+    let normal_count = count.saturating_sub(quarantines.len());
+    let projected_count = if quarantines.contains_key(&excluded_content_id) {
+        normal_count
+            .checked_add(1)
+            .ok_or(ContentPinStoreError::RecordQuota)?
+    } else {
+        normal_count
+    };
+    if projected_count > MAX_CONTENT_PIN_RECORDS {
+        return Err(ContentPinStoreError::RecordQuota);
+    }
+    let mut total = requested;
+    for row in table.iter()? {
+        let (key, value) = row?;
+        let content_id = decode_content_key(key.value())?;
+        if content_id == excluded_content_id {
+            continue;
+        }
+        if quarantines.contains_key(&content_id) {
+            continue;
+        }
+        let record = decode_pin(content_id, value.value())?;
+        total = total
+            .checked_add(record.ciphertext_bytes)
+            .ok_or(ContentPinStoreError::ByteQuota)?;
+        if total > MAX_CONTENT_CIPHERTEXT_BYTES_TOTAL {
+            return Err(ContentPinStoreError::ByteQuota);
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn enforce_orphan_quarantine_quota(
+    write: &redb::WriteTransaction,
+    requested: u64,
+) -> Result<(), ContentPinStoreError> {
+    let table = write.open_table(schema::CONTENT_PINS)?;
+    let quarantines = read_quarantines_in_write(write)?;
+    let count = usize::try_from(table.len()?).map_err(|_| ContentPinStoreError::RecordQuota)?;
+    if count >= MAX_CONTENT_PIN_RECORDS_TOTAL {
+        return Err(ContentPinStoreError::RecordQuota);
+    }
+    if quarantines.len() >= CONTENT_QUARANTINE_RECORD_RESERVE {
+        return Err(ContentPinStoreError::RecordQuota);
+    }
+    let mut total = requested;
+    for row in table.iter()? {
+        let (key, value) = row?;
+        let content_id = decode_content_key(key.value())?;
+        if !quarantines.contains_key(&content_id) {
+            continue;
+        }
+        let record = decode_pin(content_id, value.value())?;
+        total = total
+            .checked_add(record.ciphertext_bytes)
+            .ok_or(ContentPinStoreError::ByteQuota)?;
+        if total > MAX_CONTENT_QUARANTINE_CIPHERTEXT_BYTES_TOTAL {
+            return Err(ContentPinStoreError::ByteQuota);
+        }
+    }
+    Ok(())
+}
+
+fn read_quarantines_in_write(
+    write: &redb::WriteTransaction,
+) -> Result<BTreeMap<ContentId, CiphertextBlobHash>, ContentPinStoreError> {
+    let table = write.open_table(schema::CONTENT_QUARANTINES)?;
+    let mut quarantines = BTreeMap::new();
+    for row in table.iter()? {
+        let (key, value) = row?;
+        let content_id = decode_content_key(key.value())?;
+        quarantines.insert(content_id, decode_quarantine(content_id, value.value())?);
+    }
+    if quarantines.len() > CONTENT_QUARANTINE_RECORD_RESERVE {
+        return Err(ContentPinStoreError::RecordQuota);
+    }
+    Ok(quarantines)
 }
 
 pub(crate) fn decode_content_key(key: &[u8]) -> Result<ContentId, ContentPinStoreError> {
@@ -627,10 +791,9 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), ContentPinStoreErro
     let read = database.begin_read()?;
     let pins = read.open_table(schema::CONTENT_PINS)?;
     let count = usize::try_from(pins.len()?).map_err(|_| ContentPinStoreError::RecordQuota)?;
-    if count > MAX_CONTENT_PIN_RECORDS {
+    if count > MAX_CONTENT_PIN_RECORDS_TOTAL {
         return Err(ContentPinStoreError::RecordQuota);
     }
-    let mut total = 0_u64;
     let mut metadata_total = 0_usize;
     let mut records = BTreeMap::new();
     for row in pins.iter()? {
@@ -643,13 +806,50 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), ContentPinStoreErro
             return Err(ContentPinStoreError::MetadataQuota);
         }
         let record = decode_pin(content_id, value.value())?;
-        total = total
+        records.insert(content_id, record);
+    }
+
+    let quarantine_table = read.open_table(schema::CONTENT_QUARANTINES)?;
+    if quarantine_table.len()?
+        > u64::try_from(CONTENT_QUARANTINE_RECORD_RESERVE).unwrap_or(u64::MAX)
+    {
+        return Err(ContentPinStoreError::RecordQuota);
+    }
+    let mut quarantines = BTreeSet::new();
+    for row in quarantine_table.iter()? {
+        let (key, value) = row?;
+        let content_id = decode_content_key(key.value())?;
+        let hash = decode_quarantine(content_id, value.value())?;
+        let record = records
+            .get(&content_id)
+            .ok_or(ContentPinStoreError::InvalidRecord)?;
+        if record.hash != hash
+            || !record.references.is_empty()
+            || record.eligible_after_ms.is_none()
+        {
+            return Err(ContentPinStoreError::InvalidRecord);
+        }
+        quarantines.insert(content_id);
+    }
+    if records.len().saturating_sub(quarantines.len()) > MAX_CONTENT_PIN_RECORDS {
+        return Err(ContentPinStoreError::RecordQuota);
+    }
+    let mut normal_bytes = 0_u64;
+    let mut quarantine_bytes = 0_u64;
+    for record in records.values() {
+        let total = if quarantines.contains(&record.content_id) {
+            &mut quarantine_bytes
+        } else {
+            &mut normal_bytes
+        };
+        *total = total
             .checked_add(record.ciphertext_bytes)
             .ok_or(ContentPinStoreError::ByteQuota)?;
-        if total > MAX_CONTENT_CIPHERTEXT_BYTES_TOTAL {
-            return Err(ContentPinStoreError::ByteQuota);
-        }
-        records.insert(content_id, record);
+    }
+    if normal_bytes > MAX_CONTENT_CIPHERTEXT_BYTES_TOTAL
+        || quarantine_bytes > MAX_CONTENT_QUARANTINE_CIPHERTEXT_BYTES_TOTAL
+    {
+        return Err(ContentPinStoreError::ByteQuota);
     }
 
     let leases = read.open_table(schema::CONTENT_LEASES)?;
@@ -673,7 +873,7 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), ContentPinStoreErro
     }
 
     let claims = read.open_table(schema::CONTENT_GC_CLAIMS)?;
-    if claims.len()? > u64::try_from(MAX_CONTENT_PIN_RECORDS).unwrap_or(u64::MAX) {
+    if claims.len()? > u64::try_from(MAX_CONTENT_PIN_RECORDS_TOTAL).unwrap_or(u64::MAX) {
         return Err(ContentPinStoreError::RecordQuota);
     }
     for row in claims.iter()? {

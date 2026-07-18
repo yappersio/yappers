@@ -2,7 +2,7 @@ use hub_core::ids::{CiphertextBlobHash, ContentId};
 use hub_store::{
     CONTENT_GC_GRACE_MS, ContentGcClaimToken, ContentLeaseKind, ContentLeaseToken,
     ContentPinOwnerId, ContentPinReason, ContentPinReference, ContentPinStoreError,
-    MAX_CONTENT_LEASE_TTL_MS, Store,
+    MAX_CONTENT_CIPHERTEXT_BYTES_TOTAL, MAX_CONTENT_LEASE_TTL_MS, Store,
 };
 
 const NOW_MS: u64 = 1_784_067_201_000;
@@ -13,6 +13,18 @@ fn content(byte: u8) -> ContentId {
 
 fn hash(byte: u8) -> CiphertextBlobHash {
     CiphertextBlobHash::from_bytes([byte; 32])
+}
+
+fn indexed_content(index: u16) -> ContentId {
+    let mut bytes = [0_u8; 32];
+    bytes[..2].copy_from_slice(&index.to_le_bytes());
+    ContentId::from_bytes(bytes)
+}
+
+fn indexed_hash(index: u16) -> CiphertextBlobHash {
+    let mut bytes = [0_u8; 32];
+    bytes[..2].copy_from_slice(&index.to_be_bytes());
+    CiphertextBlobHash::from_bytes(bytes)
 }
 
 fn reference(
@@ -406,4 +418,128 @@ fn regressing_operation_time_fails_closed() {
         ),
         Err(ContentPinStoreError::TimeRegression)
     ));
+}
+
+#[test]
+fn orphan_quarantine_is_idempotent_and_gc_eligible_after_grace() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+
+    let first = store
+        .content_pins()
+        .quarantine_orphan(content(7), hash(8), 2_048, NOW_MS)
+        .unwrap();
+    let repeated = store
+        .content_pins()
+        .quarantine_orphan(content(7), hash(8), 2_048, NOW_MS + 1)
+        .unwrap();
+
+    assert_eq!(repeated, first);
+    assert_eq!(first.eligible_after_ms, Some(NOW_MS + CONTENT_GC_GRACE_MS));
+    assert!(
+        store
+            .content_gc()
+            .candidates(NOW_MS + CONTENT_GC_GRACE_MS - 1, 1)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        store
+            .content_gc()
+            .candidates(NOW_MS + CONTENT_GC_GRACE_MS, 1)
+            .unwrap()[0]
+            .content_id,
+        content(7)
+    );
+}
+
+#[test]
+fn orphan_quarantine_has_bounded_reserve_above_owned_byte_quota() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let quarter = MAX_CONTENT_CIPHERTEXT_BYTES_TOTAL / 4;
+    for marker in 1_u8..=4 {
+        store
+            .content_pins()
+            .add_reference(
+                content(marker),
+                hash(marker),
+                quarter,
+                reference(marker, ContentPinReason::User, None, NOW_MS),
+                NOW_MS,
+            )
+            .unwrap();
+    }
+    assert!(matches!(
+        store.content_pins().add_reference(
+            content(10),
+            hash(10),
+            1,
+            reference(10, ContentPinReason::User, None, NOW_MS),
+            NOW_MS,
+        ),
+        Err(ContentPinStoreError::ByteQuota)
+    ));
+
+    store
+        .content_pins()
+        .quarantine_orphan(content(11), hash(11), 1, NOW_MS)
+        .unwrap();
+    assert!(matches!(
+        store.content_pins().add_reference(
+            content(11),
+            hash(11),
+            1,
+            reference(11, ContentPinReason::User, None, NOW_MS),
+            NOW_MS,
+        ),
+        Err(ContentPinStoreError::ByteQuota)
+    ));
+    drop(store);
+    Store::open(Some(directory.path())).unwrap();
+}
+
+#[test]
+fn orphan_quarantine_count_reserve_is_independent_and_bounded() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    for index in 1..=hub_store::CONTENT_QUARANTINE_RECORD_RESERVE as u16 {
+        store
+            .content_pins()
+            .quarantine_orphan(indexed_content(index), indexed_hash(index), 1, NOW_MS)
+            .unwrap();
+    }
+    let overflow = hub_store::CONTENT_QUARANTINE_RECORD_RESERVE as u16 + 1;
+    assert!(matches!(
+        store.content_pins().quarantine_orphan(
+            indexed_content(overflow),
+            indexed_hash(overflow),
+            1,
+            NOW_MS,
+        ),
+        Err(ContentPinStoreError::RecordQuota)
+    ));
+}
+
+#[test]
+fn granting_ownership_removes_quarantine_classification() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    store
+        .content_pins()
+        .quarantine_orphan(content(12), hash(13), 1, NOW_MS)
+        .unwrap();
+    store
+        .content_pins()
+        .add_reference(
+            content(12),
+            hash(13),
+            1,
+            reference(12, ContentPinReason::User, None, NOW_MS),
+            NOW_MS,
+        )
+        .unwrap();
+    drop(store);
+
+    Store::open(Some(directory.path())).unwrap();
 }
