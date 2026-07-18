@@ -1,52 +1,86 @@
 //! Maintained Iroh Blobs adapter for immutable ciphertext.
 
-use std::path::Path;
+use std::{collections::HashSet, ops::Deref, path::Path, sync::Arc};
 
 use hub_core::ids::{CiphertextBlobHash, ContentId};
 use iroh::{Endpoint, EndpointAddr};
 use iroh_blobs::{
-    BlobFormat, BlobsProtocol, Hash, HashAndFormat,
+    BlobFormat, Hash, HashAndFormat,
     api::{
         TempTag,
         blobs::{BlobReader, BlobStatus},
     },
     provider::events::EventSender,
-    store::fs::FsStore,
+    store::fs::{FsStore, options::Options},
 };
 use n0_future::StreamExt;
+use tokio::io::{AsyncRead, ReadBuf};
+
+use crate::{
+    blob_gc::{BlobGcController, BlobGcControllerError},
+    blob_protocol::{BlobProtocol, MAX_CONCURRENT_BLOB_CONNECTIONS, MAX_CONCURRENT_BLOB_STREAMS},
+};
 
 const CONTENT_PIN_PREFIX: &[u8] = b"hub/content/";
 pub const MAX_CONTENT_PINS: usize = 10_000;
-
-pub type BlobProtocol = BlobsProtocol;
+pub const MAX_GC_PROTECTED_BLOBS: usize = 20_000;
 
 #[derive(Clone, Debug)]
 pub struct FilesystemBlobStore {
     inner: FsStore,
+    gc: BlobGcController,
+    operations: Arc<tokio::sync::RwLock<()>>,
+    stream_capacity: Arc<tokio::sync::Semaphore>,
+    connection_capacity: Arc<tokio::sync::Semaphore>,
 }
 
 impl FilesystemBlobStore {
     pub async fn load(root: impl AsRef<Path>) -> Result<Self, BlobStoreError> {
-        let inner = FsStore::load(root)
+        let root = root.as_ref();
+        let gc = BlobGcController::new();
+        let mut options = Options::new(root);
+        options.gc = Some(gc.config());
+        let inner = FsStore::load_with_opts(root.join("blobs.db"), options)
             .await
             .map_err(|error| BlobStoreError::upstream("load", error))?;
-        Ok(Self { inner })
+        Ok(Self {
+            inner,
+            gc,
+            operations: Arc::new(tokio::sync::RwLock::new(())),
+            stream_capacity: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_BLOB_STREAMS)),
+            connection_capacity: Arc::new(tokio::sync::Semaphore::new(
+                MAX_CONCURRENT_BLOB_CONNECTIONS,
+            )),
+        })
     }
 
     #[must_use]
     pub fn protocol(&self) -> BlobProtocol {
-        BlobsProtocol::new(&self.inner, None)
+        BlobProtocol::new(
+            self.inner.deref().clone(),
+            EventSender::DEFAULT,
+            Arc::clone(&self.operations),
+            Arc::clone(&self.stream_capacity),
+            Arc::clone(&self.connection_capacity),
+        )
     }
 
     #[must_use]
     pub fn protocol_with_events(&self, events: EventSender) -> BlobProtocol {
-        BlobsProtocol::new(&self.inner, Some(events))
+        BlobProtocol::new(
+            self.inner.deref().clone(),
+            events,
+            Arc::clone(&self.operations),
+            Arc::clone(&self.stream_capacity),
+            Arc::clone(&self.connection_capacity),
+        )
     }
 
     pub async fn ciphertext_status(
         &self,
         hash: CiphertextBlobHash,
     ) -> Result<CiphertextBlobStatus, BlobStoreError> {
+        let _operation = self.operations.read().await;
         let status = self
             .inner
             .blobs()
@@ -64,6 +98,7 @@ impl FilesystemBlobStore {
         &self,
         hash: CiphertextBlobHash,
     ) -> Result<CiphertextBlobLease, BlobStoreError> {
+        let operation = Arc::clone(&self.operations).read_owned().await;
         let hash = Hash::from_bytes(hash.into_bytes());
         let inner = self
             .inner
@@ -71,7 +106,10 @@ impl FilesystemBlobStore {
             .temp_tag(HashAndFormat::raw(hash))
             .await
             .map_err(|error| BlobStoreError::upstream("acquire ciphertext temp tag", error))?;
-        Ok(CiphertextBlobLease { inner })
+        Ok(CiphertextBlobLease {
+            inner,
+            _operation: operation,
+        })
     }
 
     pub async fn import_pinned_ciphertext(
@@ -79,6 +117,7 @@ impl FilesystemBlobStore {
         path: impl AsRef<Path>,
         content_id: ContentId,
     ) -> Result<StoredCiphertextBlob, BlobStoreError> {
+        let _operation = self.operations.read().await;
         let path = path.as_ref();
         let ciphertext_size = std::fs::metadata(path)
             .map_err(|error| BlobStoreError::upstream("read import metadata", error))?
@@ -108,6 +147,7 @@ impl FilesystemBlobStore {
         content_id: ContentId,
         hash: CiphertextBlobHash,
     ) -> Result<StoredCiphertextBlob, BlobStoreError> {
+        let _operation = self.operations.read().await;
         let connection = endpoint
             .connect(provider, iroh_blobs::ALPN)
             .await
@@ -139,6 +179,7 @@ impl FilesystemBlobStore {
         hash: CiphertextBlobHash,
         target: impl AsRef<Path>,
     ) -> Result<u64, BlobStoreError> {
+        let _operation = self.operations.read().await;
         self.inner
             .blobs()
             .export(Hash::from_bytes(hash.into_bytes()), target)
@@ -149,7 +190,8 @@ impl FilesystemBlobStore {
     pub async fn open_verified_ciphertext(
         &self,
         hash: CiphertextBlobHash,
-    ) -> Result<(StoredCiphertextBlob, BlobReader), BlobStoreError> {
+    ) -> Result<(StoredCiphertextBlob, CiphertextBlobReader), BlobStoreError> {
+        let lease = self.acquire_ciphertext_lease(hash).await?;
         let hash = Hash::from_bytes(hash.into_bytes());
         let ciphertext_size = match self
             .inner
@@ -168,11 +210,15 @@ impl FilesystemBlobStore {
                 hash: CiphertextBlobHash::from_bytes(*hash.as_bytes()),
                 ciphertext_size,
             },
-            self.inner.blobs().reader(hash),
+            CiphertextBlobReader {
+                inner: self.inner.blobs().reader(hash),
+                _lease: lease,
+            },
         ))
     }
 
     pub async fn unpin(&self, content_id: ContentId) -> Result<bool, BlobStoreError> {
+        let _operation = self.operations.read().await;
         let removed = self
             .inner
             .tags()
@@ -183,6 +229,7 @@ impl FilesystemBlobStore {
     }
 
     pub async fn list_content_pins(&self) -> Result<Vec<ContentPin>, BlobStoreError> {
+        let _operation = self.operations.read().await;
         let stream = self
             .inner
             .tags()
@@ -216,6 +263,7 @@ impl FilesystemBlobStore {
         &self,
         pin: ContentPin,
     ) -> Result<bool, BlobStoreError> {
+        let _operation = self.operations.read().await;
         let name = content_pin_name(pin.content_id);
         let Some(current) = self
             .inner
@@ -238,6 +286,65 @@ impl FilesystemBlobStore {
             .await
             .map_err(|error| BlobStoreError::upstream("remove content pin", error))?;
         Ok(removed != 0)
+    }
+
+    pub async fn collect_exact_unpinned_ciphertext(
+        &self,
+        target: CiphertextBlobHash,
+    ) -> Result<CiphertextGcGuard, BlobStoreError> {
+        let exclusive = Arc::clone(&self.operations).write_owned().await;
+        let store = self.clone();
+        tokio::spawn(async move { store.collect_exact_owned(target, exclusive).await })
+            .await
+            .map_err(BlobStoreError::GcTaskJoin)?
+    }
+
+    async fn collect_exact_owned(
+        &self,
+        target: CiphertextBlobHash,
+        exclusive: tokio::sync::OwnedRwLockWriteGuard<()>,
+    ) -> Result<CiphertextGcGuard, BlobStoreError> {
+        let target = Hash::from_bytes(target.into_bytes());
+        let stream = self
+            .inner
+            .blobs()
+            .list()
+            .stream()
+            .await
+            .map_err(|error| BlobStoreError::upstream("list blobs for collection", error))?;
+        tokio::pin!(stream);
+        let mut protected = HashSet::new();
+        while let Some(item) = stream.next().await {
+            let hash =
+                item.map_err(|error| BlobStoreError::upstream("read blob for collection", error))?;
+            if hash == target {
+                continue;
+            }
+            if protected.len() >= MAX_GC_PROTECTED_BLOBS {
+                return Err(BlobStoreError::GcProtectedSetQuotaExceeded);
+            }
+            protected.insert(hash);
+        }
+        let exclusive = match self.gc.collect(protected, exclusive).await {
+            Ok(exclusive) => exclusive,
+            Err(BlobGcControllerError::Busy) => return Err(BlobStoreError::GcBusy),
+            Err(BlobGcControllerError::Poisoned) => return Err(BlobStoreError::GcPoisoned),
+            Err(BlobGcControllerError::Indeterminate) => {
+                return Err(BlobStoreError::GcIndeterminate);
+            }
+        };
+        match self.inner.blobs().status(target).await {
+            Ok(BlobStatus::NotFound) => Ok(CiphertextGcGuard {
+                _exclusive: exclusive,
+            }),
+            Ok(BlobStatus::Partial { .. } | BlobStatus::Complete { .. }) => {
+                Err(BlobStoreError::GcTargetStillPresent)
+            }
+            Err(error) => Err(BlobStoreError::upstream(
+                "verify collected ciphertext",
+                error,
+            )),
+        }
     }
 
     pub async fn shutdown(&self) -> Result<(), BlobStoreError> {
@@ -277,6 +384,38 @@ pub struct StoredCiphertextBlob {
 
 pub struct CiphertextBlobLease {
     inner: TempTag,
+    _operation: tokio::sync::OwnedRwLockReadGuard<()>,
+}
+
+pub struct CiphertextBlobReader {
+    inner: BlobReader,
+    _lease: CiphertextBlobLease,
+}
+
+pub struct CiphertextGcGuard {
+    _exclusive: tokio::sync::OwnedRwLockWriteGuard<()>,
+}
+
+impl std::fmt::Debug for CiphertextGcGuard {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("CiphertextGcGuard")
+    }
+}
+
+impl std::fmt::Debug for CiphertextBlobReader {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("CiphertextBlobReader([REDACTED])")
+    }
+}
+
+impl AsyncRead for CiphertextBlobReader {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().inner).poll_read(context, buffer)
+    }
 }
 
 impl std::fmt::Debug for CiphertextBlobLease {
@@ -318,6 +457,18 @@ pub enum BlobStoreError {
         operation: &'static str,
         detail: String,
     },
+    #[error("content GC is already running")]
+    GcBusy,
+    #[error("content GC controller is poisoned")]
+    GcPoisoned,
+    #[error("content GC completion became indeterminate; content operations remain blocked")]
+    GcIndeterminate,
+    #[error("content GC protected-set quota exceeded")]
+    GcProtectedSetQuotaExceeded,
+    #[error("content GC target remains protected or present")]
+    GcTargetStillPresent,
+    #[error("content GC task failed: {0}")]
+    GcTaskJoin(tokio::task::JoinError),
 }
 
 impl BlobStoreError {
@@ -337,34 +488,4 @@ fn content_pin_name(content_id: ContentId) -> Vec<u8> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pin_names_are_fixed_and_do_not_contain_user_metadata() {
-        let name = content_pin_name(ContentId::from_bytes([7; 32]));
-        assert_eq!(&name[..CONTENT_PIN_PREFIX.len()], CONTENT_PIN_PREFIX);
-        assert_eq!(&name[CONTENT_PIN_PREFIX.len()..], &[7; 32]);
-    }
-
-    #[tokio::test]
-    async fn ciphertext_lease_holds_exact_temporary_tag() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = FilesystemBlobStore::load(directory.path()).await.unwrap();
-        let hash = CiphertextBlobHash::from_bytes([8; 32]);
-
-        let lease = store.acquire_ciphertext_lease(hash).await.unwrap();
-        {
-            let tags = store.inner.tags().list_temp_tags().await.unwrap();
-            tokio::pin!(tags);
-            assert_eq!(tags.next().await.unwrap().hash, Hash::from_bytes([8; 32]));
-            assert!(tags.next().await.is_none());
-        }
-
-        drop(lease);
-        let tags = store.inner.tags().list_temp_tags().await.unwrap();
-        tokio::pin!(tags);
-        assert!(tags.next().await.is_none());
-        store.shutdown().await.unwrap();
-    }
-}
+mod tests;

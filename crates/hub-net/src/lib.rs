@@ -4,6 +4,8 @@
 //! registration. Product authorization and state remain outside this crate.
 
 mod authenticated_peer;
+mod blob_gc;
+mod blob_protocol;
 pub mod blobs;
 mod diagnostics;
 pub mod endpoint;
@@ -27,9 +29,10 @@ pub type EndpointBindError = iroh::endpoint::BindError;
 pub type ProtocolAcceptError = iroh::protocol::AcceptError;
 
 pub use authenticated_peer::AuthenticatedTransportPeer;
+pub use blob_protocol::BlobProtocol;
 pub use blobs::{
-    BlobProtocol, BlobStoreError, CiphertextBlobLease, CiphertextBlobStatus, ContentPin,
-    FilesystemBlobStore, MAX_CONTENT_PINS, StoredCiphertextBlob,
+    BlobStoreError, CiphertextBlobLease, CiphertextBlobReader, CiphertextBlobStatus,
+    CiphertextGcGuard, ContentPin, FilesystemBlobStore, MAX_CONTENT_PINS, StoredCiphertextBlob,
 };
 pub use diagnostics::{
     HubTransportDiagnosticEvent, HubTransportDiagnosticEvents, HubTransportDiagnosticOutcome,
