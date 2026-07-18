@@ -17,6 +17,7 @@ mod channel_metadata;
 mod durability;
 #[cfg(test)]
 mod durability_tests;
+mod generated_channel_index;
 mod governance;
 mod governance_dag;
 #[cfg(test)]
@@ -84,6 +85,10 @@ pub use durability::{
     RoomDurabilityAdmissionInput, RoomDurabilityApply, RoomDurabilityBook,
     RoomDurabilityBookSnapshot, RoomDurabilityError, RoomDurabilityLaneSnapshot,
     RoomDurabilityProviderKey, RoomDurabilitySelectionInput, RoomDurabilityStatus,
+};
+pub use generated_channel_index::{
+    GeneratedRoomChannelIndexError, GeneratedRoomChannelIndexProjection,
+    project_generated_room_channel_index,
 };
 pub use governance::{
     AcceptedRoomGovernance, RejectedSemanticRoomGovernance, RoomGovernanceInput,
