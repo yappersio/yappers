@@ -122,6 +122,18 @@ pub fn replace_content_resource_policy(
         .replace(expected_revision, policy)?)
 }
 
+pub fn authorize_content_reseeding(
+    app: &HubApp,
+    signals: ContentResourceSignals,
+    active_serves: u16,
+) -> Result<ContentResourceEvaluation, ContentResourcePolicyError> {
+    let evaluation = evaluate_content_resource_policy(app, signals, active_serves, 0, 0)?;
+    if evaluation.decision != ContentResourceDecision::Allowed {
+        return Err(ContentResourcePolicyError::Denied(evaluation.decision));
+    }
+    Ok(evaluation)
+}
+
 fn condition_permitted(
     policy: ContentResourceConditionPolicy,
     condition: ContentResourceCondition,
@@ -139,6 +151,8 @@ fn condition_permitted(
 
 #[derive(Debug, thiserror::Error)]
 pub enum ContentResourcePolicyError {
+    #[error("content re-seeding resource policy denied the operation: {0:?}")]
+    Denied(ContentResourceDecision),
     #[error("content resource usage arithmetic overflowed")]
     UsageOverflow,
     #[error(transparent)]

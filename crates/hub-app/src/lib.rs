@@ -150,7 +150,7 @@ pub use content_reconcile::{
 pub use content_resource_policy::{
     ContentResourceCondition, ContentResourceDecision, ContentResourceEvaluation,
     ContentResourcePolicyError, ContentResourceSignals, ContentResourceUsage,
-    evaluate_content_resource_policy, replace_content_resource_policy,
+    authorize_content_reseeding, evaluate_content_resource_policy, replace_content_resource_policy,
 };
 pub use content_transfer::{ContentOfferOutboundError, send_content_offer};
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};
@@ -812,6 +812,7 @@ impl HubApp {
         room_id: hub_core::ids::RoomId,
         content_id: hub_core::ids::ContentId,
         available: bool,
+        resource_signals: ContentResourceSignals,
         issued_at_ms: u64,
     ) -> Result<hub_core::content_provider::ContentProviderClaim, sync::RoomContentProviderError>
     {
@@ -821,6 +822,7 @@ impl HubApp {
             room_id,
             content_id,
             available,
+            resource_signals,
             issued_at_ms,
         )
     }
