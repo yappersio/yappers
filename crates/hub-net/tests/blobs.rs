@@ -8,7 +8,7 @@ use hub_net::{
     BlobStoreError, CiphertextBlobStatus, ContentPin, EndpointConfig, EndpointMode,
     FilesystemBlobStore, HubRouterBuilder,
 };
-use iroh::SecretKey;
+use iroh::{Endpoint, EndpointAddr, SecretKey, Watcher};
 use iroh_blobs::provider::events::{
     EventMask, EventSender, ProviderMessage, RequestMode, RequestUpdate, ThrottleMode,
 };
@@ -52,7 +52,7 @@ async fn run_restart_resume(root: &Path) -> Result<(), Box<dyn std::error::Error
         EndpointConfig::new(SecretKey::from_bytes(&[0x62; 32]), EndpointMode::LocalOnly)
             .bind()
             .await?;
-    let (first_events, first_progress) = throttled_progress_events();
+    let (first_events, first_chunks) = throttled_chunk_events();
     let first_router = HubRouterBuilder::new(first_endpoint)
         .accept_blob_protocol(first_provider_store.protocol_with_events(first_events))?
         .spawn()?;
@@ -65,8 +65,8 @@ async fn run_restart_resume(root: &Path) -> Result<(), Box<dyn std::error::Error
             .await?;
     let interrupted_store = receiver_store.clone();
     let interrupted_endpoint = receiver_endpoint.clone();
-    let first_provider = first_router.endpoint().addr();
-    let interrupted = tokio::spawn(async move {
+    let first_provider = dialable_addr(first_router.endpoint()).await?;
+    let mut interrupted = tokio::spawn(async move {
         interrupted_store
             .download_ciphertext(
                 &interrupted_endpoint,
@@ -76,7 +76,26 @@ async fn run_restart_resume(root: &Path) -> Result<(), Box<dyn std::error::Error
             )
             .await
     });
-    tokio::time::timeout(Duration::from_secs(10), first_progress).await??;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::select! {
+            result = first_chunks => result.map_err(|_| {
+                std::io::Error::other("first provider chunk gate closed")
+            }),
+            result = &mut interrupted => Err(std::io::Error::other(format!(
+                "first download ended before chunk gate: {result:?}"
+            ))),
+        }
+    })
+    .await
+    .map_err(|_| std::io::Error::other("first provider chunk gate timed out"))??;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    interrupted.abort();
+    match interrupted.await {
+        Err(error) => assert!(error.is_cancelled()),
+        Ok(Err(_)) => {}
+        Ok(Ok(downloaded)) => panic!("interrupted download completed: {downloaded:?}"),
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             if matches!(
@@ -91,14 +110,8 @@ async fn run_restart_resume(root: &Path) -> Result<(), Box<dyn std::error::Error
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
-    .await?;
-    interrupted.abort();
-    match interrupted.await {
-        Err(error) => assert!(error.is_cancelled()),
-        Ok(Err(_)) => {}
-        Ok(Ok(downloaded)) => panic!("interrupted download completed: {downloaded:?}"),
-    }
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    .await
+    .map_err(|_| std::io::Error::other("partial blob did not become durable"))?;
     receiver_store.shutdown().await?;
     first_router.shutdown().await?;
 
@@ -119,13 +132,14 @@ async fn run_restart_resume(root: &Path) -> Result<(), Box<dyn std::error::Error
     let downloaded = reopened
         .download_ciphertext(
             &receiver_endpoint,
-            second_router.endpoint().addr(),
+            dialable_addr(second_router.endpoint()).await?,
             content_id,
             first_stored.hash,
         )
         .await?;
-    let resumed_payload_bytes =
-        tokio::time::timeout(Duration::from_secs(10), second_payload_bytes).await??;
+    let resumed_payload_bytes = tokio::time::timeout(Duration::from_secs(10), second_payload_bytes)
+        .await
+        .map_err(|_| std::io::Error::other("second provider completion event timed out"))??;
     assert_eq!(downloaded, first_stored);
     assert!(resumed_payload_bytes > 0);
     assert!(resumed_payload_bytes < first_stored.ciphertext_size);
@@ -141,41 +155,42 @@ async fn run_restart_resume(root: &Path) -> Result<(), Box<dyn std::error::Error
     Ok(())
 }
 
-fn throttled_progress_events() -> (EventSender, oneshot::Receiver<()>) {
+fn throttled_chunk_events() -> (EventSender, oneshot::Receiver<()>) {
     let mask = EventMask {
         get: RequestMode::InterceptLog,
         throttle: ThrottleMode::Intercept,
         ..EventMask::DEFAULT
     };
     let (events, mut messages) = EventSender::channel(32, mask);
-    let (progress_tx, progress_rx) = oneshot::channel();
+    let (chunks_tx, chunks_rx) = oneshot::channel();
     tokio::spawn(async move {
-        let mut progress_tx = Some(progress_tx);
+        let mut chunks_tx = Some(chunks_tx);
+        let mut allowed_chunks = 0_u8;
         while let Some(message) = messages.recv().await {
             match message {
                 ProviderMessage::GetRequestReceived(message) => {
                     message.tx.send(Ok(())).await.ok();
-                    if let Some(progress_tx) = progress_tx.take() {
-                        tokio::spawn(async move {
-                            let mut updates = message.rx;
-                            while let Ok(Some(update)) = updates.recv().await {
-                                if matches!(update, RequestUpdate::Progress(_)) {
-                                    progress_tx.send(()).ok();
-                                    break;
-                                }
-                            }
-                        });
-                    }
+                    tokio::spawn(async move {
+                        let mut updates = message.rx;
+                        while let Ok(Some(_)) = updates.recv().await {}
+                    });
                 }
                 ProviderMessage::Throttle(message) => {
                     tokio::time::sleep(Duration::from_millis(20)).await;
-                    message.tx.send(Ok(())).await.ok();
+                    if message.tx.send(Ok(())).await.is_ok() {
+                        allowed_chunks = allowed_chunks.saturating_add(1);
+                        if allowed_chunks == 8
+                            && let Some(chunks_tx) = chunks_tx.take()
+                        {
+                            chunks_tx.send(()).ok();
+                        }
+                    }
                 }
                 _ => {}
             }
         }
     });
-    (events, progress_rx)
+    (events, chunks_rx)
 }
 
 fn completion_events() -> (EventSender, oneshot::Receiver<u64>) {
@@ -244,7 +259,7 @@ async fn run_round_trip(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let downloaded = receiver_store
         .download_ciphertext(
             &receiver_endpoint,
-            router.endpoint().addr(),
+            dialable_addr(router.endpoint()).await?,
             content_id,
             stored.hash,
         )
@@ -306,4 +321,19 @@ fn test_root() -> PathBuf {
         .expect("system clock after Unix epoch")
         .as_nanos();
     std::env::temp_dir().join(format!("hub-blobs-{}-{nonce}", std::process::id()))
+}
+
+async fn dialable_addr(endpoint: &Endpoint) -> Result<EndpointAddr, std::io::Error> {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let mut watcher = endpoint.watch_addr();
+        loop {
+            let address = watcher.get();
+            if !address.is_empty() {
+                return Ok(address);
+            }
+            watcher.updated().await.map_err(std::io::Error::other)?;
+        }
+    })
+    .await
+    .map_err(|_| std::io::Error::other("provider address did not become dialable"))?
 }
