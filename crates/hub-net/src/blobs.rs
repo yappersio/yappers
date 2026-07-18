@@ -9,8 +9,10 @@ use iroh_blobs::{
     api::blobs::{BlobReader, BlobStatus},
     store::fs::FsStore,
 };
+use n0_future::StreamExt;
 
 const CONTENT_PIN_PREFIX: &[u8] = b"hub/content/";
+pub const MAX_CONTENT_PINS: usize = 10_000;
 
 pub type BlobProtocol = BlobsProtocol;
 
@@ -140,6 +142,64 @@ impl FilesystemBlobStore {
         Ok(removed != 0)
     }
 
+    pub async fn list_content_pins(&self) -> Result<Vec<ContentPin>, BlobStoreError> {
+        let stream = self
+            .inner
+            .tags()
+            .list_prefix(CONTENT_PIN_PREFIX)
+            .await
+            .map_err(|error| BlobStoreError::upstream("list content pins", error))?;
+        tokio::pin!(stream);
+        let mut pins = Vec::new();
+        while let Some(item) = stream.next().await {
+            if pins.len() >= MAX_CONTENT_PINS {
+                return Err(BlobStoreError::ContentPinQuotaExceeded);
+            }
+            let item = item.map_err(|error| BlobStoreError::upstream("read content pin", error))?;
+            if item.format != BlobFormat::Raw {
+                return Err(BlobStoreError::UnexpectedBlobFormat);
+            }
+            let name = item.name.as_ref();
+            let content_id: [u8; 32] = name
+                .strip_prefix(CONTENT_PIN_PREFIX)
+                .and_then(|suffix| suffix.try_into().ok())
+                .ok_or(BlobStoreError::InvalidContentPin)?;
+            pins.push(ContentPin {
+                content_id: ContentId::from_bytes(content_id),
+                hash: CiphertextBlobHash::from_bytes(*item.hash.as_bytes()),
+            });
+        }
+        Ok(pins)
+    }
+
+    pub async fn remove_content_pin_if_hash(
+        &self,
+        pin: ContentPin,
+    ) -> Result<bool, BlobStoreError> {
+        let name = content_pin_name(pin.content_id);
+        let Some(current) = self
+            .inner
+            .tags()
+            .get(&name)
+            .await
+            .map_err(|error| BlobStoreError::upstream("read content pin", error))?
+        else {
+            return Ok(false);
+        };
+        if current.format != BlobFormat::Raw
+            || CiphertextBlobHash::from_bytes(*current.hash.as_bytes()) != pin.hash
+        {
+            return Err(BlobStoreError::ContentPinChanged(pin.content_id));
+        }
+        let removed = self
+            .inner
+            .tags()
+            .delete(name)
+            .await
+            .map_err(|error| BlobStoreError::upstream("remove content pin", error))?;
+        Ok(removed != 0)
+    }
+
     pub async fn shutdown(&self) -> Result<(), BlobStoreError> {
         self.inner
             .shutdown()
@@ -175,10 +235,22 @@ pub struct StoredCiphertextBlob {
     pub ciphertext_size: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContentPin {
+    pub content_id: ContentId,
+    pub hash: CiphertextBlobHash,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum BlobStoreError {
     #[error("content id already pins different ciphertext: {0:?}")]
     ContentPinConflict(ContentId),
+    #[error("content pin changed during reconciliation: {0:?}")]
+    ContentPinChanged(ContentId),
+    #[error("content pin name is malformed")]
+    InvalidContentPin,
+    #[error("content pin count exceeds local quota")]
+    ContentPinQuotaExceeded,
     #[error("Iroh Blobs returned a non-raw format for ciphertext")]
     UnexpectedBlobFormat,
     #[error("Iroh Blobs download did not reach complete verified state")]

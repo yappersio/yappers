@@ -27,7 +27,10 @@ pub type EndpointBindError = iroh::endpoint::BindError;
 pub type ProtocolAcceptError = iroh::protocol::AcceptError;
 
 pub use authenticated_peer::AuthenticatedTransportPeer;
-pub use blobs::{BlobProtocol, BlobStoreError, FilesystemBlobStore, StoredCiphertextBlob};
+pub use blobs::{
+    BlobProtocol, BlobStoreError, ContentPin, FilesystemBlobStore, MAX_CONTENT_PINS,
+    StoredCiphertextBlob,
+};
 pub use diagnostics::{
     HubTransportDiagnosticEvent, HubTransportDiagnosticEvents, HubTransportDiagnosticOutcome,
 };

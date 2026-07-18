@@ -8,13 +8,14 @@ use std::{
 };
 
 use hub_app::{
-    ContentDownloadError, ContentPreparationRequest, ContentStoragePolicy, DeliveryRetryRoute,
-    DeliveryRetryRuntime, DeliveryRetryRuntimeConfig, DeliveryRetryTrigger, FriendIngressError,
-    FriendPacketAuthoringError, FriendPacketIngress, FriendPacketIngressError,
-    FriendPrivateDecisionWrite, FriendRequestIngress, HubApp, LocalDiagnosticDirection,
-    LocalDiagnosticOutcome, LocalDiagnosticProtocol, LocalDiagnosticRuntime,
-    ManifestRefreshIngress, ManifestRefreshRoute, NetworkActivityState, RetryPolicy, RoomCreate,
-    RoomJoinApprovalWrite, prepare_content_download, prepare_outgoing_content,
+    ContentDownloadError, ContentPinReconciliationError, ContentPreparationRequest,
+    ContentStoragePolicy, DeliveryRetryRoute, DeliveryRetryRuntime, DeliveryRetryRuntimeConfig,
+    DeliveryRetryTrigger, FriendIngressError, FriendPacketAuthoringError, FriendPacketIngress,
+    FriendPacketIngressError, FriendPrivateDecisionWrite, FriendRequestIngress, HubApp,
+    LocalDiagnosticDirection, LocalDiagnosticOutcome, LocalDiagnosticProtocol,
+    LocalDiagnosticRuntime, ManifestRefreshIngress, ManifestRefreshRoute, NetworkActivityState,
+    RetryPolicy, RoomCreate, RoomJoinApprovalWrite, prepare_content_download,
+    prepare_outgoing_content, reconcile_content_pins,
 };
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
@@ -1089,6 +1090,16 @@ async fn outgoing_file_preparation_encrypts_imports_and_persists_pin() {
     assert_eq!(sender_account, sender_manifest.id_body.account_id);
 
     let opened = open_content_offer(&receiver.device, &receiver_manifest, &prepared.offer).unwrap();
+    let orphan_id = hub_core::ids::ContentId::from_bytes([98; 32]);
+    blobs
+        .import_pinned_ciphertext(&source_path, orphan_id)
+        .await
+        .unwrap();
+    let reconciliation = reconcile_content_pins(&app, &blobs).await.unwrap();
+    assert_eq!(reconciliation.scanned_pins, 2);
+    assert_eq!(reconciliation.retained_pins, 1);
+    assert_eq!(reconciliation.removed_orphans, 1);
+    assert_eq!(blobs.list_content_pins().await.unwrap().len(), 1);
     let (_, mut reader) = blobs
         .open_verified_ciphertext(prepared.offer.descriptor.binding.ciphertext_blob_hash)
         .await
@@ -1103,6 +1114,17 @@ async fn outgoing_file_preparation_encrypts_imports_and_persists_pin() {
     )
     .unwrap();
     assert_eq!(decrypted, plaintext);
+    assert!(
+        blobs
+            .unpin(prepared.offer.descriptor.binding.content_id)
+            .await
+            .unwrap()
+    );
+    assert!(matches!(
+        reconcile_content_pins(&app, &blobs).await,
+        Err(ContentPinReconciliationError::MissingPin(id))
+            if id == prepared.offer.descriptor.binding.content_id
+    ));
     blobs.shutdown().await.unwrap();
 }
 

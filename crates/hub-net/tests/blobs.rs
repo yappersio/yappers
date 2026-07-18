@@ -5,7 +5,7 @@ use std::{
 
 use hub_core::ids::ContentId;
 use hub_net::{
-    BlobStoreError, EndpointConfig, EndpointMode, FilesystemBlobStore, HubRouterBuilder,
+    BlobStoreError, ContentPin, EndpointConfig, EndpointMode, FilesystemBlobStore, HubRouterBuilder,
 };
 use iroh::SecretKey;
 use tokio::io::AsyncReadExt;
@@ -67,6 +67,35 @@ async fn run_round_trip(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     reader.read_to_end(&mut opened_ciphertext).await?;
     assert_eq!(opened, stored);
     assert_eq!(opened_ciphertext, ciphertext);
+
+    let orphan_id = ContentId::from_bytes([0x42; 32]);
+    let orphan = receiver_store
+        .import_pinned_ciphertext(&source_path, orphan_id)
+        .await?;
+    let pins = receiver_store.list_content_pins().await?;
+    assert_eq!(pins.len(), 2);
+    assert!(pins.contains(&ContentPin {
+        content_id,
+        hash: stored.hash,
+    }));
+    assert!(matches!(
+        receiver_store
+            .remove_content_pin_if_hash(ContentPin {
+                content_id: orphan_id,
+                hash: hub_core::ids::CiphertextBlobHash::from_bytes([0xff; 32]),
+            })
+            .await,
+        Err(BlobStoreError::ContentPinChanged(id)) if id == orphan_id
+    ));
+    assert!(
+        receiver_store
+            .remove_content_pin_if_hash(ContentPin {
+                content_id: orphan_id,
+                hash: orphan.hash,
+            })
+            .await?
+    );
+    assert_eq!(receiver_store.list_content_pins().await?.len(), 1);
 
     let exported_path = root.join("ciphertext.exported");
     let exported_size = receiver_store

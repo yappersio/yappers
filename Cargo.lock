@@ -2696,6 +2696,7 @@ dependencies = [
  "hub-crypto",
  "iroh",
  "iroh-blobs",
+ "n0-future",
  "thiserror 2.0.18",
  "tokio",
  "zeroize",

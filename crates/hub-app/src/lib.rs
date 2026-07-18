@@ -18,6 +18,7 @@ mod content_cancel;
 mod content_download;
 mod content_finalize;
 mod content_prepare;
+mod content_reconcile;
 mod content_transfer;
 mod delivery;
 mod delivery_retry;
@@ -129,6 +130,9 @@ pub use content_finalize::{
 pub use content_prepare::{
     ContentPreparationError, ContentPreparationRequest, PreparedOutgoingContent,
     prepare_outgoing_content,
+};
+pub use content_reconcile::{
+    ContentPinReconciliationError, ContentPinReconciliationReport, reconcile_content_pins,
 };
 pub use content_transfer::{ContentOfferOutboundError, send_content_offer};
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};
@@ -308,6 +312,7 @@ pub struct HubApp {
     room_authority: sync::RoomAuthorityRegistry,
     delivery_locks: Mutex<BTreeMap<hub_core::ids::DeliveryId, Weak<tokio::sync::Mutex<()>>>>,
     account_backup_operations: Mutex<()>,
+    content_blob_operations: tokio::sync::Mutex<()>,
     account_changes: tokio::sync::broadcast::Sender<AccountStateChange>,
 }
 
@@ -353,6 +358,7 @@ impl HubApp {
             room_authority: sync::RoomAuthorityRegistry::default(),
             delivery_locks: Mutex::new(BTreeMap::new()),
             account_backup_operations: Mutex::new(()),
+            content_blob_operations: tokio::sync::Mutex::new(()),
             account_changes,
         }
     }
