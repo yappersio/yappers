@@ -41,8 +41,8 @@ fn deterministic_container_matches_golden_hash() {
     .unwrap();
     assert_eq!(output, plaintext);
     assert_eq!(
-        verified.plaintext_blake3,
-        *blake3::hash(plaintext).as_bytes()
+        verified.plaintext_blake3(),
+        blake3::hash(plaintext).as_bytes()
     );
 }
 
@@ -62,7 +62,7 @@ fn empty_and_multi_chunk_content_round_trip() {
         .unwrap();
 
         assert_eq!(output, plaintext);
-        assert_eq!(verified.plaintext_bytes, plaintext.len() as u64);
+        assert_eq!(verified.plaintext_bytes(), plaintext.len() as u64);
     }
 }
 

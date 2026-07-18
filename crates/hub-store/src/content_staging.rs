@@ -1,0 +1,321 @@
+//! Protected same-volume plaintext staging and no-overwrite publication.
+
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+};
+
+use hub_core::ids::ContentId;
+use hub_crypto::VerifiedContent;
+
+use crate::ContentStagingToken;
+
+const STAGING_PREFIX: &str = ".hub-stage-";
+const STAGING_SUFFIX: &str = ".part";
+
+pub struct ContentStagingFile {
+    content_id: ContentId,
+    token: ContentStagingToken,
+    parent: PathBuf,
+    path: PathBuf,
+    file: File,
+}
+
+impl ContentStagingFile {
+    pub fn create(
+        destination_parent: &Path,
+        content_id: ContentId,
+        token: ContentStagingToken,
+    ) -> Result<Self, ContentStagingError> {
+        let parent = fs::canonicalize(destination_parent).map_err(|source| {
+            io_error("canonicalize staging parent", destination_parent, source)
+        })?;
+        let path = parent.join(staging_name(token));
+        let file = protected_options(true)
+            .open(&path)
+            .map_err(|source| io_error("create staging file", &path, source))?;
+        ensure_regular_file(&file, &path)?;
+        Ok(Self {
+            content_id,
+            token,
+            parent,
+            path,
+            file,
+        })
+    }
+
+    pub fn resume(
+        destination_parent: &Path,
+        content_id: ContentId,
+        token: ContentStagingToken,
+        expected_bytes: u64,
+    ) -> Result<Self, ContentStagingError> {
+        let parent = fs::canonicalize(destination_parent).map_err(|source| {
+            io_error("canonicalize staging parent", destination_parent, source)
+        })?;
+        let path = parent.join(staging_name(token));
+        let mut file = protected_options(false)
+            .open(&path)
+            .map_err(|source| io_error("open staging file", &path, source))?;
+        let actual = ensure_regular_file(&file, &path)?.len();
+        if actual != expected_bytes {
+            return Err(ContentStagingError::LengthMismatch {
+                expected: expected_bytes,
+                actual,
+            });
+        }
+        file.seek(SeekFrom::End(0))
+            .map_err(|source| io_error("seek staging file", &path, source))?;
+        Ok(Self {
+            content_id,
+            token,
+            parent,
+            path,
+            file,
+        })
+    }
+
+    #[must_use]
+    pub const fn token(&self) -> ContentStagingToken {
+        self.token
+    }
+
+    pub fn writer(&mut self) -> &mut File {
+        &mut self.file
+    }
+
+    pub fn discard(self) -> Result<(), ContentStagingError> {
+        let Self { path, file, .. } = self;
+        drop(file);
+        remove_if_present(&path)
+    }
+
+    pub fn discard_token(
+        destination_parent: &Path,
+        token: ContentStagingToken,
+    ) -> Result<(), ContentStagingError> {
+        let parent = fs::canonicalize(destination_parent).map_err(|source| {
+            io_error("canonicalize staging parent", destination_parent, source)
+        })?;
+        remove_if_present(&parent.join(staging_name(token)))
+    }
+
+    pub fn publish(
+        mut self,
+        destination: &Path,
+        verified: &VerifiedContent,
+    ) -> Result<PublishedContent, ContentStagingError> {
+        if verified.content_id() != self.content_id {
+            return Err(ContentStagingError::VerificationMismatch);
+        }
+        let destination_parent = destination
+            .parent()
+            .ok_or(ContentStagingError::InvalidDestination)?;
+        let destination_parent = fs::canonicalize(destination_parent).map_err(|source| {
+            io_error(
+                "canonicalize destination parent",
+                destination_parent,
+                source,
+            )
+        })?;
+        if destination_parent != self.parent || destination.file_name().is_none() {
+            return Err(ContentStagingError::DifferentVolumeOrParent);
+        }
+        verify_staged(&mut self.file, &self.path, verified)?;
+        publish_no_replace(&self.path, destination)
+            .map_err(|source| io_error("publish staging file", destination, source))?;
+        sync_parent(&self.parent)
+            .map_err(|source| io_error("sync destination parent", &self.parent, source))?;
+        drop(self.file);
+        remove_if_present(&self.path)?;
+        sync_parent(&self.parent)
+            .map_err(|source| io_error("sync destination parent", &self.parent, source))?;
+        PublishedContent::recover(destination, self.content_id, self.token, verified)
+    }
+}
+
+pub struct PublishedContent {
+    pub(crate) content_id: ContentId,
+    pub(crate) staging_token: ContentStagingToken,
+    _file: File,
+}
+
+impl PublishedContent {
+    pub fn recover(
+        destination: &Path,
+        content_id: ContentId,
+        staging_token: ContentStagingToken,
+        verified: &VerifiedContent,
+    ) -> Result<Self, ContentStagingError> {
+        if verified.content_id() != content_id {
+            return Err(ContentStagingError::VerificationMismatch);
+        }
+        let mut file = protected_read_options()
+            .open(destination)
+            .map_err(|source| io_error("open published content", destination, source))?;
+        verify_file(&mut file, destination, verified, false)?;
+        Ok(Self {
+            content_id,
+            staging_token,
+            _file: file,
+        })
+    }
+}
+
+fn verify_staged(
+    file: &mut File,
+    path: &Path,
+    verified: &VerifiedContent,
+) -> Result<(), ContentStagingError> {
+    verify_file(file, path, verified, true)
+}
+
+fn verify_file(
+    file: &mut File,
+    path: &Path,
+    verified: &VerifiedContent,
+    sync: bool,
+) -> Result<(), ContentStagingError> {
+    if sync {
+        file.sync_all()
+            .map_err(|source| io_error("sync staging file", path, source))?;
+    }
+    let actual = ensure_regular_file(file, path)?.len();
+    if actual != verified.plaintext_bytes() {
+        return Err(ContentStagingError::LengthMismatch {
+            expected: verified.plaintext_bytes(),
+            actual,
+        });
+    }
+    file.seek(SeekFrom::Start(0))
+        .map_err(|source| io_error("rewind staging file", path, source))?;
+    let mut hasher = blake3::Hasher::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|source| io_error("verify staging file", path, source))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    if hasher.finalize().as_bytes() != verified.plaintext_blake3() {
+        return Err(ContentStagingError::HashMismatch);
+    }
+    Ok(())
+}
+
+fn staging_name(token: ContentStagingToken) -> String {
+    let mut name = String::with_capacity(STAGING_PREFIX.len() + 32 + STAGING_SUFFIX.len());
+    name.push_str(STAGING_PREFIX);
+    for byte in token.as_bytes() {
+        use std::fmt::Write as _;
+        write!(&mut name, "{byte:02x}").expect("writing to String cannot fail");
+    }
+    name.push_str(STAGING_SUFFIX);
+    name
+}
+
+fn protected_options(create_new: bool) -> OpenOptions {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create_new(create_new);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0);
+        options.share_mode(0);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options
+}
+
+fn protected_read_options() -> OpenOptions {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0);
+        options.share_mode(0);
+    }
+    options
+}
+
+fn publish_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::hard_link(from, to)
+}
+
+fn ensure_regular_file(file: &File, path: &Path) -> Result<fs::Metadata, ContentStagingError> {
+    let metadata = file
+        .metadata()
+        .map_err(|source| io_error("inspect content file", path, source))?;
+    if !metadata.is_file() || is_reparse_point(&metadata) {
+        return Err(ContentStagingError::NotRegularFile);
+    }
+    Ok(metadata)
+}
+
+#[cfg(windows)]
+fn is_reparse_point(metadata: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+    metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+}
+
+#[cfg(not(windows))]
+const fn is_reparse_point(_: &fs::Metadata) -> bool {
+    false
+}
+
+#[cfg(windows)]
+fn sync_parent(_: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn sync_parent(path: &Path) -> std::io::Result<()> {
+    File::open(path)?.sync_all()
+}
+
+fn remove_if_present(path: &Path) -> Result<(), ContentStagingError> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(io_error("remove staging file", path, source)),
+    }
+}
+
+fn io_error(operation: &'static str, _path: &Path, source: std::io::Error) -> ContentStagingError {
+    ContentStagingError::Io { operation, source }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ContentStagingError {
+    #[error("content staging destination is invalid")]
+    InvalidDestination,
+    #[error("content staging and destination must share the exact parent directory")]
+    DifferentVolumeOrParent,
+    #[error("content staging verification token does not match content id")]
+    VerificationMismatch,
+    #[error("content staging path is not a regular file")]
+    NotRegularFile,
+    #[error("content staging length mismatch: expected {expected}, found {actual}")]
+    LengthMismatch { expected: u64, actual: u64 },
+    #[error("content staging plaintext hash does not match verified content")]
+    HashMismatch,
+    #[error("content staging I/O failed during {operation}: {source}")]
+    Io {
+        operation: &'static str,
+        #[source]
+        source: std::io::Error,
+    },
+}

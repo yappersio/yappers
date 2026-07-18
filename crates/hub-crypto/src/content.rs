@@ -89,9 +89,26 @@ impl fmt::Debug for EncryptedContent {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VerifiedContent {
-    pub content_id: ContentId,
-    pub plaintext_blake3: [u8; 32],
-    pub plaintext_bytes: u64,
+    content_id: ContentId,
+    plaintext_blake3: [u8; 32],
+    plaintext_bytes: u64,
+}
+
+impl VerifiedContent {
+    #[must_use]
+    pub const fn content_id(&self) -> ContentId {
+        self.content_id
+    }
+
+    #[must_use]
+    pub const fn plaintext_blake3(&self) -> &[u8; 32] {
+        &self.plaintext_blake3
+    }
+
+    #[must_use]
+    pub const fn plaintext_bytes(&self) -> u64 {
+        self.plaintext_bytes
+    }
 }
 
 /// Encrypts exactly `plaintext_bytes` from `reader` into a new/truncated writer.

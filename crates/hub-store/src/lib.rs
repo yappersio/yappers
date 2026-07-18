@@ -7,6 +7,7 @@ mod activity_publication;
 mod activity_retention;
 mod authority_commit;
 mod content_meta;
+mod content_staging;
 mod data_dir;
 mod db;
 mod document_recovery;
@@ -63,6 +64,7 @@ pub use content_meta::{
     ContentTransferRecord, ContentTransferRepository, ContentTransferState,
     ContentTransferStoreError, MAX_CONTENT_TRANSFER_BYTES_TOTAL, MAX_CONTENT_TRANSFER_RECORDS,
 };
+pub use content_staging::{ContentStagingError, ContentStagingFile, PublishedContent};
 pub use data_dir::{DataDir, HUB_DATA_DIR_ENV};
 pub use db::Store;
 pub use document_recovery::{
