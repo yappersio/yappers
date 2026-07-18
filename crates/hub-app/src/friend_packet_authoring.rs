@@ -34,6 +34,30 @@ impl<'app> FriendPacketAuthoring<'app> {
         created_at_ms: u64,
         entropy: &mut E,
     ) -> Result<AuthoredFriendPacket, FriendPacketAuthoringError> {
+        self.enqueue_with_payload_class(
+            device,
+            local_manifest_proof,
+            peer_account,
+            content_type,
+            PayloadClass::INLINE,
+            payload,
+            created_at_ms,
+            entropy,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn enqueue_with_payload_class<E: EntropySource>(
+        &self,
+        device: Arc<DeviceKeyBundle>,
+        local_manifest_proof: ManifestProofBytes,
+        peer_account: AccountId,
+        content_type: ContentType,
+        payload_class: PayloadClass,
+        payload: &[u8],
+        created_at_ms: u64,
+        entropy: &mut E,
+    ) -> Result<AuthoredFriendPacket, FriendPacketAuthoringError> {
         let local = validate_manifest_proof(&local_manifest_proof)?;
         let local_account = local.manifest.id_body.account_id;
         validate_local_device(self.app, &local.manifest, &device)?;
@@ -71,7 +95,7 @@ impl<'app> FriendPacketAuthoring<'app> {
                             kind: PacketKind::GENERIC,
                             content_type,
                             schema_version: 1,
-                            payload_class: PayloadClass::INLINE,
+                            payload_class,
                         },
                         allocation.nonce,
                         payload,
@@ -124,6 +148,9 @@ impl<'app> FriendPacketAuthoring<'app> {
         let envelope = &delivery.envelope;
         if envelope.kind != PacketKind::GENERIC {
             return Err(FriendPacketAuthoringError::UnsupportedDeliveryKind);
+        }
+        if envelope.payload_class == PayloadClass::CONTENT_REF {
+            return Err(FriendPacketAuthoringError::ContentOfferRequiresReseal);
         }
 
         let local = validate_manifest_proof(&local_manifest_proof)?;
@@ -288,6 +315,8 @@ pub enum FriendPacketAuthoringError {
     DeliveryUnavailable,
     #[error("only generic friend packets support recipient-manifest refresh")]
     UnsupportedDeliveryKind,
+    #[error("content offers require key-slot resealing for the current recipient manifest")]
+    ContentOfferRequiresReseal,
     #[error("pending delivery does not belong to the supplied local device")]
     DeliverySenderMismatch,
     #[error("durable local payload source is unavailable")]

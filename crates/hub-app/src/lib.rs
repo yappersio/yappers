@@ -14,6 +14,7 @@ mod account_sync;
 mod account_sync_runtime;
 mod account_view_publication;
 mod activity;
+mod content_transfer;
 mod delivery;
 mod delivery_retry;
 mod delivery_retry_runtime;
@@ -109,6 +110,7 @@ pub use activity::{
     MAX_RECENT_LOCAL_DIAGNOSTICS, NetworkActivityError, NetworkActivityItem, NetworkActivityState,
     NetworkActivityUseCases,
 };
+pub use content_transfer::{ContentOfferOutboundError, send_content_offer};
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};
 pub use delivery_retry::{
     DeliveryCancelReport, DeliveryMailboxDeleteTarget, DeliveryMailboxTarget, DeliveryRetry,

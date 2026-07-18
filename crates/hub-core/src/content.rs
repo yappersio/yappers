@@ -14,6 +14,7 @@ pub use descriptor::{
 };
 
 pub const CONTENT_CONTAINER_MAGIC: &[u8; 8] = b"HUBFILE\0";
+pub const CONTENT_OFFER_CONTENT_TYPE: &str = "application/vnd.hub.content-offer.v1";
 pub const CONTENT_CONTAINER_VERSION: u16 = 1;
 pub const CONTENT_CIPHER_SUITE: u16 = 1;
 pub const CONTENT_CONTAINER_HEADER_BYTES: usize = 84;

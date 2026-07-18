@@ -4,13 +4,18 @@ use std::{
 };
 
 use hub_core::{
+    codec::{CanonicalWireError, decode_canonical_body},
+    content::{CONTENT_OFFER_CONTENT_TYPE, ContentOffer},
     friend::{FriendPacketBody, ReceiptBody},
     manifest::{DeviceManifest, ManifestProofBytes},
     receipt::ReceiptUnsigned,
     room_join::ROOM_JOIN_REQUEST_CONTENT_TYPE,
     wire::{ReceiptStatus, WireVersion},
 };
-use hub_crypto::{DeviceKeyBundle, decrypt_verified_packet, verify_receipt_for_manifest};
+use hub_crypto::{
+    ContentOfferError, DeviceKeyBundle, decrypt_verified_packet, open_content_offer,
+    verify_receipt_for_manifest,
+};
 use hub_net::{AuthenticatedTransportPeer, FriendPacketService, FriendPacketServiceError};
 use hub_store::{
     LocalDiagnosticDirection, LocalDiagnosticObservation, LocalDiagnosticOutcome,
@@ -156,17 +161,27 @@ impl FriendPacketIngress {
             })?;
             verify_receipt_for_manifest(&receipt, &self.recipient_manifest).map_err(Into::into)
         };
-        let outcome = if envelope.content_type.as_str() == ROOM_JOIN_REQUEST_CONTENT_TYPE {
-            self.app.store().inbox().receive_room_join_request(
+        let outcome = match envelope.content_type.as_str() {
+            ROOM_JOIN_REQUEST_CONTENT_TYPE => self.app.store().inbox().receive_room_join_request(
                 &verified_packet,
                 &plaintext,
                 build_receipt,
-            )?
-        } else {
-            self.app
+            )?,
+            CONTENT_OFFER_CONTENT_TYPE => {
+                let offer = decode_canonical_body::<ContentOffer>(&plaintext)?;
+                open_content_offer(&self.recipient, &self.recipient_manifest, &offer)?;
+                self.app.store().inbox().receive_content_offer(
+                    &verified_packet,
+                    &plaintext,
+                    now_ms,
+                    build_receipt,
+                )?
+            }
+            _ => self
+                .app
                 .store()
                 .inbox()
-                .receive_from_accepted_contact(&verified_packet, build_receipt)?
+                .receive_from_accepted_contact(&verified_packet, build_receipt)?,
         };
         // Receipt and envelope are durable; a failed derived publication is restart-recoverable.
         let _ = self.app.activity().publish_received(
@@ -232,6 +247,10 @@ pub enum FriendPacketIngressError {
     Outer(#[from] hub_core::friend::FriendCarrierError),
     #[error(transparent)]
     Crypto(#[from] hub_crypto::CryptoError),
+    #[error(transparent)]
+    ContentOffer(#[from] ContentOfferError),
+    #[error(transparent)]
+    Canonical(#[from] CanonicalWireError),
     #[error(transparent)]
     Inbox(#[from] hub_store::InboxStoreError),
     #[error("local recipient device is not active in proved manifest")]

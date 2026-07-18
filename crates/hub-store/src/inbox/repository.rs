@@ -1,10 +1,11 @@
 use hub_core::{
     account_view::AccountViewCheckpoint,
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
+    content::{CONTENT_OFFER_CONTENT_TYPE, ContentOffer},
     ids::{AccountId, DeliveryId, DeviceId, PacketId},
     packet::PacketEnvelope,
     receipt::Receipt,
-    wire::ContactState,
+    wire::{ContactState, PacketKind, PayloadClass},
 };
 use hub_crypto::{CryptoError, VerifiedPacket, VerifiedReceipt};
 use redb::{ReadableDatabase, ReadableTable, WriteTransaction};
@@ -202,6 +203,54 @@ impl<'store> InboxRepository<'store> {
                 Ok(())
             },
             |_| Ok(()),
+        )
+    }
+
+    pub fn receive_content_offer<F>(
+        &self,
+        verified: &VerifiedPacket,
+        plaintext: &[u8],
+        now_ms: u64,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        if !verified.matches_plaintext(plaintext) {
+            return Err(InboxStoreError::ContentOfferPlaintextMismatch);
+        }
+        let offer = decode_canonical_body::<ContentOffer>(plaintext)?;
+        let envelope = verified.envelope();
+        if envelope.kind != PacketKind::GENERIC
+            || envelope.content_type.as_str() != CONTENT_OFFER_CONTENT_TYPE
+            || envelope.schema_version != 1
+            || envelope.payload_class != PayloadClass::CONTENT_REF
+            || offer.recipient_account != envelope.to_account
+            || offer.recipient_manifest_id != envelope.recipient_manifest_id
+        {
+            return Err(InboxStoreError::InvalidContentOfferCarrier);
+        }
+        if offer
+            .descriptor
+            .binding
+            .expires_at_ms
+            .is_some_and(|expires_at_ms| expires_at_ms <= now_ms)
+        {
+            return Err(InboxStoreError::ContentOfferExpired);
+        }
+        self.receive_with_hook(
+            verified,
+            build_receipt,
+            |write| require_accepted_contact(write, envelope.to_account, envelope.from_account),
+            |write| {
+                crate::content_meta::insert_offer_in_write(
+                    write,
+                    &offer,
+                    crate::ContentTransferDirection::Incoming,
+                    now_ms,
+                )?;
+                Ok(())
+            },
         )
     }
 
@@ -598,6 +647,8 @@ pub enum InboxStoreError {
     ActivityPublication(#[from] crate::ActivityPublicationStoreError),
     #[error(transparent)]
     RoomJoinRequest(#[from] crate::RoomJoinRequestStoreError),
+    #[error(transparent)]
+    ContentTransfer(#[from] crate::ContentTransferStoreError),
     #[error("packet id is already bound to different envelope bytes")]
     PacketConflict,
     #[error("delivery id is already bound to a different sender or recipient")]
@@ -636,4 +687,10 @@ pub enum InboxStoreError {
     ContactNotAccepted,
     #[error("room join request plaintext does not match verified packet")]
     RoomJoinPlaintextMismatch,
+    #[error("content offer plaintext does not match verified packet")]
+    ContentOfferPlaintextMismatch,
+    #[error("content offer carrier does not match its signed packet")]
+    InvalidContentOfferCarrier,
+    #[error("content offer is expired")]
+    ContentOfferExpired,
 }

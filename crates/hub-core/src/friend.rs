@@ -8,6 +8,7 @@ use crate::{
         CanonicalBody, CanonicalShapeError, WireBody, decode_canonical_body, encode_canonical_body,
         private,
     },
+    content::CONTENT_OFFER_CONTENT_TYPE,
     hub_card::HubCard,
     ids::{AccountId, FriendRequestId},
     limits::{
@@ -87,6 +88,7 @@ impl FriendRequestBody {
             &self.packet,
             PacketKind::FRIEND_REQUEST,
             Some(FRIEND_REQUEST_CONTENT_TYPE),
+            PayloadClass::INLINE,
         )
     }
 }
@@ -98,17 +100,24 @@ impl FriendDecisionBody {
             &self.packet,
             PacketKind::FRIEND_DECISION,
             Some(FRIEND_DECISION_CONTENT_TYPE),
+            PayloadClass::INLINE,
         )
     }
 }
 
 impl FriendPacketBody {
     pub fn validate_shape(&self) -> Result<(), FriendCarrierError> {
+        let payload_class = if self.packet.content_type.as_str() == CONTENT_OFFER_CONTENT_TYPE {
+            PayloadClass::CONTENT_REF
+        } else {
+            PayloadClass::INLINE
+        };
         validate_sender_body(
             &self.sender_manifest_governance_proof,
             &self.packet,
             PacketKind::GENERIC,
             None,
+            payload_class,
         )
     }
 }
@@ -145,12 +154,13 @@ fn validate_sender_body(
     packet: &PacketEnvelope,
     expected_kind: PacketKind,
     expected_content_type: Option<&str>,
+    expected_payload_class: PayloadClass,
 ) -> Result<(), FriendCarrierError> {
     packet
         .validate_integrity()
         .map_err(|_| FriendCarrierError::InvalidPacket)?;
     if packet.kind != expected_kind
-        || packet.payload_class != PayloadClass::INLINE
+        || packet.payload_class != expected_payload_class
         || packet.schema_version != 1
         || expected_content_type.is_some_and(|expected| packet.content_type.as_str() != expected)
     {

@@ -1,7 +1,7 @@
 use hub_core::{
     ids::{AccountId, DeliveryId, PacketId},
     manifest::ManifestProofBytes,
-    wire::ContentType,
+    wire::{ContentType, PayloadClass},
 };
 use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource, OsEntropy};
 use hub_net::{IrohEndpoint, IrohEndpointAddr, IrohEndpointId, endpoint_addr_from_hints};
@@ -32,14 +32,60 @@ pub async fn send_friend_packet(
     payload: &[u8],
     now_ms: u64,
 ) -> Result<FriendPacketDelivery, FriendPacketOutboundError> {
+    send_friend_packet_with_payload_class(
+        app,
+        node,
+        peer_account,
+        content_type,
+        PayloadClass::INLINE,
+        payload,
+        now_ms,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn send_friend_content_reference(
+    app: &HubApp,
+    node: &LocalDeviceNode,
+    peer_account: AccountId,
+    content_type: ContentType,
+    payload: &[u8],
+    now_ms: u64,
+) -> Result<FriendPacketDelivery, FriendPacketOutboundError> {
+    send_friend_packet_with_payload_class(
+        app,
+        node,
+        peer_account,
+        content_type,
+        PayloadClass::CONTENT_REF,
+        payload,
+        now_ms,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn send_friend_packet_with_payload_class(
+    app: &HubApp,
+    node: &LocalDeviceNode,
+    peer_account: AccountId,
+    content_type: ContentType,
+    payload_class: PayloadClass,
+    payload: &[u8],
+    now_ms: u64,
+) -> Result<FriendPacketDelivery, FriendPacketOutboundError> {
     let route = FriendPacketRoute::prepare(app, node, peer_account, now_ms)?;
     send_friend_packet_with_route(
         app,
         node.endpoint(),
         node.shared_signing_device(),
         route,
-        content_type,
-        payload,
+        FriendPacketPayload {
+            content_type,
+            payload_class,
+            bytes: payload,
+        },
         now_ms,
     )
     .await
@@ -68,7 +114,19 @@ pub(crate) async fn send_friend_packet_on_endpoint(
         now_ms,
         &mut entropy,
     )?;
-    send_friend_packet_with_route(app, endpoint, device, route, content_type, payload, now_ms).await
+    send_friend_packet_with_route(
+        app,
+        endpoint,
+        device,
+        route,
+        FriendPacketPayload {
+            content_type,
+            payload_class: PayloadClass::INLINE,
+            bytes: payload,
+        },
+        now_ms,
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -151,17 +209,17 @@ async fn send_friend_packet_with_route(
     endpoint: &IrohEndpoint,
     device: std::sync::Arc<DeviceKeyBundle>,
     route: FriendPacketRoute,
-    content_type: ContentType,
-    payload: &[u8],
+    payload: FriendPacketPayload<'_>,
     now_ms: u64,
 ) -> Result<FriendPacketDelivery, FriendPacketOutboundError> {
     let mut entropy = OsEntropy;
-    let authored = app.friend_packet_authoring().enqueue(
+    let authored = app.friend_packet_authoring().enqueue_with_payload_class(
         device,
         route.local_manifest_proof.clone(),
         route.peer_account,
-        content_type,
-        payload,
+        payload.content_type,
+        payload.payload_class,
+        payload.bytes,
         now_ms,
         &mut entropy,
     )?;
@@ -176,6 +234,12 @@ async fn send_friend_packet_with_route(
         path,
         delivery_state_degraded: flush_failed || state_degraded,
     })
+}
+
+struct FriendPacketPayload<'payload> {
+    content_type: ContentType,
+    payload_class: PayloadClass,
+    bytes: &'payload [u8],
 }
 
 pub async fn retry_friend_deliveries(

@@ -1,4 +1,5 @@
 use std::{
+    io::Cursor,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -15,8 +16,9 @@ use hub_app::{
     RoomJoinApprovalWrite,
 };
 use hub_core::{
-    bounded::BoundedBytes,
+    bounded::{BoundedBytes, BoundedVec},
     codec::encode_canonical_body,
+    content::{CONTENT_OFFER_CONTENT_TYPE, ContentFileName, ContentOffer},
     frame::FrameHeader,
     friend::{
         FRIEND_REQUEST_CONTENT_TYPE, FriendDisplayName, FriendPacketBody, FriendPayloadError,
@@ -24,7 +26,9 @@ use hub_core::{
     },
     governance::GovernanceRefs,
     hub_card::HubCardUnsigned,
-    ids::{AccountId, DeliveryId, FriendRequestId, IrohEndpointId, MailboxInboxId},
+    ids::{
+        AccountId, CiphertextBlobHash, DeliveryId, FriendRequestId, IrohEndpointId, MailboxInboxId,
+    },
     manifest::{
         DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
         RelayUrls, TransportBindingUnsigned,
@@ -44,9 +48,9 @@ use hub_core::{
     },
 };
 use hub_crypto::{
-    AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
-    PacketMetadata, RootSigningKey, VaultPassword, VaultRecord, decrypt_packet, encrypt_packet,
-    verify_receipt_for_manifest,
+    AccountMnemonic, ContentOfferParameters, DeviceKeyBundle, EntropyError, EntropySource,
+    IrohEndpointSecret, PacketMetadata, RootSigningKey, VaultPassword, VaultRecord, decrypt_packet,
+    encrypt_content_container, encrypt_packet, seal_content_offer, verify_receipt_for_manifest,
 };
 use hub_net::{
     AuthenticatedTransportPeer, EndpointConfig, EndpointMode, FriendControlBody,
@@ -55,7 +59,7 @@ use hub_net::{
     HubTransportDiagnosticEvents, ManifestRefreshHandler, ProtocolLimits, read_frame,
     write_wire_body,
 };
-use hub_store::InitialIdentity;
+use hub_store::{ContentTransferDirection, ContentTransferState, InitialIdentity};
 use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 use iroh::SecretKey;
 
@@ -355,6 +359,66 @@ fn generic_body(sender: &AccountFixture, receiver: &AccountFixture) -> FriendPac
         sender_manifest_governance_proof: sender.proof_bytes(),
         packet,
     }
+}
+
+fn content_offer_body(
+    sender: &AccountFixture,
+    receiver: &AccountFixture,
+) -> (FriendPacketBody, ContentOffer) {
+    let plaintext = b"content offer ingress";
+    let mut ciphertext = Cursor::new(Vec::new());
+    let encrypted = encrypt_content_container(
+        &mut Cursor::new(plaintext),
+        plaintext.len() as u64,
+        &mut ciphertext,
+        &mut PatternEntropy(70),
+    )
+    .unwrap();
+    let provider = sender.proof.manifest.id_body.active_devices.as_slice()[0]
+        .transport_binding
+        .clone();
+    let offer = seal_content_offer(
+        &encrypted,
+        ContentOfferParameters {
+            ciphertext_blob_hash: CiphertextBlobHash::from_bytes([71; 32]),
+            revision: 1,
+            expires_at_ms: Some(10_000),
+            provider_hints: BoundedVec::new(vec![provider]).unwrap(),
+            file_name: ContentFileName::new("offer.bin".to_owned()).unwrap(),
+            media_type: None,
+        },
+        &receiver.proof.manifest,
+        &mut PatternEntropy(80),
+    )
+    .unwrap();
+    let payload = encode_canonical_body(&offer).unwrap();
+    let packet = encrypt_packet(
+        &sender.device,
+        &sender.proof.manifest,
+        &receiver.proof.manifest,
+        PacketMetadata {
+            delivery_id: DeliveryId::from_bytes([65; 16]),
+            delivery_revision: 0,
+            packet_seq: 3,
+            created_at_ms: 1_500,
+            expires_at_ms: None,
+            kind: PacketKind::GENERIC,
+            content_type: ContentType::new(CONTENT_OFFER_CONTENT_TYPE.to_owned()).unwrap(),
+            schema_version: 1,
+            payload_class: PayloadClass::CONTENT_REF,
+        },
+        &payload,
+        &mut PatternEntropy(90),
+    )
+    .unwrap();
+    (
+        FriendPacketBody {
+            version: WireVersion::new(),
+            sender_manifest_governance_proof: sender.proof_bytes(),
+            packet,
+        },
+        offer,
+    )
 }
 
 fn room_join_body(
@@ -795,6 +859,93 @@ async fn generic_friend_packet_fails_closed_without_current_accepted_contact() {
     assert_eq!(
         diagnostic.observation.outcome,
         LocalDiagnosticOutcome::Rejected
+    );
+}
+
+#[tokio::test]
+async fn content_offer_ingress_commits_with_receipt_and_survives_restart() {
+    let sender = AccountFixture::new(SENDER_MNEMONIC, 23);
+    let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 43);
+    let live = support::live_authenticated_peer(sender.endpoint_secret.clone()).await;
+    let sender_account = sender.root.account_id();
+    let receiver_proof = receiver.proof_bytes();
+    let receiver_card = receiver.card();
+    let request = request_body(&sender, &receiver);
+    let (body, offer) = content_offer_body(&sender, &receiver);
+    let content_id = offer.descriptor.binding.content_id;
+    let packet_id = body.packet.packet_id;
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    install_initial_account(&app, &receiver, RECEIVER_MNEMONIC, 43);
+    let receiver_device = Arc::new(receiver.device);
+    FriendRequestIngress::with_clock(
+        Arc::clone(&app),
+        Arc::clone(&receiver_device),
+        receiver_proof.clone(),
+        fixed_time,
+    )
+    .unwrap()
+    .receive(live.peer(), FriendControlBody::Request(request))
+    .unwrap();
+    app.friend_authoring()
+        .accept(
+            Arc::clone(&receiver_device),
+            receiver_proof.clone(),
+            &receiver_card,
+            sender_account,
+            FriendRequestId::from_bytes([41; 16]),
+            2_500,
+            &mut PatternEntropy(93),
+        )
+        .unwrap();
+
+    let ingress = FriendPacketIngress::with_clock(
+        Arc::clone(&app),
+        receiver_device,
+        receiver_proof,
+        later_time,
+    )
+    .unwrap();
+    let first = ingress.receive(live.peer(), body.clone()).unwrap();
+    let duplicate = ingress.receive(live.peer(), body).unwrap();
+    assert_eq!(first, duplicate);
+    assert!(
+        app.store()
+            .inbox()
+            .lookup_receipt(packet_id)
+            .unwrap()
+            .is_some()
+    );
+    let transfer = app
+        .store()
+        .content_transfers()
+        .get(content_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(transfer.offer, offer);
+    assert_eq!(transfer.direction, ContentTransferDirection::Incoming);
+    assert_eq!(transfer.state, ContentTransferState::Offered);
+    drop(ingress);
+    drop(app);
+
+    let reopened = HubApp::open(Some(directory.path())).unwrap();
+    assert!(
+        reopened
+            .store()
+            .inbox()
+            .lookup_receipt(packet_id)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        reopened
+            .store()
+            .content_transfers()
+            .get(content_id)
+            .unwrap()
+            .unwrap()
+            .offer,
+        offer
     );
 }
 

@@ -1,6 +1,7 @@
 use hub_core::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
     codec::{decode_canonical_body, decode_wire_frame, encode_canonical_body, encode_wire_frame},
+    content::CONTENT_OFFER_CONTENT_TYPE,
     friend::{
         FRIEND_DECISION_CONTENT_TYPE, FRIEND_REQUEST_CONTENT_TYPE, FriendCarrierError,
         FriendPacketBody, FriendRequestBody,
@@ -304,6 +305,28 @@ fn friend_request_and_generic_packet_round_trip() {
     assert_eq!(
         decode_wire_frame::<FriendPacketBody>(&encode_wire_frame(&generic).unwrap()).unwrap(),
         generic
+    );
+}
+
+#[test]
+fn content_offer_friend_packet_requires_content_reference_class() {
+    let card = hub_card();
+    let mut packet = friend_packet(&card, PacketKind::GENERIC);
+    packet.content_type = ContentType::new(CONTENT_OFFER_CONTENT_TYPE.to_owned()).unwrap();
+    packet.payload_class = PayloadClass::CONTENT_REF;
+    refresh_packet_id(&mut packet);
+    let mut body = FriendPacketBody {
+        version: WireVersion::new(),
+        sender_manifest_governance_proof: card.unsigned.inline_manifest_proof.clone().unwrap(),
+        packet,
+    };
+    assert!(body.validate_shape().is_ok());
+
+    body.packet.payload_class = PayloadClass::INLINE;
+    refresh_packet_id(&mut body.packet);
+    assert_eq!(
+        body.validate_shape(),
+        Err(FriendCarrierError::PacketRoleMismatch)
     );
 }
 
