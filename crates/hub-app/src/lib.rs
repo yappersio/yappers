@@ -117,8 +117,9 @@ pub use content_cancel::{
     ContentCancellationError, ContentCancellationReport, cancel_content_transfer,
 };
 pub use content_download::{
-    ContentCiphertextDownload, ContentDownloadError, ContentDownloadPlan,
-    download_content_ciphertext, prepare_content_download,
+    ContentCiphertextDownload, ContentDownloadError, ContentDownloadPlan, ContentDownloadPolicy,
+    DEFAULT_CONTENT_CIPHERTEXT_QUOTA_BYTES, download_content_ciphertext,
+    download_content_ciphertext_with_policy, prepare_content_download,
 };
 pub use content_finalize::{
     ContentFinalizationError, ContentFinalizationReport, finalize_downloaded_content,
