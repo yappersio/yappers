@@ -5,8 +5,11 @@ use std::path::Path;
 use hub_core::ids::{CiphertextBlobHash, ContentId};
 use iroh::{Endpoint, EndpointAddr};
 use iroh_blobs::{
-    BlobFormat, BlobsProtocol, Hash,
-    api::blobs::{BlobReader, BlobStatus},
+    BlobFormat, BlobsProtocol, Hash, HashAndFormat,
+    api::{
+        TempTag,
+        blobs::{BlobReader, BlobStatus},
+    },
     provider::events::EventSender,
     store::fs::FsStore,
 };
@@ -55,6 +58,20 @@ impl FilesystemBlobStore {
             BlobStatus::Partial { size } => CiphertextBlobStatus::Partial { size },
             BlobStatus::Complete { size } => CiphertextBlobStatus::Complete { size },
         })
+    }
+
+    pub async fn acquire_ciphertext_lease(
+        &self,
+        hash: CiphertextBlobHash,
+    ) -> Result<CiphertextBlobLease, BlobStoreError> {
+        let hash = Hash::from_bytes(hash.into_bytes());
+        let inner = self
+            .inner
+            .tags()
+            .temp_tag(HashAndFormat::raw(hash))
+            .await
+            .map_err(|error| BlobStoreError::upstream("acquire ciphertext temp tag", error))?;
+        Ok(CiphertextBlobLease { inner })
     }
 
     pub async fn import_pinned_ciphertext(
@@ -258,6 +275,17 @@ pub struct StoredCiphertextBlob {
     pub ciphertext_size: u64,
 }
 
+pub struct CiphertextBlobLease {
+    inner: TempTag,
+}
+
+impl std::fmt::Debug for CiphertextBlobLease {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let _ = &self.inner;
+        formatter.write_str("CiphertextBlobLease([REDACTED])")
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CiphertextBlobStatus {
     Missing,
@@ -317,5 +345,26 @@ mod tests {
         let name = content_pin_name(ContentId::from_bytes([7; 32]));
         assert_eq!(&name[..CONTENT_PIN_PREFIX.len()], CONTENT_PIN_PREFIX);
         assert_eq!(&name[CONTENT_PIN_PREFIX.len()..], &[7; 32]);
+    }
+
+    #[tokio::test]
+    async fn ciphertext_lease_holds_exact_temporary_tag() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = FilesystemBlobStore::load(directory.path()).await.unwrap();
+        let hash = CiphertextBlobHash::from_bytes([8; 32]);
+
+        let lease = store.acquire_ciphertext_lease(hash).await.unwrap();
+        {
+            let tags = store.inner.tags().list_temp_tags().await.unwrap();
+            tokio::pin!(tags);
+            assert_eq!(tags.next().await.unwrap().hash, Hash::from_bytes([8; 32]));
+            assert!(tags.next().await.is_none());
+        }
+
+        drop(lease);
+        let tags = store.inner.tags().list_temp_tags().await.unwrap();
+        tokio::pin!(tags);
+        assert!(tags.next().await.is_none());
+        store.shutdown().await.unwrap();
     }
 }
