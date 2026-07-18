@@ -59,9 +59,9 @@ pub use authority_commit::{
     RoomFreezePublication, RoomGenesisFreezePublication,
 };
 pub use content_meta::{
-    ContentTransferDirection, ContentTransferRecord, ContentTransferRepository,
-    ContentTransferState, ContentTransferStoreError, MAX_CONTENT_TRANSFER_BYTES_TOTAL,
-    MAX_CONTENT_TRANSFER_RECORDS,
+    ContentStagingToken, ContentTransferDirection, ContentTransferLease, ContentTransferLeaseToken,
+    ContentTransferRecord, ContentTransferRepository, ContentTransferState,
+    ContentTransferStoreError, MAX_CONTENT_TRANSFER_BYTES_TOTAL, MAX_CONTENT_TRANSFER_RECORDS,
 };
 pub use data_dir::{DataDir, HUB_DATA_DIR_ENV};
 pub use db::Store;
