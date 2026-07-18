@@ -115,8 +115,8 @@ pub use retention_admission::{
     admit_room_retention_evidence,
 };
 pub use retention_authority::{
-    ImportedRoomRetentionAuthority, RoomRetentionAuthorityError, RoomRetentionAuthorityInput,
-    import_room_retention_authorities,
+    ImportedRoomRetentionAuthorities, ImportedRoomRetentionAuthority, RoomRetentionAuthorityError,
+    RoomRetentionAuthorityInput, import_room_retention_authorities,
 };
 pub use retention_evidence::{
     AssembledRoomRetentionLaneEvidence, RoomRetentionLaneEvidenceError,
