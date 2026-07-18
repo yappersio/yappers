@@ -67,6 +67,7 @@ pub use room_authority::{
 pub use room_content_provider::RoomContentProviderError;
 pub(crate) use room_content_provider::{
     apply_room_content_provider_claim, author_room_content_provider_claim,
+    room_content_provider_pages,
 };
 pub use room_durability::RoomDurabilityAdmissionError;
 pub(crate) use room_durability::{
@@ -91,7 +92,8 @@ pub use room_network::{
     RoomSyncProviderError, RoomSyncProviderFailure, RoomSyncProviderOutcome,
     RoomSyncRecoveryRecord, RoomSyncResponderSessionHandler, RoomSyncRunOutcome,
     run_room_bootstrap_joiner, run_room_bootstrap_provider, run_room_sync_initiator,
-    run_room_sync_recovery_initiator, run_room_sync_responder,
+    run_room_sync_initiator_with_content_provider_catch_up, run_room_sync_recovery_initiator,
+    run_room_sync_responder,
 };
 pub use room_provider::{RoomProviderLifecycleError, RoomProviderRoute};
 pub(crate) use room_provider::{
