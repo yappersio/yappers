@@ -120,7 +120,9 @@ pub use retained_recovery::{
 };
 pub use retention_admission::{
     AcceptedRoomRetentionEvidence, RoomRetentionAdmissionError, RoomRetentionAdmissionInput,
-    admit_room_retention_evidence,
+    RoomRetentionRecoveryAdmissionInput, RoomRetentionRecoveryEvidence,
+    admit_room_retention_evidence, finalize_room_retention_recovery_evidence,
+    verify_room_retention_recovery_evidence,
 };
 pub use retention_authority::{
     ImportedRoomRetentionAuthorities, ImportedRoomRetentionAuthority, RoomRetentionAuthorityError,
