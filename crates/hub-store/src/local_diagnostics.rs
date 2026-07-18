@@ -9,8 +9,20 @@ use crate::{Store, StoreError, schema};
 
 const VALUE_VERSION: u16 = 1;
 const ALLOCATOR_BYTES: usize = 2 + 8;
-const RECORD_BYTES: usize = 2 + 8 + 1 + 1 + 1 + 8;
+const CHECKSUM_CONTEXT: &str = "hub-store/local-diagnostic-record/v1";
+const CHECKSUM_BYTES: usize = 32;
+const RECORD_BODY_BYTES: usize = 80;
+const RECORD_BYTES: usize = RECORD_BODY_BYTES + CHECKSUM_BYTES;
 const KEY_BYTES: usize = AccountId::BYTE_LEN + 8;
+const PROVIDER_PREFIX_BYTES: usize = 8;
+const PROVIDER_DETAIL_PRESENT: u8 = 1 << 0;
+const CONTENT_ID_PREFIX_PRESENT: u8 = 1 << 1;
+const ENDPOINT_ID_PREFIX_PRESENT: u8 = 1 << 2;
+const AUTHORIZED_PEER_PRESENT: u8 = 1 << 3;
+const KNOWN_PROVIDER_FLAGS: u8 = PROVIDER_DETAIL_PRESENT
+    | CONTENT_ID_PREFIX_PRESENT
+    | ENDPOINT_ID_PREFIX_PRESENT
+    | AUTHORIZED_PEER_PRESENT;
 pub const MAX_LOCAL_DIAGNOSTIC_RECORDS_PER_ACCOUNT: usize = 1_000;
 pub const MAX_RECENT_LOCAL_DIAGNOSTICS: usize = 50;
 
@@ -35,6 +47,7 @@ pub enum LocalDiagnosticProtocol {
     RoomLive,
     RoomSync,
     RoomBootstrap,
+    ContentProvider,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,11 +64,21 @@ pub enum LocalDiagnosticOutcome {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalDiagnosticProviderDetail {
+    pub content_id_prefix: Option<[u8; 8]>,
+    pub ciphertext_hash_prefix: [u8; 8],
+    pub endpoint_id_prefix: Option<[u8; 8]>,
+    /// Exact peer identity supplied only after app-layer authorization.
+    pub authorized_peer_account_id: Option<AccountId>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LocalDiagnosticObservation {
     pub direction: LocalDiagnosticDirection,
     pub protocol: LocalDiagnosticProtocol,
     pub outcome: LocalDiagnosticOutcome,
     pub byte_count: u64,
+    pub provider_detail: Option<LocalDiagnosticProviderDetail>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,6 +103,7 @@ impl<'store> LocalDiagnosticRepository<'store> {
         occurred_at_ms: u64,
         observation: LocalDiagnosticObservation,
     ) -> Result<LocalDiagnosticRecord, LocalDiagnosticStoreError> {
+        validate_observation(observation)?;
         let mut write = self
             .store
             .database()
@@ -394,7 +418,25 @@ fn encode_record(
     encoded[10] = direction_tag(observation.direction);
     encoded[11] = protocol_tag(observation.protocol);
     encoded[12] = outcome_tag(observation.outcome);
-    encoded[13..].copy_from_slice(&observation.byte_count.to_be_bytes());
+    encoded[16..24].copy_from_slice(&observation.byte_count.to_be_bytes());
+    if let Some(detail) = observation.provider_detail {
+        encoded[13] |= PROVIDER_DETAIL_PRESENT;
+        if let Some(prefix) = detail.content_id_prefix {
+            encoded[13] |= CONTENT_ID_PREFIX_PRESENT;
+            encoded[24..32].copy_from_slice(&prefix);
+        }
+        encoded[32..40].copy_from_slice(&detail.ciphertext_hash_prefix);
+        if let Some(prefix) = detail.endpoint_id_prefix {
+            encoded[13] |= ENDPOINT_ID_PREFIX_PRESENT;
+            encoded[40..48].copy_from_slice(&prefix);
+        }
+        if let Some(account_id) = detail.authorized_peer_account_id {
+            encoded[13] |= AUTHORIZED_PEER_PRESENT;
+            encoded[48..80].copy_from_slice(account_id.as_bytes());
+        }
+    }
+    let checksum = blake3::derive_key(CHECKSUM_CONTEXT, &encoded[..RECORD_BODY_BYTES]);
+    encoded[RECORD_BODY_BYTES..].copy_from_slice(&checksum);
     encoded
 }
 
@@ -409,26 +451,96 @@ fn decode_record(
             "diagnostic record binding is invalid",
         ));
     }
-    let version = u16::from_be_bytes(encoded[..2].try_into().expect("diagnostic version"));
+    let (body, checksum) = encoded.split_at(RECORD_BODY_BYTES);
+    if blake3::derive_key(CHECKSUM_CONTEXT, body).as_slice() != checksum {
+        return Err(LocalDiagnosticStoreError::Corrupt(
+            "diagnostic record checksum is invalid",
+        ));
+    }
+    let version = u16::from_be_bytes(body[..2].try_into().expect("diagnostic version"));
     if version != VALUE_VERSION {
         return Err(LocalDiagnosticStoreError::Corrupt(
             "diagnostic value version is unsupported",
         ));
     }
+    let protocol = decode_protocol(body[11])?;
+    let flags = body[13];
+    if flags & !KNOWN_PROVIDER_FLAGS != 0 || body[14..16] != [0; 2] {
+        return Err(LocalDiagnosticStoreError::Corrupt(
+            "diagnostic provider flags or reserved bytes are invalid",
+        ));
+    }
+    let provider_detail = decode_provider_detail(protocol, flags, body)?;
+    let observation = LocalDiagnosticObservation {
+        direction: decode_direction(body[10])?,
+        protocol,
+        outcome: decode_outcome(body[12])?,
+        byte_count: u64::from_be_bytes(body[16..24].try_into().expect("diagnostic byte count")),
+        provider_detail,
+    };
+    validate_observation(observation)
+        .map_err(|_| LocalDiagnosticStoreError::Corrupt("diagnostic provider detail is invalid"))?;
     Ok(LocalDiagnosticRecord {
         sequence,
-        occurred_at_ms: u64::from_be_bytes(
-            encoded[2..10].try_into().expect("diagnostic timestamp"),
-        ),
-        observation: LocalDiagnosticObservation {
-            direction: decode_direction(encoded[10])?,
-            protocol: decode_protocol(encoded[11])?,
-            outcome: decode_outcome(encoded[12])?,
-            byte_count: u64::from_be_bytes(
-                encoded[13..].try_into().expect("diagnostic byte count"),
-            ),
-        },
+        occurred_at_ms: u64::from_be_bytes(body[2..10].try_into().expect("diagnostic timestamp")),
+        observation,
     })
+}
+
+fn decode_provider_detail(
+    protocol: LocalDiagnosticProtocol,
+    flags: u8,
+    body: &[u8],
+) -> Result<Option<LocalDiagnosticProviderDetail>, LocalDiagnosticStoreError> {
+    let detail_present = flags & PROVIDER_DETAIL_PRESENT != 0;
+    let content_present = flags & CONTENT_ID_PREFIX_PRESENT != 0;
+    let endpoint_present = flags & ENDPOINT_ID_PREFIX_PRESENT != 0;
+    let peer_present = flags & AUTHORIZED_PEER_PRESENT != 0;
+    if !detail_present && (content_present || endpoint_present || peer_present) {
+        return Err(LocalDiagnosticStoreError::Corrupt(
+            "diagnostic provider flags are inconsistent",
+        ));
+    }
+    if !content_present && body[24..32] != [0; PROVIDER_PREFIX_BYTES]
+        || !detail_present && body[32..40] != [0; PROVIDER_PREFIX_BYTES]
+        || !endpoint_present && body[40..48] != [0; PROVIDER_PREFIX_BYTES]
+        || !peer_present && body[48..80] != [0; AccountId::BYTE_LEN]
+    {
+        return Err(LocalDiagnosticStoreError::Corrupt(
+            "diagnostic absent provider field is nonzero",
+        ));
+    }
+    if protocol != LocalDiagnosticProtocol::ContentProvider && detail_present
+        || protocol == LocalDiagnosticProtocol::ContentProvider && !detail_present
+    {
+        return Err(LocalDiagnosticStoreError::Corrupt(
+            "diagnostic protocol and provider detail disagree",
+        ));
+    }
+    if !detail_present {
+        return Ok(None);
+    }
+    Ok(Some(LocalDiagnosticProviderDetail {
+        content_id_prefix: content_present
+            .then(|| body[24..32].try_into().expect("content id prefix")),
+        ciphertext_hash_prefix: body[32..40].try_into().expect("ciphertext hash prefix"),
+        endpoint_id_prefix: endpoint_present
+            .then(|| body[40..48].try_into().expect("endpoint id prefix")),
+        authorized_peer_account_id: peer_present.then(|| {
+            AccountId::from_bytes(body[48..80].try_into().expect("authorized peer account id"))
+        }),
+    }))
+}
+
+fn validate_observation(
+    observation: LocalDiagnosticObservation,
+) -> Result<(), LocalDiagnosticStoreError> {
+    if (observation.protocol == LocalDiagnosticProtocol::ContentProvider)
+        != observation.provider_detail.is_some()
+    {
+        return Err(LocalDiagnosticStoreError::InvalidObservation);
+    }
+    Ok(())
 }
 
 const fn direction_tag(value: LocalDiagnosticDirection) -> u8 {
@@ -464,6 +576,7 @@ const fn protocol_tag(value: LocalDiagnosticProtocol) -> u8 {
         LocalDiagnosticProtocol::RoomLive => 10,
         LocalDiagnosticProtocol::RoomSync => 11,
         LocalDiagnosticProtocol::RoomBootstrap => 12,
+        LocalDiagnosticProtocol::ContentProvider => 13,
     }
 }
 
@@ -481,6 +594,7 @@ fn decode_protocol(tag: u8) -> Result<LocalDiagnosticProtocol, LocalDiagnosticSt
         10 => Ok(LocalDiagnosticProtocol::RoomLive),
         11 => Ok(LocalDiagnosticProtocol::RoomSync),
         12 => Ok(LocalDiagnosticProtocol::RoomBootstrap),
+        13 => Ok(LocalDiagnosticProtocol::ContentProvider),
         _ => Err(LocalDiagnosticStoreError::Corrupt(
             "diagnostic protocol is invalid",
         )),
@@ -526,6 +640,8 @@ pub enum LocalDiagnosticStoreError {
     SequenceExhausted,
     #[error("recent local diagnostic limit must be at most 50")]
     InvalidLimit,
+    #[error("local diagnostic protocol and provider detail must agree")]
+    InvalidObservation,
     #[error("local diagnostic repository is corrupt: {0}")]
     Corrupt(&'static str),
 }
@@ -541,13 +657,17 @@ mod tests {
             protocol: LocalDiagnosticProtocol::DeviceSync,
             outcome: LocalDiagnosticOutcome::TimedOut,
             byte_count: 0x0102_0304_0506_0708,
+            provider_detail: None,
         };
         let encoded = encode_record(0x1112_1314_1516_1718, observation);
         assert_eq!(
             encoded,
             [
-                0, 1, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 2, 3, 6, 1, 2, 3, 4, 5, 6, 7,
-                8,
+                0, 1, 17, 18, 19, 20, 21, 22, 23, 24, 2, 3, 6, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 0,
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                145, 124, 123, 1, 156, 21, 61, 29, 237, 238, 247, 130, 197, 230, 125, 107, 223, 69,
+                198, 4, 47, 144, 64, 102, 67, 203, 128, 209, 205, 3, 147, 120,
             ]
         );
         let account_id = AccountId::from_bytes([7; 32]);
@@ -562,10 +682,102 @@ mod tests {
     }
 
     #[test]
-    fn room_protocol_tags_are_stable() {
+    fn provider_record_codec_matches_golden_bytes() {
+        let observation = LocalDiagnosticObservation {
+            direction: LocalDiagnosticDirection::Inbound,
+            protocol: LocalDiagnosticProtocol::ContentProvider,
+            outcome: LocalDiagnosticOutcome::Accepted,
+            byte_count: 0x2122_2324_2526_2728,
+            provider_detail: Some(LocalDiagnosticProviderDetail {
+                content_id_prefix: Some([0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38]),
+                ciphertext_hash_prefix: [0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48],
+                endpoint_id_prefix: Some([0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58]),
+                authorized_peer_account_id: Some(AccountId::from_bytes([0x61; 32])),
+            }),
+        };
+        let encoded = encode_record(0x1112_1314_1516_1718, observation);
+        assert_eq!(
+            encoded,
+            [
+                0, 1, 17, 18, 19, 20, 21, 22, 23, 24, 1, 13, 2, 15, 0, 0, 33, 34, 35, 36, 37, 38,
+                39, 40, 49, 50, 51, 52, 53, 54, 55, 56, 65, 66, 67, 68, 69, 70, 71, 72, 81, 82, 83,
+                84, 85, 86, 87, 88, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97,
+                97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 97, 134, 4, 248, 231,
+                119, 212, 19, 15, 207, 146, 231, 102, 69, 148, 234, 246, 67, 62, 11, 118, 7, 28,
+                66, 176, 26, 234, 198, 236, 25, 20, 242, 139,
+            ]
+        );
+        let account_id = AccountId::from_bytes([7; 32]);
+        assert_eq!(
+            decode_record(account_id, &diagnostic_key(account_id, 9), &encoded).unwrap(),
+            LocalDiagnosticRecord {
+                sequence: 9,
+                occurred_at_ms: 0x1112_1314_1516_1718,
+                observation,
+            }
+        );
+    }
+
+    #[test]
+    fn observation_requires_provider_detail_only_for_provider_protocol() {
+        let mut observation = LocalDiagnosticObservation {
+            direction: LocalDiagnosticDirection::Internal,
+            protocol: LocalDiagnosticProtocol::ContentProvider,
+            outcome: LocalDiagnosticOutcome::Rejected,
+            byte_count: 0,
+            provider_detail: None,
+        };
+        assert!(matches!(
+            validate_observation(observation),
+            Err(LocalDiagnosticStoreError::InvalidObservation)
+        ));
+        observation.protocol = LocalDiagnosticProtocol::FriendPacket;
+        observation.provider_detail = Some(LocalDiagnosticProviderDetail {
+            content_id_prefix: None,
+            ciphertext_hash_prefix: [1; 8],
+            endpoint_id_prefix: None,
+            authorized_peer_account_id: None,
+        });
+        assert!(matches!(
+            validate_observation(observation),
+            Err(LocalDiagnosticStoreError::InvalidObservation)
+        ));
+    }
+
+    #[test]
+    fn record_codec_rejects_reserved_flags_and_nonzero_absent_fields() {
+        let observation = LocalDiagnosticObservation {
+            direction: LocalDiagnosticDirection::Internal,
+            protocol: LocalDiagnosticProtocol::FriendPacket,
+            outcome: LocalDiagnosticOutcome::Accepted,
+            byte_count: 1,
+            provider_detail: None,
+        };
+        let account_id = AccountId::from_bytes([7; 32]);
+        let key = diagnostic_key(account_id, 1);
+
+        for offset in [13, 14, 24] {
+            let mut encoded = encode_record(1, observation);
+            encoded[offset] = if offset == 13 { 0x80 } else { 1 };
+            refresh_checksum(&mut encoded);
+            assert!(matches!(
+                decode_record(account_id, &key, &encoded),
+                Err(LocalDiagnosticStoreError::Corrupt(_))
+            ));
+        }
+    }
+
+    fn refresh_checksum(encoded: &mut [u8; RECORD_BYTES]) {
+        let checksum = blake3::derive_key(CHECKSUM_CONTEXT, &encoded[..RECORD_BODY_BYTES]);
+        encoded[RECORD_BODY_BYTES..].copy_from_slice(&checksum);
+    }
+
+    #[test]
+    fn extended_protocol_tags_are_stable() {
         assert_eq!(protocol_tag(LocalDiagnosticProtocol::RoomLive), 10);
         assert_eq!(protocol_tag(LocalDiagnosticProtocol::RoomSync), 11);
         assert_eq!(protocol_tag(LocalDiagnosticProtocol::RoomBootstrap), 12);
+        assert_eq!(protocol_tag(LocalDiagnosticProtocol::ContentProvider), 13);
         assert_eq!(
             decode_protocol(10).unwrap(),
             LocalDiagnosticProtocol::RoomLive
@@ -577,6 +789,10 @@ mod tests {
         assert_eq!(
             decode_protocol(12).unwrap(),
             LocalDiagnosticProtocol::RoomBootstrap
+        );
+        assert_eq!(
+            decode_protocol(13).unwrap(),
+            LocalDiagnosticProtocol::ContentProvider
         );
     }
 }

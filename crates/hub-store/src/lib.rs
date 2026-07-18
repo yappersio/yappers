@@ -272,7 +272,7 @@ pub use activity_retention::{
 };
 pub use local_diagnostics::{
     LocalDiagnosticDirection, LocalDiagnosticObservation, LocalDiagnosticOutcome,
-    LocalDiagnosticProtocol, LocalDiagnosticRecord, LocalDiagnosticRepository,
-    LocalDiagnosticStoreError, MAX_LOCAL_DIAGNOSTIC_RECORDS_PER_ACCOUNT,
+    LocalDiagnosticProtocol, LocalDiagnosticProviderDetail, LocalDiagnosticRecord,
+    LocalDiagnosticRepository, LocalDiagnosticStoreError, MAX_LOCAL_DIAGNOSTIC_RECORDS_PER_ACCOUNT,
     MAX_RECENT_LOCAL_DIAGNOSTICS,
 };

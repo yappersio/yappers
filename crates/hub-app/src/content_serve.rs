@@ -7,15 +7,16 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use hub_core::ids::CiphertextBlobHash;
+use hub_core::ids::{AccountId, CiphertextBlobHash, ContentId};
 use hub_crypto::{EntropySource, OsEntropy};
 use hub_store::{
     ContentLeaseKind, ContentLeaseToken, ContentPinReason, ContentPinRecord,
-    MAX_CONTENT_LEASE_TTL_MS,
+    LocalDiagnosticDirection, LocalDiagnosticObservation, LocalDiagnosticOutcome,
+    LocalDiagnosticProtocol, LocalDiagnosticProviderDetail, MAX_CONTENT_LEASE_TTL_MS,
 };
 use iroh_blobs::provider::events::{
-    AbortReason, EventMask, EventSender, ObserveMode, ProviderMessage, RequestMode, RequestUpdate,
-    ThrottleMode,
+    AbortReason, ConnectMode, EventMask, EventSender, ObserveMode, ProviderMessage, RequestMode,
+    RequestUpdate, ThrottleMode,
 };
 use tokio::{
     sync::{Mutex, watch},
@@ -49,8 +50,13 @@ pub struct ContentServePolicyRuntime {
 
 impl ContentServePolicyRuntime {
     #[must_use]
-    pub fn spawn(app: Arc<HubApp>, signals: watch::Receiver<ContentResourceSignals>) -> Self {
+    pub fn spawn(
+        app: Arc<HubApp>,
+        account_id: AccountId,
+        signals: watch::Receiver<ContentResourceSignals>,
+    ) -> Self {
         let mask = EventMask {
+            connected: ConnectMode::Notify,
             get: RequestMode::InterceptLog,
             get_many: RequestMode::Disabled,
             observe: ObserveMode::Intercept,
@@ -59,7 +65,13 @@ impl ContentServePolicyRuntime {
         };
         let (events, messages) = EventSender::channel(EVENT_CAPACITY, mask);
         let cancel = CancellationToken::new();
-        let join = tokio::spawn(run(app, signals, messages, cancel.child_token()));
+        let join = tokio::spawn(run(
+            app,
+            account_id,
+            signals,
+            messages,
+            cancel.child_token(),
+        ));
         Self {
             events,
             cancel,
@@ -80,12 +92,14 @@ impl ContentServePolicyRuntime {
 
 async fn run(
     app: Arc<HubApp>,
+    account_id: AccountId,
     signals: watch::Receiver<ContentResourceSignals>,
     mut messages: tokio::sync::mpsc::Receiver<ProviderMessage>,
     cancel: CancellationToken,
 ) {
     let active_policy_serves = Arc::new(AtomicU16::new(0));
     let active_requests = ActiveRequests::default();
+    let mut connections = BTreeMap::new();
     let bandwidth_cursor = Arc::new(Mutex::new(Instant::now()));
     let mut holders = JoinSet::new();
     loop {
@@ -94,9 +108,20 @@ async fn run(
             message = messages.recv() => {
                 let Some(message) = message else { break };
                 match message {
+                    ProviderMessage::ClientConnectedNotify(message) => {
+                        connections.insert(message.connection_id, message.endpoint_id);
+                    }
+                    ProviderMessage::ConnectionClosed(message) => {
+                        connections.remove(&message.connection_id);
+                    }
                     ProviderMessage::GetRequestReceived(message) => {
                         let request_key = (message.inner.connection_id, message.inner.request_id);
                         let hash = CiphertextBlobHash::from_bytes(*message.inner.request.hash.as_bytes());
+                        let endpoint_id_prefix = connections
+                            .get(&message.inner.connection_id)
+                            .copied()
+                            .flatten()
+                            .map(|endpoint_id| prefix(endpoint_id.as_bytes()));
                         let current_signals = *signals.borrow();
                         let admission = admit_get(
                             &app,
@@ -110,6 +135,15 @@ async fn run(
                                 active_requests.lock().await.insert(request_key, admission.class);
                                 if message.tx.send(Ok(())).await.is_err() {
                                     active_requests.lock().await.remove(&request_key);
+                                    record_provider_activity(
+                                        &app,
+                                        account_id,
+                                        Some(admission.record.content_id),
+                                        hash,
+                                        endpoint_id_prefix,
+                                        LocalDiagnosticOutcome::TransportError,
+                                        0,
+                                    );
                                     admission.release(&app).await;
                                     continue;
                                 }
@@ -124,12 +158,25 @@ async fn run(
                                     );
                                     heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
                                     heartbeat.tick().await;
-                                    loop {
+                                    let (outcome, byte_count) = loop {
                                         tokio::select! {
                                             update = updates.recv() => match update {
-                                                Ok(Some(RequestUpdate::Completed(_) | RequestUpdate::Aborted(_)))
-                                                | Ok(None)
-                                                | Err(_) => break,
+                                                Ok(Some(RequestUpdate::Completed(completed))) => {
+                                                    break (
+                                                        LocalDiagnosticOutcome::Accepted,
+                                                        completed.stats.payload_bytes_sent,
+                                                    );
+                                                }
+                                                Ok(Some(RequestUpdate::Aborted(aborted))) => {
+                                                    break (
+                                                        LocalDiagnosticOutcome::TransportError,
+                                                        aborted.stats.payload_bytes_sent,
+                                                    );
+                                                }
+                                                Ok(None) | Err(_) => break (
+                                                    LocalDiagnosticOutcome::TransportError,
+                                                    0,
+                                                ),
                                                 Ok(Some(RequestUpdate::Started(_) | RequestUpdate::Progress(_))) => {}
                                             },
                                             _ = heartbeat.tick() => {
@@ -147,7 +194,7 @@ async fn run(
                                                         decision == ContentResourceDecision::Allowed
                                                     });
                                                     if !allowed {
-                                                        break;
+                                                        break (LocalDiagnosticOutcome::Rejected, 0);
                                                     }
                                                 }
                                                 let _operation =
@@ -160,16 +207,37 @@ async fn run(
                                                     ),
                                                     MAX_CONTENT_LEASE_TTL_MS,
                                                 ).is_err() {
-                                                    break;
+                                                    break (LocalDiagnosticOutcome::TransportError, 0);
                                                 }
                                             }
                                         }
-                                    }
+                                    };
                                     holder_requests.lock().await.remove(&request_key);
+                                    record_provider_activity(
+                                        &holder_app,
+                                        account_id,
+                                        Some(admission.record.content_id),
+                                        admission.record.hash,
+                                        endpoint_id_prefix,
+                                        outcome,
+                                        byte_count,
+                                    );
                                     admission.release(&holder_app).await;
                                 });
                             }
                             Err(reason) => {
+                                record_provider_activity(
+                                    &app,
+                                    account_id,
+                                    None,
+                                    hash,
+                                    endpoint_id_prefix,
+                                    match reason {
+                                        AbortReason::Permission => LocalDiagnosticOutcome::Rejected,
+                                        AbortReason::RateLimited => LocalDiagnosticOutcome::RateLimited,
+                                    },
+                                    0,
+                                );
                                 let _ = message.tx.send(Err(reason)).await;
                             }
                         }
@@ -339,6 +407,38 @@ fn serve_class(record: &ContentPinRecord, now_ms: u64) -> Option<ServeClass> {
         }
     }
     policy.then_some(ServeClass::Policy)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_provider_activity(
+    app: &HubApp,
+    account_id: AccountId,
+    content_id: Option<ContentId>,
+    hash: CiphertextBlobHash,
+    endpoint_id_prefix: Option<[u8; 8]>,
+    outcome: LocalDiagnosticOutcome,
+    byte_count: u64,
+) {
+    let _ = app.activity().record_local_diagnostic(
+        account_id,
+        system_now_ms().unwrap_or(0),
+        LocalDiagnosticObservation {
+            direction: LocalDiagnosticDirection::Outbound,
+            protocol: LocalDiagnosticProtocol::ContentProvider,
+            outcome,
+            byte_count,
+            provider_detail: Some(LocalDiagnosticProviderDetail {
+                content_id_prefix: content_id.map(|content_id| prefix(content_id.as_bytes())),
+                ciphertext_hash_prefix: prefix(hash.as_bytes()),
+                endpoint_id_prefix,
+                authorized_peer_account_id: None,
+            }),
+        },
+    );
+}
+
+fn prefix(bytes: &[u8]) -> [u8; 8] {
+    bytes[..8].try_into().expect("32-byte identifier prefix")
 }
 
 fn policy_abort(decision: ContentResourceDecision) -> AbortReason {

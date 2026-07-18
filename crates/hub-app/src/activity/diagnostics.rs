@@ -71,6 +71,7 @@ mod tests {
                         protocol: LocalDiagnosticProtocol::FriendPacket,
                         outcome: LocalDiagnosticOutcome::Rejected,
                         byte_count: marker,
+                        provider_detail: None,
                     },
                 )
                 .unwrap();

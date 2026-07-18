@@ -669,6 +669,7 @@ fn record_sync_diagnostic(
             protocol: LocalDiagnosticProtocol::DeviceSync,
             outcome,
             byte_count,
+            provider_detail: None,
         },
     );
 }

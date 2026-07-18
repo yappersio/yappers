@@ -16,6 +16,7 @@ fn diagnostic(marker: u64) -> LocalDiagnosticObservation {
         protocol: LocalDiagnosticProtocol::FriendPacket,
         outcome: LocalDiagnosticOutcome::Rejected,
         byte_count: marker,
+        provider_detail: None,
     }
 }
 
@@ -223,7 +224,7 @@ fn local_diagnostic_corruption_is_rejected_on_restart() {
         .unwrap();
     let mut key = Vec::from(account_id.as_bytes());
     key.extend_from_slice(&1_u64.to_be_bytes());
-    let mut invalid = [0_u8; 21];
+    let mut invalid = [0_u8; 112];
     invalid[..2].copy_from_slice(&1_u16.to_be_bytes());
     invalid[10] = u8::MAX;
     invalid[11] = 1;

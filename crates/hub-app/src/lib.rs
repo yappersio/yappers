@@ -120,9 +120,9 @@ pub use activity::{
     ActivityRecoveryPage, ActivityRetentionError, ActivityRetentionKind, ActivityRetentionOutcome,
     DEFAULT_ACTIVITY_RETENTION_DAYS, LocalDeliveryDetails, LocalDiagnosticDirection,
     LocalDiagnosticObservation, LocalDiagnosticOutcome, LocalDiagnosticProtocol,
-    LocalDiagnosticQueryError, LocalDiagnosticRecord, LocalDiagnosticRuntime,
-    MAX_RECENT_LOCAL_DIAGNOSTICS, NetworkActivityError, NetworkActivityItem, NetworkActivityState,
-    NetworkActivityUseCases,
+    LocalDiagnosticProviderDetail, LocalDiagnosticQueryError, LocalDiagnosticRecord,
+    LocalDiagnosticRuntime, MAX_RECENT_LOCAL_DIAGNOSTICS, NetworkActivityError,
+    NetworkActivityItem, NetworkActivityState, NetworkActivityUseCases,
 };
 pub use content_cancel::{
     ContentCancellationError, ContentCancellationReport, cancel_content_transfer,

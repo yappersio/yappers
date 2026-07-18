@@ -2,9 +2,10 @@ use std::{path::Path, sync::Arc, time::Duration};
 
 use hub_app::{
     ContentResourceCondition, ContentResourceSignals, ContentServePolicyRuntime, HubApp,
+    LocalDiagnosticDirection, LocalDiagnosticOutcome, LocalDiagnosticProtocol,
     replace_content_resource_policy,
 };
-use hub_core::ids::ContentId;
+use hub_core::ids::{AccountId, ContentId};
 use hub_net::{
     EndpointConfig, EndpointMode, FilesystemBlobStore, HubRouterBuilder, StoredCiphertextBlob,
 };
@@ -17,6 +18,7 @@ const SIGNALS: ContentResourceSignals = ContentResourceSignals {
     network: ContentResourceCondition::Allowed,
     battery: ContentResourceCondition::Allowed,
 };
+const ACCOUNT_ID: AccountId = AccountId::from_bytes([0xc0; 32]);
 
 #[derive(Clone, Copy)]
 struct TestBlob {
@@ -58,7 +60,7 @@ async fn blob_provider_enforces_reseed_policy_and_releases_serve_leases() {
     );
 
     let (_signals_tx, signals_rx) = tokio::sync::watch::channel(SIGNALS);
-    let runtime = ContentServePolicyRuntime::spawn(Arc::clone(&app), signals_rx);
+    let runtime = ContentServePolicyRuntime::spawn(Arc::clone(&app), ACCOUNT_ID, signals_rx);
     let provider_endpoint =
         EndpointConfig::new(SecretKey::from_bytes(&[0xc5; 32]), EndpointMode::LocalOnly)
             .bind()
@@ -152,6 +154,44 @@ async fn blob_provider_enforces_reseed_policy_and_releases_serve_leases() {
     })
     .await
     .expect("serve leases were not released");
+
+    let diagnostics = app
+        .activity()
+        .recent_local_diagnostics(ACCOUNT_ID, 3)
+        .unwrap();
+    assert_eq!(diagnostics.len(), 3);
+    assert!(diagnostics.iter().all(|record| {
+        record.observation.direction == LocalDiagnosticDirection::Outbound
+            && record.observation.protocol == LocalDiagnosticProtocol::ContentProvider
+            && record
+                .observation
+                .provider_detail
+                .is_some_and(|detail| detail.endpoint_id_prefix.is_some())
+    }));
+    assert_eq!(
+        diagnostics
+            .iter()
+            .filter(|record| record.observation.outcome == LocalDiagnosticOutcome::Accepted)
+            .count(),
+        2
+    );
+    assert_eq!(
+        diagnostics
+            .iter()
+            .filter(|record| record.observation.outcome == LocalDiagnosticOutcome::Rejected)
+            .count(),
+        1
+    );
+    let reseed_content_prefix: [u8; 8] = reseed.content_id.as_bytes()[..8].try_into().unwrap();
+    let reseed_hash_prefix: [u8; 8] = reseed.stored.hash.as_bytes()[..8].try_into().unwrap();
+    assert!(diagnostics.iter().any(|record| {
+        record.observation.byte_count == reseed.stored.ciphertext_size
+            && record.observation.provider_detail.is_some_and(|detail| {
+                detail.content_id_prefix == Some(reseed_content_prefix)
+                    && detail.ciphertext_hash_prefix == reseed_hash_prefix
+                    && detail.authorized_peer_account_id.is_none()
+            })
+    }));
 
     client_store.shutdown().await.unwrap();
     client_endpoint.close().await;

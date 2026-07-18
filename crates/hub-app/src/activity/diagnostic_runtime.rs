@@ -117,6 +117,7 @@ fn local_observation(event: HubTransportDiagnosticEvent) -> LocalDiagnosticObser
             HubTransportDiagnosticOutcome::TransportError => LocalDiagnosticOutcome::TransportError,
         },
         byte_count: event.byte_count,
+        provider_detail: None,
     }
 }
 
@@ -172,6 +173,7 @@ mod tests {
                 protocol: LocalDiagnosticProtocol::FriendRequest,
                 outcome: LocalDiagnosticOutcome::Malformed,
                 byte_count: 17,
+                provider_detail: None,
             }
         );
     }

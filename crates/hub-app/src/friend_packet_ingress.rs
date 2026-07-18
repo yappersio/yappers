@@ -245,6 +245,7 @@ impl FriendPacketIngress {
                     LocalDiagnosticOutcome::Rejected
                 },
                 byte_count,
+                provider_detail: None,
             },
         );
     }
