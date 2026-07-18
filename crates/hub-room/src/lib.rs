@@ -52,7 +52,8 @@ pub use admission::{
 pub use author_lane::{
     AccountAuthorizedRoomLaneReduction, BufferedRoomOperation, RejectedRoomOperation,
     RoomAuthorLaneBufferReason, RoomAuthorLaneInput, RoomAuthorLaneReduceError,
-    RoomAuthorLaneRejectionReason, RoomAuthorLaneSelector, reduce_account_authorized_room_lane,
+    RoomAuthorLaneRejectionReason, RoomAuthorLaneSelector, RoomLaneHeadWitnessError,
+    RoomLaneHeadWitnessInput, reduce_account_authorized_room_lane, verify_room_lane_head_witness,
 };
 pub use authority::{
     RoomGenesisAuthorityError, VerifiedRoomGenesis, verify_room_genesis_authority,
