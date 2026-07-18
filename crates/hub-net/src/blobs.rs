@@ -1,5 +1,7 @@
 //! Maintained Iroh Blobs adapter for immutable ciphertext.
 
+pub mod providers;
+
 use std::{collections::HashSet, ops::Deref, path::Path, sync::Arc};
 
 use hub_core::ids::{CiphertextBlobHash, ContentId};

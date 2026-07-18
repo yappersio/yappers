@@ -93,6 +93,11 @@ impl Store {
             .map_err(|_| StoreError::Corrupt("content lease recovery failed"))?;
         crate::pins::persistence::audit(&store.database)
             .map_err(|_| StoreError::Corrupt("content pin audit failed"))?;
+        match crate::content_provider_store::audit(&store.database) {
+            Ok(()) => {}
+            Err(crate::ContentProviderStoreError::Store(error)) => return Err(error),
+            Err(_) => return Err(StoreError::Corrupt("content provider audit failed")),
+        }
         Ok(store)
     }
 
@@ -316,6 +321,11 @@ impl Store {
     #[must_use]
     pub fn content_gc(&self) -> crate::ContentGcRepository<'_> {
         crate::ContentGcRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn content_providers(&self) -> crate::ContentProviderRepository<'_> {
+        crate::ContentProviderRepository::new(self)
     }
 
     pub(crate) fn database(&self) -> &redb::Database {

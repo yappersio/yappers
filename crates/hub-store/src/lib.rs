@@ -8,6 +8,7 @@ mod activity_retention;
 mod authority_commit;
 mod content_gc;
 mod content_meta;
+mod content_provider_store;
 mod content_staging;
 mod data_dir;
 mod db;
@@ -66,6 +67,13 @@ pub use content_meta::{
     ContentStagingToken, ContentTransferDirection, ContentTransferLease, ContentTransferLeaseToken,
     ContentTransferRecord, ContentTransferRepository, ContentTransferState,
     ContentTransferStoreError, MAX_CONTENT_TRANSFER_BYTES_TOTAL, MAX_CONTENT_TRANSFER_RECORDS,
+};
+pub use content_provider_store::{
+    ContentProviderApply, ContentProviderBook, ContentProviderBookKey, ContentProviderBookSnapshot,
+    ContentProviderKey, ContentProviderRecord, ContentProviderRepository,
+    ContentProviderStoreError, MAX_CONTENT_PROVIDER_BOOK_BYTES_TOTAL,
+    MAX_CONTENT_PROVIDER_BOOK_RECORD_BYTES, MAX_CONTENT_PROVIDER_BOOK_RECORDS,
+    MAX_CONTENT_PROVIDER_CANDIDATES, MAX_CONTENT_PROVIDER_HIGH_WATER, PersistedContentProviderBook,
 };
 pub use content_staging::{
     ContentSourceFile, ContentStagingError, ContentStagingFile, PublishedContent,
