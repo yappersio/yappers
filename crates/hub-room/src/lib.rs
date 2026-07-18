@@ -70,7 +70,8 @@ pub use channel_catch_up::{
 pub use channel_index_admission::{
     AcceptedRoomChannelIndexCandidate, RetainedRoomChannelIndexRecoveryInput,
     RoomChannelIndexAdmissionError, RoomChannelIndexAdmissionInput, RoomChannelIndexRecoveryInput,
-    admit_room_channel_index_candidate, recover_retained_room_channel_index,
+    admit_generated_room_channel_index_candidate, admit_room_channel_index_candidate,
+    recover_persisted_retained_room_channel_index, recover_retained_room_channel_index,
     recover_room_channel_index,
 };
 pub use channel_index_staging::{
@@ -117,13 +118,14 @@ pub use provider::{
 pub use retained_recovery::{
     AcceptedRetainedRoomClosure, RetainedRoomChannelIndexDocument,
     RetainedRoomClosureRecoveryError, RetainedRoomClosureRecoveryInput, RetainedRoomCoreDocument,
-    RetainedRoomSegmentDocument, recover_retained_room_closure,
+    RetainedRoomSegmentDocument, recover_persisted_retained_room_closure,
+    recover_retained_room_closure,
 };
 pub use retention_admission::{
     AcceptedRoomRetentionEvidence, RoomRetentionAdmissionError, RoomRetentionAdmissionInput,
     RoomRetentionRecoveryAdmissionInput, RoomRetentionRecoveryEvidence,
-    admit_room_retention_evidence, finalize_room_retention_recovery_evidence,
-    verify_room_retention_recovery_evidence,
+    admit_room_retention_evidence, finalize_persisted_room_retention_recovery_evidence,
+    finalize_room_retention_recovery_evidence, verify_room_retention_recovery_evidence,
 };
 pub use retention_authority::{
     ImportedRoomRetentionAuthorities, ImportedRoomRetentionAuthority, RoomRetentionAuthorityError,
