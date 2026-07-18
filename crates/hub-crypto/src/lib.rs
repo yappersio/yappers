@@ -31,8 +31,8 @@ pub use account_governance::{
     CryptographicallyVerifiedAccountGovernanceClosure, verify_account_governance_pages,
 };
 pub use content::{
-    ContentCryptoError, ContentKey, EncryptedContent, VerifiedContent, decrypt_content_container,
-    encrypt_content_container,
+    ContentCryptoError, ContentKey, EncryptedContent, VerifiedContent,
+    decrypt_content_container_to_staging, encrypt_content_container,
 };
 pub use device::{
     DeviceEncryptionKey, DeviceKeyBundle, DeviceSigningKey, LocallyAuthoredSourceOperation,

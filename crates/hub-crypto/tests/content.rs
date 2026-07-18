@@ -4,8 +4,8 @@ use hub_core::content::{
     CONTENT_CHUNK_PLAINTEXT_BYTES, CONTENT_CONTAINER_HEADER_BYTES, CONTENT_CONTAINER_PREFIX_BYTES,
 };
 use hub_crypto::{
-    ContentCryptoError, ContentKey, EntropyError, EntropySource, decrypt_content_container,
-    encrypt_content_container,
+    ContentCryptoError, ContentKey, EntropyError, EntropySource,
+    decrypt_content_container_to_staging, encrypt_content_container,
 };
 use zeroize::Zeroizing;
 
@@ -33,7 +33,7 @@ fn deterministic_container_matches_golden_hash() {
     );
 
     let mut output = Vec::new();
-    let verified = decrypt_content_container(
+    let verified = decrypt_content_container_to_staging(
         &mut Cursor::new(encrypted),
         &mut output,
         container.content_key(),
@@ -54,7 +54,7 @@ fn empty_and_multi_chunk_content_round_trip() {
     ] {
         let (container, encrypted) = encrypt(&plaintext);
         let mut output = Vec::new();
-        let verified = decrypt_content_container(
+        let verified = decrypt_content_container_to_staging(
             &mut Cursor::new(encrypted),
             &mut output,
             container.content_key(),
@@ -72,9 +72,12 @@ fn authentication_rejects_wrong_key_and_tampering() {
     let (container, encrypted) = encrypt(plaintext);
     let wrong_key = ContentKey::from_secret_bytes(Zeroizing::new([9; 32]));
     let mut output = Vec::new();
-    let error =
-        decrypt_content_container(&mut Cursor::new(encrypted.clone()), &mut output, &wrong_key)
-            .unwrap_err();
+    let error = decrypt_content_container_to_staging(
+        &mut Cursor::new(encrypted.clone()),
+        &mut output,
+        &wrong_key,
+    )
+    .unwrap_err();
     assert!(matches!(error, ContentCryptoError::AuthenticationFailed));
     assert!(output.is_empty());
 
@@ -145,8 +148,9 @@ fn assert_authentication_failure(
     output_stays_empty: bool,
 ) {
     let mut output = Vec::new();
-    let error = decrypt_content_container(&mut Cursor::new(encrypted), &mut output, content_key)
-        .unwrap_err();
+    let error =
+        decrypt_content_container_to_staging(&mut Cursor::new(encrypted), &mut output, content_key)
+            .unwrap_err();
     assert!(matches!(error, ContentCryptoError::AuthenticationFailed));
     if output_stays_empty {
         assert!(output.is_empty());
@@ -154,6 +158,6 @@ fn assert_authentication_failure(
 }
 
 fn decrypt_error(encrypted: Vec<u8>, content_key: &ContentKey) -> ContentCryptoError {
-    decrypt_content_container(&mut Cursor::new(encrypted), &mut Vec::new(), content_key)
+    decrypt_content_container_to_staging(&mut Cursor::new(encrypted), &mut Vec::new(), content_key)
         .unwrap_err()
 }

@@ -183,7 +183,13 @@ fn encrypt_content_container_with_material(
     })
 }
 
-pub fn decrypt_content_container(
+/// Decrypts into protected staging storage and returns proof of full verification.
+///
+/// On any error, `writer` may contain unauthenticated partial plaintext and
+/// must be discarded. Never pass a user-visible final destination. The caller
+/// may expose bytes only after this returns `Ok`, durable sync, and atomic
+/// finalization all succeed.
+pub fn decrypt_content_container_to_staging(
     reader: &mut impl Read,
     writer: &mut impl Write,
     content_key: &ContentKey,
