@@ -329,12 +329,7 @@ async fn expired_iroh_session_leaves_endpoints_clean_for_fresh_qr_retry() {
         )
         .await
         .unwrap();
-    assert!(
-        service
-            .authenticated_claim(retry_session)
-            .unwrap()
-            .is_some()
-    );
+    take_eventually(&service, retry_session).await;
 
     client.close().await;
     router.shutdown().await.unwrap();
