@@ -17,6 +17,7 @@ mod activity;
 mod content_cancel;
 mod content_download;
 mod content_finalize;
+mod content_prepare;
 mod content_transfer;
 mod delivery;
 mod delivery_retry;
@@ -117,13 +118,17 @@ pub use content_cancel::{
     ContentCancellationError, ContentCancellationReport, cancel_content_transfer,
 };
 pub use content_download::{
-    ContentCiphertextDownload, ContentDownloadError, ContentDownloadPlan, ContentDownloadPolicy,
+    ContentCiphertextDownload, ContentDownloadError, ContentDownloadPlan, ContentStoragePolicy,
     DEFAULT_CONTENT_CIPHERTEXT_QUOTA_BYTES, download_content_ciphertext,
     download_content_ciphertext_with_policy, prepare_content_download,
 };
 pub use content_finalize::{
     ContentFinalizationError, ContentFinalizationReport, finalize_downloaded_content,
     recover_content_finalization,
+};
+pub use content_prepare::{
+    ContentPreparationError, ContentPreparationRequest, PreparedOutgoingContent,
+    prepare_outgoing_content,
 };
 pub use content_transfer::{ContentOfferOutboundError, send_content_offer};
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};

@@ -8,12 +8,13 @@ use std::{
 };
 
 use hub_app::{
-    ContentDownloadError, DeliveryRetryRoute, DeliveryRetryRuntime, DeliveryRetryRuntimeConfig,
-    DeliveryRetryTrigger, FriendIngressError, FriendPacketAuthoringError, FriendPacketIngress,
-    FriendPacketIngressError, FriendPrivateDecisionWrite, FriendRequestIngress, HubApp,
-    LocalDiagnosticDirection, LocalDiagnosticOutcome, LocalDiagnosticProtocol,
-    LocalDiagnosticRuntime, ManifestRefreshIngress, ManifestRefreshRoute, NetworkActivityState,
-    RetryPolicy, RoomCreate, RoomJoinApprovalWrite, prepare_content_download,
+    ContentDownloadError, ContentPreparationRequest, ContentStoragePolicy, DeliveryRetryRoute,
+    DeliveryRetryRuntime, DeliveryRetryRuntimeConfig, DeliveryRetryTrigger, FriendIngressError,
+    FriendPacketAuthoringError, FriendPacketIngress, FriendPacketIngressError,
+    FriendPrivateDecisionWrite, FriendRequestIngress, HubApp, LocalDiagnosticDirection,
+    LocalDiagnosticOutcome, LocalDiagnosticProtocol, LocalDiagnosticRuntime,
+    ManifestRefreshIngress, ManifestRefreshRoute, NetworkActivityState, RetryPolicy, RoomCreate,
+    RoomJoinApprovalWrite, prepare_content_download, prepare_outgoing_content,
 };
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
@@ -49,20 +50,22 @@ use hub_core::{
 };
 use hub_crypto::{
     AccountMnemonic, ContentOfferParameters, DeviceKeyBundle, EntropyError, EntropySource,
-    IrohEndpointSecret, PacketMetadata, RootSigningKey, VaultPassword, VaultRecord, decrypt_packet,
-    encrypt_content_container, encrypt_packet, encrypt_packet_with_nonce, open_outbox_payload,
+    IrohEndpointSecret, PacketMetadata, RootSigningKey, VaultPassword, VaultRecord,
+    decrypt_content_container_to_staging, decrypt_packet, encrypt_content_container,
+    encrypt_packet, encrypt_packet_with_nonce, open_content_offer, open_outbox_payload,
     seal_content_offer, seal_content_source, seal_outbox_payload, verify_receipt_for_manifest,
 };
 use hub_net::{
-    AuthenticatedTransportPeer, EndpointConfig, EndpointMode, FriendControlBody,
-    FriendPacketClient, FriendPacketHandler, FriendPacketService, FriendPacketServiceError,
-    FriendRequestClient, FriendRequestHandler, HubDialer, HubProtocol, HubRouterBuilder,
-    HubTransportDiagnosticEvents, ManifestRefreshHandler, ProtocolLimits, read_frame,
-    write_wire_body,
+    AuthenticatedTransportPeer, EndpointConfig, EndpointMode, FilesystemBlobStore,
+    FriendControlBody, FriendPacketClient, FriendPacketHandler, FriendPacketService,
+    FriendPacketServiceError, FriendRequestClient, FriendRequestHandler, HubDialer, HubProtocol,
+    HubRouterBuilder, HubTransportDiagnosticEvents, ManifestRefreshHandler, ProtocolLimits,
+    read_frame, write_wire_body,
 };
 use hub_store::{ContentTransferDirection, ContentTransferState, InitialIdentity, SenderSelector};
 use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 use iroh::SecretKey;
+use tokio::io::AsyncReadExt;
 
 const SENDER_MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -1007,6 +1010,100 @@ async fn content_offer_ingress_commits_with_receipt_and_survives_restart() {
             .offer,
         offer
     );
+}
+
+#[tokio::test]
+async fn outgoing_file_preparation_encrypts_imports_and_persists_pin() {
+    let sender = AccountFixture::new(SENDER_MNEMONIC, 24);
+    let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 44);
+    let live = support::live_authenticated_peer(receiver.endpoint_secret.clone()).await;
+    let request = request_body(&receiver, &sender);
+    let sender_account = sender.root.account_id();
+    let receiver_account = receiver.root.account_id();
+    let sender_manifest = sender.proof.manifest.clone();
+    let sender_proof = sender.proof_bytes();
+    let sender_card = sender.card();
+    let receiver_manifest = receiver.proof.manifest.clone();
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(&directory.path().join("app"))).unwrap());
+    install_initial_account(&app, &sender, SENDER_MNEMONIC, 24);
+    let sender_device = Arc::new(sender.device);
+    FriendRequestIngress::with_clock(
+        Arc::clone(&app),
+        Arc::clone(&sender_device),
+        sender_proof.clone(),
+        fixed_time,
+    )
+    .unwrap()
+    .receive(live.peer(), FriendControlBody::Request(request))
+    .unwrap();
+    app.friend_authoring()
+        .accept(
+            Arc::clone(&sender_device),
+            sender_proof,
+            &sender_card,
+            receiver_account,
+            FriendRequestId::from_bytes([41; 16]),
+            2_500,
+            &mut PatternEntropy(97),
+        )
+        .unwrap();
+
+    let plaintext = b"sender preparation keeps plaintext out of control packets";
+    let source_path = directory.path().join("source.bin");
+    std::fs::write(&source_path, plaintext).unwrap();
+    let blobs = FilesystemBlobStore::load(directory.path().join("blobs"))
+        .await
+        .unwrap();
+    let prepared = prepare_outgoing_content(
+        &app,
+        &blobs,
+        Arc::clone(&sender_device),
+        &sender_manifest,
+        &receiver_manifest,
+        ContentPreparationRequest {
+            source_path: &source_path,
+            temporary_directory: directory.path(),
+            file_name: ContentFileName::new("prepared.bin".to_owned()).unwrap(),
+            media_type: None,
+            expires_at_ms: Some(10_000),
+            storage_policy: ContentStoragePolicy::default(),
+        },
+        3_000,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(prepared.plaintext_bytes, plaintext.len() as u64);
+    assert_eq!(prepared.offer.recipient_account, receiver_account);
+    let record = app
+        .store()
+        .content_transfers()
+        .get(prepared.offer.descriptor.binding.content_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.direction, ContentTransferDirection::Outgoing);
+    assert!(record.pinned);
+    assert!(record.source().is_some());
+    assert_eq!(record.peer_account, receiver_account);
+    assert_eq!(sender_account, sender_manifest.id_body.account_id);
+
+    let opened = open_content_offer(&receiver.device, &receiver_manifest, &prepared.offer).unwrap();
+    let (_, mut reader) = blobs
+        .open_verified_ciphertext(prepared.offer.descriptor.binding.ciphertext_blob_hash)
+        .await
+        .unwrap();
+    let mut ciphertext = Vec::new();
+    reader.read_to_end(&mut ciphertext).await.unwrap();
+    let mut decrypted = Vec::new();
+    decrypt_content_container_to_staging(
+        &mut Cursor::new(ciphertext),
+        &mut decrypted,
+        opened.content_key(),
+    )
+    .unwrap();
+    assert_eq!(decrypted, plaintext);
+    blobs.shutdown().await.unwrap();
 }
 
 #[tokio::test]

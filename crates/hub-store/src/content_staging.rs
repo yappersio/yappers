@@ -14,6 +14,30 @@ use crate::ContentStagingToken;
 const STAGING_PREFIX: &str = ".hub-stage-";
 const STAGING_SUFFIX: &str = ".part";
 
+pub struct ContentSourceFile {
+    byte_len: u64,
+    file: File,
+}
+
+impl ContentSourceFile {
+    pub fn open(path: &Path) -> Result<Self, ContentStagingError> {
+        let file = protected_read_options()
+            .open(path)
+            .map_err(|source| io_error("open content source", path, source))?;
+        let byte_len = ensure_regular_file(&file, path)?.len();
+        Ok(Self { byte_len, file })
+    }
+
+    #[must_use]
+    pub const fn byte_len(&self) -> u64 {
+        self.byte_len
+    }
+
+    pub fn reader(&mut self) -> &mut File {
+        &mut self.file
+    }
+}
+
 pub struct ContentStagingFile {
     content_id: ContentId,
     token: ContentStagingToken,
