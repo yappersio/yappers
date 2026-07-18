@@ -28,8 +28,8 @@ pub type ProtocolAcceptError = iroh::protocol::AcceptError;
 
 pub use authenticated_peer::AuthenticatedTransportPeer;
 pub use blobs::{
-    BlobProtocol, BlobStoreError, ContentPin, FilesystemBlobStore, MAX_CONTENT_PINS,
-    StoredCiphertextBlob,
+    BlobProtocol, BlobStoreError, CiphertextBlobStatus, ContentPin, FilesystemBlobStore,
+    MAX_CONTENT_PINS, StoredCiphertextBlob,
 };
 pub use diagnostics::{
     HubTransportDiagnosticEvent, HubTransportDiagnosticEvents, HubTransportDiagnosticOutcome,

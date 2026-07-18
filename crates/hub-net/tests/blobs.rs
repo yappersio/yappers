@@ -1,14 +1,19 @@
 use std::{
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use hub_core::ids::ContentId;
 use hub_net::{
-    BlobStoreError, ContentPin, EndpointConfig, EndpointMode, FilesystemBlobStore, HubRouterBuilder,
+    BlobStoreError, CiphertextBlobStatus, ContentPin, EndpointConfig, EndpointMode,
+    FilesystemBlobStore, HubRouterBuilder,
 };
 use iroh::SecretKey;
+use iroh_blobs::provider::events::{
+    EventMask, EventSender, ProviderMessage, RequestMode, RequestUpdate, ThrottleMode,
+};
 use tokio::io::AsyncReadExt;
+use tokio::sync::oneshot;
 
 #[tokio::test]
 async fn encrypted_blob_import_download_export_round_trip() {
@@ -16,6 +21,190 @@ async fn encrypted_blob_import_download_export_round_trip() {
     let result = run_round_trip(&root).await;
     let _ = std::fs::remove_dir_all(&root);
     result.unwrap();
+}
+
+#[tokio::test]
+async fn partial_download_survives_restart_and_resumes_from_another_provider() {
+    let root = test_root();
+    let result = run_restart_resume(&root).await;
+    let _ = std::fs::remove_dir_all(&root);
+    result.unwrap();
+}
+
+async fn run_restart_resume(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    std::fs::create_dir_all(root)?;
+    let source_path = root.join("resume.source");
+    let ciphertext = vec![0x5a; 8 * 1024 * 1024];
+    std::fs::write(&source_path, &ciphertext)?;
+    let content_id = ContentId::from_bytes([0x61; 32]);
+
+    let first_provider_store = FilesystemBlobStore::load(root.join("provider-one")).await?;
+    let first_stored = first_provider_store
+        .import_pinned_ciphertext(&source_path, content_id)
+        .await?;
+    let second_provider_store = FilesystemBlobStore::load(root.join("provider-two")).await?;
+    let second_stored = second_provider_store
+        .import_pinned_ciphertext(&source_path, content_id)
+        .await?;
+    assert_eq!(first_stored, second_stored);
+
+    let first_endpoint =
+        EndpointConfig::new(SecretKey::from_bytes(&[0x62; 32]), EndpointMode::LocalOnly)
+            .bind()
+            .await?;
+    let (first_events, first_progress) = throttled_progress_events();
+    let first_router = HubRouterBuilder::new(first_endpoint)
+        .accept_blob_protocol(first_provider_store.protocol_with_events(first_events))?
+        .spawn()?;
+
+    let receiver_root = root.join("receiver-resume");
+    let receiver_store = FilesystemBlobStore::load(&receiver_root).await?;
+    let receiver_endpoint =
+        EndpointConfig::new(SecretKey::from_bytes(&[0x63; 32]), EndpointMode::LocalOnly)
+            .bind()
+            .await?;
+    let interrupted_store = receiver_store.clone();
+    let interrupted_endpoint = receiver_endpoint.clone();
+    let first_provider = first_router.endpoint().addr();
+    let interrupted = tokio::spawn(async move {
+        interrupted_store
+            .download_ciphertext(
+                &interrupted_endpoint,
+                first_provider,
+                content_id,
+                first_stored.hash,
+            )
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(10), first_progress).await??;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if matches!(
+                receiver_store
+                    .ciphertext_status(first_stored.hash)
+                    .await
+                    .expect("read partial status"),
+                CiphertextBlobStatus::Partial { .. }
+            ) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    interrupted.abort();
+    match interrupted.await {
+        Err(error) => assert!(error.is_cancelled()),
+        Ok(Err(_)) => {}
+        Ok(Ok(downloaded)) => panic!("interrupted download completed: {downloaded:?}"),
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    receiver_store.shutdown().await?;
+    first_router.shutdown().await?;
+
+    let reopened = FilesystemBlobStore::load(&receiver_root).await?;
+    assert!(matches!(
+        reopened.ciphertext_status(first_stored.hash).await?,
+        CiphertextBlobStatus::Partial { .. }
+    ));
+
+    let second_endpoint =
+        EndpointConfig::new(SecretKey::from_bytes(&[0x64; 32]), EndpointMode::LocalOnly)
+            .bind()
+            .await?;
+    let (second_events, second_payload_bytes) = completion_events();
+    let second_router = HubRouterBuilder::new(second_endpoint)
+        .accept_blob_protocol(second_provider_store.protocol_with_events(second_events))?
+        .spawn()?;
+    let downloaded = reopened
+        .download_ciphertext(
+            &receiver_endpoint,
+            second_router.endpoint().addr(),
+            content_id,
+            first_stored.hash,
+        )
+        .await?;
+    let resumed_payload_bytes =
+        tokio::time::timeout(Duration::from_secs(10), second_payload_bytes).await??;
+    assert_eq!(downloaded, first_stored);
+    assert!(resumed_payload_bytes > 0);
+    assert!(resumed_payload_bytes < first_stored.ciphertext_size);
+
+    let (_, mut reader) = reopened.open_verified_ciphertext(first_stored.hash).await?;
+    let mut opened = Vec::new();
+    reader.read_to_end(&mut opened).await?;
+    assert_eq!(opened, ciphertext);
+
+    reopened.shutdown().await?;
+    receiver_endpoint.close().await;
+    second_router.shutdown().await?;
+    Ok(())
+}
+
+fn throttled_progress_events() -> (EventSender, oneshot::Receiver<()>) {
+    let mask = EventMask {
+        get: RequestMode::InterceptLog,
+        throttle: ThrottleMode::Intercept,
+        ..EventMask::DEFAULT
+    };
+    let (events, mut messages) = EventSender::channel(32, mask);
+    let (progress_tx, progress_rx) = oneshot::channel();
+    tokio::spawn(async move {
+        let mut progress_tx = Some(progress_tx);
+        while let Some(message) = messages.recv().await {
+            match message {
+                ProviderMessage::GetRequestReceived(message) => {
+                    message.tx.send(Ok(())).await.ok();
+                    if let Some(progress_tx) = progress_tx.take() {
+                        tokio::spawn(async move {
+                            let mut updates = message.rx;
+                            while let Ok(Some(update)) = updates.recv().await {
+                                if matches!(update, RequestUpdate::Progress(_)) {
+                                    progress_tx.send(()).ok();
+                                    break;
+                                }
+                            }
+                        });
+                    }
+                }
+                ProviderMessage::Throttle(message) => {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    message.tx.send(Ok(())).await.ok();
+                }
+                _ => {}
+            }
+        }
+    });
+    (events, progress_rx)
+}
+
+fn completion_events() -> (EventSender, oneshot::Receiver<u64>) {
+    let mask = EventMask {
+        get: RequestMode::InterceptLog,
+        ..EventMask::DEFAULT
+    };
+    let (events, mut messages) = EventSender::channel(32, mask);
+    let (completed_tx, completed_rx) = oneshot::channel();
+    tokio::spawn(async move {
+        let mut completed_tx = Some(completed_tx);
+        while let Some(message) = messages.recv().await {
+            if let ProviderMessage::GetRequestReceived(message) = message {
+                message.tx.send(Ok(())).await.ok();
+                if let Some(completed_tx) = completed_tx.take() {
+                    tokio::spawn(async move {
+                        let mut updates = message.rx;
+                        while let Ok(Some(update)) = updates.recv().await {
+                            if let RequestUpdate::Completed(completed) = update {
+                                completed_tx.send(completed.stats.payload_bytes_sent).ok();
+                                break;
+                            }
+                        }
+                    });
+                }
+            }
+        }
+    });
+    (events, completed_rx)
 }
 
 async fn run_round_trip(root: &Path) -> Result<(), Box<dyn std::error::Error>> {

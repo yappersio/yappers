@@ -7,6 +7,7 @@ use iroh::{Endpoint, EndpointAddr};
 use iroh_blobs::{
     BlobFormat, BlobsProtocol, Hash,
     api::blobs::{BlobReader, BlobStatus},
+    provider::events::EventSender,
     store::fs::FsStore,
 };
 use n0_future::StreamExt;
@@ -32,6 +33,28 @@ impl FilesystemBlobStore {
     #[must_use]
     pub fn protocol(&self) -> BlobProtocol {
         BlobsProtocol::new(&self.inner, None)
+    }
+
+    #[must_use]
+    pub fn protocol_with_events(&self, events: EventSender) -> BlobProtocol {
+        BlobsProtocol::new(&self.inner, Some(events))
+    }
+
+    pub async fn ciphertext_status(
+        &self,
+        hash: CiphertextBlobHash,
+    ) -> Result<CiphertextBlobStatus, BlobStoreError> {
+        let status = self
+            .inner
+            .blobs()
+            .status(Hash::from_bytes(hash.into_bytes()))
+            .await
+            .map_err(|error| BlobStoreError::upstream("read ciphertext status", error))?;
+        Ok(match status {
+            BlobStatus::NotFound => CiphertextBlobStatus::Missing,
+            BlobStatus::Partial { size } => CiphertextBlobStatus::Partial { size },
+            BlobStatus::Complete { size } => CiphertextBlobStatus::Complete { size },
+        })
     }
 
     pub async fn import_pinned_ciphertext(
@@ -233,6 +256,13 @@ impl FilesystemBlobStore {
 pub struct StoredCiphertextBlob {
     pub hash: CiphertextBlobHash,
     pub ciphertext_size: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CiphertextBlobStatus {
+    Missing,
+    Partial { size: Option<u64> },
+    Complete { size: u64 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
