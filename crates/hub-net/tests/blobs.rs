@@ -51,7 +51,7 @@ async fn run_round_trip(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
         EndpointConfig::new(SecretKey::from_bytes(&[0x52; 32]), EndpointMode::LocalOnly)
             .bind()
             .await?;
-    receiver_store
+    let downloaded = receiver_store
         .download_ciphertext(
             &receiver_endpoint,
             router.endpoint().addr(),
@@ -59,6 +59,7 @@ async fn run_round_trip(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
             stored.hash,
         )
         .await?;
+    assert_eq!(downloaded, stored);
 
     let exported_path = root.join("ciphertext.exported");
     let exported_size = receiver_store

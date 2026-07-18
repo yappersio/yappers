@@ -4,7 +4,7 @@ use std::path::Path;
 
 use hub_core::ids::{CiphertextBlobHash, ContentId};
 use iroh::{Endpoint, EndpointAddr};
-use iroh_blobs::{BlobFormat, BlobsProtocol, Hash, store::fs::FsStore};
+use iroh_blobs::{BlobFormat, BlobsProtocol, Hash, api::blobs::BlobStatus, store::fs::FsStore};
 
 const CONTENT_PIN_PREFIX: &[u8] = b"hub/content/";
 
@@ -61,19 +61,31 @@ impl FilesystemBlobStore {
         provider: EndpointAddr,
         content_id: ContentId,
         hash: CiphertextBlobHash,
-    ) -> Result<(), BlobStoreError> {
+    ) -> Result<StoredCiphertextBlob, BlobStoreError> {
         let connection = endpoint
             .connect(provider, iroh_blobs::ALPN)
             .await
             .map_err(|error| BlobStoreError::upstream("connect provider", error))?;
+        let hash = Hash::from_bytes(hash.into_bytes());
         self.inner
             .remote()
-            .fetch(connection, Hash::from_bytes(hash.into_bytes()))
+            .fetch(connection, hash)
             .await
             .map_err(|error| BlobStoreError::upstream("download ciphertext", error))?;
-        self.pin_hash(content_id, Hash::from_bytes(hash.into_bytes()))
-            .await?;
-        Ok(())
+        let ciphertext_size =
+            match self.inner.blobs().status(hash).await.map_err(|error| {
+                BlobStoreError::upstream("read downloaded ciphertext status", error)
+            })? {
+                BlobStatus::Complete { size } => size,
+                BlobStatus::NotFound | BlobStatus::Partial { .. } => {
+                    return Err(BlobStoreError::IncompleteDownload);
+                }
+            };
+        self.pin_hash(content_id, hash).await?;
+        Ok(StoredCiphertextBlob {
+            hash: CiphertextBlobHash::from_bytes(*hash.as_bytes()),
+            ciphertext_size,
+        })
     }
 
     pub async fn export_ciphertext(
@@ -139,6 +151,8 @@ pub enum BlobStoreError {
     ContentPinConflict(ContentId),
     #[error("Iroh Blobs returned a non-raw format for ciphertext")]
     UnexpectedBlobFormat,
+    #[error("Iroh Blobs download did not reach complete verified state")]
+    IncompleteDownload,
     #[error("blob store {operation} failed: {detail}")]
     Upstream {
         operation: &'static str,
