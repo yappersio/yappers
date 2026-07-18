@@ -70,11 +70,12 @@ pub use content_meta::{
     ContentTransferStoreError, MAX_CONTENT_TRANSFER_BYTES_TOTAL, MAX_CONTENT_TRANSFER_RECORDS,
 };
 pub use content_provider_store::{
-    ContentProviderApply, ContentProviderBook, ContentProviderBookKey, ContentProviderBookSnapshot,
-    ContentProviderKey, ContentProviderRecord, ContentProviderRepository,
-    ContentProviderStoreError, MAX_CONTENT_PROVIDER_BOOK_BYTES_TOTAL,
-    MAX_CONTENT_PROVIDER_BOOK_RECORD_BYTES, MAX_CONTENT_PROVIDER_BOOK_RECORDS,
-    MAX_CONTENT_PROVIDER_CANDIDATES, MAX_CONTENT_PROVIDER_HIGH_WATER, PersistedContentProviderBook,
+    ContentProviderApply, ContentProviderBook, ContentProviderBookKey, ContentProviderBookPage,
+    ContentProviderBookSnapshot, ContentProviderKey, ContentProviderRecord,
+    ContentProviderRepository, ContentProviderStoreError, MAX_CONTENT_PROVIDER_BOOK_BYTES_TOTAL,
+    MAX_CONTENT_PROVIDER_BOOK_PAGE, MAX_CONTENT_PROVIDER_BOOK_RECORD_BYTES,
+    MAX_CONTENT_PROVIDER_BOOK_RECORDS, MAX_CONTENT_PROVIDER_CANDIDATES,
+    MAX_CONTENT_PROVIDER_HIGH_WATER, PersistedContentProviderBook,
 };
 pub use content_resource_policy::{
     ContentResourceConditionPolicy, ContentResourcePolicy, ContentResourcePolicyRecord,

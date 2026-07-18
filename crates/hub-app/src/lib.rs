@@ -20,6 +20,7 @@ mod content_finalize;
 mod content_gc;
 mod content_prepare;
 mod content_provider;
+mod content_provider_lifecycle;
 mod content_reconcile;
 mod content_resource_policy;
 mod content_serve;
@@ -144,6 +145,12 @@ pub use content_prepare::{
 };
 pub use content_provider::{
     ContentProviderLifecycleError, PublishedContactProviderClaim, publish_contact_provider_claim,
+};
+pub use content_provider_lifecycle::{
+    ContentProviderLifecycleAction, ContentProviderLifecycleActionReason,
+    ContentProviderLifecycleFailure, ContentProviderLifecycleFailureKind,
+    ContentProviderLifecycleReconcileError, ContentProviderLifecycleReport,
+    reconcile_content_provider_lifecycle,
 };
 pub use content_reconcile::{
     ContentPinReconciliationError, ContentPinReconciliationReport, reconcile_content_pins,
