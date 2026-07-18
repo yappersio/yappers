@@ -11,13 +11,15 @@ use std::{
 use hub_app::{
     AccountBackupError, AccountInitializationError, AccountInitializationOutcome,
     AccountPairingApprovalError, AccountStateChange, BACKUP_VERIFICATION_WORDS,
-    FriendPrivateDecisionError, HubApp, InitialVaultProtector, ProfileAuthoringError,
+    ContentPinReconciliationError, ContentPinReconciliationReport, FriendPrivateDecisionError,
+    HubApp, InitialVaultProtector, ProfileAuthoringError, reconcile_content_pins,
 };
 use hub_core::{
     ids::{AccountId, DeliveryId, FriendRequestId},
     pairing_code::decode_pairing_qr,
 };
 use hub_crypto::CryptoError;
+use hub_net::FilesystemBlobStore;
 use hub_store::{LocalIdentity, StoreError};
 use serde::{Serialize, Serializer};
 use tokio::sync::Mutex as AsyncMutex;
@@ -31,6 +33,7 @@ use crate::projection::{ReadyAccountSnapshot, ready_account_snapshot};
 const MAX_SEED_INPUT_BYTES: usize = 512;
 const MAX_BACKUP_WORD_INPUT_BYTES: usize = 32;
 const MAX_PAIRING_CODE_INPUT_BYTES: usize = 2 * 1024;
+const CONTENT_BLOB_DIRECTORY: &str = "content-blobs";
 
 mod friendship;
 pub use friendship::FriendControlResponse;
@@ -61,6 +64,7 @@ pub struct DesktopState {
     joiner_pairing_task: Mutex<Option<joiner_pairing::JoinerPairingTaskSlot>>,
     next_pairing_attempt: AtomicU64,
     network: AsyncMutex<DesktopNetwork>,
+    content_blobs: AsyncMutex<Option<FilesystemBlobStore>>,
     network_status: AtomicU8,
     friend_code_published: AtomicBool,
     shutting_down: AtomicBool,
@@ -251,6 +255,8 @@ pub enum DesktopOpenError {
     NetworkConfig(#[from] DesktopNetworkConfigError),
     #[error(transparent)]
     PairingRecovery(#[from] hub_app::PairingRecoveryError),
+    #[error(transparent)]
+    ContentStorage(#[from] ContentPinReconciliationError),
 }
 
 impl DesktopState {
@@ -290,6 +296,7 @@ impl DesktopState {
             joiner_pairing_task: Mutex::new(None),
             next_pairing_attempt: AtomicU64::new(0),
             network: AsyncMutex::new(DesktopNetwork::new(network_config)),
+            content_blobs: AsyncMutex::new(None),
             network_status: AtomicU8::new(network_status as u8),
             friend_code_published: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
@@ -302,6 +309,27 @@ impl DesktopState {
             .lock()
             .map_err(|_| DesktopStateError::StateUnavailable)?;
         self.build_snapshot(account, self.revision.load(Ordering::Acquire))
+    }
+
+    pub async fn initialize_content_storage(
+        &self,
+    ) -> Result<ContentPinReconciliationReport, ContentPinReconciliationError> {
+        let mut content_blobs = self.content_blobs.lock().await;
+        if let Some(blobs) = content_blobs.as_ref() {
+            return reconcile_content_pins(&self.app, blobs).await;
+        }
+        let root = self.app.store().data_dir().join(CONTENT_BLOB_DIRECTORY);
+        let blobs = FilesystemBlobStore::load(root).await?;
+        match reconcile_content_pins(&self.app, &blobs).await {
+            Ok(report) => {
+                *content_blobs = Some(blobs);
+                Ok(report)
+            }
+            Err(error) => {
+                let _ = blobs.shutdown().await;
+                Err(error)
+            }
+        }
     }
 
     #[must_use]
@@ -613,15 +641,31 @@ impl DesktopState {
         self.shutting_down.store(true, Ordering::Release);
         self.shutdown_joiner_pairing().await;
         let _operation = self.operations.lock().await;
-        let mut network = self.network.lock().await;
-        if !network.is_configured() {
-            return self.set_network_status(NetworkStatus::Unconfigured);
-        }
-        let status = match network.shutdown().await {
-            Ok(_) => NetworkStatus::Stopped,
-            Err(_) => NetworkStatus::Error,
+        let status = {
+            let mut network = self.network.lock().await;
+            if !network.is_configured() {
+                NetworkStatus::Unconfigured
+            } else {
+                match network.shutdown().await {
+                    Ok(_) => NetworkStatus::Stopped,
+                    Err(_) => NetworkStatus::Error,
+                }
+            }
+        };
+        let status = if self.shutdown_content_storage().await.is_ok() {
+            status
+        } else {
+            NetworkStatus::Error
         };
         self.set_network_status(status)
+    }
+
+    async fn shutdown_content_storage(&self) -> Result<(), hub_net::BlobStoreError> {
+        let blobs = self.content_blobs.lock().await.take();
+        match blobs {
+            Some(blobs) => blobs.shutdown().await,
+            None => Ok(()),
+        }
     }
 
     fn build_snapshot(

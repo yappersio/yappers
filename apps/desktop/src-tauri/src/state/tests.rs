@@ -22,6 +22,24 @@ fn empty_store_reports_uninitialized_account() {
     ));
 }
 
+#[tokio::test]
+async fn content_storage_initializes_reconciles_and_shuts_down() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open_with_network(Some(directory.path()), None).unwrap();
+
+    let report = state.initialize_content_storage().await.unwrap();
+    assert_eq!(report.scanned_pins, 0);
+    assert_eq!(report.retained_pins, 0);
+    assert_eq!(report.removed_orphans, 0);
+    assert!(directory.path().join(CONTENT_BLOB_DIRECTORY).is_dir());
+    assert!(state.content_blobs.lock().await.is_some());
+
+    let repeated = state.initialize_content_storage().await.unwrap();
+    assert_eq!(repeated, report);
+    state.shutdown_content_storage().await.unwrap();
+    assert!(state.content_blobs.lock().await.is_none());
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn create_returns_seed_once_and_redacts_debug() {

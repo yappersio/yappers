@@ -28,7 +28,9 @@ pub fn run() {
     }));
     let app = builder
         .setup(|app| {
-            app.manage(state::DesktopState::open(None)?);
+            let state = state::DesktopState::open(None)?;
+            tauri::async_runtime::block_on(state.initialize_content_storage())?;
+            app.manage(state);
             window_lifecycle::install(app)?;
             spawn_account_state_listener(app.handle().clone());
             spawn_network_start(app.handle().clone());
