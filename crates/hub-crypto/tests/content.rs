@@ -1,11 +1,15 @@
-use std::io::Cursor;
+use std::{
+    io::{self, Cursor, Write},
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use hub_core::content::{
     CONTENT_CHUNK_PLAINTEXT_BYTES, CONTENT_CONTAINER_HEADER_BYTES, CONTENT_CONTAINER_PREFIX_BYTES,
 };
 use hub_crypto::{
     ContentCryptoError, ContentKey, EntropyError, EntropySource,
-    decrypt_content_container_to_staging, encrypt_content_container,
+    decrypt_content_container_to_staging, decrypt_content_container_to_staging_cancellable,
+    encrypt_content_container,
 };
 use zeroize::Zeroizing;
 
@@ -127,6 +131,45 @@ fn malformed_lengths_and_output_position_fail_closed() {
     )
     .unwrap_err();
     assert!(matches!(error, ContentCryptoError::OutputNotAtStart));
+}
+
+#[test]
+fn cancellation_stops_before_the_next_authenticated_chunk() {
+    let plaintext = vec![0x5a; CONTENT_CHUNK_PLAINTEXT_BYTES as usize + 19];
+    let (container, encrypted) = encrypt(&plaintext);
+    let cancelled = AtomicBool::new(false);
+    let mut output = CancelAfterFirstWrite {
+        bytes: Vec::new(),
+        cancelled: &cancelled,
+    };
+
+    let error = decrypt_content_container_to_staging_cancellable(
+        &mut Cursor::new(encrypted),
+        &mut output,
+        container.content_key(),
+        &cancelled,
+    )
+    .unwrap_err();
+
+    assert!(matches!(error, ContentCryptoError::Cancelled));
+    assert_eq!(output.bytes.len(), CONTENT_CHUNK_PLAINTEXT_BYTES as usize);
+}
+
+struct CancelAfterFirstWrite<'a> {
+    bytes: Vec<u8>,
+    cancelled: &'a AtomicBool,
+}
+
+impl Write for CancelAfterFirstWrite<'_> {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.bytes.extend_from_slice(buffer);
+        self.cancelled.store(true, Ordering::Release);
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 fn encrypt(plaintext: &[u8]) -> (hub_crypto::EncryptedContent, Vec<u8>) {

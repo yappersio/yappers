@@ -67,7 +67,10 @@ pub mod sync;
 use std::{
     collections::BTreeMap,
     path::Path,
-    sync::{Arc, Mutex, Weak},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+    },
 };
 
 pub use account_backup::{
@@ -311,12 +314,85 @@ pub struct HubApp {
     room_owners: sync::RoomOwners,
     room_authority: sync::RoomAuthorityRegistry,
     delivery_locks: Mutex<BTreeMap<hub_core::ids::DeliveryId, Weak<tokio::sync::Mutex<()>>>>,
+    content_transfer_coordination:
+        Mutex<BTreeMap<hub_core::ids::ContentId, Weak<ContentTransferCoordination>>>,
     account_backup_operations: Mutex<()>,
     content_blob_operations: tokio::sync::Mutex<()>,
     account_changes: tokio::sync::broadcast::Sender<AccountStateChange>,
 }
 
 const ACCOUNT_STATE_CHANGE_CAPACITY: usize = 64;
+
+struct ContentTransferCoordination {
+    operation: Arc<tokio::sync::Mutex<()>>,
+    cancel_generation: AtomicU64,
+    cancel_waiters: AtomicUsize,
+    cancel_notify: tokio::sync::Notify,
+}
+
+impl ContentTransferCoordination {
+    fn new() -> Self {
+        Self {
+            operation: Arc::new(tokio::sync::Mutex::new(())),
+            cancel_generation: AtomicU64::new(0),
+            cancel_waiters: AtomicUsize::new(0),
+            cancel_notify: tokio::sync::Notify::new(),
+        }
+    }
+
+    fn operation_token(self: &Arc<Self>) -> ContentOperationToken {
+        ContentOperationToken {
+            coordination: Arc::clone(self),
+            generation: self.cancel_generation.load(Ordering::Acquire),
+        }
+    }
+
+    fn begin_cancel(self: &Arc<Self>) -> ContentCancelIntent {
+        self.cancel_waiters.fetch_add(1, Ordering::AcqRel);
+        self.cancel_generation.fetch_add(1, Ordering::AcqRel);
+        self.cancel_notify.notify_waiters();
+        ContentCancelIntent {
+            coordination: Arc::clone(self),
+        }
+    }
+}
+
+pub(crate) struct ContentOperationToken {
+    coordination: Arc<ContentTransferCoordination>,
+    generation: u64,
+}
+
+impl ContentOperationToken {
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.coordination.cancel_waiters.load(Ordering::Acquire) != 0
+            || self.coordination.cancel_generation.load(Ordering::Acquire) != self.generation
+    }
+
+    pub(crate) async fn cancelled(&self) {
+        loop {
+            let notified = self.coordination.cancel_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.is_cancelled() {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
+struct ContentCancelIntent {
+    coordination: Arc<ContentTransferCoordination>,
+}
+
+impl Drop for ContentCancelIntent {
+    fn drop(&mut self) {
+        self.coordination
+            .cancel_waiters
+            .fetch_sub(1, Ordering::AcqRel);
+        self.coordination.cancel_notify.notify_waiters();
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AccountStateChange {
@@ -357,6 +433,7 @@ impl HubApp {
             room_owners: sync::RoomOwners::default(),
             room_authority: sync::RoomAuthorityRegistry::default(),
             delivery_locks: Mutex::new(BTreeMap::new()),
+            content_transfer_coordination: Mutex::new(BTreeMap::new()),
             account_backup_operations: Mutex::new(()),
             content_blob_operations: tokio::sync::Mutex::new(()),
             account_changes,
@@ -972,6 +1049,19 @@ impl HubApp {
         let lock = Arc::new(tokio::sync::Mutex::new(()));
         locks.insert(delivery_id, Arc::downgrade(&lock));
         Some(lock)
+    }
+
+    fn content_transfer_coordination(
+        &self,
+        content_id: hub_core::ids::ContentId,
+    ) -> Option<Arc<ContentTransferCoordination>> {
+        let mut entries = self.content_transfer_coordination.lock().ok()?;
+        if let Some(coordination) = entries.get(&content_id).and_then(Weak::upgrade) {
+            return Some(coordination);
+        }
+        let coordination = Arc::new(ContentTransferCoordination::new());
+        entries.insert(content_id, Arc::downgrade(&coordination));
+        Some(coordination)
     }
 
     #[must_use]

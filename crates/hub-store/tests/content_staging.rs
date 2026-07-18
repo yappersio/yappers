@@ -1,4 +1,7 @@
-use std::io::{Cursor, Read, Write};
+use std::{
+    io::{Cursor, Read, Write},
+    sync::atomic::AtomicBool,
+};
 
 use hub_crypto::{
     EntropyError, EntropySource, VerifiedContent, decrypt_content_container_to_staging,
@@ -174,6 +177,27 @@ fn staging_rejects_wrong_hash_and_different_parent() {
         .unwrap()
         .discard()
         .unwrap();
+}
+
+#[test]
+fn cancelled_publication_leaves_destination_hidden() {
+    let temp = tempfile::tempdir().unwrap();
+    let verified = verified_for(PLAINTEXT, 10);
+    let token = ContentStagingToken::from_bytes([11; 16]);
+    let mut staging =
+        ContentStagingFile::create(temp.path(), verified.content_id(), token).unwrap();
+    staging.writer().write_all(PLAINTEXT).unwrap();
+    let destination = temp.path().join("cancelled.bin");
+    let cancelled = AtomicBool::new(true);
+
+    let error = match staging.publish_cancellable(&destination, &verified, &cancelled) {
+        Ok(_) => panic!("cancelled staging must not publish"),
+        Err(error) => error,
+    };
+
+    assert!(matches!(error, ContentStagingError::Cancelled));
+    assert!(!destination.exists());
+    ContentStagingFile::discard_token(temp.path(), token).unwrap();
 }
 
 struct RepeatedEntropy(u8);

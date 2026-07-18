@@ -4,6 +4,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 use hub_core::ids::ContentId;
@@ -126,10 +127,20 @@ impl ContentStagingFile {
     }
 
     pub fn publish(
-        mut self,
+        self,
         destination: &Path,
         verified: &VerifiedContent,
     ) -> Result<PublishedContent, ContentStagingError> {
+        self.publish_cancellable(destination, verified, &AtomicBool::new(false))
+    }
+
+    pub fn publish_cancellable(
+        mut self,
+        destination: &Path,
+        verified: &VerifiedContent,
+        cancelled: &AtomicBool,
+    ) -> Result<PublishedContent, ContentStagingError> {
+        require_not_cancelled(cancelled)?;
         if verified.content_id() != self.content_id {
             return Err(ContentStagingError::VerificationMismatch);
         }
@@ -146,7 +157,8 @@ impl ContentStagingFile {
         if destination_parent != self.parent || destination.file_name().is_none() {
             return Err(ContentStagingError::DifferentVolumeOrParent);
         }
-        verify_staged(&mut self.file, &self.path, verified)?;
+        verify_staged(&mut self.file, &self.path, verified, cancelled)?;
+        require_not_cancelled(cancelled)?;
         publish_no_replace(&self.path, destination)
             .map_err(|source| io_error("publish staging file", destination, source))?;
         sync_parent(&self.parent)
@@ -155,7 +167,13 @@ impl ContentStagingFile {
         remove_if_present(&self.path)?;
         sync_parent(&self.parent)
             .map_err(|source| io_error("sync destination parent", &self.parent, source))?;
-        PublishedContent::recover(destination, self.content_id, self.token, verified)
+        PublishedContent::recover_cancellable(
+            destination,
+            self.content_id,
+            self.token,
+            verified,
+            cancelled,
+        )
     }
 }
 
@@ -172,13 +190,30 @@ impl PublishedContent {
         staging_token: ContentStagingToken,
         verified: &VerifiedContent,
     ) -> Result<Self, ContentStagingError> {
+        Self::recover_cancellable(
+            destination,
+            content_id,
+            staging_token,
+            verified,
+            &AtomicBool::new(false),
+        )
+    }
+
+    pub fn recover_cancellable(
+        destination: &Path,
+        content_id: ContentId,
+        staging_token: ContentStagingToken,
+        verified: &VerifiedContent,
+        cancelled: &AtomicBool,
+    ) -> Result<Self, ContentStagingError> {
+        require_not_cancelled(cancelled)?;
         if verified.content_id() != content_id {
             return Err(ContentStagingError::VerificationMismatch);
         }
         let mut file = protected_read_options()
             .open(destination)
             .map_err(|source| io_error("open published content", destination, source))?;
-        verify_file(&mut file, destination, verified, false)?;
+        verify_file(&mut file, destination, verified, false, cancelled)?;
         Ok(Self {
             content_id,
             staging_token,
@@ -191,8 +226,9 @@ fn verify_staged(
     file: &mut File,
     path: &Path,
     verified: &VerifiedContent,
+    cancelled: &AtomicBool,
 ) -> Result<(), ContentStagingError> {
-    verify_file(file, path, verified, true)
+    verify_file(file, path, verified, true, cancelled)
 }
 
 fn verify_file(
@@ -200,7 +236,9 @@ fn verify_file(
     path: &Path,
     verified: &VerifiedContent,
     sync: bool,
+    cancelled: &AtomicBool,
 ) -> Result<(), ContentStagingError> {
+    require_not_cancelled(cancelled)?;
     if sync {
         file.sync_all()
             .map_err(|source| io_error("sync staging file", path, source))?;
@@ -217,6 +255,7 @@ fn verify_file(
     let mut hasher = blake3::Hasher::new();
     let mut buffer = [0_u8; 64 * 1024];
     loop {
+        require_not_cancelled(cancelled)?;
         let read = file
             .read(&mut buffer)
             .map_err(|source| io_error("verify staging file", path, source))?;
@@ -225,10 +264,19 @@ fn verify_file(
         }
         hasher.update(&buffer[..read]);
     }
+    require_not_cancelled(cancelled)?;
     if hasher.finalize().as_bytes() != verified.plaintext_blake3() {
         return Err(ContentStagingError::HashMismatch);
     }
     Ok(())
+}
+
+fn require_not_cancelled(cancelled: &AtomicBool) -> Result<(), ContentStagingError> {
+    if cancelled.load(Ordering::Acquire) {
+        Err(ContentStagingError::Cancelled)
+    } else {
+        Ok(())
+    }
 }
 
 fn staging_name(token: ContentStagingToken) -> String {
@@ -329,6 +377,8 @@ fn io_error(operation: &'static str, _path: &Path, source: std::io::Error) -> Co
 
 #[derive(Debug, thiserror::Error)]
 pub enum ContentStagingError {
+    #[error("content staging operation was cancelled")]
+    Cancelled,
     #[error("content staging destination is invalid")]
     InvalidDestination,
     #[error("content staging and destination must share the exact parent directory")]

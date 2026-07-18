@@ -3,6 +3,7 @@
 use std::{
     fmt,
     io::{self, Read, Seek, SeekFrom, Write},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 use chacha20poly1305::{
@@ -223,6 +224,21 @@ pub fn decrypt_content_container_to_staging(
     writer: &mut impl Write,
     content_key: &ContentKey,
 ) -> Result<VerifiedContent, ContentCryptoError> {
+    decrypt_content_container_to_staging_cancellable(
+        reader,
+        writer,
+        content_key,
+        &AtomicBool::new(false),
+    )
+}
+
+pub fn decrypt_content_container_to_staging_cancellable(
+    reader: &mut impl Read,
+    writer: &mut impl Write,
+    content_key: &ContentKey,
+    cancelled: &AtomicBool,
+) -> Result<VerifiedContent, ContentCryptoError> {
+    require_not_cancelled(cancelled)?;
     let mut header_bytes = [0_u8; CONTENT_CONTAINER_HEADER_BYTES];
     read_exact_ciphertext(reader, &mut header_bytes)?;
     let header = ContentContainerHeader::decode(&header_bytes)?;
@@ -248,6 +264,7 @@ pub fn decrypt_content_container_to_staging(
 
     let mut plaintext_hash = blake3::Hasher::new();
     for chunk_index in 0..header.chunk_count {
+        require_not_cancelled(cancelled)?;
         let chunk_len = header.chunk_plaintext_len(chunk_index)? as usize;
         let mut chunk = Zeroizing::new(vec![0_u8; chunk_len]);
         read_exact_ciphertext(reader, &mut chunk[..])?;
@@ -263,9 +280,11 @@ pub fn decrypt_content_container_to_staging(
                 &Tag::from(tag),
             )
             .map_err(|_| ContentCryptoError::AuthenticationFailed)?;
+        require_not_cancelled(cancelled)?;
         plaintext_hash.update(&chunk);
         writer.write_all(&chunk)?;
     }
+    require_not_cancelled(cancelled)?;
     ensure_ciphertext_end(reader)?;
 
     if plaintext_hash.finalize().as_bytes() != &manifest.plaintext_blake3 {
@@ -276,6 +295,14 @@ pub fn decrypt_content_container_to_staging(
         plaintext_blake3: manifest.plaintext_blake3,
         plaintext_bytes: header.plaintext_bytes,
     })
+}
+
+fn require_not_cancelled(cancelled: &AtomicBool) -> Result<(), ContentCryptoError> {
+    if cancelled.load(Ordering::Acquire) {
+        Err(ContentCryptoError::Cancelled)
+    } else {
+        Ok(())
+    }
 }
 
 fn derive_container_key(
@@ -343,6 +370,8 @@ fn ensure_ciphertext_end(reader: &mut impl Read) -> Result<(), ContentCryptoErro
 
 #[derive(Debug, thiserror::Error)]
 pub enum ContentCryptoError {
+    #[error("content operation was cancelled")]
+    Cancelled,
     #[error("operating-system entropy is unavailable")]
     EntropyUnavailable,
     #[error("content key derivation failed")]
