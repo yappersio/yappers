@@ -375,7 +375,11 @@ impl<'store> OutboxRepository<'store> {
         E: EntropySource,
         F: FnOnce(OutboxAllocation, &mut E) -> Result<PacketEnvelope, CryptoError>,
     {
-        self.refresh_revision_inner(delivery_id, None, entropy, build)
+        self.refresh_revision_inner(delivery_id, None, entropy, |allocation, entropy| {
+            build(allocation, entropy)
+                .map(|envelope| (envelope, None, None))
+                .map_err(Into::into)
+        })
     }
 
     pub fn refresh_revision_at_governance_frontier<E, F>(
@@ -389,7 +393,64 @@ impl<'store> OutboxRepository<'store> {
         E: EntropySource,
         F: FnOnce(OutboxAllocation, &mut E) -> Result<PacketEnvelope, CryptoError>,
     {
-        self.refresh_revision_inner(delivery_id, Some(expected_frontier), entropy, build)
+        self.refresh_revision_inner(
+            delivery_id,
+            Some(expected_frontier),
+            entropy,
+            |allocation, entropy| {
+                build(allocation, entropy)
+                    .map(|envelope| (envelope, None, None))
+                    .map_err(Into::into)
+            },
+        )
+    }
+
+    pub fn refresh_revision_with_payload_source_at_governance_frontier<E, F>(
+        &self,
+        delivery_id: DeliveryId,
+        expected_frontier: &[GovernanceOpId],
+        entropy: &mut E,
+        build: F,
+    ) -> Result<OutboxDelivery, OutboxStoreError>
+    where
+        E: EntropySource,
+        F: FnOnce(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
+    {
+        self.refresh_revision_inner(
+            delivery_id,
+            Some(expected_frontier),
+            entropy,
+            |allocation, entropy| {
+                build(allocation, entropy).map(|(envelope, source)| (envelope, Some(source), None))
+            },
+        )
+    }
+
+    pub fn refresh_content_offer_revision_at_governance_frontier<E, F>(
+        &self,
+        delivery_id: DeliveryId,
+        expected_frontier: &[GovernanceOpId],
+        now_ms: u64,
+        entropy: &mut E,
+        build: F,
+    ) -> Result<OutboxDelivery, OutboxStoreError>
+    where
+        E: EntropySource,
+        F: FnOnce(
+            OutboxAllocation,
+            &mut E,
+        ) -> Result<(PacketEnvelope, Vec<u8>, ContentOffer), OutboxStoreError>,
+    {
+        self.refresh_revision_inner(
+            delivery_id,
+            Some(expected_frontier),
+            entropy,
+            |allocation, entropy| {
+                build(allocation, entropy).map(|(envelope, source, offer)| {
+                    (envelope, Some(source), Some((offer, now_ms)))
+                })
+            },
+        )
     }
 
     fn refresh_revision_inner<E, F>(
@@ -401,7 +462,13 @@ impl<'store> OutboxRepository<'store> {
     ) -> Result<OutboxDelivery, OutboxStoreError>
     where
         E: EntropySource,
-        F: FnOnce(OutboxAllocation, &mut E) -> Result<PacketEnvelope, CryptoError>,
+        F: FnOnce(
+            OutboxAllocation,
+            &mut E,
+        ) -> Result<
+            (PacketEnvelope, Option<Vec<u8>>, Option<(ContentOffer, u64)>),
+            OutboxStoreError,
+        >,
     {
         let write = durable_write(self.store.database())?;
         let delivery;
@@ -503,8 +570,17 @@ impl<'store> OutboxRepository<'store> {
                 packet_seq,
                 nonce: PacketNonce::from_bytes(nonce),
             };
-            let envelope = build(allocation, entropy)?;
+            let (envelope, replacement_source, replacement_offer) = build(allocation, entropy)?;
             validate_envelope(&envelope, allocation, meta.sender, meta.to_account)?;
+            if replacement_offer.as_ref().is_some_and(|(offer, _)| {
+                envelope.kind != PacketKind::GENERIC
+                    || envelope.payload_class != PayloadClass::CONTENT_REF
+                    || envelope.content_type.as_str() != CONTENT_OFFER_CONTENT_TYPE
+                    || envelope.to_account != offer.recipient_account
+                    || envelope.recipient_manifest_id != offer.recipient_manifest_id
+            }) {
+                return Err(OutboxStoreError::EnvelopeMismatch);
+            }
             crate::pairing_bootstrap::enforce_writer_in_write(
                 &write,
                 writer,
@@ -513,9 +589,36 @@ impl<'store> OutboxRepository<'store> {
             let encoded_revision = encode_revision(&encode_canonical_body(&envelope)?)?;
             let revision_bytes = u64::try_from(encoded_revision.len())
                 .map_err(|_| OutboxStoreError::ByteQuotaExceeded)?;
+            let source_key = payload_source_key(delivery_id);
+            let old_source_bytes = revisions
+                .get(source_key.as_slice())
+                .map_err(StoreError::from)?
+                .map(|source| {
+                    decode_payload_source(source.value())?;
+                    u64::try_from(source.value().len())
+                        .map_err(|_| OutboxStoreError::Corrupt("payload source size overflow"))
+                })
+                .transpose()?
+                .unwrap_or(0);
+            let encoded_replacement_source = replacement_source
+                .as_deref()
+                .map(encode_payload_source)
+                .transpose()?;
+            let replacement_source_bytes = encoded_replacement_source
+                .as_ref()
+                .map(|source| {
+                    u64::try_from(source.len()).map_err(|_| OutboxStoreError::ByteQuotaExceeded)
+                })
+                .transpose()?
+                .unwrap_or(old_source_bytes);
             let next_bytes = usage
                 .bytes
+                .checked_sub(old_source_bytes)
+                .ok_or(OutboxStoreError::Corrupt(
+                    "outbox usage is smaller than payload source",
+                ))?
                 .checked_add(revision_bytes)
+                .and_then(|bytes| bytes.checked_add(replacement_source_bytes))
                 .filter(|bytes| *bytes <= MAX_PENDING_BYTES)
                 .ok_or(OutboxStoreError::ByteQuotaExceeded)?;
             let nonce_key = nonce_key(meta.sender, envelope.nonce.as_bytes());
@@ -529,6 +632,11 @@ impl<'store> OutboxRepository<'store> {
             revisions
                 .insert(revision_key.as_slice(), encoded_revision.as_slice())
                 .map_err(StoreError::from)?;
+            if let Some(source) = encoded_replacement_source.as_deref() {
+                revisions
+                    .insert(source_key.as_slice(), source)
+                    .map_err(StoreError::from)?;
+            }
             let allocator_value = encode_allocator(packet_seq);
             allocators
                 .insert(allocator_key.as_slice(), allocator_value.as_slice())
@@ -558,13 +666,21 @@ impl<'store> OutboxRepository<'store> {
             meta.next_retry_at_ms = envelope.created_at_ms;
             meta.envelope_bytes = meta
                 .envelope_bytes
+                .checked_sub(old_source_bytes)
+                .ok_or(OutboxStoreError::Corrupt(
+                    "delivery size is smaller than payload source",
+                ))?
                 .checked_add(revision_bytes)
+                .and_then(|bytes| bytes.checked_add(replacement_source_bytes))
                 .ok_or(OutboxStoreError::ByteQuotaExceeded)?;
             meta.mailbox_copy = None;
             let meta_value = encode_meta(meta);
             outbox
                 .insert(delivery_id.as_bytes().as_slice(), meta_value.as_slice())
                 .map_err(StoreError::from)?;
+            if let Some((offer, now_ms)) = replacement_offer {
+                crate::content_meta::replace_outgoing_offer_in_write(&write, &offer, now_ms)?;
+            }
             delivery = OutboxDelivery {
                 state: OutboxState::Pending,
                 envelope,

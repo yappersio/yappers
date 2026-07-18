@@ -67,6 +67,56 @@ impl<'store> DeliveryUseCases<'store> {
         )
     }
 
+    pub fn refresh_with_payload_source_at_governance_frontier<E, F>(
+        &self,
+        delivery_id: DeliveryId,
+        expected_frontier: &[hub_core::ids::GovernanceOpId],
+        entropy: &mut E,
+        build: F,
+    ) -> Result<OutboxDelivery, OutboxStoreError>
+    where
+        E: EntropySource,
+        F: FnOnce(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
+    {
+        self.store
+            .outbox()
+            .refresh_revision_with_payload_source_at_governance_frontier(
+                delivery_id,
+                expected_frontier,
+                entropy,
+                build,
+            )
+    }
+
+    pub fn refresh_content_offer_at_governance_frontier<E, F>(
+        &self,
+        delivery_id: DeliveryId,
+        expected_frontier: &[hub_core::ids::GovernanceOpId],
+        now_ms: u64,
+        entropy: &mut E,
+        build: F,
+    ) -> Result<OutboxDelivery, OutboxStoreError>
+    where
+        E: EntropySource,
+        F: FnOnce(
+            OutboxAllocation,
+            &mut E,
+        ) -> Result<
+            (PacketEnvelope, Vec<u8>, hub_core::content::ContentOffer),
+            OutboxStoreError,
+        >,
+    {
+        self.store
+            .outbox()
+            .refresh_content_offer_revision_at_governance_frontier(
+                delivery_id,
+                expected_frontier,
+                now_ms,
+                entropy,
+                build,
+            )
+    }
+
     pub fn enqueue_with_payload_source<E, F>(
         &self,
         sender: SenderSelector,

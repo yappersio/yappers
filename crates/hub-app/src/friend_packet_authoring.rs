@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
 use hub_core::{
+    codec::{decode_canonical_body, encode_canonical_body},
+    content::{CONTENT_OFFER_CONTENT_TYPE, ContentOffer},
     friend::FriendPacketBody,
     ids::{AccountId, DeliveryId},
     manifest::ManifestProofBytes,
@@ -8,7 +10,7 @@ use hub_core::{
 };
 use hub_crypto::{
     DeviceKeyBundle, EntropySource, PacketMetadata, SealedOutboxPayload, encrypt_packet_with_nonce,
-    open_outbox_payload, seal_outbox_payload,
+    open_content_source, open_outbox_payload, reseal_content_offer, seal_outbox_payload,
 };
 use hub_store::{OutboxDelivery, SenderSelector};
 
@@ -149,10 +151,6 @@ impl<'app> FriendPacketAuthoring<'app> {
         if envelope.kind != PacketKind::GENERIC {
             return Err(FriendPacketAuthoringError::UnsupportedDeliveryKind);
         }
-        if envelope.payload_class == PayloadClass::CONTENT_REF {
-            return Err(FriendPacketAuthoringError::ContentOfferRequiresReseal);
-        }
-
         let local = validate_manifest_proof(&local_manifest_proof)?;
         let local_account = local.manifest.id_body.account_id;
         validate_local_device(self.app, &local.manifest, &device)?;
@@ -182,6 +180,77 @@ impl<'app> FriendPacketAuthoring<'app> {
         let sealed = SealedOutboxPayload::decode(&source)?;
         let plaintext = open_outbox_payload(&device, local_account, delivery_id, &sealed)?;
         let old = envelope.clone();
+        if old.payload_class == PayloadClass::CONTENT_REF {
+            if old.content_type.as_str() != CONTENT_OFFER_CONTENT_TYPE {
+                return Err(FriendPacketAuthoringError::UnsupportedContentReference);
+            }
+            let existing = decode_canonical_body::<ContentOffer>(&plaintext)?;
+            let transfer = self
+                .app
+                .store()
+                .content_transfers()
+                .get(existing.descriptor.binding.content_id)?
+                .ok_or(FriendPacketAuthoringError::ContentSourceUnavailable)?;
+            if transfer.offer != existing {
+                return Err(FriendPacketAuthoringError::ContentOfferMismatch);
+            }
+            let content_source = transfer
+                .source()
+                .ok_or(FriendPacketAuthoringError::ContentSourceUnavailable)?;
+            let content_key = open_content_source(
+                &device,
+                local_account,
+                existing.descriptor.binding.content_id,
+                content_source,
+            )?;
+            let resealed =
+                reseal_content_offer(&existing, &content_key, peer_route.manifest(), entropy)?;
+            let resealed_payload = encode_canonical_body(&resealed)?;
+            let replacement_source = seal_outbox_payload(
+                &device,
+                local_account,
+                delivery_id,
+                &resealed_payload,
+                entropy,
+            )?
+            .encode()?;
+            let refreshed = self
+                .app
+                .deliveries()
+                .refresh_content_offer_at_governance_frontier(
+                    delivery_id,
+                    local.manifest.id_body.governance_heads.as_slice(),
+                    old.created_at_ms,
+                    entropy,
+                    |allocation, entropy| {
+                        let envelope = encrypt_packet_with_nonce(
+                            &device,
+                            &local.manifest,
+                            peer_route.manifest(),
+                            PacketMetadata {
+                                delivery_id: allocation.delivery_id,
+                                delivery_revision: allocation.delivery_revision,
+                                packet_seq: allocation.packet_seq,
+                                created_at_ms: old.created_at_ms,
+                                expires_at_ms: old.expires_at_ms,
+                                kind: old.kind,
+                                content_type: old.content_type.clone(),
+                                schema_version: old.schema_version,
+                                payload_class: old.payload_class,
+                            },
+                            allocation.nonce,
+                            &resealed_payload,
+                            entropy,
+                        )?;
+                        Ok((envelope, replacement_source, resealed))
+                    },
+                )?;
+            let _ = self
+                .app
+                .activity()
+                .publish_sent(&device, &local.manifest, &refreshed.envelope);
+            return Ok(Some(refreshed));
+        }
         let refreshed = self.app.deliveries().refresh_at_governance_frontier(
             delivery_id,
             local.manifest.id_body.governance_heads.as_slice(),
@@ -315,10 +384,22 @@ pub enum FriendPacketAuthoringError {
     DeliveryUnavailable,
     #[error("only generic friend packets support recipient-manifest refresh")]
     UnsupportedDeliveryKind,
-    #[error("content offers require key-slot resealing for the current recipient manifest")]
-    ContentOfferRequiresReseal,
+    #[error("content reference kind does not support recipient-manifest refresh")]
+    UnsupportedContentReference,
     #[error("pending delivery does not belong to the supplied local device")]
     DeliverySenderMismatch,
     #[error("durable local payload source is unavailable")]
     PayloadSourceUnavailable,
+    #[error("durable sender content source is unavailable")]
+    ContentSourceUnavailable,
+    #[error("durable sender offer does not match pending delivery")]
+    ContentOfferMismatch,
+    #[error(transparent)]
+    Canonical(#[from] hub_core::codec::CanonicalWireError),
+    #[error(transparent)]
+    ContentOffer(#[from] hub_crypto::ContentOfferError),
+    #[error(transparent)]
+    ContentSource(#[from] hub_crypto::SealedContentSourceError),
+    #[error(transparent)]
+    ContentTransfer(#[from] hub_store::ContentTransferStoreError),
 }

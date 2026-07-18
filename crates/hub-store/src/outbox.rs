@@ -1,5 +1,6 @@
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
+    content::{CONTENT_OFFER_CONTENT_TYPE, ContentOffer},
     ids::{
         AccountId, CapabilityId, DeliveryId, DeviceId, GovernanceOpId, IrohEndpointId,
         MailboxInboxId, PacketId, RelationshipEventId,
@@ -7,7 +8,7 @@ use hub_core::{
     packet::PacketEnvelope,
     receipt::Receipt,
     relationship_publication::RelationshipDocumentRecord,
-    wire::{PacketNonce, ReceiptStatus},
+    wire::{PacketKind, PacketNonce, PayloadClass, ReceiptStatus},
 };
 use hub_crypto::{CryptoError, EntropyError, EntropySource, VerifiedReceipt};
 use hub_viewbase::RelationshipLaneReduction;
@@ -145,6 +146,8 @@ pub enum OutboxStoreError {
     Governance(#[from] crate::GovernanceStoreError),
     #[error(transparent)]
     ActivityPublication(#[from] crate::ActivityPublicationStoreError),
+    #[error(transparent)]
+    ContentTransfer(#[from] crate::ContentTransferStoreError),
     #[error("outbox sender selector is invalid")]
     InvalidSender,
     #[error("outbox delivery does not exist")]
