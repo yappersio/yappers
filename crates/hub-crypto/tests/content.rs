@@ -3,14 +3,21 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+use chacha20poly1305::{
+    XChaCha20Poly1305, XNonce,
+    aead::{AeadInOut, KeyInit},
+};
+use hkdf::Hkdf;
 use hub_core::content::{
     CONTENT_CHUNK_PLAINTEXT_BYTES, CONTENT_CONTAINER_HEADER_BYTES, CONTENT_CONTAINER_PREFIX_BYTES,
+    ContentManifest,
 };
 use hub_crypto::{
     ContentCryptoError, ContentKey, EntropyError, EntropySource,
     decrypt_content_container_to_staging, decrypt_content_container_to_staging_cancellable,
     encrypt_content_container,
 };
+use sha2::Sha256;
 use zeroize::Zeroizing;
 
 struct PatternEntropy(u8);
@@ -111,6 +118,39 @@ fn authentication_rejects_chunk_reordering_and_substitution() {
     let mut substituted = encrypted;
     substituted[first..second].copy_from_slice(&foreign[first..second]);
     assert_authentication_failure(substituted, container.content_key(), true);
+}
+
+#[test]
+fn authenticated_wrong_plaintext_hash_never_reports_verified_content() {
+    let plaintext = b"plaintext hash mismatch";
+    let (container, mut encrypted) = encrypt(plaintext);
+    let (_, hkdf) = Hkdf::<Sha256>::extract(Some(container.content_id().as_bytes()), &[2; 32]);
+    let mut container_key = [0_u8; 32];
+    hkdf.expand(b"hub.content-container-key.v1", &mut container_key)
+        .unwrap();
+    let cipher = XChaCha20Poly1305::new_from_slice(&container_key).unwrap();
+    let mut manifest = ContentManifest::for_header(container.header, [0xff; 32]).encode();
+    let tag = cipher
+        .encrypt_inout_detached(
+            &XNonce::from(container.header.manifest_nonce()),
+            &container.header.manifest_aad().unwrap(),
+            (&mut manifest[..]).into(),
+        )
+        .unwrap();
+    let manifest_start = CONTENT_CONTAINER_HEADER_BYTES;
+    let manifest_end = manifest_start + manifest.len();
+    encrypted[manifest_start..manifest_end].copy_from_slice(&manifest);
+    encrypted[manifest_end..manifest_end + tag.len()].copy_from_slice(tag.as_slice());
+
+    let mut output = Vec::new();
+    let error = decrypt_content_container_to_staging(
+        &mut Cursor::new(encrypted),
+        &mut output,
+        container.content_key(),
+    )
+    .unwrap_err();
+    assert!(matches!(error, ContentCryptoError::PlaintextHashMismatch));
+    assert_eq!(output, plaintext);
 }
 
 #[test]

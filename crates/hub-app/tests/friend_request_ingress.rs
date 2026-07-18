@@ -1286,6 +1286,21 @@ async fn outgoing_file_preparation_encrypts_imports_and_persists_pin() {
             .await
             .unwrap()
     );
+    blobs
+        .import_pinned_ciphertext(&source_path, prepared.offer.descriptor.binding.content_id)
+        .await
+        .unwrap();
+    assert!(matches!(
+        reconcile_content_pins(&app, &blobs).await,
+        Err(ContentPinReconciliationError::PinHashMismatch(id))
+            if id == prepared.offer.descriptor.binding.content_id
+    ));
+    assert!(
+        blobs
+            .unpin(prepared.offer.descriptor.binding.content_id)
+            .await
+            .unwrap()
+    );
     assert!(matches!(
         reconcile_content_pins(&app, &blobs).await,
         Err(ContentPinReconciliationError::MissingPin(id))
