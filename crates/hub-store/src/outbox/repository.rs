@@ -27,6 +27,7 @@ impl<'store> OutboxRepository<'store> {
             },
             None,
             None,
+            None,
         )
     }
 
@@ -48,6 +49,7 @@ impl<'store> OutboxRepository<'store> {
             |allocation, entropy| {
                 build(allocation, entropy).map(|(envelope, source)| (envelope, Some(source)))
             },
+            None,
             None,
             None,
         )
@@ -74,6 +76,42 @@ impl<'store> OutboxRepository<'store> {
             },
             None,
             Some(expected_frontier),
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_new_with_content_finalization<E, F>(
+        &self,
+        sender: SenderSelector,
+        to_account: AccountId,
+        expected_frontier: &[GovernanceOpId],
+        expected_transfer_revision: u64,
+        lease_token: crate::ContentTransferLeaseToken,
+        published: &crate::PublishedContent,
+        now_ms: u64,
+        entropy: &mut E,
+        build: F,
+    ) -> Result<OutboxDelivery, OutboxStoreError>
+    where
+        E: EntropySource,
+        F: FnOnce(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
+    {
+        self.enqueue_new_inner(
+            sender,
+            to_account,
+            entropy,
+            |allocation, entropy| {
+                build(allocation, entropy).map(|(envelope, source)| (envelope, Some(source)))
+            },
+            None,
+            Some(expected_frontier),
+            Some(ContentFinalizationHook {
+                expected_revision: expected_transfer_revision,
+                lease_token,
+                published,
+                now_ms,
+            }),
         )
     }
 
@@ -104,9 +142,11 @@ impl<'store> OutboxRepository<'store> {
             },
             Some((local_account, target_event_id, verified_lane, records)),
             None,
+            None,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn enqueue_new_inner<E, F>(
         &self,
         sender: SenderSelector,
@@ -120,6 +160,7 @@ impl<'store> OutboxRepository<'store> {
             &[RelationshipDocumentRecord],
         )>,
         expected_frontier: Option<&[GovernanceOpId]>,
+        content_finalization: Option<ContentFinalizationHook<'_>>,
     ) -> Result<OutboxDelivery, OutboxStoreError>
     where
         E: EntropySource,
@@ -329,6 +370,16 @@ impl<'store> OutboxRepository<'store> {
                 target_event_id,
                 verified_lane,
                 records,
+            )?;
+        }
+        if let Some(finalization) = content_finalization {
+            crate::content_meta::complete_finalization_in_write(
+                &write,
+                finalization.expected_revision,
+                finalization.lease_token,
+                finalization.published,
+                delivery.envelope.delivery_id,
+                finalization.now_ms,
             )?;
         }
         write.commit().map_err(StoreError::from)?;

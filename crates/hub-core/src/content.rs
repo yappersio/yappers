@@ -10,11 +10,13 @@ mod descriptor;
 pub use descriptor::{
     ContentDescriptor, ContentDescriptorBinding, ContentEncryptedMetadata, ContentFileName,
     ContentKeySlot, ContentKeySlotAad, ContentKeySlots, ContentKind, ContentOffer,
-    ContentPrivateMetadata, ContentProviderHints, ContentShapeError,
+    ContentPrivateMetadata, ContentProviderHints, ContentShapeError, ContentVerifiedReceipt,
 };
 
 pub const CONTENT_CONTAINER_MAGIC: &[u8; 8] = b"HUBFILE\0";
 pub const CONTENT_OFFER_CONTENT_TYPE: &str = "application/vnd.hub.content-offer.v1";
+pub const CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE: &str =
+    "application/vnd.hub.content-verified-receipt.v1";
 pub const CONTENT_CONTAINER_VERSION: u16 = 1;
 pub const CONTENT_CIPHER_SUITE: u16 = 1;
 pub const CONTENT_CONTAINER_HEADER_BYTES: usize = 84;

@@ -20,7 +20,10 @@ use hub_app::{
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{decode_canonical_body, encode_canonical_body},
-    content::{CONTENT_OFFER_CONTENT_TYPE, ContentFileName, ContentOffer},
+    content::{
+        CONTENT_OFFER_CONTENT_TYPE, CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE, ContentFileName,
+        ContentOffer, ContentVerifiedReceipt,
+    },
     frame::FrameHeader,
     friend::{
         FRIEND_REQUEST_CONTENT_TYPE, FriendDisplayName, FriendPacketBody, FriendPayloadError,
@@ -1041,7 +1044,7 @@ async fn outgoing_file_preparation_encrypts_imports_and_persists_pin() {
     app.friend_authoring()
         .accept(
             Arc::clone(&sender_device),
-            sender_proof,
+            sender_proof.clone(),
             &sender_card,
             receiver_account,
             FriendRequestId::from_bytes([41; 16]),
@@ -1114,6 +1117,169 @@ async fn outgoing_file_preparation_encrypts_imports_and_persists_pin() {
     )
     .unwrap();
     assert_eq!(decrypted, plaintext);
+
+    let binding = &prepared.offer.descriptor.binding;
+    let verified_payload = encode_canonical_body(&ContentVerifiedReceipt {
+        version: WireVersion::new(),
+        content_id: binding.content_id,
+        ciphertext_blob_hash: binding.ciphertext_blob_hash,
+        ciphertext_bytes: binding.ciphertext_bytes,
+        verified_at_ms: 3_000,
+    })
+    .unwrap();
+    let verified_packet = encrypt_packet(
+        &receiver.device,
+        &receiver_manifest,
+        &sender_manifest,
+        PacketMetadata {
+            delivery_id: DeliveryId::from_bytes([99; 16]),
+            delivery_revision: 0,
+            packet_seq: 2,
+            created_at_ms: 3_000,
+            expires_at_ms: None,
+            kind: PacketKind::GENERIC,
+            content_type: ContentType::new(CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE.to_owned())
+                .unwrap(),
+            schema_version: 1,
+            payload_class: PayloadClass::INLINE,
+        },
+        &verified_payload,
+        &mut PatternEntropy(99),
+    )
+    .unwrap();
+    let verified_body = FriendPacketBody {
+        version: WireVersion::new(),
+        sender_manifest_governance_proof: receiver.proof_bytes(),
+        packet: verified_packet,
+    };
+    let ingress = FriendPacketIngress::with_clock(
+        Arc::clone(&app),
+        Arc::clone(&sender_device),
+        sender_proof,
+        || 3_100,
+    )
+    .unwrap();
+    let first = ingress.receive(live.peer(), verified_body.clone()).unwrap();
+    let after_first = app
+        .store()
+        .content_transfers()
+        .get(binding.content_id)
+        .unwrap()
+        .unwrap();
+    let second = ingress.receive(live.peer(), verified_body).unwrap();
+    let after_duplicate = app
+        .store()
+        .content_transfers()
+        .get(binding.content_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.receipt, second.receipt);
+    assert_eq!(after_first.peer_verified_at_ms, Some(3_000));
+    assert_eq!(after_duplicate.revision, after_first.revision);
+
+    let replay_payload = encode_canonical_body(&ContentVerifiedReceipt {
+        version: WireVersion::new(),
+        content_id: binding.content_id,
+        ciphertext_blob_hash: binding.ciphertext_blob_hash,
+        ciphertext_bytes: binding.ciphertext_bytes,
+        verified_at_ms: 2_900,
+    })
+    .unwrap();
+    let replay_packet = encrypt_packet(
+        &receiver.device,
+        &receiver_manifest,
+        &sender_manifest,
+        PacketMetadata {
+            delivery_id: DeliveryId::from_bytes([100; 16]),
+            delivery_revision: 0,
+            packet_seq: 3,
+            created_at_ms: 3_200,
+            expires_at_ms: None,
+            kind: PacketKind::GENERIC,
+            content_type: ContentType::new(CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE.to_owned())
+                .unwrap(),
+            schema_version: 1,
+            payload_class: PayloadClass::INLINE,
+        },
+        &replay_payload,
+        &mut PatternEntropy(100),
+    )
+    .unwrap();
+    ingress
+        .receive(
+            live.peer(),
+            FriendPacketBody {
+                version: WireVersion::new(),
+                sender_manifest_governance_proof: receiver.proof_bytes(),
+                packet: replay_packet,
+            },
+        )
+        .unwrap();
+    let after_semantic_replay = app
+        .store()
+        .content_transfers()
+        .get(binding.content_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(after_semantic_replay.revision, after_first.revision);
+    assert_eq!(after_semantic_replay.peer_verified_at_ms, Some(3_000));
+
+    let (cancelled, _) = app
+        .store()
+        .content_transfers()
+        .cancel(binding.content_id, after_semantic_replay.revision, 3_300)
+        .unwrap();
+    let cancelled_replay_payload = encode_canonical_body(&ContentVerifiedReceipt {
+        version: WireVersion::new(),
+        content_id: binding.content_id,
+        ciphertext_blob_hash: binding.ciphertext_blob_hash,
+        ciphertext_bytes: binding.ciphertext_bytes,
+        verified_at_ms: 3_400,
+    })
+    .unwrap();
+    let cancelled_replay_packet = encrypt_packet(
+        &receiver.device,
+        &receiver_manifest,
+        &sender_manifest,
+        PacketMetadata {
+            delivery_id: DeliveryId::from_bytes([101; 16]),
+            delivery_revision: 0,
+            packet_seq: 4,
+            created_at_ms: 3_400,
+            expires_at_ms: None,
+            kind: PacketKind::GENERIC,
+            content_type: ContentType::new(CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE.to_owned())
+                .unwrap(),
+            schema_version: 1,
+            payload_class: PayloadClass::INLINE,
+        },
+        &cancelled_replay_payload,
+        &mut PatternEntropy(101),
+    )
+    .unwrap();
+    ingress
+        .receive(
+            live.peer(),
+            FriendPacketBody {
+                version: WireVersion::new(),
+                sender_manifest_governance_proof: receiver.proof_bytes(),
+                packet: cancelled_replay_packet,
+            },
+        )
+        .unwrap();
+    let after_cancelled_replay = app
+        .store()
+        .content_transfers()
+        .get(binding.content_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(after_cancelled_replay.revision, cancelled.revision);
+    assert_eq!(
+        after_cancelled_replay.state,
+        ContentTransferState::Cancelled
+    );
+    assert_eq!(after_cancelled_replay.peer_verified_at_ms, Some(3_000));
+
     assert!(
         blobs
             .unpin(prepared.offer.descriptor.binding.content_id)

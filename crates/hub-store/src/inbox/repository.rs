@@ -1,7 +1,10 @@
 use hub_core::{
     account_view::AccountViewCheckpoint,
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
-    content::{CONTENT_OFFER_CONTENT_TYPE, ContentOffer},
+    content::{
+        CONTENT_OFFER_CONTENT_TYPE, CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE, ContentOffer,
+        ContentVerifiedReceipt,
+    },
     ids::{AccountId, DeliveryId, DeviceId, PacketId},
     packet::PacketEnvelope,
     receipt::Receipt,
@@ -246,6 +249,44 @@ impl<'store> InboxRepository<'store> {
                 crate::content_meta::insert_incoming_offer_in_write(
                     write,
                     &offer,
+                    envelope.from_account,
+                    now_ms,
+                )?;
+                Ok(())
+            },
+        )
+    }
+
+    pub fn receive_content_verified_receipt<F>(
+        &self,
+        verified: &VerifiedPacket,
+        plaintext: &[u8],
+        now_ms: u64,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        if !verified.matches_plaintext(plaintext) {
+            return Err(InboxStoreError::ContentVerifiedPlaintextMismatch);
+        }
+        let receipt = decode_canonical_body::<ContentVerifiedReceipt>(plaintext)?;
+        let envelope = verified.envelope();
+        if envelope.kind != PacketKind::GENERIC
+            || envelope.content_type.as_str() != CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE
+            || envelope.schema_version != 1
+            || envelope.payload_class != PayloadClass::INLINE
+        {
+            return Err(InboxStoreError::InvalidContentVerifiedCarrier);
+        }
+        self.receive_with_hook(
+            verified,
+            build_receipt,
+            |write| require_accepted_contact(write, envelope.to_account, envelope.from_account),
+            |write| {
+                crate::content_meta::record_peer_content_verified_in_write(
+                    write,
+                    &receipt,
                     envelope.from_account,
                     now_ms,
                 )?;
@@ -693,4 +734,8 @@ pub enum InboxStoreError {
     InvalidContentOfferCarrier,
     #[error("content offer is expired")]
     ContentOfferExpired,
+    #[error("content-verified receipt plaintext does not match verified packet")]
+    ContentVerifiedPlaintextMismatch,
+    #[error("content-verified receipt carrier does not match its signed packet")]
+    InvalidContentVerifiedCarrier,
 }

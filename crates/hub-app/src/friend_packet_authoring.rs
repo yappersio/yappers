@@ -2,7 +2,10 @@ use std::sync::Arc;
 
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
-    content::{CONTENT_OFFER_CONTENT_TYPE, ContentOffer},
+    content::{
+        CONTENT_OFFER_CONTENT_TYPE, CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE, ContentOffer,
+        ContentVerifiedReceipt,
+    },
     friend::FriendPacketBody,
     ids::{AccountId, DeliveryId},
     manifest::ManifestProofBytes,
@@ -12,7 +15,10 @@ use hub_crypto::{
     DeviceKeyBundle, EntropySource, PacketMetadata, SealedOutboxPayload, encrypt_packet_with_nonce,
     open_content_source, open_outbox_payload, reseal_content_offer, seal_outbox_payload,
 };
-use hub_store::{OutboxDelivery, SenderSelector};
+use hub_store::{
+    ContentTransferDirection, ContentTransferLeaseToken, ContentTransferRecord,
+    ContentTransferState, OutboxDelivery, PublishedContent, SenderSelector,
+};
 
 use crate::{HubApp, friend_ingress::validate_manifest_proof};
 
@@ -46,6 +52,102 @@ impl<'app> FriendPacketAuthoring<'app> {
             created_at_ms,
             entropy,
         )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_content_verified<E: EntropySource>(
+        &self,
+        device: &DeviceKeyBundle,
+        local_manifest_proof: ManifestProofBytes,
+        finalizing: &ContentTransferRecord,
+        lease_token: ContentTransferLeaseToken,
+        published: &PublishedContent,
+        verified_at_ms: u64,
+        entropy: &mut E,
+    ) -> Result<AuthoredFriendPacket, FriendPacketAuthoringError> {
+        if finalizing.direction != ContentTransferDirection::Incoming
+            || finalizing.state != ContentTransferState::Finalizing
+        {
+            return Err(FriendPacketAuthoringError::InvalidContentFinalization);
+        }
+        let local = validate_manifest_proof(&local_manifest_proof)?;
+        let local_account = local.manifest.id_body.account_id;
+        validate_local_device(self.app, &local.manifest, device)?;
+        require_accepted_contact(self.app, local_account, finalizing.peer_account)?;
+        let peer_route = self
+            .app
+            .store()
+            .hub_cards()
+            .current(finalizing.peer_account)?
+            .ok_or(FriendPacketAuthoringError::PeerRouteUnavailable)?;
+        let binding = &finalizing.offer.descriptor.binding;
+        let receipt = ContentVerifiedReceipt {
+            version: WireVersion::new(),
+            content_id: binding.content_id,
+            ciphertext_blob_hash: binding.ciphertext_blob_hash,
+            ciphertext_bytes: binding.ciphertext_bytes,
+            verified_at_ms,
+        };
+        let payload = encode_canonical_body(&receipt)?;
+        let content_type = ContentType::new(CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE.to_owned())
+            .map_err(|_| FriendPacketAuthoringError::InvalidProtocolConstant)?;
+        let sender = SenderSelector {
+            account_id: local_account,
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+        };
+        let delivery = self.app.deliveries().enqueue_content_finalization(
+            sender,
+            finalizing.peer_account,
+            local.manifest.id_body.governance_heads.as_slice(),
+            finalizing.revision,
+            lease_token,
+            published,
+            verified_at_ms,
+            entropy,
+            |allocation, entropy| {
+                let envelope = encrypt_packet_with_nonce(
+                    device,
+                    &local.manifest,
+                    peer_route.manifest(),
+                    PacketMetadata {
+                        delivery_id: allocation.delivery_id,
+                        delivery_revision: allocation.delivery_revision,
+                        packet_seq: allocation.packet_seq,
+                        created_at_ms: verified_at_ms,
+                        expires_at_ms: None,
+                        kind: PacketKind::GENERIC,
+                        content_type,
+                        schema_version: 1,
+                        payload_class: PayloadClass::INLINE,
+                    },
+                    allocation.nonce,
+                    &payload,
+                    entropy,
+                )?;
+                let source = seal_outbox_payload(
+                    device,
+                    local_account,
+                    allocation.delivery_id,
+                    &payload,
+                    entropy,
+                )?
+                .encode()?;
+                Ok((envelope, source))
+            },
+        )?;
+        let _ = self
+            .app
+            .activity()
+            .publish_sent(device, &local.manifest, &delivery.envelope);
+        Ok(AuthoredFriendPacket {
+            packet: FriendPacketBody {
+                version: WireVersion::new(),
+                sender_manifest_governance_proof: local_manifest_proof,
+                packet: delivery.envelope.clone(),
+            },
+            delivery,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -394,6 +496,10 @@ pub enum FriendPacketAuthoringError {
     ContentSourceUnavailable,
     #[error("durable sender offer does not match pending delivery")]
     ContentOfferMismatch,
+    #[error("content verification requires an incoming finalizing transfer")]
+    InvalidContentFinalization,
+    #[error("content verification protocol constant is invalid")]
+    InvalidProtocolConstant,
     #[error(transparent)]
     Canonical(#[from] hub_core::codec::CanonicalWireError),
     #[error(transparent)]

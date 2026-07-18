@@ -156,6 +156,36 @@ impl<'store> DeliveryUseCases<'store> {
             )
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_content_finalization<E, F>(
+        &self,
+        sender: SenderSelector,
+        to_account: hub_core::ids::AccountId,
+        expected_frontier: &[hub_core::ids::GovernanceOpId],
+        expected_transfer_revision: u64,
+        lease_token: hub_store::ContentTransferLeaseToken,
+        published: &hub_store::PublishedContent,
+        now_ms: u64,
+        entropy: &mut E,
+        build: F,
+    ) -> Result<OutboxDelivery, OutboxStoreError>
+    where
+        E: EntropySource,
+        F: FnOnce(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
+    {
+        self.store.outbox().enqueue_new_with_content_finalization(
+            sender,
+            to_account,
+            expected_frontier,
+            expected_transfer_revision,
+            lease_token,
+            published,
+            now_ms,
+            entropy,
+            build,
+        )
+    }
+
     pub fn record_retry(
         &self,
         delivery_id: DeliveryId,

@@ -5,7 +5,7 @@ use std::{
 
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body},
-    content::{CONTENT_OFFER_CONTENT_TYPE, ContentOffer},
+    content::{CONTENT_OFFER_CONTENT_TYPE, CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE, ContentOffer},
     friend::{FriendPacketBody, ReceiptBody},
     manifest::{DeviceManifest, ManifestProofBytes},
     receipt::ReceiptUnsigned,
@@ -171,6 +171,14 @@ impl FriendPacketIngress {
                 let offer = decode_canonical_body::<ContentOffer>(&plaintext)?;
                 open_content_offer(&self.recipient, &self.recipient_manifest, &offer)?;
                 self.app.store().inbox().receive_content_offer(
+                    &verified_packet,
+                    &plaintext,
+                    now_ms,
+                    build_receipt,
+                )?
+            }
+            CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE => {
+                self.app.store().inbox().receive_content_verified_receipt(
                     &verified_packet,
                     &plaintext,
                     now_ms,

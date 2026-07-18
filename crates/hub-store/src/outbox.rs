@@ -115,6 +115,13 @@ struct Usage {
     bytes: u64,
 }
 
+struct ContentFinalizationHook<'content> {
+    expected_revision: u64,
+    lease_token: crate::ContentTransferLeaseToken,
+    published: &'content crate::PublishedContent,
+    now_ms: u64,
+}
+
 pub struct OutboxRepository<'store> {
     store: &'store Store,
 }

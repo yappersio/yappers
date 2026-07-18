@@ -122,6 +122,15 @@ pub struct ContentOffer {
     pub content_key_slots: ContentKeySlots,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContentVerifiedReceipt {
+    pub version: WireVersion,
+    pub content_id: ContentId,
+    pub ciphertext_blob_hash: CiphertextBlobHash,
+    pub ciphertext_bytes: u64,
+    pub verified_at_ms: u64,
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContentPrivateMetadata {
     pub version: WireVersion,
@@ -253,6 +262,20 @@ impl ContentOffer {
     }
 }
 
+impl ContentVerifiedReceipt {
+    pub fn validate_shape(&self) -> Result<(), ContentShapeError> {
+        if self.ciphertext_bytes < CONTENT_CONTAINER_PREFIX_BYTES as u64
+            || self.ciphertext_bytes > CONTENT_MAX_CIPHERTEXT_BYTES
+        {
+            return Err(ContentShapeError::InvalidCiphertextSize);
+        }
+        if self.verified_at_ms == 0 {
+            return Err(ContentShapeError::ZeroVerifiedAt);
+        }
+        Ok(())
+    }
+}
+
 impl ContentPrivateMetadata {
     pub fn validate_shape(&self) -> Result<(), ContentShapeError> {
         let name = self.file_name.as_str();
@@ -314,6 +337,12 @@ canonical_body!(
     ContentOffer::validate_shape
 );
 canonical_body!(
+    ContentVerifiedReceipt,
+    "content-verified-receipt-v1",
+    CONTENT_CONTROL_BODY_BYTES,
+    ContentVerifiedReceipt::validate_shape
+);
+canonical_body!(
     ContentPrivateMetadata,
     "content-private-metadata-v1",
     CONTENT_METADATA_PLAINTEXT_BYTES,
@@ -350,4 +379,6 @@ pub enum ContentShapeError {
     InvalidFileName,
     #[error("content plaintext size is invalid")]
     InvalidPlaintextSize,
+    #[error("content verification time must be nonzero")]
+    ZeroVerifiedAt,
 }
