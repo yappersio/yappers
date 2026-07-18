@@ -7,7 +7,7 @@ use hub_core::{
     wire::{Ed25519Signature, SparseMerkleRoot},
 };
 use hub_crypto::{AccountMnemonic, RootSigningKey};
-use hub_store::{GovernanceStoreError, Store};
+use hub_store::{GovernanceStoreError, Store, StoreError};
 use redb::{ReadableTable, TableDefinition};
 
 const PHRASE: &str =
@@ -222,7 +222,7 @@ fn room_freeze_root_rejects_without_mutating_frontier() {
 }
 
 #[test]
-fn paged_load_rejects_corrupt_persisted_root_signature() {
+fn startup_audit_rejects_corrupt_persisted_root_signature() {
     const OPERATIONS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("governance");
 
     let temp = tempfile::tempdir().expect("tempdir");
@@ -254,13 +254,7 @@ fn paged_load_rejects_corrupt_persisted_root_signature() {
     write.commit().unwrap();
     drop(database);
 
-    let reopened = Store::open(Some(temp.path())).expect("reopen");
-    assert!(matches!(
-        reopened.governance().load_page(account_id, None, 1),
-        Err(GovernanceStoreError::Corrupt(
-            "governance root signature is invalid"
-        ))
-    ));
+    assert_governance_startup_audit_fails(temp.path());
 }
 
 #[test]
@@ -298,7 +292,7 @@ fn continuation_rejects_concurrent_frontier_change() {
 }
 
 #[test]
-fn continuation_verifies_each_loaded_operation_signature() {
+fn startup_audit_verifies_non_genesis_operation_signature() {
     const OPERATIONS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("governance");
 
     let temp = tempfile::tempdir().expect("tempdir");
@@ -309,11 +303,6 @@ fn continuation_verifies_each_loaded_operation_signature() {
     let store = Store::open(Some(temp.path())).expect("store");
     let frontier = store.governance().append(&first, &[]).unwrap();
     store.governance().append(&second, &frontier).unwrap();
-    let first_page = store
-        .governance()
-        .load_page(account_id, None, 1)
-        .expect("audited first page");
-    let cursor = first_page.next_operation_id.expect("continuation");
 
     let mut ordered = [first, second];
     ordered.sort_by_key(id);
@@ -340,15 +329,7 @@ fn continuation_verifies_each_loaded_operation_signature() {
     write.commit().unwrap();
     drop(database);
 
-    let reopened = Store::open(Some(temp.path())).expect("reopen");
-    assert!(matches!(
-        reopened
-            .governance()
-            .load_continuation_page(account_id, cursor, &first_page.frontier, 1),
-        Err(GovernanceStoreError::Corrupt(
-            "governance root signature is invalid"
-        ))
-    ));
+    assert_governance_startup_audit_fails(temp.path());
 }
 
 #[test]
@@ -418,7 +399,7 @@ fn frontier_never_exceeds_the_wire_parent_limit() {
 }
 
 #[test]
-fn omitted_unreferenced_head_is_reported_as_corruption() {
+fn startup_audit_rejects_omitted_unreferenced_head() {
     const FRONTIER: TableDefinition<&[u8], &[u8]> = TableDefinition::new("governance_frontier");
 
     let temp = tempfile::tempdir().expect("tempdir");
@@ -452,17 +433,11 @@ fn omitted_unreferenced_head_is_reported_as_corruption() {
     write.commit().unwrap();
     drop(database);
 
-    let reopened = Store::open(Some(temp.path())).expect("reopen");
-    assert!(matches!(
-        reopened.governance().frontier(account_id),
-        Err(GovernanceStoreError::Corrupt(
-            "governance frontier omits an unreferenced head"
-        ))
-    ));
+    assert_governance_startup_audit_fails(temp.path());
 }
 
 #[test]
-fn paged_load_rejects_missing_frontier_row() {
+fn startup_audit_rejects_missing_frontier_row() {
     const FRONTIER: TableDefinition<&[u8], &[u8]> = TableDefinition::new("governance_frontier");
 
     let temp = tempfile::tempdir().expect("tempdir");
@@ -488,17 +463,11 @@ fn paged_load_rejects_missing_frontier_row() {
     write.commit().unwrap();
     drop(database);
 
-    let reopened = Store::open(Some(temp.path())).expect("reopen");
-    assert!(matches!(
-        reopened.governance().load_page(account_id, None, 1),
-        Err(GovernanceStoreError::Corrupt(
-            "governance frontier omits an unreferenced head"
-        ))
-    ));
+    assert_governance_startup_audit_fails(temp.path());
 }
 
 #[test]
-fn missing_internal_parent_is_reported_as_corruption() {
+fn startup_audit_rejects_missing_internal_parent() {
     const OPERATIONS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("governance");
 
     let temp = tempfile::tempdir().expect("tempdir");
@@ -525,11 +494,14 @@ fn missing_internal_parent_is_reported_as_corruption() {
     write.commit().unwrap();
     drop(database);
 
-    let reopened = Store::open(Some(temp.path())).expect("reopen");
+    assert_governance_startup_audit_fails(temp.path());
+}
+
+fn assert_governance_startup_audit_fails(path: &std::path::Path) {
     assert!(matches!(
-        reopened.governance().frontier(account_id),
-        Err(GovernanceStoreError::Corrupt(
-            "governance operation references a missing parent"
+        Store::open(Some(path)),
+        Err(StoreError::Corrupt(
+            "room genesis freeze opening audit failed"
         ))
     ));
 }
