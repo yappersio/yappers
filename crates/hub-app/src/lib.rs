@@ -648,7 +648,17 @@ impl HubApp {
         claim: hub_core::room_durability::SignedRoomDurabilityClaim,
         now_ms: u64,
     ) -> Result<hub_room::RoomDurabilityApply, sync::RoomDurabilityAdmissionError> {
-        sync::apply_room_durability_claim(self, claim, now_ms)
+        let room_id = claim.unsigned.room_id;
+        let channel_id = claim.unsigned.channel_id;
+        let apply = sync::apply_room_durability_claim(self, claim, now_ms)?;
+        self.rooms()
+            .retry_pending_message_retention(room_id, channel_id)
+            .map_err(|_| {
+                sync::RoomDurabilityAdmissionError::Authority(
+                    sync::RoomAuthorityRegistryError::DurableMismatch,
+                )
+            })?;
+        Ok(apply)
     }
 
     pub fn author_room_durability_claim(
