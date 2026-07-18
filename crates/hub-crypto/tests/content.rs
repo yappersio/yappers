@@ -95,6 +95,25 @@ fn authentication_rejects_wrong_key_and_tampering() {
 }
 
 #[test]
+fn authentication_rejects_chunk_reordering_and_substitution() {
+    let plaintext = vec![0x5a; 2 * CONTENT_CHUNK_PLAINTEXT_BYTES as usize];
+    let (container, encrypted) = encrypt(&plaintext);
+    let record_bytes = CONTENT_CHUNK_PLAINTEXT_BYTES as usize + 16;
+
+    let mut reordered = encrypted.clone();
+    let first = CONTENT_CONTAINER_PREFIX_BYTES;
+    let second = first + record_bytes;
+    let (prefix_and_first, second_record) = reordered.split_at_mut(second);
+    prefix_and_first[first..].swap_with_slice(second_record);
+    assert_authentication_failure(reordered, container.content_key(), true);
+
+    let (_, foreign) = encrypt_with_entropy(&plaintext, 9);
+    let mut substituted = encrypted;
+    substituted[first..second].copy_from_slice(&foreign[first..second]);
+    assert_authentication_failure(substituted, container.content_key(), true);
+}
+
+#[test]
 fn malformed_lengths_and_output_position_fail_closed() {
     let plaintext = b"length checked";
     let (container, encrypted) = encrypt(plaintext);
@@ -155,6 +174,24 @@ fn cancellation_stops_before_the_next_authenticated_chunk() {
     assert_eq!(output.bytes.len(), CONTENT_CHUNK_PLAINTEXT_BYTES as usize);
 }
 
+#[test]
+fn destination_write_failure_never_reports_verified_content() {
+    let plaintext = vec![0x5a; CONTENT_CHUNK_PLAINTEXT_BYTES as usize + 19];
+    let (container, encrypted) = encrypt(&plaintext);
+    let mut destination = FailAfterBytes {
+        remaining: CONTENT_CHUNK_PLAINTEXT_BYTES as usize,
+    };
+
+    let error = decrypt_content_container_to_staging(
+        &mut Cursor::new(encrypted),
+        &mut destination,
+        container.content_key(),
+    )
+    .unwrap_err();
+
+    assert!(matches!(error, ContentCryptoError::Io(_)));
+}
+
 struct CancelAfterFirstWrite<'a> {
     bytes: Vec<u8>,
     cancelled: &'a AtomicBool,
@@ -172,14 +209,40 @@ impl Write for CancelAfterFirstWrite<'_> {
     }
 }
 
+struct FailAfterBytes {
+    remaining: usize,
+}
+
+impl Write for FailAfterBytes {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        if self.remaining == 0 {
+            return Err(io::Error::new(io::ErrorKind::StorageFull, "disk full"));
+        }
+        let written = self.remaining.min(buffer.len());
+        self.remaining -= written;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 fn encrypt(plaintext: &[u8]) -> (hub_crypto::EncryptedContent, Vec<u8>) {
+    encrypt_with_entropy(plaintext, 1)
+}
+
+fn encrypt_with_entropy(
+    plaintext: &[u8],
+    entropy_marker: u8,
+) -> (hub_crypto::EncryptedContent, Vec<u8>) {
     let mut source = Cursor::new(plaintext);
     let mut destination = Cursor::new(Vec::new());
     let encrypted = encrypt_content_container(
         &mut source,
         plaintext.len() as u64,
         &mut destination,
-        &mut PatternEntropy(1),
+        &mut PatternEntropy(entropy_marker),
     )
     .unwrap();
     (encrypted, destination.into_inner())
