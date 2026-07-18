@@ -6,20 +6,21 @@ use std::{
 };
 
 use hub_app::{
-    AccountNetworkRefresh, AccountNetworkRouteReport, AccountNetworkSupervisor,
-    AccountNetworkSupervisorError, DefaultMailboxRoute, FriendRequestIngress, HubApp,
-    InitialVaultProtector,
+    AccountContentRuntimeConfig, AccountNetworkRefresh, AccountNetworkRouteReport,
+    AccountNetworkSupervisor, AccountNetworkSupervisorError, ContentResourceSignals,
+    DefaultMailboxRoute, FriendRequestIngress, HubApp, InitialVaultProtector,
 };
 use hub_core::{
     codec::decode_canonical_body,
     friend::FriendDisplayName,
-    ids::IrohEndpointId,
+    ids::{ContentId, IrohEndpointId},
     manifest::{DirectAddresses, ManifestGovernanceProof, RelayUrls, TransportBindingUnsigned},
     wire::{ContactState, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, OsEntropy};
 use hub_net::{
-    EndpointConfig, EndpointMode, FriendRequestHandler, HubDialer, HubProtocol, HubRouterBuilder,
+    CiphertextBlobStatus, EndpointConfig, EndpointMode, FilesystemBlobStore, FriendRequestHandler,
+    HubDialer, HubProtocol, HubRouterBuilder,
 };
 use hub_store::OutboxState;
 use iroh::SecretKey;
@@ -362,6 +363,53 @@ async fn reconciliation_failure_stops_network_and_recover_restarts_it() {
     assert_eq!(supervisor.identity(), Some(identity));
     assert!(supervisor.endpoint_addr().is_some());
     supervisor.shutdown().await.unwrap();
+    mailbox.close().await;
+}
+
+#[tokio::test]
+async fn content_supervisor_restart_keeps_shared_blob_store_open() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(&directory.path().join("app"))).unwrap());
+    app.create_account(InitialVaultProtector::WindowsUser)
+        .unwrap();
+    let blobs = FilesystemBlobStore::load(directory.path().join("blobs"))
+        .await
+        .unwrap();
+    let source = directory.path().join("ciphertext");
+    std::fs::write(&source, b"opaque ciphertext").unwrap();
+    let stored = blobs
+        .import_pinned_ciphertext(source, ContentId::from_bytes([0x91; 32]))
+        .await
+        .unwrap();
+    let (signals, _) = tokio::sync::watch::channel(ContentResourceSignals::unknown());
+    let content = AccountContentRuntimeConfig::new(blobs.clone(), signals.subscribe());
+    let mailbox = EndpointConfig::new(SecretKey::from_bytes(&[0x92; 32]), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let mailbox_route = DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
+
+    for _ in 0..2 {
+        AccountNetworkSupervisor::start_with_content(
+            Arc::clone(&app),
+            EndpointMode::LocalOnly,
+            mailbox_route.clone(),
+            content.clone(),
+        )
+        .await
+        .unwrap()
+        .shutdown()
+        .await
+        .unwrap();
+        assert_eq!(
+            blobs.ciphertext_status(stored.hash).await.unwrap(),
+            CiphertextBlobStatus::Complete {
+                size: stored.ciphertext_size
+            }
+        );
+    }
+
+    blobs.shutdown().await.unwrap();
     mailbox.close().await;
 }
 

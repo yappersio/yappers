@@ -45,6 +45,7 @@ async fn content_storage_initializes_reconciles_and_shuts_down() {
     assert_eq!(report.removed_orphans, 0);
     assert!(directory.path().join(CONTENT_BLOB_DIRECTORY).is_dir());
     assert!(state.content_blobs.lock().await.is_some());
+    assert!(state.network.lock().await.has_content_runtime());
 
     let repeated = state.initialize_content_storage().await.unwrap();
     assert_eq!(repeated, report);

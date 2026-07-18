@@ -131,6 +131,6 @@ impl iroh::protocol::ProtocolHandler for BlobProtocol {
     }
 
     async fn shutdown(&self) {
-        self.store.shutdown().await.ok();
+        // FilesystemBlobStore owns shared store shutdown across router restarts.
     }
 }

@@ -8,10 +8,11 @@ use std::{
 };
 
 use hub_app::{
-    AccountFriendCodeReport, AccountFriendControlError, AccountFriendControlReport,
-    AccountNetworkRefresh, AccountNetworkSupervisor, AccountNetworkSupervisorError,
-    AccountPacketError, AccountPairingApprovalError, AccountPairingApprovalReport,
-    DefaultMailboxRoute, DeliveryCancelReport, DeliveryRetryReport, FriendPacketDelivery, HubApp,
+    AccountContentRuntimeConfig, AccountFriendCodeReport, AccountFriendControlError,
+    AccountFriendControlReport, AccountNetworkRefresh, AccountNetworkSupervisor,
+    AccountNetworkSupervisorError, AccountPacketError, AccountPairingApprovalError,
+    AccountPairingApprovalReport, DefaultMailboxRoute, DeliveryCancelReport, DeliveryRetryReport,
+    FriendPacketDelivery, HubApp,
 };
 use hub_core::{
     bounded::BoundedString,
@@ -115,6 +116,7 @@ impl DesktopNetworkConfig {
 
 pub struct DesktopNetwork {
     config: Option<DesktopNetworkConfig>,
+    content: Option<AccountContentRuntimeConfig>,
     supervisor: Option<AccountNetworkSupervisor>,
 }
 
@@ -122,8 +124,18 @@ impl DesktopNetwork {
     pub const fn new(config: Option<DesktopNetworkConfig>) -> Self {
         Self {
             config,
+            content: None,
             supervisor: None,
         }
+    }
+
+    pub fn install_content_runtime(&mut self, content: AccountContentRuntimeConfig) {
+        self.content = Some(content);
+    }
+
+    #[cfg(test)]
+    pub fn has_content_runtime(&self) -> bool {
+        self.content.is_some()
     }
 
     pub const fn is_configured(&self) -> bool {
@@ -173,10 +185,21 @@ impl DesktopNetwork {
                 Ok(true)
             }
             None => {
-                self.supervisor = Some(
-                    AccountNetworkSupervisor::start(app, config.mode, config.mailbox.clone())
-                        .await?,
-                );
+                self.supervisor = Some(match self.content.clone() {
+                    Some(content) => {
+                        AccountNetworkSupervisor::start_with_content(
+                            app,
+                            config.mode,
+                            config.mailbox.clone(),
+                            content,
+                        )
+                        .await?
+                    }
+                    None => {
+                        AccountNetworkSupervisor::start(app, config.mode, config.mailbox.clone())
+                            .await?
+                    }
+                });
                 Ok(true)
             }
         }

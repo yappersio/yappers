@@ -5,8 +5,9 @@ use hub_net::{EndpointMode, IrohEndpointAddr};
 use hub_store::LocalIdentity;
 
 use crate::{
-    AccountNetworkReconcileReport, AccountNetworkRouteReport, AccountNetworkRuntime,
-    AccountNetworkRuntimeConfig, AccountNetworkRuntimeError, DefaultMailboxRoute, HubApp,
+    AccountContentRuntimeConfig, AccountNetworkReconcileReport, AccountNetworkRouteReport,
+    AccountNetworkRuntime, AccountNetworkRuntimeConfig, AccountNetworkRuntimeError,
+    DefaultMailboxRoute, HubApp,
 };
 
 const MAX_AUTHORITY_RESTART_ATTEMPTS: usize = 4;
@@ -27,6 +28,7 @@ pub struct AccountNetworkSupervisor {
     mode: EndpointMode,
     mailbox: DefaultMailboxRoute,
     config: AccountNetworkRuntimeConfig,
+    content: Option<AccountContentRuntimeConfig>,
     runtime: Option<AccountNetworkRuntime>,
     restart_count: u64,
 }
@@ -37,7 +39,14 @@ impl AccountNetworkSupervisor {
         mode: EndpointMode,
         mailbox: DefaultMailboxRoute,
     ) -> Result<Self, AccountNetworkSupervisorError> {
-        Self::start_with_config(app, mode, mailbox, AccountNetworkRuntimeConfig::default()).await
+        Self::start_inner(
+            app,
+            mode,
+            mailbox,
+            AccountNetworkRuntimeConfig::default(),
+            None,
+        )
+        .await
     }
 
     pub async fn start_with_config(
@@ -46,11 +55,38 @@ impl AccountNetworkSupervisor {
         mailbox: DefaultMailboxRoute,
         config: AccountNetworkRuntimeConfig,
     ) -> Result<Self, AccountNetworkSupervisorError> {
+        Self::start_inner(app, mode, mailbox, config, None).await
+    }
+
+    pub async fn start_with_content(
+        app: Arc<HubApp>,
+        mode: EndpointMode,
+        mailbox: DefaultMailboxRoute,
+        content: AccountContentRuntimeConfig,
+    ) -> Result<Self, AccountNetworkSupervisorError> {
+        Self::start_inner(
+            app,
+            mode,
+            mailbox,
+            AccountNetworkRuntimeConfig::default(),
+            Some(content),
+        )
+        .await
+    }
+
+    async fn start_inner(
+        app: Arc<HubApp>,
+        mode: EndpointMode,
+        mailbox: DefaultMailboxRoute,
+        config: AccountNetworkRuntimeConfig,
+        content: Option<AccountContentRuntimeConfig>,
+    ) -> Result<Self, AccountNetworkSupervisorError> {
         let mut supervisor = Self {
             app,
             mode,
             mailbox,
             config,
+            content,
             runtime: None,
             restart_count: 0,
         };
@@ -188,14 +224,28 @@ impl AccountNetworkSupervisor {
         &self,
     ) -> Result<AccountNetworkRuntime, AccountNetworkSupervisorError> {
         for _ in 0..MAX_AUTHORITY_RESTART_ATTEMPTS {
-            let runtime = match AccountNetworkRuntime::start_with_config(
-                Arc::clone(&self.app),
-                self.mode,
-                &self.mailbox,
-                self.config,
-            )
-            .await
-            {
+            let started = match &self.content {
+                Some(content) => {
+                    AccountNetworkRuntime::start_with_content(
+                        Arc::clone(&self.app),
+                        self.mode,
+                        &self.mailbox,
+                        self.config,
+                        content.clone(),
+                    )
+                    .await
+                }
+                None => {
+                    AccountNetworkRuntime::start_with_config(
+                        Arc::clone(&self.app),
+                        self.mode,
+                        &self.mailbox,
+                        self.config,
+                    )
+                    .await
+                }
+            };
+            let runtime = match started {
                 Ok(runtime) => runtime,
                 Err(AccountNetworkRuntimeError::AuthorityRestartRequired { .. }) => continue,
                 Err(error) => {

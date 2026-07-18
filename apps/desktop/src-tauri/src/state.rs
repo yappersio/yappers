@@ -9,11 +9,12 @@ use std::{
 };
 
 use hub_app::{
-    AccountBackupError, AccountInitializationError, AccountInitializationOutcome,
-    AccountPairingApprovalError, AccountStateChange, BACKUP_VERIFICATION_WORDS,
-    ContentPinReconciliationError, ContentPinReconciliationReport, FriendPrivateDecisionError,
-    HubApp, InitialVaultProtector, ProfileAuthoringError, collect_next_content_gc,
-    reconcile_content_pins, recover_content_gc_claims,
+    AccountBackupError, AccountContentRuntimeConfig, AccountInitializationError,
+    AccountInitializationOutcome, AccountPairingApprovalError, AccountStateChange,
+    BACKUP_VERIFICATION_WORDS, ContentPinReconciliationError, ContentPinReconciliationReport,
+    ContentResourceSignals, FriendPrivateDecisionError, HubApp, InitialVaultProtector,
+    ProfileAuthoringError, collect_next_content_gc, reconcile_content_pins,
+    recover_content_gc_claims,
 };
 use hub_core::{
     ids::{AccountId, DeliveryId, FriendRequestId},
@@ -66,6 +67,7 @@ pub struct DesktopState {
     next_pairing_attempt: AtomicU64,
     network: AsyncMutex<DesktopNetwork>,
     content_blobs: AsyncMutex<Option<FilesystemBlobStore>>,
+    content_resource_signals: tokio::sync::watch::Sender<ContentResourceSignals>,
     network_status: AtomicU8,
     friend_code_published: AtomicBool,
     content_storage_degraded: AtomicBool,
@@ -290,6 +292,8 @@ impl DesktopState {
         } else {
             JoinerPairingState::Idle
         };
+        let (content_resource_signals, _) =
+            tokio::sync::watch::channel(ContentResourceSignals::unknown());
         Ok(Self {
             app,
             revision: AtomicU64::new(0),
@@ -302,6 +306,7 @@ impl DesktopState {
             next_pairing_attempt: AtomicU64::new(0),
             network: AsyncMutex::new(DesktopNetwork::new(network_config)),
             content_blobs: AsyncMutex::new(None),
+            content_resource_signals,
             network_status: AtomicU8::new(network_status as u8),
             friend_code_published: AtomicBool::new(false),
             content_storage_degraded: AtomicBool::new(false),
@@ -335,6 +340,12 @@ impl DesktopState {
             .await;
         match initialization {
             Ok(report) => {
+                self.network.lock().await.install_content_runtime(
+                    AccountContentRuntimeConfig::new(
+                        blobs.clone(),
+                        self.content_resource_signals.subscribe(),
+                    ),
+                );
                 *content_blobs = Some(blobs);
                 Ok(report)
             }

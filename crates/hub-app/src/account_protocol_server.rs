@@ -9,11 +9,11 @@ use hub_net::{
 use hub_store::LocalIdentity;
 
 use crate::{
-    DefaultMailboxRoute, DeviceCatalogError, DeviceCatalogIngress, FriendIngressError,
-    FriendPacketIngress, FriendPacketIngressError, FriendRequestIngress, HubApp,
-    LocalDeviceBindError, LocalDeviceUnlockError, LocalHubCardError, LocalTransportBindingError,
-    ManifestRefreshIngress, ManifestRefreshRoute, PairingRuntimeError, PeerGovernanceError,
-    PeerGovernanceIngress,
+    AccountContentRuntimeConfig, ContentServePolicyRuntime, DefaultMailboxRoute,
+    DeviceCatalogError, DeviceCatalogIngress, FriendIngressError, FriendPacketIngress,
+    FriendPacketIngressError, FriendRequestIngress, HubApp, LocalDeviceBindError,
+    LocalDeviceUnlockError, LocalHubCardError, LocalTransportBindingError, ManifestRefreshIngress,
+    ManifestRefreshRoute, PairingRuntimeError, PeerGovernanceError, PeerGovernanceIngress,
     sync::{DeviceSyncHandler, DeviceSyncRuntimeConfig},
 };
 
@@ -31,7 +31,7 @@ impl AccountProtocolServer {
         app: Arc<HubApp>,
         mode: EndpointMode,
     ) -> Result<Self, AccountProtocolServerError> {
-        Self::start_inner(app, mode, None).await
+        Ok(Self::start_inner(app, mode, None, None).await?.0)
     }
 
     pub async fn start_with_mailbox_route(
@@ -39,14 +39,25 @@ impl AccountProtocolServer {
         mode: EndpointMode,
         mailbox: &DefaultMailboxRoute,
     ) -> Result<Self, AccountProtocolServerError> {
-        Self::start_inner(app, mode, Some(mailbox)).await
+        Ok(Self::start_inner(app, mode, Some(mailbox), None).await?.0)
+    }
+
+    pub(crate) async fn start_with_mailbox_route_and_content(
+        app: Arc<HubApp>,
+        mode: EndpointMode,
+        mailbox: &DefaultMailboxRoute,
+        content: &AccountContentRuntimeConfig,
+    ) -> Result<(Self, ContentServePolicyRuntime), AccountProtocolServerError> {
+        let (server, runtime) = Self::start_inner(app, mode, Some(mailbox), Some(content)).await?;
+        Ok((server, runtime.expect("content runtime requested")))
     }
 
     async fn start_inner(
         app: Arc<HubApp>,
         mode: EndpointMode,
         mailbox: Option<&DefaultMailboxRoute>,
-    ) -> Result<Self, AccountProtocolServerError> {
+        content: Option<&AccountContentRuntimeConfig>,
+    ) -> Result<(Self, Option<ContentServePolicyRuntime>), AccountProtocolServerError> {
         let node = app.unlock_local_device_windows()?.bind(mode).await?;
         node.refresh_transport_binding(&app)?;
         let now_ms = system_now_ms()?;
@@ -117,14 +128,45 @@ impl AccountProtocolServer {
                 )),
             )?;
         }
-        let router = builder.spawn()?;
-        Ok(Self {
-            identity,
-            authority_manifest_id,
-            device,
-            connection_events,
-            router,
-        })
+        let content_runtime = content.map(|content| {
+            ContentServePolicyRuntime::spawn(
+                Arc::clone(&app),
+                identity.account_id(),
+                content.signals(),
+            )
+        });
+        if let (Some(content), Some(runtime)) = (content, content_runtime.as_ref()) {
+            builder = match builder
+                .accept_blob_protocol(content.blobs().protocol_with_events(runtime.events()))
+            {
+                Ok(builder) => builder,
+                Err(error) => {
+                    if let Some(runtime) = content_runtime {
+                        runtime.shutdown().await;
+                    }
+                    return Err(error.into());
+                }
+            };
+        }
+        let router = match builder.spawn() {
+            Ok(router) => router,
+            Err(error) => {
+                if let Some(runtime) = content_runtime {
+                    runtime.shutdown().await;
+                }
+                return Err(error.into());
+            }
+        };
+        Ok((
+            Self {
+                identity,
+                authority_manifest_id,
+                device,
+                connection_events,
+                router,
+            },
+            content_runtime,
+        ))
     }
 
     #[must_use]

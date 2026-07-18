@@ -91,8 +91,8 @@ pub use account_initialization::{
     InitializedAccount, LocalAccountActivationError,
 };
 pub use account_network_runtime::{
-    AccountNetworkReconcileReport, AccountNetworkRouteReport, AccountNetworkRuntime,
-    AccountNetworkRuntimeConfig, AccountNetworkRuntimeError,
+    AccountContentRuntimeConfig, AccountNetworkReconcileReport, AccountNetworkRouteReport,
+    AccountNetworkRuntime, AccountNetworkRuntimeConfig, AccountNetworkRuntimeError,
 };
 pub use account_network_supervisor::{
     AccountNetworkRefresh, AccountNetworkSupervisor, AccountNetworkSupervisorError,

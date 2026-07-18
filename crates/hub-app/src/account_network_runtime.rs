@@ -5,19 +5,45 @@ use hub_core::{
     wire::ContactState,
 };
 use hub_net::{
-    EndpointMode, IrohEndpoint, IrohEndpointAddr, IrohEndpointId, endpoint_addr_from_hints,
+    EndpointMode, FilesystemBlobStore, IrohEndpoint, IrohEndpointAddr, IrohEndpointId,
+    endpoint_addr_from_hints,
 };
 use hub_store::{LocalIdentity, TransportBindingSelector};
 
 use crate::{
     AccountProtocolServer, AccountProtocolServerError, AccountSyncRoute, AccountSyncRuntime,
-    AccountSyncRuntimeConfig, AccountSyncRuntimeError, DefaultMailboxRoute, DeliveryRetryRoute,
+    AccountSyncRuntimeConfig, AccountSyncRuntimeError, ContentProviderLifecycleRuntime,
+    ContentProviderLifecycleRuntimeConfig, ContentProviderLifecycleRuntimeError,
+    ContentResourceSignals, ContentServePolicyRuntime, DefaultMailboxRoute, DeliveryRetryRoute,
     DeliveryRetryRuntime, DeliveryRetryRuntimeConfig, DeliveryRetryRuntimeError, HubApp,
     LocalMailboxRouteError, MailboxInbox, MailboxInboxError, MailboxPollRuntime,
     MailboxPollRuntimeConfig, MailboxPollRuntimeError, ManifestRefreshRetryRoute,
     ManifestRefreshRetryRuntime, ManifestRefreshRetryRuntimeConfig,
     ManifestRefreshRetryRuntimeError,
 };
+
+#[derive(Clone, Debug)]
+pub struct AccountContentRuntimeConfig {
+    blobs: FilesystemBlobStore,
+    signals: tokio::sync::watch::Receiver<ContentResourceSignals>,
+}
+
+impl AccountContentRuntimeConfig {
+    #[must_use]
+    pub fn new(
+        blobs: FilesystemBlobStore,
+        signals: tokio::sync::watch::Receiver<ContentResourceSignals>,
+    ) -> Self {
+        Self { blobs, signals }
+    }
+
+    pub(crate) const fn blobs(&self) -> &FilesystemBlobStore {
+        &self.blobs
+    }
+    pub(crate) fn signals(&self) -> tokio::sync::watch::Receiver<ContentResourceSignals> {
+        self.signals.clone()
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AccountNetworkRouteReport {
@@ -60,6 +86,7 @@ pub struct AccountNetworkRuntime {
     mailbox_poll: MailboxPollRuntime,
     manifest_refresh: ManifestRefreshRetryRuntime,
     account_sync: AccountSyncRuntime,
+    content: Option<AccountContentRuntimes>,
     server: AccountProtocolServer,
 }
 
@@ -78,9 +105,63 @@ impl AccountNetworkRuntime {
         mailbox: &DefaultMailboxRoute,
         config: AccountNetworkRuntimeConfig,
     ) -> Result<Self, AccountNetworkRuntimeError> {
-        let server =
-            AccountProtocolServer::start_with_mailbox_route(Arc::clone(&app), mode, mailbox)
+        Self::start_inner(app, mode, mailbox, config, None).await
+    }
+
+    pub(crate) async fn start_with_content(
+        app: Arc<HubApp>,
+        mode: EndpointMode,
+        mailbox: &DefaultMailboxRoute,
+        config: AccountNetworkRuntimeConfig,
+        content: AccountContentRuntimeConfig,
+    ) -> Result<Self, AccountNetworkRuntimeError> {
+        Self::start_inner(app, mode, mailbox, config, Some(content)).await
+    }
+
+    async fn start_inner(
+        app: Arc<HubApp>,
+        mode: EndpointMode,
+        mailbox: &DefaultMailboxRoute,
+        config: AccountNetworkRuntimeConfig,
+        content: Option<AccountContentRuntimeConfig>,
+    ) -> Result<Self, AccountNetworkRuntimeError> {
+        let (server, content) = match content {
+            Some(content) => {
+                let signals = content.signals();
+                let (server, serve) = AccountProtocolServer::start_with_mailbox_route_and_content(
+                    Arc::clone(&app),
+                    mode,
+                    mailbox,
+                    &content,
+                )
                 .await?;
+                let mut lifecycle = match ContentProviderLifecycleRuntime::spawn(
+                    Arc::clone(&app),
+                    server.signing_device(),
+                    signals,
+                    ContentProviderLifecycleRuntimeConfig::default(),
+                ) {
+                    Ok(runtime) => runtime,
+                    Err(error) => {
+                        let _ = server.shutdown().await;
+                        serve.shutdown().await;
+                        return Err(error.into());
+                    }
+                };
+                if let Err(error) = lifecycle.wait_startup().await {
+                    let _ = lifecycle.shutdown().await;
+                    let _ = server.shutdown().await;
+                    serve.shutdown().await;
+                    return Err(error.into());
+                }
+                (server, Some(AccountContentRuntimes { lifecycle, serve }))
+            }
+            None => (
+                AccountProtocolServer::start_with_mailbox_route(Arc::clone(&app), mode, mailbox)
+                    .await?,
+                None,
+            ),
+        };
         match Self::start_backgrounds(Arc::clone(&app), &server, config) {
             Ok(backgrounds) => Ok(Self {
                 app,
@@ -92,10 +173,15 @@ impl AccountNetworkRuntime {
                 mailbox_poll: backgrounds.mailbox_poll,
                 manifest_refresh: backgrounds.manifest_refresh,
                 account_sync: backgrounds.account_sync,
+                content,
                 server,
             }),
             Err(error) => {
-                let _ = server.shutdown().await;
+                if let Some(content) = content {
+                    let _ = content.shutdown(server).await;
+                } else {
+                    let _ = server.shutdown().await;
+                }
                 Err(error)
             }
         }
@@ -267,6 +353,7 @@ impl AccountNetworkRuntime {
             mailbox_poll,
             manifest_refresh,
             account_sync,
+            content,
             server,
             ..
         } = self;
@@ -274,11 +361,29 @@ impl AccountNetworkRuntime {
         failed |= account_sync.shutdown().await.is_err();
         failed |= manifest_refresh.shutdown().await.is_err();
         failed |= delivery_retry.shutdown().await.is_err();
-        failed |= server.shutdown().await.is_err();
+        if let Some(content) = content {
+            failed |= content.shutdown(server).await;
+        } else {
+            failed |= server.shutdown().await.is_err();
+        }
         if failed {
             return Err(AccountNetworkRuntimeError::Shutdown);
         }
         Ok(())
+    }
+}
+
+struct AccountContentRuntimes {
+    lifecycle: ContentProviderLifecycleRuntime,
+    serve: ContentServePolicyRuntime,
+}
+
+impl AccountContentRuntimes {
+    async fn shutdown(self, server: AccountProtocolServer) -> bool {
+        let mut failed = self.lifecycle.shutdown().await.is_err();
+        failed |= server.shutdown().await.is_err();
+        self.serve.shutdown().await;
+        failed
     }
 }
 
@@ -495,6 +600,8 @@ pub enum AccountNetworkRuntimeError {
     ManifestRefresh(#[from] ManifestRefreshRetryRuntimeError),
     #[error(transparent)]
     AccountSync(#[from] AccountSyncRuntimeError),
+    #[error(transparent)]
+    ContentProviderLifecycle(#[from] ContentProviderLifecycleRuntimeError),
     #[error(transparent)]
     PairingRuntime(#[from] crate::PairingRuntimeError),
 }
