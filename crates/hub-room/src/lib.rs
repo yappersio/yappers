@@ -29,6 +29,7 @@ mod provider;
 mod provider_tests;
 mod retained_recovery;
 mod retention_admission;
+mod retention_authority;
 mod retention_evidence;
 mod segment_admission;
 #[cfg(test)]
@@ -112,6 +113,10 @@ pub use retained_recovery::{
 pub use retention_admission::{
     AcceptedRoomRetentionEvidence, RoomRetentionAdmissionError, RoomRetentionAdmissionInput,
     admit_room_retention_evidence,
+};
+pub use retention_authority::{
+    ImportedRoomRetentionAuthority, RoomRetentionAuthorityError, RoomRetentionAuthorityInput,
+    import_room_retention_authorities,
 };
 pub use retention_evidence::{
     AssembledRoomRetentionLaneEvidence, RoomRetentionLaneEvidenceError,
