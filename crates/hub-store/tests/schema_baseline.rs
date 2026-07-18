@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use hub_store::{CURRENT_SCHEMA_VERSION, Store, StoreError};
 use redb::{ReadableDatabase, TableDefinition, TableHandle};
 
-const EXPECTED_TABLES: [&str; 70] = [
+const EXPECTED_TABLES: [&str; 71] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -68,6 +68,7 @@ const EXPECTED_TABLES: [&str; 70] = [
     "room_genesis_freeze_openings",
     "room_channel_index",
     "room_retention",
+    "room_retention_quarantine",
     "room_segment",
     "room_peer_sync_states",
     "room_provider_books",

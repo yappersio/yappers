@@ -39,6 +39,7 @@ mod room_outbox_store;
 mod room_peer_sync_state;
 mod room_provider_store;
 mod room_retention_compaction;
+mod room_retention_quarantine;
 mod room_retention_store;
 mod room_revision_audit;
 mod room_segment;
@@ -189,6 +190,11 @@ pub use room_provider_store::{
 pub use room_retention_compaction::{
     RoomRetentionCompactionError, RoomRetentionCompactionInput, RoomRetentionCompactionResult,
     RoomRetentionDurabilityPolicy,
+};
+pub use room_retention_quarantine::{
+    MAX_ROOM_RETENTION_CHECKPOINT_OBSERVATIONS, MAX_ROOM_RETENTION_QUARANTINE_BYTES_TOTAL,
+    RoomRetentionCheckpointObservationSnapshot, RoomRetentionCheckpointStep,
+    RoomRetentionObservationOutcome, RoomRetentionQuarantineError,
 };
 pub use room_retention_store::{
     MAX_ROOM_RETENTION_BYTES_TOTAL, MAX_ROOM_RETENTION_RECORD_BYTES, MAX_ROOM_RETENTION_RECORDS,
