@@ -421,11 +421,12 @@ impl<'store> ContentPinRepository<'store> {
         }
         let mut lease =
             read_lease_in_write(&write, token)?.ok_or(ContentPinStoreError::LeaseMismatch)?;
-        if lease.content_id != content_id
-            || lease.expires_at_ms <= lease_now_ms
-            || expires_at_ms <= lease.expires_at_ms
-        {
+        if lease.content_id != content_id || lease.expires_at_ms <= lease_now_ms {
             return Err(ContentPinStoreError::LeaseMismatch);
+        }
+        if expires_at_ms <= lease.expires_at_ms {
+            write.commit()?;
+            return Ok(lease);
         }
         let mut record =
             read_pin_in_write(&write, content_id)?.ok_or(ContentPinStoreError::InvalidRecord)?;

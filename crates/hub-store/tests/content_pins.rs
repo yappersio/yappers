@@ -215,6 +215,30 @@ fn lease_renewal_uses_a_fresh_bounded_window() {
 }
 
 #[test]
+fn same_window_lease_renewal_is_idempotent() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let token = ContentLeaseToken::from_bytes([6; 16]);
+    let acquired = store
+        .content_pins()
+        .acquire_lease(
+            content(1),
+            hash(2),
+            1_024,
+            token,
+            ContentLeaseKind::Download,
+            NOW_MS,
+            100,
+        )
+        .unwrap();
+    let renewed = store
+        .content_pins()
+        .renew_lease(content(1), token, NOW_MS, 1)
+        .unwrap();
+    assert_eq!(renewed, acquired);
+}
+
+#[test]
 fn unresolved_claim_blocks_repin_until_released() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();

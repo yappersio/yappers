@@ -8,6 +8,7 @@ mod registry;
 mod relationship_registry;
 mod relationship_session;
 mod room_admission;
+pub(crate) use room_admission::load_account_governance_guard;
 mod room_authority;
 mod room_durability;
 #[cfg(test)]

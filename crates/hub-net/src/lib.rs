@@ -30,6 +30,10 @@ pub type ProtocolAcceptError = iroh::protocol::AcceptError;
 
 pub use authenticated_peer::AuthenticatedTransportPeer;
 pub use blob_protocol::BlobProtocol;
+pub use blobs::providers::{
+    MAX_PROVIDER_CANDIDATES, ProviderCandidate, ProviderCandidateKey, ProviderHealth,
+    ProviderHealthSnapshot, ProviderSelectionError,
+};
 pub use blobs::{
     BlobStoreError, CiphertextBlobLease, CiphertextBlobReader, CiphertextBlobStatus,
     CiphertextGcGuard, ContentPin, FilesystemBlobStore, MAX_CONTENT_PINS, StoredCiphertextBlob,

@@ -328,6 +328,7 @@ pub struct HubApp {
     account_backup_operations: Mutex<()>,
     content_blob_operations: tokio::sync::Mutex<()>,
     content_gc_recovery_cursor: Mutex<Option<hub_core::ids::ContentId>>,
+    content_provider_health: Mutex<hub_net::ProviderHealth>,
     account_changes: tokio::sync::broadcast::Sender<AccountStateChange>,
 }
 
@@ -447,6 +448,7 @@ impl HubApp {
             account_backup_operations: Mutex::new(()),
             content_blob_operations: tokio::sync::Mutex::new(()),
             content_gc_recovery_cursor: Mutex::new(None),
+            content_provider_health: Mutex::new(hub_net::ProviderHealth::new()),
             account_changes,
         }
     }
