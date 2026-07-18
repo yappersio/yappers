@@ -21,6 +21,7 @@ mod content_gc;
 mod content_prepare;
 mod content_provider;
 mod content_provider_lifecycle;
+mod content_provider_lifecycle_runtime;
 mod content_reconcile;
 mod content_resource_policy;
 mod content_serve;
@@ -151,6 +152,12 @@ pub use content_provider_lifecycle::{
     ContentProviderLifecycleFailure, ContentProviderLifecycleFailureKind,
     ContentProviderLifecycleReconcileError, ContentProviderLifecycleReport,
     reconcile_content_provider_lifecycle,
+};
+pub use content_provider_lifecycle_runtime::{
+    ContentProviderLifecycleRuntime, ContentProviderLifecycleRuntimeConfig,
+    ContentProviderLifecycleRuntimeError, ContentProviderLifecycleRuntimeFailure,
+    ContentProviderLifecycleRuntimeOutcome, ContentProviderLifecycleRuntimeSnapshot,
+    ContentProviderLifecycleRuntimeTrigger,
 };
 pub use content_reconcile::{
     ContentPinReconciliationError, ContentPinReconciliationReport, reconcile_content_pins,
