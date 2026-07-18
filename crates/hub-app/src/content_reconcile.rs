@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use hub_core::ids::ContentId;
-use hub_net::{FilesystemBlobStore, MAX_CONTENT_PINS};
+use hub_net::{CiphertextBlobStatus, FilesystemBlobStore, MAX_CONTENT_PINS};
 
 use crate::HubApp;
 
@@ -39,6 +39,11 @@ pub async fn reconcile_content_pins(
         if pin.hash != record.offer.descriptor.binding.ciphertext_blob_hash {
             return Err(ContentPinReconciliationError::PinHashMismatch(content_id));
         }
+        validate_pinned_blob_status(
+            content_id,
+            record.offer.descriptor.binding.ciphertext_bytes,
+            blobs.ciphertext_status(pin.hash).await?,
+        )?;
     }
 
     let mut removed_orphans = 0_usize;
@@ -56,6 +61,22 @@ pub async fn reconcile_content_pins(
     })
 }
 
+fn validate_pinned_blob_status(
+    content_id: ContentId,
+    expected_size: u64,
+    status: CiphertextBlobStatus,
+) -> Result<(), ContentPinReconciliationError> {
+    match status {
+        CiphertextBlobStatus::Complete { size } if size == expected_size => Ok(()),
+        CiphertextBlobStatus::Complete { .. } => Err(
+            ContentPinReconciliationError::PinnedBlobSizeMismatch(content_id),
+        ),
+        CiphertextBlobStatus::Missing | CiphertextBlobStatus::Partial { .. } => Err(
+            ContentPinReconciliationError::PinnedBlobIncomplete(content_id),
+        ),
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ContentPinReconciliationError {
     #[error("content pin count exceeds local reconciliation quota")]
@@ -66,8 +87,47 @@ pub enum ContentPinReconciliationError {
     MissingPin(ContentId),
     #[error("durable content and Iroh pin hashes disagree: {0:?}")]
     PinHashMismatch(ContentId),
+    #[error("durable pin references missing or partial Iroh ciphertext: {0:?}")]
+    PinnedBlobIncomplete(ContentId),
+    #[error("durable pin and complete Iroh ciphertext size disagree: {0:?}")]
+    PinnedBlobSizeMismatch(ContentId),
     #[error(transparent)]
     BlobStore(#[from] hub_net::BlobStoreError),
     #[error(transparent)]
     ContentTransfer(#[from] hub_store::ContentTransferStoreError),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn durable_pin_requires_complete_exact_size_blob() {
+        let content_id = ContentId::from_bytes([7; 32]);
+        assert!(
+            validate_pinned_blob_status(
+                content_id,
+                10,
+                CiphertextBlobStatus::Complete { size: 10 }
+            )
+            .is_ok()
+        );
+        assert!(matches!(
+            validate_pinned_blob_status(
+                content_id,
+                10,
+                CiphertextBlobStatus::Complete { size: 9 }
+            ),
+            Err(ContentPinReconciliationError::PinnedBlobSizeMismatch(id)) if id == content_id
+        ));
+        for status in [
+            CiphertextBlobStatus::Missing,
+            CiphertextBlobStatus::Partial { size: Some(10) },
+        ] {
+            assert!(matches!(
+                validate_pinned_blob_status(content_id, 10, status),
+                Err(ContentPinReconciliationError::PinnedBlobIncomplete(id)) if id == content_id
+            ));
+        }
+    }
 }

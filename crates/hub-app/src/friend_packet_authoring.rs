@@ -4,7 +4,7 @@ use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     content::{
         CONTENT_OFFER_CONTENT_TYPE, CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE, ContentOffer,
-        ContentVerifiedReceipt,
+        ContentProviderHints, ContentVerifiedReceipt,
     },
     friend::FriendPacketBody,
     ids::{AccountId, DeliveryId},
@@ -305,8 +305,26 @@ impl<'app> FriendPacketAuthoring<'app> {
                 existing.descriptor.binding.content_id,
                 content_source,
             )?;
-            let resealed =
+            let mut resealed =
                 reseal_content_offer(&existing, &content_key, peer_route.manifest(), entropy)?;
+            let provider = local
+                .manifest
+                .id_body
+                .active_devices
+                .as_slice()
+                .iter()
+                .find(|entry| {
+                    entry.device_id == device.device_id()
+                        && entry.device_generation == device.generation()
+                })
+                .ok_or(FriendPacketAuthoringError::LocalDeviceInactive)?
+                .transport_binding
+                .clone();
+            resealed.descriptor.provider_hints = ContentProviderHints::new(vec![provider])
+                .map_err(|_| FriendPacketAuthoringError::InvalidProviderHints)?;
+            resealed
+                .validate_shape()
+                .map_err(|_| FriendPacketAuthoringError::InvalidProviderHints)?;
             let resealed_payload = encode_canonical_body(&resealed)?;
             let replacement_source = seal_outbox_payload(
                 &device,
@@ -500,6 +518,8 @@ pub enum FriendPacketAuthoringError {
     InvalidContentFinalization,
     #[error("content verification protocol constant is invalid")]
     InvalidProtocolConstant,
+    #[error("current local content provider hint is invalid")]
+    InvalidProviderHints,
     #[error(transparent)]
     Canonical(#[from] hub_core::codec::CanonicalWireError),
     #[error(transparent)]

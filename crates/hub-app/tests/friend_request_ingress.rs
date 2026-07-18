@@ -1990,6 +1990,12 @@ async fn stale_manifest_refresh_and_retrieve_scenario() {
     .unwrap();
     let refreshed_offer = decode_canonical_body::<ContentOffer>(&refreshed_payload).unwrap();
     assert_eq!(refreshed_offer.descriptor.binding.revision, 2);
+    assert_eq!(
+        refreshed_offer.descriptor.provider_hints.as_slice(),
+        &[sender_manifest.id_body.active_devices.as_slice()[0]
+            .transport_binding
+            .clone()]
+    );
     assert_ne!(
         refreshed_offer.descriptor.encrypted_metadata.nonce,
         content_offer.descriptor.encrypted_metadata.nonce

@@ -2593,6 +2593,7 @@ dependencies = [
  "hub-store",
  "hub-viewbase",
  "iroh",
+ "iroh-blobs",
  "tempfile",
  "thiserror 2.0.18",
  "time",
