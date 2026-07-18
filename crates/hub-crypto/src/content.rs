@@ -24,10 +24,15 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::EntropySource;
 
 mod offer;
+mod source;
 
 pub use offer::{
     ContentOfferError, ContentOfferParameters, OpenedContentOffer, open_content_offer,
-    seal_content_offer,
+    reseal_content_offer, seal_content_offer,
+};
+pub use source::{
+    MAX_SEALED_CONTENT_SOURCE_BYTES, SealedContentSource, SealedContentSourceError,
+    open_content_source, seal_content_source,
 };
 
 const CONTAINER_KEY_INFO: &[u8] = b"hub.content-container-key.v1";

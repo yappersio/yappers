@@ -32,8 +32,10 @@ pub use account_governance::{
 };
 pub use content::{
     ContentCryptoError, ContentKey, ContentOfferError, ContentOfferParameters, EncryptedContent,
-    OpenedContentOffer, VerifiedContent, decrypt_content_container_to_staging,
-    encrypt_content_container, open_content_offer, seal_content_offer,
+    MAX_SEALED_CONTENT_SOURCE_BYTES, OpenedContentOffer, SealedContentSource,
+    SealedContentSourceError, VerifiedContent, decrypt_content_container_to_staging,
+    encrypt_content_container, open_content_offer, open_content_source, reseal_content_offer,
+    seal_content_offer, seal_content_source,
 };
 pub use device::{
     DeviceEncryptionKey, DeviceKeyBundle, DeviceSigningKey, LocallyAuthoredSourceOperation,
