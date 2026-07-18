@@ -14,6 +14,7 @@ mod account_sync;
 mod account_sync_runtime;
 mod account_view_publication;
 mod activity;
+mod content_cancel;
 mod content_download;
 mod content_finalize;
 mod content_transfer;
@@ -111,6 +112,9 @@ pub use activity::{
     LocalDiagnosticQueryError, LocalDiagnosticRecord, LocalDiagnosticRuntime,
     MAX_RECENT_LOCAL_DIAGNOSTICS, NetworkActivityError, NetworkActivityItem, NetworkActivityState,
     NetworkActivityUseCases,
+};
+pub use content_cancel::{
+    ContentCancellationError, ContentCancellationReport, cancel_content_transfer,
 };
 pub use content_download::{
     ContentCiphertextDownload, ContentDownloadError, ContentDownloadPlan,
