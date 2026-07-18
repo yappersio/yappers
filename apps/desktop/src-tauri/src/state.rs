@@ -12,7 +12,8 @@ use hub_app::{
     AccountBackupError, AccountInitializationError, AccountInitializationOutcome,
     AccountPairingApprovalError, AccountStateChange, BACKUP_VERIFICATION_WORDS,
     ContentPinReconciliationError, ContentPinReconciliationReport, FriendPrivateDecisionError,
-    HubApp, InitialVaultProtector, ProfileAuthoringError, reconcile_content_pins,
+    HubApp, InitialVaultProtector, ProfileAuthoringError, collect_next_content_gc,
+    reconcile_content_pins, recover_content_gc_claims,
 };
 use hub_core::{
     ids::{AccountId, DeliveryId, FriendRequestId},
@@ -67,8 +68,11 @@ pub struct DesktopState {
     content_blobs: AsyncMutex<Option<FilesystemBlobStore>>,
     network_status: AtomicU8,
     friend_code_published: AtomicBool,
+    content_storage_degraded: AtomicBool,
     shutting_down: AtomicBool,
 }
+
+const CONTENT_GC_BATCH_LIMIT: usize = 8;
 
 #[derive(Clone, Copy)]
 enum StartupAccount {
@@ -110,6 +114,7 @@ struct BackendSnapshot {
     schema_version: u64,
     supported_schema_version: u64,
     prerelease_data_archived: bool,
+    content_storage_degraded: bool,
     network: NetworkSnapshot,
 }
 
@@ -299,6 +304,7 @@ impl DesktopState {
             content_blobs: AsyncMutex::new(None),
             network_status: AtomicU8::new(network_status as u8),
             friend_code_published: AtomicBool::new(false),
+            content_storage_degraded: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
         })
     }
@@ -318,11 +324,16 @@ impl DesktopState {
             now_ms().map_err(|_| ContentPinReconciliationError::ClockUnavailable)?;
         let mut content_blobs = self.content_blobs.lock().await;
         if let Some(blobs) = content_blobs.as_ref() {
-            return reconcile_content_pins(&self.app, blobs, reconciliation_now_ms).await;
+            return self
+                .initialize_open_content_storage(blobs, reconciliation_now_ms)
+                .await;
         }
         let root = self.app.store().data_dir().join(CONTENT_BLOB_DIRECTORY);
         let blobs = FilesystemBlobStore::load(root).await?;
-        match reconcile_content_pins(&self.app, &blobs, reconciliation_now_ms).await {
+        let initialization = self
+            .initialize_open_content_storage(&blobs, reconciliation_now_ms)
+            .await;
+        match initialization {
             Ok(report) => {
                 *content_blobs = Some(blobs);
                 Ok(report)
@@ -332,6 +343,54 @@ impl DesktopState {
                 Err(error)
             }
         }
+    }
+
+    async fn initialize_open_content_storage(
+        &self,
+        blobs: &FilesystemBlobStore,
+        now_ms: u64,
+    ) -> Result<ContentPinReconciliationReport, ContentPinReconciliationError> {
+        let recovery = recover_content_gc_claims(&self.app, blobs, now_ms).await?;
+        if let Some(failure) = recovery
+            .failures
+            .into_iter()
+            .find(|failure| failure.error.is_terminal())
+        {
+            return Err(failure.error.into());
+        }
+        let report = reconcile_content_pins(&self.app, blobs, now_ms).await?;
+        for _ in 0..CONTENT_GC_BATCH_LIMIT {
+            match collect_next_content_gc(&self.app, blobs, now_ms).await {
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(error) if error.is_terminal() => return Err(error.into()),
+                Err(_) => break,
+            }
+        }
+        Ok(report)
+    }
+
+    pub async fn run_content_gc_maintenance(&self) -> Result<(), ContentPinReconciliationError> {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let now_ms = match now_ms() {
+            Ok(now_ms) => now_ms,
+            Err(_) => {
+                self.set_content_storage_degraded(true);
+                return Err(ContentPinReconciliationError::ClockUnavailable);
+            }
+        };
+        let content_blobs = self.content_blobs.lock().await;
+        let Some(blobs) = content_blobs.as_ref() else {
+            return Ok(());
+        };
+        let result = self
+            .initialize_open_content_storage(blobs, now_ms)
+            .await
+            .map(|_| ());
+        self.set_content_storage_degraded(result.is_err());
+        result
     }
 
     #[must_use]
@@ -682,6 +741,7 @@ impl DesktopState {
                 schema_version: self.schema_version,
                 supported_schema_version: hub_store::Store::supported_schema_version(),
                 prerelease_data_archived: self.prerelease_data_archived,
+                content_storage_degraded: self.content_storage_degraded.load(Ordering::Acquire),
                 network: self.network_status().into(),
             },
             account: account_snapshot(
@@ -710,6 +770,16 @@ impl DesktopState {
     fn set_network_status(&self, status: NetworkStatus) -> Option<u64> {
         let previous = self.network_status.swap(status as u8, Ordering::AcqRel);
         if previous == status as u8 {
+            return None;
+        }
+        Some(self.revision.fetch_add(1, Ordering::AcqRel) + 1)
+    }
+
+    fn set_content_storage_degraded(&self, degraded: bool) -> Option<u64> {
+        let previous = self
+            .content_storage_degraded
+            .swap(degraded, Ordering::AcqRel);
+        if previous == degraded {
             return None;
         }
         Some(self.revision.fetch_add(1, Ordering::AcqRel) + 1)

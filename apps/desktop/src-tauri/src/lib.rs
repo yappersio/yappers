@@ -34,6 +34,7 @@ pub fn run() {
             window_lifecycle::install(app)?;
             spawn_account_state_listener(app.handle().clone());
             spawn_network_start(app.handle().clone());
+            spawn_content_gc(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -100,6 +101,26 @@ fn spawn_account_state_listener(app: AppHandle) {
                 .await
             {
                 commands::emit_revision(&app, revision);
+            }
+        }
+    });
+}
+
+fn spawn_content_gc(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(15 * 60));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            if app
+                .state::<state::DesktopState>()
+                .run_content_gc_maintenance()
+                .await
+                .is_err()
+            {
+                commands::emit_revision(&app, app.state::<state::DesktopState>().revision());
+                return;
             }
         }
     });

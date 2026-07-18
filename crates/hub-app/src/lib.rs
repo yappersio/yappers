@@ -17,6 +17,7 @@ mod activity;
 mod content_cancel;
 mod content_download;
 mod content_finalize;
+mod content_gc;
 mod content_prepare;
 mod content_reconcile;
 mod content_transfer;
@@ -129,6 +130,10 @@ pub use content_download::{
 pub use content_finalize::{
     ContentFinalizationError, ContentFinalizationReport, finalize_downloaded_content,
     recover_content_finalization,
+};
+pub use content_gc::{
+    ContentGcError, ContentGcRecoveryFailure, ContentGcRecoveryReport, ContentGcReport,
+    collect_next_content_gc, recover_content_gc_claims,
 };
 pub use content_prepare::{
     ContentPreparationError, ContentPreparationRequest, PreparedOutgoingContent,
@@ -318,6 +323,7 @@ pub struct HubApp {
         Mutex<BTreeMap<hub_core::ids::ContentId, Weak<ContentTransferCoordination>>>,
     account_backup_operations: Mutex<()>,
     content_blob_operations: tokio::sync::Mutex<()>,
+    content_gc_recovery_cursor: Mutex<Option<hub_core::ids::ContentId>>,
     account_changes: tokio::sync::broadcast::Sender<AccountStateChange>,
 }
 
@@ -436,6 +442,7 @@ impl HubApp {
             content_transfer_coordination: Mutex::new(BTreeMap::new()),
             account_backup_operations: Mutex::new(()),
             content_blob_operations: tokio::sync::Mutex::new(()),
+            content_gc_recovery_cursor: Mutex::new(None),
             account_changes,
         }
     }

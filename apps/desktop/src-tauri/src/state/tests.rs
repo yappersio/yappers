@@ -22,6 +22,18 @@ fn empty_store_reports_uninitialized_account() {
     ));
 }
 
+#[test]
+fn content_storage_degradation_is_exposed_and_revisioned() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+
+    assert_eq!(state.set_content_storage_degraded(true), Some(1));
+    assert!(state.snapshot().unwrap().backend.content_storage_degraded);
+    assert_eq!(state.set_content_storage_degraded(true), None);
+    assert_eq!(state.set_content_storage_degraded(false), Some(2));
+    assert!(!state.snapshot().unwrap().backend.content_storage_degraded);
+}
+
 #[tokio::test]
 async fn content_storage_initializes_reconciles_and_shuts_down() {
     let directory = tempfile::tempdir().unwrap();
@@ -38,6 +50,147 @@ async fn content_storage_initializes_reconciles_and_shuts_down() {
     assert_eq!(repeated, report);
     state.shutdown_content_storage().await.unwrap();
     assert!(state.content_blobs.lock().await.is_none());
+}
+
+#[tokio::test]
+async fn content_storage_recovers_gc_claim_before_admission() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open_with_network(Some(directory.path()), None).unwrap();
+    let root = state.app.store().data_dir().join(CONTENT_BLOB_DIRECTORY);
+    let blobs = FilesystemBlobStore::load(&root).await.unwrap();
+    let source = directory.path().join("claimed-ciphertext.bin");
+    std::fs::write(&source, [17; 32]).unwrap();
+    let content_id = hub_core::ids::ContentId::from_bytes([18; 32]);
+    let stored = blobs
+        .import_pinned_ciphertext(&source, content_id)
+        .await
+        .unwrap();
+    let current_ms = now_ms().unwrap();
+    let created_at_ms = current_ms - hub_store::CONTENT_GC_GRACE_MS - 10;
+    let reference = hub_store::ContentPinReference {
+        owner_id: hub_store::ContentPinOwnerId::from_bytes([19; 16]),
+        reason: hub_store::ContentPinReason::User,
+        created_at_ms,
+        expires_at_ms: None,
+        retain_until_ms: created_at_ms,
+    };
+    state
+        .app
+        .store()
+        .content_pins()
+        .add_reference(
+            content_id,
+            stored.hash,
+            stored.ciphertext_size,
+            reference.clone(),
+            created_at_ms,
+        )
+        .unwrap();
+    let removed = state
+        .app
+        .store()
+        .content_pins()
+        .remove_reference(content_id, &reference, created_at_ms + 1)
+        .unwrap()
+        .unwrap();
+    state
+        .app
+        .store()
+        .content_gc()
+        .claim(
+            content_id,
+            removed.revision,
+            hub_store::ContentGcClaimToken::from_bytes([20; 16]),
+            current_ms,
+        )
+        .unwrap();
+    blobs.shutdown().await.unwrap();
+    drop(blobs);
+
+    state.initialize_content_storage().await.unwrap();
+
+    assert!(
+        state
+            .app
+            .store()
+            .content_gc()
+            .list_claims()
+            .unwrap()
+            .is_empty()
+    );
+    let content_blobs = state.content_blobs.lock().await;
+    assert_eq!(
+        content_blobs
+            .as_ref()
+            .unwrap()
+            .ciphertext_status(stored.hash)
+            .await
+            .unwrap(),
+        hub_net::CiphertextBlobStatus::Missing
+    );
+    drop(content_blobs);
+
+    let second_source = directory.path().join("eligible-ciphertext.bin");
+    std::fs::write(&second_source, [21; 32]).unwrap();
+    let second_id = hub_core::ids::ContentId::from_bytes([22; 32]);
+    let second_stored = state
+        .content_blobs
+        .lock()
+        .await
+        .as_ref()
+        .unwrap()
+        .import_pinned_ciphertext(&second_source, second_id)
+        .await
+        .unwrap();
+    let second_reference = hub_store::ContentPinReference {
+        owner_id: hub_store::ContentPinOwnerId::from_bytes([23; 16]),
+        reason: hub_store::ContentPinReason::User,
+        created_at_ms,
+        expires_at_ms: None,
+        retain_until_ms: created_at_ms,
+    };
+    state
+        .app
+        .store()
+        .content_pins()
+        .add_reference(
+            second_id,
+            second_stored.hash,
+            second_stored.ciphertext_size,
+            second_reference.clone(),
+            created_at_ms,
+        )
+        .unwrap();
+    state
+        .app
+        .store()
+        .content_pins()
+        .remove_reference(second_id, &second_reference, created_at_ms + 1)
+        .unwrap();
+
+    state.run_content_gc_maintenance().await.unwrap();
+
+    assert!(
+        state
+            .app
+            .store()
+            .content_pins()
+            .get(second_id)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        state
+            .content_blobs
+            .lock()
+            .await
+            .as_ref()
+            .unwrap()
+            .ciphertext_status(second_stored.hash)
+            .await
+            .unwrap(),
+        hub_net::CiphertextBlobStatus::Missing
+    );
 }
 
 #[cfg(windows)]

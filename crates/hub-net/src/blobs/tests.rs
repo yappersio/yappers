@@ -8,6 +8,25 @@ fn pin_names_are_fixed_and_do_not_contain_user_metadata() {
 }
 
 #[tokio::test]
+async fn ciphertext_inventory_includes_untagged_blobs() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("inventory.bin");
+    std::fs::write(&source, [6; 32]).unwrap();
+    let store = FilesystemBlobStore::load(directory.path().join("inventory-blobs"))
+        .await
+        .unwrap();
+    let content_id = ContentId::from_bytes([7; 32]);
+    let stored = store
+        .import_pinned_ciphertext(&source, content_id)
+        .await
+        .unwrap();
+    assert!(store.unpin(content_id).await.unwrap());
+
+    assert_eq!(store.list_ciphertext_hashes().await.unwrap(), [stored.hash]);
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn ciphertext_lease_holds_exact_temporary_tag() {
     let directory = tempfile::tempdir().unwrap();
     let store = FilesystemBlobStore::load(directory.path()).await.unwrap();
@@ -167,6 +186,56 @@ async fn verified_reader_blocks_collection_until_drop() {
     assert_eq!(
         store.ciphertext_status(stored.hash).await.unwrap(),
         CiphertextBlobStatus::Missing
+    );
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn exact_pin_collection_blocks_repin_until_completion_guard_drops() {
+    let directory = tempfile::tempdir().unwrap();
+    let first_path = directory.path().join("first.bin");
+    let second_path = directory.path().join("second.bin");
+    std::fs::write(&first_path, [9; 32]).unwrap();
+    std::fs::write(&second_path, [10; 32]).unwrap();
+    let store = FilesystemBlobStore::load(directory.path().join("repin-blobs"))
+        .await
+        .unwrap();
+    let content_id = ContentId::from_bytes([11; 32]);
+    let first = store
+        .import_pinned_ciphertext(&first_path, content_id)
+        .await
+        .unwrap();
+
+    let completion = store
+        .collect_exact_content_pin(ContentPin {
+            content_id,
+            hash: first.hash,
+        })
+        .await
+        .unwrap();
+    let repin_store = store.clone();
+    let repin = tokio::spawn(async move {
+        repin_store
+            .import_pinned_ciphertext(&second_path, content_id)
+            .await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    assert!(!repin.is_finished());
+    drop(completion);
+
+    let second = tokio::time::timeout(std::time::Duration::from_secs(2), repin)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_ne!(first.hash, second.hash);
+    assert_eq!(
+        store.ciphertext_status(first.hash).await.unwrap(),
+        CiphertextBlobStatus::Missing
+    );
+    assert_eq!(
+        store.ciphertext_status(second.hash).await.unwrap(),
+        CiphertextBlobStatus::Complete { size: 32 }
     );
     store.shutdown().await.unwrap();
 }

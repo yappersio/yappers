@@ -23,6 +23,8 @@ use crate::{
 
 const CONTENT_PIN_PREFIX: &[u8] = b"hub/content/";
 pub const MAX_CONTENT_PINS: usize = 10_000;
+const CONTENT_PIN_SCAN_RESERVE: usize = 256;
+const MAX_CONTENT_PIN_SCAN: usize = MAX_CONTENT_PINS + CONTENT_PIN_SCAN_RESERVE;
 pub const MAX_GC_PROTECTED_BLOBS: usize = 20_000;
 
 #[derive(Clone, Debug)]
@@ -239,7 +241,7 @@ impl FilesystemBlobStore {
         tokio::pin!(stream);
         let mut pins = Vec::new();
         while let Some(item) = stream.next().await {
-            if pins.len() >= MAX_CONTENT_PINS {
+            if pins.len() >= MAX_CONTENT_PIN_SCAN {
                 return Err(BlobStoreError::ContentPinQuotaExceeded);
             }
             let item = item.map_err(|error| BlobStoreError::upstream("read content pin", error))?;
@@ -259,11 +261,40 @@ impl FilesystemBlobStore {
         Ok(pins)
     }
 
+    pub async fn list_ciphertext_hashes(&self) -> Result<Vec<CiphertextBlobHash>, BlobStoreError> {
+        let _operation = self.operations.read().await;
+        let stream = self
+            .inner
+            .blobs()
+            .list()
+            .stream()
+            .await
+            .map_err(|error| BlobStoreError::upstream("list ciphertext blobs", error))?;
+        tokio::pin!(stream);
+        let mut hashes = Vec::new();
+        while let Some(item) = stream.next().await {
+            if hashes.len() >= MAX_GC_PROTECTED_BLOBS {
+                return Err(BlobStoreError::GcProtectedSetQuotaExceeded);
+            }
+            let hash =
+                item.map_err(|error| BlobStoreError::upstream("read ciphertext blob", error))?;
+            hashes.push(CiphertextBlobHash::from_bytes(*hash.as_bytes()));
+        }
+        Ok(hashes)
+    }
+
     pub async fn remove_content_pin_if_hash(
         &self,
         pin: ContentPin,
     ) -> Result<bool, BlobStoreError> {
         let _operation = self.operations.read().await;
+        self.remove_content_pin_if_hash_owned(pin).await
+    }
+
+    async fn remove_content_pin_if_hash_owned(
+        &self,
+        pin: ContentPin,
+    ) -> Result<bool, BlobStoreError> {
         let name = content_pin_name(pin.content_id);
         let Some(current) = self
             .inner
@@ -288,13 +319,29 @@ impl FilesystemBlobStore {
         Ok(removed != 0)
     }
 
-    pub async fn collect_exact_unpinned_ciphertext(
+    pub async fn collect_exact_content_pin(
+        &self,
+        pin: ContentPin,
+    ) -> Result<CiphertextGcGuard, BlobStoreError> {
+        let exclusive = Arc::clone(&self.operations).write_owned().await;
+        let store = self.clone();
+        tokio::spawn(async move {
+            store
+                .collect_exact_owned(pin.hash, Some(pin), exclusive)
+                .await
+        })
+        .await
+        .map_err(BlobStoreError::GcTaskJoin)?
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn collect_exact_unpinned_ciphertext(
         &self,
         target: CiphertextBlobHash,
     ) -> Result<CiphertextGcGuard, BlobStoreError> {
         let exclusive = Arc::clone(&self.operations).write_owned().await;
         let store = self.clone();
-        tokio::spawn(async move { store.collect_exact_owned(target, exclusive).await })
+        tokio::spawn(async move { store.collect_exact_owned(target, None, exclusive).await })
             .await
             .map_err(BlobStoreError::GcTaskJoin)?
     }
@@ -302,8 +349,12 @@ impl FilesystemBlobStore {
     async fn collect_exact_owned(
         &self,
         target: CiphertextBlobHash,
+        expected_pin: Option<ContentPin>,
         exclusive: tokio::sync::OwnedRwLockWriteGuard<()>,
     ) -> Result<CiphertextGcGuard, BlobStoreError> {
+        if let Some(pin) = expected_pin {
+            self.remove_content_pin_if_hash_owned(pin).await?;
+        }
         let target = Hash::from_bytes(target.into_bytes());
         let stream = self
             .inner
