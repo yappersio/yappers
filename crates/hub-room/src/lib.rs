@@ -68,9 +68,10 @@ pub use channel_catch_up::{
     admit_room_channel_catch_up, admit_room_channel_catch_up_recovery,
 };
 pub use channel_index_admission::{
-    AcceptedRoomChannelIndexCandidate, RoomChannelIndexAdmissionError,
-    RoomChannelIndexAdmissionInput, RoomChannelIndexRecoveryInput,
-    admit_room_channel_index_candidate, recover_room_channel_index,
+    AcceptedRoomChannelIndexCandidate, RetainedRoomChannelIndexRecoveryInput,
+    RoomChannelIndexAdmissionError, RoomChannelIndexAdmissionInput, RoomChannelIndexRecoveryInput,
+    admit_room_channel_index_candidate, recover_retained_room_channel_index,
+    recover_room_channel_index,
 };
 pub use channel_index_staging::{
     MAX_ROOM_CHANNEL_INDEX_DOCUMENT_BYTES, MAX_ROOM_CHANNEL_INDEX_OPERATION_BYTES,
