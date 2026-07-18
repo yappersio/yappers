@@ -178,6 +178,11 @@ fixed_wire_bytes!(
     24
 );
 fixed_wire_bytes!(
+    /// XChaCha20-Poly1305 encrypted content-metadata nonce bytes.
+    ContentMetadataNonce,
+    24
+);
+fixed_wire_bytes!(
     /// HPKE encapsulated key bytes for one recipient slot.
     HpkeEncapsulation,
     32
@@ -200,6 +205,11 @@ fixed_wire_bytes!(
 fixed_wire_bytes!(
     /// HPKE-wrapped packet key ciphertext bytes.
     WrappedKeyCiphertext,
+    48
+);
+fixed_wire_bytes!(
+    /// HPKE-wrapped immutable content-key ciphertext bytes.
+    ContentKeyCiphertext,
     48
 );
 secret_wire_bytes!(

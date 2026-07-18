@@ -5,6 +5,14 @@ use crate::{
     ids::ContentId,
 };
 
+mod descriptor;
+
+pub use descriptor::{
+    ContentDescriptor, ContentDescriptorBinding, ContentEncryptedMetadata, ContentFileName,
+    ContentKeySlot, ContentKeySlotAad, ContentKeySlots, ContentKind, ContentOffer,
+    ContentPrivateMetadata, ContentProviderHints, ContentShapeError,
+};
+
 pub const CONTENT_CONTAINER_MAGIC: &[u8; 8] = b"HUBFILE\0";
 pub const CONTENT_CONTAINER_VERSION: u16 = 1;
 pub const CONTENT_CIPHER_SUITE: u16 = 1;
@@ -19,6 +27,9 @@ pub const CONTENT_CHUNK_PLAINTEXT_BYTES: u32 = 1_048_576;
 pub const CONTENT_MAX_CHUNKS: u64 = 65_536;
 pub const CONTENT_MAX_PLAINTEXT_BYTES: u64 =
     (CONTENT_CHUNK_PLAINTEXT_BYTES as u64) * CONTENT_MAX_CHUNKS;
+pub const CONTENT_MAX_CIPHERTEXT_BYTES: u64 = CONTENT_CONTAINER_PREFIX_BYTES as u64
+    + CONTENT_MAX_PLAINTEXT_BYTES
+    + (CONTENT_MAX_CHUNKS * CONTENT_AEAD_TAG_BYTES as u64);
 pub const CONTENT_MANIFEST_NONCE_COUNTER: u64 = u64::MAX;
 
 const HEADER_DIGEST_CONTEXT: &str = "hub.content-header-digest.v1";

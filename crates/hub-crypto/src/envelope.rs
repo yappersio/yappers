@@ -351,7 +351,7 @@ fn decrypt_packet_inner(
     )
 }
 
-fn validate_manifest(manifest: &DeviceManifest) -> Result<(), CryptoError> {
+pub(crate) fn validate_manifest(manifest: &DeviceManifest) -> Result<(), CryptoError> {
     manifest
         .validate_integrity()
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
@@ -361,7 +361,7 @@ fn validate_manifest(manifest: &DeviceManifest) -> Result<(), CryptoError> {
     Ok(())
 }
 
-fn require_bundle_entry(
+pub(crate) fn require_bundle_entry(
     bundle: &DeviceKeyBundle,
     manifest: &DeviceManifest,
 ) -> Result<(), CryptoError> {

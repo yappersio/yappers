@@ -115,6 +115,8 @@ pub enum AadDomain {
     HpkeKeySlot,
     ContentManifest,
     ContentChunk,
+    ContentMetadata,
+    ContentKeySlot,
 }
 
 /// BLAKE3 derive-key contexts for V1 protocol identifiers.
@@ -198,15 +200,20 @@ impl AadDomain {
             Self::HpkeKeySlot => b"hub.hpke-key-slot-aad.v1",
             Self::ContentManifest => b"hub.content-manifest-aad.v1",
             Self::ContentChunk => b"hub.content-chunk-aad.v1",
+            Self::ContentMetadata => b"hub.content-metadata-aad.v1",
+            Self::ContentKeySlot => b"hub.content-key-slot-aad.v1",
         }
     }
 
-    /// Both V1 AAD bodies are packet sub-transcripts.
+    /// Selects the framed message registry for each AAD sub-transcript.
     #[must_use]
     pub const fn message_type(self) -> MessageType {
         match self {
             Self::PacketPayload | Self::HpkeKeySlot => MessageType::Packet,
-            Self::ContentManifest | Self::ContentChunk => MessageType::Content,
+            Self::ContentManifest
+            | Self::ContentChunk
+            | Self::ContentMetadata
+            | Self::ContentKeySlot => MessageType::Content,
         }
     }
 }

@@ -141,16 +141,26 @@ pub(crate) fn wrap_content_key(
     aad: &[u8],
     entropy: &mut impl EntropySource,
 ) -> Result<([u8; 32], [u8; 48]), CryptoError> {
+    wrap_key_with_info(
+        recipient_public_key,
+        content_key,
+        HPKE_KEY_SLOT_INFO,
+        aad,
+        entropy,
+    )
+}
+
+pub(crate) fn wrap_key_with_info(
+    recipient_public_key: X25519PublicKey,
+    key: &[u8; 32],
+    info: &[u8],
+    aad: &[u8],
+    entropy: &mut impl EntropySource,
+) -> Result<([u8; 32], [u8; 48]), CryptoError> {
     let mut rng_seed = Zeroizing::new([0_u8; 32]);
     entropy.fill(&mut rng_seed[..])?;
     let mut rng = PreseededHpkeRng::new(rng_seed);
-    let result = hpke_seal_with_rng(
-        recipient_public_key,
-        HPKE_KEY_SLOT_INFO,
-        content_key,
-        aad,
-        &mut rng,
-    );
+    let result = hpke_seal_with_rng(recipient_public_key, info, key, aad, &mut rng);
     if rng.cursor != rng.bytes.len() {
         return Err(CryptoError::KeyWrapFailed);
     }
@@ -211,6 +221,22 @@ pub(crate) fn unwrap_content_key(
     wrapped_key: &[u8; 48],
     aad: &[u8],
 ) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
+    unwrap_key_with_info(
+        recipient_secret,
+        encapsulated_key,
+        wrapped_key,
+        HPKE_KEY_SLOT_INFO,
+        aad,
+    )
+}
+
+pub(crate) fn unwrap_key_with_info(
+    recipient_secret: &HpkeRecipientSecret,
+    encapsulated_key: &[u8; 32],
+    wrapped_key: &[u8; 48],
+    info: &[u8],
+    aad: &[u8],
+) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
     let secret_key = recipient_secret.secret_key()?;
     let encapsulated_key = <X25519HkdfSha256 as Kem>::EncappedKey::from_bytes(encapsulated_key)
         .map_err(|_| CryptoError::KeyUnwrapFailed)?;
@@ -219,7 +245,7 @@ pub(crate) fn unwrap_content_key(
             &OpModeR::Base,
             &secret_key,
             &encapsulated_key,
-            HPKE_KEY_SLOT_INFO,
+            info,
             wrapped_key,
             aad,
         )

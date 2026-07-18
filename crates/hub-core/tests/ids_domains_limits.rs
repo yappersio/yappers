@@ -284,12 +284,28 @@ fn aad_domains_are_closed_transcripts() {
     );
     assert_eq!(AadDomain::ContentChunk.message_type(), MessageType::Content);
     assert_eq!(
+        AadDomain::ContentMetadata.message_type(),
+        MessageType::Content
+    );
+    assert_eq!(
+        AadDomain::ContentKeySlot.message_type(),
+        MessageType::Content
+    );
+    assert_eq!(
         AadDomain::ContentManifest.as_bytes(),
         b"hub.content-manifest-aad.v1"
     );
     assert_eq!(
         AadDomain::ContentChunk.as_bytes(),
         b"hub.content-chunk-aad.v1"
+    );
+    assert_eq!(
+        AadDomain::ContentMetadata.as_bytes(),
+        b"hub.content-metadata-aad.v1"
+    );
+    assert_eq!(
+        AadDomain::ContentKeySlot.as_bytes(),
+        b"hub.content-key-slot-aad.v1"
     );
     assert!(
         transcript

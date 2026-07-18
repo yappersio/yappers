@@ -1,15 +1,16 @@
 use hub_core::{
     limits::CONTENT_TYPE_ASCII_BYTES,
     wire::{
-        CapabilitySecret, ContactState, ContentType, ContentTypeError, DescriptorCarrierKind,
-        DeviceCatalogKind, DeviceOperationKind, DeviceSyncCarrierKind, DeviceSyncErrorCode,
-        DeviceSyncRecordKind, DocumentKind, Ed25519PublicKey, Ed25519Signature, FriendDecisionKind,
-        FriendSubmissionSecret, GovernanceActionKind, HpkeEncapsulation, KeyWrapSuite,
-        MailboxBlockAction, MailboxCommandCarrierKind, MailboxItemKind, MailboxOperation,
-        MailboxOutcome, MailboxPayloadHash, MailboxRecordRole, ManifestRefreshKind, PacketKind,
-        PacketNonce, PairingCarrierKind, PairingMode, PairingNonce, PayloadClass,
-        PeerGovernanceKind, PrivateRelationshipPolicyCode, ReceiptStatus, RelationshipEventKind,
-        ScopeKind, SparseMerkleRoot, SparseMerkleSiblingKind, WireVersion, WrappedKeyCiphertext,
+        CapabilitySecret, ContactState, ContentKeyCiphertext, ContentMetadataNonce, ContentType,
+        ContentTypeError, DescriptorCarrierKind, DeviceCatalogKind, DeviceOperationKind,
+        DeviceSyncCarrierKind, DeviceSyncErrorCode, DeviceSyncRecordKind, DocumentKind,
+        Ed25519PublicKey, Ed25519Signature, FriendDecisionKind, FriendSubmissionSecret,
+        GovernanceActionKind, HpkeEncapsulation, KeyWrapSuite, MailboxBlockAction,
+        MailboxCommandCarrierKind, MailboxItemKind, MailboxOperation, MailboxOutcome,
+        MailboxPayloadHash, MailboxRecordRole, ManifestRefreshKind, PacketKind, PacketNonce,
+        PairingCarrierKind, PairingMode, PairingNonce, PayloadClass, PeerGovernanceKind,
+        PrivateRelationshipPolicyCode, ReceiptStatus, RelationshipEventKind, ScopeKind,
+        SparseMerkleRoot, SparseMerkleSiblingKind, WireVersion, WrappedKeyCiphertext,
         X25519PublicKey, derive_capability_id, derive_encryption_key_id,
     },
 };
@@ -31,8 +32,10 @@ fn fixed_byte_newtypes_have_exact_postcard_shape() {
     assert_fixed_shape(Ed25519Signature::from_bytes([2; 64]), &[2; 64]);
     assert_fixed_shape(X25519PublicKey::from_bytes([3; 32]), &[3; 32]);
     assert_fixed_shape(PacketNonce::from_bytes([4; 24]), &[4; 24]);
+    assert_fixed_shape(ContentMetadataNonce::from_bytes([4; 24]), &[4; 24]);
     assert_fixed_shape(HpkeEncapsulation::from_bytes([5; 32]), &[5; 32]);
     assert_fixed_shape(WrappedKeyCiphertext::from_bytes([6; 48]), &[6; 48]);
+    assert_fixed_shape(ContentKeyCiphertext::from_bytes([6; 48]), &[6; 48]);
     assert_fixed_shape(FriendSubmissionSecret::from_bytes([7; 16]), &[7; 16]);
     assert_fixed_shape(SparseMerkleRoot::from_bytes([8; 32]), &[8; 32]);
     assert_fixed_shape(MailboxPayloadHash::from_bytes([9; 32]), &[9; 32]);

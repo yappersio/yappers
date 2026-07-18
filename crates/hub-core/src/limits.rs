@@ -128,9 +128,16 @@ pub const ROOM_SYNC_PEER_STATE_BYTES: usize = 256 * 1024;
 pub const INLINE_HUB_CARD_BYTES: usize = 65_536;
 pub const FRIEND_SMALL_AVATAR_BYTES: usize = 32_768;
 pub const CONTENT_AAD_BODY_BYTES: usize = 256;
+pub const CONTENT_CONTROL_BODY_BYTES: usize = 65_536;
+pub const CONTENT_FILE_NAME_BYTES: usize = 255;
+pub const CONTENT_METADATA_PLAINTEXT_BYTES: usize = 1_024;
+pub const CONTENT_METADATA_CIPHERTEXT_BYTES: usize =
+    CONTENT_METADATA_PLAINTEXT_BYTES + PAYLOAD_AEAD_TAG_BYTES;
+pub const CONTENT_PROVIDER_HINTS: usize = 8;
 
 pub const ACTIVE_DEVICES: usize = 32;
 pub const RECIPIENT_SLOTS: usize = ACTIVE_DEVICES;
+pub const CONTENT_KEY_SLOTS: usize = ACTIVE_DEVICES;
 pub const GOVERNANCE_HEADS_PARENTS: usize = 32;
 pub const ACCOUNT_OPERATION_CAUSAL_REFS: usize = 32;
 pub const TRUSTED_SOURCE_HEADS: usize = 100_000;
@@ -227,7 +234,7 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         MessageType::RoomLive => ROOM_LIVE_BODY_BYTES,
         MessageType::RoomSync => ROOM_SYNC_BODY_BYTES,
         MessageType::RoomBootstrap => ROOM_BOOTSTRAP_BODY_BYTES,
-        MessageType::Content => CONTENT_AAD_BODY_BYTES,
+        MessageType::Content => CONTENT_CONTROL_BODY_BYTES,
         MessageType::TransportBinding
         | MessageType::FriendDecision
         | MessageType::DeviceSync

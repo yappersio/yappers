@@ -23,6 +23,13 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::EntropySource;
 
+mod offer;
+
+pub use offer::{
+    ContentOfferError, ContentOfferParameters, OpenedContentOffer, open_content_offer,
+    seal_content_offer,
+};
+
 const CONTAINER_KEY_INFO: &[u8] = b"hub.content-container-key.v1";
 
 pub struct ContentKey(Zeroizing<[u8; 32]>);
@@ -253,11 +260,19 @@ fn derive_container_key(
     content_key: &ContentKey,
     content_id: ContentId,
 ) -> Result<Zeroizing<[u8; 32]>, ContentCryptoError> {
+    derive_content_subkey(content_key, content_id, CONTAINER_KEY_INFO)
+}
+
+fn derive_content_subkey(
+    content_key: &ContentKey,
+    content_id: ContentId,
+    info: &[u8],
+) -> Result<Zeroizing<[u8; 32]>, ContentCryptoError> {
     let (mut prk, hkdf) =
         Hkdf::<Sha256>::extract(Some(content_id.as_bytes()), content_key.as_bytes());
     prk.as_mut_slice().zeroize();
     let mut output = Zeroizing::new([0_u8; 32]);
-    hkdf.expand(CONTAINER_KEY_INFO, &mut output[..])
+    hkdf.expand(info, &mut output[..])
         .map_err(|_| ContentCryptoError::KeyDerivationFailed)?;
     Ok(output)
 }
