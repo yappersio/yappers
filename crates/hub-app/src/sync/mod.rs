@@ -10,6 +10,9 @@ mod relationship_session;
 mod room_admission;
 pub(crate) use room_admission::load_account_governance_guard;
 mod room_authority;
+mod room_content_provider;
+#[cfg(test)]
+mod room_content_provider_tests;
 mod room_durability;
 #[cfg(test)]
 mod room_durability_tests;
@@ -60,6 +63,10 @@ pub use room_admission::{AdmittedRoomDocument, RoomDocumentAdmissionError};
 pub(crate) use room_authority::RoomAuthorityRegistry;
 pub use room_authority::{
     CurrentAcceptedRoomDocument, CurrentRoomAuthority, RoomAuthorityRegistryError,
+};
+pub use room_content_provider::RoomContentProviderError;
+pub(crate) use room_content_provider::{
+    apply_room_content_provider_claim, author_room_content_provider_claim,
 };
 pub use room_durability::RoomDurabilityAdmissionError;
 pub(crate) use room_durability::{

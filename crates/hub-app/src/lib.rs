@@ -792,6 +792,33 @@ impl HubApp {
         sync::author_room_durability_claim(self, device, checkpoint, issued_at_ms, retain_until_ms)
     }
 
+    pub fn apply_room_content_provider_claim(
+        &self,
+        claim: hub_core::content_provider::ContentProviderClaim,
+        now_ms: u64,
+    ) -> Result<hub_store::ContentProviderApply, sync::RoomContentProviderError> {
+        sync::apply_room_content_provider_claim(self, claim, now_ms)
+    }
+
+    pub fn author_room_content_provider_claim(
+        &self,
+        device: &hub_crypto::DeviceKeyBundle,
+        room_id: hub_core::ids::RoomId,
+        content_id: hub_core::ids::ContentId,
+        available: bool,
+        issued_at_ms: u64,
+    ) -> Result<hub_core::content_provider::ContentProviderClaim, sync::RoomContentProviderError>
+    {
+        sync::author_room_content_provider_claim(
+            self,
+            device,
+            room_id,
+            content_id,
+            available,
+            issued_at_ms,
+        )
+    }
+
     pub fn apply_room_provider_hint(
         &self,
         hint: hub_core::room_live::SignedRoomProviderHint,
