@@ -134,8 +134,9 @@ pub use retention_evidence::{
     assemble_compact_room_retention_lane_evidence, assemble_room_retention_lane_evidence,
 };
 pub use retention_recovery::{
-    AcceptedRoomRetentionRecovery, RoomRetentionRecoveryError, RoomRetentionRecoveryInput,
-    recover_room_retention_prefix,
+    AcceptedRoomRetentionRecovery, RoomRetentionBootstrapRecoveryInput, RoomRetentionRecoveryError,
+    RoomRetentionRecoveryInput, recover_room_retention_prefix,
+    recover_room_retention_prefix_for_bootstrap,
 };
 pub use segment_admission::{
     AcceptedRoomSegmentCandidate, RoomSegmentAdmissionError, RoomSegmentAdmissionInput,
