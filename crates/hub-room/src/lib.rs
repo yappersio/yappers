@@ -91,7 +91,8 @@ pub use durability::{
 };
 pub use generated_channel_index::{
     GeneratedRoomChannelIndexError, GeneratedRoomChannelIndexProjection,
-    project_generated_room_channel_index,
+    project_accepted_generated_room_channel_index, project_generated_room_channel_index,
+    project_retained_room_segments_after_retention,
 };
 pub use governance::{
     AcceptedRoomGovernance, RejectedSemanticRoomGovernance, RoomGovernanceInput,
