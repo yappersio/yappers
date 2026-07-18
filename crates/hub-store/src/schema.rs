@@ -117,6 +117,8 @@ pub(crate) const ROOM_CHANNEL_INDEX: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_channel_index");
 pub(crate) const ROOM_RETENTION: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_retention");
+pub(crate) const ROOM_RETENTION_PENDING: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_retention_pending");
 pub(crate) const ROOM_RETENTION_QUARANTINE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_retention_quarantine");
 pub(crate) const ROOM_SEGMENT: TableDefinition<&[u8], &[u8]> = TableDefinition::new("room_segment");
@@ -153,7 +155,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 20] = [
     PEER_GOVERNANCE_DIRECTORY_USAGE,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 71] = [
+pub(crate) const TABLE_NAMES: [&str; 72] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -218,6 +220,7 @@ pub(crate) const TABLE_NAMES: [&str; 71] = [
     "room_genesis_freeze_openings",
     "room_channel_index",
     "room_retention",
+    "room_retention_pending",
     "room_retention_quarantine",
     "room_segment",
     "room_peer_sync_states",
