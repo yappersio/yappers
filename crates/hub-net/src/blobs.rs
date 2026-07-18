@@ -1,0 +1,175 @@
+//! Maintained Iroh Blobs adapter for immutable ciphertext.
+
+use std::path::Path;
+
+use hub_core::ids::{CiphertextBlobHash, ContentId};
+use iroh::{Endpoint, EndpointAddr};
+use iroh_blobs::{BlobFormat, BlobsProtocol, Hash, store::fs::FsStore};
+
+const CONTENT_PIN_PREFIX: &[u8] = b"hub/content/";
+
+pub type BlobProtocol = BlobsProtocol;
+
+#[derive(Clone, Debug)]
+pub struct FilesystemBlobStore {
+    inner: FsStore,
+}
+
+impl FilesystemBlobStore {
+    pub async fn load(root: impl AsRef<Path>) -> Result<Self, BlobStoreError> {
+        let inner = FsStore::load(root)
+            .await
+            .map_err(|error| BlobStoreError::upstream("load", error))?;
+        Ok(Self { inner })
+    }
+
+    #[must_use]
+    pub fn protocol(&self) -> BlobProtocol {
+        BlobsProtocol::new(&self.inner, None)
+    }
+
+    pub async fn import_pinned_ciphertext(
+        &self,
+        path: impl AsRef<Path>,
+        content_id: ContentId,
+    ) -> Result<StoredCiphertextBlob, BlobStoreError> {
+        let path = path.as_ref();
+        let ciphertext_size = std::fs::metadata(path)
+            .map_err(|error| BlobStoreError::upstream("read import metadata", error))?
+            .len();
+        let imported = self
+            .inner
+            .blobs()
+            .add_path(path)
+            .temp_tag()
+            .await
+            .map_err(|error| BlobStoreError::upstream("import ciphertext", error))?;
+        if imported.format() != BlobFormat::Raw {
+            return Err(BlobStoreError::UnexpectedBlobFormat);
+        }
+        let hash = imported.hash();
+        self.pin_hash(content_id, hash).await?;
+        Ok(StoredCiphertextBlob {
+            hash: CiphertextBlobHash::from_bytes(*hash.as_bytes()),
+            ciphertext_size,
+        })
+    }
+
+    pub async fn download_ciphertext(
+        &self,
+        endpoint: &Endpoint,
+        provider: EndpointAddr,
+        content_id: ContentId,
+        hash: CiphertextBlobHash,
+    ) -> Result<(), BlobStoreError> {
+        let connection = endpoint
+            .connect(provider, iroh_blobs::ALPN)
+            .await
+            .map_err(|error| BlobStoreError::upstream("connect provider", error))?;
+        self.inner
+            .remote()
+            .fetch(connection, Hash::from_bytes(hash.into_bytes()))
+            .await
+            .map_err(|error| BlobStoreError::upstream("download ciphertext", error))?;
+        self.pin_hash(content_id, Hash::from_bytes(hash.into_bytes()))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn export_ciphertext(
+        &self,
+        hash: CiphertextBlobHash,
+        target: impl AsRef<Path>,
+    ) -> Result<u64, BlobStoreError> {
+        self.inner
+            .blobs()
+            .export(Hash::from_bytes(hash.into_bytes()), target)
+            .await
+            .map_err(|error| BlobStoreError::upstream("export ciphertext", error))
+    }
+
+    pub async fn unpin(&self, content_id: ContentId) -> Result<bool, BlobStoreError> {
+        let removed = self
+            .inner
+            .tags()
+            .delete(content_pin_name(content_id))
+            .await
+            .map_err(|error| BlobStoreError::upstream("remove content pin", error))?;
+        Ok(removed != 0)
+    }
+
+    pub async fn shutdown(&self) -> Result<(), BlobStoreError> {
+        self.inner
+            .shutdown()
+            .await
+            .map_err(|error| BlobStoreError::upstream("shutdown", error))
+    }
+
+    async fn pin_hash(&self, content_id: ContentId, hash: Hash) -> Result<(), BlobStoreError> {
+        let pin_name = content_pin_name(content_id);
+        if let Some(existing) = self
+            .inner
+            .tags()
+            .get(&pin_name)
+            .await
+            .map_err(|error| BlobStoreError::upstream("read content pin", error))?
+        {
+            if existing.format != BlobFormat::Raw || existing.hash != hash {
+                return Err(BlobStoreError::ContentPinConflict(content_id));
+            }
+            return Ok(());
+        }
+        self.inner
+            .tags()
+            .set(pin_name, hash)
+            .await
+            .map_err(|error| BlobStoreError::upstream("write content pin", error))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StoredCiphertextBlob {
+    pub hash: CiphertextBlobHash,
+    pub ciphertext_size: u64,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum BlobStoreError {
+    #[error("content id already pins different ciphertext: {0:?}")]
+    ContentPinConflict(ContentId),
+    #[error("Iroh Blobs returned a non-raw format for ciphertext")]
+    UnexpectedBlobFormat,
+    #[error("blob store {operation} failed: {detail}")]
+    Upstream {
+        operation: &'static str,
+        detail: String,
+    },
+}
+
+impl BlobStoreError {
+    fn upstream(operation: &'static str, error: impl std::fmt::Display) -> Self {
+        Self::Upstream {
+            operation,
+            detail: error.to_string(),
+        }
+    }
+}
+
+fn content_pin_name(content_id: ContentId) -> Vec<u8> {
+    let mut name = Vec::with_capacity(CONTENT_PIN_PREFIX.len() + ContentId::BYTE_LEN);
+    name.extend_from_slice(CONTENT_PIN_PREFIX);
+    name.extend_from_slice(content_id.as_bytes());
+    name
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pin_names_are_fixed_and_do_not_contain_user_metadata() {
+        let name = content_pin_name(ContentId::from_bytes([7; 32]));
+        assert_eq!(&name[..CONTENT_PIN_PREFIX.len()], CONTENT_PIN_PREFIX);
+        assert_eq!(&name[CONTENT_PIN_PREFIX.len()..], &[7; 32]);
+    }
+}

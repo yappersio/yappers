@@ -18,7 +18,8 @@ use iroh::{
 use tokio::time::timeout;
 
 use crate::{
-    HubConnection, HubConnectionEvent, HubConnectionEvents, ProtocolResourceError, ProtocolRuntime,
+    BlobProtocol, HubConnection, HubConnectionEvent, HubConnectionEvents, ProtocolResourceError,
+    ProtocolRuntime,
 };
 
 const HANDSHAKE_ADMISSION_WINDOW: Duration = Duration::from_secs(1);
@@ -81,6 +82,7 @@ impl HubProtocol {
 pub struct HubRouterBuilder {
     inner: RouterBuilder,
     protocols: HashSet<HubProtocol>,
+    blobs_registered: bool,
     connection_events: Option<HubConnectionEvents>,
 }
 
@@ -105,6 +107,7 @@ impl HubRouterBuilder {
                 }
             })),
             protocols: HashSet::new(),
+            blobs_registered: false,
             connection_events: None,
         }
     }
@@ -139,8 +142,20 @@ impl HubRouterBuilder {
         )
     }
 
+    pub fn accept_blob_protocol(
+        mut self,
+        handler: BlobProtocol,
+    ) -> Result<Self, HubRouterBuildError> {
+        if self.blobs_registered {
+            return Err(HubRouterBuildError::DuplicateBlobProtocol);
+        }
+        self.inner = self.inner.accept(iroh_blobs::ALPN, handler);
+        self.blobs_registered = true;
+        Ok(self)
+    }
+
     pub fn spawn(self) -> Result<Router, HubRouterBuildError> {
-        if self.protocols.is_empty() {
+        if self.protocols.is_empty() && !self.blobs_registered {
             return Err(HubRouterBuildError::EmptyRegistry);
         }
         Ok(self.inner.spawn())
@@ -242,6 +257,7 @@ impl<T: HubProtocolHandler> HubProtocolHandler for Arc<T> {
 pub enum HubRouterBuildError {
     EmptyRegistry,
     DuplicateProtocol(HubProtocol),
+    DuplicateBlobProtocol,
 }
 
 impl std::fmt::Display for HubRouterBuildError {
@@ -251,6 +267,7 @@ impl std::fmt::Display for HubRouterBuildError {
             Self::DuplicateProtocol(protocol) => {
                 write!(formatter, "duplicate Hub protocol: {}", protocol.label())
             }
+            Self::DuplicateBlobProtocol => formatter.write_str("duplicate Iroh Blobs protocol"),
         }
     }
 }

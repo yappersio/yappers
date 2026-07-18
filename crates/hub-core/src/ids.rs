@@ -85,6 +85,16 @@ fixed_id!(
     32
 );
 fixed_id!(
+    /// Random identity of one immutable content object.
+    ContentId,
+    32
+);
+fixed_id!(
+    /// Iroh Blobs BLAKE3 hash of one immutable ciphertext object.
+    CiphertextBlobHash,
+    32
+);
+fixed_id!(
     /// Domain-separated identity of one device source-chain operation.
     OperationId,
     32
