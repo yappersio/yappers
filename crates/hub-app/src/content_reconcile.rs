@@ -15,10 +15,18 @@ pub struct ContentPinReconciliationReport {
 pub async fn reconcile_content_pins(
     app: &HubApp,
     blobs: &FilesystemBlobStore,
+    now_ms: u64,
 ) -> Result<ContentPinReconciliationReport, ContentPinReconciliationError> {
     let _operation = app.content_blob_operations.lock().await;
+    app.store().content_gc().refresh_eligibility(now_ms)?;
     let pins = blobs.list_content_pins().await?;
-    let pinned_records = app.store().content_transfers().list_pinned()?;
+    let pinned_records = app
+        .store()
+        .content_pins()
+        .list()?
+        .into_iter()
+        .filter(|record| record.has_live_reference(now_ms))
+        .collect::<Vec<_>>();
     if pinned_records.len() > MAX_CONTENT_PINS {
         return Err(ContentPinReconciliationError::PinQuotaExceeded);
     }
@@ -32,16 +40,16 @@ pub async fn reconcile_content_pins(
     }
 
     for record in &pinned_records {
-        let content_id = record.offer.descriptor.binding.content_id;
+        let content_id = record.content_id;
         let pin = pins_by_content
             .remove(&content_id)
             .ok_or(ContentPinReconciliationError::MissingPin(content_id))?;
-        if pin.hash != record.offer.descriptor.binding.ciphertext_blob_hash {
+        if pin.hash != record.hash {
             return Err(ContentPinReconciliationError::PinHashMismatch(content_id));
         }
         validate_pinned_blob_status(
             content_id,
-            record.offer.descriptor.binding.ciphertext_bytes,
+            record.ciphertext_bytes,
             blobs.ciphertext_status(pin.hash).await?,
         )?;
     }
@@ -79,6 +87,8 @@ fn validate_pinned_blob_status(
 
 #[derive(Debug, thiserror::Error)]
 pub enum ContentPinReconciliationError {
+    #[error("system clock is unavailable for content reconciliation")]
+    ClockUnavailable,
     #[error("content pin count exceeds local reconciliation quota")]
     PinQuotaExceeded,
     #[error("content pin list contains a duplicate content id")]
@@ -94,12 +104,53 @@ pub enum ContentPinReconciliationError {
     #[error(transparent)]
     BlobStore(#[from] hub_net::BlobStoreError),
     #[error(transparent)]
-    ContentTransfer(#[from] hub_store::ContentTransferStoreError),
+    ContentPin(#[from] hub_store::ContentPinStoreError),
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn expired_reference_does_not_authorize_persistent_tag() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("ciphertext.bin");
+        std::fs::write(&source, [7_u8; 32]).unwrap();
+        let blobs = FilesystemBlobStore::load(directory.path().join("blobs"))
+            .await
+            .unwrap();
+        let content_id = ContentId::from_bytes([8; 32]);
+        let stored = blobs
+            .import_pinned_ciphertext(&source, content_id)
+            .await
+            .unwrap();
+        let app = HubApp::open(Some(&directory.path().join("app"))).unwrap();
+        app.store()
+            .content_pins()
+            .add_reference(
+                content_id,
+                stored.hash,
+                stored.ciphertext_size,
+                hub_store::ContentPinReference {
+                    owner_id: hub_store::ContentPinOwnerId::from_bytes([9; 16]),
+                    reason: hub_store::ContentPinReason::User,
+                    created_at_ms: 1,
+                    expires_at_ms: Some(2),
+                    retain_until_ms: 1,
+                },
+                1,
+            )
+            .unwrap();
+
+        let report = reconcile_content_pins(&app, &blobs, 2).await.unwrap();
+
+        assert_eq!(report.retained_pins, 0);
+        assert_eq!(report.removed_orphans, 1);
+        let pin = app.store().content_pins().get(content_id).unwrap().unwrap();
+        assert!(pin.references.is_empty());
+        assert!(pin.eligible_after_ms.is_some());
+        blobs.shutdown().await.unwrap();
+    }
 
     #[test]
     fn durable_pin_requires_complete_exact_size_blob() {

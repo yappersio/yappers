@@ -123,6 +123,13 @@ pub struct ContentPinRecord {
     pub last_used_at_ms: u64,
 }
 
+impl ContentPinRecord {
+    #[must_use]
+    pub fn has_live_reference(&self, now_ms: u64) -> bool {
+        has_live_reference(self, now_ms)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContentLeaseKind {
     Import,
@@ -212,59 +219,15 @@ impl<'store> ContentPinRepository<'store> {
         reference: ContentPinReference,
         now_ms: u64,
     ) -> Result<ContentPinRecord, ContentPinStoreError> {
-        validate_binding(content_id, hash, ciphertext_bytes)?;
-        validate_reference(&reference)?;
-        if reference.created_at_ms > now_ms
-            || reference
-                .expires_at_ms
-                .is_some_and(|expires_at_ms| expires_at_ms <= now_ms)
-        {
-            return Err(ContentPinStoreError::InvalidReference);
-        }
         let write = self.store.database().begin_write()?;
-        let current = read_pin_in_write(&write, content_id)?;
-        if let Some(record) = current.as_ref() {
-            require_monotonic_time(record, now_ms)?;
-            if read_claim_in_write(&write, content_id)?.is_some() {
-                return Err(ContentPinStoreError::GcClaimConflict);
-            }
-            require_binding(record, hash, ciphertext_bytes)?;
-            if let Some(existing) = record
-                .references
-                .iter()
-                .find(|existing| existing.owner_id == reference.owner_id)
-            {
-                if existing == &reference {
-                    write.commit()?;
-                    return Ok(record.clone());
-                }
-                return Err(ContentPinStoreError::ReferenceConflict);
-            }
-            if record.references.len() >= MAX_CONTENT_PIN_REFERENCES {
-                return Err(ContentPinStoreError::ReferenceQuota);
-            }
-        } else {
-            enforce_new_content_quota(&write, ciphertext_bytes)?;
-        }
-
-        let mut record = current.unwrap_or(ContentPinRecord {
-            revision: 0,
+        let record = add_reference_in_write(
+            &write,
             content_id,
             hash,
             ciphertext_bytes,
-            references: Vec::new(),
-            retained_until_ms: 0,
-            eligible_after_ms: None,
-            last_used_at_ms: now_ms,
-        });
-        record.revision = next_revision(record.revision)?;
-        record.references.push(reference);
-        record
-            .references
-            .sort_by_key(|reference| *reference.owner_id.as_bytes());
-        record.eligible_after_ms = None;
-        record.last_used_at_ms = now_ms;
-        write_pin(&write, &record)?;
+            reference,
+            now_ms,
+        )?;
         write.commit()?;
         Ok(record)
     }
@@ -276,40 +239,16 @@ impl<'store> ContentPinRepository<'store> {
         reference: &ContentPinReference,
         now_ms: u64,
     ) -> Result<Option<ContentPinRecord>, ContentPinStoreError> {
-        validate_reference(reference)?;
         let write = self.store.database().begin_write()?;
-        let Some(mut record) = read_pin_in_write(&write, content_id)? else {
-            write.commit()?;
-            return Ok(None);
-        };
-        require_monotonic_time(&record, now_ms)?;
-        if read_claim_in_write(&write, content_id)?.is_some() {
-            return Err(ContentPinStoreError::GcClaimConflict);
-        }
-        let Some(position) = record
-            .references
-            .iter()
-            .position(|existing| existing.owner_id == reference.owner_id)
-        else {
-            write.commit()?;
-            return Ok(Some(record));
-        };
-        if &record.references[position] != reference {
-            return Err(ContentPinStoreError::ReferenceConflict);
-        }
-        let removed = record.references.remove(position);
-        record.retained_until_ms = record.retained_until_ms.max(removed.retain_until_ms);
-        record.revision = next_revision(record.revision)?;
-        record.last_used_at_ms = now_ms;
-        if !has_live_reference(&record, now_ms)
-            && active_lease_count_in_write(&write, content_id, self.store.content_lease_now_ms())?
-                == 0
-        {
-            arm_eligibility_with_floor(&mut record, now_ms, removed.retain_until_ms)?;
-        }
-        write_pin(&write, &record)?;
+        let removal = remove_reference_in_write(
+            &write,
+            content_id,
+            reference,
+            now_ms,
+            self.store.content_lease_now_ms(),
+        )?;
         write.commit()?;
-        Ok(Some(record))
+        Ok(removal.record)
     }
 
     /// Caller must hold shared admission access from the process content-operation barrier.
@@ -495,6 +434,120 @@ impl<'store> ContentPinRepository<'store> {
         leases.sort_by_key(|lease| *lease.token.as_bytes());
         Ok(leases)
     }
+}
+
+pub(crate) fn add_reference_in_write(
+    write: &redb::WriteTransaction,
+    content_id: ContentId,
+    hash: CiphertextBlobHash,
+    ciphertext_bytes: u64,
+    reference: ContentPinReference,
+    now_ms: u64,
+) -> Result<ContentPinRecord, ContentPinStoreError> {
+    validate_binding(content_id, hash, ciphertext_bytes)?;
+    validate_reference(&reference)?;
+    if reference.created_at_ms > now_ms
+        || reference
+            .expires_at_ms
+            .is_some_and(|expires_at_ms| expires_at_ms <= now_ms)
+    {
+        return Err(ContentPinStoreError::InvalidReference);
+    }
+    let current = read_pin_in_write(write, content_id)?;
+    if let Some(record) = current.as_ref() {
+        require_monotonic_time(record, now_ms)?;
+        if read_claim_in_write(write, content_id)?.is_some() {
+            return Err(ContentPinStoreError::GcClaimConflict);
+        }
+        require_binding(record, hash, ciphertext_bytes)?;
+        if let Some(existing) = record
+            .references
+            .iter()
+            .find(|existing| existing.owner_id == reference.owner_id)
+        {
+            if existing == &reference {
+                return Ok(record.clone());
+            }
+            return Err(ContentPinStoreError::ReferenceConflict);
+        }
+        if record.references.len() >= MAX_CONTENT_PIN_REFERENCES {
+            return Err(ContentPinStoreError::ReferenceQuota);
+        }
+    } else {
+        enforce_new_content_quota(write, ciphertext_bytes)?;
+    }
+
+    let mut record = current.unwrap_or(ContentPinRecord {
+        revision: 0,
+        content_id,
+        hash,
+        ciphertext_bytes,
+        references: Vec::new(),
+        retained_until_ms: 0,
+        eligible_after_ms: None,
+        last_used_at_ms: now_ms,
+    });
+    record.revision = next_revision(record.revision)?;
+    record.references.push(reference);
+    record
+        .references
+        .sort_by_key(|reference| *reference.owner_id.as_bytes());
+    record.eligible_after_ms = None;
+    record.last_used_at_ms = now_ms;
+    write_pin(write, &record)?;
+    Ok(record)
+}
+
+pub(crate) struct ContentPinReferenceRemoval {
+    pub record: Option<ContentPinRecord>,
+    pub removed: bool,
+}
+
+pub(crate) fn remove_reference_in_write(
+    write: &redb::WriteTransaction,
+    content_id: ContentId,
+    reference: &ContentPinReference,
+    now_ms: u64,
+    lease_now_ms: u64,
+) -> Result<ContentPinReferenceRemoval, ContentPinStoreError> {
+    validate_reference(reference)?;
+    let Some(mut record) = read_pin_in_write(write, content_id)? else {
+        return Ok(ContentPinReferenceRemoval {
+            record: None,
+            removed: false,
+        });
+    };
+    require_monotonic_time(&record, now_ms)?;
+    if read_claim_in_write(write, content_id)?.is_some() {
+        return Err(ContentPinStoreError::GcClaimConflict);
+    }
+    let Some(position) = record
+        .references
+        .iter()
+        .position(|existing| existing.owner_id == reference.owner_id)
+    else {
+        return Ok(ContentPinReferenceRemoval {
+            record: Some(record),
+            removed: false,
+        });
+    };
+    if &record.references[position] != reference {
+        return Err(ContentPinStoreError::ReferenceConflict);
+    }
+    let removed = record.references.remove(position);
+    record.retained_until_ms = record.retained_until_ms.max(removed.retain_until_ms);
+    record.revision = next_revision(record.revision)?;
+    record.last_used_at_ms = now_ms;
+    if !has_live_reference(&record, now_ms)
+        && active_lease_count_in_write(write, content_id, lease_now_ms)? == 0
+    {
+        arm_eligibility_with_floor(&mut record, now_ms, removed.retain_until_ms)?;
+    }
+    write_pin(write, &record)?;
+    Ok(ContentPinReferenceRemoval {
+        record: Some(record),
+        removed: true,
+    })
 }
 
 pub(crate) mod persistence;

@@ -66,7 +66,10 @@ use hub_net::{
     HubRouterBuilder, HubTransportDiagnosticEvents, ManifestRefreshHandler, ProtocolLimits,
     read_frame, write_wire_body,
 };
-use hub_store::{ContentTransferDirection, ContentTransferState, InitialIdentity, SenderSelector};
+use hub_store::{
+    ContentPinOwnerId, ContentPinReason, ContentPinReference, ContentTransferDirection,
+    ContentTransferState, InitialIdentity, SenderSelector,
+};
 use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 use iroh::SecretKey;
 use tokio::io::AsyncReadExt;
@@ -1087,7 +1090,13 @@ async fn outgoing_file_preparation_encrypts_imports_and_persists_pin() {
         .unwrap()
         .unwrap();
     assert_eq!(record.direction, ContentTransferDirection::Outgoing);
-    assert!(record.pinned);
+    let pin = app
+        .store()
+        .content_pins()
+        .get(prepared.offer.descriptor.binding.content_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(pin.references, vec![record.pin_reference()]);
     assert!(record.source().is_some());
     assert_eq!(record.peer_account, receiver_account);
     assert_eq!(sender_account, sender_manifest.id_body.account_id);
@@ -1098,7 +1107,7 @@ async fn outgoing_file_preparation_encrypts_imports_and_persists_pin() {
         .import_pinned_ciphertext(&source_path, orphan_id)
         .await
         .unwrap();
-    let reconciliation = reconcile_content_pins(&app, &blobs).await.unwrap();
+    let reconciliation = reconcile_content_pins(&app, &blobs, 3_000).await.unwrap();
     assert_eq!(reconciliation.scanned_pins, 2);
     assert_eq!(reconciliation.retained_pins, 1);
     assert_eq!(reconciliation.removed_orphans, 1);
@@ -1224,11 +1233,38 @@ async fn outgoing_file_preparation_encrypts_imports_and_persists_pin() {
     assert_eq!(after_semantic_replay.revision, after_first.revision);
     assert_eq!(after_semantic_replay.peer_verified_at_ms, Some(3_000));
 
-    let (cancelled, _) = app
+    let retained_reference = ContentPinReference {
+        owner_id: ContentPinOwnerId::from_bytes([0x77; 16]),
+        reason: ContentPinReason::User,
+        created_at_ms: 3_299,
+        expires_at_ms: None,
+        retain_until_ms: 3_299,
+    };
+    app.store()
+        .content_pins()
+        .add_reference(
+            binding.content_id,
+            binding.ciphertext_blob_hash,
+            binding.ciphertext_bytes,
+            retained_reference.clone(),
+            3_299,
+        )
+        .unwrap();
+    let (cancelled, _, removed_transfer_pin) = app
         .store()
         .content_transfers()
         .cancel(binding.content_id, after_semantic_replay.revision, 3_300)
         .unwrap();
+    assert!(removed_transfer_pin);
+    assert_eq!(
+        app.store()
+            .content_pins()
+            .get(binding.content_id)
+            .unwrap()
+            .unwrap()
+            .references,
+        vec![retained_reference]
+    );
     let cancelled_replay_payload = encode_canonical_body(&ContentVerifiedReceipt {
         version: WireVersion::new(),
         content_id: binding.content_id,
@@ -1291,7 +1327,7 @@ async fn outgoing_file_preparation_encrypts_imports_and_persists_pin() {
         .await
         .unwrap();
     assert!(matches!(
-        reconcile_content_pins(&app, &blobs).await,
+        reconcile_content_pins(&app, &blobs, 3_500).await,
         Err(ContentPinReconciliationError::PinHashMismatch(id))
             if id == prepared.offer.descriptor.binding.content_id
     ));
@@ -1302,7 +1338,7 @@ async fn outgoing_file_preparation_encrypts_imports_and_persists_pin() {
             .unwrap()
     );
     assert!(matches!(
-        reconcile_content_pins(&app, &blobs).await,
+        reconcile_content_pins(&app, &blobs, 3_501).await,
         Err(ContentPinReconciliationError::MissingPin(id))
             if id == prepared.offer.descriptor.binding.content_id
     ));

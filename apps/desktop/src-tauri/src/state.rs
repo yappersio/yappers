@@ -314,13 +314,15 @@ impl DesktopState {
     pub async fn initialize_content_storage(
         &self,
     ) -> Result<ContentPinReconciliationReport, ContentPinReconciliationError> {
+        let reconciliation_now_ms =
+            now_ms().map_err(|_| ContentPinReconciliationError::ClockUnavailable)?;
         let mut content_blobs = self.content_blobs.lock().await;
         if let Some(blobs) = content_blobs.as_ref() {
-            return reconcile_content_pins(&self.app, blobs).await;
+            return reconcile_content_pins(&self.app, blobs, reconciliation_now_ms).await;
         }
         let root = self.app.store().data_dir().join(CONTENT_BLOB_DIRECTORY);
         let blobs = FilesystemBlobStore::load(root).await?;
-        match reconcile_content_pins(&self.app, &blobs).await {
+        match reconcile_content_pins(&self.app, &blobs, reconciliation_now_ms).await {
             Ok(report) => {
                 *content_blobs = Some(blobs);
                 Ok(report)
