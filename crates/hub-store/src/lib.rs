@@ -6,6 +6,7 @@ mod account_view;
 mod activity_publication;
 mod activity_retention;
 mod authority_commit;
+mod content_meta;
 mod data_dir;
 mod db;
 mod document_recovery;
@@ -56,6 +57,11 @@ pub use account_backup::AccountBackupRepository;
 pub use authority_commit::{
     GovernanceManifestCommit, GovernanceManifestCommitError, RelationshipFreezePublication,
     RoomFreezePublication, RoomGenesisFreezePublication,
+};
+pub use content_meta::{
+    ContentTransferDirection, ContentTransferRecord, ContentTransferRepository,
+    ContentTransferState, ContentTransferStoreError, MAX_CONTENT_TRANSFER_BYTES_TOTAL,
+    MAX_CONTENT_TRANSFER_RECORDS,
 };
 pub use data_dir::{DataDir, HUB_DATA_DIR_ENV};
 pub use db::Store;

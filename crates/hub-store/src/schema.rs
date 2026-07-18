@@ -131,6 +131,8 @@ pub(crate) const ROOM_DURABILITY_BOOKS: TableDefinition<&[u8], &[u8]> =
 pub(crate) const ROOM_OUTBOX: TableDefinition<&[u8], &[u8]> = TableDefinition::new("room_outbox");
 pub(crate) const ROOM_JOIN_REQUESTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_join_requests");
+pub(crate) const CONTENT_TRANSFERS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("content_transfers");
 
 pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 20] = [
     RELATIONSHIP_EVENTS,
@@ -155,7 +157,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 20] = [
     PEER_GOVERNANCE_DIRECTORY_USAGE,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 72] = [
+pub(crate) const TABLE_NAMES: [&str; 73] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -228,6 +230,7 @@ pub(crate) const TABLE_NAMES: [&str; 72] = [
     "room_durability_books",
     "room_outbox",
     "room_join_requests",
+    "content_transfers",
 ];
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";

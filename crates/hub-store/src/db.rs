@@ -85,6 +85,8 @@ impl Store {
         }
         crate::room_revision_audit::audit(&store.database)?;
         crate::room_join_request::audit(&store.database)?;
+        crate::content_meta::audit(&store.database)
+            .map_err(|_| StoreError::Corrupt("content transfer audit failed"))?;
         Ok(store)
     }
 
@@ -293,6 +295,11 @@ impl Store {
     #[must_use]
     pub fn room_join_requests(&self) -> crate::RoomJoinRequestRepository<'_> {
         crate::RoomJoinRequestRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn content_transfers(&self) -> crate::ContentTransferRepository<'_> {
+        crate::ContentTransferRepository::new(self)
     }
 
     pub(crate) fn database(&self) -> &redb::Database {
