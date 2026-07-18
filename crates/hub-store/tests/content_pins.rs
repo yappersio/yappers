@@ -34,14 +34,14 @@ fn reference(
 fn restart_preserves_exact_gc_claim_and_release() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
-    let reference = reference(1, ContentPinReason::User, None, NOW_MS);
+    let first_reference = reference(1, ContentPinReason::User, None, NOW_MS);
     store
         .content_pins()
-        .add_reference(content(1), hash(2), 1_024, reference.clone(), NOW_MS)
+        .add_reference(content(1), hash(2), 1_024, first_reference.clone(), NOW_MS)
         .unwrap();
     let removed = store
         .content_pins()
-        .remove_reference(content(1), &reference, NOW_MS + 1)
+        .remove_reference(content(1), &first_reference, NOW_MS + 1)
         .unwrap()
         .unwrap();
     let eligible = removed.eligible_after_ms.unwrap();
@@ -57,9 +57,32 @@ fn restart_preserves_exact_gc_claim_and_release() {
             .unwrap(),
         claim
     );
+    let second_reference = reference(5, ContentPinReason::Reseed, None, NOW_MS);
+    store
+        .content_pins()
+        .add_reference(content(5), hash(6), 2_048, second_reference.clone(), NOW_MS)
+        .unwrap();
+    let second_removed = store
+        .content_pins()
+        .remove_reference(content(5), &second_reference, NOW_MS + 1)
+        .unwrap()
+        .unwrap();
+    let second_claim = store
+        .content_gc()
+        .claim(
+            content(5),
+            second_removed.revision,
+            ContentGcClaimToken::from_bytes([6; 16]),
+            second_removed.eligible_after_ms.unwrap(),
+        )
+        .unwrap();
     drop(store);
 
     let reopened = Store::open(Some(directory.path())).unwrap();
+    assert_eq!(
+        reopened.content_gc().list_claims().unwrap(),
+        vec![claim.clone(), second_claim]
+    );
     assert_eq!(
         reopened.content_gc().get_claim(content(1)).unwrap(),
         Some(claim)

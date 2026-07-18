@@ -174,6 +174,22 @@ impl<'store> ContentGcRepository<'store> {
             .transpose()
     }
 
+    pub fn list_claims(&self) -> Result<Vec<ContentGcClaim>, ContentPinStoreError> {
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::CONTENT_GC_CLAIMS)?;
+        let mut claims = Vec::new();
+        for row in table.iter()? {
+            let (key, value) = row?;
+            let content_id = decode_content_key(key.value())?;
+            claims.push(decode_claim(content_id, value.value())?);
+        }
+        if claims.len() > crate::MAX_CONTENT_PIN_RECORDS {
+            return Err(ContentPinStoreError::RecordQuota);
+        }
+        claims.sort_by_key(|claim| claim.content_id);
+        Ok(claims)
+    }
+
     /// Releases a failed external collection attempt for later retry.
     pub fn release_claim(
         &self,
