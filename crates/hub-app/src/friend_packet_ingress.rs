@@ -13,6 +13,7 @@ use hub_core::{
     content_provider::CONTENT_PROVIDER_CLAIM_CONTENT_TYPE,
     friend::{FriendPacketBody, ReceiptBody},
     manifest::{DeviceManifest, ManifestProofBytes},
+    packet::PacketEnvelope,
     receipt::ReceiptUnsigned,
     room_join::ROOM_JOIN_REQUEST_CONTENT_TYPE,
     stream::{
@@ -30,8 +31,12 @@ use hub_store::{
     LocalDiagnosticDirection, LocalDiagnosticObservation, LocalDiagnosticOutcome,
     LocalDiagnosticProtocol, MESSAGE_ARCHIVE_CONTENT_TYPE,
 };
+use hub_viewbase::validate_complete_governance;
 
-use crate::{HubApp, friend_ingress::validate_manifest_proof};
+use crate::{
+    HubApp,
+    friend_ingress::{ValidatedManifestProof, validate_manifest_proof},
+};
 
 type Clock = fn() -> u64;
 
@@ -130,22 +135,7 @@ impl FriendPacketIngress {
         body.validate_shape()?;
         let envelope = &body.packet;
         let sender = validate_manifest_proof(&body.sender_manifest_governance_proof)?;
-        let sender_entry = sender
-            .manifest
-            .id_body
-            .active_devices
-            .as_slice()
-            .iter()
-            .find(|entry| {
-                entry.device_id == envelope.from_device
-                    && entry.device_generation == envelope.from_device_generation
-            })
-            .ok_or(FriendPacketIngressError::SenderDeviceInactive)?;
-        if authenticated_sender.is_some_and(|endpoint_id| {
-            sender_entry.transport_binding.unsigned.iroh_endpoint_id != endpoint_id
-        }) {
-            return Err(FriendPacketIngressError::TransportBindingMismatch);
-        }
+        self.require_current_sender_authority(authenticated_sender, envelope, &sender)?;
         let (verified_packet, plaintext) = decrypt_verified_packet(
             &self.recipient,
             &self.recipient_manifest,
@@ -296,6 +286,63 @@ impl FriendPacketIngress {
         Ok(receipt)
     }
 
+    fn require_current_sender_authority(
+        &self,
+        authenticated_sender: Option<hub_core::ids::IrohEndpointId>,
+        envelope: &PacketEnvelope,
+        sender: &ValidatedManifestProof,
+    ) -> Result<(), FriendPacketIngressError> {
+        let snapshot = self
+            .app
+            .store()
+            .peer_governance()
+            .snapshot(envelope.to_account, envelope.from_account)?
+            .ok_or(FriendPacketIngressError::SenderAuthorityUnavailable)?;
+        if snapshot.frontier.refresh_required {
+            return Err(FriendPacketIngressError::SenderAuthorityRefreshRequired);
+        }
+        let current_governance =
+            validate_complete_governance(envelope.from_account, &snapshot.operations)
+                .map_err(|_| FriendPacketIngressError::SenderAuthorityInvalid)?;
+        let current_manifest = current_governance
+            .authority_snapshot()
+            .map_err(|_| FriendPacketIngressError::SenderAuthorityInvalid)?;
+        let current_manifest = current_manifest.manifest();
+        if current_manifest.manifest_id != envelope.sender_manifest_id {
+            return Err(FriendPacketIngressError::SenderManifestNotCurrent);
+        }
+        let proved_entry = sender
+            .manifest
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .find(|entry| {
+                entry.device_id == envelope.from_device
+                    && entry.device_generation == envelope.from_device_generation
+            })
+            .ok_or(FriendPacketIngressError::SenderDeviceInactive)?;
+        let current_entry = current_manifest
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .find(|entry| {
+                entry.device_id == envelope.from_device
+                    && entry.device_generation == envelope.from_device_generation
+            })
+            .ok_or(FriendPacketIngressError::CurrentSenderDeviceInactive)?;
+        if current_entry != proved_entry {
+            return Err(FriendPacketIngressError::SenderDeviceAuthorityMismatch);
+        }
+        if authenticated_sender.is_some_and(|endpoint_id| {
+            current_entry.transport_binding.unsigned.iroh_endpoint_id != endpoint_id
+        }) {
+            return Err(FriendPacketIngressError::TransportBindingMismatch);
+        }
+        Ok(())
+    }
+
     fn record_diagnostic(&self, occurred_at_ms: u64, byte_count: u64, accepted: bool) {
         let _ = self.app.activity().record_local_diagnostic(
             self.recipient_manifest.id_body.account_id,
@@ -358,6 +405,18 @@ pub enum FriendPacketIngressError {
     RecipientKeyMismatch,
     #[error("sender device is not active in proved manifest")]
     SenderDeviceInactive,
+    #[error("locally trusted sender authority is unavailable")]
+    SenderAuthorityUnavailable,
+    #[error("locally trusted sender authority requires refresh")]
+    SenderAuthorityRefreshRequired,
+    #[error("locally trusted sender authority does not reduce to a valid current manifest")]
+    SenderAuthorityInvalid,
+    #[error("friend packet sender manifest is not the locally trusted current manifest")]
+    SenderManifestNotCurrent,
+    #[error("sender device is not active in the locally trusted current manifest")]
+    CurrentSenderDeviceInactive,
+    #[error("proved sender device entry does not match locally trusted current authority")]
+    SenderDeviceAuthorityMismatch,
     #[error("authenticated Iroh peer does not match sender transport binding")]
     TransportBindingMismatch,
     #[error("current peer governance is unavailable for provider claim admission")]

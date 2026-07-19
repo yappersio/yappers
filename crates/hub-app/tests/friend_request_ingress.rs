@@ -855,7 +855,7 @@ async fn generic_friend_packet_fails_closed_without_current_accepted_contact() {
 
     assert!(matches!(
         error,
-        FriendPacketIngressError::Inbox(hub_store::InboxStoreError::AccountViewUnavailable)
+        FriendPacketIngressError::SenderAuthorityUnavailable
     ));
     assert_eq!(app.store().inbox().lookup_receipt(packet_id).unwrap(), None);
     let diagnostic = app
@@ -2983,6 +2983,8 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
 }
 #[path = "friend_request_ingress/audio_control_tests.rs"]
 mod audio_control_tests;
+#[path = "friend_request_ingress/friend_packet_authority_tests.rs"]
+mod friend_packet_authority_tests;
 #[path = "friend_request_ingress/stream_control_tests.rs"]
 mod stream_control_tests;
 mod support;
