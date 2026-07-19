@@ -1,29 +1,63 @@
-use redb::{ReadableDatabase, ReadableTableMetadata};
+use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 
 use crate::{Store, StoreError, schema};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PacketPersistenceCounts {
+const SNAPSHOT_CONTEXT: &str = "hub.packet-persistence-snapshot.v1";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PacketPersistenceSnapshot {
     pub inbox_records: u64,
     pub inbox_receipts: u64,
     pub outbox_deliveries: u64,
     pub outbox_revisions: u64,
     pub outbox_receipts: u64,
+    pub digest: [u8; 32],
 }
 
 impl Store {
-    /// Returns row counts for packet payload and receipt tables. Live data-plane
-    /// protocols use this to prove they did not enter durable packet state.
-    pub fn packet_persistence_counts(&self) -> Result<PacketPersistenceCounts, StoreError> {
+    /// Hashes every packet payload and receipt row. Live data-plane protocols
+    /// use this to prove they did not mutate durable packet state.
+    pub fn packet_persistence_snapshot(&self) -> Result<PacketPersistenceSnapshot, StoreError> {
         let read = self.database().begin_read()?;
-        Ok(PacketPersistenceCounts {
-            inbox_records: read.open_table(schema::INBOX)?.len()?,
-            inbox_receipts: read.open_table(schema::INBOX_RECEIPTS)?.len()?,
-            outbox_deliveries: read.open_table(schema::OUTBOX)?.len()?,
-            outbox_revisions: read.open_table(schema::OUTBOX_REVISIONS)?.len()?,
-            outbox_receipts: read.open_table(schema::OUTBOX_RECEIPTS)?.len()?,
+        let inbox = read.open_table(schema::INBOX)?;
+        let inbox_receipts = read.open_table(schema::INBOX_RECEIPTS)?;
+        let outbox = read.open_table(schema::OUTBOX)?;
+        let outbox_revisions = read.open_table(schema::OUTBOX_REVISIONS)?;
+        let outbox_receipts = read.open_table(schema::OUTBOX_RECEIPTS)?;
+        let mut hasher = blake3::Hasher::new_derive_key(SNAPSHOT_CONTEXT);
+        hash_table(&mut hasher, b"inbox", &inbox)?;
+        hash_table(&mut hasher, b"inbox-receipts", &inbox_receipts)?;
+        hash_table(&mut hasher, b"outbox", &outbox)?;
+        hash_table(&mut hasher, b"outbox-revisions", &outbox_revisions)?;
+        hash_table(&mut hasher, b"outbox-receipts", &outbox_receipts)?;
+        Ok(PacketPersistenceSnapshot {
+            inbox_records: inbox.len()?,
+            inbox_receipts: inbox_receipts.len()?,
+            outbox_deliveries: outbox.len()?,
+            outbox_revisions: outbox_revisions.len()?,
+            outbox_receipts: outbox_receipts.len()?,
+            digest: *hasher.finalize().as_bytes(),
         })
     }
+}
+
+fn hash_table(
+    hasher: &mut blake3::Hasher,
+    tag: &[u8],
+    table: &impl ReadableTable<&'static [u8], &'static [u8]>,
+) -> Result<(), StoreError> {
+    hasher.update(&(tag.len() as u64).to_le_bytes());
+    hasher.update(tag);
+    for entry in table.iter()? {
+        let (key, value) = entry?;
+        let key = key.value();
+        let value = value.value();
+        hasher.update(&(key.len() as u64).to_le_bytes());
+        hasher.update(key);
+        hasher.update(&(value.len() as u64).to_le_bytes());
+        hasher.update(value);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -31,12 +65,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn new_store_has_no_packet_persistence_rows() {
+    fn snapshot_detects_same_row_count_mutation() {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(Some(temp.path())).unwrap();
-        assert_eq!(
-            store.packet_persistence_counts().unwrap(),
-            PacketPersistenceCounts::default()
-        );
+        let empty = store.packet_persistence_snapshot().unwrap();
+        assert_eq!(empty.inbox_records, 0);
+
+        let write = store.database().begin_write().unwrap();
+        {
+            let mut inbox = write.open_table(schema::INBOX).unwrap();
+            inbox.insert([1].as_slice(), [2].as_slice()).unwrap();
+        }
+        write.commit().unwrap();
+        let inserted = store.packet_persistence_snapshot().unwrap();
+        assert_eq!(inserted.inbox_records, 1);
+        assert_ne!(inserted.digest, empty.digest);
+
+        let write = store.database().begin_write().unwrap();
+        {
+            let mut inbox = write.open_table(schema::INBOX).unwrap();
+            inbox.insert([1].as_slice(), [3].as_slice()).unwrap();
+        }
+        write.commit().unwrap();
+        let replaced = store.packet_persistence_snapshot().unwrap();
+        assert_eq!(replaced.inbox_records, inserted.inbox_records);
+        assert_ne!(replaced.digest, inserted.digest);
     }
 }
