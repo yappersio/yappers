@@ -48,6 +48,7 @@ mod mailbox_inbox;
 mod mailbox_poll_runtime;
 mod manifest_refresh;
 mod manifest_refresh_runtime;
+mod message_history;
 mod pairing_admission;
 mod pairing_approval;
 mod pairing_approver;
@@ -255,6 +256,9 @@ pub use manifest_refresh_runtime::{
     MAX_MANIFEST_REFRESH_RETRY_ROUTES, ManifestRefreshRetryReport, ManifestRefreshRetryRoute,
     ManifestRefreshRetryRuntime, ManifestRefreshRetryRuntimeConfig,
     ManifestRefreshRetryRuntimeError, ManifestRefreshRetrySnapshot, ManifestRefreshRetryTrigger,
+};
+pub use message_history::{
+    ConversationHistoryPage, ConversationMessage, MessageHistoryError, MessageHistoryUseCases,
 };
 pub use pairing_admission::{
     PairingApproverAdmissionError, VerifiedPairingApproverProof, validate_pairing_approver,
@@ -1126,6 +1130,11 @@ impl HubApp {
     #[must_use]
     pub const fn activity(&self) -> NetworkActivityUseCases<'_> {
         NetworkActivityUseCases::new(self)
+    }
+
+    #[must_use]
+    pub const fn message_history(&self) -> MessageHistoryUseCases<'_> {
+        MessageHistoryUseCases::new(self)
     }
 
     #[must_use]
