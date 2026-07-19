@@ -11,6 +11,7 @@ mod jitter;
 mod lifecycle;
 mod live_codec;
 mod media;
+mod playout;
 mod recorded;
 
 pub use adaptation::{
@@ -31,6 +32,7 @@ pub use media::{
     MAX_MEDIA_PAYLOAD_BYTES, MEDIA_HEADER_BYTES, MEDIA_MAGIC, MEDIA_VERSION, MediaBinding,
     MediaDatagram, MediaDatagramError, decode_media_datagram, encode_media_datagram,
 };
+pub use playout::{DecodedPlayout, LivePlayoutEngine, LivePlayoutError, PlayoutSource};
 
 pub use recorded::{
     AudioChannels, DecodedRecordedAudio, FRAME_DURATION_MS, FRAME_SAMPLES_PER_CHANNEL,
