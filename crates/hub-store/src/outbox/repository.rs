@@ -767,6 +767,9 @@ impl<'store> OutboxRepository<'store> {
             if meta.state != OutboxState::Pending {
                 return Err(OutboxStoreError::NotPending);
             }
+            if meta.mailbox_copy.is_some() {
+                return Err(OutboxStoreError::MailboxCopyRetirementRequired);
+            }
             let writer = crate::pairing_bootstrap::PairingWriterSelector {
                 account_id: meta.sender.account_id,
                 device_id: meta.sender.device_id,
@@ -937,7 +940,6 @@ impl<'store> OutboxRepository<'store> {
                 .checked_add(revision_bytes)
                 .and_then(|bytes| bytes.checked_add(replacement_source_bytes))
                 .ok_or(OutboxStoreError::ByteQuotaExceeded)?;
-            meta.mailbox_copy = None;
             let meta_value = encode_meta(meta);
             outbox
                 .insert(delivery_id.as_bytes().as_slice(), meta_value.as_slice())
@@ -1179,6 +1181,53 @@ impl<'store> OutboxRepository<'store> {
         }
         write.commit().map_err(StoreError::from)?;
         Ok(selected)
+    }
+
+    pub fn clear_mailbox_copy_if_matches(
+        &self,
+        delivery_id: DeliveryId,
+        expected_packet_id: PacketId,
+        expected_copy: OutboxMailboxCopyState,
+    ) -> Result<(), OutboxStoreError> {
+        let write = durable_write(self.store.database())?;
+        {
+            let mut outbox = write.open_table(schema::OUTBOX).map_err(StoreError::from)?;
+            let revisions = write
+                .open_table(schema::OUTBOX_REVISIONS)
+                .map_err(StoreError::from)?;
+            let bytes = outbox
+                .get(delivery_id.as_bytes().as_slice())
+                .map_err(StoreError::from)?
+                .ok_or(OutboxStoreError::DeliveryNotFound)?
+                .value()
+                .to_vec();
+            let mut meta = decode_meta(&bytes)?;
+            if meta.state != OutboxState::Pending {
+                return Err(OutboxStoreError::NotPending);
+            }
+            if expected_copy.delivery_revision != meta.active_revision
+                || meta.mailbox_copy != Some(expected_copy)
+            {
+                return Err(OutboxStoreError::MailboxCopyMismatch);
+            }
+            let key = revision_key(delivery_id, meta.active_revision);
+            let revision = revisions
+                .get(key.as_slice())
+                .map_err(StoreError::from)?
+                .ok_or(OutboxStoreError::Corrupt(
+                    "active outbox revision is missing",
+                ))?;
+            if decode_revision(revision.value())?.packet_id != expected_packet_id {
+                return Err(OutboxStoreError::MailboxCopyMismatch);
+            }
+            meta.mailbox_copy = None;
+            let encoded = encode_meta(meta);
+            outbox
+                .insert(delivery_id.as_bytes().as_slice(), encoded.as_slice())
+                .map_err(StoreError::from)?;
+        }
+        write.commit().map_err(StoreError::from)?;
+        Ok(())
     }
 
     pub fn attempt_history(

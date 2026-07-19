@@ -197,6 +197,8 @@ pub enum OutboxStoreError {
     InvalidMailboxCopy,
     #[error("outbox mailbox copy does not match the active delivery revision")]
     MailboxCopyMismatch,
+    #[error("outbox mailbox copy must be retired before refreshing the delivery revision")]
+    MailboxCopyRetirementRequired,
     #[error("outbox attempt count is exhausted")]
     AttemptCountExhausted,
     #[error("outbox query limit is outside 1..=100")]
