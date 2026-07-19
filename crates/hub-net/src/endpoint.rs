@@ -11,6 +11,7 @@ use hub_core::{
 
 use iroh::{
     Endpoint, SecretKey,
+    address_lookup::AddrFilter,
     endpoint::{BindError, QuicTransportConfig, VarInt, presets},
 };
 
@@ -24,6 +25,8 @@ const TRANSPORT_DATAGRAM_SEND_BUFFER_BYTES: usize = 16 * 1024;
 pub enum EndpointMode {
     /// N0 DNS discovery and public relay assistance for normal clients.
     Public,
+    /// N0 public relays only, for transport measurement and diagnostics.
+    RelayOnly,
     /// Loopback-only direct transport with no discovery or relay services.
     LocalOnly,
 }
@@ -62,6 +65,15 @@ impl EndpointConfig {
                 Endpoint::builder(presets::N0)
                     .secret_key(self.secret_key)
                     .transport_config(hub_transport_config())
+                    .bind()
+                    .await
+            }
+            EndpointMode::RelayOnly => {
+                Endpoint::builder(presets::N0)
+                    .secret_key(self.secret_key)
+                    .transport_config(hub_transport_config())
+                    .addr_filter(AddrFilter::relay_only())
+                    .clear_ip_transports()
                     .bind()
                     .await
             }
