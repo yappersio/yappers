@@ -24,6 +24,7 @@ mod local_diagnostics;
 mod manifest;
 mod manifest_adoption;
 mod outbox;
+mod packet_persistence;
 mod pairing_bootstrap;
 mod pairing_catch_up;
 mod peer_governance;
@@ -129,6 +130,7 @@ pub use outbox::{
     OutboxAllocation, OutboxAttempt, OutboxDelivery, OutboxMailboxCopyState, OutboxRepository,
     OutboxState, OutboxStatus, OutboxStoreError, SenderSelector,
 };
+pub use packet_persistence::PacketPersistenceCounts;
 pub use pairing_bootstrap::{
     PairingBootstrapInstallOutcome, PairingBootstrapRepository, PairingBootstrapSnapshot,
     PairingBootstrapStage, PairingBootstrapStoreError, PairingReadyState, PairingWriterAuthority,

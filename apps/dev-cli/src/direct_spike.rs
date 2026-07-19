@@ -427,6 +427,7 @@ pub async fn run(data_root: &Path) -> Result<()> {
     )?;
 
     retry.shutdown().await?;
+    let mailbox_before_stream = mailbox_service.store().health_snapshot()?;
     stream::run(
         stream::StreamSpikeNode {
             app: Arc::clone(&node_a_app),
@@ -450,6 +451,12 @@ pub async fn run(data_root: &Path) -> Result<()> {
         &mut entropy,
     )
     .await?;
+    let mailbox_after_stream = mailbox_service.store().health_snapshot()?;
+    require(
+        mailbox_after_stream.queue_count == mailbox_before_stream.queue_count
+            && mailbox_after_stream.queue_bytes == mailbox_before_stream.queue_bytes,
+        "stream bytes entered mailbox storage",
+    )?;
     let offline_node_b_addr = node_b_router.endpoint().addr();
     node_b_router.shutdown().await?;
     let node_b_mailbox_endpoint = EndpointConfig::new(node_b_secret, EndpointMode::LocalOnly)
@@ -591,6 +598,7 @@ pub async fn run(data_root: &Path) -> Result<()> {
     println!("reliable_stream_exact_bytes=true");
     println!("reliable_stream_complete_verified=true");
     println!("reliable_stream_outbox_isolated=true");
+    println!("reliable_stream_persistence_isolated=true");
     println!("mailbox_packet_queued=true");
     println!("mailbox_poll_started=true");
     println!("mailbox_packet_delivered=true");
