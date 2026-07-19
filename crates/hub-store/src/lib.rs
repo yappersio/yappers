@@ -52,6 +52,7 @@ mod room_segment;
 mod schema;
 mod schema_init;
 mod source_log;
+mod stream_session;
 mod transport_binding;
 mod vault;
 
@@ -245,6 +246,11 @@ pub use source_log::{
     MAX_SOURCE_PAGE_BYTES, MAX_SOURCE_SELECTORS_PER_ACCOUNT, SourceAppendOutcome,
     SourceCatalogEntry, SourceCatalogPage, SourceDocumentAppend, SourceHead, SourcePage,
     SourceSelector, SourceStoreError, SourceUsageSnapshot,
+};
+pub use stream_session::{
+    MAX_STREAM_SESSION_PAGE, MAX_STREAM_SESSION_RECORDS, StreamSessionAcceptance,
+    StreamSessionPage, StreamSessionRecord, StreamSessionRejection, StreamSessionRepository,
+    StreamSessionRole, StreamSessionState, StreamSessionStop, StreamSessionStoreError,
 };
 pub use transport_binding::{
     MAX_TRANSPORT_BINDING_BYTES_PER_ACCOUNT, MAX_TRANSPORT_BINDING_BYTES_TOTAL,

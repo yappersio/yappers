@@ -144,6 +144,8 @@ pub(crate) const CONTENT_PROVIDER_BOOKS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("content_provider_books");
 pub(crate) const CONTENT_RESOURCE_POLICY: TableDefinition<&str, &[u8]> =
     TableDefinition::new("content_resource_policy");
+pub(crate) const STREAM_SESSIONS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("stream_sessions");
 
 pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 20] = [
     RELATIONSHIP_EVENTS,
@@ -168,7 +170,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 20] = [
     PEER_GOVERNANCE_DIRECTORY_USAGE,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 79] = [
+pub(crate) const TABLE_NAMES: [&str; 80] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -248,6 +250,7 @@ pub(crate) const TABLE_NAMES: [&str; 79] = [
     "content_quarantines",
     "content_provider_books",
     "content_resource_policy",
+    "stream_sessions",
 ];
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";

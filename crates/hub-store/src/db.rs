@@ -100,6 +100,11 @@ impl Store {
             Err(crate::ContentProviderStoreError::Store(error)) => return Err(error),
             Err(_) => return Err(StoreError::Corrupt("content provider audit failed")),
         }
+        match crate::stream_session::audit(&store.database) {
+            Ok(()) => {}
+            Err(crate::StreamSessionStoreError::Store(error)) => return Err(error),
+            Err(_) => return Err(StoreError::Corrupt("stream session audit failed")),
+        }
         Ok(store)
     }
 
@@ -328,6 +333,11 @@ impl Store {
     #[must_use]
     pub fn content_providers(&self) -> crate::ContentProviderRepository<'_> {
         crate::ContentProviderRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn stream_sessions(&self) -> crate::StreamSessionRepository<'_> {
+        crate::StreamSessionRepository::new(self)
     }
 
     pub(crate) fn database(&self) -> &redb::Database {
