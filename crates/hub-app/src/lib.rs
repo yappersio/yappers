@@ -70,6 +70,7 @@ mod rooms;
 mod rooms_tests;
 mod search;
 mod stream_control_authoring;
+mod stream_progress;
 mod stream_runtime;
 pub mod sync;
 
@@ -306,6 +307,10 @@ pub use rooms::{
 };
 pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileSearchUseCases};
 pub use stream_control_authoring::{StreamControlAuthoring, StreamControlAuthoringError};
+pub use stream_progress::{
+    STREAM_PROGRESS_MAX_INTERVAL_MS, STREAM_PROGRESS_MIN_BYTES, StreamProgressError,
+    StreamProgressPolicy,
+};
 pub use stream_runtime::{
     HubStreamAuthority, HubStreamStartAttempt, PreparedStreamSessionStart, StreamRuntimeError,
     StreamSessionInitiatorAuthService, StreamSessionResponderAuthService,
