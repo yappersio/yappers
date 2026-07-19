@@ -1,3 +1,5 @@
+mod stream;
+
 use std::{
     error::Error,
     fs, io,
@@ -238,6 +240,13 @@ pub async fn run(data_root: &Path) -> Result<()> {
         node_b_proof.clone(),
         now_ms,
     )?;
+    let node_a_packet_ingress = FriendPacketIngress::with_clock(
+        Arc::clone(&node_a_app),
+        Arc::clone(&node_a_device),
+        node_a_proof.clone(),
+        now_ms,
+    )?;
+    let (stream_result_send, stream_result_receive) = tokio::sync::oneshot::channel();
 
     let node_a_endpoint = EndpointConfig::new(node_a_secret, EndpointMode::LocalOnly)
         .bind()
@@ -251,6 +260,11 @@ pub async fn run(data_root: &Path) -> Result<()> {
             FriendRequestHandler::new(node_a_ingress)
                 .with_diagnostics(node_a_diagnostic_events.clone()),
         )?
+        .accept_handler(
+            HubProtocol::FriendPacket,
+            FriendPacketHandler::new(node_a_packet_ingress)
+                .with_diagnostics(node_a_diagnostic_events.clone()),
+        )?
         .spawn()?;
     let node_b_router = HubRouterBuilder::new(node_b_endpoint)
         .accept_handler(
@@ -262,6 +276,19 @@ pub async fn run(data_root: &Path) -> Result<()> {
             HubProtocol::FriendPacket,
             FriendPacketHandler::new(node_b_packet_ingress)
                 .with_diagnostics(node_b_diagnostic_events.clone()),
+        )?
+        .accept_handler(
+            HubProtocol::ByteStream,
+            stream::receiver_handler(
+                node_b.proof.manifest.id_body.active_devices.as_slice()[0]
+                    .transport_binding
+                    .unsigned
+                    .iroh_endpoint_id,
+                Arc::clone(&node_b_app),
+                node_b_account,
+                Arc::clone(&node_b_device),
+                stream_result_send,
+            ),
         )?
         .spawn()?;
 
@@ -400,6 +427,29 @@ pub async fn run(data_root: &Path) -> Result<()> {
     )?;
 
     retry.shutdown().await?;
+    stream::run(
+        stream::StreamSpikeNode {
+            app: Arc::clone(&node_a_app),
+            account_id: node_a_account,
+            device: Arc::clone(&node_a_device),
+            manifest_proof: node_a_proof.clone(),
+            manifest_id: node_a.proof.manifest.manifest_id,
+            endpoint: node_a_router.endpoint().clone(),
+            destination: node_b_router.endpoint().addr(),
+        },
+        stream::StreamSpikeNode {
+            app: Arc::clone(&node_b_app),
+            account_id: node_b_account,
+            device: Arc::clone(&node_b_device),
+            manifest_proof: node_b_proof.clone(),
+            manifest_id: node_b.proof.manifest.manifest_id,
+            endpoint: node_b_router.endpoint().clone(),
+            destination: node_a_router.endpoint().addr(),
+        },
+        stream_result_receive,
+        &mut entropy,
+    )
+    .await?;
     let offline_node_b_addr = node_b_router.endpoint().addr();
     node_b_router.shutdown().await?;
     let node_b_mailbox_endpoint = EndpointConfig::new(node_b_secret, EndpointMode::LocalOnly)
@@ -538,6 +588,9 @@ pub async fn run(data_root: &Path) -> Result<()> {
     println!("friend_decision_receipt_verified=true");
     println!("generic_packet_delivered=true");
     println!("generic_packet_receipt_verified=true");
+    println!("reliable_stream_exact_bytes=true");
+    println!("reliable_stream_complete_verified=true");
+    println!("reliable_stream_outbox_isolated=true");
     println!("mailbox_packet_queued=true");
     println!("mailbox_poll_started=true");
     println!("mailbox_packet_delivered=true");
