@@ -29,6 +29,7 @@ impl<'store> OutboxRepository<'store> {
             None,
             None,
             None,
+            None,
         )
     }
 
@@ -50,6 +51,7 @@ impl<'store> OutboxRepository<'store> {
             |allocation, entropy| {
                 build(allocation, entropy).map(|(envelope, source)| (envelope, Some(source)))
             },
+            None,
             None,
             None,
             None,
@@ -78,6 +80,7 @@ impl<'store> OutboxRepository<'store> {
             },
             None,
             Some(expected_frontier),
+            None,
             None,
             None,
         )
@@ -126,6 +129,7 @@ impl<'store> OutboxRepository<'store> {
                 claim,
                 now_ms,
             }),
+            None,
         )
     }
 
@@ -162,6 +166,7 @@ impl<'store> OutboxRepository<'store> {
                 now_ms,
             }),
             None,
+            None,
         )
     }
 
@@ -194,6 +199,37 @@ impl<'store> OutboxRepository<'store> {
             None,
             None,
             None,
+            None,
+        )
+    }
+
+    pub fn enqueue_new_stream_control<E, F>(
+        &self,
+        sender: SenderSelector,
+        to_account: AccountId,
+        expected_frontier: &[GovernanceOpId],
+        control: crate::stream_session::StreamControl<'_>,
+        entropy: &mut E,
+        build: F,
+    ) -> Result<OutboxDelivery, OutboxStoreError>
+    where
+        E: EntropySource,
+        F: FnOnce(OutboxAllocation, &mut E) -> Result<PacketEnvelope, CryptoError>,
+    {
+        self.enqueue_new_inner(
+            sender,
+            to_account,
+            entropy,
+            |allocation, entropy| {
+                build(allocation, entropy)
+                    .map(|envelope| (envelope, None))
+                    .map_err(Into::into)
+            },
+            None,
+            Some(expected_frontier),
+            None,
+            None,
+            Some(control),
         )
     }
 
@@ -213,6 +249,7 @@ impl<'store> OutboxRepository<'store> {
         expected_frontier: Option<&[GovernanceOpId]>,
         content_finalization: Option<ContentFinalizationHook<'_>>,
         content_provider_claim: Option<ContentProviderClaimHook<'_>>,
+        stream_control: Option<crate::stream_session::StreamControl<'_>>,
     ) -> Result<OutboxDelivery, OutboxStoreError>
     where
         E: EntropySource,
@@ -443,6 +480,14 @@ impl<'store> OutboxRepository<'store> {
                 provider.provider_authority_guard,
                 provider.claim,
                 provider.now_ms,
+            )?;
+        }
+        if let Some(control) = stream_control {
+            crate::stream_session::record_control_in_write(
+                &write,
+                sender.account_id,
+                &delivery.envelope,
+                control,
             )?;
         }
         write.commit().map_err(StoreError::from)?;

@@ -9,6 +9,7 @@ use hub_core::{
     ids::{AccountId, DeliveryId, DeviceId, PacketId},
     packet::PacketEnvelope,
     receipt::Receipt,
+    stream::{StreamAccept, StreamOffer, StreamReject, StreamStop},
     wire::{ContactState, PacketKind, PayloadClass},
 };
 use hub_crypto::{CryptoError, VerifiedPacket, VerifiedReceipt};
@@ -18,6 +19,10 @@ use redb::{ReadableDatabase, ReadableTable, WriteTransaction};
 use crate::{Store, StoreError, schema};
 
 use super::{codec::*, persistence::*};
+
+#[cfg(test)]
+#[path = "stream_control_tests.rs"]
+mod stream_control_tests;
 
 pub(super) const PACKET_KEY_PREFIX: u8 = b'p';
 pub(super) const DELIVERY_KEY_PREFIX: u8 = b'd';
@@ -344,6 +349,124 @@ impl<'store> InboxRepository<'store> {
         )
     }
 
+    pub fn receive_stream_offer<F>(
+        &self,
+        verified: &VerifiedPacket,
+        plaintext: &[u8],
+        now_ms: u64,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        if !verified.matches_plaintext(plaintext) {
+            return Err(InboxStoreError::StreamControlPlaintextMismatch);
+        }
+        let offer = decode_canonical_body::<StreamOffer>(plaintext)?;
+        self.receive_stream_control(
+            verified,
+            now_ms,
+            crate::stream_session::StreamControl::Offer(&offer),
+            build_receipt,
+        )
+    }
+
+    pub fn receive_stream_accept<F>(
+        &self,
+        verified: &VerifiedPacket,
+        plaintext: &[u8],
+        now_ms: u64,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        if !verified.matches_plaintext(plaintext) {
+            return Err(InboxStoreError::StreamControlPlaintextMismatch);
+        }
+        let accept = decode_canonical_body::<StreamAccept>(plaintext)?;
+        self.receive_stream_control(
+            verified,
+            now_ms,
+            crate::stream_session::StreamControl::Accept(&accept),
+            build_receipt,
+        )
+    }
+
+    pub fn receive_stream_reject<F>(
+        &self,
+        verified: &VerifiedPacket,
+        plaintext: &[u8],
+        now_ms: u64,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        if !verified.matches_plaintext(plaintext) {
+            return Err(InboxStoreError::StreamControlPlaintextMismatch);
+        }
+        let reject = decode_canonical_body::<StreamReject>(plaintext)?;
+        self.receive_stream_control(
+            verified,
+            now_ms,
+            crate::stream_session::StreamControl::Reject(&reject),
+            build_receipt,
+        )
+    }
+
+    pub fn receive_stream_stop<F>(
+        &self,
+        verified: &VerifiedPacket,
+        plaintext: &[u8],
+        now_ms: u64,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        if !verified.matches_plaintext(plaintext) {
+            return Err(InboxStoreError::StreamControlPlaintextMismatch);
+        }
+        let stop = decode_canonical_body::<StreamStop>(plaintext)?;
+        self.receive_stream_control(
+            verified,
+            now_ms,
+            crate::stream_session::StreamControl::Stop(&stop),
+            build_receipt,
+        )
+    }
+
+    fn receive_stream_control<F>(
+        &self,
+        verified: &VerifiedPacket,
+        now_ms: u64,
+        control: crate::stream_session::StreamControl<'_>,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        if control.expires_at_ms() <= now_ms {
+            return Err(InboxStoreError::StreamControlExpired);
+        }
+        let envelope = verified.envelope();
+        self.receive_with_hook(
+            verified,
+            build_receipt,
+            |write| require_accepted_contact(write, envelope.to_account, envelope.from_account),
+            |write| {
+                crate::stream_session::record_control_in_write(
+                    write,
+                    envelope.to_account,
+                    envelope,
+                    control,
+                )?;
+                Ok(())
+            },
+        )
+    }
+
     pub(crate) fn receive_with_hook<F, P, H>(
         &self,
         verified: &VerifiedPacket,
@@ -549,6 +672,24 @@ impl<'store> InboxRepository<'store> {
             .transpose()
     }
 
+    pub fn lookup_packet(
+        &self,
+        packet_id: PacketId,
+    ) -> Result<Option<PacketEnvelope>, InboxStoreError> {
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let inbox = read.open_table(schema::INBOX).map_err(StoreError::from)?;
+        let key = packet_key(packet_id);
+        inbox
+            .get(key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| decode_inbox_record(value.value()).map(|record| record.envelope))
+            .transpose()
+    }
+
     pub fn replay_snapshot(
         &self,
         account_id: AccountId,
@@ -741,6 +882,8 @@ pub enum InboxStoreError {
     ContentTransfer(#[from] crate::ContentTransferStoreError),
     #[error(transparent)]
     ContentProvider(#[from] crate::ContentProviderStoreError),
+    #[error(transparent)]
+    StreamSession(#[from] crate::StreamSessionStoreError),
     #[error("packet id is already bound to different envelope bytes")]
     PacketConflict,
     #[error("delivery id is already bound to a different sender or recipient")]
@@ -793,4 +936,8 @@ pub enum InboxStoreError {
     ContentVerifiedPlaintextMismatch,
     #[error("content-verified receipt carrier does not match its signed packet")]
     InvalidContentVerifiedCarrier,
+    #[error("stream control plaintext does not match verified packet")]
+    StreamControlPlaintextMismatch,
+    #[error("stream control is expired")]
+    StreamControlExpired,
 }

@@ -248,7 +248,7 @@ pub use source_log::{
     SourceSelector, SourceStoreError, SourceUsageSnapshot,
 };
 pub use stream_session::{
-    MAX_STREAM_SESSION_PAGE, MAX_STREAM_SESSION_RECORDS, StreamSessionAcceptance,
+    MAX_STREAM_SESSION_PAGE, MAX_STREAM_SESSION_RECORDS, StreamControl, StreamSessionAcceptance,
     StreamSessionPage, StreamSessionRecord, StreamSessionRejection, StreamSessionRepository,
     StreamSessionRole, StreamSessionState, StreamSessionStop, StreamSessionStoreError,
 };

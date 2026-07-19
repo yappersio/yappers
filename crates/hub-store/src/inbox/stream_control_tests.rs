@@ -1,0 +1,553 @@
+use crate::{
+    InboxReceiveContext, InboxReceiveKind, InboxStoreError, OutboxAllocation, OutboxStoreError,
+    SenderSelector, Store, StreamControl, StreamSessionState, StreamSessionStoreError,
+};
+use hub_core::{
+    account_view::{
+        AccountDocumentFrontier, AccountDocumentFrontiers, AccountEvidenceFrontier,
+        AccountGovernanceHeads, AccountPeerGovernanceFrontiers, AccountViewCheckpoint,
+        AccountViewIdBody, AccountViewSnapshot, ContactViews, TrustedRelationshipLaneHeads,
+        derive_account_view_id,
+    },
+    bounded::BoundedVec,
+    codec::{encode_canonical_body, encode_canonical_body as encode},
+    device_sync::SyncHeads,
+    document::{RelationshipDocumentIdBody, SyncDocumentDescriptor},
+    governance::GovernanceRefs,
+    ids::{
+        AccountId, DeliveryId, FriendRequestId, IrohEndpointId, MailboxInboxId, ManifestId,
+        RelationshipEventId, StreamSessionId,
+    },
+    manifest::{
+        ActiveDeviceEntry, ActiveDevices, DeviceManifest, DirectAddresses, ManifestIdBody,
+        RelayUrls, TransportBindingUnsigned, derive_manifest_id,
+    },
+    peer_governance::{
+        PeerGovernanceEvidenceSetHashBody, PeerGovernanceFrontier,
+        derive_peer_governance_evidence_set_hash,
+    },
+    receipt::ReceiptUnsigned,
+    relationship_store::RelationshipQuarantineFrontier,
+    stream::{
+        STREAM_ACCEPT_CONTENT_TYPE, STREAM_OFFER_CONTENT_TYPE, StreamAccept, StreamFeatureId,
+        StreamOffer,
+    },
+    view::{
+        ContactView, RelationshipEventProvenance, RelationshipFreezeGovernanceIds,
+        RelationshipGovernanceHeads,
+    },
+    wire::{
+        ContactState, ContentType, PacketKind, PayloadClass, ReceiptStatus, StreamAdmissionSecret,
+        StreamContentBinding, StreamDirection, WireVersion,
+    },
+};
+use hub_crypto::{
+    CryptoError, DeviceKeyBundle, EntropyError, EntropySource, PacketMetadata, VerifiedPacket,
+    VerifiedReceipt, decrypt_verified_packet, encrypt_packet, encrypt_packet_with_nonce,
+    verify_receipt_for_manifest,
+};
+use redb::{TableDefinition, WriteTransaction};
+
+const ACCOUNT_VIEW_CHECKPOINTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("account_view_checkpoints");
+
+struct PatternEntropy(u8);
+
+impl EntropySource for PatternEntropy {
+    fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+        destination.fill(self.0);
+        self.0 = self.0.wrapping_add(1);
+        Ok(())
+    }
+}
+
+struct Fixture {
+    offerer_account: AccountId,
+    answerer_account: AccountId,
+    offerer: DeviceKeyBundle,
+    answerer: DeviceKeyBundle,
+    offerer_manifest: DeviceManifest,
+    answerer_manifest: DeviceManifest,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let offerer_account = AccountId::from_bytes([1; 32]);
+        let answerer_account = AccountId::from_bytes([2; 32]);
+        let offerer = DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap();
+        let answerer = DeviceKeyBundle::generate(1, &mut PatternEntropy(40)).unwrap();
+        let offerer_manifest = manifest(offerer_account, &offerer, 1);
+        let answerer_manifest = manifest(answerer_account, &answerer, 2);
+        Self {
+            offerer_account,
+            answerer_account,
+            offerer,
+            answerer,
+            offerer_manifest,
+            answerer_manifest,
+        }
+    }
+
+    fn offer(&self, session_marker: u8, created_at_ms: u64, expires_at_ms: u64) -> StreamOffer {
+        StreamOffer {
+            version: WireVersion::new(),
+            session_id: StreamSessionId::from_bytes([session_marker; 16]),
+            offerer_account_id: self.offerer_account,
+            offerer_device_id: self.offerer.device_id(),
+            offerer_device_generation: self.offerer.generation(),
+            offerer_manifest_id: self.offerer_manifest.manifest_id,
+            answerer_account_id: self.answerer_account,
+            feature_id: StreamFeatureId::new("test.bytes".to_owned()).unwrap(),
+            content_binding: StreamContentBinding::from_bytes([session_marker; 32]),
+            direction: StreamDirection::BIDIRECTIONAL,
+            max_bytes_per_lane: 4_096,
+            max_duration_ms: 20_000,
+            created_at_ms,
+            expires_at_ms,
+        }
+    }
+
+    fn incoming_offer(
+        &self,
+        offer: &StreamOffer,
+        delivery_marker: u8,
+        packet_seq: u64,
+        decrypt_at_ms: u64,
+    ) -> (VerifiedPacket, Vec<u8>) {
+        let plaintext = encode(offer).unwrap();
+        let envelope = encrypt_packet(
+            &self.offerer,
+            &self.offerer_manifest,
+            &self.answerer_manifest,
+            PacketMetadata {
+                delivery_id: DeliveryId::from_bytes([delivery_marker; 16]),
+                delivery_revision: 0,
+                packet_seq,
+                created_at_ms: offer.created_at_ms,
+                expires_at_ms: Some(offer.expires_at_ms),
+                kind: PacketKind::GENERIC,
+                content_type: ContentType::new(STREAM_OFFER_CONTENT_TYPE.to_owned()).unwrap(),
+                schema_version: 1,
+                payload_class: PayloadClass::SESSION_CONTROL,
+            },
+            &plaintext,
+            &mut PatternEntropy(delivery_marker),
+        )
+        .unwrap();
+        let (verified, opened) = decrypt_verified_packet(
+            &self.answerer,
+            &self.answerer_manifest,
+            &self.offerer_manifest,
+            &envelope,
+            decrypt_at_ms,
+        )
+        .unwrap();
+        assert_eq!(opened, plaintext);
+        (verified, plaintext)
+    }
+
+    fn receipt(&self, context: InboxReceiveContext<'_>, received_at_ms: u64) -> VerifiedReceipt {
+        let receipt = self
+            .answerer
+            .sign_receipt(ReceiptUnsigned {
+                version: WireVersion::new(),
+                delivery_id: context.envelope.delivery_id,
+                delivery_revision: context.envelope.delivery_revision,
+                packet_id: context.envelope.packet_id,
+                sender_account: context.envelope.from_account,
+                receiver_account: context.envelope.to_account,
+                receiving_device: self.answerer.device_id(),
+                receiving_device_generation: self.answerer.generation(),
+                recipient_manifest_id: context.envelope.recipient_manifest_id,
+                receipt_seq: context.receipt_seq,
+                status: ReceiptStatus::RECEIVED,
+                received_at_ms,
+            })
+            .unwrap();
+        verify_receipt_for_manifest(&receipt, &self.answerer_manifest).unwrap()
+    }
+}
+
+#[test]
+fn outbound_conflict_rolls_back_allocator_and_delivery() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let fixture = Fixture::new();
+    let offer = fixture.offer(10, 1_000, 20_000);
+    let first = enqueue_offer(&store, &fixture, &offer, &mut PatternEntropy(70)).unwrap();
+    assert_eq!(first.envelope.packet_seq, 1);
+
+    let error = enqueue_offer(&store, &fixture, &offer, &mut PatternEntropy(80)).unwrap_err();
+    assert!(matches!(
+        error,
+        OutboxStoreError::StreamSession(StreamSessionStoreError::Conflict)
+    ));
+    assert_eq!(store.outbox().pending_due(u64::MAX, 10).unwrap().len(), 1);
+
+    let next = fixture.offer(11, 1_100, 20_100);
+    let second = enqueue_offer(&store, &fixture, &next, &mut PatternEntropy(90)).unwrap();
+    assert_eq!(second.envelope.packet_seq, 2);
+}
+
+#[test]
+fn outbound_accept_is_ciphertext_only() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let fixture = Fixture::new();
+    install_accepted_checkpoint(&store, &fixture);
+    let offer = fixture.offer(20, 1_000, 20_000);
+    let (verified, plaintext) = fixture.incoming_offer(&offer, 21, 1, 1_500);
+    store
+        .inbox()
+        .receive_stream_offer(&verified, &plaintext, 1_500, |context| {
+            Ok(fixture.receipt(context, 1_500))
+        })
+        .unwrap();
+
+    let accept = StreamAccept {
+        version: WireVersion::new(),
+        session_id: offer.session_id,
+        offer_packet_id: verified.envelope().packet_id,
+        offerer_account_id: offer.offerer_account_id,
+        offerer_device_id: offer.offerer_device_id,
+        offerer_device_generation: offer.offerer_device_generation,
+        answerer_account_id: offer.answerer_account_id,
+        answerer_device_id: fixture.answerer.device_id(),
+        answerer_device_generation: fixture.answerer.generation(),
+        answerer_manifest_id: fixture.answerer_manifest.manifest_id,
+        feature_id: offer.feature_id.clone(),
+        content_binding: offer.content_binding,
+        direction: offer.direction,
+        accepted_bytes_per_lane: 2_048,
+        accepted_duration_ms: 10_000,
+        admission_secret: StreamAdmissionSecret::from_bytes([0xD1; 32]),
+        created_at_ms: 2_000,
+        expires_at_ms: 21_000,
+    };
+    let payload = encode(&accept).unwrap();
+    let delivery = store
+        .outbox()
+        .enqueue_new_stream_control(
+            SenderSelector {
+                account_id: fixture.answerer_account,
+                device_id: fixture.answerer.device_id(),
+                device_generation: fixture.answerer.generation(),
+            },
+            fixture.offerer_account,
+            &[],
+            StreamControl::Accept(&accept),
+            &mut PatternEntropy(100),
+            |allocation, entropy| {
+                encrypt_control(
+                    allocation,
+                    &fixture.answerer,
+                    &fixture.answerer_manifest,
+                    &fixture.offerer_manifest,
+                    STREAM_ACCEPT_CONTENT_TYPE,
+                    accept.created_at_ms,
+                    accept.expires_at_ms,
+                    &payload,
+                    entropy,
+                )
+            },
+        )
+        .unwrap();
+
+    assert_eq!(
+        store
+            .outbox()
+            .payload_source(delivery.envelope.delivery_id)
+            .unwrap(),
+        None
+    );
+    let record = store
+        .stream_sessions()
+        .get(fixture.answerer_account, offer.session_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.state, StreamSessionState::Accepted);
+    assert_eq!(
+        record.acceptance.unwrap().admission_capability_id,
+        accept.admission_capability_id()
+    );
+}
+
+#[test]
+fn inbound_conflict_duplicate_expiry_and_lookup_are_durable() {
+    let directory = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let original_envelope;
+    let original_packet_id;
+    {
+        let store = Store::open(Some(directory.path())).unwrap();
+        install_accepted_checkpoint(&store, &fixture);
+        let offer = fixture.offer(30, 1_000, 20_000);
+        let (verified, plaintext) = fixture.incoming_offer(&offer, 31, 1, 1_500);
+        original_envelope = verified.envelope().clone();
+        original_packet_id = original_envelope.packet_id;
+        let first = store
+            .inbox()
+            .receive_stream_offer(&verified, &plaintext, 1_500, |context| {
+                Ok(fixture.receipt(context, 1_500))
+            })
+            .unwrap();
+        assert_eq!(first.kind, InboxReceiveKind::NewDelivery);
+        let duplicate = store
+            .inbox()
+            .receive_stream_offer(&verified, &plaintext, 1_500, |_| {
+                panic!("duplicate must reuse durable receipt")
+            })
+            .unwrap();
+        assert_eq!(duplicate.kind, InboxReceiveKind::DuplicateDelivery);
+        assert_eq!(duplicate.receipt, first.receipt);
+
+        let conflicting = fixture.offer(30, 1_100, 20_100);
+        let (conflict_packet, conflict_plaintext) =
+            fixture.incoming_offer(&conflicting, 32, 2, 1_500);
+        let conflict_packet_id = conflict_packet.envelope().packet_id;
+        let error = store
+            .inbox()
+            .receive_stream_offer(&conflict_packet, &conflict_plaintext, 1_500, |context| {
+                Ok(fixture.receipt(context, 1_500))
+            })
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            InboxStoreError::StreamSession(StreamSessionStoreError::Conflict)
+        ));
+        assert_eq!(
+            store.inbox().lookup_packet(conflict_packet_id).unwrap(),
+            None
+        );
+        assert_eq!(
+            store.inbox().lookup_receipt(conflict_packet_id).unwrap(),
+            None
+        );
+
+        let expired = fixture.offer(31, 1_000, 2_000);
+        let (expired_packet, expired_plaintext) = fixture.incoming_offer(&expired, 33, 3, 1_999);
+        let expired_packet_id = expired_packet.envelope().packet_id;
+        assert!(matches!(
+            store.inbox().receive_stream_offer(
+                &expired_packet,
+                &expired_plaintext,
+                2_000,
+                |context| Ok(fixture.receipt(context, 2_000)),
+            ),
+            Err(InboxStoreError::StreamControlExpired)
+        ));
+        assert_eq!(
+            store.inbox().lookup_packet(expired_packet_id).unwrap(),
+            None
+        );
+    }
+
+    let reopened = Store::open(Some(directory.path())).unwrap();
+    assert_eq!(
+        reopened.inbox().lookup_packet(original_packet_id).unwrap(),
+        Some(original_envelope)
+    );
+}
+
+fn enqueue_offer(
+    store: &Store,
+    fixture: &Fixture,
+    offer: &StreamOffer,
+    entropy: &mut impl EntropySource,
+) -> Result<crate::OutboxDelivery, OutboxStoreError> {
+    let payload = encode(offer)?;
+    store.outbox().enqueue_new_stream_control(
+        SenderSelector {
+            account_id: fixture.offerer_account,
+            device_id: fixture.offerer.device_id(),
+            device_generation: fixture.offerer.generation(),
+        },
+        fixture.answerer_account,
+        &[],
+        StreamControl::Offer(offer),
+        entropy,
+        |allocation, entropy| {
+            encrypt_control(
+                allocation,
+                &fixture.offerer,
+                &fixture.offerer_manifest,
+                &fixture.answerer_manifest,
+                STREAM_OFFER_CONTENT_TYPE,
+                offer.created_at_ms,
+                offer.expires_at_ms,
+                &payload,
+                entropy,
+            )
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn encrypt_control(
+    allocation: OutboxAllocation,
+    sender: &DeviceKeyBundle,
+    sender_manifest: &DeviceManifest,
+    recipient_manifest: &DeviceManifest,
+    content_type: &str,
+    created_at_ms: u64,
+    expires_at_ms: u64,
+    plaintext: &[u8],
+    entropy: &mut impl EntropySource,
+) -> Result<hub_core::packet::PacketEnvelope, CryptoError> {
+    encrypt_packet_with_nonce(
+        sender,
+        sender_manifest,
+        recipient_manifest,
+        PacketMetadata {
+            delivery_id: allocation.delivery_id,
+            delivery_revision: allocation.delivery_revision,
+            packet_seq: allocation.packet_seq,
+            created_at_ms,
+            expires_at_ms: Some(expires_at_ms),
+            kind: PacketKind::GENERIC,
+            content_type: ContentType::new(content_type.to_owned()).unwrap(),
+            schema_version: 1,
+            payload_class: PayloadClass::SESSION_CONTROL,
+        },
+        allocation.nonce,
+        plaintext,
+        entropy,
+    )
+}
+
+fn install_accepted_checkpoint(store: &Store, fixture: &Fixture) {
+    let local = fixture.answerer_account;
+    let peer = fixture.offerer_account;
+    let descriptor = SyncDocumentDescriptor::relationship(RelationshipDocumentIdBody {
+        version: WireVersion::new(),
+        owner_account: local,
+        peer_account: peer,
+        generation: 1,
+    });
+    let id_body = AccountViewIdBody {
+        version: WireVersion::new(),
+        account_id: local,
+        manifest: fixture.answerer_manifest.clone(),
+        source_heads: BoundedVec::new(Vec::new()).unwrap(),
+        relationship_heads: TrustedRelationshipLaneHeads::new(Vec::new()).unwrap(),
+        profile: None,
+        contacts: ContactViews::new(vec![ContactView {
+            version: WireVersion::new(),
+            peer_account: peer,
+            state: ContactState::ACCEPTED,
+            request_id: Some(FriendRequestId::from_bytes([50; 16])),
+            requested: Some(provenance(51, peer, fixture.offerer_manifest.manifest_id)),
+            accepted: Some(provenance(52, local, fixture.answerer_manifest.manifest_id)),
+            private_policy_operation_id: None,
+        }])
+        .unwrap(),
+        room_memberships: BoundedVec::new(Vec::new()).unwrap(),
+        activity_retention: None,
+        activity: BoundedVec::new(Vec::new()).unwrap(),
+    };
+    let evidence_hash_body =
+        PeerGovernanceEvidenceSetHashBody::new(local, peer, Vec::new()).unwrap();
+    let peer_frontier = PeerGovernanceFrontier {
+        version: WireVersion::new(),
+        local_account: local,
+        peer_account: peer,
+        revision: 0,
+        evidence_set_hash: derive_peer_governance_evidence_set_hash(&evidence_hash_body).unwrap(),
+        record_count: 0,
+        canonical_bytes: 0,
+        refresh_required: false,
+    };
+    let checkpoint = AccountViewCheckpoint {
+        version: WireVersion::new(),
+        account_id: local,
+        frontier: AccountEvidenceFrontier {
+            version: WireVersion::new(),
+            account_id: local,
+            governance_heads: AccountGovernanceHeads::new(Vec::new()).unwrap(),
+            source_heads: BoundedVec::new(Vec::new()).unwrap(),
+            quarantine: RelationshipQuarantineFrontier::empty(local).unwrap(),
+            documents: AccountDocumentFrontiers::new(vec![AccountDocumentFrontier {
+                document_id: descriptor.derive_document_id().unwrap(),
+                descriptor,
+                revision: 1,
+                heads: SyncHeads::new(Vec::new()).unwrap(),
+            }])
+            .unwrap(),
+            peer_governance: AccountPeerGovernanceFrontiers::new(vec![peer_frontier]).unwrap(),
+        },
+        snapshot: AccountViewSnapshot {
+            version: WireVersion::new(),
+            view_id: derive_account_view_id(&id_body).unwrap(),
+            id_body,
+        },
+    };
+    checkpoint.validate_integrity().unwrap();
+    let write = store.database().begin_write().unwrap();
+    insert_checkpoint(&write, local, &checkpoint);
+    write.commit().unwrap();
+}
+
+fn insert_checkpoint(
+    write: &WriteTransaction,
+    account: AccountId,
+    checkpoint: &AccountViewCheckpoint,
+) {
+    write
+        .open_table(ACCOUNT_VIEW_CHECKPOINTS)
+        .unwrap()
+        .insert(
+            account.as_bytes().as_slice(),
+            encode_canonical_body(checkpoint).unwrap().as_slice(),
+        )
+        .unwrap();
+}
+
+fn provenance(
+    marker: u8,
+    event_account: AccountId,
+    author_manifest_id: ManifestId,
+) -> RelationshipEventProvenance {
+    RelationshipEventProvenance {
+        version: WireVersion::new(),
+        event_id: RelationshipEventId::from_bytes([marker; 32]),
+        event_account,
+        author_manifest_id,
+        governance_heads: RelationshipGovernanceHeads::new(Vec::new()).unwrap(),
+        freeze_governance_ids: RelationshipFreezeGovernanceIds::new(Vec::new()).unwrap(),
+    }
+}
+
+fn manifest(account_id: AccountId, device: &DeviceKeyBundle, marker: u8) -> DeviceManifest {
+    let transport_binding = device
+        .sign_transport_binding(TransportBindingUnsigned {
+            version: WireVersion::new(),
+            account_id,
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+            iroh_endpoint_id: IrohEndpointId::from_bytes([marker; 32]),
+            addressing_generation: 1,
+            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+        })
+        .unwrap();
+    let id_body = ManifestIdBody {
+        version: WireVersion::new(),
+        account_id,
+        generation: 1,
+        governance_heads: GovernanceRefs::new(Vec::new()).unwrap(),
+        active_devices: ActiveDevices::new(vec![ActiveDeviceEntry {
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+            signing_public_key: device.signing_key().public_key(),
+            encryption_public_key: device.encryption_key().public_key(),
+            transport_binding,
+        }])
+        .unwrap(),
+        mailbox_inbox_id: MailboxInboxId::from_bytes([marker; 32]),
+    };
+    DeviceManifest {
+        version: WireVersion::new(),
+        manifest_id: derive_manifest_id(&id_body).unwrap(),
+        id_body,
+    }
+}
