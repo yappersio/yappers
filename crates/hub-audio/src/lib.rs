@@ -17,7 +17,8 @@ mod session;
 
 pub use adaptation::{
     Adaptation, AdaptationDecision, AdaptationError, EncoderSettings, INITIAL_BITRATE_BPS,
-    MAX_BITRATE_BPS, MIN_BITRATE_BPS, RECEIVER_REPORT_INTERVAL_MS, ReceiverReport,
+    MAX_BITRATE_BPS, MIN_BITRATE_BPS, RECEIVER_REPORT_INTERVAL_MS, RECEIVER_REPORT_MAX_FRAMES,
+    RECEIVER_REPORT_MAX_JITTER_MS, RECEIVER_REPORT_MAX_RTT_MS, ReceiverReport,
 };
 pub use capture::{CaptureQueue, CaptureQueuePush, MAX_CAPTURE_QUEUE_FRAMES};
 pub use jitter::{

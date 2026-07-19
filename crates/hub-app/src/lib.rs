@@ -134,9 +134,11 @@ pub use activity::{
 };
 pub use audio_control_authoring::{AudioControlAuthoring, AudioControlAuthoringError};
 pub use audio_runtime::{
-    AudioAuthorityError, AudioRuntimeError, AudioSessionInitiatorAuthService,
-    AudioSessionResponderAuthService, HubAudioAuthority, HubAudioHandshakeAttempt,
-    PreparedAudioSession, prepare_audio_session,
+    AudioAuthorityError, AudioCaptureFrame, AudioCaptureFrameError, AudioPlayoutFrame,
+    AudioRuntimeError, AudioSessionInitiatorAuthService, AudioSessionResponderAuthService,
+    HubAudioAuthority, HubAudioHandshakeAttempt, LiveAudioMediaHandle, LiveAudioMediaIo,
+    LiveAudioSessionEnd, LiveAudioTransportError, MediaQueuePush, PreparedAudioSession,
+    live_audio_media_channel, prepare_audio_session, run_live_audio_session,
 };
 pub use content_cancel::{
     ContentCancellationError, ContentCancellationReport, cancel_content_transfer,

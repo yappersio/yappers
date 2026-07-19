@@ -1,0 +1,68 @@
+use hub_audio::{FRAME_SAMPLES_PER_CHANNEL, PlayoutSource};
+
+use super::*;
+
+fn capture(sequence: u64) -> AudioCaptureFrame {
+    AudioCaptureFrame::new(
+        vec![sequence as i16; FRAME_SAMPLES_PER_CHANNEL],
+        sequence * 20_000,
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn capture_keeps_latest_and_marks_discontinuity_need() {
+    let (handle, io) = live_audio_media_channel();
+    for sequence in 1..=10 {
+        let _ = handle.submit_capture(capture(sequence));
+    }
+
+    let (latest, dropped_stale) = io.next_capture().await;
+    let (pcm, timestamp, _) = latest.into_parts();
+    assert!(dropped_stale);
+    assert_eq!(timestamp, 200_000);
+    assert_eq!(pcm[0], 10);
+}
+
+#[tokio::test]
+async fn mute_clears_capture_before_resume() {
+    let (handle, io) = live_audio_media_channel();
+    let _ = handle.submit_capture(capture(1));
+    handle.set_muted(true);
+    let _ = handle.submit_capture(capture(2));
+    assert!(io.is_muted());
+    io.clear_capture();
+
+    handle.set_muted(false);
+    let _ = handle.submit_capture(capture(3));
+    let (frame, dropped_stale) = io.next_capture().await;
+    assert!(!dropped_stale);
+    assert_eq!(frame.into_parts().1, 60_000);
+}
+
+#[tokio::test]
+async fn playout_drops_oldest_when_consumer_lags() {
+    let (handle, io) = live_audio_media_channel();
+    for sequence in 1..=10 {
+        let _ = io.push_playout(AudioPlayoutFrame::new(
+            sequence,
+            vec![0; FRAME_SAMPLES_PER_CHANNEL],
+            PlayoutSource::Packet,
+        ));
+    }
+
+    assert_eq!(handle.next_playout().await.unwrap().sequence(), 3);
+}
+
+#[tokio::test]
+async fn muted_capture_is_not_queued_and_stop_ends_playout_wait() {
+    let (handle, io) = live_audio_media_channel();
+    handle.set_muted(true);
+    assert_eq!(
+        handle.submit_capture(capture(1)),
+        MediaQueuePush::IgnoredMuted
+    );
+    handle.stop();
+    assert!(handle.next_playout().await.is_none());
+    assert!(io.transmit_permit().is_none());
+}

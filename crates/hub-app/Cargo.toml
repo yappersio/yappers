@@ -11,10 +11,12 @@ automerge.workspace = true
 blake3.workspace = true
 hub-core.workspace = true
 hub-crypto.workspace = true
+hub-audio.workspace = true
 hub-net.workspace = true
 hub-room.workspace = true
 hub-store.workspace = true
 hub-viewbase.workspace = true
+iroh.workspace = true
 iroh-blobs.workspace = true
 thiserror.workspace = true
 time.workspace = true
@@ -24,6 +26,4 @@ tempfile = "=3.20.0"
 zeroize.workspace = true
 
 [dev-dependencies]
-hub-audio.workspace = true
-iroh.workspace = true
 iroh-blobs.workspace = true

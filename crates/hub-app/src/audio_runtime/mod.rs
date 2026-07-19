@@ -1,8 +1,15 @@
 //! Application admission for authenticated live-audio sessions.
 
 mod admission;
+mod media_io;
+mod transport;
 
 use admission::*;
+pub use media_io::{
+    AudioCaptureFrame, AudioCaptureFrameError, AudioPlayoutFrame, LiveAudioMediaHandle,
+    LiveAudioMediaIo, MediaQueuePush, live_audio_media_channel,
+};
+pub use transport::{LiveAudioSessionEnd, LiveAudioTransportError, run_live_audio_session};
 
 use std::{
     sync::Arc,

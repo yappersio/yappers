@@ -99,7 +99,7 @@ impl LiveMediaEngine {
         {
             self.report_highest_sequence = self.report_highest_sequence.max(*sequence);
             let observed = self.report_received.saturating_add(self.report_lost);
-            if observed < crate::adaptation::MAX_REPORT_FRAMES {
+            if observed < crate::RECEIVER_REPORT_MAX_FRAMES {
                 if *source == PlayoutSource::Packet {
                     self.report_received += 1;
                 } else {
@@ -127,10 +127,10 @@ impl LiveMediaEngine {
             late_frames: self.report_late.min(observed),
             jitter_ms: u16::try_from(self.playout.interarrival_jitter_us().div_ceil(1_000))
                 .unwrap_or(u16::MAX)
-                .min(crate::adaptation::MAX_REPORT_JITTER_MS),
+                .min(crate::RECEIVER_REPORT_MAX_JITTER_MS),
             queue_frames: u8::try_from(self.playout.queued_frames()).unwrap_or(u8::MAX),
-            send_pressure_drops: send_pressure_drops.min(crate::adaptation::MAX_REPORT_FRAMES),
-            rtt_ms: rtt_ms.min(crate::adaptation::MAX_REPORT_RTT_MS),
+            send_pressure_drops: send_pressure_drops.min(crate::RECEIVER_REPORT_MAX_FRAMES),
+            rtt_ms: rtt_ms.min(crate::RECEIVER_REPORT_MAX_RTT_MS),
             interval_ms: crate::RECEIVER_REPORT_INTERVAL_MS,
         };
         self.report_received = 0;

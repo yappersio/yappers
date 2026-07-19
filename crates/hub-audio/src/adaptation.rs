@@ -6,9 +6,9 @@ pub const RECEIVER_REPORT_INTERVAL_MS: u16 = 500;
 pub const MIN_BITRATE_BPS: u32 = 16_000;
 pub const INITIAL_BITRATE_BPS: u32 = 24_000;
 pub const MAX_BITRATE_BPS: u32 = 48_000;
-pub(crate) const MAX_REPORT_FRAMES: u16 = 25;
-pub(crate) const MAX_REPORT_JITTER_MS: u16 = 1_000;
-pub(crate) const MAX_REPORT_RTT_MS: u16 = 10_000;
+pub const RECEIVER_REPORT_MAX_FRAMES: u16 = 25;
+pub const RECEIVER_REPORT_MAX_JITTER_MS: u16 = 1_000;
+pub const RECEIVER_REPORT_MAX_RTT_MS: u16 = 10_000;
 const CONGESTED_REPORTS: u8 = 2;
 const RECOVERY_REPORTS: u8 = 6;
 
@@ -39,15 +39,15 @@ impl ReceiverReport {
             .checked_add(self.lost_frames)
             .ok_or(AdaptationError::UnboundedCounts)?;
         if observed == 0
-            || observed > MAX_REPORT_FRAMES
+            || observed > RECEIVER_REPORT_MAX_FRAMES
             || self.late_frames > observed
-            || self.send_pressure_drops > MAX_REPORT_FRAMES
+            || self.send_pressure_drops > RECEIVER_REPORT_MAX_FRAMES
         {
             return Err(AdaptationError::UnboundedCounts);
         }
         if self.queue_frames as usize > MAX_JITTER_BUFFER_FRAMES
-            || self.jitter_ms > MAX_REPORT_JITTER_MS
-            || self.rtt_ms > MAX_REPORT_RTT_MS
+            || self.jitter_ms > RECEIVER_REPORT_MAX_JITTER_MS
+            || self.rtt_ms > RECEIVER_REPORT_MAX_RTT_MS
         {
             return Err(AdaptationError::UnboundedObservation);
         }
