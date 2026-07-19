@@ -862,7 +862,7 @@ async fn account_network_starts_after_onboarding_and_stops_explicitly() {
 
 #[cfg(windows)]
 #[tokio::test]
-async fn existing_account_keeps_its_signed_mailbox_route_on_reopen() {
+async fn cli_style_publish_then_desktop_republishes_changed_hub_card() {
     use hub_mailbox::{MailboxService, MailboxServiceConfig};
     use hub_net::EndpointMode;
 
@@ -883,16 +883,22 @@ async fn existing_account_keeps_its_signed_mailbox_route_on_reopen() {
     let account_directory = tempfile::tempdir().unwrap();
     let state = DesktopState::open_with_network(
         Some(account_directory.path()),
-        Some(DesktopNetworkConfig::local(route_a)),
+        Some(DesktopNetworkConfig::local(route_a.clone())),
     )
     .unwrap();
     state.create_account().await.unwrap();
-    state.start_network().await.unwrap();
-    state.publish_friend_code().await.unwrap();
-    let original = state
+    let node = state
         .app
-        .prepared_local_hub_card(now_ms().unwrap())
+        .unlock_local_device_windows()
         .unwrap()
+        .bind(EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let original = node
+        .prepare_local_hub_card(&state.app, &route_a, now_ms().unwrap())
+        .unwrap();
+    node.publish_local_hub_card(&state.app, &route_a, &original, now_ms().unwrap())
+        .await
         .unwrap();
     assert_eq!(
         original
@@ -904,24 +910,18 @@ async fn existing_account_keeps_its_signed_mailbox_route_on_reopen() {
     );
     assert_eq!(original.card().unsigned.rotation_epoch, 1);
     let original_submission_secret = original.card().unsigned.friend_submission_secret;
-    state.shutdown_network().await.unwrap();
+    let original_addressing_generation = original
+        .card()
+        .unsigned
+        .transport_binding
+        .unsigned
+        .addressing_generation;
+    node.shutdown().await;
     drop(state);
 
-    let mailbox_b_directory = tempfile::tempdir().unwrap();
-    let mailbox_b = MailboxService::start(
-        MailboxServiceConfig::load_or_create(
-            Some(mailbox_b_directory.path()),
-            EndpointMode::LocalOnly,
-        )
-        .unwrap(),
-    )
-    .await
-    .unwrap();
-    let route_b =
-        hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox_b.endpoint_addr()).unwrap();
     let reopened = DesktopState::open_with_network(
         Some(account_directory.path()),
-        Some(DesktopNetworkConfig::local(route_b)),
+        Some(DesktopNetworkConfig::local(route_a)),
     )
     .unwrap();
     reopened.start_network().await.unwrap();
@@ -943,10 +943,24 @@ async fn existing_account_keeps_its_signed_mailbox_route_on_reopen() {
         preserved.card().unsigned.friend_submission_secret,
         original_submission_secret
     );
+    assert!(
+        preserved
+            .card()
+            .unsigned
+            .transport_binding
+            .unsigned
+            .addressing_generation
+            > original_addressing_generation
+    );
+    assert_ne!(preserved.card(), original.card());
+    let republished = reopened.publish_friend_code().await.unwrap();
+    let AccountSnapshot::Ready(account) = republished.account else {
+        panic!("reopened account should remain ready");
+    };
+    assert_eq!(account.friend_code, Some(preserved.friend_code().encode()));
 
     reopened.shutdown_network().await.unwrap();
     mailbox_a.shutdown().await.unwrap();
-    mailbox_b.shutdown().await.unwrap();
 }
 
 #[cfg(windows)]
