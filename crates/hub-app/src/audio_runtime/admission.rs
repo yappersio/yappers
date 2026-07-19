@@ -363,6 +363,9 @@ fn participant_binding(
     }
 }
 
+#[cfg(test)]
+mod tests;
+
 pub(super) fn require_exact_hello(
     snapshot: &AdmissionSnapshot,
     hello: &AudioSessionHello,
