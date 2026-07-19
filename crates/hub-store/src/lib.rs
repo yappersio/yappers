@@ -53,6 +53,7 @@ mod schema;
 mod schema_init;
 mod source_log;
 mod stream_resume;
+mod stream_resume_ticket;
 mod stream_session;
 mod transport_binding;
 mod vault;
@@ -254,6 +255,11 @@ pub use stream_resume::{
     StreamResumeBinding, StreamResumeCapabilityState, StreamResumeCursor, StreamResumeLeaseId,
     StreamResumeLeaseToken, StreamResumePage, StreamResumeRecord, StreamResumeRepository,
     StreamResumeStoreError, StreamResumeWriteOutcome,
+};
+pub use stream_resume_ticket::{
+    MAX_STREAM_RESUME_TICKET_BYTES_TOTAL, MAX_STREAM_RESUME_TICKET_RECORD_BYTES,
+    MAX_STREAM_RESUME_TICKET_RECORDS, StreamResumeTicketRecord, StreamResumeTicketRepository,
+    StreamResumeTicketStoreError, StreamResumeTicketWriteOutcome,
 };
 pub use stream_session::{
     MAX_STREAM_SESSION_PAGE, MAX_STREAM_SESSION_RECORDS, MAX_STREAM_START_LEASE_MS, StreamControl,

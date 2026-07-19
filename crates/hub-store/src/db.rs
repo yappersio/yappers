@@ -110,6 +110,11 @@ impl Store {
             Err(crate::StreamResumeStoreError::Store(error)) => return Err(error),
             Err(_) => return Err(StoreError::Corrupt("stream resume audit failed")),
         }
+        match crate::stream_resume_ticket::audit(&store.database) {
+            Ok(()) => {}
+            Err(crate::StreamResumeTicketStoreError::Store(error)) => return Err(error),
+            Err(_) => return Err(StoreError::Corrupt("stream resume ticket audit failed")),
+        }
         Ok(store)
     }
 
@@ -348,6 +353,11 @@ impl Store {
     #[must_use]
     pub fn stream_resumes(&self) -> crate::StreamResumeRepository<'_> {
         crate::StreamResumeRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn stream_resume_tickets(&self) -> crate::StreamResumeTicketRepository<'_> {
+        crate::StreamResumeTicketRepository::new(self)
     }
 
     pub(crate) fn database(&self) -> &redb::Database {
