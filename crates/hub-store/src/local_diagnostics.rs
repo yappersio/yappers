@@ -54,6 +54,7 @@ pub enum LocalDiagnosticProtocol {
     RoomBootstrap,
     ContentProvider,
     ByteStream,
+    LiveAudio,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -735,6 +736,7 @@ const fn protocol_tag(value: LocalDiagnosticProtocol) -> u8 {
         LocalDiagnosticProtocol::RoomBootstrap => 12,
         LocalDiagnosticProtocol::ContentProvider => 13,
         LocalDiagnosticProtocol::ByteStream => 14,
+        LocalDiagnosticProtocol::LiveAudio => 15,
     }
 }
 
@@ -754,6 +756,7 @@ fn decode_protocol(tag: u8) -> Result<LocalDiagnosticProtocol, LocalDiagnosticSt
         12 => Ok(LocalDiagnosticProtocol::RoomBootstrap),
         13 => Ok(LocalDiagnosticProtocol::ContentProvider),
         14 => Ok(LocalDiagnosticProtocol::ByteStream),
+        15 => Ok(LocalDiagnosticProtocol::LiveAudio),
         _ => Err(LocalDiagnosticStoreError::Corrupt(
             "diagnostic protocol is invalid",
         )),
@@ -979,6 +982,7 @@ mod tests {
         assert_eq!(protocol_tag(LocalDiagnosticProtocol::RoomBootstrap), 12);
         assert_eq!(protocol_tag(LocalDiagnosticProtocol::ContentProvider), 13);
         assert_eq!(protocol_tag(LocalDiagnosticProtocol::ByteStream), 14);
+        assert_eq!(protocol_tag(LocalDiagnosticProtocol::LiveAudio), 15);
         assert_eq!(
             decode_protocol(10).unwrap(),
             LocalDiagnosticProtocol::RoomLive
@@ -998,6 +1002,10 @@ mod tests {
         assert_eq!(
             decode_protocol(14).unwrap(),
             LocalDiagnosticProtocol::ByteStream
+        );
+        assert_eq!(
+            decode_protocol(15).unwrap(),
+            LocalDiagnosticProtocol::LiveAudio
         );
     }
 }

@@ -15,6 +15,7 @@ mod account_sync_runtime;
 mod account_view_publication;
 mod activity;
 mod audio_control_authoring;
+mod audio_runtime;
 mod content_cancel;
 mod content_download;
 mod content_finalize;
@@ -132,6 +133,11 @@ pub use activity::{
     StreamActivityTransportPath,
 };
 pub use audio_control_authoring::{AudioControlAuthoring, AudioControlAuthoringError};
+pub use audio_runtime::{
+    AudioAuthorityError, AudioRuntimeError, AudioSessionInitiatorAuthService,
+    AudioSessionResponderAuthService, HubAudioAuthority, HubAudioHandshakeAttempt,
+    PreparedAudioSession, prepare_audio_session,
+};
 pub use content_cancel::{
     ContentCancellationError, ContentCancellationReport, cancel_content_transfer,
 };

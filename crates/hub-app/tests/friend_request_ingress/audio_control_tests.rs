@@ -1,15 +1,21 @@
 use super::*;
+use hub_app::{AudioAuthorityError, prepare_audio_session};
 use hub_core::{
     audio::{
         AudioAccept, AudioAdmissionSecret, AudioCodecProfile, AudioOffer, AudioParticipant,
-        AudioScope, AudioScopeKind, AudioSessionContext,
+        AudioScope, AudioScopeKind, AudioSessionContext, AudioStop, AudioStopReason,
     },
+    audio_session::{AudioSessionHelloTranscript, AudioSessionRole},
     ids::AudioSessionId,
     limits::{
         AUDIO_CHANNELS, AUDIO_CONTROL_TTL_MS, AUDIO_FRAME_DURATION_MS, AUDIO_MAX_BITRATE_BPS,
         AUDIO_MAX_DURATION_MS, AUDIO_MIN_BITRATE_BPS, AUDIO_SAMPLE_RATE_HZ,
     },
 };
+use hub_crypto::{
+    AudioSessionExporterSecret, bind_audio_session_exporter, create_audio_session_proof,
+};
+use hub_net::live_audio::AudioSessionInitiatorAuth;
 
 struct AcceptedPair {
     _sender_dir: tempfile::TempDir,
@@ -276,4 +282,148 @@ async fn durable_audio_offer_accept_uses_receipts_without_media_payload_source()
             .unwrap()
             .is_some()
     );
+}
+
+#[tokio::test]
+async fn live_audio_runtime_binds_durable_acceptance_and_stops_on_authority_change() {
+    let pair = accepted_pair().await;
+    let context = context(&pair);
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let offer = AudioOffer {
+        version: WireVersion::new(),
+        context,
+        created_at_ms: now_ms - 2_000,
+        expires_at_ms: now_ms - 2_000 + AUDIO_CONTROL_TTL_MS,
+    };
+    let authored_offer = pair
+        .sender_app
+        .audio_control_authoring()
+        .offer(
+            Arc::clone(&pair.sender_device),
+            pair.sender_proof.clone(),
+            offer,
+            &mut PatternEntropy(191),
+        )
+        .unwrap();
+    let offer_receipt = FriendPacketIngress::new(
+        Arc::clone(&pair.receiver_app),
+        Arc::clone(&pair.receiver_device),
+        pair.receiver_proof.clone(),
+    )
+    .unwrap()
+    .receive(pair.sender_live.peer(), authored_offer.packet)
+    .unwrap();
+
+    let accept = AudioAccept {
+        version: WireVersion::new(),
+        context,
+        offer_packet_id: offer_receipt.receipt.unsigned.packet_id,
+        selected_bitrate_bps: 24_000,
+        admission_secret: AudioAdmissionSecret::from_bytes([192; 32]),
+        created_at_ms: now_ms - 1_000,
+        expires_at_ms: now_ms - 1_000 + AUDIO_CONTROL_TTL_MS,
+    };
+    let authored_accept = pair
+        .receiver_app
+        .audio_control_authoring()
+        .accept(
+            Arc::clone(&pair.receiver_device),
+            pair.receiver_proof.clone(),
+            accept,
+            &mut PatternEntropy(193),
+        )
+        .unwrap();
+    FriendPacketIngress::new(
+        Arc::clone(&pair.sender_app),
+        Arc::clone(&pair.sender_device),
+        pair.sender_proof.clone(),
+    )
+    .unwrap()
+    .receive(pair.receiver_live.peer(), authored_accept.packet)
+    .unwrap();
+
+    let prepared = prepare_audio_session(
+        Arc::clone(&pair.sender_app),
+        pair.sender_account,
+        Arc::clone(&pair.sender_device),
+        context.session_id,
+    )
+    .unwrap();
+    assert_eq!(prepared.hello.role, AudioSessionRole::INITIATOR);
+    assert_eq!(prepared.hello.parameters.context, context);
+    assert_eq!(
+        prepared.destination.id.as_bytes(),
+        pair.receiver_manifest.id_body.active_devices.as_slice()[0]
+            .transport_binding
+            .unsigned
+            .iroh_endpoint_id
+            .as_bytes()
+    );
+
+    let mut responder_hello = prepared.hello;
+    responder_hello.role = AudioSessionRole::RESPONDER;
+    responder_hello.connection_nonce = hub_core::wire::AudioSessionNonce::from_bytes([194; 32]);
+    let exporter = AudioSessionExporterSecret::try_from_bytes([195; 32]).unwrap();
+    let transcript = bind_audio_session_exporter(
+        AudioSessionHelloTranscript {
+            version: WireVersion::new(),
+            initiator_hello: prepared.hello,
+            responder_hello,
+        },
+        &exporter,
+    )
+    .unwrap();
+    let responder_proof = create_audio_session_proof(
+        &pair.receiver_device,
+        &pair.receiver_manifest,
+        prepared.hello.parameters,
+        &transcript,
+        AudioSessionRole::RESPONDER,
+        &exporter,
+        None,
+    )
+    .unwrap();
+    let authority = prepared
+        .authorization
+        .authorize_responder(
+            pair.receiver_live.peer(),
+            &transcript,
+            &exporter,
+            &responder_proof,
+        )
+        .await
+        .unwrap();
+    authority.revalidate().unwrap();
+
+    let stop = AudioStop {
+        version: WireVersion::new(),
+        context,
+        offer_packet_id: accept.offer_packet_id,
+        actor: context.answerer,
+        reason: AudioStopReason::CANCELLED,
+        created_at_ms: now_ms,
+        expires_at_ms: now_ms + AUDIO_CONTROL_TTL_MS,
+    };
+    let authored_stop = pair
+        .receiver_app
+        .audio_control_authoring()
+        .stop(
+            Arc::clone(&pair.receiver_device),
+            pair.receiver_proof.clone(),
+            stop,
+            &mut PatternEntropy(196),
+        )
+        .unwrap();
+    FriendPacketIngress::new(
+        Arc::clone(&pair.sender_app),
+        Arc::clone(&pair.sender_device),
+        pair.sender_proof.clone(),
+    )
+    .unwrap()
+    .receive(pair.receiver_live.peer(), authored_stop.packet)
+    .unwrap();
+    assert_eq!(authority.revalidate(), Err(AudioAuthorityError::Changed));
 }

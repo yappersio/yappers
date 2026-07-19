@@ -111,6 +111,7 @@ fn local_observation(event: HubTransportDiagnosticEvent) -> LocalDiagnosticObser
             HubProtocol::RoomSync => LocalDiagnosticProtocol::RoomSync,
             HubProtocol::RoomBootstrap => LocalDiagnosticProtocol::RoomBootstrap,
             HubProtocol::ByteStream => LocalDiagnosticProtocol::ByteStream,
+            HubProtocol::LiveAudio => LocalDiagnosticProtocol::LiveAudio,
         },
         outcome: match event.outcome {
             HubTransportDiagnosticOutcome::Malformed => LocalDiagnosticOutcome::Malformed,
