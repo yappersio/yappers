@@ -1,0 +1,290 @@
+use hub_core::{
+    ids::AccountId,
+    packet::PacketEnvelope,
+    wire::{PacketKind, PayloadClass},
+};
+use hub_crypto::{
+    DeviceKeyBundle, EntropySource, LocalMessageBinding, LocalMessageDirection,
+    MAX_LOCAL_MESSAGE_BYTES, open_local_message, seal_local_message,
+};
+use redb::ReadableTable;
+
+use crate::{StoreError, schema};
+
+use super::{
+    codec::{decode_record, encode_record},
+    keys::{
+        conversation_index_key, conversation_key, decode_sequence, delivery_index_key, record_key,
+        validate_conversation,
+    },
+    model::{
+        ArchiveLimits, ArchivedMessage, DEFAULT_LIMITS, MESSAGE_ARCHIVE_CONTENT_TYPE,
+        MessageArchiveInsertOutcome, MessageArchiveStoreError,
+    },
+    retention::{
+        all_record_metadata_in_write, load_affected_conversation_usage, load_global_usage_in_write,
+        persist_conversation_updates, persist_global_usage, remove_record_in_write,
+        select_evictions,
+    },
+};
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn insert_in_write(
+    write: &redb::WriteTransaction,
+    device: &DeviceKeyBundle,
+    account_id: AccountId,
+    direction: LocalMessageDirection,
+    envelope: &PacketEnvelope,
+    plaintext: &[u8],
+    admitted_at_ms: u64,
+    entropy: &mut impl EntropySource,
+) -> Result<MessageArchiveInsertOutcome, MessageArchiveStoreError> {
+    insert_in_write_with_limits(
+        write,
+        device,
+        account_id,
+        direction,
+        envelope,
+        plaintext,
+        admitted_at_ms,
+        entropy,
+        DEFAULT_LIMITS,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn insert_in_write_with_limits(
+    write: &redb::WriteTransaction,
+    device: &DeviceKeyBundle,
+    account_id: AccountId,
+    direction: LocalMessageDirection,
+    envelope: &PacketEnvelope,
+    plaintext: &[u8],
+    admitted_at_ms: u64,
+    entropy: &mut impl EntropySource,
+    limits: ArchiveLimits,
+) -> Result<MessageArchiveInsertOutcome, MessageArchiveStoreError> {
+    let peer_account_id = validate_admission(
+        device,
+        account_id,
+        direction,
+        envelope,
+        plaintext,
+        admitted_at_ms,
+    )?;
+    if let Some(outcome) = duplicate_outcome(
+        write,
+        device,
+        account_id,
+        direction,
+        peer_account_id,
+        envelope,
+        plaintext,
+    )? {
+        return Ok(outcome);
+    }
+
+    let mut global = load_global_usage_in_write(write)?;
+    let archive_seq = global.next_seq;
+    let next_seq = archive_seq
+        .checked_add(1)
+        .ok_or(MessageArchiveStoreError::SequenceExhausted)?;
+    let admitted_at_ms = admitted_at_ms.max(global.last_admitted_at_ms);
+    let binding = LocalMessageBinding::new(
+        device,
+        account_id,
+        peer_account_id,
+        direction,
+        envelope.delivery_id,
+        envelope.packet_id,
+        envelope.created_at_ms,
+        admitted_at_ms,
+        archive_seq,
+    );
+    let sealed = seal_local_message(device, &binding, plaintext, entropy)?;
+    let message = ArchivedMessage {
+        account_id,
+        device_id: device.device_id(),
+        device_generation: device.generation(),
+        peer_account_id,
+        direction,
+        delivery_id: envelope.delivery_id,
+        packet_id: envelope.packet_id,
+        created_at_ms: envelope.created_at_ms,
+        admitted_at_ms,
+        archive_seq,
+        sealed,
+    };
+    let encoded = encode_record(&message)?;
+    let encoded_bytes =
+        u64::try_from(encoded.len()).map_err(|_| MessageArchiveStoreError::QuotaExceeded)?;
+    if encoded_bytes > limits.total_bytes
+        || limits.total_records == 0
+        || limits.conversation_records == 0
+    {
+        return Err(MessageArchiveStoreError::QuotaExceeded);
+    }
+
+    let existing = all_record_metadata_in_write(write)?;
+    let evictions = select_evictions(
+        &existing,
+        global,
+        account_id,
+        peer_account_id,
+        admitted_at_ms,
+        encoded_bytes,
+        limits,
+    )?;
+    let mut conversation_updates = load_affected_conversation_usage(write, &evictions, &message)?;
+    for evicted in &evictions {
+        remove_record_in_write(write, evicted)?;
+        global.remove(evicted.encoded_bytes)?;
+        conversation_updates
+            .get_mut(&conversation_key(
+                evicted.account_id,
+                evicted.peer_account_id,
+            ))
+            .ok_or(MessageArchiveStoreError::Corrupt(
+                "conversation usage update is missing",
+            ))?
+            .remove(evicted.encoded_bytes)?;
+    }
+
+    write
+        .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
+        .map_err(StoreError::from)?
+        .insert(
+            record_key(account_id, archive_seq).as_slice(),
+            encoded.as_slice(),
+        )
+        .map_err(StoreError::from)?;
+    write
+        .open_table(schema::MESSAGE_ARCHIVE_CONVERSATIONS)
+        .map_err(StoreError::from)?
+        .insert(
+            conversation_index_key(account_id, peer_account_id, archive_seq).as_slice(),
+            envelope.delivery_id.as_bytes().as_slice(),
+        )
+        .map_err(StoreError::from)?;
+    write
+        .open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)
+        .map_err(StoreError::from)?
+        .insert(
+            delivery_index_key(account_id, envelope.delivery_id).as_slice(),
+            archive_seq.to_be_bytes().as_slice(),
+        )
+        .map_err(StoreError::from)?;
+
+    global.next_seq = next_seq;
+    global.last_admitted_at_ms = admitted_at_ms;
+    global.add(encoded_bytes)?;
+    conversation_updates
+        .get_mut(&conversation_key(account_id, peer_account_id))
+        .ok_or(MessageArchiveStoreError::Corrupt(
+            "target conversation usage update is missing",
+        ))?
+        .add(encoded_bytes)?;
+    persist_conversation_updates(write, conversation_updates)?;
+    persist_global_usage(write, global)?;
+    Ok(MessageArchiveInsertOutcome::Inserted { archive_seq })
+}
+
+fn validate_admission(
+    device: &DeviceKeyBundle,
+    account_id: AccountId,
+    direction: LocalMessageDirection,
+    envelope: &PacketEnvelope,
+    plaintext: &[u8],
+    admitted_at_ms: u64,
+) -> Result<AccountId, MessageArchiveStoreError> {
+    envelope
+        .validate_integrity()
+        .map_err(|_| MessageArchiveStoreError::InvalidEnvelope)?;
+    if envelope.kind != PacketKind::GENERIC
+        || envelope.payload_class != PayloadClass::INLINE
+        || envelope.schema_version != 1
+        || envelope.content_type.as_str() != MESSAGE_ARCHIVE_CONTENT_TYPE
+        || envelope.created_at_ms == 0
+        || admitted_at_ms == 0
+    {
+        return Err(MessageArchiveStoreError::InvalidEnvelope);
+    }
+    if plaintext.len() > MAX_LOCAL_MESSAGE_BYTES || std::str::from_utf8(plaintext).is_err() {
+        return Err(MessageArchiveStoreError::InvalidPlaintext);
+    }
+    let peer = if direction == LocalMessageDirection::Outgoing {
+        if envelope.from_account != account_id
+            || envelope.from_device != device.device_id()
+            || envelope.from_device_generation != device.generation()
+        {
+            return Err(MessageArchiveStoreError::WrongDevice);
+        }
+        envelope.to_account
+    } else {
+        let has_local_slot = envelope.recipient_key_slots.as_slice().iter().any(|slot| {
+            slot.target_device == device.device_id()
+                && slot.target_device_generation == device.generation()
+                && slot.encryption_key_id == device.encryption_key().key_id()
+        });
+        if envelope.to_account != account_id || !has_local_slot {
+            return Err(MessageArchiveStoreError::WrongDevice);
+        }
+        envelope.from_account
+    };
+    validate_conversation(account_id, peer)?;
+    Ok(peer)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn duplicate_outcome(
+    write: &redb::WriteTransaction,
+    device: &DeviceKeyBundle,
+    account_id: AccountId,
+    direction: LocalMessageDirection,
+    peer_account_id: AccountId,
+    envelope: &PacketEnvelope,
+    plaintext: &[u8],
+) -> Result<Option<MessageArchiveInsertOutcome>, MessageArchiveStoreError> {
+    let delivery_key = delivery_index_key(account_id, envelope.delivery_id);
+    let deliveries = write
+        .open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)
+        .map_err(StoreError::from)?;
+    let Some(sequence) = deliveries
+        .get(delivery_key.as_slice())
+        .map_err(StoreError::from)?
+    else {
+        return Ok(None);
+    };
+    let archive_seq = decode_sequence(sequence.value())?;
+    drop(sequence);
+    drop(deliveries);
+    let key = record_key(account_id, archive_seq);
+    let records = write
+        .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
+        .map_err(StoreError::from)?;
+    let value = records
+        .get(key.as_slice())
+        .map_err(StoreError::from)?
+        .ok_or(MessageArchiveStoreError::Corrupt(
+            "delivery index record is missing",
+        ))?;
+    let existing = decode_record(account_id, archive_seq, value.value())?;
+    let selectors_match = existing.device_id == device.device_id()
+        && existing.device_generation == device.generation()
+        && existing.peer_account_id == peer_account_id
+        && existing.direction == direction
+        && existing.delivery_id == envelope.delivery_id
+        && existing.packet_id == envelope.packet_id
+        && existing.created_at_ms == envelope.created_at_ms;
+    if !selectors_match {
+        return Err(MessageArchiveStoreError::DeliveryConflict);
+    }
+    let binding = existing.binding(device)?;
+    let opened = open_local_message(device, &binding, &existing.sealed)?;
+    if opened.as_bytes() != plaintext {
+        return Err(MessageArchiveStoreError::DeliveryConflict);
+    }
+    Ok(Some(MessageArchiveInsertOutcome::AlreadyPresent {
+        archive_seq,
+    }))
+}

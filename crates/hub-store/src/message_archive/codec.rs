@@ -1,0 +1,245 @@
+use hub_core::ids::{AccountId, DeliveryId, DeviceId, PacketId};
+use hub_crypto::{LocalMessageDirection, MAX_SEALED_LOCAL_MESSAGE_BYTES, SealedLocalMessage};
+
+use super::model::{ArchivedMessage, ConversationUsage, GlobalUsage, MessageArchiveStoreError};
+
+const VALUE_VERSION: u16 = 1;
+const CHECKSUM_BYTES: usize = 32;
+const RECORD_HEADER_BYTES: usize = 2
+    + DeviceId::BYTE_LEN
+    + 4
+    + AccountId::BYTE_LEN
+    + 1
+    + DeliveryId::BYTE_LEN
+    + PacketId::BYTE_LEN
+    + 8
+    + 8
+    + 4;
+const MAX_RECORD_BYTES: usize =
+    RECORD_HEADER_BYTES + MAX_SEALED_LOCAL_MESSAGE_BYTES + CHECKSUM_BYTES;
+const RECORD_CHECKSUM_CONTEXT: &str = "hub.message-archive-record.v1";
+const GLOBAL_USAGE_CHECKSUM_CONTEXT: &str = "hub.message-archive-global-usage.v1";
+const CONVERSATION_USAGE_CHECKSUM_CONTEXT: &str = "hub.message-archive-conversation-usage.v1";
+
+pub(super) fn encode_record(
+    message: &ArchivedMessage,
+) -> Result<Vec<u8>, MessageArchiveStoreError> {
+    let sealed = message.sealed.encode()?;
+    let sealed_len =
+        u32::try_from(sealed.len()).map_err(|_| MessageArchiveStoreError::InvalidRecord)?;
+    let mut encoded = Vec::with_capacity(RECORD_HEADER_BYTES + sealed.len() + CHECKSUM_BYTES);
+    encoded.extend_from_slice(&VALUE_VERSION.to_be_bytes());
+    encoded.extend_from_slice(message.device_id.as_bytes());
+    encoded.extend_from_slice(&message.device_generation.to_be_bytes());
+    encoded.extend_from_slice(message.peer_account_id.as_bytes());
+    encoded.push(direction_code(message.direction));
+    encoded.extend_from_slice(message.delivery_id.as_bytes());
+    encoded.extend_from_slice(message.packet_id.as_bytes());
+    encoded.extend_from_slice(&message.created_at_ms.to_be_bytes());
+    encoded.extend_from_slice(&message.admitted_at_ms.to_be_bytes());
+    encoded.extend_from_slice(&sealed_len.to_be_bytes());
+    encoded.extend_from_slice(&sealed);
+    let checksum = checksum(RECORD_CHECKSUM_CONTEXT, &encoded);
+    encoded.extend_from_slice(checksum.as_bytes());
+    if encoded.len() > MAX_RECORD_BYTES {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    Ok(encoded)
+}
+
+pub(super) fn decode_record(
+    account_id: AccountId,
+    archive_seq: u64,
+    encoded: &[u8],
+) -> Result<ArchivedMessage, MessageArchiveStoreError> {
+    if encoded.len() < RECORD_HEADER_BYTES + CHECKSUM_BYTES || encoded.len() > MAX_RECORD_BYTES {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    let body_len = encoded.len() - CHECKSUM_BYTES;
+    if checksum(RECORD_CHECKSUM_CONTEXT, &encoded[..body_len]).as_bytes() != &encoded[body_len..] {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    let mut reader = SliceReader::new(&encoded[..body_len]);
+    if reader.u16()? != VALUE_VERSION || archive_seq == 0 {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    let device_id = DeviceId::from_bytes(reader.array()?);
+    let device_generation = reader.u32()?;
+    let peer_account_id = AccountId::from_bytes(reader.array()?);
+    let direction = decode_direction(reader.u8()?)?;
+    let delivery_id = DeliveryId::from_bytes(reader.array()?);
+    let packet_id = PacketId::from_bytes(reader.array()?);
+    let created_at_ms = reader.u64()?;
+    let admitted_at_ms = reader.u64()?;
+    let sealed_len = reader.u32()? as usize;
+    if sealed_len > MAX_SEALED_LOCAL_MESSAGE_BYTES || reader.remaining() != sealed_len {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    let sealed = SealedLocalMessage::decode(reader.take(sealed_len)?)?;
+    if device_generation == 0
+        || created_at_ms == 0
+        || admitted_at_ms == 0
+        || account_id == peer_account_id
+        || reader.remaining() != 0
+    {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    Ok(ArchivedMessage {
+        account_id,
+        device_id,
+        device_generation,
+        peer_account_id,
+        direction,
+        delivery_id,
+        packet_id,
+        created_at_ms,
+        admitted_at_ms,
+        archive_seq,
+        sealed,
+    })
+}
+
+pub(super) fn encode_global_usage(usage: GlobalUsage) -> Vec<u8> {
+    let mut encoded = Vec::with_capacity(2 + (4 * 8) + CHECKSUM_BYTES);
+    encoded.extend_from_slice(&VALUE_VERSION.to_be_bytes());
+    encoded.extend_from_slice(&usage.next_seq.to_be_bytes());
+    encoded.extend_from_slice(&usage.last_admitted_at_ms.to_be_bytes());
+    encoded.extend_from_slice(&usage.records.to_be_bytes());
+    encoded.extend_from_slice(&usage.bytes.to_be_bytes());
+    let checksum = checksum(GLOBAL_USAGE_CHECKSUM_CONTEXT, &encoded);
+    encoded.extend_from_slice(checksum.as_bytes());
+    encoded
+}
+
+pub(super) fn decode_global_usage(encoded: &[u8]) -> Result<GlobalUsage, MessageArchiveStoreError> {
+    if encoded.len() != 2 + (4 * 8) + CHECKSUM_BYTES {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    let body_len = encoded.len() - CHECKSUM_BYTES;
+    if checksum(GLOBAL_USAGE_CHECKSUM_CONTEXT, &encoded[..body_len]).as_bytes()
+        != &encoded[body_len..]
+    {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    let mut reader = SliceReader::new(&encoded[..body_len]);
+    if reader.u16()? != VALUE_VERSION {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    let usage = GlobalUsage {
+        next_seq: reader.u64()?,
+        last_admitted_at_ms: reader.u64()?,
+        records: reader.u64()?,
+        bytes: reader.u64()?,
+    };
+    if usage.next_seq == 0 || reader.remaining() != 0 {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    Ok(usage)
+}
+
+pub(super) fn encode_conversation_usage(usage: ConversationUsage) -> Vec<u8> {
+    let mut encoded = Vec::with_capacity(2 + (2 * 8) + CHECKSUM_BYTES);
+    encoded.extend_from_slice(&VALUE_VERSION.to_be_bytes());
+    encoded.extend_from_slice(&usage.records.to_be_bytes());
+    encoded.extend_from_slice(&usage.bytes.to_be_bytes());
+    let checksum = checksum(CONVERSATION_USAGE_CHECKSUM_CONTEXT, &encoded);
+    encoded.extend_from_slice(checksum.as_bytes());
+    encoded
+}
+
+pub(super) fn decode_conversation_usage(
+    encoded: &[u8],
+) -> Result<ConversationUsage, MessageArchiveStoreError> {
+    if encoded.len() != 2 + (2 * 8) + CHECKSUM_BYTES {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    let body_len = encoded.len() - CHECKSUM_BYTES;
+    if checksum(CONVERSATION_USAGE_CHECKSUM_CONTEXT, &encoded[..body_len]).as_bytes()
+        != &encoded[body_len..]
+    {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    let mut reader = SliceReader::new(&encoded[..body_len]);
+    if reader.u16()? != VALUE_VERSION {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    let usage = ConversationUsage {
+        records: reader.u64()?,
+        bytes: reader.u64()?,
+    };
+    if usage.records == 0 || usage.bytes == 0 || reader.remaining() != 0 {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    Ok(usage)
+}
+
+const fn direction_code(direction: LocalMessageDirection) -> u8 {
+    match direction {
+        LocalMessageDirection::Incoming => 1,
+        LocalMessageDirection::Outgoing => 2,
+    }
+}
+
+fn decode_direction(value: u8) -> Result<LocalMessageDirection, MessageArchiveStoreError> {
+    match value {
+        1 => Ok(LocalMessageDirection::Incoming),
+        2 => Ok(LocalMessageDirection::Outgoing),
+        _ => Err(MessageArchiveStoreError::InvalidRecord),
+    }
+}
+
+fn checksum(context: &str, bytes: &[u8]) -> blake3::Hash {
+    let mut hasher = blake3::Hasher::new_derive_key(context);
+    hasher.update(bytes);
+    hasher.finalize()
+}
+
+struct SliceReader<'a> {
+    bytes: &'a [u8],
+    offset: usize,
+}
+
+impl<'a> SliceReader<'a> {
+    const fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, offset: 0 }
+    }
+
+    fn take(&mut self, length: usize) -> Result<&'a [u8], MessageArchiveStoreError> {
+        let end = self
+            .offset
+            .checked_add(length)
+            .ok_or(MessageArchiveStoreError::InvalidRecord)?;
+        let value = self
+            .bytes
+            .get(self.offset..end)
+            .ok_or(MessageArchiveStoreError::InvalidRecord)?;
+        self.offset = end;
+        Ok(value)
+    }
+
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], MessageArchiveStoreError> {
+        self.take(N)?
+            .try_into()
+            .map_err(|_| MessageArchiveStoreError::InvalidRecord)
+    }
+
+    fn u8(&mut self) -> Result<u8, MessageArchiveStoreError> {
+        Ok(self.array::<1>()?[0])
+    }
+
+    fn u16(&mut self) -> Result<u16, MessageArchiveStoreError> {
+        Ok(u16::from_be_bytes(self.array()?))
+    }
+
+    fn u32(&mut self) -> Result<u32, MessageArchiveStoreError> {
+        Ok(u32::from_be_bytes(self.array()?))
+    }
+
+    fn u64(&mut self) -> Result<u64, MessageArchiveStoreError> {
+        Ok(u64::from_be_bytes(self.array()?))
+    }
+
+    fn remaining(&self) -> usize {
+        self.bytes.len() - self.offset
+    }
+}

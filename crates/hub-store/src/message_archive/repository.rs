@@ -1,0 +1,209 @@
+use hub_core::ids::AccountId;
+use hub_crypto::LocalMessageDirection;
+use redb::{ReadableDatabase, ReadableTable};
+
+use crate::{StoreError, schema};
+
+use super::{
+    codec::decode_record,
+    keys::{
+        CONVERSATION_KEY_BYTES, conversation_index_range, conversation_key,
+        decode_conversation_index_key, decode_delivery_marker, record_key, validate_conversation,
+    },
+    model::{
+        ArchivedMessage, MAX_MESSAGE_ARCHIVE_PAGE, MessageArchivePage, MessageArchiveRepository,
+        MessageArchiveStoreError, MessageArchiveUsage,
+    },
+    retention::{
+        conversation_records_in_write, durable_write, load_conversation_usage_in_read,
+        load_global_usage_in_read, load_global_usage_in_write, persist_global_usage,
+        remove_record_in_write,
+    },
+};
+
+impl MessageArchiveRepository<'_> {
+    pub fn page(
+        &self,
+        account_id: AccountId,
+        peer_account_id: AccountId,
+        before_seq: Option<u64>,
+        limit: usize,
+    ) -> Result<MessageArchivePage, MessageArchiveStoreError> {
+        validate_conversation(account_id, peer_account_id)?;
+        if !(1..=MAX_MESSAGE_ARCHIVE_PAGE).contains(&limit)
+            || before_seq.is_some_and(|sequence| sequence == 0)
+        {
+            return Err(MessageArchiveStoreError::InvalidPage);
+        }
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let index = read
+            .open_table(schema::MESSAGE_ARCHIVE_CONVERSATIONS)
+            .map_err(StoreError::from)?;
+        let records = read
+            .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
+            .map_err(StoreError::from)?;
+        let (start, mut end) = conversation_index_range(account_id, peer_account_id);
+        if let Some(before) = before_seq {
+            end[CONVERSATION_KEY_BYTES..].copy_from_slice(&(before - 1).to_be_bytes());
+        }
+        let mut messages = Vec::with_capacity(limit);
+        let mut has_more = false;
+        for row in index
+            .range(start.as_slice()..=end.as_slice())
+            .map_err(StoreError::from)?
+            .rev()
+        {
+            let (key, delivery) = row.map_err(StoreError::from)?;
+            let (stored_account, stored_peer, archive_seq) =
+                decode_conversation_index_key(key.value())?;
+            let delivery_id = decode_delivery_marker(delivery.value())?;
+            let record_key = record_key(stored_account, archive_seq);
+            let record = records
+                .get(record_key.as_slice())
+                .map_err(StoreError::from)?
+                .ok_or(MessageArchiveStoreError::Corrupt(
+                    "conversation index record is missing",
+                ))?;
+            let message = decode_record(stored_account, archive_seq, record.value())?;
+            if message.peer_account_id != stored_peer || message.delivery_id != delivery_id {
+                return Err(MessageArchiveStoreError::Corrupt(
+                    "conversation index does not match its record",
+                ));
+            }
+            if messages.len() == limit {
+                has_more = true;
+                break;
+            }
+            messages.push(message);
+        }
+        let cursor_key = conversation_key(account_id, peer_account_id);
+        let cursors = read
+            .open_table(schema::MESSAGE_ARCHIVE_READ_CURSORS)
+            .map_err(StoreError::from)?;
+        let read_through_seq = cursors
+            .get(cursor_key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|cursor| cursor.value());
+        let next_before_seq = has_more
+            .then(|| messages.last().map(ArchivedMessage::archive_seq))
+            .flatten();
+        Ok(MessageArchivePage {
+            messages,
+            next_before_seq,
+            read_through_seq,
+        })
+    }
+
+    pub fn usage(
+        &self,
+        account_id: AccountId,
+        peer_account_id: AccountId,
+    ) -> Result<MessageArchiveUsage, MessageArchiveStoreError> {
+        validate_conversation(account_id, peer_account_id)?;
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let global = load_global_usage_in_read(&read)?;
+        let conversation =
+            load_conversation_usage_in_read(&read, conversation_key(account_id, peer_account_id))?
+                .unwrap_or_default();
+        Ok(MessageArchiveUsage {
+            total_messages: global.records,
+            total_encoded_bytes: global.bytes,
+            conversation_messages: conversation.records,
+            conversation_encoded_bytes: conversation.bytes,
+        })
+    }
+
+    pub fn mark_read_through(
+        &self,
+        account_id: AccountId,
+        peer_account_id: AccountId,
+        archive_seq: u64,
+    ) -> Result<u64, MessageArchiveStoreError> {
+        validate_conversation(account_id, peer_account_id)?;
+        if archive_seq == 0 {
+            return Err(MessageArchiveStoreError::InvalidCursor);
+        }
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        durable_write(&mut write)?;
+        let record_key = record_key(account_id, archive_seq);
+        let records = write
+            .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
+            .map_err(StoreError::from)?;
+        let record = records
+            .get(record_key.as_slice())
+            .map_err(StoreError::from)?
+            .ok_or(MessageArchiveStoreError::InvalidCursor)?;
+        let message = decode_record(account_id, archive_seq, record.value())?;
+        if message.peer_account_id != peer_account_id
+            || message.direction != LocalMessageDirection::Incoming
+        {
+            return Err(MessageArchiveStoreError::InvalidCursor);
+        }
+        drop(record);
+        drop(records);
+        let key = conversation_key(account_id, peer_account_id);
+        let mut cursors = write
+            .open_table(schema::MESSAGE_ARCHIVE_READ_CURSORS)
+            .map_err(StoreError::from)?;
+        let current = cursors
+            .get(key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| value.value())
+            .unwrap_or(0);
+        let next = current.max(archive_seq);
+        cursors
+            .insert(key.as_slice(), next)
+            .map_err(StoreError::from)?;
+        drop(cursors);
+        write.commit().map_err(StoreError::from)?;
+        Ok(next)
+    }
+
+    pub fn clear_conversation(
+        &self,
+        account_id: AccountId,
+        peer_account_id: AccountId,
+    ) -> Result<u64, MessageArchiveStoreError> {
+        validate_conversation(account_id, peer_account_id)?;
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        durable_write(&mut write)?;
+        let records = conversation_records_in_write(&write, account_id, peer_account_id)?;
+        let mut global = load_global_usage_in_write(&write)?;
+        let removed = u64::try_from(records.len())
+            .map_err(|_| MessageArchiveStoreError::Corrupt("archive count overflow"))?;
+        for record in &records {
+            remove_record_in_write(&write, record)?;
+            global.remove(record.encoded_bytes)?;
+        }
+        let conversation_key = conversation_key(account_id, peer_account_id);
+        write
+            .open_table(schema::MESSAGE_ARCHIVE_CONVERSATION_USAGE)
+            .map_err(StoreError::from)?
+            .remove(conversation_key.as_slice())
+            .map_err(StoreError::from)?;
+        write
+            .open_table(schema::MESSAGE_ARCHIVE_READ_CURSORS)
+            .map_err(StoreError::from)?
+            .remove(conversation_key.as_slice())
+            .map_err(StoreError::from)?;
+        persist_global_usage(&write, global)?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(removed)
+    }
+}

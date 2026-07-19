@@ -152,6 +152,18 @@ pub(crate) const STREAM_RESUME_TICKETS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("stream_resume_tickets");
 pub(crate) const AUDIO_SESSIONS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("audio_sessions");
+pub(crate) const MESSAGE_ARCHIVE_RECORDS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_records");
+pub(crate) const MESSAGE_ARCHIVE_CONVERSATIONS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_conversations");
+pub(crate) const MESSAGE_ARCHIVE_DELIVERIES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_deliveries");
+pub(crate) const MESSAGE_ARCHIVE_USAGE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_usage");
+pub(crate) const MESSAGE_ARCHIVE_CONVERSATION_USAGE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_conversation_usage");
+pub(crate) const MESSAGE_ARCHIVE_READ_CURSORS: TableDefinition<&[u8], u64> =
+    TableDefinition::new("message_archive_read_cursors");
 
 pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 20] = [
     RELATIONSHIP_EVENTS,
@@ -176,7 +188,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 20] = [
     PEER_GOVERNANCE_DIRECTORY_USAGE,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 83] = [
+pub(crate) const TABLE_NAMES: [&str; 89] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -260,6 +272,12 @@ pub(crate) const TABLE_NAMES: [&str; 83] = [
     "stream_resume_state",
     "stream_resume_tickets",
     "audio_sessions",
+    "message_archive_records",
+    "message_archive_conversations",
+    "message_archive_deliveries",
+    "message_archive_usage",
+    "message_archive_conversation_usage",
+    "message_archive_read_cursors",
 ];
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";

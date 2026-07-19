@@ -120,6 +120,7 @@ impl Store {
             Err(crate::StreamResumeTicketStoreError::Store(error)) => return Err(error),
             Err(_) => return Err(StoreError::Corrupt("stream resume ticket audit failed")),
         }
+        crate::message_archive::audit(&store.database)?;
         Ok(store)
     }
 
@@ -253,6 +254,11 @@ impl Store {
     #[must_use]
     pub fn outbox(&self) -> crate::OutboxRepository<'_> {
         crate::OutboxRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn message_archive(&self) -> crate::MessageArchiveRepository<'_> {
+        crate::MessageArchiveRepository::new(self)
     }
 
     #[must_use]
