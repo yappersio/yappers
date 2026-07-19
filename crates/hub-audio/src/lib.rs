@@ -5,7 +5,26 @@
 //! granules advance by exact 20 ms packet counts, and only final packet may be
 //! end-trimmed.
 
+mod adaptation;
+mod capture;
+mod jitter;
+mod media;
 mod recorded;
+
+pub use adaptation::{
+    Adaptation, AdaptationDecision, AdaptationError, EncoderSettings, INITIAL_BITRATE_BPS,
+    MAX_BITRATE_BPS, MIN_BITRATE_BPS, RECEIVER_REPORT_INTERVAL_MS, ReceiverReport,
+};
+pub use capture::{CaptureQueue, CaptureQueuePush, MAX_CAPTURE_QUEUE_FRAMES};
+pub use jitter::{
+    INITIAL_PLAYOUT_TARGET_MS, JitterBuffer, JitterError, JitterPush, MAX_JITTER_BUFFER_FRAMES,
+    MAX_PLAYOUT_TARGET_MS, MIN_PLAYOUT_TARGET_MS, Playout,
+};
+pub use media::{
+    FLAG_DISCONTINUOUS, FLAG_FEC, FRAME_TIMESTAMP_STEP_US, KNOWN_MEDIA_FLAGS,
+    MAX_MEDIA_PAYLOAD_BYTES, MEDIA_HEADER_BYTES, MEDIA_MAGIC, MEDIA_VERSION, MediaBinding,
+    MediaDatagram, MediaDatagramError, decode_media_datagram, encode_media_datagram,
+};
 
 pub use recorded::{
     AudioChannels, DecodedRecordedAudio, FRAME_DURATION_MS, FRAME_SAMPLES_PER_CHANNEL,
