@@ -150,6 +150,8 @@ pub(crate) const STREAM_RESUME_STATE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("stream_resume_state");
 pub(crate) const STREAM_RESUME_TICKETS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("stream_resume_tickets");
+pub(crate) const AUDIO_SESSIONS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("audio_sessions");
 
 pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 20] = [
     RELATIONSHIP_EVENTS,
@@ -174,7 +176,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 20] = [
     PEER_GOVERNANCE_DIRECTORY_USAGE,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 82] = [
+pub(crate) const TABLE_NAMES: [&str; 83] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -257,6 +259,7 @@ pub(crate) const TABLE_NAMES: [&str; 82] = [
     "stream_sessions",
     "stream_resume_state",
     "stream_resume_tickets",
+    "audio_sessions",
 ];
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";

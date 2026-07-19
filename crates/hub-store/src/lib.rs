@@ -5,6 +5,7 @@ mod account_backup;
 mod account_view;
 mod activity_publication;
 mod activity_retention;
+mod audio_session;
 mod authority_commit;
 mod content_gc;
 mod content_meta;
@@ -295,6 +296,11 @@ pub use activity_publication::{
 };
 pub use activity_retention::{
     ActivityRetentionReady, ActivityRetentionRepository, ActivityRetentionStoreError,
+};
+pub use audio_session::{
+    AudioControl, AudioSessionAcceptance, AudioSessionRecord, AudioSessionRejection,
+    AudioSessionRepository, AudioSessionRole, AudioSessionState, AudioSessionStop,
+    AudioSessionStoreError, MAX_AUDIO_SESSION_RECORDS,
 };
 pub use local_diagnostics::{
     LocalDiagnosticDirection, LocalDiagnosticObservation, LocalDiagnosticOutcome,

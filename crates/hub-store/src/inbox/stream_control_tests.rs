@@ -1,6 +1,7 @@
 use crate::{
-    InboxReceiveContext, InboxReceiveKind, InboxStoreError, OutboxAllocation, OutboxStoreError,
-    SenderSelector, Store, StreamControl, StreamSessionState, StreamSessionStoreError,
+    AudioControl, AudioSessionState, InboxReceiveContext, InboxReceiveKind, InboxStoreError,
+    OutboxAllocation, OutboxStoreError, SenderSelector, Store, StreamControl, StreamSessionState,
+    StreamSessionStoreError,
 };
 use hub_core::{
     account_view::{
@@ -9,14 +10,18 @@ use hub_core::{
         AccountViewIdBody, AccountViewSnapshot, ContactViews, TrustedRelationshipLaneHeads,
         derive_account_view_id,
     },
+    audio::{
+        AUDIO_OFFER_CONTENT_TYPE, AudioCodecProfile, AudioOffer, AudioParticipant, AudioScope,
+        AudioScopeKind, AudioSessionContext,
+    },
     bounded::BoundedVec,
     codec::{encode_canonical_body, encode_canonical_body as encode},
     device_sync::SyncHeads,
     document::{RelationshipDocumentIdBody, SyncDocumentDescriptor},
     governance::GovernanceRefs,
     ids::{
-        AccountId, DeliveryId, FriendRequestId, IrohEndpointId, MailboxInboxId, ManifestId,
-        RelationshipEventId, StreamSessionId,
+        AccountId, AudioSessionId, DeliveryId, FriendRequestId, IrohEndpointId, MailboxInboxId,
+        ManifestId, RelationshipEventId, StreamSessionId,
     },
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, DirectAddresses, ManifestIdBody,
@@ -127,6 +132,85 @@ impl Fixture {
                 expires_at_ms: Some(offer.expires_at_ms),
                 kind: PacketKind::GENERIC,
                 content_type: ContentType::new(STREAM_OFFER_CONTENT_TYPE.to_owned()).unwrap(),
+                schema_version: 1,
+                payload_class: PayloadClass::SESSION_CONTROL,
+            },
+            &plaintext,
+            &mut PatternEntropy(delivery_marker),
+        )
+        .unwrap();
+        let (verified, opened) = decrypt_verified_packet(
+            &self.answerer,
+            &self.answerer_manifest,
+            &self.offerer_manifest,
+            &envelope,
+            decrypt_at_ms,
+        )
+        .unwrap();
+        assert_eq!(opened, plaintext);
+        (verified, plaintext)
+    }
+
+    fn audio_offer(
+        &self,
+        session_marker: u8,
+        created_at_ms: u64,
+        expires_at_ms: u64,
+    ) -> AudioOffer {
+        AudioOffer {
+            version: WireVersion::new(),
+            context: AudioSessionContext {
+                session_id: AudioSessionId::from_bytes([session_marker; 16]),
+                offerer: AudioParticipant {
+                    account_id: self.offerer_account,
+                    device_id: self.offerer.device_id(),
+                    device_generation: self.offerer.generation(),
+                    manifest_id: self.offerer_manifest.manifest_id,
+                },
+                answerer: AudioParticipant {
+                    account_id: self.answerer_account,
+                    device_id: self.answerer.device_id(),
+                    device_generation: self.answerer.generation(),
+                    manifest_id: self.answerer_manifest.manifest_id,
+                },
+                scope: AudioScope {
+                    kind: AudioScopeKind::DIRECT,
+                    room_id: None,
+                    room_authority: None,
+                },
+                codec_profile: AudioCodecProfile::OPUS_VOIP_MONO_48K_20MS,
+                channels: hub_core::limits::AUDIO_CHANNELS,
+                sample_rate_hz: hub_core::limits::AUDIO_SAMPLE_RATE_HZ,
+                frame_duration_ms: hub_core::limits::AUDIO_FRAME_DURATION_MS,
+                min_bitrate_bps: 16_000,
+                max_bitrate_bps: 48_000,
+                max_duration_ms: 20_000,
+            },
+            created_at_ms,
+            expires_at_ms,
+        }
+    }
+
+    fn incoming_audio_offer(
+        &self,
+        offer: &AudioOffer,
+        delivery_marker: u8,
+        packet_seq: u64,
+        decrypt_at_ms: u64,
+    ) -> (VerifiedPacket, Vec<u8>) {
+        let plaintext = encode(offer).unwrap();
+        let envelope = encrypt_packet(
+            &self.offerer,
+            &self.offerer_manifest,
+            &self.answerer_manifest,
+            PacketMetadata {
+                delivery_id: DeliveryId::from_bytes([delivery_marker; 16]),
+                delivery_revision: 0,
+                packet_seq,
+                created_at_ms: offer.created_at_ms,
+                expires_at_ms: Some(offer.expires_at_ms),
+                kind: PacketKind::GENERIC,
+                content_type: ContentType::new(AUDIO_OFFER_CONTENT_TYPE.to_owned()).unwrap(),
                 schema_version: 1,
                 payload_class: PayloadClass::SESSION_CONTROL,
             },
@@ -349,6 +433,83 @@ fn inbound_conflict_duplicate_expiry_and_lookup_are_durable() {
     );
 }
 
+#[test]
+fn audio_inbox_duplicate_expiry_restart_and_outbox_atomicity() {
+    let directory = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let offer = fixture.audio_offer(60, 1_000, 20_000);
+    let packet_id;
+    {
+        let store = Store::open(Some(directory.path())).unwrap();
+        install_accepted_checkpoint(&store, &fixture);
+        let (verified, plaintext) = fixture.incoming_audio_offer(&offer, 61, 1, 1_500);
+        packet_id = verified.envelope().packet_id;
+        let first = store
+            .inbox()
+            .receive_audio_offer(&verified, &plaintext, 1_500, |context| {
+                Ok(fixture.receipt(context, 1_500))
+            })
+            .unwrap();
+        assert_eq!(first.kind, InboxReceiveKind::NewDelivery);
+        let duplicate = store
+            .inbox()
+            .receive_audio_offer(&verified, &plaintext, 1_500, |_| {
+                panic!("duplicate must reuse durable receipt")
+            })
+            .unwrap();
+        assert_eq!(duplicate.kind, InboxReceiveKind::DuplicateDelivery);
+        assert_eq!(duplicate.receipt, first.receipt);
+        assert_eq!(
+            store
+                .audio_sessions()
+                .get(fixture.answerer_account, offer.context.session_id)
+                .unwrap()
+                .unwrap()
+                .state,
+            AudioSessionState::Offered
+        );
+
+        let expired = fixture.audio_offer(62, 1_000, 2_000);
+        let (expired_packet, expired_plaintext) =
+            fixture.incoming_audio_offer(&expired, 63, 2, 1_999);
+        assert!(matches!(
+            store.inbox().receive_audio_offer(
+                &expired_packet,
+                &expired_plaintext,
+                2_000,
+                |context| Ok(fixture.receipt(context, 2_000)),
+            ),
+            Err(InboxStoreError::AudioControlExpired)
+        ));
+        assert_eq!(
+            store
+                .audio_sessions()
+                .get(fixture.answerer_account, expired.context.session_id)
+                .unwrap(),
+            None
+        );
+    }
+
+    let reopened = Store::open(Some(directory.path())).unwrap();
+    assert!(reopened.inbox().lookup_packet(packet_id).unwrap().is_some());
+    drop(reopened);
+
+    let outgoing_directory = tempfile::tempdir().unwrap();
+    let outgoing = Store::open(Some(outgoing_directory.path())).unwrap();
+    let first = enqueue_audio_offer(&outgoing, &fixture, &offer, &mut PatternEntropy(70)).unwrap();
+    assert_eq!(first.envelope.packet_seq, 1);
+    let error =
+        enqueue_audio_offer(&outgoing, &fixture, &offer, &mut PatternEntropy(80)).unwrap_err();
+    assert!(matches!(
+        error,
+        OutboxStoreError::AudioSession(crate::AudioSessionStoreError::Conflict)
+    ));
+    assert_eq!(
+        outgoing.outbox().pending_due(u64::MAX, 10).unwrap().len(),
+        1
+    );
+}
+
 fn enqueue_offer(
     store: &Store,
     fixture: &Fixture,
@@ -373,6 +534,39 @@ fn enqueue_offer(
                 &fixture.offerer_manifest,
                 &fixture.answerer_manifest,
                 STREAM_OFFER_CONTENT_TYPE,
+                offer.created_at_ms,
+                offer.expires_at_ms,
+                &payload,
+                entropy,
+            )
+        },
+    )
+}
+
+fn enqueue_audio_offer(
+    store: &Store,
+    fixture: &Fixture,
+    offer: &AudioOffer,
+    entropy: &mut impl EntropySource,
+) -> Result<crate::OutboxDelivery, OutboxStoreError> {
+    let payload = encode(offer)?;
+    store.outbox().enqueue_new_audio_control(
+        SenderSelector {
+            account_id: fixture.offerer_account,
+            device_id: fixture.offerer.device_id(),
+            device_generation: fixture.offerer.generation(),
+        },
+        fixture.answerer_account,
+        &[],
+        AudioControl::Offer(offer),
+        entropy,
+        |allocation, entropy| {
+            encrypt_control(
+                allocation,
+                &fixture.offerer,
+                &fixture.offerer_manifest,
+                &fixture.answerer_manifest,
+                AUDIO_OFFER_CONTENT_TYPE,
                 offer.created_at_ms,
                 offer.expires_at_ms,
                 &payload,

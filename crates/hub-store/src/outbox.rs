@@ -170,6 +170,8 @@ pub enum OutboxStoreError {
     ContentProvider(#[from] crate::ContentProviderStoreError),
     #[error(transparent)]
     StreamSession(#[from] crate::StreamSessionStoreError),
+    #[error(transparent)]
+    AudioSession(#[from] crate::AudioSessionStoreError),
     #[error("outbox sender selector is invalid")]
     InvalidSender,
     #[error("outbox delivery does not exist")]

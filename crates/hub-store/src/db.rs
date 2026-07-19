@@ -105,6 +105,11 @@ impl Store {
             Err(crate::StreamSessionStoreError::Store(error)) => return Err(error),
             Err(_) => return Err(StoreError::Corrupt("stream session audit failed")),
         }
+        match crate::audio_session::audit(&store.database) {
+            Ok(()) => {}
+            Err(crate::AudioSessionStoreError::Store(error)) => return Err(error),
+            Err(_) => return Err(StoreError::Corrupt("audio session audit failed")),
+        }
         match crate::stream_resume::audit(&store.database) {
             Ok(()) => {}
             Err(crate::StreamResumeStoreError::Store(error)) => return Err(error),
@@ -348,6 +353,11 @@ impl Store {
     #[must_use]
     pub fn stream_sessions(&self) -> crate::StreamSessionRepository<'_> {
         crate::StreamSessionRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn audio_sessions(&self) -> crate::AudioSessionRepository<'_> {
+        crate::AudioSessionRepository::new(self)
     }
 
     #[must_use]

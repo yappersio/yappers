@@ -4,7 +4,7 @@ use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableHandle};
 
 use crate::{StoreError, StoreResult, repository_usage, schema, source_log};
 
-pub const CURRENT_SCHEMA_VERSION: u64 = 25;
+pub const CURRENT_SCHEMA_VERSION: u64 = 26;
 
 pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
     let fresh = require_current_table_set(database)?;
@@ -108,6 +108,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::STREAM_SESSIONS)?;
     write.open_table(schema::STREAM_RESUME_STATE)?;
     write.open_table(schema::STREAM_RESUME_TICKETS)?;
+    write.open_table(schema::AUDIO_SESSIONS)?;
     Ok(())
 }
 

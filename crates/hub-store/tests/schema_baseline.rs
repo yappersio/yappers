@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use hub_store::{CURRENT_SCHEMA_VERSION, Store, StoreError};
 use redb::{ReadableDatabase, TableDefinition, TableHandle};
 
-const EXPECTED_TABLES: [&str; 82] = [
+const EXPECTED_TABLES: [&str; 83] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -86,6 +86,7 @@ const EXPECTED_TABLES: [&str; 82] = [
     "stream_sessions",
     "stream_resume_state",
     "stream_resume_tickets",
+    "audio_sessions",
 ];
 
 #[test]

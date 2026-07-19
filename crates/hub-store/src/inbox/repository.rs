@@ -1,5 +1,6 @@
 use hub_core::{
     account_view::AccountViewCheckpoint,
+    audio::{AudioAccept, AudioOffer, AudioReject, AudioStop},
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     content::{
         CONTENT_OFFER_CONTENT_TYPE, CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE, ContentOffer,
@@ -368,6 +369,124 @@ impl<'store> InboxRepository<'store> {
             now_ms,
             crate::stream_session::StreamControl::Offer(&offer),
             build_receipt,
+        )
+    }
+
+    pub fn receive_audio_offer<F>(
+        &self,
+        verified: &VerifiedPacket,
+        plaintext: &[u8],
+        now_ms: u64,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        if !verified.matches_plaintext(plaintext) {
+            return Err(InboxStoreError::AudioControlPlaintextMismatch);
+        }
+        let control = decode_canonical_body::<AudioOffer>(plaintext)?;
+        self.receive_audio_control(
+            verified,
+            now_ms,
+            crate::AudioControl::Offer(&control),
+            build_receipt,
+        )
+    }
+
+    pub fn receive_audio_accept<F>(
+        &self,
+        verified: &VerifiedPacket,
+        plaintext: &[u8],
+        now_ms: u64,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        if !verified.matches_plaintext(plaintext) {
+            return Err(InboxStoreError::AudioControlPlaintextMismatch);
+        }
+        let control = decode_canonical_body::<AudioAccept>(plaintext)?;
+        self.receive_audio_control(
+            verified,
+            now_ms,
+            crate::AudioControl::Accept(&control),
+            build_receipt,
+        )
+    }
+
+    pub fn receive_audio_reject<F>(
+        &self,
+        verified: &VerifiedPacket,
+        plaintext: &[u8],
+        now_ms: u64,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        if !verified.matches_plaintext(plaintext) {
+            return Err(InboxStoreError::AudioControlPlaintextMismatch);
+        }
+        let control = decode_canonical_body::<AudioReject>(plaintext)?;
+        self.receive_audio_control(
+            verified,
+            now_ms,
+            crate::AudioControl::Reject(&control),
+            build_receipt,
+        )
+    }
+
+    pub fn receive_audio_stop<F>(
+        &self,
+        verified: &VerifiedPacket,
+        plaintext: &[u8],
+        now_ms: u64,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        if !verified.matches_plaintext(plaintext) {
+            return Err(InboxStoreError::AudioControlPlaintextMismatch);
+        }
+        let control = decode_canonical_body::<AudioStop>(plaintext)?;
+        self.receive_audio_control(
+            verified,
+            now_ms,
+            crate::AudioControl::Stop(&control),
+            build_receipt,
+        )
+    }
+
+    fn receive_audio_control<F>(
+        &self,
+        verified: &VerifiedPacket,
+        now_ms: u64,
+        control: crate::AudioControl<'_>,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        if control.expires_at_ms() <= now_ms {
+            return Err(InboxStoreError::AudioControlExpired);
+        }
+        let envelope = verified.envelope();
+        self.receive_with_hook(
+            verified,
+            build_receipt,
+            |write| require_accepted_contact(write, envelope.to_account, envelope.from_account),
+            |write| {
+                crate::audio_session::record_control_in_write(
+                    write,
+                    envelope.to_account,
+                    envelope,
+                    control,
+                )?;
+                Ok(())
+            },
         )
     }
 
@@ -884,6 +1003,8 @@ pub enum InboxStoreError {
     ContentProvider(#[from] crate::ContentProviderStoreError),
     #[error(transparent)]
     StreamSession(#[from] crate::StreamSessionStoreError),
+    #[error(transparent)]
+    AudioSession(#[from] crate::AudioSessionStoreError),
     #[error("packet id is already bound to different envelope bytes")]
     PacketConflict,
     #[error("delivery id is already bound to a different sender or recipient")]
@@ -940,4 +1061,8 @@ pub enum InboxStoreError {
     StreamControlPlaintextMismatch,
     #[error("stream control is expired")]
     StreamControlExpired,
+    #[error("audio control plaintext does not match verified packet payload")]
+    AudioControlPlaintextMismatch,
+    #[error("audio control is expired")]
+    AudioControlExpired,
 }

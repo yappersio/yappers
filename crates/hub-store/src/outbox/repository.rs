@@ -30,6 +30,7 @@ impl<'store> OutboxRepository<'store> {
             None,
             None,
             None,
+            None,
         )
     }
 
@@ -51,6 +52,7 @@ impl<'store> OutboxRepository<'store> {
             |allocation, entropy| {
                 build(allocation, entropy).map(|(envelope, source)| (envelope, Some(source)))
             },
+            None,
             None,
             None,
             None,
@@ -80,6 +82,7 @@ impl<'store> OutboxRepository<'store> {
             },
             None,
             Some(expected_frontier),
+            None,
             None,
             None,
             None,
@@ -130,6 +133,7 @@ impl<'store> OutboxRepository<'store> {
                 now_ms,
             }),
             None,
+            None,
         )
     }
 
@@ -167,6 +171,7 @@ impl<'store> OutboxRepository<'store> {
             }),
             None,
             None,
+            None,
         )
     }
 
@@ -196,6 +201,7 @@ impl<'store> OutboxRepository<'store> {
                     .map_err(Into::into)
             },
             Some((local_account, target_event_id, verified_lane, records)),
+            None,
             None,
             None,
             None,
@@ -230,6 +236,38 @@ impl<'store> OutboxRepository<'store> {
             None,
             None,
             Some(control),
+            None,
+        )
+    }
+
+    pub fn enqueue_new_audio_control<E, F>(
+        &self,
+        sender: SenderSelector,
+        to_account: AccountId,
+        expected_frontier: &[GovernanceOpId],
+        control: crate::AudioControl<'_>,
+        entropy: &mut E,
+        build: F,
+    ) -> Result<OutboxDelivery, OutboxStoreError>
+    where
+        E: EntropySource,
+        F: FnOnce(OutboxAllocation, &mut E) -> Result<PacketEnvelope, CryptoError>,
+    {
+        self.enqueue_new_inner(
+            sender,
+            to_account,
+            entropy,
+            |allocation, entropy| {
+                build(allocation, entropy)
+                    .map(|envelope| (envelope, None))
+                    .map_err(Into::into)
+            },
+            None,
+            Some(expected_frontier),
+            None,
+            None,
+            None,
+            Some(control),
         )
     }
 
@@ -250,6 +288,7 @@ impl<'store> OutboxRepository<'store> {
         content_finalization: Option<ContentFinalizationHook<'_>>,
         content_provider_claim: Option<ContentProviderClaimHook<'_>>,
         stream_control: Option<crate::stream_session::StreamControl<'_>>,
+        audio_control: Option<crate::AudioControl<'_>>,
     ) -> Result<OutboxDelivery, OutboxStoreError>
     where
         E: EntropySource,
@@ -484,6 +523,14 @@ impl<'store> OutboxRepository<'store> {
         }
         if let Some(control) = stream_control {
             crate::stream_session::record_control_in_write(
+                &write,
+                sender.account_id,
+                &delivery.envelope,
+                control,
+            )?;
+        }
+        if let Some(control) = audio_control {
+            crate::audio_session::record_control_in_write(
                 &write,
                 sender.account_id,
                 &delivery.envelope,
