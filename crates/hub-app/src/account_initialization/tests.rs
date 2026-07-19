@@ -29,11 +29,10 @@ fn password_account_creation_installs_exact_device_and_endpoint() {
         .unwrap();
     assert!(outcome.is_ready());
     let account = outcome.account();
-    let words = account.backup_words().unwrap();
-    assert_eq!(words.split_whitespace().count(), 12);
-    assert!(!format!("{account:?}").contains(words));
+    assert!(!account.has_backup_words());
 
     let identity = account.identity();
+    assert!(app.account_backup_pending(identity.account_id()).unwrap());
     let root = app
         .store()
         .vault()

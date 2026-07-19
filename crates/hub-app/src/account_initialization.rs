@@ -101,18 +101,7 @@ impl HubApp {
         protector: InitialVaultProtector<'_>,
     ) -> Result<AccountInitializationOutcome, AccountInitializationError> {
         let mut entropy = OsEntropy;
-        if !matches!(protector, InitialVaultProtector::WindowsUser) {
-            return self.create_account_with_entropy(protector, &mut entropy);
-        }
-
-        let _backup_operation = self
-            .account_backup_operations
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mnemonic = AccountMnemonic::generate(&mut entropy)?;
-        let account_id = mnemonic.derive_root_signing_key()?.account_id();
-        self.store().account_backup().begin(account_id)?;
-        self.initialize_account(mnemonic, protector, true, true, &mut entropy)
+        self.create_account_with_entropy(protector, &mut entropy)
     }
 
     pub fn import_account(
@@ -140,8 +129,23 @@ impl HubApp {
         protector: InitialVaultProtector<'_>,
         entropy: &mut impl EntropySource,
     ) -> Result<AccountInitializationOutcome, AccountInitializationError> {
+        if self.store().local_identity()?.is_some() {
+            return Err(StoreError::IdentityInitConflict.into());
+        }
+        let _backup_operation = self
+            .account_backup_operations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mnemonic = AccountMnemonic::generate(entropy)?;
-        self.initialize_account(mnemonic, protector, true, false, entropy)
+        let account_id = mnemonic.derive_root_signing_key()?.account_id();
+        self.store().account_backup().begin(account_id)?;
+        self.initialize_account(
+            mnemonic,
+            protector,
+            matches!(protector, InitialVaultProtector::WindowsUser),
+            true,
+            entropy,
+        )
     }
 
     #[cfg(test)]
