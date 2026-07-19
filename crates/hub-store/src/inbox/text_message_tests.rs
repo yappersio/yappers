@@ -10,18 +10,14 @@ use hub_core::{
     codec::encode_canonical_body,
     device_sync::SyncHeads,
     document::{RelationshipDocumentIdBody, SyncDocumentDescriptor},
-    governance::GovernanceRefs,
+    governance::{GovernanceRefs, RootGovernanceEnvelope},
     ids::{
         AccountId, DeliveryId, FriendRequestId, IrohEndpointId, MailboxInboxId, ManifestId,
         RelationshipEventId,
     },
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, DirectAddresses, ManifestIdBody,
-        RelayUrls, TransportBindingUnsigned, derive_manifest_id,
-    },
-    peer_governance::{
-        PeerGovernanceEvidenceSetHashBody, PeerGovernanceFrontier,
-        derive_peer_governance_evidence_set_hash,
+        RelayUrls, TransportBinding, TransportBindingUnsigned, derive_manifest_id,
     },
     receipt::ReceiptUnsigned,
     relationship_store::RelationshipQuarantineFrontier,
@@ -32,15 +28,18 @@ use hub_core::{
     wire::{ContactState, ContentType, PacketKind, PayloadClass, ReceiptStatus, WireVersion},
 };
 use hub_crypto::{
-    DeviceKeyBundle, EntropyError, EntropySource, LocalMessageDirection, PacketMetadata,
-    VerifiedPacket, VerifiedReceipt, decrypt_verified_packet, encrypt_packet, open_local_message,
-    verify_receipt_for_manifest,
+    AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, LocalMessageDirection,
+    PacketMetadata, RootSigningKey, VerifiedPacket, VerifiedReceipt, decrypt_verified_packet,
+    encrypt_packet, open_local_message, verify_receipt_for_manifest,
 };
+use hub_viewbase::validate_complete_governance;
 use redb::TableDefinition;
 
 const ACCOUNT_VIEW_CHECKPOINTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("account_view_checkpoints");
 const MESSAGE_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
+const SENDER_MNEMONIC: &str =
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
 struct PatternEntropy(u8);
 
@@ -64,6 +63,8 @@ struct Fixture {
     sender_account: AccountId,
     receiver_account: AccountId,
     sender: DeviceKeyBundle,
+    sender_root: RootSigningKey,
+    sender_governance: Vec<RootGovernanceEnvelope>,
     receiver: DeviceKeyBundle,
     sender_manifest: DeviceManifest,
     receiver_manifest: DeviceManifest,
@@ -71,18 +72,67 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let sender_account = AccountId::from_bytes([1; 32]);
+        let sender_root = AccountMnemonic::import(SENDER_MNEMONIC)
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap();
+        let sender_account = sender_root.account_id();
         let receiver_account = AccountId::from_bytes([2; 32]);
         let sender = DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap();
         let receiver = DeviceKeyBundle::generate(1, &mut PatternEntropy(40)).unwrap();
+        let authorization = sender_root
+            .authorize_device(
+                &sender,
+                transport_binding(sender_account, &sender, 1),
+                MailboxInboxId::from_bytes([1; 32]),
+                GovernanceRefs::new(Vec::new()).unwrap(),
+                0,
+            )
+            .unwrap();
+        let sender_governance = vec![authorization];
+        let sender_manifest = validate_complete_governance(sender_account, &sender_governance)
+            .unwrap()
+            .authority_snapshot()
+            .unwrap()
+            .manifest()
+            .clone();
         Self {
-            sender_manifest: manifest(sender_account, &sender, 1),
+            sender_manifest,
             receiver_manifest: manifest(receiver_account, &receiver, 2),
             sender_account,
             receiver_account,
             sender,
+            sender_root,
+            sender_governance,
             receiver,
         }
+    }
+
+    fn governance_after_sender_revoke(&self) -> Vec<RootGovernanceEnvelope> {
+        let replacement = DeviceKeyBundle::generate(1, &mut PatternEntropy(130)).unwrap();
+        let authorization = self
+            .sender_root
+            .authorize_device(
+                &replacement,
+                transport_binding(self.sender_account, &replacement, 3),
+                self.sender_manifest.id_body.mailbox_inbox_id,
+                GovernanceRefs::new(vec![self.sender_governance[0].unsigned.governance_op_id])
+                    .unwrap(),
+                1,
+            )
+            .unwrap();
+        let revoke = self
+            .sender_root
+            .revoke_device(
+                self.sender.device_id(),
+                self.sender.generation(),
+                0,
+                None,
+                GovernanceRefs::new(vec![authorization.unsigned.governance_op_id]).unwrap(),
+                2,
+            )
+            .unwrap();
+        vec![self.sender_governance[0].clone(), authorization, revoke]
     }
 
     fn packet(
@@ -145,7 +195,7 @@ impl Fixture {
 }
 
 #[test]
-fn receive_text_message_archives_and_decrypts() {
+fn current_sender_manifest_is_accepted_and_text_is_archived() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
     let fixture = Fixture::new();
@@ -186,6 +236,197 @@ fn receive_text_message_archives_and_decrypts() {
     assert_eq!(
         open_local_message(&fixture.receiver, &binding, page.messages[0].sealed()).unwrap(),
         "incoming encrypted history"
+    );
+}
+
+#[test]
+fn revoked_sender_manifest_is_rejected_without_inbox_effects() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let fixture = Fixture::new();
+    install_accepted_checkpoint(&store, &fixture);
+    store
+        .peer_governance()
+        .merge_verified_closure(
+            fixture.receiver_account,
+            fixture.sender_account,
+            &fixture.governance_after_sender_revoke(),
+        )
+        .unwrap();
+    let plaintext = b"stale sender authority";
+    let packet = fixture.packet(1, 14, 0, plaintext);
+
+    let error = store
+        .inbox()
+        .receive_text_message(
+            &packet,
+            &fixture.receiver,
+            plaintext,
+            2_000,
+            &mut PatternEntropy(140),
+            |_| panic!("stale sender must not build a receipt"),
+        )
+        .unwrap_err();
+
+    assert!(matches!(error, InboxStoreError::SenderManifestStale));
+    assert_eq!(
+        store
+            .inbox()
+            .lookup_packet(packet.envelope().packet_id)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .inbox()
+            .lookup_receipt(packet.envelope().packet_id)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .inbox()
+            .replay_snapshot(
+                fixture.sender_account,
+                fixture.sender.device_id(),
+                fixture.sender.generation(),
+            )
+            .unwrap(),
+        None
+    );
+    assert!(
+        store
+            .message_archive()
+            .page(fixture.receiver_account, fixture.sender_account, None, 10)
+            .unwrap()
+            .messages
+            .is_empty()
+    );
+}
+
+#[test]
+fn refresh_required_sender_authority_is_rejected_without_inbox_effects() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let fixture = Fixture::new();
+    install_accepted_checkpoint(&store, &fixture);
+    let write = store.database().begin_write().unwrap();
+    crate::peer_governance::mark_refresh_required_in_write(
+        &write,
+        fixture.receiver_account,
+        fixture.sender_account,
+    )
+    .unwrap();
+    write.commit().unwrap();
+    let plaintext = b"authority refresh in progress";
+    let packet = fixture.packet(1, 15, 0, plaintext);
+
+    let error = store
+        .inbox()
+        .receive_text_message(
+            &packet,
+            &fixture.receiver,
+            plaintext,
+            2_000,
+            &mut PatternEntropy(150),
+            |_| panic!("refresh-required authority must not build a receipt"),
+        )
+        .unwrap_err();
+
+    assert!(matches!(
+        error,
+        InboxStoreError::SenderAuthorityUnavailable
+    ));
+    assert_eq!(
+        store
+            .inbox()
+            .lookup_packet(packet.envelope().packet_id)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .inbox()
+            .lookup_receipt(packet.envelope().packet_id)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .inbox()
+            .replay_snapshot(
+                fixture.sender_account,
+                fixture.sender.device_id(),
+                fixture.sender.generation(),
+            )
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
+fn missing_sender_authority_is_rejected_without_inbox_effects() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let fixture = Fixture::new();
+    install_accepted_checkpoint(&store, &fixture);
+    let write = store.database().begin_write().unwrap();
+    {
+        let mut evidence = write
+            .open_table(crate::schema::PEER_GOVERNANCE_EVIDENCE)
+            .unwrap();
+        evidence.retain(|_, _| false).unwrap();
+    }
+    {
+        let mut frontiers = write
+            .open_table(crate::schema::PEER_GOVERNANCE_FRONTIER)
+            .unwrap();
+        frontiers.retain(|_, _| false).unwrap();
+    }
+    write.commit().unwrap();
+    let plaintext = b"missing sender authority";
+    let packet = fixture.packet(1, 16, 0, plaintext);
+
+    let error = store
+        .inbox()
+        .receive_text_message(
+            &packet,
+            &fixture.receiver,
+            plaintext,
+            2_000,
+            &mut PatternEntropy(160),
+            |_| panic!("missing authority must not build a receipt"),
+        )
+        .unwrap_err();
+
+    assert!(matches!(
+        error,
+        InboxStoreError::SenderAuthorityUnavailable
+    ));
+    assert_eq!(
+        store
+            .inbox()
+            .lookup_packet(packet.envelope().packet_id)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .inbox()
+            .lookup_receipt(packet.envelope().packet_id)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .inbox()
+            .replay_snapshot(
+                fixture.sender_account,
+                fixture.sender.device_id(),
+                fixture.sender.generation(),
+            )
+            .unwrap(),
+        None
     );
 }
 
@@ -350,6 +591,14 @@ fn text_message_duplicate_and_later_revision_stay_cleared() {
 }
 
 fn install_accepted_checkpoint(store: &Store, fixture: &Fixture) {
+    let peer_frontier = store
+        .peer_governance()
+        .merge_verified_closure(
+            fixture.receiver_account,
+            fixture.sender_account,
+            &fixture.sender_governance,
+        )
+        .unwrap();
     let descriptor = SyncDocumentDescriptor::relationship(RelationshipDocumentIdBody {
         version: WireVersion::new(),
         owner_account: fixture.receiver_account,
@@ -384,22 +633,6 @@ fn install_accepted_checkpoint(store: &Store, fixture: &Fixture) {
         room_memberships: BoundedVec::new(Vec::new()).unwrap(),
         activity_retention: None,
         activity: BoundedVec::new(Vec::new()).unwrap(),
-    };
-    let evidence_hash_body = PeerGovernanceEvidenceSetHashBody::new(
-        fixture.receiver_account,
-        fixture.sender_account,
-        Vec::new(),
-    )
-    .unwrap();
-    let peer_frontier = PeerGovernanceFrontier {
-        version: WireVersion::new(),
-        local_account: fixture.receiver_account,
-        peer_account: fixture.sender_account,
-        revision: 0,
-        evidence_set_hash: derive_peer_governance_evidence_set_hash(&evidence_hash_body).unwrap(),
-        record_count: 0,
-        canonical_bytes: 0,
-        refresh_required: false,
     };
     let checkpoint = AccountViewCheckpoint {
         version: WireVersion::new(),
@@ -454,18 +687,7 @@ fn provenance(
 }
 
 fn manifest(account_id: AccountId, device: &DeviceKeyBundle, marker: u8) -> DeviceManifest {
-    let transport_binding = device
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id,
-            device_id: device.device_id(),
-            device_generation: device.generation(),
-            iroh_endpoint_id: IrohEndpointId::from_bytes(*device.device_id().as_bytes()),
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap();
+    let transport_binding = transport_binding(account_id, device, marker);
     let id_body = ManifestIdBody {
         version: WireVersion::new(),
         account_id,
@@ -486,4 +708,23 @@ fn manifest(account_id: AccountId, device: &DeviceKeyBundle, marker: u8) -> Devi
         manifest_id: derive_manifest_id(&id_body).unwrap(),
         id_body,
     }
+}
+
+fn transport_binding(
+    account_id: AccountId,
+    device: &DeviceKeyBundle,
+    marker: u8,
+) -> TransportBinding {
+    device
+        .sign_transport_binding(TransportBindingUnsigned {
+            version: WireVersion::new(),
+            account_id,
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+            iroh_endpoint_id: IrohEndpointId::from_bytes([marker; 32]),
+            addressing_generation: 1,
+            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+        })
+        .unwrap()
 }

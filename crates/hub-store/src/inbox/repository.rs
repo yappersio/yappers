@@ -7,7 +7,7 @@ use hub_core::{
         ContentVerifiedReceipt,
     },
     content_provider::{CONTENT_PROVIDER_CLAIM_CONTENT_TYPE, ContentProviderClaim},
-    ids::{AccountId, DeliveryId, DeviceId, PacketId},
+    ids::{AccountId, DeliveryId, DeviceId, ManifestId, PacketId},
     packet::PacketEnvelope,
     receipt::Receipt,
     stream::{StreamAccept, StreamOffer, StreamReject, StreamStop},
@@ -17,7 +17,7 @@ use hub_crypto::{
     CryptoError, DeviceKeyBundle, EntropySource, LocalMessageDirection, VerifiedPacket,
     VerifiedReceipt,
 };
-use hub_viewbase::CompleteGovernance;
+use hub_viewbase::{CompleteGovernance, validate_complete_governance};
 use redb::{ReadableDatabase, ReadableTable, WriteTransaction};
 
 use crate::{Store, StoreError, schema};
@@ -132,6 +132,7 @@ fn require_accepted_contact(
     write: &WriteTransaction,
     local_account: AccountId,
     peer_account: AccountId,
+    sender_manifest_id: ManifestId,
 ) -> Result<(), InboxStoreError> {
     let checkpoints = write
         .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
@@ -160,6 +161,24 @@ fn require_accepted_contact(
         });
     if !accepted {
         return Err(InboxStoreError::ContactNotAccepted);
+    }
+    let snapshot =
+        crate::peer_governance::pair_snapshot_in_write(write, local_account, peer_account)
+            .map_err(|error| match error {
+                crate::PeerGovernanceStoreError::Store(error) => InboxStoreError::Store(error),
+                _ => InboxStoreError::SenderAuthorityInvalid,
+            })?
+            .ok_or(InboxStoreError::SenderAuthorityUnavailable)?;
+    if snapshot.frontier.refresh_required {
+        return Err(InboxStoreError::SenderAuthorityUnavailable);
+    }
+    let governance = validate_complete_governance(peer_account, &snapshot.operations)
+        .map_err(|_| InboxStoreError::SenderAuthorityInvalid)?;
+    let current_manifest = governance
+        .authority_snapshot()
+        .map_err(|_| InboxStoreError::SenderAuthorityInvalid)?;
+    if current_manifest.manifest().manifest_id != sender_manifest_id {
+        return Err(InboxStoreError::SenderManifestStale);
     }
     Ok(())
 }
@@ -193,7 +212,14 @@ impl<'store> InboxRepository<'store> {
         self.receive_with_hook(
             verified,
             build_receipt,
-            |write| require_accepted_contact(write, envelope.to_account, envelope.from_account),
+            |write| {
+                require_accepted_contact(
+                    write,
+                    envelope.to_account,
+                    envelope.from_account,
+                    envelope.sender_manifest_id,
+                )
+            },
             |_| Ok(()),
         )
     }
@@ -222,7 +248,14 @@ impl<'store> InboxRepository<'store> {
         self.receive_with_kind_hook(
             verified,
             build_receipt,
-            |write| require_accepted_contact(write, envelope.to_account, envelope.from_account),
+            |write| {
+                require_accepted_contact(
+                    write,
+                    envelope.to_account,
+                    envelope.from_account,
+                    envelope.sender_manifest_id,
+                )
+            },
             |write, kind| {
                 if kind == InboxReceiveKind::NewDelivery {
                     crate::message_archive::insert_in_write(
@@ -259,7 +292,12 @@ impl<'store> InboxRepository<'store> {
             verified,
             build_receipt,
             |write| {
-                require_accepted_contact(write, envelope.to_account, envelope.from_account)?;
+                require_accepted_contact(
+                    write,
+                    envelope.to_account,
+                    envelope.from_account,
+                    envelope.sender_manifest_id,
+                )?;
                 crate::room_join_request::insert_in_write(write, envelope, &request)?;
                 Ok(())
             },
@@ -302,7 +340,14 @@ impl<'store> InboxRepository<'store> {
         self.receive_with_hook(
             verified,
             build_receipt,
-            |write| require_accepted_contact(write, envelope.to_account, envelope.from_account),
+            |write| {
+                require_accepted_contact(
+                    write,
+                    envelope.to_account,
+                    envelope.from_account,
+                    envelope.sender_manifest_id,
+                )
+            },
             |write| {
                 crate::content_meta::insert_incoming_offer_in_write(
                     write,
@@ -347,7 +392,14 @@ impl<'store> InboxRepository<'store> {
         self.receive_with_hook(
             verified,
             build_receipt,
-            |write| require_accepted_contact(write, envelope.to_account, envelope.from_account),
+            |write| {
+                require_accepted_contact(
+                    write,
+                    envelope.to_account,
+                    envelope.from_account,
+                    envelope.sender_manifest_id,
+                )
+            },
             |write| {
                 crate::content_provider_store::apply_contact_claim_in_write(
                     write,
@@ -387,7 +439,14 @@ impl<'store> InboxRepository<'store> {
         self.receive_with_hook(
             verified,
             build_receipt,
-            |write| require_accepted_contact(write, envelope.to_account, envelope.from_account),
+            |write| {
+                require_accepted_contact(
+                    write,
+                    envelope.to_account,
+                    envelope.from_account,
+                    envelope.sender_manifest_id,
+                )
+            },
             |write| {
                 crate::content_meta::record_peer_content_verified_in_write(
                     write,
@@ -527,7 +586,14 @@ impl<'store> InboxRepository<'store> {
         self.receive_with_hook(
             verified,
             build_receipt,
-            |write| require_accepted_contact(write, envelope.to_account, envelope.from_account),
+            |write| {
+                require_accepted_contact(
+                    write,
+                    envelope.to_account,
+                    envelope.from_account,
+                    envelope.sender_manifest_id,
+                )
+            },
             |write| {
                 crate::audio_session::record_control_in_write(
                     write,
@@ -623,7 +689,14 @@ impl<'store> InboxRepository<'store> {
         self.receive_with_hook(
             verified,
             build_receipt,
-            |write| require_accepted_contact(write, envelope.to_account, envelope.from_account),
+            |write| {
+                require_accepted_contact(
+                    write,
+                    envelope.to_account,
+                    envelope.from_account,
+                    envelope.sender_manifest_id,
+                )
+            },
             |write| {
                 crate::stream_session::record_control_in_write(
                     write,
@@ -1110,6 +1183,12 @@ pub enum InboxStoreError {
     InvalidAccountView,
     #[error("generic friend packet sender is not an Accepted contact")]
     ContactNotAccepted,
+    #[error("current sender authority is unavailable for friend packet admission")]
+    SenderAuthorityUnavailable,
+    #[error("current sender authority is invalid for friend packet admission")]
+    SenderAuthorityInvalid,
+    #[error("friend packet sender manifest is older than locally trusted authority")]
+    SenderManifestStale,
     #[error("text message plaintext does not match verified packet")]
     TextMessagePlaintextMismatch,
     #[error("room join request plaintext does not match verified packet")]
