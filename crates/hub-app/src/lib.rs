@@ -313,8 +313,9 @@ pub use stream_progress::{
 };
 pub use stream_runtime::{
     HubStreamAuthority, HubStreamStartAttempt, PreparedStreamSessionStart,
-    StreamResumeControlError, StreamResumeCoordinator, StreamRuntimeError,
-    StreamSessionInitiatorAuthService, StreamSessionResponderAuthService,
+    StreamResumeAdmissionAttempt, StreamResumeAdmissionError, StreamResumeControlError,
+    StreamResumeCoordinator, StreamResumeOffsetError, StreamResumeOffsetProvider,
+    StreamRuntimeError, StreamSessionInitiatorAuthService, StreamSessionResponderAuthService,
     prepare_stream_session_start,
 };
 
