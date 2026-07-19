@@ -105,6 +105,11 @@ impl Store {
             Err(crate::StreamSessionStoreError::Store(error)) => return Err(error),
             Err(_) => return Err(StoreError::Corrupt("stream session audit failed")),
         }
+        match crate::stream_resume::audit(&store.database) {
+            Ok(()) => {}
+            Err(crate::StreamResumeStoreError::Store(error)) => return Err(error),
+            Err(_) => return Err(StoreError::Corrupt("stream resume audit failed")),
+        }
         Ok(store)
     }
 
@@ -338,6 +343,11 @@ impl Store {
     #[must_use]
     pub fn stream_sessions(&self) -> crate::StreamSessionRepository<'_> {
         crate::StreamSessionRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn stream_resumes(&self) -> crate::StreamResumeRepository<'_> {
+        crate::StreamResumeRepository::new(self)
     }
 
     pub(crate) fn database(&self) -> &redb::Database {
