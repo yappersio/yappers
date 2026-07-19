@@ -18,6 +18,7 @@ pub mod envelope;
 pub mod error;
 pub mod governance;
 pub mod hub_card;
+pub mod local_message;
 pub mod outbox_payload;
 pub mod pairing;
 pub mod pairing_bootstrap;
@@ -60,6 +61,10 @@ pub use governance::{
     verify_manifest_governance_proof,
 };
 pub use hub_card::{CryptographicallyVerifiedHubCard, verify_hub_card};
+pub use local_message::{
+    LocalMessageBinding, LocalMessageDirection, LocalMessageError, MAX_LOCAL_MESSAGE_BYTES,
+    MAX_SEALED_LOCAL_MESSAGE_BYTES, SealedLocalMessage, open_local_message, seal_local_message,
+};
 pub use outbox_payload::{
     MAX_SEALED_OUTBOX_PAYLOAD_BYTES, OutboxPayloadError, SealedOutboxPayload, open_outbox_payload,
     seal_outbox_payload,
