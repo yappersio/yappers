@@ -312,11 +312,11 @@ pub use stream_progress::{
     StreamProgressPolicy,
 };
 pub use stream_runtime::{
-    HubStreamAuthority, HubStreamStartAttempt, PreparedStreamSessionStart,
+    HubStreamAuthority, HubStreamHandshakeAttempt, PreparedStreamSession,
     StreamResumeAdmissionAttempt, StreamResumeAdmissionError, StreamResumeControlError,
     StreamResumeCoordinator, StreamResumeOffsetError, StreamResumeOffsetProvider,
     StreamRuntimeError, StreamSessionInitiatorAuthService, StreamSessionResponderAuthService,
-    prepare_stream_session_start,
+    prepare_stream_session_resume, prepare_stream_session_start,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
