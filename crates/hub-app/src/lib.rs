@@ -70,6 +70,7 @@ mod rooms;
 mod rooms_tests;
 mod search;
 mod stream_control_authoring;
+mod stream_runtime;
 pub mod sync;
 
 use std::{
@@ -305,6 +306,11 @@ pub use rooms::{
 };
 pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileSearchUseCases};
 pub use stream_control_authoring::{StreamControlAuthoring, StreamControlAuthoringError};
+pub use stream_runtime::{
+    HubStreamAuthority, PreparedStreamSessionStart, StreamRuntimeError,
+    StreamSessionInitiatorAuthService, StreamSessionResponderAuthService,
+    prepare_stream_session_start,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BackendStatus {
