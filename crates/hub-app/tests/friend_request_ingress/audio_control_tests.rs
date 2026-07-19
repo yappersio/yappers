@@ -515,6 +515,48 @@ async fn authenticated_live_audio_exchanges_pcm_without_durable_media() {
         .unwrap()
         .unwrap()
         .into_session();
+    let packet_persistence_before = [
+        pair.sender_app
+            .store()
+            .packet_persistence_snapshot()
+            .unwrap(),
+        pair.receiver_app
+            .store()
+            .packet_persistence_snapshot()
+            .unwrap(),
+    ];
+    let sender_activity_before = pair
+        .sender_app
+        .activity()
+        .current(pair.sender_account)
+        .unwrap();
+    let receiver_activity_before = pair
+        .receiver_app
+        .activity()
+        .current(pair.receiver_account)
+        .unwrap();
+    let sender_diagnostics_before = pair
+        .sender_app
+        .activity()
+        .recent_local_diagnostics(pair.sender_account, 50)
+        .unwrap();
+    let receiver_diagnostics_before = pair
+        .receiver_app
+        .activity()
+        .recent_local_diagnostics(pair.receiver_account, 50)
+        .unwrap();
+    let sender_session_before = pair
+        .sender_app
+        .store()
+        .audio_sessions()
+        .get(pair.sender_account, context.session_id)
+        .unwrap();
+    let receiver_session_before = pair
+        .receiver_app
+        .store()
+        .audio_sessions()
+        .get(pair.receiver_account, context.session_id)
+        .unwrap();
 
     let (sender_media, sender_io) = live_audio_media_channel();
     let (receiver_media, receiver_io) = live_audio_media_channel();
@@ -580,6 +622,64 @@ async fn authenticated_live_audio_exchanges_pcm_without_durable_media() {
     sender_endpoint.close().await;
     receiver_router.shutdown().await.unwrap();
     receiver_endpoint.close().await;
+    assert_eq!(
+        [
+            pair.sender_app
+                .store()
+                .packet_persistence_snapshot()
+                .unwrap(),
+            pair.receiver_app
+                .store()
+                .packet_persistence_snapshot()
+                .unwrap(),
+        ],
+        packet_persistence_before,
+        "live media changed durable packet state"
+    );
+    assert_eq!(
+        pair.sender_app
+            .activity()
+            .current(pair.sender_account)
+            .unwrap(),
+        sender_activity_before
+    );
+    assert_eq!(
+        pair.receiver_app
+            .activity()
+            .current(pair.receiver_account)
+            .unwrap(),
+        receiver_activity_before
+    );
+    assert_eq!(
+        pair.sender_app
+            .activity()
+            .recent_local_diagnostics(pair.sender_account, 50)
+            .unwrap(),
+        sender_diagnostics_before
+    );
+    assert_eq!(
+        pair.receiver_app
+            .activity()
+            .recent_local_diagnostics(pair.receiver_account, 50)
+            .unwrap(),
+        receiver_diagnostics_before
+    );
+    assert_eq!(
+        pair.sender_app
+            .store()
+            .audio_sessions()
+            .get(pair.sender_account, context.session_id)
+            .unwrap(),
+        sender_session_before
+    );
+    assert_eq!(
+        pair.receiver_app
+            .store()
+            .audio_sessions()
+            .get(pair.receiver_account, context.session_id)
+            .unwrap(),
+        receiver_session_before
+    );
 }
 
 fn establish_audio_controls(pair: &AcceptedPair, context: AudioSessionContext, now_ms: u64) {
