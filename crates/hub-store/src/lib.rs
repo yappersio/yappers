@@ -135,8 +135,9 @@ pub use message_archive::{
     MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
 };
 pub use outbox::{
-    OutboxAllocation, OutboxAttempt, OutboxDelivery, OutboxMailboxCopyState, OutboxRepository,
-    OutboxState, OutboxStatus, OutboxStoreError, SenderSelector,
+    OutboxAllocation, OutboxAttempt, OutboxDelivery, OutboxMailboxCopyState,
+    OutboxReceivedReceiptIdentity, OutboxRepository, OutboxState, OutboxStatus, OutboxStoreError,
+    SenderSelector,
 };
 pub use packet_persistence::PacketPersistenceSnapshot;
 pub use pairing_bootstrap::{

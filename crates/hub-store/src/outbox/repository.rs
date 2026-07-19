@@ -1068,6 +1068,78 @@ impl<'store> OutboxRepository<'store> {
             }))
     }
 
+    pub fn archived_received_receipt_identity(
+        &self,
+        delivery_id: DeliveryId,
+    ) -> Result<Option<OutboxReceivedReceiptIdentity>, OutboxStoreError> {
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let outbox = read.open_table(schema::OUTBOX).map_err(StoreError::from)?;
+        let meta = outbox
+            .get(delivery_id.as_bytes().as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| value.value().to_vec());
+        let Some(meta) = meta.as_deref().map(decode_meta).transpose()? else {
+            return Ok(None);
+        };
+        if meta.state != OutboxState::Delivered {
+            return Ok(None);
+        }
+
+        let receipts = read
+            .open_table(schema::OUTBOX_RECEIPTS)
+            .map_err(StoreError::from)?;
+        let mut start = [0_u8; 52];
+        start[..16].copy_from_slice(delivery_id.as_bytes());
+        let mut end = [0xff_u8; 52];
+        end[..16].copy_from_slice(delivery_id.as_bytes());
+        let mut archived = None;
+        for entry in receipts
+            .range(start.as_slice()..=end.as_slice())
+            .map_err(StoreError::from)?
+        {
+            let (key, value) = entry.map_err(StoreError::from)?;
+            let key: [u8; 52] = key
+                .value()
+                .try_into()
+                .map_err(|_| OutboxStoreError::Corrupt("receipt archive key is invalid"))?;
+            let receipt: Receipt = decode_canonical_body(value.value())
+                .map_err(|_| OutboxStoreError::Corrupt("receipt archive is not canonical"))?;
+            let unsigned = &receipt.unsigned;
+            if unsigned.status != ReceiptStatus::RECEIVED
+                || unsigned.delivery_id != delivery_id
+                || unsigned.delivery_revision > meta.active_revision
+                || unsigned.sender_account != meta.sender.account_id
+                || unsigned.receiver_account != meta.to_account
+                || key[16..20] != unsigned.delivery_revision.to_be_bytes()
+                || key[20..] != *unsigned.packet_id.as_bytes()
+            {
+                return Err(OutboxStoreError::Corrupt(
+                    "receipt archive does not match delivery metadata",
+                ));
+            }
+            if archived
+                .replace(OutboxReceivedReceiptIdentity {
+                    delivery_revision: unsigned.delivery_revision,
+                    packet_id: unsigned.packet_id,
+                })
+                .is_some()
+            {
+                return Err(OutboxStoreError::Corrupt(
+                    "terminal delivery receipt archive count is invalid",
+                ));
+            }
+        }
+        archived
+            .ok_or(OutboxStoreError::Corrupt(
+                "terminal delivery receipt archive count is invalid",
+            ))
+            .map(Some)
+    }
+
     pub fn record_attempt(
         &self,
         delivery_id: DeliveryId,

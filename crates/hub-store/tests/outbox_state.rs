@@ -500,6 +500,16 @@ fn receipt_state_binding() {
     let delivered = store.outbox().apply_receipt(verified, 4_000).unwrap();
     assert_eq!(delivered.state, OutboxState::Delivered);
     assert_eq!(delivered.terminal_at_ms, Some(4_000));
+    assert_eq!(
+        store
+            .outbox()
+            .archived_received_receipt_identity(queued.envelope.delivery_id)
+            .unwrap(),
+        Some(hub_store::OutboxReceivedReceiptIdentity {
+            delivery_revision: queued.envelope.delivery_revision,
+            packet_id: queued.envelope.packet_id,
+        })
+    );
     let replay = verify_receipt_for_manifest(&receipt, &recipient_manifest).unwrap();
     assert_eq!(
         store.outbox().apply_receipt(replay, 5_000).unwrap(),

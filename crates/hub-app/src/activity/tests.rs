@@ -4,7 +4,7 @@ use hub_core::{
     view::ActivityView,
     wire::{ActivityDirection, ContentType, PacketKind, WireVersion},
 };
-use hub_store::{OutboxState, OutboxStatus};
+use hub_store::{OutboxReceivedReceiptIdentity, OutboxState, OutboxStatus};
 
 use super::{LocalActivityFact, NetworkActivityError, NetworkActivityState, project_views};
 
@@ -92,7 +92,10 @@ fn outgoing_state_comes_only_from_local_outbox_fact() {
         ),
     ] {
         let projected = project_views(owner, std::slice::from_ref(&activity), |_| {
-            Ok(Some(LocalActivityFact::Outbox(fact)))
+            Ok(Some(LocalActivityFact::Outbox {
+                status: fact,
+                received_receipt: None,
+            }))
         })
         .unwrap();
         assert_eq!(projected[0].state, expected);
@@ -100,6 +103,35 @@ fn outgoing_state_comes_only_from_local_outbox_fact() {
 
     let without_fact = project_views(owner, &[activity], |_| Ok(None)).unwrap();
     assert_eq!(without_fact[0].state, NetworkActivityState::Sent);
+}
+
+#[test]
+fn archived_receipt_selects_exact_acknowledged_revision() {
+    let owner = AccountId::from_bytes([1; 32]);
+    let revision_zero = view(1, 0, 100, ActivityDirection::SENT);
+    let revision_one = view(1, 1, 200, ActivityDirection::SENT);
+    let receipt = OutboxReceivedReceiptIdentity {
+        delivery_revision: 0,
+        packet_id: revision_zero.activity.packet_id,
+    };
+
+    let projected = project_views(
+        owner,
+        &[revision_zero.clone(), revision_one.clone()],
+        |_| {
+            Ok(Some(LocalActivityFact::Outbox {
+                status: status(OutboxState::Delivered, 1),
+                received_receipt: Some(receipt),
+            }))
+        },
+    )
+    .unwrap();
+
+    assert_eq!(projected.len(), 1);
+    assert_eq!(projected[0].delivery_revision, 0);
+    assert_eq!(projected[0].packet_id, revision_zero.activity.packet_id);
+    assert_ne!(projected[0].packet_id, revision_one.activity.packet_id);
+    assert_eq!(projected[0].state, NetworkActivityState::Received);
 }
 
 #[test]

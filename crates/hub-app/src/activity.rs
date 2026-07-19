@@ -8,8 +8,8 @@ use hub_core::{
 };
 use hub_crypto::verify_receipt_for_manifest;
 use hub_store::{
-    AccountViewCheckpointStoreError, InboxStoreError, ManifestStoreError, OutboxState,
-    OutboxStatus, OutboxStoreError,
+    AccountViewCheckpointStoreError, InboxStoreError, ManifestStoreError,
+    OutboxReceivedReceiptIdentity, OutboxState, OutboxStatus, OutboxStoreError,
 };
 
 use crate::HubApp;
@@ -116,6 +116,8 @@ impl<'app> NetworkActivityUseCases<'app> {
         let Some(status) = repository.status(view.activity.delivery_id)? else {
             return Ok(None);
         };
+        let received_receipt =
+            repository.archived_received_receipt_identity(view.activity.delivery_id)?;
         let delivery = repository.get(view.activity.delivery_id)?;
         match (status.state, delivery) {
             (OutboxState::Pending, Some(delivery)) => {
@@ -144,7 +146,10 @@ impl<'app> NetworkActivityUseCases<'app> {
             }
             (_, None) => {}
         }
-        Ok(Some(LocalActivityFact::Outbox(status)))
+        Ok(Some(LocalActivityFact::Outbox {
+            status,
+            received_receipt,
+        }))
     }
 
     fn local_received_fact(
@@ -186,7 +191,10 @@ impl<'app> NetworkActivityUseCases<'app> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LocalActivityFact {
-    Outbox(OutboxStatus),
+    Outbox {
+        status: OutboxStatus,
+        received_receipt: Option<OutboxReceivedReceiptIdentity>,
+    },
     InboxReceived,
 }
 
@@ -215,30 +223,43 @@ fn project_views<F>(
 where
     F: FnMut(&ActivityView) -> Result<Option<LocalActivityFact>, NetworkActivityError>,
 {
-    let mut selected = BTreeMap::<DeliveryId, ActivityView>::new();
+    let mut grouped = BTreeMap::<DeliveryId, Vec<ActivityView>>::new();
     for candidate in views {
         if candidate.activity.peer_account == owner_account {
             return Err(NetworkActivityError::InvalidAccountView);
         }
-        match selected.get(&candidate.activity.delivery_id) {
-            None => {
-                selected.insert(candidate.activity.delivery_id, candidate.clone());
-            }
-            Some(current) => {
-                require_same_delivery(current, candidate)?;
-                if preferred(candidate, current) == Ordering::Less {
-                    selected.insert(candidate.activity.delivery_id, candidate.clone());
-                }
-            }
+        let delivery_views = grouped.entry(candidate.activity.delivery_id).or_default();
+        if let Some(current) = delivery_views.first() {
+            require_same_delivery(current, candidate)?;
         }
+        delivery_views.push(candidate.clone());
     }
 
-    let mut items = Vec::with_capacity(selected.len());
-    for view in selected.values() {
-        let fact = local_status(view)?;
+    let mut items = Vec::with_capacity(grouped.len());
+    for delivery_views in grouped.values() {
+        let preferred_view = delivery_views
+            .iter()
+            .min_by(|left, right| preferred(left, right))
+            .expect("activity delivery group is nonempty");
+        let fact = local_status(preferred_view)?;
+        let view = match fact {
+            Some(LocalActivityFact::Outbox {
+                received_receipt: Some(receipt),
+                ..
+            }) => delivery_views
+                .iter()
+                .find(|candidate| {
+                    candidate.activity.delivery_revision == receipt.delivery_revision
+                        && candidate.activity.packet_id == receipt.packet_id
+                })
+                .ok_or(NetworkActivityError::ConflictingDelivery {
+                    delivery_id: preferred_view.activity.delivery_id,
+                })?,
+            _ => preferred_view,
+        };
         let state = project_state(view.activity.direction, fact);
         let local_delivery = match fact {
-            Some(LocalActivityFact::Outbox(status)) => Some(local_delivery_details(status)),
+            Some(LocalActivityFact::Outbox { status, .. }) => Some(local_delivery_details(status)),
             None | Some(LocalActivityFact::InboxReceived) => None,
         };
         items.push(NetworkActivityItem {
@@ -317,7 +338,7 @@ fn project_state(
             NetworkActivityState::Sent
         };
     };
-    let LocalActivityFact::Outbox(status) = fact else {
+    let LocalActivityFact::Outbox { status, .. } = fact else {
         return NetworkActivityState::Received;
     };
     match status.state {

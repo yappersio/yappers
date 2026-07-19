@@ -74,6 +74,12 @@ pub struct OutboxStatus {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OutboxReceivedReceiptIdentity {
+    pub delivery_revision: u32,
+    pub packet_id: PacketId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OutboxAttempt {
     pub attempt_number: u32,
     pub attempted_at_ms: u64,
