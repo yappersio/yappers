@@ -2,7 +2,7 @@ use std::{
     fmt,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU8, AtomicUsize, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -490,14 +490,25 @@ async fn assert_rejected(behavior: ServerBehavior, wrong_secret: bool) {
 }
 
 async fn endpoints_and_fixture() -> (iroh::Endpoint, iroh::Endpoint, Arc<Fixture>) {
-    let server = EndpointConfig::new(SecretKey::from_bytes(&[81; 32]), EndpointMode::LocalOnly)
-        .bind()
-        .await
-        .unwrap();
-    let client = EndpointConfig::new(SecretKey::from_bytes(&[82; 32]), EndpointMode::LocalOnly)
-        .bind()
-        .await
-        .unwrap();
+    static NEXT_ENDPOINT_KEY: AtomicU8 = AtomicU8::new(81);
+    let server_key = NEXT_ENDPOINT_KEY.fetch_add(2, Ordering::Relaxed);
+    let client_key = server_key
+        .checked_add(1)
+        .expect("endpoint test key overflow");
+    let server = EndpointConfig::new(
+        SecretKey::from_bytes(&[server_key; 32]),
+        EndpointMode::LocalOnly,
+    )
+    .bind()
+    .await
+    .unwrap();
+    let client = EndpointConfig::new(
+        SecretKey::from_bytes(&[client_key; 32]),
+        EndpointMode::LocalOnly,
+    )
+    .bind()
+    .await
+    .unwrap();
     let fixture = Arc::new(Fixture::new(
         IrohEndpointId::from_bytes(*client.id().as_bytes()),
         IrohEndpointId::from_bytes(*server.id().as_bytes()),
