@@ -307,7 +307,7 @@ pub use rooms::{
 pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileSearchUseCases};
 pub use stream_control_authoring::{StreamControlAuthoring, StreamControlAuthoringError};
 pub use stream_runtime::{
-    HubStreamAuthority, PreparedStreamSessionStart, StreamRuntimeError,
+    HubStreamAuthority, HubStreamStartAttempt, PreparedStreamSessionStart, StreamRuntimeError,
     StreamSessionInitiatorAuthService, StreamSessionResponderAuthService,
     prepare_stream_session_start,
 };
