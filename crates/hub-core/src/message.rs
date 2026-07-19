@@ -31,6 +31,7 @@ pub enum MessageType {
     RoomBootstrap = 0x0014,
     Content = 0x0015,
     ByteStream = 0x0016,
+    LiveAudio = 0x0017,
 }
 
 impl MessageType {
@@ -60,6 +61,7 @@ impl MessageType {
             0x0014 => Some(Self::RoomBootstrap),
             0x0015 => Some(Self::Content),
             0x0016 => Some(Self::ByteStream),
+            0x0017 => Some(Self::LiveAudio),
             _ => None,
         }
     }

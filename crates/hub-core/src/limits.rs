@@ -161,6 +161,12 @@ pub const AUDIO_SAMPLE_RATE_HZ: u32 = 48_000;
 pub const AUDIO_FRAME_DURATION_MS: u16 = 20;
 pub const AUDIO_MIN_BITRATE_BPS: u32 = 16_000;
 pub const AUDIO_MAX_BITRATE_BPS: u32 = 48_000;
+pub const AUDIO_SESSION_BODY_BYTES: usize = 8_192;
+pub const AUDIO_RECEIVER_REPORT_INTERVAL_MIN_MS: u16 = 500;
+pub const AUDIO_RECEIVER_REPORT_INTERVAL_MAX_MS: u16 = 500;
+pub const AUDIO_RECEIVER_REPORT_FRAMES: u16 = 25;
+pub const AUDIO_JITTER_BUFFER_FRAMES: u16 = 8;
+pub const AUDIO_RECEIVER_REPORT_JITTER_US: u32 = 1_000_000;
 
 pub const ACTIVE_DEVICES: usize = 32;
 pub const RECIPIENT_SLOTS: usize = ACTIVE_DEVICES;
@@ -263,6 +269,7 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         MessageType::RoomBootstrap => ROOM_BOOTSTRAP_BODY_BYTES,
         MessageType::Content => CONTENT_CONTROL_BODY_BYTES,
         MessageType::ByteStream => STREAM_SESSION_RECORD_BODY_BYTES,
+        MessageType::LiveAudio => AUDIO_SESSION_BODY_BYTES,
         MessageType::TransportBinding
         | MessageType::FriendDecision
         | MessageType::DeviceSync

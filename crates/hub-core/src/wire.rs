@@ -263,6 +263,21 @@ fixed_wire_bytes!(
     32
 );
 fixed_wire_bytes!(
+    /// Fresh public nonce contributed by one live-audio session peer.
+    AudioSessionNonce,
+    32
+);
+fixed_wire_bytes!(
+    /// TLS exporter digest bound into one live-audio session transcript.
+    AudioSessionExporterDigest,
+    32
+);
+fixed_wire_bytes!(
+    /// Domain-separated identity of one exporter-bound live-audio session transcript.
+    AudioSessionTranscriptId,
+    32
+);
+fixed_wire_bytes!(
     /// Fresh public nonce contributed by one pairing-session initiator.
     PairingNonce,
     32

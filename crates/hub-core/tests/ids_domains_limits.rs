@@ -60,6 +60,7 @@ fn message_codes_are_explicit_and_closed() {
         (MessageType::RoomBootstrap, 0x0014),
         (MessageType::Content, 0x0015),
         (MessageType::ByteStream, 0x0016),
+        (MessageType::LiveAudio, 0x0017),
     ];
 
     for (message_type, code) in registered {
@@ -67,10 +68,10 @@ fn message_codes_are_explicit_and_closed() {
         assert_eq!(MessageType::from_code(code), Some(message_type));
     }
     assert_eq!(MessageType::from_code(0), None);
-    assert_eq!(MessageType::from_code(0x0017), None);
+    assert_eq!(MessageType::from_code(0x0018), None);
     assert_eq!(MessageType::from_code(u16::MAX), None);
 
-    let invalid_postcard_code = [0x17];
+    let invalid_postcard_code = [0x18];
     assert!(postcard::from_bytes::<MessageType>(&invalid_postcard_code).is_err());
 }
 
@@ -226,6 +227,11 @@ fn signature_domain_registry_is_exact() {
             SignatureDomain::RoomSessionResponderProof,
             b"hub.room-session-responder-proof-signature.v1".as_slice(),
             MessageType::RoomSession,
+        ),
+        (
+            SignatureDomain::AudioSessionProof,
+            b"hub.live-audio-session-proof.v1".as_slice(),
+            MessageType::LiveAudio,
         ),
         (
             SignatureDomain::ManifestRefreshRequest,
