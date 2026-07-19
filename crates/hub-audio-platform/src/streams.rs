@@ -213,6 +213,16 @@ fn select_f32_config(
     device: &Device,
     input: bool,
 ) -> Result<SupportedStreamConfig, AudioPlatformError> {
+    let default = if input {
+        device.default_input_config()
+    } else {
+        device.default_output_config()
+    };
+    if let Ok(default) = default
+        && default.sample_format() == SampleFormat::F32
+    {
+        return Ok(default);
+    }
     let ranges = if input {
         device
             .supported_input_configs()
