@@ -4,7 +4,7 @@ use hub_core::ids::ManifestId;
 use hub_net::{
     DeviceCatalogHandler, EndpointMode, FriendPacketHandler, FriendRequestHandler,
     HubConnectionEvents, HubProtocol, HubRouter, HubRouterBuilder, IrohEndpoint, IrohEndpointAddr,
-    ManifestRefreshHandler, PeerGovernanceHandler,
+    ManifestRefreshHandler, PeerGovernanceHandler, RoomLiveHandler,
 };
 use hub_store::LocalIdentity;
 
@@ -14,7 +14,10 @@ use crate::{
     FriendPacketIngressError, FriendRequestIngress, HubApp, LocalDeviceBindError,
     LocalDeviceUnlockError, LocalHubCardError, LocalTransportBindingError, ManifestRefreshIngress,
     ManifestRefreshRoute, PairingRuntimeError, PeerGovernanceError, PeerGovernanceIngress,
-    sync::{DeviceSyncHandler, DeviceSyncRuntimeConfig},
+    sync::{
+        DeviceSyncHandler, DeviceSyncRuntimeConfig, RoomLiveIngressHandler, RoomLiveNetworkAuth,
+        RoomLiveNetworkError, RoomLiveNetworkResponder,
+    },
 };
 
 /// Owns one unlocked account device endpoint and its configured inbound account ALPNs.
@@ -79,6 +82,10 @@ impl AccountProtocolServer {
             DeviceCatalogIngress::new(Arc::clone(&app), Arc::clone(&device), proof.clone())?;
         let peer_governance =
             PeerGovernanceIngress::new(Arc::clone(&app), Arc::clone(&device), proof)?;
+        let room_live = RoomLiveNetworkResponder::new(
+            RoomLiveNetworkAuth::new(Arc::clone(&app), identity, Arc::clone(&device))?,
+            RoomLiveIngressHandler,
+        );
         let manifest_refresh_route = prepared_card.map(|prepared| {
             let card = prepared.card();
             ManifestRefreshRoute::new(
@@ -117,6 +124,10 @@ impl AccountProtocolServer {
             .accept_handler(
                 HubProtocol::PeerGovernance,
                 PeerGovernanceHandler::new(peer_governance),
+            )?
+            .accept_handler(
+                HubProtocol::RoomLive,
+                RoomLiveHandler::new(identity.iroh_endpoint_id(), room_live),
             )?;
         if let Some(route) = manifest_refresh_route {
             builder = builder.accept_handler(
@@ -250,7 +261,15 @@ pub enum AccountProtocolServerError {
     #[error(transparent)]
     PeerGovernance(#[from] PeerGovernanceError),
     #[error(transparent)]
+    RoomLive(Box<RoomLiveNetworkError>),
+    #[error(transparent)]
     RouterBuild(#[from] hub_net::HubRouterBuildError),
+}
+
+impl From<RoomLiveNetworkError> for AccountProtocolServerError {
+    fn from(error: RoomLiveNetworkError) -> Self {
+        Self::RoomLive(Box::new(error))
+    }
 }
 
 impl From<FriendIngressError> for AccountProtocolServerError {

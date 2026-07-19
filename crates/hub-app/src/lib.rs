@@ -22,6 +22,7 @@ mod content_prepare;
 mod content_provider;
 mod content_provider_lifecycle;
 mod content_provider_lifecycle_runtime;
+mod content_provider_live_runtime;
 mod content_reconcile;
 mod content_resource_policy;
 mod content_serve;

@@ -43,7 +43,8 @@ pub use diagnostics::{
 };
 pub use endpoint::{EndpointConfig, EndpointHintError, EndpointMode, endpoint_addr_from_hints};
 pub use frame_io::{
-    FrameIoError, OwnedFrame, read_frame, read_wire_body, write_frame, write_wire_body,
+    FrameIoError, OwnedFrame, read_frame, read_frame_or_eof, read_wire_body, write_frame,
+    write_wire_body,
 };
 pub use protocols::{
     DeviceCatalogClient, DeviceCatalogClientError, DeviceCatalogHandler, DeviceCatalogService,

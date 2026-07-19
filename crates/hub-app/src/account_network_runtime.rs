@@ -10,6 +10,7 @@ use hub_net::{
 };
 use hub_store::{LocalIdentity, TransportBindingSelector};
 
+use crate::content_provider_live_runtime::RoomContentProviderLiveRuntime;
 use crate::{
     AccountProtocolServer, AccountProtocolServerError, AccountSyncRoute, AccountSyncRuntime,
     AccountSyncRuntimeConfig, AccountSyncRuntimeError, ContentProviderLifecycleRuntime,
@@ -148,13 +149,39 @@ impl AccountNetworkRuntime {
                         return Err(error.into());
                     }
                 };
+                let room_claims = lifecycle
+                    .take_room_claims()
+                    .expect("room claim receiver is taken once by account runtime");
+                let live = match RoomContentProviderLiveRuntime::spawn(
+                    Arc::clone(&app),
+                    server.endpoint().clone(),
+                    server.identity(),
+                    server.signing_device(),
+                    room_claims,
+                ) {
+                    Ok(runtime) => runtime,
+                    Err(error) => {
+                        let _ = lifecycle.shutdown().await;
+                        let _ = server.shutdown().await;
+                        serve.shutdown().await;
+                        return Err(AccountNetworkRuntimeError::RoomLive(Box::new(error)));
+                    }
+                };
                 if let Err(error) = lifecycle.wait_startup().await {
                     let _ = lifecycle.shutdown().await;
+                    let _ = live.shutdown().await;
                     let _ = server.shutdown().await;
                     serve.shutdown().await;
                     return Err(error.into());
                 }
-                (server, Some(AccountContentRuntimes { lifecycle, serve }))
+                (
+                    server,
+                    Some(AccountContentRuntimes {
+                        lifecycle,
+                        live,
+                        serve,
+                    }),
+                )
             }
             None => (
                 AccountProtocolServer::start_with_mailbox_route(Arc::clone(&app), mode, mailbox)
@@ -375,12 +402,14 @@ impl AccountNetworkRuntime {
 
 struct AccountContentRuntimes {
     lifecycle: ContentProviderLifecycleRuntime,
+    live: RoomContentProviderLiveRuntime,
     serve: ContentServePolicyRuntime,
 }
 
 impl AccountContentRuntimes {
     async fn shutdown(self, server: AccountProtocolServer) -> bool {
         let mut failed = self.lifecycle.shutdown().await.is_err();
+        failed |= self.live.shutdown().await.is_err();
         failed |= server.shutdown().await.is_err();
         self.serve.shutdown().await;
         failed
@@ -602,6 +631,8 @@ pub enum AccountNetworkRuntimeError {
     AccountSync(#[from] AccountSyncRuntimeError),
     #[error(transparent)]
     ContentProviderLifecycle(#[from] ContentProviderLifecycleRuntimeError),
+    #[error(transparent)]
+    RoomLive(Box<crate::sync::RoomLiveNetworkError>),
     #[error(transparent)]
     PairingRuntime(#[from] crate::PairingRuntimeError),
 }

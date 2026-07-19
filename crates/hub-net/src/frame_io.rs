@@ -41,11 +41,34 @@ pub async fn read_frame(
     allowed: &[MessageType],
     deadline: Duration,
 ) -> Result<OwnedFrame, FrameIoError> {
+    read_frame_inner(recv, allowed, deadline, false)
+        .await?
+        .ok_or(FrameIoError::ReadHeader(ReadExactError::FinishedEarly(0)))
+}
+
+/// Reads one frame, or returns `None` when the peer cleanly finishes before
+/// starting another frame.
+pub async fn read_frame_or_eof(
+    recv: &mut RecvStream,
+    allowed: &[MessageType],
+    deadline: Duration,
+) -> Result<Option<OwnedFrame>, FrameIoError> {
+    read_frame_inner(recv, allowed, deadline, true).await
+}
+
+async fn read_frame_inner(
+    recv: &mut RecvStream,
+    allowed: &[MessageType],
+    deadline: Duration,
+    allow_eof: bool,
+) -> Result<Option<OwnedFrame>, FrameIoError> {
     let result = timeout(deadline, async {
         let mut header_bytes = [0_u8; FRAME_HEADER_LEN];
-        recv.read_exact(&mut header_bytes)
-            .await
-            .map_err(FrameIoError::ReadHeader)?;
+        match recv.read_exact(&mut header_bytes).await {
+            Ok(()) => {}
+            Err(ReadExactError::FinishedEarly(0)) if allow_eof => return Ok(None),
+            Err(error) => return Err(FrameIoError::ReadHeader(error)),
+        }
         let header = FrameHeader::decode(&header_bytes).map_err(FrameIoError::Frame)?;
         if !allowed.contains(&header.message_type()) {
             return Err(FrameIoError::UnexpectedMessageType {
@@ -57,7 +80,7 @@ pub async fn read_frame(
         recv.read_exact(&mut body)
             .await
             .map_err(FrameIoError::ReadBody)?;
-        Ok(OwnedFrame { header, body })
+        Ok(Some(OwnedFrame { header, body }))
     })
     .await;
     match result {
