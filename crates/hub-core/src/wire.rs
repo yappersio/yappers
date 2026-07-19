@@ -227,6 +227,11 @@ secret_wire_bytes!(
     StreamAdmissionSecret,
     32
 );
+secret_wire_bytes!(
+    /// Short-lived admission secret for one accepted live-audio session.
+    AudioAdmissionSecret,
+    32
+);
 fixed_wire_bytes!(
     /// Opaque feature-owned binding for one reliable byte session.
     StreamContentBinding,
@@ -328,6 +333,14 @@ pub fn derive_capability_id(secret: &CapabilitySecret) -> CapabilityId {
 pub fn derive_stream_admission_capability_id(secret: &StreamAdmissionSecret) -> CapabilityId {
     CapabilityId::from_bytes(blake3::derive_key(
         IdentifierDomain::StreamAdmissionCapability.as_str(),
+        secret.as_bytes(),
+    ))
+}
+
+#[must_use]
+pub fn derive_audio_admission_capability_id(secret: &AudioAdmissionSecret) -> CapabilityId {
+    CapabilityId::from_bytes(blake3::derive_key(
+        IdentifierDomain::AudioAdmissionCapability.as_str(),
         secret.as_bytes(),
     ))
 }
@@ -728,6 +741,37 @@ closed_u16_registry!(
         AUTHORITY_CHANGED = 2,
         EXPIRED = 3,
         PROTOCOL_ERROR = 4,
+    }
+);
+closed_u16_registry!(
+    /// Authorization scope for one live-audio session.
+    AudioScopeKind {
+        DIRECT = 1,
+        ROOM = 2,
+    }
+);
+closed_u16_registry!(
+    /// Negotiated live-audio codec profile.
+    AudioCodecProfile { OPUS_VOIP_MONO_48K_20MS = 1 }
+);
+closed_u16_registry!(
+    /// Durable rejection reason for a live-audio offer.
+    AudioRejectReason {
+        DECLINED = 1,
+        BUSY = 2,
+        UNSUPPORTED = 3,
+        UNAUTHORIZED = 4,
+        EXPIRED = 5,
+    }
+);
+closed_u16_registry!(
+    /// Durable stop reason for a live-audio session.
+    AudioStopReason {
+        CANCELLED = 1,
+        AUTHORITY_CHANGED = 2,
+        EXPIRED = 3,
+        PROTOCOL_ERROR = 4,
+        DEVICE_LOST = 5,
     }
 );
 closed_u16_registry!(

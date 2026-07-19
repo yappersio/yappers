@@ -5,6 +5,7 @@
 
 pub mod account_governance;
 pub mod account_view;
+pub mod audio;
 pub mod bounded;
 pub mod codec;
 pub mod content;

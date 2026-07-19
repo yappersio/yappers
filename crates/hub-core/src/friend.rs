@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    audio::is_audio_control_content_type,
     bounded::{BoundedBytes, BoundedString},
     codec::{
         CanonicalBody, CanonicalShapeError, WireBody, decode_canonical_body, encode_canonical_body,
@@ -110,7 +111,9 @@ impl FriendPacketBody {
     pub fn validate_shape(&self) -> Result<(), FriendCarrierError> {
         let payload_class = if self.packet.content_type.as_str() == CONTENT_OFFER_CONTENT_TYPE {
             PayloadClass::CONTENT_REF
-        } else if is_stream_control_content_type(self.packet.content_type.as_str()) {
+        } else if is_stream_control_content_type(self.packet.content_type.as_str())
+            || is_audio_control_content_type(self.packet.content_type.as_str())
+        {
             PayloadClass::SESSION_CONTROL
         } else {
             PayloadClass::INLINE

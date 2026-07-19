@@ -165,6 +165,11 @@ fixed_id!(
     16
 );
 fixed_id!(
+    /// Random identity of one live-audio session.
+    AudioSessionId,
+    16
+);
+fixed_id!(
     /// Random correlation identity of one mailbox command stream.
     MailboxRequestId,
     16
