@@ -25,6 +25,7 @@ use crate::{
         RelationshipRequestWithdrawn, SignedRelationshipEvent,
     },
     relationship_proof::RelationshipLaneProofCarrier,
+    stream::is_stream_control_content_type,
     wire::{FriendDecisionKind, PacketKind, PayloadClass, RelationshipEventKind, WireVersion},
 };
 
@@ -109,6 +110,8 @@ impl FriendPacketBody {
     pub fn validate_shape(&self) -> Result<(), FriendCarrierError> {
         let payload_class = if self.packet.content_type.as_str() == CONTENT_OFFER_CONTENT_TYPE {
             PayloadClass::CONTENT_REF
+        } else if is_stream_control_content_type(self.packet.content_type.as_str()) {
+            PayloadClass::SESSION_CONTROL
         } else {
             PayloadClass::INLINE
         };

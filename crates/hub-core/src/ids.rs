@@ -160,6 +160,11 @@ fixed_id!(
     16
 );
 fixed_id!(
+    /// Random identity of one reliable byte-stream application session.
+    StreamSessionId,
+    16
+);
+fixed_id!(
     /// Random correlation identity of one mailbox command stream.
     MailboxRequestId,
     16
