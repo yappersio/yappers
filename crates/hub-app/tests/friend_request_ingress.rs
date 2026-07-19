@@ -2799,4 +2799,6 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
     sender_router.shutdown().await.unwrap();
     receiver_router.shutdown().await.unwrap();
 }
+#[path = "friend_request_ingress/stream_control_tests.rs"]
+mod stream_control_tests;
 mod support;

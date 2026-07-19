@@ -69,6 +69,7 @@ mod rooms;
 #[cfg(test)]
 mod rooms_tests;
 mod search;
+mod stream_control_authoring;
 pub mod sync;
 
 use std::{
@@ -303,6 +304,7 @@ pub use rooms::{
     RoomSegmentRotateWrite, RoomSummary, RoomUseCases,
 };
 pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileSearchUseCases};
+pub use stream_control_authoring::{StreamControlAuthoring, StreamControlAuthoringError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BackendStatus {
@@ -1167,6 +1169,11 @@ impl HubApp {
     #[must_use]
     pub const fn friend_packet_authoring(&self) -> FriendPacketAuthoring<'_> {
         FriendPacketAuthoring::new(self)
+    }
+
+    #[must_use]
+    pub const fn stream_control_authoring(&self) -> StreamControlAuthoring<'_> {
+        StreamControlAuthoring::new(self)
     }
 
     #[must_use]

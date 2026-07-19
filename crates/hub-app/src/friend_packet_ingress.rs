@@ -11,6 +11,10 @@ use hub_core::{
     manifest::{DeviceManifest, ManifestProofBytes},
     receipt::ReceiptUnsigned,
     room_join::ROOM_JOIN_REQUEST_CONTENT_TYPE,
+    stream::{
+        STREAM_ACCEPT_CONTENT_TYPE, STREAM_OFFER_CONTENT_TYPE, STREAM_REJECT_CONTENT_TYPE,
+        STREAM_STOP_CONTENT_TYPE,
+    },
     wire::{ReceiptStatus, WireVersion},
 };
 use hub_crypto::{
@@ -208,6 +212,30 @@ impl FriendPacketIngress {
                     build_receipt,
                 )?
             }
+            STREAM_OFFER_CONTENT_TYPE => self.app.store().inbox().receive_stream_offer(
+                &verified_packet,
+                &plaintext,
+                now_ms,
+                build_receipt,
+            )?,
+            STREAM_ACCEPT_CONTENT_TYPE => self.app.store().inbox().receive_stream_accept(
+                &verified_packet,
+                &plaintext,
+                now_ms,
+                build_receipt,
+            )?,
+            STREAM_REJECT_CONTENT_TYPE => self.app.store().inbox().receive_stream_reject(
+                &verified_packet,
+                &plaintext,
+                now_ms,
+                build_receipt,
+            )?,
+            STREAM_STOP_CONTENT_TYPE => self.app.store().inbox().receive_stream_stop(
+                &verified_packet,
+                &plaintext,
+                now_ms,
+                build_receipt,
+            )?,
             _ => self
                 .app
                 .store()
