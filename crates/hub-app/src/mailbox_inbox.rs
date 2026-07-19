@@ -39,6 +39,7 @@ pub struct MailboxPollReport {
     pub fetched: u16,
     pub packets_admitted: u16,
     pub receipts_applied: u16,
+    pub obsolete_receipt_leases_acknowledged: u16,
     pub receipt_returns_acknowledged: u16,
     pub receipt_returns_failed: u16,
     pub rejected: u16,
@@ -212,6 +213,7 @@ impl MailboxInbox {
         }
 
         let mut acknowledged = Vec::new();
+        let mut obsolete_receipts = 0_u16;
         for frame in batch.items.as_slice() {
             if let Err(error) = self.validate_current(endpoint) {
                 return MailboxPollAttempt::failed(report, error);
@@ -221,12 +223,17 @@ impl MailboxInbox {
                 continue;
             }
             match self.process_item(endpoint, frame, now_ms).await {
-                Ok(outcome) => record_item_outcome(
-                    &mut report,
-                    &mut acknowledged,
-                    frame.header.item_id,
-                    outcome,
-                ),
+                Ok(outcome) => {
+                    let terminal_obsolete = record_item_outcome(
+                        &mut report,
+                        &mut acknowledged,
+                        frame.header.item_id,
+                        outcome,
+                    );
+                    if terminal_obsolete {
+                        obsolete_receipts = obsolete_receipts.saturating_add(1);
+                    }
+                }
                 Err(_) => report.rejected = report.rejected.saturating_add(1),
             }
         }
@@ -263,6 +270,7 @@ impl MailboxInbox {
         };
         if outcome.outcome == MailboxOutcome::ACCEPTED {
             report.lease_items_acknowledged = u16::try_from(acknowledged.len()).unwrap_or(u16::MAX);
+            report.obsolete_receipt_leases_acknowledged = obsolete_receipts;
         }
         MailboxPollAttempt::succeeded(report)
     }
@@ -306,15 +314,20 @@ impl MailboxInbox {
                 Ok(ItemOutcome::Packet { receipt_return })
             }
             MailboxItemFrame::Receipt(receipt) => {
-                self.app.deliveries().apply_receipt_body(
+                match self.app.deliveries().apply_receipt_body(
                     &ReceiptBody {
                         version: WireVersion::new(),
                         receiver_manifest_governance_proof: frame.header.manifest_proof.clone(),
                         receipt: receipt.clone(),
                     },
                     now_ms,
-                )?;
-                Ok(ItemOutcome::Receipt)
+                ) {
+                    Ok(_) => Ok(ItemOutcome::Receipt(ReceiptOutcome::Applied)),
+                    Err(error) if is_terminal_obsolete_receipt(&error) => {
+                        Ok(ItemOutcome::Receipt(ReceiptOutcome::TerminalObsolete))
+                    }
+                    Err(error) => Err(error.into()),
+                }
             }
         }
     }
@@ -443,7 +456,22 @@ enum ItemOutcome {
     Packet {
         receipt_return: Result<bool, MailboxInboxError>,
     },
-    Receipt,
+    Receipt(ReceiptOutcome),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReceiptOutcome {
+    Applied,
+    TerminalObsolete,
+}
+
+fn is_terminal_obsolete_receipt(error: &crate::ApplyReceiptError) -> bool {
+    matches!(
+        error,
+        crate::ApplyReceiptError::Store(
+            hub_store::OutboxStoreError::DeliveryNotFound | hub_store::OutboxStoreError::NotPending
+        )
+    )
 }
 
 fn record_item_outcome(
@@ -451,7 +479,7 @@ fn record_item_outcome(
     acknowledged: &mut Vec<hub_core::ids::MailboxItemId>,
     item_id: hub_core::ids::MailboxItemId,
     outcome: ItemOutcome,
-) {
+) -> bool {
     match outcome {
         ItemOutcome::Packet { receipt_return } => {
             report.packets_admitted = report.packets_admitted.saturating_add(1);
@@ -465,10 +493,17 @@ fn record_item_outcome(
                     report.receipt_returns_failed = report.receipt_returns_failed.saturating_add(1);
                 }
             }
+            false
         }
-        ItemOutcome::Receipt => {
-            report.receipts_applied = report.receipts_applied.saturating_add(1);
+        ItemOutcome::Receipt(outcome) => {
+            match outcome {
+                ReceiptOutcome::Applied => {
+                    report.receipts_applied = report.receipts_applied.saturating_add(1);
+                }
+                ReceiptOutcome::TerminalObsolete => {}
+            }
             acknowledged.push(item_id);
+            outcome == ReceiptOutcome::TerminalObsolete
         }
     }
 }
@@ -521,8 +556,12 @@ pub enum MailboxInboxError {
 
 #[cfg(test)]
 mod tests {
-    use super::{ItemOutcome, MailboxInboxError, MailboxPollReport, record_item_outcome};
+    use super::{
+        ItemOutcome, MailboxInboxError, MailboxPollReport, ReceiptOutcome,
+        is_terminal_obsolete_receipt, record_item_outcome,
+    };
     use hub_core::ids::MailboxItemId;
+    use hub_store::OutboxStoreError;
 
     #[test]
     fn admitted_packet_survives_receipt_return_failure_without_lease_ack() {
@@ -540,5 +579,39 @@ mod tests {
         assert_eq!(report.receipt_returns_failed, 1);
         assert_eq!(report.receipt_returns_acknowledged, 0);
         assert!(acknowledged.is_empty());
+    }
+
+    #[test]
+    fn only_missing_or_terminal_receipt_store_errors_are_obsolete() {
+        // Cancelled and expired deliveries both return NotPending.
+        assert!(is_terminal_obsolete_receipt(
+            &crate::ApplyReceiptError::Store(OutboxStoreError::DeliveryNotFound,)
+        ));
+        assert!(is_terminal_obsolete_receipt(
+            &crate::ApplyReceiptError::Store(OutboxStoreError::NotPending,)
+        ));
+        assert!(!is_terminal_obsolete_receipt(
+            &crate::ApplyReceiptError::Store(OutboxStoreError::MailboxCopyMismatch,)
+        ));
+        assert!(!is_terminal_obsolete_receipt(
+            &crate::ApplyReceiptError::Store(OutboxStoreError::ReceiptMismatch,)
+        ));
+        assert!(!is_terminal_obsolete_receipt(
+            &crate::ApplyReceiptError::Verification(hub_crypto::CryptoError::InvalidSignature,)
+        ));
+    }
+
+    #[test]
+    fn terminal_obsolete_receipt_is_acknowledged_without_applied_count() {
+        let mut report = MailboxPollReport::default();
+        let mut acknowledged = Vec::new();
+        assert!(record_item_outcome(
+            &mut report,
+            &mut acknowledged,
+            MailboxItemId::from_bytes([8; 32]),
+            ItemOutcome::Receipt(ReceiptOutcome::TerminalObsolete),
+        ));
+        assert_eq!(report.receipts_applied, 0);
+        assert_eq!(acknowledged, vec![MailboxItemId::from_bytes([8; 32])]);
     }
 }
