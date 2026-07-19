@@ -238,6 +238,31 @@ fixed_wire_bytes!(
     16
 );
 fixed_wire_bytes!(
+    /// Fresh public nonce contributed by one reliable byte-session peer.
+    StreamSessionNonce,
+    32
+);
+fixed_wire_bytes!(
+    /// Domain-separated digest of the canonical reliable byte-session hello pair.
+    StreamSessionHelloDigest,
+    32
+);
+fixed_wire_bytes!(
+    /// TLS exporter digest bound into one reliable byte-session transcript.
+    StreamSessionExporterDigest,
+    32
+);
+fixed_wire_bytes!(
+    /// Domain-separated identity of one exporter-bound reliable byte-session transcript.
+    StreamSessionTranscriptId,
+    32
+);
+fixed_wire_bytes!(
+    /// Keyed proof of possession for one reliable byte-session admission secret.
+    StreamAdmissionPossessionProof,
+    32
+);
+fixed_wire_bytes!(
     /// Fresh public nonce contributed by one pairing-session initiator.
     PairingNonce,
     32

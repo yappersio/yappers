@@ -17,6 +17,7 @@ use hub_core::{
     room_operation::{RoomOperationUnsigned, SignedRoomOperation},
     room_session::{RoomSessionProofUnsigned, SignedRoomSessionProof},
     stream_resume::{StreamResumeCapability, StreamResumeCapabilityUnsigned},
+    stream_session::{StreamSessionProof, StreamSessionProofUnsigned},
     wire::{Ed25519PublicKey, X25519PublicKey, derive_encryption_key_id},
 };
 use zeroize::Zeroizing;
@@ -31,7 +32,8 @@ use crate::{
         sign_packet, sign_peer_governance_page, sign_peer_governance_request, sign_profile_card,
         sign_receipt, sign_relationship_event, sign_room_durability_claim, sign_room_operation,
         sign_room_provider_hint, sign_room_session_proof, sign_stream_resume_capability,
-        sign_transport_binding, verify_device_operation, verify_transport_binding,
+        sign_stream_session_proof, sign_transport_binding, verify_device_operation,
+        verify_transport_binding,
     },
 };
 
@@ -318,6 +320,13 @@ impl DeviceKeyBundle {
         unsigned: RoomSessionProofUnsigned,
     ) -> Result<SignedRoomSessionProof, CryptoError> {
         sign_room_session_proof(&self.signing_key.0, unsigned)
+    }
+
+    pub(crate) fn sign_stream_session_proof(
+        &self,
+        unsigned: StreamSessionProofUnsigned,
+    ) -> Result<StreamSessionProof, CryptoError> {
+        sign_stream_session_proof(&self.signing_key.0, unsigned)
     }
 
     pub fn sign_catalog_request(

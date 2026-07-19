@@ -138,6 +138,14 @@ pub const CONTENT_PROVIDER_CLAIM_TTL_MS: u64 = 24 * 60 * 60_000;
 pub const CONTENT_PROVIDER_CLAIM_REFRESH_MS: u64 = 6 * 60 * 60_000;
 pub const STREAM_CONTROL_BODY_BYTES: usize = 8_192;
 pub const STREAM_RESUME_CAPABILITY_BODY_BYTES: usize = 2_048;
+pub const STREAM_SESSION_HELLO_BODY_BYTES: usize = 1_024;
+pub const STREAM_SESSION_HELLO_TRANSCRIPT_BODY_BYTES: usize = 2_048;
+pub const STREAM_SESSION_TRANSCRIPT_BODY_BYTES: usize = 2_112;
+pub const STREAM_SESSION_PROOF_BODY_BYTES: usize = 256;
+pub const STREAM_SESSION_CONTROL_BODY_BYTES: usize = 2_048;
+pub const STREAM_SESSION_RECORD_PAYLOAD_BYTES: usize = 4_096;
+pub const STREAM_SESSION_RECORD_BODY_BYTES: usize = 4_128;
+pub const STREAM_SESSION_RESUME_LANES: usize = 2;
 pub const STREAM_FEATURE_ID_BYTES: usize = 64;
 pub const STREAM_CONTROL_TTL_MS: u64 = 600_000;
 pub const STREAM_RESUME_CAPABILITY_TTL_MS: u64 = 600_000;
@@ -246,7 +254,7 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         MessageType::RoomSync => ROOM_SYNC_BODY_BYTES,
         MessageType::RoomBootstrap => ROOM_BOOTSTRAP_BODY_BYTES,
         MessageType::Content => CONTENT_CONTROL_BODY_BYTES,
-        MessageType::ByteStream => STREAM_RESUME_CAPABILITY_BODY_BYTES,
+        MessageType::ByteStream => STREAM_SESSION_RECORD_BODY_BYTES,
         MessageType::TransportBinding
         | MessageType::FriendDecision
         | MessageType::DeviceSync

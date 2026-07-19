@@ -47,6 +47,7 @@ pub enum SignatureDomain {
     ManifestRefreshPage,
     ContentProviderClaim,
     StreamResumeCapability,
+    StreamSessionProof,
 }
 
 impl SignatureDomain {
@@ -79,6 +80,7 @@ impl SignatureDomain {
             Self::ManifestRefreshPage => b"hub.manifest-refresh-page.v1",
             Self::ContentProviderClaim => b"hub.content-provider-claim-signature.v1",
             Self::StreamResumeCapability => b"hub.stream-resume-capability.v1",
+            Self::StreamSessionProof => b"hub.byte-stream-session-proof.v1",
         }
     }
 
@@ -109,7 +111,7 @@ impl SignatureDomain {
                 MessageType::ManifestRefresh
             }
             Self::ContentProviderClaim => MessageType::Content,
-            Self::StreamResumeCapability => MessageType::ByteStream,
+            Self::StreamResumeCapability | Self::StreamSessionProof => MessageType::ByteStream,
         }
     }
 }
@@ -142,6 +144,7 @@ pub enum IdentifierDomain {
     StreamAdmissionCapability,
     StreamResumeCapability,
     StreamResumeNonce,
+    StreamSessionTranscript,
     RelationshipEvent,
     RelationshipFreezeEvidence,
     RelationshipLaneMapKey,
@@ -180,6 +183,7 @@ impl IdentifierDomain {
             Self::StreamAdmissionCapability => "hub.stream-admission-capability-id.v1",
             Self::StreamResumeCapability => "hub.stream-resume-capability-id.v1",
             Self::StreamResumeNonce => "hub.stream-resume-nonce-id.v1",
+            Self::StreamSessionTranscript => "hub.byte-stream-session-transcript-id.v1",
             Self::RelationshipEvent => "hub.relationship-event-id.v1",
             Self::RelationshipFreezeEvidence => "hub.relationship-freeze-evidence-id.v1",
             Self::RelationshipLaneMapKey => "hub.relationship-lane-map-key.v1",

@@ -26,6 +26,7 @@ pub mod root;
 pub mod seed;
 pub mod signing;
 pub mod stream_resume;
+pub mod stream_session;
 pub mod vault;
 
 pub use account_governance::{
@@ -84,10 +85,15 @@ pub use signing::{
     verify_peer_governance_request_signature, verify_receipt_for_manifest,
     verify_relationship_event_signature, verify_room_durability_claim_signature,
     verify_room_operation_signature, verify_room_provider_hint_signature,
-    verify_room_session_proof_signature, verify_root_governance, verify_transport_binding,
+    verify_room_session_proof_signature, verify_root_governance,
+    verify_stream_session_proof_signature, verify_transport_binding,
 };
 pub use stream_resume::{
     CryptographicallyVerifiedStreamResumeCapability, verify_stream_resume_capability,
+};
+pub use stream_session::{
+    STREAM_SESSION_EXPORTER_LABEL, StreamSessionExporterSecret, bind_stream_session_exporter,
+    create_stream_session_proof, stream_session_exporter_context, verify_stream_session_proof,
 };
 pub use vault::{
     DeviceVaultSession, PasswordKdfParams, RootVaultSession, UnlockThrottle, VaultCapabilities,

@@ -58,6 +58,7 @@ pub mod room_sync;
 pub mod sparse_merkle;
 pub mod stream;
 pub mod stream_resume;
+pub mod stream_session;
 pub mod view;
 pub mod wire;
 
