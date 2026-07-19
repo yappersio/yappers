@@ -9,6 +9,7 @@ mod adaptation;
 mod capture;
 mod jitter;
 mod lifecycle;
+mod live_codec;
 mod media;
 mod recorded;
 
@@ -24,6 +25,7 @@ pub use jitter::{
 pub use lifecycle::{
     AudioLifecycleEnd, AudioLifecycleError, AudioLifecycleState, CaptureLifecycle, CaptureSubmit,
 };
+pub use live_codec::{LiveCodecError, LiveDecoder, LiveEncoder};
 pub use media::{
     FLAG_DISCONTINUOUS, FLAG_FEC, FRAME_TIMESTAMP_STEP_US, KNOWN_MEDIA_FLAGS,
     MAX_MEDIA_PAYLOAD_BYTES, MEDIA_HEADER_BYTES, MEDIA_MAGIC, MEDIA_VERSION, MediaBinding,
