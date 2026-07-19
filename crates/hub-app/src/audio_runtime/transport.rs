@@ -2,15 +2,15 @@ use std::time::Duration;
 
 use hub_audio::{
     DecodedPlayout, LiveMediaEngine, LiveMediaEngineError, MediaBinding, MediaDatagramError,
-    ReceiverReport, decode_media_datagram, encode_media_datagram,
+    PlayoutSource, ReceiverReport, decode_media_datagram, encode_media_datagram,
 };
 use hub_core::{
     audio_session::{AudioReceiverReport, AudioSessionParameters, AudioSessionShapeError},
     wire::WireVersion,
 };
 use hub_net::{
-    FrameIoError, HubBiStream, HubRecvStream, HubSendStream, live_audio::LiveAudioSession,
-    read_wire_body, write_wire_body,
+    FrameIoError, HubBiStream, HubRecvStream, HubSendStream, HubTransportPath,
+    live_audio::LiveAudioSession, read_wire_body, write_wire_body,
 };
 use iroh::endpoint::{ConnectionError, SendDatagramError, VarInt};
 use tokio::{
@@ -36,10 +36,29 @@ pub enum LiveAudioSessionEnd {
     AuthorityChanged,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LiveAudioSessionReport {
+    pub end: LiveAudioSessionEnd,
+    pub path: HubTransportPath,
+    pub duration_ms: u64,
+    pub sent_frames: u64,
+    pub playout_frames: u64,
+    pub packet_frames: u64,
+    pub fec_frames: u64,
+    pub plc_frames: u64,
+    pub received_frames: u64,
+    pub lost_frames: u64,
+    pub late_frames: u64,
+    pub max_jitter_ms: u16,
+    pub max_queue_frames: u16,
+    pub send_pressure_drops: u64,
+    pub final_rtt_ms: u16,
+}
+
 pub async fn run_live_audio_session(
     mut session: LiveAudioSession<HubAudioAuthority>,
     media: LiveAudioMediaIo,
-) -> Result<LiveAudioSessionEnd, LiveAudioTransportError> {
+) -> Result<LiveAudioSessionReport, LiveAudioTransportError> {
     let parameters = session
         .transcript()
         .hello_transcript
@@ -81,6 +100,7 @@ pub async fn run_live_audio_session(
     let mut last_peer_report_sequence = 0_u64;
     let mut send_pressure_drops = 0_u16;
     let mut muted_since_validation = media.is_muted();
+    let mut metrics = LiveAudioSessionMetrics::default();
 
     let result = loop {
         tokio::select! {
@@ -139,8 +159,10 @@ pub async fn run_live_audio_session(
                     send_pressure_drops = send_pressure_drops
                         .saturating_add(1)
                         .min(hub_audio::RECEIVER_REPORT_MAX_FRAMES);
+                    metrics.observe_send_pressure_drop();
                 }
                 session.connection().send_datagram(datagram)?;
+                metrics.observe_sent_frame();
             }
             datagram = session.connection().read_datagram() => {
                 let datagram = datagram.map_err(LiveAudioTransportError::DatagramRead)?;
@@ -149,11 +171,13 @@ pub async fn run_live_audio_session(
             }
             _ = playout_tick.tick() => {
                 if let DecodedPlayout::Frame { sequence, pcm, source } = engine.playout()? {
+                    metrics.observe_playout(source);
                     let _ = media.push_playout(AudioPlayoutFrame::new(sequence, pcm, source));
                 }
             }
             _ = report_tick.tick() => {
                 if let Some(report) = engine.take_receiver_report(0, 0) {
+                    metrics.observe_receiver_report(report);
                     let wire = wire_report(report_sequence, parameters, report);
                     wire.validate_exact(parameters)?;
                     report_tx
@@ -186,6 +210,27 @@ pub async fn run_live_audio_session(
         }
     };
 
+    if let Some(report) = engine.take_receiver_report(0, 0) {
+        metrics.observe_receiver_report(report);
+    }
+    let result = result.map(|end| LiveAudioSessionReport {
+        end,
+        path: session.connection().selected_transport().path,
+        duration_ms: duration_ms(started.elapsed()),
+        sent_frames: metrics.sent_frames,
+        playout_frames: metrics.playout_frames,
+        packet_frames: metrics.packet_frames,
+        fec_frames: metrics.fec_frames,
+        plc_frames: metrics.plc_frames,
+        received_frames: metrics.received_frames,
+        lost_frames: metrics.lost_frames,
+        late_frames: metrics.late_frames,
+        max_jitter_ms: metrics.max_jitter_ms,
+        max_queue_frames: metrics.max_queue_frames,
+        send_pressure_drops: metrics.send_pressure_drops,
+        final_rtt_ms: selected_rtt_ms(session.connection().selected_rtt()),
+    });
+
     media.clear_capture();
     media.stop_token().cancel();
     tasks.abort();
@@ -194,6 +239,55 @@ pub async fn run_live_audio_session(
         b"live audio session ended",
     );
     result
+}
+
+#[derive(Default)]
+struct LiveAudioSessionMetrics {
+    sent_frames: u64,
+    playout_frames: u64,
+    packet_frames: u64,
+    fec_frames: u64,
+    plc_frames: u64,
+    received_frames: u64,
+    lost_frames: u64,
+    late_frames: u64,
+    max_jitter_ms: u16,
+    max_queue_frames: u16,
+    send_pressure_drops: u64,
+}
+
+impl LiveAudioSessionMetrics {
+    fn observe_sent_frame(&mut self) {
+        self.sent_frames = self.sent_frames.saturating_add(1);
+    }
+
+    fn observe_playout(&mut self, source: PlayoutSource) {
+        self.playout_frames = self.playout_frames.saturating_add(1);
+        let source_frames = match source {
+            PlayoutSource::Packet => &mut self.packet_frames,
+            PlayoutSource::ForwardErrorCorrection => &mut self.fec_frames,
+            PlayoutSource::PacketLossConcealment => &mut self.plc_frames,
+        };
+        *source_frames = source_frames.saturating_add(1);
+    }
+
+    fn observe_receiver_report(&mut self, report: ReceiverReport) {
+        self.received_frames = self
+            .received_frames
+            .saturating_add(u64::from(report.received_frames));
+        self.lost_frames = self
+            .lost_frames
+            .saturating_add(u64::from(report.lost_frames));
+        self.late_frames = self
+            .late_frames
+            .saturating_add(u64::from(report.late_frames));
+        self.max_jitter_ms = self.max_jitter_ms.max(report.jitter_ms);
+        self.max_queue_frames = self.max_queue_frames.max(u16::from(report.queue_frames));
+    }
+
+    fn observe_send_pressure_drop(&mut self) {
+        self.send_pressure_drops = self.send_pressure_drops.saturating_add(1);
+    }
 }
 
 fn wire_report(
@@ -247,6 +341,10 @@ fn elapsed_us(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_micros())
         .unwrap_or(u64::MAX)
         .saturating_add(1)
+}
+
+fn duration_ms(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 fn remaining_session_time(

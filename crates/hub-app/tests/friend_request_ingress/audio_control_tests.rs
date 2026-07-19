@@ -20,7 +20,7 @@ use hub_crypto::{
     AudioSessionExporterSecret, bind_audio_session_exporter, create_audio_session_proof,
 };
 use hub_net::{
-    EndpointMode, HubProtocol, HubRouterBuilder,
+    EndpointMode, HubProtocol, HubRouterBuilder, HubTransportPath,
     live_audio::{AudioSessionInitiatorAuth, LiveAudioClient, LiveAudioProtocolHandler},
 };
 use tokio::time::{sleep, timeout};
@@ -602,22 +602,36 @@ async fn authenticated_live_audio_exchanges_pcm_without_durable_media() {
 
     sender_media.stop();
     receiver_media.stop();
-    assert_eq!(
-        timeout(Duration::from_secs(5), sender_task)
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap(),
-        LiveAudioSessionEnd::LocalStop
-    );
-    assert_eq!(
-        timeout(Duration::from_secs(5), receiver_task)
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap(),
-        LiveAudioSessionEnd::LocalStop
-    );
+    let sender_report = timeout(Duration::from_secs(5), sender_task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let receiver_report = timeout(Duration::from_secs(5), receiver_task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    for report in [sender_report, receiver_report] {
+        assert_eq!(report.end, LiveAudioSessionEnd::LocalStop);
+        assert_eq!(report.path, HubTransportPath::Direct);
+        assert!(report.duration_ms >= 500);
+        assert!((1..=5).contains(&report.sent_frames));
+        assert!(report.playout_frames > 0);
+        assert_eq!(
+            report.playout_frames,
+            report.packet_frames + report.fec_frames + report.plc_frames
+        );
+        assert_eq!(
+            report.playout_frames,
+            report.received_frames + report.lost_frames
+        );
+        assert_eq!(report.received_frames, report.packet_frames);
+        assert_eq!(report.lost_frames, report.fec_frames + report.plc_frames);
+        assert!(report.late_frames <= report.playout_frames);
+        assert!(usize::from(report.max_queue_frames) <= hub_audio::MAX_JITTER_BUFFER_FRAMES);
+        assert!(report.final_rtt_ms <= hub_audio::RECEIVER_REPORT_MAX_RTT_MS);
+    }
 
     sender_endpoint.close().await;
     receiver_router.shutdown().await.unwrap();

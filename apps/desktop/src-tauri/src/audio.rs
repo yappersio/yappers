@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use hub_app::{
-    AudioCaptureFrame, HubAudioAuthority, LiveAudioMediaHandle, LiveAudioSessionEnd,
+    AudioCaptureFrame, HubAudioAuthority, LiveAudioMediaHandle, LiveAudioSessionReport,
     LiveAudioTransportError, MediaQueuePush, live_audio_media_channel, run_live_audio_session,
 };
 use hub_audio_platform::{
@@ -16,7 +16,7 @@ pub struct DesktopLiveAudioSession {
     media: Arc<LiveAudioMediaHandle>,
     selected: SelectedAudioDevices,
     worker: Option<DesktopAudioWorker>,
-    transport: Option<JoinHandle<Result<LiveAudioSessionEnd, LiveAudioTransportError>>>,
+    transport: Option<JoinHandle<Result<LiveAudioSessionReport, LiveAudioTransportError>>>,
 }
 
 impl DesktopLiveAudioSession {
@@ -61,7 +61,7 @@ impl DesktopLiveAudioSession {
         self.media.stop();
     }
 
-    pub async fn shutdown(mut self) -> Result<LiveAudioSessionEnd, DesktopLiveAudioError> {
+    pub async fn shutdown(mut self) -> Result<LiveAudioSessionReport, DesktopLiveAudioError> {
         self.media.stop();
         if let Some(worker) = self.worker.take() {
             worker.shutdown()?;

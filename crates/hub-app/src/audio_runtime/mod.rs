@@ -13,7 +13,9 @@ pub use media_io::{
 pub use responder::{
     HubLiveAudioResponder, IncomingAudioSession, IncomingAudioSessions, incoming_audio_responder,
 };
-pub use transport::{LiveAudioSessionEnd, LiveAudioTransportError, run_live_audio_session};
+pub use transport::{
+    LiveAudioSessionEnd, LiveAudioSessionReport, LiveAudioTransportError, run_live_audio_session,
+};
 
 use std::{
     sync::Arc,

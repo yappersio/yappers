@@ -138,8 +138,9 @@ pub use audio_runtime::{
     AudioRuntimeError, AudioSessionInitiatorAuthService, AudioSessionResponderAuthService,
     HubAudioAuthority, HubAudioHandshakeAttempt, HubLiveAudioResponder, IncomingAudioSession,
     IncomingAudioSessions, LiveAudioMediaHandle, LiveAudioMediaIo, LiveAudioSessionEnd,
-    LiveAudioTransportError, MediaQueuePush, PreparedAudioSession, incoming_audio_responder,
-    live_audio_media_channel, prepare_audio_session, run_live_audio_session,
+    LiveAudioSessionReport, LiveAudioTransportError, MediaQueuePush, PreparedAudioSession,
+    incoming_audio_responder, live_audio_media_channel, prepare_audio_session,
+    run_live_audio_session,
 };
 pub use content_cancel::{
     ContentCancellationError, ContentCancellationReport, cancel_content_transfer,
