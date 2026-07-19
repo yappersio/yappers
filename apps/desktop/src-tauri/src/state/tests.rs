@@ -1241,6 +1241,25 @@ async fn desktop_friend_code_request_and_accept_use_real_account_networks() {
     use hub_mailbox::{MailboxService, MailboxServiceConfig};
     use hub_net::EndpointMode;
 
+    fn assert_message_body_redacted(value: &serde_json::Value, body: &str) {
+        assert_ne!(value.as_str(), Some(body));
+        match value {
+            serde_json::Value::Array(values) => {
+                for value in values {
+                    assert_message_body_redacted(value, body);
+                }
+            }
+            serde_json::Value::Object(fields) => {
+                assert!(!fields.contains_key("text"));
+                assert!(!fields.contains_key("body"));
+                for value in fields.values() {
+                    assert_message_body_redacted(value, body);
+                }
+            }
+            _ => {}
+        }
+    }
+
     const ACCOUNT_B_MNEMONIC: &str =
         "legal winner thank year wave sausage worth useful legal winner thank yellow";
 
@@ -1269,7 +1288,11 @@ async fn desktop_friend_code_request_and_accept_use_real_account_networks() {
             Some(DesktopNetworkConfig::local(route)),
         )
         .unwrap();
-        state_a.import_account(MNEMONIC.to_owned()).await.unwrap();
+        let imported_a = state_a.import_account(MNEMONIC.to_owned()).await.unwrap();
+        let AccountSnapshot::Ready(account_a) = imported_a.account else {
+            panic!("account A should be ready");
+        };
+        let account_a_id = account_a.account_id;
         state_b
             .import_account(ACCOUNT_B_MNEMONIC.to_owned())
             .await
@@ -1326,7 +1349,7 @@ async fn desktop_friend_code_request_and_accept_use_real_account_networks() {
 
         let packet = state_a
             .send_packet(
-                account_b_id,
+                account_b_id.clone(),
                 "text/plain; charset=utf-8".to_owned(),
                 b"hello from desktop A".to_vec(),
             )
@@ -1351,6 +1374,82 @@ async fn desktop_friend_code_request_and_accept_use_real_account_networks() {
         assert_eq!(sent["contentType"], "text/plain; charset=utf-8");
         assert!(sent.get("payload").is_none());
         assert!(sent.get("ciphertext").is_none());
+
+        let sender_page = serde_json::to_value(
+            state_a
+                .conversation_page(account_b_id.clone(), None)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(sender_page["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(sender_page["messages"][0]["direction"], "outgoing");
+        assert_eq!(sender_page["messages"][0]["peerAccountId"], account_b_id);
+        assert_eq!(sender_page["messages"][0]["text"], "hello from desktop A");
+        assert!(sender_page["messages"][0]["archiveSeq"].is_string());
+
+        let receiver_page = serde_json::to_value(
+            state_b
+                .conversation_page(account_a_id.clone(), None)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(receiver_page["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(receiver_page["messages"][0]["direction"], "incoming");
+        assert_eq!(receiver_page["messages"][0]["peerAccountId"], account_a_id);
+        assert_eq!(receiver_page["messages"][0]["text"], "hello from desktop A");
+        let receiver_archive_seq = receiver_page["messages"][0]["archiveSeq"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let marked = serde_json::to_value(
+            state_b
+                .mark_conversation_read(account_a_id.clone(), receiver_archive_seq.clone())
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(marked["readThroughSeq"], receiver_archive_seq);
+        let receiver_page = serde_json::to_value(
+            state_b
+                .conversation_page(account_a_id.clone(), None)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(receiver_page["readThroughSeq"], receiver_archive_seq);
+
+        let sender_snapshot = serde_json::to_value(state_a.snapshot().unwrap()).unwrap();
+        let receiver_snapshot = serde_json::to_value(state_b.snapshot().unwrap()).unwrap();
+        assert_message_body_redacted(&sender_snapshot, "hello from desktop A");
+        assert_message_body_redacted(&receiver_snapshot, "hello from desktop A");
+        assert_message_body_redacted(&recent, "hello from desktop A");
+        let receiver_activity =
+            serde_json::to_value(state_b.recent_activity().await.unwrap()).unwrap();
+        assert_message_body_redacted(&receiver_activity, "hello from desktop A");
+
+        let cleared = serde_json::to_value(
+            state_b
+                .clear_conversation_history(account_a_id.clone())
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(cleared["removed"], 1);
+        let cleared_receiver =
+            serde_json::to_value(state_b.conversation_page(account_a_id, None).await.unwrap())
+                .unwrap();
+        assert!(cleared_receiver["messages"].as_array().unwrap().is_empty());
+        assert!(cleared_receiver["readThroughSeq"].is_null());
+        let retained_sender =
+            serde_json::to_value(state_a.conversation_page(account_b_id, None).await.unwrap())
+                .unwrap();
+        assert_eq!(retained_sender["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            retained_sender["messages"][0]["text"],
+            "hello from desktop A"
+        );
 
         state_a.shutdown_network().await.unwrap();
         state_b.shutdown_network().await.unwrap();

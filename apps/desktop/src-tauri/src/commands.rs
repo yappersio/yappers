@@ -3,9 +3,10 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::state::{
     AccountBackupResponse, ActivityCursorSnapshot, ActivityPageResponse, AppSnapshot,
-    ApprovedPairingResponse, ContentResourcePolicyInput, ContentResourceSettingsResponse,
-    DeliveryActionResponse, DesktopState, DesktopStateError, DeviceRevokeResponse,
-    FriendControlResponse, JoinerPairingAttemptError, PacketDeliveryResponse,
+    ApprovedPairingResponse, ClearConversationHistoryResponse, ContentResourcePolicyInput,
+    ContentResourceSettingsResponse, ConversationPageResponse, DeliveryActionResponse,
+    DesktopState, DesktopStateError, DeviceRevokeResponse, FriendControlResponse,
+    JoinerPairingAttemptError, MarkConversationReadResponse, PacketDeliveryResponse,
     RecentActivityResponse, StartedJoinerPairing,
 };
 
@@ -42,6 +43,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::InvalidAccountId => "invalid_account_id",
             DesktopStateError::InvalidRequestId => "invalid_request_id",
             DesktopStateError::InvalidDeliveryId => "invalid_delivery_id",
+            DesktopStateError::InvalidArchiveSequence => "invalid_archive_sequence",
             DesktopStateError::InvalidPairingCode => "invalid_pairing_code",
             DesktopStateError::PairingCodeTooLong => "pairing_code_too_long",
             DesktopStateError::PairingUnavailable => "pairing_unavailable",
@@ -63,6 +65,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::PacketNetworkUnavailable => "packet_network_unavailable",
             DesktopStateError::PacketDelivery => "packet_delivery_failed",
             DesktopStateError::ActivityProjection => "activity_projection_failed",
+            DesktopStateError::MessageHistory => "message_history_failed",
             DesktopStateError::ContentResourcePolicy => "content_resource_policy_failed",
             DesktopStateError::ContentResourcePolicyRefreshPending => {
                 "content_resource_policy_refresh_pending"
@@ -368,6 +371,47 @@ pub async fn get_recent_activity(
     state: State<'_, DesktopState>,
 ) -> Result<RecentActivityResponse, CommandError> {
     state.recent_activity().await.map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn get_conversation_page(
+    peer_account_id: String,
+    before_seq: Option<String>,
+    state: State<'_, DesktopState>,
+) -> Result<ConversationPageResponse, CommandError> {
+    state
+        .conversation_page(peer_account_id, before_seq)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn mark_conversation_read(
+    peer_account_id: String,
+    archive_seq: String,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<MarkConversationReadResponse, CommandError> {
+    let response = state
+        .mark_conversation_read(peer_account_id, archive_seq)
+        .await
+        .map_err(CommandError::from)?;
+    emit_revision(&app, response.revision());
+    Ok(response)
+}
+
+#[tauri::command]
+pub async fn clear_conversation_history(
+    peer_account_id: String,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<ClearConversationHistoryResponse, CommandError> {
+    let response = state
+        .clear_conversation_history(peer_account_id)
+        .await
+        .map_err(CommandError::from)?;
+    emit_revision(&app, response.revision());
+    Ok(response)
 }
 
 #[tauri::command]

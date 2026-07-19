@@ -42,6 +42,10 @@ pub use friendship::FriendControlResponse;
 mod joiner_pairing;
 pub(crate) use joiner_pairing::{JoinerPairingAttemptError, StartedJoinerPairing};
 use joiner_pairing::{JoinerPairingSnapshot, JoinerPairingState};
+mod message;
+pub use message::{
+    ClearConversationHistoryResponse, ConversationPageResponse, MarkConversationReadResponse,
+};
 mod packet;
 #[cfg(test)]
 use friendship::{
@@ -207,6 +211,7 @@ pub enum DesktopStateError {
     InvalidAccountId,
     InvalidRequestId,
     InvalidDeliveryId,
+    InvalidArchiveSequence,
     InvalidPairingCode,
     PairingCodeTooLong,
     PairingUnavailable,
@@ -228,6 +233,7 @@ pub enum DesktopStateError {
     PacketNetworkUnavailable,
     PacketDelivery,
     ActivityProjection,
+    MessageHistory,
     ContentResourcePolicy,
     ContentResourcePolicyRefreshPending,
     DeliveryAction,
