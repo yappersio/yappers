@@ -17,9 +17,9 @@ use crate::{
     ContentProviderLifecycleRuntimeConfig, ContentProviderLifecycleRuntimeError,
     ContentResourceSignals, ContentServePolicyRuntime, DefaultMailboxRoute, DeliveryRetryRoute,
     DeliveryRetryRuntime, DeliveryRetryRuntimeConfig, DeliveryRetryRuntimeError, HubApp,
-    LocalMailboxRouteError, MailboxInbox, MailboxInboxError, MailboxPollRuntime,
-    MailboxPollRuntimeConfig, MailboxPollRuntimeError, ManifestRefreshRetryRoute,
-    ManifestRefreshRetryRuntime, ManifestRefreshRetryRuntimeConfig,
+    IncomingAudioSessions, LocalMailboxRouteError, MailboxInbox, MailboxInboxError,
+    MailboxPollRuntime, MailboxPollRuntimeConfig, MailboxPollRuntimeError,
+    ManifestRefreshRetryRoute, ManifestRefreshRetryRuntime, ManifestRefreshRetryRuntimeConfig,
     ManifestRefreshRetryRuntimeError,
 };
 
@@ -107,6 +107,14 @@ impl AccountNetworkRuntime {
         config: AccountNetworkRuntimeConfig,
     ) -> Result<Self, AccountNetworkRuntimeError> {
         Self::start_inner(app, mode, mailbox, config, None).await
+    }
+
+    pub fn take_incoming_audio_sessions(
+        &self,
+    ) -> Result<Option<IncomingAudioSessions>, AccountNetworkRuntimeError> {
+        self.server
+            .take_incoming_audio_sessions()
+            .map_err(Into::into)
     }
 
     pub(crate) async fn start_with_content(

@@ -136,8 +136,9 @@ pub use audio_control_authoring::{AudioControlAuthoring, AudioControlAuthoringEr
 pub use audio_runtime::{
     AudioAuthorityError, AudioCaptureFrame, AudioCaptureFrameError, AudioPlayoutFrame,
     AudioRuntimeError, AudioSessionInitiatorAuthService, AudioSessionResponderAuthService,
-    HubAudioAuthority, HubAudioHandshakeAttempt, LiveAudioMediaHandle, LiveAudioMediaIo,
-    LiveAudioSessionEnd, LiveAudioTransportError, MediaQueuePush, PreparedAudioSession,
+    HubAudioAuthority, HubAudioHandshakeAttempt, HubLiveAudioResponder, IncomingAudioSession,
+    IncomingAudioSessions, LiveAudioMediaHandle, LiveAudioMediaIo, LiveAudioSessionEnd,
+    LiveAudioTransportError, MediaQueuePush, PreparedAudioSession, incoming_audio_responder,
     live_audio_media_channel, prepare_audio_session, run_live_audio_session,
 };
 pub use content_cancel::{

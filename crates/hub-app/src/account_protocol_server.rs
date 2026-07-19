@@ -1,19 +1,25 @@
-use std::{fmt, sync::Arc, time::SystemTime};
+use std::{
+    fmt,
+    sync::{Arc, Mutex},
+    time::SystemTime,
+};
 
 use hub_core::ids::ManifestId;
 use hub_net::{
     DeviceCatalogHandler, EndpointMode, FriendPacketHandler, FriendRequestHandler,
     HubConnectionEvents, HubProtocol, HubRouter, HubRouterBuilder, IrohEndpoint, IrohEndpointAddr,
     ManifestRefreshHandler, PeerGovernanceHandler, RoomLiveHandler,
+    live_audio::LiveAudioProtocolHandler,
 };
 use hub_store::LocalIdentity;
 
 use crate::{
-    AccountContentRuntimeConfig, ContentServePolicyRuntime, DefaultMailboxRoute,
-    DeviceCatalogError, DeviceCatalogIngress, FriendIngressError, FriendPacketIngress,
-    FriendPacketIngressError, FriendRequestIngress, HubApp, LocalDeviceBindError,
-    LocalDeviceUnlockError, LocalHubCardError, LocalTransportBindingError, ManifestRefreshIngress,
-    ManifestRefreshRoute, PairingRuntimeError, PeerGovernanceError, PeerGovernanceIngress,
+    AccountContentRuntimeConfig, AudioSessionResponderAuthService, ContentServePolicyRuntime,
+    DefaultMailboxRoute, DeviceCatalogError, DeviceCatalogIngress, FriendIngressError,
+    FriendPacketIngress, FriendPacketIngressError, FriendRequestIngress, HubApp,
+    IncomingAudioSessions, LocalDeviceBindError, LocalDeviceUnlockError, LocalHubCardError,
+    LocalTransportBindingError, ManifestRefreshIngress, ManifestRefreshRoute, PairingRuntimeError,
+    PeerGovernanceError, PeerGovernanceIngress, incoming_audio_responder,
     sync::{
         DeviceSyncHandler, DeviceSyncRuntimeConfig, RoomLiveIngressHandler, RoomLiveNetworkAuth,
         RoomLiveNetworkError, RoomLiveNetworkResponder,
@@ -26,6 +32,7 @@ pub struct AccountProtocolServer {
     authority_manifest_id: ManifestId,
     device: Arc<hub_crypto::DeviceKeyBundle>,
     connection_events: HubConnectionEvents,
+    incoming_audio: Mutex<Option<IncomingAudioSessions>>,
     router: HubRouter,
 }
 
@@ -86,6 +93,12 @@ impl AccountProtocolServer {
             RoomLiveNetworkAuth::new(Arc::clone(&app), identity, Arc::clone(&device))?,
             RoomLiveIngressHandler,
         );
+        let (audio_responder, incoming_audio) =
+            incoming_audio_responder(AudioSessionResponderAuthService::new(
+                Arc::clone(&app),
+                identity.account_id(),
+                Arc::clone(&device),
+            ));
         let manifest_refresh_route = prepared_card.map(|prepared| {
             let card = prepared.card();
             ManifestRefreshRoute::new(
@@ -128,6 +141,10 @@ impl AccountProtocolServer {
             .accept_handler(
                 HubProtocol::RoomLive,
                 RoomLiveHandler::new(identity.iroh_endpoint_id(), room_live),
+            )?
+            .accept_handler(
+                HubProtocol::LiveAudio,
+                LiveAudioProtocolHandler::new(identity.iroh_endpoint_id(), audio_responder),
             )?;
         if let Some(route) = manifest_refresh_route {
             builder = builder.accept_handler(
@@ -174,6 +191,7 @@ impl AccountProtocolServer {
                 authority_manifest_id,
                 device,
                 connection_events,
+                incoming_audio: Mutex::new(Some(incoming_audio)),
                 router,
             },
             content_runtime,
@@ -208,6 +226,15 @@ impl AccountProtocolServer {
         self.authority_manifest_id
     }
 
+    pub fn take_incoming_audio_sessions(
+        &self,
+    ) -> Result<Option<IncomingAudioSessions>, AccountProtocolServerError> {
+        self.incoming_audio
+            .lock()
+            .map(|mut incoming| incoming.take())
+            .map_err(|_| AccountProtocolServerError::IncomingAudioState)
+    }
+
     pub async fn shutdown(self) -> Result<(), AccountProtocolServerError> {
         self.router
             .shutdown()
@@ -238,6 +265,8 @@ fn system_now_ms() -> Result<u64, AccountProtocolServerError> {
 pub enum AccountProtocolServerError {
     #[error("account network runtime failed to shut down")]
     RouterShutdown,
+    #[error("incoming live-audio session state is unavailable")]
+    IncomingAudioState,
     #[error("system clock is unavailable")]
     ClockUnavailable,
     #[error("system clock exceeds the supported range")]

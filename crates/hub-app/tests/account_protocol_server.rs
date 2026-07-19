@@ -53,6 +53,12 @@ async fn account_network_supervisor_restarts_all_alpns_after_authority_change() 
         supervisor.route_report(),
         Some(AccountNetworkRouteReport::default())
     );
+    let initial_audio_sessions = supervisor
+        .take_incoming_audio_sessions()
+        .unwrap()
+        .expect("initial runtime exposes one audio receiver");
+    assert!(supervisor.take_incoming_audio_sessions().unwrap().is_none());
+    drop(initial_audio_sessions);
 
     let client = EndpointConfig::new(SecretKey::from_bytes(&[72; 32]), EndpointMode::LocalOnly)
         .bind()
@@ -65,6 +71,7 @@ async fn account_network_supervisor_restarts_all_alpns_after_authority_change() 
         HubProtocol::DeviceSync,
         HubProtocol::PeerGovernance,
         HubProtocol::ManifestRefresh,
+        HubProtocol::LiveAudio,
     ] {
         let connection = timeout(
             Duration::from_secs(5),
@@ -131,6 +138,7 @@ async fn account_network_supervisor_restarts_all_alpns_after_authority_change() 
         1
     );
     assert_eq!(supervisor.restart_count(), 1);
+    assert!(supervisor.take_incoming_audio_sessions().unwrap().is_some());
     for protocol in [
         HubProtocol::FriendRequest,
         HubProtocol::FriendPacket,
@@ -138,6 +146,7 @@ async fn account_network_supervisor_restarts_all_alpns_after_authority_change() 
         HubProtocol::DeviceSync,
         HubProtocol::PeerGovernance,
         HubProtocol::ManifestRefresh,
+        HubProtocol::LiveAudio,
     ] {
         let connection = timeout(
             Duration::from_secs(5),

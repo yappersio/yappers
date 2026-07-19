@@ -7,7 +7,7 @@ use hub_store::LocalIdentity;
 use crate::{
     AccountContentRuntimeConfig, AccountNetworkReconcileReport, AccountNetworkRouteReport,
     AccountNetworkRuntime, AccountNetworkRuntimeConfig, AccountNetworkRuntimeError,
-    DefaultMailboxRoute, HubApp,
+    DefaultMailboxRoute, HubApp, IncomingAudioSessions,
 };
 
 const MAX_AUTHORITY_RESTART_ATTEMPTS: usize = 4;
@@ -140,6 +140,14 @@ impl AccountNetworkSupervisor {
         self.runtime
             .as_ref()
             .ok_or(AccountNetworkSupervisorError::Stopped)
+    }
+
+    pub fn take_incoming_audio_sessions(
+        &self,
+    ) -> Result<Option<IncomingAudioSessions>, AccountNetworkSupervisorError> {
+        self.active_runtime()?
+            .take_incoming_audio_sessions()
+            .map_err(|error| AccountNetworkSupervisorError::IncomingAudio(Box::new(error)))
     }
 
     pub async fn refresh_after_mutation(
@@ -309,6 +317,8 @@ pub enum AccountNetworkSupervisorError {
     RestartCounterExhausted,
     #[error("account network authority did not stabilize during bounded restart")]
     AuthorityUnstable,
+    #[error("incoming live-audio session receiver is unavailable: {0}")]
+    IncomingAudio(Box<AccountNetworkRuntimeError>),
     #[error("account network route refresh failed and networking was stopped: {0}")]
     RefreshStopped(Box<AccountNetworkRuntimeError>),
     #[error(
