@@ -58,6 +58,7 @@ async fn bounded_transport_sends_live_datagram_without_waiting() {
 
     assert!(connection.max_datagram_size().is_some_and(|size| size >= 4));
     assert!(connection.datagram_send_buffer_space() > 0);
+    assert!(connection.selected_rtt().is_some());
     connection.send_datagram(b"live".to_vec()).unwrap();
     assert_eq!(
         timeout(Duration::from_secs(5), receiver)

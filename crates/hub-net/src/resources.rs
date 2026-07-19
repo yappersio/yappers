@@ -491,6 +491,16 @@ impl HubConnection {
         }
     }
 
+    /// Current RTT estimate for the selected direct or relay path.
+    #[must_use]
+    pub fn selected_rtt(&self) -> Option<Duration> {
+        self.inner
+            .paths()
+            .iter()
+            .find(|path| path.is_selected())
+            .and_then(|path| self.inner.rtt(path.id()))
+    }
+
     /// Derives connection-bound secret material using Iroh's TLS exporter.
     pub fn export_keying_material(
         &self,
