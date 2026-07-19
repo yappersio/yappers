@@ -14,6 +14,7 @@ mod account_sync;
 mod account_sync_runtime;
 mod account_view_publication;
 mod activity;
+mod audio_control_authoring;
 mod content_cancel;
 mod content_download;
 mod content_finalize;
@@ -130,6 +131,7 @@ pub use activity::{
     StreamActivityItem, StreamActivityObservation, StreamActivityState,
     StreamActivityTransportPath,
 };
+pub use audio_control_authoring::{AudioControlAuthoring, AudioControlAuthoringError};
 pub use content_cancel::{
     ContentCancellationError, ContentCancellationReport, cancel_content_transfer,
 };
@@ -1185,6 +1187,11 @@ impl HubApp {
     #[must_use]
     pub const fn friend_packet_authoring(&self) -> FriendPacketAuthoring<'_> {
         FriendPacketAuthoring::new(self)
+    }
+
+    #[must_use]
+    pub const fn audio_control_authoring(&self) -> AudioControlAuthoring<'_> {
+        AudioControlAuthoring::new(self)
     }
 
     #[must_use]

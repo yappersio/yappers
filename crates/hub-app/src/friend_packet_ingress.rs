@@ -4,6 +4,10 @@ use std::{
 };
 
 use hub_core::{
+    audio::{
+        AUDIO_ACCEPT_CONTENT_TYPE, AUDIO_OFFER_CONTENT_TYPE, AUDIO_REJECT_CONTENT_TYPE,
+        AUDIO_STOP_CONTENT_TYPE,
+    },
     codec::{CanonicalWireError, decode_canonical_body},
     content::{CONTENT_OFFER_CONTENT_TYPE, CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE, ContentOffer},
     content_provider::CONTENT_PROVIDER_CLAIM_CONTENT_TYPE,
@@ -231,6 +235,30 @@ impl FriendPacketIngress {
                 build_receipt,
             )?,
             STREAM_STOP_CONTENT_TYPE => self.app.store().inbox().receive_stream_stop(
+                &verified_packet,
+                &plaintext,
+                now_ms,
+                build_receipt,
+            )?,
+            AUDIO_OFFER_CONTENT_TYPE => self.app.store().inbox().receive_audio_offer(
+                &verified_packet,
+                &plaintext,
+                now_ms,
+                build_receipt,
+            )?,
+            AUDIO_ACCEPT_CONTENT_TYPE => self.app.store().inbox().receive_audio_accept(
+                &verified_packet,
+                &plaintext,
+                now_ms,
+                build_receipt,
+            )?,
+            AUDIO_REJECT_CONTENT_TYPE => self.app.store().inbox().receive_audio_reject(
+                &verified_packet,
+                &plaintext,
+                now_ms,
+                build_receipt,
+            )?,
+            AUDIO_STOP_CONTENT_TYPE => self.app.store().inbox().receive_audio_stop(
                 &verified_packet,
                 &plaintext,
                 now_ms,
