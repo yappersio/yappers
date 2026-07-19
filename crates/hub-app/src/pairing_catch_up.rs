@@ -484,7 +484,9 @@ impl PairingCatchUpError {
 
     pub fn history_is_unavailable(&self) -> bool {
         match self {
-            Self::PeerGovernanceTargetUnavailable | Self::CatalogTargetMismatch => true,
+            Self::PeerGovernanceTargetUnavailable
+            | Self::CatalogTargetMismatch
+            | Self::AccountCoreMissing => true,
             Self::DeviceSync(error) => matches!(
                 error.as_ref(),
                 DeviceSyncNetworkError::Connect(_) | DeviceSyncNetworkError::ConnectionTimeout
@@ -504,5 +506,15 @@ impl PairingCatchUpError {
 impl From<DeviceCatalogError> for PairingCatchUpError {
     fn from(error: DeviceCatalogError) -> Self {
         Self::Catalog(Box::new(error))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PairingCatchUpError;
+
+    #[test]
+    fn missing_account_core_is_unavailable_pairing_history() {
+        assert!(PairingCatchUpError::AccountCoreMissing.history_is_unavailable());
     }
 }
