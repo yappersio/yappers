@@ -225,6 +225,54 @@ impl<'store> LocalDiagnosticRepository<'store> {
         Ok(records)
     }
 
+    pub fn recent_for_protocol(
+        &self,
+        account_id: AccountId,
+        protocol: LocalDiagnosticProtocol,
+        limit: usize,
+    ) -> Result<Vec<LocalDiagnosticRecord>, LocalDiagnosticStoreError> {
+        if limit > MAX_RECENT_LOCAL_DIAGNOSTICS {
+            return Err(LocalDiagnosticStoreError::InvalidLimit);
+        }
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let diagnostics = read
+            .open_table(schema::LOCAL_DIAGNOSTICS)
+            .map_err(StoreError::from)?;
+        let (start, end) = account_range(account_id);
+        let mut records = Vec::new();
+        let mut scanned = 0_usize;
+        for entry in diagnostics
+            .range(start.as_slice()..=end.as_slice())
+            .map_err(StoreError::from)?
+        {
+            let (key, value) = entry.map_err(StoreError::from)?;
+            scanned = scanned
+                .checked_add(1)
+                .ok_or(LocalDiagnosticStoreError::Corrupt(
+                    "diagnostic count exceeds retention limit",
+                ))?;
+            if scanned > MAX_LOCAL_DIAGNOSTIC_RECORDS_PER_ACCOUNT {
+                return Err(LocalDiagnosticStoreError::Corrupt(
+                    "diagnostic count exceeds retention limit",
+                ));
+            }
+            let record = decode_record(account_id, key.value(), value.value())?;
+            if record.observation.protocol == protocol {
+                records.push(record);
+            }
+        }
+        records.reverse();
+        records.truncate(limit);
+        Ok(records)
+    }
+
     pub fn retained_count(
         &self,
         account_id: AccountId,

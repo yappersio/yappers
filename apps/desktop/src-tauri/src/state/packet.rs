@@ -13,8 +13,9 @@ use serde::{Deserialize, Serialize};
 use crate::network::DesktopPacketNetworkError;
 
 use super::{
-    AppSnapshot, DesktopState, DesktopStateError, StartupAccount, encode_id,
-    friendship::FriendDeliveryPathSnapshot, now_ms, parse_account_id, parse_delivery_id,
+    AppSnapshot, DesktopState, DesktopStateError, StartupAccount,
+    content::ContentProviderActivitySnapshot, encode_id, friendship::FriendDeliveryPathSnapshot,
+    now_ms, parse_account_id, parse_delivery_id,
 };
 
 const ACTIVITY_PAGE_ITEMS: usize = 100;
@@ -45,6 +46,7 @@ impl PacketDeliveryResponse {
 pub struct RecentActivityResponse {
     pub(super) revision: u64,
     pub(super) items: Vec<ActivityItemSnapshot>,
+    pub(super) provider_items: Vec<ContentProviderActivitySnapshot>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -202,9 +204,11 @@ impl DesktopState {
             .activity()
             .recent(identity.account_id(), 50)
             .map_err(|_| DesktopStateError::ActivityProjection)?;
+        let provider_items = self.recent_content_provider_activity(identity.account_id())?;
         Ok(RecentActivityResponse {
             revision: self.revision.load(Ordering::Acquire),
             items: items.into_iter().map(ActivityItemSnapshot::from).collect(),
+            provider_items,
         })
     }
 

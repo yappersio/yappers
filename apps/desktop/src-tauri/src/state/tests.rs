@@ -53,6 +53,128 @@ async fn content_storage_initializes_reconciles_and_shuts_down() {
     assert!(state.content_blobs.lock().await.is_none());
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn content_resource_settings_update_unknown_overrides_and_persist() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open_with_network(Some(directory.path()), None).unwrap();
+    state.create_account().await.unwrap();
+
+    let initial = serde_json::to_value(state.content_resource_settings().await.unwrap()).unwrap();
+    assert_eq!(initial["policyRevision"], 0);
+    assert_eq!(initial["enabled"], false);
+    assert_eq!(initial["networkSignal"], "unknown");
+    assert_eq!(initial["batterySignal"], "unknown");
+
+    let input = serde_json::from_value(serde_json::json!({
+        "expectedRevision": 0,
+        "enabled": true,
+        "paused": false,
+        "maxDiskBytes": 1_073_741_824_u64,
+        "maxContentCount": 1_000,
+        "maxServeConcurrency": 2,
+        "maxUploadBytesPerSecond": 1_048_576_u64,
+        "networkCondition": "allow_unknown",
+        "batteryCondition": "allow_unknown",
+        "retentionMs": 86_400_000_u64
+    }))
+    .unwrap();
+    let updated = serde_json::to_value(
+        state
+            .replace_content_resource_settings(input)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(updated["policyRevision"], 1);
+    assert_eq!(updated["revision"], 2);
+    assert_eq!(updated["decision"], "allowed");
+
+    let reloaded = serde_json::to_value(state.content_resource_settings().await.unwrap()).unwrap();
+    assert_eq!(reloaded["policyRevision"], 1);
+    assert_eq!(reloaded["maxDiskBytes"], 1_073_741_824_u64);
+    assert_eq!(reloaded["networkCondition"], "allow_unknown");
+
+    for marker in [61_u8, 62] {
+        state
+            .app
+            .store()
+            .content_pins()
+            .acquire_lease(
+                hub_core::ids::ContentId::from_bytes([marker; 32]),
+                hub_core::ids::CiphertextBlobHash::from_bytes([marker.wrapping_add(1); 32]),
+                1,
+                hub_store::ContentLeaseToken::from_bytes([marker; 16]),
+                hub_store::ContentLeaseKind::Serve,
+                now_ms().unwrap(),
+                10_000,
+            )
+            .unwrap();
+    }
+    let saturated = serde_json::to_value(state.content_resource_settings().await.unwrap()).unwrap();
+    assert_eq!(saturated["decision"], "serve_concurrency_limit");
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn recent_activity_includes_only_redacted_content_provider_diagnostics() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open_with_network(Some(directory.path()), None).unwrap();
+    state.create_account().await.unwrap();
+    let StartupAccount::Ready(identity) = state.ready_account().unwrap() else {
+        panic!("account should be ready");
+    };
+    state
+        .app
+        .store()
+        .local_diagnostics()
+        .append(
+            identity.account_id(),
+            123,
+            hub_store::LocalDiagnosticObservation {
+                direction: hub_store::LocalDiagnosticDirection::Outbound,
+                protocol: hub_store::LocalDiagnosticProtocol::FriendPacket,
+                outcome: hub_store::LocalDiagnosticOutcome::Accepted,
+                byte_count: 99,
+                provider_detail: None,
+            },
+        )
+        .unwrap();
+    state
+        .app
+        .store()
+        .local_diagnostics()
+        .append(
+            identity.account_id(),
+            124,
+            hub_store::LocalDiagnosticObservation {
+                direction: hub_store::LocalDiagnosticDirection::Outbound,
+                protocol: hub_store::LocalDiagnosticProtocol::ContentProvider,
+                outcome: hub_store::LocalDiagnosticOutcome::Accepted,
+                byte_count: 4_096,
+                provider_detail: Some(hub_store::LocalDiagnosticProviderDetail {
+                    content_id_prefix: Some([1; 8]),
+                    ciphertext_hash_prefix: [2; 8],
+                    endpoint_id_prefix: Some([3; 8]),
+                    authorized_peer_account_id: None,
+                }),
+            },
+        )
+        .unwrap();
+
+    let activity = serde_json::to_value(state.recent_activity().await.unwrap()).unwrap();
+    let providers = activity["providerItems"].as_array().unwrap();
+    assert_eq!(providers.len(), 1);
+    assert_eq!(providers[0]["byteCount"], 4_096);
+    assert_eq!(providers[0]["contentIdPrefix"], "0101010101010101");
+    assert_eq!(providers[0]["ciphertextHashPrefix"], "0202020202020202");
+    assert_eq!(providers[0]["endpointIdPrefix"], "0303030303030303");
+    assert_eq!(
+        providers[0]["authorizedPeerAccountId"],
+        serde_json::Value::Null
+    );
+}
+
 #[tokio::test]
 async fn content_storage_recovers_gc_claim_before_admission() {
     let directory = tempfile::tempdir().unwrap();

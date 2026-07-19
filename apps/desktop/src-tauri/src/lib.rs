@@ -53,6 +53,8 @@ pub fn run() {
             commands::accept_contact,
             commands::send_packet,
             commands::get_recent_activity,
+            commands::get_content_resource_settings,
+            commands::update_content_resource_settings,
             commands::get_activity_page,
             commands::retry_delivery,
             commands::cancel_delivery,

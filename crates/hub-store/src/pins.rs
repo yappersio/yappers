@@ -498,6 +498,26 @@ impl<'store> ContentPinRepository<'store> {
         leases.sort_by_key(|lease| *lease.token.as_bytes());
         Ok(leases)
     }
+
+    pub fn active_lease_count(
+        &self,
+        kind: ContentLeaseKind,
+    ) -> Result<usize, ContentPinStoreError> {
+        let lease_now_ms = self.store.content_lease_now_ms();
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::CONTENT_LEASES)?;
+        let mut count = 0_usize;
+        for row in table.iter()? {
+            let (key, value) = row?;
+            let lease = decode_lease(decode_lease_key(key.value())?, value.value())?;
+            if lease.kind == kind && lease.expires_at_ms > lease_now_ms {
+                count = count
+                    .checked_add(1)
+                    .ok_or(ContentPinStoreError::LeaseQuota)?;
+            }
+        }
+        Ok(count)
+    }
 }
 
 pub(crate) fn add_reference_in_write(

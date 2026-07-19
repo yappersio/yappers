@@ -3,8 +3,9 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::state::{
     AccountBackupResponse, ActivityCursorSnapshot, ActivityPageResponse, AppSnapshot,
-    ApprovedPairingResponse, DeliveryActionResponse, DesktopState, DesktopStateError,
-    DeviceRevokeResponse, FriendControlResponse, JoinerPairingAttemptError, PacketDeliveryResponse,
+    ApprovedPairingResponse, ContentResourcePolicyInput, ContentResourceSettingsResponse,
+    DeliveryActionResponse, DesktopState, DesktopStateError, DeviceRevokeResponse,
+    FriendControlResponse, JoinerPairingAttemptError, PacketDeliveryResponse,
     RecentActivityResponse, StartedJoinerPairing,
 };
 
@@ -62,6 +63,10 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::PacketNetworkUnavailable => "packet_network_unavailable",
             DesktopStateError::PacketDelivery => "packet_delivery_failed",
             DesktopStateError::ActivityProjection => "activity_projection_failed",
+            DesktopStateError::ContentResourcePolicy => "content_resource_policy_failed",
+            DesktopStateError::ContentResourcePolicyRefreshPending => {
+                "content_resource_policy_refresh_pending"
+            }
             DesktopStateError::DeliveryAction => "delivery_action_failed",
             DesktopStateError::DeliveryNotRetryable => "delivery_not_retryable",
             DesktopStateError::InvalidDeviceId => "invalid_device_id",
@@ -363,6 +368,32 @@ pub async fn get_recent_activity(
     state: State<'_, DesktopState>,
 ) -> Result<RecentActivityResponse, CommandError> {
     state.recent_activity().await.map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn get_content_resource_settings(
+    state: State<'_, DesktopState>,
+) -> Result<ContentResourceSettingsResponse, CommandError> {
+    state.content_resource_settings().await.map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn update_content_resource_settings(
+    settings: ContentResourcePolicyInput,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<ContentResourceSettingsResponse, CommandError> {
+    let result = state.replace_content_resource_settings(settings).await;
+    match result {
+        Ok(response) => {
+            emit_revision(&app, response.revision());
+            Ok(response)
+        }
+        Err(error) => {
+            emit_revision(&app, state.revision());
+            Err(error.into())
+        }
+    }
 }
 
 #[tauri::command]

@@ -1,0 +1,309 @@
+use std::sync::atomic::Ordering;
+
+use hub_app::{
+    ContentResourceCondition, ContentResourceDecision, LocalDiagnosticDirection,
+    LocalDiagnosticOutcome, LocalDiagnosticProtocol, evaluate_content_resource_policy,
+    replace_content_resource_policy,
+};
+use hub_store::{ContentLeaseKind, ContentResourceConditionPolicy, ContentResourcePolicy};
+use serde::{Deserialize, Serialize};
+
+use super::{DesktopState, DesktopStateError};
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContentConditionPolicySnapshot {
+    RequireAllowed,
+    AllowUnknown,
+    AllowConstrained,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ContentResourcePolicyInput {
+    expected_revision: u64,
+    enabled: bool,
+    paused: bool,
+    max_disk_bytes: u64,
+    max_content_count: u32,
+    max_serve_concurrency: u16,
+    max_upload_bytes_per_second: u64,
+    network_condition: ContentConditionPolicySnapshot,
+    battery_condition: ContentConditionPolicySnapshot,
+    retention_ms: u64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContentResourceSettingsResponse {
+    revision: u64,
+    policy_revision: u64,
+    enabled: bool,
+    paused: bool,
+    max_disk_bytes: u64,
+    max_content_count: u32,
+    max_serve_concurrency: u16,
+    max_upload_bytes_per_second: u64,
+    network_condition: ContentConditionPolicySnapshot,
+    battery_condition: ContentConditionPolicySnapshot,
+    retention_ms: u64,
+    network_signal: ContentConditionSnapshot,
+    battery_signal: ContentConditionSnapshot,
+    ciphertext_bytes: u64,
+    content_count: u32,
+    decision: ContentDecisionSnapshot,
+}
+
+impl ContentResourceSettingsResponse {
+    #[must_use]
+    pub const fn revision(&self) -> u64 {
+        self.revision
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ContentConditionSnapshot {
+    Allowed,
+    Constrained,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ContentDecisionSnapshot {
+    Allowed,
+    Disabled,
+    Paused,
+    BandwidthLimit,
+    NetworkConstrained,
+    BatteryConstrained,
+    DiskLimit,
+    ContentCountLimit,
+    ServeConcurrencyLimit,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ContentProviderActivitySnapshot {
+    sequence: u64,
+    occurred_at_ms: u64,
+    direction: ContentProviderActivityDirection,
+    outcome: ContentProviderActivityOutcome,
+    byte_count: u64,
+    content_id_prefix: Option<String>,
+    ciphertext_hash_prefix: String,
+    endpoint_id_prefix: Option<String>,
+    authorized_peer_account_id: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ContentProviderActivityDirection {
+    Inbound,
+    Outbound,
+    Internal,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ContentProviderActivityOutcome {
+    Connected,
+    Accepted,
+    Rejected,
+    Malformed,
+    InvalidSignature,
+    TimedOut,
+    RateLimited,
+    RetryScheduled,
+    TransportError,
+}
+
+impl DesktopState {
+    pub async fn content_resource_settings(
+        &self,
+    ) -> Result<ContentResourceSettingsResponse, DesktopStateError> {
+        let _operation = self.operations.lock().await;
+        self.ready_account()?;
+        self.build_content_resource_settings(self.revision.load(Ordering::Acquire))
+    }
+
+    pub async fn replace_content_resource_settings(
+        &self,
+        input: ContentResourcePolicyInput,
+    ) -> Result<ContentResourceSettingsResponse, DesktopStateError> {
+        let _operation = self.operations.lock().await;
+        self.ready_account()?;
+        replace_content_resource_policy(
+            &self.app,
+            input.expected_revision,
+            ContentResourcePolicy {
+                enabled: input.enabled,
+                paused: input.paused,
+                max_disk_bytes: input.max_disk_bytes,
+                max_content_count: input.max_content_count,
+                max_serve_concurrency: input.max_serve_concurrency,
+                max_upload_bytes_per_second: input.max_upload_bytes_per_second,
+                network_condition: input.network_condition.into(),
+                battery_condition: input.battery_condition.into(),
+                retention_ms: input.retention_ms,
+            },
+        )
+        .map_err(|_| DesktopStateError::ContentResourcePolicy)?;
+        let signals = *self.content_resource_signals.borrow();
+        self.content_resource_signals.send_replace(signals);
+        let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        self.build_content_resource_settings(revision)
+            .map_err(|_| DesktopStateError::ContentResourcePolicyRefreshPending)
+    }
+
+    pub(super) fn recent_content_provider_activity(
+        &self,
+        account_id: hub_core::ids::AccountId,
+    ) -> Result<Vec<ContentProviderActivitySnapshot>, DesktopStateError> {
+        self.app
+            .activity()
+            .recent_local_diagnostics_for_protocol(
+                account_id,
+                LocalDiagnosticProtocol::ContentProvider,
+                50,
+            )
+            .map_err(|_| DesktopStateError::ActivityProjection)
+            .map(|records| {
+                records
+                    .into_iter()
+                    .filter_map(ContentProviderActivitySnapshot::from_record)
+                    .collect()
+            })
+    }
+
+    fn build_content_resource_settings(
+        &self,
+        revision: u64,
+    ) -> Result<ContentResourceSettingsResponse, DesktopStateError> {
+        let signals = *self.content_resource_signals.borrow();
+        let active_serves = self
+            .app
+            .store()
+            .content_pins()
+            .active_lease_count(ContentLeaseKind::Serve)
+            .map_err(|_| DesktopStateError::ContentResourcePolicy)?;
+        let active_serves = u16::try_from(active_serves).unwrap_or(u16::MAX);
+        let evaluation = evaluate_content_resource_policy(&self.app, signals, active_serves, 0, 0)
+            .map_err(|_| DesktopStateError::ContentResourcePolicy)?;
+        let policy = evaluation.policy.policy;
+        Ok(ContentResourceSettingsResponse {
+            revision,
+            policy_revision: evaluation.policy.revision,
+            enabled: policy.enabled,
+            paused: policy.paused,
+            max_disk_bytes: policy.max_disk_bytes,
+            max_content_count: policy.max_content_count,
+            max_serve_concurrency: policy.max_serve_concurrency,
+            max_upload_bytes_per_second: policy.max_upload_bytes_per_second,
+            network_condition: policy.network_condition.into(),
+            battery_condition: policy.battery_condition.into(),
+            retention_ms: policy.retention_ms,
+            network_signal: signals.network.into(),
+            battery_signal: signals.battery.into(),
+            ciphertext_bytes: evaluation.usage.ciphertext_bytes,
+            content_count: evaluation.usage.content_count,
+            decision: evaluation.decision.into(),
+        })
+    }
+}
+
+impl ContentProviderActivitySnapshot {
+    fn from_record(record: hub_app::LocalDiagnosticRecord) -> Option<Self> {
+        let detail = record.observation.provider_detail?;
+        Some(Self {
+            sequence: record.sequence,
+            occurred_at_ms: record.occurred_at_ms,
+            direction: record.observation.direction.into(),
+            outcome: record.observation.outcome.into(),
+            byte_count: record.observation.byte_count,
+            content_id_prefix: detail.content_id_prefix.map(encode_prefix),
+            ciphertext_hash_prefix: encode_prefix(detail.ciphertext_hash_prefix),
+            endpoint_id_prefix: detail.endpoint_id_prefix.map(encode_prefix),
+            authorized_peer_account_id: detail
+                .authorized_peer_account_id
+                .map(|account_id| super::encode_id(account_id.as_bytes())),
+        })
+    }
+}
+
+impl From<ContentConditionPolicySnapshot> for ContentResourceConditionPolicy {
+    fn from(value: ContentConditionPolicySnapshot) -> Self {
+        match value {
+            ContentConditionPolicySnapshot::RequireAllowed => Self::RequireAllowed,
+            ContentConditionPolicySnapshot::AllowUnknown => Self::AllowUnknown,
+            ContentConditionPolicySnapshot::AllowConstrained => Self::AllowConstrained,
+        }
+    }
+}
+
+impl From<ContentResourceConditionPolicy> for ContentConditionPolicySnapshot {
+    fn from(value: ContentResourceConditionPolicy) -> Self {
+        match value {
+            ContentResourceConditionPolicy::RequireAllowed => Self::RequireAllowed,
+            ContentResourceConditionPolicy::AllowUnknown => Self::AllowUnknown,
+            ContentResourceConditionPolicy::AllowConstrained => Self::AllowConstrained,
+        }
+    }
+}
+
+impl From<ContentResourceCondition> for ContentConditionSnapshot {
+    fn from(value: ContentResourceCondition) -> Self {
+        match value {
+            ContentResourceCondition::Allowed => Self::Allowed,
+            ContentResourceCondition::Constrained => Self::Constrained,
+            ContentResourceCondition::Unknown => Self::Unknown,
+        }
+    }
+}
+
+impl From<ContentResourceDecision> for ContentDecisionSnapshot {
+    fn from(value: ContentResourceDecision) -> Self {
+        match value {
+            ContentResourceDecision::Allowed => Self::Allowed,
+            ContentResourceDecision::Disabled => Self::Disabled,
+            ContentResourceDecision::Paused => Self::Paused,
+            ContentResourceDecision::BandwidthLimit => Self::BandwidthLimit,
+            ContentResourceDecision::NetworkConstrained => Self::NetworkConstrained,
+            ContentResourceDecision::BatteryConstrained => Self::BatteryConstrained,
+            ContentResourceDecision::DiskLimit => Self::DiskLimit,
+            ContentResourceDecision::ContentCountLimit => Self::ContentCountLimit,
+            ContentResourceDecision::ServeConcurrencyLimit => Self::ServeConcurrencyLimit,
+        }
+    }
+}
+
+impl From<LocalDiagnosticDirection> for ContentProviderActivityDirection {
+    fn from(value: LocalDiagnosticDirection) -> Self {
+        match value {
+            LocalDiagnosticDirection::Inbound => Self::Inbound,
+            LocalDiagnosticDirection::Outbound => Self::Outbound,
+            LocalDiagnosticDirection::Internal => Self::Internal,
+        }
+    }
+}
+
+impl From<LocalDiagnosticOutcome> for ContentProviderActivityOutcome {
+    fn from(value: LocalDiagnosticOutcome) -> Self {
+        match value {
+            LocalDiagnosticOutcome::Connected => Self::Connected,
+            LocalDiagnosticOutcome::Accepted => Self::Accepted,
+            LocalDiagnosticOutcome::Rejected => Self::Rejected,
+            LocalDiagnosticOutcome::Malformed => Self::Malformed,
+            LocalDiagnosticOutcome::InvalidSignature => Self::InvalidSignature,
+            LocalDiagnosticOutcome::TimedOut => Self::TimedOut,
+            LocalDiagnosticOutcome::RateLimited => Self::RateLimited,
+            LocalDiagnosticOutcome::RetryScheduled => Self::RetryScheduled,
+            LocalDiagnosticOutcome::TransportError => Self::TransportError,
+        }
+    }
+}
+
+fn encode_prefix(prefix: [u8; 8]) -> String {
+    data_encoding::HEXLOWER.encode(&prefix)
+}

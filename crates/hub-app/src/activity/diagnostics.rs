@@ -1,7 +1,7 @@
 use hub_core::ids::AccountId;
 use hub_store::{
-    LocalDiagnosticObservation, LocalDiagnosticRecord, LocalDiagnosticStoreError,
-    MAX_RECENT_LOCAL_DIAGNOSTICS,
+    LocalDiagnosticObservation, LocalDiagnosticProtocol, LocalDiagnosticRecord,
+    LocalDiagnosticStoreError, MAX_RECENT_LOCAL_DIAGNOSTICS,
 };
 
 use super::NetworkActivityUseCases;
@@ -20,6 +20,22 @@ impl NetworkActivityUseCases<'_> {
             .store()
             .local_diagnostics()
             .recent(account_id, limit)?)
+    }
+
+    pub fn recent_local_diagnostics_for_protocol(
+        &self,
+        account_id: AccountId,
+        protocol: LocalDiagnosticProtocol,
+        limit: usize,
+    ) -> Result<Vec<LocalDiagnosticRecord>, LocalDiagnosticQueryError> {
+        if limit > MAX_RECENT_LOCAL_DIAGNOSTICS {
+            return Err(LocalDiagnosticQueryError::InvalidLimit);
+        }
+        Ok(self
+            .app
+            .store()
+            .local_diagnostics()
+            .recent_for_protocol(account_id, protocol, limit)?)
     }
 
     pub(crate) fn record_local_diagnostic(
@@ -49,7 +65,7 @@ mod tests {
     use hub_core::ids::AccountId;
     use hub_store::{
         LocalDiagnosticDirection, LocalDiagnosticObservation, LocalDiagnosticOutcome,
-        LocalDiagnosticProtocol, MAX_RECENT_LOCAL_DIAGNOSTICS,
+        LocalDiagnosticProtocol, LocalDiagnosticProviderDetail, MAX_RECENT_LOCAL_DIAGNOSTICS,
     };
 
     use crate::HubApp;
@@ -88,5 +104,56 @@ mod tests {
                 .recent_local_diagnostics(account_id, MAX_RECENT_LOCAL_DIAGNOSTICS + 1),
             Err(LocalDiagnosticQueryError::InvalidLimit)
         ));
+    }
+
+    #[test]
+    fn protocol_query_finds_records_older_than_unrelated_recent_activity() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        let account_id = AccountId::from_bytes([34; 32]);
+        app.activity()
+            .record_local_diagnostic(
+                account_id,
+                1,
+                LocalDiagnosticObservation {
+                    direction: LocalDiagnosticDirection::Outbound,
+                    protocol: LocalDiagnosticProtocol::ContentProvider,
+                    outcome: LocalDiagnosticOutcome::Accepted,
+                    byte_count: 512,
+                    provider_detail: Some(LocalDiagnosticProviderDetail {
+                        content_id_prefix: Some([1; 8]),
+                        ciphertext_hash_prefix: [2; 8],
+                        endpoint_id_prefix: Some([3; 8]),
+                        authorized_peer_account_id: None,
+                    }),
+                },
+            )
+            .unwrap();
+        for marker in 2..=57_u64 {
+            app.activity()
+                .record_local_diagnostic(
+                    account_id,
+                    marker,
+                    LocalDiagnosticObservation {
+                        direction: LocalDiagnosticDirection::Inbound,
+                        protocol: LocalDiagnosticProtocol::FriendPacket,
+                        outcome: LocalDiagnosticOutcome::Accepted,
+                        byte_count: marker,
+                        provider_detail: None,
+                    },
+                )
+                .unwrap();
+        }
+
+        let provider = app
+            .activity()
+            .recent_local_diagnostics_for_protocol(
+                account_id,
+                LocalDiagnosticProtocol::ContentProvider,
+                50,
+            )
+            .unwrap();
+        assert_eq!(provider.len(), 1);
+        assert_eq!(provider[0].observation.byte_count, 512);
     }
 }

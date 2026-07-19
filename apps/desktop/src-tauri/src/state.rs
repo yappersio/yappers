@@ -51,6 +51,8 @@ pub use packet::{
     ActivityCursorSnapshot, ActivityPageResponse, DeliveryActionResponse, PacketDeliveryResponse,
     RecentActivityResponse,
 };
+mod content;
+pub use content::{ContentResourcePolicyInput, ContentResourceSettingsResponse};
 mod device;
 pub use device::DeviceRevokeResponse;
 mod profile;
@@ -226,6 +228,8 @@ pub enum DesktopStateError {
     PacketNetworkUnavailable,
     PacketDelivery,
     ActivityProjection,
+    ContentResourcePolicy,
+    ContentResourcePolicyRefreshPending,
     DeliveryAction,
     DeliveryNotRetryable,
     InvalidDeviceId,

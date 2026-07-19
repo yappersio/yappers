@@ -274,6 +274,13 @@ fn active_serve_lease_blocks_gc_and_restarts_grace_after_release() {
             100,
         )
         .unwrap();
+    assert_eq!(
+        store
+            .content_pins()
+            .active_lease_count(ContentLeaseKind::Serve)
+            .unwrap(),
+        1
+    );
     assert!(
         store
             .content_gc()
@@ -286,6 +293,13 @@ fn active_serve_lease_blocks_gc_and_restarts_grace_after_release() {
         .content_pins()
         .release_lease(content(1), lease, NOW_MS + 3)
         .unwrap();
+    assert_eq!(
+        store
+            .content_pins()
+            .active_lease_count(ContentLeaseKind::Serve)
+            .unwrap(),
+        0
+    );
     let record = store.content_pins().get(content(1)).unwrap().unwrap();
     assert_eq!(record.retained_until_ms, retained_until_ms);
     assert_eq!(record.eligible_after_ms, Some(retained_until_ms));
