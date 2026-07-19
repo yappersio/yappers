@@ -39,6 +39,7 @@ use hub_core::{
     room_live::{RoomProviderHintUnsigned, SignedRoomProviderHint},
     room_operation::{RoomOperationUnsigned, SignedRoomOperation},
     room_session::{RoomSessionProofUnsigned, SignedRoomSessionProof},
+    stream_resume::{StreamResumeCapability, StreamResumeCapabilityUnsigned},
     wire::{Ed25519PublicKey, Ed25519Signature, WireVersion},
 };
 
@@ -333,6 +334,40 @@ pub(crate) fn sign_room_durability_claim(
         unsigned,
         device_signature,
     })
+}
+
+pub(crate) fn sign_stream_resume_capability(
+    signing_key: &SigningSecret,
+    unsigned: StreamResumeCapabilityUnsigned,
+) -> Result<StreamResumeCapability, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let device_signature = sign_canonical(
+        signing_key,
+        SignatureDomain::StreamResumeCapability,
+        &unsigned,
+    )?;
+    Ok(StreamResumeCapability {
+        version: WireVersion::new(),
+        unsigned,
+        device_signature,
+    })
+}
+
+pub(crate) fn verify_stream_resume_capability_signature(
+    signing_public_key: Ed25519PublicKey,
+    capability: &StreamResumeCapability,
+) -> Result<(), CryptoError> {
+    capability
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    verify_canonical(
+        signing_public_key,
+        SignatureDomain::StreamResumeCapability,
+        &capability.unsigned,
+        capability.device_signature,
+    )
 }
 
 /// Verifies one durability-claim signature against a supplied device key.

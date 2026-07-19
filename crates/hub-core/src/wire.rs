@@ -233,6 +233,11 @@ fixed_wire_bytes!(
     32
 );
 fixed_wire_bytes!(
+    /// Fresh random nonce identifying one reliable-stream resume capability.
+    StreamResumeNonce,
+    16
+);
+fixed_wire_bytes!(
     /// Fresh public nonce contributed by one pairing-session initiator.
     PairingNonce,
     32

@@ -137,8 +137,10 @@ pub const CONTENT_PROVIDER_HINTS: usize = 8;
 pub const CONTENT_PROVIDER_CLAIM_TTL_MS: u64 = 24 * 60 * 60_000;
 pub const CONTENT_PROVIDER_CLAIM_REFRESH_MS: u64 = 6 * 60 * 60_000;
 pub const STREAM_CONTROL_BODY_BYTES: usize = 8_192;
+pub const STREAM_RESUME_CAPABILITY_BODY_BYTES: usize = 2_048;
 pub const STREAM_FEATURE_ID_BYTES: usize = 64;
 pub const STREAM_CONTROL_TTL_MS: u64 = 600_000;
+pub const STREAM_RESUME_CAPABILITY_TTL_MS: u64 = 600_000;
 pub const STREAM_MAX_DURATION_MS: u64 = 1_800_000;
 pub const STREAM_MAX_BYTES_PER_LANE: u64 = 1_073_741_824;
 pub const STREAM_DATA_FRAME_PAYLOAD_BYTES: usize = 65_536;
@@ -244,6 +246,7 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         MessageType::RoomSync => ROOM_SYNC_BODY_BYTES,
         MessageType::RoomBootstrap => ROOM_BOOTSTRAP_BODY_BYTES,
         MessageType::Content => CONTENT_CONTROL_BODY_BYTES,
+        MessageType::ByteStream => STREAM_RESUME_CAPABILITY_BODY_BYTES,
         MessageType::TransportBinding
         | MessageType::FriendDecision
         | MessageType::DeviceSync

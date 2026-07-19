@@ -16,6 +16,7 @@ use hub_core::{
     room_live::{RoomProviderHintUnsigned, SignedRoomProviderHint},
     room_operation::{RoomOperationUnsigned, SignedRoomOperation},
     room_session::{RoomSessionProofUnsigned, SignedRoomSessionProof},
+    stream_resume::{StreamResumeCapability, StreamResumeCapabilityUnsigned},
     wire::{Ed25519PublicKey, X25519PublicKey, derive_encryption_key_id},
 };
 use zeroize::Zeroizing;
@@ -29,8 +30,8 @@ use crate::{
         sign_mailbox_device_command, sign_manifest_refresh_page, sign_manifest_refresh_request,
         sign_packet, sign_peer_governance_page, sign_peer_governance_request, sign_profile_card,
         sign_receipt, sign_relationship_event, sign_room_durability_claim, sign_room_operation,
-        sign_room_provider_hint, sign_room_session_proof, sign_transport_binding,
-        verify_device_operation, verify_transport_binding,
+        sign_room_provider_hint, sign_room_session_proof, sign_stream_resume_capability,
+        sign_transport_binding, verify_device_operation, verify_transport_binding,
     },
 };
 
@@ -277,6 +278,39 @@ impl DeviceKeyBundle {
             return Err(CryptoError::SigningIdentityMismatch);
         }
         sign_room_durability_claim(&self.signing_key.0, unsigned)
+    }
+
+    pub fn sign_stream_resume_capability(
+        &self,
+        unsigned: StreamResumeCapabilityUnsigned,
+        issuer_manifest: &hub_core::manifest::DeviceManifest,
+    ) -> Result<StreamResumeCapability, CryptoError> {
+        unsigned
+            .validate_shape()
+            .map_err(|_| CryptoError::InvalidProtocolBody)?;
+        issuer_manifest
+            .validate_integrity()
+            .map_err(|_| CryptoError::InvalidProtocolBody)?;
+        if unsigned.issuer_account_id != issuer_manifest.id_body.account_id
+            || unsigned.issuer_manifest_id != issuer_manifest.manifest_id
+            || unsigned.issuer_device_id != self.device_id
+            || unsigned.issuer_device_generation != self.generation
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        let issuer = issuer_manifest
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .find(|entry| {
+                entry.device_id == self.device_id && entry.device_generation == self.generation
+            })
+            .ok_or(CryptoError::SigningIdentityMismatch)?;
+        if issuer.signing_public_key != self.signing_key.public_key() {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        sign_stream_resume_capability(&self.signing_key.0, unsigned)
     }
 
     pub(crate) fn sign_room_session_proof(

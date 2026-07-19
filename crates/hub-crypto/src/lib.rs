@@ -25,6 +25,7 @@ pub mod room_session;
 pub mod root;
 pub mod seed;
 pub mod signing;
+pub mod stream_resume;
 pub mod vault;
 
 pub use account_governance::{
@@ -84,6 +85,9 @@ pub use signing::{
     verify_relationship_event_signature, verify_room_durability_claim_signature,
     verify_room_operation_signature, verify_room_provider_hint_signature,
     verify_room_session_proof_signature, verify_root_governance, verify_transport_binding,
+};
+pub use stream_resume::{
+    CryptographicallyVerifiedStreamResumeCapability, verify_stream_resume_capability,
 };
 pub use vault::{
     DeviceVaultSession, PasswordKdfParams, RootVaultSession, UnlockThrottle, VaultCapabilities,

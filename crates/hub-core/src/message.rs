@@ -30,6 +30,7 @@ pub enum MessageType {
     RoomSync = 0x0013,
     RoomBootstrap = 0x0014,
     Content = 0x0015,
+    ByteStream = 0x0016,
 }
 
 impl MessageType {
@@ -58,6 +59,7 @@ impl MessageType {
             0x0013 => Some(Self::RoomSync),
             0x0014 => Some(Self::RoomBootstrap),
             0x0015 => Some(Self::Content),
+            0x0016 => Some(Self::ByteStream),
             _ => None,
         }
     }
