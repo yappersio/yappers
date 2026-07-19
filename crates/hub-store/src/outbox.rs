@@ -1,6 +1,7 @@
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     content::{CONTENT_OFFER_CONTENT_TYPE, ContentOffer},
+    content_provider::ContentProviderClaim,
     ids::{
         AccountId, CapabilityId, DeliveryId, DeviceId, GovernanceOpId, IrohEndpointId,
         MailboxInboxId, PacketId, RelationshipEventId,
@@ -11,6 +12,7 @@ use hub_core::{
     wire::{PacketKind, PacketNonce, PayloadClass, ReceiptStatus},
 };
 use hub_crypto::{CryptoError, EntropyError, EntropySource, VerifiedReceipt};
+use hub_viewbase::CompleteGovernance;
 use hub_viewbase::RelationshipLaneReduction;
 use redb::{ReadableDatabase, ReadableTable};
 
@@ -122,6 +124,15 @@ struct ContentFinalizationHook<'content> {
     now_ms: u64,
 }
 
+struct ContentProviderClaimHook<'content> {
+    local_account_id: AccountId,
+    expected_revision: Option<u64>,
+    provider_governance: &'content CompleteGovernance,
+    provider_authority_guard: &'content crate::RoomAccountAuthorityGuard,
+    claim: ContentProviderClaim,
+    now_ms: u64,
+}
+
 pub struct OutboxRepository<'store> {
     store: &'store Store,
 }
@@ -155,6 +166,8 @@ pub enum OutboxStoreError {
     ActivityPublication(#[from] crate::ActivityPublicationStoreError),
     #[error(transparent)]
     ContentTransfer(#[from] crate::ContentTransferStoreError),
+    #[error(transparent)]
+    ContentProvider(#[from] crate::ContentProviderStoreError),
     #[error("outbox sender selector is invalid")]
     InvalidSender,
     #[error("outbox delivery does not exist")]

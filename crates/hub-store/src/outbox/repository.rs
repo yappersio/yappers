@@ -28,6 +28,7 @@ impl<'store> OutboxRepository<'store> {
             None,
             None,
             None,
+            None,
         )
     }
 
@@ -49,6 +50,7 @@ impl<'store> OutboxRepository<'store> {
             |allocation, entropy| {
                 build(allocation, entropy).map(|(envelope, source)| (envelope, Some(source)))
             },
+            None,
             None,
             None,
             None,
@@ -77,6 +79,53 @@ impl<'store> OutboxRepository<'store> {
             None,
             Some(expected_frontier),
             None,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_new_with_content_provider_claim<E, F>(
+        &self,
+        sender: SenderSelector,
+        to_account: AccountId,
+        expected_frontier: &[GovernanceOpId],
+        local_account_id: AccountId,
+        expected_provider_revision: Option<u64>,
+        provider_governance: &CompleteGovernance,
+        provider_authority_guard: &crate::RoomAccountAuthorityGuard,
+        claim: ContentProviderClaim,
+        now_ms: u64,
+        entropy: &mut E,
+        build: F,
+    ) -> Result<OutboxDelivery, OutboxStoreError>
+    where
+        E: EntropySource,
+        F: FnOnce(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
+    {
+        if claim.unsigned.provider_account_id != local_account_id
+            || claim.unsigned.audience.contact_account_id != Some(to_account)
+            || sender.account_id != local_account_id
+        {
+            return Err(crate::ContentProviderStoreError::AudienceMismatch.into());
+        }
+        self.enqueue_new_inner(
+            sender,
+            to_account,
+            entropy,
+            |allocation, entropy| {
+                build(allocation, entropy).map(|(envelope, source)| (envelope, Some(source)))
+            },
+            None,
+            Some(expected_frontier),
+            None,
+            Some(ContentProviderClaimHook {
+                local_account_id,
+                expected_revision: expected_provider_revision,
+                provider_governance,
+                provider_authority_guard,
+                claim,
+                now_ms,
+            }),
         )
     }
 
@@ -112,6 +161,7 @@ impl<'store> OutboxRepository<'store> {
                 published,
                 now_ms,
             }),
+            None,
         )
     }
 
@@ -143,6 +193,7 @@ impl<'store> OutboxRepository<'store> {
             Some((local_account, target_event_id, verified_lane, records)),
             None,
             None,
+            None,
         )
     }
 
@@ -161,6 +212,7 @@ impl<'store> OutboxRepository<'store> {
         )>,
         expected_frontier: Option<&[GovernanceOpId]>,
         content_finalization: Option<ContentFinalizationHook<'_>>,
+        content_provider_claim: Option<ContentProviderClaimHook<'_>>,
     ) -> Result<OutboxDelivery, OutboxStoreError>
     where
         E: EntropySource,
@@ -380,6 +432,17 @@ impl<'store> OutboxRepository<'store> {
                 finalization.published,
                 delivery.envelope.delivery_id,
                 finalization.now_ms,
+            )?;
+        }
+        if let Some(provider) = content_provider_claim {
+            crate::content_provider_store::apply_contact_claim_exact_in_write(
+                &write,
+                provider.local_account_id,
+                provider.expected_revision,
+                provider.provider_governance,
+                provider.provider_authority_guard,
+                provider.claim,
+                provider.now_ms,
             )?;
         }
         write.commit().map_err(StoreError::from)?;

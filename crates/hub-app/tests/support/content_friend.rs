@@ -38,9 +38,19 @@ pub(super) async fn establish_accepted_peer_account(
     app: &Arc<HubApp>,
     local: &LocalAccount,
 ) -> LocalAccount {
-    let peer = LocalAccount::new_with(SECOND_MNEMONIC, 70);
+    establish_accepted_peer_account_with(app, local, SECOND_MNEMONIC, 70, 41).await
+}
+
+pub(super) async fn establish_accepted_peer_account_with(
+    app: &Arc<HubApp>,
+    local: &LocalAccount,
+    mnemonic: &str,
+    device_marker: u8,
+    request_marker: u8,
+) -> LocalAccount {
+    let peer = LocalAccount::new_with(mnemonic, device_marker);
     let live = support::live_authenticated_peer(peer.endpoint_secret.clone()).await;
-    let request_id = FriendRequestId::from_bytes([41; 16]);
+    let request_id = FriendRequestId::from_bytes([request_marker; 16]);
     let local_proof = proof_bytes(local);
 
     FriendRequestIngress::with_clock(
@@ -52,7 +62,7 @@ pub(super) async fn establish_accepted_peer_account(
     .unwrap()
     .receive(
         live.peer(),
-        FriendControlBody::Request(request_body(&peer, local, request_id)),
+        FriendControlBody::Request(request_body(&peer, local, request_id, request_marker)),
     )
     .unwrap();
     app.friend_authoring()
@@ -73,6 +83,7 @@ fn request_body(
     sender: &LocalAccount,
     receiver: &LocalAccount,
     request_id: FriendRequestId,
+    marker: u8,
 ) -> FriendRequestBody {
     let event_body = RelationshipContactRequested {
         version: WireVersion::new(),
@@ -121,7 +132,7 @@ fn request_body(
         &sender.manifest,
         &receiver.manifest,
         PacketMetadata {
-            delivery_id: DeliveryId::from_bytes([42; 16]),
+            delivery_id: DeliveryId::from_bytes([marker.wrapping_add(1); 16]),
             delivery_revision: 0,
             packet_seq: 1,
             created_at_ms: 1_000,
@@ -132,7 +143,7 @@ fn request_body(
             payload_class: PayloadClass::INLINE,
         },
         &plaintext,
-        &mut PatternEntropy(50),
+        &mut PatternEntropy(marker.wrapping_add(2)),
     )
     .unwrap();
     FriendRequestBody {
