@@ -13,6 +13,7 @@ mod live_codec;
 mod media;
 mod playout;
 mod recorded;
+mod session;
 
 pub use adaptation::{
     Adaptation, AdaptationDecision, AdaptationError, EncoderSettings, INITIAL_BITRATE_BPS,
@@ -42,3 +43,4 @@ pub use recorded::{
     StreamingDecodeControl, StreamingDecodeOutcome, decode_recorded_audio,
     decode_recorded_audio_streaming, encode_recorded_audio, inspect_recorded_audio,
 };
+pub use session::{LiveMediaEngine, LiveMediaEngineError};

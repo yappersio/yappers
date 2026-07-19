@@ -6,9 +6,9 @@ pub const RECEIVER_REPORT_INTERVAL_MS: u16 = 500;
 pub const MIN_BITRATE_BPS: u32 = 16_000;
 pub const INITIAL_BITRATE_BPS: u32 = 24_000;
 pub const MAX_BITRATE_BPS: u32 = 48_000;
-const MAX_REPORT_FRAMES: u16 = 25;
-const MAX_REPORT_JITTER_MS: u16 = 1_000;
-const MAX_REPORT_RTT_MS: u16 = 10_000;
+pub(crate) const MAX_REPORT_FRAMES: u16 = 25;
+pub(crate) const MAX_REPORT_JITTER_MS: u16 = 1_000;
+pub(crate) const MAX_REPORT_RTT_MS: u16 = 10_000;
 const CONGESTED_REPORTS: u8 = 2;
 const RECOVERY_REPORTS: u8 = 6;
 
@@ -70,6 +70,8 @@ pub enum AdaptationDecision {
 
 #[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
 pub enum AdaptationError {
+    #[error("negotiated live-audio adaptation profile is invalid")]
+    InvalidProfile,
     #[error("receiver report belongs to a different transport epoch")]
     WrongTransportEpoch,
     #[error("receiver report interval must be 500 ms")]
@@ -85,6 +87,8 @@ pub enum AdaptationError {
 #[derive(Debug)]
 pub struct Adaptation {
     transport_epoch: u32,
+    min_bitrate_bps: u32,
+    max_bitrate_bps: u32,
     settings: EncoderSettings,
     congested_reports: u8,
     clean_reports: u8,
@@ -94,10 +98,35 @@ pub struct Adaptation {
 
 impl Adaptation {
     pub fn new(transport_epoch: u32) -> Self {
-        Self {
+        Self::negotiated(
             transport_epoch,
+            INITIAL_BITRATE_BPS,
+            MIN_BITRATE_BPS,
+            MAX_BITRATE_BPS,
+        )
+        .expect("default live-audio adaptation profile is valid")
+    }
+
+    pub fn negotiated(
+        transport_epoch: u32,
+        initial_bitrate_bps: u32,
+        min_bitrate_bps: u32,
+        max_bitrate_bps: u32,
+    ) -> Result<Self, AdaptationError> {
+        if transport_epoch == 0
+            || min_bitrate_bps < MIN_BITRATE_BPS
+            || max_bitrate_bps > MAX_BITRATE_BPS
+            || min_bitrate_bps > initial_bitrate_bps
+            || initial_bitrate_bps > max_bitrate_bps
+        {
+            return Err(AdaptationError::InvalidProfile);
+        }
+        Ok(Self {
+            transport_epoch,
+            min_bitrate_bps,
+            max_bitrate_bps,
             settings: EncoderSettings {
-                bitrate_bps: INITIAL_BITRATE_BPS,
+                bitrate_bps: initial_bitrate_bps,
                 fec: false,
                 packet_loss_percent: 0,
             },
@@ -105,7 +134,7 @@ impl Adaptation {
             clean_reports: 0,
             last_highest_sequence: None,
             previous_rtt_ms: None,
-        }
+        })
     }
 
     pub fn settings(&self) -> EncoderSettings {
@@ -148,7 +177,7 @@ impl Adaptation {
                 .settings
                 .bitrate_bps
                 .saturating_sub(4_000)
-                .max(MIN_BITRATE_BPS);
+                .max(self.min_bitrate_bps);
             self.settings.packet_loss_percent = loss_percent.clamp(5, 30);
             self.settings.fec = true;
             return Ok(decision(previous, self.settings));
@@ -171,7 +200,7 @@ impl Adaptation {
         }
         self.clean_reports = 0;
         let previous = self.settings;
-        self.settings.bitrate_bps = (self.settings.bitrate_bps + 1_000).min(MAX_BITRATE_BPS);
+        self.settings.bitrate_bps = (self.settings.bitrate_bps + 1_000).min(self.max_bitrate_bps);
         self.settings.packet_loss_percent = self.settings.packet_loss_percent.saturating_sub(1);
         if self.settings.packet_loss_percent == 0 {
             self.settings.fec = false;
