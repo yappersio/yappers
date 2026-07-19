@@ -106,6 +106,7 @@ pub fn wait_for_endpoint_addr_change(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProtocolLimits {
     pub max_connections: usize,
+    pub max_inbound_connections_per_endpoint: usize,
     pub max_streams: usize,
     pub max_bi_streams: usize,
     pub max_uni_streams: usize,
@@ -120,17 +121,17 @@ impl ProtocolLimits {
     #[must_use]
     pub const fn for_protocol(protocol: HubProtocol) -> Self {
         match protocol {
-            HubProtocol::FriendRequest => Self::new(8, 1, 5, 30, 15, 15),
-            HubProtocol::FriendPacket => Self::new(16, 4, 10, 60, 15, 15),
-            HubProtocol::DeviceSync => Self::new(8, 2, 10, 65, 15, 15),
-            HubProtocol::Pairing => Self::new(8, 2, 10, 60, 15, 15),
-            HubProtocol::Mailbox => Self::new(16, 4, 10, 60, 15, 15),
+            HubProtocol::FriendRequest => Self::new(8, 2, 1, 5, 30, 15, 15),
+            HubProtocol::FriendPacket => Self::new(16, 4, 4, 10, 60, 15, 15),
+            HubProtocol::DeviceSync => Self::new(8, 2, 2, 10, 65, 15, 15),
+            HubProtocol::Pairing => Self::new(8, 2, 2, 10, 60, 15, 15),
+            HubProtocol::Mailbox => Self::new(16, 4, 4, 10, 60, 15, 15),
             HubProtocol::DeviceCatalog
             | HubProtocol::PeerGovernance
-            | HubProtocol::ManifestRefresh => Self::new(8, 1, 10, 60, 15, 15),
-            HubProtocol::RoomLive => Self::new_long_lived(32, 32, 5, 15, 5, 5),
-            HubProtocol::RoomSync => Self::new(8, 1, 10, 125, 15, 15),
-            HubProtocol::RoomBootstrap => Self::new(8, 1, 10, 125, 15, 15),
+            | HubProtocol::ManifestRefresh => Self::new(8, 2, 1, 10, 60, 15, 15),
+            HubProtocol::RoomLive => Self::new_long_lived(32, 4, 32, 5, 15, 5, 5),
+            HubProtocol::RoomSync => Self::new(8, 2, 1, 10, 125, 15, 15),
+            HubProtocol::RoomBootstrap => Self::new(8, 2, 1, 10, 125, 15, 15),
             HubProtocol::ByteStream => Self::byte_stream(),
             HubProtocol::LiveAudio => Self::live_audio(),
         }
@@ -138,6 +139,7 @@ impl ProtocolLimits {
 
     const fn new(
         max_connections: usize,
+        max_inbound_connections_per_endpoint: usize,
         max_streams: usize,
         handshake_seconds: u64,
         connection_seconds: u64,
@@ -146,6 +148,7 @@ impl ProtocolLimits {
     ) -> Self {
         Self {
             max_connections,
+            max_inbound_connections_per_endpoint,
             max_streams,
             max_bi_streams: max_streams,
             max_uni_streams: 0,
@@ -159,6 +162,7 @@ impl ProtocolLimits {
 
     const fn new_long_lived(
         max_connections: usize,
+        max_inbound_connections_per_endpoint: usize,
         max_streams: usize,
         handshake_seconds: u64,
         connection_seconds: u64,
@@ -167,6 +171,7 @@ impl ProtocolLimits {
     ) -> Self {
         let mut limits = Self::new(
             max_connections,
+            max_inbound_connections_per_endpoint,
             max_streams,
             handshake_seconds,
             connection_seconds,
@@ -178,14 +183,14 @@ impl ProtocolLimits {
     }
 
     const fn byte_stream() -> Self {
-        let mut limits = Self::new_long_lived(64, 128, 10, 1_800, 60, 60);
+        let mut limits = Self::new_long_lived(64, 4, 128, 10, 1_800, 60, 60);
         limits.max_bi_streams = 2;
         limits.max_uni_streams = 1;
         limits
     }
 
     const fn live_audio() -> Self {
-        let mut limits = Self::new_long_lived(16, 16, 10, 7_200, 10, 10);
+        let mut limits = Self::new_long_lived(16, 2, 16, 10, 7_200, 10, 10);
         limits.max_bi_streams = 1;
         limits.max_uni_streams = 0;
         limits
@@ -196,6 +201,7 @@ impl ProtocolLimits {
 pub struct ProtocolRuntime {
     limits: ProtocolLimits,
     connections: Arc<Semaphore>,
+    inbound_connections: Arc<Mutex<HashMap<EndpointId, usize>>>,
     streams: Arc<Semaphore>,
 }
 
@@ -205,6 +211,7 @@ impl ProtocolRuntime {
         Self {
             limits,
             connections: Arc::new(Semaphore::new(limits.max_connections)),
+            inbound_connections: Arc::new(Mutex::new(HashMap::new())),
             streams: Arc::new(Semaphore::new(limits.max_streams)),
         }
     }
@@ -221,11 +228,52 @@ impl ProtocolRuntime {
             .map_err(|_| ProtocolResourceError::ConnectionLimit)
     }
 
+    /// Acquires bounded inbound capacity after Iroh authenticated `remote_id`.
+    pub fn try_acquire_inbound_connection(
+        &self,
+        endpoint_id: EndpointId,
+    ) -> Result<InboundConnectionPermit, ProtocolResourceError> {
+        let connection = self.try_acquire_connection()?;
+        let mut counts = self
+            .inbound_connections
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let count = counts.entry(endpoint_id).or_default();
+        if *count >= self.limits.max_inbound_connections_per_endpoint {
+            return Err(ProtocolResourceError::EndpointConnectionLimit);
+        }
+        *count += 1;
+        drop(counts);
+        Ok(InboundConnectionPermit {
+            _connection: connection,
+            endpoint_id,
+            inbound_connections: self.inbound_connections.clone(),
+        })
+    }
+
     pub fn try_acquire_stream(&self) -> Result<OwnedSemaphorePermit, ProtocolResourceError> {
         self.streams
             .clone()
             .try_acquire_owned()
             .map_err(|_| ProtocolResourceError::StreamLimit)
+    }
+}
+
+/// RAII admission for one authenticated inbound connection.
+#[derive(Debug)]
+pub struct InboundConnectionPermit {
+    _connection: OwnedSemaphorePermit,
+    endpoint_id: EndpointId,
+    inbound_connections: Arc<Mutex<HashMap<EndpointId, usize>>>,
+}
+
+impl Drop for InboundConnectionPermit {
+    fn drop(&mut self) {
+        let mut counts = self
+            .inbound_connections
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        decrement_count(&mut counts, self.endpoint_id);
     }
 }
 
@@ -355,6 +403,8 @@ fn decrement_count<K: Eq + std::hash::Hash + Copy>(counts: &mut HashMap<K, usize
 pub enum ProtocolResourceError {
     #[error("protocol connection limit reached")]
     ConnectionLimit,
+    #[error("protocol inbound connection limit reached for authenticated endpoint")]
+    EndpointConnectionLimit,
     #[error("protocol stream limit reached")]
     StreamLimit,
     #[error("room-live inbound session limit reached for authenticated endpoint")]
@@ -439,19 +489,45 @@ pub enum HubConnectError {
 pub struct HubConnection {
     inner: Connection,
     runtime: ProtocolRuntime,
-    _permit: OwnedSemaphorePermit,
+    _permit: ConnectionPermit,
+}
+
+#[derive(Debug)]
+pub(crate) enum ConnectionPermit {
+    Outbound {
+        _connection: OwnedSemaphorePermit,
+    },
+    Inbound {
+        _connection: InboundConnectionPermit,
+    },
+}
+
+impl From<OwnedSemaphorePermit> for ConnectionPermit {
+    fn from(permit: OwnedSemaphorePermit) -> Self {
+        Self::Outbound {
+            _connection: permit,
+        }
+    }
+}
+
+impl From<InboundConnectionPermit> for ConnectionPermit {
+    fn from(permit: InboundConnectionPermit) -> Self {
+        Self::Inbound {
+            _connection: permit,
+        }
+    }
 }
 
 impl HubConnection {
     pub(crate) fn new(
         inner: Connection,
         runtime: ProtocolRuntime,
-        permit: OwnedSemaphorePermit,
+        permit: impl Into<ConnectionPermit>,
     ) -> Self {
         Self {
             inner,
             runtime,
-            _permit: permit,
+            _permit: permit.into(),
         }
     }
 

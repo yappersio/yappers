@@ -75,6 +75,8 @@ fn protocol_limits_are_nonzero_and_request_path_is_tighter() {
     ] {
         let limits = ProtocolLimits::for_protocol(protocol);
         assert!(limits.max_connections > 0);
+        assert!(limits.max_inbound_connections_per_endpoint > 0);
+        assert!(limits.max_inbound_connections_per_endpoint <= limits.max_connections);
         assert!(limits.max_streams > 0);
         assert!(!limits.post_alpn_accept_timeout.is_zero());
         assert!(!limits.connection_timeout.is_zero());
@@ -133,6 +135,40 @@ fn runtime_fails_closed_at_connection_and_stream_limits() {
     );
     drop(streams);
     assert!(runtime.try_acquire_stream().is_ok());
+}
+
+#[tokio::test]
+async fn inbound_endpoint_admission_keeps_capacity_for_other_peers_and_releases_on_timeout() {
+    let limits = ProtocolLimits::for_protocol(HubProtocol::FriendRequest);
+    let runtime = ProtocolRuntime::new(limits);
+    let peer_a = SecretKey::from_bytes(&[61; 32]).public();
+    let peer_b = SecretKey::from_bytes(&[62; 32]).public();
+    let permits: Vec<_> = (0..limits.max_inbound_connections_per_endpoint)
+        .map(|_| {
+            runtime
+                .try_acquire_inbound_connection(peer_a)
+                .expect("peer A permit")
+        })
+        .collect();
+
+    assert_eq!(
+        runtime.try_acquire_inbound_connection(peer_a).unwrap_err(),
+        ProtocolResourceError::EndpointConnectionLimit
+    );
+    let peer_b_permit = runtime
+        .try_acquire_inbound_connection(peer_b)
+        .expect("peer B remains admitted");
+    drop(peer_b_permit);
+
+    let timed_out_permit = permits.into_iter().next().expect("peer A permit");
+    timeout(Duration::from_millis(1), async move {
+        let _permit = timed_out_permit;
+        pending::<()>().await;
+    })
+    .await
+    .expect_err("stalled handler must time out");
+
+    assert!(runtime.try_acquire_inbound_connection(peer_a).is_ok());
 }
 
 #[test]

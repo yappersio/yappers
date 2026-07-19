@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     future::Future,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -12,7 +12,7 @@ use hub_core::{
 };
 use iroh::{
     Endpoint,
-    endpoint::{Accepting, Connection},
+    endpoint::{Accepting, Connection, IncomingAddr},
     protocol::{DynProtocolHandler, IncomingFilterOutcome, ProtocolHandler, Router, RouterBuilder},
 };
 use tokio::time::timeout;
@@ -24,6 +24,7 @@ use crate::{
 
 const HANDSHAKE_ADMISSION_WINDOW: Duration = Duration::from_secs(1);
 const VALIDATED_HANDSHAKES_PER_WINDOW: usize = 16;
+const VALIDATED_HANDSHAKES_PER_SOURCE_PER_WINDOW: usize = 4;
 
 /// Versioned protocols owned by the Hub application.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -101,7 +102,10 @@ impl HubRouterBuilder {
                 if incoming.remote_addr_validated() {
                     if admission
                         .lock()
-                        .map(|mut admission| admission.allow_at(Instant::now()))
+                        .map(|mut admission| {
+                            admission
+                                .allow_at(Instant::now(), HandshakeSource::from_incoming(incoming))
+                        })
                         .unwrap_or(false)
                     {
                         IncomingFilterOutcome::Accept
@@ -208,7 +212,7 @@ impl<H: HubProtocolHandler> ProtocolHandler for BoundedProtocolHandler<H> {
     async fn accept(&self, connection: Connection) -> Result<(), iroh::protocol::AcceptError> {
         let permit = self
             .runtime
-            .try_acquire_connection()
+            .try_acquire_inbound_connection(connection.remote_id())
             .map_err(iroh::protocol::AcceptError::from_err)?;
         connection.set_max_concurrent_bi_streams(iroh::endpoint::VarInt::from_u32(
             self.runtime.limits().max_bi_streams as u32,
@@ -286,6 +290,24 @@ impl std::error::Error for HubRouterBuildError {}
 struct HandshakeAdmission {
     window_start: Instant,
     accepted: usize,
+    sources: HashMap<HandshakeSource, usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum HandshakeSource {
+    // Load-shedding keys only. Neither route hint establishes account authority.
+    Ip(std::net::IpAddr),
+    Relay(iroh::EndpointId),
+}
+
+impl HandshakeSource {
+    fn from_incoming(incoming: &iroh::endpoint::Incoming) -> Option<Self> {
+        match incoming.remote_addr() {
+            IncomingAddr::Ip(address) => Some(Self::Ip(address.ip())),
+            IncomingAddr::Relay { endpoint_id, .. } => Some(Self::Relay(endpoint_id)),
+            _ => None,
+        }
+    }
 }
 
 impl HandshakeAdmission {
@@ -293,16 +315,25 @@ impl HandshakeAdmission {
         Self {
             window_start: now,
             accepted: 0,
+            sources: HashMap::new(),
         }
     }
 
-    fn allow_at(&mut self, now: Instant) -> bool {
+    fn allow_at(&mut self, now: Instant, source: Option<HandshakeSource>) -> bool {
         if now.saturating_duration_since(self.window_start) >= HANDSHAKE_ADMISSION_WINDOW {
             self.window_start = now;
             self.accepted = 0;
+            self.sources.clear();
         }
         if self.accepted >= VALIDATED_HANDSHAKES_PER_WINDOW {
             return false;
+        }
+        if let Some(source) = source {
+            let count = self.sources.entry(source).or_default();
+            if *count >= VALIDATED_HANDSHAKES_PER_SOURCE_PER_WINDOW {
+                return false;
+            }
+            *count += 1;
         }
         self.accepted += 1;
         true
@@ -318,9 +349,24 @@ mod tests {
         let start = Instant::now();
         let mut admission = HandshakeAdmission::new(start);
         for _ in 0..VALIDATED_HANDSHAKES_PER_WINDOW {
-            assert!(admission.allow_at(start));
+            assert!(admission.allow_at(start, None));
         }
-        assert!(!admission.allow_at(start));
-        assert!(admission.allow_at(start + HANDSHAKE_ADMISSION_WINDOW));
+        assert!(!admission.allow_at(start, None));
+        assert!(admission.allow_at(start + HANDSHAKE_ADMISSION_WINDOW, None));
+    }
+
+    #[test]
+    fn handshake_admission_keeps_one_source_from_consuming_global_capacity() {
+        let start = Instant::now();
+        let mut admission = HandshakeAdmission::new(start);
+        let source_a = HandshakeSource::Ip("127.0.0.1".parse().unwrap());
+        let source_b = HandshakeSource::Relay(iroh::SecretKey::from_bytes(&[9; 32]).public());
+
+        for _ in 0..VALIDATED_HANDSHAKES_PER_SOURCE_PER_WINDOW {
+            assert!(admission.allow_at(start, Some(source_a)));
+        }
+        assert!(!admission.allow_at(start, Some(source_a)));
+        assert!(admission.allow_at(start, Some(source_b)));
+        assert!(admission.sources.len() <= VALIDATED_HANDSHAKES_PER_WINDOW);
     }
 }
