@@ -258,11 +258,6 @@ fixed_wire_bytes!(
     32
 );
 fixed_wire_bytes!(
-    /// Keyed proof of possession for one reliable byte-session admission secret.
-    StreamAdmissionPossessionProof,
-    32
-);
-fixed_wire_bytes!(
     /// Fresh public nonce contributed by one pairing-session initiator.
     PairingNonce,
     32
