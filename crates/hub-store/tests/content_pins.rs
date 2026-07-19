@@ -2,8 +2,15 @@ use hub_core::ids::{CiphertextBlobHash, ContentId};
 use hub_store::{
     CONTENT_GC_GRACE_MS, ContentGcClaimToken, ContentLeaseKind, ContentLeaseToken,
     ContentPinOwnerId, ContentPinReason, ContentPinReference, ContentPinStoreError,
-    MAX_CONTENT_CIPHERTEXT_BYTES_TOTAL, MAX_CONTENT_LEASE_TTL_MS, Store,
+    MAX_CONTENT_CIPHERTEXT_BYTES_TOTAL, MAX_CONTENT_LEASE_TTL_MS, Store, StoreError,
 };
+use redb::{ReadableTable, TableDefinition};
+
+const CONTENT_PINS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("content_pins");
+const CONTENT_LEASES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("content_leases");
+const CONTENT_GC_CLAIMS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("content_gc_claims");
+const CONTENT_QUARANTINES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("content_quarantines");
 
 const NOW_MS: u64 = 1_784_067_201_000;
 
@@ -40,6 +47,124 @@ fn reference(
         expires_at_ms,
         retain_until_ms,
     }
+}
+
+fn corrupt_row(
+    path: &std::path::Path,
+    table_definition: TableDefinition<&[u8], &[u8]>,
+    key: &[u8],
+) {
+    let database = redb::Database::open(path).unwrap();
+    let write = database.begin_write().unwrap();
+    let mut table = write.open_table(table_definition).unwrap();
+    let mut value = table.get(key).unwrap().unwrap().value().to_vec();
+    let last = value.last_mut().unwrap();
+    *last ^= 0xff;
+    table.insert(key, value.as_slice()).unwrap();
+    drop(table);
+    write.commit().unwrap();
+}
+
+#[test]
+fn startup_rejects_corrupt_content_pin_row() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    store
+        .content_pins()
+        .add_reference(
+            content(20),
+            hash(21),
+            1_024,
+            reference(22, ContentPinReason::User, None, NOW_MS),
+            NOW_MS,
+        )
+        .unwrap();
+    let path = store.database_path();
+    drop(store);
+    corrupt_row(&path, CONTENT_PINS, content(20).as_bytes());
+
+    assert!(matches!(
+        Store::open(Some(directory.path())),
+        Err(StoreError::Corrupt("content pin audit failed"))
+    ));
+}
+
+#[test]
+fn startup_rejects_corrupt_content_lease_row() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let token = ContentLeaseToken::from_bytes([23; 16]);
+    store
+        .content_pins()
+        .acquire_lease(
+            content(24),
+            hash(25),
+            1_024,
+            token,
+            ContentLeaseKind::Serve,
+            NOW_MS,
+            100,
+        )
+        .unwrap();
+    let path = store.database_path();
+    drop(store);
+    corrupt_row(&path, CONTENT_LEASES, token.as_bytes());
+
+    assert!(matches!(
+        Store::open(Some(directory.path())),
+        Err(StoreError::Corrupt("content lease recovery failed"))
+    ));
+}
+
+#[test]
+fn startup_rejects_corrupt_content_gc_claim_row() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let owner = reference(26, ContentPinReason::User, None, NOW_MS);
+    store
+        .content_pins()
+        .add_reference(content(27), hash(28), 1_024, owner.clone(), NOW_MS)
+        .unwrap();
+    let unpinned = store
+        .content_pins()
+        .remove_reference(content(27), &owner, NOW_MS + 1)
+        .unwrap()
+        .unwrap();
+    store
+        .content_gc()
+        .claim(
+            content(27),
+            unpinned.revision,
+            ContentGcClaimToken::from_bytes([29; 16]),
+            unpinned.eligible_after_ms.unwrap(),
+        )
+        .unwrap();
+    let path = store.database_path();
+    drop(store);
+    corrupt_row(&path, CONTENT_GC_CLAIMS, content(27).as_bytes());
+
+    assert!(matches!(
+        Store::open(Some(directory.path())),
+        Err(StoreError::Corrupt("content pin audit failed"))
+    ));
+}
+
+#[test]
+fn startup_rejects_corrupt_content_quarantine_row() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    store
+        .content_pins()
+        .quarantine_orphan(content(30), hash(31), 1_024, NOW_MS)
+        .unwrap();
+    let path = store.database_path();
+    drop(store);
+    corrupt_row(&path, CONTENT_QUARANTINES, content(30).as_bytes());
+
+    assert!(matches!(
+        Store::open(Some(directory.path())),
+        Err(StoreError::Corrupt("content pin audit failed"))
+    ));
 }
 
 #[test]
