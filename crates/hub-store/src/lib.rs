@@ -256,9 +256,10 @@ pub use stream_resume::{
     StreamResumeStoreError, StreamResumeWriteOutcome,
 };
 pub use stream_session::{
-    MAX_STREAM_SESSION_PAGE, MAX_STREAM_SESSION_RECORDS, StreamControl, StreamSessionAcceptance,
-    StreamSessionPage, StreamSessionRecord, StreamSessionRejection, StreamSessionRepository,
-    StreamSessionRole, StreamSessionState, StreamSessionStop, StreamSessionStoreError,
+    MAX_STREAM_SESSION_PAGE, MAX_STREAM_SESSION_RECORDS, MAX_STREAM_START_LEASE_MS, StreamControl,
+    StreamSessionAcceptance, StreamSessionPage, StreamSessionRecord, StreamSessionRejection,
+    StreamSessionRepository, StreamSessionRole, StreamSessionState, StreamSessionStop,
+    StreamSessionStoreError, StreamStartAttemptLease, StreamStartLeaseId, StreamStartLeaseToken,
 };
 pub use transport_binding::{
     MAX_TRANSPORT_BINDING_BYTES_PER_ACCOUNT, MAX_TRANSPORT_BINDING_BYTES_TOTAL,
