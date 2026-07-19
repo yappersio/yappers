@@ -31,6 +31,7 @@ impl<'store> OutboxRepository<'store> {
             None,
             None,
             None,
+            None,
         )
     }
 
@@ -52,6 +53,7 @@ impl<'store> OutboxRepository<'store> {
             |allocation, entropy| {
                 build(allocation, entropy).map(|(envelope, source)| (envelope, Some(source)))
             },
+            None,
             None,
             None,
             None,
@@ -86,6 +88,44 @@ impl<'store> OutboxRepository<'store> {
             None,
             None,
             None,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_new_text_message_with_payload_source_at_governance_frontier<E, F>(
+        &self,
+        sender: SenderSelector,
+        to_account: AccountId,
+        expected_frontier: &[GovernanceOpId],
+        local_device: &DeviceKeyBundle,
+        plaintext: &[u8],
+        admitted_at_ms: u64,
+        entropy: &mut E,
+        build: F,
+    ) -> Result<OutboxDelivery, OutboxStoreError>
+    where
+        E: EntropySource,
+        F: FnOnce(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
+    {
+        self.enqueue_new_inner(
+            sender,
+            to_account,
+            entropy,
+            |allocation, entropy| {
+                build(allocation, entropy).map(|(envelope, source)| (envelope, Some(source)))
+            },
+            None,
+            Some(expected_frontier),
+            None,
+            None,
+            None,
+            None,
+            Some(MessageArchiveHook {
+                local_device,
+                plaintext,
+                admitted_at_ms,
+            }),
         )
     }
 
@@ -134,6 +174,7 @@ impl<'store> OutboxRepository<'store> {
             }),
             None,
             None,
+            None,
         )
     }
 
@@ -172,6 +213,7 @@ impl<'store> OutboxRepository<'store> {
             None,
             None,
             None,
+            None,
         )
     }
 
@@ -201,6 +243,7 @@ impl<'store> OutboxRepository<'store> {
                     .map_err(Into::into)
             },
             Some((local_account, target_event_id, verified_lane, records)),
+            None,
             None,
             None,
             None,
@@ -237,6 +280,7 @@ impl<'store> OutboxRepository<'store> {
             None,
             Some(control),
             None,
+            None,
         )
     }
 
@@ -268,6 +312,7 @@ impl<'store> OutboxRepository<'store> {
             None,
             None,
             Some(control),
+            None,
         )
     }
 
@@ -289,6 +334,7 @@ impl<'store> OutboxRepository<'store> {
         content_provider_claim: Option<ContentProviderClaimHook<'_>>,
         stream_control: Option<crate::stream_session::StreamControl<'_>>,
         audio_control: Option<crate::AudioControl<'_>>,
+        message_archive: Option<MessageArchiveHook<'_>>,
     ) -> Result<OutboxDelivery, OutboxStoreError>
     where
         E: EntropySource,
@@ -489,6 +535,18 @@ impl<'store> OutboxRepository<'store> {
                 next_retry_at_ms: meta.next_retry_at_ms,
                 mailbox_copy: meta.mailbox_copy,
             };
+        }
+        if let Some(message_archive) = message_archive {
+            crate::message_archive::insert_in_write(
+                &write,
+                message_archive.local_device,
+                sender.account_id,
+                LocalMessageDirection::Outgoing,
+                &delivery.envelope,
+                message_archive.plaintext,
+                message_archive.admitted_at_ms,
+                entropy,
+            )?;
         }
         crate::activity_publication::insert_outgoing_in_write(&write, &delivery.envelope)?;
         if let Some((local_account, target_event_id, verified_lane, records)) = authored {

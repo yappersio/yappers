@@ -11,7 +11,10 @@ use hub_core::{
     relationship_publication::RelationshipDocumentRecord,
     wire::{PacketKind, PacketNonce, PayloadClass, ReceiptStatus},
 };
-use hub_crypto::{CryptoError, EntropyError, EntropySource, VerifiedReceipt};
+use hub_crypto::{
+    CryptoError, DeviceKeyBundle, EntropyError, EntropySource, LocalMessageDirection,
+    VerifiedReceipt,
+};
 use hub_viewbase::CompleteGovernance;
 use hub_viewbase::RelationshipLaneReduction;
 use redb::{ReadableDatabase, ReadableTable};
@@ -133,6 +136,12 @@ struct ContentProviderClaimHook<'content> {
     now_ms: u64,
 }
 
+struct MessageArchiveHook<'message> {
+    local_device: &'message DeviceKeyBundle,
+    plaintext: &'message [u8],
+    admitted_at_ms: u64,
+}
+
 pub struct OutboxRepository<'store> {
     store: &'store Store,
 }
@@ -172,6 +181,8 @@ pub enum OutboxStoreError {
     StreamSession(#[from] crate::StreamSessionStoreError),
     #[error(transparent)]
     AudioSession(#[from] crate::AudioSessionStoreError),
+    #[error(transparent)]
+    MessageArchive(#[from] crate::MessageArchiveStoreError),
     #[error("outbox sender selector is invalid")]
     InvalidSender,
     #[error("outbox delivery does not exist")]

@@ -13,7 +13,10 @@ use hub_core::{
     stream::{StreamAccept, StreamOffer, StreamReject, StreamStop},
     wire::{ContactState, PacketKind, PayloadClass},
 };
-use hub_crypto::{CryptoError, VerifiedPacket, VerifiedReceipt};
+use hub_crypto::{
+    CryptoError, DeviceKeyBundle, EntropySource, LocalMessageDirection, VerifiedPacket,
+    VerifiedReceipt,
+};
 use hub_viewbase::CompleteGovernance;
 use redb::{ReadableDatabase, ReadableTable, WriteTransaction};
 
@@ -24,6 +27,10 @@ use super::{codec::*, persistence::*};
 #[cfg(test)]
 #[path = "stream_control_tests.rs"]
 mod stream_control_tests;
+
+#[cfg(test)]
+#[path = "text_message_tests.rs"]
+mod text_message_tests;
 
 pub(super) const PACKET_KEY_PREFIX: u8 = b'p';
 pub(super) const DELIVERY_KEY_PREFIX: u8 = b'd';
@@ -188,6 +195,49 @@ impl<'store> InboxRepository<'store> {
             build_receipt,
             |write| require_accepted_contact(write, envelope.to_account, envelope.from_account),
             |_| Ok(()),
+        )
+    }
+
+    pub fn receive_text_message<F>(
+        &self,
+        verified: &VerifiedPacket,
+        local_device: &DeviceKeyBundle,
+        plaintext: &[u8],
+        admitted_at_ms: u64,
+        entropy: &mut impl EntropySource,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        if local_device.device_id() != verified.receiving_device()
+            || local_device.generation() != verified.receiving_device_generation()
+        {
+            return Err(InboxStoreError::ReceiverMismatch);
+        }
+        if !verified.matches_plaintext(plaintext) {
+            return Err(InboxStoreError::TextMessagePlaintextMismatch);
+        }
+        let envelope = verified.envelope();
+        self.receive_with_kind_hook(
+            verified,
+            build_receipt,
+            |write| require_accepted_contact(write, envelope.to_account, envelope.from_account),
+            |write, kind| {
+                if kind == InboxReceiveKind::NewDelivery {
+                    crate::message_archive::insert_in_write(
+                        write,
+                        local_device,
+                        envelope.to_account,
+                        LocalMessageDirection::Incoming,
+                        envelope,
+                        plaintext,
+                        admitted_at_ms,
+                        entropy,
+                    )?;
+                }
+                Ok(())
+            },
         )
     }
 
@@ -598,6 +648,23 @@ impl<'store> InboxRepository<'store> {
         P: FnOnce(&WriteTransaction) -> Result<(), InboxStoreError>,
         H: FnOnce(&WriteTransaction) -> Result<(), InboxStoreError>,
     {
+        self.receive_with_kind_hook(verified, build_receipt, precondition, |write, _| {
+            hook(write)
+        })
+    }
+
+    fn receive_with_kind_hook<F, P, H>(
+        &self,
+        verified: &VerifiedPacket,
+        build_receipt: F,
+        precondition: P,
+        hook: H,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+        P: FnOnce(&WriteTransaction) -> Result<(), InboxStoreError>,
+        H: FnOnce(&WriteTransaction, InboxReceiveKind) -> Result<(), InboxStoreError>,
+    {
         let receiver = InboxReceiverSelector {
             account_id: verified.receiver_account(),
             device_id: verified.receiving_device(),
@@ -770,7 +837,7 @@ impl<'store> InboxRepository<'store> {
             envelope,
             &receipt,
         )?;
-        hook(&write)?;
+        hook(&write, kind)?;
         write.commit().map_err(StoreError::from)?;
         Ok(InboxReceiveOutcome { receipt, kind })
     }
@@ -1005,6 +1072,8 @@ pub enum InboxStoreError {
     StreamSession(#[from] crate::StreamSessionStoreError),
     #[error(transparent)]
     AudioSession(#[from] crate::AudioSessionStoreError),
+    #[error(transparent)]
+    MessageArchive(#[from] crate::MessageArchiveStoreError),
     #[error("packet id is already bound to different envelope bytes")]
     PacketConflict,
     #[error("delivery id is already bound to a different sender or recipient")]
@@ -1041,6 +1110,8 @@ pub enum InboxStoreError {
     InvalidAccountView,
     #[error("generic friend packet sender is not an Accepted contact")]
     ContactNotAccepted,
+    #[error("text message plaintext does not match verified packet")]
+    TextMessagePlaintextMismatch,
     #[error("room join request plaintext does not match verified packet")]
     RoomJoinPlaintextMismatch,
     #[error("content offer plaintext does not match verified packet")]
