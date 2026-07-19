@@ -70,6 +70,7 @@ async fn exchange_friend_packet(
 ) -> Result<ReceiptBody, FriendPacketClientError> {
     let mut stream = connection.open_bi().await?;
     write_wire_body(stream.send_mut(), body, limits.frame_write_timeout).await?;
+    stream.finish_request()?;
     let receipt = read_frame(
         stream.recv_mut(),
         &[MessageType::Receipt],
@@ -77,7 +78,7 @@ async fn exchange_friend_packet(
     )
     .await?
     .decode()?;
-    stream.finish_session(FINISH_TIMEOUT).await?;
+    stream.require_response_end(FINISH_TIMEOUT).await?;
     Ok(receipt)
 }
 
@@ -186,6 +187,10 @@ impl<S: FriendPacketService> HubProtocolHandler for FriendPacketHandler<S> {
                 return Err(AcceptError::from_err(error));
             }
         };
+        stream
+            .require_request_end(FINISH_TIMEOUT)
+            .await
+            .map_err(AcceptError::from_err)?;
         let receipt = self
             .service
             .handle(peer, body)
@@ -195,7 +200,7 @@ impl<S: FriendPacketService> HubProtocolHandler for FriendPacketHandler<S> {
             .await
             .map_err(AcceptError::from_err)?;
         stream
-            .finish_session(FINISH_TIMEOUT)
+            .finish_response(FINISH_TIMEOUT)
             .await
             .map_err(AcceptError::from_err)
     }
