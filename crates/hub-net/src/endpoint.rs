@@ -16,6 +16,8 @@ use iroh::{
 
 const TRANSPORT_MAX_BIDI_STREAMS: u32 = 8;
 const TRANSPORT_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
+const TRANSPORT_DATAGRAM_RECEIVE_BUFFER_BYTES: usize = 64 * 1024;
+const TRANSPORT_DATAGRAM_SEND_BUFFER_BYTES: usize = 16 * 1024;
 
 /// Discovery and relay policy applied when binding a Hub endpoint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,6 +119,8 @@ fn hub_transport_config() -> QuicTransportConfig {
     QuicTransportConfig::builder()
         .max_concurrent_bidi_streams(VarInt::from_u32(TRANSPORT_MAX_BIDI_STREAMS))
         .max_concurrent_uni_streams(VarInt::from_u32(0))
+        .datagram_receive_buffer_size(Some(TRANSPORT_DATAGRAM_RECEIVE_BUFFER_BYTES))
+        .datagram_send_buffer_size(TRANSPORT_DATAGRAM_SEND_BUFFER_BYTES)
         .max_idle_timeout(Some(
             TRANSPORT_IDLE_TIMEOUT
                 .try_into()

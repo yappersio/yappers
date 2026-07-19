@@ -493,6 +493,28 @@ impl HubConnection {
         self.inner.export_keying_material(output, label, context)
     }
 
+    /// Queues one unreliable datagram without waiting for old buffer space.
+    pub fn send_datagram(&self, data: Vec<u8>) -> Result<(), iroh::endpoint::SendDatagramError> {
+        self.inner.send_datagram(data.into())
+    }
+
+    /// Receives the next unreliable, unordered application datagram.
+    pub fn read_datagram(&self) -> iroh::endpoint::ReadDatagram<'_> {
+        self.inner.read_datagram()
+    }
+
+    /// Current path-MTU-constrained application datagram ceiling.
+    #[must_use]
+    pub fn max_datagram_size(&self) -> Option<usize> {
+        self.inner.max_datagram_size()
+    }
+
+    /// Free bytes in the bounded outgoing datagram buffer.
+    #[must_use]
+    pub fn datagram_send_buffer_space(&self) -> usize {
+        self.inner.datagram_send_buffer_space()
+    }
+
     pub async fn accept_bi(&self) -> Result<HubBiStream, HubStreamError> {
         let (mut send, mut recv) = self
             .inner
