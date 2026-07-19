@@ -1,8 +1,9 @@
 use hub_store::{
     ContentResourceConditionPolicy, ContentResourcePolicy, ContentResourcePolicyStoreError,
     MAX_CONTENT_CIPHERTEXT_BYTES_TOTAL, MAX_CONTENT_LEASES_PER_CONTENT, MAX_CONTENT_PIN_RECORDS,
-    Store,
+    Store, StoreError,
 };
+use redb::{ReadableTable, TableDefinition};
 
 fn enabled_policy() -> ContentResourcePolicy {
     ContentResourcePolicy {
@@ -58,6 +59,36 @@ fn replacement_survives_restart_and_increments_revision() {
         .unwrap();
     assert_eq!(second.revision, 2);
     assert_eq!(reopened.content_resource_policy().get().unwrap(), second);
+}
+
+#[test]
+fn startup_audit_rejects_singleton_under_wrong_key() {
+    const CONTENT_RESOURCE_POLICY: TableDefinition<&str, &[u8]> =
+        TableDefinition::new("content_resource_policy");
+
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    store
+        .content_resource_policy()
+        .replace(0, enabled_policy())
+        .unwrap();
+    let path = store.database_path();
+    drop(store);
+
+    let database = redb::Database::open(path).unwrap();
+    let write = database.begin_write().unwrap();
+    let mut table = write.open_table(CONTENT_RESOURCE_POLICY).unwrap();
+    let value = table.get("local").unwrap().unwrap().value().to_vec();
+    table.remove("local").unwrap();
+    table.insert("not-local", value.as_slice()).unwrap();
+    drop(table);
+    write.commit().unwrap();
+    drop(database);
+
+    assert!(matches!(
+        Store::open(Some(temp.path())),
+        Err(StoreError::Corrupt("content resource policy audit failed"))
+    ));
 }
 
 #[test]

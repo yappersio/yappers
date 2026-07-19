@@ -93,6 +93,8 @@ impl Store {
             .map_err(|_| StoreError::Corrupt("content lease recovery failed"))?;
         crate::pins::persistence::audit(&store.database)
             .map_err(|_| StoreError::Corrupt("content pin audit failed"))?;
+        crate::content_resource_policy::audit(&store.database)
+            .map_err(|_| StoreError::Corrupt("content resource policy audit failed"))?;
         match crate::content_provider_store::audit(&store.database) {
             Ok(()) => {}
             Err(crate::ContentProviderStoreError::Store(error)) => return Err(error),

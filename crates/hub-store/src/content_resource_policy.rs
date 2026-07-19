@@ -1,6 +1,6 @@
 //! Durable local resource policy for ciphertext re-seeding.
 
-use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
+use redb::{ReadableDatabase, ReadableTable};
 
 use crate::{
     CONTENT_GC_GRACE_MS, MAX_CONTENT_CIPHERTEXT_BYTES_TOTAL, MAX_CONTENT_LEASES_PER_CONTENT,
@@ -119,15 +119,7 @@ impl<'store> ContentResourcePolicyRepository<'store> {
         let table = read
             .open_table(schema::CONTENT_RESOURCE_POLICY)
             .map_err(StoreError::from)?;
-        if table.len().map_err(StoreError::from)? > 1 {
-            return Err(ContentResourcePolicyStoreError::InvalidRecord);
-        }
-        table
-            .get(POLICY_KEY)
-            .map_err(StoreError::from)?
-            .map(|value| decode(value.value()))
-            .transpose()
-            .map(|record| record.unwrap_or_default())
+        Ok(read_record(&table)?.unwrap_or_default())
     }
 
     pub fn replace(
@@ -147,14 +139,7 @@ impl<'store> ContentResourcePolicyRepository<'store> {
         let mut table = write
             .open_table(schema::CONTENT_RESOURCE_POLICY)
             .map_err(StoreError::from)?;
-        if table.len().map_err(StoreError::from)? > 1 {
-            return Err(ContentResourcePolicyStoreError::InvalidRecord);
-        }
-        let current = table
-            .get(POLICY_KEY)
-            .map_err(StoreError::from)?
-            .map(|value| decode(value.value()))
-            .transpose()?;
+        let current = read_record(&table)?;
         let actual_revision = current.map_or(0, |record| record.revision);
         if actual_revision != expected_revision {
             return Err(ContentResourcePolicyStoreError::Conflict {
@@ -181,6 +166,33 @@ impl Store {
     pub fn content_resource_policy(&self) -> ContentResourcePolicyRepository<'_> {
         ContentResourcePolicyRepository::new(self)
     }
+}
+
+fn read_record(
+    table: &impl ReadableTable<&'static str, &'static [u8]>,
+) -> Result<Option<ContentResourcePolicyRecord>, ContentResourcePolicyStoreError> {
+    let rows = table.len().map_err(StoreError::from)?;
+    if rows > 1 {
+        return Err(ContentResourcePolicyStoreError::InvalidRecord);
+    }
+    let record = table
+        .get(POLICY_KEY)
+        .map_err(StoreError::from)?
+        .map(|value| decode(value.value()))
+        .transpose()?;
+    if rows == u64::from(record.is_some()) {
+        Ok(record)
+    } else {
+        Err(ContentResourcePolicyStoreError::InvalidRecord)
+    }
+}
+
+pub(crate) fn audit(database: &redb::Database) -> Result<(), ContentResourcePolicyStoreError> {
+    let read = database.begin_read().map_err(StoreError::from)?;
+    let table = read
+        .open_table(schema::CONTENT_RESOURCE_POLICY)
+        .map_err(StoreError::from)?;
+    read_record(&table).map(|_| ())
 }
 
 fn encode(record: ContentResourcePolicyRecord) -> [u8; RECORD_BYTES] {
