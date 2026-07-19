@@ -24,5 +24,6 @@ tempfile = "=3.20.0"
 zeroize.workspace = true
 
 [dev-dependencies]
+hub-audio.workspace = true
 iroh.workspace = true
 iroh-blobs.workspace = true

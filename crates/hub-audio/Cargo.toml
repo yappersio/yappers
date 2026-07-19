@@ -1,0 +1,15 @@
+[package]
+name = "hub-audio"
+version = "0.1.0"
+publish = false
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ogg.workspace = true
+ropus.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+data-encoding.workspace = true
