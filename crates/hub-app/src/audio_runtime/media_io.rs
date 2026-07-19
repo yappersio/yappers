@@ -182,6 +182,15 @@ impl LiveAudioMediaHandle {
         }
     }
 
+    pub fn try_next_playout(&self) -> Option<AudioPlayoutFrame> {
+        self.playout.pop_oldest()
+    }
+
+    #[must_use]
+    pub fn is_stopped(&self) -> bool {
+        self.stop.is_cancelled()
+    }
+
     pub fn stop(&self) {
         let _gate = self
             .transmit_gate
@@ -286,6 +295,13 @@ impl<T> BoundedQueue<T> {
             }
             notified.await;
         }
+    }
+
+    fn pop_oldest(&self) -> Option<T> {
+        self.entries
+            .lock()
+            .expect("media queue lock poisoned")
+            .pop_front()
     }
 
     async fn pop_latest_wait(&self) -> (T, bool) {

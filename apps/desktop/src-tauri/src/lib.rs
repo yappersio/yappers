@@ -1,3 +1,5 @@
+#[cfg(target_os = "windows")]
+pub mod audio;
 mod commands;
 mod network;
 mod projection;

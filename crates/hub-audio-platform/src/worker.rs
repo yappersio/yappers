@@ -18,6 +18,7 @@ const PLAYBACK_PULL_FRAMES: usize = 4;
 pub trait DesktopAudioBridge: Send + 'static {
     fn is_muted(&self) -> bool;
     fn is_stopped(&self) -> bool;
+    fn stop(&mut self);
     fn submit_capture(&mut self, frame: DesktopAudioCaptureFrame) -> bool;
     fn try_next_playout(&mut self) -> Option<DesktopAudioPlayoutFrame>;
 }
@@ -82,7 +83,14 @@ impl DesktopAudioWorker {
         let worker_stop = Arc::clone(&stop);
         let task = thread::Builder::new()
             .name("hub-audio-worker".to_owned())
-            .spawn(move || run_worker(streams, bridge, worker_stop))
+            .spawn(move || {
+                let mut bridge = bridge;
+                let result = run_worker(streams, &mut bridge, worker_stop);
+                if result.is_err() {
+                    bridge.stop();
+                }
+                result
+            })
             .map_err(|_| DesktopAudioWorkerError::Spawn)?;
         Ok(Self {
             stop,
@@ -111,7 +119,7 @@ impl Drop for DesktopAudioWorker {
 
 fn run_worker(
     streams: DesktopAudioStreams,
-    mut bridge: impl DesktopAudioBridge,
+    bridge: &mut impl DesktopAudioBridge,
     stop: Arc<AtomicBool>,
 ) -> Result<(), DesktopAudioWorkerError> {
     let selected = streams.selected_devices();
