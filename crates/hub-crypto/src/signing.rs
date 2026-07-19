@@ -6,6 +6,7 @@ use hub_core::{
         AccountGovernanceRequestUnsigned, derive_account_governance_page_id,
         derive_account_governance_request_id,
     },
+    audio_session::{AudioSessionProof, AudioSessionProofUnsigned},
     codec::{CanonicalBody, encode_canonical_body},
     content_provider::{ContentProviderClaim, ContentProviderClaimUnsigned},
     device_catalog::{
@@ -385,6 +386,42 @@ pub(crate) fn sign_stream_session_proof(
         unsigned,
         device_signature,
     })
+}
+
+pub(crate) fn sign_audio_session_proof(
+    signing_key: &SigningSecret,
+    unsigned: AudioSessionProofUnsigned,
+) -> Result<AudioSessionProof, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let signing_public_key = signing_key.public_key();
+    let device_signature =
+        sign_canonical(signing_key, SignatureDomain::AudioSessionProof, &unsigned)?;
+    Ok(AudioSessionProof {
+        version: WireVersion::new(),
+        unsigned,
+        signing_public_key,
+        device_signature,
+    })
+}
+
+pub fn verify_audio_session_proof_signature(
+    signing_public_key: Ed25519PublicKey,
+    proof: &AudioSessionProof,
+) -> Result<(), CryptoError> {
+    proof
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    if proof.signing_public_key != signing_public_key {
+        return Err(CryptoError::SigningIdentityMismatch);
+    }
+    verify_canonical(
+        signing_public_key,
+        SignatureDomain::AudioSessionProof,
+        &proof.unsigned,
+        proof.device_signature,
+    )
 }
 
 pub fn verify_stream_session_proof_signature(

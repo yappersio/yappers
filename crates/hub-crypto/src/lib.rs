@@ -4,6 +4,7 @@
 //! redacted errors.
 
 pub mod account_governance;
+pub mod audio_session;
 pub mod content;
 mod provider;
 
@@ -31,6 +32,10 @@ pub mod vault;
 
 pub use account_governance::{
     CryptographicallyVerifiedAccountGovernanceClosure, verify_account_governance_pages,
+};
+pub use audio_session::{
+    AUDIO_SESSION_EXPORTER_LABEL, AudioSessionExporterSecret, audio_session_exporter_context,
+    bind_audio_session_exporter, create_audio_session_proof, verify_audio_session_proof,
 };
 pub use content::{
     ContentCryptoError, ContentKey, ContentOfferError, ContentOfferParameters, EncryptedContent,
@@ -77,9 +82,10 @@ pub use root::RootSigningKey;
 pub use seed::AccountMnemonic;
 pub use signing::{
     VerifiedReceipt, VerifiedTransportBinding, verify_account_governance_page_signature,
-    verify_account_governance_request_signature, verify_catalog_page_signature,
-    verify_catalog_request_signature, verify_content_provider_claim_signature,
-    verify_device_operation, verify_mailbox_device_command_signature, verify_manifest_checkpoint,
+    verify_account_governance_request_signature, verify_audio_session_proof_signature,
+    verify_catalog_page_signature, verify_catalog_request_signature,
+    verify_content_provider_claim_signature, verify_device_operation,
+    verify_mailbox_device_command_signature, verify_manifest_checkpoint,
     verify_manifest_refresh_page_signature, verify_manifest_refresh_request_signature,
     verify_packet_signature, verify_peer_governance_page_signature,
     verify_peer_governance_request_signature, verify_receipt_for_manifest,

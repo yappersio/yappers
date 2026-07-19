@@ -3,6 +3,7 @@
 use std::fmt;
 
 use hub_core::{
+    audio_session::{AudioSessionProof, AudioSessionProofUnsigned},
     codec::decode_canonical_body,
     content_provider::{ContentProviderClaim, ContentProviderClaimUnsigned},
     governance::{SignedOp, SignedOpUnsigned},
@@ -26,11 +27,12 @@ use crate::{
     CryptoError, EntropySource,
     provider::{HpkeRecipientSecret, SigningSecret},
     signing::{
-        sign_account_governance_page, sign_account_governance_request, sign_catalog_page,
-        sign_catalog_request, sign_content_provider_claim, sign_device_operation, sign_hub_card,
-        sign_mailbox_device_command, sign_manifest_refresh_page, sign_manifest_refresh_request,
-        sign_packet, sign_peer_governance_page, sign_peer_governance_request, sign_profile_card,
-        sign_receipt, sign_relationship_event, sign_room_durability_claim, sign_room_operation,
+        sign_account_governance_page, sign_account_governance_request, sign_audio_session_proof,
+        sign_catalog_page, sign_catalog_request, sign_content_provider_claim,
+        sign_device_operation, sign_hub_card, sign_mailbox_device_command,
+        sign_manifest_refresh_page, sign_manifest_refresh_request, sign_packet,
+        sign_peer_governance_page, sign_peer_governance_request, sign_profile_card, sign_receipt,
+        sign_relationship_event, sign_room_durability_claim, sign_room_operation,
         sign_room_provider_hint, sign_room_session_proof, sign_stream_resume_capability,
         sign_stream_session_proof, sign_transport_binding, verify_device_operation,
         verify_transport_binding,
@@ -327,6 +329,13 @@ impl DeviceKeyBundle {
         unsigned: StreamSessionProofUnsigned,
     ) -> Result<StreamSessionProof, CryptoError> {
         sign_stream_session_proof(&self.signing_key.0, unsigned)
+    }
+
+    pub(crate) fn sign_audio_session_proof(
+        &self,
+        unsigned: AudioSessionProofUnsigned,
+    ) -> Result<AudioSessionProof, CryptoError> {
+        sign_audio_session_proof(&self.signing_key.0, unsigned)
     }
 
     pub fn sign_catalog_request(
