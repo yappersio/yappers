@@ -143,6 +143,29 @@ try {
     "activity history did not restore trigger focus",
   );
 
+  const settingsButton = page.getByRole("button", { name: "İçerik paylaşımı ayarları" });
+  await settingsButton.click();
+  await page.getByRole("heading", { name: "İçerik paylaşımı" }).waitFor();
+  const settingsPanel = page.locator("#content-settings-sidebar");
+  await settingsPanel.locator('.settings-toggle input[type="checkbox"]').first().check();
+  await settingsPanel.getByLabel("Ağ").selectOption("allow_unknown");
+  await settingsPanel.getByLabel("Batarya").selectOption("allow_unknown");
+  await settingsPanel.getByRole("button", { name: "Kaydet" }).click();
+  await waitFor(async () => {
+    const settings = await page.evaluate(() =>
+      window.__TAURI_INTERNALS__.invoke("get_content_resource_settings"),
+    );
+    return settings.enabled === true && settings.decision === "allowed";
+  }, 2_000, "content settings did not persist");
+  await page.screenshot({ path: path.join(artifacts, "content-settings.png") });
+  await page.keyboard.press("Escape");
+  await settingsPanel.waitFor({ state: "detached" });
+  await waitFor(
+    () => settingsButton.evaluate((button) => document.activeElement === button),
+    1_000,
+    "content settings did not restore trigger focus",
+  );
+
   await page.setViewportSize({ width: 720, height: 520 });
   await assertLayout(page);
   await page.screenshot({ path: path.join(artifacts, "compact.png") });
