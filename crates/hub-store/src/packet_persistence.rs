@@ -24,12 +24,34 @@ impl Store {
         let outbox = read.open_table(schema::OUTBOX)?;
         let outbox_revisions = read.open_table(schema::OUTBOX_REVISIONS)?;
         let outbox_receipts = read.open_table(schema::OUTBOX_RECEIPTS)?;
+        let outbox_attempts = read.open_table(schema::OUTBOX_ATTEMPTS)?;
+        let outbox_usage = read.open_table(schema::OUTBOX_USAGE)?;
+        let packet_allocators = read.open_table(schema::PACKET_ALLOCATORS)?;
+        let packet_nonces = read.open_table(schema::PACKET_NONCES)?;
+        let packet_sequences = read.open_table(schema::PACKET_SEQUENCES)?;
+        let packet_evidence_usage = read.open_table(schema::PACKET_EVIDENCE_USAGE)?;
+        let replay = read.open_table(schema::REPLAY)?;
+        let replay_bindings = read.open_table(schema::REPLAY_BINDINGS)?;
+        let receipt_allocators = read.open_table(schema::RECEIPT_ALLOCATORS)?;
         let mut hasher = blake3::Hasher::new_derive_key(SNAPSHOT_CONTEXT);
         hash_table(&mut hasher, b"inbox", &inbox)?;
         hash_table(&mut hasher, b"inbox-receipts", &inbox_receipts)?;
         hash_table(&mut hasher, b"outbox", &outbox)?;
         hash_table(&mut hasher, b"outbox-revisions", &outbox_revisions)?;
         hash_table(&mut hasher, b"outbox-receipts", &outbox_receipts)?;
+        hash_table(&mut hasher, b"outbox-attempts", &outbox_attempts)?;
+        hash_str_table(&mut hasher, b"outbox-usage", &outbox_usage)?;
+        hash_table(&mut hasher, b"packet-allocators", &packet_allocators)?;
+        hash_table(&mut hasher, b"packet-nonces", &packet_nonces)?;
+        hash_table(&mut hasher, b"packet-sequences", &packet_sequences)?;
+        hash_str_table(
+            &mut hasher,
+            b"packet-evidence-usage",
+            &packet_evidence_usage,
+        )?;
+        hash_table(&mut hasher, b"replay", &replay)?;
+        hash_table(&mut hasher, b"replay-bindings", &replay_bindings)?;
+        hash_table(&mut hasher, b"receipt-allocators", &receipt_allocators)?;
         Ok(PacketPersistenceSnapshot {
             inbox_records: inbox.len()?,
             inbox_receipts: inbox_receipts.len()?,
@@ -51,6 +73,25 @@ fn hash_table(
     for entry in table.iter()? {
         let (key, value) = entry?;
         let key = key.value();
+        let value = value.value();
+        hasher.update(&(key.len() as u64).to_le_bytes());
+        hasher.update(key);
+        hasher.update(&(value.len() as u64).to_le_bytes());
+        hasher.update(value);
+    }
+    Ok(())
+}
+
+fn hash_str_table(
+    hasher: &mut blake3::Hasher,
+    tag: &[u8],
+    table: &impl ReadableTable<&'static str, &'static [u8]>,
+) -> Result<(), StoreError> {
+    hasher.update(&(tag.len() as u64).to_le_bytes());
+    hasher.update(tag);
+    for entry in table.iter()? {
+        let (key, value) = entry?;
+        let key = key.value().as_bytes();
         let value = value.value();
         hasher.update(&(key.len() as u64).to_le_bytes());
         hasher.update(key);
