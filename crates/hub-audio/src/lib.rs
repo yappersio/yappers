@@ -8,6 +8,7 @@
 mod adaptation;
 mod capture;
 mod jitter;
+mod lifecycle;
 mod media;
 mod recorded;
 
@@ -19,6 +20,9 @@ pub use capture::{CaptureQueue, CaptureQueuePush, MAX_CAPTURE_QUEUE_FRAMES};
 pub use jitter::{
     INITIAL_PLAYOUT_TARGET_MS, JitterBuffer, JitterError, JitterPush, MAX_JITTER_BUFFER_FRAMES,
     MAX_PLAYOUT_TARGET_MS, MIN_PLAYOUT_TARGET_MS, Playout,
+};
+pub use lifecycle::{
+    AudioLifecycleEnd, AudioLifecycleError, AudioLifecycleState, CaptureLifecycle, CaptureSubmit,
 };
 pub use media::{
     FLAG_DISCONTINUOUS, FLAG_FEC, FRAME_TIMESTAMP_STEP_US, KNOWN_MEDIA_FLAGS,
