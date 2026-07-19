@@ -6,9 +6,9 @@ use std::{
 };
 
 use hub_core::{
-    ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC, ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_MAILBOX,
-    ALPN_MANIFEST_REFRESH, ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_ROOM_BOOTSTRAP, ALPN_ROOM_LIVE,
-    ALPN_ROOM_SYNC,
+    ALPN_BYTE_STREAM, ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC, ALPN_FRIEND_PACKET,
+    ALPN_FRIEND_REQUEST, ALPN_MAILBOX, ALPN_MANIFEST_REFRESH, ALPN_PAIRING, ALPN_PEER_GOVERNANCE,
+    ALPN_ROOM_BOOTSTRAP, ALPN_ROOM_LIVE, ALPN_ROOM_SYNC,
 };
 use iroh::{
     Endpoint,
@@ -39,6 +39,7 @@ pub enum HubProtocol {
     RoomLive,
     RoomSync,
     RoomBootstrap,
+    ByteStream,
 }
 
 impl HubProtocol {
@@ -56,6 +57,7 @@ impl HubProtocol {
             Self::RoomLive => ALPN_ROOM_LIVE,
             Self::RoomSync => ALPN_ROOM_SYNC,
             Self::RoomBootstrap => ALPN_ROOM_BOOTSTRAP,
+            Self::ByteStream => ALPN_BYTE_STREAM,
         }
     }
 
@@ -73,6 +75,7 @@ impl HubProtocol {
             Self::RoomLive => "room-live",
             Self::RoomSync => "room-sync",
             Self::RoomBootstrap => "room-bootstrap",
+            Self::ByteStream => "byte-stream",
         }
     }
 }
@@ -205,9 +208,11 @@ impl<H: HubProtocolHandler> ProtocolHandler for BoundedProtocolHandler<H> {
             .try_acquire_connection()
             .map_err(iroh::protocol::AcceptError::from_err)?;
         connection.set_max_concurrent_bi_streams(iroh::endpoint::VarInt::from_u32(
-            self.runtime.limits().max_streams as u32,
+            self.runtime.limits().max_bi_streams as u32,
         ));
-        connection.set_max_concurrent_uni_streams(iroh::endpoint::VarInt::from_u32(0));
+        connection.set_max_concurrent_uni_streams(iroh::endpoint::VarInt::from_u32(
+            self.runtime.limits().max_uni_streams as u32,
+        ));
         if let Some(events) = &self.connection_events {
             events.emit(HubConnectionEvent::ConnectionEstablished {
                 remote_id: connection.remote_id(),

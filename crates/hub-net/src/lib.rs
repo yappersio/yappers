@@ -13,11 +13,12 @@ pub mod frame_io;
 pub mod protocols;
 pub mod resources;
 pub mod router;
+pub mod streams;
 
 use hub_core::{
-    ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC, ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_MAILBOX,
-    ALPN_MANIFEST_REFRESH, ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_ROOM_BOOTSTRAP, ALPN_ROOM_LIVE,
-    ALPN_ROOM_SYNC, MVP_ALPNS,
+    ALPN_BYTE_STREAM, ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC, ALPN_FRIEND_PACKET,
+    ALPN_FRIEND_REQUEST, ALPN_MAILBOX, ALPN_MANIFEST_REFRESH, ALPN_PAIRING, ALPN_PEER_GOVERNANCE,
+    ALPN_ROOM_BOOTSTRAP, ALPN_ROOM_LIVE, ALPN_ROOM_SYNC, MVP_ALPNS,
 };
 
 pub type IrohEndpoint = iroh::Endpoint;
@@ -73,8 +74,8 @@ pub use protocols::{
 };
 pub use resources::{
     HubBiStream, HubConnectError, HubConnection, HubConnectionEvent, HubConnectionEvents,
-    HubDialer, HubStreamError, HubTransportObservation, HubTransportPath,
-    wait_for_endpoint_addr_change,
+    HubDialer, HubRecvStream, HubSendStream, HubStreamError, HubTransportObservation,
+    HubTransportPath, wait_for_endpoint_addr_change,
 };
 pub use resources::{ProtocolLimits, ProtocolResourceError, ProtocolRuntime};
 pub use router::{HubProtocol, HubProtocolHandler, HubRouterBuildError, HubRouterBuilder};
@@ -98,6 +99,7 @@ pub fn alpn_label(alpn: &[u8]) -> Option<&'static str> {
         ALPN_ROOM_LIVE => Some("room-live"),
         ALPN_ROOM_SYNC => Some("room-sync"),
         ALPN_ROOM_BOOTSTRAP => Some("room-bootstrap"),
+        ALPN_BYTE_STREAM => Some("byte-stream"),
         _ => None,
     }
 }

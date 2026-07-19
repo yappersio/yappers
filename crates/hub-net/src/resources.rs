@@ -107,6 +107,8 @@ pub fn wait_for_endpoint_addr_change(
 pub struct ProtocolLimits {
     pub max_connections: usize,
     pub max_streams: usize,
+    pub max_bi_streams: usize,
+    pub max_uni_streams: usize,
     pub post_alpn_accept_timeout: Duration,
     pub handler_timeout: Option<Duration>,
     pub connection_timeout: Duration,
@@ -129,6 +131,7 @@ impl ProtocolLimits {
             HubProtocol::RoomLive => Self::new_long_lived(32, 32, 5, 15, 5, 5),
             HubProtocol::RoomSync => Self::new(8, 1, 10, 125, 15, 15),
             HubProtocol::RoomBootstrap => Self::new(8, 1, 10, 125, 15, 15),
+            HubProtocol::ByteStream => Self::byte_stream(),
         }
     }
 
@@ -143,6 +146,8 @@ impl ProtocolLimits {
         Self {
             max_connections,
             max_streams,
+            max_bi_streams: max_streams,
+            max_uni_streams: 0,
             post_alpn_accept_timeout: Duration::from_secs(handshake_seconds),
             handler_timeout: Some(Duration::from_secs(connection_seconds)),
             connection_timeout: Duration::from_secs(connection_seconds),
@@ -168,6 +173,13 @@ impl ProtocolLimits {
             write_seconds,
         );
         limits.handler_timeout = None;
+        limits
+    }
+
+    const fn byte_stream() -> Self {
+        let mut limits = Self::new_long_lived(64, 128, 10, 1_800, 60, 60);
+        limits.max_bi_streams = 2;
+        limits.max_uni_streams = 1;
         limits
     }
 }
@@ -389,9 +401,11 @@ impl HubDialer {
         .await
         .map_err(|_| HubConnectError::Timeout)??;
         connection.set_max_concurrent_bi_streams(iroh::endpoint::VarInt::from_u32(
-            self.runtime.limits().max_streams as u32,
+            self.runtime.limits().max_bi_streams as u32,
         ));
-        connection.set_max_concurrent_uni_streams(iroh::endpoint::VarInt::from_u32(0));
+        connection.set_max_concurrent_uni_streams(iroh::endpoint::VarInt::from_u32(
+            self.runtime.limits().max_uni_streams as u32,
+        ));
         if let Some(events) = &self.connection_events {
             events.emit(HubConnectionEvent::ConnectionEstablished {
                 remote_id: connection.remote_id(),
@@ -521,8 +535,70 @@ impl HubConnection {
         })
     }
 
+    pub async fn accept_uni(&self) -> Result<HubRecvStream, HubStreamError> {
+        let mut recv = self
+            .inner
+            .accept_uni()
+            .await
+            .map_err(HubStreamError::Connection)?;
+        let permit = match self.runtime.try_acquire_stream() {
+            Ok(permit) => permit,
+            Err(error) => {
+                let _ = recv.stop(stream_limit_code());
+                return Err(error.into());
+            }
+        };
+        Ok(HubRecvStream {
+            recv,
+            _permit: Arc::new(permit),
+        })
+    }
+
+    pub async fn open_uni(&self) -> Result<HubSendStream, HubStreamError> {
+        let mut send = self
+            .inner
+            .open_uni()
+            .await
+            .map_err(HubStreamError::Connection)?;
+        let permit = match self.runtime.try_acquire_stream() {
+            Ok(permit) => permit,
+            Err(error) => {
+                let _ = send.reset(stream_limit_code());
+                return Err(error.into());
+            }
+        };
+        Ok(HubSendStream {
+            send,
+            _permit: Arc::new(permit),
+        })
+    }
+
     pub fn close(&self, error_code: iroh::endpoint::VarInt, reason: &[u8]) {
         self.inner.close(error_code, reason);
+    }
+}
+
+#[derive(Debug)]
+pub struct HubSendStream {
+    send: SendStream,
+    _permit: Arc<OwnedSemaphorePermit>,
+}
+
+impl HubSendStream {
+    pub fn send_mut(&mut self) -> &mut SendStream {
+        &mut self.send
+    }
+}
+
+#[derive(Debug)]
+pub struct HubRecvStream {
+    recv: RecvStream,
+    _permit: Arc<OwnedSemaphorePermit>,
+}
+
+impl HubRecvStream {
+    pub fn recv_mut(&mut self) -> &mut RecvStream {
+        &mut self.recv
     }
 }
 
@@ -534,6 +610,21 @@ pub struct HubBiStream {
 }
 
 impl HubBiStream {
+    #[must_use]
+    pub fn into_parts(self) -> (HubSendStream, HubRecvStream) {
+        let permit = Arc::new(self._permit);
+        (
+            HubSendStream {
+                send: self.send,
+                _permit: permit.clone(),
+            },
+            HubRecvStream {
+                recv: self.recv,
+                _permit: permit,
+            },
+        )
+    }
+
     pub fn send_mut(&mut self) -> &mut SendStream {
         &mut self.send
     }
