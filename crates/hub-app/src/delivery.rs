@@ -157,6 +157,36 @@ impl<'store> DeliveryUseCases<'store> {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_new_text_message_with_payload_source_at_governance_frontier<E, F>(
+        &self,
+        sender: SenderSelector,
+        to_account: hub_core::ids::AccountId,
+        expected_frontier: &[hub_core::ids::GovernanceOpId],
+        local_device: &hub_crypto::DeviceKeyBundle,
+        plaintext: &[u8],
+        admitted_at_ms: u64,
+        entropy: &mut E,
+        build: F,
+    ) -> Result<OutboxDelivery, OutboxStoreError>
+    where
+        E: EntropySource,
+        F: FnOnce(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
+    {
+        self.store
+            .outbox()
+            .enqueue_new_text_message_with_payload_source_at_governance_frontier(
+                sender,
+                to_account,
+                expected_frontier,
+                local_device,
+                plaintext,
+                admitted_at_ms,
+                entropy,
+                build,
+            )
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn enqueue_content_provider_claim<E, F>(
         &self,
         sender: SenderSelector,

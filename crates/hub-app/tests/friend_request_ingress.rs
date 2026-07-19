@@ -54,10 +54,11 @@ use hub_core::{
 };
 use hub_crypto::{
     AccountMnemonic, ContentOfferParameters, DeviceKeyBundle, EntropyError, EntropySource,
-    IrohEndpointSecret, PacketMetadata, RootSigningKey, VaultPassword, VaultRecord,
-    decrypt_content_container_to_staging, decrypt_packet, encrypt_content_container,
-    encrypt_packet, encrypt_packet_with_nonce, open_content_offer, open_outbox_payload,
-    seal_content_offer, seal_content_source, seal_outbox_payload, verify_receipt_for_manifest,
+    IrohEndpointSecret, LocalMessageDirection, PacketMetadata, RootSigningKey, VaultPassword,
+    VaultRecord, decrypt_content_container_to_staging, decrypt_packet, encrypt_content_container,
+    encrypt_packet, encrypt_packet_with_nonce, open_content_offer, open_local_message,
+    open_outbox_payload, seal_content_offer, seal_content_source, seal_outbox_payload,
+    verify_receipt_for_manifest,
 };
 use hub_net::{
     AuthenticatedTransportPeer, EndpointConfig, EndpointMode, FilesystemBlobStore,
@@ -68,7 +69,7 @@ use hub_net::{
 };
 use hub_store::{
     ContentPinOwnerId, ContentPinReason, ContentPinReference, ContentTransferDirection,
-    ContentTransferState, InitialIdentity, SenderSelector,
+    ContentTransferState, InitialIdentity, MESSAGE_ARCHIVE_CONTENT_TYPE, SenderSelector,
 };
 use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 use iroh::SecretKey;
@@ -1542,6 +1543,187 @@ fn generic_friend_packet_authoring_requires_accepted_contact() {
             .pending_due(u64::MAX, 10)
             .unwrap()
             .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn exact_text_packets_archive_on_sender_and_receiver_only() {
+    let sender = AccountFixture::new(SENDER_MNEMONIC, 19);
+    let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 40);
+    let sender_live = support::live_authenticated_peer(sender.endpoint_secret.clone()).await;
+    let receiver_live = support::live_authenticated_peer(receiver.endpoint_secret.clone()).await;
+    let sender_account = sender.root.account_id();
+    let receiver_account = receiver.root.account_id();
+    let sender_proof = sender.proof_bytes();
+    let receiver_proof = receiver.proof_bytes();
+    let sender_card = sender.card();
+    let receiver_card = receiver.card();
+    let sender_dir = tempfile::tempdir().unwrap();
+    let receiver_dir = tempfile::tempdir().unwrap();
+    let sender_app = Arc::new(HubApp::open(Some(sender_dir.path())).unwrap());
+    let receiver_app = Arc::new(HubApp::open(Some(receiver_dir.path())).unwrap());
+    install_local_account(&sender_app, &sender);
+    install_local_account(&receiver_app, &receiver);
+    let sender_device = Arc::new(sender.device);
+    let receiver_device = Arc::new(receiver.device);
+
+    let request = sender_app
+        .friend_authoring()
+        .request(
+            Arc::clone(&sender_device),
+            sender_proof.clone(),
+            &sender_card,
+            &receiver_card,
+            FriendDisplayName::new("Sender".to_owned()).unwrap(),
+            None,
+            1_000,
+            &mut PatternEntropy(140),
+        )
+        .unwrap();
+    let receiver_request_ingress = FriendRequestIngress::with_clock(
+        Arc::clone(&receiver_app),
+        Arc::clone(&receiver_device),
+        receiver_proof.clone(),
+        fixed_time,
+    )
+    .unwrap();
+    let request_receipt = receiver_request_ingress
+        .receive(
+            sender_live.peer(),
+            FriendControlBody::Request(request.request),
+        )
+        .unwrap();
+    sender_app
+        .deliveries()
+        .apply_receipt_body(&request_receipt, 2_100)
+        .unwrap();
+    let accepted = receiver_app
+        .friend_authoring()
+        .accept(
+            Arc::clone(&receiver_device),
+            receiver_proof.clone(),
+            &receiver_card,
+            sender_account,
+            request.request_id,
+            2_500,
+            &mut PatternEntropy(150),
+        )
+        .unwrap();
+    let sender_request_ingress = FriendRequestIngress::with_clock(
+        Arc::clone(&sender_app),
+        Arc::clone(&sender_device),
+        sender_proof.clone(),
+        later_time,
+    )
+    .unwrap();
+    let decision_receipt = sender_request_ingress
+        .receive(
+            receiver_live.peer(),
+            FriendControlBody::Decision(accepted.decision),
+        )
+        .unwrap();
+    receiver_app
+        .deliveries()
+        .apply_receipt_body(&decision_receipt, 2_700)
+        .unwrap();
+
+    let plaintext = b"durable exact text";
+    let text = sender_app
+        .friend_packet_authoring()
+        .enqueue(
+            Arc::clone(&sender_device),
+            sender_proof.clone(),
+            receiver_account,
+            ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
+            plaintext,
+            2_800,
+            &mut PatternEntropy(160),
+        )
+        .unwrap();
+    let sender_page = sender_app
+        .store()
+        .message_archive()
+        .page(sender_account, receiver_account, None, 10)
+        .unwrap();
+    assert_eq!(sender_page.messages.len(), 1);
+    assert_eq!(
+        sender_page.messages[0].direction(),
+        LocalMessageDirection::Outgoing
+    );
+    assert_eq!(
+        open_local_message(
+            &sender_device,
+            &sender_page.messages[0].binding(&sender_device).unwrap(),
+            sender_page.messages[0].sealed(),
+        )
+        .unwrap()
+        .as_bytes(),
+        plaintext
+    );
+
+    let receiver_packet_ingress = FriendPacketIngress::with_clock(
+        Arc::clone(&receiver_app),
+        Arc::clone(&receiver_device),
+        receiver_proof,
+        later_time,
+    )
+    .unwrap();
+    receiver_packet_ingress
+        .receive(sender_live.peer(), text.packet)
+        .unwrap();
+    let receiver_page = receiver_app
+        .store()
+        .message_archive()
+        .page(receiver_account, sender_account, None, 10)
+        .unwrap();
+    assert_eq!(receiver_page.messages.len(), 1);
+    assert_eq!(
+        receiver_page.messages[0].direction(),
+        LocalMessageDirection::Incoming
+    );
+    assert_eq!(
+        open_local_message(
+            &receiver_device,
+            &receiver_page.messages[0].binding(&receiver_device).unwrap(),
+            receiver_page.messages[0].sealed(),
+        )
+        .unwrap()
+        .as_bytes(),
+        plaintext
+    );
+
+    let octets = sender_app
+        .friend_packet_authoring()
+        .enqueue(
+            Arc::clone(&sender_device),
+            sender_proof,
+            receiver_account,
+            ContentType::new("application/octet-stream".to_owned()).unwrap(),
+            b"opaque generic bytes",
+            2_900,
+            &mut PatternEntropy(170),
+        )
+        .unwrap();
+    receiver_packet_ingress
+        .receive(sender_live.peer(), octets.packet)
+        .unwrap();
+    assert_eq!(
+        sender_app
+            .store()
+            .message_archive()
+            .usage(sender_account, receiver_account)
+            .unwrap()
+            .conversation_messages,
+        1
+    );
+    assert_eq!(
+        receiver_app
+            .store()
+            .message_archive()
+            .usage(receiver_account, sender_account)
+            .unwrap()
+            .conversation_messages,
+        1
     );
 }
 

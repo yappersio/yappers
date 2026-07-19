@@ -22,13 +22,13 @@ use hub_core::{
     wire::{ReceiptStatus, WireVersion},
 };
 use hub_crypto::{
-    ContentOfferError, DeviceKeyBundle, decrypt_verified_packet, open_content_offer,
+    ContentOfferError, DeviceKeyBundle, OsEntropy, decrypt_verified_packet, open_content_offer,
     verify_receipt_for_manifest,
 };
 use hub_net::{AuthenticatedTransportPeer, FriendPacketService, FriendPacketServiceError};
 use hub_store::{
     LocalDiagnosticDirection, LocalDiagnosticObservation, LocalDiagnosticOutcome,
-    LocalDiagnosticProtocol,
+    LocalDiagnosticProtocol, MESSAGE_ARCHIVE_CONTENT_TYPE,
 };
 
 use crate::{HubApp, friend_ingress::validate_manifest_proof};
@@ -171,6 +171,14 @@ impl FriendPacketIngress {
             verify_receipt_for_manifest(&receipt, &self.recipient_manifest).map_err(Into::into)
         };
         let outcome = match envelope.content_type.as_str() {
+            MESSAGE_ARCHIVE_CONTENT_TYPE => self.app.store().inbox().receive_text_message(
+                &verified_packet,
+                &self.recipient,
+                &plaintext,
+                now_ms,
+                &mut OsEntropy,
+                build_receipt,
+            )?,
             ROOM_JOIN_REQUEST_CONTENT_TYPE => self.app.store().inbox().receive_room_join_request(
                 &verified_packet,
                 &plaintext,

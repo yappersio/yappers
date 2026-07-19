@@ -18,7 +18,8 @@ use hub_crypto::{
 };
 use hub_store::{
     ContentTransferDirection, ContentTransferLeaseToken, ContentTransferRecord,
-    ContentTransferState, OutboxDelivery, PublishedContent, SenderSelector,
+    ContentTransferState, MESSAGE_ARCHIVE_CONTENT_TYPE, OutboxDelivery, PublishedContent,
+    SenderSelector,
 };
 use hub_viewbase::CompleteGovernance;
 
@@ -266,45 +267,59 @@ impl<'app> FriendPacketAuthoring<'app> {
             device_id: device.device_id(),
             device_generation: device.generation(),
         };
-        let delivery = self
-            .app
-            .deliveries()
-            .enqueue_with_payload_source_at_governance_frontier(
+        let archive_text = payload_class == PayloadClass::INLINE
+            && content_type.as_str() == MESSAGE_ARCHIVE_CONTENT_TYPE;
+        let build = |allocation: hub_store::OutboxAllocation, entropy: &mut E| {
+            let envelope = encrypt_packet_with_nonce(
+                &device,
+                &local.manifest,
+                peer_route.manifest(),
+                PacketMetadata {
+                    delivery_id: allocation.delivery_id,
+                    delivery_revision: allocation.delivery_revision,
+                    packet_seq: allocation.packet_seq,
+                    created_at_ms,
+                    expires_at_ms: None,
+                    kind: PacketKind::GENERIC,
+                    content_type,
+                    schema_version: 1,
+                    payload_class,
+                },
+                allocation.nonce,
+                payload,
+                entropy,
+            )?;
+            let source = seal_outbox_payload(
+                &device,
+                local_account,
+                allocation.delivery_id,
+                payload,
+                entropy,
+            )?
+            .encode()?;
+            Ok((envelope, source))
+        };
+        let deliveries = self.app.deliveries();
+        let delivery = if archive_text {
+            deliveries.enqueue_new_text_message_with_payload_source_at_governance_frontier(
+                sender,
+                peer_account,
+                local.manifest.id_body.governance_heads.as_slice(),
+                &device,
+                payload,
+                created_at_ms,
+                entropy,
+                build,
+            )
+        } else {
+            deliveries.enqueue_with_payload_source_at_governance_frontier(
                 sender,
                 peer_account,
                 local.manifest.id_body.governance_heads.as_slice(),
                 entropy,
-                |allocation, entropy| {
-                    let envelope = encrypt_packet_with_nonce(
-                        &device,
-                        &local.manifest,
-                        peer_route.manifest(),
-                        PacketMetadata {
-                            delivery_id: allocation.delivery_id,
-                            delivery_revision: allocation.delivery_revision,
-                            packet_seq: allocation.packet_seq,
-                            created_at_ms,
-                            expires_at_ms: None,
-                            kind: PacketKind::GENERIC,
-                            content_type,
-                            schema_version: 1,
-                            payload_class,
-                        },
-                        allocation.nonce,
-                        payload,
-                        entropy,
-                    )?;
-                    let source = seal_outbox_payload(
-                        &device,
-                        local_account,
-                        allocation.delivery_id,
-                        payload,
-                        entropy,
-                    )?
-                    .encode()?;
-                    Ok((envelope, source))
-                },
-            )?;
+                build,
+            )
+        }?;
         // Activity is derived from durable outbox evidence and can be recovered after a crash.
         let _ = self
             .app
