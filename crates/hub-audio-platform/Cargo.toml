@@ -1,0 +1,16 @@
+[package]
+name = "hub-audio-platform"
+version = "0.1.0"
+publish = false
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+audioadapter-buffers.workspace = true
+hub-audio.workspace = true
+rubato.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+cpal.workspace = true
