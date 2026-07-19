@@ -1,5 +1,9 @@
 use super::*;
-use hub_app::{AudioAuthorityError, prepare_audio_session};
+use hub_app::{
+    AudioAuthorityError, AudioCaptureFrame, AudioSessionResponderAuthService, LiveAudioSessionEnd,
+    incoming_audio_responder, live_audio_media_channel, prepare_audio_session,
+    run_live_audio_session,
+};
 use hub_core::{
     audio::{
         AudioAccept, AudioAdmissionSecret, AudioCodecProfile, AudioOffer, AudioParticipant,
@@ -15,7 +19,11 @@ use hub_core::{
 use hub_crypto::{
     AudioSessionExporterSecret, bind_audio_session_exporter, create_audio_session_proof,
 };
-use hub_net::live_audio::AudioSessionInitiatorAuth;
+use hub_net::{
+    EndpointMode, HubProtocol, HubRouterBuilder,
+    live_audio::{AudioSessionInitiatorAuth, LiveAudioClient, LiveAudioProtocolHandler},
+};
+use tokio::time::{sleep, timeout};
 
 struct AcceptedPair {
     _sender_dir: tempfile::TempDir,
@@ -28,6 +36,8 @@ struct AcceptedPair {
     receiver_proof: ManifestProofBytes,
     sender_manifest: hub_core::manifest::DeviceManifest,
     receiver_manifest: hub_core::manifest::DeviceManifest,
+    sender_endpoint_secret: iroh::SecretKey,
+    receiver_endpoint_secret: iroh::SecretKey,
     sender_account: AccountId,
     receiver_account: AccountId,
     sender_live: support::LiveAuthenticatedPeer,
@@ -45,6 +55,8 @@ async fn accepted_pair() -> AcceptedPair {
     let receiver_manifest = receiver.proof.manifest.clone();
     let sender_card = sender.card();
     let receiver_card = receiver.card();
+    let sender_endpoint_secret = sender.endpoint_secret.clone();
+    let receiver_endpoint_secret = receiver.endpoint_secret.clone();
     let sender_live = support::live_authenticated_peer(sender.endpoint_secret.clone()).await;
     let receiver_live = support::live_authenticated_peer(receiver.endpoint_secret.clone()).await;
     let sender_dir = tempfile::tempdir().unwrap();
@@ -125,6 +137,8 @@ async fn accepted_pair() -> AcceptedPair {
         receiver_proof,
         sender_manifest,
         receiver_manifest,
+        sender_endpoint_secret,
+        receiver_endpoint_secret,
         sender_account,
         receiver_account,
         sender_live,
@@ -426,4 +440,198 @@ async fn live_audio_runtime_binds_durable_acceptance_and_stops_on_authority_chan
     .receive(pair.receiver_live.peer(), authored_stop.packet)
     .unwrap();
     assert_eq!(authority.revalidate(), Err(AudioAuthorityError::Changed));
+}
+
+#[tokio::test]
+async fn authenticated_live_audio_exchanges_pcm_without_durable_media() {
+    let pair = accepted_pair().await;
+    let context = context(&pair);
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    establish_audio_controls(&pair, context, now_ms);
+
+    drop(pair.sender_live);
+    drop(pair.receiver_live);
+    tokio::task::yield_now().await;
+
+    let receiver_endpoint = hub_net::EndpointConfig::new(
+        pair.receiver_endpoint_secret.clone(),
+        EndpointMode::LocalOnly,
+    )
+    .bind()
+    .await
+    .unwrap();
+    let (responder, mut incoming) =
+        incoming_audio_responder(AudioSessionResponderAuthService::new(
+            Arc::clone(&pair.receiver_app),
+            pair.receiver_account,
+            Arc::clone(&pair.receiver_device),
+        ));
+    let receiver_router = HubRouterBuilder::new(receiver_endpoint.clone())
+        .accept_handler(
+            HubProtocol::LiveAudio,
+            LiveAudioProtocolHandler::new(
+                pair.receiver_manifest.id_body.active_devices.as_slice()[0]
+                    .transport_binding
+                    .unsigned
+                    .iroh_endpoint_id,
+                responder,
+            ),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let sender_endpoint =
+        hub_net::EndpointConfig::new(pair.sender_endpoint_secret.clone(), EndpointMode::LocalOnly)
+            .bind()
+            .await
+            .unwrap();
+    let prepared = prepare_audio_session(
+        Arc::clone(&pair.sender_app),
+        pair.sender_account,
+        Arc::clone(&pair.sender_device),
+        context.session_id,
+    )
+    .unwrap();
+    let client = LiveAudioClient::new(
+        pair.sender_manifest.id_body.active_devices.as_slice()[0]
+            .transport_binding
+            .unsigned
+            .iroh_endpoint_id,
+        Arc::new(prepared.authorization),
+    );
+    let sender_session = client
+        .connect(
+            &sender_endpoint,
+            receiver_router.endpoint().addr(),
+            prepared.hello,
+        )
+        .await
+        .unwrap();
+    let receiver_session = timeout(Duration::from_secs(5), incoming.recv())
+        .await
+        .unwrap()
+        .unwrap()
+        .into_session();
+
+    let (sender_media, sender_io) = live_audio_media_channel();
+    let (receiver_media, receiver_io) = live_audio_media_channel();
+    let sender_task = tokio::spawn(run_live_audio_session(sender_session, sender_io));
+    let receiver_task = tokio::spawn(run_live_audio_session(receiver_session, receiver_io));
+    for index in 0..5_u64 {
+        let sender_pcm = vec![1_000 + index as i16; hub_audio::FRAME_SAMPLES_PER_CHANNEL];
+        let receiver_pcm = vec![-1_000 - index as i16; hub_audio::FRAME_SAMPLES_PER_CHANNEL];
+        assert_ne!(
+            sender_media.submit_capture(
+                AudioCaptureFrame::new(sender_pcm, 1_000_000 + index * 20_000).unwrap()
+            ),
+            hub_app::MediaQueuePush::IgnoredMuted
+        );
+        assert_ne!(
+            receiver_media.submit_capture(
+                AudioCaptureFrame::new(receiver_pcm, 2_000_000 + index * 20_000).unwrap()
+            ),
+            hub_app::MediaQueuePush::IgnoredMuted
+        );
+        sleep(Duration::from_millis(20)).await;
+    }
+
+    let sender_playout = timeout(Duration::from_secs(3), sender_media.next_playout())
+        .await
+        .unwrap()
+        .unwrap();
+    let receiver_playout = timeout(Duration::from_secs(3), receiver_media.next_playout())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        sender_playout.pcm().len(),
+        hub_audio::FRAME_SAMPLES_PER_CHANNEL
+    );
+    assert_eq!(
+        receiver_playout.pcm().len(),
+        hub_audio::FRAME_SAMPLES_PER_CHANNEL
+    );
+    sleep(Duration::from_millis(600)).await;
+    assert!(!sender_task.is_finished());
+    assert!(!receiver_task.is_finished());
+
+    sender_media.stop();
+    receiver_media.stop();
+    assert_eq!(
+        timeout(Duration::from_secs(5), sender_task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap(),
+        LiveAudioSessionEnd::LocalStop
+    );
+    assert_eq!(
+        timeout(Duration::from_secs(5), receiver_task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap(),
+        LiveAudioSessionEnd::LocalStop
+    );
+
+    sender_endpoint.close().await;
+    receiver_router.shutdown().await.unwrap();
+    receiver_endpoint.close().await;
+}
+
+fn establish_audio_controls(pair: &AcceptedPair, context: AudioSessionContext, now_ms: u64) {
+    let offer = AudioOffer {
+        version: WireVersion::new(),
+        context,
+        created_at_ms: now_ms - 2_000,
+        expires_at_ms: now_ms - 2_000 + AUDIO_CONTROL_TTL_MS,
+    };
+    let authored_offer = pair
+        .sender_app
+        .audio_control_authoring()
+        .offer(
+            Arc::clone(&pair.sender_device),
+            pair.sender_proof.clone(),
+            offer,
+            &mut PatternEntropy(201),
+        )
+        .unwrap();
+    let offer_receipt = FriendPacketIngress::new(
+        Arc::clone(&pair.receiver_app),
+        Arc::clone(&pair.receiver_device),
+        pair.receiver_proof.clone(),
+    )
+    .unwrap()
+    .receive(pair.sender_live.peer(), authored_offer.packet)
+    .unwrap();
+    let accept = AudioAccept {
+        version: WireVersion::new(),
+        context,
+        offer_packet_id: offer_receipt.receipt.unsigned.packet_id,
+        selected_bitrate_bps: 24_000,
+        admission_secret: AudioAdmissionSecret::from_bytes([202; 32]),
+        created_at_ms: now_ms - 1_000,
+        expires_at_ms: now_ms - 1_000 + AUDIO_CONTROL_TTL_MS,
+    };
+    let authored_accept = pair
+        .receiver_app
+        .audio_control_authoring()
+        .accept(
+            Arc::clone(&pair.receiver_device),
+            pair.receiver_proof.clone(),
+            accept,
+            &mut PatternEntropy(203),
+        )
+        .unwrap();
+    FriendPacketIngress::new(
+        Arc::clone(&pair.sender_app),
+        Arc::clone(&pair.sender_device),
+        pair.sender_proof.clone(),
+    )
+    .unwrap()
+    .receive(pair.receiver_live.peer(), authored_accept.packet)
+    .unwrap();
 }
