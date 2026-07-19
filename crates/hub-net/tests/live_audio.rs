@@ -1,0 +1,574 @@
+use std::{
+    fmt,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use hub_core::{
+    audio::{AudioCodecProfile, AudioParticipant, AudioScope, AudioScopeKind, AudioSessionContext},
+    audio_session::{
+        AudioSessionHello, AudioSessionParameters, AudioSessionParticipantBinding,
+        AudioSessionProof, AudioSessionRole, AudioSessionTranscript,
+    },
+    bounded::BoundedVec,
+    governance::GovernanceRefs,
+    ids::{AccountId, AudioSessionId, IrohEndpointId, MailboxInboxId, PacketId},
+    limits::{
+        AUDIO_CHANNELS, AUDIO_FRAME_DURATION_MS, AUDIO_MAX_BITRATE_BPS, AUDIO_MIN_BITRATE_BPS,
+        AUDIO_SAMPLE_RATE_HZ,
+    },
+    manifest::{
+        ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, TransportBindingUnsigned,
+        derive_manifest_id,
+    },
+    wire::{
+        AudioAdmissionSecret, AudioSessionNonce, WireVersion, derive_audio_admission_capability_id,
+    },
+};
+use hub_crypto::{
+    AudioSessionExporterSecret, DeviceKeyBundle, EntropyError, EntropySource,
+    create_audio_session_proof, verify_audio_session_proof,
+};
+use hub_net::{
+    AuthenticatedTransportPeer, EndpointConfig, EndpointMode, HubProtocol, HubRouterBuilder,
+    ProtocolLimits,
+    live_audio::{
+        AudioHandshakeAttempt, AudioHandshakeError, AudioSessionInitiatorAuth, LiveAudioClient,
+        LiveAudioProtocolHandler, LiveAudioResponderService, LiveAudioSession,
+        PreparedAudioResponder,
+    },
+};
+use iroh::SecretKey;
+use tokio::{sync::oneshot, time::timeout};
+
+#[derive(Clone, Copy, Debug)]
+enum ServerBehavior {
+    Valid,
+    WrongEndpoint,
+    WrongRole,
+    WrongSession,
+    WrongEpoch,
+    WrongExporter,
+}
+
+struct MarkerEntropy(u8);
+
+impl EntropySource for MarkerEntropy {
+    fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+        destination.fill(self.0);
+        self.0 = self.0.checked_add(1).ok_or(EntropyError::Unavailable)?;
+        Ok(())
+    }
+}
+
+struct Fixture {
+    offerer: DeviceKeyBundle,
+    answerer: DeviceKeyBundle,
+    offerer_manifest: DeviceManifest,
+    answerer_manifest: DeviceManifest,
+    parameters: AudioSessionParameters,
+}
+
+impl Fixture {
+    fn new(offerer_endpoint: IrohEndpointId, answerer_endpoint: IrohEndpointId) -> Self {
+        let offerer = DeviceKeyBundle::generate(3, &mut MarkerEntropy(20)).unwrap();
+        let answerer = DeviceKeyBundle::generate(7, &mut MarkerEntropy(40)).unwrap();
+        let offerer_manifest = build_manifest(
+            AccountId::from_bytes([1; 32]),
+            4,
+            &offerer,
+            offerer_endpoint,
+        );
+        let answerer_manifest = build_manifest(
+            AccountId::from_bytes([2; 32]),
+            8,
+            &answerer,
+            answerer_endpoint,
+        );
+        let offerer_binding = participant(&offerer_manifest);
+        let answerer_binding = participant(&answerer_manifest);
+        let accepted_at_ms = unix_time_ms();
+        let max_duration_ms = 120_000;
+        let parameters = AudioSessionParameters {
+            context: AudioSessionContext {
+                session_id: AudioSessionId::from_bytes([3; 16]),
+                offerer: offerer_binding.participant,
+                answerer: answerer_binding.participant,
+                scope: AudioScope {
+                    kind: AudioScopeKind::DIRECT,
+                    room_id: None,
+                    room_authority: None,
+                },
+                codec_profile: AudioCodecProfile::OPUS_VOIP_MONO_48K_20MS,
+                channels: AUDIO_CHANNELS,
+                sample_rate_hz: AUDIO_SAMPLE_RATE_HZ,
+                frame_duration_ms: AUDIO_FRAME_DURATION_MS,
+                min_bitrate_bps: AUDIO_MIN_BITRATE_BPS,
+                max_bitrate_bps: AUDIO_MAX_BITRATE_BPS,
+                max_duration_ms,
+            },
+            offer_packet_id: PacketId::from_bytes([4; 32]),
+            admission_capability_id: derive_audio_admission_capability_id(&admission_secret()),
+            offerer: offerer_binding,
+            answerer: answerer_binding,
+            selected_bitrate_bps: 24_000,
+            transport_epoch: 2,
+            accepted_at_ms,
+            absolute_deadline_ms: accepted_at_ms + max_duration_ms,
+        };
+        Self {
+            offerer,
+            answerer,
+            offerer_manifest,
+            answerer_manifest,
+            parameters,
+        }
+    }
+
+    fn initiator_hello(&self) -> AudioSessionHello {
+        AudioSessionHello {
+            version: WireVersion::new(),
+            role: AudioSessionRole::INITIATOR,
+            parameters: self.parameters,
+            connection_nonce: AudioSessionNonce::from_bytes([0x11; 32]),
+        }
+    }
+}
+
+struct Attempt(Arc<AtomicUsize>);
+
+impl AudioHandshakeAttempt for Attempt {
+    fn commit(&mut self, _now_ms: u64) -> Result<(), AudioHandshakeError> {
+        self.0.fetch_add(1, Ordering::AcqRel);
+        Ok(())
+    }
+}
+
+struct TestResponder {
+    fixture: Arc<Fixture>,
+    behavior: ServerBehavior,
+    commits: Arc<AtomicUsize>,
+    datagram: Mutex<Option<oneshot::Sender<Vec<u8>>>>,
+}
+
+impl fmt::Debug for TestResponder {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("TestResponder")
+            .field("behavior", &self.behavior)
+            .finish_non_exhaustive()
+    }
+}
+
+impl LiveAudioResponderService for TestResponder {
+    type Authorization = ();
+    type Attempt = Attempt;
+
+    async fn prepare_responder(
+        &self,
+        _peer: AuthenticatedTransportPeer,
+        initiator: &AudioSessionHello,
+    ) -> Result<PreparedAudioResponder<Self::Attempt>, AudioHandshakeError> {
+        initiator
+            .parameters
+            .validate_exact(self.fixture.parameters)
+            .map_err(|_| AudioHandshakeError::Rejected("durable parameters differ"))?;
+        let mut responder = *initiator;
+        responder.role = AudioSessionRole::RESPONDER;
+        responder.connection_nonce = AudioSessionNonce::from_bytes([0x22; 32]);
+        match self.behavior {
+            ServerBehavior::Valid | ServerBehavior::WrongExporter => {}
+            ServerBehavior::WrongEndpoint => {
+                responder.parameters.answerer.endpoint_id = IrohEndpointId::from_bytes([0x99; 32]);
+            }
+            ServerBehavior::WrongRole => responder.role = AudioSessionRole::INITIATOR,
+            ServerBehavior::WrongSession => {
+                responder.parameters.context.session_id = AudioSessionId::from_bytes([0x88; 16]);
+            }
+            ServerBehavior::WrongEpoch => responder.parameters.transport_epoch += 1,
+        }
+        Ok(PreparedAudioResponder::new(
+            responder,
+            Attempt(self.commits.clone()),
+        ))
+    }
+
+    async fn prove_responder(
+        &self,
+        transcript: &AudioSessionTranscript,
+        exporter: &AudioSessionExporterSecret,
+    ) -> Result<AudioSessionProof, AudioHandshakeError> {
+        let wrong_exporter = AudioSessionExporterSecret::try_from_bytes([0x77; 32]).unwrap();
+        create_audio_session_proof(
+            &self.fixture.answerer,
+            &self.fixture.answerer_manifest,
+            self.fixture.parameters,
+            transcript,
+            AudioSessionRole::RESPONDER,
+            if matches!(self.behavior, ServerBehavior::WrongExporter) {
+                &wrong_exporter
+            } else {
+                exporter
+            },
+            None,
+        )
+        .map_err(|_| AudioHandshakeError::Rejected("responder proof failed"))
+    }
+
+    async fn authorize_initiator(
+        &self,
+        _peer: AuthenticatedTransportPeer,
+        transcript: &AudioSessionTranscript,
+        exporter: &AudioSessionExporterSecret,
+        proof: &AudioSessionProof,
+    ) -> Result<Self::Authorization, AudioHandshakeError> {
+        verify_audio_session_proof(
+            self.fixture.parameters,
+            transcript,
+            AudioSessionRole::INITIATOR,
+            exporter,
+            &self.fixture.offerer_manifest,
+            proof,
+        )
+        .map_err(|_| AudioHandshakeError::InvalidProof)
+    }
+
+    async fn run_session(
+        &self,
+        session: LiveAudioSession<Self::Authorization>,
+    ) -> Result<(), AudioHandshakeError> {
+        let sender = self.datagram.lock().expect("datagram lock").take();
+        if let Some(sender) = sender {
+            let payload = timeout(Duration::from_secs(5), session.connection().read_datagram())
+                .await
+                .map_err(|_| AudioHandshakeError::Timeout)?
+                .map_err(|_| AudioHandshakeError::Rejected("datagram receive failed"))?;
+            let _ = sender.send(payload.to_vec());
+        }
+        Ok(())
+    }
+}
+
+struct TestInitiator {
+    fixture: Arc<Fixture>,
+    commits: Arc<AtomicUsize>,
+    wrong_secret: bool,
+}
+
+impl fmt::Debug for TestInitiator {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("TestInitiator").finish()
+    }
+}
+
+impl AudioSessionInitiatorAuth for TestInitiator {
+    type Authorization = ();
+    type Attempt = Attempt;
+
+    async fn begin_initiator(
+        &self,
+        initiator: &AudioSessionHello,
+    ) -> Result<Self::Attempt, AudioHandshakeError> {
+        initiator
+            .parameters
+            .validate_exact(self.fixture.parameters)
+            .map_err(|_| AudioHandshakeError::Rejected("durable parameters differ"))?;
+        Ok(Attempt(self.commits.clone()))
+    }
+
+    async fn authorize_responder(
+        &self,
+        _peer: AuthenticatedTransportPeer,
+        transcript: &AudioSessionTranscript,
+        exporter: &AudioSessionExporterSecret,
+        proof: &AudioSessionProof,
+    ) -> Result<Self::Authorization, AudioHandshakeError> {
+        verify_audio_session_proof(
+            self.fixture.parameters,
+            transcript,
+            AudioSessionRole::RESPONDER,
+            exporter,
+            &self.fixture.answerer_manifest,
+            proof,
+        )
+        .map_err(|_| AudioHandshakeError::InvalidProof)
+    }
+
+    async fn prove_initiator(
+        &self,
+        transcript: &AudioSessionTranscript,
+        exporter: &AudioSessionExporterSecret,
+    ) -> Result<AudioSessionProof, AudioHandshakeError> {
+        let mut proof = create_audio_session_proof(
+            &self.fixture.offerer,
+            &self.fixture.offerer_manifest,
+            self.fixture.parameters,
+            transcript,
+            AudioSessionRole::INITIATOR,
+            exporter,
+            Some(&admission_secret()),
+        )
+        .map_err(|_| AudioHandshakeError::Rejected("initiator proof failed"))?;
+        if self.wrong_secret {
+            proof.unsigned.admission_secret = Some(AudioAdmissionSecret::from_bytes([0x99; 32]));
+        }
+        Ok(proof)
+    }
+}
+
+#[tokio::test]
+async fn authenticated_live_audio_admits_datagram_after_ready() {
+    let limits = ProtocolLimits::for_protocol(HubProtocol::LiveAudio);
+    assert_eq!(limits.max_connections, 16);
+    assert_eq!(limits.max_streams, 16);
+    assert_eq!(limits.max_bi_streams, 1);
+    assert_eq!(limits.max_uni_streams, 0);
+    let (server, client, fixture) = endpoints_and_fixture().await;
+    let commits = Arc::new(AtomicUsize::new(0));
+    let (sent, received) = oneshot::channel();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(
+            HubProtocol::LiveAudio,
+            LiveAudioProtocolHandler::new(
+                fixture.parameters.answerer.endpoint_id,
+                TestResponder {
+                    fixture: fixture.clone(),
+                    behavior: ServerBehavior::Valid,
+                    commits: commits.clone(),
+                    datagram: Mutex::new(Some(sent)),
+                },
+            ),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let audio = LiveAudioClient::new(
+        fixture.parameters.offerer.endpoint_id,
+        Arc::new(TestInitiator {
+            fixture: fixture.clone(),
+            commits: commits.clone(),
+            wrong_secret: false,
+        }),
+    );
+
+    let session = audio
+        .connect(&client, router.endpoint().addr(), fixture.initiator_hello())
+        .await
+        .unwrap();
+    assert_eq!(
+        session
+            .transcript()
+            .hello_transcript
+            .initiator_hello
+            .parameters,
+        fixture.parameters
+    );
+    assert!(session.connection().max_datagram_size().is_some());
+    session
+        .connection()
+        .send_datagram(b"opus-frame".to_vec())
+        .unwrap();
+    assert_eq!(
+        timeout(Duration::from_secs(5), received)
+            .await
+            .unwrap()
+            .unwrap(),
+        b"opus-frame"
+    );
+    assert_eq!(commits.load(Ordering::Acquire), 2);
+
+    drop(session);
+    client.close().await;
+    router.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn live_audio_rejects_wrong_endpoint_role_exporter_session_epoch_and_secret() {
+    for behavior in [
+        ServerBehavior::WrongEndpoint,
+        ServerBehavior::WrongRole,
+        ServerBehavior::WrongExporter,
+        ServerBehavior::WrongSession,
+        ServerBehavior::WrongEpoch,
+    ] {
+        assert_rejected(behavior, false).await;
+    }
+    assert_rejected(ServerBehavior::Valid, true).await;
+}
+
+#[tokio::test]
+async fn live_audio_rejects_authenticated_replay() {
+    let (server, client, fixture) = endpoints_and_fixture().await;
+    let commits = Arc::new(AtomicUsize::new(0));
+    let (sent, received) = oneshot::channel();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(
+            HubProtocol::LiveAudio,
+            LiveAudioProtocolHandler::new(
+                fixture.parameters.answerer.endpoint_id,
+                TestResponder {
+                    fixture: fixture.clone(),
+                    behavior: ServerBehavior::Valid,
+                    commits: commits.clone(),
+                    datagram: Mutex::new(Some(sent)),
+                },
+            ),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let audio = LiveAudioClient::new(
+        fixture.parameters.offerer.endpoint_id,
+        Arc::new(TestInitiator {
+            fixture: fixture.clone(),
+            commits: commits.clone(),
+            wrong_secret: false,
+        }),
+    );
+    let hello = fixture.initiator_hello();
+    let session = audio
+        .connect(&client, router.endpoint().addr(), hello)
+        .await
+        .unwrap();
+    session
+        .connection()
+        .send_datagram(b"first".to_vec())
+        .unwrap();
+    assert_eq!(received.await.unwrap(), b"first");
+    drop(session);
+    assert!(
+        audio
+            .connect(&client, router.endpoint().addr(), hello)
+            .await
+            .is_err()
+    );
+    assert_eq!(commits.load(Ordering::Acquire), 2);
+
+    client.close().await;
+    router.shutdown().await.unwrap();
+}
+
+async fn assert_rejected(behavior: ServerBehavior, wrong_secret: bool) {
+    let (server, client, fixture) = endpoints_and_fixture().await;
+    let commits = Arc::new(AtomicUsize::new(0));
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(
+            HubProtocol::LiveAudio,
+            LiveAudioProtocolHandler::new(
+                fixture.parameters.answerer.endpoint_id,
+                TestResponder {
+                    fixture: fixture.clone(),
+                    behavior,
+                    commits: commits.clone(),
+                    datagram: Mutex::new(None),
+                },
+            ),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let audio = LiveAudioClient::new(
+        fixture.parameters.offerer.endpoint_id,
+        Arc::new(TestInitiator {
+            fixture: fixture.clone(),
+            commits: commits.clone(),
+            wrong_secret,
+        }),
+    );
+    assert!(
+        audio
+            .connect(&client, router.endpoint().addr(), fixture.initiator_hello())
+            .await
+            .is_err()
+    );
+    assert_eq!(commits.load(Ordering::Acquire), 0);
+    client.close().await;
+    router.shutdown().await.unwrap();
+}
+
+async fn endpoints_and_fixture() -> (iroh::Endpoint, iroh::Endpoint, Arc<Fixture>) {
+    let server = EndpointConfig::new(SecretKey::from_bytes(&[81; 32]), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let client = EndpointConfig::new(SecretKey::from_bytes(&[82; 32]), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let fixture = Arc::new(Fixture::new(
+        IrohEndpointId::from_bytes(*client.id().as_bytes()),
+        IrohEndpointId::from_bytes(*server.id().as_bytes()),
+    ));
+    (server, client, fixture)
+}
+
+fn participant(manifest: &DeviceManifest) -> AudioSessionParticipantBinding {
+    let device = &manifest.id_body.active_devices.as_slice()[0];
+    AudioSessionParticipantBinding {
+        participant: AudioParticipant {
+            account_id: manifest.id_body.account_id,
+            device_id: device.device_id,
+            device_generation: device.device_generation,
+            manifest_id: manifest.manifest_id,
+        },
+        endpoint_id: device.transport_binding.unsigned.iroh_endpoint_id,
+        addressing_generation: device.transport_binding.unsigned.addressing_generation,
+    }
+}
+
+fn build_manifest(
+    account_id: AccountId,
+    generation: u32,
+    device: &DeviceKeyBundle,
+    endpoint_id: IrohEndpointId,
+) -> DeviceManifest {
+    let transport_binding = device
+        .sign_transport_binding(TransportBindingUnsigned {
+            version: WireVersion::new(),
+            account_id,
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+            iroh_endpoint_id: endpoint_id,
+            addressing_generation: generation,
+            direct_addresses: BoundedVec::new(Vec::new()).unwrap(),
+            relay_urls: BoundedVec::new(Vec::new()).unwrap(),
+        })
+        .unwrap();
+    let id_body = ManifestIdBody {
+        version: WireVersion::new(),
+        account_id,
+        generation,
+        governance_heads: GovernanceRefs::new(Vec::new()).unwrap(),
+        active_devices: ActiveDevices::new(vec![ActiveDeviceEntry {
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+            signing_public_key: device.signing_key().public_key(),
+            encryption_public_key: device.encryption_key().public_key(),
+            transport_binding,
+        }])
+        .unwrap(),
+        mailbox_inbox_id: MailboxInboxId::from_bytes([9; 32]),
+    };
+    DeviceManifest {
+        version: WireVersion::new(),
+        manifest_id: derive_manifest_id(&id_body).unwrap(),
+        id_body,
+    }
+}
+
+fn admission_secret() -> AudioAdmissionSecret {
+    AudioAdmissionSecret::from_bytes([0x55; 32])
+}
+
+fn unix_time_ms() -> u64 {
+    u64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap()
+}

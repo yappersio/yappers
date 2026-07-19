@@ -132,6 +132,7 @@ impl ProtocolLimits {
             HubProtocol::RoomSync => Self::new(8, 1, 10, 125, 15, 15),
             HubProtocol::RoomBootstrap => Self::new(8, 1, 10, 125, 15, 15),
             HubProtocol::ByteStream => Self::byte_stream(),
+            HubProtocol::LiveAudio => Self::live_audio(),
         }
     }
 
@@ -180,6 +181,13 @@ impl ProtocolLimits {
         let mut limits = Self::new_long_lived(64, 128, 10, 1_800, 60, 60);
         limits.max_bi_streams = 2;
         limits.max_uni_streams = 1;
+        limits
+    }
+
+    const fn live_audio() -> Self {
+        let mut limits = Self::new_long_lived(16, 16, 10, 7_200, 10, 10);
+        limits.max_bi_streams = 1;
+        limits.max_uni_streams = 0;
         limits
     }
 }
