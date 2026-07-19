@@ -433,6 +433,7 @@ fn record_provider_activity(
                 endpoint_id_prefix,
                 authorized_peer_account_id: None,
             }),
+            stream_detail: None,
         },
     );
 }

@@ -274,6 +274,7 @@ impl FriendPacketIngress {
                 },
                 byte_count,
                 provider_detail: None,
+                stream_detail: None,
             },
         );
     }

@@ -20,6 +20,7 @@ mod diagnostics;
 mod query;
 mod recovery;
 mod retention;
+mod stream;
 
 pub use authoring::{ActivityAuthoringError, ActivityPublishKind, ActivityPublishOutcome};
 pub use diagnostic_runtime::LocalDiagnosticRuntime;
@@ -34,6 +35,10 @@ pub use recovery::{ActivityRecoveryCursor, ActivityRecoveryError, ActivityRecove
 pub use retention::{
     ActivityRetentionError, ActivityRetentionKind, ActivityRetentionOutcome,
     DEFAULT_ACTIVITY_RETENTION_DAYS,
+};
+pub use stream::{
+    StreamActivityError, StreamActivityItem, StreamActivityObservation, StreamActivityState,
+    StreamActivityTransportPath,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

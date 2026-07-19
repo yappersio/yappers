@@ -137,6 +137,7 @@ async fn recent_activity_includes_only_redacted_content_provider_diagnostics() {
                 outcome: hub_store::LocalDiagnosticOutcome::Accepted,
                 byte_count: 99,
                 provider_detail: None,
+                stream_detail: None,
             },
         )
         .unwrap();
@@ -158,6 +159,7 @@ async fn recent_activity_includes_only_redacted_content_provider_diagnostics() {
                     endpoint_id_prefix: Some([3; 8]),
                     authorized_peer_account_id: None,
                 }),
+                stream_detail: None,
             },
         )
         .unwrap();

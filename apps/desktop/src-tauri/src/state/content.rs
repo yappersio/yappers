@@ -117,6 +117,9 @@ enum ContentProviderActivityOutcome {
     RateLimited,
     RetryScheduled,
     TransportError,
+    Progress,
+    Completed,
+    Cancelled,
 }
 
 impl DesktopState {
@@ -300,6 +303,9 @@ impl From<LocalDiagnosticOutcome> for ContentProviderActivityOutcome {
             LocalDiagnosticOutcome::RateLimited => Self::RateLimited,
             LocalDiagnosticOutcome::RetryScheduled => Self::RetryScheduled,
             LocalDiagnosticOutcome::TransportError => Self::TransportError,
+            LocalDiagnosticOutcome::Progress => Self::Progress,
+            LocalDiagnosticOutcome::Completed => Self::Completed,
+            LocalDiagnosticOutcome::Cancelled => Self::Cancelled,
         }
     }
 }

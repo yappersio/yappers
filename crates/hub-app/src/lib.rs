@@ -126,7 +126,9 @@ pub use activity::{
     LocalDiagnosticObservation, LocalDiagnosticOutcome, LocalDiagnosticProtocol,
     LocalDiagnosticProviderDetail, LocalDiagnosticQueryError, LocalDiagnosticRecord,
     LocalDiagnosticRuntime, MAX_RECENT_LOCAL_DIAGNOSTICS, NetworkActivityError,
-    NetworkActivityItem, NetworkActivityState, NetworkActivityUseCases,
+    NetworkActivityItem, NetworkActivityState, NetworkActivityUseCases, StreamActivityError,
+    StreamActivityItem, StreamActivityObservation, StreamActivityState,
+    StreamActivityTransportPath,
 };
 pub use content_cancel::{
     ContentCancellationError, ContentCancellationReport, cancel_content_transfer,

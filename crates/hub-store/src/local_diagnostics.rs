@@ -2,7 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use hub_core::ids::AccountId;
+use hub_core::{
+    ids::{AccountId, StreamSessionId},
+    stream_resume::StreamLane,
+};
 use redb::{ReadableDatabase, ReadableTable};
 
 use crate::{Store, StoreError, schema};
@@ -19,10 +22,12 @@ const PROVIDER_DETAIL_PRESENT: u8 = 1 << 0;
 const CONTENT_ID_PREFIX_PRESENT: u8 = 1 << 1;
 const ENDPOINT_ID_PREFIX_PRESENT: u8 = 1 << 2;
 const AUTHORIZED_PEER_PRESENT: u8 = 1 << 3;
-const KNOWN_PROVIDER_FLAGS: u8 = PROVIDER_DETAIL_PRESENT
+const STREAM_DETAIL_PRESENT: u8 = 1 << 4;
+const KNOWN_DETAIL_FLAGS: u8 = PROVIDER_DETAIL_PRESENT
     | CONTENT_ID_PREFIX_PRESENT
     | ENDPOINT_ID_PREFIX_PRESENT
-    | AUTHORIZED_PEER_PRESENT;
+    | AUTHORIZED_PEER_PRESENT
+    | STREAM_DETAIL_PRESENT;
 pub const MAX_LOCAL_DIAGNOSTIC_RECORDS_PER_ACCOUNT: usize = 1_000;
 pub const MAX_RECENT_LOCAL_DIAGNOSTICS: usize = 50;
 
@@ -62,6 +67,25 @@ pub enum LocalDiagnosticOutcome {
     RateLimited,
     RetryScheduled,
     TransportError,
+    Progress,
+    Completed,
+    Cancelled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalDiagnosticStreamTransportPath {
+    Unknown,
+    Direct,
+    Relay,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalDiagnosticStreamDetail {
+    pub session_id: StreamSessionId,
+    pub lane: Option<StreamLane>,
+    pub transport_path: LocalDiagnosticStreamTransportPath,
+    pub endpoint_id_prefix: [u8; 8],
+    pub authorized_peer_account_id: AccountId,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,6 +104,7 @@ pub struct LocalDiagnosticObservation {
     pub outcome: LocalDiagnosticOutcome,
     pub byte_count: u64,
     pub provider_detail: Option<LocalDiagnosticProviderDetail>,
+    pub stream_detail: Option<LocalDiagnosticStreamDetail>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -484,6 +509,14 @@ fn encode_record(
             encoded[48..80].copy_from_slice(account_id.as_bytes());
         }
     }
+    if let Some(detail) = observation.stream_detail {
+        encoded[13] |= STREAM_DETAIL_PRESENT;
+        encoded[14] = detail.lane.map_or(0, StreamLane::code);
+        encoded[15] = stream_transport_path_tag(detail.transport_path);
+        encoded[24..40].copy_from_slice(detail.session_id.as_bytes());
+        encoded[40..48].copy_from_slice(&detail.endpoint_id_prefix);
+        encoded[48..80].copy_from_slice(detail.authorized_peer_account_id.as_bytes());
+    }
     let checksum = blake3::derive_key(CHECKSUM_CONTEXT, &encoded[..RECORD_BODY_BYTES]);
     encoded[RECORD_BODY_BYTES..].copy_from_slice(&checksum);
     encoded
@@ -514,18 +547,19 @@ fn decode_record(
     }
     let protocol = decode_protocol(body[11])?;
     let flags = body[13];
-    if flags & !KNOWN_PROVIDER_FLAGS != 0 || body[14..16] != [0; 2] {
+    if flags & !KNOWN_DETAIL_FLAGS != 0 {
         return Err(LocalDiagnosticStoreError::Corrupt(
-            "diagnostic provider flags or reserved bytes are invalid",
+            "diagnostic detail flags are invalid",
         ));
     }
-    let provider_detail = decode_provider_detail(protocol, flags, body)?;
+    let (provider_detail, stream_detail) = decode_details(protocol, flags, body)?;
     let observation = LocalDiagnosticObservation {
         direction: decode_direction(body[10])?,
         protocol,
         outcome: decode_outcome(body[12])?,
         byte_count: u64::from_be_bytes(body[16..24].try_into().expect("diagnostic byte count")),
         provider_detail,
+        stream_detail,
     };
     validate_observation(observation)
         .map_err(|_| LocalDiagnosticStoreError::Corrupt("diagnostic provider detail is invalid"))?;
@@ -536,21 +570,58 @@ fn decode_record(
     })
 }
 
-fn decode_provider_detail(
+fn decode_details(
     protocol: LocalDiagnosticProtocol,
     flags: u8,
     body: &[u8],
-) -> Result<Option<LocalDiagnosticProviderDetail>, LocalDiagnosticStoreError> {
+) -> Result<
+    (
+        Option<LocalDiagnosticProviderDetail>,
+        Option<LocalDiagnosticStreamDetail>,
+    ),
+    LocalDiagnosticStoreError,
+> {
+    if protocol == LocalDiagnosticProtocol::ByteStream && flags == STREAM_DETAIL_PRESENT {
+        let lane = match body[14] {
+            0 => None,
+            code => Some(
+                StreamLane::from_code(code)
+                    .map_err(|_| LocalDiagnosticStoreError::Corrupt("stream lane is invalid"))?,
+            ),
+        };
+        let session_id =
+            StreamSessionId::from_bytes(body[24..40].try_into().expect("stream session id"));
+        if session_id.as_bytes().iter().all(|byte| *byte == 0) {
+            return Err(LocalDiagnosticStoreError::Corrupt(
+                "stream session id is invalid",
+            ));
+        }
+        return Ok((
+            None,
+            Some(LocalDiagnosticStreamDetail {
+                session_id,
+                lane,
+                transport_path: decode_stream_transport_path(body[15])?,
+                endpoint_id_prefix: body[40..48].try_into().expect("endpoint id prefix"),
+                authorized_peer_account_id: AccountId::from_bytes(
+                    body[48..80].try_into().expect("authorized peer account id"),
+                ),
+            }),
+        ));
+    }
     let detail_present = flags & PROVIDER_DETAIL_PRESENT != 0;
     let content_present = flags & CONTENT_ID_PREFIX_PRESENT != 0;
     let endpoint_present = flags & ENDPOINT_ID_PREFIX_PRESENT != 0;
     let peer_present = flags & AUTHORIZED_PEER_PRESENT != 0;
-    if !detail_present && (content_present || endpoint_present || peer_present) {
+    if flags & STREAM_DETAIL_PRESENT != 0
+        || !detail_present && (content_present || endpoint_present || peer_present)
+    {
         return Err(LocalDiagnosticStoreError::Corrupt(
             "diagnostic provider flags are inconsistent",
         ));
     }
-    if !content_present && body[24..32] != [0; PROVIDER_PREFIX_BYTES]
+    if body[14..16] != [0; 2]
+        || !content_present && body[24..32] != [0; PROVIDER_PREFIX_BYTES]
         || !detail_present && body[32..40] != [0; PROVIDER_PREFIX_BYTES]
         || !endpoint_present && body[40..48] != [0; PROVIDER_PREFIX_BYTES]
         || !peer_present && body[48..80] != [0; AccountId::BYTE_LEN]
@@ -567,18 +638,21 @@ fn decode_provider_detail(
         ));
     }
     if !detail_present {
-        return Ok(None);
+        return Ok((None, None));
     }
-    Ok(Some(LocalDiagnosticProviderDetail {
-        content_id_prefix: content_present
-            .then(|| body[24..32].try_into().expect("content id prefix")),
-        ciphertext_hash_prefix: body[32..40].try_into().expect("ciphertext hash prefix"),
-        endpoint_id_prefix: endpoint_present
-            .then(|| body[40..48].try_into().expect("endpoint id prefix")),
-        authorized_peer_account_id: peer_present.then(|| {
-            AccountId::from_bytes(body[48..80].try_into().expect("authorized peer account id"))
+    Ok((
+        Some(LocalDiagnosticProviderDetail {
+            content_id_prefix: content_present
+                .then(|| body[24..32].try_into().expect("content id prefix")),
+            ciphertext_hash_prefix: body[32..40].try_into().expect("ciphertext hash prefix"),
+            endpoint_id_prefix: endpoint_present
+                .then(|| body[40..48].try_into().expect("endpoint id prefix")),
+            authorized_peer_account_id: peer_present.then(|| {
+                AccountId::from_bytes(body[48..80].try_into().expect("authorized peer account id"))
+            }),
         }),
-    }))
+        None,
+    ))
 }
 
 fn validate_observation(
@@ -586,10 +660,44 @@ fn validate_observation(
 ) -> Result<(), LocalDiagnosticStoreError> {
     if (observation.protocol == LocalDiagnosticProtocol::ContentProvider)
         != observation.provider_detail.is_some()
+        || observation.stream_detail.is_some()
+            && observation.protocol != LocalDiagnosticProtocol::ByteStream
+        || observation.provider_detail.is_some() && observation.stream_detail.is_some()
     {
         return Err(LocalDiagnosticStoreError::InvalidObservation);
     }
+    if observation.stream_detail.is_some_and(|detail| {
+        detail.session_id.as_bytes().iter().all(|byte| *byte == 0)
+            || detail
+                .authorized_peer_account_id
+                .as_bytes()
+                .iter()
+                .all(|byte| *byte == 0)
+    }) {
+        return Err(LocalDiagnosticStoreError::InvalidObservation);
+    }
     Ok(())
+}
+
+const fn stream_transport_path_tag(value: LocalDiagnosticStreamTransportPath) -> u8 {
+    match value {
+        LocalDiagnosticStreamTransportPath::Unknown => 1,
+        LocalDiagnosticStreamTransportPath::Direct => 2,
+        LocalDiagnosticStreamTransportPath::Relay => 3,
+    }
+}
+
+fn decode_stream_transport_path(
+    tag: u8,
+) -> Result<LocalDiagnosticStreamTransportPath, LocalDiagnosticStoreError> {
+    match tag {
+        1 => Ok(LocalDiagnosticStreamTransportPath::Unknown),
+        2 => Ok(LocalDiagnosticStreamTransportPath::Direct),
+        3 => Ok(LocalDiagnosticStreamTransportPath::Relay),
+        _ => Err(LocalDiagnosticStoreError::Corrupt(
+            "stream transport path is invalid",
+        )),
+    }
 }
 
 const fn direction_tag(value: LocalDiagnosticDirection) -> u8 {
@@ -663,6 +771,9 @@ const fn outcome_tag(value: LocalDiagnosticOutcome) -> u8 {
         LocalDiagnosticOutcome::RateLimited => 7,
         LocalDiagnosticOutcome::RetryScheduled => 8,
         LocalDiagnosticOutcome::TransportError => 9,
+        LocalDiagnosticOutcome::Progress => 10,
+        LocalDiagnosticOutcome::Completed => 11,
+        LocalDiagnosticOutcome::Cancelled => 12,
     }
 }
 
@@ -677,6 +788,9 @@ fn decode_outcome(tag: u8) -> Result<LocalDiagnosticOutcome, LocalDiagnosticStor
         7 => Ok(LocalDiagnosticOutcome::RateLimited),
         8 => Ok(LocalDiagnosticOutcome::RetryScheduled),
         9 => Ok(LocalDiagnosticOutcome::TransportError),
+        10 => Ok(LocalDiagnosticOutcome::Progress),
+        11 => Ok(LocalDiagnosticOutcome::Completed),
+        12 => Ok(LocalDiagnosticOutcome::Cancelled),
         _ => Err(LocalDiagnosticStoreError::Corrupt(
             "diagnostic outcome is invalid",
         )),
@@ -709,6 +823,7 @@ mod tests {
             outcome: LocalDiagnosticOutcome::TimedOut,
             byte_count: 0x0102_0304_0506_0708,
             provider_detail: None,
+            stream_detail: None,
         };
         let encoded = encode_record(0x1112_1314_1516_1718, observation);
         assert_eq!(
@@ -745,6 +860,7 @@ mod tests {
                 endpoint_id_prefix: Some([0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58]),
                 authorized_peer_account_id: Some(AccountId::from_bytes([0x61; 32])),
             }),
+            stream_detail: None,
         };
         let encoded = encode_record(0x1112_1314_1516_1718, observation);
         assert_eq!(
@@ -770,6 +886,37 @@ mod tests {
     }
 
     #[test]
+    fn stream_record_codec_round_trips_redacted_detail() {
+        let observation = LocalDiagnosticObservation {
+            direction: LocalDiagnosticDirection::Outbound,
+            protocol: LocalDiagnosticProtocol::ByteStream,
+            outcome: LocalDiagnosticOutcome::Progress,
+            byte_count: 4_096,
+            provider_detail: None,
+            stream_detail: Some(LocalDiagnosticStreamDetail {
+                session_id: StreamSessionId::from_bytes([1; 16]),
+                lane: Some(StreamLane::OFFERER_TO_ANSWERER),
+                transport_path: LocalDiagnosticStreamTransportPath::Relay,
+                endpoint_id_prefix: [2; 8],
+                authorized_peer_account_id: AccountId::from_bytes([3; 32]),
+            }),
+        };
+        let encoded = encode_record(99, observation);
+        let account_id = AccountId::from_bytes([7; 32]);
+        assert_eq!(
+            decode_record(account_id, &diagnostic_key(account_id, 9), &encoded).unwrap(),
+            LocalDiagnosticRecord {
+                sequence: 9,
+                occurred_at_ms: 99,
+                observation,
+            }
+        );
+        assert_eq!(encoded[13], STREAM_DETAIL_PRESENT);
+        assert_eq!(encoded[14], StreamLane::OFFERER_TO_ANSWERER.code());
+        assert_eq!(encoded[15], 3);
+    }
+
+    #[test]
     fn observation_requires_provider_detail_only_for_provider_protocol() {
         let mut observation = LocalDiagnosticObservation {
             direction: LocalDiagnosticDirection::Internal,
@@ -777,6 +924,7 @@ mod tests {
             outcome: LocalDiagnosticOutcome::Rejected,
             byte_count: 0,
             provider_detail: None,
+            stream_detail: None,
         };
         assert!(matches!(
             validate_observation(observation),
@@ -803,6 +951,7 @@ mod tests {
             outcome: LocalDiagnosticOutcome::Accepted,
             byte_count: 1,
             provider_detail: None,
+            stream_detail: None,
         };
         let account_id = AccountId::from_bytes([7; 32]);
         let key = diagnostic_key(account_id, 1);
