@@ -215,6 +215,19 @@ impl<S> PairingHandler<S> {
             limits: ProtocolLimits::for_protocol(HubProtocol::Pairing),
         }
     }
+
+    #[must_use]
+    pub fn with_recovery<R>(
+        self,
+        local_endpoint_id: iroh::EndpointId,
+        recovery_service: R,
+    ) -> super::pairing_dispatch::PairingCombinedHandler<S, R> {
+        super::pairing_dispatch::PairingCombinedHandler::new(
+            local_endpoint_id,
+            self.service,
+            recovery_service,
+        )
+    }
 }
 
 impl<S: PairingBootstrapService> HubProtocolHandler for PairingHandler<S> {
@@ -237,6 +250,17 @@ async fn handle_pairing<S: PairingBootstrapService>(
     let peer = AuthenticatedTransportPeer::from_connection(connection);
     let mut stream = connection.accept_bi().await?;
     let first = read_pairing_body(&mut stream, limits).await?;
+    handle_pairing_from_first(connection, peer, stream, first, service, limits).await
+}
+
+pub(super) async fn handle_pairing_from_first<S: PairingBootstrapService>(
+    connection: &HubConnection,
+    peer: AuthenticatedTransportPeer,
+    mut stream: crate::HubBiStream,
+    first: PairingBody,
+    service: &S,
+    limits: ProtocolLimits,
+) -> Result<(), PairingServiceError> {
     if first.control_kind == PairingCarrierKind::AUTHORIZATION_REQUEST {
         return handle_authorization_reconnect(peer, stream, first, service, limits).await;
     }
@@ -482,7 +506,7 @@ impl<S: PairingBootstrapService> Drop for PendingBootstrap<'_, S> {
     }
 }
 
-async fn read_pairing_body(
+pub(super) async fn read_pairing_body(
     stream: &mut crate::HubBiStream,
     limits: ProtocolLimits,
 ) -> Result<PairingBody, FrameIoError> {

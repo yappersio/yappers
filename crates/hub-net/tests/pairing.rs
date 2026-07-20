@@ -7,7 +7,7 @@ use std::{
 };
 
 use hub_core::{
-    account_governance::AccountGovernancePage,
+    account_governance::{AccountGovernancePage, AccountGovernanceRequest},
     bounded::{BoundedString, BoundedVec},
     codec::encode_canonical_body,
     ids::{AccountId, IrohEndpointId, MailboxInboxId, PairingSessionId},
@@ -22,6 +22,7 @@ use hub_core::{
         PairingSessionOffer, PairingSessionSecret,
     },
     pairing_bootstrap::{PairingBootstrapConfirmation, PairingBootstrapEnvelope},
+    pairing_recovery::{PairingRecoveryInstalled, PairingRecoveryRequest},
     wire::{
         Ed25519Signature, PairingConfirmationCiphertext, PairingConfirmationRole, PairingMode,
         PairingNonce, WireVersion,
@@ -29,13 +30,15 @@ use hub_core::{
 };
 use hub_crypto::{
     DeviceKeyBundle, EntropyError, EntropySource, PairingExporterSecret,
-    create_pairing_authorization_proposal, open_pairing_confirmation, seal_pairing_confirmation,
+    PairingRecoveryExporterSecret, create_pairing_authorization_proposal,
+    open_pairing_confirmation, seal_pairing_confirmation,
 };
 use hub_net::{
     AuthenticatedTransportPeer, EndpointConfig, EndpointMode, HubProtocol, HubRouterBuilder,
     PairingBootstrapDelivery, PairingBootstrapService, PairingClient, PairingClientError,
-    PairingHandler, PairingResponseDelivery, PairingService, PairingServiceError,
-    PreparedPairingBootstrap, PreparedPairingResponse,
+    PairingHandler, PairingRecoveryService, PairingRecoveryServiceError, PairingResponseDelivery,
+    PairingService, PairingServiceError, PreparedPairingBootstrap, PreparedPairingRecovery,
+    PreparedPairingResponse,
 };
 use iroh::SecretKey;
 use tokio::sync::Mutex;
@@ -198,6 +201,38 @@ impl PairingBootstrapService for ConfirmService {
     }
 }
 
+#[derive(Debug)]
+struct RejectRecoveryService;
+
+impl PairingRecoveryService for RejectRecoveryService {
+    type Pending = ();
+
+    async fn prepare(
+        &self,
+        _peer: AuthenticatedTransportPeer,
+        _request: PairingRecoveryRequest,
+        _exporter: PairingRecoveryExporterSecret,
+    ) -> Result<PreparedPairingRecovery<Self::Pending>, PairingRecoveryServiceError> {
+        Err(PairingRecoveryServiceError::Unavailable)
+    }
+
+    async fn governance_pages(
+        &self,
+        _pending: &mut Self::Pending,
+        _request: AccountGovernanceRequest,
+    ) -> Result<Vec<AccountGovernancePage>, PairingRecoveryServiceError> {
+        Err(PairingRecoveryServiceError::Unavailable)
+    }
+
+    fn finalize(
+        &self,
+        _pending: Self::Pending,
+        _installed: PairingRecoveryInstalled,
+    ) -> Result<(), PairingRecoveryServiceError> {
+        Err(PairingRecoveryServiceError::Unavailable)
+    }
+}
+
 #[tokio::test]
 async fn pairing_confirmation_is_bound_to_authenticated_iroh_connection() {
     let fixture = Fixture::new();
@@ -205,11 +240,10 @@ async fn pairing_confirmation_is_bound_to_authenticated_iroh_connection() {
         .bind()
         .await
         .unwrap();
+    let handler = PairingHandler::new(fixture.service(false))
+        .with_recovery(server.id(), RejectRecoveryService);
     let router = HubRouterBuilder::new(server)
-        .accept_handler(
-            HubProtocol::Pairing,
-            PairingHandler::new(fixture.service(false)),
-        )
+        .accept_handler(HubProtocol::Pairing, handler)
         .unwrap()
         .spawn()
         .unwrap();

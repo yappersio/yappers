@@ -412,6 +412,36 @@ impl PairingBody {
         Ok(bootstrap)
     }
 
+    pub fn from_account_governance_request_for_recovery(
+        recovery_request: &PairingRecoveryRequest,
+        bootstrap: &PairingRecoveryBootstrap,
+        bundle: &PairingBootstrapBundle,
+        request: &AccountGovernanceRequest,
+    ) -> Result<Self, PairingControlError> {
+        validate_governance_request_for_recovery(recovery_request, bootstrap, bundle, request)?;
+        Self::from_payload(
+            PairingCarrierKind::ACCOUNT_GOVERNANCE_REQUEST,
+            &recovery_request.unsigned.transcript,
+            request,
+        )
+    }
+
+    pub fn decode_account_governance_request_for_recovery(
+        &self,
+        recovery_request: &PairingRecoveryRequest,
+        bootstrap: &PairingRecoveryBootstrap,
+        bundle: &PairingBootstrapBundle,
+    ) -> Result<AccountGovernanceRequest, PairingControlError> {
+        if self.control_kind != PairingCarrierKind::ACCOUNT_GOVERNANCE_REQUEST {
+            return Err(PairingControlError::UnexpectedKind);
+        }
+        self.validate_transcript_envelope(&recovery_request.unsigned.transcript)?;
+        let request = decode_canonical_body(self.payload.as_slice())
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        validate_governance_request_for_recovery(recovery_request, bootstrap, bundle, &request)?;
+        Ok(request)
+    }
+
     pub fn from_recovery_installed(
         request: &PairingRecoveryRequest,
         bootstrap: &PairingRecoveryBootstrap,
@@ -525,6 +555,54 @@ fn validate_governance_request_for_bootstrap(
         || unsigned.requester_device_generation != transcript.offer.proposed_device_generation
         || unsigned.initiator_endpoint_id != transcript.offer.initiator_endpoint_id
         || unsigned.responder_endpoint_id != transcript.challenge.approver_endpoint_id
+    {
+        return Err(PairingControlError::InvalidPayload);
+    }
+    Ok(())
+}
+
+fn validate_governance_request_for_recovery(
+    recovery_request: &PairingRecoveryRequest,
+    bootstrap: &PairingRecoveryBootstrap,
+    bundle: &PairingBootstrapBundle,
+    request: &AccountGovernanceRequest,
+) -> Result<(), PairingControlError> {
+    recovery_request
+        .validate_shape()
+        .map_err(|_| PairingControlError::InvalidPayload)?;
+    bootstrap
+        .validate_for_request(recovery_request)
+        .map_err(|_| PairingControlError::InvalidPayload)?;
+    bundle
+        .validate_for_recovery(
+            &recovery_request.unsigned.transcript,
+            &recovery_request.unsigned.authorization_proposal,
+            recovery_request.unsigned.source,
+            recovery_request.unsigned.source_endpoint_id,
+        )
+        .map_err(|_| PairingControlError::InvalidPayload)?;
+    let metadata = &bootstrap.unsigned.metadata;
+    let bootstrap_hash =
+        derive_pairing_bootstrap_hash(bundle).map_err(|_| PairingControlError::InvalidPayload)?;
+    if metadata.authorization_operation_id != bundle.authorization_operation_id
+        || metadata.bootstrap_hash != bootstrap_hash
+    {
+        return Err(PairingControlError::InvalidPayload);
+    }
+    request
+        .validate_shape()
+        .map_err(|_| PairingControlError::InvalidPayload)?;
+    let unsigned = &request.unsigned;
+    if unsigned.account_id != recovery_request.unsigned.requester.account_id
+        || unsigned.target_manifest_id != bundle.manifest.manifest_id
+        || unsigned.target_heads.as_slice() != bundle.catch_up.governance_heads.as_slice()
+        || unsigned.limit != bundle.catch_up.governance_page_records
+        || unsigned.bootstrap_hash != metadata.bootstrap_hash
+        || unsigned.requester_device_id != recovery_request.unsigned.requester.device_id
+        || unsigned.requester_device_generation
+            != recovery_request.unsigned.requester.device_generation
+        || unsigned.initiator_endpoint_id != recovery_request.unsigned.requester_endpoint_id
+        || unsigned.responder_endpoint_id != recovery_request.unsigned.source_endpoint_id
     {
         return Err(PairingControlError::InvalidPayload);
     }

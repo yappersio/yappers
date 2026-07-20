@@ -4,6 +4,8 @@ mod friend_request;
 mod mailbox;
 mod manifest_refresh;
 mod pairing;
+mod pairing_dispatch;
+mod pairing_recovery;
 mod peer_governance;
 mod room_bootstrap;
 mod room_bootstrap_flow;
@@ -43,6 +45,11 @@ pub use pairing::{
     PairingBootstrapDelivery, PairingBootstrapService, PairingClient, PairingClientError,
     PairingGovernanceProvider, PairingHandler, PairingResponseDelivery, PairingService,
     PairingServiceError, PreparedPairingBootstrap, PreparedPairingResponse,
+};
+pub use pairing_dispatch::PairingCombinedHandler;
+pub use pairing_recovery::{
+    PairingRecoveryClient, PairingRecoveryClientError, PairingRecoveryInstallSession,
+    PairingRecoveryService, PairingRecoveryServiceError, PreparedPairingRecovery,
 };
 pub use peer_governance::{
     PeerGovernanceClient, PeerGovernanceClientError, PeerGovernanceHandler, PeerGovernanceService,
