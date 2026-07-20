@@ -229,8 +229,8 @@ impl AccountNetworkRuntime {
     ) -> Result<AccountNetworkBackgrounds, AccountNetworkRuntimeError> {
         let identity = server.identity();
         let device = server.signing_device();
-        let proof = app.current_manifest_proof(identity.account_id())?;
-        let routes = build_routes(&app, identity, Arc::clone(&device), proof.clone())?;
+        let authority = app.current_manifest_authority(identity.account_id())?;
+        let routes = build_routes(&app, identity, Arc::clone(&device), &authority)?;
         let authority_manifest_id = server.authority_manifest_id();
         if routes.authority_manifest_id != authority_manifest_id {
             return Err(AccountNetworkRuntimeError::AuthorityRestartRequired {
@@ -266,7 +266,11 @@ impl AccountNetworkRuntime {
             config.account_sync,
             inbound_events,
         )?;
-        let inbox = Arc::new(MailboxInbox::new(Arc::clone(&app), device, proof)?);
+        let inbox = Arc::new(MailboxInbox::new_with_authority(
+            Arc::clone(&app),
+            device,
+            authority,
+        )?);
         let destinations = app.mailbox_poll_destinations(identity.account_id(), now_ms()?)?;
         let mailbox_poll =
             MailboxPollRuntime::spawn_many(inbox, endpoint, destinations, config.mailbox_poll)?;
@@ -315,16 +319,19 @@ impl AccountNetworkRuntime {
         &mut self,
     ) -> Result<AccountNetworkReconcileReport, AccountNetworkRuntimeError> {
         let identity = self.identity();
-        let proof = self.app.current_manifest_proof(identity.account_id())?;
-        let current = crate::friend_ingress::validate_manifest_proof(&proof)
-            .map_err(|error| AccountNetworkRuntimeError::ManifestProof(Box::new(error)))?;
-        if current.manifest.manifest_id != self.authority_manifest_id {
+        let authority = self.app.current_manifest_authority(identity.account_id())?;
+        if authority.manifest().manifest_id != self.authority_manifest_id {
             return Err(AccountNetworkRuntimeError::AuthorityRestartRequired {
                 started_manifest_id: self.authority_manifest_id,
-                current_manifest_id: current.manifest.manifest_id,
+                current_manifest_id: authority.manifest().manifest_id,
             });
         }
-        let routes = build_routes(&self.app, identity, self.server.signing_device(), proof)?;
+        let routes = build_routes(
+            &self.app,
+            identity,
+            self.server.signing_device(),
+            &authority,
+        )?;
         let mailbox_destinations = self
             .app
             .mailbox_poll_destinations(identity.account_id(), now_ms()?)?;
@@ -449,14 +456,13 @@ fn build_routes(
     app: &Arc<HubApp>,
     identity: LocalIdentity,
     device: Arc<hub_crypto::DeviceKeyBundle>,
-    proof: hub_core::manifest::ManifestProofBytes,
+    authority: &crate::CurrentManifestAuthority,
 ) -> Result<AccountNetworkRoutes, AccountNetworkRuntimeError> {
     let checkpoint = app.rebuild_account_view(identity.account_id())?;
-    let validated_proof = crate::friend_ingress::validate_manifest_proof(&proof)
-        .map_err(|error| AccountNetworkRuntimeError::ManifestProof(Box::new(error)))?;
-    if checkpoint.snapshot.id_body.manifest.manifest_id != validated_proof.manifest.manifest_id {
+    let manifest = authority.manifest();
+    if checkpoint.snapshot.id_body.manifest.manifest_id != manifest.manifest_id {
         return Err(AccountNetworkRuntimeError::AuthorityRestartRequired {
-            started_manifest_id: validated_proof.manifest.manifest_id,
+            started_manifest_id: manifest.manifest_id,
             current_manifest_id: checkpoint.snapshot.id_body.manifest.manifest_id,
         });
     }
@@ -507,7 +513,6 @@ fn build_routes(
             identity.account_id(),
             contact.peer_account,
             direct,
-            proof.clone(),
         )?
         .with_manifest_refresh(
             Arc::clone(app),
@@ -529,7 +534,7 @@ fn build_routes(
     let mut account_sync = Vec::new();
     let mut manifest_devices = BTreeSet::new();
     let mut unresolved_manifest_devices = 0_u16;
-    for entry in validated_proof.manifest.id_body.active_devices.as_slice() {
+    for entry in manifest.id_body.active_devices.as_slice() {
         if entry.device_id == identity.device_id()
             && entry.device_generation == identity.device_generation()
         {
@@ -573,7 +578,7 @@ fn build_routes(
         unresolved_account_sync_devices: unresolved_manifest_devices,
     };
     Ok(AccountNetworkRoutes {
-        authority_manifest_id: validated_proof.manifest.manifest_id,
+        authority_manifest_id: manifest.manifest_id,
         delivery_peers,
         manifest_devices,
         report,
@@ -624,8 +629,8 @@ pub enum AccountNetworkRuntimeError {
     Protocol(Box<AccountProtocolServerError>),
     #[error(transparent)]
     RebuildAccountView(#[from] crate::RebuildAccountViewError),
-    #[error("local manifest proof is invalid: {0}")]
-    ManifestProof(Box<crate::FriendIngressError>),
+    #[error(transparent)]
+    ManifestAuthority(#[from] crate::ManifestAuthorityError),
     #[error(transparent)]
     HubCard(#[from] hub_store::HubCardStoreError),
     #[error(transparent)]

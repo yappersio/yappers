@@ -11,7 +11,6 @@ use hub_core::{
     },
     hub_card::HubCard,
     ids::{AccountId, FriendRequestId},
-    manifest::ManifestProofBytes,
     relationship::{
         RelationshipCausalParents, RelationshipContactAccepted, RelationshipContactRequested,
         RelationshipEventIdBody, RelationshipEventUnsigned, RelationshipLaneEvents,
@@ -34,8 +33,8 @@ use hub_viewbase::{
 };
 
 use crate::{
-    HubApp, RebuildAccountViewError,
-    friend_ingress::{ValidatedManifestProof, validate_manifest_proof},
+    HubApp, LocalManifestAuthority, RebuildAccountViewError,
+    friend_ingress::{ValidatedManifestAuthority, validate_local_manifest_authority},
 };
 
 pub struct FriendRequestAuthoring<'app> {
@@ -51,7 +50,7 @@ impl<'app> FriendRequestAuthoring<'app> {
     pub fn request<E: EntropySource, D: Borrow<DeviceKeyBundle>>(
         &self,
         device: D,
-        local_manifest_proof: ManifestProofBytes,
+        local_manifest_authority: impl Into<LocalManifestAuthority>,
         local_hub_card: &HubCard,
         peer_hub_card: &HubCard,
         display_name: FriendDisplayName,
@@ -60,7 +59,7 @@ impl<'app> FriendRequestAuthoring<'app> {
         entropy: &mut E,
     ) -> Result<AuthoredFriendRequest, AcceptFriendRequestError> {
         let device = device.borrow();
-        let local = validate_manifest_proof(&local_manifest_proof)?;
+        let local = validate_local_manifest_authority(local_manifest_authority.into())?;
         validate_local_device(&local, device)?;
         let local_account = local.manifest.id_body.account_id;
         let verified_card = verify_hub_card(local_hub_card, &local.manifest)?;
@@ -217,7 +216,7 @@ impl<'app> FriendRequestAuthoring<'app> {
     pub fn accept<E: EntropySource, D: Borrow<DeviceKeyBundle>>(
         &self,
         device: D,
-        local_manifest_proof: ManifestProofBytes,
+        local_manifest_authority: impl Into<LocalManifestAuthority>,
         local_hub_card: &HubCard,
         peer_account: AccountId,
         request_id: FriendRequestId,
@@ -225,7 +224,7 @@ impl<'app> FriendRequestAuthoring<'app> {
         entropy: &mut E,
     ) -> Result<AcceptedFriendRequest, AcceptFriendRequestError> {
         let device = device.borrow();
-        let local = validate_manifest_proof(&local_manifest_proof)?;
+        let local = validate_local_manifest_authority(local_manifest_authority.into())?;
         validate_local_device(&local, device)?;
         let local_account = local.manifest.id_body.account_id;
         let verified_card = verify_hub_card(local_hub_card, &local.manifest)?;
@@ -494,7 +493,7 @@ fn require_contact_state(
 }
 
 fn validate_local_device(
-    local: &ValidatedManifestProof,
+    local: &ValidatedManifestAuthority,
     device: &DeviceKeyBundle,
 ) -> Result<(), AcceptFriendRequestError> {
     let entry = local

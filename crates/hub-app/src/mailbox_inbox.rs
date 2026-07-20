@@ -77,7 +77,6 @@ impl MailboxPollAttempt {
 pub struct MailboxInbox {
     app: Arc<HubApp>,
     recipient: Arc<DeviceKeyBundle>,
-    recipient_proof: ManifestProofBytes,
     account_id: AccountId,
     manifest_id: ManifestId,
     endpoint_id: IrohEndpointId,
@@ -105,14 +104,24 @@ impl MailboxInbox {
     ) -> Result<Self, MailboxInboxError> {
         let validated = validate_manifest_proof(&recipient_proof)
             .map_err(|error| MailboxInboxError::ManifestProof(Box::new(error)))?;
-        let account_id = validated.manifest.id_body.account_id;
-        if app.store().governance().frontier(account_id)?
-            != validated.governance.reduction().governance_heads
-        {
+        let authority = crate::CurrentManifestAuthority::from_manifest_and_operations(
+            validated.manifest,
+            validated.proof.governance_operations.into_inner(),
+        )?;
+        Self::new_with_authority(app, recipient, authority)
+    }
+
+    pub fn new_with_authority(
+        app: Arc<HubApp>,
+        recipient: Arc<DeviceKeyBundle>,
+        recipient_authority: crate::CurrentManifestAuthority,
+    ) -> Result<Self, MailboxInboxError> {
+        let account_id = recipient_authority.manifest().id_body.account_id;
+        if app.current_manifest_authority(account_id)? != recipient_authority {
             return Err(MailboxInboxError::LocalAuthorityStale);
         }
-        let entry = validated
-            .manifest
+        let manifest = recipient_authority.manifest();
+        let entry = manifest
             .id_body
             .active_devices
             .as_slice()
@@ -128,23 +137,22 @@ impl MailboxInbox {
             return Err(MailboxInboxError::RecipientKeyMismatch);
         }
         let endpoint_id = entry.transport_binding.unsigned.iroh_endpoint_id;
-        let manifest_id = validated.manifest.manifest_id;
-        let friend_control = FriendRequestIngress::new(
+        let manifest_id = manifest.manifest_id;
+        let friend_control = FriendRequestIngress::new_with_authority(
             Arc::clone(&app),
             Arc::clone(&recipient),
-            recipient_proof.clone(),
+            recipient_authority.clone(),
         )
         .map_err(|error| MailboxInboxError::FriendIngress(Box::new(error)))?;
-        let friend_packet = FriendPacketIngress::new(
+        let friend_packet = FriendPacketIngress::new_with_authority(
             Arc::clone(&app),
             Arc::clone(&recipient),
-            recipient_proof.clone(),
+            recipient_authority,
         )
         .map_err(|error| MailboxInboxError::FriendPacketIngress(Box::new(error)))?;
         Ok(Self {
             app,
             recipient,
-            recipient_proof,
             account_id,
             manifest_id,
             endpoint_id,
@@ -432,30 +440,24 @@ impl MailboxInbox {
                 expires_at_ms,
                 payload_hash: derive_mailbox_payload_hash(&payload),
             })?;
-        Ok(MailboxAuthorizedRequest::new(
-            command,
-            self.recipient_proof.clone(),
-            intent,
+        Ok(MailboxAuthorizedRequest::new_without_manifest_proof(
+            command, intent,
         )?)
     }
 
     fn local_mailbox_inbox_id(&self) -> Result<hub_core::ids::MailboxInboxId, MailboxInboxError> {
-        let validated = validate_manifest_proof(&self.recipient_proof)
-            .map_err(|error| MailboxInboxError::ManifestProof(Box::new(error)))?;
-        Ok(validated.manifest.id_body.mailbox_inbox_id)
+        let authority = self.app.current_manifest_authority(self.account_id)?;
+        Ok(authority.manifest().id_body.mailbox_inbox_id)
     }
 
     fn validate_current(&self, endpoint: &IrohEndpoint) -> Result<(), MailboxInboxError> {
         if endpoint.id().as_bytes() != self.endpoint_id.as_bytes() {
             return Err(MailboxInboxError::EndpointMismatch);
         }
-        let validated = validate_manifest_proof(&self.recipient_proof)
-            .map_err(|error| MailboxInboxError::ManifestProof(Box::new(error)))?;
-        if validated.manifest.manifest_id != self.manifest_id
-            || self.app.store().governance().frontier(self.account_id)?
-                != validated.governance.reduction().governance_heads
-            || !validated
-                .manifest
+        let authority = self.app.current_manifest_authority(self.account_id)?;
+        let manifest = authority.manifest();
+        if manifest.manifest_id != self.manifest_id
+            || !manifest
                 .id_body
                 .active_devices
                 .as_slice()
@@ -541,6 +543,8 @@ pub enum MailboxInboxError {
     RecipientKeyMismatch,
     #[error("mailbox local authority is stale")]
     LocalAuthorityStale,
+    #[error(transparent)]
+    ManifestAuthority(#[from] crate::ManifestAuthorityError),
     #[error("mailbox endpoint does not match the recipient transport binding")]
     EndpointMismatch,
     #[error("mailbox fetch limit is outside 1..=16")]
@@ -553,8 +557,6 @@ pub enum MailboxInboxError {
     ReceiptRouteUnavailable,
     #[error("mailbox clock arithmetic overflow")]
     ClockOverflow,
-    #[error(transparent)]
-    Governance(#[from] hub_store::GovernanceStoreError),
     #[error(transparent)]
     HubCard(#[from] hub_store::HubCardStoreError),
     #[error(transparent)]

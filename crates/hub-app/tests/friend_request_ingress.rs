@@ -2207,7 +2207,6 @@ async fn stale_manifest_refresh_and_retrieve_scenario() {
         sender_account,
         receiver_account,
         router.endpoint().addr(),
-        sender_proof.clone(),
     )
     .unwrap()
     .with_manifest_refresh(
@@ -2915,7 +2914,6 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
                 sender_account,
                 receiver_account,
                 receiver_router.endpoint().addr(),
-                sender_proof.clone(),
             )
             .unwrap(),
         )

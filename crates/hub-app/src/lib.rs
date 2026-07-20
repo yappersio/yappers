@@ -250,7 +250,8 @@ pub use mailbox_poll_runtime::{
     MailboxPollRuntimeOutcome, MailboxPollRuntimeSnapshot, MailboxPollTrigger,
 };
 pub use manifest_authority::{
-    CurrentManifestAuthority, ManifestAuthorityError, ManifestAuthorityExchange,
+    CurrentManifestAuthority, LocalManifestAuthority, ManifestAuthorityError,
+    ManifestAuthorityExchange,
 };
 pub use manifest_refresh::{
     AcceptedContactDeliveryRefreshReport, AcceptedContactManifestRefreshError,

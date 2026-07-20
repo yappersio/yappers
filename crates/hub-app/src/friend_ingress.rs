@@ -432,6 +432,38 @@ pub(crate) fn validate_manifest_authority(
     })
 }
 
+pub(crate) fn validate_local_manifest_authority(
+    authority: crate::LocalManifestAuthority,
+) -> Result<ValidatedManifestAuthority, FriendIngressError> {
+    match authority {
+        crate::LocalManifestAuthority::Inline(bytes) => {
+            let validated = validate_manifest_proof(&bytes)?;
+            Ok(ValidatedManifestAuthority {
+                manifest: validated.manifest,
+                governance: validated.governance,
+                catalog: validated.catalog,
+                operations: validated.proof.governance_operations.into_inner(),
+            })
+        }
+        crate::LocalManifestAuthority::Current(authority) => {
+            let operations = authority.operations().to_vec();
+            let governance =
+                validate_complete_governance(authority.manifest().id_body.account_id, &operations)?;
+            if governance.authority_snapshot()?.manifest() != authority.manifest() {
+                return Err(FriendIngressError::ManifestNotCurrent);
+            }
+            let mut catalog = ManifestCatalog::new();
+            catalog.validate_and_insert(authority.manifest(), &operations)?;
+            Ok(ValidatedManifestAuthority {
+                manifest: authority.manifest().clone(),
+                governance,
+                catalog,
+                operations,
+            })
+        }
+    }
+}
+
 enum PayloadKind {
     Request,
     Decision,

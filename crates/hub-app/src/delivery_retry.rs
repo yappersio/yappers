@@ -16,7 +16,6 @@ use hub_core::{
         MailboxRefreshIntent, MailboxSubmitRequest, derive_friend_submission_capability_id,
         derive_mailbox_payload_hash, mailbox_packet_item_id,
     },
-    manifest::ManifestProofBytes,
     wire::{
         FriendSubmissionSecret, MailboxItemKind, MailboxOperation, MailboxOutcome, PacketKind,
         PayloadClass, WireVersion,
@@ -205,7 +204,6 @@ pub struct DeliveryMailboxTarget {
     sender_manifest_id: ManifestId,
     sender_mailbox_inbox_id: MailboxInboxId,
     sender_endpoint_id: HubIrohEndpointId,
-    sender_manifest_proof: ManifestProofBytes,
 }
 
 #[derive(Clone, Debug)]
@@ -217,17 +215,15 @@ pub struct DeliveryMailboxDeleteTarget {
     sender_manifest_id: ManifestId,
     sender_mailbox_inbox_id: MailboxInboxId,
     sender_endpoint_id: HubIrohEndpointId,
-    sender_manifest_proof: ManifestProofBytes,
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct DeliveryRetryTarget<'proof> {
-    pub destination: &'proof IrohEndpointAddr,
-    pub mailbox: Option<&'proof DeliveryMailboxTarget>,
-    pub local_device: &'proof DeviceKeyBundle,
+pub struct DeliveryRetryTarget<'route> {
+    pub destination: &'route IrohEndpointAddr,
+    pub mailbox: Option<&'route DeliveryMailboxTarget>,
+    pub local_device: &'route DeviceKeyBundle,
     pub local_account: AccountId,
     pub peer_account: AccountId,
-    pub local_manifest_proof: &'proof ManifestProofBytes,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -287,21 +283,19 @@ impl DeliveryManifestRefreshContext {
         responder_device_id: DeviceId,
         responder_device_generation: u32,
     ) -> Result<Self, DeliveryRetryError> {
-        let local = crate::friend_ingress::validate_manifest_proof(target.local_manifest_proof)
-            .map_err(|error| DeliveryRetryError::ManifestProof(Box::new(error)))?;
-        let local_matches = local.manifest.id_body.account_id == target.local_account
-            && local
-                .manifest
-                .id_body
-                .active_devices
-                .as_slice()
-                .iter()
-                .any(|entry| {
-                    entry.device_id == local_device.device_id()
-                        && entry.device_generation == local_device.generation()
-                        && entry.signing_public_key == local_device.signing_key().public_key()
-                        && entry.encryption_public_key == local_device.encryption_key().public_key()
-                });
+        let authority = app.current_manifest_authority(target.local_account)?;
+        let local_matches = authority
+            .manifest()
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .any(|entry| {
+                entry.device_id == local_device.device_id()
+                    && entry.device_generation == local_device.generation()
+                    && entry.signing_public_key == local_device.signing_key().public_key()
+                    && entry.encryption_public_key == local_device.encryption_key().public_key()
+            });
         let peer = app
             .store()
             .hub_cards()
@@ -536,7 +530,6 @@ impl<'app> DeliveryRetry<'app> {
             local_device,
             local_account,
             peer_account,
-            local_manifest_proof,
         } = target;
         let due = match delivery_id {
             Some(delivery_id) => {
@@ -615,7 +608,6 @@ impl<'app> DeliveryRetry<'app> {
                         .refresh_delivery_if_current(
                             snapshot,
                             Arc::clone(&refresh.local_device),
-                            local_manifest_proof.clone(),
                             &mut entropy,
                         )
                         .await?
@@ -711,7 +703,6 @@ impl<'app> DeliveryRetry<'app> {
                                 .refresh_delivery_if_current(
                                     snapshot,
                                     Arc::clone(&refresh.local_device),
-                                    local_manifest_proof.clone(),
                                     &mut entropy,
                                 )
                                 .await?
@@ -819,7 +810,6 @@ impl<'app> DeliveryRetry<'app> {
         &self,
         snapshot: DeliverySnapshot,
         local_device: Arc<DeviceKeyBundle>,
-        local_manifest_proof: ManifestProofBytes,
         entropy: &mut impl EntropySource,
     ) -> Result<Option<hub_store::OutboxDelivery>, DeliveryRetryError> {
         let lock = self
@@ -827,16 +817,19 @@ impl<'app> DeliveryRetry<'app> {
             .delivery_lock(snapshot.delivery_id)
             .ok_or(DeliveryRetryError::CoordinationUnavailable)?;
         let guard = lock.lock().await;
-        if self.current_if_exact(snapshot)?.is_none() {
+        let Some(delivery) = self.current_if_exact(snapshot)? else {
             return Ok(None);
-        }
+        };
         drop(guard);
+        let authority = self
+            .app
+            .current_manifest_authority(delivery.envelope.from_account)?;
         let result = self
             .app
             .friend_packet_authoring()
             .refresh_stale_recipient_manifest(
                 local_device,
-                local_manifest_proof,
+                authority,
                 snapshot.delivery_id,
                 entropy,
             )
@@ -1230,8 +1223,7 @@ impl<'app> DeliveryRetry<'app> {
         else {
             return false;
         };
-        let Ok(request) =
-            MailboxAuthorizedRequest::new(command, target.sender_manifest_proof.clone(), &intent)
+        let Ok(request) = MailboxAuthorizedRequest::new_without_manifest_proof(command, &intent)
         else {
             return false;
         };
@@ -1306,8 +1298,7 @@ impl<'app> DeliveryRetry<'app> {
         else {
             return false;
         };
-        let Ok(request) =
-            MailboxAuthorizedRequest::new(command, target.sender_manifest_proof.clone(), &intent)
+        let Ok(request) = MailboxAuthorizedRequest::new_without_manifest_proof(command, &intent)
         else {
             return false;
         };
@@ -1409,21 +1400,13 @@ impl DeliveryMailboxTarget {
         peer_account: AccountId,
         destination: IrohEndpointAddr,
         sender: Arc<DeviceKeyBundle>,
-        sender_manifest_proof: ManifestProofBytes,
     ) -> Result<Self, DeliveryRetryError> {
         if local_account == peer_account {
             return Err(DeliveryRetryError::InvalidMailboxTarget);
         }
-        let local = crate::friend_ingress::validate_manifest_proof(&sender_manifest_proof)
-            .map_err(|error| DeliveryRetryError::ManifestProof(Box::new(error)))?;
-        if local.manifest.id_body.account_id != local_account
-            || app.store().governance().frontier(local_account)?
-                != local.governance.reduction().governance_heads
-        {
-            return Err(DeliveryRetryError::InvalidMailboxTarget);
-        }
-        let entry = local
-            .manifest
+        let authority = app.current_manifest_authority(local_account)?;
+        let manifest = authority.manifest();
+        let entry = manifest
             .id_body
             .active_devices
             .as_slice()
@@ -1462,10 +1445,9 @@ impl DeliveryMailboxTarget {
             inbox_id: card.unsigned.mailbox_inbox_id,
             submission_secret: card.unsigned.friend_submission_secret,
             sender,
-            sender_manifest_id: local.manifest.manifest_id,
-            sender_mailbox_inbox_id: local.manifest.id_body.mailbox_inbox_id,
+            sender_manifest_id: manifest.manifest_id,
+            sender_mailbox_inbox_id: manifest.id_body.mailbox_inbox_id,
             sender_endpoint_id: entry.transport_binding.unsigned.iroh_endpoint_id,
-            sender_manifest_proof,
         })
     }
 
@@ -1512,19 +1494,14 @@ impl DeliveryMailboxTarget {
             self.peer_account,
             destination,
             Arc::clone(&self.sender),
-            self.sender_manifest_proof.clone(),
         )
     }
 
     fn validate_sender_current(&self, app: &HubApp) -> Result<(), DeliveryRetryError> {
-        let local = crate::friend_ingress::validate_manifest_proof(&self.sender_manifest_proof)
-            .map_err(|error| DeliveryRetryError::ManifestProof(Box::new(error)))?;
-        let sender_is_current = local.manifest.id_body.account_id == self.local_account
-            && local.manifest.manifest_id == self.sender_manifest_id
-            && app.store().governance().frontier(self.local_account)?
-                == local.governance.reduction().governance_heads
-            && local
-                .manifest
+        let authority = app.current_manifest_authority(self.local_account)?;
+        let manifest = authority.manifest();
+        let sender_is_current = manifest.manifest_id == self.sender_manifest_id
+            && manifest
                 .id_body
                 .active_devices
                 .as_slice()
@@ -1551,21 +1528,13 @@ impl DeliveryMailboxDeleteTarget {
         peer_account: AccountId,
         destination: IrohEndpointAddr,
         sender: Arc<DeviceKeyBundle>,
-        sender_manifest_proof: ManifestProofBytes,
     ) -> Result<Self, DeliveryRetryError> {
         if local_account == peer_account {
             return Err(DeliveryRetryError::InvalidMailboxTarget);
         }
-        let local = crate::friend_ingress::validate_manifest_proof(&sender_manifest_proof)
-            .map_err(|error| DeliveryRetryError::ManifestProof(Box::new(error)))?;
-        if local.manifest.id_body.account_id != local_account
-            || app.store().governance().frontier(local_account)?
-                != local.governance.reduction().governance_heads
-        {
-            return Err(DeliveryRetryError::InvalidMailboxTarget);
-        }
-        let entry = local
-            .manifest
+        let authority = app.current_manifest_authority(local_account)?;
+        let manifest = authority.manifest();
+        let entry = manifest
             .id_body
             .active_devices
             .as_slice()
@@ -1585,22 +1554,17 @@ impl DeliveryMailboxDeleteTarget {
             local_account,
             peer_account,
             sender,
-            sender_manifest_id: local.manifest.manifest_id,
-            sender_mailbox_inbox_id: local.manifest.id_body.mailbox_inbox_id,
+            sender_manifest_id: manifest.manifest_id,
+            sender_mailbox_inbox_id: manifest.id_body.mailbox_inbox_id,
             sender_endpoint_id: entry.transport_binding.unsigned.iroh_endpoint_id,
-            sender_manifest_proof,
         })
     }
 
     fn validate_current(&self, app: &HubApp) -> Result<(), DeliveryRetryError> {
-        let local = crate::friend_ingress::validate_manifest_proof(&self.sender_manifest_proof)
-            .map_err(|error| DeliveryRetryError::ManifestProof(Box::new(error)))?;
-        let sender_is_current = local.manifest.id_body.account_id == self.local_account
-            && local.manifest.manifest_id == self.sender_manifest_id
-            && app.store().governance().frontier(self.local_account)?
-                == local.governance.reduction().governance_heads
-            && local
-                .manifest
+        let authority = app.current_manifest_authority(self.local_account)?;
+        let manifest = authority.manifest();
+        let sender_is_current = manifest.manifest_id == self.sender_manifest_id
+            && manifest
                 .id_body
                 .active_devices
                 .as_slice()
@@ -1631,7 +1595,6 @@ impl DeliveryMailboxTarget {
             sender_manifest_id: self.sender_manifest_id,
             sender_mailbox_inbox_id: self.sender_mailbox_inbox_id,
             sender_endpoint_id: self.sender_endpoint_id,
-            sender_manifest_proof: self.sender_manifest_proof.clone(),
         }
     }
 }
@@ -1657,6 +1620,8 @@ pub enum DeliveryRetryError {
     Governance(#[from] hub_store::GovernanceStoreError),
     #[error("delivery retry manifest proof is invalid: {0}")]
     ManifestProof(Box<crate::FriendIngressError>),
+    #[error(transparent)]
+    ManifestAuthority(#[from] crate::ManifestAuthorityError),
     #[error("delivery retry mailbox target is invalid")]
     InvalidMailboxTarget,
     #[error("delivery retry coordination state is unavailable")]
@@ -1706,7 +1671,7 @@ mod tests {
         ids::{AccountId, DeliveryId, IrohEndpointId, MailboxInboxId},
         manifest::{
             ActiveDeviceEntry, ActiveDevices, DeviceManifest, DirectAddresses, ManifestIdBody,
-            ManifestProofBytes, RelayUrls, TransportBindingUnsigned, derive_manifest_id,
+            RelayUrls, TransportBindingUnsigned, derive_manifest_id,
         },
         wire::{ContentType, PacketKind, PayloadClass, WireVersion},
     };
@@ -1895,7 +1860,6 @@ mod tests {
         hook: DirectSendHook,
     ) -> super::DeliveryRetryReport {
         let destination = endpoint.addr();
-        let proof = ManifestProofBytes::new(Vec::new()).unwrap();
         fixture
             .app
             .delivery_retry()
@@ -1908,7 +1872,6 @@ mod tests {
                     local_device: &fixture.sender,
                     local_account: fixture.sender_account,
                     peer_account: fixture.recipient_account,
-                    local_manifest_proof: &proof,
                 },
                 10,
                 100,

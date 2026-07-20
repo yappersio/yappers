@@ -66,16 +66,11 @@ pub(crate) async fn send_friend_request_on_endpoint(
     let local = app
         .prepared_local_hub_card(now_ms)?
         .ok_or(FriendControlOutboundError::LocalHubCardUnavailable)?;
-    let local_proof = local
-        .card()
-        .unsigned
-        .inline_manifest_proof
-        .clone()
-        .ok_or(FriendControlOutboundError::LocalManifestProofUnavailable)?;
+    let local_authority = app.current_manifest_authority(local.card().unsigned.account_id)?;
     let mut entropy = OsEntropy;
     let authored = app.friend_authoring().request(
         device,
-        local_proof.clone(),
+        local_authority,
         local.card(),
         peer_card,
         display_name,
@@ -147,16 +142,11 @@ pub(crate) async fn send_friend_accept_on_endpoint(
     let local = app
         .prepared_local_hub_card(now_ms)?
         .ok_or(FriendControlOutboundError::LocalHubCardUnavailable)?;
-    let local_proof = local
-        .card()
-        .unsigned
-        .inline_manifest_proof
-        .clone()
-        .ok_or(FriendControlOutboundError::LocalManifestProofUnavailable)?;
+    let local_authority = app.current_manifest_authority(local.card().unsigned.account_id)?;
     let mut entropy = OsEntropy;
     let authored = app.friend_authoring().accept(
         device,
-        local_proof.clone(),
+        local_authority,
         local.card(),
         peer_account,
         request_id,
@@ -339,8 +329,6 @@ fn mailbox_copy_expiry(now_ms: u64) -> Result<u64, FriendControlOutboundError> {
 pub enum FriendControlOutboundError {
     #[error("local HubCard is unavailable; publish hub-key first")]
     LocalHubCardUnavailable,
-    #[error("local HubCard has no inline manifest proof")]
-    LocalManifestProofUnavailable,
     #[error("pending friendship request is unavailable")]
     PendingRequestUnavailable,
     #[error("request id matches more than one pending friendship request")]
@@ -361,6 +349,8 @@ pub enum FriendControlOutboundError {
     HubCardStore(#[from] hub_store::HubCardStoreError),
     #[error(transparent)]
     Entropy(#[from] EntropyError),
+    #[error(transparent)]
+    ManifestAuthority(#[from] crate::ManifestAuthorityError),
 }
 
 impl From<AcceptFriendRequestError> for FriendControlOutboundError {

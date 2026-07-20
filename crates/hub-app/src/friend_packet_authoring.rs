@@ -9,7 +9,6 @@ use hub_core::{
     content_provider::{CONTENT_PROVIDER_CLAIM_CONTENT_TYPE, ContentProviderClaim},
     friend::FriendPacketBody,
     ids::{AccountId, DeliveryId},
-    manifest::ManifestProofBytes,
     wire::{ContactState, ContentType, PacketKind, PayloadClass, WireVersion},
 };
 use hub_crypto::{
@@ -23,7 +22,7 @@ use hub_store::{
 };
 use hub_viewbase::CompleteGovernance;
 
-use crate::{HubApp, friend_ingress::validate_manifest_proof};
+use crate::{HubApp, LocalManifestAuthority, friend_ingress::validate_local_manifest_authority};
 
 pub struct FriendPacketAuthoring<'app> {
     app: &'app HubApp,
@@ -38,7 +37,7 @@ impl<'app> FriendPacketAuthoring<'app> {
     pub fn enqueue<E: EntropySource>(
         &self,
         device: Arc<DeviceKeyBundle>,
-        local_manifest_proof: ManifestProofBytes,
+        local_manifest_authority: impl Into<LocalManifestAuthority>,
         peer_account: AccountId,
         content_type: ContentType,
         payload: &[u8],
@@ -47,7 +46,7 @@ impl<'app> FriendPacketAuthoring<'app> {
     ) -> Result<AuthoredFriendPacket, FriendPacketAuthoringError> {
         self.enqueue_with_payload_class(
             device,
-            local_manifest_proof,
+            local_manifest_authority,
             peer_account,
             content_type,
             PayloadClass::INLINE,
@@ -61,7 +60,7 @@ impl<'app> FriendPacketAuthoring<'app> {
     pub fn enqueue_content_verified<E: EntropySource>(
         &self,
         device: &DeviceKeyBundle,
-        local_manifest_proof: ManifestProofBytes,
+        local_manifest_authority: impl Into<LocalManifestAuthority>,
         finalizing: &ContentTransferRecord,
         lease_token: ContentTransferLeaseToken,
         published: &PublishedContent,
@@ -73,7 +72,7 @@ impl<'app> FriendPacketAuthoring<'app> {
         {
             return Err(FriendPacketAuthoringError::InvalidContentFinalization);
         }
-        let local = validate_manifest_proof(&local_manifest_proof)?;
+        let local = validate_local_manifest_authority(local_manifest_authority.into())?;
         let local_account = local.manifest.id_body.account_id;
         validate_local_device(self.app, &local.manifest, device)?;
         require_accepted_contact(self.app, local_account, finalizing.peer_account)?;
@@ -162,7 +161,7 @@ impl<'app> FriendPacketAuthoring<'app> {
     pub(crate) fn enqueue_content_provider_claim<E: EntropySource>(
         &self,
         device: Arc<DeviceKeyBundle>,
-        local_manifest_proof: ManifestProofBytes,
+        local_manifest_authority: impl Into<LocalManifestAuthority>,
         peer_account: AccountId,
         expected_provider_revision: Option<u64>,
         provider_governance: &CompleteGovernance,
@@ -171,7 +170,7 @@ impl<'app> FriendPacketAuthoring<'app> {
         created_at_ms: u64,
         entropy: &mut E,
     ) -> Result<AuthoredFriendPacket, FriendPacketAuthoringError> {
-        let local = validate_manifest_proof(&local_manifest_proof)?;
+        let local = validate_local_manifest_authority(local_manifest_authority.into())?;
         let local_account = local.manifest.id_body.account_id;
         let payload = encode_canonical_body(&claim)?;
         let content_type = ContentType::new(CONTENT_PROVIDER_CLAIM_CONTENT_TYPE.to_owned())
@@ -254,7 +253,7 @@ impl<'app> FriendPacketAuthoring<'app> {
     pub(crate) fn enqueue_with_payload_class<E: EntropySource>(
         &self,
         device: Arc<DeviceKeyBundle>,
-        local_manifest_proof: ManifestProofBytes,
+        local_manifest_authority: impl Into<LocalManifestAuthority>,
         peer_account: AccountId,
         content_type: ContentType,
         payload_class: PayloadClass,
@@ -262,7 +261,7 @@ impl<'app> FriendPacketAuthoring<'app> {
         created_at_ms: u64,
         entropy: &mut E,
     ) -> Result<AuthoredFriendPacket, FriendPacketAuthoringError> {
-        let local = validate_manifest_proof(&local_manifest_proof)?;
+        let local = validate_local_manifest_authority(local_manifest_authority.into())?;
         let local_account = local.manifest.id_body.account_id;
         validate_local_device(self.app, &local.manifest, &device)?;
         require_accepted_contact(self.app, local_account, peer_account)?;
@@ -353,7 +352,7 @@ impl<'app> FriendPacketAuthoring<'app> {
     pub async fn refresh_stale_recipient_manifest<E: EntropySource>(
         &self,
         device: Arc<DeviceKeyBundle>,
-        local_manifest_proof: ManifestProofBytes,
+        local_manifest_authority: impl Into<LocalManifestAuthority>,
         delivery_id: DeliveryId,
         entropy: &mut E,
     ) -> Result<Option<OutboxDelivery>, FriendPacketAuthoringError> {
@@ -372,7 +371,7 @@ impl<'app> FriendPacketAuthoring<'app> {
         if envelope.kind != PacketKind::GENERIC {
             return Err(FriendPacketAuthoringError::UnsupportedDeliveryKind);
         }
-        let local = validate_manifest_proof(&local_manifest_proof)?;
+        let local = validate_local_manifest_authority(local_manifest_authority.into())?;
         let local_account = local.manifest.id_body.account_id;
         validate_local_device(self.app, &local.manifest, &device)?;
         if envelope.from_account != local_account

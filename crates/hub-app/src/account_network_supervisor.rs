@@ -292,10 +292,11 @@ impl AccountNetworkSupervisor {
         &self,
         account_id: hub_core::ids::AccountId,
     ) -> Result<ManifestId, AccountNetworkRuntimeError> {
-        let proof = self.app.current_manifest_proof(account_id)?;
-        let validated = crate::friend_ingress::validate_manifest_proof(&proof)
-            .map_err(|error| AccountNetworkRuntimeError::ManifestProof(Box::new(error)))?;
-        Ok(validated.manifest.manifest_id)
+        Ok(self
+            .app
+            .current_manifest_authority(account_id)?
+            .manifest()
+            .manifest_id)
     }
 
     pub async fn shutdown(mut self) -> Result<(), AccountNetworkSupervisorError> {

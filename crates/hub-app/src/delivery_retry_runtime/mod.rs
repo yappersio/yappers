@@ -1,6 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
-use hub_core::{ids::AccountId, manifest::ManifestProofBytes};
+use hub_core::ids::AccountId;
 use hub_net::{HubConnectionEvents, IrohEndpoint, IrohEndpointAddr};
 use tokio::{
     sync::{mpsc, oneshot, watch},
@@ -24,7 +24,6 @@ pub struct DeliveryRetryRoute {
     peer_account: AccountId,
     destination: IrohEndpointAddr,
     mailbox: Option<DeliveryMailboxTarget>,
-    local_manifest_proof: ManifestProofBytes,
     manifest_refresh: Option<DeliveryManifestRefreshContext>,
 }
 
@@ -35,19 +34,24 @@ impl DeliveryRetryRoute {
         local_account: AccountId,
         peer_account: AccountId,
         destination: IrohEndpointAddr,
-        local_manifest_proof: ManifestProofBytes,
     ) -> Result<Self, DeliveryRetryRuntimeError> {
         if local_account == peer_account {
             return Err(DeliveryRetryRuntimeError::InvalidRoute);
         }
-        let local = crate::friend_ingress::validate_manifest_proof(&local_manifest_proof)
-            .map_err(|error| DeliveryRetryRuntimeError::ManifestProof(Box::new(error)))?;
-        if local.manifest.id_body.account_id != local_account {
-            return Err(DeliveryRetryRuntimeError::InvalidRoute);
-        }
-        if app.store().governance().frontier(local_account)?
-            != local.governance.reduction().governance_heads
-        {
+        let local = app.current_manifest_authority(local_account)?;
+        let device_is_current = local
+            .manifest()
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .any(|entry| {
+                entry.device_id == local_device.device_id()
+                    && entry.device_generation == local_device.generation()
+                    && entry.signing_public_key == local_device.signing_key().public_key()
+                    && entry.encryption_public_key == local_device.encryption_key().public_key()
+            });
+        if !device_is_current {
             return Err(DeliveryRetryRuntimeError::InvalidRoute);
         }
         let peer = app
@@ -66,7 +70,6 @@ impl DeliveryRetryRoute {
             peer_account,
             destination,
             mailbox: None,
-            local_manifest_proof,
             manifest_refresh: None,
         })
     }
@@ -100,7 +103,6 @@ impl DeliveryRetryRoute {
             self.peer_account,
             destination,
             Arc::clone(&sender),
-            self.local_manifest_proof.clone(),
         )?);
         if sender.device_id() != self.local_device.device_id()
             || sender.generation() != self.local_device.generation()
@@ -121,7 +123,6 @@ impl DeliveryRetryRoute {
             local_device: &self.local_device,
             local_account: self.local_account,
             peer_account: self.peer_account,
-            local_manifest_proof: &self.local_manifest_proof,
         }
     }
 
@@ -403,12 +404,10 @@ pub enum DeliveryRetryRuntimeError {
     RuntimeBusy,
     #[error("delivery retry runtime task failed")]
     RuntimeJoin,
-    #[error("local manifest proof is invalid: {0}")]
-    ManifestProof(Box<crate::FriendIngressError>),
+    #[error(transparent)]
+    ManifestAuthority(#[from] crate::ManifestAuthorityError),
     #[error(transparent)]
     Delivery(#[from] DeliveryRetryError),
     #[error(transparent)]
     HubCard(#[from] hub_store::HubCardStoreError),
-    #[error(transparent)]
-    Governance(#[from] hub_store::GovernanceStoreError),
 }

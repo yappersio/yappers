@@ -1,6 +1,5 @@
 use hub_core::{
     ids::{AccountId, DeliveryId, PacketId},
-    manifest::ManifestProofBytes,
     wire::{ContentType, PayloadClass},
 };
 use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource, OsEntropy};
@@ -214,9 +213,10 @@ async fn send_friend_packet_with_route(
     now_ms: u64,
 ) -> Result<FriendPacketDelivery, FriendPacketOutboundError> {
     let mut entropy = OsEntropy;
+    let local_authority = app.current_manifest_authority(route.local_account)?;
     let authored = app.friend_packet_authoring().enqueue_with_payload_class(
         device,
-        route.local_manifest_proof.clone(),
+        local_authority,
         route.peer_account,
         payload.content_type,
         payload.payload_class,
@@ -279,7 +279,6 @@ struct FriendPacketRoute {
     peer_account: AccountId,
     direct: IrohEndpointAddr,
     mailbox: DeliveryMailboxTarget,
-    local_manifest_proof: ManifestProofBytes,
     manifest_refresh: Option<DeliveryManifestRefreshContext>,
 }
 
@@ -290,20 +289,12 @@ impl FriendPacketRoute {
         peer_account: AccountId,
         now_ms: u64,
     ) -> Result<Self, FriendPacketOutboundError> {
-        let local = app
-            .prepared_local_hub_card(now_ms)?
+        app.prepared_local_hub_card(now_ms)?
             .ok_or(FriendPacketOutboundError::LocalHubCardUnavailable)?;
-        let local_manifest_proof = local
-            .card()
-            .unsigned
-            .inline_manifest_proof
-            .clone()
-            .ok_or(FriendPacketOutboundError::LocalManifestProofUnavailable)?;
-        Self::from_local_proof(
+        Self::from_current_authority(
             app,
             node.identity().account_id(),
             peer_account,
-            local_manifest_proof,
             node.shared_signing_device(),
             None,
         )
@@ -320,30 +311,22 @@ impl FriendPacketRoute {
         now_ms: u64,
         entropy: &mut impl EntropySource,
     ) -> Result<Self, FriendPacketOutboundError> {
-        let local = app.prepare_local_hub_card_for_active_device(
+        app.prepare_local_hub_card_for_active_device(
             identity, endpoint, device, mailbox, now_ms, entropy,
         )?;
-        let local_manifest_proof = local
-            .card()
-            .unsigned
-            .inline_manifest_proof
-            .clone()
-            .ok_or(FriendPacketOutboundError::LocalManifestProofUnavailable)?;
-        Self::from_local_proof(
+        Self::from_current_authority(
             app,
             identity.account_id(),
             peer_account,
-            local_manifest_proof,
             std::sync::Arc::clone(device),
             Some(std::sync::Arc::clone(app)),
         )
     }
 
-    fn from_local_proof(
+    fn from_current_authority(
         app: &HubApp,
         local_account: AccountId,
         peer_account: AccountId,
-        local_manifest_proof: ManifestProofBytes,
         device: std::sync::Arc<DeviceKeyBundle>,
         refresh_app: Option<std::sync::Arc<HubApp>>,
     ) -> Result<Self, FriendPacketOutboundError> {
@@ -383,7 +366,6 @@ impl FriendPacketRoute {
             peer_account,
             mailbox_destination,
             std::sync::Arc::clone(&device),
-            local_manifest_proof.clone(),
         )?;
         let retry_target = DeliveryRetryTarget {
             destination: &direct,
@@ -391,7 +373,6 @@ impl FriendPacketRoute {
             local_device: &device,
             local_account,
             peer_account,
-            local_manifest_proof: &local_manifest_proof,
         };
         let manifest_refresh = refresh_app
             .map(|refresh_app| {
@@ -410,7 +391,6 @@ impl FriendPacketRoute {
             peer_account,
             direct,
             mailbox,
-            local_manifest_proof,
             manifest_refresh,
         })
     }
@@ -428,7 +408,6 @@ impl FriendPacketRoute {
             local_device: &self.device,
             local_account: self.local_account,
             peer_account: self.peer_account,
-            local_manifest_proof: &self.local_manifest_proof,
         };
         app.delivery_retry()
             .flush_route_configured(
@@ -453,7 +432,6 @@ impl FriendPacketRoute {
             local_device: &self.device,
             local_account: self.local_account,
             peer_account: self.peer_account,
-            local_manifest_proof: &self.local_manifest_proof,
         };
         app.delivery_retry()
             .flush_route_configured(
@@ -470,8 +448,6 @@ impl FriendPacketRoute {
 pub enum FriendPacketOutboundError {
     #[error("local HubCard is unavailable; publish hub-key first")]
     LocalHubCardUnavailable,
-    #[error("local HubCard has no inline manifest proof")]
-    LocalManifestProofUnavailable,
     #[error("current peer HubCard is unavailable")]
     PeerHubCardUnavailable,
     #[error(transparent)]
@@ -486,6 +462,8 @@ pub enum FriendPacketOutboundError {
     Retry(Box<DeliveryRetryError>),
     #[error(transparent)]
     Entropy(#[from] EntropyError),
+    #[error(transparent)]
+    ManifestAuthority(#[from] crate::ManifestAuthorityError),
 }
 
 impl From<FriendPacketAuthoringError> for FriendPacketOutboundError {

@@ -35,6 +35,24 @@ pub struct ManifestAuthorityExchange {
     pub pages: Vec<ManifestAuthorityPage>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LocalManifestAuthority {
+    Inline(ManifestProofBytes),
+    Current(Box<CurrentManifestAuthority>),
+}
+
+impl From<ManifestProofBytes> for LocalManifestAuthority {
+    fn from(proof: ManifestProofBytes) -> Self {
+        Self::Inline(proof)
+    }
+}
+
+impl From<CurrentManifestAuthority> for LocalManifestAuthority {
+    fn from(authority: CurrentManifestAuthority) -> Self {
+        Self::Current(Box::new(authority))
+    }
+}
+
 impl CurrentManifestAuthority {
     pub(crate) fn from_manifest_and_operations(
         manifest: DeviceManifest,
@@ -74,6 +92,11 @@ impl CurrentManifestAuthority {
     #[must_use]
     pub const fn inline_manifest_proof(&self) -> Option<&ManifestProofBytes> {
         self.inline_manifest_proof.as_ref()
+    }
+
+    #[must_use]
+    pub fn operations(&self) -> &[RootGovernanceEnvelope] {
+        &self.operations
     }
 
     pub fn for_packet(
