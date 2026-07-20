@@ -56,6 +56,7 @@ mod pairing_authorization;
 mod pairing_bootstrap_source;
 mod pairing_catch_up;
 mod pairing_confirmation;
+mod pairing_recovery_ingress;
 mod pairing_joiner;
 mod pairing_runtime;
 mod pairing_service;
@@ -106,6 +107,7 @@ pub use account_network_supervisor::{
 };
 pub use account_packet::AccountPacketError;
 pub use account_pairing_approval::{AccountPairingApprovalError, AccountPairingApprovalReport};
+pub use pairing_recovery_ingress::{PairingRecoveryIngress, PendingRecoveryIngress};
 pub use account_projection::{
     AccountContact, AccountContactState, AccountPeerProfile, AccountProfile, AccountProjection,
     AccountProjectionError,

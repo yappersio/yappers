@@ -156,7 +156,6 @@ impl PairingBootstrapSource {
         Ok(source)
     }
 
-    #[allow(dead_code)]
     pub(crate) fn prepare_recovery(
         request: &PairingRecoveryRequest,
         source: Arc<DeviceKeyBundle>,

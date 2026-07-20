@@ -326,7 +326,6 @@ pub(crate) fn selected_active_device_authorization(
     Ok(Some(operation))
 }
 
-#[allow(dead_code)]
 pub(crate) fn selected_authorization_for_proposal(
     reduction: &GovernanceReduction,
     proposal: &hub_core::pairing::PairingAuthorizationProposal,
