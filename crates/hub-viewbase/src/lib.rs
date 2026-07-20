@@ -7,6 +7,7 @@ pub mod domain;
 pub mod error;
 pub mod external_evidence;
 pub mod governance;
+pub mod hub_card_governance_bootstrap;
 pub mod manifest_catalog;
 pub mod profile;
 pub mod reducer;
@@ -55,6 +56,10 @@ pub use governance::{
     AcceptedGovernanceNode, BufferedGovernanceNode, CompleteGovernance, CompleteGovernanceError,
     DeviceGenerationState, DeviceGovernanceState, FreezeConstraint, GovernanceAuthoritySnapshot,
     GovernanceReduction, RejectedGovernanceNode, reduce_governance, validate_complete_governance,
+};
+pub use hub_card_governance_bootstrap::{
+    HubCardGovernanceBootstrapAuthorityError, ValidatedHubCardGovernanceBootstrap,
+    validate_hub_card_governance_bootstrap,
 };
 pub use manifest_catalog::{
     MAX_MANIFEST_GOVERNANCE_BYTES, MAX_MANIFEST_GOVERNANCE_OPERATIONS, MAX_TRUSTED_MANIFESTS,
