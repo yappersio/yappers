@@ -42,6 +42,7 @@ mod friend_packet_outbound;
 mod friend_private_decision;
 mod friend_request_outbound;
 mod friends;
+mod hub_card_bootstrap_import;
 mod local_device;
 mod local_hub_card;
 mod mailbox_inbox;
@@ -227,6 +228,7 @@ pub use friend_request_outbound::{
     send_friend_request,
 };
 pub use friends::{ImportHubCardError, ImportedHubCard, LocalMailboxRouteError};
+pub use hub_card_bootstrap_import::HubCardBootstrapImportError;
 use hub_store::{
     GovernanceStoreError, ManifestPutOutcome, ManifestStoreError, Store, StoreResult,
     TransportBindingInstallOutcome, TransportBindingStoreError,

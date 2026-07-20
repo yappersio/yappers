@@ -178,7 +178,23 @@ impl FriendRequestIngress {
             envelope.from_account,
             envelope.to_account,
         )?;
-        self.app.import_hub_card(&payload.return_hub_card)?;
+        if payload
+            .return_hub_card
+            .unsigned
+            .inline_manifest_proof
+            .is_some()
+        {
+            self.app.import_hub_card(&payload.return_hub_card)?;
+        } else {
+            self.app
+                .import_hub_card_with_governance(
+                    envelope.to_account,
+                    &payload.return_hub_card,
+                    &sender.manifest,
+                    sender.proof.governance_operations.as_slice(),
+                )
+                .map_err(FriendIngressError::bootstrap_import)?;
+        }
         let lane = reduce_proof(&payload.proof, &sender.governance, &sender.catalog)?;
         let staging = build_staging(
             envelope,
@@ -483,6 +499,8 @@ pub enum FriendIngressError {
     Outer(#[from] hub_core::friend::FriendCarrierError),
     #[error(transparent)]
     HubCard(#[from] crate::ImportHubCardError),
+    #[error("proofless return HubCard governance import failed: {0}")]
+    BootstrapHubCard(Box<crate::HubCardBootstrapImportError>),
     #[error(transparent)]
     Lane(#[from] hub_viewbase::RelationshipLaneReduceError),
     #[error(transparent)]
@@ -507,4 +525,10 @@ pub enum FriendIngressError {
     RelationshipTargetRejected,
     #[error("generated receipt carrier is invalid")]
     InvalidReceiptCarrier,
+}
+
+impl FriendIngressError {
+    fn bootstrap_import(error: crate::HubCardBootstrapImportError) -> Self {
+        Self::BootstrapHubCard(Box::new(error))
+    }
 }

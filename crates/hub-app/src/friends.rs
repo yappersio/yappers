@@ -20,6 +20,16 @@ pub struct ImportedHubCard {
 }
 
 impl ImportedHubCard {
+    pub(crate) const fn new(
+        verified: CryptographicallyVerifiedHubCard,
+        put_outcome: HubCardPutOutcome,
+    ) -> Self {
+        Self {
+            verified,
+            put_outcome,
+        }
+    }
+
     #[must_use]
     pub fn card(&self) -> &HubCard {
         self.verified.card()
@@ -55,10 +65,7 @@ impl HubApp {
         }
         let put_outcome = self.store.hub_cards().put(&validated, &verified)?;
 
-        Ok(ImportedHubCard {
-            verified,
-            put_outcome,
-        })
+        Ok(ImportedHubCard::new(verified, put_outcome))
     }
 
     pub fn install_local_hub_card(
@@ -85,10 +92,7 @@ impl HubApp {
             .hub_cards()
             .put_local_route(&validated, &verified, now_ms)?;
 
-        Ok(ImportedHubCard {
-            verified,
-            put_outcome,
-        })
+        Ok(ImportedHubCard::new(verified, put_outcome))
     }
 
     pub fn mailbox_poll_destinations(

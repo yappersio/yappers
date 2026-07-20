@@ -228,6 +228,11 @@ impl<'store> HubCardRepository<'store> {
             .map_err(StoreError::from)?;
         write.set_two_phase_commit(true);
         write.set_quick_repair(true);
+        let peer_account = verified_card.card().unsigned.account_id;
+        crate::peer_governance::validate_closure(local_account, peer_account, governance)
+            .map_err(|_| HubCardStoreError::AuthorityMismatch)?;
+        crate::peer_governance::merge_in_write(&write, local_account, peer_account, governance)
+            .map_err(|_| HubCardStoreError::AuthorityMismatch)?;
         let outcome = put_pairing_contact_in_write(
             &write,
             local_account,

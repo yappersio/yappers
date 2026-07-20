@@ -70,7 +70,13 @@ pub(crate) async fn resolve_friend_code_on_endpoint(
     {
         return Err(FriendCodeResolutionError::SelfCode);
     }
-    let imported = app.import_hub_card(card)?;
+    let imported = if card.unsigned.inline_manifest_proof.is_some() {
+        app.import_hub_card(card)?
+    } else {
+        app.import_hub_card_via_bootstrap(endpoint, card)
+            .await
+            .map_err(FriendCodeResolutionError::bootstrap_import)?
+    };
     Ok(ResolvedFriendCode { imported })
 }
 
@@ -92,4 +98,12 @@ pub enum FriendCodeResolutionError {
     Store(#[from] hub_store::StoreError),
     #[error(transparent)]
     Import(#[from] ImportHubCardError),
+    #[error("proofless HubCard governance bootstrap failed: {0}")]
+    BootstrapImport(Box<crate::HubCardBootstrapImportError>),
+}
+
+impl FriendCodeResolutionError {
+    fn bootstrap_import(error: crate::HubCardBootstrapImportError) -> Self {
+        Self::BootstrapImport(Box::new(error))
+    }
 }
