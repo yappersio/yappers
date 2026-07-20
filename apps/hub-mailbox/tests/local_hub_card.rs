@@ -2,11 +2,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use hub_app::{HubApp, InitialVaultProtector};
 use hub_core::{
-    ids::MailboxRequestId,
+    governance::GovernanceRefs,
+    ids::{IrohEndpointId, MailboxRequestId},
     mailbox::MailboxResolveRequest,
+    manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
     wire::{MailboxOutcome, WireVersion},
 };
-use hub_crypto::VaultPassword;
+use hub_crypto::{AccountMnemonic, DeviceKeyBundle, OsEntropy, VaultPassword};
 use hub_mailbox::{MailboxService, MailboxServiceConfig};
 use hub_net::{EndpointMode, MailboxClient};
 
@@ -70,6 +72,124 @@ async fn local_account_publishes_and_reuses_resolvable_hub_card() {
 
     node.shutdown().await;
     mailbox.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn large_account_publishes_and_resolves_proofless_hub_card() {
+    let mailbox_directory = tempfile::tempdir().unwrap();
+    let mailbox = MailboxService::start(
+        MailboxServiceConfig::load_or_create(
+            Some(mailbox_directory.path()),
+            EndpointMode::LocalOnly,
+        )
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    let account_directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(account_directory.path())).unwrap();
+    let password = VaultPassword::new("proofless-published-hub-card-test");
+    app.import_account(MNEMONIC, InitialVaultProtector::Password(&password))
+        .unwrap();
+    grow_governance_past_inline_limit(&app);
+    let node = app
+        .unlock_local_device_password(&password, 1)
+        .unwrap()
+        .bind(EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let route = hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
+    let now_ms = current_time_ms();
+    let prepared = node.prepare_local_hub_card(&app, &route, now_ms).unwrap();
+    assert!(prepared.card().unsigned.inline_manifest_proof.is_none());
+    node.publish_local_hub_card(&app, &route, &prepared, now_ms)
+        .await
+        .unwrap();
+
+    let resolved = MailboxClient::new()
+        .resolve(
+            node.endpoint(),
+            route.destination(),
+            MailboxRequestId::from_bytes([62; 16]),
+            &MailboxResolveRequest {
+                version: WireVersion::new(),
+                friend_submission_secret: prepared.friend_code().secret(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(resolved.response.outcome, MailboxOutcome::FOUND);
+    assert!(resolved.response.manifest_proof.is_none());
+    assert_eq!(resolved.card.as_deref(), Some(prepared.card()));
+
+    node.shutdown().await;
+    mailbox.shutdown().await.unwrap();
+}
+
+fn grow_governance_past_inline_limit(app: &HubApp) {
+    let root = AccountMnemonic::import(MNEMONIC)
+        .unwrap()
+        .derive_root_signing_key()
+        .unwrap();
+    let account_id = root.account_id();
+    let mailbox_inbox_id = app
+        .store()
+        .account_views()
+        .load_current_checkpoint(account_id)
+        .unwrap()
+        .unwrap()
+        .snapshot
+        .id_body
+        .manifest
+        .id_body
+        .mailbox_inbox_id;
+    let mut frontier = app.store().governance().frontier(account_id).unwrap();
+    let mut logical_height = 1_u64;
+    let mut entropy = OsEntropy;
+    for marker in 0_u16..256 {
+        let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
+        let endpoint_marker = marker.to_le_bytes()[0].wrapping_add(80);
+        let transport_binding = device
+            .sign_transport_binding(TransportBindingUnsigned {
+                version: WireVersion::new(),
+                account_id,
+                device_id: device.device_id(),
+                device_generation: device.generation(),
+                iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint_marker; 32]),
+                addressing_generation: 1,
+                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+            })
+            .unwrap();
+        let authorize = root
+            .authorize_device(
+                &device,
+                transport_binding,
+                mailbox_inbox_id,
+                GovernanceRefs::new(frontier.clone()).unwrap(),
+                logical_height,
+            )
+            .unwrap();
+        frontier = app
+            .store()
+            .governance()
+            .append(&authorize, &frontier)
+            .unwrap();
+        logical_height += 1;
+        let revoke = root
+            .revoke_device(
+                device.device_id(),
+                device.generation(),
+                0,
+                None,
+                GovernanceRefs::new(frontier.clone()).unwrap(),
+                logical_height,
+            )
+            .unwrap();
+        frontier = app.store().governance().append(&revoke, &frontier).unwrap();
+        logical_height += 1;
+    }
+    app.rebuild_current_account_authority(account_id).unwrap();
 }
 
 fn current_time_ms() -> u64 {
