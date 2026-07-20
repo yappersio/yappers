@@ -47,6 +47,7 @@ mod local_device;
 mod local_hub_card;
 mod mailbox_inbox;
 mod mailbox_poll_runtime;
+mod manifest_authority;
 mod manifest_refresh;
 mod manifest_refresh_runtime;
 mod message_history;
@@ -247,6 +248,9 @@ pub use mailbox_poll_runtime::{
     MAX_MAILBOX_POLL_DESTINATIONS, MAX_MAILBOX_POLL_ITEMS_PER_TRIGGER, MailboxPollBatchError,
     MailboxPollDestinations, MailboxPollRuntime, MailboxPollRuntimeConfig, MailboxPollRuntimeError,
     MailboxPollRuntimeOutcome, MailboxPollRuntimeSnapshot, MailboxPollTrigger,
+};
+pub use manifest_authority::{
+    CurrentManifestAuthority, ManifestAuthorityError, ManifestAuthorityExchange,
 };
 pub use manifest_refresh::{
     AcceptedContactDeliveryRefreshReport, AcceptedContactManifestRefreshError,

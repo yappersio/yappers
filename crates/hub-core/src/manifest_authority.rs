@@ -205,6 +205,91 @@ impl ManifestAuthorityCarrier {
     pub const fn requires_pages(&self) -> bool {
         self.inline_manifest_proof.is_none()
     }
+
+    pub fn inline_for_packet(
+        proof_bytes: ManifestProofBytes,
+        packet: &crate::packet::PacketEnvelope,
+        device_signature: Ed25519Signature,
+    ) -> Result<Self, ManifestAuthorityShapeError> {
+        let proof = decode_canonical_body::<ManifestGovernanceProof>(proof_bytes.as_slice())
+            .map_err(|_| ManifestAuthorityShapeError::InvalidInlineProof)?;
+        let commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
+            &proof.manifest,
+            proof.governance_operations.as_slice(),
+        )?;
+        if commitment.account_id != packet.from_account
+            || commitment.target_manifest_id != packet.sender_manifest_id
+        {
+            return Err(ManifestAuthorityShapeError::ManifestMismatch);
+        }
+        Self::inline(
+            ManifestAuthoritySubject::Packet(packet.packet_id),
+            packet.from_device,
+            packet.from_device_generation,
+            commitment,
+            proof_bytes,
+            device_signature,
+        )
+    }
+
+    pub fn inline_for_receipt(
+        proof_bytes: ManifestProofBytes,
+        receipt: &Receipt,
+        device_signature: Ed25519Signature,
+    ) -> Result<Self, ManifestAuthorityShapeError> {
+        let proof = decode_canonical_body::<ManifestGovernanceProof>(proof_bytes.as_slice())
+            .map_err(|_| ManifestAuthorityShapeError::InvalidInlineProof)?;
+        let commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
+            &proof.manifest,
+            proof.governance_operations.as_slice(),
+        )?;
+        let unsigned = &receipt.unsigned;
+        if commitment.account_id != unsigned.receiver_account
+            || commitment.target_manifest_id != unsigned.recipient_manifest_id
+        {
+            return Err(ManifestAuthorityShapeError::ManifestMismatch);
+        }
+        Self::inline(
+            ManifestAuthoritySubject::Receipt(
+                derive_receipt_authority_subject_id(receipt)
+                    .map_err(|_| ManifestAuthorityShapeError::InvalidSubject)?,
+            ),
+            unsigned.receiving_device,
+            unsigned.receiving_device_generation,
+            commitment,
+            proof_bytes,
+            device_signature,
+        )
+    }
+
+    fn inline(
+        subject: ManifestAuthoritySubject,
+        signer_device_id: DeviceId,
+        signer_device_generation: u32,
+        commitment: ManifestAuthorityCommitment,
+        proof_bytes: ManifestProofBytes,
+        device_signature: Ed25519Signature,
+    ) -> Result<Self, ManifestAuthorityShapeError> {
+        let unsigned = ManifestAuthorityBindingUnsigned {
+            version: WireVersion::new(),
+            subject,
+            signer_device_id,
+            signer_device_generation,
+            commitment,
+        };
+        let carrier = Self {
+            version: WireVersion::new(),
+            binding: ManifestAuthorityBinding {
+                version: WireVersion::new(),
+                binding_id: derive_manifest_authority_binding_id(&unsigned)?,
+                unsigned,
+                device_signature,
+            },
+            inline_manifest_proof: Some(proof_bytes),
+        };
+        carrier.validate_shape()?;
+        Ok(carrier)
+    }
 }
 
 impl ManifestAuthorityPage {
