@@ -16,9 +16,21 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # The growing workspace makes Windows link.exe exceed the MSVC program-database
+  # limit (LNK1140) when linking test binaries. Trim dev/test debug info and
+  # disable incremental to bound compile time and runner disk use. The decisive
+  # PDB fix is the Windows-only RUSTFLAGS on the test job below; these are safe
+  # on every platform. Release packaging is unaffected.
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
 jobs:
-  windows-core:
-    name: Windows core
+  windows-lint:
+    name: Windows lint
     runs-on: windows-latest
     steps:
       - name: Check out repository
@@ -47,10 +59,6 @@ jobs:
         shell: pwsh
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Test Rust workspace
-        shell: pwsh
-        run: cargo test --workspace -- --test-threads=2
-
       - name: Check documentation
         shell: pwsh
         run: ./scripts/docs-checks.ps1
@@ -70,9 +78,34 @@ jobs:
         shell: pwsh
         run: npm run build:web
 
+  windows-test:
+    name: Windows test
+    runs-on: windows-latest
+    env:
+      # debug=0 still leaves the linker emitting a PDB for each MSVC test binary,
+      # so force /DEBUG:NONE to skip PDB generation entirely and defeat LNK1140.
+      # This flag is MSVC-only, so it stays scoped to this Windows job and never
+      # reaches the Linux fuzz/supply-chain linkers.
+      RUSTFLAGS: "-C link-arg=/DEBUG:NONE"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: Install Rust 1.91.0
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.91.0 --profile minimal
+          rustup default 1.91.0
+
+      - name: Test Rust workspace
+        shell: pwsh
+        run: cargo test --workspace -- --test-threads=2
+
   windows-package:
     name: Windows package
-    needs: windows-core
+    needs: [windows-lint, windows-test]
     runs-on: windows-latest
     steps:
       - name: Check out repository
