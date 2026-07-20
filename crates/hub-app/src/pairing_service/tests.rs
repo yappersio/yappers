@@ -22,14 +22,16 @@ use hub_core::{
     wire::{PairingConfirmationRole, PairingMode, PairingNonce, WireVersion},
 };
 use hub_crypto::{
-    AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, PairingExporterSecret,
-    RootSigningKey, seal_pairing_confirmation, verify_pairing_authorization_proposal,
+    AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
+    PairingExporterSecret, RootSigningKey, VaultRecordKind, seal_pairing_confirmation,
+    verify_pairing_authorization_proposal,
 };
 use hub_net::{
     AuthenticatedTransportPeer, EndpointConfig, EndpointMode, HubConnection, HubDialer,
     HubProtocol, HubProtocolHandler, HubRouterBuilder, IrohEndpoint, PairingClient, PairingHandler,
     PairingResponseDelivery, PairingService, PairingServiceError,
 };
+use hub_store::{Store, VaultKey};
 use hub_viewbase::validate_complete_governance;
 use iroh::{SecretKey, protocol::Router};
 
@@ -170,7 +172,15 @@ async fn authorization_reconnect_before_confirmation_is_rejected() {
 #[tokio::test]
 async fn same_approver_reconnect_gets_exact_device_signed_proposal() {
     let fixture = Fixture::new();
-    let service = fixture.service();
+    let directory = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(Some(directory.path())).unwrap());
+    let service = PairingConfirmationService::with_bootstrap_store(
+        Arc::clone(&fixture.initiator),
+        IrohEndpointSecret::from_bytes(fixture.initiator_transport.to_bytes()),
+        PatternEntropy(80),
+        FixedClock::new(PairingNow::new(0, 0)),
+        Arc::clone(&store),
+    );
     service.create_local(fixture.qr_payload()).unwrap();
     let approver = live_authenticated_peer(fixture.approver_transport.clone()).await;
     let exporter = PairingExporterSecret::try_from_bytes([72; 32]).unwrap();
@@ -190,6 +200,25 @@ async fn same_approver_reconnect_gets_exact_device_signed_proposal() {
         .authorization_proposal(approver.peer(), &request)
         .unwrap();
     verify_pairing_authorization_proposal(&proposal, &fixture.transcript).unwrap();
+    let staged = store.pending_paired_identity().unwrap().unwrap();
+    assert!(staged.matches_authorization(&fixture.transcript, &proposal));
+    assert_eq!(
+        staged.transport_binding(),
+        &proposal.initial_transport_binding
+    );
+    let vault = store
+        .vault()
+        .unlock_device_windows(VaultKey::new(
+            proposal.requested_account_id,
+            VaultRecordKind::Device,
+        ))
+        .unwrap();
+    assert_eq!(vault.device().device_id(), fixture.initiator.device_id());
+    assert_eq!(
+        &*vault.iroh_endpoint_secret().to_bytes(),
+        &fixture.initiator_transport.to_bytes()
+    );
+    vault.lock();
     assert_eq!(
         service
             .authorization_proposal(approver.peer(), &request)

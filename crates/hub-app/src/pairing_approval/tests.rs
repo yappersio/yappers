@@ -11,8 +11,9 @@ use hub_core::{
     wire::{DeviceOperationKind, DocumentKind, WireVersion},
 };
 use hub_crypto::{
-    AccountMnemonic, EntropyError, EntropySource, UnlockThrottle, VaultPassword, VaultRecord,
-    create_pairing_authorization_proposal, verify_pairing_authorization_proposal,
+    AccountMnemonic, EntropyError, EntropySource, IrohEndpointSecret, UnlockThrottle,
+    VaultPassword, VaultRecord, create_pairing_authorization_proposal,
+    verify_pairing_authorization_proposal,
 };
 use hub_net::{
     DeviceCatalogHandler, EndpointConfig, EndpointMode, HubProtocol, HubRouterBuilder,
@@ -93,6 +94,7 @@ async fn production_approval_reuses_exact_source_after_post_install_failure() {
     let new_device_store = new_device_app.shared_store();
     let service = PairingConfirmationService::with_bootstrap_store(
         Arc::clone(&fixture.initiator),
+        IrohEndpointSecret::from_bytes(fixture.initiator_transport.to_bytes()),
         FailOnceEntropy {
             value: 80,
             calls: 0,

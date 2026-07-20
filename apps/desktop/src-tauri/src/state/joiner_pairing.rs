@@ -58,7 +58,7 @@ pub(super) enum JoinerPairingState {
     Idle,
     Active(ActivePairing),
     Recovery {
-        stage: PairingBootstrapStage,
+        stage: Option<PairingBootstrapStage>,
         reason: PairingFailureSnapshot,
     },
     Failed(PairingFailureSnapshot),
@@ -69,7 +69,7 @@ impl JoinerPairingState {
         match status {
             Some(status) => Self::Recovery {
                 stage: status.stage,
-                reason: if status.stage == PairingBootstrapStage::HistoryUnavailable {
+                reason: if status.stage == Some(PairingBootstrapStage::HistoryUnavailable) {
                     PairingFailureSnapshot::SourceUnavailable
                 } else {
                     PairingFailureSnapshot::Interrupted
@@ -96,7 +96,7 @@ impl JoinerPairingState {
                 ActivePairingStage::Cancelling => JoinerPairingSnapshot::Cancelling,
             }),
             Self::Recovery { stage, reason } => Some(JoinerPairingSnapshot::Recovery {
-                history_unavailable: *stage == PairingBootstrapStage::HistoryUnavailable,
+                history_unavailable: *stage == Some(PairingBootstrapStage::HistoryUnavailable),
                 reason: *reason,
             }),
             Self::Failed(reason) => Some(JoinerPairingSnapshot::Failed { reason: *reason }),

@@ -18,7 +18,7 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PairingRecoveryStatus {
     pub account_id: AccountId,
-    pub stage: PairingBootstrapStage,
+    pub stage: Option<PairingBootstrapStage>,
 }
 
 pub struct PendingPairingRecovery {
@@ -227,14 +227,10 @@ impl HubApp {
             return Ok(None);
         };
         let account_id = paired.account_id();
-        let bootstrap = self
-            .store()
-            .pairing_bootstraps()
-            .get(account_id)?
-            .ok_or(PairingRecoveryError::BootstrapMissing)?;
+        let bootstrap = self.store().pairing_bootstraps().get(account_id)?;
         Ok(Some(PairingRecoveryStatus {
             account_id,
-            stage: bootstrap.stage,
+            stage: bootstrap.map(|bootstrap| bootstrap.stage),
         }))
     }
 }

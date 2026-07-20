@@ -20,15 +20,15 @@ use hub_core::{
 };
 use hub_crypto::{
     CryptoError, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret, OsEntropy,
-    VaultError, VaultRecord,
+    VaultError,
 };
 use hub_net::{
     EndpointBindError, EndpointHintError, EndpointMode, HubProtocol, HubRouter,
     HubRouterBuildError, HubRouterBuilder, IrohSecretKey, PairingHandler, endpoint_addr_from_hints,
 };
 use hub_store::{
-    LocalIdentity, PairedIdentity, PairingBootstrapStoreError, StoreError,
-    TransportBindingSelector, TransportBindingStoreError,
+    LocalIdentity, PairingBootstrapStoreError, StoreError, TransportBindingSelector,
+    TransportBindingStoreError,
 };
 use tokio::sync::broadcast;
 use zeroize::{Zeroize, Zeroizing};
@@ -59,7 +59,6 @@ pub enum DevicePairingProgress {
 pub struct PendingDevicePairing {
     app: Arc<HubApp>,
     device: Arc<DeviceKeyBundle>,
-    endpoint_secret: IrohEndpointSecret,
     router: HubRouter,
     bootstrap_installs: broadcast::Receiver<crate::PairingBootstrapInstalled>,
     session_id: PairingSessionId,
@@ -93,6 +92,7 @@ impl PendingDevicePairing {
         let pairing_code = Zeroizing::new(encode_pairing_qr(&payload)?);
         let service = PairingConfirmationService::with_bootstrap_store(
             Arc::clone(&device),
+            endpoint_secret,
             OsEntropy,
             SystemPairingClock::new(),
             app.shared_store(),
@@ -106,7 +106,6 @@ impl PendingDevicePairing {
         Ok(Self {
             app,
             device,
-            endpoint_secret,
             router,
             bootstrap_installs,
             session_id,
@@ -175,19 +174,6 @@ impl PendingDevicePairing {
         .await
         .map_err(|_| DevicePairingError::Timeout)??;
         let mut entropy = OsEntropy;
-        let device_vault = VaultRecord::seal_device_windows(
-            installed.account_id,
-            &self.device,
-            &self.endpoint_secret,
-            &mut entropy,
-        )?;
-        let paired = PairedIdentity::new(
-            device_vault,
-            self.device.device_id(),
-            self.device.generation(),
-            IrohEndpointId::from_bytes(*self.router.endpoint().id().as_bytes()),
-        )?;
-        self.app.store().stage_paired_identity(&paired)?;
         on_progress(DevicePairingProgress::CatchingUp);
 
         let selector = TransportBindingSelector {

@@ -13,14 +13,15 @@ use hub_core::{
     },
 };
 use hub_crypto::{
-    CryptoError, DeviceKeyBundle, EntropySource, PairingExporterSecret,
+    CryptoError, DeviceKeyBundle, EntropySource, IrohEndpointSecret, OsEntropy,
+    PairingExporterSecret, VaultError, VaultRecord, VaultRecordKind,
     create_pairing_authorization_proposal,
 };
 use hub_net::{
-    AuthenticatedTransportPeer, PairingResponseDelivery, PairingService, PairingServiceError,
-    PreparedPairingResponse,
+    AuthenticatedTransportPeer, IrohSecretKey, PairingResponseDelivery, PairingService,
+    PairingServiceError, PreparedPairingResponse,
 };
-use hub_store::Store;
+use hub_store::{PairedIdentity, Store, StoreError, VaultAccessError, VaultKey};
 use tokio::sync::broadcast;
 
 use crate::pairing_admission::{validate_pairing_claim_offer, verify_pairing_approver_proof};
@@ -189,6 +190,7 @@ struct AuthenticatedPairingHandoff {
 pub struct PairingConfirmationService<E, C> {
     initiator: Arc<DeviceKeyBundle>,
     bootstrap_store: Option<Arc<Store>>,
+    endpoint_secret: Option<Arc<IrohEndpointSecret>>,
     bootstrap_installs: broadcast::Sender<PairingBootstrapInstalled>,
     state: Arc<Mutex<PairingServiceState<E>>>,
     clock: Arc<C>,
@@ -199,6 +201,7 @@ impl<E, C> Clone for PairingConfirmationService<E, C> {
         Self {
             initiator: Arc::clone(&self.initiator),
             bootstrap_store: self.bootstrap_store.as_ref().map(Arc::clone),
+            endpoint_secret: self.endpoint_secret.as_ref().map(Arc::clone),
             bootstrap_installs: self.bootstrap_installs.clone(),
             state: Arc::clone(&self.state),
             clock: Arc::clone(&self.clock),
@@ -213,6 +216,7 @@ impl<E, C> PairingConfirmationService<E, C> {
         Self {
             initiator,
             bootstrap_store: None,
+            endpoint_secret: None,
             bootstrap_installs,
             state: Arc::new(Mutex::new(PairingServiceState {
                 registry: PairingSessionRegistry::new(),
@@ -229,12 +233,14 @@ impl<E, C> PairingConfirmationService<E, C> {
     #[must_use]
     pub fn with_bootstrap_store(
         initiator: Arc<DeviceKeyBundle>,
+        endpoint_secret: IrohEndpointSecret,
         entropy: E,
         clock: C,
         store: Arc<Store>,
     ) -> Self {
         let mut service = Self::new(initiator, entropy, clock);
         service.bootstrap_store = Some(store);
+        service.endpoint_secret = Some(Arc::new(endpoint_secret));
         service
     }
 
@@ -311,12 +317,81 @@ impl<E, C> PairingConfirmationService<E, C> {
                 .map_err(|_| PairingConfirmationServiceError::AuthorizationRequestMismatch)?;
             authenticated.clone()
         };
-        create_pairing_authorization_proposal(
+        let proposal = create_pairing_authorization_proposal(
             &self.initiator,
             authenticated.transcript(),
             INITIAL_ADDRESSING_GENERATION,
         )
-        .map_err(PairingConfirmationServiceError::Crypto)
+        .map_err(PairingConfirmationServiceError::Crypto)?;
+        self.stage_authorization_identity(authenticated.transcript(), &proposal)?;
+        Ok(proposal)
+    }
+
+    fn stage_authorization_identity(
+        &self,
+        transcript: &PairingPreAuthorizationTranscript,
+        proposal: &PairingAuthorizationProposal,
+    ) -> Result<(), PairingConfirmationServiceError> {
+        let Some(store) = self.bootstrap_store.as_ref() else {
+            return Ok(());
+        };
+        let endpoint_secret = self
+            .endpoint_secret
+            .as_ref()
+            .ok_or(PairingConfirmationServiceError::IdentityStagingDisabled)?;
+
+        let expected_endpoint_id = hub_core::ids::IrohEndpointId::from_bytes(
+            *IrohSecretKey::from_bytes(&endpoint_secret.to_bytes())
+                .public()
+                .as_bytes(),
+        );
+        if expected_endpoint_id != proposal.initial_transport_binding.unsigned.iroh_endpoint_id {
+            return Err(PairingConfirmationServiceError::IdentityStagingConflict);
+        }
+
+        if let Some(pending) = store.pending_paired_identity()? {
+            if !pending.matches_authorization(transcript, proposal) {
+                return Err(PairingConfirmationServiceError::IdentityStagingConflict);
+            }
+        } else {
+            let device_vault = VaultRecord::seal_device_windows(
+                proposal.requested_account_id,
+                &self.initiator,
+                endpoint_secret,
+                &mut OsEntropy,
+            )?;
+            let pending = PairedIdentity::new(device_vault, transcript.clone(), proposal.clone())?;
+            store.stage_paired_identity(&pending)?;
+        }
+
+        let pending = store
+            .pending_paired_identity()?
+            .ok_or(PairingConfirmationServiceError::IdentityStagingConflict)?;
+        if !pending.matches_authorization(transcript, proposal) {
+            return Err(PairingConfirmationServiceError::IdentityStagingConflict);
+        }
+        let vault = store.vault().unlock_device_windows(VaultKey::new(
+            proposal.requested_account_id,
+            VaultRecordKind::Device,
+        ))?;
+        let device = vault.device();
+        let reopened_endpoint_id = hub_core::ids::IrohEndpointId::from_bytes(
+            *IrohSecretKey::from_bytes(&vault.iroh_endpoint_secret().to_bytes())
+                .public()
+                .as_bytes(),
+        );
+        if device.device_id() != proposal.initiator_device_id
+            || device.generation() != proposal.proposed_device_generation
+            || device.signing_key().public_key() != proposal.signing_public_key
+            || device.encryption_key().public_key() != proposal.encryption_public_key
+            || vault.iroh_endpoint_secret().to_bytes() != endpoint_secret.to_bytes()
+            || reopened_endpoint_id != expected_endpoint_id
+        {
+            vault.lock();
+            return Err(PairingConfirmationServiceError::IdentityStagingConflict);
+        }
+        vault.lock();
+        Ok(())
     }
 
     fn lock_state(
@@ -650,6 +725,10 @@ pub enum PairingConfirmationServiceError {
     AuthenticatedPeerMismatch,
     #[error("pairing authorization request does not match authenticated transcript")]
     AuthorizationRequestMismatch,
+    #[error("durable pairing identity staging is disabled")]
+    IdentityStagingDisabled,
+    #[error("durable pairing identity conflicts with the authorization proposal")]
+    IdentityStagingConflict,
     #[error("durable pairing bootstrap installation is disabled")]
     BootstrapDisabled,
     #[error("pairing bootstrap proof is invalid")]
@@ -660,6 +739,12 @@ pub enum PairingConfirmationServiceError {
     BootstrapStore(#[from] hub_store::PairingBootstrapStoreError),
     #[error(transparent)]
     Crypto(#[from] CryptoError),
+    #[error(transparent)]
+    Vault(#[from] VaultError),
+    #[error(transparent)]
+    VaultAccess(#[from] VaultAccessError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
     #[error(transparent)]
     Registry(#[from] PairingSessionRegistryError),
     #[error(transparent)]

@@ -1,12 +1,23 @@
 use hub_core::{
+    bounded::{BoundedString, BoundedVec},
+    codec::encode_canonical_body,
     governance::GovernanceRefs,
-    ids::{AccountId, IrohEndpointId, MailboxInboxId},
-    manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
-    wire::WireVersion,
+    ids::{AccountId, IrohEndpointId, MailboxInboxId, PairingSessionId},
+    limits::DIRECT_ADDRESS_STRING_BYTES,
+    manifest::{
+        ActiveDeviceEntry, DeviceManifest, DirectAddresses, ManifestGovernanceProof,
+        ManifestIdBody, ManifestProofBytes, RelayUrls, TransportBinding, TransportBindingUnsigned,
+        derive_manifest_id,
+    },
+    pairing::{
+        PairingApproverChallenge, PairingDirectAddresses, PairingPreAuthorizationTranscript,
+        PairingRelayUrls, PairingSessionOffer,
+    },
+    wire::{Ed25519Signature, PairingMode, PairingNonce, WireVersion},
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
-    VaultPassword, VaultRecord, VaultRecordKind,
+    VaultPassword, VaultRecord, VaultRecordKind, create_pairing_authorization_proposal,
 };
 
 use super::*;
@@ -202,8 +213,195 @@ fn corrupted_pending_journal_blocks_restart_without_partial_authority() {
     ));
 }
 
+#[cfg(windows)]
+#[test]
+fn paired_identity_staging_without_bootstrap_survives_restart_exactly() {
+    let directory = tempfile::tempdir().unwrap();
+    let initiator = DeviceKeyBundle::generate(2, &mut PatternEntropy(100)).unwrap();
+    let endpoint_secret = IrohEndpointSecret::from_bytes([41; 32]);
+    let transcript = pairing_transcript(&initiator);
+    let proposal = create_pairing_authorization_proposal(&initiator, &transcript, 1).unwrap();
+    let vault = VaultRecord::seal_device_windows(
+        proposal.requested_account_id,
+        &initiator,
+        &endpoint_secret,
+        &mut PatternEntropy(110),
+    )
+    .unwrap();
+    let paired = PairedIdentity::new(vault, transcript.clone(), proposal.clone()).unwrap();
+
+    {
+        let store = Store::open(Some(directory.path())).unwrap();
+        store.stage_paired_identity(&paired).unwrap();
+        store.stage_paired_identity(&paired).unwrap();
+        assert!(
+            store
+                .pairing_bootstraps()
+                .get(proposal.requested_account_id)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    let reopened = Store::open(Some(directory.path())).unwrap();
+    let pending = reopened.pending_paired_identity().unwrap().unwrap();
+    assert!(pending.matches_authorization(&transcript, &proposal));
+    assert_eq!(
+        pending.transport_binding(),
+        &proposal.initial_transport_binding
+    );
+    let unlocked = reopened
+        .vault()
+        .unlock_device_windows(VaultKey::new(
+            proposal.requested_account_id,
+            VaultRecordKind::Device,
+        ))
+        .unwrap();
+    assert_eq!(unlocked.device().device_id(), initiator.device_id());
+    assert_eq!(unlocked.device().generation(), initiator.generation());
+    assert_eq!(
+        unlocked.device().signing_key().public_key(),
+        proposal.signing_public_key
+    );
+    assert_eq!(
+        unlocked.device().encryption_key().public_key(),
+        proposal.encryption_public_key
+    );
+    assert_eq!(&*unlocked.iroh_endpoint_secret().to_bytes(), &[41; 32]);
+}
+
+#[cfg(windows)]
+#[test]
+fn conflicting_paired_identity_staging_preserves_first_pending_identity() {
+    let directory = tempfile::tempdir().unwrap();
+    let initiator_a = DeviceKeyBundle::generate(2, &mut PatternEntropy(120)).unwrap();
+    let transcript_a = pairing_transcript(&initiator_a);
+    let proposal_a = create_pairing_authorization_proposal(&initiator_a, &transcript_a, 1).unwrap();
+    let vault_a = VaultRecord::seal_device_windows(
+        proposal_a.requested_account_id,
+        &initiator_a,
+        &IrohEndpointSecret::from_bytes([44; 32]),
+        &mut PatternEntropy(130),
+    )
+    .unwrap();
+    let paired_a = PairedIdentity::new(vault_a, transcript_a.clone(), proposal_a.clone()).unwrap();
+
+    let initiator_b = DeviceKeyBundle::generate(3, &mut PatternEntropy(140)).unwrap();
+    let transcript_b = pairing_transcript(&initiator_b);
+    let proposal_b = create_pairing_authorization_proposal(&initiator_b, &transcript_b, 1).unwrap();
+    let vault_b = VaultRecord::seal_device_windows(
+        proposal_b.requested_account_id,
+        &initiator_b,
+        &IrohEndpointSecret::from_bytes([45; 32]),
+        &mut PatternEntropy(150),
+    )
+    .unwrap();
+    let paired_b = PairedIdentity::new(vault_b, transcript_b, proposal_b).unwrap();
+
+    let store = Store::open(Some(directory.path())).unwrap();
+    store.stage_paired_identity(&paired_a).unwrap();
+    let journal = directory.path().join("paired-identity.pending");
+    let before = std::fs::read(&journal).unwrap();
+
+    assert!(matches!(
+        store.stage_paired_identity(&paired_b),
+        Err(StoreError::IdentityInitConflict)
+    ));
+    assert_eq!(std::fs::read(journal).unwrap(), before);
+    assert!(
+        store
+            .pending_paired_identity()
+            .unwrap()
+            .unwrap()
+            .matches_authorization(&transcript_a, &proposal_a)
+    );
+}
+
 fn identity(seed: u8) -> (InitialIdentity, AccountId) {
     identity_with_mnemonic(seed, MNEMONIC)
+}
+
+fn pairing_transcript(initiator: &DeviceKeyBundle) -> PairingPreAuthorizationTranscript {
+    let account_id = AccountId::from_bytes([30; 32]);
+    let approver = DeviceKeyBundle::generate(1, &mut PatternEntropy(20)).unwrap();
+    let approver_endpoint_id = IrohEndpointId::from_bytes([31; 32]);
+    let transport_binding = TransportBinding {
+        version: WireVersion::new(),
+        unsigned: TransportBindingUnsigned {
+            version: WireVersion::new(),
+            account_id,
+            device_id: approver.device_id(),
+            device_generation: approver.generation(),
+            iroh_endpoint_id: approver_endpoint_id,
+            addressing_generation: 1,
+            direct_addresses: BoundedVec::new(Vec::new()).unwrap(),
+            relay_urls: BoundedVec::new(Vec::new()).unwrap(),
+        },
+        device_signature: Ed25519Signature::from_bytes([32; 64]),
+    };
+    let id_body = ManifestIdBody {
+        version: WireVersion::new(),
+        account_id,
+        generation: 1,
+        governance_heads: BoundedVec::new(Vec::new()).unwrap(),
+        active_devices: BoundedVec::new(vec![ActiveDeviceEntry {
+            device_id: approver.device_id(),
+            device_generation: approver.generation(),
+            signing_public_key: approver.signing_key().public_key(),
+            encryption_public_key: approver.encryption_key().public_key(),
+            transport_binding,
+        }])
+        .unwrap(),
+        mailbox_inbox_id: MailboxInboxId::from_bytes([33; 32]),
+    };
+    let manifest_id = derive_manifest_id(&id_body).unwrap();
+    let proof = ManifestGovernanceProof {
+        version: WireVersion::new(),
+        manifest: DeviceManifest {
+            version: WireVersion::new(),
+            manifest_id,
+            id_body,
+        },
+        governance_operations: BoundedVec::new(Vec::new()).unwrap(),
+        checkpoint: None,
+    };
+    let session_id = PairingSessionId::from_bytes([40; 16]);
+    PairingPreAuthorizationTranscript {
+        version: WireVersion::new(),
+        offer: PairingSessionOffer {
+            version: WireVersion::new(),
+            mode: PairingMode::QR,
+            session_id,
+            expires_at_ms: 300_000,
+            initiator_endpoint_id: IrohEndpointId::from_bytes([41; 32]),
+            initiator_device_id: initiator.device_id(),
+            proposed_device_generation: initiator.generation(),
+            signing_public_key: initiator.signing_key().public_key(),
+            encryption_public_key: initiator.encryption_key().public_key(),
+            direct_addresses: PairingDirectAddresses::new(vec![
+                BoundedString::<DIRECT_ADDRESS_STRING_BYTES>::new("127.0.0.1:4040".into()).unwrap(),
+            ])
+            .unwrap(),
+            relay_urls: PairingRelayUrls::new(Vec::new()).unwrap(),
+            initiator_nonce: PairingNonce::from_bytes([42; 32]),
+        },
+        challenge: PairingApproverChallenge {
+            version: WireVersion::new(),
+            mode: PairingMode::QR,
+            session_id,
+            requested_account_id: account_id,
+            approver_endpoint_id,
+            approver_device_id: approver.device_id(),
+            approver_device_generation: approver.generation(),
+            approver_manifest_id: manifest_id,
+            approver_encryption_public_key: approver.encryption_key().public_key(),
+            approver_nonce: PairingNonce::from_bytes([43; 32]),
+            manifest_governance_proof: ManifestProofBytes::new(
+                encode_canonical_body(&proof).unwrap(),
+            )
+            .unwrap(),
+        },
+    }
 }
 
 fn identity_with_mnemonic(seed: u8, words: &str) -> (InitialIdentity, AccountId) {

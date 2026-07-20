@@ -18,6 +18,7 @@ use hub_core::{
     },
     wire::{Ed25519Signature, WireVersion},
 };
+use hub_crypto::IrohEndpointSecret;
 use hub_net::{
     EndpointConfig, EndpointMode, HubProtocol, HubRouterBuilder, PairingClient,
     PairingGovernanceProvider, PairingHandler,
@@ -115,6 +116,7 @@ async fn production_bootstrap_retries_before_and_after_install_then_survives_res
     let store = Arc::new(Store::open(Some(directory.path())).unwrap());
     let service = PairingConfirmationService::with_bootstrap_store(
         Arc::clone(&fixture.initiator),
+        IrohEndpointSecret::from_bytes(fixture.initiator_transport.to_bytes()),
         FailOnceEntropy {
             value: 80,
             calls: 0,

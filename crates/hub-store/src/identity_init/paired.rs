@@ -4,8 +4,15 @@ use std::{
     path::Path,
 };
 
-use hub_core::ids::{DeviceId, IrohEndpointId};
-use hub_crypto::{VaultRecord, VaultRecordKind};
+use hub_core::{
+    codec::{decode_canonical_body, encode_canonical_body},
+    ids::{AccountId, DeviceId, IrohEndpointId},
+    limits::{PAIRING_AUTHORIZATION_PROPOSAL_BYTES, PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES},
+    manifest::TransportBinding,
+    pairing::{PairingAuthorizationProposal, PairingPreAuthorizationTranscript},
+    wire::{Ed25519PublicKey, PairingTranscriptDigest, X25519PublicKey},
+};
+use hub_crypto::{VaultRecord, VaultRecordKind, verify_pairing_authorization_proposal};
 use serde::{Deserialize, Serialize};
 
 use crate::{Store, StoreError, StoreResult};
@@ -15,7 +22,11 @@ use super::{marker, publish_pending, read_optional, sync_parent};
 const JOURNAL_FILE: &str = "paired-identity.pending";
 const JOURNAL_TEMP_FILE: &str = "paired-identity.pending.tmp";
 const JOURNAL_MAGIC: &[u8; 8] = b"HUBPAIR\0";
-const MAX_JOURNAL_BYTES: usize = 20 * 1024;
+const MAX_VAULT_RECORD_BYTES: usize = 16 * 1024;
+const MAX_JOURNAL_BYTES: usize = MAX_VAULT_RECORD_BYTES
+    + PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES
+    + PAIRING_AUTHORIZATION_PROPOSAL_BYTES
+    + 64;
 
 pub(super) fn has_pending(store: &Store) -> StoreResult<bool> {
     Ok(read_optional(&store.data_dir().join(JOURNAL_FILE))?.is_some())
@@ -24,49 +35,91 @@ pub(super) fn has_pending(store: &Store) -> StoreResult<bool> {
 #[derive(Clone, Debug)]
 pub struct PairedIdentity {
     device_vault: VaultRecord,
-    device_id: DeviceId,
-    device_generation: u32,
-    iroh_endpoint_id: IrohEndpointId,
+    transcript: PairingPreAuthorizationTranscript,
+    proposal: PairingAuthorizationProposal,
 }
 
 impl PairedIdentity {
     pub fn new(
         device_vault: VaultRecord,
-        device_id: DeviceId,
-        device_generation: u32,
-        iroh_endpoint_id: IrohEndpointId,
+        transcript: PairingPreAuthorizationTranscript,
+        proposal: PairingAuthorizationProposal,
     ) -> StoreResult<Self> {
-        if device_vault.kind() != VaultRecordKind::Device || device_generation == 0 {
+        if device_vault.kind() != VaultRecordKind::Device
+            || device_vault.account_id() != proposal.requested_account_id
+            || verify_pairing_authorization_proposal(&proposal, &transcript).is_err()
+        {
             return Err(StoreError::IdentityInitCorrupt(
-                "paired identity device vault or selector is invalid",
+                "paired identity vault, transcript, or proposal is invalid",
             ));
         }
         Ok(Self {
             device_vault,
-            device_id,
-            device_generation,
-            iroh_endpoint_id,
+            transcript,
+            proposal,
         })
     }
 
     #[must_use]
-    pub fn account_id(&self) -> hub_core::ids::AccountId {
+    pub fn account_id(&self) -> AccountId {
         self.device_vault.account_id()
     }
 
     #[must_use]
     pub const fn device_id(&self) -> DeviceId {
-        self.device_id
+        self.proposal.initiator_device_id
     }
 
     #[must_use]
     pub const fn device_generation(&self) -> u32 {
-        self.device_generation
+        self.proposal.proposed_device_generation
     }
 
     #[must_use]
     pub const fn iroh_endpoint_id(&self) -> IrohEndpointId {
-        self.iroh_endpoint_id
+        self.proposal
+            .initial_transport_binding
+            .unsigned
+            .iroh_endpoint_id
+    }
+
+    #[must_use]
+    pub const fn signing_public_key(&self) -> Ed25519PublicKey {
+        self.proposal.signing_public_key
+    }
+
+    #[must_use]
+    pub const fn encryption_public_key(&self) -> X25519PublicKey {
+        self.proposal.encryption_public_key
+    }
+
+    #[must_use]
+    pub const fn transcript_digest(&self) -> PairingTranscriptDigest {
+        self.proposal.transcript_digest
+    }
+
+    #[must_use]
+    pub const fn transport_binding(&self) -> &TransportBinding {
+        &self.proposal.initial_transport_binding
+    }
+
+    #[must_use]
+    pub const fn transcript(&self) -> &PairingPreAuthorizationTranscript {
+        &self.transcript
+    }
+
+    #[must_use]
+    pub const fn proposal(&self) -> &PairingAuthorizationProposal {
+        &self.proposal
+    }
+
+    #[must_use]
+    pub fn matches_authorization(
+        &self,
+        transcript: &PairingPreAuthorizationTranscript,
+        proposal: &PairingAuthorizationProposal,
+    ) -> bool {
+        &self.transcript == transcript && &self.proposal == proposal
     }
 }
 
@@ -154,13 +207,13 @@ fn prepare_ready(
     paired: &PairedIdentity,
 ) -> StoreResult<Option<super::LocalIdentity>> {
     let account_id = paired.device_vault.account_id();
-    let bootstrap = store
+    let Some(bootstrap) = store
         .pairing_bootstraps()
         .get(account_id)
         .map_err(|_| StoreError::IdentityInitCorrupt("paired bootstrap is invalid"))?
-        .ok_or(StoreError::IdentityInitCorrupt(
-            "paired bootstrap is missing",
-        ))?;
+    else {
+        return Ok(None);
+    };
     let Some(ready) = bootstrap.ready else {
         return Ok(None);
     };
@@ -173,9 +226,9 @@ fn prepare_ready(
             "paired manifest is missing",
         ))?;
     let identity = super::LocalIdentity::from_paired_bootstrap(&bootstrap, &manifest)?;
-    if identity.device_id() != paired.device_id
-        || identity.device_generation() != paired.device_generation
-        || identity.iroh_endpoint_id() != paired.iroh_endpoint_id
+    if identity.device_id() != paired.device_id()
+        || identity.device_generation() != paired.device_generation()
+        || identity.iroh_endpoint_id() != paired.iroh_endpoint_id()
     {
         return Err(StoreError::IdentityInitCorrupt(
             "paired identity selector does not match ready authority",
@@ -216,15 +269,27 @@ fn stage(data_dir: &Path, encoded: &[u8]) -> StoreResult<()> {
 }
 
 fn encode(paired: &PairedIdentity) -> StoreResult<Vec<u8>> {
+    let device_vault = paired
+        .device_vault
+        .encode()
+        .map_err(StoreError::VaultCodec)?;
+    let transcript = encode_canonical_body(&paired.transcript)
+        .map_err(|_| StoreError::IdentityInitCorrupt("paired transcript encoding failed"))?;
+    let proposal = encode_canonical_body(&paired.proposal)
+        .map_err(|_| StoreError::IdentityInitCorrupt("paired proposal encoding failed"))?;
+    if device_vault.len() > MAX_VAULT_RECORD_BYTES
+        || transcript.len() > PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES
+        || proposal.len() > PAIRING_AUTHORIZATION_PROPOSAL_BYTES
+    {
+        return Err(StoreError::IdentityInitCorrupt(
+            "paired identity journal field exceeds its limit",
+        ));
+    }
     let wire = PairedIdentityWire {
         version: 1,
-        device_vault: paired
-            .device_vault
-            .encode()
-            .map_err(StoreError::VaultCodec)?,
-        device_id: paired.device_id,
-        device_generation: paired.device_generation,
-        iroh_endpoint_id: paired.iroh_endpoint_id,
+        device_vault,
+        transcript,
+        proposal,
     };
     let body = postcard::to_allocvec(&wire)
         .map_err(|_| StoreError::IdentityInitCorrupt("paired identity encoding failed"))?;
@@ -248,16 +313,30 @@ fn decode(encoded: &[u8]) -> StoreResult<PairedIdentity> {
     let (wire, trailing) =
         postcard::take_from_bytes::<PairedIdentityWire>(&encoded[JOURNAL_MAGIC.len()..])
             .map_err(|_| StoreError::IdentityInitCorrupt("paired identity decoding failed"))?;
-    if wire.version != 1 || !trailing.is_empty() {
+    if wire.version != 1
+        || !trailing.is_empty()
+        || wire.device_vault.len() > MAX_VAULT_RECORD_BYTES
+        || wire.transcript.len() > PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES
+        || wire.proposal.len() > PAIRING_AUTHORIZATION_PROPOSAL_BYTES
+    {
         return Err(StoreError::IdentityInitCorrupt(
             "paired identity journal fields are invalid",
         ));
     }
+    if postcard::to_allocvec(&wire)
+        .map_err(|_| StoreError::IdentityInitCorrupt("paired identity encoding failed"))?
+        != &encoded[JOURNAL_MAGIC.len()..]
+    {
+        return Err(StoreError::IdentityInitCorrupt(
+            "paired identity journal is not canonical",
+        ));
+    }
     PairedIdentity::new(
         VaultRecord::decode(&wire.device_vault).map_err(StoreError::VaultCodec)?,
-        wire.device_id,
-        wire.device_generation,
-        wire.iroh_endpoint_id,
+        decode_canonical_body(&wire.transcript)
+            .map_err(|_| StoreError::IdentityInitCorrupt("paired transcript decoding failed"))?,
+        decode_canonical_body(&wire.proposal)
+            .map_err(|_| StoreError::IdentityInitCorrupt("paired proposal decoding failed"))?,
     )
 }
 
@@ -283,7 +362,6 @@ fn remove_journal(data_dir: &Path) -> StoreResult<()> {
 struct PairedIdentityWire {
     version: u16,
     device_vault: Vec<u8>,
-    device_id: DeviceId,
-    device_generation: u32,
-    iroh_endpoint_id: IrohEndpointId,
+    transcript: Vec<u8>,
+    proposal: Vec<u8>,
 }
