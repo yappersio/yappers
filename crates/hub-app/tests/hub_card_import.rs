@@ -212,6 +212,44 @@ fn local_route_install_resolves_current_and_grace_across_restart_and_expiry() {
 }
 
 #[test]
+fn proofless_local_route_uses_trusted_governance_and_survives_restart() {
+    const NOW_MS: u64 = 25_000;
+
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let proof = fixture.proof(fixture.mailbox);
+    let proofless = fixture.card(&proof, false, 1, 10);
+    {
+        let app = HubApp::open(Some(temp.path())).unwrap();
+        assert!(app.install_local_hub_card(&proofless, NOW_MS).is_err());
+        app.store()
+            .governance()
+            .append(&fixture.authorize, &[])
+            .unwrap();
+        let installed = app.install_local_hub_card(&proofless, NOW_MS).unwrap();
+        assert_eq!(installed.put_outcome(), HubCardPutOutcome::Inserted);
+        let routes = app
+            .store()
+            .hub_cards()
+            .mailbox_poll_routes(fixture.root.account_id(), NOW_MS)
+            .unwrap()
+            .unwrap();
+        assert_eq!(routes.current(), &proofless);
+        assert!(routes.current().unsigned.inline_manifest_proof.is_none());
+    }
+
+    let reopened = HubApp::open(Some(temp.path())).unwrap();
+    let routes = reopened
+        .store()
+        .hub_cards()
+        .mailbox_poll_routes(fixture.root.account_id(), NOW_MS + 1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(routes.current(), &proofless);
+    assert!(routes.current().unsigned.inline_manifest_proof.is_none());
+}
+
+#[test]
 fn stale_own_account_card_cannot_fall_through_peer_import_path() {
     let temp = tempfile::tempdir().unwrap();
     let app = HubApp::open(Some(temp.path())).unwrap();

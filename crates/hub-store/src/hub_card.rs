@@ -170,7 +170,39 @@ impl<'store> HubCardRepository<'store> {
         verified_card: &CryptographicallyVerifiedHubCard,
         now_ms: u64,
     ) -> Result<HubCardPutOutcome, HubCardStoreError> {
-        self.put_inner(validated_manifest, verified_card, Some(now_ms))
+        if verified_card
+            .card()
+            .unsigned
+            .inline_manifest_proof
+            .is_some()
+        {
+            return self.put_inner(validated_manifest, verified_card, Some(now_ms));
+        }
+        if validated_manifest.manifest() != verified_card.resolved_manifest()
+            || verified_card.card().unsigned.account_id
+                != validated_manifest.manifest().id_body.account_id
+        {
+            return Err(HubCardStoreError::AuthorityMismatch);
+        }
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        write
+            .set_durability(redb::Durability::Immediate)
+            .map_err(StoreError::from)?;
+        write.set_two_phase_commit(true);
+        write.set_quick_repair(true);
+        crate::manifest::put_trusted_in_write(&write, validated_manifest)?;
+        let outcome = local_route::put_refresh_route_in_write(
+            &write,
+            validated_manifest.manifest(),
+            verified_card.card(),
+            now_ms,
+        )?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(outcome)
     }
 
     /// Persist a peer HubCard whose authority was derived from a bounded

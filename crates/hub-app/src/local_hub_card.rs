@@ -3,7 +3,11 @@ use hub_core::{
     codec::{CanonicalWireError, encode_canonical_body},
     friend_code::FriendCode,
     hub_card::{HubCard, HubCardUnsigned},
+    hub_card_governance_bootstrap::{
+        HubCardGovernanceBootstrapPath, hub_card_governance_bootstrap_path,
+    },
     ids::{AccountId, IrohEndpointId, MailboxRequestId},
+    limits::MANIFEST_PROOF_OPERATIONS,
     mailbox::{
         MAX_MAILBOX_COMMAND_LIFETIME_MS, MailboxAuthorizedRequest, MailboxError,
         MailboxResolverUpdateIntent, derive_mailbox_payload_hash,
@@ -272,14 +276,18 @@ impl HubApp {
                 FriendSubmissionSecret::from_bytes(bytes)
             }
         };
-        let proof = ManifestGovernanceProof {
-            version: WireVersion::new(),
-            manifest: manifest.clone(),
-            governance_operations: GovernanceProofOperations::new(loaded.operations)?,
-            checkpoint: None,
+        let inline_manifest_proof = if loaded.operations.len() <= MANIFEST_PROOF_OPERATIONS {
+            let proof = ManifestGovernanceProof {
+                version: WireVersion::new(),
+                manifest: manifest.clone(),
+                governance_operations: GovernanceProofOperations::new(loaded.operations.clone())?,
+                checkpoint: None,
+            };
+            Some(ManifestProofBytes::new(encode_canonical_body(&proof)?)?)
+        } else {
+            None
         };
-        let proof = ManifestProofBytes::new(encode_canonical_body(&proof)?)?;
-        let card = device.sign_hub_card(HubCardUnsigned {
+        let unsigned = HubCardUnsigned {
             version: WireVersion::new(),
             account_id,
             rotation_epoch,
@@ -289,13 +297,29 @@ impl HubApp {
             transport_binding,
             manifest_id: manifest.manifest_id,
             manifest_generation: manifest.id_body.generation,
-            inline_manifest_proof: Some(proof),
+            inline_manifest_proof,
             mailbox_service_endpoint_id: mailbox.endpoint_id,
             mailbox_service_direct_addresses: mailbox.direct_addresses.clone(),
             mailbox_service_relay_urls: mailbox.relay_urls.clone(),
             mailbox_inbox_id: manifest.id_body.mailbox_inbox_id,
             friend_submission_secret,
-        })?;
+        };
+        let card = device.sign_hub_card(unsigned.clone())?;
+        let card = match hub_card_governance_bootstrap_path(
+            loaded.operations.len(),
+            unsigned.inline_manifest_proof.as_ref(),
+            encode_canonical_body(&card)?.len(),
+        )
+        .map_err(|_| LocalHubCardError::ManifestProofUnavailable)?
+        {
+            HubCardGovernanceBootstrapPath::Inline => card,
+            HubCardGovernanceBootstrapPath::PublicPages => {
+                device.sign_hub_card(HubCardUnsigned {
+                    inline_manifest_proof: None,
+                    ..unsigned
+                })?
+            }
+        };
         self.install_local_hub_card(&card, now_ms)?;
         Ok(prepared(card))
     }

@@ -9,9 +9,9 @@ use hub_core::{
 use hub_crypto::{CryptoError, CryptographicallyVerifiedHubCard, verify_hub_card};
 use hub_net::endpoint_addr_from_hints;
 use hub_store::{GovernanceStoreError, HubCardPutOutcome, HubCardStoreError};
-use hub_viewbase::{ManifestCatalog, ManifestCatalogError};
+use hub_viewbase::{ManifestCatalog, ManifestCatalogError, validate_complete_governance};
 
-use crate::{HubApp, MailboxPollDestinations, MailboxPollRuntimeError};
+use crate::{HubApp, MailboxPollDestinations, MailboxPollRuntimeError, rebuild::load_governance};
 
 #[derive(Clone, Debug)]
 pub struct ImportedHubCard {
@@ -66,7 +66,11 @@ impl HubApp {
         card: &HubCard,
         now_ms: u64,
     ) -> Result<ImportedHubCard, ImportHubCardError> {
-        let (validated, verified) = validate_import(card)?;
+        let (validated, verified) = if card.unsigned.inline_manifest_proof.is_some() {
+            validate_import(card)?
+        } else {
+            validate_local_bootstrap_import(self, card)?
+        };
         if self
             .store
             .governance()
@@ -134,6 +138,37 @@ fn validate_import(
     catalog.validate_and_insert(&proof.manifest, proof.governance_operations.as_slice())?;
     let validated = catalog
         .validated_manifest(proof.manifest.manifest_id)
+        .ok_or(ImportHubCardError::ManifestNotValidated)?;
+    Ok((validated, verified))
+}
+
+fn validate_local_bootstrap_import(
+    app: &HubApp,
+    card: &HubCard,
+) -> Result<
+    (
+        hub_viewbase::ValidatedManifest,
+        CryptographicallyVerifiedHubCard,
+    ),
+    ImportHubCardError,
+> {
+    let loaded = load_governance(app.store(), card.unsigned.account_id)
+        .map_err(|_| ImportHubCardError::LocalAuthorityMismatch)?;
+    let complete = validate_complete_governance(card.unsigned.account_id, &loaded.operations)
+        .map_err(|_| ImportHubCardError::LocalAuthorityMismatch)?;
+    if complete.reduction().governance_heads != loaded.frontier {
+        return Err(ImportHubCardError::LocalAuthorityMismatch);
+    }
+    let manifest = complete
+        .authority_snapshot()
+        .map_err(|_| ImportHubCardError::LocalAuthorityMismatch)?
+        .manifest()
+        .clone();
+    let verified = verify_hub_card(card, &manifest)?;
+    let mut catalog = ManifestCatalog::new();
+    catalog.validate_and_insert(&manifest, &loaded.operations)?;
+    let validated = catalog
+        .validated_manifest(manifest.manifest_id)
         .ok_or(ImportHubCardError::ManifestNotValidated)?;
     Ok((validated, verified))
 }
