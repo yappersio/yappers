@@ -3,8 +3,11 @@ use hub_core::domains::{
     signature_preimage,
 };
 use hub_core::ids::{
-    AccountId, DeliveryId, DeviceId, MailboxItemId, MailboxLeaseId, MailboxRequestId,
-    PairingSessionId, RelationshipEventId, RoomId, RoomOperationId,
+    AccountId, DeliveryId, DeviceId, HubCardGovernanceBootstrapAnchorId,
+    HubCardGovernanceBootstrapEnvelopeDigest, HubCardGovernanceBootstrapEvidenceSetHash,
+    HubCardGovernanceBootstrapPageId, HubCardGovernanceBootstrapRequestId, HubCardHash,
+    MailboxItemId, MailboxLeaseId, MailboxRequestId, PairingSessionId, RelationshipEventId, RoomId,
+    RoomOperationId,
 };
 use hub_core::limits;
 use hub_core::message::MessageType;
@@ -27,6 +30,12 @@ fn fixed_ids_preserve_exact_bytes_and_postcard_shape() {
     assert_eq!(RelationshipEventId::BYTE_LEN, 32);
     assert_eq!(RoomId::BYTE_LEN, 32);
     assert_eq!(RoomOperationId::BYTE_LEN, 32);
+    assert_eq!(HubCardHash::BYTE_LEN, 32);
+    assert_eq!(HubCardGovernanceBootstrapRequestId::BYTE_LEN, 32);
+    assert_eq!(HubCardGovernanceBootstrapAnchorId::BYTE_LEN, 32);
+    assert_eq!(HubCardGovernanceBootstrapPageId::BYTE_LEN, 32);
+    assert_eq!(HubCardGovernanceBootstrapEvidenceSetHash::BYTE_LEN, 32);
+    assert_eq!(HubCardGovernanceBootstrapEnvelopeDigest::BYTE_LEN, 32);
 
     let delivery = DeliveryId::from_bytes([0xa5; 16]);
     assert_eq!(
@@ -149,6 +158,14 @@ fn signature_preimage_binds_manifest_refresh_domain_and_message() {
             SignatureDomain::ManifestRefreshPage,
             b"hub.manifest-refresh-page.v1".as_slice(),
         ),
+        (
+            SignatureDomain::HubCardGovernanceBootstrapAnchor,
+            b"hub.hub-card-governance-bootstrap-anchor.v1".as_slice(),
+        ),
+        (
+            SignatureDomain::HubCardGovernanceBootstrapPage,
+            b"hub.hub-card-governance-bootstrap-page.v1".as_slice(),
+        ),
     ] {
         let actual = signature_preimage(domain, &body).unwrap();
         let domain_start = 10;
@@ -241,6 +258,16 @@ fn signature_domain_registry_is_exact() {
         (
             SignatureDomain::ManifestRefreshPage,
             b"hub.manifest-refresh-page.v1".as_slice(),
+            MessageType::ManifestRefresh,
+        ),
+        (
+            SignatureDomain::HubCardGovernanceBootstrapAnchor,
+            b"hub.hub-card-governance-bootstrap-anchor.v1".as_slice(),
+            MessageType::ManifestRefresh,
+        ),
+        (
+            SignatureDomain::HubCardGovernanceBootstrapPage,
+            b"hub.hub-card-governance-bootstrap-page.v1".as_slice(),
             MessageType::ManifestRefresh,
         ),
     ];
@@ -431,6 +458,14 @@ fn key_v1_limits_and_type_profiles_are_exact() {
     assert_eq!(limits::PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES, 512);
     assert_eq!(limits::RELATIONSHIP_LANE_OVERFLOW_EVENTS, 65);
     assert_eq!(limits::RELATIONSHIP_SELECTOR_OVERFLOW_SELECTORS, 33);
+    assert_eq!(
+        hub_core::hub_card_governance_bootstrap::MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_AGGREGATE_CLOSURE_BYTES,
+        64 * 1024 * 1024
+    );
+    assert_eq!(
+        hub_core::hub_card_governance_bootstrap::MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES,
+        262_000
+    );
 
     assert_eq!(limits::max_body_bytes(MessageType::FriendRequest), 524_288);
     assert_eq!(limits::max_body_bytes(MessageType::DeviceManifest), 262_144);

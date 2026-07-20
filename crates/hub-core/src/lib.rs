@@ -22,6 +22,7 @@ pub mod friend;
 pub mod friend_code;
 pub mod governance;
 pub mod hub_card;
+pub mod hub_card_governance_bootstrap;
 pub mod ids;
 pub mod limits;
 pub mod mailbox;

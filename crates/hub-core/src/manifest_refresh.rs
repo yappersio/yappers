@@ -10,6 +10,10 @@ use crate::{
     },
     governance::{GovernanceRefs, RootGovernanceEnvelope},
     hub_card::HubCard,
+    hub_card_governance_bootstrap::{
+        HubCardGovernanceBootstrapAnchor, HubCardGovernanceBootstrapPage,
+        HubCardGovernanceBootstrapRequest,
+    },
     ids::{
         AccountId, DeviceId, GovernanceOpId, IrohEndpointId, ManifestId, ManifestRefreshClosureId,
         ManifestRefreshEnvelopeDigest, ManifestRefreshEvidenceSetHash, ManifestRefreshPageId,
@@ -402,6 +406,33 @@ impl ManifestRefreshBody {
         Self::from_selected(ManifestRefreshKind::PAGE, page)
     }
 
+    pub fn from_hub_card_governance_bootstrap_request(
+        request: &HubCardGovernanceBootstrapRequest,
+    ) -> Result<Self, ManifestRefreshError> {
+        Self::from_selected(
+            ManifestRefreshKind::HUB_CARD_GOVERNANCE_BOOTSTRAP_REQUEST,
+            request,
+        )
+    }
+
+    pub fn from_hub_card_governance_bootstrap_anchor(
+        anchor: &HubCardGovernanceBootstrapAnchor,
+    ) -> Result<Self, ManifestRefreshError> {
+        Self::from_selected(
+            ManifestRefreshKind::HUB_CARD_GOVERNANCE_BOOTSTRAP_ANCHOR,
+            anchor,
+        )
+    }
+
+    pub fn from_hub_card_governance_bootstrap_page(
+        page: &HubCardGovernanceBootstrapPage,
+    ) -> Result<Self, ManifestRefreshError> {
+        Self::from_selected(
+            ManifestRefreshKind::HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE,
+            page,
+        )
+    }
+
     fn from_selected<T: CanonicalBody>(
         kind: ManifestRefreshKind,
         selected: &T,
@@ -420,6 +451,24 @@ impl ManifestRefreshBody {
 
     pub fn decode_page(&self) -> Result<ManifestRefreshPage, ManifestRefreshError> {
         self.decode_selected(ManifestRefreshKind::PAGE)
+    }
+
+    pub fn decode_hub_card_governance_bootstrap_request(
+        &self,
+    ) -> Result<HubCardGovernanceBootstrapRequest, ManifestRefreshError> {
+        self.decode_selected(ManifestRefreshKind::HUB_CARD_GOVERNANCE_BOOTSTRAP_REQUEST)
+    }
+
+    pub fn decode_hub_card_governance_bootstrap_anchor(
+        &self,
+    ) -> Result<HubCardGovernanceBootstrapAnchor, ManifestRefreshError> {
+        self.decode_selected(ManifestRefreshKind::HUB_CARD_GOVERNANCE_BOOTSTRAP_ANCHOR)
+    }
+
+    pub fn decode_hub_card_governance_bootstrap_page(
+        &self,
+    ) -> Result<HubCardGovernanceBootstrapPage, ManifestRefreshError> {
+        self.decode_selected(ManifestRefreshKind::HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE)
     }
 
     fn decode_selected<T: CanonicalBody>(
@@ -442,6 +491,18 @@ impl ManifestRefreshBody {
             }
             ManifestRefreshKind::PAGE => {
                 decode_canonical_body::<ManifestRefreshPage>(self.payload.as_slice()).is_ok()
+            }
+            ManifestRefreshKind::HUB_CARD_GOVERNANCE_BOOTSTRAP_REQUEST => {
+                decode_canonical_body::<HubCardGovernanceBootstrapRequest>(self.payload.as_slice())
+                    .is_ok()
+            }
+            ManifestRefreshKind::HUB_CARD_GOVERNANCE_BOOTSTRAP_ANCHOR => {
+                decode_canonical_body::<HubCardGovernanceBootstrapAnchor>(self.payload.as_slice())
+                    .is_ok()
+            }
+            ManifestRefreshKind::HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE => {
+                decode_canonical_body::<HubCardGovernanceBootstrapPage>(self.payload.as_slice())
+                    .is_ok()
             }
             _ => false,
         };

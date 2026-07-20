@@ -48,6 +48,8 @@ pub enum SignatureDomain {
     AccountGovernancePage,
     ManifestRefreshRequest,
     ManifestRefreshPage,
+    HubCardGovernanceBootstrapAnchor,
+    HubCardGovernanceBootstrapPage,
     ContentProviderClaim,
     StreamResumeCapability,
     StreamSessionProof,
@@ -91,6 +93,10 @@ impl SignatureDomain {
             Self::AccountGovernancePage => b"hub.account-governance-page.v1",
             Self::ManifestRefreshRequest => b"hub.manifest-refresh-request.v1",
             Self::ManifestRefreshPage => b"hub.manifest-refresh-page.v1",
+            Self::HubCardGovernanceBootstrapAnchor => {
+                b"hub.hub-card-governance-bootstrap-anchor.v1"
+            }
+            Self::HubCardGovernanceBootstrapPage => b"hub.hub-card-governance-bootstrap-page.v1",
             Self::ContentProviderClaim => b"hub.content-provider-claim-signature.v1",
             Self::StreamResumeCapability => b"hub.stream-resume-capability.v1",
             Self::StreamSessionProof => b"hub.byte-stream-session-proof.v1",
@@ -124,9 +130,10 @@ impl SignatureDomain {
             Self::DeviceCatalogRequest | Self::DeviceCatalogPage => MessageType::DeviceCatalog,
             Self::PeerGovernanceRequest | Self::PeerGovernancePage => MessageType::PeerGovernance,
             Self::AccountGovernanceRequest | Self::AccountGovernancePage => MessageType::Pairing,
-            Self::ManifestRefreshRequest | Self::ManifestRefreshPage => {
-                MessageType::ManifestRefresh
-            }
+            Self::ManifestRefreshRequest
+            | Self::ManifestRefreshPage
+            | Self::HubCardGovernanceBootstrapAnchor
+            | Self::HubCardGovernanceBootstrapPage => MessageType::ManifestRefresh,
             Self::ContentProviderClaim => MessageType::Content,
             Self::StreamResumeCapability | Self::StreamSessionProof => MessageType::ByteStream,
             Self::AudioSessionProof => MessageType::LiveAudio,

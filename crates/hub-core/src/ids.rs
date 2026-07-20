@@ -309,3 +309,33 @@ fixed_id!(
     ManifestRefreshRouteHash,
     32
 );
+fixed_id!(
+    /// Domain-separated hash of one canonical public Hub Card.
+    HubCardHash,
+    32
+);
+fixed_id!(
+    /// Domain-separated identity of one public Hub Card governance request.
+    HubCardGovernanceBootstrapRequestId,
+    32
+);
+fixed_id!(
+    /// Domain-separated identity of one public Hub Card governance anchor.
+    HubCardGovernanceBootstrapAnchorId,
+    32
+);
+fixed_id!(
+    /// Domain-separated identity of one public Hub Card governance page.
+    HubCardGovernanceBootstrapPageId,
+    32
+);
+fixed_id!(
+    /// Domain-separated hash of one public Hub Card governance evidence set.
+    HubCardGovernanceBootstrapEvidenceSetHash,
+    32
+);
+fixed_id!(
+    /// Domain-separated digest of one public Hub Card governance envelope.
+    HubCardGovernanceBootstrapEnvelopeDigest,
+    32
+);

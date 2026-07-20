@@ -5,7 +5,8 @@ use hub_core::{
         ContentTypeError, DescriptorCarrierKind, DeviceCatalogKind, DeviceOperationKind,
         DeviceSyncCarrierKind, DeviceSyncErrorCode, DeviceSyncRecordKind, DocumentKind,
         Ed25519PublicKey, Ed25519Signature, FriendDecisionKind, FriendSubmissionSecret,
-        GovernanceActionKind, HpkeEncapsulation, KeyWrapSuite, MailboxBlockAction,
+        GovernanceActionKind, HpkeEncapsulation, HubCardGovernanceBootstrapPurpose,
+        HubCardGovernanceBootstrapRequestNonce, KeyWrapSuite, MailboxBlockAction,
         MailboxCommandCarrierKind, MailboxItemKind, MailboxOperation, MailboxOutcome,
         MailboxPayloadHash, MailboxRecordRole, ManifestRefreshKind, PacketKind, PacketNonce,
         PairingCarrierKind, PairingMode, PairingNonce, PayloadClass, PeerGovernanceKind,
@@ -40,6 +41,10 @@ fn fixed_byte_newtypes_have_exact_postcard_shape() {
     assert_fixed_shape(SparseMerkleRoot::from_bytes([8; 32]), &[8; 32]);
     assert_fixed_shape(MailboxPayloadHash::from_bytes([9; 32]), &[9; 32]);
     assert_fixed_shape(PairingNonce::from_bytes([10; 32]), &[10; 32]);
+    assert_fixed_shape(
+        HubCardGovernanceBootstrapRequestNonce::from_bytes([11; 32]),
+        &[11; 32],
+    );
 }
 
 #[test]
@@ -208,6 +213,12 @@ fn closed_u16_registries_accept_only_frozen_codes() {
     assert_registry!(ManifestRefreshKind, [
         ManifestRefreshKind::REQUEST => 1,
         ManifestRefreshKind::PAGE => 2,
+        ManifestRefreshKind::HUB_CARD_GOVERNANCE_BOOTSTRAP_REQUEST => 3,
+        ManifestRefreshKind::HUB_CARD_GOVERNANCE_BOOTSTRAP_ANCHOR => 4,
+        ManifestRefreshKind::HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE => 5,
+    ]);
+    assert_registry!(HubCardGovernanceBootstrapPurpose, [
+        HubCardGovernanceBootstrapPurpose::HUB_CARD_IMPORT => 1,
     ]);
     assert_registry!(DeviceSyncErrorCode, [
         DeviceSyncErrorCode::INVALID_OPEN => 1,

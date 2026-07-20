@@ -303,6 +303,11 @@ fixed_wire_bytes!(
     32
 );
 fixed_wire_bytes!(
+    /// Fresh nonce for unauthenticated public Hub Card governance bootstrap.
+    HubCardGovernanceBootstrapRequestNonce,
+    32
+);
+fixed_wire_bytes!(
     /// Fresh public nonce contributed by one authenticated room-session peer.
     RoomSessionNonce,
     32
@@ -833,7 +838,14 @@ closed_u16_registry!(
     ManifestRefreshKind {
         REQUEST = 1,
         PAGE = 2,
+        HUB_CARD_GOVERNANCE_BOOTSTRAP_REQUEST = 3,
+        HUB_CARD_GOVERNANCE_BOOTSTRAP_ANCHOR = 4,
+        HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE = 5,
     }
+);
+closed_u16_registry!(
+    /// Public Hub Card governance-bootstrap purpose registry.
+    HubCardGovernanceBootstrapPurpose { HUB_CARD_IMPORT = 1 }
 );
 closed_u16_registry!(
     /// Device-sync session error registry.
