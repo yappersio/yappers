@@ -88,6 +88,7 @@ pub struct PairingApproverChallenge {
     pub approver_device_generation: u32,
     pub approver_manifest_id: ManifestId,
     pub approver_encryption_public_key: X25519PublicKey,
+    pub approver_transport_binding: TransportBinding,
     pub approver_nonce: PairingNonce,
     pub manifest_governance_proof: ManifestProofBytes,
 }
@@ -294,6 +295,20 @@ impl PairingApproverChallenge {
             || entry.transport_binding.unsigned.iroh_endpoint_id != self.approver_endpoint_id
         {
             return Err(PairingShapeError::ApproverDeviceBindingMismatch);
+        }
+        let binding = &self.approver_transport_binding;
+        let unsigned = &binding.unsigned;
+        if unsigned.account_id != self.requested_account_id
+            || unsigned.device_id != self.approver_device_id
+            || unsigned.device_generation != self.approver_device_generation
+            || unsigned.iroh_endpoint_id != self.approver_endpoint_id
+            || unsigned.addressing_generation
+                < entry.transport_binding.unsigned.addressing_generation
+            || all_zero(binding.device_signature.as_bytes())
+            || unsigned.validate_hint_order().is_err()
+            || !transport_binding_routes_are_canonical(binding)
+        {
+            return Err(PairingShapeError::InvalidApproverTransportBinding);
         }
         Ok(proof)
     }
@@ -529,6 +544,26 @@ fn canonical_relay_url(value: &str) -> bool {
     })
 }
 
+fn transport_binding_routes_are_canonical(binding: &TransportBinding) -> bool {
+    binding
+        .unsigned
+        .direct_addresses
+        .as_slice()
+        .iter()
+        .all(|value| {
+            value
+                .as_str()
+                .parse::<SocketAddr>()
+                .is_ok_and(|parsed| parsed.to_string() == value.as_str())
+        })
+        && binding
+            .unsigned
+            .relay_urls
+            .as_slice()
+            .iter()
+            .all(|value| canonical_relay_url(value.as_str()))
+}
+
 fn all_zero(bytes: &[u8]) -> bool {
     bytes.iter().all(|byte| *byte == 0)
 }
@@ -577,6 +612,8 @@ pub enum PairingShapeError {
     ApproverDeviceNotActive,
     #[error("pairing approver device binding does not match the challenge")]
     ApproverDeviceBindingMismatch,
+    #[error("pairing approver transport binding is invalid")]
+    InvalidApproverTransportBinding,
     #[error("pairing transcript modes do not match")]
     TranscriptModeMismatch,
     #[error("pairing transcript session ids do not match")]

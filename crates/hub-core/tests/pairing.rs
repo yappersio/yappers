@@ -6,12 +6,13 @@ use hub_core::{
     control::{PairingBody, PairingControlError},
     ids::{AccountId, DeviceId, IrohEndpointId, MailboxInboxId, PairingSessionId},
     limits::{
-        DIRECT_ADDRESS_STRING_BYTES, PAIRING_APPROVER_CHALLENGE_BYTES,
+        DEVICE_SYNC_CONTROL_BODY_BYTES, DIRECT_ADDRESS_STRING_BYTES, ENDPOINT_DIRECT_ADDRESSES,
+        MANIFEST_PROOF_BYTES, PAIRING_APPROVER_CHALLENGE_BYTES,
         PAIRING_AUTHORIZATION_PROPOSAL_BYTES, PAIRING_AUTHORIZATION_REQUEST_BYTES,
         PAIRING_COMPLETION_BYTES, PAIRING_CONFIRMATION_BYTES, PAIRING_DIRECT_ADDRESSES,
         PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES, PAIRING_QR_PAYLOAD_BYTES,
         PAIRING_QR_VISIBLE_CHARS, PAIRING_QR_ZBASE32_CHARS, PAIRING_RELAY_URLS,
-        PAIRING_SESSION_CONTROL_TTL_MS, PAIRING_SESSION_OFFER_BYTES, RELAY_URL_BYTES,
+        PAIRING_SESSION_CONTROL_TTL_MS, PAIRING_SESSION_OFFER_BYTES, RELAY_URL_BYTES, RELAY_URLS,
     },
     manifest::{
         ActiveDeviceEntry, DeviceManifest, ManifestGovernanceProof, ManifestIdBody,
@@ -69,6 +70,10 @@ fn pairing_public_transcript_round_trips_with_redacted_debug() {
     let challenge_debug = format!("{challenge:?}");
     assert!(!challenge_debug.contains("07070707"));
     assert!(!challenge_debug.contains("08080808"));
+    assert!(!challenge_debug.contains("11, 11"));
+    assert!(!challenge_debug.contains("10.0.0.9:4040"));
+    assert!(!challenge_debug.contains("current-relay.example"));
+    assert!(!challenge_debug.contains("18, 18"));
 
     let transcript = transcript();
     let transcript_bytes = encode_canonical_body(&transcript).unwrap();
@@ -78,6 +83,62 @@ fn pairing_public_transcript_round_trips_with_redacted_debug() {
     );
     assert!(transcript_bytes.len() <= PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES);
     assert!(!format!("{transcript:?}").contains("127.0.0.1"));
+}
+
+#[test]
+fn approver_current_route_binding_is_exact_and_monotonic() {
+    challenge().validate_shape().unwrap();
+
+    let mut value = challenge();
+    value.approver_transport_binding.unsigned.device_id = DeviceId::from_bytes([15; 32]);
+    assert_eq!(
+        value.validate_shape(),
+        Err(PairingShapeError::InvalidApproverTransportBinding)
+    );
+
+    let mut value = challenge();
+    value.approver_transport_binding.unsigned.iroh_endpoint_id =
+        IrohEndpointId::from_bytes([15; 32]);
+    assert_eq!(
+        value.validate_shape(),
+        Err(PairingShapeError::InvalidApproverTransportBinding)
+    );
+
+    let mut value = challenge();
+    value
+        .approver_transport_binding
+        .unsigned
+        .addressing_generation = 1;
+    assert_eq!(
+        value.validate_shape(),
+        Err(PairingShapeError::InvalidApproverTransportBinding)
+    );
+}
+
+#[test]
+fn approver_current_route_binding_rejects_invalid_route_shape() {
+    let mut value = challenge();
+    value.approver_transport_binding.unsigned.direct_addresses =
+        BoundedVec::new(vec![direct("")]).unwrap();
+    assert_eq!(
+        value.validate_shape(),
+        Err(PairingShapeError::InvalidApproverTransportBinding)
+    );
+
+    let mut value = challenge();
+    value.approver_transport_binding.unsigned.direct_addresses =
+        BoundedVec::new(vec![direct("10.0.0.9:4040"), direct("10.0.0.8:4040")]).unwrap();
+    assert_eq!(
+        value.validate_shape(),
+        Err(PairingShapeError::InvalidApproverTransportBinding)
+    );
+
+    let mut value = challenge();
+    value.approver_transport_binding.device_signature = Ed25519Signature::from_bytes([0; 64]);
+    assert_eq!(
+        value.validate_shape(),
+        Err(PairingShapeError::InvalidApproverTransportBinding)
+    );
 }
 
 #[test]
@@ -399,8 +460,12 @@ fn pairing_limits_and_secret_ownership_are_explicit() {
     assert_eq!(PAIRING_SESSION_SECRET_BYTES, 32);
     assert_eq!(PAIRING_SESSION_OFFER_BYTES, 992);
     assert_eq!(PAIRING_QR_PAYLOAD_BYTES, 1_024);
-    assert_eq!(PAIRING_APPROVER_CHALLENGE_BYTES, 65_792);
-    assert_eq!(PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES, 66_800);
+    assert_eq!(PAIRING_APPROVER_CHALLENGE_BYTES, 70_144);
+    assert_eq!(PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES, 71_152);
+    assert!(
+        std::hint::black_box(PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES)
+            < DEVICE_SYNC_CONTROL_BODY_BYTES
+    );
     assert_eq!(PAIRING_CONFIRMATION_BYTES, 96);
     assert_eq!(PAIRING_COMPLETION_BYTES, 64);
     assert_eq!(PAIRING_AUTHORIZATION_REQUEST_BYTES, 64);
@@ -446,6 +511,42 @@ fn maximum_canonical_route_shape_fits_qr_text_budget() {
     assert!(encoded.len() <= PAIRING_QR_PAYLOAD_BYTES);
     assert!(zbase32_chars <= PAIRING_QR_ZBASE32_CHARS);
     assert!("hubpair:".len() + zbase32_chars <= PAIRING_QR_VISIBLE_CHARS);
+}
+
+#[test]
+fn maximum_current_route_binding_fits_challenge_budget() {
+    let mut value = challenge();
+    value.approver_transport_binding.unsigned.direct_addresses = BoundedVec::new(
+        (0..ENDPOINT_DIRECT_ADDRESSES)
+            .map(|index| {
+                direct(&format!(
+                    "[ffff:ffff:ffff:ffff:ffff:ffff:ffff:{:04x}]:65535",
+                    0xfff0 + index
+                ))
+            })
+            .collect(),
+    )
+    .unwrap();
+    value.approver_transport_binding.unsigned.relay_urls = BoundedVec::new(
+        (0..RELAY_URLS)
+            .map(|index| {
+                let host = format!(
+                    "{index}{}.{}.{}.{}",
+                    "a".repeat(62),
+                    "b".repeat(63),
+                    "c".repeat(63),
+                    "d".repeat(61)
+                );
+                relay(&format!("https://{host}/"))
+            })
+            .collect(),
+    )
+    .unwrap();
+    value.validate_shape().unwrap();
+
+    let binding_bytes = encode_canonical_body(&value.approver_transport_binding).unwrap();
+    assert!(MANIFEST_PROOF_BYTES + binding_bytes.len() + 256 <= PAIRING_APPROVER_CHALLENGE_BYTES);
+    assert!(encode_canonical_body(&value).unwrap().len() <= PAIRING_APPROVER_CHALLENGE_BYTES);
 }
 
 #[test]
@@ -550,7 +651,7 @@ fn challenge() -> PairingApproverChallenge {
             device_id,
             device_generation: 1,
             iroh_endpoint_id: endpoint_id,
-            addressing_generation: 1,
+            addressing_generation: 2,
             direct_addresses: BoundedVec::new(Vec::new()).unwrap(),
             relay_urls: BoundedVec::new(Vec::new()).unwrap(),
         },
@@ -593,6 +694,20 @@ fn challenge() -> PairingApproverChallenge {
         approver_device_generation: 1,
         approver_manifest_id: manifest_id,
         approver_encryption_public_key: encryption_public_key,
+        approver_transport_binding: TransportBinding {
+            version: WireVersion::new(),
+            unsigned: TransportBindingUnsigned {
+                version: WireVersion::new(),
+                account_id,
+                device_id,
+                device_generation: 1,
+                iroh_endpoint_id: endpoint_id,
+                addressing_generation: 3,
+                direct_addresses: BoundedVec::new(vec![direct("10.0.0.9:4040")]).unwrap(),
+                relay_urls: BoundedVec::new(vec![relay("https://current-relay.example/")]).unwrap(),
+            },
+            device_signature: Ed25519Signature::from_bytes([18; 64]),
+        },
         approver_nonce: PairingNonce::from_bytes([14; 32]),
         manifest_governance_proof: ManifestProofBytes::new(encode_canonical_body(&proof).unwrap())
             .unwrap(),
