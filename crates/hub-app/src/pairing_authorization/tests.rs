@@ -297,6 +297,7 @@ fn authorization_and_manifest_survive_restart_together() {
 pub(crate) struct Fixture {
     root: RootSigningKey,
     approver: Arc<DeviceKeyBundle>,
+    current_source: Arc<DeviceKeyBundle>,
     new_device: DeviceKeyBundle,
     transcript: PairingPreAuthorizationTranscript,
     verified: hub_crypto::VerifiedPairingAuthorizationProposal,
@@ -340,11 +341,12 @@ impl Fixture {
             checkpoint: None,
         };
 
-        let current_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(20)).unwrap();
-        let current_binding = binding(&root, &current_device, IrohEndpointId::from_bytes([21; 32]));
+        let current_source =
+            Arc::new(DeviceKeyBundle::generate(1, &mut PatternEntropy(20)).unwrap());
+        let current_binding = binding(&root, &current_source, IrohEndpointId::from_bytes([21; 32]));
         let authorize_current = root
             .authorize_device(
-                &current_device,
+                &current_source,
                 current_binding,
                 mailbox_inbox_id,
                 GovernanceRefs::new(vec![stale_head]).unwrap(),
@@ -400,6 +402,7 @@ impl Fixture {
         Self {
             root,
             approver,
+            current_source,
             new_device,
             transcript,
             verified,
@@ -444,6 +447,10 @@ impl Fixture {
         &self.new_device
     }
 
+    pub(crate) fn current_source(&self) -> &Arc<DeviceKeyBundle> {
+        &self.current_source
+    }
+
     pub(crate) fn transcript(&self) -> &PairingPreAuthorizationTranscript {
         &self.transcript
     }
@@ -454,6 +461,10 @@ impl Fixture {
 
     pub(crate) const fn mailbox_inbox_id(&self) -> MailboxInboxId {
         self.mailbox_inbox_id
+    }
+
+    pub(crate) const fn current_head(&self) -> hub_core::ids::GovernanceOpId {
+        self.current_head
     }
 }
 

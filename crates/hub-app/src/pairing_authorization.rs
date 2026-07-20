@@ -1,6 +1,7 @@
 use std::{fmt, time::Duration};
 
 use hub_core::{
+    codec::decode_canonical_body,
     governance::{DeviceAuthorizedPayload, GovernanceRefs, RootGovernanceEnvelope},
     ids::{AccountId, GovernanceOpId, PairingSessionId},
     manifest::DeviceManifest,
@@ -247,7 +248,9 @@ fn plan_authorization(
         mailbox_inbox_id,
     };
 
-    if let Some(existing) = existing_authorization(reduction, &payload, current_operations)? {
+    if let Some(existing) =
+        selected_active_device_authorization(reduction, &payload, current_operations)?
+    {
         let manifest = current.authority_snapshot()?.manifest().clone();
         return Ok(AuthorizationPlan::Existing(output(
             proposal, existing, manifest,
@@ -280,7 +283,7 @@ fn plan_authorization(
     )))
 }
 
-fn existing_authorization(
+pub(crate) fn selected_active_device_authorization(
     reduction: &GovernanceReduction,
     payload: &DeviceAuthorizedPayload,
     current_operations: &[RootGovernanceEnvelope],
@@ -298,7 +301,11 @@ fn existing_authorization(
     else {
         return Ok(None);
     };
-    if !generation.active || generation.authorization.as_ref() != Some(payload) {
+    if !generation.active
+        || generation.conflicting_authorizations
+        || !generation.conflict_resolved
+        || generation.authorization.as_ref() != Some(payload)
+    {
         return Err(PairingRootAuthorizationError::DeviceGenerationConflict);
     }
     let operation_id = generation
@@ -309,7 +316,51 @@ fn existing_authorization(
         .find(|operation| operation.unsigned.governance_op_id == operation_id)
         .cloned()
         .ok_or(PairingRootAuthorizationError::InvalidCurrentGovernance)?;
+    let selected_payload = decode_canonical_body::<DeviceAuthorizedPayload>(
+        operation.unsigned.id_body.action_payload.as_slice(),
+    )
+    .map_err(|_| PairingRootAuthorizationError::InvalidCurrentGovernance)?;
+    if selected_payload != *payload {
+        return Err(PairingRootAuthorizationError::InvalidCurrentGovernance);
+    }
     Ok(Some(operation))
+}
+
+#[allow(dead_code)]
+pub(crate) fn selected_authorization_for_proposal(
+    reduction: &GovernanceReduction,
+    proposal: &hub_core::pairing::PairingAuthorizationProposal,
+    current_operations: &[RootGovernanceEnvelope],
+) -> Result<Option<RootGovernanceEnvelope>, PairingRootAuthorizationError> {
+    let Some(generation) = reduction
+        .devices
+        .iter()
+        .find(|device| device.device_id == proposal.initiator_device_id)
+        .and_then(|device| {
+            device.generations.iter().find(|generation| {
+                generation.device_generation == proposal.proposed_device_generation
+            })
+        })
+    else {
+        return Ok(None);
+    };
+    if !generation.active || generation.conflicting_authorizations || !generation.conflict_resolved
+    {
+        return Err(PairingRootAuthorizationError::DeviceGenerationConflict);
+    }
+    let payload = generation
+        .authorization
+        .as_ref()
+        .ok_or(PairingRootAuthorizationError::InvalidCurrentGovernance)?;
+    if payload.device_id != proposal.initiator_device_id
+        || payload.device_generation != proposal.proposed_device_generation
+        || payload.signing_public_key != proposal.signing_public_key
+        || payload.encryption_public_key != proposal.encryption_public_key
+        || payload.initial_transport_binding != proposal.initial_transport_binding
+    {
+        return Err(PairingRootAuthorizationError::AuthorizationRejected);
+    }
+    selected_active_device_authorization(reduction, payload, current_operations)
 }
 
 fn output(
