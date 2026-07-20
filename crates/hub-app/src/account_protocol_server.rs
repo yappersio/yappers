@@ -4,11 +4,11 @@ use std::{
     time::SystemTime,
 };
 
-use hub_core::ids::ManifestId;
+use hub_core::ids::{IrohEndpointId, ManifestId};
 use hub_net::{
     DeviceCatalogHandler, EndpointMode, FriendPacketHandler, FriendRequestHandler,
     HubConnectionEvents, HubProtocol, HubRouter, HubRouterBuilder, IrohEndpoint, IrohEndpointAddr,
-    ManifestRefreshHandler, PeerGovernanceHandler, RoomLiveHandler,
+    ManifestRefreshHandler, PairingRecoveryHandler, PeerGovernanceHandler, RoomLiveHandler,
     live_audio::LiveAudioProtocolHandler,
 };
 use hub_store::LocalIdentity;
@@ -18,8 +18,9 @@ use crate::{
     DefaultMailboxRoute, DeviceCatalogError, DeviceCatalogIngress, FriendIngressError,
     FriendPacketIngress, FriendPacketIngressError, FriendRequestIngress, HubApp,
     IncomingAudioSessions, LocalDeviceBindError, LocalDeviceUnlockError, LocalHubCardError,
-    LocalTransportBindingError, ManifestRefreshIngress, ManifestRefreshRoute, PairingRuntimeError,
-    PeerGovernanceError, PeerGovernanceIngress, incoming_audio_responder,
+    LocalTransportBindingError, ManifestRefreshIngress, ManifestRefreshRoute,
+    PairingRecoveryIngress, PairingRuntimeError, PeerGovernanceError, PeerGovernanceIngress,
+    incoming_audio_responder,
     sync::{
         DeviceSyncHandler, DeviceSyncRuntimeConfig, RoomLiveIngressHandler, RoomLiveNetworkAuth,
         RoomLiveNetworkError, RoomLiveNetworkResponder,
@@ -89,6 +90,15 @@ impl AccountProtocolServer {
             DeviceCatalogIngress::new(Arc::clone(&app), Arc::clone(&device), proof.clone())?;
         let peer_governance =
             PeerGovernanceIngress::new(Arc::clone(&app), Arc::clone(&device), proof)?;
+        let (_, _, endpoint) = node.into_runtime_parts();
+        let endpoint_id = endpoint.id();
+        let local_endpoint_id = IrohEndpointId::from_bytes(*endpoint_id.as_bytes());
+        if local_endpoint_id != identity.iroh_endpoint_id() {
+            endpoint.close().await;
+            return Err(AccountProtocolServerError::EndpointIdentityMismatch);
+        }
+        let pairing_recovery =
+            PairingRecoveryIngress::new(Arc::clone(&app), Arc::clone(&device), local_endpoint_id);
         let room_live = RoomLiveNetworkResponder::new(
             RoomLiveNetworkAuth::new(Arc::clone(&app), identity, Arc::clone(&device))?,
             RoomLiveIngressHandler,
@@ -109,10 +119,13 @@ impl AccountProtocolServer {
                 card.unsigned.friend_submission_secret,
             )
         });
-        let (_, _, endpoint) = node.into_runtime_parts();
         let connection_events = HubConnectionEvents::new();
         let mut builder = HubRouterBuilder::new(endpoint)
             .with_connection_events(connection_events.clone())
+            .accept_handler(
+                HubProtocol::Pairing,
+                PairingRecoveryHandler::new(endpoint_id, pairing_recovery),
+            )?
             .accept_handler(
                 HubProtocol::FriendRequest,
                 FriendRequestHandler::new(friend_request),
@@ -265,6 +278,8 @@ fn system_now_ms() -> Result<u64, AccountProtocolServerError> {
 pub enum AccountProtocolServerError {
     #[error("account network runtime failed to shut down")]
     RouterShutdown,
+    #[error("bound endpoint does not match local identity")]
+    EndpointIdentityMismatch,
     #[error("incoming live-audio session state is unavailable")]
     IncomingAudioState,
     #[error("system clock is unavailable")]

@@ -65,6 +65,7 @@ async fn account_network_supervisor_restarts_all_alpns_after_authority_change() 
         .await
         .unwrap();
     for protocol in [
+        HubProtocol::Pairing,
         HubProtocol::FriendRequest,
         HubProtocol::FriendPacket,
         HubProtocol::DeviceCatalog,
@@ -140,6 +141,7 @@ async fn account_network_supervisor_restarts_all_alpns_after_authority_change() 
     assert_eq!(supervisor.restart_count(), 1);
     assert!(supervisor.take_incoming_audio_sessions().unwrap().is_some());
     for protocol in [
+        HubProtocol::Pairing,
         HubProtocol::FriendRequest,
         HubProtocol::FriendPacket,
         HubProtocol::DeviceCatalog,
