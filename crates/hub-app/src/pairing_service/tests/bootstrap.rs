@@ -154,6 +154,26 @@ async fn production_bootstrap_retries_before_and_after_install_then_survives_res
         )
         .await
         .unwrap();
+    let proposal = pairing
+        .request_authorization_proposal(
+            &client,
+            router.endpoint().addr(),
+            &fixture.transcript,
+        )
+        .await
+        .unwrap();
+    let target = bundle
+        .manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| entry.device_id == fixture.initiator.device_id())
+        .unwrap();
+    assert_eq!(
+        proposal.proposal().initial_transport_binding,
+        target.transport_binding
+    );
 
     let tampered = GovernanceProvider {
         approver: &fixture.approver,

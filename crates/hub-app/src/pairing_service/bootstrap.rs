@@ -357,7 +357,7 @@ where
             .ok_or(PairingConfirmationServiceError::InvalidBootstrapState)?;
         let install_outcome = store
             .pairing_bootstraps()
-            .install(opened.bundle(), governance)?;
+            .install_for_pending_identity(opened.bundle(), governance)?;
         pending.installed = true;
         if install_outcome == hub_store::PairingBootstrapInstallOutcome::Installed {
             let _ = self.bootstrap_installs.send(PairingBootstrapInstalled {
