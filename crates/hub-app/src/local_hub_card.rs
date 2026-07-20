@@ -187,6 +187,7 @@ impl HubApp {
         let intent = MailboxResolverUpdateIntent {
             version: WireVersion::new(),
             hub_card_hash: derive_mailbox_payload_hash(&encode_canonical_body(&current)?),
+            authority: hub_core::mailbox::MailboxResolverAuthority::Inline,
         };
         let payload = encode_canonical_body(&intent)?;
         let mut request_id = [0_u8; 16];

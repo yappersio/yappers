@@ -142,6 +142,7 @@ impl AccountFixture {
         let intent = MailboxResolverUpdateIntent {
             version: WireVersion::new(),
             hub_card_hash: derive_mailbox_payload_hash(&encode_canonical_body(card)?),
+            authority: hub_core::mailbox::MailboxResolverAuthority::Inline,
         };
         let payload = encode_canonical_body(&intent)?;
         let entry = &self.proof.manifest.id_body.active_devices.as_slice()[0];

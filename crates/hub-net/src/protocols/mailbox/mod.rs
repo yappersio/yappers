@@ -532,21 +532,26 @@ fn validate_response(
                 return Err(MailboxProtocolServiceError::InvalidResponse);
             }
             if let Some(card) = card {
-                let proof = response
-                    .manifest_proof
-                    .as_ref()
-                    .ok_or(MailboxProtocolServiceError::InvalidResponse)
-                    .and_then(|proof| {
-                        decode_canonical_body::<ManifestGovernanceProof>(proof.as_slice())
-                            .map_err(|_| MailboxProtocolServiceError::InvalidResponse)
-                    })?;
-                if card.unsigned.friend_submission_secret != expected_secret
-                    || card.unsigned.account_id != proof.manifest.id_body.account_id
-                    || card.unsigned.manifest_id != proof.manifest.manifest_id
-                    || card.unsigned.manifest_generation != proof.manifest.id_body.generation
-                    || card.unsigned.mailbox_inbox_id != proof.manifest.id_body.mailbox_inbox_id
-                {
+                if card.unsigned.friend_submission_secret != expected_secret {
                     return Err(MailboxProtocolServiceError::InvalidResponse);
+                }
+                match response.manifest_proof.as_ref() {
+                    Some(proof) => {
+                        let proof =
+                            decode_canonical_body::<ManifestGovernanceProof>(proof.as_slice())
+                                .map_err(|_| MailboxProtocolServiceError::InvalidResponse)?;
+                        if card.unsigned.account_id != proof.manifest.id_body.account_id
+                            || card.unsigned.manifest_id != proof.manifest.manifest_id
+                            || card.unsigned.manifest_generation
+                                != proof.manifest.id_body.generation
+                            || card.unsigned.mailbox_inbox_id
+                                != proof.manifest.id_body.mailbox_inbox_id
+                        {
+                            return Err(MailboxProtocolServiceError::InvalidResponse);
+                        }
+                    }
+                    None if card.unsigned.inline_manifest_proof.is_none() => {}
+                    None => return Err(MailboxProtocolServiceError::InvalidResponse),
                 }
             }
         }
