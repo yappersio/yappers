@@ -37,9 +37,12 @@ pub use mailbox::{
     UnverifiedMailboxResolveResult,
 };
 pub use manifest_refresh::{
+    HubCardGovernanceBootstrapResponse, HubCardGovernanceBootstrapResponseBuildError,
+    HubCardGovernanceBootstrapResponseBuilder, MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_SESSION_BYTES,
     ManifestRefreshClient, ManifestRefreshClientError, ManifestRefreshHandler,
     ManifestRefreshResponse, ManifestRefreshResponseBuilder, ManifestRefreshService,
-    ManifestRefreshServiceError, PreparedManifestRefreshResponse,
+    ManifestRefreshServiceError, PreparedHubCardGovernanceBootstrapResponse,
+    PreparedManifestRefreshResponse,
 };
 pub use pairing::{
     PairingBootstrapDelivery, PairingBootstrapService, PairingClient, PairingClientError,

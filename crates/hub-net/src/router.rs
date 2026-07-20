@@ -88,6 +88,7 @@ impl HubProtocol {
 #[derive(Debug)]
 pub struct HubRouterBuilder {
     inner: RouterBuilder,
+    local_endpoint_id: iroh::EndpointId,
     protocols: HashSet<HubProtocol>,
     blobs_registered: bool,
     connection_events: Option<HubConnectionEvents>,
@@ -97,6 +98,7 @@ impl HubRouterBuilder {
     #[must_use]
     pub fn new(endpoint: Endpoint) -> Self {
         let admission = Arc::new(Mutex::new(HandshakeAdmission::new(Instant::now())));
+        let local_endpoint_id = endpoint.id();
         Self {
             inner: Router::builder(endpoint).incoming_filter(Arc::new(move |incoming| {
                 if incoming.remote_addr_validated() {
@@ -116,6 +118,7 @@ impl HubRouterBuilder {
                     IncomingFilterOutcome::Retry
                 }
             })),
+            local_endpoint_id,
             protocols: HashSet::new(),
             blobs_registered: false,
             connection_events: None,
@@ -146,9 +149,10 @@ impl HubRouterBuilder {
         handler: impl HubProtocolHandler,
     ) -> Result<Self, HubRouterBuildError> {
         let connection_events = self.connection_events.clone();
+        let local_endpoint_id = self.local_endpoint_id;
         self.accept(
             protocol,
-            BoundedProtocolHandler::new(protocol, handler, connection_events),
+            BoundedProtocolHandler::new(protocol, local_endpoint_id, handler, connection_events),
         )
     }
 
@@ -175,6 +179,7 @@ impl HubRouterBuilder {
 #[derive(Debug)]
 struct BoundedProtocolHandler<H> {
     inner: H,
+    local_endpoint_id: iroh::EndpointId,
     runtime: ProtocolRuntime,
     protocol: HubProtocol,
     connection_events: Option<HubConnectionEvents>,
@@ -183,11 +188,13 @@ struct BoundedProtocolHandler<H> {
 impl<H> BoundedProtocolHandler<H> {
     fn new(
         protocol: HubProtocol,
+        local_endpoint_id: iroh::EndpointId,
         inner: H,
         connection_events: Option<HubConnectionEvents>,
     ) -> Self {
         Self {
             inner,
+            local_endpoint_id,
             runtime: ProtocolRuntime::new(crate::ProtocolLimits::for_protocol(protocol)),
             protocol,
             connection_events,
@@ -226,7 +233,12 @@ impl<H: HubProtocolHandler> ProtocolHandler for BoundedProtocolHandler<H> {
                 protocol: self.protocol,
             });
         }
-        let connection = HubConnection::new(connection, self.runtime.clone(), permit);
+        let connection = HubConnection::new(
+            connection,
+            self.local_endpoint_id,
+            self.runtime.clone(),
+            permit,
+        );
         if let Some(handler_timeout) = self.runtime.limits().handler_timeout {
             timeout(handler_timeout, self.inner.accept(connection))
                 .await

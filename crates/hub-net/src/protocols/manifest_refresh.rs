@@ -1,5 +1,14 @@
 use std::{future::Future, time::Duration};
 
+#[path = "manifest_refresh_public.rs"]
+mod public;
+
+pub use public::{
+    HubCardGovernanceBootstrapResponse, HubCardGovernanceBootstrapResponseBuildError,
+    HubCardGovernanceBootstrapResponseBuilder, MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_SESSION_BYTES,
+    PreparedHubCardGovernanceBootstrapResponse,
+};
+
 use hub_core::{
     codec::encode_canonical_body,
     governance::GovernanceRefs,
@@ -11,6 +20,7 @@ use hub_core::{
         ManifestRefreshRequest, assemble_manifest_refresh_pages,
     },
     message::MessageType,
+    wire::ManifestRefreshKind,
 };
 use iroh::protocol::AcceptError;
 
@@ -31,6 +41,16 @@ pub trait ManifestRefreshService: Send + Sync + std::fmt::Debug + 'static {
         peer: AuthenticatedTransportPeer,
         request: ManifestRefreshRequest,
     ) -> impl Future<Output = Result<PreparedManifestRefreshResponse, ManifestRefreshServiceError>> + Send;
+
+    fn handle_public_hub_card_governance_bootstrap(
+        &self,
+        _peer: AuthenticatedTransportPeer,
+        _request: hub_core::hub_card_governance_bootstrap::HubCardGovernanceBootstrapRequest,
+    ) -> impl Future<
+        Output = Result<PreparedHubCardGovernanceBootstrapResponse, ManifestRefreshServiceError>,
+    > + Send {
+        async { Err(ManifestRefreshServiceError::Rejected) }
+    }
 }
 
 #[derive(Debug)]
@@ -106,11 +126,13 @@ impl<S> ManifestRefreshHandler<S> {
 impl<S: ManifestRefreshService> HubProtocolHandler for ManifestRefreshHandler<S> {
     async fn accept(&self, connection: HubConnection) -> Result<(), AcceptError> {
         let peer = AuthenticatedTransportPeer::from_connection(&connection);
+        let local_endpoint_id =
+            hub_core::ids::IrohEndpointId::from_bytes(*connection.local_id().as_bytes());
         let mut stream = connection
             .accept_bi()
             .await
             .map_err(AcceptError::from_err)?;
-        let request = read_frame(
+        let body = read_frame(
             stream.recv_mut(),
             &[MessageType::ManifestRefresh],
             self.limits.frame_read_timeout,
@@ -118,33 +140,82 @@ impl<S: ManifestRefreshService> HubProtocolHandler for ManifestRefreshHandler<S>
         .await
         .map_err(AcceptError::from_err)?
         .decode::<ManifestRefreshBody>()
-        .map_err(AcceptError::from_err)?
-        .decode_request()
         .map_err(AcceptError::from_err)?;
         stream
             .require_request_end(FINISH_TIMEOUT)
             .await
             .map_err(AcceptError::from_err)?;
-        if request.unsigned.initiator_endpoint_id != peer.endpoint_id() {
-            return Err(AcceptError::from_err(
-                ManifestRefreshServiceError::EndpointMismatch,
-            ));
-        }
-        let response = self
-            .service
-            .handle(peer, request.clone())
-            .await
-            .map_err(AcceptError::from_err)?;
-        if response.request_id != request.request_id {
-            return Err(AcceptError::from_err(
-                ManifestRefreshServiceError::InvalidPagination,
-            ));
-        }
-        for page in response.pages {
-            let body = ManifestRefreshBody::from_page(&page).map_err(AcceptError::from_err)?;
-            write_wire_body(stream.send_mut(), &body, self.limits.frame_write_timeout)
+        match body.kind {
+            ManifestRefreshKind::REQUEST => {
+                let request = body.decode_request().map_err(AcceptError::from_err)?;
+                if request.unsigned.initiator_endpoint_id != peer.endpoint_id() {
+                    return Err(AcceptError::from_err(
+                        ManifestRefreshServiceError::EndpointMismatch,
+                    ));
+                }
+                let response = self
+                    .service
+                    .handle(peer, request.clone())
+                    .await
+                    .map_err(AcceptError::from_err)?;
+                if response.request_id != request.request_id {
+                    return Err(AcceptError::from_err(
+                        ManifestRefreshServiceError::InvalidPagination,
+                    ));
+                }
+                for page in response.pages {
+                    let body =
+                        ManifestRefreshBody::from_page(&page).map_err(AcceptError::from_err)?;
+                    write_wire_body(stream.send_mut(), &body, self.limits.frame_write_timeout)
+                        .await
+                        .map_err(AcceptError::from_err)?;
+                }
+            }
+            ManifestRefreshKind::HUB_CARD_GOVERNANCE_BOOTSTRAP_REQUEST => {
+                let request = body
+                    .decode_hub_card_governance_bootstrap_request()
+                    .map_err(AcceptError::from_err)?;
+                if request.unsigned.initiator_endpoint_id != peer.endpoint_id()
+                    || request.unsigned.responder_endpoint_id != local_endpoint_id
+                {
+                    return Err(AcceptError::from_err(
+                        ManifestRefreshServiceError::EndpointMismatch,
+                    ));
+                }
+                let response = self
+                    .service
+                    .handle_public_hub_card_governance_bootstrap(peer, request.clone())
+                    .await
+                    .map_err(AcceptError::from_err)?;
+                if response.request_id != request.request_id {
+                    return Err(AcceptError::from_err(
+                        ManifestRefreshServiceError::InvalidPagination,
+                    ));
+                }
+                let anchor_body = ManifestRefreshBody::from_hub_card_governance_bootstrap_anchor(
+                    &response.anchor,
+                )
+                .map_err(AcceptError::from_err)?;
+                write_wire_body(
+                    stream.send_mut(),
+                    &anchor_body,
+                    self.limits.frame_write_timeout,
+                )
                 .await
                 .map_err(AcceptError::from_err)?;
+                for page in response.pages {
+                    let body = ManifestRefreshBody::from_hub_card_governance_bootstrap_page(&page)
+                        .map_err(AcceptError::from_err)?;
+                    write_wire_body(stream.send_mut(), &body, self.limits.frame_write_timeout)
+                        .await
+                        .map_err(AcceptError::from_err)?;
+                }
+            }
+            _ => {
+                return Err(AcceptError::from_err(
+                    ManifestRefreshServiceError::InvalidPagination,
+                ));
+            }
         }
         stream
             .finish_response(FINISH_TIMEOUT)
@@ -230,6 +301,44 @@ impl ManifestRefreshClient {
             authenticated_peer,
             pages,
         })
+    }
+
+    pub async fn fetch_hub_card_governance_bootstrap(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+        candidate_card: &hub_core::hub_card::HubCard,
+        request: &hub_core::hub_card_governance_bootstrap::HubCardGovernanceBootstrapRequest,
+    ) -> Result<HubCardGovernanceBootstrapResponse, ManifestRefreshClientError> {
+        if !public::validate_client_endpoints(endpoint, &destination, request) {
+            return Err(ManifestRefreshClientError::EndpointMismatch);
+        }
+        request
+            .validate_for_card(candidate_card)
+            .map_err(HubCardGovernanceBootstrapResponseBuildError::from)?;
+        let connection = self.dialer.connect(endpoint, destination).await?;
+        let authenticated_peer = AuthenticatedTransportPeer::from_connection(&connection);
+        if authenticated_peer.endpoint_id() != request.unsigned.responder_endpoint_id {
+            connection.close(0u8.into(), b"manifest refresh endpoint mismatch");
+            return Err(ManifestRefreshClientError::EndpointMismatch);
+        }
+        let result = match tokio::time::timeout(
+            self.dialer.limits().connection_timeout,
+            public::fetch(
+                &connection,
+                authenticated_peer,
+                candidate_card,
+                request,
+                self.dialer.limits(),
+            ),
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => Err(ManifestRefreshClientError::Timeout),
+        };
+        connection.close(0u8.into(), b"manifest refresh complete");
+        result
     }
 }
 
@@ -375,6 +484,8 @@ pub enum ManifestRefreshServiceError {
     InvalidPagination,
     #[error("manifest-refresh response exceeds the session byte budget")]
     ResponseTooLarge,
+    #[error(transparent)]
+    InvalidPublicResponse(#[from] HubCardGovernanceBootstrapResponseBuildError),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -397,6 +508,8 @@ pub enum ManifestRefreshClientError {
     Timeout,
     #[error("manifest-refresh response pagination is invalid")]
     InvalidPagination,
+    #[error(transparent)]
+    InvalidPublicResponse(#[from] HubCardGovernanceBootstrapResponseBuildError),
 }
 
 #[cfg(test)]

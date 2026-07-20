@@ -470,7 +470,12 @@ impl HubDialer {
                 protocol: self.protocol,
             });
         }
-        Ok(HubConnection::new(connection, self.runtime.clone(), permit))
+        Ok(HubConnection::new(
+            connection,
+            endpoint.id(),
+            self.runtime.clone(),
+            permit,
+        ))
     }
 }
 
@@ -488,6 +493,7 @@ pub enum HubConnectError {
 #[derive(Debug)]
 pub struct HubConnection {
     inner: Connection,
+    local_id: EndpointId,
     runtime: ProtocolRuntime,
     _permit: ConnectionPermit,
 }
@@ -521,11 +527,13 @@ impl From<InboundConnectionPermit> for ConnectionPermit {
 impl HubConnection {
     pub(crate) fn new(
         inner: Connection,
+        local_id: EndpointId,
         runtime: ProtocolRuntime,
         permit: impl Into<ConnectionPermit>,
     ) -> Self {
         Self {
             inner,
+            local_id,
             runtime,
             _permit: permit.into(),
         }
@@ -534,6 +542,11 @@ impl HubConnection {
     #[must_use]
     pub fn remote_id(&self) -> iroh::EndpointId {
         self.inner.remote_id()
+    }
+
+    #[must_use]
+    pub const fn local_id(&self) -> iroh::EndpointId {
+        self.local_id
     }
 
     #[must_use]
