@@ -32,6 +32,7 @@ pub mod packet;
 pub mod pairing;
 pub mod pairing_bootstrap;
 pub mod pairing_code;
+pub mod pairing_recovery;
 pub mod peer_governance;
 pub mod peer_governance_exchange;
 pub mod profile_card;

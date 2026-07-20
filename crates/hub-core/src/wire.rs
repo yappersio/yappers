@@ -858,6 +858,9 @@ closed_u16_registry!(
         ACCOUNT_GOVERNANCE_REQUEST = 7,
         ACCOUNT_GOVERNANCE_PAGE = 8,
         BOOTSTRAP_CONFIRMATION = 9,
+        RECOVERY_REQUEST = 10,
+        RECOVERY_BOOTSTRAP = 11,
+        RECOVERY_INSTALLED = 12,
     }
 );
 closed_u16_registry!(
@@ -869,6 +872,17 @@ closed_u16_registry!(
     PairingConfirmationRole {
         APPROVER = 1,
         INITIATOR = 2,
+    }
+);
+closed_u16_registry!(
+    /// Post-authorization pairing recovery purpose registry.
+    PairingRecoveryPurpose { POST_AUTHORIZATION = 1 }
+);
+closed_u16_registry!(
+    /// Sender role for post-authorization pairing recovery.
+    PairingRecoveryRole {
+        REQUESTER = 1,
+        SOURCE = 2,
     }
 );
 closed_u16_registry!(
