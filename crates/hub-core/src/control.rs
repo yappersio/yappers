@@ -21,6 +21,9 @@ use crate::{
         PairingBootstrapBundle, PairingBootstrapConfirmation, PairingBootstrapEnvelope,
         derive_pairing_bootstrap_hash,
     },
+    pairing_recovery::{
+        PairingRecoveryBootstrap, PairingRecoveryInstalled, PairingRecoveryRequest,
+    },
     wire::{MailboxCommandCarrierKind, PairingCarrierKind, WireVersion},
 };
 
@@ -351,6 +354,100 @@ impl PairingBody {
             return Err(PairingControlError::InvalidPayload);
         }
         Ok(confirmation)
+    }
+
+    pub fn from_recovery_request(
+        request: &PairingRecoveryRequest,
+    ) -> Result<Self, PairingControlError> {
+        request
+            .validate_shape()
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        Self::from_payload(
+            PairingCarrierKind::RECOVERY_REQUEST,
+            &request.unsigned.transcript,
+            request,
+        )
+    }
+
+    pub fn decode_recovery_request(&self) -> Result<PairingRecoveryRequest, PairingControlError> {
+        if self.control_kind != PairingCarrierKind::RECOVERY_REQUEST {
+            return Err(PairingControlError::UnexpectedKind);
+        }
+        let request = decode_canonical_body::<PairingRecoveryRequest>(self.payload.as_slice())
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        request
+            .validate_shape()
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        self.validate_transcript_envelope(&request.unsigned.transcript)?;
+        Ok(request)
+    }
+
+    pub fn from_recovery_bootstrap(
+        request: &PairingRecoveryRequest,
+        bootstrap: &PairingRecoveryBootstrap,
+    ) -> Result<Self, PairingControlError> {
+        bootstrap
+            .validate_for_request(request)
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        Self::from_payload(
+            PairingCarrierKind::RECOVERY_BOOTSTRAP,
+            &request.unsigned.transcript,
+            bootstrap,
+        )
+    }
+
+    pub fn decode_recovery_bootstrap_for(
+        &self,
+        request: &PairingRecoveryRequest,
+    ) -> Result<PairingRecoveryBootstrap, PairingControlError> {
+        if self.control_kind != PairingCarrierKind::RECOVERY_BOOTSTRAP {
+            return Err(PairingControlError::UnexpectedKind);
+        }
+        self.validate_transcript_envelope(&request.unsigned.transcript)?;
+        let bootstrap = decode_canonical_body::<PairingRecoveryBootstrap>(self.payload.as_slice())
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        bootstrap
+            .validate_for_request(request)
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        Ok(bootstrap)
+    }
+
+    pub fn from_recovery_installed(
+        request: &PairingRecoveryRequest,
+        bootstrap: &PairingRecoveryBootstrap,
+        installed: &PairingRecoveryInstalled,
+    ) -> Result<Self, PairingControlError> {
+        bootstrap
+            .validate_for_request(request)
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        installed
+            .validate_for_bootstrap(bootstrap)
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        Self::from_payload(
+            PairingCarrierKind::RECOVERY_INSTALLED,
+            &request.unsigned.transcript,
+            installed,
+        )
+    }
+
+    pub fn decode_recovery_installed_for(
+        &self,
+        request: &PairingRecoveryRequest,
+        bootstrap: &PairingRecoveryBootstrap,
+    ) -> Result<PairingRecoveryInstalled, PairingControlError> {
+        if self.control_kind != PairingCarrierKind::RECOVERY_INSTALLED {
+            return Err(PairingControlError::UnexpectedKind);
+        }
+        self.validate_transcript_envelope(&request.unsigned.transcript)?;
+        bootstrap
+            .validate_for_request(request)
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        let installed = decode_canonical_body::<PairingRecoveryInstalled>(self.payload.as_slice())
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        installed
+            .validate_for_bootstrap(bootstrap)
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        Ok(installed)
     }
 
     fn from_payload<T: CanonicalBody>(
