@@ -23,7 +23,8 @@ use hub_core::{
 use hub_crypto::{DeviceKeyBundle, verify_manifest_refresh_request_signature};
 use hub_net::{
     AuthenticatedTransportPeer, ManifestRefreshResponseBuilder, ManifestRefreshService,
-    ManifestRefreshServiceError, PreparedManifestRefreshResponse,
+    ManifestRefreshServiceError, PreparedHubCardGovernanceBootstrapResponse,
+    PreparedManifestRefreshResponse,
 };
 use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 
@@ -39,6 +40,7 @@ static MANIFEST_REFRESH_ACTIVE_PEERS: OnceLock<Mutex<BTreeSet<IrohEndpointId>>> 
 static MANIFEST_REFRESH_ACTIVE_ACCOUNTS: OnceLock<Mutex<BTreeSet<hub_core::ids::AccountId>>> =
     OnceLock::new();
 
+mod public_bootstrap;
 mod use_cases;
 
 pub use use_cases::{AcceptedContactDeliveryRefreshReport, ManifestRefreshUseCases};
@@ -333,6 +335,36 @@ impl ManifestRefreshService for ManifestRefreshIngress {
             _ => ManifestRefreshServiceError::Rejected,
         })
     }
+
+    async fn handle_public_hub_card_governance_bootstrap(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        request: hub_core::hub_card_governance_bootstrap::HubCardGovernanceBootstrapRequest,
+    ) -> Result<PreparedHubCardGovernanceBootstrapResponse, ManifestRefreshServiceError> {
+        let peer_guard = ManifestRefreshPeerGuard::acquire(peer.endpoint_id())
+            .map_err(|_| ManifestRefreshServiceError::Rejected)?;
+        let permit = try_acquire_manifest_refresh_blocking_permit()
+            .map_err(|_| ManifestRefreshServiceError::Rejected)?;
+        let ingress = Self {
+            app: Arc::clone(&self.app),
+            local_device: Arc::clone(&self.local_device),
+            route: self.route.clone(),
+        };
+        tokio::task::spawn_blocking(move || {
+            let _peer_guard = peer_guard;
+            let _permit = permit;
+            ingress.prepare_public(peer, &request)
+        })
+        .await
+        .map_err(|_| ManifestRefreshServiceError::Rejected)?
+        .map_err(|error| match error {
+            ManifestRefreshNetworkError::Service(source) => source,
+            ManifestRefreshNetworkError::PublicResponse(source) => {
+                ManifestRefreshServiceError::InvalidPublicResponse(source)
+            }
+            _ => ManifestRefreshServiceError::Rejected,
+        })
+    }
 }
 
 struct ManifestRefreshPeerGuard {
@@ -609,6 +641,12 @@ pub enum ManifestRefreshNetworkError {
     Entropy(#[from] hub_crypto::EntropyError),
     #[error(transparent)]
     Service(#[from] ManifestRefreshServiceError),
+    #[error(transparent)]
+    PublicResponse(#[from] hub_net::HubCardGovernanceBootstrapResponseBuildError),
+    #[error(transparent)]
+    PublicShape(
+        #[from] hub_core::hub_card_governance_bootstrap::HubCardGovernanceBootstrapShapeError,
+    ),
     #[error(transparent)]
     Network(#[from] hub_net::ManifestRefreshClientError),
     #[error(transparent)]

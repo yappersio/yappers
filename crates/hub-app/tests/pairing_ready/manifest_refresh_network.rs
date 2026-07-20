@@ -6,21 +6,159 @@ use hub_app::{
     ManifestRefreshRetryRuntimeConfig, ManifestRefreshRetryTrigger, ManifestRefreshRoute,
 };
 use hub_core::{
+    hub_card::HubCardUnsigned,
+    hub_card_governance_bootstrap::{
+        HubCardGovernanceBootstrapRequest, HubCardGovernanceBootstrapRequestUnsigned,
+        derive_hub_card_governance_bootstrap_request_id, derive_hub_card_hash,
+    },
     manifest::{DirectAddresses, RelayUrls},
     manifest_refresh::ManifestRefreshRequestUnsigned,
-    wire::{Ed25519Signature, FriendSubmissionSecret, ManifestRefreshRequestNonce, WireVersion},
+    wire::{
+        Ed25519Signature, FriendSubmissionSecret, HubCardGovernanceBootstrapPurpose,
+        HubCardGovernanceBootstrapRequestNonce, ManifestRefreshRequestNonce, WireVersion,
+    },
 };
+use hub_crypto::verify_hub_card_governance_bootstrap_evidence;
 use hub_net::{
     EndpointConfig, EndpointMode, HubDialer, HubProtocol, HubRouterBuilder, IrohSecretKey,
     ManifestRefreshClient, ManifestRefreshHandler,
 };
-use hub_viewbase::ManifestCatalog;
+use hub_viewbase::{ManifestCatalog, validate_hub_card_governance_bootstrap};
 
 fn endpoint_id(secret: &IrohSecretKey) -> IrohEndpointId {
     IrohEndpointId::from_bytes(*secret.public().as_bytes())
 }
 
 const NETWORK_TRIGGER_TIMEOUT: Duration = Duration::from_secs(15);
+
+#[tokio::test]
+async fn proofless_hub_card_fetches_and_validates_governance_over_production_ingress() {
+    let first_secret = IrohSecretKey::from_bytes(&[120; 32]);
+    let second_secret = IrohSecretKey::from_bytes(&[121; 32]);
+    let first_endpoint = endpoint_id(&first_secret);
+    let second_endpoint = endpoint_id(&second_secret);
+    let fixture = Fixture::new_at(first_endpoint, second_endpoint);
+
+    let responder_directory = tempfile::tempdir().unwrap();
+    let responder_app = Arc::new(HubApp::open(Some(responder_directory.path())).unwrap());
+    let mut frontier = Vec::new();
+    for operation in &fixture.governance {
+        frontier = responder_app
+            .store()
+            .governance()
+            .append(operation, &frontier)
+            .unwrap();
+    }
+    responder_app
+        .rebuild_current_account_authority(fixture.account_id())
+        .unwrap();
+
+    let responder_device = Arc::new(
+        DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).expect("deterministic first device"),
+    );
+    assert_eq!(responder_device.device_id(), fixture.first.device_id());
+    let ingress = ManifestRefreshIngress::new(
+        Arc::clone(&responder_app),
+        Arc::clone(&responder_device),
+        ManifestRefreshRoute::new(
+            1,
+            IrohEndpointId::from_bytes([90; 32]),
+            DirectAddresses::new(Vec::new()).unwrap(),
+            RelayUrls::new(Vec::new()).unwrap(),
+            FriendSubmissionSecret::from_bytes([91; 16]),
+        ),
+    );
+    let server = EndpointConfig::new(first_secret, EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(
+            HubProtocol::ManifestRefresh,
+            ManifestRefreshHandler::new(ingress),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(second_secret, EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+
+    let responder = fixture
+        .bundle
+        .manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| {
+            entry.device_id == fixture.first.device_id()
+                && entry.device_generation == fixture.first.generation()
+        })
+        .unwrap();
+    let card = responder_device
+        .sign_hub_card(HubCardUnsigned {
+            version: WireVersion::new(),
+            account_id: fixture.account_id(),
+            rotation_epoch: 1,
+            signer_device_id: responder_device.device_id(),
+            signer_device_generation: responder_device.generation(),
+            signer_public_key: responder_device.signing_key().public_key(),
+            transport_binding: responder.transport_binding.clone(),
+            manifest_id: fixture.bundle.manifest.manifest_id,
+            manifest_generation: fixture.bundle.manifest.id_body.generation,
+            inline_manifest_proof: None,
+            mailbox_service_endpoint_id: IrohEndpointId::from_bytes([90; 32]),
+            mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+            mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+            mailbox_inbox_id: fixture.bundle.manifest.id_body.mailbox_inbox_id,
+            friend_submission_secret: FriendSubmissionSecret::from_bytes([91; 16]),
+        })
+        .unwrap();
+    let request_unsigned = HubCardGovernanceBootstrapRequestUnsigned {
+        version: WireVersion::new(),
+        candidate_card_hash: derive_hub_card_hash(&card).unwrap(),
+        account_id: fixture.account_id(),
+        card_rotation_epoch: card.unsigned.rotation_epoch,
+        target_manifest_id: card.unsigned.manifest_id,
+        target_manifest_generation: card.unsigned.manifest_generation,
+        responder_device_id: responder_device.device_id(),
+        responder_device_generation: responder_device.generation(),
+        initiator_endpoint_id: second_endpoint,
+        responder_endpoint_id: first_endpoint,
+        purpose: HubCardGovernanceBootstrapPurpose::HUB_CARD_IMPORT,
+        request_nonce: HubCardGovernanceBootstrapRequestNonce::from_bytes([92; 32]),
+        limit: 1,
+    };
+    let request = HubCardGovernanceBootstrapRequest {
+        version: WireVersion::new(),
+        request_id: derive_hub_card_governance_bootstrap_request_id(&request_unsigned).unwrap(),
+        unsigned: request_unsigned,
+    };
+
+    let response = ManifestRefreshClient::new()
+        .fetch_hub_card_governance_bootstrap(&client, router.endpoint().addr(), &card, &request)
+        .await
+        .unwrap();
+    assert_eq!(response.pages().len(), fixture.governance.len());
+    let verified = verify_hub_card_governance_bootstrap_evidence(
+        &card,
+        &request,
+        response.anchor(),
+        response.pages(),
+    )
+    .unwrap();
+    let validated = validate_hub_card_governance_bootstrap(verified).unwrap();
+    assert_eq!(validated.card(), &card);
+    assert_eq!(validated.manifest(), &fixture.bundle.manifest);
+    let mut expected_governance = fixture.governance.clone();
+    expected_governance.sort_by_key(|operation| operation.unsigned.governance_op_id);
+    assert_eq!(validated.governance_envelopes(), expected_governance);
+
+    client.close().await;
+    router.shutdown().await.unwrap();
+}
 
 #[tokio::test]
 async fn stale_device_fetches_and_adopts_current_manifest_over_iroh() {
