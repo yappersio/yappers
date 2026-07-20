@@ -859,7 +859,7 @@ impl Fixture {
             mailbox,
             1,
             authorize_approver.unsigned.governance_op_id,
-            vec![entry(&approver, approver_binding)],
+            vec![entry(&approver, approver_binding.clone())],
         );
         let stale_proof = ManifestGovernanceProof {
             version: WireVersion::new(),
@@ -897,6 +897,7 @@ impl Fixture {
                 approver_device_generation: approver.generation(),
                 approver_manifest_id: stale_manifest.manifest_id,
                 approver_encryption_public_key: approver.encryption_key().public_key(),
+                approver_transport_binding: approver_binding.clone(),
                 approver_nonce: PairingNonce::from_bytes([35; 32]),
                 manifest_governance_proof: ManifestProofBytes::new(
                     encode_canonical_body(&stale_proof).unwrap(),

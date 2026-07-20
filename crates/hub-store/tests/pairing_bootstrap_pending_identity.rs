@@ -122,6 +122,9 @@ impl Fixture {
                 approver_device_generation: approver.generation(),
                 approver_manifest_id: approver_manifest.manifest_id,
                 approver_encryption_public_key: approver.encryption_key().public_key(),
+                approver_transport_binding: approver_manifest.id_body.active_devices.as_slice()[0]
+                    .transport_binding
+                    .clone(),
                 approver_nonce: PairingNonce::from_bytes([42; 32]),
                 manifest_governance_proof: ManifestProofBytes::new(
                     encode_canonical_body(&proof).unwrap(),
