@@ -32,7 +32,7 @@ use hub_core::{
     pairing_bootstrap::{
         PairingBootstrapBundle, PairingBootstrapCatchUpPlan, PairingBootstrapCiphertext,
         PairingBootstrapConfirmation, PairingBootstrapDocumentHint, PairingBootstrapDocuments,
-        PairingBootstrapEnvelope,
+        PairingBootstrapEnvelope, derive_pairing_bootstrap_hash,
     },
     wire::{
         AccountGovernanceRequestNonce, DocumentKind, Ed25519Signature, PairingCarrierKind,
@@ -44,6 +44,7 @@ use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, PairingExporterSecret,
     RootSigningKey, open_pairing_bootstrap, open_pairing_bootstrap_confirmation,
     seal_pairing_bootstrap, seal_pairing_bootstrap_confirmation, verify_account_governance_pages,
+    verify_account_governance_pages_for_bootstrap,
 };
 
 const GOLDEN: &str = include_str!("../../../testdata/wire-protocol/pairing-bootstrap-vectors.txt");
@@ -652,6 +653,41 @@ fn opened_bootstrap_binds_verified_governance_closure_and_device_selectors() {
             .is_err()
     );
     verify_account_governance_pages(&opened, &request, std::slice::from_ref(&page)).unwrap();
+    verify_account_governance_pages_for_bootstrap(
+        &fixture.bundle,
+        envelope.bootstrap_hash,
+        &request,
+        std::slice::from_ref(&page),
+    )
+    .unwrap();
+
+    assert!(verify_account_governance_pages_for_bootstrap(
+        &fixture.bundle,
+        hub_core::pairing_bootstrap::PairingBootstrapHash::from_bytes([98; 32]),
+        &request,
+        std::slice::from_ref(&page),
+    )
+    .is_err());
+
+    let mut wrong_source_bundle = fixture.bundle.clone();
+    wrong_source_bundle.source_transport_binding = wrong_source_bundle
+        .manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| entry.device_id == fixture.initiator.device_id())
+        .unwrap()
+        .transport_binding
+        .clone();
+    let wrong_source_hash = derive_pairing_bootstrap_hash(&wrong_source_bundle).unwrap();
+    assert!(verify_account_governance_pages_for_bootstrap(
+        &wrong_source_bundle,
+        wrong_source_hash,
+        &request,
+        std::slice::from_ref(&page),
+    )
+    .is_err());
 
     let outsider = DeviceKeyBundle::generate(1, &mut PatternEntropy(95)).unwrap();
     let mut outsider_unsigned = page.unsigned.clone();
@@ -693,7 +729,15 @@ fn opened_bootstrap_binds_verified_governance_closure_and_device_selectors() {
         .approver
         .sign_account_governance_page(bad_unsigned)
         .unwrap();
-    assert!(verify_account_governance_pages(&opened, &request, &[bad_page]).is_err());
+    assert!(verify_account_governance_pages(&opened, &request, std::slice::from_ref(&bad_page))
+        .is_err());
+    assert!(verify_account_governance_pages_for_bootstrap(
+        &fixture.bundle,
+        envelope.bootstrap_hash,
+        &request,
+        std::slice::from_ref(&bad_page),
+    )
+    .is_err());
 
     let mut transplanted = request.unsigned.clone();
     transplanted.target_manifest_id = hub_core::ids::ManifestId::from_bytes([82; 32]);

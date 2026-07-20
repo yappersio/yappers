@@ -7,6 +7,9 @@ use hub_core::{
     },
     codec::decode_canonical_body,
     governance::DeviceAuthorizedPayload,
+    pairing_bootstrap::{
+        PairingBootstrapBundle, PairingBootstrapHash, derive_pairing_bootstrap_hash,
+    },
 };
 
 use crate::{
@@ -34,11 +37,34 @@ pub fn verify_account_governance_pages(
     request: &AccountGovernanceRequest,
     pages: &[AccountGovernancePage],
 ) -> Result<CryptographicallyVerifiedAccountGovernanceClosure, CryptoError> {
-    let bundle = opened.bundle();
+    verify_account_governance_pages_for_bootstrap(
+        opened.bundle(),
+        opened.bootstrap_hash(),
+        request,
+        pages,
+    )
+}
+
+/// Verifies pages against an already cryptographically opened bootstrap bundle.
+///
+/// `bundle` and `bootstrap_hash` must come from same authenticated bootstrap
+/// context, such as [`OpenedPairingBootstrap`] or a recovery bootstrap opener.
+pub fn verify_account_governance_pages_for_bootstrap(
+    bundle: &PairingBootstrapBundle,
+    bootstrap_hash: PairingBootstrapHash,
+    request: &AccountGovernanceRequest,
+    pages: &[AccountGovernancePage],
+) -> Result<CryptographicallyVerifiedAccountGovernanceClosure, CryptoError> {
+    if derive_pairing_bootstrap_hash(bundle)
+        .map_err(|_| CryptoError::CanonicalTranscriptFailed)?
+        != bootstrap_hash
+    {
+        return Err(CryptoError::SelectorMismatch);
+    }
     if request.unsigned.account_id != bundle.manifest.id_body.account_id
         || request.unsigned.target_manifest_id != bundle.manifest.manifest_id
         || request.unsigned.target_heads.as_slice() != bundle.catch_up.governance_heads.as_slice()
-        || request.unsigned.bootstrap_hash != opened.bootstrap_hash()
+        || request.unsigned.bootstrap_hash != bootstrap_hash
     {
         return Err(CryptoError::SelectorMismatch);
     }
@@ -66,7 +92,12 @@ pub fn verify_account_governance_pages(
     let assembled = assemble_account_governance_pages(request, pages)
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
     let first = pages.first().ok_or(CryptoError::InvalidProtocolBody)?;
-    if first.unsigned.responder_manifest_id != bundle.manifest.manifest_id {
+    let source = &bundle.source_transport_binding.unsigned;
+    if first.unsigned.responder_manifest_id != bundle.manifest.manifest_id
+        || first.unsigned.responder_device_id != source.device_id
+        || first.unsigned.responder_device_generation != source.device_generation
+        || first.unsigned.responder_endpoint_id != source.iroh_endpoint_id
+    {
         return Err(CryptoError::SelectorMismatch);
     }
     let responder = active_device(
@@ -85,7 +116,7 @@ pub fn verify_account_governance_pages(
 }
 
 fn active_device(
-    bundle: &hub_core::pairing_bootstrap::PairingBootstrapBundle,
+    bundle: &PairingBootstrapBundle,
     device_id: hub_core::ids::DeviceId,
     generation: u32,
     endpoint_id: hub_core::ids::IrohEndpointId,

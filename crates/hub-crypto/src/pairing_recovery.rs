@@ -96,6 +96,16 @@ impl PreparedPairingRecoveryRequest {
         exporter_context(self.proposal_hash, self.requester_nonce)
     }
 
+    #[must_use]
+    pub const fn requester_endpoint_id(&self) -> IrohEndpointId {
+        self.requester_endpoint_id
+    }
+
+    #[must_use]
+    pub const fn source_endpoint_id(&self) -> IrohEndpointId {
+        self.source_endpoint_id
+    }
+
     fn unsigned(
         &self,
         exporter_digest: PairingRecoveryExporterDigest,

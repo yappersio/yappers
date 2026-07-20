@@ -126,7 +126,7 @@ pub(crate) fn verify_pairing_recovery_request_signature(
     )
 }
 
-pub(crate) fn verify_pairing_recovery_bootstrap_signature(
+pub fn verify_pairing_recovery_bootstrap_signature(
     signing_public_key: Ed25519PublicKey,
     bootstrap: &PairingRecoveryBootstrap,
 ) -> Result<(), CryptoError> {

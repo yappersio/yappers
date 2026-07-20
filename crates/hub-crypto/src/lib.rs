@@ -34,6 +34,7 @@ pub mod vault;
 
 pub use account_governance::{
     CryptographicallyVerifiedAccountGovernanceClosure, verify_account_governance_pages,
+    verify_account_governance_pages_for_bootstrap,
 };
 pub use audio_session::{
     AUDIO_SESSION_EXPORTER_LABEL, AudioSessionExporterSecret, audio_session_exporter_context,
@@ -101,12 +102,12 @@ pub use signing::{
     verify_content_provider_claim_signature, verify_device_operation,
     verify_mailbox_device_command_signature, verify_manifest_checkpoint,
     verify_manifest_refresh_page_signature, verify_manifest_refresh_request_signature,
-    verify_packet_signature, verify_peer_governance_page_signature,
-    verify_peer_governance_request_signature, verify_receipt_for_manifest,
-    verify_relationship_event_signature, verify_room_durability_claim_signature,
-    verify_room_operation_signature, verify_room_provider_hint_signature,
-    verify_room_session_proof_signature, verify_root_governance,
-    verify_stream_session_proof_signature, verify_transport_binding,
+    verify_packet_signature, verify_pairing_recovery_bootstrap_signature,
+    verify_peer_governance_page_signature, verify_peer_governance_request_signature,
+    verify_receipt_for_manifest, verify_relationship_event_signature,
+    verify_room_durability_claim_signature, verify_room_operation_signature,
+    verify_room_provider_hint_signature, verify_room_session_proof_signature,
+    verify_root_governance, verify_stream_session_proof_signature, verify_transport_binding,
 };
 pub use stream_resume::{
     CryptographicallyVerifiedStreamResumeCapability, verify_stream_resume_capability,
