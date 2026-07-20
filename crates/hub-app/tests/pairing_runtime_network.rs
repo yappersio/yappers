@@ -1,18 +1,21 @@
 #![cfg(windows)]
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
 
 use hub_app::{
     AccountNetworkRefresh, AccountNetworkRuntimeConfig, AccountNetworkSupervisor,
-    AccountSyncRuntimeConfig, DefaultMailboxRoute, DevicePairingError, DevicePairingProgress,
-    HubApp, InitialVaultProtector, PairingApproverServer, PendingDevicePairing,
-    PendingPairingRecovery, ProfileTextUpdate,
+    AccountProtocolServer, AccountSyncRuntimeConfig, DefaultMailboxRoute, DevicePairingError,
+    DevicePairingProgress, HubApp, InitialVaultProtector, PairingApproverServer,
+    PendingDevicePairing, PendingPairingRecovery, ProfileTextUpdate,
 };
 use hub_core::domain::ProfileDisplayName;
 use hub_core::pairing_code::decode_pairing_qr;
-use hub_crypto::VaultRecordKind;
-use hub_net::{EndpointConfig, EndpointMode};
-use hub_store::{LocalIdentityKind, TransportBindingSelector, VaultKey};
+use hub_crypto::{OsEntropy, VaultRecordKind};
+use hub_net::{EndpointConfig, EndpointMode, PairingClient};
+use hub_store::{LocalIdentityKind, PairingBootstrapStage, TransportBindingSelector, VaultKey};
 use iroh::SecretKey;
 
 const MNEMONIC: &str =
@@ -89,6 +92,177 @@ async fn local_root_and_joiner_pair_catch_up_and_adopt_device_only_identity() {
     })
     .await
     .expect("local pairing runtime must not hang");
+}
+
+#[tokio::test]
+async fn authorized_before_bootstrap_restart_recovers_and_finalizes_device_only_identity() {
+    tokio::time::timeout(Duration::from_secs(90), async {
+        let approver_directory = tempfile::tempdir().unwrap();
+        let joiner_directory = tempfile::tempdir().unwrap();
+        let approver = Arc::new(HubApp::open(Some(approver_directory.path())).unwrap());
+        approver
+            .import_account(MNEMONIC, InitialVaultProtector::WindowsUser)
+            .unwrap();
+        let joiner = Arc::new(HubApp::open(Some(joiner_directory.path())).unwrap());
+
+        let pending = PendingDevicePairing::start(Arc::clone(&joiner), EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+        let qr = decode_pairing_qr(pending.pairing_code()).unwrap();
+        let (cancel, cancelled) = tokio::sync::oneshot::channel();
+        let joiner_task = tokio::spawn(pending.complete_until(
+            async move {
+                let _ = cancelled.await;
+            },
+            |_| {},
+        ));
+
+        let approver_node = approver
+            .unlock_local_device_windows()
+            .unwrap()
+            .bind(EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+        let approver_endpoint_id = approver_node.endpoint().id();
+        let approver_direct_addresses = approver_node
+            .endpoint()
+            .addr()
+            .ip_addrs()
+            .copied()
+            .collect::<Vec<_>>();
+        let approver_device = approver_node.shared_signing_device();
+        let now_ms = u64::try_from(
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap();
+        let prepared = approver
+            .prepare_pairing_transcript(&approver_node, &qr, now_ms, &mut OsEntropy)
+            .unwrap();
+        let transcript = prepared.transcript().clone();
+        let destination = prepared.destination();
+        PairingClient::new()
+            .confirm(
+                approver_node.endpoint(),
+                destination.clone(),
+                &transcript,
+                &qr.session_secret,
+                approver_device.encryption_key(),
+                &mut OsEntropy,
+            )
+            .await
+            .unwrap();
+        let approval = approver.pairing_approval();
+        let received = approval
+            .request_authorization(approver_node.endpoint(), destination, transcript)
+            .await
+            .unwrap();
+        let prepared_authorization = approval.prepare_root_authorization(received).unwrap();
+        let authorized = approval
+            .authorize_with_root(
+                approver.unlock_local_root_windows().unwrap(),
+                prepared_authorization,
+            )
+            .unwrap();
+        let account_id = authorized.account_id();
+        let joined_device_id = authorized.device_id();
+        approver.activate_local_account().unwrap().unwrap();
+
+        let pending_identity = joiner.store().pending_paired_identity().unwrap().unwrap();
+        assert_eq!(pending_identity.account_id(), account_id);
+        assert_eq!(pending_identity.device_id(), joined_device_id);
+        assert!(joiner.store().local_identity().unwrap().is_none());
+        assert!(
+            joiner
+                .store()
+                .pairing_bootstraps()
+                .get(account_id)
+                .unwrap()
+                .is_none()
+        );
+
+        cancel.send(()).unwrap();
+        let cancelled = joiner_task.await.unwrap();
+        assert!(matches!(cancelled, Err(DevicePairingError::Cancelled)));
+        approver_node.shutdown().await;
+        drop(joiner);
+
+        let reopened = Arc::new(HubApp::open(Some(joiner_directory.path())).unwrap());
+        assert!(reopened.store().local_identity().unwrap().is_none());
+        assert!(
+            reopened
+                .store()
+                .pairing_bootstraps()
+                .get(account_id)
+                .unwrap()
+                .is_none()
+        );
+        let server = AccountProtocolServer::start(Arc::clone(&approver), EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+        assert_eq!(server.endpoint().id(), approver_endpoint_id);
+        assert_eq!(
+            server
+                .endpoint()
+                .addr()
+                .ip_addrs()
+                .copied()
+                .collect::<Vec<_>>(),
+            approver_direct_addresses
+        );
+
+        let recovery =
+            PendingPairingRecovery::start(Arc::clone(&reopened), EndpointMode::LocalOnly)
+                .await
+                .unwrap();
+        let report = recovery
+            .complete_until(std::future::pending(), |_| {})
+            .await
+            .unwrap();
+        assert_eq!(report.identity.kind(), LocalIdentityKind::Paired);
+        assert_eq!(report.identity.account_id(), account_id);
+        assert_eq!(report.identity.device_id(), joined_device_id);
+        assert_eq!(
+            reopened.store().local_identity().unwrap(),
+            Some(report.identity)
+        );
+        let bootstrap = reopened
+            .store()
+            .pairing_bootstraps()
+            .get(account_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(bootstrap.stage, PairingBootstrapStage::Ready);
+        assert!(bootstrap.ready.is_some());
+        assert!(
+            report
+                .catch_up
+                .ready
+                .writer_authority
+                .manifest_id()
+                .is_some()
+        );
+        assert!(
+            reopened
+                .store()
+                .vault()
+                .load(VaultKey::new(account_id, VaultRecordKind::Root))
+                .is_err()
+        );
+        assert!(
+            reopened
+                .store()
+                .pending_paired_identity()
+                .unwrap()
+                .is_none()
+        );
+
+        server.shutdown().await.unwrap();
+    })
+    .await
+    .expect("authorized-before-bootstrap recovery must not hang");
 }
 
 #[tokio::test]

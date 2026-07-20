@@ -69,7 +69,10 @@ impl AccountProtocolServer {
         mailbox: Option<&DefaultMailboxRoute>,
         content: Option<&AccountContentRuntimeConfig>,
     ) -> Result<(Self, Option<ContentServePolicyRuntime>), AccountProtocolServerError> {
-        let node = app.unlock_local_device_windows()?.bind(mode).await?;
+        let node = app
+            .unlock_local_device_windows()?
+            .bind_account_runtime(&app, mode)
+            .await?;
         node.refresh_transport_binding(&app)?;
         let now_ms = system_now_ms()?;
         let prepared_card = match mailbox {

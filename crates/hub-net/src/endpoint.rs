@@ -1,5 +1,6 @@
 use std::{
     net::{Ipv4Addr, SocketAddr},
+    num::NonZeroU16,
     time::Duration,
 };
 
@@ -35,6 +36,7 @@ pub enum EndpointMode {
 pub struct EndpointConfig {
     secret_key: SecretKey,
     mode: EndpointMode,
+    local_port: Option<NonZeroU16>,
 }
 
 impl std::fmt::Debug for EndpointConfig {
@@ -43,6 +45,7 @@ impl std::fmt::Debug for EndpointConfig {
             .debug_struct("EndpointConfig")
             .field("endpoint_id", &self.secret_key.public())
             .field("mode", &self.mode)
+            .field("local_port", &self.local_port)
             .finish()
     }
 }
@@ -50,7 +53,18 @@ impl std::fmt::Debug for EndpointConfig {
 impl EndpointConfig {
     #[must_use]
     pub const fn new(secret_key: SecretKey, mode: EndpointMode) -> Self {
-        Self { secret_key, mode }
+        Self {
+            secret_key,
+            mode,
+            local_port: None,
+        }
+    }
+
+    /// Requests a stable loopback UDP port when binding in [`EndpointMode::LocalOnly`].
+    #[must_use]
+    pub const fn local_port(mut self, port: NonZeroU16) -> Self {
+        self.local_port = Some(port);
+        self
     }
 
     #[must_use]
@@ -82,7 +96,10 @@ impl EndpointConfig {
                     .secret_key(self.secret_key)
                     .transport_config(hub_transport_config())
                     .clear_ip_transports()
-                    .bind_addr((Ipv4Addr::LOCALHOST, 0))
+                    .bind_addr((
+                        Ipv4Addr::LOCALHOST,
+                        self.local_port.map_or(0, NonZeroU16::get),
+                    ))
                     .expect("the static loopback bind address is valid");
                 builder.bind().await
             }
@@ -139,4 +156,51 @@ fn hub_transport_config() -> QuicTransportConfig {
                 .expect("the static Hub idle timeout fits QUIC VarInt milliseconds"),
         ))
         .build()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn local_only_endpoint_rebinds_same_port_after_shutdown() {
+        let secret = SecretKey::from_bytes(&[0x41; 32]);
+        let endpoint = EndpointConfig::new(secret.clone(), EndpointMode::LocalOnly)
+            .bind()
+            .await
+            .unwrap();
+        let port = endpoint
+            .addr()
+            .ip_addrs()
+            .find_map(|address| match address {
+                SocketAddr::V4(address) if address.ip().is_loopback() => Some(address.port()),
+                _ => None,
+            })
+            .unwrap();
+        endpoint.close().await;
+        drop(endpoint);
+
+        let rebound = EndpointConfig::new(secret, EndpointMode::LocalOnly)
+            .local_port(NonZeroU16::new(port).unwrap())
+            .bind()
+            .await
+            .unwrap();
+        assert!(rebound.addr().ip_addrs().any(|address| {
+            matches!(address, SocketAddr::V4(address) if address.ip() == &Ipv4Addr::LOCALHOST && address.port() == port)
+        }));
+        rebound.close().await;
+    }
+
+    #[tokio::test]
+    async fn occupied_local_port_fails_without_random_fallback() {
+        let occupied = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = occupied.local_addr().unwrap().port();
+
+        let result =
+            EndpointConfig::new(SecretKey::from_bytes(&[0x42; 32]), EndpointMode::LocalOnly)
+                .local_port(NonZeroU16::new(port).unwrap())
+                .bind()
+                .await;
+        assert!(result.is_err());
+    }
 }

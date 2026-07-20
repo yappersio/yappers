@@ -7,6 +7,44 @@ use crate::{AccountInitializationOutcome, InitialVaultProtector};
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
+#[test]
+fn local_restart_port_requires_one_canonical_loopback_route() {
+    let empty_addresses = bounded_addresses(std::iter::empty()).unwrap();
+    let empty_relays = bounded_relays(std::iter::empty()).unwrap();
+    assert_eq!(
+        local_ipv4_loopback_port(&empty_addresses, &empty_relays).unwrap(),
+        None
+    );
+
+    for addresses in [
+        vec!["203.0.113.4:4040"],
+        vec!["[::1]:5050"],
+        vec!["127.0.0.1:0"],
+        vec!["127.0.0.1:06060"],
+        vec!["not-a-socket"],
+        vec!["127.0.0.1:6060", "127.0.0.1:7070"],
+    ] {
+        let addresses = bounded_addresses(addresses.into_iter().map(str::to_owned)).unwrap();
+        assert!(matches!(
+            local_ipv4_loopback_port(&addresses, &empty_relays),
+            Err(LocalDeviceBindError::InvalidLocalTransportRoute)
+        ));
+    }
+
+    let loopback = bounded_addresses(std::iter::once("127.0.0.1:6060".to_owned())).unwrap();
+    let relay = bounded_relays(std::iter::once("https://relay.example".to_owned())).unwrap();
+    assert!(matches!(
+        local_ipv4_loopback_port(&loopback, &relay),
+        Err(LocalDeviceBindError::InvalidLocalTransportRoute)
+    ));
+
+    let eligible = bounded_addresses(std::iter::once("127.0.0.1:6060".to_owned())).unwrap();
+    assert_eq!(
+        local_ipv4_loopback_port(&eligible, &empty_relays).unwrap(),
+        NonZeroU16::new(6060)
+    );
+}
+
 #[tokio::test]
 async fn password_device_unlock_binds_the_persisted_endpoint_identity() {
     let directory = tempfile::tempdir().unwrap();
@@ -40,7 +78,35 @@ async fn password_device_unlock_binds_the_persisted_endpoint_identity() {
             .addressing_generation,
         2
     );
+    let local_port = node
+        .endpoint()
+        .addr()
+        .ip_addrs()
+        .find_map(|address| match address {
+            std::net::SocketAddr::V4(address) if address.ip().is_loopback() => Some(address.port()),
+            _ => None,
+        })
+        .unwrap();
     node.shutdown().await;
+
+    let restarted = app
+        .unlock_local_device_password(&password, 2)
+        .unwrap()
+        .bind_account_runtime(&app, EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    assert!(restarted.endpoint().addr().ip_addrs().any(|address| {
+        matches!(address, std::net::SocketAddr::V4(address) if address.ip().is_loopback() && address.port() == local_port)
+    }));
+    assert_eq!(
+        restarted
+            .refresh_transport_binding(&app)
+            .unwrap()
+            .unsigned
+            .addressing_generation,
+        2
+    );
+    restarted.shutdown().await;
 }
 
 #[cfg(windows)]

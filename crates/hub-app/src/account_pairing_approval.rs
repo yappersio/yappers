@@ -106,6 +106,7 @@ impl AccountNetworkSupervisor {
             }
         }
 
+        drop(endpoint);
         let network_refresh = self.refresh_after_mutation().await?;
         let (endpoint, device) = {
             let runtime = self.active_runtime()?;
