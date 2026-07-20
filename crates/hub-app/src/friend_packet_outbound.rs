@@ -10,7 +10,7 @@ use hub_store::{LocalIdentity, OutboxState};
 use crate::{
     DefaultMailboxRoute, DeliveryCancelReport, DeliveryMailboxTarget, DeliveryRetryError,
     DeliveryRetryReport, DeliveryRetryTarget, FriendDeliveryPath, FriendPacketAuthoringError,
-    HubApp, LocalDeviceNode, LocalHubCardError,
+    HubApp, LocalDeviceNode, LocalHubCardError, delivery_retry::DeliveryManifestRefreshContext,
 };
 
 const ROUTE_FLUSH_LIMIT: usize = 100;
@@ -93,7 +93,7 @@ async fn send_friend_packet_with_payload_class(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn send_friend_packet_on_endpoint(
-    app: &HubApp,
+    app: &std::sync::Arc<HubApp>,
     identity: LocalIdentity,
     endpoint: &IrohEndpoint,
     device: std::sync::Arc<DeviceKeyBundle>,
@@ -131,7 +131,7 @@ pub(crate) async fn send_friend_packet_on_endpoint(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn retry_friend_delivery_on_endpoint(
-    app: &HubApp,
+    app: &std::sync::Arc<HubApp>,
     identity: LocalIdentity,
     endpoint: &IrohEndpoint,
     device: std::sync::Arc<DeviceKeyBundle>,
@@ -158,7 +158,7 @@ pub(crate) async fn retry_friend_delivery_on_endpoint(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn cancel_friend_delivery_on_endpoint(
-    app: &HubApp,
+    app: &std::sync::Arc<HubApp>,
     identity: LocalIdentity,
     endpoint: &IrohEndpoint,
     device: std::sync::Arc<DeviceKeyBundle>,
@@ -278,6 +278,7 @@ struct FriendPacketRoute {
     direct: IrohEndpointAddr,
     mailbox: DeliveryMailboxTarget,
     local_manifest_proof: ManifestProofBytes,
+    manifest_refresh: Option<DeliveryManifestRefreshContext>,
 }
 
 impl FriendPacketRoute {
@@ -302,12 +303,13 @@ impl FriendPacketRoute {
             peer_account,
             local_manifest_proof,
             node.shared_signing_device(),
+            None,
         )
     }
 
     #[allow(clippy::too_many_arguments)]
     fn prepare_for_active_device(
-        app: &HubApp,
+        app: &std::sync::Arc<HubApp>,
         identity: LocalIdentity,
         endpoint: &IrohEndpoint,
         device: &std::sync::Arc<DeviceKeyBundle>,
@@ -331,6 +333,7 @@ impl FriendPacketRoute {
             peer_account,
             local_manifest_proof,
             std::sync::Arc::clone(device),
+            Some(std::sync::Arc::clone(app)),
         )
     }
 
@@ -340,6 +343,7 @@ impl FriendPacketRoute {
         peer_account: AccountId,
         local_manifest_proof: ManifestProofBytes,
         device: std::sync::Arc<DeviceKeyBundle>,
+        refresh_app: Option<std::sync::Arc<HubApp>>,
     ) -> Result<Self, FriendPacketOutboundError> {
         let peer = app
             .store()
@@ -376,15 +380,34 @@ impl FriendPacketRoute {
             local_account,
             peer_account,
             mailbox_destination,
-            device,
+            std::sync::Arc::clone(&device),
             local_manifest_proof.clone(),
         )?;
+        let retry_target = DeliveryRetryTarget {
+            destination: &direct,
+            mailbox: Some(&mailbox),
+            local_account,
+            peer_account,
+            local_manifest_proof: &local_manifest_proof,
+        };
+        let manifest_refresh = refresh_app
+            .map(|refresh_app| {
+                DeliveryManifestRefreshContext::new(
+                    refresh_app,
+                    retry_target,
+                    device,
+                    card.unsigned.transport_binding.unsigned.device_id,
+                    card.unsigned.transport_binding.unsigned.device_generation,
+                )
+            })
+            .transpose()?;
         Ok(Self {
             local_account,
             peer_account,
             direct,
             mailbox,
             local_manifest_proof,
+            manifest_refresh,
         })
     }
 
@@ -402,15 +425,17 @@ impl FriendPacketRoute {
             peer_account: self.peer_account,
             local_manifest_proof: &self.local_manifest_proof,
         };
-        if force {
-            app.delivery_retry()
-                .flush_route_after_recovery(endpoint, target, now_ms, ROUTE_FLUSH_LIMIT)
-                .await
-        } else {
-            app.delivery_retry()
-                .flush_route(endpoint, target, now_ms, ROUTE_FLUSH_LIMIT)
-                .await
-        }
+        app.delivery_retry()
+            .flush_route_configured(
+                endpoint,
+                target,
+                self.manifest_refresh.as_ref(),
+                now_ms,
+                ROUTE_FLUSH_LIMIT,
+                force,
+                None,
+            )
+            .await
     }
 
     async fn flush_delivery(
@@ -420,18 +445,22 @@ impl FriendPacketRoute {
         delivery_id: DeliveryId,
         now_ms: u64,
     ) -> Result<DeliveryRetryReport, DeliveryRetryError> {
+        let target = DeliveryRetryTarget {
+            destination: &self.direct,
+            mailbox: Some(&self.mailbox),
+            local_account: self.local_account,
+            peer_account: self.peer_account,
+            local_manifest_proof: &self.local_manifest_proof,
+        };
         app.delivery_retry()
-            .flush_delivery_after_recovery(
+            .flush_route_configured(
                 endpoint,
-                DeliveryRetryTarget {
-                    destination: &self.direct,
-                    mailbox: Some(&self.mailbox),
-                    local_account: self.local_account,
-                    peer_account: self.peer_account,
-                    local_manifest_proof: &self.local_manifest_proof,
-                },
-                delivery_id,
+                target,
+                self.manifest_refresh.as_ref(),
                 now_ms,
+                1,
+                true,
+                Some(delivery_id),
             )
             .await
     }

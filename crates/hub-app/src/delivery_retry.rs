@@ -3,7 +3,10 @@ use std::sync::Arc;
 use hub_core::{
     codec::encode_canonical_body,
     friend::{FriendDecisionBody, FriendPacketBody, FriendRequestBody},
-    ids::{AccountId, DeliveryId, IrohEndpointId, MailboxInboxId, MailboxRequestId, ManifestId},
+    ids::{
+        AccountId, DeliveryId, DeviceId, IrohEndpointId as HubIrohEndpointId, MailboxInboxId,
+        MailboxRequestId, ManifestId,
+    },
     limits::{
         ALLOWED_CLOCK_SKEW_MS, DEFAULT_MAILBOX_COPY_TTL_MS, RETRY_INITIAL_DELAY_MS,
         RETRY_JITTER_PERCENT, RETRY_MAXIMUM_DELAY_MS, RETRY_MULTIPLIER,
@@ -22,7 +25,7 @@ use hub_core::{
 use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
 use hub_net::{
     FriendControlBody, FriendPacketClient, FriendRequestClient, IrohEndpoint, IrohEndpointAddr,
-    MailboxClient, MailboxItemFrame,
+    IrohEndpointId, MailboxClient, MailboxItemFrame, endpoint_addr_from_hints,
 };
 use hub_store::{
     LocalDiagnosticDirection, LocalDiagnosticObservation, LocalDiagnosticOutcome,
@@ -165,7 +168,7 @@ pub struct DeliveryMailboxTarget {
     sender: Arc<DeviceKeyBundle>,
     sender_manifest_id: ManifestId,
     sender_mailbox_inbox_id: MailboxInboxId,
-    sender_endpoint_id: IrohEndpointId,
+    sender_endpoint_id: HubIrohEndpointId,
     sender_manifest_proof: ManifestProofBytes,
 }
 
@@ -177,7 +180,7 @@ pub struct DeliveryMailboxDeleteTarget {
     sender: Arc<DeviceKeyBundle>,
     sender_manifest_id: ManifestId,
     sender_mailbox_inbox_id: MailboxInboxId,
-    sender_endpoint_id: IrohEndpointId,
+    sender_endpoint_id: HubIrohEndpointId,
     sender_manifest_proof: ManifestProofBytes,
 }
 
@@ -188,6 +191,79 @@ pub struct DeliveryRetryTarget<'proof> {
     pub local_account: AccountId,
     pub peer_account: AccountId,
     pub local_manifest_proof: &'proof ManifestProofBytes,
+}
+
+#[derive(Clone)]
+pub(crate) struct DeliveryManifestRefreshContext {
+    app: Arc<HubApp>,
+    local_device: Arc<DeviceKeyBundle>,
+    responder_device_id: DeviceId,
+    responder_device_generation: u32,
+}
+
+impl std::fmt::Debug for DeliveryManifestRefreshContext {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("DeliveryManifestRefreshContext")
+            .field("responder_device_id", &self.responder_device_id)
+            .field(
+                "responder_device_generation",
+                &self.responder_device_generation,
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+impl DeliveryManifestRefreshContext {
+    pub(crate) fn new(
+        app: Arc<HubApp>,
+        target: DeliveryRetryTarget<'_>,
+        local_device: Arc<DeviceKeyBundle>,
+        responder_device_id: DeviceId,
+        responder_device_generation: u32,
+    ) -> Result<Self, DeliveryRetryError> {
+        let local = crate::friend_ingress::validate_manifest_proof(target.local_manifest_proof)
+            .map_err(|error| DeliveryRetryError::ManifestProof(Box::new(error)))?;
+        let local_matches = local.manifest.id_body.account_id == target.local_account
+            && local
+                .manifest
+                .id_body
+                .active_devices
+                .as_slice()
+                .iter()
+                .any(|entry| {
+                    entry.device_id == local_device.device_id()
+                        && entry.device_generation == local_device.generation()
+                        && entry.signing_public_key == local_device.signing_key().public_key()
+                        && entry.encryption_public_key == local_device.encryption_key().public_key()
+                });
+        let peer = app
+            .store()
+            .hub_cards()
+            .current(target.peer_account)?
+            .ok_or(DeliveryRetryError::PeerRouteUnavailable)?;
+        let responder_matches = peer
+            .manifest()
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .any(|entry| {
+                entry.device_id == responder_device_id
+                    && entry.device_generation == responder_device_generation
+                    && entry.transport_binding.unsigned.iroh_endpoint_id.as_bytes()
+                        == target.destination.id.as_bytes()
+            });
+        if !local_matches || !responder_matches {
+            return Err(DeliveryRetryError::InvalidManifestRefreshContext);
+        }
+        Ok(Self {
+            app,
+            local_device,
+            responder_device_id,
+            responder_device_generation,
+        })
+    }
 }
 
 impl<'app> DeliveryRetry<'app> {
@@ -326,7 +402,7 @@ impl<'app> DeliveryRetry<'app> {
         now_ms: u64,
         limit: usize,
     ) -> Result<DeliveryRetryReport, DeliveryRetryError> {
-        self.flush_route_inner(endpoint, target, now_ms, limit, false, None)
+        self.flush_route_configured(endpoint, target, None, now_ms, limit, false, None)
             .await
     }
 
@@ -337,7 +413,7 @@ impl<'app> DeliveryRetry<'app> {
         now_ms: u64,
         limit: usize,
     ) -> Result<DeliveryRetryReport, DeliveryRetryError> {
-        self.flush_route_inner(endpoint, target, now_ms, limit, true, None)
+        self.flush_route_configured(endpoint, target, None, now_ms, limit, true, None)
             .await
     }
 
@@ -348,14 +424,15 @@ impl<'app> DeliveryRetry<'app> {
         delivery_id: DeliveryId,
         now_ms: u64,
     ) -> Result<DeliveryRetryReport, DeliveryRetryError> {
-        self.flush_route_inner(endpoint, target, now_ms, 1, true, Some(delivery_id))
+        self.flush_route_configured(endpoint, target, None, now_ms, 1, true, Some(delivery_id))
             .await
     }
 
-    async fn flush_route_inner(
+    pub(crate) async fn flush_route_configured(
         &self,
         endpoint: &IrohEndpoint,
         target: DeliveryRetryTarget<'_>,
+        refresh: Option<&DeliveryManifestRefreshContext>,
         now_ms: u64,
         limit: usize,
         reset_backoff: bool,
@@ -400,8 +477,8 @@ impl<'app> DeliveryRetry<'app> {
                 .app
                 .delivery_lock(delivery_id)
                 .ok_or(DeliveryRetryError::CoordinationUnavailable)?;
-            let _guard = lock.lock().await;
-            let Some(delivery) = self.app.store().outbox().get(delivery_id)? else {
+            let mut guard = Some(lock.lock().await);
+            let Some(mut delivery) = self.app.store().outbox().get(delivery_id)? else {
                 continue;
             };
             if delivery.state != OutboxState::Pending {
@@ -410,121 +487,348 @@ impl<'app> DeliveryRetry<'app> {
             if !reset_backoff && delivery.next_retry_at_ms > now_ms {
                 continue;
             }
-            let envelope = delivery.envelope.clone();
-            if envelope.kind == PacketKind::GENERIC
+            if delivery.envelope.kind == PacketKind::GENERIC
                 && !contact_is_accepted(self.app, local_account, peer_account)?
             {
                 report.unsupported = report.unsupported.saturating_add(1);
                 continue;
             }
-            let receipt = match envelope.kind {
-                PacketKind::FRIEND_REQUEST => self
-                    .friend_control
-                    .send(
-                        endpoint,
-                        destination.clone(),
-                        &FriendControlBody::Request(FriendRequestBody {
-                            version: WireVersion::new(),
-                            sender_manifest_governance_proof: local_manifest_proof.clone(),
-                            packet: envelope.clone(),
-                        }),
-                    )
-                    .await
-                    .ok(),
-                PacketKind::FRIEND_DECISION => self
-                    .friend_control
-                    .send(
-                        endpoint,
-                        destination.clone(),
-                        &FriendControlBody::Decision(FriendDecisionBody {
-                            version: WireVersion::new(),
-                            sender_manifest_governance_proof: local_manifest_proof.clone(),
-                            packet: envelope.clone(),
-                        }),
-                    )
-                    .await
-                    .ok(),
-                PacketKind::GENERIC => self
-                    .friend_packet
-                    .send(
-                        endpoint,
-                        destination.clone(),
-                        &FriendPacketBody {
-                            version: WireVersion::new(),
-                            sender_manifest_governance_proof: local_manifest_proof.clone(),
-                            packet: envelope.clone(),
-                        },
-                    )
-                    .await
-                    .ok(),
-                _ => {
-                    report.unsupported = report.unsupported.saturating_add(1);
-                    continue;
+            let mut direct_destination = destination.clone();
+            if let Some(refresh) = refresh.filter(|_| delivery.envelope.kind == PacketKind::GENERIC)
+            {
+                let current_manifest_id = current_peer_manifest_id(self.app, peer_account)?;
+                if delivery.envelope.recipient_manifest_id != current_manifest_id {
+                    if !self
+                        .retire_mailbox_copy(endpoint, mailbox, &delivery, now_ms)
+                        .await?
+                    {
+                        report.mailbox_failed = report.mailbox_failed.saturating_add(1);
+                        self.record_deferred(&delivery, now_ms)?;
+                        report.deferred = report.deferred.saturating_add(1);
+                        continue;
+                    }
+                    drop(guard.take());
+                    let mut entropy = OsEntropy;
+                    self.app
+                        .friend_packet_authoring()
+                        .refresh_stale_recipient_manifest(
+                            Arc::clone(&refresh.local_device),
+                            local_manifest_proof.clone(),
+                            delivery_id,
+                            &mut entropy,
+                        )
+                        .await?;
+                    guard = Some(lock.lock().await);
+                    delivery = self
+                        .app
+                        .store()
+                        .outbox()
+                        .get(delivery_id)?
+                        .ok_or(OutboxStoreError::DeliveryNotFound)?;
+                    if delivery.state != OutboxState::Pending {
+                        continue;
+                    }
+                    direct_destination =
+                        current_peer_destination(self.app, peer_account, destination)?;
                 }
-            };
+            }
+
+            let mut envelope = delivery.envelope.clone();
+            if !matches!(
+                envelope.kind,
+                PacketKind::FRIEND_REQUEST | PacketKind::FRIEND_DECISION | PacketKind::GENERIC
+            ) {
+                report.unsupported = report.unsupported.saturating_add(1);
+                continue;
+            }
+            let mut receipt = self
+                .send_direct(
+                    endpoint,
+                    direct_destination.clone(),
+                    local_manifest_proof,
+                    &envelope,
+                )
+                .await;
             report.attempted = report.attempted.saturating_add(1);
-            let (delivered, diagnostic_outcome) = match receipt.as_ref() {
-                Some(receipt) => match self.app.deliveries().apply_receipt_body(receipt, now_ms) {
-                    Ok(_) => (true, LocalDiagnosticOutcome::Accepted),
-                    Err(ApplyReceiptError::Carrier(_)) => {
-                        (false, LocalDiagnosticOutcome::Malformed)
+            let (mut delivered, mut diagnostic_outcome) =
+                self.apply_direct_receipt(receipt.as_ref(), now_ms);
+            if !delivered
+                && let Some(refresh) = refresh.filter(|_| envelope.kind == PacketKind::GENERIC)
+            {
+                let before = current_peer_manifest_id(self.app, peer_account)?;
+                if before == envelope.recipient_manifest_id {
+                    let mut entropy = OsEntropy;
+                    let refreshed = refresh
+                        .app
+                        .manifest_refresh()
+                        .refresh_accepted_contact(
+                            endpoint,
+                            direct_destination.clone(),
+                            local_account,
+                            refresh.local_device.as_ref(),
+                            peer_account,
+                            refresh.responder_device_id,
+                            refresh.responder_device_generation,
+                            &mut entropy,
+                        )
+                        .await;
+                    if refreshed.is_ok()
+                        && current_peer_manifest_id(self.app, peer_account)?
+                            != envelope.recipient_manifest_id
+                    {
+                        if self
+                            .retire_mailbox_copy(endpoint, mailbox, &delivery, now_ms)
+                            .await?
+                        {
+                            drop(guard.take());
+                            self.app
+                                .friend_packet_authoring()
+                                .refresh_stale_recipient_manifest(
+                                    Arc::clone(&refresh.local_device),
+                                    local_manifest_proof.clone(),
+                                    delivery_id,
+                                    &mut entropy,
+                                )
+                                .await?;
+                            guard = Some(lock.lock().await);
+                            delivery = self
+                                .app
+                                .store()
+                                .outbox()
+                                .get(delivery_id)?
+                                .ok_or(OutboxStoreError::DeliveryNotFound)?;
+                            if delivery.state != OutboxState::Pending {
+                                continue;
+                            }
+                            envelope = delivery.envelope.clone();
+                            direct_destination =
+                                current_peer_destination(self.app, peer_account, destination)?;
+                            receipt = self
+                                .send_direct(
+                                    endpoint,
+                                    direct_destination,
+                                    local_manifest_proof,
+                                    &envelope,
+                                )
+                                .await;
+                            report.attempted = report.attempted.saturating_add(1);
+                            (delivered, diagnostic_outcome) =
+                                self.apply_direct_receipt(receipt.as_ref(), now_ms);
+                        } else {
+                            report.mailbox_failed = report.mailbox_failed.saturating_add(1);
+                        }
                     }
-                    Err(
-                        ApplyReceiptError::ManifestProof(_) | ApplyReceiptError::Verification(_),
-                    ) => (false, LocalDiagnosticOutcome::InvalidSignature),
-                    Err(ApplyReceiptError::Store(OutboxStoreError::ReceiptMismatch)) => {
-                        (false, LocalDiagnosticOutcome::Rejected)
-                    }
-                    Err(ApplyReceiptError::Store(_)) => {
-                        (false, LocalDiagnosticOutcome::RetryScheduled)
-                    }
-                },
-                None => (false, LocalDiagnosticOutcome::TransportError),
-            };
+                }
+            }
             if delivered {
                 report.delivered = report.delivered.saturating_add(1);
             } else {
-                if let Some(mailbox) = mailbox {
-                    match self
-                        .maintain_mailbox_copy(endpoint, mailbox, &delivery, now_ms)
-                        .await
-                    {
-                        Ok(MailboxMaintenance::NotDue) => {}
-                        Ok(MailboxMaintenance::Acknowledged) => {
-                            report.mailbox_acknowledged =
-                                report.mailbox_acknowledged.saturating_add(1);
-                        }
-                        Ok(MailboxMaintenance::Failed) => {
-                            report.mailbox_failed = report.mailbox_failed.saturating_add(1);
-                        }
-                        Err(DeliveryRetryError::Outbox(error)) => return Err(error.into()),
-                        Err(_) => report.mailbox_failed = report.mailbox_failed.saturating_add(1),
-                    }
-                }
-                self.app.deliveries().record_retry(
-                    envelope.delivery_id,
+                self.maintain_after_failed_direct(
+                    endpoint,
+                    mailbox,
+                    &delivery,
                     now_ms,
-                    self.policy
-                        .next_retry_at(now_ms, delivery.attempt_count, envelope.delivery_id),
-                )?;
-                report.deferred = report.deferred.saturating_add(1);
+                    &mut report,
+                )
+                .await?;
             }
-            if let Some(protocol) = direct_diagnostic_protocol(envelope.kind) {
-                let _ = self.app.activity().record_local_diagnostic(
-                    local_account,
-                    now_ms,
-                    LocalDiagnosticObservation {
-                        direction: LocalDiagnosticDirection::Outbound,
-                        protocol,
-                        outcome: diagnostic_outcome,
-                        byte_count: u64::try_from(envelope.ciphertext.len()).unwrap_or(u64::MAX),
-                        provider_detail: None,
-                        stream_detail: None,
-                    },
-                );
-            }
+            self.record_direct_diagnostic(local_account, &envelope, now_ms, diagnostic_outcome);
+            drop(guard);
         }
         Ok(report)
+    }
+
+    async fn send_direct(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+        local_manifest_proof: &ManifestProofBytes,
+        envelope: &hub_core::packet::PacketEnvelope,
+    ) -> Option<hub_core::friend::ReceiptBody> {
+        match envelope.kind {
+            PacketKind::FRIEND_REQUEST => self
+                .friend_control
+                .send(
+                    endpoint,
+                    destination,
+                    &FriendControlBody::Request(FriendRequestBody {
+                        version: WireVersion::new(),
+                        sender_manifest_governance_proof: local_manifest_proof.clone(),
+                        packet: envelope.clone(),
+                    }),
+                )
+                .await
+                .ok(),
+            PacketKind::FRIEND_DECISION => self
+                .friend_control
+                .send(
+                    endpoint,
+                    destination,
+                    &FriendControlBody::Decision(FriendDecisionBody {
+                        version: WireVersion::new(),
+                        sender_manifest_governance_proof: local_manifest_proof.clone(),
+                        packet: envelope.clone(),
+                    }),
+                )
+                .await
+                .ok(),
+            PacketKind::GENERIC => self
+                .friend_packet
+                .send(
+                    endpoint,
+                    destination,
+                    &FriendPacketBody {
+                        version: WireVersion::new(),
+                        sender_manifest_governance_proof: local_manifest_proof.clone(),
+                        packet: envelope.clone(),
+                    },
+                )
+                .await
+                .ok(),
+            _ => None,
+        }
+    }
+
+    fn apply_direct_receipt(
+        &self,
+        receipt: Option<&hub_core::friend::ReceiptBody>,
+        now_ms: u64,
+    ) -> (bool, LocalDiagnosticOutcome) {
+        match receipt {
+            Some(receipt) => match self.app.deliveries().apply_receipt_body(receipt, now_ms) {
+                Ok(_) => (true, LocalDiagnosticOutcome::Accepted),
+                Err(ApplyReceiptError::Carrier(_)) => (false, LocalDiagnosticOutcome::Malformed),
+                Err(ApplyReceiptError::ManifestProof(_) | ApplyReceiptError::Verification(_)) => {
+                    (false, LocalDiagnosticOutcome::InvalidSignature)
+                }
+                Err(ApplyReceiptError::Store(OutboxStoreError::ReceiptMismatch)) => {
+                    (false, LocalDiagnosticOutcome::Rejected)
+                }
+                Err(ApplyReceiptError::Store(_)) => (false, LocalDiagnosticOutcome::RetryScheduled),
+            },
+            None => (false, LocalDiagnosticOutcome::TransportError),
+        }
+    }
+
+    async fn retire_mailbox_copy(
+        &self,
+        endpoint: &IrohEndpoint,
+        mailbox: Option<&DeliveryMailboxTarget>,
+        delivery: &hub_store::OutboxDelivery,
+        now_ms: u64,
+    ) -> Result<bool, DeliveryRetryError> {
+        let Some(copy) = delivery.mailbox_copy else {
+            return Ok(true);
+        };
+        if copy.requested_copy_expires_at_ms > now_ms {
+            let Some(target) = mailbox else {
+                return Ok(false);
+            };
+            if !self
+                .delete_mailbox_copy(
+                    endpoint,
+                    &target.delete_target(),
+                    &delivery.envelope,
+                    copy,
+                    now_ms,
+                )
+                .await
+            {
+                return Ok(false);
+            }
+        }
+        self.app.store().outbox().clear_mailbox_copy_if_matches(
+            delivery.envelope.delivery_id,
+            delivery.envelope.packet_id,
+            copy,
+        )?;
+        Ok(self
+            .app
+            .store()
+            .outbox()
+            .get(delivery.envelope.delivery_id)?
+            .is_some_and(|current| {
+                current.state == OutboxState::Pending
+                    && current.envelope.packet_id == delivery.envelope.packet_id
+                    && current.mailbox_copy.is_none()
+            }))
+    }
+
+    async fn maintain_after_failed_direct(
+        &self,
+        endpoint: &IrohEndpoint,
+        mailbox: Option<&DeliveryMailboxTarget>,
+        delivery: &hub_store::OutboxDelivery,
+        now_ms: u64,
+        report: &mut DeliveryRetryReport,
+    ) -> Result<(), DeliveryRetryError> {
+        if let Some(mailbox) = mailbox {
+            let current_mailbox = if delivery.mailbox_copy.is_none() {
+                mailbox.for_current_peer(self.app).ok()
+            } else {
+                Some(mailbox.clone())
+            };
+            match current_mailbox {
+                Some(current_mailbox) => match self
+                    .maintain_mailbox_copy(endpoint, &current_mailbox, delivery, now_ms)
+                    .await
+                {
+                    Ok(MailboxMaintenance::NotDue) => {}
+                    Ok(MailboxMaintenance::Acknowledged) => {
+                        report.mailbox_acknowledged = report.mailbox_acknowledged.saturating_add(1);
+                    }
+                    Ok(MailboxMaintenance::Failed) => {
+                        report.mailbox_failed = report.mailbox_failed.saturating_add(1);
+                    }
+                    Err(DeliveryRetryError::Outbox(error)) => return Err(error.into()),
+                    Err(_) => report.mailbox_failed = report.mailbox_failed.saturating_add(1),
+                },
+                None => report.mailbox_failed = report.mailbox_failed.saturating_add(1),
+            }
+        }
+        self.record_deferred(delivery, now_ms)?;
+        report.deferred = report.deferred.saturating_add(1);
+        Ok(())
+    }
+
+    fn record_deferred(
+        &self,
+        delivery: &hub_store::OutboxDelivery,
+        now_ms: u64,
+    ) -> Result<(), DeliveryRetryError> {
+        self.app.deliveries().record_retry(
+            delivery.envelope.delivery_id,
+            now_ms,
+            self.policy.next_retry_at(
+                now_ms,
+                delivery.attempt_count,
+                delivery.envelope.delivery_id,
+            ),
+        )?;
+        Ok(())
+    }
+
+    fn record_direct_diagnostic(
+        &self,
+        local_account: AccountId,
+        envelope: &hub_core::packet::PacketEnvelope,
+        now_ms: u64,
+        outcome: LocalDiagnosticOutcome,
+    ) {
+        if let Some(protocol) = direct_diagnostic_protocol(envelope.kind) {
+            let _ = self.app.activity().record_local_diagnostic(
+                local_account,
+                now_ms,
+                LocalDiagnosticObservation {
+                    direction: LocalDiagnosticDirection::Outbound,
+                    protocol,
+                    outcome,
+                    byte_count: u64::try_from(envelope.ciphertext.len()).unwrap_or(u64::MAX),
+                    provider_detail: None,
+                    stream_detail: None,
+                },
+            );
+        }
     }
 
     async fn maintain_mailbox_copy(
@@ -591,7 +895,9 @@ impl<'app> DeliveryRetry<'app> {
             envelope.delivery_id,
             hub_store::OutboxMailboxCopyState {
                 delivery_revision: envelope.delivery_revision,
-                mailbox_endpoint_id: IrohEndpointId::from_bytes(*target.destination.id.as_bytes()),
+                mailbox_endpoint_id: HubIrohEndpointId::from_bytes(
+                    *target.destination.id.as_bytes(),
+                ),
                 mailbox_inbox_id: target.inbox_id,
                 submission_capability_id: capability_id,
                 acknowledged_at_ms: now_ms,
@@ -703,6 +1009,16 @@ impl<'app> DeliveryRetry<'app> {
         copy: hub_store::OutboxMailboxCopyState,
         now_ms: u64,
     ) -> bool {
+        let destination = if copy.mailbox_endpoint_id.as_bytes() == target.destination.id.as_bytes()
+        {
+            target.destination.clone()
+        } else {
+            let Ok(endpoint_id) = IrohEndpointId::from_bytes(copy.mailbox_endpoint_id.as_bytes())
+            else {
+                return false;
+            };
+            IrohEndpointAddr::new(endpoint_id)
+        };
         if endpoint.id().as_bytes() != target.sender_endpoint_id.as_bytes()
             || target.validate_current(self.app).is_err()
             || envelope.from_account != target.local_account
@@ -710,7 +1026,6 @@ impl<'app> DeliveryRetry<'app> {
             || envelope.from_device != target.sender.device_id()
             || envelope.from_device_generation != target.sender.generation()
             || copy.delivery_revision != envelope.delivery_revision
-            || copy.mailbox_endpoint_id.as_bytes() != target.destination.id.as_bytes()
         {
             return false;
         }
@@ -757,7 +1072,7 @@ impl<'app> DeliveryRetry<'app> {
             return false;
         };
         self.mailbox
-            .delete(endpoint, target.destination.clone(), &request)
+            .delete(endpoint, destination, &request)
             .await
             .is_ok_and(|response| response.outcome == MailboxOutcome::ACCEPTED)
     }
@@ -795,6 +1110,56 @@ fn contact_is_accepted(
                         == hub_core::wire::ContactState::ACCEPTED
                 })
         }))
+}
+
+fn current_peer_manifest_id(
+    app: &HubApp,
+    peer_account: AccountId,
+) -> Result<ManifestId, DeliveryRetryError> {
+    app.store()
+        .hub_cards()
+        .current(peer_account)?
+        .map(|snapshot| snapshot.manifest_id())
+        .ok_or(DeliveryRetryError::PeerRouteUnavailable)
+}
+
+fn current_peer_destination(
+    app: &HubApp,
+    peer_account: AccountId,
+    configured_destination: &IrohEndpointAddr,
+) -> Result<IrohEndpointAddr, DeliveryRetryError> {
+    let current = app
+        .store()
+        .hub_cards()
+        .current(peer_account)?
+        .ok_or(DeliveryRetryError::PeerRouteUnavailable)?;
+    let binding = current
+        .transport_bindings()
+        .iter()
+        .min_by_key(|binding| {
+            (
+                binding.unsigned.device_id,
+                binding.unsigned.device_generation,
+                binding.unsigned.addressing_generation,
+            )
+        })
+        .ok_or(DeliveryRetryError::PeerRouteUnavailable)?;
+    let mut destination = endpoint_addr_from_hints(
+        binding.unsigned.iroh_endpoint_id,
+        &binding.unsigned.direct_addresses,
+        &binding.unsigned.relay_urls,
+    )
+    .or_else(|_| {
+        IrohEndpointId::from_bytes(binding.unsigned.iroh_endpoint_id.as_bytes())
+            .map(IrohEndpointAddr::new)
+            .map_err(|_| hub_net::EndpointHintError::InvalidEndpointId)
+    })?;
+    if destination.id == configured_destination.id {
+        destination
+            .addrs
+            .extend(configured_destination.addrs.iter().cloned());
+    }
+    Ok(destination)
 }
 
 impl DeliveryMailboxTarget {
@@ -879,6 +1244,36 @@ impl DeliveryMailboxTarget {
             return Err(DeliveryRetryError::MailboxRouteStale);
         }
         Ok(())
+    }
+
+    fn for_current_peer(&self, app: &HubApp) -> Result<Self, DeliveryRetryError> {
+        let current = app
+            .store()
+            .hub_cards()
+            .current(self.peer_account)?
+            .ok_or(DeliveryRetryError::MailboxRouteStale)?;
+        let card = current
+            .cards()
+            .first()
+            .ok_or(DeliveryRetryError::MailboxRouteStale)?;
+        let destination = endpoint_addr_from_hints(
+            card.unsigned.mailbox_service_endpoint_id,
+            &card.unsigned.mailbox_service_direct_addresses,
+            &card.unsigned.mailbox_service_relay_urls,
+        )
+        .or_else(|_| {
+            IrohEndpointId::from_bytes(card.unsigned.mailbox_service_endpoint_id.as_bytes())
+                .map(IrohEndpointAddr::new)
+                .map_err(|_| hub_net::EndpointHintError::InvalidEndpointId)
+        })?;
+        Self::new(
+            app,
+            self.local_account,
+            self.peer_account,
+            destination,
+            Arc::clone(&self.sender),
+            self.sender_manifest_proof.clone(),
+        )
     }
 
     fn validate_sender_current(&self, app: &HubApp) -> Result<(), DeliveryRetryError> {
@@ -1015,6 +1410,8 @@ pub enum DeliveryRetryError {
     #[error(transparent)]
     HubCard(#[from] hub_store::HubCardStoreError),
     #[error(transparent)]
+    EndpointHints(#[from] hub_net::EndpointHintError),
+    #[error(transparent)]
     AccountView(Box<hub_store::AccountViewCheckpointStoreError>),
     #[error(transparent)]
     Governance(#[from] hub_store::GovernanceStoreError),
@@ -1026,12 +1423,24 @@ pub enum DeliveryRetryError {
     CoordinationUnavailable,
     #[error("delivery retry mailbox route is stale")]
     MailboxRouteStale,
+    #[error("delivery retry peer route is unavailable")]
+    PeerRouteUnavailable,
+    #[error("delivery retry manifest-refresh context is invalid")]
+    InvalidManifestRefreshContext,
     #[error("delivery retry packet has no renewable mailbox lifetime")]
     PacketExpired,
     #[error("delivery does not belong to the selected account route")]
     DeliveryRouteMismatch,
     #[error("retry policy requires a positive base delay bounded by its maximum")]
     InvalidPolicy,
+    #[error("friend packet revision authoring failed: {0}")]
+    FriendPacket(Box<crate::FriendPacketAuthoringError>),
+}
+
+impl From<crate::FriendPacketAuthoringError> for DeliveryRetryError {
+    fn from(error: crate::FriendPacketAuthoringError) -> Self {
+        Self::FriendPacket(Box::new(error))
+    }
 }
 
 impl From<hub_store::AccountViewCheckpointStoreError> for DeliveryRetryError {

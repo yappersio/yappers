@@ -7,7 +7,10 @@ use tokio::{
     task::JoinHandle,
 };
 
-use crate::{DeliveryMailboxTarget, DeliveryRetryError, DeliveryRetryTarget, HubApp, RetryPolicy};
+use crate::{
+    DeliveryMailboxTarget, DeliveryRetryError, DeliveryRetryTarget, HubApp, RetryPolicy,
+    delivery_retry::DeliveryManifestRefreshContext,
+};
 
 mod scheduler;
 
@@ -21,6 +24,7 @@ pub struct DeliveryRetryRoute {
     destination: IrohEndpointAddr,
     mailbox: Option<DeliveryMailboxTarget>,
     local_manifest_proof: ManifestProofBytes,
+    manifest_refresh: Option<DeliveryManifestRefreshContext>,
 }
 
 impl DeliveryRetryRoute {
@@ -60,7 +64,25 @@ impl DeliveryRetryRoute {
             destination,
             mailbox: None,
             local_manifest_proof,
+            manifest_refresh: None,
         })
+    }
+
+    pub fn with_manifest_refresh(
+        mut self,
+        app: Arc<HubApp>,
+        local_device: Arc<hub_crypto::DeviceKeyBundle>,
+        responder_device_id: hub_core::ids::DeviceId,
+        responder_device_generation: u32,
+    ) -> Result<Self, DeliveryRetryRuntimeError> {
+        self.manifest_refresh = Some(DeliveryManifestRefreshContext::new(
+            app,
+            self.retry_target(),
+            local_device,
+            responder_device_id,
+            responder_device_generation,
+        )?);
+        Ok(self)
     }
 
     pub fn with_mailbox(
@@ -92,6 +114,27 @@ impl DeliveryRetryRoute {
             peer_account: self.peer_account,
             local_manifest_proof: &self.local_manifest_proof,
         }
+    }
+
+    async fn flush(
+        &self,
+        retry: &crate::DeliveryRetry<'_>,
+        endpoint: &IrohEndpoint,
+        now_ms: u64,
+        limit: usize,
+        reset_backoff: bool,
+    ) -> Result<crate::DeliveryRetryReport, DeliveryRetryError> {
+        retry
+            .flush_route_configured(
+                endpoint,
+                self.retry_target(),
+                self.manifest_refresh.as_ref(),
+                now_ms,
+                limit,
+                reset_backoff,
+                None,
+            )
+            .await
     }
 }
 

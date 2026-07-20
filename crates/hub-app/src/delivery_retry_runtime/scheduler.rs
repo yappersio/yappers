@@ -427,20 +427,9 @@ async fn flush_routes(
         let endpoint = endpoint.clone();
         attempts.spawn(async move {
             let retry = app.delivery_retry().with_policy(config.policy);
-            if reset_backoff {
-                retry
-                    .flush_route_after_recovery(
-                        &endpoint,
-                        route.retry_target(),
-                        now_ms,
-                        config.batch_limit,
-                    )
-                    .await
-            } else {
-                retry
-                    .flush_route(&endpoint, route.retry_target(), now_ms, config.batch_limit)
-                    .await
-            }
+            route
+                .flush(&retry, &endpoint, now_ms, config.batch_limit, reset_backoff)
+                .await
         });
     }
     while let Some(result) = attempts.join_next().await {

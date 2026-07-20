@@ -34,6 +34,7 @@ use hub_core::{
     ids::{
         AccountId, CiphertextBlobHash, DeliveryId, FriendRequestId, IrohEndpointId, MailboxInboxId,
     },
+    mailbox::derive_friend_submission_capability_id,
     manifest::{
         DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
         RelayUrls, TransportBindingUnsigned,
@@ -69,7 +70,8 @@ use hub_net::{
 };
 use hub_store::{
     ContentPinOwnerId, ContentPinReason, ContentPinReference, ContentTransferDirection,
-    ContentTransferState, InitialIdentity, MESSAGE_ARCHIVE_CONTENT_TYPE, SenderSelector,
+    ContentTransferState, InitialIdentity, MESSAGE_ARCHIVE_CONTENT_TYPE, OutboxMailboxCopyState,
+    SenderSelector,
 };
 use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 use iroh::SecretKey;
@@ -2053,6 +2055,8 @@ async fn stale_manifest_refresh_and_retrieve_scenario() {
         governance_operations: GovernanceProofOperations::new(new_operations.clone()).unwrap(),
         checkpoint: None,
     };
+    let receiver_new_proof_bytes =
+        ManifestProofBytes::new(encode_canonical_body(&receiver_new_proof).unwrap()).unwrap();
     receiver_app
         .store()
         .governance()
@@ -2087,10 +2091,22 @@ async fn stale_manifest_refresh_and_retrieve_scenario() {
             FriendSubmissionSecret::from_bytes([91; 16]),
         ),
     );
+    let packet_ingress = FriendPacketIngress::with_clock(
+        Arc::clone(&receiver_app),
+        Arc::clone(&receiver_device),
+        receiver_new_proof_bytes,
+        later_time,
+    )
+    .unwrap();
     let router = HubRouterBuilder::new(server)
         .accept_handler(
             HubProtocol::ManifestRefresh,
             ManifestRefreshHandler::new(refresh_ingress),
+        )
+        .unwrap()
+        .accept_handler(
+            HubProtocol::FriendPacket,
+            FriendPacketHandler::new(packet_ingress),
         )
         .unwrap()
         .spawn()
@@ -2137,36 +2153,104 @@ async fn stale_manifest_refresh_and_retrieve_scenario() {
         retrieved.manifest.durable.manifest_id(),
         receiver_new_proof.manifest.manifest_id
     );
-    let refreshed = reopened
-        .friend_packet_authoring()
-        .refresh_stale_recipient_manifest(
-            Arc::clone(&sender_device),
-            sender_proof.clone(),
+    reopened
+        .deliveries()
+        .record_mailbox_acknowledgement(
             delivery_id,
-            &mut PatternEntropy(191),
+            OutboxMailboxCopyState {
+                delivery_revision: 0,
+                mailbox_endpoint_id: receiver_old_card.unsigned.mailbox_service_endpoint_id,
+                mailbox_inbox_id: receiver_old_card.unsigned.mailbox_inbox_id,
+                submission_capability_id: derive_friend_submission_capability_id(
+                    receiver_old_card.unsigned.friend_submission_secret,
+                ),
+                acknowledged_at_ms: 3_300,
+                requested_copy_expires_at_ms: 3_400,
+            },
         )
-        .await
+        .unwrap();
+    let retry_route = DeliveryRetryRoute::new(
+        &reopened,
+        sender_account,
+        receiver_account,
+        router.endpoint().addr(),
+        sender_proof.clone(),
+    )
+    .unwrap()
+    .with_manifest_refresh(
+        Arc::clone(&reopened),
+        Arc::clone(&sender_device),
+        receiver_device.device_id(),
+        receiver_device.generation(),
+    )
+    .unwrap();
+    let mut retry_runtime = DeliveryRetryRuntime::spawn(
+        Arc::clone(&reopened),
+        client.clone(),
+        Vec::new(),
+        DeliveryRetryRuntimeConfig::new(
+            Duration::from_secs(3_600),
+            1,
+            RetryPolicy::new(60_000, 60_000).unwrap(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        retry_runtime.wait_startup().await.unwrap(),
+        Default::default()
+    );
+    retry_runtime.upsert_route(retry_route).await.unwrap();
+    let retry_report = retry_runtime.flush_now(5_000).await.unwrap();
+    assert_eq!(retry_report.attempted, 1);
+    assert_eq!(retry_report.delivered, 1);
+    assert_eq!(retry_report.failed_routes, 0);
+    let refreshed_status = reopened
+        .store()
+        .outbox()
+        .status(delivery_id)
         .unwrap()
         .unwrap();
-
-    assert_eq!(refreshed.envelope.delivery_id, delivery_id);
-    assert_eq!(refreshed.envelope.delivery_revision, 1);
+    assert_eq!(refreshed_status.state, hub_store::OutboxState::Delivered);
+    let received_identity = reopened
+        .store()
+        .outbox()
+        .archived_received_receipt_identity(delivery_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(received_identity.delivery_revision, 1);
     assert_ne!(
-        refreshed.envelope.packet_id,
+        received_identity.packet_id,
         authored_packet.delivery.envelope.packet_id
     );
+    assert!(
+        reopened
+            .store()
+            .outbox()
+            .get(delivery_id)
+            .unwrap()
+            .is_none()
+    );
+    let refreshed = receiver_app
+        .store()
+        .inbox()
+        .lookup_packet(received_identity.packet_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(refreshed.delivery_id, delivery_id);
+    assert_eq!(refreshed.delivery_revision, 1);
+    assert_eq!(refreshed.packet_id, received_identity.packet_id);
     assert_eq!(
-        refreshed.envelope.recipient_manifest_id,
+        refreshed.recipient_manifest_id,
         receiver_new_proof.manifest.manifest_id
     );
-    assert_eq!(refreshed.envelope.recipient_key_slots.len(), 1);
+    assert_eq!(refreshed.recipient_key_slots.len(), 1);
     assert_eq!(
-        refreshed.envelope.recipient_key_slots.as_slice()[0].target_device,
+        refreshed.recipient_key_slots.as_slice()[0].target_device,
         receiver_device.device_id()
     );
     assert!(
         refreshed
-            .envelope
             .recipient_key_slots
             .as_slice()
             .iter()
@@ -2177,7 +2261,7 @@ async fn stale_manifest_refresh_and_retrieve_scenario() {
             &receiver_device,
             &receiver_new_proof.manifest,
             &sender_manifest,
-            &refreshed.envelope,
+            &refreshed,
         )
         .unwrap(),
         payload
@@ -2250,6 +2334,7 @@ async fn stale_manifest_refresh_and_retrieve_scenario() {
         decode_canonical_body::<ContentOffer>(&durable_payload).unwrap(),
         refreshed_offer
     );
+    retry_runtime.shutdown().await.unwrap();
     client.close().await;
     router.shutdown().await.unwrap();
     drop(reopened);

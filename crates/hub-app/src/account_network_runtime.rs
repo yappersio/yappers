@@ -446,7 +446,7 @@ struct AccountNetworkRoutes {
 }
 
 fn build_routes(
-    app: &HubApp,
+    app: &Arc<HubApp>,
     identity: LocalIdentity,
     device: Arc<hub_crypto::DeviceKeyBundle>,
     proof: hub_core::manifest::ManifestProofBytes,
@@ -507,6 +507,12 @@ fn build_routes(
             contact.peer_account,
             direct,
             proof.clone(),
+        )?
+        .with_manifest_refresh(
+            Arc::clone(app),
+            Arc::clone(&device),
+            binding.unsigned.device_id,
+            binding.unsigned.device_generation,
         )?;
         delivery.push(match mailbox {
             Ok(mailbox) => route.with_mailbox(app, mailbox, Arc::clone(&device))?,
