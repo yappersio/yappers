@@ -38,12 +38,14 @@ fn message_registry_is_exact_and_closed() {
         (MessageType::Content, 0x0015),
         (MessageType::ByteStream, 0x0016),
         (MessageType::LiveAudio, 0x0017),
+        (MessageType::MailboxResolverGovernance, 0x0018),
+        (MessageType::ManifestAuthority, 0x0019),
     ];
     for (message_type, code) in registered {
         assert_eq!(message_type.code(), code);
         assert_eq!(MessageType::from_code(code), Some(message_type));
     }
-    for code in [0, 0x0018, u16::MAX] {
+    for code in [0, 0x001a, u16::MAX] {
         assert_eq!(MessageType::from_code(code), None);
     }
 }
