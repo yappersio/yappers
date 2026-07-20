@@ -52,8 +52,7 @@ fn local_message_tamper_is_rejected() {
 #[test]
 fn local_message_every_metadata_binding_is_authenticated() {
     let (device, binding) = fixture(3);
-    let message =
-        seal_local_message(&device, &binding, b"bound", &mut FillEntropy(30)).unwrap();
+    let message = seal_local_message(&device, &binding, b"bound", &mut FillEntropy(30)).unwrap();
 
     let mut wrong_bindings = Vec::new();
     let mut wrong = binding;
@@ -95,8 +94,7 @@ fn local_message_every_metadata_binding_is_authenticated() {
 #[test]
 fn local_message_invalid_bindings_are_rejected_before_seal_and_open() {
     let (device, binding) = fixture(8);
-    let message =
-        seal_local_message(&device, &binding, b"valid", &mut FillEntropy(110)).unwrap();
+    let message = seal_local_message(&device, &binding, b"valid", &mut FillEntropy(110)).unwrap();
 
     let mut invalid_bindings = Vec::new();
     let mut invalid = binding;
@@ -130,8 +128,7 @@ fn local_message_invalid_bindings_are_rejected_before_seal_and_open() {
 #[test]
 fn local_message_wrong_device_and_generation_are_rejected() {
     let (device, binding) = fixture(4);
-    let message =
-        seal_local_message(&device, &binding, b"local", &mut FillEntropy(40)).unwrap();
+    let message = seal_local_message(&device, &binding, b"local", &mut FillEntropy(40)).unwrap();
 
     let other = DeviceKeyBundle::generate(1, &mut FillEntropy(70)).unwrap();
     assert_eq!(
@@ -157,8 +154,7 @@ fn local_message_wrong_device_and_generation_are_rejected() {
 fn local_message_accepts_exactly_sixteen_kibibytes() {
     let (device, binding) = fixture(5);
     let maximum = vec![b'x'; MAX_LOCAL_MESSAGE_BYTES];
-    let message =
-        seal_local_message(&device, &binding, &maximum, &mut FillEntropy(50)).unwrap();
+    let message = seal_local_message(&device, &binding, &maximum, &mut FillEntropy(50)).unwrap();
     assert_eq!(
         open_local_message(&device, &binding, &message)
             .unwrap()
@@ -186,8 +182,7 @@ fn local_message_invalid_utf8_is_rejected_before_and_after_sealing() {
         LocalMessageError::InvalidUtf8
     );
 
-    let message =
-        seal_validated_bytes(&device, &binding, &invalid, &mut FillEntropy(90)).unwrap();
+    let message = seal_validated_bytes(&device, &binding, &invalid, &mut FillEntropy(90)).unwrap();
     assert_eq!(
         open_local_message(&device, &binding, &message).unwrap_err(),
         LocalMessageError::InvalidUtf8
@@ -197,8 +192,7 @@ fn local_message_invalid_utf8_is_rejected_before_and_after_sealing() {
 #[test]
 fn local_message_domains_are_not_interchangeable() {
     let (device, binding) = fixture(7);
-    let message =
-        seal_local_message(&device, &binding, b"domains", &mut FillEntropy(100)).unwrap();
+    let message = seal_local_message(&device, &binding, b"domains", &mut FillEntropy(100)).unwrap();
     let key_aad = binding_aad(KEY_AAD_DOMAIN, &binding);
     let payload_aad = binding_aad(PAYLOAD_AAD_DOMAIN, &binding);
 

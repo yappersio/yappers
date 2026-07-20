@@ -333,10 +333,7 @@ fn refresh_required_sender_authority_is_rejected_without_inbox_effects() {
         )
         .unwrap_err();
 
-    assert!(matches!(
-        error,
-        InboxStoreError::SenderAuthorityUnavailable
-    ));
+    assert!(matches!(error, InboxStoreError::SenderAuthorityUnavailable));
     assert_eq!(
         store
             .inbox()
@@ -399,10 +396,7 @@ fn missing_sender_authority_is_rejected_without_inbox_effects() {
         )
         .unwrap_err();
 
-    assert!(matches!(
-        error,
-        InboxStoreError::SenderAuthorityUnavailable
-    ));
+    assert!(matches!(error, InboxStoreError::SenderAuthorityUnavailable));
     assert_eq!(
         store
             .inbox()

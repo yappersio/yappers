@@ -155,11 +155,7 @@ async fn production_bootstrap_retries_before_and_after_install_then_survives_res
         .await
         .unwrap();
     let proposal = pairing
-        .request_authorization_proposal(
-            &client,
-            router.endpoint().addr(),
-            &fixture.transcript,
-        )
+        .request_authorization_proposal(&client, router.endpoint().addr(), &fixture.transcript)
         .await
         .unwrap();
     let target = bundle

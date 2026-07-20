@@ -55,8 +55,7 @@ pub fn verify_account_governance_pages_for_bootstrap(
     request: &AccountGovernanceRequest,
     pages: &[AccountGovernancePage],
 ) -> Result<CryptographicallyVerifiedAccountGovernanceClosure, CryptoError> {
-    if derive_pairing_bootstrap_hash(bundle)
-        .map_err(|_| CryptoError::CanonicalTranscriptFailed)?
+    if derive_pairing_bootstrap_hash(bundle).map_err(|_| CryptoError::CanonicalTranscriptFailed)?
         != bootstrap_hash
     {
         return Err(CryptoError::SelectorMismatch);

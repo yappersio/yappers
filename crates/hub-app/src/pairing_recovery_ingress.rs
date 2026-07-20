@@ -447,11 +447,7 @@ mod tests {
 
         let wrong_source_endpoint = ingress.prepare_for_peer(
             fixture.transcript().offer.initiator_endpoint_id,
-            request(
-                &fixture,
-                source,
-                IrohEndpointId::from_bytes([98; 32]),
-            ),
+            request(&fixture, source, IrohEndpointId::from_bytes([98; 32])),
             PairingRecoveryExporterSecret::try_from_bytes([121; 32]).unwrap(),
         );
         assert!(matches!(
