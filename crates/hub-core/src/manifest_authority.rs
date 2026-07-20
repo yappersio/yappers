@@ -1,0 +1,733 @@
+//! Bounded root-governance evidence bound to one friend packet or receipt.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    bounded::BoundedVec,
+    codec::{
+        CanonicalBody, CanonicalShapeError, CanonicalWireError, WireBody, decode_canonical_body,
+        encode_canonical_body, private,
+    },
+    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    hub_card_governance_bootstrap::{
+        MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_AGGREGATE_CLOSURE_BYTES,
+        MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_OPERATIONS,
+        MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES,
+        MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_ENVELOPES,
+    },
+    ids::{
+        AccountId, DeviceId, GovernanceOpId, ManifestAuthorityBindingId,
+        ManifestAuthorityEnvelopeDigest, ManifestAuthorityEvidenceSetHash, ManifestId, PacketId,
+        ReceiptAuthoritySubjectId,
+    },
+    manifest::{ManifestGovernanceProof, ManifestProofBytes},
+    message::MessageType,
+    receipt::Receipt,
+    wire::{Ed25519Signature, WireVersion},
+};
+
+pub type ManifestAuthorityPageEnvelopes =
+    BoundedVec<RootGovernanceEnvelope, MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_ENVELOPES>;
+pub type ManifestAuthorityEvidenceEntries =
+    BoundedVec<ManifestAuthorityEvidenceEntry, MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_OPERATIONS>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ManifestAuthoritySubject {
+    Packet(PacketId),
+    Receipt(ReceiptAuthoritySubjectId),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManifestAuthorityCommitment {
+    pub version: WireVersion,
+    pub account_id: AccountId,
+    pub target_manifest_id: ManifestId,
+    pub target_manifest_generation: u32,
+    pub target_governance_heads: GovernanceRefs,
+    pub evidence_set_hash: ManifestAuthorityEvidenceSetHash,
+    pub operation_count: u32,
+    pub aggregate_closure_byte_count: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManifestAuthorityBindingUnsigned {
+    pub version: WireVersion,
+    pub subject: ManifestAuthoritySubject,
+    pub signer_device_id: DeviceId,
+    pub signer_device_generation: u32,
+    pub commitment: ManifestAuthorityCommitment,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManifestAuthorityBinding {
+    pub version: WireVersion,
+    pub binding_id: ManifestAuthorityBindingId,
+    pub unsigned: ManifestAuthorityBindingUnsigned,
+    pub device_signature: Ed25519Signature,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManifestAuthorityCarrier {
+    pub version: WireVersion,
+    pub binding: ManifestAuthorityBinding,
+    pub inline_manifest_proof: Option<ManifestProofBytes>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManifestAuthorityPage {
+    pub version: WireVersion,
+    pub binding_id: ManifestAuthorityBindingId,
+    pub commitment: ManifestAuthorityCommitment,
+    pub page_index: u32,
+    pub envelopes: ManifestAuthorityPageEnvelopes,
+    pub next_cursor: Option<GovernanceOpId>,
+    pub complete: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManifestAuthorityEvidenceEntry {
+    pub version: WireVersion,
+    pub governance_op_id: GovernanceOpId,
+    pub envelope_digest: ManifestAuthorityEnvelopeDigest,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManifestAuthorityEvidenceSetBody {
+    pub version: WireVersion,
+    pub account_id: AccountId,
+    pub entries: ManifestAuthorityEvidenceEntries,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssembledManifestAuthority {
+    pub binding: ManifestAuthorityBinding,
+    pub envelopes: Vec<RootGovernanceEnvelope>,
+}
+
+impl ManifestAuthorityCommitment {
+    pub fn validate_shape(&self) -> Result<(), ManifestAuthorityShapeError> {
+        if all_zero(self.account_id.as_bytes())
+            || all_zero(self.target_manifest_id.as_bytes())
+            || self.target_manifest_generation == 0
+            || !valid_heads(self.target_governance_heads.as_slice())
+            || all_zero(self.evidence_set_hash.as_bytes())
+            || !(1..=MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_OPERATIONS as u32)
+                .contains(&self.operation_count)
+            || !(1..=MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_AGGREGATE_CLOSURE_BYTES as u32)
+                .contains(&self.aggregate_closure_byte_count)
+        {
+            return Err(ManifestAuthorityShapeError::InvalidCommitment);
+        }
+        Ok(())
+    }
+
+    pub fn from_manifest_and_envelopes(
+        manifest: &crate::manifest::DeviceManifest,
+        envelopes: &[RootGovernanceEnvelope],
+    ) -> Result<Self, ManifestAuthorityShapeError> {
+        manifest
+            .validate_integrity()
+            .map_err(|_| ManifestAuthorityShapeError::ManifestMismatch)?;
+        validate_exact_ancestor_closure(manifest.id_body.governance_heads.as_slice(), envelopes)?;
+        let commitment = Self {
+            version: WireVersion::new(),
+            account_id: manifest.id_body.account_id,
+            target_manifest_id: manifest.manifest_id,
+            target_manifest_generation: manifest.id_body.generation,
+            target_governance_heads: manifest.id_body.governance_heads.clone(),
+            evidence_set_hash: derive_manifest_authority_evidence_set_hash(
+                manifest.id_body.account_id,
+                envelopes,
+            )?,
+            operation_count: u32::try_from(envelopes.len())
+                .map_err(|_| ManifestAuthorityShapeError::InvalidClosure)?,
+            aggregate_closure_byte_count: derive_manifest_authority_aggregate_closure_byte_count(
+                envelopes,
+            )?,
+        };
+        commitment.validate_shape()?;
+        Ok(commitment)
+    }
+}
+
+impl ManifestAuthorityBindingUnsigned {
+    pub fn validate_shape(&self) -> Result<(), ManifestAuthorityShapeError> {
+        self.commitment.validate_shape()?;
+        if all_zero(self.signer_device_id.as_bytes()) || self.signer_device_generation == 0 {
+            return Err(ManifestAuthorityShapeError::InvalidBinding);
+        }
+        match self.subject {
+            ManifestAuthoritySubject::Packet(packet_id) => {
+                if all_zero(packet_id.as_bytes()) {
+                    return Err(ManifestAuthorityShapeError::InvalidSubject);
+                }
+            }
+            ManifestAuthoritySubject::Receipt(receipt_id) => {
+                if all_zero(receipt_id.as_bytes()) {
+                    return Err(ManifestAuthorityShapeError::InvalidSubject);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl ManifestAuthorityBinding {
+    pub fn validate_shape(&self) -> Result<(), ManifestAuthorityShapeError> {
+        self.unsigned.validate_shape()?;
+        if derive_manifest_authority_binding_id(&self.unsigned)? != self.binding_id {
+            return Err(ManifestAuthorityShapeError::IdentifierMismatch);
+        }
+        Ok(())
+    }
+}
+
+impl ManifestAuthorityCarrier {
+    pub fn validate_shape(&self) -> Result<(), ManifestAuthorityShapeError> {
+        self.binding.validate_shape()?;
+        if let Some(proof_bytes) = &self.inline_manifest_proof {
+            let proof = decode_canonical_body::<ManifestGovernanceProof>(proof_bytes.as_slice())
+                .map_err(|_| ManifestAuthorityShapeError::InvalidInlineProof)?;
+            let commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
+                &proof.manifest,
+                proof.governance_operations.as_slice(),
+            )?;
+            if commitment != self.binding.unsigned.commitment {
+                return Err(ManifestAuthorityShapeError::CommitmentMismatch);
+            }
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub const fn requires_pages(&self) -> bool {
+        self.inline_manifest_proof.is_none()
+    }
+}
+
+impl ManifestAuthorityPage {
+    pub fn validate_shape(&self) -> Result<(), ManifestAuthorityShapeError> {
+        self.commitment.validate_shape()?;
+        if all_zero(self.binding_id.as_bytes())
+            || self.envelopes.is_empty()
+            || self.envelopes.len() > self.commitment.operation_count as usize
+            || !valid_envelopes(self.commitment.account_id, self.envelopes.as_slice())
+        {
+            return Err(ManifestAuthorityShapeError::InvalidPage);
+        }
+        let last = self
+            .envelopes
+            .as_slice()
+            .last()
+            .expect("validated authority page is non-empty")
+            .unsigned
+            .governance_op_id;
+        if self.complete != self.next_cursor.is_none()
+            || self.next_cursor.is_some_and(|cursor| cursor != last)
+        {
+            return Err(ManifestAuthorityShapeError::InvalidPagination);
+        }
+        Ok(())
+    }
+}
+
+impl ManifestAuthorityEvidenceSetBody {
+    pub fn from_envelopes(
+        account_id: AccountId,
+        envelopes: &[RootGovernanceEnvelope],
+    ) -> Result<Self, ManifestAuthorityShapeError> {
+        if !valid_envelopes(account_id, envelopes) {
+            return Err(ManifestAuthorityShapeError::InvalidEvidenceSet);
+        }
+        let entries = envelopes
+            .iter()
+            .map(|envelope| {
+                Ok(ManifestAuthorityEvidenceEntry {
+                    version: WireVersion::new(),
+                    governance_op_id: envelope.unsigned.governance_op_id,
+                    envelope_digest: derive_manifest_authority_envelope_digest(envelope)?,
+                })
+            })
+            .collect::<Result<Vec<_>, ManifestAuthorityShapeError>>()?;
+        Ok(Self {
+            version: WireVersion::new(),
+            account_id,
+            entries: ManifestAuthorityEvidenceEntries::new(entries)
+                .map_err(|_| ManifestAuthorityShapeError::InvalidEvidenceSet)?,
+        })
+    }
+
+    pub fn validate_shape(&self) -> Result<(), ManifestAuthorityShapeError> {
+        if all_zero(self.account_id.as_bytes())
+            || self.entries.is_empty()
+            || self
+                .entries
+                .as_slice()
+                .windows(2)
+                .any(|pair| pair[0].governance_op_id >= pair[1].governance_op_id)
+            || self.entries.as_slice().iter().any(|entry| {
+                all_zero(entry.governance_op_id.as_bytes())
+                    || all_zero(entry.envelope_digest.as_bytes())
+            })
+        {
+            return Err(ManifestAuthorityShapeError::InvalidEvidenceSet);
+        }
+        Ok(())
+    }
+}
+
+pub fn assemble_manifest_authority_pages(
+    carrier: &ManifestAuthorityCarrier,
+    pages: &[ManifestAuthorityPage],
+) -> Result<AssembledManifestAuthority, ManifestAuthorityShapeError> {
+    carrier.validate_shape()?;
+    if let Some(proof_bytes) = &carrier.inline_manifest_proof {
+        if !pages.is_empty() {
+            return Err(ManifestAuthorityShapeError::InvalidPagination);
+        }
+        let proof = decode_canonical_body::<ManifestGovernanceProof>(proof_bytes.as_slice())
+            .map_err(|_| ManifestAuthorityShapeError::InvalidInlineProof)?;
+        return Ok(AssembledManifestAuthority {
+            binding: carrier.binding.clone(),
+            envelopes: proof.governance_operations.into_inner(),
+        });
+    }
+    if pages.is_empty() {
+        return Err(ManifestAuthorityShapeError::InvalidPagination);
+    }
+    let commitment = &carrier.binding.unsigned.commitment;
+    let maximum_pages = (commitment.operation_count as usize)
+        .div_ceil(MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_ENVELOPES);
+    if pages.len() > maximum_pages {
+        return Err(ManifestAuthorityShapeError::InvalidPagination);
+    }
+    let mut envelopes = Vec::new();
+    let mut aggregate_bytes = 0usize;
+    for (index, page) in pages.iter().enumerate() {
+        page.validate_shape()?;
+        encode_canonical_body(page).map_err(|_| ManifestAuthorityShapeError::InvalidPage)?;
+        if page.binding_id != carrier.binding.binding_id
+            || page.commitment != *commitment
+            || page.page_index
+                != u32::try_from(index)
+                    .map_err(|_| ManifestAuthorityShapeError::InvalidPagination)?
+            || page.complete != (index + 1 == pages.len())
+        {
+            return Err(ManifestAuthorityShapeError::BindingMismatch);
+        }
+        if let (Some(previous), Some(next)) = (
+            envelopes
+                .last()
+                .map(|value: &RootGovernanceEnvelope| value.unsigned.governance_op_id),
+            page.envelopes
+                .as_slice()
+                .first()
+                .map(|value| value.unsigned.governance_op_id),
+        ) && previous >= next
+        {
+            return Err(ManifestAuthorityShapeError::InvalidPagination);
+        }
+        for envelope in page.envelopes.as_slice() {
+            if envelopes.len() >= commitment.operation_count as usize {
+                return Err(ManifestAuthorityShapeError::InvalidClosure);
+            }
+            aggregate_bytes = aggregate_bytes
+                .checked_add(
+                    encode_canonical_body(envelope)
+                        .map_err(|_| ManifestAuthorityShapeError::InvalidClosure)?
+                        .len(),
+                )
+                .filter(|bytes| *bytes <= commitment.aggregate_closure_byte_count as usize)
+                .ok_or(ManifestAuthorityShapeError::InvalidClosure)?;
+            envelopes.push(envelope.clone());
+        }
+    }
+    if envelopes.len() != commitment.operation_count as usize
+        || aggregate_bytes != commitment.aggregate_closure_byte_count as usize
+    {
+        return Err(ManifestAuthorityShapeError::InvalidClosure);
+    }
+    validate_exact_ancestor_closure(commitment.target_governance_heads.as_slice(), &envelopes)?;
+    if derive_manifest_authority_evidence_set_hash(commitment.account_id, &envelopes)?
+        != commitment.evidence_set_hash
+    {
+        return Err(ManifestAuthorityShapeError::CommitmentMismatch);
+    }
+    Ok(AssembledManifestAuthority {
+        binding: carrier.binding.clone(),
+        envelopes,
+    })
+}
+
+pub fn derive_manifest_authority_binding_id(
+    unsigned: &ManifestAuthorityBindingUnsigned,
+) -> Result<ManifestAuthorityBindingId, ManifestAuthorityShapeError> {
+    let bytes =
+        encode_canonical_body(unsigned).map_err(|_| ManifestAuthorityShapeError::InvalidBinding)?;
+    Ok(ManifestAuthorityBindingId::from_bytes(blake3::derive_key(
+        "hub.manifest-authority-binding-id.v1",
+        &bytes,
+    )))
+}
+
+pub fn derive_receipt_authority_subject_id(
+    receipt: &Receipt,
+) -> Result<ReceiptAuthoritySubjectId, CanonicalWireError> {
+    let bytes = encode_canonical_body(receipt)?;
+    Ok(ReceiptAuthoritySubjectId::from_bytes(blake3::derive_key(
+        "hub.receipt-authority-subject-id.v1",
+        &bytes,
+    )))
+}
+
+pub fn derive_manifest_authority_evidence_set_hash(
+    account_id: AccountId,
+    envelopes: &[RootGovernanceEnvelope],
+) -> Result<ManifestAuthorityEvidenceSetHash, ManifestAuthorityShapeError> {
+    let body = ManifestAuthorityEvidenceSetBody::from_envelopes(account_id, envelopes)?;
+    body.validate_shape()?;
+    let bytes = encode_canonical_body(&body)
+        .map_err(|_| ManifestAuthorityShapeError::InvalidEvidenceSet)?;
+    Ok(ManifestAuthorityEvidenceSetHash::from_bytes(
+        blake3::derive_key("hub.manifest-authority-evidence-set.v1", &bytes),
+    ))
+}
+
+pub fn derive_manifest_authority_envelope_digest(
+    envelope: &RootGovernanceEnvelope,
+) -> Result<ManifestAuthorityEnvelopeDigest, ManifestAuthorityShapeError> {
+    envelope
+        .validate_integrity()
+        .map_err(|_| ManifestAuthorityShapeError::InvalidEvidenceSet)?;
+    let bytes = encode_canonical_body(envelope)
+        .map_err(|_| ManifestAuthorityShapeError::InvalidEvidenceSet)?;
+    Ok(ManifestAuthorityEnvelopeDigest::from_bytes(
+        blake3::derive_key("hub.manifest-authority-envelope-digest.v1", &bytes),
+    ))
+}
+
+pub fn derive_manifest_authority_aggregate_closure_byte_count(
+    envelopes: &[RootGovernanceEnvelope],
+) -> Result<u32, ManifestAuthorityShapeError> {
+    let bytes = envelopes.iter().try_fold(0usize, |total, envelope| {
+        total
+            .checked_add(
+                encode_canonical_body(envelope)
+                    .map_err(|_| ManifestAuthorityShapeError::InvalidClosure)?
+                    .len(),
+            )
+            .ok_or(ManifestAuthorityShapeError::InvalidClosure)
+    })?;
+    if bytes == 0 || bytes > MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_AGGREGATE_CLOSURE_BYTES {
+        return Err(ManifestAuthorityShapeError::InvalidClosure);
+    }
+    u32::try_from(bytes).map_err(|_| ManifestAuthorityShapeError::InvalidClosure)
+}
+
+fn validate_exact_ancestor_closure(
+    target_heads: &[GovernanceOpId],
+    envelopes: &[RootGovernanceEnvelope],
+) -> Result<(), ManifestAuthorityShapeError> {
+    if !valid_heads(target_heads) {
+        return Err(ManifestAuthorityShapeError::InvalidClosure);
+    }
+    let by_id = envelopes
+        .iter()
+        .map(|envelope| (envelope.unsigned.governance_op_id, envelope))
+        .collect::<BTreeMap<_, _>>();
+    let mut pending = target_heads.to_vec();
+    let mut reachable = BTreeSet::new();
+    while let Some(operation_id) = pending.pop() {
+        if !reachable.insert(operation_id) {
+            continue;
+        }
+        let envelope = by_id
+            .get(&operation_id)
+            .ok_or(ManifestAuthorityShapeError::InvalidClosure)?;
+        pending.extend(envelope.unsigned.id_body.parents.as_slice().iter().copied());
+    }
+    if reachable.len() != envelopes.len() {
+        return Err(ManifestAuthorityShapeError::InvalidClosure);
+    }
+    Ok(())
+}
+
+fn valid_heads(heads: &[GovernanceOpId]) -> bool {
+    !heads.is_empty()
+        && !heads.iter().any(|head| all_zero(head.as_bytes()))
+        && heads.windows(2).all(|pair| pair[0] < pair[1])
+}
+
+fn valid_envelopes(account_id: AccountId, envelopes: &[RootGovernanceEnvelope]) -> bool {
+    !envelopes.is_empty()
+        && envelopes.len() <= MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_OPERATIONS
+        && envelopes
+            .windows(2)
+            .all(|pair| pair[0].unsigned.governance_op_id < pair[1].unsigned.governance_op_id)
+        && envelopes.iter().all(|envelope| {
+            envelope.unsigned.id_body.account_id == account_id
+                && envelope.validate_integrity().is_ok()
+        })
+}
+
+fn all_zero(bytes: &[u8]) -> bool {
+    bytes.iter().all(|byte| *byte == 0)
+}
+
+macro_rules! canonical {
+    ($type:ty, $name:literal, $max:expr, $validator:expr) => {
+        impl private::Sealed for $type {}
+        impl CanonicalBody for $type {
+            const BODY_NAME: &'static str = $name;
+            const MAX_BODY_BYTES: usize = $max;
+
+            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+                ($validator)(self).map_err(|_| CanonicalShapeError::new(concat!("invalid ", $name)))
+            }
+        }
+    };
+}
+
+canonical!(
+    ManifestAuthorityCommitment,
+    "manifest-authority-commitment-v1",
+    4 * 1024,
+    ManifestAuthorityCommitment::validate_shape
+);
+canonical!(
+    ManifestAuthorityBindingUnsigned,
+    "manifest-authority-binding-unsigned-v1",
+    16 * 1024,
+    ManifestAuthorityBindingUnsigned::validate_shape
+);
+canonical!(
+    ManifestAuthorityBinding,
+    "manifest-authority-binding-v1",
+    16 * 1024,
+    ManifestAuthorityBinding::validate_shape
+);
+canonical!(
+    ManifestAuthorityCarrier,
+    "manifest-authority-carrier-v1",
+    crate::limits::MANIFEST_PROOF_BYTES + 16 * 1024,
+    ManifestAuthorityCarrier::validate_shape
+);
+canonical!(
+    ManifestAuthorityEvidenceSetBody,
+    "manifest-authority-evidence-set-v1",
+    7 * 1024 * 1024,
+    ManifestAuthorityEvidenceSetBody::validate_shape
+);
+canonical!(
+    ManifestAuthorityPage,
+    "manifest-authority-page-v1",
+    MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES,
+    ManifestAuthorityPage::validate_shape
+);
+
+impl WireBody for ManifestAuthorityPage {
+    const MESSAGE_TYPE: MessageType = MessageType::ManifestAuthority;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ManifestAuthorityShapeError {
+    #[error("manifest authority commitment is invalid")]
+    InvalidCommitment,
+    #[error("manifest authority subject is invalid")]
+    InvalidSubject,
+    #[error("manifest authority binding is invalid")]
+    InvalidBinding,
+    #[error("manifest authority binding identifier mismatches")]
+    IdentifierMismatch,
+    #[error("manifest authority inline proof is invalid")]
+    InvalidInlineProof,
+    #[error("manifest authority commitment mismatches its evidence")]
+    CommitmentMismatch,
+    #[error("manifest authority binding or page selectors mismatch")]
+    BindingMismatch,
+    #[error("manifest authority page is invalid")]
+    InvalidPage,
+    #[error("manifest authority page sequence is invalid")]
+    InvalidPagination,
+    #[error("manifest authority closure is incomplete or invalid")]
+    InvalidClosure,
+    #[error("manifest authority evidence set is invalid")]
+    InvalidEvidenceSet,
+    #[error("manifest authority manifest selectors mismatch")]
+    ManifestMismatch,
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        bounded::{BoundedBytes, BoundedVec},
+        codec::encode_canonical_body,
+        governance::{
+            DeviceAuthorizedPayload, GovernanceOpIdBody, RootGovernanceEnvelope,
+            RootGovernanceUnsigned, derive_governance_op_id,
+        },
+        ids::{AccountId, DeviceId, IrohEndpointId, MailboxInboxId, PacketId},
+        manifest::{
+            ActiveDeviceEntry, DeviceManifest, GovernanceProofOperations, ManifestGovernanceProof,
+            ManifestIdBody, ManifestProofBytes, TransportBinding, TransportBindingUnsigned,
+            derive_manifest_id,
+        },
+        manifest_authority::{
+            ManifestAuthorityBinding, ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier,
+            ManifestAuthorityCommitment, ManifestAuthorityPage, ManifestAuthorityPageEnvelopes,
+            ManifestAuthoritySubject, assemble_manifest_authority_pages,
+            derive_manifest_authority_binding_id,
+        },
+        wire::{
+            Ed25519PublicKey, Ed25519Signature, GovernanceActionKind, WireVersion, X25519PublicKey,
+        },
+    };
+
+    fn fixture() -> (
+        DeviceManifest,
+        RootGovernanceEnvelope,
+        ManifestAuthorityBindingUnsigned,
+    ) {
+        let version = WireVersion::new();
+        let account_id = AccountId::from_bytes([1; 32]);
+        let device_id = DeviceId::from_bytes([2; 32]);
+        let signing_public_key = Ed25519PublicKey::from_bytes([3; 32]);
+        let encryption_public_key = X25519PublicKey::from_bytes([4; 32]);
+        let mailbox_inbox_id = MailboxInboxId::from_bytes([5; 32]);
+        let transport_binding = TransportBinding {
+            version,
+            unsigned: TransportBindingUnsigned {
+                version,
+                account_id,
+                device_id,
+                device_generation: 1,
+                iroh_endpoint_id: IrohEndpointId::from_bytes([6; 32]),
+                addressing_generation: 1,
+                direct_addresses: BoundedVec::new(Vec::new()).unwrap(),
+                relay_urls: BoundedVec::new(Vec::new()).unwrap(),
+            },
+            device_signature: Ed25519Signature::from_bytes([7; 64]),
+        };
+        let payload = DeviceAuthorizedPayload {
+            version,
+            device_id,
+            device_generation: 1,
+            signing_public_key,
+            encryption_public_key,
+            initial_transport_binding: transport_binding.clone(),
+            mailbox_inbox_id,
+        };
+        let id_body = GovernanceOpIdBody {
+            version,
+            account_id,
+            parents: BoundedVec::new(Vec::new()).unwrap(),
+            logical_height: 0,
+            action_kind: GovernanceActionKind::AUTHORIZE,
+            action_schema_version: 1,
+            action_payload: BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap(),
+        };
+        let operation = RootGovernanceEnvelope {
+            version,
+            unsigned: RootGovernanceUnsigned {
+                version,
+                governance_op_id: derive_governance_op_id(&id_body).unwrap(),
+                id_body,
+            },
+            root_signature: Ed25519Signature::from_bytes([8; 64]),
+        };
+        let manifest_body = ManifestIdBody {
+            version,
+            account_id,
+            generation: 1,
+            governance_heads: BoundedVec::new(vec![operation.unsigned.governance_op_id]).unwrap(),
+            active_devices: BoundedVec::new(vec![ActiveDeviceEntry {
+                device_id,
+                device_generation: 1,
+                signing_public_key,
+                encryption_public_key,
+                transport_binding,
+            }])
+            .unwrap(),
+            mailbox_inbox_id,
+        };
+        let manifest = DeviceManifest {
+            version,
+            manifest_id: derive_manifest_id(&manifest_body).unwrap(),
+            id_body: manifest_body,
+        };
+        let commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
+            &manifest,
+            std::slice::from_ref(&operation),
+        )
+        .unwrap();
+        let unsigned = ManifestAuthorityBindingUnsigned {
+            version,
+            subject: ManifestAuthoritySubject::Packet(PacketId::from_bytes([9; 32])),
+            signer_device_id: device_id,
+            signer_device_generation: 1,
+            commitment,
+        };
+        (manifest, operation, unsigned)
+    }
+
+    fn binding(unsigned: ManifestAuthorityBindingUnsigned) -> ManifestAuthorityBinding {
+        ManifestAuthorityBinding {
+            version: WireVersion::new(),
+            binding_id: derive_manifest_authority_binding_id(&unsigned).unwrap(),
+            unsigned,
+            device_signature: Ed25519Signature::from_bytes([10; 64]),
+        }
+    }
+
+    #[test]
+    fn inline_and_paged_authority_assemble_identically() {
+        let (manifest, operation, unsigned) = fixture();
+        let binding = binding(unsigned);
+        let proof = ManifestGovernanceProof {
+            version: WireVersion::new(),
+            manifest,
+            governance_operations: GovernanceProofOperations::new(vec![operation.clone()]).unwrap(),
+            checkpoint: None,
+        };
+        let inline = ManifestAuthorityCarrier {
+            version: WireVersion::new(),
+            binding: binding.clone(),
+            inline_manifest_proof: Some(
+                ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap(),
+            ),
+        };
+        let proofless = ManifestAuthorityCarrier {
+            version: WireVersion::new(),
+            binding: binding.clone(),
+            inline_manifest_proof: None,
+        };
+        let page = ManifestAuthorityPage {
+            version: WireVersion::new(),
+            binding_id: binding.binding_id,
+            commitment: binding.unsigned.commitment.clone(),
+            page_index: 0,
+            envelopes: ManifestAuthorityPageEnvelopes::new(vec![operation.clone()]).unwrap(),
+            next_cursor: None,
+            complete: true,
+        };
+
+        assert_eq!(
+            assemble_manifest_authority_pages(&inline, &[])
+                .unwrap()
+                .envelopes,
+            vec![operation.clone()]
+        );
+        assert_eq!(
+            assemble_manifest_authority_pages(&proofless, std::slice::from_ref(&page))
+                .unwrap()
+                .envelopes,
+            vec![operation]
+        );
+
+        let mut tampered = page;
+        tampered.commitment.operation_count = 2;
+        assert!(assemble_manifest_authority_pages(&proofless, &[tampered]).is_err());
+    }
+}

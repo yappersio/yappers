@@ -33,6 +33,7 @@ pub enum MessageType {
     ByteStream = 0x0016,
     LiveAudio = 0x0017,
     MailboxResolverGovernance = 0x0018,
+    ManifestAuthority = 0x0019,
 }
 
 impl MessageType {
@@ -64,6 +65,7 @@ impl MessageType {
             0x0016 => Some(Self::ByteStream),
             0x0017 => Some(Self::LiveAudio),
             0x0018 => Some(Self::MailboxResolverGovernance),
+            0x0019 => Some(Self::ManifestAuthority),
             _ => None,
         }
     }

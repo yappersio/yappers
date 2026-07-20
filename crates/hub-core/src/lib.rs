@@ -28,6 +28,7 @@ pub mod limits;
 pub mod mailbox;
 mod mailbox_resolver_governance;
 pub mod manifest;
+pub mod manifest_authority;
 pub mod manifest_refresh;
 pub mod message;
 pub mod packet;

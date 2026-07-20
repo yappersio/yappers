@@ -14,6 +14,7 @@ use hub_core::{
     },
     ids::{DeviceId, EncryptionKeyId},
     manifest::{ManifestGovernanceProof, TransportBinding, TransportBindingUnsigned},
+    manifest_authority::{ManifestAuthorityBinding, ManifestAuthorityBindingUnsigned},
     packet::PacketSignable,
     pairing_recovery::{
         PairingRecoveryBootstrap, PairingRecoveryBootstrapUnsigned, PairingRecoveryInstalled,
@@ -39,8 +40,8 @@ use crate::{
         sign_catalog_page, sign_catalog_request, sign_content_provider_claim,
         sign_device_operation, sign_hub_card, sign_hub_card_governance_bootstrap_anchor,
         sign_hub_card_governance_bootstrap_page, sign_mailbox_device_command,
-        sign_manifest_refresh_page, sign_manifest_refresh_request, sign_packet,
-        sign_pairing_recovery_bootstrap, sign_pairing_recovery_installed,
+        sign_manifest_authority_binding, sign_manifest_refresh_page, sign_manifest_refresh_request,
+        sign_packet, sign_pairing_recovery_bootstrap, sign_pairing_recovery_installed,
         sign_pairing_recovery_request, sign_peer_governance_page, sign_peer_governance_request,
         sign_profile_card, sign_receipt, sign_relationship_event, sign_room_durability_claim,
         sign_room_operation, sign_room_provider_hint, sign_room_session_proof,
@@ -466,6 +467,18 @@ impl DeviceKeyBundle {
             return Err(CryptoError::SigningIdentityMismatch);
         }
         sign_manifest_refresh_page(&self.signing_key.0, unsigned)
+    }
+
+    pub fn sign_manifest_authority_binding(
+        &self,
+        unsigned: ManifestAuthorityBindingUnsigned,
+    ) -> Result<ManifestAuthorityBinding, CryptoError> {
+        if unsigned.signer_device_id != self.device_id
+            || unsigned.signer_device_generation != self.generation
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        sign_manifest_authority_binding(&self.signing_key.0, unsigned)
     }
 
     pub fn sign_account_governance_page(

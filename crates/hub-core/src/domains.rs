@@ -54,6 +54,7 @@ pub enum SignatureDomain {
     StreamResumeCapability,
     StreamSessionProof,
     AudioSessionProof,
+    ManifestAuthorityBinding,
 }
 
 impl SignatureDomain {
@@ -101,6 +102,7 @@ impl SignatureDomain {
             Self::StreamResumeCapability => b"hub.stream-resume-capability.v1",
             Self::StreamSessionProof => b"hub.byte-stream-session-proof.v1",
             Self::AudioSessionProof => b"hub.live-audio-session-proof.v1",
+            Self::ManifestAuthorityBinding => b"hub.manifest-authority-binding.v1",
         }
     }
 
@@ -137,6 +139,7 @@ impl SignatureDomain {
             Self::ContentProviderClaim => MessageType::Content,
             Self::StreamResumeCapability | Self::StreamSessionProof => MessageType::ByteStream,
             Self::AudioSessionProof => MessageType::LiveAudio,
+            Self::ManifestAuthorityBinding => MessageType::ManifestAuthority,
         }
     }
 }

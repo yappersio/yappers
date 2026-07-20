@@ -280,6 +280,26 @@ fixed_id!(
     32
 );
 fixed_id!(
+    /// Domain-separated identity of one signed friend authority binding.
+    ManifestAuthorityBindingId,
+    32
+);
+fixed_id!(
+    /// Domain-separated hash of one friend authority governance evidence set.
+    ManifestAuthorityEvidenceSetHash,
+    32
+);
+fixed_id!(
+    /// Domain-separated digest of one friend authority governance envelope.
+    ManifestAuthorityEnvelopeDigest,
+    32
+);
+fixed_id!(
+    /// Domain-separated digest of one complete signed receipt authority subject.
+    ReceiptAuthoritySubjectId,
+    32
+);
+fixed_id!(
     /// Domain-separated identity of one signed manifest-refresh request.
     ManifestRefreshRequestId,
     32
