@@ -24,37 +24,31 @@ use hub_core::{
         RelayUrls, TransportBinding, TransportBindingUnsigned, derive_manifest_id,
     },
     pairing::{
-        PairingApproverChallenge, PairingAuthorizationProposal, PairingAuthorizationRequest,
-        PairingDirectAddresses, PairingPreAuthorizationTranscript, PairingRelayUrls,
-        PairingSessionOffer, PairingSessionSecret, derive_pairing_transcript_digest,
+        PairingApproverChallenge, PairingAuthorizationProposal, PairingDirectAddresses,
+        PairingPreAuthorizationTranscript, PairingRelayUrls, PairingSessionOffer,
+        derive_pairing_transcript_digest,
     },
     pairing_bootstrap::{
-        PairingBootstrapBundle, PairingBootstrapCatchUpPlan, PairingBootstrapConfirmation,
-        PairingBootstrapDocuments, PairingBootstrapEnvelope,
+        PairingBootstrapBundle, PairingBootstrapCatchUpPlan, PairingBootstrapDocuments,
     },
     pairing_recovery::{PairingRecoveryDeviceSelector, PairingRecoveryInstalled},
-    wire::{PairingConfirmationRole, PairingMode, PairingNonce, WireVersion},
+    wire::{PairingMode, PairingNonce, WireVersion},
 };
 use hub_crypto::{
-    AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, PairingExporterSecret,
-    PairingRecoveryExporterSecret, RootSigningKey, create_pairing_authorization_proposal,
-    open_pairing_confirmation, prepare_pairing_recovery_request, seal_pairing_confirmation,
+    AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, PairingRecoveryExporterSecret,
+    RootSigningKey, create_pairing_authorization_proposal, prepare_pairing_recovery_request,
     seal_pairing_recovery_bootstrap, verify_pairing_recovery_request,
 };
 use hub_net::{
     AuthenticatedTransportPeer, EndpointConfig, EndpointMode, HubProtocol, HubRouterBuilder,
-    PairingBootstrapDelivery, PairingBootstrapService, PairingClient, PairingHandler,
-    PairingRecoveryClient, PairingRecoveryClientError, PairingRecoveryService,
-    PairingRecoveryServiceError, PairingResponseDelivery, PairingService, PairingServiceError,
-    PreparedPairingBootstrap, PreparedPairingRecovery, PreparedPairingResponse,
+    PairingRecoveryClient, PairingRecoveryClientError, PairingRecoveryHandler,
+    PairingRecoveryService, PairingRecoveryServiceError, PreparedPairingRecovery,
 };
 use iroh::SecretKey;
 use tokio::sync::Mutex;
 
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-const QR_SESSION_SECRET: [u8; 32] = [0x70; 32];
-
 struct PatternEntropy(u8);
 
 impl EntropySource for PatternEntropy {
@@ -172,137 +166,13 @@ impl PairingRecoveryService for RecoveryService {
     }
 }
 
-struct QrPairingService {
-    initiator: Arc<DeviceKeyBundle>,
-    transcript: PairingPreAuthorizationTranscript,
-    entropy: Mutex<PatternEntropy>,
-}
-
-impl fmt::Debug for QrPairingService {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("QrPairingService")
-            .finish_non_exhaustive()
-    }
-}
-
-impl PairingService for QrPairingService {
-    type Pending = ();
-
-    async fn prepare(
-        &self,
-        _peer: AuthenticatedTransportPeer,
-        transcript: PairingPreAuthorizationTranscript,
-        exporter: PairingExporterSecret,
-        confirmation: hub_core::pairing::PairingConfirmation,
-    ) -> Result<PreparedPairingResponse<Self::Pending>, PairingServiceError> {
-        if transcript != self.transcript {
-            return Err(PairingServiceError::Rejected);
-        }
-        let secret = PairingSessionSecret::from_bytes(QR_SESSION_SECRET);
-        open_pairing_confirmation(
-            self.initiator.encryption_key(),
-            &secret,
-            &exporter,
-            &transcript,
-            PairingConfirmationRole::APPROVER,
-            &confirmation,
-        )
-        .map_err(|_| PairingServiceError::Rejected)?;
-        let mut entropy = self.entropy.lock().await;
-        let response = seal_pairing_confirmation(
-            &secret,
-            &exporter,
-            &transcript,
-            PairingConfirmationRole::INITIATOR,
-            &mut *entropy,
-        )
-        .map_err(|_| PairingServiceError::Rejected)?;
-        Ok(PreparedPairingResponse::new(response, ()))
-    }
-
-    fn finalize(
-        &self,
-        (): Self::Pending,
-        _delivery: PairingResponseDelivery,
-    ) -> Result<(), PairingServiceError> {
-        Ok(())
-    }
-
-    async fn authorization_proposal(
-        &self,
-        _peer: AuthenticatedTransportPeer,
-        _request: PairingAuthorizationRequest,
-    ) -> Result<PairingAuthorizationProposal, PairingServiceError> {
-        Err(PairingServiceError::Rejected)
-    }
-}
-
-impl PairingBootstrapService for QrPairingService {
-    type BootstrapPending = ();
-
-    async fn bootstrap_transcript(
-        &self,
-        _peer: AuthenticatedTransportPeer,
-        _session_id: PairingSessionId,
-    ) -> Result<PairingPreAuthorizationTranscript, PairingServiceError> {
-        Err(PairingServiceError::Rejected)
-    }
-
-    async fn prepare_bootstrap(
-        &self,
-        _peer: AuthenticatedTransportPeer,
-        _transcript: PairingPreAuthorizationTranscript,
-        _exporter: PairingExporterSecret,
-        _envelope: PairingBootstrapEnvelope,
-    ) -> Result<PreparedPairingBootstrap<Self::BootstrapPending>, PairingServiceError> {
-        Err(PairingServiceError::Rejected)
-    }
-
-    async fn verify_bootstrap_pages(
-        &self,
-        (): &mut Self::BootstrapPending,
-        _pages: Vec<AccountGovernancePage>,
-    ) -> Result<(), PairingServiceError> {
-        Err(PairingServiceError::Rejected)
-    }
-
-    fn install_bootstrap(
-        &self,
-        (): &mut Self::BootstrapPending,
-    ) -> Result<(), PairingServiceError> {
-        Err(PairingServiceError::Rejected)
-    }
-
-    async fn prepare_bootstrap_confirmation(
-        &self,
-        (): &mut Self::BootstrapPending,
-    ) -> Result<PairingBootstrapConfirmation, PairingServiceError> {
-        Err(PairingServiceError::Rejected)
-    }
-
-    fn finalize_bootstrap(&self, (): Self::BootstrapPending, _delivery: PairingBootstrapDelivery) {}
-}
-
 #[tokio::test]
-async fn combined_handler_serves_qr_and_recovery_on_one_router() {
+async fn recovery_handler_serves_account_recovery() {
     let fixture = Fixture::new();
     let finalized = Arc::new(AtomicBool::new(false));
     let (router, client_endpoint) = fixture
         .spawn(RecoveryBehavior::Normal, Arc::clone(&finalized))
         .await;
-
-    PairingClient::new()
-        .confirm(
-            &client_endpoint,
-            router.endpoint().addr(),
-            &fixture.qr_transcript,
-            &PairingSessionSecret::from_bytes(QR_SESSION_SECRET),
-            fixture.requester.encryption_key(),
-            &mut PatternEntropy(70),
-        )
-        .await
-        .unwrap();
 
     let session = fixture
         .begin(&client_endpoint, router.endpoint().addr(), 80)
@@ -395,7 +265,6 @@ struct Fixture {
     requester_transport: SecretKey,
     source: Arc<DeviceKeyBundle>,
     requester: Arc<DeviceKeyBundle>,
-    qr_transcript: PairingPreAuthorizationTranscript,
     transcript: PairingPreAuthorizationTranscript,
     proposal: PairingAuthorizationProposal,
     source_selector: PairingRecoveryDeviceSelector,
@@ -498,67 +367,6 @@ impl Fixture {
                 entry(&requester, proposal.initial_transport_binding.clone()),
             ],
         );
-        let qr_approver_binding = binding(&root, &requester, requester_endpoint_id);
-        let authorize_qr_approver = root
-            .authorize_device(
-                &requester,
-                qr_approver_binding.clone(),
-                mailbox,
-                GovernanceRefs::new(Vec::new()).unwrap(),
-                0,
-            )
-            .unwrap();
-        let qr_manifest = manifest(
-            &root,
-            mailbox,
-            1,
-            vec![authorize_qr_approver.unsigned.governance_op_id],
-            vec![entry(&requester, qr_approver_binding)],
-        );
-        let qr_proof = ManifestGovernanceProof {
-            version: WireVersion::new(),
-            manifest: qr_manifest.clone(),
-            governance_operations: GovernanceProofOperations::new(vec![authorize_qr_approver])
-                .unwrap(),
-            checkpoint: None,
-        };
-        let qr_offer = PairingSessionOffer {
-            version: WireVersion::new(),
-            mode: PairingMode::QR,
-            session_id: PairingSessionId::from_bytes([0x51; 16]),
-            expires_at_ms: 300_000,
-            initiator_endpoint_id: source_endpoint_id,
-            initiator_device_id: source.device_id(),
-            proposed_device_generation: source.generation(),
-            signing_public_key: source.signing_key().public_key(),
-            encryption_public_key: source.encryption_key().public_key(),
-            direct_addresses: PairingDirectAddresses::new(vec![
-                BoundedString::<DIRECT_ADDRESS_STRING_BYTES>::new("127.0.0.1:5050".into()).unwrap(),
-            ])
-            .unwrap(),
-            relay_urls: PairingRelayUrls::new(Vec::new()).unwrap(),
-            initiator_nonce: PairingNonce::from_bytes([0x52; 32]),
-        };
-        let qr_transcript = PairingPreAuthorizationTranscript {
-            version: WireVersion::new(),
-            challenge: PairingApproverChallenge {
-                version: WireVersion::new(),
-                mode: PairingMode::QR,
-                session_id: qr_offer.session_id,
-                requested_account_id: root.account_id(),
-                approver_endpoint_id: requester_endpoint_id,
-                approver_device_id: requester.device_id(),
-                approver_device_generation: requester.generation(),
-                approver_manifest_id: qr_manifest.manifest_id,
-                approver_encryption_public_key: requester.encryption_key().public_key(),
-                approver_nonce: PairingNonce::from_bytes([0x53; 32]),
-                manifest_governance_proof: ManifestProofBytes::new(
-                    encode_canonical_body(&qr_proof).unwrap(),
-                )
-                .unwrap(),
-            },
-            offer: qr_offer,
-        };
         let bundle = PairingBootstrapBundle {
             version: WireVersion::new(),
             session_id: proposal.session_id,
@@ -590,7 +398,6 @@ impl Fixture {
             requester_transport,
             source,
             requester,
-            qr_transcript,
             transcript,
             proposal,
             source_selector,
@@ -609,12 +416,7 @@ impl Fixture {
             .bind()
             .await
             .unwrap();
-        let handler = PairingHandler::new(QrPairingService {
-            initiator: Arc::clone(&self.source),
-            transcript: self.qr_transcript.clone(),
-            entropy: Mutex::new(PatternEntropy(60)),
-        })
-        .with_recovery(
+        let handler = PairingRecoveryHandler::new(
             server.id(),
             RecoveryService {
                 source: Arc::clone(&self.source),

@@ -46,7 +46,7 @@ pub use pairing::{
     PairingGovernanceProvider, PairingHandler, PairingResponseDelivery, PairingService,
     PairingServiceError, PreparedPairingBootstrap, PreparedPairingResponse,
 };
-pub use pairing_dispatch::PairingCombinedHandler;
+pub use pairing_dispatch::{PairingCombinedHandler, PairingRecoveryHandler};
 pub use pairing_recovery::{
     PairingRecoveryClient, PairingRecoveryClientError, PairingRecoveryInstallSession,
     PairingRecoveryService, PairingRecoveryServiceError, PreparedPairingRecovery,

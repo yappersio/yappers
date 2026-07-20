@@ -33,6 +33,68 @@ pub struct PairingCombinedHandler<P, R> {
     limits: ProtocolLimits,
 }
 
+/// Recovery-only `/hub/pairing/1` handler for an account runtime.
+///
+/// Register this or [`PairingCombinedHandler`], never both, for the pairing
+/// ALPN.
+#[derive(Debug)]
+pub struct PairingRecoveryHandler<R> {
+    local_endpoint_id: IrohEndpointId,
+    recovery_service: R,
+    limits: ProtocolLimits,
+}
+
+impl<R> PairingRecoveryHandler<R> {
+    #[must_use]
+    pub fn new(local_endpoint_id: iroh::EndpointId, recovery_service: R) -> Self {
+        Self {
+            local_endpoint_id: IrohEndpointId::from_bytes(*local_endpoint_id.as_bytes()),
+            recovery_service,
+            limits: ProtocolLimits::for_protocol(HubProtocol::Pairing),
+        }
+    }
+}
+
+impl<R: PairingRecoveryService> HubProtocolHandler for PairingRecoveryHandler<R> {
+    async fn accept(&self, connection: HubConnection) -> Result<(), AcceptError> {
+        let exchange = async {
+            let peer = AuthenticatedTransportPeer::from_connection(&connection);
+            let mut stream = connection
+                .accept_bi()
+                .await
+                .map_err(AcceptError::from_err)?;
+            let first = read_pairing_body(&mut stream, self.limits)
+                .await
+                .map_err(AcceptError::from_err)?;
+            if first.control_kind != PairingCarrierKind::RECOVERY_REQUEST {
+                return Err(AcceptError::from_err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "pairing recovery requires recovery request",
+                )));
+            }
+            handle_recovery_from_first(
+                &connection,
+                self.local_endpoint_id,
+                peer,
+                stream,
+                first,
+                &self.recovery_service,
+                self.limits,
+            )
+            .await
+            .map_err(AcceptError::from_err)
+        };
+        tokio::time::timeout(self.limits.connection_timeout, exchange)
+            .await
+            .map_err(|_| {
+                AcceptError::from_err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "pairing exchange deadline elapsed",
+                ))
+            })?
+    }
+}
+
 impl<P, R> PairingCombinedHandler<P, R> {
     #[must_use]
     pub fn new(
