@@ -229,6 +229,34 @@ pub struct DeliveryRetryTarget<'proof> {
     pub local_manifest_proof: &'proof ManifestProofBytes,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DeliveryRetryBatch {
+    now_ms: u64,
+    limit: usize,
+    reset_backoff: bool,
+    delivery_id: Option<DeliveryId>,
+}
+
+impl DeliveryRetryBatch {
+    pub(crate) const fn route(now_ms: u64, limit: usize, reset_backoff: bool) -> Self {
+        Self {
+            now_ms,
+            limit,
+            reset_backoff,
+            delivery_id: None,
+        }
+    }
+
+    pub(crate) const fn delivery(now_ms: u64, delivery_id: DeliveryId) -> Self {
+        Self {
+            now_ms,
+            limit: 1,
+            reset_backoff: true,
+            delivery_id: Some(delivery_id),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct DeliveryManifestRefreshContext {
     app: Arc<HubApp>,
@@ -447,8 +475,13 @@ impl<'app> DeliveryRetry<'app> {
         now_ms: u64,
         limit: usize,
     ) -> Result<DeliveryRetryReport, DeliveryRetryError> {
-        self.flush_route_configured(endpoint, target, None, now_ms, limit, false, None)
-            .await
+        self.flush_route_configured(
+            endpoint,
+            target,
+            None,
+            DeliveryRetryBatch::route(now_ms, limit, false),
+        )
+        .await
     }
 
     pub async fn flush_route_after_recovery(
@@ -458,8 +491,13 @@ impl<'app> DeliveryRetry<'app> {
         now_ms: u64,
         limit: usize,
     ) -> Result<DeliveryRetryReport, DeliveryRetryError> {
-        self.flush_route_configured(endpoint, target, None, now_ms, limit, true, None)
-            .await
+        self.flush_route_configured(
+            endpoint,
+            target,
+            None,
+            DeliveryRetryBatch::route(now_ms, limit, true),
+        )
+        .await
     }
 
     pub async fn flush_delivery_after_recovery(
@@ -469,8 +507,13 @@ impl<'app> DeliveryRetry<'app> {
         delivery_id: DeliveryId,
         now_ms: u64,
     ) -> Result<DeliveryRetryReport, DeliveryRetryError> {
-        self.flush_route_configured(endpoint, target, None, now_ms, 1, true, Some(delivery_id))
-            .await
+        self.flush_route_configured(
+            endpoint,
+            target,
+            None,
+            DeliveryRetryBatch::delivery(now_ms, delivery_id),
+        )
+        .await
     }
 
     pub(crate) async fn flush_route_configured(
@@ -478,11 +521,14 @@ impl<'app> DeliveryRetry<'app> {
         endpoint: &IrohEndpoint,
         target: DeliveryRetryTarget<'_>,
         refresh: Option<&DeliveryManifestRefreshContext>,
-        now_ms: u64,
-        limit: usize,
-        reset_backoff: bool,
-        delivery_id: Option<DeliveryId>,
+        batch: DeliveryRetryBatch,
     ) -> Result<DeliveryRetryReport, DeliveryRetryError> {
+        let DeliveryRetryBatch {
+            now_ms,
+            limit,
+            reset_backoff,
+            delivery_id,
+        } = batch;
         let DeliveryRetryTarget {
             destination,
             mailbox,

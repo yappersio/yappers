@@ -9,7 +9,7 @@ use tokio::{
 
 use crate::{
     DeliveryMailboxTarget, DeliveryRetryError, DeliveryRetryTarget, HubApp, RetryPolicy,
-    delivery_retry::DeliveryManifestRefreshContext,
+    delivery_retry::{DeliveryManifestRefreshContext, DeliveryRetryBatch},
 };
 
 mod scheduler;
@@ -129,10 +129,7 @@ impl DeliveryRetryRoute {
                 endpoint,
                 self.retry_target(),
                 self.manifest_refresh.as_ref(),
-                now_ms,
-                limit,
-                reset_backoff,
-                None,
+                DeliveryRetryBatch::route(now_ms, limit, reset_backoff),
             )
             .await
     }

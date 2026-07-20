@@ -10,7 +10,8 @@ use hub_store::{LocalIdentity, OutboxState};
 use crate::{
     DefaultMailboxRoute, DeliveryCancelReport, DeliveryMailboxTarget, DeliveryRetryError,
     DeliveryRetryReport, DeliveryRetryTarget, FriendDeliveryPath, FriendPacketAuthoringError,
-    HubApp, LocalDeviceNode, LocalHubCardError, delivery_retry::DeliveryManifestRefreshContext,
+    HubApp, LocalDeviceNode, LocalHubCardError,
+    delivery_retry::{DeliveryManifestRefreshContext, DeliveryRetryBatch},
 };
 
 const ROUTE_FLUSH_LIMIT: usize = 100;
@@ -430,10 +431,7 @@ impl FriendPacketRoute {
                 endpoint,
                 target,
                 self.manifest_refresh.as_ref(),
-                now_ms,
-                ROUTE_FLUSH_LIMIT,
-                force,
-                None,
+                DeliveryRetryBatch::route(now_ms, ROUTE_FLUSH_LIMIT, force),
             )
             .await
     }
@@ -457,10 +455,7 @@ impl FriendPacketRoute {
                 endpoint,
                 target,
                 self.manifest_refresh.as_ref(),
-                now_ms,
-                1,
-                true,
-                Some(delivery_id),
+                DeliveryRetryBatch::delivery(now_ms, delivery_id),
             )
             .await
     }
