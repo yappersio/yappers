@@ -1,16 +1,24 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use hub_core::{
     bounded::{BoundedString, LimitError},
     codec::{CanonicalWireError, encode_canonical_body},
     friend_code::FriendCode,
+    governance::RootGovernanceEnvelope,
     hub_card::{HubCard, HubCardUnsigned},
     hub_card_governance_bootstrap::{
-        HubCardGovernanceBootstrapPath, hub_card_governance_bootstrap_path,
+        HubCardGovernanceBootstrapPath, MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES,
+        MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_ENVELOPES,
+        derive_hub_card_governance_bootstrap_aggregate_closure_byte_count,
+        derive_hub_card_governance_bootstrap_evidence_set_hash, hub_card_governance_bootstrap_path,
     },
     ids::{AccountId, IrohEndpointId, MailboxRequestId},
     limits::MANIFEST_PROOF_OPERATIONS,
     mailbox::{
         MAX_MAILBOX_COMMAND_LIFETIME_MS, MailboxAuthorizedRequest, MailboxError,
-        MailboxResolverUpdateIntent, derive_mailbox_payload_hash,
+        MailboxResolverAuthority, MailboxResolverGovernancePage,
+        MailboxResolverGovernancePageEnvelopes, MailboxResolverUpdateIntent,
+        derive_mailbox_payload_hash,
     },
     manifest::{
         DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
@@ -179,24 +187,17 @@ impl HubApp {
             return Err(LocalHubCardError::PreparedCardStale);
         }
 
-        let proof = current
-            .unsigned
-            .inline_manifest_proof
-            .clone()
-            .ok_or(LocalHubCardError::ManifestProofUnavailable)?;
-        let intent = MailboxResolverUpdateIntent {
-            version: WireVersion::new(),
-            hub_card_hash: derive_mailbox_payload_hash(&encode_canonical_body(&current)?),
-            authority: hub_core::mailbox::MailboxResolverAuthority::Inline,
-        };
-        let payload = encode_canonical_body(&intent)?;
         let mut request_id = [0_u8; 16];
         OsEntropy.fill(&mut request_id)?;
+        let request_id = MailboxRequestId::from_bytes(request_id);
+        let (intent, pages) =
+            resolver_update_authority(self, identity.account_id(), &current, request_id)?;
+        let payload = encode_canonical_body(&intent)?;
         let command = device.sign_mailbox_device_command(
             hub_core::mailbox::MailboxDeviceCommandUnsigned {
                 version: WireVersion::new(),
                 operation: MailboxOperation::RESOLVER_UPDATE,
-                request_id: MailboxRequestId::from_bytes(request_id),
+                request_id,
                 account_id: identity.account_id(),
                 device_id: identity.device_id(),
                 device_generation: identity.device_generation(),
@@ -210,10 +211,26 @@ impl HubApp {
                 payload_hash: derive_mailbox_payload_hash(&payload),
             },
         )?;
-        let request = MailboxAuthorizedRequest::new(command, proof, &intent)?;
-        let outcome = MailboxClient::new()
-            .resolver_update(endpoint, mailbox.destination(), &request, &current)
-            .await?;
+        let request = match current.unsigned.inline_manifest_proof.clone() {
+            Some(proof) => MailboxAuthorizedRequest::new(command, proof, &intent)?,
+            None => MailboxAuthorizedRequest::new_without_manifest_proof(command, &intent)?,
+        };
+        let client = MailboxClient::new();
+        let outcome = if pages.is_empty() {
+            client
+                .resolver_update(endpoint, mailbox.destination(), &request, &current)
+                .await?
+        } else {
+            client
+                .resolver_update_with_governance(
+                    endpoint,
+                    mailbox.destination(),
+                    &request,
+                    &current,
+                    &pages,
+                )
+                .await?
+        };
         if outcome.outcome != MailboxOutcome::ACCEPTED {
             return Err(LocalHubCardError::ResolverRejected(outcome.outcome));
         }
@@ -324,6 +341,179 @@ impl HubApp {
         self.install_local_hub_card(&card, now_ms)?;
         Ok(prepared(card))
     }
+}
+
+const RESOLVER_PAGE_FIXED_MARGIN_BYTES: usize = 16 * 1024;
+
+fn resolver_update_authority(
+    app: &HubApp,
+    account_id: AccountId,
+    card: &HubCard,
+    request_id: MailboxRequestId,
+) -> Result<
+    (
+        MailboxResolverUpdateIntent,
+        Vec<MailboxResolverGovernancePage>,
+    ),
+    LocalHubCardError,
+> {
+    let hub_card_hash = derive_mailbox_payload_hash(&encode_canonical_body(card)?);
+    if card.unsigned.inline_manifest_proof.is_some() {
+        return Ok((
+            MailboxResolverUpdateIntent {
+                version: WireVersion::new(),
+                hub_card_hash,
+                authority: MailboxResolverAuthority::Inline,
+            },
+            Vec::new(),
+        ));
+    }
+    let loaded = load_governance(app.store(), account_id)?;
+    if loaded.frontier.as_slice()
+        != app
+            .store()
+            .governance()
+            .persisted_frontier_token(account_id)?
+            .as_slice()
+    {
+        return Err(LocalHubCardError::GovernanceFrontierMismatch);
+    }
+    let complete = validate_complete_governance(account_id, &loaded.operations)?;
+    let manifest = complete.authority_snapshot()?.manifest().clone();
+    if complete.reduction().governance_heads != loaded.frontier
+        || manifest.manifest_id != card.unsigned.manifest_id
+        || manifest.id_body.generation != card.unsigned.manifest_generation
+        || manifest.id_body.mailbox_inbox_id != card.unsigned.mailbox_inbox_id
+    {
+        return Err(LocalHubCardError::GovernanceFrontierMismatch);
+    }
+    let governance = governance_ancestor_closure(
+        &loaded.operations,
+        manifest.id_body.governance_heads.as_slice(),
+    )?;
+    let evidence_set_hash =
+        derive_hub_card_governance_bootstrap_evidence_set_hash(account_id, &governance)
+            .map_err(|_| LocalHubCardError::ManifestProofUnavailable)?;
+    let aggregate_closure_byte_count =
+        derive_hub_card_governance_bootstrap_aggregate_closure_byte_count(&governance)
+            .map_err(|_| LocalHubCardError::ManifestProofUnavailable)?;
+    let operation_count =
+        u32::try_from(governance.len()).map_err(|_| LocalHubCardError::ManifestProofUnavailable)?;
+    let authority = MailboxResolverAuthority::PagedClosure {
+        evidence_set_hash,
+        operation_count,
+        aggregate_closure_byte_count,
+        target_governance_heads: manifest.id_body.governance_heads.clone(),
+    };
+    let pages = paginate_resolver_governance(
+        request_id,
+        &manifest,
+        &governance,
+        evidence_set_hash,
+        operation_count,
+        aggregate_closure_byte_count,
+    )?;
+    Ok((
+        MailboxResolverUpdateIntent {
+            version: WireVersion::new(),
+            hub_card_hash,
+            authority,
+        },
+        pages,
+    ))
+}
+
+fn governance_ancestor_closure(
+    operations: &[RootGovernanceEnvelope],
+    heads: &[hub_core::ids::GovernanceOpId],
+) -> Result<Vec<RootGovernanceEnvelope>, LocalHubCardError> {
+    let by_id = operations
+        .iter()
+        .map(|operation| (operation.unsigned.governance_op_id, operation))
+        .collect::<BTreeMap<_, _>>();
+    if by_id.len() != operations.len() {
+        return Err(LocalHubCardError::GovernanceFrontierMismatch);
+    }
+    let mut selected = heads.iter().copied().collect::<BTreeSet<_>>();
+    let mut pending = selected.iter().copied().collect::<Vec<_>>();
+    while let Some(operation_id) = pending.pop() {
+        let operation = by_id
+            .get(&operation_id)
+            .ok_or(LocalHubCardError::GovernanceFrontierMismatch)?;
+        for parent in operation.unsigned.id_body.parents.as_slice() {
+            if selected.insert(*parent) {
+                pending.push(*parent);
+            }
+        }
+    }
+    Ok(selected
+        .into_iter()
+        .map(|operation_id| by_id[&operation_id].clone())
+        .collect())
+}
+
+fn paginate_resolver_governance(
+    request_id: MailboxRequestId,
+    manifest: &hub_core::manifest::DeviceManifest,
+    governance: &[RootGovernanceEnvelope],
+    evidence_set_hash: hub_core::ids::HubCardGovernanceBootstrapEvidenceSetHash,
+    operation_count: u32,
+    aggregate_closure_byte_count: u32,
+) -> Result<Vec<MailboxResolverGovernancePage>, LocalHubCardError> {
+    let envelope_budget = MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES
+        .checked_sub(RESOLVER_PAGE_FIXED_MARGIN_BYTES)
+        .ok_or(LocalHubCardError::ManifestProofUnavailable)?;
+    let encoded_lengths = governance
+        .iter()
+        .map(|operation| encode_canonical_body(operation).map(|bytes| bytes.len()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut pages = Vec::new();
+    let mut start = 0_usize;
+    while start < governance.len() {
+        let maximum = start
+            .saturating_add(MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_ENVELOPES)
+            .min(governance.len());
+        let mut end = start;
+        let mut encoded_bytes = 0_usize;
+        while end < maximum {
+            let next = encoded_bytes
+                .checked_add(encoded_lengths[end])
+                .ok_or(LocalHubCardError::ManifestProofUnavailable)?;
+            if next > envelope_budget {
+                break;
+            }
+            encoded_bytes = next;
+            end += 1;
+        }
+        if end == start {
+            return Err(LocalHubCardError::ManifestProofUnavailable);
+        }
+        let complete = end == governance.len();
+        let envelopes = governance[start..end].to_vec();
+        pages.push(MailboxResolverGovernancePage {
+            version: WireVersion::new(),
+            request_id,
+            account_id: manifest.id_body.account_id,
+            target_manifest_id: manifest.manifest_id,
+            target_manifest_generation: manifest.id_body.generation,
+            target_governance_heads: manifest.id_body.governance_heads.clone(),
+            operation_count,
+            aggregate_closure_byte_count,
+            evidence_set_hash,
+            page_index: pages.len() as u32,
+            next_cursor: (!complete).then(|| {
+                envelopes
+                    .last()
+                    .expect("non-empty resolver governance page")
+                    .unsigned
+                    .governance_op_id
+            }),
+            envelopes: MailboxResolverGovernancePageEnvelopes::new(envelopes)?,
+            complete,
+        });
+        start = end;
+    }
+    Ok(pages)
 }
 
 fn account_route_from_card(card: &HubCard) -> PairingBootstrapAccountRoute {
