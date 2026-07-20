@@ -173,6 +173,40 @@ impl<'store> HubCardRepository<'store> {
         self.put_inner(validated_manifest, verified_card, Some(now_ms))
     }
 
+    /// Persist a peer HubCard whose authority was derived from a bounded
+    /// governance bootstrap closure (ADR 0032) rather than an inline manifest
+    /// proof. The verified closure is stored as detached authority so the peer
+    /// route can be dialed without re-fetching governance, and no arrival-order
+    /// subset can gain authority. Authority must already be verified by
+    /// `hub-viewbase` before calling this.
+    pub fn put_bootstrap_contact(
+        &self,
+        local_account: AccountId,
+        validated_manifest: &ValidatedManifest,
+        verified_card: &CryptographicallyVerifiedHubCard,
+        governance: &[RootGovernanceEnvelope],
+    ) -> Result<HubCardPutOutcome, HubCardStoreError> {
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        write
+            .set_durability(redb::Durability::Immediate)
+            .map_err(StoreError::from)?;
+        write.set_two_phase_commit(true);
+        write.set_quick_repair(true);
+        let outcome = put_pairing_contact_in_write(
+            &write,
+            local_account,
+            validated_manifest,
+            verified_card,
+            governance,
+        )?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(outcome)
+    }
+
     fn put_inner(
         &self,
         validated_manifest: &ValidatedManifest,
