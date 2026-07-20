@@ -26,7 +26,7 @@ pub(super) enum JoinerPairingTaskSlot {
 
 pub(crate) enum JoinerPairingAttempt {
     Fresh(PendingDevicePairing),
-    Recovery(PendingPairingRecovery),
+    Recovery(Box<PendingPairingRecovery>),
 }
 
 impl JoinerPairingAttempt {
@@ -239,7 +239,7 @@ impl DesktopState {
             .map_err(|_| DesktopStateError::PairingRecovery)?;
         self.activate_pairing(
             account,
-            JoinerPairingAttempt::Recovery(pending),
+            JoinerPairingAttempt::Recovery(Box::new(pending)),
             None,
             0,
             ActivePairingStage::CatchingUp,
