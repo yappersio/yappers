@@ -385,6 +385,7 @@ impl Fixture {
             approver_device_generation: approver.generation(),
             approver_manifest_id: stale_manifest.manifest_id,
             approver_encryption_public_key: approver_entry.encryption_public_key,
+            approver_transport_binding: approver_entry.transport_binding,
             approver_nonce: PairingNonce::from_bytes([44; 32]),
             manifest_governance_proof: ManifestProofBytes::new(
                 encode_canonical_body(&stale_proof).unwrap(),

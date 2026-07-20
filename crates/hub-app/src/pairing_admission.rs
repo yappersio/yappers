@@ -4,7 +4,7 @@ use hub_core::{
     manifest::{ActiveDeviceEntry, ManifestGovernanceProof},
     pairing::PairingPreAuthorizationTranscript,
 };
-use hub_crypto::verify_manifest_governance_proof;
+use hub_crypto::{verify_manifest_governance_proof, verify_transport_binding};
 use hub_net::AuthenticatedTransportPeer;
 use hub_viewbase::{ManifestCatalog, ValidatedManifest, validate_complete_governance};
 
@@ -151,7 +151,7 @@ fn validate_approver_proof(
         .validated_manifest(proof.manifest.manifest_id)
         .ok_or(PairingApproverAdmissionError::ManifestNotValidated)?;
     let challenge = &transcript.challenge;
-    let device = catalog
+    let mut device = catalog
         .active_device(
             challenge.requested_account_id,
             challenge.approver_manifest_id,
@@ -165,6 +165,18 @@ fn validate_approver_proof(
     {
         return Err(PairingApproverAdmissionError::ApproverBindingMismatch);
     }
+    let binding = &challenge.approver_transport_binding;
+    let unsigned = &binding.unsigned;
+    if unsigned.account_id != challenge.requested_account_id
+        || unsigned.device_id != device.device_id
+        || unsigned.device_generation != device.device_generation
+        || unsigned.iroh_endpoint_id != peer_endpoint_id
+        || unsigned.addressing_generation < device.transport_binding.unsigned.addressing_generation
+    {
+        return Err(PairingApproverAdmissionError::ApproverBindingMismatch);
+    }
+    verify_transport_binding(device.signing_public_key, binding)?;
+    device.transport_binding = binding.clone();
 
     Ok(VerifiedPairingApproverProof { manifest, device })
 }
@@ -242,6 +254,7 @@ mod tests {
 
     struct Fixture {
         root: RootSigningKey,
+        approver: DeviceKeyBundle,
         requester: DeviceKeyBundle,
         requester_endpoint: IrohEndpointSecret,
         proof: ManifestGovernanceProof,
@@ -256,6 +269,7 @@ mod tests {
             let mailbox = MailboxInboxId::from_bytes([90; 32]);
             let mut operations = Vec::new();
             let mut parents = Vec::new();
+            let mut approver = None;
             for value in [20, 40, 60] {
                 let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(value)).unwrap();
                 let binding = device
@@ -281,12 +295,16 @@ mod tests {
                     .unwrap();
                 parents = vec![operation.unsigned.governance_op_id];
                 operations.push(operation);
+                if value == 60 {
+                    approver = Some(device);
+                }
             }
             let governance = validate_complete_governance(root.account_id(), &operations).unwrap();
             let manifest = governance.authority_snapshot().unwrap().manifest().clone();
             operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
             Self {
                 root,
+                approver: approver.unwrap(),
                 requester: DeviceKeyBundle::generate(1, &mut PatternEntropy(80)).unwrap(),
                 requester_endpoint: IrohEndpointSecret::from_bytes([81; 32]),
                 proof: ManifestGovernanceProof {
@@ -300,7 +318,10 @@ mod tests {
 
         fn transcript(&self, proof: &ManifestGovernanceProof) -> PairingPreAuthorizationTranscript {
             let active = proof.manifest.id_body.active_devices.as_slice();
-            let approver = active.last().unwrap();
+            let approver = active
+                .iter()
+                .find(|entry| entry.device_id == self.approver.device_id())
+                .unwrap();
             let session_id = PairingSessionId::from_bytes([70; 16]);
             PairingPreAuthorizationTranscript {
                 version: WireVersion::new(),
@@ -334,6 +355,7 @@ mod tests {
                     approver_device_generation: approver.device_generation,
                     approver_manifest_id: proof.manifest.manifest_id,
                     approver_encryption_public_key: approver.encryption_public_key,
+                    approver_transport_binding: approver.transport_binding.clone(),
                     approver_nonce: PairingNonce::from_bytes([72; 32]),
                     manifest_governance_proof: ManifestProofBytes::new(
                         encode_canonical_body(proof).unwrap(),
@@ -349,7 +371,10 @@ mod tests {
         let fixture = Fixture::new();
         let transcript = fixture.transcript(&fixture.proof);
         let active = fixture.proof.manifest.id_body.active_devices.as_slice();
-        let approver = active.last().unwrap();
+        let approver = active
+            .iter()
+            .find(|entry| entry.device_id == fixture.approver.device_id())
+            .unwrap();
 
         let sources = verified_staged_recovery_sources(
             &transcript,
@@ -360,7 +385,89 @@ mod tests {
 
         assert_eq!(sources.first(), Some(approver));
         assert_eq!(sources.len(), active.len());
-        assert_eq!(sources[1..], active[..active.len() - 1]);
+        assert_eq!(
+            sources[1..],
+            active
+                .iter()
+                .filter(|entry| entry.device_id != approver.device_id)
+                .cloned()
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn staged_recovery_sources_use_signed_current_approver_route() {
+        let fixture = Fixture::new();
+        let mut transcript = fixture.transcript(&fixture.proof);
+        let manifest_binding = transcript.challenge.approver_transport_binding.clone();
+        let current_binding = fixture
+            .approver
+            .sign_transport_binding(TransportBindingUnsigned {
+                version: WireVersion::new(),
+                account_id: fixture.root.account_id(),
+                device_id: fixture.approver.device_id(),
+                device_generation: fixture.approver.generation(),
+                iroh_endpoint_id: manifest_binding.unsigned.iroh_endpoint_id,
+                addressing_generation: manifest_binding.unsigned.addressing_generation + 1,
+                direct_addresses: DirectAddresses::new(vec![
+                    BoundedString::<DIRECT_ADDRESS_STRING_BYTES>::new("127.0.0.1:5060".to_owned())
+                        .unwrap(),
+                ])
+                .unwrap(),
+                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+            })
+            .unwrap();
+        transcript.challenge.approver_transport_binding = current_binding.clone();
+
+        let sources = verified_staged_recovery_sources(
+            &transcript,
+            fixture.requester.device_id(),
+            fixture.requester.generation(),
+        )
+        .unwrap();
+
+        assert_eq!(sources[0].transport_binding, current_binding);
+        assert_ne!(sources[0].transport_binding, manifest_binding);
+        for source in &sources[1..] {
+            let manifest_source = fixture
+                .proof
+                .manifest
+                .id_body
+                .active_devices
+                .as_slice()
+                .iter()
+                .find(|entry| {
+                    entry.device_id == source.device_id
+                        && entry.device_generation == source.device_generation
+                })
+                .unwrap();
+            assert_eq!(source.transport_binding, manifest_source.transport_binding);
+        }
+    }
+
+    #[test]
+    fn staged_recovery_sources_reject_tampered_current_binding_signature() {
+        let fixture = Fixture::new();
+        let mut transcript = fixture.transcript(&fixture.proof);
+        let mut signature = transcript
+            .challenge
+            .approver_transport_binding
+            .device_signature
+            .into_bytes();
+        signature[0] ^= 1;
+        transcript
+            .challenge
+            .approver_transport_binding
+            .device_signature = hub_core::wire::Ed25519Signature::from_bytes(signature);
+
+        assert!(matches!(
+            verified_staged_recovery_sources(
+                &transcript,
+                fixture.requester.device_id(),
+                fixture.requester.generation(),
+            ),
+            Err(PairingApproverAdmissionError::Crypto(_))
+        ));
     }
 
     #[test]

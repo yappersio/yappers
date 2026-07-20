@@ -74,7 +74,8 @@ impl HubApp {
         if qr.offer.mode != PairingMode::QR || now_ms >= qr.offer.expires_at_ms {
             return Err(PairingRuntimeError::ExpiredOffer);
         }
-        self.refresh_local_transport_binding(identity, endpoint, device)?;
+        let approver_transport_binding =
+            self.refresh_local_transport_binding(identity, endpoint, device)?;
         let proof = self.current_manifest_proof(identity.account_id())?;
         let decoded =
             hub_core::codec::decode_canonical_body::<ManifestGovernanceProof>(proof.as_slice())?;
@@ -109,6 +110,7 @@ impl HubApp {
             approver_device_generation: identity.device_generation(),
             approver_manifest_id: decoded.manifest.manifest_id,
             approver_encryption_public_key: approver.encryption_public_key,
+            approver_transport_binding,
             approver_nonce: PairingNonce::from_bytes(nonce),
             manifest_governance_proof: proof,
         };

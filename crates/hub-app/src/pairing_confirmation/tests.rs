@@ -5,15 +5,15 @@ use hub_core::{
     limits::{DIRECT_ADDRESS_STRING_BYTES, RELAY_URL_BYTES},
     manifest::{
         ActiveDeviceEntry, DeviceManifest, ManifestGovernanceProof, ManifestIdBody,
-        ManifestProofBytes, TransportBinding, TransportBindingUnsigned, derive_manifest_id,
+        ManifestProofBytes, TransportBindingUnsigned, derive_manifest_id,
     },
     pairing::{
         PairingApproverChallenge, PairingDirectAddresses, PairingPreAuthorizationTranscript,
         PairingQrPayload, PairingRelayUrls, PairingSessionOffer, PairingSessionSecret,
     },
     wire::{
-        Ed25519Signature, PairingConfirmationCiphertext, PairingConfirmationRole, PairingMode,
-        PairingNonce, WireVersion,
+        PairingConfirmationCiphertext, PairingConfirmationRole, PairingMode, PairingNonce,
+        WireVersion,
     },
 };
 use hub_crypto::{
@@ -139,9 +139,8 @@ impl Fixture {
         let approver = DeviceKeyBundle::generate(1, &mut PatternEntropy(20)).unwrap();
         let account_id = AccountId::from_bytes([30; 32]);
         let approver_endpoint_id = IrohEndpointId::from_bytes([31; 32]);
-        let transport_binding = TransportBinding {
-            version: WireVersion::new(),
-            unsigned: TransportBindingUnsigned {
+        let transport_binding = approver
+            .sign_transport_binding(TransportBindingUnsigned {
                 version: WireVersion::new(),
                 account_id,
                 device_id: approver.device_id(),
@@ -150,9 +149,8 @@ impl Fixture {
                 addressing_generation: 1,
                 direct_addresses: BoundedVec::new(Vec::new()).unwrap(),
                 relay_urls: BoundedVec::new(Vec::new()).unwrap(),
-            },
-            device_signature: Ed25519Signature::from_bytes([32; 64]),
-        };
+            })
+            .unwrap();
         let id_body = ManifestIdBody {
             version: WireVersion::new(),
             account_id,
@@ -163,7 +161,7 @@ impl Fixture {
                 device_generation: approver.generation(),
                 signing_public_key: approver.signing_key().public_key(),
                 encryption_public_key: approver.encryption_key().public_key(),
-                transport_binding,
+                transport_binding: transport_binding.clone(),
             }])
             .unwrap(),
             mailbox_inbox_id: MailboxInboxId::from_bytes([33; 32]),
@@ -210,6 +208,7 @@ impl Fixture {
             approver_device_generation: approver.generation(),
             approver_manifest_id: manifest_id,
             approver_encryption_public_key: approver.encryption_key().public_key(),
+            approver_transport_binding: transport_binding,
             approver_nonce: PairingNonce::from_bytes([43; 32]),
             manifest_governance_proof: ManifestProofBytes::new(
                 encode_canonical_body(&proof).unwrap(),
