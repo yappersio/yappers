@@ -262,7 +262,7 @@ fn delivery_path(app: &HubApp, delivery_id: DeliveryId) -> (FriendDeliveryPath, 
         Ok(Some(status)) if status.state == OutboxState::Pending => {
             match app.store().outbox().get(delivery_id) {
                 Ok(Some(current)) if current.mailbox_copy.is_some() => {
-                    (FriendDeliveryPath::MailboxQueued, false)
+                    (FriendDeliveryPath::MailboxSubmitted, false)
                 }
                 Ok(Some(_)) => (FriendDeliveryPath::Deferred, false),
                 Ok(None) | Err(_) => (FriendDeliveryPath::Deferred, true),

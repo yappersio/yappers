@@ -22,7 +22,7 @@ use crate::{AcceptFriendRequestError, HubApp, LocalDeviceNode, LocalHubCardError
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FriendDeliveryPath {
     DirectReceipt,
-    MailboxQueued,
+    MailboxSubmitted,
     Deferred,
 }
 
@@ -321,7 +321,7 @@ async fn deliver_friend_control(
         .is_err();
     FriendControlDeliveryState {
         path: if mailbox_accepted {
-            FriendDeliveryPath::MailboxQueued
+            FriendDeliveryPath::MailboxSubmitted
         } else {
             FriendDeliveryPath::Deferred
         },

@@ -42,7 +42,7 @@ impl FriendControlResponse {
 #[serde(rename_all = "snake_case")]
 pub(super) enum FriendDeliveryPathSnapshot {
     DirectReceipt,
-    MailboxQueued,
+    MailboxSubmitted,
     Deferred,
 }
 
@@ -211,7 +211,7 @@ impl From<FriendDeliveryPath> for FriendDeliveryPathSnapshot {
     fn from(path: FriendDeliveryPath) -> Self {
         match path {
             FriendDeliveryPath::DirectReceipt => Self::DirectReceipt,
-            FriendDeliveryPath::MailboxQueued => Self::MailboxQueued,
+            FriendDeliveryPath::MailboxSubmitted => Self::MailboxSubmitted,
             FriendDeliveryPath::Deferred => Self::Deferred,
         }
     }

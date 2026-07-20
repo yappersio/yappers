@@ -95,7 +95,7 @@ async fn publish_then_show_reuses_cli_friend_code() {
     assert!(!requested_stdout.contains(friend_code));
     let requested: serde_json::Value = serde_json::from_slice(&requested.stdout).unwrap();
     assert_eq!(requested["peer_account_id"], published_account);
-    assert_eq!(requested["delivery_path"], "mailbox_queued");
+    assert_eq!(requested["delivery_path"], "mailbox_submitted");
     assert_eq!(requested["receipt_verified"], false);
     assert_eq!(requested["outbox_pending"], true);
 
@@ -152,7 +152,7 @@ async fn publish_then_show_reuses_cli_friend_code() {
     assert_success(&accepted);
     let accepted: serde_json::Value = serde_json::from_slice(&accepted.stdout).unwrap();
     assert_eq!(accepted["request_id"], request_id);
-    assert_eq!(accepted["delivery_path"], "mailbox_queued");
+    assert_eq!(accepted["delivery_path"], "mailbox_submitted");
     assert_eq!(accepted["receipt_verified"], false);
     assert_eq!(accepted["outbox_pending"], true);
     assert_single_contact_accepted(account_directory.path());
@@ -220,7 +220,7 @@ async fn publish_then_show_reuses_cli_friend_code() {
     assert_success(&packet);
     let packet: serde_json::Value = serde_json::from_slice(&packet.stdout).unwrap();
     assert_eq!(packet["payload_bytes"], payload.len());
-    assert_eq!(packet["delivery_path"], "mailbox_queued");
+    assert_eq!(packet["delivery_path"], "mailbox_submitted");
     assert_eq!(packet["receipt_verified"], false);
     assert_eq!(packet["outbox_pending"], true);
 
@@ -232,7 +232,10 @@ async fn publish_then_show_reuses_cli_friend_code() {
     let outbox: serde_json::Value = serde_json::from_slice(&outbox.stdout).unwrap();
     assert_eq!(outbox["pending_count"], 1);
     assert_eq!(outbox["deliveries"][0]["kind"], "generic");
-    assert_eq!(outbox["deliveries"][0]["mailbox_queued"], true);
+    assert_eq!(
+        outbox["deliveries"][0]["mailbox_submission_acknowledged"],
+        true
+    );
 
     let retried = command(resolver_directory.path())
         .args([

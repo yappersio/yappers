@@ -93,7 +93,7 @@ async fn offline_friend_request_stays_in_outbox_after_mailbox_ack() {
     .await
     .unwrap();
     assert_eq!(delivery.peer_account, account_b);
-    assert_eq!(delivery.path, FriendDeliveryPath::MailboxQueued);
+    assert_eq!(delivery.path, FriendDeliveryPath::MailboxSubmitted);
     let stored = app_a
         .store()
         .outbox()

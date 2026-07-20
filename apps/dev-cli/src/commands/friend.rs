@@ -372,7 +372,7 @@ fn write_delivery(
 const fn delivery_path(path: FriendDeliveryPath) -> &'static str {
     match path {
         FriendDeliveryPath::DirectReceipt => "direct_receipt",
-        FriendDeliveryPath::MailboxQueued => "mailbox_queued",
+        FriendDeliveryPath::MailboxSubmitted => "mailbox_submitted",
         FriendDeliveryPath::Deferred => "deferred",
     }
 }

@@ -62,7 +62,7 @@ try {
     { friendCode: codeB, displayName: "Staging A" },
     "offline friend request",
   );
-  assertMailboxQueued(request, "offline friend request");
+  assertMailboxSubmitted(request, "offline friend request");
   const requestBeforeRestart = await findActivity(appA, request.deliveryId);
   assertPendingOutbox(requestBeforeRestart, "friend request before restart");
 
@@ -98,7 +98,7 @@ try {
     },
     "offline generic packet",
   );
-  assertMailboxQueued(packet, "offline generic packet");
+  assertMailboxSubmitted(packet, "offline generic packet");
   const packetBeforeRestart = await findActivity(appA, packet.deliveryId);
   assert.equal(packetBeforeRestart.packetId, packet.packetId);
   assert.equal(packetBeforeRestart.packetKind, "generic");
@@ -229,8 +229,8 @@ async function publishFriendCode(app) {
   return snapshot.account.friendCode;
 }
 
-function assertMailboxQueued(response, label) {
-  assert.equal(response.deliveryPath, "mailbox_queued", `${label} must use durable mailbox`);
+function assertMailboxSubmitted(response, label) {
+  assert.equal(response.deliveryPath, "mailbox_submitted", `${label} must use durable mailbox`);
   assert.equal(response.receiptVerified, false, `${label} mailbox acceptance is not receipt`);
   assert.equal(response.outboxPending, true, `${label} must remain in sender outbox`);
 }

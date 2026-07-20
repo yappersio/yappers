@@ -171,7 +171,7 @@ pub(super) fn outbox(output: OutputMode) -> Result<(), FriendCommandError> {
                 "ciphertext_bytes": delivery.envelope.ciphertext.as_slice().len(),
                 "attempt_count": delivery.attempt_count,
                 "next_retry_at_ms": delivery.next_retry_at_ms,
-                "mailbox_queued": delivery.mailbox_copy.is_some(),
+                "mailbox_submission_acknowledged": delivery.mailbox_copy.is_some(),
             })
         })
         .collect::<Vec<_>>();
