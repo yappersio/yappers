@@ -3,7 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
-    governance::RootGovernanceEnvelope,
+    codec::decode_canonical_body,
+    governance::{DeviceAuthorizedPayload, RootGovernanceEnvelope},
     ids::{AccountId, GovernanceOpId},
     pairing_bootstrap::PairingBootstrapBundle,
     pairing_recovery::PairingRecoveryDeviceSelector,
@@ -501,6 +502,35 @@ impl PreparedBootstrap {
 
         let operations = operations_by_id.values().cloned().collect::<Vec<_>>();
         let complete = validate_complete_governance(account_id, &operations)?;
+        let staged_target = decode_canonical_body::<DeviceAuthorizedPayload>(
+            bundle
+                .authorization_operation
+                .unsigned
+                .id_body
+                .action_payload
+                .as_slice(),
+        )
+        .map_err(|_| PairingBootstrapStoreError::AuthorizationMismatch)?;
+        let target_generation = complete
+            .reduction()
+            .devices
+            .iter()
+            .find(|device| device.device_id == staged_target.device_id)
+            .and_then(|device| {
+                device.generations.iter().find(|generation| {
+                    generation.device_generation == staged_target.device_generation
+                })
+            })
+            .ok_or(PairingBootstrapStoreError::AuthorityMismatch)?;
+        if !target_generation.active
+            || target_generation.authorization.as_ref() != Some(&staged_target)
+            || target_generation.conflicting_authorizations
+            || !target_generation.conflict_resolved
+            || target_generation.selected_authorization_id
+                != Some(bundle.authorization_operation_id)
+        {
+            return Err(PairingBootstrapStoreError::AuthorityMismatch);
+        }
         let authority = complete.authority_snapshot()?;
         if !complete.reduction().rejected.is_empty()
             || complete.reduction().accepted.len() != operations.len()

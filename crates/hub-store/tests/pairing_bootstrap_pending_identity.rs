@@ -2,8 +2,8 @@
 
 use hub_core::{
     bounded::BoundedString,
-    codec::encode_canonical_body,
-    governance::{GovernanceRefs, RootGovernanceEnvelope},
+    codec::{decode_canonical_body, encode_canonical_body},
+    governance::{DeviceAuthorizedPayload, GovernanceRefs, RootGovernanceEnvelope},
     ids::{AccountId, IrohEndpointId, MailboxInboxId, PairingSessionId},
     limits::DIRECT_ADDRESS_STRING_BYTES,
     manifest::{
@@ -369,6 +369,78 @@ fn mismatched_authorization_or_source_binding_writes_nothing() {
         Ed25519Signature::from_bytes([0x99; 64]);
     assert_pending_mismatch(&store, &wrong_binding, &fixture.governance);
     assert_no_bootstrap_rows(&store, &fixture);
+}
+
+#[test]
+fn non_selected_matching_authorization_fails_closed_without_partial_rows() {
+    let fixture = Fixture::new(55, 65);
+    let original = fixture.bundle.authorization_operation.clone();
+    let competing = fixture
+        .root
+        .authorize_device_payload(
+            decode_canonical_body::<DeviceAuthorizedPayload>(
+                original.unsigned.id_body.action_payload.as_slice(),
+            )
+            .unwrap(),
+            GovernanceRefs::new(vec![fixture.governance[1].unsigned.governance_op_id]).unwrap(),
+            2,
+        )
+        .unwrap();
+    let governance = [fixture.governance.clone(), vec![competing.clone()]].concat();
+    let complete = validate_complete_governance(fixture.account_id(), &governance).unwrap();
+    assert!(complete.reduction().rejected.is_empty());
+
+    let selected_id = original
+        .unsigned
+        .governance_op_id
+        .min(competing.unsigned.governance_op_id);
+    let target_generation = complete
+        .reduction()
+        .devices
+        .iter()
+        .find(|device| device.device_id == fixture.target.device_id())
+        .unwrap()
+        .generations
+        .iter()
+        .find(|generation| generation.device_generation == fixture.target.generation())
+        .unwrap();
+    assert!(target_generation.active);
+    assert!(!target_generation.conflicting_authorizations);
+    assert_eq!(
+        target_generation.selected_authorization_id,
+        Some(selected_id)
+    );
+
+    let mut bundle = fixture.bundle.clone();
+    let non_selected = if original.unsigned.governance_op_id == selected_id {
+        competing
+    } else {
+        original
+    };
+    bundle.authorization_operation_id = non_selected.unsigned.governance_op_id;
+    bundle.authorization_operation = non_selected;
+    bundle.manifest = complete.authority_snapshot().unwrap().manifest().clone();
+    bundle.catch_up.governance_heads = bundle.manifest.id_body.governance_heads.clone();
+
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    assert!(matches!(
+        store.pairing_bootstraps().install(&bundle, &governance),
+        Err(PairingBootstrapStoreError::AuthorityMismatch)
+    ));
+    assert_no_bootstrap_rows(&store, &fixture);
+
+    store
+        .stage_paired_identity(&fixture.paired_identity())
+        .unwrap();
+    assert!(matches!(
+        store
+            .pairing_bootstraps()
+            .install_for_pending_identity(&bundle, &governance),
+        Err(PairingBootstrapStoreError::AuthorityMismatch)
+    ));
+    assert_no_bootstrap_rows(&store, &fixture);
+    assert!(store.pending_paired_identity().unwrap().is_some());
 }
 
 fn assert_pending_mismatch(
