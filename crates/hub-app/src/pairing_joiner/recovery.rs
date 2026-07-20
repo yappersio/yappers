@@ -1,18 +1,29 @@
 use std::{future::Future, sync::Arc};
 
-use hub_core::ids::{AccountId, IrohEndpointId};
-use hub_crypto::{DeviceKeyBundle, OsEntropy, VaultRecordKind};
+use hub_core::{
+    ids::{AccountId, IrohEndpointId},
+    pairing::{PairingAuthorizationProposal, PairingPreAuthorizationTranscript},
+    pairing_recovery::PairingRecoveryDeviceSelector,
+};
+use hub_crypto::{
+    CryptoError, DeviceKeyBundle, EntropyError, OsEntropy, VaultRecordKind,
+    prepare_pairing_recovery_request, verify_account_governance_pages_for_bootstrap,
+    verify_transport_binding,
+};
 use hub_net::{
-    EndpointBindError, EndpointHintError, EndpointMode, IrohEndpoint, endpoint_addr_from_hints,
+    EndpointBindError, EndpointHintError, EndpointMode, IrohEndpoint, PairingRecoveryClient,
+    PairingRecoveryClientError, endpoint_addr_from_hints,
 };
 use hub_store::{
-    PairingBootstrapStage, PairingBootstrapStoreError, StoreError, TransportBindingSelector,
-    TransportBindingStoreError, VaultAccessError, VaultKey,
+    PairingBootstrapInstallOutcome, PairingBootstrapStage, PairingBootstrapStoreError, StoreError,
+    TransportBindingSelector, TransportBindingStoreError, VaultAccessError, VaultKey,
 };
 
 use super::{DevicePairingProgress, DevicePairingReport};
 use crate::{
-    DeviceCatalogError, HubApp, PairingCatchUpError, PairingRuntimeError, local_device::iroh_secret,
+    DeviceCatalogError, HubApp, PairingApproverAdmissionError, PairingCatchUpError,
+    PairingRuntimeError, local_device::iroh_secret,
+    pairing_admission::verified_staged_recovery_sources,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,6 +37,8 @@ pub struct PendingPairingRecovery {
     account_id: AccountId,
     device: Arc<DeviceKeyBundle>,
     endpoint: IrohEndpoint,
+    transcript: PairingPreAuthorizationTranscript,
+    proposal: PairingAuthorizationProposal,
 }
 
 impl PendingPairingRecovery {
@@ -35,12 +48,11 @@ impl PendingPairingRecovery {
             .pending_paired_identity()?
             .ok_or(PairingRecoveryError::Unavailable)?;
         let account_id = paired.account_id();
-        let bootstrap = app
-            .store()
-            .pairing_bootstraps()
-            .get(account_id)?
-            .ok_or(PairingRecoveryError::BootstrapMissing)?;
-        if bootstrap.ready.is_some() {
+        let bootstrap = app.store().pairing_bootstraps().get(account_id)?;
+        if bootstrap
+            .as_ref()
+            .is_some_and(|bootstrap| bootstrap.ready.is_some())
+        {
             app.store().finalize_paired_identity()?;
             return Err(PairingRecoveryError::AlreadyReady);
         }
@@ -48,8 +60,16 @@ impl PendingPairingRecovery {
             .store()
             .vault()
             .unlock_device_windows(VaultKey::new(account_id, VaultRecordKind::Device))?;
-        if vault.device().device_id() != paired.device_id()
+        let staged_binding = paired.transport_binding();
+        if staged_binding.unsigned.account_id != account_id
+            || staged_binding.unsigned.device_id != paired.device_id()
+            || staged_binding.unsigned.device_generation != paired.device_generation()
+            || staged_binding.unsigned.iroh_endpoint_id != paired.iroh_endpoint_id()
+            || verify_transport_binding(paired.signing_public_key(), staged_binding).is_err()
+            || vault.device().device_id() != paired.device_id()
             || vault.device().generation() != paired.device_generation()
+            || vault.device().signing_key().public_key() != paired.signing_public_key()
+            || vault.device().encryption_key().public_key() != paired.encryption_public_key()
         {
             vault.lock();
             return Err(PairingRecoveryError::IdentityMismatch);
@@ -68,6 +88,8 @@ impl PendingPairingRecovery {
             account_id,
             device: Arc::new(device),
             endpoint,
+            transcript: paired.transcript().clone(),
+            proposal: paired.proposal().clone(),
         })
     }
 
@@ -97,6 +119,15 @@ impl PendingPairingRecovery {
     where
         F: FnMut(DevicePairingProgress),
     {
+        if self
+            .app
+            .store()
+            .pairing_bootstraps()
+            .get(self.account_id)?
+            .is_none()
+        {
+            self.recover_bootstrap().await?;
+        }
         let bootstrap = self
             .app
             .store()
@@ -217,6 +248,95 @@ impl PendingPairingRecovery {
             Err(PairingRecoveryError::NoSource)
         }
     }
+
+    async fn recover_bootstrap(&self) -> Result<(), PairingRecoveryError> {
+        let sources = verified_staged_recovery_sources(
+            &self.transcript,
+            self.device.device_id(),
+            self.device.generation(),
+        )?;
+        if sources.is_empty() {
+            return Err(PairingRecoveryError::NoSource);
+        }
+
+        let client = PairingRecoveryClient::new();
+        let mut unavailable = None;
+        for source in sources {
+            let binding = &source.transport_binding.unsigned;
+            let destination = match endpoint_addr_from_hints(
+                binding.iroh_endpoint_id,
+                &binding.direct_addresses,
+                &binding.relay_urls,
+            ) {
+                Ok(destination) => destination,
+                Err(error) => {
+                    unavailable = Some(PairingRecoverySourceError::EndpointHint(error));
+                    continue;
+                }
+            };
+            let source_selector = PairingRecoveryDeviceSelector {
+                account_id: self.account_id,
+                device_id: source.device_id,
+                device_generation: source.device_generation,
+            };
+            let mut entropy = OsEntropy;
+            let prepared = prepare_pairing_recovery_request(
+                &self.device,
+                &self.transcript,
+                &self.proposal,
+                source_selector,
+                binding.iroh_endpoint_id,
+                &mut entropy,
+            )?;
+            let session = match client
+                .begin(
+                    &self.endpoint,
+                    destination,
+                    &self.device,
+                    prepared,
+                    source.signing_public_key,
+                    &mut entropy,
+                )
+                .await
+            {
+                Ok(session) => session,
+                Err(PairingRecoveryClientError::Entropy(error)) => return Err(error.into()),
+                Err(error) => {
+                    unavailable = Some(PairingRecoverySourceError::Recovery(Box::new(error)));
+                    continue;
+                }
+            };
+            let verified = match verify_account_governance_pages_for_bootstrap(
+                session.opened().bundle(),
+                session.opened().metadata().bootstrap_hash,
+                session.governance_request(),
+                session.governance_pages(),
+            ) {
+                Ok(verified) => verified,
+                Err(error) => {
+                    unavailable = Some(PairingRecoverySourceError::Governance(error));
+                    continue;
+                }
+            };
+            let governance = verified.into_assembled().envelopes;
+            let outcome = self
+                .app
+                .store()
+                .pairing_bootstraps()
+                .install_for_pending_identity(session.opened().bundle(), &governance)?;
+            match outcome {
+                PairingBootstrapInstallOutcome::Installed
+                | PairingBootstrapInstallOutcome::AlreadyInstalled => {
+                    let _ = session.acknowledge(&self.device).await;
+                    return Ok(());
+                }
+            }
+        }
+
+        Err(PairingRecoveryError::SourceUnavailable(Box::new(
+            unavailable.unwrap_or(PairingRecoverySourceError::Unavailable),
+        )))
+    }
 }
 
 impl HubApp {
@@ -258,6 +378,12 @@ pub enum PairingRecoveryError {
     #[error(transparent)]
     Vault(#[from] VaultAccessError),
     #[error(transparent)]
+    Crypto(#[from] CryptoError),
+    #[error(transparent)]
+    Entropy(#[from] EntropyError),
+    #[error(transparent)]
+    Admission(#[from] PairingApproverAdmissionError),
+    #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]
     Bootstrap(#[from] PairingBootstrapStoreError),
@@ -273,6 +399,14 @@ pub enum PairingRecoveryError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum PairingRecoverySourceError {
+    #[error("pairing recovery source is unavailable")]
+    Unavailable,
+    #[error(transparent)]
+    EndpointHint(EndpointHintError),
+    #[error(transparent)]
+    Recovery(Box<PairingRecoveryClientError>),
+    #[error(transparent)]
+    Governance(CryptoError),
     #[error(transparent)]
     Catalog(Box<DeviceCatalogError>),
     #[error(transparent)]

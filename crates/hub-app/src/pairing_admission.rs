@@ -1,5 +1,6 @@
 use hub_core::{
     codec::decode_canonical_body,
+    ids::DeviceId,
     manifest::{ActiveDeviceEntry, ManifestGovernanceProof},
     pairing::PairingPreAuthorizationTranscript,
 };
@@ -96,6 +97,35 @@ pub(crate) fn commit_verified_pairing_approver(
     Ok(())
 }
 
+pub(crate) fn verified_staged_recovery_sources(
+    transcript: &PairingPreAuthorizationTranscript,
+    requester_device_id: DeviceId,
+    requester_device_generation: u32,
+) -> Result<Vec<ActiveDeviceEntry>, PairingApproverAdmissionError> {
+    let verified = validate_approver_proof(transcript, transcript.challenge.approver_endpoint_id)?;
+    let approver = verified.device();
+    let is_requester = |entry: &ActiveDeviceEntry| {
+        entry.device_id == requester_device_id
+            && entry.device_generation == requester_device_generation
+    };
+    let is_approver = |entry: &ActiveDeviceEntry| {
+        entry.device_id == approver.device_id
+            && entry.device_generation == approver.device_generation
+    };
+    let active = verified.manifest().id_body.active_devices.as_slice();
+    let mut sources = Vec::with_capacity(active.len().saturating_sub(1));
+    if !is_requester(approver) {
+        sources.push(approver.clone());
+    }
+    sources.extend(
+        active
+            .iter()
+            .filter(|entry| !is_requester(entry) && !is_approver(entry))
+            .cloned(),
+    );
+    Ok(sources)
+}
+
 fn validate_approver_proof(
     transcript: &PairingPreAuthorizationTranscript,
     peer_endpoint_id: hub_core::ids::IrohEndpointId,
@@ -165,4 +195,226 @@ pub enum PairingApproverAdmissionError {
     Manifest(#[from] hub_viewbase::ManifestError),
     #[error(transparent)]
     Catalog(#[from] hub_viewbase::ManifestCatalogError),
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use hub_core::{
+        bounded::BoundedString,
+        codec::encode_canonical_body,
+        governance::GovernanceRefs,
+        ids::{IrohEndpointId, MailboxInboxId, PairingSessionId},
+        limits::DIRECT_ADDRESS_STRING_BYTES,
+        manifest::{
+            DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof,
+            ManifestProofBytes, RelayUrls, TransportBindingUnsigned,
+        },
+        pairing::{
+            PairingApproverChallenge, PairingDirectAddresses, PairingPreAuthorizationTranscript,
+            PairingRelayUrls, PairingSessionOffer,
+        },
+        wire::{PairingMode, PairingNonce, WireVersion},
+    };
+    use hub_crypto::{
+        AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
+        OsEntropy, RootSigningKey, VaultRecord, create_pairing_authorization_proposal,
+    };
+    use hub_net::EndpointMode;
+    use hub_store::PairedIdentity;
+    use hub_viewbase::validate_complete_governance;
+
+    use super::{PairingApproverAdmissionError, verified_staged_recovery_sources};
+    use crate::{HubApp, PendingPairingRecovery};
+
+    const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+    struct PatternEntropy(u8);
+
+    impl EntropySource for PatternEntropy {
+        fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+            destination.fill(self.0);
+            self.0 = self.0.wrapping_add(1);
+            Ok(())
+        }
+    }
+
+    struct Fixture {
+        root: RootSigningKey,
+        requester: DeviceKeyBundle,
+        requester_endpoint: IrohEndpointSecret,
+        proof: ManifestGovernanceProof,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let root = AccountMnemonic::import(MNEMONIC)
+                .unwrap()
+                .derive_root_signing_key()
+                .unwrap();
+            let mailbox = MailboxInboxId::from_bytes([90; 32]);
+            let mut operations = Vec::new();
+            let mut parents = Vec::new();
+            for value in [20, 40, 60] {
+                let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(value)).unwrap();
+                let binding = device
+                    .sign_transport_binding(TransportBindingUnsigned {
+                        version: WireVersion::new(),
+                        account_id: root.account_id(),
+                        device_id: device.device_id(),
+                        device_generation: device.generation(),
+                        iroh_endpoint_id: IrohEndpointId::from_bytes([value + 1; 32]),
+                        addressing_generation: 1,
+                        direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                        relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+                    })
+                    .unwrap();
+                let operation = root
+                    .authorize_device(
+                        &device,
+                        binding,
+                        mailbox,
+                        GovernanceRefs::new(parents).unwrap(),
+                        operations.len() as u64,
+                    )
+                    .unwrap();
+                parents = vec![operation.unsigned.governance_op_id];
+                operations.push(operation);
+            }
+            let governance = validate_complete_governance(root.account_id(), &operations).unwrap();
+            let manifest = governance.authority_snapshot().unwrap().manifest().clone();
+            operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
+            Self {
+                root,
+                requester: DeviceKeyBundle::generate(1, &mut PatternEntropy(80)).unwrap(),
+                requester_endpoint: IrohEndpointSecret::from_bytes([81; 32]),
+                proof: ManifestGovernanceProof {
+                    version: WireVersion::new(),
+                    manifest,
+                    governance_operations: GovernanceProofOperations::new(operations).unwrap(),
+                    checkpoint: None,
+                },
+            }
+        }
+
+        fn transcript(&self, proof: &ManifestGovernanceProof) -> PairingPreAuthorizationTranscript {
+            let active = proof.manifest.id_body.active_devices.as_slice();
+            let approver = active.last().unwrap();
+            let session_id = PairingSessionId::from_bytes([70; 16]);
+            PairingPreAuthorizationTranscript {
+                version: WireVersion::new(),
+                offer: PairingSessionOffer {
+                    version: WireVersion::new(),
+                    mode: PairingMode::QR,
+                    session_id,
+                    expires_at_ms: 1,
+                    initiator_endpoint_id: self.requester_endpoint.endpoint_id(),
+                    initiator_device_id: self.requester.device_id(),
+                    proposed_device_generation: self.requester.generation(),
+                    signing_public_key: self.requester.signing_key().public_key(),
+                    encryption_public_key: self.requester.encryption_key().public_key(),
+                    direct_addresses: PairingDirectAddresses::new(vec![
+                        BoundedString::<DIRECT_ADDRESS_STRING_BYTES>::new(
+                            "127.0.0.1:4081".to_owned(),
+                        )
+                        .unwrap(),
+                    ])
+                    .unwrap(),
+                    relay_urls: PairingRelayUrls::new(Vec::new()).unwrap(),
+                    initiator_nonce: PairingNonce::from_bytes([71; 32]),
+                },
+                challenge: PairingApproverChallenge {
+                    version: WireVersion::new(),
+                    mode: PairingMode::QR,
+                    session_id,
+                    requested_account_id: self.root.account_id(),
+                    approver_endpoint_id: approver.transport_binding.unsigned.iroh_endpoint_id,
+                    approver_device_id: approver.device_id,
+                    approver_device_generation: approver.device_generation,
+                    approver_manifest_id: proof.manifest.manifest_id,
+                    approver_encryption_public_key: approver.encryption_public_key,
+                    approver_nonce: PairingNonce::from_bytes([72; 32]),
+                    manifest_governance_proof: ManifestProofBytes::new(
+                        encode_canonical_body(proof).unwrap(),
+                    )
+                    .unwrap(),
+                },
+            }
+        }
+    }
+
+    #[test]
+    fn staged_recovery_sources_put_qr_approver_first() {
+        let fixture = Fixture::new();
+        let transcript = fixture.transcript(&fixture.proof);
+        let active = fixture.proof.manifest.id_body.active_devices.as_slice();
+        let approver = active.last().unwrap();
+
+        let sources = verified_staged_recovery_sources(
+            &transcript,
+            fixture.requester.device_id(),
+            fixture.requester.generation(),
+        )
+        .unwrap();
+
+        assert_eq!(sources.first(), Some(approver));
+        assert_eq!(sources.len(), active.len());
+        assert_eq!(sources[1..], active[..active.len() - 1]);
+    }
+
+    #[test]
+    fn staged_recovery_sources_reject_tampered_root_signature() {
+        let fixture = Fixture::new();
+        let mut proof = fixture.proof.clone();
+        let mut operations = proof.governance_operations.into_inner();
+        let mut signature = operations[0].root_signature.into_bytes();
+        signature[0] ^= 1;
+        operations[0].root_signature = hub_core::wire::Ed25519Signature::from_bytes(signature);
+        proof.governance_operations = GovernanceProofOperations::new(operations).unwrap();
+        let transcript = fixture.transcript(&proof);
+
+        assert!(matches!(
+            verified_staged_recovery_sources(
+                &transcript,
+                fixture.requester.device_id(),
+                fixture.requester.generation(),
+            ),
+            Err(PairingApproverAdmissionError::Crypto(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn recovery_start_binds_pending_identity_without_bootstrap() {
+        let fixture = Fixture::new();
+        let transcript = fixture.transcript(&fixture.proof);
+        let proposal =
+            create_pairing_authorization_proposal(&fixture.requester, &transcript, 1).unwrap();
+        let vault = VaultRecord::seal_device_windows(
+            fixture.root.account_id(),
+            &fixture.requester,
+            &fixture.requester_endpoint,
+            &mut OsEntropy,
+        )
+        .unwrap();
+        let pending = PairedIdentity::new(vault, transcript, proposal).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        app.store().stage_paired_identity(&pending).unwrap();
+        assert!(
+            app.store()
+                .pairing_bootstraps()
+                .get(fixture.root.account_id())
+                .unwrap()
+                .is_none()
+        );
+
+        let recovery = PendingPairingRecovery::start(Arc::clone(&app), EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+
+        // Full exchange coverage needs AccountProtocolServer recovery handler wiring.
+        let _ = recovery.complete_until(async {}, |_| {}).await;
+        assert!(app.store().pending_paired_identity().unwrap().is_some());
+    }
 }
