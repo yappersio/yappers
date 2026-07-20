@@ -70,6 +70,7 @@ fn message_codes_are_explicit_and_closed() {
         (MessageType::Content, 0x0015),
         (MessageType::ByteStream, 0x0016),
         (MessageType::LiveAudio, 0x0017),
+        (MessageType::MailboxResolverGovernance, 0x0018),
     ];
 
     for (message_type, code) in registered {
@@ -77,10 +78,10 @@ fn message_codes_are_explicit_and_closed() {
         assert_eq!(MessageType::from_code(code), Some(message_type));
     }
     assert_eq!(MessageType::from_code(0), None);
-    assert_eq!(MessageType::from_code(0x0018), None);
+    assert_eq!(MessageType::from_code(0x0019), None);
     assert_eq!(MessageType::from_code(u16::MAX), None);
 
-    let invalid_postcard_code = [0x18];
+    let invalid_postcard_code = [0x19];
     assert!(postcard::from_bytes::<MessageType>(&invalid_postcard_code).is_err());
 }
 

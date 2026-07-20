@@ -270,6 +270,7 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         MessageType::DeviceCatalog => DEVICE_CATALOG_BODY_BYTES,
         MessageType::PeerGovernance => PEER_GOVERNANCE_BODY_BYTES,
         MessageType::ManifestRefresh => MANIFEST_REFRESH_BODY_BYTES,
+        MessageType::MailboxResolverGovernance => MANIFEST_REFRESH_BODY_BYTES,
         MessageType::Room => ROOM_CONTROL_BODY_BYTES,
         MessageType::RoomSession => ROOM_SESSION_HELLO_BYTES,
         MessageType::RoomLive => ROOM_LIVE_BODY_BYTES,

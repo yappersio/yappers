@@ -73,7 +73,19 @@ impl MailboxClient {
         request: &MailboxAuthorizedRequest,
         card: &HubCard,
     ) -> Result<MailboxOutcomeResponse, MailboxClientError> {
-        self.authorized_with_card(endpoint, destination, request, card)
+        self.resolver_update_with_governance(endpoint, destination, request, card, &[])
+            .await
+    }
+
+    pub async fn resolver_update_with_governance(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+        request: &MailboxAuthorizedRequest,
+        card: &HubCard,
+        pages: &[hub_core::mailbox::MailboxResolverGovernancePage],
+    ) -> Result<MailboxOutcomeResponse, MailboxClientError> {
+        self.authorized_with_card(endpoint, destination, request, card, pages)
             .await
     }
 
@@ -167,6 +179,7 @@ impl MailboxClient {
         destination: IrohEndpointAddr,
         request: &MailboxAuthorizedRequest,
         card: &HubCard,
+        pages: &[hub_core::mailbox::MailboxResolverGovernancePage],
     ) -> Result<MailboxOutcomeResponse, MailboxClientError> {
         let operation = MailboxOperation::RESOLVER_UPDATE;
         let response = self
@@ -177,6 +190,7 @@ impl MailboxClient {
                     request_id: request.command.unsigned.request_id,
                     request: Box::new(request.clone()),
                     card: Box::new(card.clone()),
+                    pages: pages.to_vec(),
                 },
             )
             .await?;
@@ -308,8 +322,11 @@ async fn write_request(
     };
     write_record(stream, &record, limits).await?;
     match request {
-        MailboxProtocolRequest::ResolverUpdate { card, .. } => {
+        MailboxProtocolRequest::ResolverUpdate { card, pages, .. } => {
             write_wire_body(stream.send_mut(), card.as_ref(), limits.frame_write_timeout).await?;
+            for page in pages {
+                write_wire_body(stream.send_mut(), page, limits.frame_write_timeout).await?;
+            }
         }
         MailboxProtocolRequest::Submit { item, .. } => match item.as_ref() {
             MailboxItemFrame::Packet(packet) => {
@@ -479,7 +496,12 @@ fn validate_client_request(request: &MailboxProtocolRequest) -> Result<(), Mailb
     let expectation = ResponseExpectation::from_request(request)
         .map_err(|_| MailboxClientError::InvalidRequest)?;
     match request {
-        MailboxProtocolRequest::ResolverUpdate { request, card, .. } => {
+        MailboxProtocolRequest::ResolverUpdate {
+            request,
+            card,
+            pages,
+            ..
+        } => {
             let hub_core::mailbox::DecodedMailboxIntent::ResolverUpdate(intent) =
                 request.decode_intent()?
             else {
@@ -489,6 +511,8 @@ fn validate_client_request(request: &MailboxProtocolRequest) -> Result<(), Mailb
             if intent.hub_card_hash != hub_core::mailbox::derive_mailbox_payload_hash(&card_bytes) {
                 return Err(MailboxClientError::InvalidRequest);
             }
+            super::validate_resolver_update_pages(request, card, pages)
+                .map_err(|_| MailboxClientError::InvalidRequest)?;
         }
         MailboxProtocolRequest::Submit { request, item, .. } => {
             if request.item_kind != item.kind()
