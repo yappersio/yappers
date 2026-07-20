@@ -143,12 +143,17 @@ impl<'app> FriendPacketAuthoring<'app> {
             .app
             .activity()
             .publish_sent(device, &local.manifest, &delivery.envelope);
+        let authority = self
+            .app
+            .current_manifest_authority(local_account)?
+            .for_packet(device, &delivery.envelope)?;
         Ok(AuthoredFriendPacket {
             packet: FriendPacketBody {
                 version: WireVersion::new(),
-                sender_manifest_governance_proof: local_manifest_proof,
+                sender_manifest_governance_proof: authority.carrier,
                 packet: delivery.envelope.clone(),
             },
+            authority_pages: authority.pages,
             delivery,
         })
     }
@@ -230,12 +235,17 @@ impl<'app> FriendPacketAuthoring<'app> {
             .app
             .activity()
             .publish_sent(&device, &local.manifest, &delivery.envelope);
+        let authority = self
+            .app
+            .current_manifest_authority(local_account)?
+            .for_packet(&device, &delivery.envelope)?;
         Ok(AuthoredFriendPacket {
             packet: FriendPacketBody {
                 version: WireVersion::new(),
-                sender_manifest_governance_proof: local_manifest_proof,
+                sender_manifest_governance_proof: authority.carrier,
                 packet: delivery.envelope.clone(),
             },
+            authority_pages: authority.pages,
             delivery,
         })
     }
@@ -325,12 +335,17 @@ impl<'app> FriendPacketAuthoring<'app> {
             .app
             .activity()
             .publish_sent(&device, &local.manifest, &delivery.envelope);
+        let authority = self
+            .app
+            .current_manifest_authority(local_account)?
+            .for_packet(&device, &delivery.envelope)?;
         Ok(AuthoredFriendPacket {
             packet: FriendPacketBody {
                 version: WireVersion::new(),
-                sender_manifest_governance_proof: local_manifest_proof,
+                sender_manifest_governance_proof: authority.carrier,
                 packet: delivery.envelope.clone(),
             },
+            authority_pages: authority.pages,
             delivery,
         })
     }
@@ -571,6 +586,7 @@ pub(crate) fn require_accepted_contact(
 #[derive(Clone, Debug)]
 pub struct AuthoredFriendPacket {
     pub packet: FriendPacketBody,
+    pub authority_pages: Vec<hub_core::manifest_authority::ManifestAuthorityPage>,
     pub delivery: OutboxDelivery,
 }
 
@@ -628,6 +644,8 @@ pub enum FriendPacketAuthoringError {
     Canonical(#[from] hub_core::codec::CanonicalWireError),
     #[error(transparent)]
     ContentOffer(#[from] hub_crypto::ContentOfferError),
+    #[error(transparent)]
+    ManifestAuthority(#[from] crate::ManifestAuthorityError),
     #[error(transparent)]
     ContentSource(#[from] hub_crypto::SealedContentSourceError),
     #[error(transparent)]

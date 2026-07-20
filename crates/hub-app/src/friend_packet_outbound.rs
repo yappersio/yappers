@@ -274,6 +274,7 @@ fn delivery_path(app: &HubApp, delivery_id: DeliveryId) -> (FriendDeliveryPath, 
 }
 
 struct FriendPacketRoute {
+    device: std::sync::Arc<DeviceKeyBundle>,
     local_account: AccountId,
     peer_account: AccountId,
     direct: IrohEndpointAddr,
@@ -387,6 +388,7 @@ impl FriendPacketRoute {
         let retry_target = DeliveryRetryTarget {
             destination: &direct,
             mailbox: Some(&mailbox),
+            local_device: &device,
             local_account,
             peer_account,
             local_manifest_proof: &local_manifest_proof,
@@ -396,13 +398,14 @@ impl FriendPacketRoute {
                 DeliveryManifestRefreshContext::new(
                     refresh_app,
                     retry_target,
-                    device,
+                    std::sync::Arc::clone(&device),
                     card.unsigned.transport_binding.unsigned.device_id,
                     card.unsigned.transport_binding.unsigned.device_generation,
                 )
             })
             .transpose()?;
         Ok(Self {
+            device,
             local_account,
             peer_account,
             direct,
@@ -422,6 +425,7 @@ impl FriendPacketRoute {
         let target = DeliveryRetryTarget {
             destination: &self.direct,
             mailbox: Some(&self.mailbox),
+            local_device: &self.device,
             local_account: self.local_account,
             peer_account: self.peer_account,
             local_manifest_proof: &self.local_manifest_proof,
@@ -446,6 +450,7 @@ impl FriendPacketRoute {
         let target = DeliveryRetryTarget {
             destination: &self.direct,
             mailbox: Some(&self.mailbox),
+            local_device: &self.device,
             local_account: self.local_account,
             peer_account: self.peer_account,
             local_manifest_proof: &self.local_manifest_proof,

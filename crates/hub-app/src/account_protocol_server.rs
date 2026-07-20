@@ -80,19 +80,30 @@ impl AccountProtocolServer {
             None => app.prepared_local_hub_card(now_ms)?,
         };
         let identity = node.identity();
-        let proof = app.current_manifest_proof(identity.account_id())?;
-        let authority_manifest_id = crate::friend_ingress::validate_manifest_proof(&proof)?
-            .manifest
-            .manifest_id;
+        let authority = app.current_manifest_authority(identity.account_id())?;
+        let authority_manifest_id = authority.manifest().manifest_id;
+        let authority_manifest = authority.manifest().clone();
         let device = node.shared_signing_device();
-        let friend_request =
-            FriendRequestIngress::new(Arc::clone(&app), Arc::clone(&device), proof.clone())?;
-        let friend_packet =
-            FriendPacketIngress::new(Arc::clone(&app), Arc::clone(&device), proof.clone())?;
-        let catalog =
-            DeviceCatalogIngress::new(Arc::clone(&app), Arc::clone(&device), proof.clone())?;
-        let peer_governance =
-            PeerGovernanceIngress::new(Arc::clone(&app), Arc::clone(&device), proof)?;
+        let friend_request = FriendRequestIngress::new_with_authority(
+            Arc::clone(&app),
+            Arc::clone(&device),
+            authority.clone(),
+        )?;
+        let friend_packet = FriendPacketIngress::new_with_authority(
+            Arc::clone(&app),
+            Arc::clone(&device),
+            authority,
+        )?;
+        let catalog = DeviceCatalogIngress::new_with_manifest(
+            Arc::clone(&app),
+            Arc::clone(&device),
+            authority_manifest.clone(),
+        )?;
+        let peer_governance = PeerGovernanceIngress::new_with_manifest(
+            Arc::clone(&app),
+            Arc::clone(&device),
+            authority_manifest,
+        )?;
         let (_, _, endpoint) = node.into_runtime_parts();
         let endpoint_id = endpoint.id();
         let local_endpoint_id = IrohEndpointId::from_bytes(*endpoint_id.as_bytes());
@@ -297,6 +308,8 @@ pub enum AccountProtocolServerError {
     TransportBinding(#[from] LocalTransportBindingError),
     #[error(transparent)]
     PairingRuntime(#[from] PairingRuntimeError),
+    #[error(transparent)]
+    ManifestAuthority(#[from] crate::ManifestAuthorityError),
     #[error(transparent)]
     LocalHubCard(#[from] LocalHubCardError),
     #[error(transparent)]

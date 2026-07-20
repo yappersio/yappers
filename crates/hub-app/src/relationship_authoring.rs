@@ -195,12 +195,17 @@ impl<'app> FriendRequestAuthoring<'app> {
             ContactState::PENDING,
             delivery.envelope.delivery_id,
         )?;
+        let authority = self
+            .app
+            .current_manifest_authority(local_account)?
+            .for_packet(device, &delivery.envelope)?;
         Ok(AuthoredFriendRequest {
             request: FriendRequestBody {
                 version: WireVersion::new(),
-                sender_manifest_governance_proof: local_manifest_proof,
+                sender_manifest_governance_proof: authority.carrier,
                 packet: delivery.envelope.clone(),
             },
+            authority_pages: authority.pages,
             request_id,
             event,
             delivery,
@@ -354,12 +359,17 @@ impl<'app> FriendRequestAuthoring<'app> {
             ContactState::ACCEPTED,
             delivery.envelope.delivery_id,
         )?;
+        let authority = self
+            .app
+            .current_manifest_authority(local_account)?
+            .for_packet(device, &delivery.envelope)?;
         Ok(AcceptedFriendRequest {
             decision: FriendDecisionBody {
                 version: WireVersion::new(),
-                sender_manifest_governance_proof: local_manifest_proof,
+                sender_manifest_governance_proof: authority.carrier,
                 packet: delivery.envelope.clone(),
             },
+            authority_pages: authority.pages,
             event,
             delivery,
             checkpoint,
@@ -508,6 +518,7 @@ fn validate_local_device(
 #[derive(Clone, Debug)]
 pub struct AcceptedFriendRequest {
     pub decision: FriendDecisionBody,
+    pub authority_pages: Vec<hub_core::manifest_authority::ManifestAuthorityPage>,
     pub event: SignedRelationshipEvent,
     pub delivery: OutboxDelivery,
     pub checkpoint: hub_core::account_view::AccountViewCheckpoint,
@@ -516,6 +527,7 @@ pub struct AcceptedFriendRequest {
 #[derive(Clone, Debug)]
 pub struct AuthoredFriendRequest {
     pub request: FriendRequestBody,
+    pub authority_pages: Vec<hub_core::manifest_authority::ManifestAuthorityPage>,
     pub request_id: FriendRequestId,
     pub event: SignedRelationshipEvent,
     pub delivery: OutboxDelivery,
@@ -542,6 +554,8 @@ pub enum AcceptFriendRequestError {
     Lane(#[from] hub_viewbase::RelationshipLaneReduceError),
     #[error(transparent)]
     HubCard(#[from] hub_store::HubCardStoreError),
+    #[error(transparent)]
+    ManifestAuthority(#[from] crate::ManifestAuthorityError),
     #[error(transparent)]
     Outbox(#[from] OutboxStoreError),
     #[error(transparent)]

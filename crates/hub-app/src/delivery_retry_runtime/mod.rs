@@ -19,6 +19,7 @@ const COMMAND_CAPACITY: usize = 64;
 
 #[derive(Clone, Debug)]
 pub struct DeliveryRetryRoute {
+    local_device: Arc<hub_crypto::DeviceKeyBundle>,
     local_account: AccountId,
     peer_account: AccountId,
     destination: IrohEndpointAddr,
@@ -30,6 +31,7 @@ pub struct DeliveryRetryRoute {
 impl DeliveryRetryRoute {
     pub fn new(
         app: &HubApp,
+        local_device: Arc<hub_crypto::DeviceKeyBundle>,
         local_account: AccountId,
         peer_account: AccountId,
         destination: IrohEndpointAddr,
@@ -59,6 +61,7 @@ impl DeliveryRetryRoute {
             return Err(DeliveryRetryRuntimeError::InvalidRoute);
         }
         Ok(Self {
+            local_device,
             local_account,
             peer_account,
             destination,
@@ -78,7 +81,7 @@ impl DeliveryRetryRoute {
         self.manifest_refresh = Some(DeliveryManifestRefreshContext::new(
             app,
             self.retry_target(),
-            local_device,
+            Arc::clone(&local_device),
             responder_device_id,
             responder_device_generation,
         )?);
@@ -96,9 +99,14 @@ impl DeliveryRetryRoute {
             self.local_account,
             self.peer_account,
             destination,
-            sender,
+            Arc::clone(&sender),
             self.local_manifest_proof.clone(),
         )?);
+        if sender.device_id() != self.local_device.device_id()
+            || sender.generation() != self.local_device.generation()
+        {
+            return Err(DeliveryRetryRuntimeError::InvalidRoute);
+        }
         Ok(self)
     }
 
@@ -110,6 +118,7 @@ impl DeliveryRetryRoute {
         DeliveryRetryTarget {
             destination: &self.destination,
             mailbox: self.mailbox.as_ref(),
+            local_device: &self.local_device,
             local_account: self.local_account,
             peer_account: self.peer_account,
             local_manifest_proof: &self.local_manifest_proof,

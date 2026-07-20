@@ -64,9 +64,9 @@ use hub_crypto::{
 use hub_net::{
     AuthenticatedTransportPeer, EndpointConfig, EndpointMode, FilesystemBlobStore,
     FriendControlBody, FriendPacketClient, FriendPacketHandler, FriendPacketService,
-    FriendPacketServiceError, FriendRequestClient, FriendRequestHandler, HubDialer, HubProtocol,
-    HubRouterBuilder, HubTransportDiagnosticEvents, ManifestRefreshHandler, ProtocolLimits,
-    read_frame, write_wire_body,
+    FriendPacketServiceError, FriendReceipt, FriendRequestClient, FriendRequestHandler, HubDialer,
+    HubProtocol, HubRouterBuilder, HubTransportDiagnosticEvents, ManifestRefreshHandler,
+    ProtocolLimits, read_frame, write_wire_body,
 };
 use hub_store::{
     ContentPinOwnerId, ContentPinReason, ContentPinReference, ContentTransferDirection,
@@ -150,6 +150,37 @@ impl AccountFixture {
         ManifestProofBytes::new(encode_canonical_body(&self.proof).unwrap()).unwrap()
     }
 
+    fn authority(
+        &self,
+        packet: &hub_core::packet::PacketEnvelope,
+    ) -> hub_core::manifest_authority::ManifestAuthorityCarrier {
+        let commitment =
+            hub_core::manifest_authority::ManifestAuthorityCommitment::from_manifest_and_envelopes(
+                &self.proof.manifest,
+                self.proof.governance_operations.as_slice(),
+            )
+            .unwrap();
+        let binding = self
+            .device
+            .sign_manifest_authority_binding(
+                hub_core::manifest_authority::ManifestAuthorityBindingUnsigned {
+                    version: WireVersion::new(),
+                    subject: hub_core::manifest_authority::ManifestAuthoritySubject::Packet(
+                        packet.packet_id,
+                    ),
+                    signer_device_id: packet.from_device,
+                    signer_device_generation: packet.from_device_generation,
+                    commitment,
+                },
+            )
+            .unwrap();
+        hub_core::manifest_authority::ManifestAuthorityCarrier {
+            version: WireVersion::new(),
+            binding,
+            inline_manifest_proof: Some(self.proof_bytes()),
+        }
+    }
+
     fn card(&self) -> hub_core::hub_card::HubCard {
         card_for(&self.root, &self.device, &self.proof, 1)
     }
@@ -218,7 +249,7 @@ fn request_body(sender: &AccountFixture, receiver: &AccountFixture) -> FriendReq
     .unwrap();
     FriendRequestBody {
         version: WireVersion::new(),
-        sender_manifest_governance_proof: sender.proof_bytes(),
+        sender_manifest_governance_proof: sender.authority(&packet),
         packet,
     }
 }
@@ -370,7 +401,7 @@ fn generic_body(sender: &AccountFixture, receiver: &AccountFixture) -> FriendPac
     .unwrap();
     FriendPacketBody {
         version: WireVersion::new(),
-        sender_manifest_governance_proof: sender.proof_bytes(),
+        sender_manifest_governance_proof: sender.authority(&packet),
         packet,
     }
 }
@@ -428,7 +459,7 @@ fn content_offer_body(
     (
         FriendPacketBody {
             version: WireVersion::new(),
-            sender_manifest_governance_proof: sender.proof_bytes(),
+            sender_manifest_governance_proof: sender.authority(&packet),
             packet,
         },
         offer,
@@ -462,7 +493,7 @@ fn room_join_body(
     .unwrap();
     FriendPacketBody {
         version: WireVersion::new(),
-        sender_manifest_governance_proof: sender.proof_bytes(),
+        sender_manifest_governance_proof: sender.authority(&packet),
         packet,
     }
 }
@@ -504,10 +535,11 @@ impl FriendPacketService for DropFirstPacketReceipt {
         &self,
         peer: AuthenticatedTransportPeer,
         body: FriendPacketBody,
-    ) -> Result<ReceiptBody, FriendPacketServiceError> {
+        authority_pages: Vec<hub_core::manifest_authority::ManifestAuthorityPage>,
+    ) -> Result<FriendReceipt, FriendPacketServiceError> {
         let receipt = self
             .inner
-            .receive(peer, body)
+            .receive_with_authority_pages(peer, body, authority_pages)
             .map_err(|_| FriendPacketServiceError::Rejected("invalid friend packet"))?;
         if self.drop_next.swap(false, Ordering::SeqCst) {
             Err(FriendPacketServiceError::Rejected("simulated lost receipt"))
@@ -1161,7 +1193,7 @@ async fn outgoing_file_preparation_encrypts_imports_and_persists_pin() {
     .unwrap();
     let verified_body = FriendPacketBody {
         version: WireVersion::new(),
-        sender_manifest_governance_proof: receiver.proof_bytes(),
+        sender_manifest_governance_proof: receiver.authority(&verified_packet),
         packet: verified_packet,
     };
     let ingress = FriendPacketIngress::with_clock(
@@ -1222,7 +1254,7 @@ async fn outgoing_file_preparation_encrypts_imports_and_persists_pin() {
             live.peer(),
             FriendPacketBody {
                 version: WireVersion::new(),
-                sender_manifest_governance_proof: receiver.proof_bytes(),
+                sender_manifest_governance_proof: receiver.authority(&replay_packet),
                 packet: replay_packet,
             },
         )
@@ -1301,7 +1333,7 @@ async fn outgoing_file_preparation_encrypts_imports_and_persists_pin() {
             live.peer(),
             FriendPacketBody {
                 version: WireVersion::new(),
-                sender_manifest_governance_proof: receiver.proof_bytes(),
+                sender_manifest_governance_proof: receiver.authority(&cancelled_replay_packet),
                 packet: cancelled_replay_packet,
             },
         )
@@ -2171,6 +2203,7 @@ async fn stale_manifest_refresh_and_retrieve_scenario() {
         .unwrap();
     let retry_route = DeliveryRetryRoute::new(
         &reopened,
+        Arc::clone(&sender_device),
         sender_account,
         receiver_account,
         router.endpoint().addr(),
@@ -2810,16 +2843,17 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
     let request_body = FriendControlBody::Request(authored.request.clone());
     let client = FriendRequestClient::new();
     let request_receipt = client
-        .send(
+        .send_with_authority_pages(
             sender_router.endpoint(),
             receiver_router.endpoint().addr(),
             &request_body,
+            &authored.authority_pages,
         )
         .await
         .unwrap();
     sender_app
         .deliveries()
-        .apply_receipt_body(&request_receipt, ACTIVITY_BASE_MS + 2_100)
+        .apply_receipt_exchange(&request_receipt, ACTIVITY_BASE_MS + 2_100)
         .unwrap();
     let accepted = receiver_app
         .friend_authoring()
@@ -2834,21 +2868,22 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
         )
         .unwrap();
     let decision_receipt = client
-        .send(
+        .send_with_authority_pages(
             receiver_router.endpoint(),
             sender_router.endpoint().addr(),
             &FriendControlBody::Decision(accepted.decision),
+            &accepted.authority_pages,
         )
         .await
         .unwrap();
     receiver_app
         .deliveries()
-        .apply_receipt_body(&decision_receipt, ACTIVITY_BASE_MS + 3_100)
+        .apply_receipt_exchange(&decision_receipt, ACTIVITY_BASE_MS + 3_100)
         .unwrap();
     let authored_packet = sender_app
         .friend_packet_authoring()
         .enqueue(
-            sender_device,
+            Arc::clone(&sender_device),
             sender_proof.clone(),
             receiver_account,
             ContentType::new("application/octet-stream".to_owned()).unwrap(),
@@ -2876,6 +2911,7 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
         .upsert_route(
             DeliveryRetryRoute::new(
                 &sender_app,
+                Arc::clone(&sender_device),
                 sender_account,
                 receiver_account,
                 receiver_router.endpoint().addr(),
@@ -2971,7 +3007,7 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
         )
         .await
         .unwrap();
-    assert_eq!(stored_receipt, duplicate_packet_receipt.receipt);
+    assert_eq!(stored_receipt, duplicate_packet_receipt.body.receipt);
 
     for (app, account, peer) in [
         (&sender_app, sender_account, receiver_account),

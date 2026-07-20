@@ -36,6 +36,31 @@ pub struct ManifestAuthorityExchange {
 }
 
 impl CurrentManifestAuthority {
+    pub(crate) fn from_manifest_and_operations(
+        manifest: DeviceManifest,
+        operations: Vec<RootGovernanceEnvelope>,
+    ) -> Result<Self, ManifestAuthorityError> {
+        let commitment =
+            ManifestAuthorityCommitment::from_manifest_and_envelopes(&manifest, &operations)?;
+        let inline_manifest_proof = if operations.len() <= MANIFEST_PROOF_OPERATIONS {
+            let proof = ManifestGovernanceProof {
+                version: WireVersion::new(),
+                manifest: manifest.clone(),
+                governance_operations: GovernanceProofOperations::new(operations.clone())?,
+                checkpoint: None,
+            };
+            Some(ManifestProofBytes::new(encode_canonical_body(&proof)?)?)
+        } else {
+            None
+        };
+        Ok(Self {
+            manifest,
+            operations,
+            commitment,
+            inline_manifest_proof,
+        })
+    }
+
     #[must_use]
     pub const fn manifest(&self) -> &DeviceManifest {
         &self.manifest
@@ -137,28 +162,10 @@ impl HubApp {
         if governance.reduction().governance_heads != loaded.frontier {
             return Err(ManifestAuthorityError::GovernanceFrontierMismatch);
         }
-        let manifest = governance.authority_snapshot()?.manifest().clone();
-        let commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
-            &manifest,
-            &loaded.operations,
-        )?;
-        let inline_manifest_proof = if loaded.operations.len() <= MANIFEST_PROOF_OPERATIONS {
-            let proof = ManifestGovernanceProof {
-                version: WireVersion::new(),
-                manifest: manifest.clone(),
-                governance_operations: GovernanceProofOperations::new(loaded.operations.clone())?,
-                checkpoint: None,
-            };
-            Some(ManifestProofBytes::new(encode_canonical_body(&proof)?)?)
-        } else {
-            None
-        };
-        Ok(CurrentManifestAuthority {
-            manifest,
-            operations: loaded.operations,
-            commitment,
-            inline_manifest_proof,
-        })
+        CurrentManifestAuthority::from_manifest_and_operations(
+            governance.authority_snapshot()?.manifest().clone(),
+            loaded.operations,
+        )
     }
 }
 
@@ -217,7 +224,7 @@ pub enum ManifestAuthorityError {
     #[error("manifest authority pagination failed")]
     Pagination,
     #[error(transparent)]
-    Rebuild(#[from] AccountRebuildError),
+    Rebuild(Box<AccountRebuildError>),
     #[error(transparent)]
     Governance(#[from] hub_viewbase::CompleteGovernanceError),
     #[error(transparent)]
@@ -230,4 +237,10 @@ pub enum ManifestAuthorityError {
     Limit(#[from] hub_core::bounded::LimitError),
     #[error(transparent)]
     Crypto(#[from] hub_crypto::CryptoError),
+}
+
+impl From<AccountRebuildError> for ManifestAuthorityError {
+    fn from(error: AccountRebuildError) -> Self {
+        Self::Rebuild(Box::new(error))
+    }
 }

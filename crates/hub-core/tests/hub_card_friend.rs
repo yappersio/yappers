@@ -10,11 +10,16 @@ use hub_core::{
     hub_card::{HubCard, HubCardShapeError, HubCardUnsigned},
     ids::{
         AccountId, DeliveryId, DeviceId, EncryptionKeyId, GovernanceOpId, IrohEndpointId,
-        MailboxInboxId, ManifestId,
+        MailboxInboxId, ManifestAuthorityEvidenceSetHash, ManifestId,
     },
     manifest::{
         ActiveDeviceEntry, DeviceManifest, ManifestGovernanceProof, ManifestIdBody,
         ManifestProofBytes, TransportBinding, TransportBindingUnsigned, derive_manifest_id,
+    },
+    manifest_authority::{
+        ManifestAuthorityBinding, ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier,
+        ManifestAuthorityCommitment, ManifestAuthoritySubject,
+        derive_manifest_authority_binding_id,
     },
     packet::{PacketAad, PacketEnvelope, PacketIdBody, RecipientKeySlot, derive_packet_id},
     wire::{
@@ -30,6 +35,36 @@ fn bytes32(value: u8) -> [u8; 32] {
 
 fn string<const N: usize>(value: &str) -> BoundedString<N> {
     BoundedString::new(value.to_owned()).unwrap()
+}
+
+fn authority(packet: &PacketEnvelope) -> ManifestAuthorityCarrier {
+    let unsigned = ManifestAuthorityBindingUnsigned {
+        version: WireVersion::new(),
+        subject: ManifestAuthoritySubject::Packet(packet.packet_id),
+        signer_device_id: packet.from_device,
+        signer_device_generation: packet.from_device_generation,
+        commitment: ManifestAuthorityCommitment {
+            version: WireVersion::new(),
+            account_id: packet.from_account,
+            target_manifest_id: packet.sender_manifest_id,
+            target_manifest_generation: 1,
+            target_governance_heads: BoundedVec::new(vec![GovernanceOpId::from_bytes([29; 32])])
+                .unwrap(),
+            evidence_set_hash: ManifestAuthorityEvidenceSetHash::from_bytes([30; 32]),
+            operation_count: 1,
+            aggregate_closure_byte_count: 1,
+        },
+    };
+    ManifestAuthorityCarrier {
+        version: WireVersion::new(),
+        binding: ManifestAuthorityBinding {
+            version: WireVersion::new(),
+            binding_id: derive_manifest_authority_binding_id(&unsigned).unwrap(),
+            unsigned,
+            device_signature: Ed25519Signature::from_bytes([31; 64]),
+        },
+        inline_manifest_proof: None,
+    }
 }
 
 fn binding(account_id: AccountId, device_id: DeviceId) -> TransportBinding {
@@ -287,16 +322,17 @@ fn hub_card_rejects_fresh_binding_that_aliases_another_active_device() {
 #[test]
 fn friend_request_and_generic_packet_round_trip() {
     let card = hub_card();
-    let proof = card.unsigned.inline_manifest_proof.clone().unwrap();
+    let request_packet = friend_packet(&card, PacketKind::FRIEND_REQUEST);
     let request = FriendRequestBody {
         version: WireVersion::new(),
-        sender_manifest_governance_proof: proof.clone(),
-        packet: friend_packet(&card, PacketKind::FRIEND_REQUEST),
+        sender_manifest_governance_proof: authority(&request_packet),
+        packet: request_packet,
     };
+    let generic_packet = friend_packet(&card, PacketKind::GENERIC);
     let generic = FriendPacketBody {
         version: WireVersion::new(),
-        sender_manifest_governance_proof: proof,
-        packet: friend_packet(&card, PacketKind::GENERIC),
+        sender_manifest_governance_proof: authority(&generic_packet),
+        packet: generic_packet,
     };
 
     assert_eq!(
@@ -318,7 +354,7 @@ fn content_offer_friend_packet_requires_content_reference_class() {
     refresh_packet_id(&mut packet);
     let mut body = FriendPacketBody {
         version: WireVersion::new(),
-        sender_manifest_governance_proof: card.unsigned.inline_manifest_proof.clone().unwrap(),
+        sender_manifest_governance_proof: authority(&packet),
         packet,
     };
     assert!(body.validate_shape().is_ok());
@@ -340,7 +376,7 @@ fn audio_control_friend_packet_requires_session_control_class() {
     refresh_packet_id(&mut packet);
     let mut body = FriendPacketBody {
         version: WireVersion::new(),
-        sender_manifest_governance_proof: card.unsigned.inline_manifest_proof.clone().unwrap(),
+        sender_manifest_governance_proof: authority(&packet),
         packet,
     };
     assert!(body.validate_shape().is_ok());
@@ -356,10 +392,11 @@ fn audio_control_friend_packet_requires_session_control_class() {
 #[test]
 fn friend_request_rejects_wrong_packet_role() {
     let card = hub_card();
+    let packet = packet(&card, PacketKind::FRIEND_REQUEST, PayloadClass::INLINE, 2);
     let request = FriendRequestBody {
         version: WireVersion::new(),
-        sender_manifest_governance_proof: card.unsigned.inline_manifest_proof.clone().unwrap(),
-        packet: packet(&card, PacketKind::FRIEND_REQUEST, PayloadClass::INLINE, 2),
+        sender_manifest_governance_proof: authority(&packet),
+        packet,
     };
     assert_eq!(
         request.validate_shape(),

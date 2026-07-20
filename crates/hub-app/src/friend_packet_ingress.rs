@@ -13,6 +13,7 @@ use hub_core::{
     content_provider::CONTENT_PROVIDER_CLAIM_CONTENT_TYPE,
     friend::{FriendPacketBody, ReceiptBody},
     manifest::{DeviceManifest, ManifestProofBytes},
+    manifest_authority::ManifestAuthorityPage,
     packet::PacketEnvelope,
     receipt::ReceiptUnsigned,
     room_join::ROOM_JOIN_REQUEST_CONTENT_TYPE,
@@ -26,7 +27,9 @@ use hub_crypto::{
     ContentOfferError, DeviceKeyBundle, OsEntropy, decrypt_verified_packet, open_content_offer,
     verify_receipt_for_manifest,
 };
-use hub_net::{AuthenticatedTransportPeer, FriendPacketService, FriendPacketServiceError};
+use hub_net::{
+    AuthenticatedTransportPeer, FriendPacketService, FriendPacketServiceError, FriendReceipt,
+};
 use hub_store::{
     LocalDiagnosticDirection, LocalDiagnosticObservation, LocalDiagnosticOutcome,
     LocalDiagnosticProtocol, MESSAGE_ARCHIVE_CONTENT_TYPE,
@@ -35,7 +38,9 @@ use hub_viewbase::validate_complete_governance;
 
 use crate::{
     HubApp,
-    friend_ingress::{ValidatedManifestProof, validate_manifest_proof},
+    friend_ingress::{
+        ValidatedManifestAuthority, validate_manifest_authority, validate_manifest_proof,
+    },
 };
 
 type Clock = fn() -> u64;
@@ -43,7 +48,7 @@ type Clock = fn() -> u64;
 pub struct FriendPacketIngress {
     app: Arc<HubApp>,
     recipient: Arc<DeviceKeyBundle>,
-    recipient_proof_bytes: ManifestProofBytes,
+    recipient_authority: crate::CurrentManifestAuthority,
     recipient_manifest: DeviceManifest,
     clock: Clock,
 }
@@ -78,8 +83,29 @@ impl FriendPacketIngress {
         clock: Clock,
     ) -> Result<Self, FriendPacketIngressError> {
         let validated = validate_manifest_proof(&recipient_proof_bytes)?;
-        let entry = validated
-            .manifest
+        let recipient_authority = crate::CurrentManifestAuthority::from_manifest_and_operations(
+            validated.manifest,
+            validated.proof.governance_operations.into_inner(),
+        )?;
+        Self::with_authority_clock(app, recipient, recipient_authority, clock)
+    }
+
+    pub fn new_with_authority(
+        app: Arc<HubApp>,
+        recipient: Arc<DeviceKeyBundle>,
+        recipient_authority: crate::CurrentManifestAuthority,
+    ) -> Result<Self, FriendPacketIngressError> {
+        Self::with_authority_clock(app, recipient, recipient_authority, unix_time_ms)
+    }
+
+    fn with_authority_clock(
+        app: Arc<HubApp>,
+        recipient: Arc<DeviceKeyBundle>,
+        recipient_authority: crate::CurrentManifestAuthority,
+        clock: Clock,
+    ) -> Result<Self, FriendPacketIngressError> {
+        let manifest = recipient_authority.manifest();
+        let entry = manifest
             .id_body
             .active_devices
             .as_slice()
@@ -94,11 +120,12 @@ impl FriendPacketIngress {
         {
             return Err(FriendPacketIngressError::RecipientKeyMismatch);
         }
+        let recipient_manifest = manifest.clone();
         Ok(Self {
             app,
             recipient,
-            recipient_proof_bytes,
-            recipient_manifest: validated.manifest,
+            recipient_authority,
+            recipient_manifest,
             clock,
         })
     }
@@ -108,9 +135,20 @@ impl FriendPacketIngress {
         peer: AuthenticatedTransportPeer,
         body: FriendPacketBody,
     ) -> Result<ReceiptBody, FriendPacketIngressError> {
+        Ok(self
+            .receive_with_authority_pages(peer, body, Vec::new())?
+            .body)
+    }
+
+    pub fn receive_with_authority_pages(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        body: FriendPacketBody,
+        authority_pages: Vec<ManifestAuthorityPage>,
+    ) -> Result<FriendReceipt, FriendPacketIngressError> {
         let now_ms = (self.clock)();
         let byte_count = u64::try_from(body.packet.ciphertext.len()).unwrap_or(u64::MAX);
-        let result = self.receive_inner(Some(peer.endpoint_id()), body, now_ms);
+        let result = self.receive_inner(Some(peer.endpoint_id()), body, authority_pages, now_ms);
         self.record_diagnostic(now_ms, byte_count, result.is_ok());
         result
     }
@@ -119,9 +157,19 @@ impl FriendPacketIngress {
         &self,
         body: FriendPacketBody,
     ) -> Result<ReceiptBody, FriendPacketIngressError> {
+        Ok(self
+            .receive_from_mailbox_with_authority_pages(body, Vec::new())?
+            .body)
+    }
+
+    pub fn receive_from_mailbox_with_authority_pages(
+        &self,
+        body: FriendPacketBody,
+        authority_pages: Vec<ManifestAuthorityPage>,
+    ) -> Result<FriendReceipt, FriendPacketIngressError> {
         let now_ms = (self.clock)();
         let byte_count = u64::try_from(body.packet.ciphertext.len()).unwrap_or(u64::MAX);
-        let result = self.receive_inner(None, body, now_ms);
+        let result = self.receive_inner(None, body, authority_pages, now_ms);
         self.record_diagnostic(now_ms, byte_count, result.is_ok());
         result
     }
@@ -130,11 +178,13 @@ impl FriendPacketIngress {
         &self,
         authenticated_sender: Option<hub_core::ids::IrohEndpointId>,
         body: FriendPacketBody,
+        authority_pages: Vec<ManifestAuthorityPage>,
         now_ms: u64,
-    ) -> Result<ReceiptBody, FriendPacketIngressError> {
+    ) -> Result<FriendReceipt, FriendPacketIngressError> {
         body.validate_shape()?;
         let envelope = &body.packet;
-        let sender = validate_manifest_proof(&body.sender_manifest_governance_proof)?;
+        let sender =
+            validate_manifest_authority(&body.sender_manifest_governance_proof, &authority_pages)?;
         self.require_current_sender_authority(authenticated_sender, envelope, &sender)?;
         let (verified_packet, plaintext) = decrypt_verified_packet(
             &self.recipient,
@@ -194,7 +244,7 @@ impl FriendPacketIngress {
                 let authority_guard = self.app.store().peer_governance().room_authority_guard(
                     envelope.to_account,
                     envelope.from_account,
-                    sender.proof.governance_operations.as_slice(),
+                    &sender.operations,
                     &peer_authority.frontier,
                 )?;
                 self.app.store().inbox().receive_content_provider_claim(
@@ -275,22 +325,28 @@ impl FriendPacketIngress {
             envelope,
             &outcome.receipt,
         );
+        let receipt_authority = self
+            .recipient_authority
+            .for_receipt(&self.recipient, &outcome.receipt)?;
         let receipt = ReceiptBody {
             version: WireVersion::new(),
-            receiver_manifest_governance_proof: self.recipient_proof_bytes.clone(),
+            receiver_manifest_governance_proof: receipt_authority.carrier,
             receipt: outcome.receipt,
         };
         receipt
             .validate_shape()
             .map_err(|_| FriendPacketIngressError::InvalidReceiptCarrier)?;
-        Ok(receipt)
+        Ok(FriendReceipt {
+            body: receipt,
+            authority_pages: receipt_authority.pages,
+        })
     }
 
     fn require_current_sender_authority(
         &self,
         authenticated_sender: Option<hub_core::ids::IrohEndpointId>,
         envelope: &PacketEnvelope,
-        sender: &ValidatedManifestProof,
+        sender: &ValidatedManifestAuthority,
     ) -> Result<(), FriendPacketIngressError> {
         let snapshot = self
             .app
@@ -368,10 +424,12 @@ impl FriendPacketService for FriendPacketIngress {
         &self,
         peer: AuthenticatedTransportPeer,
         body: FriendPacketBody,
-    ) -> Result<ReceiptBody, FriendPacketServiceError> {
-        self.receive(peer, body).map_err(|_| {
-            FriendPacketServiceError::Rejected("invalid or unauthorized friend packet")
-        })
+        authority_pages: Vec<ManifestAuthorityPage>,
+    ) -> Result<FriendReceipt, FriendPacketServiceError> {
+        self.receive_with_authority_pages(peer, body, authority_pages)
+            .map_err(|_| {
+                FriendPacketServiceError::Rejected("invalid or unauthorized friend packet")
+            })
     }
 }
 
@@ -423,4 +481,6 @@ pub enum FriendPacketIngressError {
     PeerGovernanceUnavailable,
     #[error("generated receipt carrier is invalid")]
     InvalidReceiptCarrier,
+    #[error(transparent)]
+    LocalAuthority(#[from] crate::ManifestAuthorityError),
 }

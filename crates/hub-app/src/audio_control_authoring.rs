@@ -153,7 +153,11 @@ impl<'app> AudioControlAuthoring<'app> {
             .app
             .activity()
             .publish_sent(&device, &local.manifest, &delivery.envelope);
-        Ok(authored_packet(local_manifest_proof, delivery))
+        let authority = self
+            .app
+            .current_manifest_authority(local_account)?
+            .for_packet(&device, &delivery.envelope)?;
+        Ok(authored_packet(authority, delivery))
     }
 }
 
@@ -244,15 +248,16 @@ impl OutboundAudioControl {
 }
 
 fn authored_packet(
-    sender_manifest_governance_proof: ManifestProofBytes,
+    authority: crate::ManifestAuthorityExchange,
     delivery: OutboxDelivery,
 ) -> AuthoredFriendPacket {
     AuthoredFriendPacket {
         packet: FriendPacketBody {
             version: WireVersion::new(),
-            sender_manifest_governance_proof,
+            sender_manifest_governance_proof: authority.carrier,
             packet: delivery.envelope.clone(),
         },
+        authority_pages: authority.pages,
         delivery,
     }
 }
@@ -275,6 +280,8 @@ pub enum AudioControlAuthoringError {
     PeerRouteUnavailable,
     #[error("audio control protocol constant is invalid")]
     InvalidProtocolConstant,
+    #[error(transparent)]
+    ManifestAuthority(#[from] crate::ManifestAuthorityError),
 }
 
 impl From<crate::FriendPacketAuthoringError> for AudioControlAuthoringError {

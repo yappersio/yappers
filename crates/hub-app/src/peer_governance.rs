@@ -53,6 +53,19 @@ impl PeerGovernanceIngress {
         })
     }
 
+    pub fn new_with_manifest(
+        app: Arc<HubApp>,
+        local_device: Arc<DeviceKeyBundle>,
+        local_manifest: DeviceManifest,
+    ) -> Result<Self, PeerGovernanceError> {
+        require_device(&local_manifest, &local_device)?;
+        Ok(Self {
+            app,
+            local_device,
+            local_manifest,
+        })
+    }
+
     fn pages(
         &self,
         peer: AuthenticatedTransportPeer,

@@ -2,6 +2,7 @@ use std::{future::Future, time::Duration};
 
 use hub_core::{
     friend::{FriendDecisionBody, FriendRequestBody, ReceiptBody},
+    manifest_authority::{ManifestAuthorityCarrier, ManifestAuthorityPage},
     message::MessageType,
 };
 use iroh::protocol::AcceptError;
@@ -19,6 +20,22 @@ const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
 pub enum FriendControlBody {
     Request(FriendRequestBody),
     Decision(FriendDecisionBody),
+}
+
+impl FriendControlBody {
+    #[must_use]
+    pub const fn authority(&self) -> &ManifestAuthorityCarrier {
+        match self {
+            Self::Request(body) => &body.sender_manifest_governance_proof,
+            Self::Decision(body) => &body.sender_manifest_governance_proof,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FriendReceipt {
+    pub body: ReceiptBody,
+    pub authority_pages: Vec<ManifestAuthorityPage>,
 }
 
 #[derive(Clone, Debug)]
@@ -47,11 +64,22 @@ impl FriendRequestClient {
         endpoint: &IrohEndpoint,
         destination: IrohEndpointAddr,
         body: &FriendControlBody,
-    ) -> Result<ReceiptBody, FriendRequestClientError> {
+    ) -> Result<FriendReceipt, FriendRequestClientError> {
+        self.send_with_authority_pages(endpoint, destination, body, &[])
+            .await
+    }
+
+    pub async fn send_with_authority_pages(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+        body: &FriendControlBody,
+        authority_pages: &[ManifestAuthorityPage],
+    ) -> Result<FriendReceipt, FriendRequestClientError> {
         let connection = self.dialer.connect(endpoint, destination).await?;
         let result = match tokio::time::timeout(
             self.dialer.limits().connection_timeout,
-            exchange_friend_control(&connection, body, self.dialer.limits()),
+            exchange_friend_control(&connection, body, authority_pages, self.dialer.limits()),
         )
         .await
         {
@@ -72,8 +100,9 @@ impl Default for FriendRequestClient {
 async fn exchange_friend_control(
     connection: &HubConnection,
     body: &FriendControlBody,
+    authority_pages: &[ManifestAuthorityPage],
     limits: ProtocolLimits,
-) -> Result<ReceiptBody, FriendRequestClientError> {
+) -> Result<FriendReceipt, FriendRequestClientError> {
     let mut stream = connection.open_bi().await?;
     match body {
         FriendControlBody::Request(body) => {
@@ -83,16 +112,26 @@ async fn exchange_friend_control(
             write_wire_body(stream.send_mut(), body, limits.frame_write_timeout).await?;
         }
     }
+    write_authority_pages(&mut stream, body.authority(), authority_pages, limits).await?;
     stream.finish_request()?;
-    let receipt = read_frame(
+    let body: ReceiptBody = read_frame(
         stream.recv_mut(),
         &[MessageType::Receipt],
         limits.frame_read_timeout,
     )
     .await?
     .decode()?;
+    let authority_pages = read_authority_pages(
+        &mut stream,
+        &body.receiver_manifest_governance_proof,
+        limits,
+    )
+    .await?;
     stream.require_response_end(FINISH_TIMEOUT).await?;
-    Ok(receipt)
+    Ok(FriendReceipt {
+        body,
+        authority_pages,
+    })
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -112,7 +151,8 @@ pub trait FriendRequestService: Send + Sync + std::fmt::Debug + 'static {
         &self,
         peer: AuthenticatedTransportPeer,
         body: FriendControlBody,
-    ) -> impl Future<Output = Result<ReceiptBody, FriendRequestServiceError>> + Send;
+        authority_pages: Vec<ManifestAuthorityPage>,
+    ) -> impl Future<Output = Result<FriendReceipt, FriendRequestServiceError>> + Send;
 }
 
 #[derive(Debug)]
@@ -223,23 +263,86 @@ impl<S: FriendRequestService> HubProtocolHandler for FriendRequestHandler<S> {
                 ));
             }
         };
+        let authority_pages = read_authority_pages(&mut stream, body.authority(), self.limits)
+            .await
+            .map_err(AcceptError::from_err)?;
         stream
             .require_request_end(FINISH_TIMEOUT)
             .await
             .map_err(AcceptError::from_err)?;
         let receipt = self
             .service
-            .handle(peer, body)
+            .handle(peer, body, authority_pages)
             .await
             .map_err(AcceptError::from_err)?;
-        write_wire_body(stream.send_mut(), &receipt, self.limits.frame_write_timeout)
-            .await
-            .map_err(AcceptError::from_err)?;
+        write_wire_body(
+            stream.send_mut(),
+            &receipt.body,
+            self.limits.frame_write_timeout,
+        )
+        .await
+        .map_err(AcceptError::from_err)?;
+        write_authority_pages(
+            &mut stream,
+            &receipt.body.receiver_manifest_governance_proof,
+            &receipt.authority_pages,
+            self.limits,
+        )
+        .await
+        .map_err(AcceptError::from_err)?;
         stream
             .finish_response(FINISH_TIMEOUT)
             .await
             .map_err(AcceptError::from_err)
     }
+}
+
+pub(crate) async fn read_authority_pages(
+    stream: &mut crate::HubBiStream,
+    authority: &ManifestAuthorityCarrier,
+    limits: ProtocolLimits,
+) -> Result<Vec<ManifestAuthorityPage>, FrameIoError> {
+    if !authority.requires_pages() {
+        return Ok(Vec::new());
+    }
+    let maximum_pages = authority.binding.unsigned.commitment.operation_count as usize;
+    let mut pages = Vec::new();
+    loop {
+        if pages.len() == maximum_pages {
+            return Err(invalid_authority_pages());
+        }
+        let page: ManifestAuthorityPage =
+            crate::read_wire_body(stream.recv_mut(), limits.frame_read_timeout).await?;
+        let complete = page.complete;
+        pages.push(page);
+        if complete {
+            return Ok(pages);
+        }
+    }
+}
+
+pub(crate) async fn write_authority_pages(
+    stream: &mut crate::HubBiStream,
+    authority: &ManifestAuthorityCarrier,
+    pages: &[ManifestAuthorityPage],
+    limits: ProtocolLimits,
+) -> Result<(), FrameIoError> {
+    if authority.requires_pages() == pages.is_empty() {
+        return Err(invalid_authority_pages());
+    }
+    for page in pages {
+        write_wire_body(stream.send_mut(), page, limits.frame_write_timeout).await?;
+    }
+    Ok(())
+}
+
+fn invalid_authority_pages() -> FrameIoError {
+    FrameIoError::Canonical(hub_core::codec::CanonicalWireError::InvalidShape {
+        body_name: "manifest-authority-pages-v1",
+        error: hub_core::codec::CanonicalShapeError::new(
+            "manifest authority pages do not match carrier",
+        ),
+    })
 }
 
 #[derive(Debug, thiserror::Error)]

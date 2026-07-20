@@ -171,10 +171,34 @@ fn packet_body(
     .unwrap();
     FriendPacketBody {
         version: WireVersion::new(),
-        sender_manifest_governance_proof: ManifestProofBytes::new(
-            encode_canonical_body(sender_proof).unwrap(),
-        )
-        .unwrap(),
+        sender_manifest_governance_proof: {
+            let commitment = hub_core::manifest_authority::ManifestAuthorityCommitment::
+                from_manifest_and_envelopes(
+                    &sender_proof.manifest,
+                    sender_proof.governance_operations.as_slice(),
+                )
+                .unwrap();
+            let binding = sender
+                .sign_manifest_authority_binding(
+                    hub_core::manifest_authority::ManifestAuthorityBindingUnsigned {
+                        version: WireVersion::new(),
+                        subject: hub_core::manifest_authority::ManifestAuthoritySubject::Packet(
+                            packet.packet_id,
+                        ),
+                        signer_device_id: packet.from_device,
+                        signer_device_generation: packet.from_device_generation,
+                        commitment,
+                    },
+                )
+                .unwrap();
+            hub_core::manifest_authority::ManifestAuthorityCarrier {
+                version: WireVersion::new(),
+                binding,
+                inline_manifest_proof: Some(
+                    ManifestProofBytes::new(encode_canonical_body(sender_proof).unwrap()).unwrap(),
+                ),
+            }
+        },
         packet,
     }
 }

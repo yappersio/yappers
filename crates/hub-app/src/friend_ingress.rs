@@ -8,6 +8,9 @@ use hub_core::{
     document::RelationshipDocumentIdBody,
     friend::{FriendDecisionPayload, FriendRequestPayload, ReceiptBody},
     manifest::{DeviceManifest, ManifestGovernanceProof, ManifestProofBytes},
+    manifest_authority::{
+        ManifestAuthorityCarrier, ManifestAuthorityPage, assemble_manifest_authority_pages,
+    },
     receipt::ReceiptUnsigned,
     relationship::SignedRelationshipEvent,
     relationship_proof::RelationshipLaneProofCarrier,
@@ -19,11 +22,13 @@ use hub_core::{
     wire::{ReceiptStatus, WireVersion},
 };
 use hub_crypto::{
-    DeviceKeyBundle, decrypt_verified_packet, verify_manifest_governance_proof,
+    DeviceKeyBundle, decrypt_verified_packet, verify_governance_operation_crypto,
+    verify_manifest_authority_binding_signature, verify_manifest_governance_proof,
     verify_receipt_for_manifest,
 };
 use hub_net::{
-    AuthenticatedTransportPeer, FriendControlBody, FriendRequestService, FriendRequestServiceError,
+    AuthenticatedTransportPeer, FriendControlBody, FriendReceipt, FriendRequestService,
+    FriendRequestServiceError,
 };
 use hub_store::{
     LocalDiagnosticDirection, LocalDiagnosticObservation, LocalDiagnosticOutcome,
@@ -35,14 +40,16 @@ use hub_viewbase::{
     validate_complete_governance,
 };
 
-use crate::{HubApp, relationship_publication::publish_staged_relationship};
+use crate::{
+    CurrentManifestAuthority, HubApp, relationship_publication::publish_staged_relationship,
+};
 
 type Clock = fn() -> u64;
 
 pub struct FriendRequestIngress {
     app: Arc<HubApp>,
     recipient: Arc<DeviceKeyBundle>,
-    recipient_proof_bytes: ManifestProofBytes,
+    recipient_authority: CurrentManifestAuthority,
     recipient_manifest: DeviceManifest,
     clock: Clock,
 }
@@ -77,8 +84,29 @@ impl FriendRequestIngress {
         clock: Clock,
     ) -> Result<Self, FriendIngressError> {
         let validated = validate_manifest_proof(&recipient_proof_bytes)?;
-        let entry = validated
-            .manifest
+        let recipient_authority = CurrentManifestAuthority::from_manifest_and_operations(
+            validated.manifest,
+            validated.proof.governance_operations.into_inner(),
+        )?;
+        Self::with_authority_clock(app, recipient, recipient_authority, clock)
+    }
+
+    pub fn new_with_authority(
+        app: Arc<HubApp>,
+        recipient: Arc<DeviceKeyBundle>,
+        recipient_authority: CurrentManifestAuthority,
+    ) -> Result<Self, FriendIngressError> {
+        Self::with_authority_clock(app, recipient, recipient_authority, unix_time_ms)
+    }
+
+    fn with_authority_clock(
+        app: Arc<HubApp>,
+        recipient: Arc<DeviceKeyBundle>,
+        recipient_authority: CurrentManifestAuthority,
+        clock: Clock,
+    ) -> Result<Self, FriendIngressError> {
+        let manifest = recipient_authority.manifest();
+        let entry = manifest
             .id_body
             .active_devices
             .as_slice()
@@ -93,11 +121,12 @@ impl FriendRequestIngress {
         {
             return Err(FriendIngressError::RecipientKeyMismatch);
         }
+        let recipient_manifest = manifest.clone();
         Ok(Self {
             app,
             recipient,
-            recipient_proof_bytes,
-            recipient_manifest: validated.manifest,
+            recipient_authority,
+            recipient_manifest,
             clock,
         })
     }
@@ -107,9 +136,20 @@ impl FriendRequestIngress {
         peer: AuthenticatedTransportPeer,
         body: FriendControlBody,
     ) -> Result<ReceiptBody, FriendIngressError> {
+        Ok(self
+            .receive_with_authority_pages(peer, body, Vec::new())?
+            .body)
+    }
+
+    pub fn receive_with_authority_pages(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        body: FriendControlBody,
+        authority_pages: Vec<ManifestAuthorityPage>,
+    ) -> Result<FriendReceipt, FriendIngressError> {
         let now_ms = (self.clock)();
         let byte_count = control_ciphertext_bytes(&body);
-        let result = self.receive_inner(Some(peer.endpoint_id()), body, now_ms);
+        let result = self.receive_inner(Some(peer.endpoint_id()), body, authority_pages, now_ms);
         self.record_diagnostic(now_ms, byte_count, result.is_ok());
         result
     }
@@ -118,9 +158,19 @@ impl FriendRequestIngress {
         &self,
         body: FriendControlBody,
     ) -> Result<ReceiptBody, FriendIngressError> {
+        Ok(self
+            .receive_from_mailbox_with_authority_pages(body, Vec::new())?
+            .body)
+    }
+
+    pub fn receive_from_mailbox_with_authority_pages(
+        &self,
+        body: FriendControlBody,
+        authority_pages: Vec<ManifestAuthorityPage>,
+    ) -> Result<FriendReceipt, FriendIngressError> {
         let now_ms = (self.clock)();
         let byte_count = control_ciphertext_bytes(&body);
-        let result = self.receive_inner(None, body, now_ms);
+        let result = self.receive_inner(None, body, authority_pages, now_ms);
         self.record_diagnostic(now_ms, byte_count, result.is_ok());
         result
     }
@@ -129,8 +179,9 @@ impl FriendRequestIngress {
         &self,
         authenticated_sender: Option<hub_core::ids::IrohEndpointId>,
         body: FriendControlBody,
+        authority_pages: Vec<ManifestAuthorityPage>,
         now_ms: u64,
-    ) -> Result<ReceiptBody, FriendIngressError> {
+    ) -> Result<FriendReceipt, FriendIngressError> {
         match &body {
             FriendControlBody::Request(body) => body.validate_shape()?,
             FriendControlBody::Decision(body) => body.validate_shape()?,
@@ -147,7 +198,7 @@ impl FriendRequestIngress {
                 PayloadKind::Decision,
             ),
         };
-        let sender = validate_manifest_proof(proof_bytes)?;
+        let sender = validate_manifest_authority(proof_bytes, &authority_pages)?;
         let sender_entry = sender
             .manifest
             .id_body
@@ -191,7 +242,7 @@ impl FriendRequestIngress {
                     envelope.to_account,
                     &payload.return_hub_card,
                     &sender.manifest,
-                    sender.proof.governance_operations.as_slice(),
+                    &sender.operations,
                 )
                 .map_err(FriendIngressError::bootstrap_import)?;
         }
@@ -201,7 +252,7 @@ impl FriendRequestIngress {
             envelope.to_account,
             payload.target_event,
             payload.proof,
-            sender.proof.governance_operations.as_slice(),
+            &sender.operations,
         )?;
 
         let outcome = self
@@ -247,16 +298,22 @@ impl FriendRequestIngress {
             &outcome.receipt,
         );
 
+        let receipt_authority = self
+            .recipient_authority
+            .for_receipt(&self.recipient, &outcome.receipt)?;
         let receipt = ReceiptBody {
             version: hub_core::wire::WireVersion::new(),
-            receiver_manifest_governance_proof: self.recipient_proof_bytes.clone(),
+            receiver_manifest_governance_proof: receipt_authority.carrier,
             receipt: outcome.receipt,
         };
         receipt
             .validate_shape()
             .map_err(|_| FriendIngressError::InvalidReceiptCarrier)?;
         self.app.notify_account_state_changed(envelope.to_account);
-        Ok(receipt)
+        Ok(FriendReceipt {
+            body: receipt,
+            authority_pages: receipt_authority.pages,
+        })
     }
 
     fn record_diagnostic(&self, occurred_at_ms: u64, byte_count: u64, accepted: bool) {
@@ -292,8 +349,9 @@ impl FriendRequestService for FriendRequestIngress {
         &self,
         peer: AuthenticatedTransportPeer,
         body: FriendControlBody,
-    ) -> Result<ReceiptBody, FriendRequestServiceError> {
-        self.receive(peer, body)
+        authority_pages: Vec<ManifestAuthorityPage>,
+    ) -> Result<FriendReceipt, FriendRequestServiceError> {
+        self.receive_with_authority_pages(peer, body, authority_pages)
             .map_err(|_| FriendRequestServiceError::Rejected("invalid friend control packet"))
     }
 }
@@ -303,6 +361,13 @@ pub(crate) struct ValidatedManifestProof {
     pub(crate) manifest: DeviceManifest,
     pub(crate) governance: CompleteGovernance,
     pub(crate) catalog: ManifestCatalog,
+}
+
+pub(crate) struct ValidatedManifestAuthority {
+    pub(crate) manifest: DeviceManifest,
+    pub(crate) governance: CompleteGovernance,
+    pub(crate) catalog: ManifestCatalog,
+    pub(crate) operations: Vec<hub_core::governance::RootGovernanceEnvelope>,
 }
 
 pub(crate) fn validate_manifest_proof(
@@ -324,6 +389,46 @@ pub(crate) fn validate_manifest_proof(
         proof,
         governance,
         catalog,
+    })
+}
+
+pub(crate) fn validate_manifest_authority(
+    carrier: &ManifestAuthorityCarrier,
+    pages: &[ManifestAuthorityPage],
+) -> Result<ValidatedManifestAuthority, FriendIngressError> {
+    let assembled = assemble_manifest_authority_pages(carrier, pages)?;
+    let commitment = &carrier.binding.unsigned.commitment;
+    for operation in &assembled.envelopes {
+        verify_governance_operation_crypto(commitment.account_id, operation)?;
+    }
+    let governance = validate_complete_governance(commitment.account_id, &assembled.envelopes)?;
+    let manifest = governance.authority_snapshot()?.manifest().clone();
+    if manifest.id_body.account_id != commitment.account_id
+        || manifest.manifest_id != commitment.target_manifest_id
+        || manifest.id_body.generation != commitment.target_manifest_generation
+        || manifest.id_body.governance_heads != commitment.target_governance_heads
+    {
+        return Err(FriendIngressError::ManifestNotCurrent);
+    }
+    let binding = &carrier.binding.unsigned;
+    let signer = manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| {
+            entry.device_id == binding.signer_device_id
+                && entry.device_generation == binding.signer_device_generation
+        })
+        .ok_or(FriendIngressError::SenderDeviceInactive)?;
+    verify_manifest_authority_binding_signature(signer.signing_public_key, &carrier.binding)?;
+    let mut catalog = ManifestCatalog::new();
+    catalog.validate_and_insert(&manifest, &assembled.envelopes)?;
+    Ok(ValidatedManifestAuthority {
+        manifest,
+        governance,
+        catalog,
+        operations: assembled.envelopes,
     })
 }
 
@@ -507,6 +612,10 @@ pub enum FriendIngressError {
     PublicationBuild(#[from] hub_core::relationship_publication::RelationshipPublicationBuildError),
     #[error(transparent)]
     Limit(#[from] hub_core::bounded::LimitError),
+    #[error(transparent)]
+    AuthorityShape(#[from] hub_core::manifest_authority::ManifestAuthorityShapeError),
+    #[error(transparent)]
+    LocalAuthority(#[from] crate::ManifestAuthorityError),
     #[error(transparent)]
     Inbox(#[from] hub_store::InboxStoreError),
     #[error("proved manifest is not current under its complete governance")]

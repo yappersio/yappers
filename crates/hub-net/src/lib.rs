@@ -51,8 +51,8 @@ pub use frame_io::{
 pub use protocols::{
     DeviceCatalogClient, DeviceCatalogClientError, DeviceCatalogHandler, DeviceCatalogService,
     DeviceCatalogServiceError, FriendControlBody, FriendPacketClient, FriendPacketClientError,
-    FriendPacketHandler, FriendPacketService, FriendPacketServiceError, FriendRequestClient,
-    FriendRequestClientError, FriendRequestHandler, FriendRequestService,
+    FriendPacketHandler, FriendPacketService, FriendPacketServiceError, FriendReceipt,
+    FriendRequestClient, FriendRequestClientError, FriendRequestHandler, FriendRequestService,
     FriendRequestServiceError, HubCardGovernanceBootstrapResponse,
     HubCardGovernanceBootstrapResponseBuildError, HubCardGovernanceBootstrapResponseBuilder,
     MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_SESSION_BYTES, MailboxClient, MailboxClientError,

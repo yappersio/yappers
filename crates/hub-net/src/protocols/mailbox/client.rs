@@ -10,12 +10,14 @@ use hub_core::{
         MailboxFetchComplete, MailboxOutcomeResponse, MailboxRecord, MailboxResolveRequest,
         MailboxResolveResponse, MailboxSubmitRequest,
     },
+    manifest_authority::ManifestAuthorityPage,
     wire::{MailboxItemKind, MailboxOperation, MailboxRecordRole},
 };
 
 use super::{
     FINISH_TIMEOUT, MailboxFetchFrame, MailboxFetchFrames, MailboxItemFrame,
-    MailboxProtocolRequest, MailboxProtocolResponse, ResponseExpectation, validate_response,
+    MailboxProtocolRequest, MailboxProtocolResponse, ResponseExpectation, read_authority_pages,
+    validate_response, write_authority_pages,
 };
 use crate::{
     FrameIoError, HubConnectError, HubConnection, HubConnectionEvents, HubDialer, HubProtocol,
@@ -97,14 +99,28 @@ impl MailboxClient {
         request: &MailboxSubmitRequest,
         item: &MailboxItemFrame,
     ) -> Result<MailboxOutcomeResponse, MailboxClientError> {
+        self.submit_with_authority_pages(endpoint, destination, request_id, request, item, &[])
+            .await
+    }
+
+    pub async fn submit_with_authority_pages(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+        request_id: MailboxRequestId,
+        request: &MailboxSubmitRequest,
+        item: &MailboxItemFrame,
+        authority_pages: &[ManifestAuthorityPage],
+    ) -> Result<MailboxOutcomeResponse, MailboxClientError> {
         let response = self
             .execute(
                 endpoint,
                 destination,
                 MailboxProtocolRequest::Submit {
                     request_id,
-                    request: request.clone(),
+                    request: Box::new(request.clone()),
                     item: Box::new(item.clone()),
+                    authority_pages: authority_pages.to_vec(),
                 },
             )
             .await?;
@@ -317,7 +333,7 @@ async fn write_request(
             MailboxRecordRole::REQUEST,
             operation,
             request_id,
-            request,
+            request.as_ref(),
         )?,
     };
     write_record(stream, &record, limits).await?;
@@ -328,14 +344,28 @@ async fn write_request(
                 write_wire_body(stream.send_mut(), page, limits.frame_write_timeout).await?;
             }
         }
-        MailboxProtocolRequest::Submit { item, .. } => match item.as_ref() {
-            MailboxItemFrame::Packet(packet) => {
-                write_wire_body(stream.send_mut(), packet, limits.frame_write_timeout).await?;
+        MailboxProtocolRequest::Submit {
+            request,
+            item,
+            authority_pages,
+            ..
+        } => {
+            match item.as_ref() {
+                MailboxItemFrame::Packet(packet) => {
+                    write_wire_body(stream.send_mut(), packet, limits.frame_write_timeout).await?;
+                }
+                MailboxItemFrame::Receipt(receipt) => {
+                    write_wire_body(stream.send_mut(), receipt, limits.frame_write_timeout).await?;
+                }
             }
-            MailboxItemFrame::Receipt(receipt) => {
-                write_wire_body(stream.send_mut(), receipt, limits.frame_write_timeout).await?;
-            }
-        },
+            write_authority_pages(
+                stream,
+                &request.sender_manifest_proof,
+                authority_pages,
+                limits,
+            )
+            .await?;
+        }
         _ => {}
     }
     Ok(())
@@ -429,7 +459,13 @@ async fn read_fetch_response(
                     ),
                     _ => return Err(MailboxClientError::InvalidResponse),
                 };
-                items.push(MailboxFetchFrame { header, item });
+                let authority_pages =
+                    read_authority_pages(stream, &header.manifest_proof, limits).await?;
+                items.push(MailboxFetchFrame {
+                    header,
+                    item,
+                    authority_pages,
+                });
             }
             DecodedMailboxRecord::FetchComplete(complete) => {
                 let items =
@@ -514,12 +550,22 @@ fn validate_client_request(request: &MailboxProtocolRequest) -> Result<(), Mailb
             super::validate_resolver_update_pages(request, card, pages)
                 .map_err(|_| MailboxClientError::InvalidRequest)?;
         }
-        MailboxProtocolRequest::Submit { request, item, .. } => {
+        MailboxProtocolRequest::Submit {
+            request,
+            item,
+            authority_pages,
+            ..
+        } => {
             if request.item_kind != item.kind()
                 || item
                     .item_id()
                     .map_err(|_| MailboxClientError::InvalidRequest)?
                     != request.item_id
+                || hub_core::manifest_authority::assemble_manifest_authority_pages(
+                    &request.sender_manifest_proof,
+                    authority_pages,
+                )
+                .is_err()
             {
                 return Err(MailboxClientError::InvalidRequest);
             }

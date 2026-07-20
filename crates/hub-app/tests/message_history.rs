@@ -112,6 +112,46 @@ impl LocalAccount {
             .unwrap();
         app.rebuild_account_view(self.root.account_id()).unwrap();
     }
+
+    fn authority(
+        &self,
+        packet: &hub_core::packet::PacketEnvelope,
+    ) -> hub_core::manifest_authority::ManifestAuthorityCarrier {
+        let proof = ManifestGovernanceProof {
+            version: WireVersion::new(),
+            manifest: self.manifest.clone(),
+            governance_operations: GovernanceProofOperations::new(vec![self.authorization.clone()])
+                .unwrap(),
+            checkpoint: None,
+        };
+        let commitment =
+            hub_core::manifest_authority::ManifestAuthorityCommitment::from_manifest_and_envelopes(
+                &proof.manifest,
+                proof.governance_operations.as_slice(),
+            )
+            .unwrap();
+        let binding = self
+            .device
+            .sign_manifest_authority_binding(
+                hub_core::manifest_authority::ManifestAuthorityBindingUnsigned {
+                    version: WireVersion::new(),
+                    subject: hub_core::manifest_authority::ManifestAuthoritySubject::Packet(
+                        packet.packet_id,
+                    ),
+                    signer_device_id: packet.from_device,
+                    signer_device_generation: packet.from_device_generation,
+                    commitment,
+                },
+            )
+            .unwrap();
+        hub_core::manifest_authority::ManifestAuthorityCarrier {
+            version: WireVersion::new(),
+            binding,
+            inline_manifest_proof: Some(
+                ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap(),
+            ),
+        }
+    }
 }
 
 struct Fixture {
@@ -191,7 +231,7 @@ impl Fixture {
             live.peer(),
             FriendPacketBody {
                 version: WireVersion::new(),
-                sender_manifest_governance_proof: proof_bytes(&self.peer),
+                sender_manifest_governance_proof: self.peer.authority(&packet),
                 packet,
             },
         )

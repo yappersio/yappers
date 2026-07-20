@@ -224,6 +224,7 @@ pub struct DeliveryMailboxDeleteTarget {
 pub struct DeliveryRetryTarget<'proof> {
     pub destination: &'proof IrohEndpointAddr,
     pub mailbox: Option<&'proof DeliveryMailboxTarget>,
+    pub local_device: &'proof DeviceKeyBundle,
     pub local_account: AccountId,
     pub peer_account: AccountId,
     pub local_manifest_proof: &'proof ManifestProofBytes,
@@ -532,6 +533,7 @@ impl<'app> DeliveryRetry<'app> {
         let DeliveryRetryTarget {
             destination,
             mailbox,
+            local_device,
             local_account,
             peer_account,
             local_manifest_proof,
@@ -651,7 +653,7 @@ impl<'app> DeliveryRetry<'app> {
                 .send_direct(
                     endpoint,
                     direct_destination.clone(),
-                    local_manifest_proof,
+                    local_device,
                     &envelope,
                 )
                 .await;
@@ -725,12 +727,7 @@ impl<'app> DeliveryRetry<'app> {
                             direct_destination =
                                 current_peer_destination(self.app, peer_account, destination)?;
                             receipt = self
-                                .send_direct(
-                                    endpoint,
-                                    direct_destination,
-                                    local_manifest_proof,
-                                    &envelope,
-                                )
+                                .send_direct(endpoint, direct_destination, local_device, &envelope)
                                 .await;
                             report.attempted = report.attempted.saturating_add(1);
                             let guard = lock.lock().await;
@@ -864,50 +861,62 @@ impl<'app> DeliveryRetry<'app> {
         &self,
         endpoint: &IrohEndpoint,
         destination: IrohEndpointAddr,
-        local_manifest_proof: &ManifestProofBytes,
+        local_device: &DeviceKeyBundle,
         envelope: &hub_core::packet::PacketEnvelope,
-    ) -> Option<hub_core::friend::ReceiptBody> {
+    ) -> Option<hub_net::FriendReceipt> {
         #[cfg(test)]
         if let Some(hook) = &self.direct_send_hook {
-            return hook().await;
+            return hook().await.map(|body| hub_net::FriendReceipt {
+                body,
+                authority_pages: Vec::new(),
+            });
         }
+        let authority = self
+            .app
+            .current_manifest_authority(envelope.from_account)
+            .ok()?
+            .for_packet(local_device, envelope)
+            .ok()?;
         match envelope.kind {
             PacketKind::FRIEND_REQUEST => self
                 .friend_control
-                .send(
+                .send_with_authority_pages(
                     endpoint,
                     destination,
                     &FriendControlBody::Request(FriendRequestBody {
                         version: WireVersion::new(),
-                        sender_manifest_governance_proof: local_manifest_proof.clone(),
+                        sender_manifest_governance_proof: authority.carrier,
                         packet: envelope.clone(),
                     }),
+                    &authority.pages,
                 )
                 .await
                 .ok(),
             PacketKind::FRIEND_DECISION => self
                 .friend_control
-                .send(
+                .send_with_authority_pages(
                     endpoint,
                     destination,
                     &FriendControlBody::Decision(FriendDecisionBody {
                         version: WireVersion::new(),
-                        sender_manifest_governance_proof: local_manifest_proof.clone(),
+                        sender_manifest_governance_proof: authority.carrier,
                         packet: envelope.clone(),
                     }),
+                    &authority.pages,
                 )
                 .await
                 .ok(),
             PacketKind::GENERIC => self
                 .friend_packet
-                .send(
+                .send_with_authority_pages(
                     endpoint,
                     destination,
                     &FriendPacketBody {
                         version: WireVersion::new(),
-                        sender_manifest_governance_proof: local_manifest_proof.clone(),
+                        sender_manifest_governance_proof: authority.carrier,
                         packet: envelope.clone(),
                     },
+                    &authority.pages,
                 )
                 .await
                 .ok(),
@@ -917,11 +926,15 @@ impl<'app> DeliveryRetry<'app> {
 
     fn apply_direct_receipt(
         &self,
-        receipt: Option<&hub_core::friend::ReceiptBody>,
+        receipt: Option<&hub_net::FriendReceipt>,
         now_ms: u64,
     ) -> (bool, LocalDiagnosticOutcome) {
         match receipt {
-            Some(receipt) => match self.app.deliveries().apply_receipt_body(receipt, now_ms) {
+            Some(receipt) => match self
+                .app
+                .deliveries()
+                .apply_receipt_exchange(receipt, now_ms)
+            {
                 Ok(_) => (true, LocalDiagnosticOutcome::Accepted),
                 Err(ApplyReceiptError::Carrier(_)) => (false, LocalDiagnosticOutcome::Malformed),
                 Err(ApplyReceiptError::ManifestProof(_) | ApplyReceiptError::Verification(_)) => {
@@ -1136,22 +1149,30 @@ impl<'app> DeliveryRetry<'app> {
         let mut request_id = [0_u8; 16];
         request_id.copy_from_slice(&envelope.packet_id.as_bytes()[..16]);
         let item_id = mailbox_packet_item_id(envelope.packet_id);
+        let Ok(authority) = self
+            .app
+            .current_manifest_authority(envelope.from_account)
+            .and_then(|current| current.for_packet(&target.sender, envelope))
+        else {
+            return false;
+        };
         let request = MailboxSubmitRequest {
             version: WireVersion::new(),
             friend_submission_secret: target.submission_secret,
             target_inbox_id: target.inbox_id,
             item_kind: MailboxItemKind::PACKET,
             item_id,
-            sender_manifest_proof: target.sender_manifest_proof.clone(),
+            sender_manifest_proof: authority.carrier,
             requested_copy_expires_at_ms,
         };
         self.mailbox
-            .submit(
+            .submit_with_authority_pages(
                 endpoint,
                 target.destination.clone(),
                 MailboxRequestId::from_bytes(request_id),
                 &request,
                 &MailboxItemFrame::Packet(envelope.clone()),
+                &authority.pages,
             )
             .await
             .is_ok_and(|response| response.outcome == MailboxOutcome::ACCEPTED)
@@ -1884,6 +1905,7 @@ mod tests {
                 DeliveryRetryTarget {
                     destination: &destination,
                     mailbox: None,
+                    local_device: &fixture.sender,
                     local_account: fixture.sender_account,
                     peer_account: fixture.recipient_account,
                     local_manifest_proof: &proof,

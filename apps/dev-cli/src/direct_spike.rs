@@ -327,16 +327,17 @@ pub async fn run(data_root: &Path) -> Result<()> {
     )?;
     let request_packet_id = authored_request.request.packet.packet_id;
     let request_receipt = FriendRequestClient::new()
-        .send(
+        .send_with_authority_pages(
             node_a_router.endpoint(),
             node_b_router.endpoint().addr(),
             &FriendControlBody::Request(authored_request.request.clone()),
+            &authored_request.authority_pages,
         )
         .await?;
-    verify_receipt_for_manifest(&request_receipt.receipt, &node_b.proof.manifest)?;
+    verify_receipt_for_manifest(&request_receipt.body.receipt, &node_b.proof.manifest)?;
     node_a_app
         .deliveries()
-        .apply_receipt_body(&request_receipt, now_ms())?;
+        .apply_receipt_exchange(&request_receipt, now_ms())?;
     require(
         node_b_app
             .store()
@@ -360,16 +361,17 @@ pub async fn run(data_root: &Path) -> Result<()> {
         &mut entropy,
     )?;
     let decision_receipt = FriendRequestClient::new()
-        .send(
+        .send_with_authority_pages(
             node_b_router.endpoint(),
             node_a_router.endpoint().addr(),
             &FriendControlBody::Decision(accepted.decision),
+            &accepted.authority_pages,
         )
         .await?;
-    verify_receipt_for_manifest(&decision_receipt.receipt, &node_a.proof.manifest)?;
+    verify_receipt_for_manifest(&decision_receipt.body.receipt, &node_a.proof.manifest)?;
     node_b_app
         .deliveries()
-        .apply_receipt_body(&decision_receipt, now_ms())?;
+        .apply_receipt_exchange(&decision_receipt, now_ms())?;
     require(
         pending_count(&node_b_app)? == 0,
         "node B decision outbox remained pending",
@@ -387,6 +389,7 @@ pub async fn run(data_root: &Path) -> Result<()> {
     let packet_id = authored_packet.packet.packet.packet_id;
     let retry_route = DeliveryRetryRoute::new(
         &node_a_app,
+        Arc::clone(&node_a_device),
         node_a_account,
         node_b_account,
         node_b_router.endpoint().addr(),
@@ -506,6 +509,7 @@ pub async fn run(data_root: &Path) -> Result<()> {
             DeliveryRetryTarget {
                 destination: &offline_node_b_addr,
                 mailbox: Some(&mailbox_target),
+                local_device: &node_a_device,
                 local_account: node_a_account,
                 peer_account: node_b_account,
                 local_manifest_proof: &node_a_proof,

@@ -344,9 +344,31 @@ impl<'store> DeliveryUseCases<'store> {
         body: &ReceiptBody,
         observed_at_ms: u64,
     ) -> Result<OutboxStatus, ApplyReceiptError> {
+        self.apply_receipt_body_with_authority_pages(body, &[], observed_at_ms)
+    }
+
+    pub fn apply_receipt_exchange(
+        &self,
+        receipt: &hub_net::FriendReceipt,
+        observed_at_ms: u64,
+    ) -> Result<OutboxStatus, ApplyReceiptError> {
+        self.apply_receipt_body_with_authority_pages(
+            &receipt.body,
+            &receipt.authority_pages,
+            observed_at_ms,
+        )
+    }
+
+    pub fn apply_receipt_body_with_authority_pages(
+        &self,
+        body: &ReceiptBody,
+        authority_pages: &[hub_core::manifest_authority::ManifestAuthorityPage],
+        observed_at_ms: u64,
+    ) -> Result<OutboxStatus, ApplyReceiptError> {
         body.validate_shape()?;
-        let recipient = crate::friend_ingress::validate_manifest_proof(
+        let recipient = crate::friend_ingress::validate_manifest_authority(
             &body.receiver_manifest_governance_proof,
+            authority_pages,
         )
         .map_err(|error| ApplyReceiptError::ManifestProof(Box::new(error)))?;
         self.apply_receipt(&body.receipt, &recipient.manifest, observed_at_ms)

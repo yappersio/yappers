@@ -48,6 +48,19 @@ impl DeviceCatalogIngress {
         })
     }
 
+    pub fn new_with_manifest(
+        app: Arc<HubApp>,
+        local_device: Arc<DeviceKeyBundle>,
+        local_manifest: hub_core::manifest::DeviceManifest,
+    ) -> Result<Self, DeviceCatalogError> {
+        require_device(&local_manifest, &local_device)?;
+        Ok(Self {
+            app,
+            local_device,
+            local_manifest,
+        })
+    }
+
     fn pages(
         &self,
         peer: AuthenticatedTransportPeer,

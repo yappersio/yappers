@@ -27,8 +27,8 @@ pub use friend_packet::{
     FriendPacketServiceError,
 };
 pub use friend_request::{
-    FriendControlBody, FriendRequestClient, FriendRequestClientError, FriendRequestHandler,
-    FriendRequestService, FriendRequestServiceError,
+    FriendControlBody, FriendReceipt, FriendRequestClient, FriendRequestClientError,
+    FriendRequestHandler, FriendRequestService, FriendRequestServiceError,
 };
 pub use mailbox::{
     MailboxClient, MailboxClientError, MailboxFetchFrame, MailboxFetchFrames, MailboxItemFrame,

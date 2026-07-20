@@ -286,27 +286,45 @@ impl MailboxInbox {
                 let receipt = match packet.kind {
                     PacketKind::FRIEND_REQUEST => self
                         .friend_control
-                        .receive_from_mailbox(FriendControlBody::Request(FriendRequestBody {
-                            version: WireVersion::new(),
-                            sender_manifest_governance_proof: frame.header.manifest_proof.clone(),
-                            packet: packet.clone(),
-                        }))
+                        .receive_from_mailbox_with_authority_pages(
+                            FriendControlBody::Request(FriendRequestBody {
+                                version: WireVersion::new(),
+                                sender_manifest_governance_proof: frame
+                                    .header
+                                    .manifest_proof
+                                    .clone(),
+                                packet: packet.clone(),
+                            }),
+                            frame.authority_pages.clone(),
+                        )
                         .map_err(|error| MailboxInboxError::FriendIngress(Box::new(error)))?,
                     PacketKind::FRIEND_DECISION => self
                         .friend_control
-                        .receive_from_mailbox(FriendControlBody::Decision(FriendDecisionBody {
-                            version: WireVersion::new(),
-                            sender_manifest_governance_proof: frame.header.manifest_proof.clone(),
-                            packet: packet.clone(),
-                        }))
+                        .receive_from_mailbox_with_authority_pages(
+                            FriendControlBody::Decision(FriendDecisionBody {
+                                version: WireVersion::new(),
+                                sender_manifest_governance_proof: frame
+                                    .header
+                                    .manifest_proof
+                                    .clone(),
+                                packet: packet.clone(),
+                            }),
+                            frame.authority_pages.clone(),
+                        )
                         .map_err(|error| MailboxInboxError::FriendIngress(Box::new(error)))?,
                     PacketKind::GENERIC => self
                         .friend_packet
-                        .receive_from_mailbox(FriendPacketBody {
-                            version: WireVersion::new(),
-                            sender_manifest_governance_proof: frame.header.manifest_proof.clone(),
-                            packet: packet.clone(),
-                        })
+                        .receive_from_mailbox_with_authority_pages(
+                            FriendPacketBody {
+                                version: WireVersion::new(),
+                                sender_manifest_governance_proof: frame
+                                    .header
+                                    .manifest_proof
+                                    .clone(),
+                                packet: packet.clone(),
+                            },
+                            frame.authority_pages.clone(),
+                        )
                         .map_err(|error| MailboxInboxError::FriendPacketIngress(Box::new(error)))?,
                     _ => return Err(MailboxInboxError::UnsupportedPacketKind),
                 };
@@ -314,14 +332,18 @@ impl MailboxInbox {
                 Ok(ItemOutcome::Packet { receipt_return })
             }
             MailboxItemFrame::Receipt(receipt) => {
-                match self.app.deliveries().apply_receipt_body(
-                    &ReceiptBody {
-                        version: WireVersion::new(),
-                        receiver_manifest_governance_proof: frame.header.manifest_proof.clone(),
-                        receipt: receipt.clone(),
-                    },
-                    now_ms,
-                ) {
+                match self
+                    .app
+                    .deliveries()
+                    .apply_receipt_body_with_authority_pages(
+                        &ReceiptBody {
+                            version: WireVersion::new(),
+                            receiver_manifest_governance_proof: frame.header.manifest_proof.clone(),
+                            receipt: receipt.clone(),
+                        },
+                        &frame.authority_pages,
+                        now_ms,
+                    ) {
                     Ok(_) => Ok(ItemOutcome::Receipt(ReceiptOutcome::Applied)),
                     Err(error) if is_terminal_obsolete_receipt(&error) => {
                         Ok(ItemOutcome::Receipt(ReceiptOutcome::TerminalObsolete))
@@ -335,10 +357,10 @@ impl MailboxInbox {
     async fn submit_receipt(
         &self,
         endpoint: &IrohEndpoint,
-        receipt: &ReceiptBody,
+        receipt: &hub_net::FriendReceipt,
         now_ms: u64,
     ) -> Result<bool, MailboxInboxError> {
-        let sender_account = receipt.receipt.unsigned.sender_account;
+        let sender_account = receipt.body.receipt.unsigned.sender_account;
         let current = self
             .app
             .store()
@@ -354,7 +376,7 @@ impl MailboxInbox {
             &card.unsigned.mailbox_service_direct_addresses,
             &card.unsigned.mailbox_service_relay_urls,
         )?;
-        let item_id = derive_mailbox_receipt_item_id(&receipt.receipt)?;
+        let item_id = derive_mailbox_receipt_item_id(&receipt.body.receipt)?;
         let requested_copy_expires_at_ms = now_ms
             .checked_add(DEFAULT_MAILBOX_COPY_TTL_MS)
             .ok_or(MailboxInboxError::ClockOverflow)?;
@@ -364,19 +386,20 @@ impl MailboxInbox {
             target_inbox_id: card.unsigned.mailbox_inbox_id,
             item_kind: MailboxItemKind::RECEIPT,
             item_id,
-            sender_manifest_proof: self.recipient_proof.clone(),
+            sender_manifest_proof: receipt.body.receiver_manifest_governance_proof.clone(),
             requested_copy_expires_at_ms,
         };
         let mut request_id = [0_u8; 16];
         request_id.copy_from_slice(&item_id.as_bytes()[..16]);
         let response = self
             .mailbox
-            .submit(
+            .submit_with_authority_pages(
                 endpoint,
                 destination,
                 MailboxRequestId::from_bytes(request_id),
                 &request,
-                &MailboxItemFrame::Receipt(receipt.receipt.clone()),
+                &MailboxItemFrame::Receipt(receipt.body.receipt.clone()),
+                &receipt.authority_pages,
             )
             .await?;
         Ok(response.outcome == MailboxOutcome::ACCEPTED)

@@ -14,6 +14,7 @@ use hub_core::{
         derive_mailbox_receipt_item_id, mailbox_packet_item_id,
     },
     manifest::ManifestGovernanceProof,
+    manifest_authority::{ManifestAuthorityPage, assemble_manifest_authority_pages},
     packet::PacketEnvelope,
     receipt::Receipt,
     wire::{
@@ -27,6 +28,8 @@ use crate::{
     AuthenticatedTransportPeer, FrameIoError, HubConnection, HubProtocol, HubProtocolHandler,
     HubStreamError, HubTransportPath, ProtocolLimits, read_wire_body, write_wire_body,
 };
+
+use super::friend_request::{read_authority_pages, write_authority_pages};
 
 mod client;
 
@@ -84,8 +87,9 @@ pub enum MailboxProtocolRequest {
     },
     Submit {
         request_id: MailboxRequestId,
-        request: MailboxSubmitRequest,
+        request: Box<MailboxSubmitRequest>,
         item: Box<MailboxItemFrame>,
+        authority_pages: Vec<ManifestAuthorityPage>,
     },
     Authorized {
         request_id: MailboxRequestId,
@@ -129,6 +133,7 @@ impl MailboxProtocolRequest {
 pub struct MailboxFetchFrame {
     pub header: MailboxFetchItem,
     pub item: MailboxItemFrame,
+    pub authority_pages: Vec<ManifestAuthorityPage>,
 }
 
 impl fmt::Debug for MailboxFetchFrame {
@@ -320,10 +325,15 @@ async fn read_request(
                     MailboxProtocolServiceError::InvalidRequest,
                 ));
             }
+            let authority_pages =
+                read_authority_pages(stream, &request.sender_manifest_proof, limits)
+                    .await
+                    .map_err(AcceptError::from_err)?;
             Ok(MailboxProtocolRequest::Submit {
                 request_id,
-                request,
+                request: Box::new(request),
                 item: Box::new(item),
+                authority_pages,
             })
         }
         DecodedMailboxRecord::AuthorizedRequest(request)
@@ -614,6 +624,14 @@ async fn write_response(
                             .map_err(AcceptError::from_err)?;
                     }
                 }
+                write_authority_pages(
+                    stream,
+                    &item.header.manifest_proof,
+                    &item.authority_pages,
+                    limits,
+                )
+                .await
+                .map_err(AcceptError::from_err)?;
             }
             write_record(
                 stream,
@@ -778,6 +796,8 @@ fn validate_fetch(
             .map_err(|_| MailboxProtocolServiceError::InvalidResponse)?;
         if item.header.item_kind != item.item.kind()
             || item.header.item_id != item.item.item_id()?
+            || assemble_manifest_authority_pages(&item.header.manifest_proof, &item.authority_pages)
+                .is_err()
             || Some(item.header.lease_id) != complete.lease_id
             || Some(item.header.lease_expires_at_ms) != expected_expiry
             || !item_ids.insert(item.header.item_id)

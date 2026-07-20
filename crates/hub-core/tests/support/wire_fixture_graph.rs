@@ -359,7 +359,13 @@ impl FixtureGraph {
         };
         let friend_request = FriendRequestBody {
             version,
-            sender_manifest_governance_proof: proof_bytes,
+            sender_manifest_governance_proof:
+                hub_core::manifest_authority::ManifestAuthorityCarrier::inline_for_packet(
+                    proof_bytes,
+                    &packet,
+                    signature_bytes(28),
+                )
+                .expect("fixture friend authority carrier must build"),
             packet: packet.clone(),
         };
         let friend_request_payload = FriendRequestPayload {

@@ -503,6 +503,7 @@ fn build_routes(
         );
         let route = DeliveryRetryRoute::new(
             app,
+            Arc::clone(&device),
             identity.account_id(),
             contact.peer_account,
             direct,

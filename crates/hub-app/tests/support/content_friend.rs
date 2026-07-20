@@ -148,8 +148,46 @@ fn request_body(
     .unwrap();
     FriendRequestBody {
         version: WireVersion::new(),
-        sender_manifest_governance_proof: proof_bytes(sender),
+        sender_manifest_governance_proof: packet_authority(
+            &sender.device,
+            proof_bytes(sender),
+            &packet,
+        ),
         packet,
+    }
+}
+
+fn packet_authority(
+    device: &hub_crypto::DeviceKeyBundle,
+    proof_bytes: ManifestProofBytes,
+    packet: &hub_core::packet::PacketEnvelope,
+) -> hub_core::manifest_authority::ManifestAuthorityCarrier {
+    let proof =
+        hub_core::codec::decode_canonical_body::<ManifestGovernanceProof>(proof_bytes.as_slice())
+            .unwrap();
+    let commitment =
+        hub_core::manifest_authority::ManifestAuthorityCommitment::from_manifest_and_envelopes(
+            &proof.manifest,
+            proof.governance_operations.as_slice(),
+        )
+        .unwrap();
+    let binding = device
+        .sign_manifest_authority_binding(
+            hub_core::manifest_authority::ManifestAuthorityBindingUnsigned {
+                version: WireVersion::new(),
+                subject: hub_core::manifest_authority::ManifestAuthoritySubject::Packet(
+                    packet.packet_id,
+                ),
+                signer_device_id: packet.from_device,
+                signer_device_generation: packet.from_device_generation,
+                commitment,
+            },
+        )
+        .unwrap();
+    hub_core::manifest_authority::ManifestAuthorityCarrier {
+        version: WireVersion::new(),
+        binding,
+        inline_manifest_proof: Some(proof_bytes),
     }
 }
 

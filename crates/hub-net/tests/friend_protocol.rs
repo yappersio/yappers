@@ -5,7 +5,7 @@ use std::sync::{
 
 use hub_core::{
     codec::encode_canonical_body,
-    friend::{FRIEND_REQUEST_CONTENT_TYPE, FriendPacketBody, FriendRequestBody, ReceiptBody},
+    friend::{FRIEND_REQUEST_CONTENT_TYPE, FriendPacketBody, FriendRequestBody},
     governance::GovernanceRefs,
     ids::{DeliveryId, IrohEndpointId, MailboxInboxId},
     manifest::{
@@ -21,9 +21,9 @@ use hub_crypto::{
 };
 use hub_net::{
     AuthenticatedTransportPeer, EndpointConfig, EndpointMode, FriendControlBody,
-    FriendPacketHandler, FriendPacketService, FriendPacketServiceError, FriendRequestHandler,
-    FriendRequestService, FriendRequestServiceError, HubDialer, HubProtocol, HubRouterBuilder,
-    write_wire_body,
+    FriendPacketHandler, FriendPacketService, FriendPacketServiceError, FriendReceipt,
+    FriendRequestHandler, FriendRequestService, FriendRequestServiceError, HubDialer, HubProtocol,
+    HubRouterBuilder, write_wire_body,
 };
 use iroh::SecretKey;
 
@@ -125,18 +125,32 @@ fn device_entry(
 }
 
 fn request_body(sender: &AccountFixture, receiver: &AccountFixture) -> FriendRequestBody {
+    let packet = packet(sender, receiver, PacketKind::FRIEND_REQUEST, 31);
     FriendRequestBody {
         version: WireVersion::new(),
-        sender_manifest_governance_proof: sender.proof_bytes(),
-        packet: packet(sender, receiver, PacketKind::FRIEND_REQUEST, 31),
+        sender_manifest_governance_proof:
+            hub_core::manifest_authority::ManifestAuthorityCarrier::inline_for_packet(
+                sender.proof_bytes(),
+                &packet,
+                hub_core::wire::Ed25519Signature::from_bytes([32; 64]),
+            )
+            .unwrap(),
+        packet,
     }
 }
 
 fn friend_packet_body(sender: &AccountFixture, receiver: &AccountFixture) -> FriendPacketBody {
+    let packet = packet(sender, receiver, PacketKind::GENERIC, 41);
     FriendPacketBody {
         version: WireVersion::new(),
-        sender_manifest_governance_proof: sender.proof_bytes(),
-        packet: packet(sender, receiver, PacketKind::GENERIC, 41),
+        sender_manifest_governance_proof:
+            hub_core::manifest_authority::ManifestAuthorityCarrier::inline_for_packet(
+                sender.proof_bytes(),
+                &packet,
+                hub_core::wire::Ed25519Signature::from_bytes([42; 64]),
+            )
+            .unwrap(),
+        packet,
     }
 }
 
@@ -180,7 +194,8 @@ impl FriendRequestService for RequestMustNotRun {
         &self,
         _peer: AuthenticatedTransportPeer,
         _body: FriendControlBody,
-    ) -> Result<ReceiptBody, FriendRequestServiceError> {
+        _authority_pages: Vec<hub_core::manifest_authority::ManifestAuthorityPage>,
+    ) -> Result<FriendReceipt, FriendRequestServiceError> {
         self.0.store(true, Ordering::SeqCst);
         Err(FriendRequestServiceError::Rejected("unexpected call"))
     }
@@ -194,7 +209,8 @@ impl FriendPacketService for PacketMustNotRun {
         &self,
         _peer: AuthenticatedTransportPeer,
         _body: FriendPacketBody,
-    ) -> Result<ReceiptBody, FriendPacketServiceError> {
+        _authority_pages: Vec<hub_core::manifest_authority::ManifestAuthorityPage>,
+    ) -> Result<FriendReceipt, FriendPacketServiceError> {
         self.0.store(true, Ordering::SeqCst);
         Err(FriendPacketServiceError::Rejected("unexpected call"))
     }

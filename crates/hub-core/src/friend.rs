@@ -17,7 +17,9 @@ use crate::{
         FRIEND_SMALL_AVATAR_BYTES, INLINE_HUB_CARD_BYTES, INLINE_PLAINTEXT_PAYLOAD_BYTES,
         PACKET_BODY_BYTES, RECEIPT_CARRIER_BODY_BYTES,
     },
-    manifest::{ManifestGovernanceProof, ManifestProofBytes},
+    manifest_authority::{
+        ManifestAuthorityCarrier, ManifestAuthoritySubject, derive_receipt_authority_subject_id,
+    },
     message::MessageType,
     packet::PacketEnvelope,
     receipt::Receipt,
@@ -36,28 +38,28 @@ pub const FRIEND_DECISION_CONTENT_TYPE: &str = "application/vnd.hub.friend-decis
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FriendRequestBody {
     pub version: WireVersion,
-    pub sender_manifest_governance_proof: ManifestProofBytes,
+    pub sender_manifest_governance_proof: ManifestAuthorityCarrier,
     pub packet: PacketEnvelope,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FriendDecisionBody {
     pub version: WireVersion,
-    pub sender_manifest_governance_proof: ManifestProofBytes,
+    pub sender_manifest_governance_proof: ManifestAuthorityCarrier,
     pub packet: PacketEnvelope,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FriendPacketBody {
     pub version: WireVersion,
-    pub sender_manifest_governance_proof: ManifestProofBytes,
+    pub sender_manifest_governance_proof: ManifestAuthorityCarrier,
     pub packet: PacketEnvelope,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReceiptBody {
     pub version: WireVersion,
-    pub receiver_manifest_governance_proof: ManifestProofBytes,
+    pub receiver_manifest_governance_proof: ManifestAuthorityCarrier,
     pub receipt: Receipt,
 }
 
@@ -133,30 +135,30 @@ impl ReceiptBody {
         self.receipt
             .validate_shape()
             .map_err(|_| FriendCarrierError::InvalidReceipt)?;
-        let proof = decode_manifest_proof(&self.receiver_manifest_governance_proof)?;
         let receipt = &self.receipt.unsigned;
-        if proof.manifest.manifest_id != receipt.recipient_manifest_id
-            || proof.manifest.id_body.account_id != receipt.receiver_account
+        self.receiver_manifest_governance_proof
+            .validate_shape()
+            .map_err(|_| FriendCarrierError::InvalidManifestAuthority)?;
+        let binding = &self.receiver_manifest_governance_proof.binding.unsigned;
+        let commitment = &binding.commitment;
+        if binding.subject
+            != ManifestAuthoritySubject::Receipt(
+                derive_receipt_authority_subject_id(&self.receipt)
+                    .map_err(|_| FriendCarrierError::InvalidManifestAuthority)?,
+            )
+            || commitment.target_manifest_id != receipt.recipient_manifest_id
+            || commitment.account_id != receipt.receiver_account
+            || binding.signer_device_id != receipt.receiving_device
+            || binding.signer_device_generation != receipt.receiving_device_generation
         {
             return Err(FriendCarrierError::ManifestMismatch);
-        }
-        let receiver = proof
-            .manifest
-            .id_body
-            .active_devices
-            .as_slice()
-            .iter()
-            .find(|entry| entry.device_id == receipt.receiving_device)
-            .ok_or(FriendCarrierError::DeviceNotActive)?;
-        if receiver.device_generation != receipt.receiving_device_generation {
-            return Err(FriendCarrierError::GenerationMismatch);
         }
         Ok(())
     }
 }
 
 fn validate_sender_body(
-    proof_bytes: &ManifestProofBytes,
+    authority: &ManifestAuthorityCarrier,
     packet: &PacketEnvelope,
     expected_kind: PacketKind,
     expected_content_type: Option<&str>,
@@ -172,31 +174,20 @@ fn validate_sender_body(
     {
         return Err(FriendCarrierError::PacketRoleMismatch);
     }
-    let proof = decode_manifest_proof(proof_bytes)?;
-    if proof.manifest.manifest_id != packet.sender_manifest_id
-        || proof.manifest.id_body.account_id != packet.from_account
+    authority
+        .validate_shape()
+        .map_err(|_| FriendCarrierError::InvalidManifestAuthority)?;
+    let binding = &authority.binding.unsigned;
+    let commitment = &binding.commitment;
+    if binding.subject != ManifestAuthoritySubject::Packet(packet.packet_id)
+        || commitment.target_manifest_id != packet.sender_manifest_id
+        || commitment.account_id != packet.from_account
+        || binding.signer_device_id != packet.from_device
+        || binding.signer_device_generation != packet.from_device_generation
     {
         return Err(FriendCarrierError::ManifestMismatch);
     }
-    let sender = proof
-        .manifest
-        .id_body
-        .active_devices
-        .as_slice()
-        .iter()
-        .find(|entry| entry.device_id == packet.from_device)
-        .ok_or(FriendCarrierError::DeviceNotActive)?;
-    if sender.device_generation != packet.from_device_generation {
-        return Err(FriendCarrierError::GenerationMismatch);
-    }
     Ok(())
-}
-
-fn decode_manifest_proof(
-    proof_bytes: &ManifestProofBytes,
-) -> Result<ManifestGovernanceProof, FriendCarrierError> {
-    decode_canonical_body(proof_bytes.as_slice())
-        .map_err(|_| FriendCarrierError::InvalidManifestProof)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -205,8 +196,8 @@ pub enum FriendCarrierError {
     InvalidPacket,
     #[error("friend carrier packet role, schema, class, or content type is invalid")]
     PacketRoleMismatch,
-    #[error("friend carrier manifest proof is invalid")]
-    InvalidManifestProof,
+    #[error("friend carrier manifest authority is invalid")]
+    InvalidManifestAuthority,
     #[error("friend carrier manifest does not match its packet or receipt")]
     ManifestMismatch,
     #[error("friend carrier device is not active")]

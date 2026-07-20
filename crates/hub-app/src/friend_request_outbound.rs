@@ -6,7 +6,6 @@ use hub_core::{
     mailbox::{
         MailboxSubmitRequest, derive_friend_submission_capability_id, mailbox_packet_item_id,
     },
-    manifest::ManifestProofBytes,
     packet::PacketEnvelope,
     wire::{MailboxItemKind, MailboxOutcome, WireVersion},
 };
@@ -89,9 +88,9 @@ pub(crate) async fn send_friend_request_on_endpoint(
         app,
         endpoint,
         peer_card,
-        local_proof,
         &envelope,
         &FriendControlBody::Request(authored.request),
+        &authored.authority_pages,
         routes,
         now_ms,
         requested_copy_expires_at_ms,
@@ -169,9 +168,9 @@ pub(crate) async fn send_friend_accept_on_endpoint(
         app,
         endpoint,
         peer_card,
-        local_proof,
         &envelope,
         &FriendControlBody::Decision(authored.decision),
+        &authored.authority_pages,
         routes,
         now_ms,
         requested_copy_expires_at_ms,
@@ -249,20 +248,20 @@ async fn deliver_friend_control(
     app: &HubApp,
     endpoint: &IrohEndpoint,
     peer_card: &HubCard,
-    local_proof: ManifestProofBytes,
     envelope: &PacketEnvelope,
     body: &FriendControlBody,
+    authority_pages: &[hub_core::manifest_authority::ManifestAuthorityPage],
     routes: FriendControlRoutes,
     now_ms: u64,
     requested_copy_expires_at_ms: u64,
 ) -> FriendControlDeliveryState {
     if let Some(direct) = routes.direct
         && let Ok(receipt) = FriendRequestClient::new()
-            .send(endpoint, direct, body)
+            .send_with_authority_pages(endpoint, direct, body, authority_pages)
             .await
         && app
             .deliveries()
-            .apply_receipt_body(&receipt, now_ms)
+            .apply_receipt_exchange(&receipt, now_ms)
             .is_ok()
     {
         return FriendControlDeliveryState {
@@ -281,16 +280,17 @@ async fn deliver_friend_control(
         target_inbox_id: peer_card.unsigned.mailbox_inbox_id,
         item_kind: MailboxItemKind::PACKET,
         item_id,
-        sender_manifest_proof: local_proof,
+        sender_manifest_proof: body.authority().clone(),
         requested_copy_expires_at_ms,
     };
     let mailbox_accepted = MailboxClient::new()
-        .submit(
+        .submit_with_authority_pages(
             endpoint,
             mailbox.clone(),
             MailboxRequestId::from_bytes(request_id),
             &request,
             &MailboxItemFrame::Packet(envelope.clone()),
+            authority_pages,
         )
         .await
         .is_ok_and(|response| response.outcome == MailboxOutcome::ACCEPTED);

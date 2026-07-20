@@ -2,6 +2,7 @@ use std::{future::Future, time::Duration};
 
 use hub_core::{
     friend::{FriendPacketBody, ReceiptBody},
+    manifest_authority::ManifestAuthorityPage,
     message::MessageType,
 };
 use iroh::protocol::AcceptError;
@@ -12,6 +13,8 @@ use crate::{
     HubTransportDiagnosticEvents, IrohEndpoint, IrohEndpointAddr, ProtocolLimits, read_frame,
     write_wire_body,
 };
+
+use super::friend_request::{FriendReceipt, read_authority_pages, write_authority_pages};
 
 const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -41,11 +44,22 @@ impl FriendPacketClient {
         endpoint: &IrohEndpoint,
         destination: IrohEndpointAddr,
         body: &FriendPacketBody,
-    ) -> Result<ReceiptBody, FriendPacketClientError> {
+    ) -> Result<FriendReceipt, FriendPacketClientError> {
+        self.send_with_authority_pages(endpoint, destination, body, &[])
+            .await
+    }
+
+    pub async fn send_with_authority_pages(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+        body: &FriendPacketBody,
+        authority_pages: &[ManifestAuthorityPage],
+    ) -> Result<FriendReceipt, FriendPacketClientError> {
         let connection = self.dialer.connect(endpoint, destination).await?;
         let result = match tokio::time::timeout(
             self.dialer.limits().connection_timeout,
-            exchange_friend_packet(&connection, body, self.dialer.limits()),
+            exchange_friend_packet(&connection, body, authority_pages, self.dialer.limits()),
         )
         .await
         {
@@ -66,20 +80,37 @@ impl Default for FriendPacketClient {
 async fn exchange_friend_packet(
     connection: &HubConnection,
     body: &FriendPacketBody,
+    authority_pages: &[ManifestAuthorityPage],
     limits: ProtocolLimits,
-) -> Result<ReceiptBody, FriendPacketClientError> {
+) -> Result<FriendReceipt, FriendPacketClientError> {
     let mut stream = connection.open_bi().await?;
     write_wire_body(stream.send_mut(), body, limits.frame_write_timeout).await?;
+    write_authority_pages(
+        &mut stream,
+        &body.sender_manifest_governance_proof,
+        authority_pages,
+        limits,
+    )
+    .await?;
     stream.finish_request()?;
-    let receipt = read_frame(
+    let body: ReceiptBody = read_frame(
         stream.recv_mut(),
         &[MessageType::Receipt],
         limits.frame_read_timeout,
     )
     .await?
     .decode()?;
+    let authority_pages = read_authority_pages(
+        &mut stream,
+        &body.receiver_manifest_governance_proof,
+        limits,
+    )
+    .await?;
     stream.require_response_end(FINISH_TIMEOUT).await?;
-    Ok(receipt)
+    Ok(FriendReceipt {
+        body,
+        authority_pages,
+    })
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -99,7 +130,8 @@ pub trait FriendPacketService: Send + Sync + std::fmt::Debug + 'static {
         &self,
         peer: AuthenticatedTransportPeer,
         body: FriendPacketBody,
-    ) -> impl Future<Output = Result<ReceiptBody, FriendPacketServiceError>> + Send;
+        authority_pages: Vec<ManifestAuthorityPage>,
+    ) -> impl Future<Output = Result<FriendReceipt, FriendPacketServiceError>> + Send;
 }
 
 #[derive(Debug)]
@@ -176,7 +208,7 @@ impl<S: FriendPacketService> HubProtocolHandler for FriendPacketHandler<S> {
             }
         };
         let byte_count = u64::try_from(frame.body().len()).unwrap_or(u64::MAX);
-        let body = match frame.decode() {
+        let body: FriendPacketBody = match frame.decode() {
             Ok(body) => body,
             Err(error) => {
                 self.emit(HubTransportDiagnosticEvent::frame_error(
@@ -187,18 +219,37 @@ impl<S: FriendPacketService> HubProtocolHandler for FriendPacketHandler<S> {
                 return Err(AcceptError::from_err(error));
             }
         };
+        let authority_pages = read_authority_pages(
+            &mut stream,
+            &body.sender_manifest_governance_proof,
+            self.limits,
+        )
+        .await
+        .map_err(AcceptError::from_err)?;
         stream
             .require_request_end(FINISH_TIMEOUT)
             .await
             .map_err(AcceptError::from_err)?;
         let receipt = self
             .service
-            .handle(peer, body)
+            .handle(peer, body, authority_pages)
             .await
             .map_err(AcceptError::from_err)?;
-        write_wire_body(stream.send_mut(), &receipt, self.limits.frame_write_timeout)
-            .await
-            .map_err(AcceptError::from_err)?;
+        write_wire_body(
+            stream.send_mut(),
+            &receipt.body,
+            self.limits.frame_write_timeout,
+        )
+        .await
+        .map_err(AcceptError::from_err)?;
+        write_authority_pages(
+            &mut stream,
+            &receipt.body.receiver_manifest_governance_proof,
+            &receipt.authority_pages,
+            self.limits,
+        )
+        .await
+        .map_err(AcceptError::from_err)?;
         stream
             .finish_response(FINISH_TIMEOUT)
             .await

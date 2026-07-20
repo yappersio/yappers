@@ -40,6 +40,45 @@ impl EntropySource for MarkerEntropy {
     }
 }
 
+pub fn manifest_authority(marker: u8) -> hub_core::manifest_authority::ManifestAuthorityCarrier {
+    let root = AccountMnemonic::import(MNEMONIC)
+        .unwrap()
+        .derive_root_signing_key()
+        .unwrap();
+    let device = DeviceKeyBundle::generate(1, &mut MarkerEntropy(marker)).unwrap();
+    let proof = single_device_manifest_proof(
+        &root,
+        &device,
+        IrohEndpointId::from_bytes([marker.wrapping_add(1); 32]),
+    );
+    let commitment =
+        hub_core::manifest_authority::ManifestAuthorityCommitment::from_manifest_and_envelopes(
+            &proof.manifest,
+            proof.governance_operations.as_slice(),
+        )
+        .unwrap();
+    let binding = device
+        .sign_manifest_authority_binding(
+            hub_core::manifest_authority::ManifestAuthorityBindingUnsigned {
+                version: WireVersion::new(),
+                subject: hub_core::manifest_authority::ManifestAuthoritySubject::Packet(
+                    hub_core::ids::PacketId::from_bytes([marker.wrapping_add(2); 32]),
+                ),
+                signer_device_id: device.device_id(),
+                signer_device_generation: device.generation(),
+                commitment,
+            },
+        )
+        .unwrap();
+    hub_core::manifest_authority::ManifestAuthorityCarrier {
+        version: WireVersion::new(),
+        binding,
+        inline_manifest_proof: Some(
+            ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap(),
+        ),
+    }
+}
+
 pub fn session_fixture(
     protocol: RoomSessionProtocol,
     endpoint_a: IrohEndpointId,
