@@ -8,6 +8,10 @@ use hub_core::{
     content_provider::{ContentProviderClaim, ContentProviderClaimUnsigned},
     governance::{SignedOp, SignedOpUnsigned},
     hub_card::{HubCard, HubCardUnsigned},
+    hub_card_governance_bootstrap::{
+        HubCardGovernanceBootstrapAnchor, HubCardGovernanceBootstrapAnchorUnsigned,
+        HubCardGovernanceBootstrapPage, HubCardGovernanceBootstrapPageUnsigned,
+    },
     ids::{DeviceId, EncryptionKeyId},
     manifest::{ManifestGovernanceProof, TransportBinding, TransportBindingUnsigned},
     packet::PacketSignable,
@@ -33,7 +37,8 @@ use crate::{
     signing::{
         sign_account_governance_page, sign_account_governance_request, sign_audio_session_proof,
         sign_catalog_page, sign_catalog_request, sign_content_provider_claim,
-        sign_device_operation, sign_hub_card, sign_mailbox_device_command,
+        sign_device_operation, sign_hub_card, sign_hub_card_governance_bootstrap_anchor,
+        sign_hub_card_governance_bootstrap_page, sign_mailbox_device_command,
         sign_manifest_refresh_page, sign_manifest_refresh_request, sign_packet,
         sign_pairing_recovery_bootstrap, sign_pairing_recovery_installed,
         sign_pairing_recovery_request, sign_peer_governance_page, sign_peer_governance_request,
@@ -520,6 +525,30 @@ impl DeviceKeyBundle {
             crate::hub_card::verify_hub_card(&card, &proof.manifest)?;
         }
         Ok(card)
+    }
+
+    pub fn sign_hub_card_governance_bootstrap_anchor(
+        &self,
+        unsigned: HubCardGovernanceBootstrapAnchorUnsigned,
+    ) -> Result<HubCardGovernanceBootstrapAnchor, CryptoError> {
+        if unsigned.responder_device_id != self.device_id
+            || unsigned.responder_device_generation != self.generation
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        sign_hub_card_governance_bootstrap_anchor(&self.signing_key.0, unsigned)
+    }
+
+    pub fn sign_hub_card_governance_bootstrap_page(
+        &self,
+        unsigned: HubCardGovernanceBootstrapPageUnsigned,
+    ) -> Result<HubCardGovernanceBootstrapPage, CryptoError> {
+        if unsigned.responder_device_id != self.device_id
+            || unsigned.responder_device_generation != self.generation
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        sign_hub_card_governance_bootstrap_page(&self.signing_key.0, unsigned)
     }
 
     pub fn sign_profile_card(

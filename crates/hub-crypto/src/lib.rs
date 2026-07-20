@@ -18,6 +18,7 @@ pub mod envelope;
 pub mod error;
 pub mod governance;
 pub mod hub_card;
+pub mod hub_card_governance_bootstrap;
 pub mod local_message;
 pub mod outbox_payload;
 pub mod pairing;
@@ -63,6 +64,10 @@ pub use governance::{
     verify_manifest_governance_proof,
 };
 pub use hub_card::{CryptographicallyVerifiedHubCard, verify_hub_card};
+pub use hub_card_governance_bootstrap::{
+    CryptographicallyVerifiedHubCardGovernanceBootstrapEvidence,
+    verify_hub_card_governance_bootstrap_evidence,
+};
 pub use local_message::{
     LocalMessageBinding, LocalMessageDirection, LocalMessageError, MAX_LOCAL_MESSAGE_BYTES,
     MAX_SEALED_LOCAL_MESSAGE_BYTES, SealedLocalMessage, open_local_message, seal_local_message,
@@ -100,14 +105,16 @@ pub use signing::{
     verify_account_governance_request_signature, verify_audio_session_proof_signature,
     verify_catalog_page_signature, verify_catalog_request_signature,
     verify_content_provider_claim_signature, verify_device_operation,
-    verify_mailbox_device_command_signature, verify_manifest_checkpoint,
-    verify_manifest_refresh_page_signature, verify_manifest_refresh_request_signature,
-    verify_packet_signature, verify_pairing_recovery_bootstrap_signature,
-    verify_peer_governance_page_signature, verify_peer_governance_request_signature,
-    verify_receipt_for_manifest, verify_relationship_event_signature,
-    verify_room_durability_claim_signature, verify_room_operation_signature,
-    verify_room_provider_hint_signature, verify_room_session_proof_signature,
-    verify_root_governance, verify_stream_session_proof_signature, verify_transport_binding,
+    verify_hub_card_governance_bootstrap_anchor_signature,
+    verify_hub_card_governance_bootstrap_page_signature, verify_mailbox_device_command_signature,
+    verify_manifest_checkpoint, verify_manifest_refresh_page_signature,
+    verify_manifest_refresh_request_signature, verify_packet_signature,
+    verify_pairing_recovery_bootstrap_signature, verify_peer_governance_page_signature,
+    verify_peer_governance_request_signature, verify_receipt_for_manifest,
+    verify_relationship_event_signature, verify_room_durability_claim_signature,
+    verify_room_operation_signature, verify_room_provider_hint_signature,
+    verify_room_session_proof_signature, verify_root_governance,
+    verify_stream_session_proof_signature, verify_transport_binding,
 };
 pub use stream_resume::{
     CryptographicallyVerifiedStreamResumeCapability, verify_stream_resume_capability,

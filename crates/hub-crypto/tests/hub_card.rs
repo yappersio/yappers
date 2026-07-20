@@ -244,6 +244,69 @@ fn hub_card_accepts_fresh_binding_and_rejects_rollback_or_equal_conflict() {
     );
 }
 
+#[test]
+fn proofless_hub_card_rejects_rollback_equal_conflict_and_endpoint_alias() {
+    let fixture = Fixture::new(2);
+    let mut rollback = fixture.unsigned(binding(fixture.root.account_id(), &fixture.device, 9, 1));
+    rollback.inline_manifest_proof = None;
+    let rollback = fixture.device.sign_hub_card(rollback).unwrap();
+    assert_eq!(
+        verify_hub_card(&rollback, &fixture.proof.manifest).unwrap_err(),
+        CryptoError::SelectorMismatch
+    );
+
+    let fixture = Fixture::new(1);
+    let mut conflict = fixture.unsigned(binding(fixture.root.account_id(), &fixture.device, 10, 1));
+    conflict.inline_manifest_proof = None;
+    let conflict = fixture.device.sign_hub_card(conflict).unwrap();
+    assert_eq!(
+        verify_hub_card(&conflict, &fixture.proof.manifest).unwrap_err(),
+        CryptoError::SelectorMismatch
+    );
+
+    let other = DeviceKeyBundle::generate(1, &mut PatternEntropy(90)).unwrap();
+    let alias_endpoint = 10;
+    let mut manifest = fixture.proof.manifest.clone();
+    let mut entries = manifest.id_body.active_devices.clone().into_inner();
+    entries.push(ActiveDeviceEntry {
+        device_id: other.device_id(),
+        device_generation: other.generation(),
+        signing_public_key: other.signing_key().public_key(),
+        encryption_public_key: other.encryption_key().public_key(),
+        transport_binding: binding(fixture.root.account_id(), &other, alias_endpoint, 1),
+    });
+    entries.sort_by_key(|entry| entry.device_id);
+    manifest.id_body.active_devices = ActiveDevices::new(entries).unwrap();
+    manifest.manifest_id = derive_manifest_id(&manifest.id_body).unwrap();
+    let mut alias = fixture.unsigned(binding(
+        fixture.root.account_id(),
+        &fixture.device,
+        alias_endpoint,
+        2,
+    ));
+    alias.inline_manifest_proof = None;
+    alias.manifest_id = manifest.manifest_id;
+    let alias = fixture.device.sign_hub_card(alias).unwrap();
+    assert_eq!(
+        verify_hub_card(&alias, &manifest).unwrap_err(),
+        CryptoError::SelectorMismatch
+    );
+
+    let fixture = Fixture::new(1);
+    let mut unsigned = fixture.unsigned(
+        fixture.proof.manifest.id_body.active_devices.as_slice()[0]
+            .transport_binding
+            .clone(),
+    );
+    unsigned.inline_manifest_proof = None;
+    let mut signature_tamper = fixture.device.sign_hub_card(unsigned).unwrap();
+    signature_tamper.device_signature = tampered(signature_tamper.device_signature);
+    assert_eq!(
+        verify_hub_card(&signature_tamper, &fixture.proof.manifest).unwrap_err(),
+        CryptoError::InvalidSignature
+    );
+}
+
 fn binding(
     account_id: hub_core::ids::AccountId,
     device: &DeviceKeyBundle,

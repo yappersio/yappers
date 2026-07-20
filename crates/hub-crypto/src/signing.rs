@@ -16,6 +16,12 @@ use hub_core::{
     domains::{SignatureDomain, signature_preimage},
     governance::{RootGovernanceEnvelope, RootGovernanceUnsigned, SignedOp, SignedOpUnsigned},
     hub_card::{HubCard, HubCardUnsigned},
+    hub_card_governance_bootstrap::{
+        HubCardGovernanceBootstrapAnchor, HubCardGovernanceBootstrapAnchorUnsigned,
+        HubCardGovernanceBootstrapPage, HubCardGovernanceBootstrapPageUnsigned,
+        derive_hub_card_governance_bootstrap_anchor_id,
+        derive_hub_card_governance_bootstrap_page_id,
+    },
     ids::AccountId,
     mailbox::{MailboxDeviceCommand, MailboxDeviceCommandUnsigned},
     manifest::{
@@ -885,6 +891,79 @@ pub fn verify_account_governance_page_signature(
     verify_canonical(
         signing_public_key,
         SignatureDomain::AccountGovernancePage,
+        &page.unsigned,
+        page.responder_signature,
+    )
+}
+
+pub(crate) fn sign_hub_card_governance_bootstrap_anchor(
+    signing_key: &SigningSecret,
+    unsigned: HubCardGovernanceBootstrapAnchorUnsigned,
+) -> Result<HubCardGovernanceBootstrapAnchor, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let anchor_id = derive_hub_card_governance_bootstrap_anchor_id(&unsigned)
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let responder_signature = sign_canonical(
+        signing_key,
+        SignatureDomain::HubCardGovernanceBootstrapAnchor,
+        &unsigned,
+    )?;
+    Ok(HubCardGovernanceBootstrapAnchor {
+        version: WireVersion::new(),
+        anchor_id,
+        unsigned,
+        responder_signature,
+    })
+}
+
+pub fn verify_hub_card_governance_bootstrap_anchor_signature(
+    signing_public_key: Ed25519PublicKey,
+    anchor: &HubCardGovernanceBootstrapAnchor,
+) -> Result<(), CryptoError> {
+    anchor
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    verify_canonical(
+        signing_public_key,
+        SignatureDomain::HubCardGovernanceBootstrapAnchor,
+        &anchor.unsigned,
+        anchor.responder_signature,
+    )
+}
+
+pub(crate) fn sign_hub_card_governance_bootstrap_page(
+    signing_key: &SigningSecret,
+    unsigned: HubCardGovernanceBootstrapPageUnsigned,
+) -> Result<HubCardGovernanceBootstrapPage, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let page_id = derive_hub_card_governance_bootstrap_page_id(&unsigned)
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let responder_signature = sign_canonical(
+        signing_key,
+        SignatureDomain::HubCardGovernanceBootstrapPage,
+        &unsigned,
+    )?;
+    Ok(HubCardGovernanceBootstrapPage {
+        version: WireVersion::new(),
+        page_id,
+        unsigned,
+        responder_signature,
+    })
+}
+
+pub fn verify_hub_card_governance_bootstrap_page_signature(
+    signing_public_key: Ed25519PublicKey,
+    page: &HubCardGovernanceBootstrapPage,
+) -> Result<(), CryptoError> {
+    page.validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    verify_canonical(
+        signing_public_key,
+        SignatureDomain::HubCardGovernanceBootstrapPage,
         &page.unsigned,
         page.responder_signature,
     )
