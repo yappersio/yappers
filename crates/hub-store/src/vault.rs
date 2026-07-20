@@ -211,6 +211,27 @@ impl<'store> VaultRepository<'store> {
             .map_err(VaultAccessError::Vault)
     }
 
+    pub(crate) fn unlock_exact_device_windows(
+        &self,
+        key: VaultKey,
+        expected: &VaultRecord,
+    ) -> Result<Option<DeviceVaultSession>, VaultAccessError> {
+        let _guard = self
+            .store
+            .vault_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let current = load_bundle(&self.path(key), key)?;
+        if current.record.encode()? != expected.encode()? {
+            return Ok(None);
+        }
+        current
+            .record
+            .unlock_device_windows()
+            .map(Some)
+            .map_err(VaultAccessError::Vault)
+    }
+
     pub fn upgrade_password(
         &self,
         key: VaultKey,

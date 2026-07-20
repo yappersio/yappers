@@ -6,6 +6,7 @@ use hub_core::{
     governance::RootGovernanceEnvelope,
     ids::{AccountId, GovernanceOpId},
     pairing_bootstrap::PairingBootstrapBundle,
+    pairing_recovery::PairingRecoveryDeviceSelector,
 };
 use hub_viewbase::{
     CompleteGovernanceError, GovernanceAuthoritySnapshot, ManifestCatalog, ManifestCatalogError,
@@ -25,6 +26,7 @@ use crate::{
     },
 };
 
+mod pending;
 mod ready;
 mod value;
 
@@ -194,6 +196,59 @@ impl<'store> PairingBootstrapRepository<'store> {
         governance: &[RootGovernanceEnvelope],
     ) -> Result<PairingBootstrapInstallOutcome, PairingBootstrapStoreError> {
         let prepared = PreparedBootstrap::new(bundle, governance)?;
+        self.install_prepared(bundle, &prepared)
+    }
+
+    pub fn install_for_pending_identity(
+        &self,
+        bundle: &PairingBootstrapBundle,
+        governance: &[RootGovernanceEnvelope],
+    ) -> Result<PairingBootstrapInstallOutcome, PairingBootstrapStoreError> {
+        let _identity_guard = self
+            .store
+            .account_backup_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let pending = self
+            .store
+            .pending_paired_identity()?
+            .ok_or(PairingBootstrapStoreError::PendingIdentityMissing)?;
+        let source = &bundle.source_transport_binding.unsigned;
+        bundle
+            .validate_for_recovery(
+                pending.transcript(),
+                pending.proposal(),
+                PairingRecoveryDeviceSelector {
+                    account_id: source.account_id,
+                    device_id: source.device_id,
+                    device_generation: source.device_generation,
+                },
+                source.iroh_endpoint_id,
+            )
+            .map_err(|_| PairingBootstrapStoreError::PendingIdentityMismatch)?;
+        let key = crate::VaultKey::new(pending.account_id(), hub_crypto::VaultRecordKind::Device);
+        let vault = match self
+            .store
+            .vault()
+            .unlock_exact_device_windows(key, pending.device_vault())
+        {
+            Ok(Some(vault)) => vault,
+            Ok(None) | Err(crate::VaultAccessError::Store(StoreError::VaultNotFound)) => {
+                return Err(PairingBootstrapStoreError::PendingIdentityMismatch);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let prepared = PreparedBootstrap::new(bundle, governance)?;
+        pending::validate(&pending, &vault, bundle, &prepared)?;
+        vault.lock();
+        self.install_prepared(bundle, &prepared)
+    }
+
+    fn install_prepared(
+        &self,
+        bundle: &PairingBootstrapBundle,
+        prepared: &PreparedBootstrap,
+    ) -> Result<PairingBootstrapInstallOutcome, PairingBootstrapStoreError> {
         let account_id = bundle.manifest.id_body.account_id;
         let mut write = self
             .store
@@ -217,7 +272,7 @@ impl<'store> PairingBootstrapRepository<'store> {
             if existing.bundle != *bundle {
                 return Err(PairingBootstrapStoreError::InstallConflict);
             }
-            verify_durable_install(&write, &prepared)?;
+            verify_durable_install(&write, prepared)?;
             write.commit().map_err(StoreError::from)?;
             return Ok(PairingBootstrapInstallOutcome::AlreadyInstalled);
         }
@@ -562,6 +617,10 @@ pub enum PairingBootstrapStoreError {
     ExistingAccountState,
     #[error("pairing bootstrap conflicts with an existing install")]
     InstallConflict,
+    #[error("pending paired identity is missing")]
+    PendingIdentityMissing,
+    #[error("pending paired identity does not match the pairing bootstrap")]
+    PendingIdentityMismatch,
     #[error("pairing bootstrap storage quota is exceeded")]
     InstallQuotaExceeded,
     #[error("history-unavailable pairing state requires durable catch-up evidence")]
@@ -586,6 +645,8 @@ pub enum PairingBootstrapStoreError {
     ManifestStore(#[from] ManifestStoreError),
     #[error(transparent)]
     TransportBinding(#[from] TransportBindingStoreError),
+    #[error(transparent)]
+    Vault(#[from] crate::VaultAccessError),
     #[error(transparent)]
     Store(#[from] StoreError),
 }

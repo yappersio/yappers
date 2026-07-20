@@ -1,0 +1,85 @@
+use hub_core::{
+    codec::decode_canonical_body, governance::DeviceAuthorizedPayload,
+    pairing_bootstrap::PairingBootstrapBundle,
+};
+use hub_crypto::{DeviceVaultSession, verify_transport_binding};
+
+use crate::PairedIdentity;
+
+use super::{PairingBootstrapStoreError, PreparedBootstrap};
+
+pub(super) fn validate(
+    pending: &PairedIdentity,
+    vault: &DeviceVaultSession,
+    bundle: &PairingBootstrapBundle,
+    prepared: &PreparedBootstrap,
+) -> Result<(), PairingBootstrapStoreError> {
+    let proposal = pending.proposal();
+    let device = vault.device();
+    let endpoint_id = vault.iroh_endpoint_secret().endpoint_id();
+    if pending.account_id() != prepared.account_id
+        || proposal.requested_account_id != prepared.account_id
+        || device.device_id() != proposal.initiator_device_id
+        || device.generation() != proposal.proposed_device_generation
+        || device.signing_key().public_key() != proposal.signing_public_key
+        || device.encryption_key().public_key() != proposal.encryption_public_key
+        || endpoint_id != proposal.initial_transport_binding.unsigned.iroh_endpoint_id
+    {
+        return Err(PairingBootstrapStoreError::PendingIdentityMismatch);
+    }
+
+    let authorization = prepared
+        .operations_by_id
+        .get(&bundle.authorization_operation_id)
+        .ok_or(PairingBootstrapStoreError::PendingIdentityMismatch)?;
+    let authorized = decode_canonical_body::<DeviceAuthorizedPayload>(
+        authorization.unsigned.id_body.action_payload.as_slice(),
+    )
+    .map_err(|_| PairingBootstrapStoreError::PendingIdentityMismatch)?;
+    if authorized.device_id != proposal.initiator_device_id
+        || authorized.device_generation != proposal.proposed_device_generation
+        || authorized.signing_public_key != proposal.signing_public_key
+        || authorized.encryption_public_key != proposal.encryption_public_key
+        || authorized.initial_transport_binding != proposal.initial_transport_binding
+    {
+        return Err(PairingBootstrapStoreError::PendingIdentityMismatch);
+    }
+
+    let target = bundle
+        .manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| {
+            entry.device_id == proposal.initiator_device_id
+                && entry.device_generation == proposal.proposed_device_generation
+        })
+        .ok_or(PairingBootstrapStoreError::PendingIdentityMismatch)?;
+    if target.signing_public_key != proposal.signing_public_key
+        || target.encryption_public_key != proposal.encryption_public_key
+        || target.transport_binding != proposal.initial_transport_binding
+    {
+        return Err(PairingBootstrapStoreError::PendingIdentityMismatch);
+    }
+
+    let source_binding = &bundle.source_transport_binding;
+    let source = bundle
+        .manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| {
+            entry.device_id == source_binding.unsigned.device_id
+                && entry.device_generation == source_binding.unsigned.device_generation
+        })
+        .ok_or(PairingBootstrapStoreError::PendingIdentityMismatch)?;
+    if source.transport_binding.unsigned.iroh_endpoint_id
+        != source_binding.unsigned.iroh_endpoint_id
+        || verify_transport_binding(source.signing_public_key, source_binding).is_err()
+    {
+        return Err(PairingBootstrapStoreError::PendingIdentityMismatch);
+    }
+    Ok(())
+}

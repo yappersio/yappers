@@ -65,6 +65,10 @@ impl PairedIdentity {
         self.device_vault.account_id()
     }
 
+    pub(crate) const fn device_vault(&self) -> &VaultRecord {
+        &self.device_vault
+    }
+
     #[must_use]
     pub const fn device_id(&self) -> DeviceId {
         self.proposal.initiator_device_id
@@ -325,7 +329,7 @@ fn decode(encoded: &[u8]) -> StoreResult<PairedIdentity> {
     }
     if postcard::to_allocvec(&wire)
         .map_err(|_| StoreError::IdentityInitCorrupt("paired identity encoding failed"))?
-        != &encoded[JOURNAL_MAGIC.len()..]
+        != encoded[JOURNAL_MAGIC.len()..]
     {
         return Err(StoreError::IdentityInitCorrupt(
             "paired identity journal is not canonical",
