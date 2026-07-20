@@ -19,7 +19,11 @@ use crate::{
         SYNC_OFFER_DOCUMENTS,
     },
     manifest::{DeviceManifest, DirectAddresses, RelayUrls, TransportBinding},
-    pairing::{PairingPreAuthorizationTranscript, derive_pairing_transcript_digest},
+    pairing::{
+        PairingAuthorizationProposal, PairingPreAuthorizationTranscript,
+        derive_pairing_transcript_digest,
+    },
+    pairing_recovery::PairingRecoveryDeviceSelector,
     wire::{
         FriendSubmissionSecret, HpkeEncapsulation, PairingConfirmationCiphertext,
         PairingTranscriptDigest, WireVersion,
@@ -142,12 +146,6 @@ impl PairingBootstrapBundle {
                 != self.manifest.id_body.account_id
             || self.authorization_operation.unsigned.id_body.action_kind
                 != crate::wire::GovernanceActionKind::AUTHORIZE
-            || !self
-                .manifest
-                .id_body
-                .governance_heads
-                .as_slice()
-                .contains(&self.authorization_operation_id)
         {
             return Err(PairingBootstrapShapeError::InvalidAuthorization);
         }
@@ -226,11 +224,7 @@ impl PairingBootstrapBundle {
         transcript: &PairingPreAuthorizationTranscript,
     ) -> Result<(), PairingBootstrapShapeError> {
         self.validate_shape()?;
-        let digest = derive_pairing_transcript_digest(transcript)
-            .map_err(|_| PairingBootstrapShapeError::TranscriptMismatch)?;
-        if self.session_id != transcript.offer.session_id || self.transcript_digest != digest {
-            return Err(PairingBootstrapShapeError::TranscriptMismatch);
-        }
+        self.validate_transcript_target(transcript)?;
         if self.source_transport_binding.unsigned.device_id
             != transcript.challenge.approver_device_id
             || self.source_transport_binding.unsigned.device_generation
@@ -239,6 +233,59 @@ impl PairingBootstrapBundle {
                 != transcript.challenge.approver_endpoint_id
         {
             return Err(PairingBootstrapShapeError::InvalidSourceBinding);
+        }
+        Ok(())
+    }
+
+    pub fn validate_for_recovery(
+        &self,
+        transcript: &PairingPreAuthorizationTranscript,
+        proposal: &PairingAuthorizationProposal,
+        source: PairingRecoveryDeviceSelector,
+        source_endpoint_id: IrohEndpointId,
+    ) -> Result<(), PairingBootstrapShapeError> {
+        self.validate_shape()?;
+        proposal
+            .validate_for_transcript(transcript)
+            .map_err(|_| PairingBootstrapShapeError::TargetDeviceMismatch)?;
+        self.validate_transcript_target(transcript)?;
+        let binding = &self.source_transport_binding.unsigned;
+        if source.account_id != self.manifest.id_body.account_id
+            || binding.account_id != source.account_id
+            || binding.device_id != source.device_id
+            || binding.device_generation != source.device_generation
+            || binding.iroh_endpoint_id != source_endpoint_id
+        {
+            return Err(PairingBootstrapShapeError::InvalidSourceBinding);
+        }
+        let target = self
+            .manifest
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .find(|entry| {
+                entry.device_id == proposal.initiator_device_id
+                    && entry.device_generation == proposal.proposed_device_generation
+            })
+            .ok_or(PairingBootstrapShapeError::TargetDeviceMissing)?;
+        if target.signing_public_key != proposal.signing_public_key
+            || target.encryption_public_key != proposal.encryption_public_key
+            || target.transport_binding != proposal.initial_transport_binding
+        {
+            return Err(PairingBootstrapShapeError::TargetDeviceMismatch);
+        }
+        Ok(())
+    }
+
+    fn validate_transcript_target(
+        &self,
+        transcript: &PairingPreAuthorizationTranscript,
+    ) -> Result<(), PairingBootstrapShapeError> {
+        let digest = derive_pairing_transcript_digest(transcript)
+            .map_err(|_| PairingBootstrapShapeError::TranscriptMismatch)?;
+        if self.session_id != transcript.offer.session_id || self.transcript_digest != digest {
+            return Err(PairingBootstrapShapeError::TranscriptMismatch);
         }
         let target = self
             .manifest

@@ -293,6 +293,61 @@ fn hpke_seal_with_rng(
     Ok((encapsulated_bytes, ciphertext))
 }
 
+pub(crate) fn seal_pairing_recovery_payload(
+    recipient_public_key: X25519PublicKey,
+    info: &[u8],
+    plaintext: &[u8],
+    entropy: &mut impl EntropySource,
+    aad_for_encapsulation: impl FnOnce(&[u8; 32]) -> Result<Vec<u8>, CryptoError>,
+) -> Result<([u8; 32], Vec<u8>), CryptoError> {
+    let public_key =
+        <X25519HkdfSha256 as Kem>::PublicKey::from_bytes(recipient_public_key.as_bytes())
+            .map_err(|_| CryptoError::PairingRecoveryFailed)?;
+    let mut rng_seed = Zeroizing::new([0_u8; 32]);
+    entropy.fill(&mut rng_seed[..])?;
+    let mut rng = PreseededHpkeRng::new(rng_seed);
+    let (encapsulated_key, mut sender) = hpke::setup_sender_with_rng::<
+        HpkeChaCha20Poly1305,
+        HkdfSha256,
+        X25519HkdfSha256,
+    >(&OpModeS::Base, &public_key, info, &mut rng)
+    .map_err(|_| CryptoError::PairingRecoveryFailed)?;
+    if rng.cursor != rng.bytes.len() {
+        return Err(CryptoError::PairingRecoveryFailed);
+    }
+    let mut encapsulated_bytes = [0_u8; 32];
+    encapsulated_key.write_exact(&mut encapsulated_bytes);
+    let aad = aad_for_encapsulation(&encapsulated_bytes)?;
+    let ciphertext = sender
+        .seal(plaintext, &aad)
+        .map_err(|_| CryptoError::PairingRecoveryFailed)?;
+    Ok((encapsulated_bytes, ciphertext))
+}
+
+pub(crate) fn open_pairing_recovery_payload(
+    recipient_secret: &HpkeRecipientSecret,
+    info: &[u8],
+    encapsulated_key: &[u8; 32],
+    ciphertext: &[u8],
+    aad: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+    let secret_key = recipient_secret
+        .secret_key()
+        .map_err(|_| CryptoError::PairingRecoveryFailed)?;
+    let encapsulated_key = <X25519HkdfSha256 as Kem>::EncappedKey::from_bytes(encapsulated_key)
+        .map_err(|_| CryptoError::PairingRecoveryFailed)?;
+    hpke::single_shot_open::<HpkeChaCha20Poly1305, HkdfSha256, X25519HkdfSha256>(
+        &OpModeR::Base,
+        &secret_key,
+        &encapsulated_key,
+        info,
+        ciphertext,
+        aad,
+    )
+    .map(Zeroizing::new)
+    .map_err(|_| CryptoError::PairingRecoveryFailed)
+}
+
 pub(crate) fn seal_pairing_psk_confirmation(
     recipient_public_key: X25519PublicKey,
     psk: &[u8; 32],

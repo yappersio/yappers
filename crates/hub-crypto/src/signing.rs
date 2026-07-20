@@ -28,6 +28,10 @@ use hub_core::{
         derive_manifest_refresh_request_id,
     },
     packet::{PacketEnvelope, PacketSignable},
+    pairing_recovery::{
+        PairingRecoveryBootstrap, PairingRecoveryBootstrapUnsigned, PairingRecoveryInstalled,
+        PairingRecoveryInstalledUnsigned, PairingRecoveryRequest, PairingRecoveryRequestUnsigned,
+    },
     peer_governance_exchange::{
         PeerGovernancePage, PeerGovernancePageUnsigned, PeerGovernanceRequest,
         PeerGovernanceRequestUnsigned, derive_peer_governance_page_id,
@@ -49,6 +53,108 @@ use crate::{
     CryptoError,
     provider::{SigningSecret, verify_strict},
 };
+
+pub(crate) fn sign_pairing_recovery_request(
+    signing_key: &SigningSecret,
+    unsigned: PairingRecoveryRequestUnsigned,
+) -> Result<PairingRecoveryRequest, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::PairingRecoveryFailed)?;
+    let requester_signature = sign_canonical(
+        signing_key,
+        SignatureDomain::PairingRecoveryRequest,
+        &unsigned,
+    )?;
+    Ok(PairingRecoveryRequest {
+        version: WireVersion::new(),
+        unsigned,
+        requester_signature,
+    })
+}
+
+pub(crate) fn sign_pairing_recovery_bootstrap(
+    signing_key: &SigningSecret,
+    unsigned: PairingRecoveryBootstrapUnsigned,
+) -> Result<PairingRecoveryBootstrap, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::PairingRecoveryFailed)?;
+    let source_signature = sign_canonical(
+        signing_key,
+        SignatureDomain::PairingRecoveryBootstrap,
+        &unsigned,
+    )?;
+    Ok(PairingRecoveryBootstrap {
+        version: WireVersion::new(),
+        unsigned,
+        source_signature,
+    })
+}
+
+pub(crate) fn sign_pairing_recovery_installed(
+    signing_key: &SigningSecret,
+    unsigned: PairingRecoveryInstalledUnsigned,
+) -> Result<PairingRecoveryInstalled, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::PairingRecoveryFailed)?;
+    let requester_signature = sign_canonical(
+        signing_key,
+        SignatureDomain::PairingRecoveryInstalled,
+        &unsigned,
+    )?;
+    Ok(PairingRecoveryInstalled {
+        version: WireVersion::new(),
+        unsigned,
+        requester_signature,
+    })
+}
+
+pub(crate) fn verify_pairing_recovery_request_signature(
+    signing_public_key: Ed25519PublicKey,
+    request: &PairingRecoveryRequest,
+) -> Result<(), CryptoError> {
+    request
+        .validate_shape()
+        .map_err(|_| CryptoError::PairingRecoveryFailed)?;
+    verify_canonical(
+        signing_public_key,
+        SignatureDomain::PairingRecoveryRequest,
+        &request.unsigned,
+        request.requester_signature,
+    )
+}
+
+pub(crate) fn verify_pairing_recovery_bootstrap_signature(
+    signing_public_key: Ed25519PublicKey,
+    bootstrap: &PairingRecoveryBootstrap,
+) -> Result<(), CryptoError> {
+    bootstrap
+        .validate_shape()
+        .map_err(|_| CryptoError::PairingRecoveryFailed)?;
+    verify_canonical(
+        signing_public_key,
+        SignatureDomain::PairingRecoveryBootstrap,
+        &bootstrap.unsigned,
+        bootstrap.source_signature,
+    )
+}
+
+pub(crate) fn verify_pairing_recovery_installed_signature(
+    signing_public_key: Ed25519PublicKey,
+    installed: &PairingRecoveryInstalled,
+) -> Result<(), CryptoError> {
+    installed
+        .validate_shape()
+        .map_err(|_| CryptoError::PairingRecoveryFailed)?;
+    verify_canonical(
+        signing_public_key,
+        SignatureDomain::PairingRecoveryInstalled,
+        &installed.unsigned,
+        installed.requester_signature,
+    )
+}
 
 pub(crate) fn sign_root_governance(
     signing_key: &SigningSecret,

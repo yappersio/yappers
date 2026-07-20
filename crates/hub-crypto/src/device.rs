@@ -11,6 +11,10 @@ use hub_core::{
     ids::{DeviceId, EncryptionKeyId},
     manifest::{ManifestGovernanceProof, TransportBinding, TransportBindingUnsigned},
     packet::PacketSignable,
+    pairing_recovery::{
+        PairingRecoveryBootstrap, PairingRecoveryBootstrapUnsigned, PairingRecoveryInstalled,
+        PairingRecoveryInstalledUnsigned, PairingRecoveryRequest, PairingRecoveryRequestUnsigned,
+    },
     profile_card::{ProfileCard, ProfileCardUnsigned},
     relationship::{RelationshipEventUnsigned, SignedRelationshipEvent},
     room_durability::{RoomDurabilityClaimUnsigned, SignedRoomDurabilityClaim},
@@ -31,11 +35,12 @@ use crate::{
         sign_catalog_page, sign_catalog_request, sign_content_provider_claim,
         sign_device_operation, sign_hub_card, sign_mailbox_device_command,
         sign_manifest_refresh_page, sign_manifest_refresh_request, sign_packet,
-        sign_peer_governance_page, sign_peer_governance_request, sign_profile_card, sign_receipt,
-        sign_relationship_event, sign_room_durability_claim, sign_room_operation,
-        sign_room_provider_hint, sign_room_session_proof, sign_stream_resume_capability,
-        sign_stream_session_proof, sign_transport_binding, verify_device_operation,
-        verify_transport_binding,
+        sign_pairing_recovery_bootstrap, sign_pairing_recovery_installed,
+        sign_pairing_recovery_request, sign_peer_governance_page, sign_peer_governance_request,
+        sign_profile_card, sign_receipt, sign_relationship_event, sign_room_durability_claim,
+        sign_room_operation, sign_room_provider_hint, sign_room_session_proof,
+        sign_stream_resume_capability, sign_stream_session_proof, sign_transport_binding,
+        verify_device_operation, verify_transport_binding,
     },
 };
 
@@ -208,6 +213,42 @@ impl DeviceKeyBundle {
             return Err(CryptoError::SigningIdentityMismatch);
         }
         sign_device_operation(&self.signing_key.0, unsigned)
+    }
+
+    pub(crate) fn sign_pairing_recovery_request(
+        &self,
+        unsigned: PairingRecoveryRequestUnsigned,
+    ) -> Result<PairingRecoveryRequest, CryptoError> {
+        if unsigned.requester.device_id != self.device_id
+            || unsigned.requester.device_generation != self.generation
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        sign_pairing_recovery_request(&self.signing_key.0, unsigned)
+    }
+
+    pub(crate) fn sign_pairing_recovery_bootstrap(
+        &self,
+        unsigned: PairingRecoveryBootstrapUnsigned,
+    ) -> Result<PairingRecoveryBootstrap, CryptoError> {
+        if unsigned.metadata.source.device_id != self.device_id
+            || unsigned.metadata.source.device_generation != self.generation
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        sign_pairing_recovery_bootstrap(&self.signing_key.0, unsigned)
+    }
+
+    pub(crate) fn sign_pairing_recovery_installed(
+        &self,
+        unsigned: PairingRecoveryInstalledUnsigned,
+    ) -> Result<PairingRecoveryInstalled, CryptoError> {
+        if unsigned.requester.device_id != self.device_id
+            || unsigned.requester.device_generation != self.generation
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        sign_pairing_recovery_installed(&self.signing_key.0, unsigned)
     }
 
     pub fn sign_relationship_event(

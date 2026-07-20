@@ -31,6 +31,9 @@ pub enum SignatureDomain {
     Receipt,
     MailboxCommand,
     PairingControl,
+    PairingRecoveryRequest,
+    PairingRecoveryBootstrap,
+    PairingRecoveryInstalled,
     RelationshipEvent,
     RoomOperation,
     RoomProviderHint,
@@ -65,6 +68,15 @@ impl SignatureDomain {
             Self::Receipt => b"hub.receipt.v1",
             Self::MailboxCommand => b"hub.mailbox-command.v1",
             Self::PairingControl => b"hub.pairing-control.v1",
+            Self::PairingRecoveryRequest => {
+                crate::pairing_recovery::PAIRING_RECOVERY_REQUEST_SIGNATURE_DOMAIN
+            }
+            Self::PairingRecoveryBootstrap => {
+                crate::pairing_recovery::PAIRING_RECOVERY_BOOTSTRAP_SIGNATURE_DOMAIN
+            }
+            Self::PairingRecoveryInstalled => {
+                crate::pairing_recovery::PAIRING_RECOVERY_INSTALLED_SIGNATURE_DOMAIN
+            }
             Self::RelationshipEvent => b"hub.relationship-event-signature.v1",
             Self::RoomOperation => b"hub.room-operation-signature.v1",
             Self::RoomProviderHint => b"hub.room-provider-hint-signature.v1",
@@ -100,6 +112,9 @@ impl SignatureDomain {
             Self::Receipt => MessageType::Receipt,
             Self::MailboxCommand => MessageType::MailboxCommand,
             Self::PairingControl => MessageType::Pairing,
+            Self::PairingRecoveryRequest
+            | Self::PairingRecoveryBootstrap
+            | Self::PairingRecoveryInstalled => MessageType::Pairing,
             Self::RelationshipEvent => MessageType::DeviceOperation,
             Self::RoomOperation => MessageType::Room,
             Self::RoomProviderHint | Self::RoomDurabilityClaim => MessageType::RoomLive,

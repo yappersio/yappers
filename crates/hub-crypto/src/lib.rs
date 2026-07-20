@@ -22,6 +22,7 @@ pub mod local_message;
 pub mod outbox_payload;
 pub mod pairing;
 pub mod pairing_bootstrap;
+pub mod pairing_recovery;
 pub mod profile_card;
 pub mod room_session;
 pub mod root;
@@ -77,6 +78,14 @@ pub use pairing::{
 pub use pairing_bootstrap::{
     OpenedPairingBootstrap, open_pairing_bootstrap, open_pairing_bootstrap_confirmation,
     seal_pairing_bootstrap, seal_pairing_bootstrap_confirmation,
+};
+pub use pairing_recovery::{
+    OpenedPairingRecoveryBootstrap, PAIRING_RECOVERY_EXPORTER_LABEL, PairingRecoveryExporterSecret,
+    PreparedPairingRecoveryRequest, VerifiedPairingRecoveryRequest,
+    create_pairing_recovery_installed, create_pairing_recovery_request,
+    open_pairing_recovery_bootstrap, pairing_recovery_exporter_context,
+    prepare_pairing_recovery_request, seal_pairing_recovery_bootstrap,
+    verify_pairing_recovery_installed, verify_pairing_recovery_request,
 };
 pub use profile_card::{CryptographicallyVerifiedProfileCard, verify_profile_card};
 pub use room_session::{
