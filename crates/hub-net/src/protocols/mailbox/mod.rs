@@ -40,11 +40,19 @@ pub use client::{
 
 const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
 pub const MAX_MAILBOX_RESOLVER_GOVERNANCE_SESSION_BYTES: usize = 128 * 1024 * 1024;
+/// Covers one maximum 64 MiB authority closure, its item frame, and fetch framing.
+pub const MAX_MAILBOX_FETCH_RESPONSE_BYTES: usize = 128 * 1024 * 1024;
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum MailboxItemFrame {
     Packet(PacketEnvelope),
     Receipt(Receipt),
+}
+
+#[derive(Clone, Copy)]
+pub enum MailboxFetchItemBody<'a> {
+    Packet(&'a PacketEnvelope),
+    Receipt(&'a Receipt),
 }
 
 impl fmt::Debug for MailboxItemFrame {
@@ -875,6 +883,7 @@ fn validate_fetch(
     }
     let expected_expiry = items.first().map(|item| item.header.lease_expires_at_ms);
     let mut item_ids = BTreeSet::new();
+    let mut response_bytes = 0_usize;
     for item in items {
         item.header
             .validate_shape()
@@ -889,8 +898,102 @@ fn validate_fetch(
         {
             return Err(MailboxProtocolServiceError::InvalidResponse);
         }
+        response_bytes = reserve_fetch_response_bytes(
+            response_bytes,
+            MailboxRequestId::from_bytes([0; 16]),
+            item,
+        )?;
     }
+    let _ = reserve_fetch_complete_response_bytes(
+        response_bytes,
+        MailboxRequestId::from_bytes([0; 16]),
+        complete,
+    )?;
     Ok(())
+}
+
+pub fn reserve_fetch_response_bytes(
+    current: usize,
+    request_id: MailboxRequestId,
+    frame: &MailboxFetchFrame,
+) -> Result<usize, MailboxProtocolServiceError> {
+    let item = match &frame.item {
+        MailboxItemFrame::Packet(packet) => MailboxFetchItemBody::Packet(packet),
+        MailboxItemFrame::Receipt(receipt) => MailboxFetchItemBody::Receipt(receipt),
+    };
+    reserve_fetch_response_components(
+        current,
+        request_id,
+        &frame.header,
+        item,
+        &frame.authority_pages,
+    )
+}
+
+pub fn reserve_fetch_response_components(
+    current: usize,
+    request_id: MailboxRequestId,
+    header: &MailboxFetchItem,
+    item: MailboxFetchItemBody<'_>,
+    authority_pages: &[ManifestAuthorityPage],
+) -> Result<usize, MailboxProtocolServiceError> {
+    let record = MailboxRecord::from_selected(
+        MailboxRecordRole::ITEM,
+        MailboxOperation::FETCH,
+        request_id,
+        header,
+    )
+    .map_err(|_| MailboxProtocolServiceError::InvalidResponse)?;
+    let carrier = MailboxCommand::from_record(&record)
+        .map_err(|_| MailboxProtocolServiceError::InvalidResponse)?;
+    let header_bytes = wire_body_bytes(&carrier)?;
+    let item_bytes = match item {
+        MailboxFetchItemBody::Packet(packet) => wire_body_bytes(packet)?,
+        MailboxFetchItemBody::Receipt(receipt) => wire_body_bytes(receipt)?,
+    };
+    let page_bytes = authority_pages.iter().try_fold(0_usize, |total, page| {
+        total
+            .checked_add(wire_body_bytes(page)?)
+            .ok_or(MailboxProtocolServiceError::InvalidResponse)
+    })?;
+    current
+        .checked_add(header_bytes)
+        .and_then(|total| total.checked_add(item_bytes))
+        .and_then(|total| total.checked_add(page_bytes))
+        .filter(|total| *total <= MAX_MAILBOX_FETCH_RESPONSE_BYTES)
+        .ok_or(MailboxProtocolServiceError::InvalidResponse)
+}
+
+pub fn reserve_fetch_complete_response_bytes(
+    current: usize,
+    request_id: MailboxRequestId,
+    complete: &MailboxFetchComplete,
+) -> Result<usize, MailboxProtocolServiceError> {
+    let record = MailboxRecord::from_selected(
+        MailboxRecordRole::COMPLETE,
+        MailboxOperation::FETCH,
+        request_id,
+        complete,
+    )
+    .map_err(|_| MailboxProtocolServiceError::InvalidResponse)?;
+    let carrier = MailboxCommand::from_record(&record)
+        .map_err(|_| MailboxProtocolServiceError::InvalidResponse)?;
+    current
+        .checked_add(wire_body_bytes(&carrier)?)
+        .filter(|total| *total <= MAX_MAILBOX_FETCH_RESPONSE_BYTES)
+        .ok_or(MailboxProtocolServiceError::InvalidResponse)
+}
+
+fn wire_body_bytes<T: hub_core::codec::CanonicalBody>(
+    body: &T,
+) -> Result<usize, MailboxProtocolServiceError> {
+    FRAME_HEADER_LEN
+        .checked_add(
+            encode_canonical_body(body)
+                .map_err(|_| MailboxProtocolServiceError::InvalidResponse)?
+                .len(),
+        )
+        .ok_or(MailboxProtocolServiceError::InvalidResponse)
 }
 
 #[derive(Debug, thiserror::Error)]

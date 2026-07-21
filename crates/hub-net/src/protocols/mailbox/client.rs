@@ -17,7 +17,8 @@ use hub_core::{
 use super::{
     FINISH_TIMEOUT, MailboxFetchFrame, MailboxFetchFrames, MailboxItemFrame,
     MailboxProtocolRequest, MailboxProtocolResponse, ResponseExpectation, read_authority_pages,
-    validate_response, write_authority_pages,
+    reserve_fetch_complete_response_bytes, reserve_fetch_response_bytes, validate_response,
+    write_authority_pages,
 };
 use crate::{
     FrameIoError, HubConnectError, HubConnection, HubConnectionEvents, HubDialer, HubProtocol,
@@ -433,6 +434,7 @@ async fn read_fetch_response(
     limits: ProtocolLimits,
 ) -> Result<MailboxProtocolResponse, MailboxClientError> {
     let mut items = Vec::new();
+    let mut response_bytes = 0_usize;
     loop {
         let record = read_record(stream, limits).await?;
         if record.request_id != request_id || record.operation != MailboxOperation::FETCH {
@@ -461,13 +463,18 @@ async fn read_fetch_response(
                 };
                 let authority_pages =
                     read_authority_pages(stream, &header.manifest_proof, limits).await?;
-                items.push(MailboxFetchFrame {
+                let frame = MailboxFetchFrame {
                     header,
                     item,
                     authority_pages,
-                });
+                };
+                response_bytes = reserve_fetch_response_bytes(response_bytes, request_id, &frame)
+                    .map_err(|_| MailboxClientError::InvalidResponse)?;
+                items.push(frame);
             }
             DecodedMailboxRecord::FetchComplete(complete) => {
+                reserve_fetch_complete_response_bytes(response_bytes, request_id, &complete)
+                    .map_err(|_| MailboxClientError::InvalidResponse)?;
                 let items =
                     BoundedVec::new(items).map_err(|_| MailboxClientError::InvalidResponse)?;
                 return Ok(MailboxProtocolResponse::Fetch {

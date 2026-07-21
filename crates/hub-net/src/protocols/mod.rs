@@ -31,10 +31,12 @@ pub use friend_request::{
     FriendRequestHandler, FriendRequestService, FriendRequestServiceError,
 };
 pub use mailbox::{
-    MailboxClient, MailboxClientError, MailboxFetchFrame, MailboxFetchFrames, MailboxItemFrame,
-    MailboxPeer, MailboxProtocolHandler, MailboxProtocolRequest, MailboxProtocolResponse,
+    MAX_MAILBOX_FETCH_RESPONSE_BYTES, MailboxClient, MailboxClientError, MailboxFetchFrame,
+    MailboxFetchFrames, MailboxFetchItemBody, MailboxItemFrame, MailboxPeer,
+    MailboxProtocolHandler, MailboxProtocolRequest, MailboxProtocolResponse,
     MailboxProtocolService, MailboxProtocolServiceError, UnverifiedMailboxFetchResult,
-    UnverifiedMailboxResolveResult,
+    UnverifiedMailboxResolveResult, reserve_fetch_complete_response_bytes,
+    reserve_fetch_response_bytes, reserve_fetch_response_components,
 };
 pub use manifest_refresh::{
     HubCardGovernanceBootstrapResponse, HubCardGovernanceBootstrapResponseBuildError,
