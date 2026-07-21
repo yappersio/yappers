@@ -1,7 +1,11 @@
 use std::{future::Future, time::Duration};
 
 use hub_core::{
+    codec::encode_canonical_body,
+    frame::FRAME_HEADER_LEN,
     friend::{FriendDecisionBody, FriendRequestBody, ReceiptBody},
+    governance::RootGovernanceEnvelope,
+    hub_card_governance_bootstrap::MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_AGGREGATE_CLOSURE_BYTES,
     manifest_authority::{ManifestAuthorityCarrier, ManifestAuthorityPage},
     message::MessageType,
 };
@@ -15,6 +19,7 @@ use crate::{
 };
 
 const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_MANIFEST_AUTHORITY_PAGE_SESSION_BYTES: usize = 128 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FriendControlBody {
@@ -305,20 +310,134 @@ pub(crate) async fn read_authority_pages(
     if !authority.requires_pages() {
         return Ok(Vec::new());
     }
-    let maximum_pages = authority.binding.unsigned.commitment.operation_count as usize;
+    let mut reader = ManifestAuthorityPageReader::new(authority)?;
     let mut pages = Vec::new();
     loop {
-        if pages.len() == maximum_pages {
-            return Err(invalid_authority_pages());
-        }
         let page: ManifestAuthorityPage =
             crate::read_wire_body(stream.recv_mut(), limits.frame_read_timeout).await?;
-        let complete = page.complete;
+        let complete = reader.accept(&page)?;
         pages.push(page);
         if complete {
             return Ok(pages);
         }
     }
+}
+
+struct ManifestAuthorityPageReader<'a> {
+    authority: &'a ManifestAuthorityCarrier,
+    page_index: u32,
+    record_count: usize,
+    closure_bytes: usize,
+    session_bytes: usize,
+    prior_cursor: Option<hub_core::ids::GovernanceOpId>,
+    complete: bool,
+}
+
+impl<'a> ManifestAuthorityPageReader<'a> {
+    fn new(authority: &'a ManifestAuthorityCarrier) -> Result<Self, FrameIoError> {
+        authority
+            .validate_shape()
+            .map_err(|_| invalid_authority_pages())?;
+        Ok(Self {
+            authority,
+            page_index: 0,
+            record_count: 0,
+            closure_bytes: 0,
+            session_bytes: 0,
+            prior_cursor: None,
+            complete: false,
+        })
+    }
+
+    fn accept(&mut self, page: &ManifestAuthorityPage) -> Result<bool, FrameIoError> {
+        if self.complete {
+            return Err(invalid_authority_pages());
+        }
+        page.validate_shape()
+            .map_err(|_| invalid_authority_pages())?;
+        let commitment = &self.authority.binding.unsigned.commitment;
+        if page.binding_id != self.authority.binding.binding_id
+            || page.commitment != *commitment
+            || page.page_index != self.page_index
+        {
+            return Err(invalid_authority_pages());
+        }
+        let first = page
+            .envelopes
+            .as_slice()
+            .first()
+            .expect("validated authority page is non-empty")
+            .unsigned
+            .governance_op_id;
+        if self.prior_cursor.is_some_and(|cursor| cursor >= first) {
+            return Err(invalid_authority_pages());
+        }
+        let record_count = self
+            .record_count
+            .checked_add(page.envelopes.len())
+            .filter(|count| *count <= commitment.operation_count as usize)
+            .ok_or_else(invalid_authority_pages)?;
+        let closure_bytes = reserve_authority_closure_bytes(
+            self.closure_bytes,
+            page.envelopes.as_slice(),
+            commitment.aggregate_closure_byte_count as usize,
+        )?;
+        let session_bytes =
+            reserve_authority_session_bytes(self.session_bytes, authority_page_frame_bytes(page)?)?;
+        let exact_claims = record_count == commitment.operation_count as usize
+            && closure_bytes == commitment.aggregate_closure_byte_count as usize;
+        if page.complete != exact_claims {
+            return Err(invalid_authority_pages());
+        }
+
+        self.page_index = self
+            .page_index
+            .checked_add(1)
+            .ok_or_else(invalid_authority_pages)?;
+        self.record_count = record_count;
+        self.closure_bytes = closure_bytes;
+        self.session_bytes = session_bytes;
+        self.prior_cursor = page.next_cursor;
+        self.complete = page.complete;
+        Ok(self.complete)
+    }
+}
+
+fn reserve_authority_closure_bytes(
+    current: usize,
+    envelopes: &[RootGovernanceEnvelope],
+    claimed: usize,
+) -> Result<usize, FrameIoError> {
+    envelopes.iter().try_fold(current, |total, envelope| {
+        let encoded = encode_canonical_body(envelope).map_err(FrameIoError::Canonical)?;
+        total
+            .checked_add(encoded.len())
+            .filter(|next| {
+                *next <= claimed
+                    && *next <= MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_AGGREGATE_CLOSURE_BYTES
+            })
+            .ok_or_else(invalid_authority_pages)
+    })
+}
+
+fn authority_page_frame_bytes(page: &ManifestAuthorityPage) -> Result<usize, FrameIoError> {
+    FRAME_HEADER_LEN
+        .checked_add(
+            encode_canonical_body(page)
+                .map_err(FrameIoError::Canonical)?
+                .len(),
+        )
+        .ok_or_else(invalid_authority_pages)
+}
+
+fn reserve_authority_session_bytes(
+    current: usize,
+    additional: usize,
+) -> Result<usize, FrameIoError> {
+    current
+        .checked_add(additional)
+        .filter(|total| *total <= MAX_MANIFEST_AUTHORITY_PAGE_SESSION_BYTES)
+        .ok_or_else(invalid_authority_pages)
 }
 
 pub(crate) async fn write_authority_pages(
@@ -343,6 +462,130 @@ fn invalid_authority_pages() -> FrameIoError {
             "manifest authority pages do not match carrier",
         ),
     })
+}
+
+#[cfg(test)]
+mod authority_page_tests {
+    use hub_core::{
+        bounded::{BoundedBytes, BoundedVec},
+        codec::encode_canonical_body,
+        governance::{
+            DeviceRevokedPayload, GovernanceOpIdBody, GovernanceRefs, RootGovernanceEnvelope,
+            RootGovernanceUnsigned, derive_governance_op_id,
+        },
+        ids::{AccountId, DeviceId, ManifestId, PacketId},
+        manifest_authority::{
+            ManifestAuthorityBinding, ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier,
+            ManifestAuthorityCommitment, ManifestAuthorityPage, ManifestAuthorityPageEnvelopes,
+            ManifestAuthoritySubject, derive_manifest_authority_binding_id,
+            derive_manifest_authority_evidence_set_hash,
+        },
+        wire::{Ed25519Signature, GovernanceActionKind, WireVersion},
+    };
+
+    use super::ManifestAuthorityPageReader;
+
+    const ACCOUNT: AccountId = AccountId::from_bytes([1; 32]);
+    const DEVICE: DeviceId = DeviceId::from_bytes([2; 32]);
+    const MANIFEST: ManifestId = ManifestId::from_bytes([3; 32]);
+
+    fn envelope() -> RootGovernanceEnvelope {
+        let payload = DeviceRevokedPayload {
+            version: WireVersion::new(),
+            device_id: DEVICE,
+            device_generation: 1,
+            frozen_seq: 0,
+            frozen_head: None,
+        };
+        let id_body = GovernanceOpIdBody {
+            version: WireVersion::new(),
+            account_id: ACCOUNT,
+            parents: BoundedVec::new(Vec::new()).unwrap(),
+            logical_height: 0,
+            action_kind: GovernanceActionKind::REVOKE,
+            action_schema_version: 1,
+            action_payload: BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap(),
+        };
+        RootGovernanceEnvelope {
+            version: WireVersion::new(),
+            unsigned: RootGovernanceUnsigned {
+                version: WireVersion::new(),
+                governance_op_id: derive_governance_op_id(&id_body).unwrap(),
+                id_body,
+            },
+            root_signature: Ed25519Signature::from_bytes([4; 64]),
+        }
+    }
+
+    fn carrier_and_page() -> (ManifestAuthorityCarrier, ManifestAuthorityPage) {
+        let envelope = envelope();
+        let commitment = ManifestAuthorityCommitment {
+            version: WireVersion::new(),
+            account_id: ACCOUNT,
+            target_manifest_id: MANIFEST,
+            target_manifest_generation: 1,
+            target_governance_heads: GovernanceRefs::new(vec![envelope.unsigned.governance_op_id])
+                .unwrap(),
+            evidence_set_hash: derive_manifest_authority_evidence_set_hash(
+                ACCOUNT,
+                &[envelope.clone()],
+            )
+            .unwrap(),
+            operation_count: 1,
+            aggregate_closure_byte_count: encode_canonical_body(&envelope).unwrap().len() as u32,
+        };
+        let unsigned = ManifestAuthorityBindingUnsigned {
+            version: WireVersion::new(),
+            subject: ManifestAuthoritySubject::Packet(PacketId::from_bytes([5; 32])),
+            signer_device_id: DEVICE,
+            signer_device_generation: 1,
+            commitment: commitment.clone(),
+        };
+        let binding = ManifestAuthorityBinding {
+            version: WireVersion::new(),
+            binding_id: derive_manifest_authority_binding_id(&unsigned).unwrap(),
+            unsigned,
+            device_signature: Ed25519Signature::from_bytes([6; 64]),
+        };
+        let carrier = ManifestAuthorityCarrier {
+            version: WireVersion::new(),
+            binding: binding.clone(),
+            inline_manifest_proof: None,
+        };
+        let page = ManifestAuthorityPage {
+            version: WireVersion::new(),
+            binding_id: binding.binding_id,
+            commitment,
+            page_index: 0,
+            envelopes: ManifestAuthorityPageEnvelopes::new(vec![envelope]).unwrap(),
+            next_cursor: None,
+            complete: true,
+        };
+        (carrier, page)
+    }
+
+    #[test]
+    fn authority_page_reader_rejects_bad_selector_before_progress() {
+        let (carrier, mut page) = carrier_and_page();
+        page.binding_id = hub_core::ids::ManifestAuthorityBindingId::from_bytes([7; 32]);
+        let mut reader = ManifestAuthorityPageReader::new(&carrier).unwrap();
+
+        assert!(reader.accept(&page).is_err());
+        assert_eq!(reader.record_count, 0);
+        assert_eq!(reader.closure_bytes, 0);
+        assert_eq!(reader.session_bytes, 0);
+    }
+
+    #[test]
+    fn authority_page_reader_accepts_exact_closure() {
+        let (carrier, page) = carrier_and_page();
+        let mut reader = ManifestAuthorityPageReader::new(&carrier).unwrap();
+
+        assert!(reader.accept(&page).unwrap());
+        assert_eq!(reader.record_count, 1);
+        assert!(reader.closure_bytes > 0);
+        assert!(reader.session_bytes > reader.closure_bytes);
+    }
 }
 
 #[derive(Debug, thiserror::Error)]

@@ -4,6 +4,7 @@ use hub_core::{
     bounded::BoundedVec,
     codec::{decode_canonical_body, encode_canonical_body},
     control::MailboxCommand,
+    frame::FRAME_HEADER_LEN,
     hub_card::HubCard,
     ids::{MailboxItemId, MailboxRequestId},
     mailbox::{
@@ -385,33 +386,24 @@ async fn read_resolver_governance_pages(
     card: &HubCard,
     authority: &MailboxResolverAuthority,
 ) -> Result<Vec<MailboxResolverGovernancePage>, AcceptError> {
-    let MailboxResolverAuthority::PagedClosure {
-        operation_count, ..
-    } = authority
-    else {
+    if matches!(authority, MailboxResolverAuthority::Inline) {
         validate_resolver_update_pages(request, card, &[]).map_err(AcceptError::from_err)?;
         return Ok(Vec::new());
-    };
-    let maximum_pages = *operation_count as usize;
+    }
+    let mut reader = ResolverGovernancePageReader::new(request, card, authority)
+        .map_err(AcceptError::from_err)?;
     let mut pages = Vec::new();
     loop {
-        if pages.len() == maximum_pages {
-            return Err(AcceptError::from_err(
-                MailboxProtocolServiceError::InvalidRequest,
-            ));
-        }
         let page: MailboxResolverGovernancePage =
             read_wire_body(stream.recv_mut(), limits.frame_read_timeout)
                 .await
                 .map_err(AcceptError::from_err)?;
-        let complete = page.complete;
+        let complete = reader.accept(&page).map_err(AcceptError::from_err)?;
         pages.push(page);
         if complete {
-            break;
+            return Ok(pages);
         }
     }
-    validate_resolver_update_pages(request, card, &pages).map_err(AcceptError::from_err)?;
-    Ok(pages)
 }
 
 pub(crate) fn validate_resolver_update_pages(
@@ -419,6 +411,40 @@ pub(crate) fn validate_resolver_update_pages(
     card: &HubCard,
     pages: &[MailboxResolverGovernancePage],
 ) -> Result<(), MailboxProtocolServiceError> {
+    let authority = resolver_update_authority(request, card)?;
+    match authority {
+        MailboxResolverAuthority::Inline => {
+            if card.unsigned.inline_manifest_proof.is_none()
+                || request.manifest_proof.is_none()
+                || !pages.is_empty()
+            {
+                return Err(MailboxProtocolServiceError::InvalidRequest);
+            }
+            Ok(())
+        }
+        MailboxResolverAuthority::PagedClosure { .. } => {
+            if card.unsigned.inline_manifest_proof.is_some()
+                || request.manifest_proof.is_some()
+                || pages.is_empty()
+            {
+                return Err(MailboxProtocolServiceError::InvalidRequest);
+            }
+            let mut reader = ResolverGovernancePageReader::new(request, card, &authority)?;
+            for page in pages {
+                reader.accept(page)?;
+            }
+            if !reader.complete {
+                return Err(MailboxProtocolServiceError::InvalidRequest);
+            }
+            Ok(())
+        }
+    }
+}
+
+fn resolver_update_authority(
+    request: &MailboxAuthorizedRequest,
+    card: &HubCard,
+) -> Result<MailboxResolverAuthority, MailboxProtocolServiceError> {
     request
         .validate_shape()
         .map_err(|_| MailboxProtocolServiceError::InvalidRequest)?;
@@ -430,7 +456,6 @@ pub(crate) fn validate_resolver_update_pages(
     };
     let command = &request.command.unsigned;
     if command.operation != MailboxOperation::RESOLVER_UPDATE
-        || command.request_id != request.command.unsigned.request_id
         || command.account_id != card.unsigned.account_id
         || command.manifest_id != card.unsigned.manifest_id
         || command.mailbox_inbox_id != card.unsigned.mailbox_inbox_id
@@ -442,99 +467,159 @@ pub(crate) fn validate_resolver_update_pages(
     {
         return Err(MailboxProtocolServiceError::InvalidRequest);
     }
-    match &intent.authority {
-        MailboxResolverAuthority::Inline => {
-            if card.unsigned.inline_manifest_proof.is_none()
-                || request.manifest_proof.is_none()
-                || !pages.is_empty()
-            {
-                return Err(MailboxProtocolServiceError::InvalidRequest);
-            }
-            Ok(())
+    Ok(intent.authority)
+}
+
+struct ResolverGovernancePageReader {
+    request_id: MailboxRequestId,
+    account_id: hub_core::ids::AccountId,
+    manifest_id: hub_core::ids::ManifestId,
+    manifest_generation: u32,
+    evidence_set_hash: hub_core::ids::HubCardGovernanceBootstrapEvidenceSetHash,
+    operation_count: u32,
+    aggregate_closure_byte_count: u32,
+    governance_heads: hub_core::governance::GovernanceRefs,
+    page_index: u32,
+    records: usize,
+    closure_bytes: usize,
+    session_bytes: usize,
+    prior_cursor: Option<hub_core::ids::GovernanceOpId>,
+    complete: bool,
+}
+
+impl ResolverGovernancePageReader {
+    fn new(
+        request: &MailboxAuthorizedRequest,
+        card: &HubCard,
+        authority: &MailboxResolverAuthority,
+    ) -> Result<Self, MailboxProtocolServiceError> {
+        let committed = resolver_update_authority(request, card)?;
+        if committed != *authority {
+            return Err(MailboxProtocolServiceError::InvalidRequest);
         }
-        MailboxResolverAuthority::PagedClosure {
+        let MailboxResolverAuthority::PagedClosure {
             evidence_set_hash,
             operation_count,
             aggregate_closure_byte_count,
             target_governance_heads,
-        } => {
-            if card.unsigned.inline_manifest_proof.is_some()
-                || request.manifest_proof.is_some()
-                || pages.is_empty()
-            {
-                return Err(MailboxProtocolServiceError::InvalidRequest);
-            }
-            let mut session_bytes = reserve_resolver_session_bytes(
-                encode_canonical_body(request)
-                    .map_err(|_| MailboxProtocolServiceError::InvalidRequest)?
-                    .len(),
-                encode_canonical_body(card)
-                    .map_err(|_| MailboxProtocolServiceError::InvalidRequest)?
-                    .len(),
-            )?;
-            let mut records = 0_usize;
-            let mut closure_bytes = 0_usize;
-            let mut prior = None;
-            for (index, page) in pages.iter().enumerate() {
-                page.validate_shape()
-                    .map_err(|_| MailboxProtocolServiceError::InvalidRequest)?;
-                if page.request_id != command.request_id
-                    || page.account_id != command.account_id
-                    || page.target_manifest_id != card.unsigned.manifest_id
-                    || page.target_manifest_generation != card.unsigned.manifest_generation
-                    || page.target_governance_heads != *target_governance_heads
-                    || page.operation_count != *operation_count
-                    || page.aggregate_closure_byte_count != *aggregate_closure_byte_count
-                    || page.evidence_set_hash != *evidence_set_hash
-                    || page.page_index != index as u32
-                    || page.complete != (index + 1 == pages.len())
-                {
-                    return Err(MailboxProtocolServiceError::InvalidRequest);
-                }
-                let first = page
-                    .envelopes
-                    .as_slice()
-                    .first()
-                    .expect("validated resolver page is non-empty")
-                    .unsigned
-                    .governance_op_id;
-                if prior.is_some_and(|previous| previous >= first) {
-                    return Err(MailboxProtocolServiceError::InvalidRequest);
-                }
-                prior = page
-                    .envelopes
-                    .as_slice()
-                    .last()
-                    .map(|envelope| envelope.unsigned.governance_op_id);
-                records = records
-                    .checked_add(page.envelopes.len())
-                    .filter(|count| *count <= *operation_count as usize)
-                    .ok_or(MailboxProtocolServiceError::InvalidRequest)?;
-                for envelope in page.envelopes.as_slice() {
-                    closure_bytes = closure_bytes
-                        .checked_add(
-                            encode_canonical_body(envelope)
-                                .map_err(|_| MailboxProtocolServiceError::InvalidRequest)?
-                                .len(),
-                        )
-                        .filter(|bytes| *bytes <= *aggregate_closure_byte_count as usize)
-                        .ok_or(MailboxProtocolServiceError::InvalidRequest)?;
-                }
-                session_bytes = reserve_resolver_session_bytes(
-                    session_bytes,
-                    encode_canonical_body(page)
+        } = authority
+        else {
+            return Err(MailboxProtocolServiceError::InvalidRequest);
+        };
+        let session_bytes = reserve_resolver_session_bytes(
+            resolver_frame_bytes(request)?,
+            resolver_frame_bytes(card)?,
+        )?;
+        Ok(Self {
+            request_id: request.command.unsigned.request_id,
+            account_id: request.command.unsigned.account_id,
+            manifest_id: card.unsigned.manifest_id,
+            manifest_generation: card.unsigned.manifest_generation,
+            evidence_set_hash: *evidence_set_hash,
+            operation_count: *operation_count,
+            aggregate_closure_byte_count: *aggregate_closure_byte_count,
+            governance_heads: target_governance_heads.clone(),
+            page_index: 0,
+            records: 0,
+            closure_bytes: 0,
+            session_bytes,
+            prior_cursor: None,
+            complete: false,
+        })
+    }
+
+    fn accept(
+        &mut self,
+        page: &MailboxResolverGovernancePage,
+    ) -> Result<bool, MailboxProtocolServiceError> {
+        if self.complete {
+            return Err(MailboxProtocolServiceError::InvalidRequest);
+        }
+        page.validate_shape()
+            .map_err(|_| MailboxProtocolServiceError::InvalidRequest)?;
+        if page.request_id != self.request_id
+            || page.account_id != self.account_id
+            || page.target_manifest_id != self.manifest_id
+            || page.target_manifest_generation != self.manifest_generation
+            || page.target_governance_heads != self.governance_heads
+            || page.operation_count != self.operation_count
+            || page.aggregate_closure_byte_count != self.aggregate_closure_byte_count
+            || page.evidence_set_hash != self.evidence_set_hash
+            || page.page_index != self.page_index
+        {
+            return Err(MailboxProtocolServiceError::InvalidRequest);
+        }
+        let first = page
+            .envelopes
+            .as_slice()
+            .first()
+            .expect("validated resolver page is non-empty")
+            .unsigned
+            .governance_op_id;
+        if self.prior_cursor.is_some_and(|cursor| cursor >= first) {
+            return Err(MailboxProtocolServiceError::InvalidRequest);
+        }
+        let records = self
+            .records
+            .checked_add(page.envelopes.len())
+            .filter(|count| *count <= self.operation_count as usize)
+            .ok_or(MailboxProtocolServiceError::InvalidRequest)?;
+        let closure_bytes = reserve_resolver_closure_bytes(
+            self.closure_bytes,
+            page,
+            self.aggregate_closure_byte_count as usize,
+        )?;
+        let session_bytes =
+            reserve_resolver_session_bytes(self.session_bytes, resolver_frame_bytes(page)?)?;
+        let exact_claims = records == self.operation_count as usize
+            && closure_bytes == self.aggregate_closure_byte_count as usize;
+        if page.complete != exact_claims {
+            return Err(MailboxProtocolServiceError::InvalidRequest);
+        }
+
+        self.page_index = self
+            .page_index
+            .checked_add(1)
+            .ok_or(MailboxProtocolServiceError::InvalidRequest)?;
+        self.records = records;
+        self.closure_bytes = closure_bytes;
+        self.session_bytes = session_bytes;
+        self.prior_cursor = page.next_cursor;
+        self.complete = page.complete;
+        Ok(self.complete)
+    }
+}
+
+fn resolver_frame_bytes<T: hub_core::codec::CanonicalBody>(
+    body: &T,
+) -> Result<usize, MailboxProtocolServiceError> {
+    FRAME_HEADER_LEN
+        .checked_add(
+            encode_canonical_body(body)
+                .map_err(|_| MailboxProtocolServiceError::InvalidRequest)?
+                .len(),
+        )
+        .ok_or(MailboxProtocolServiceError::InvalidRequest)
+}
+
+fn reserve_resolver_closure_bytes(
+    current: usize,
+    page: &MailboxResolverGovernancePage,
+    claimed: usize,
+) -> Result<usize, MailboxProtocolServiceError> {
+    page.envelopes
+        .as_slice()
+        .iter()
+        .try_fold(current, |total, envelope| {
+            total
+                .checked_add(
+                    encode_canonical_body(envelope)
                         .map_err(|_| MailboxProtocolServiceError::InvalidRequest)?
                         .len(),
-                )?;
-            }
-            if records != *operation_count as usize
-                || closure_bytes != *aggregate_closure_byte_count as usize
-            {
-                return Err(MailboxProtocolServiceError::InvalidRequest);
-            }
-            Ok(())
-        }
-    }
+                )
+                .filter(|next| *next <= claimed)
+                .ok_or(MailboxProtocolServiceError::InvalidRequest)
+        })
 }
 
 fn reserve_resolver_session_bytes(
@@ -863,7 +948,9 @@ mod resolver_governance_tests {
         },
     };
 
-    use super::validate_resolver_update_pages;
+    use super::{
+        ResolverGovernancePageReader, resolver_frame_bytes, validate_resolver_update_pages,
+    };
     use crate::{
         EndpointConfig, EndpointMode, HubProtocol, HubRouterBuilder, IrohSecretKey, MailboxClient,
         MailboxPeer, MailboxProtocolHandler, MailboxProtocolRequest, MailboxProtocolResponse,
@@ -1042,6 +1129,27 @@ mod resolver_governance_tests {
         assert!(validate_resolver_update_pages(&request, &card, &tampered).is_err());
 
         assert!(validate_resolver_update_pages(&request, &card, &[]).is_err());
+    }
+
+    #[test]
+    fn resolver_reader_rejects_bad_selector_before_progress() {
+        let (request, card, mut pages) = fixture();
+        let hub_core::mailbox::DecodedMailboxIntent::ResolverUpdate(intent) =
+            request.decode_intent().unwrap()
+        else {
+            panic!("expected resolver update intent");
+        };
+        let mut reader =
+            ResolverGovernancePageReader::new(&request, &card, &intent.authority).unwrap();
+        pages[0].request_id = MailboxRequestId::from_bytes([99; 16]);
+
+        assert!(reader.accept(&pages.remove(0)).is_err());
+        assert_eq!(reader.records, 0);
+        assert_eq!(reader.closure_bytes, 0);
+        assert_eq!(
+            reader.session_bytes,
+            resolver_frame_bytes(&request).unwrap() + resolver_frame_bytes(&card).unwrap()
+        );
     }
 
     #[derive(Debug)]
