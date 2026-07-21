@@ -6,6 +6,8 @@ pub const HEADER_BYTES: usize = 16;
 pub const ABSOLUTE_FRAME_BODY_BYTES: usize = 1_048_576;
 pub const PACKET_BODY_BYTES: usize = 1_048_576;
 pub const FRIEND_REQUEST_BODY_BYTES: usize = 524_288;
+// Friend request and decision bodies have identical outer constituents.
+pub const FRIEND_DECISION_BODY_BYTES: usize = FRIEND_REQUEST_BODY_BYTES;
 pub const DEVICE_MANIFEST_BODY_BYTES: usize = 262_144;
 pub const DEVICE_SYNC_CONTROL_BODY_BYTES: usize = 262_144;
 pub const GOVERNANCE_SIGNED_OP_BODY_BYTES: usize = 131_072;
@@ -201,7 +203,13 @@ pub const ABOUT_STATUS_BYTES: usize = 4_096;
 pub const SMALL_AVATAR_BYTES: usize = 65_536;
 pub const MANIFEST_PROOF_BYTES: usize = 65_536;
 pub const MANIFEST_PROOF_OPERATIONS: usize = 512;
+pub const MANIFEST_AUTHORITY_CARRIER_BODY_BYTES: usize = MANIFEST_PROOF_BYTES + 16 * 1024;
+// version, submission secret, inbox id, item kind, item id, expiry, authority carrier
+pub const MAILBOX_SUBMIT_BODY_BYTES: usize = MANIFEST_AUTHORITY_CARRIER_BODY_BYTES + 92;
+// version, lease id, lease expiry, item kind, item id, authority carrier
+pub const MAILBOX_FETCH_ITEM_BODY_BYTES: usize = MANIFEST_AUTHORITY_CARRIER_BODY_BYTES + 60;
 pub const CONTROL_PAYLOAD_BYTES: usize = 262_096;
+pub const MAILBOX_RECORD_BODY_BYTES: usize = CONTROL_PAYLOAD_BYTES;
 pub const DEVICE_SYNC_RECORD_PAYLOAD_BYTES: usize = 262_000;
 pub const AUTOMERGE_SYNC_MESSAGE_BYTES: usize = 261_900;
 pub const CONTENT_TYPE_ASCII_BYTES: usize = 127;
@@ -281,10 +289,10 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         MessageType::Content => CONTENT_CONTROL_BODY_BYTES,
         MessageType::ByteStream => STREAM_SESSION_RECORD_BODY_BYTES,
         MessageType::LiveAudio => AUDIO_SESSION_BODY_BYTES,
-        MessageType::TransportBinding
-        | MessageType::FriendDecision
-        | MessageType::DeviceSync
-        | MessageType::Pairing
-        | MessageType::MailboxCommand => DEVICE_SYNC_CONTROL_BODY_BYTES,
+        MessageType::FriendDecision => FRIEND_DECISION_BODY_BYTES,
+        MessageType::MailboxCommand => MAILBOX_RECORD_BODY_BYTES,
+        MessageType::TransportBinding | MessageType::DeviceSync | MessageType::Pairing => {
+            DEVICE_SYNC_CONTROL_BODY_BYTES
+        }
     }
 }

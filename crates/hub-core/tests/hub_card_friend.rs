@@ -1,17 +1,21 @@
 use hub_core::{
     audio::AUDIO_OFFER_CONTENT_TYPE,
     bounded::{BoundedBytes, BoundedString, BoundedVec},
-    codec::{decode_canonical_body, decode_wire_frame, encode_canonical_body, encode_wire_frame},
+    codec::{
+        CanonicalBody, CanonicalWireError, decode_canonical_body, decode_wire_frame,
+        encode_canonical_body, encode_wire_frame,
+    },
     content::CONTENT_OFFER_CONTENT_TYPE,
     friend::{
         FRIEND_DECISION_CONTENT_TYPE, FRIEND_REQUEST_CONTENT_TYPE, FriendCarrierError,
-        FriendPacketBody, FriendRequestBody,
+        FriendDecisionBody, FriendPacketBody, FriendRequestBody,
     },
     hub_card::{HubCard, HubCardShapeError, HubCardUnsigned},
     ids::{
         AccountId, DeliveryId, DeviceId, EncryptionKeyId, GovernanceOpId, IrohEndpointId,
         MailboxInboxId, ManifestAuthorityEvidenceSetHash, ManifestId,
     },
+    limits::{ABSOLUTE_FRAME_BODY_BYTES, FRIEND_DECISION_BODY_BYTES, FRIEND_REQUEST_BODY_BYTES},
     manifest::{
         ActiveDeviceEntry, DeviceManifest, ManifestGovernanceProof, ManifestIdBody,
         ManifestProofBytes, TransportBinding, TransportBindingUnsigned, derive_manifest_id,
@@ -21,6 +25,7 @@ use hub_core::{
         ManifestAuthorityCommitment, ManifestAuthoritySubject,
         derive_manifest_authority_binding_id,
     },
+    message::MessageType,
     packet::{PacketAad, PacketEnvelope, PacketIdBody, RecipientKeySlot, derive_packet_id},
     wire::{
         ContentType, Ed25519PublicKey, Ed25519Signature, FriendSubmissionSecret, HpkeEncapsulation,
@@ -343,6 +348,36 @@ fn friend_request_and_generic_packet_round_trip() {
         decode_wire_frame::<FriendPacketBody>(&encode_wire_frame(&generic).unwrap()).unwrap(),
         generic
     );
+}
+
+#[test]
+fn friend_decision_outer_limit_matches_request_shape_and_frame_mapping() {
+    let card = hub_card();
+    let packet = friend_packet(&card, PacketKind::FRIEND_DECISION);
+    let decision = FriendDecisionBody {
+        version: WireVersion::new(),
+        sender_manifest_governance_proof: authority(&packet),
+        packet,
+    };
+
+    assert_eq!(FRIEND_DECISION_BODY_BYTES, FRIEND_REQUEST_BODY_BYTES);
+    assert_eq!(
+        FriendDecisionBody::MAX_BODY_BYTES,
+        FRIEND_DECISION_BODY_BYTES
+    );
+    assert!(FRIEND_DECISION_BODY_BYTES <= ABSOLUTE_FRAME_BODY_BYTES);
+    assert_eq!(
+        hub_core::limits::max_body_bytes(MessageType::FriendDecision),
+        FRIEND_DECISION_BODY_BYTES
+    );
+    assert_eq!(
+        decode_wire_frame::<FriendDecisionBody>(&encode_wire_frame(&decision).unwrap()).unwrap(),
+        decision
+    );
+    assert!(matches!(
+        decode_canonical_body::<FriendDecisionBody>(&vec![0; FRIEND_DECISION_BODY_BYTES + 1]),
+        Err(CanonicalWireError::BodyTooLarge { .. })
+    ));
 }
 
 #[test]

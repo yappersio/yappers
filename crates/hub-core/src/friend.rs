@@ -13,7 +13,7 @@ use crate::{
     hub_card::HubCard,
     ids::{AccountId, FriendRequestId},
     limits::{
-        DEVICE_SYNC_CONTROL_BODY_BYTES, DISPLAY_NAME_BYTES, FRIEND_REQUEST_BODY_BYTES,
+        DISPLAY_NAME_BYTES, FRIEND_DECISION_BODY_BYTES, FRIEND_REQUEST_BODY_BYTES,
         FRIEND_SMALL_AVATAR_BYTES, INLINE_HUB_CARD_BYTES, INLINE_PLAINTEXT_PAYLOAD_BYTES,
         PACKET_BODY_BYTES, RECEIPT_CARRIER_BODY_BYTES,
     },
@@ -415,7 +415,7 @@ canonical_outer!(
 canonical_outer!(
     FriendDecisionBody,
     "friend-decision-body-v1",
-    DEVICE_SYNC_CONTROL_BODY_BYTES,
+    FRIEND_DECISION_BODY_BYTES,
     MessageType::FriendDecision,
     FriendDecisionBody::validate_shape
 );
