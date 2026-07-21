@@ -1,5 +1,7 @@
 //! Local profile projection, cache ingestion, and accepted-contact search.
 
+use std::collections::BTreeSet;
+
 use hub_core::{
     ids::AccountId,
     manifest::DeviceManifest,
@@ -134,15 +136,53 @@ impl<'app> ProfileSearchUseCases<'app> {
         limit: usize,
     ) -> Result<Vec<KnownProfile>, ProfileSearchError> {
         require_local_identity(self.app, local_account)?;
+        let visible_accounts = current_visible_profile_accounts(self.app, local_account)?;
         Ok(self
             .app
             .store()
             .profile_cache()
             .search(local_account, query, limit)?
             .into_iter()
+            .filter(|snapshot| visible_accounts.contains(&snapshot.card().unsigned.account_id))
             .map(known_profile)
             .collect())
     }
+}
+
+fn current_visible_profile_accounts(
+    app: &HubApp,
+    local_account: AccountId,
+) -> Result<BTreeSet<AccountId>, ProfileSearchError> {
+    let checkpoint = app
+        .store()
+        .account_views()
+        .load_current_checkpoint(local_account)?;
+    Ok(match checkpoint {
+        Some(checkpoint) => visible_profile_accounts(
+            local_account,
+            checkpoint
+                .snapshot
+                .id_body
+                .contacts
+                .as_slice()
+                .iter()
+                .map(|contact| (contact.peer_account, contact.state)),
+        ),
+        None => BTreeSet::from([local_account]),
+    })
+}
+
+fn visible_profile_accounts(
+    local_account: AccountId,
+    contacts: impl IntoIterator<Item = (AccountId, ContactState)>,
+) -> BTreeSet<AccountId> {
+    let mut visible = BTreeSet::from([local_account]);
+    visible.extend(
+        contacts.into_iter().filter_map(|(account_id, state)| {
+            (state == ContactState::ACCEPTED).then_some(account_id)
+        }),
+    );
+    visible
 }
 
 fn require_accepted_contact(
@@ -410,6 +450,80 @@ mod tests {
         assert_eq!(profile.status.as_deref(), Some("busy"));
         assert!(profile.has_avatar);
         assert_eq!(profile.revision, Some(peer_profile.revision));
+    }
+
+    #[tokio::test]
+    async fn cached_profile_is_not_searchable_after_accepted_contact_is_blocked() {
+        let friendship = pending_friendship().await;
+        accept_pending_friendship(&friendship).await;
+        let peer_profile =
+            peer_profile_card(&friendship, "Alice", "private about", "busy", &[9, 8, 7]);
+        friendship
+            .receiver_app
+            .profile_search()
+            .cache_peer_profile_card(friendship.receiver_account, &peer_profile.card, 3_000)
+            .unwrap();
+
+        assert_eq!(
+            friendship
+                .receiver_app
+                .profile_search()
+                .search(friendship.receiver_account, "alice", 10)
+                .unwrap()
+                .len(),
+            1
+        );
+
+        friendship
+            .receiver_app
+            .friend_private_decisions()
+            .block(
+                &friendship.receiver_device,
+                friendship.sender_account,
+                3_100,
+            )
+            .unwrap();
+
+        assert!(
+            !current_visible_profile_accounts(
+                &friendship.receiver_app,
+                friendship.receiver_account,
+            )
+            .unwrap()
+            .contains(&friendship.sender_account)
+        );
+        assert!(
+            friendship
+                .receiver_app
+                .profile_search()
+                .search(friendship.receiver_account, "alice", 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            friendship
+                .receiver_app
+                .store()
+                .profile_cache()
+                .get(friendship.receiver_account, friendship.sender_account)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn profile_visibility_rejects_accepted_to_ignored_contact() {
+        let local_account = AccountId::from_bytes([1; 32]);
+        let peer_account = AccountId::from_bytes([2; 32]);
+
+        assert!(
+            visible_profile_accounts(local_account, [(peer_account, ContactState::ACCEPTED)],)
+                .contains(&peer_account)
+        );
+        assert!(
+            !visible_profile_accounts(local_account, [(peer_account, ContactState::IGNORED)],)
+                .contains(&peer_account)
+        );
     }
 
     struct PendingFriendship {
