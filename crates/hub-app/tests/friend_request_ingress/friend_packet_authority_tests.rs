@@ -1,4 +1,220 @@
 use super::*;
+use hub_store::OutboxState;
+
+#[tokio::test]
+async fn stale_friend_request_is_rejected_before_decrypt_or_durable_effects() {
+    let sender = AccountFixture::new(SENDER_MNEMONIC, 23);
+    let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 53);
+    let sender_live = support::live_authenticated_peer(sender.endpoint_secret.clone()).await;
+    let receiver_account = receiver.root.account_id();
+    let sender_account = sender.root.account_id();
+    let body = request_body(&sender, &receiver);
+    let packet_id = body.packet.packet_id;
+    let receiver_proof = receiver.proof_bytes();
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    install_initial_account(&app, &receiver, RECEIVER_MNEMONIC, 53);
+    app.store()
+        .peer_governance()
+        .merge_verified_closure(
+            receiver_account,
+            sender_account,
+            &governance_after_sender_revoke(&sender),
+        )
+        .unwrap();
+
+    let error = FriendRequestIngress::with_clock(
+        Arc::clone(&app),
+        Arc::new(receiver.device),
+        receiver_proof,
+        fixed_time,
+    )
+    .unwrap()
+    .receive(sender_live.peer(), FriendControlBody::Request(body))
+    .unwrap_err();
+    assert!(matches!(error, FriendIngressError::PeerManifestNotCurrent));
+    assert_eq!(app.store().inbox().lookup_packet(packet_id).unwrap(), None);
+    assert_eq!(app.store().inbox().lookup_receipt(packet_id).unwrap(), None);
+    assert!(
+        app.store()
+            .hub_cards()
+            .current(sender_account)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn stale_friend_decision_is_rejected_before_receipt_or_relationship_effects() {
+    let sender = AccountFixture::new(SENDER_MNEMONIC, 25);
+    let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 55);
+    let sender_live = support::live_authenticated_peer(sender.endpoint_secret.clone()).await;
+    let receiver_live = support::live_authenticated_peer(receiver.endpoint_secret.clone()).await;
+    let sender_account = sender.root.account_id();
+    let receiver_account = receiver.root.account_id();
+    let sender_proof = sender.proof_bytes();
+    let sender_card = sender.card();
+    let receiver_proof = receiver.proof_bytes();
+    let receiver_card = receiver.card();
+    let receiver_revoked_governance = governance_after_sender_revoke(&receiver);
+    let sender_directory = tempfile::tempdir().unwrap();
+    let receiver_directory = tempfile::tempdir().unwrap();
+    let sender_app = Arc::new(HubApp::open(Some(sender_directory.path())).unwrap());
+    let receiver_app = Arc::new(HubApp::open(Some(receiver_directory.path())).unwrap());
+    install_initial_account(&sender_app, &sender, SENDER_MNEMONIC, 25);
+    install_initial_account(&receiver_app, &receiver, RECEIVER_MNEMONIC, 55);
+    let sender_device = Arc::new(sender.device);
+    let receiver_device = Arc::new(receiver.device);
+    let authored = sender_app
+        .friend_authoring()
+        .request(
+            Arc::clone(&sender_device),
+            sender_proof.clone(),
+            &sender_card,
+            &receiver_card,
+            FriendDisplayName::new("Sender".to_owned()).unwrap(),
+            None,
+            1_000,
+            &mut PatternEntropy(201),
+        )
+        .unwrap();
+    let receipt = FriendRequestIngress::with_clock(
+        Arc::clone(&receiver_app),
+        Arc::clone(&receiver_device),
+        receiver_proof.clone(),
+        fixed_time,
+    )
+    .unwrap()
+    .receive(
+        sender_live.peer(),
+        FriendControlBody::Request(authored.request),
+    )
+    .unwrap();
+    sender_app
+        .deliveries()
+        .apply_receipt_body(&receipt, 2_000)
+        .unwrap();
+    let accepted = receiver_app
+        .friend_authoring()
+        .accept(
+            Arc::clone(&receiver_device),
+            receiver_proof,
+            &receiver_card,
+            sender_account,
+            authored.request_id,
+            2_100,
+            &mut PatternEntropy(202),
+        )
+        .unwrap();
+    sender_app
+        .store()
+        .peer_governance()
+        .merge_verified_closure(
+            sender_account,
+            receiver_account,
+            &receiver_revoked_governance,
+        )
+        .unwrap();
+
+    let error = FriendRequestIngress::with_clock(
+        Arc::clone(&sender_app),
+        Arc::clone(&sender_device),
+        sender_proof,
+        later_time,
+    )
+    .unwrap()
+    .receive(
+        receiver_live.peer(),
+        FriendControlBody::Decision(accepted.decision),
+    )
+    .unwrap_err();
+    assert!(matches!(error, FriendIngressError::PeerManifestNotCurrent));
+    assert_eq!(
+        receiver_app
+            .store()
+            .outbox()
+            .status(accepted.delivery.envelope.delivery_id)
+            .unwrap()
+            .unwrap()
+            .state,
+        OutboxState::Pending
+    );
+}
+
+#[tokio::test]
+async fn stale_receipt_cannot_complete_pending_outbox_delivery() {
+    let sender = AccountFixture::new(SENDER_MNEMONIC, 26);
+    let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 56);
+    let sender_live = support::live_authenticated_peer(sender.endpoint_secret.clone()).await;
+    let sender_account = sender.root.account_id();
+    let receiver_account = receiver.root.account_id();
+    let sender_proof = sender.proof_bytes();
+    let sender_card = sender.card();
+    let receiver_proof = receiver.proof_bytes();
+    let receiver_card = receiver.card();
+    let receiver_revoked_governance = governance_after_sender_revoke(&receiver);
+    let sender_directory = tempfile::tempdir().unwrap();
+    let receiver_directory = tempfile::tempdir().unwrap();
+    let sender_app = Arc::new(HubApp::open(Some(sender_directory.path())).unwrap());
+    let receiver_app = Arc::new(HubApp::open(Some(receiver_directory.path())).unwrap());
+    install_initial_account(&sender_app, &sender, SENDER_MNEMONIC, 26);
+    install_initial_account(&receiver_app, &receiver, RECEIVER_MNEMONIC, 56);
+    let sender_device = Arc::new(sender.device);
+    let authored = sender_app
+        .friend_authoring()
+        .request(
+            Arc::clone(&sender_device),
+            sender_proof,
+            &sender_card,
+            &receiver_card,
+            FriendDisplayName::new("Sender".to_owned()).unwrap(),
+            None,
+            1_000,
+            &mut PatternEntropy(203),
+        )
+        .unwrap();
+    let receipt = FriendRequestIngress::with_clock(
+        Arc::clone(&receiver_app),
+        Arc::new(receiver.device),
+        receiver_proof,
+        fixed_time,
+    )
+    .unwrap()
+    .receive(
+        sender_live.peer(),
+        FriendControlBody::Request(authored.request),
+    )
+    .unwrap();
+    sender_app
+        .store()
+        .peer_governance()
+        .merge_verified_closure(
+            sender_account,
+            receiver_account,
+            &receiver_revoked_governance,
+        )
+        .unwrap();
+
+    let error = sender_app
+        .deliveries()
+        .apply_receipt_body(&receipt, 2_000)
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        hub_app::ApplyReceiptError::ManifestProof(error)
+            if matches!(*error, FriendIngressError::PeerManifestNotCurrent)
+    ));
+    assert_eq!(
+        sender_app
+            .store()
+            .outbox()
+            .status(authored.delivery.envelope.delivery_id)
+            .unwrap()
+            .unwrap()
+            .state,
+        OutboxState::Pending
+    );
+}
 
 #[tokio::test]
 async fn revoked_sender_is_rejected_before_decrypt_or_payload_effects() {

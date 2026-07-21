@@ -199,22 +199,19 @@ impl FriendRequestIngress {
             ),
         };
         let sender = validate_manifest_authority(proof_bytes, &authority_pages)?;
-        let sender_entry = sender
-            .manifest
-            .id_body
-            .active_devices
-            .as_slice()
-            .iter()
-            .find(|entry| {
-                entry.device_id == envelope.from_device
-                    && entry.device_generation == envelope.from_device_generation
-            })
-            .ok_or(FriendIngressError::SenderDeviceInactive)?;
-        if authenticated_sender.is_some_and(|endpoint_id| {
-            sender_entry.transport_binding.unsigned.iroh_endpoint_id != endpoint_id
-        }) {
-            return Err(FriendIngressError::TransportBindingMismatch);
-        }
+        require_current_peer_manifest_authority(
+            self.app.store(),
+            envelope.to_account,
+            envelope.from_account,
+            &sender,
+            envelope.from_device,
+            envelope.from_device_generation,
+            authenticated_sender,
+            match &payload_kind {
+                PayloadKind::Request => UnknownPeerAuthority::FriendRequestBootstrap,
+                PayloadKind::Decision => UnknownPeerAuthority::Reject,
+            },
+        )?;
 
         let (verified_packet, plaintext) = decrypt_verified_packet(
             &self.recipient,
@@ -454,6 +451,144 @@ pub(crate) fn validate_local_manifest_authority(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn require_current_peer_manifest_authority(
+    store: &hub_store::Store,
+    local_account: hub_core::ids::AccountId,
+    peer_account: hub_core::ids::AccountId,
+    proved: &ValidatedManifestAuthority,
+    peer_device_id: hub_core::ids::DeviceId,
+    peer_device_generation: u32,
+    authenticated_peer: Option<hub_core::ids::IrohEndpointId>,
+    unknown_authority: UnknownPeerAuthority,
+) -> Result<(), FriendIngressError> {
+    let proved_entry = proved
+        .manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| {
+            entry.device_id == peer_device_id && entry.device_generation == peer_device_generation
+        })
+        .ok_or(FriendIngressError::SenderDeviceInactive)?;
+    let current_entry = match store
+        .peer_governance()
+        .snapshot(local_account, peer_account)?
+    {
+        Some(snapshot) => {
+            if snapshot.frontier.refresh_required {
+                return Err(FriendIngressError::PeerAuthorityRefreshRequired);
+            }
+            let governance = validate_complete_governance(peer_account, &snapshot.operations)
+                .map_err(|_| FriendIngressError::PeerAuthorityInvalid)?;
+            let current_authority = governance
+                .authority_snapshot()
+                .map_err(|_| FriendIngressError::PeerAuthorityInvalid)?;
+            let manifest = current_authority.manifest();
+            if manifest != &proved.manifest {
+                return Err(FriendIngressError::PeerManifestNotCurrent);
+            }
+            let current_entry = manifest
+                .id_body
+                .active_devices
+                .as_slice()
+                .iter()
+                .find(|entry| {
+                    entry.device_id == peer_device_id
+                        && entry.device_generation == peer_device_generation
+                })
+                .cloned()
+                .ok_or(FriendIngressError::CurrentPeerDeviceInactive)?;
+            if current_entry != *proved_entry {
+                return Err(FriendIngressError::PeerDeviceAuthorityMismatch);
+            }
+            current_entry
+        }
+        None => match unknown_authority {
+            UnknownPeerAuthority::Permit => proved_entry.clone(),
+            UnknownPeerAuthority::FriendRequestBootstrap
+                if peer_is_genuinely_unknown(store, local_account, peer_account)? =>
+            {
+                proved_entry.clone()
+            }
+            UnknownPeerAuthority::FriendRequestBootstrap | UnknownPeerAuthority::Reject => {
+                return Err(FriendIngressError::PeerAuthorityUnavailable);
+            }
+        },
+    };
+    if authenticated_peer.is_some_and(|endpoint_id| {
+        current_entry.transport_binding.unsigned.iroh_endpoint_id != endpoint_id
+    }) {
+        return Err(FriendIngressError::TransportBindingMismatch);
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum UnknownPeerAuthority {
+    Reject,
+    FriendRequestBootstrap,
+    Permit,
+}
+
+fn peer_is_genuinely_unknown(
+    store: &hub_store::Store,
+    local_account: hub_core::ids::AccountId,
+    peer_account: hub_core::ids::AccountId,
+) -> Result<bool, FriendIngressError> {
+    let checkpoint = store
+        .account_views()
+        .load_current_checkpoint(local_account)
+        .map_err(|_| FriendIngressError::PeerAuthorityUnavailable)?
+        .ok_or(FriendIngressError::PeerAuthorityUnavailable)?;
+    checkpoint
+        .validate_integrity()
+        .map_err(|_| FriendIngressError::PeerAuthorityUnavailable)?;
+    if checkpoint
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .iter()
+        .any(|contact| contact.peer_account == peer_account)
+    {
+        return Ok(false);
+    }
+    Ok(!peer_has_retained_relationship_authority(
+        checkpoint.snapshot.id_body.contacts.as_slice(),
+        checkpoint.snapshot.id_body.relationship_heads.as_slice(),
+        checkpoint.frontier.documents.as_slice(),
+        local_account,
+        peer_account,
+    ))
+}
+
+fn peer_has_retained_relationship_authority(
+    contacts: &[hub_core::view::ContactView],
+    relationship_heads: &[hub_core::view::TrustedRelationshipLaneHead],
+    documents: &[hub_core::account_view::AccountDocumentFrontier],
+    local_account: hub_core::ids::AccountId,
+    peer_account: hub_core::ids::AccountId,
+) -> bool {
+    contacts
+        .iter()
+        .any(|contact| contact.peer_account == peer_account)
+        || relationship_heads
+            .iter()
+            .any(|head| head.event_account == peer_account || head.peer_account == peer_account)
+        || documents.iter().any(|document| {
+            document
+                .descriptor
+                .relationship
+                .as_ref()
+                .is_some_and(|relationship| {
+                    relationship.owner_account == local_account
+                        && relationship.peer_account == peer_account
+                })
+        })
+}
+
 enum PayloadKind {
     Request,
     Decision,
@@ -645,6 +780,8 @@ pub enum FriendIngressError {
     LocalAuthority(#[from] crate::ManifestAuthorityError),
     #[error(transparent)]
     Inbox(#[from] hub_store::InboxStoreError),
+    #[error(transparent)]
+    PeerGovernance(#[from] hub_store::PeerGovernanceStoreError),
     #[error("proved manifest is not current under its complete governance")]
     ManifestNotCurrent,
     #[error("local recipient device is not active in proved manifest")]
@@ -653,6 +790,18 @@ pub enum FriendIngressError {
     RecipientKeyMismatch,
     #[error("sender device is not active in proved manifest")]
     SenderDeviceInactive,
+    #[error("locally trusted peer authority is unavailable")]
+    PeerAuthorityUnavailable,
+    #[error("locally trusted peer authority requires refresh")]
+    PeerAuthorityRefreshRequired,
+    #[error("locally trusted peer authority does not reduce to a valid current manifest")]
+    PeerAuthorityInvalid,
+    #[error("proved peer manifest is not locally trusted current authority")]
+    PeerManifestNotCurrent,
+    #[error("peer device is not active in locally trusted current manifest")]
+    CurrentPeerDeviceInactive,
+    #[error("proved peer device entry does not match locally trusted current authority")]
+    PeerDeviceAuthorityMismatch,
     #[error("authenticated Iroh peer does not match sender transport binding")]
     TransportBindingMismatch,
     #[error("relationship proof has no valid selected lane")]
@@ -666,5 +815,45 @@ pub enum FriendIngressError {
 impl FriendIngressError {
     fn bootstrap_import(error: crate::HubCardBootstrapImportError) -> Self {
         Self::BootstrapHubCard(Box::new(error))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hub_core::{
+        ids::AccountId,
+        view::ContactView,
+        wire::{ContactState, WireVersion},
+    };
+
+    use super::peer_has_retained_relationship_authority;
+
+    #[test]
+    fn known_contact_cannot_use_unknown_request_bootstrap() {
+        let local_account = AccountId::from_bytes([1; 32]);
+        let peer_account = AccountId::from_bytes([2; 32]);
+        for state in [
+            ContactState::PENDING,
+            ContactState::ACCEPTED,
+            ContactState::BLOCKED,
+            ContactState::IGNORED,
+        ] {
+            let contacts = [ContactView {
+                version: WireVersion::new(),
+                peer_account,
+                state,
+                request_id: None,
+                requested: None,
+                accepted: None,
+                private_policy_operation_id: None,
+            }];
+            assert!(peer_has_retained_relationship_authority(
+                &contacts,
+                &[],
+                &[],
+                local_account,
+                peer_account,
+            ));
+        }
     }
 }

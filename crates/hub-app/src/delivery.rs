@@ -371,6 +371,17 @@ impl<'store> DeliveryUseCases<'store> {
             authority_pages,
         )
         .map_err(|error| ApplyReceiptError::ManifestProof(Box::new(error)))?;
+        crate::friend_ingress::require_current_peer_manifest_authority(
+            self.store,
+            body.receipt.unsigned.sender_account,
+            body.receipt.unsigned.receiver_account,
+            &recipient,
+            body.receipt.unsigned.receiving_device,
+            body.receipt.unsigned.receiving_device_generation,
+            None,
+            crate::friend_ingress::UnknownPeerAuthority::Permit,
+        )
+        .map_err(|error| ApplyReceiptError::ManifestProof(Box::new(error)))?;
         self.apply_receipt(&body.receipt, &recipient.manifest, observed_at_ms)
     }
 }
