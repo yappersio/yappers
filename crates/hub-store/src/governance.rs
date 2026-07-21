@@ -242,6 +242,26 @@ impl<'store> GovernanceRepository<'store> {
         Ok(resulting_frontier)
     }
 
+    pub fn merge_closure(
+        &self,
+        operations: &[RootGovernanceEnvelope],
+        expected_final_frontier: &[GovernanceOpId],
+    ) -> Result<(), GovernanceStoreError> {
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        write
+            .set_durability(redb::Durability::Immediate)
+            .map_err(StoreError::from)?;
+        write.set_two_phase_commit(true);
+        write.set_quick_repair(true);
+        merge_closure_in_write(&write, operations, expected_final_frontier)?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(())
+    }
+
     /// Establishes a transactional linearization point for an unchanged
     /// durable governance frontier without mutating governance state.
     pub fn assert_frontier(

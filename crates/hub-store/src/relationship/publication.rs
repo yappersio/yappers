@@ -29,7 +29,7 @@ use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, WriteTransact
 
 use crate::{
     InboxReceiveContext, InboxReceiveOutcome, InboxRepository, InboxStoreError,
-    RelationshipDocumentDescriptor, RelationshipDocumentSnapshot, StoreError,
+    RelationshipDocumentDescriptor, RelationshipDocumentSnapshot, Store, StoreError,
     documents::{account_document_count, load_relationship_document_in_read},
     schema,
 };
@@ -371,7 +371,7 @@ impl RelationshipRepository<'_> {
     ) -> Result<PublishedRelationshipPublication, RelationshipStoreError> {
         let previous_metrics = persisted_metrics(publication.previous_metrics())?;
         let next_metrics = persisted_metrics(publication.next_metrics())?;
-        validate_staged_lane_authority(&candidate.staging, verified_lane)?;
+        validate_staged_lane_authority(self.store, &candidate.staging, verified_lane)?;
         let descriptor =
             RelationshipDocumentDescriptor::new(candidate.staging.relationship_descriptor.clone())?;
         let baseline = candidate.document.as_ref().map(|document| {
@@ -464,23 +464,28 @@ impl RelationshipRepository<'_> {
         }
 
         append_verified_lane_in_write(&write, candidate.marker.local_account, verified_lane)?;
-        let peer_governance_frontier = crate::peer_governance::merge_in_write(
-            &write,
-            candidate.marker.local_account,
-            descriptor.id_body.peer_account,
-            candidate.staging.governance.as_slice(),
-        )
-        .map_err(|_| RelationshipStoreError::PeerGovernanceUnavailable)?;
-        if !crate::peer_governance::frontier_matches_evidence(
-            &peer_governance_frontier,
-            candidate.marker.local_account,
-            descriptor.id_body.peer_account,
-            candidate.staging.governance.as_slice(),
-        )
-        .map_err(|_| RelationshipStoreError::PeerGovernanceUnavailable)?
-        {
-            return Err(RelationshipStoreError::PeerGovernanceUnavailable);
-        }
+        let _peer_governance_frontier = if candidate.staging.governance.is_empty() {
+            current_peer_governance.ok_or(RelationshipStoreError::PeerGovernanceUnavailable)?
+        } else {
+            let frontier = crate::peer_governance::merge_in_write(
+                &write,
+                candidate.marker.local_account,
+                descriptor.id_body.peer_account,
+                candidate.staging.governance.as_slice(),
+            )
+            .map_err(|_| RelationshipStoreError::PeerGovernanceUnavailable)?;
+            if !crate::peer_governance::frontier_matches_evidence(
+                &frontier,
+                candidate.marker.local_account,
+                descriptor.id_body.peer_account,
+                candidate.staging.governance.as_slice(),
+            )
+            .map_err(|_| RelationshipStoreError::PeerGovernanceUnavailable)?
+            {
+                return Err(RelationshipStoreError::PeerGovernanceUnavailable);
+            }
+            frontier
+        };
         let (next_event_count, next_event_bytes) = {
             let index = write
                 .open_table(schema::RELATIONSHIP_LANE_INDEX)
@@ -605,7 +610,13 @@ impl RelationshipRepository<'_> {
                 ))
             });
         }
-        validate_admission(verified_packet, plaintext, staging, verified_lane)?;
+        validate_admission(
+            self.store,
+            verified_packet,
+            plaintext,
+            staging,
+            verified_lane,
+        )?;
         inbox.receive_with_hook(
             verified_packet,
             build_receipt,
@@ -620,6 +631,7 @@ impl RelationshipRepository<'_> {
 }
 
 fn validate_admission(
+    store: &Store,
     verified_packet: &VerifiedPacket,
     plaintext: &[u8],
     staging: &RelationshipStaging,
@@ -725,7 +737,8 @@ fn validate_admission(
     {
         return Err(RelationshipStoreError::InvalidStagingAuthority);
     }
-    let current_manifest = validate_staged_governance(staging, verified_lane, body.account_id)?;
+    let current_manifest =
+        validate_staged_governance(store, staging, verified_lane, body.account_id)?;
     if current_manifest.manifest_id != envelope.sender_manifest_id {
         return Err(RelationshipStoreError::InvalidStagingAuthority);
     }
@@ -808,6 +821,7 @@ fn document_contains_event(
 }
 
 fn validate_staged_lane_authority(
+    store: &Store,
     staging: &RelationshipStaging,
     verified_lane: &RelationshipLaneReduction,
 ) -> Result<(), RelationshipStoreError> {
@@ -869,7 +883,7 @@ fn validate_staged_lane_authority(
     {
         return Err(RelationshipStoreError::InvalidStagingAuthority);
     }
-    validate_staged_governance(staging, verified_lane, body.account_id)?;
+    validate_staged_governance(store, staging, verified_lane, body.account_id)?;
     Ok(())
 }
 
@@ -1070,10 +1084,34 @@ fn validate_authored_lane_authority(
 }
 
 fn validate_staged_governance(
+    store: &Store,
     staging: &RelationshipStaging,
     verified_lane: &RelationshipLaneReduction,
     event_account: AccountId,
 ) -> Result<hub_core::manifest::DeviceManifest, RelationshipStoreError> {
+    if staging.governance.is_empty() {
+        let read = store.database().begin_read().map_err(StoreError::from)?;
+        let peer = crate::peer_governance::pair_snapshot_in_read(
+            &read,
+            staging.local_account,
+            event_account,
+        )
+        .map_err(|_| RelationshipStoreError::PeerGovernanceUnavailable)?
+        .ok_or(RelationshipStoreError::PeerGovernanceUnavailable)?;
+        if peer.frontier.refresh_required {
+            return Err(RelationshipStoreError::PeerGovernanceUnavailable);
+        }
+        let complete = validate_complete_governance(event_account, &peer.operations)
+            .map_err(|_| RelationshipStoreError::InvalidStagingAuthority)?;
+        if complete.reduction().governance_heads != verified_lane.governance_heads() {
+            return Err(RelationshipStoreError::InvalidStagingAuthority);
+        }
+        return complete
+            .reduction()
+            .manifest
+            .clone()
+            .map_err(|_| RelationshipStoreError::InvalidStagingAuthority);
+    }
     let mut by_account = BTreeMap::new();
     for envelope in staging.governance.as_slice() {
         let account_id = envelope.unsigned.id_body.account_id;

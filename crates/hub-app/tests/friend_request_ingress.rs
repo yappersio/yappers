@@ -32,7 +32,8 @@ use hub_core::{
     governance::GovernanceRefs,
     hub_card::HubCardUnsigned,
     ids::{
-        AccountId, CiphertextBlobHash, DeliveryId, FriendRequestId, IrohEndpointId, MailboxInboxId,
+        AccountId, CiphertextBlobHash, DeliveryId, DeviceId, FriendRequestId, IrohEndpointId,
+        MailboxInboxId,
     },
     mailbox::derive_friend_submission_capability_id,
     manifest::{
@@ -3104,6 +3105,8 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
 mod audio_control_tests;
 #[path = "friend_request_ingress/friend_packet_authority_tests.rs"]
 mod friend_packet_authority_tests;
+#[path = "friend_request_ingress/proofless_runtime_tests.rs"]
+mod proofless_runtime_tests;
 #[path = "friend_request_ingress/stream_control_tests.rs"]
 mod stream_control_tests;
 mod support;

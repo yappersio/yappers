@@ -96,7 +96,7 @@ async fn exchange_friend_packet(
     let body: ReceiptBody = read_frame(
         stream.recv_mut(),
         &[MessageType::Receipt],
-        limits.frame_read_timeout,
+        limits.connection_timeout,
     )
     .await?
     .decode()?;

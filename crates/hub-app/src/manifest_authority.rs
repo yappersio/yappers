@@ -17,7 +17,7 @@ use hub_core::{
     wire::WireVersion,
 };
 use hub_crypto::DeviceKeyBundle;
-use hub_viewbase::validate_complete_governance;
+use hub_viewbase::{CompleteGovernance, ManifestCatalog, validate_complete_governance};
 
 use crate::{AccountRebuildError, HubApp, rebuild::load_governance};
 
@@ -25,6 +25,8 @@ use crate::{AccountRebuildError, HubApp, rebuild::load_governance};
 pub struct CurrentManifestAuthority {
     manifest: DeviceManifest,
     operations: Vec<RootGovernanceEnvelope>,
+    governance: CompleteGovernance,
+    catalog: ManifestCatalog,
     commitment: ManifestAuthorityCommitment,
     inline_manifest_proof: Option<ManifestProofBytes>,
 }
@@ -58,6 +60,20 @@ impl CurrentManifestAuthority {
         manifest: DeviceManifest,
         operations: Vec<RootGovernanceEnvelope>,
     ) -> Result<Self, ManifestAuthorityError> {
+        let governance = validate_complete_governance(manifest.id_body.account_id, &operations)?;
+        Self::from_validated(manifest, operations, governance)
+    }
+
+    fn from_validated(
+        manifest: DeviceManifest,
+        operations: Vec<RootGovernanceEnvelope>,
+        governance: CompleteGovernance,
+    ) -> Result<Self, ManifestAuthorityError> {
+        if governance.authority_snapshot()?.manifest() != &manifest {
+            return Err(ManifestAuthorityError::GovernanceFrontierMismatch);
+        }
+        let mut catalog = ManifestCatalog::new();
+        catalog.validate_and_insert(&manifest, &operations)?;
         let commitment =
             ManifestAuthorityCommitment::from_manifest_and_envelopes(&manifest, &operations)?;
         let inline_manifest_proof = if operations.len() <= MANIFEST_PROOF_OPERATIONS {
@@ -74,6 +90,8 @@ impl CurrentManifestAuthority {
         Ok(Self {
             manifest,
             operations,
+            governance,
+            catalog,
             commitment,
             inline_manifest_proof,
         })
@@ -97,6 +115,16 @@ impl CurrentManifestAuthority {
     #[must_use]
     pub fn operations(&self) -> &[RootGovernanceEnvelope] {
         &self.operations
+    }
+
+    #[must_use]
+    pub fn governance(&self) -> &CompleteGovernance {
+        &self.governance
+    }
+
+    #[must_use]
+    pub fn catalog(&self) -> &ManifestCatalog {
+        &self.catalog
     }
 
     pub fn for_packet(
@@ -182,13 +210,13 @@ impl HubApp {
     ) -> Result<CurrentManifestAuthority, ManifestAuthorityError> {
         let loaded = load_governance(self.store(), account_id)?;
         let governance = validate_complete_governance(account_id, &loaded.operations)?;
-        if governance.reduction().governance_heads != loaded.frontier {
+        let manifest = governance.authority_snapshot()?.manifest().clone();
+        let authority =
+            CurrentManifestAuthority::from_validated(manifest, loaded.operations, governance)?;
+        if authority.governance().reduction().governance_heads != loaded.frontier {
             return Err(ManifestAuthorityError::GovernanceFrontierMismatch);
         }
-        CurrentManifestAuthority::from_manifest_and_operations(
-            governance.authority_snapshot()?.manifest().clone(),
-            loaded.operations,
-        )
+        Ok(authority)
     }
 }
 
@@ -252,6 +280,8 @@ pub enum ManifestAuthorityError {
     Governance(#[from] hub_viewbase::CompleteGovernanceError),
     #[error(transparent)]
     Manifest(#[from] hub_viewbase::ManifestError),
+    #[error(transparent)]
+    Catalog(#[from] hub_viewbase::ManifestCatalogError),
     #[error(transparent)]
     Shape(#[from] hub_core::manifest_authority::ManifestAuthorityShapeError),
     #[error(transparent)]

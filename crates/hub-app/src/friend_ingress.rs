@@ -445,22 +445,12 @@ pub(crate) fn validate_local_manifest_authority(
                 operations: validated.proof.governance_operations.into_inner(),
             })
         }
-        crate::LocalManifestAuthority::Current(authority) => {
-            let operations = authority.operations().to_vec();
-            let governance =
-                validate_complete_governance(authority.manifest().id_body.account_id, &operations)?;
-            if governance.authority_snapshot()?.manifest() != authority.manifest() {
-                return Err(FriendIngressError::ManifestNotCurrent);
-            }
-            let mut catalog = ManifestCatalog::new();
-            catalog.validate_and_insert(authority.manifest(), &operations)?;
-            Ok(ValidatedManifestAuthority {
-                manifest: authority.manifest().clone(),
-                governance,
-                catalog,
-                operations,
-            })
-        }
+        crate::LocalManifestAuthority::Current(authority) => Ok(ValidatedManifestAuthority {
+            manifest: authority.manifest().clone(),
+            governance: authority.governance().clone(),
+            catalog: authority.catalog().clone(),
+            operations: authority.operations().to_vec(),
+        }),
     }
 }
 
@@ -582,6 +572,11 @@ fn build_staging(
             _ => (3, [0; 32]),
         },
     );
+    let governance = if governance.len() <= hub_core::limits::RELATIONSHIP_STAGING_GOVERNANCE {
+        governance.to_vec()
+    } else {
+        Vec::new()
+    };
     let body = RelationshipStagingHashBody {
         version: WireVersion::new(),
         local_account,
@@ -591,7 +586,7 @@ fn build_staging(
         target_event_id,
         relationship_descriptor: descriptor,
         proof,
-        governance: RelationshipGovernanceEvidence::new(governance.to_vec())?,
+        governance: RelationshipGovernanceEvidence::new(governance)?,
         records: RelationshipDocumentRecords::new(records)?,
     };
     let staging_hash = derive_relationship_staging_hash(&body)?;

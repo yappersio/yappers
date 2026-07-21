@@ -249,6 +249,11 @@ impl AccountProtocolServer {
         Arc::clone(&self.device)
     }
 
+    #[must_use]
+    pub fn shared_signing_device(&self) -> Arc<hub_crypto::DeviceKeyBundle> {
+        Arc::clone(&self.device)
+    }
+
     pub(crate) const fn authority_manifest_id(&self) -> ManifestId {
         self.authority_manifest_id
     }
