@@ -383,9 +383,10 @@ pub fn assemble_manifest_authority_pages(
         return Err(ManifestAuthorityShapeError::InvalidPagination);
     }
     let commitment = &carrier.binding.unsigned.commitment;
-    let maximum_pages = (commitment.operation_count as usize)
-        .div_ceil(MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_ENVELOPES);
-    if pages.len() > maximum_pages {
+    // Byte-limited pages may contain far fewer than 512 envelopes. Each page
+    // must still contain an envelope, so the advertised operation count is the
+    // only safe page-count ceiling here.
+    if pages.len() > commitment.operation_count as usize {
         return Err(ManifestAuthorityShapeError::InvalidPagination);
     }
     let mut envelopes = Vec::new();
@@ -647,17 +648,18 @@ pub enum ManifestAuthorityShapeError {
 #[cfg(test)]
 mod tests {
     use crate::{
-        bounded::{BoundedBytes, BoundedVec},
+        bounded::{BoundedBytes, BoundedString, BoundedVec},
         codec::encode_canonical_body,
         governance::{
             DeviceAuthorizedPayload, GovernanceOpIdBody, RootGovernanceEnvelope,
             RootGovernanceUnsigned, derive_governance_op_id,
         },
-        ids::{AccountId, DeviceId, IrohEndpointId, MailboxInboxId, PacketId},
+        hub_card_governance_bootstrap::MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_ENVELOPES,
+        ids::{AccountId, DeviceId, GovernanceOpId, IrohEndpointId, MailboxInboxId, PacketId},
         manifest::{
-            ActiveDeviceEntry, DeviceManifest, GovernanceProofOperations, ManifestGovernanceProof,
-            ManifestIdBody, ManifestProofBytes, TransportBinding, TransportBindingUnsigned,
-            derive_manifest_id,
+            ActiveDeviceEntry, DeviceManifest, DirectAddresses, GovernanceProofOperations,
+            ManifestGovernanceProof, ManifestIdBody, ManifestProofBytes, RelayUrls,
+            TransportBinding, TransportBindingUnsigned, derive_manifest_id,
         },
         manifest_authority::{
             ManifestAuthorityBinding, ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier,
@@ -814,5 +816,142 @@ mod tests {
         let mut tampered = page;
         tampered.commitment.operation_count = 2;
         assert!(assemble_manifest_authority_pages(&proofless, &[tampered]).is_err());
+    }
+
+    #[test]
+    fn byte_aware_production_pagination_round_trips_513_operations() {
+        let (mut manifest, operation, mut unsigned) = fixture();
+        let account_id = manifest.id_body.account_id;
+        let device_id = unsigned.signer_device_id;
+        let mut chain = vec![operation];
+        let mut parent = chain[0].unsigned.governance_op_id;
+
+        for height in 1..513 {
+            let operation = padded_authorize_operation(account_id, device_id, parent, height);
+            parent = operation.unsigned.governance_op_id;
+            chain.push(operation);
+        }
+        chain.sort_by_key(|operation| operation.unsigned.governance_op_id);
+
+        manifest.id_body.governance_heads = BoundedVec::new(vec![parent]).unwrap();
+        manifest.manifest_id = derive_manifest_id(&manifest.id_body).unwrap();
+        unsigned.commitment =
+            ManifestAuthorityCommitment::from_manifest_and_envelopes(&manifest, &chain).unwrap();
+        let binding = binding(unsigned);
+        let carrier = ManifestAuthorityCarrier {
+            version: WireVersion::new(),
+            binding,
+            inline_manifest_proof: None,
+        };
+
+        let pages = production_paginate(&carrier, &chain);
+        assert!(pages.len() >= 3);
+        assert!(pages.iter().all(|page| encode_canonical_body(page).is_ok()));
+        assert_eq!(
+            assemble_manifest_authority_pages(&carrier, &pages)
+                .unwrap()
+                .envelopes,
+            chain
+        );
+    }
+
+    fn padded_authorize_operation(
+        account_id: AccountId,
+        device_id: DeviceId,
+        parent: GovernanceOpId,
+        logical_height: u64,
+    ) -> RootGovernanceEnvelope {
+        let version = WireVersion::new();
+        let direct_addresses = (0..8)
+            .map(|index| BoundedString::new(format!("{index:02}-{}", "a".repeat(250))).unwrap())
+            .collect();
+        let relay_urls = (0..4)
+            .map(|index| {
+                BoundedString::new(format!(
+                    "https://{index:02}.example.invalid/{}",
+                    "b".repeat(480)
+                ))
+                .unwrap()
+            })
+            .collect();
+        let transport_binding = TransportBinding {
+            version,
+            unsigned: TransportBindingUnsigned {
+                version,
+                account_id,
+                device_id,
+                device_generation: 1,
+                iroh_endpoint_id: IrohEndpointId::from_bytes([6; 32]),
+                addressing_generation: 1,
+                direct_addresses: DirectAddresses::new(direct_addresses).unwrap(),
+                relay_urls: RelayUrls::new(relay_urls).unwrap(),
+            },
+            device_signature: Ed25519Signature::from_bytes([7; 64]),
+        };
+        let payload = DeviceAuthorizedPayload {
+            version,
+            device_id,
+            device_generation: 1,
+            signing_public_key: Ed25519PublicKey::from_bytes([3; 32]),
+            encryption_public_key: X25519PublicKey::from_bytes([4; 32]),
+            initial_transport_binding: transport_binding,
+            mailbox_inbox_id: MailboxInboxId::from_bytes([5; 32]),
+        };
+        let id_body = GovernanceOpIdBody {
+            version,
+            account_id,
+            parents: BoundedVec::new(vec![parent]).unwrap(),
+            logical_height,
+            action_kind: GovernanceActionKind::AUTHORIZE,
+            action_schema_version: 1,
+            action_payload: BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap(),
+        };
+        RootGovernanceEnvelope {
+            version,
+            unsigned: RootGovernanceUnsigned {
+                version,
+                governance_op_id: derive_governance_op_id(&id_body).unwrap(),
+                id_body,
+            },
+            root_signature: Ed25519Signature::from_bytes([8; 64]),
+        }
+    }
+
+    fn production_paginate(
+        carrier: &ManifestAuthorityCarrier,
+        operations: &[RootGovernanceEnvelope],
+    ) -> Vec<ManifestAuthorityPage> {
+        let mut pages = Vec::new();
+        let mut start = 0usize;
+        while start < operations.len() {
+            let maximum =
+                (start + MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_ENVELOPES).min(operations.len());
+            let (end, page) = (start + 1..=maximum)
+                .rev()
+                .find_map(|end| {
+                    let complete = end == operations.len();
+                    let envelopes = operations[start..end].to_vec();
+                    let page = ManifestAuthorityPage {
+                        version: WireVersion::new(),
+                        binding_id: carrier.binding.binding_id,
+                        commitment: carrier.binding.unsigned.commitment.clone(),
+                        page_index: u32::try_from(pages.len()).ok()?,
+                        next_cursor: (!complete).then(|| {
+                            envelopes
+                                .last()
+                                .expect("authority page is non-empty")
+                                .unsigned
+                                .governance_op_id
+                        }),
+                        envelopes: ManifestAuthorityPageEnvelopes::new(envelopes).ok()?,
+                        complete,
+                    };
+                    encode_canonical_body(&page).ok().map(|_| (end, page))
+                })
+                .expect("each padded authority operation fits one page");
+            pages.push(page);
+            start = end;
+        }
+        pages
     }
 }
