@@ -45,8 +45,8 @@ pub use diagnostics::{
 };
 pub use endpoint::{EndpointConfig, EndpointHintError, EndpointMode, endpoint_addr_from_hints};
 pub use frame_io::{
-    FrameIoError, OwnedFrame, read_frame, read_frame_or_eof, read_wire_body, write_frame,
-    write_wire_body,
+    FrameIoError, OwnedFrame, read_frame, read_frame_or_eof, read_frame_with_authority_admission,
+    read_wire_body, write_frame, write_wire_body,
 };
 pub use protocols::{
     DeviceCatalogClient, DeviceCatalogClientError, DeviceCatalogHandler, DeviceCatalogService,
@@ -83,9 +83,9 @@ pub use protocols::{
 };
 pub use resources::{
     AUTHORITY_TRANSFER_HARD_MAX, AUTHORITY_TRANSFER_MIN_RATE_BYTES_PER_SECOND,
-    AUTHORITY_TRANSFER_PAGE_ALLOWANCE, PairingPreAuthorizationResources,
-    PairingPreAuthorizationSessionPermit, ProtocolLimits, ProtocolResourceError, ProtocolRuntime,
-    manifest_authority_exchange_timeout,
+    AUTHORITY_TRANSFER_PAGE_ALLOWANCE, AuthorityTransferPermit, AuthorityTransferResources,
+    PairingPreAuthorizationResources, PairingPreAuthorizationSessionPermit, ProtocolLimits,
+    ProtocolResourceError, ProtocolRuntime, manifest_authority_exchange_timeout,
 };
 pub use resources::{
     HubBiStream, HubConnectError, HubConnection, HubConnectionEvent, HubConnectionEvents,

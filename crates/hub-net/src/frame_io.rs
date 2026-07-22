@@ -8,6 +8,8 @@ use hub_core::{
 use iroh::endpoint::{ReadExactError, RecvStream, SendStream, VarInt, WriteError};
 use tokio::time::timeout;
 
+use crate::{AuthorityTransferPermit, ProtocolResourceError};
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct OwnedFrame {
     header: FrameHeader,
@@ -41,7 +43,22 @@ pub async fn read_frame(
     allowed: &[MessageType],
     deadline: Duration,
 ) -> Result<OwnedFrame, FrameIoError> {
-    read_frame_inner(recv, allowed, deadline, false)
+    read_frame_inner(recv, allowed, deadline, false, None)
+        .await?
+        .ok_or(FrameIoError::ReadHeader(ReadExactError::FinishedEarly(0)))
+}
+
+/// Reads one authority page frame after reserving its declared bytes.
+///
+/// Call only for inbound paged authority. The supplied permit retains every
+/// successful reservation until its owner drops it after trusted use ends.
+pub async fn read_frame_with_authority_admission(
+    recv: &mut RecvStream,
+    allowed: &[MessageType],
+    deadline: Duration,
+    admission: &mut AuthorityTransferPermit,
+) -> Result<OwnedFrame, FrameIoError> {
+    read_frame_inner(recv, allowed, deadline, false, Some(admission))
         .await?
         .ok_or(FrameIoError::ReadHeader(ReadExactError::FinishedEarly(0)))
 }
@@ -53,7 +70,7 @@ pub async fn read_frame_or_eof(
     allowed: &[MessageType],
     deadline: Duration,
 ) -> Result<Option<OwnedFrame>, FrameIoError> {
-    read_frame_inner(recv, allowed, deadline, true).await
+    read_frame_inner(recv, allowed, deadline, true, None).await
 }
 
 async fn read_frame_inner(
@@ -61,6 +78,7 @@ async fn read_frame_inner(
     allowed: &[MessageType],
     deadline: Duration,
     allow_eof: bool,
+    mut authority_admission: Option<&mut AuthorityTransferPermit>,
 ) -> Result<Option<OwnedFrame>, FrameIoError> {
     let result = timeout(deadline, async {
         let mut header_bytes = [0_u8; FRAME_HEADER_LEN];
@@ -74,6 +92,13 @@ async fn read_frame_inner(
             return Err(FrameIoError::UnexpectedMessageType {
                 actual: header.message_type(),
             });
+        }
+
+        if let Some(admission) = authority_admission.as_deref_mut() {
+            let bytes = FRAME_HEADER_LEN
+                .checked_add(header.body_len() as usize)
+                .ok_or(ProtocolResourceError::AuthorityTransferByteLimit)?;
+            admission.reserve_frame_bytes(bytes)?;
         }
 
         let mut body = vec![0_u8; header.body_len() as usize];
@@ -157,6 +182,8 @@ pub enum FrameIoError {
     Write(WriteError),
     #[error("unexpected message type on this protocol: {actual:?}")]
     UnexpectedMessageType { actual: MessageType },
+    #[error(transparent)]
+    Resource(#[from] ProtocolResourceError),
     #[error(transparent)]
     Frame(FrameError),
     #[error(transparent)]

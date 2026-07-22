@@ -14,7 +14,9 @@ use crate::{
     write_wire_body,
 };
 
-use super::friend_request::{FriendReceipt, read_authority_pages, write_authority_pages};
+use super::friend_request::{
+    FriendReceipt, read_authority_pages, read_inbound_authority_pages, write_authority_pages,
+};
 
 const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -214,10 +216,14 @@ impl<S: FriendPacketService> HubProtocolHandler for FriendPacketHandler<S> {
                 return Err(AcceptError::from_err(error));
             }
         };
-        let authority_pages =
-            read_authority_pages(&mut stream, &body.sender_manifest_governance_proof)
-                .await
-                .map_err(AcceptError::from_err)?;
+        let mut authority_admission = connection.authority_transfer_resources().begin_transfer();
+        let authority_pages = read_inbound_authority_pages(
+            &mut stream,
+            &body.sender_manifest_governance_proof,
+            &mut authority_admission,
+        )
+        .await
+        .map_err(AcceptError::from_err)?;
         stream
             .require_request_end(FINISH_TIMEOUT)
             .await
@@ -227,6 +233,7 @@ impl<S: FriendPacketService> HubProtocolHandler for FriendPacketHandler<S> {
             .handle(peer, body, authority_pages)
             .await
             .map_err(AcceptError::from_err)?;
+        drop(authority_admission);
         write_wire_body(
             stream.send_mut(),
             &receipt.body,

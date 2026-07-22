@@ -25,6 +25,7 @@ const CONNECTION_EVENT_CAPACITY: usize = 64;
 const DEFAULT_PAIRING_PRE_AUTHORIZED_SESSIONS: usize = 2;
 const DEFAULT_PAIRING_PRE_AUTHORIZED_SESSIONS_PER_ENDPOINT: usize = 1;
 const DEFAULT_PAIRING_PRE_AUTHORIZED_BYTES: usize = 128 * 1024 * 1024;
+const DEFAULT_AUTHORITY_TRANSFER_BYTES: usize = 128 * 1024 * 1024;
 
 /// Slowest admitted authority-page transfer rate. This is deliberately below
 /// normal relay throughput so valid large account closures have room to finish.
@@ -550,6 +551,73 @@ pub struct PairingPreAuthorizationSessionPermit {
     _bytes: Vec<OwnedSemaphorePermit>,
 }
 
+/// Process-wide retained-byte admission for inbound paged manifest authority.
+///
+/// A router owns one instance and shares it between authority-bearing ALPN
+/// handlers. Each transfer lease keeps its page bytes reserved until the
+/// handler has finished using the decoded authority.
+#[derive(Clone, Debug)]
+pub struct AuthorityTransferResources {
+    bytes: Arc<Semaphore>,
+}
+
+impl AuthorityTransferResources {
+    #[must_use]
+    pub fn new(max_bytes: usize) -> Self {
+        assert!(
+            max_bytes > 0 && max_bytes <= u32::MAX as usize,
+            "invalid authority transfer byte budget"
+        );
+        Self {
+            bytes: Arc::new(Semaphore::new(max_bytes)),
+        }
+    }
+
+    #[must_use]
+    pub fn begin_transfer(&self) -> AuthorityTransferPermit {
+        AuthorityTransferPermit {
+            resources: self.clone(),
+            _bytes: Vec::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn available_bytes(&self) -> usize {
+        self.bytes.available_permits()
+    }
+}
+
+impl Default for AuthorityTransferResources {
+    fn default() -> Self {
+        Self::new(DEFAULT_AUTHORITY_TRANSFER_BYTES)
+    }
+}
+
+/// RAII retained-byte lease for one inbound authority transfer.
+#[derive(Debug)]
+pub struct AuthorityTransferPermit {
+    resources: AuthorityTransferResources,
+    _bytes: Vec<OwnedSemaphorePermit>,
+}
+
+impl AuthorityTransferPermit {
+    /// Reserves the already-declared complete frame size before body allocation.
+    pub fn reserve_frame_bytes(&mut self, bytes: usize) -> Result<(), ProtocolResourceError> {
+        let permits = u32::try_from(bytes)
+            .ok()
+            .filter(|permits| *permits > 0)
+            .ok_or(ProtocolResourceError::AuthorityTransferByteLimit)?;
+        let permit = self
+            .resources
+            .bytes
+            .clone()
+            .try_acquire_many_owned(permits)
+            .map_err(|_| ProtocolResourceError::AuthorityTransferByteLimit)?;
+        self._bytes.push(permit);
+        Ok(())
+    }
+}
+
 impl PairingPreAuthorizationSessionPermit {
     pub fn reserve_page_bytes(&mut self, bytes: usize) -> Result<(), ProtocolResourceError> {
         let permits = u32::try_from(bytes)
@@ -651,6 +719,54 @@ mod pairing_pre_authorization_tests {
         ));
         drop(first);
         second.reserve_page_bytes(2).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod authority_transfer_resource_tests {
+    use super::{AuthorityTransferResources, ProtocolResourceError};
+
+    #[test]
+    fn shared_budget_covers_mixed_authority_protocol_transfers() {
+        let resources = AuthorityTransferResources::new(24);
+        let mut friend_request = resources.begin_transfer();
+        let mut friend_packet = resources.begin_transfer();
+        let mut device_catalog = resources.begin_transfer();
+        let mut peer_governance = resources.begin_transfer();
+
+        friend_request.reserve_frame_bytes(6).unwrap();
+        friend_packet.reserve_frame_bytes(6).unwrap();
+        device_catalog.reserve_frame_bytes(6).unwrap();
+        peer_governance.reserve_frame_bytes(6).unwrap();
+        assert_eq!(resources.available_bytes(), 0);
+        assert!(matches!(
+            friend_request.reserve_frame_bytes(1),
+            Err(ProtocolResourceError::AuthorityTransferByteLimit)
+        ));
+
+        drop(peer_governance);
+        assert_eq!(resources.available_bytes(), 6);
+        friend_request.reserve_frame_bytes(6).unwrap();
+        assert_eq!(resources.available_bytes(), 0);
+    }
+
+    #[test]
+    fn authority_transfer_boundary_overflow_and_drop_restore_capacity() {
+        let resources = AuthorityTransferResources::new(8);
+        let mut transfer = resources.begin_transfer();
+        transfer.reserve_frame_bytes(8).unwrap();
+        assert!(matches!(
+            transfer.reserve_frame_bytes(1),
+            Err(ProtocolResourceError::AuthorityTransferByteLimit)
+        ));
+        assert_eq!(resources.available_bytes(), 0);
+        drop(transfer);
+        assert_eq!(resources.available_bytes(), 8);
+
+        let inline_authority = resources.begin_transfer();
+        assert_eq!(resources.available_bytes(), 8);
+        drop(inline_authority);
+        assert_eq!(resources.available_bytes(), 8);
     }
 }
 
@@ -853,6 +969,8 @@ pub enum ProtocolResourceError {
     PairingPreAuthorizationEndpointLimit,
     #[error("admitted pairing authority-page byte budget reached")]
     PairingPreAuthorizationByteLimit,
+    #[error("shared authority-transfer byte budget reached")]
+    AuthorityTransferByteLimit,
     #[error("post-ALPN protocol accept deadline elapsed")]
     AcceptTimeout,
     #[error("protocol connection deadline elapsed")]
@@ -865,6 +983,7 @@ pub struct HubDialer {
     protocol: HubProtocol,
     runtime: ProtocolRuntime,
     connection_events: Option<HubConnectionEvents>,
+    authority_transfer_resources: AuthorityTransferResources,
 }
 
 impl HubDialer {
@@ -874,6 +993,7 @@ impl HubDialer {
             protocol,
             runtime: ProtocolRuntime::new(ProtocolLimits::for_protocol(protocol)),
             connection_events: None,
+            authority_transfer_resources: AuthorityTransferResources::default(),
         }
     }
 
@@ -917,6 +1037,7 @@ impl HubDialer {
             endpoint.id(),
             self.runtime.clone(),
             permit,
+            self.authority_transfer_resources.clone(),
         ))
     }
 }
@@ -937,6 +1058,7 @@ pub struct HubConnection {
     inner: Connection,
     local_id: EndpointId,
     runtime: ProtocolRuntime,
+    authority_transfer_resources: AuthorityTransferResources,
     _permit: ConnectionPermit,
 }
 
@@ -972,11 +1094,13 @@ impl HubConnection {
         local_id: EndpointId,
         runtime: ProtocolRuntime,
         permit: impl Into<ConnectionPermit>,
+        authority_transfer_resources: AuthorityTransferResources,
     ) -> Self {
         Self {
             inner,
             local_id,
             runtime,
+            authority_transfer_resources,
             _permit: permit.into(),
         }
     }
@@ -989,6 +1113,11 @@ impl HubConnection {
     #[must_use]
     pub const fn local_id(&self) -> iroh::EndpointId {
         self.local_id
+    }
+
+    #[must_use]
+    pub(crate) fn authority_transfer_resources(&self) -> AuthorityTransferResources {
+        self.authority_transfer_resources.clone()
     }
 
     #[must_use]

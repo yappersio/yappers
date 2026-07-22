@@ -42,6 +42,7 @@ impl HubTransportDiagnosticEvent {
             FrameIoError::ReadHeader(_) | FrameIoError::ReadBody(_) | FrameIoError::Write(_) => {
                 HubTransportDiagnosticOutcome::TransportError
             }
+            FrameIoError::Resource(_) => HubTransportDiagnosticOutcome::TransportError,
         };
         Self {
             protocol,

@@ -18,8 +18,8 @@ use iroh::{
 use tokio::time::timeout;
 
 use crate::{
-    BlobProtocol, HubConnection, HubConnectionEvent, HubConnectionEvents, ProtocolResourceError,
-    ProtocolRuntime,
+    AuthorityTransferResources, BlobProtocol, HubConnection, HubConnectionEvent,
+    HubConnectionEvents, ProtocolResourceError, ProtocolRuntime,
 };
 
 const HANDSHAKE_ADMISSION_WINDOW: Duration = Duration::from_secs(1);
@@ -92,6 +92,7 @@ pub struct HubRouterBuilder {
     protocols: HashSet<HubProtocol>,
     blobs_registered: bool,
     connection_events: Option<HubConnectionEvents>,
+    authority_transfer_resources: AuthorityTransferResources,
 }
 
 impl HubRouterBuilder {
@@ -122,12 +123,23 @@ impl HubRouterBuilder {
             protocols: HashSet::new(),
             blobs_registered: false,
             connection_events: None,
+            authority_transfer_resources: AuthorityTransferResources::default(),
         }
     }
 
     #[must_use]
     pub fn with_connection_events(mut self, connection_events: HubConnectionEvents) -> Self {
         self.connection_events = Some(connection_events);
+        self
+    }
+
+    /// Replaces router-wide retained-byte admission for inbound authority pages.
+    #[must_use]
+    pub fn with_authority_transfer_resources(
+        mut self,
+        authority_transfer_resources: AuthorityTransferResources,
+    ) -> Self {
+        self.authority_transfer_resources = authority_transfer_resources;
         self
     }
 
@@ -150,9 +162,16 @@ impl HubRouterBuilder {
     ) -> Result<Self, HubRouterBuildError> {
         let connection_events = self.connection_events.clone();
         let local_endpoint_id = self.local_endpoint_id;
+        let authority_transfer_resources = self.authority_transfer_resources.clone();
         self.accept(
             protocol,
-            BoundedProtocolHandler::new(protocol, local_endpoint_id, handler, connection_events),
+            BoundedProtocolHandler::new(
+                protocol,
+                local_endpoint_id,
+                handler,
+                connection_events,
+                authority_transfer_resources,
+            ),
         )
     }
 
@@ -183,6 +202,7 @@ struct BoundedProtocolHandler<H> {
     runtime: ProtocolRuntime,
     protocol: HubProtocol,
     connection_events: Option<HubConnectionEvents>,
+    authority_transfer_resources: AuthorityTransferResources,
 }
 
 impl<H> BoundedProtocolHandler<H> {
@@ -191,6 +211,7 @@ impl<H> BoundedProtocolHandler<H> {
         local_endpoint_id: iroh::EndpointId,
         inner: H,
         connection_events: Option<HubConnectionEvents>,
+        authority_transfer_resources: AuthorityTransferResources,
     ) -> Self {
         Self {
             inner,
@@ -198,6 +219,7 @@ impl<H> BoundedProtocolHandler<H> {
             runtime: ProtocolRuntime::new(crate::ProtocolLimits::for_protocol(protocol)),
             protocol,
             connection_events,
+            authority_transfer_resources,
         }
     }
 }
@@ -238,6 +260,7 @@ impl<H: HubProtocolHandler> ProtocolHandler for BoundedProtocolHandler<H> {
             self.local_endpoint_id,
             self.runtime.clone(),
             permit,
+            self.authority_transfer_resources.clone(),
         );
         if let Some(handler_timeout) = self.runtime.limits().handler_timeout {
             timeout(handler_timeout, self.inner.accept(connection))

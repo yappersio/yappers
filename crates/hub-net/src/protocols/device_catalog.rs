@@ -15,9 +15,10 @@ use iroh::protocol::AcceptError;
 
 use crate::resources::AUTHORITY_PAGE_FRAME_TIMEOUT;
 use crate::{
-    AuthenticatedTransportPeer, FrameIoError, HubConnectError, HubConnection, HubDialer,
-    HubProtocol, HubProtocolHandler, HubStreamError, IrohEndpoint, IrohEndpointAddr,
-    ProtocolLimits, manifest_authority_exchange_timeout, read_frame, write_wire_body,
+    AuthenticatedTransportPeer, AuthorityTransferPermit, FrameIoError, HubConnectError,
+    HubConnection, HubDialer, HubProtocol, HubProtocolHandler, HubStreamError, IrohEndpoint,
+    IrohEndpointAddr, ProtocolLimits, manifest_authority_exchange_timeout, read_frame,
+    read_frame_with_authority_admission, write_wire_body,
 };
 
 const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
@@ -84,9 +85,14 @@ impl<S: DeviceCatalogService> HubProtocolHandler for DeviceCatalogHandler<S> {
                 DeviceCatalogServiceError::EndpointMismatch,
             ));
         }
+        let mut authority_admission = connection.authority_transfer_resources().begin_transfer();
         let authority_pages = tokio::time::timeout(
             manifest_authority_exchange_timeout(self.limits, &manifest_authority),
-            read_authority_pages(&mut stream, &manifest_authority),
+            read_inbound_authority_pages(
+                &mut stream,
+                &manifest_authority,
+                &mut authority_admission,
+            ),
         )
         .await
         .map_err(|_| AcceptError::from_err(DeviceCatalogServiceError::Rejected))?
@@ -100,6 +106,7 @@ impl<S: DeviceCatalogService> HubProtocolHandler for DeviceCatalogHandler<S> {
             .handle(peer, request.clone(), manifest_authority, authority_pages)
             .await
             .map_err(AcceptError::from_err)?;
+        drop(authority_admission);
         validate_pages(&request, &pages).map_err(AcceptError::from_err)?;
         for page in pages {
             let body = DeviceCatalogBody::from_page(&page).map_err(AcceptError::from_err)?;
@@ -213,9 +220,10 @@ async fn exchange_catalog(
     Ok(pages)
 }
 
-async fn read_authority_pages(
+async fn read_inbound_authority_pages(
     stream: &mut crate::HubBiStream,
     authority: &ManifestAuthorityCarrier,
+    admission: &mut AuthorityTransferPermit,
 ) -> Result<Vec<ManifestAuthorityPage>, FrameIoError> {
     if !authority.requires_pages() {
         return Ok(Vec::new());
@@ -223,10 +231,11 @@ async fn read_authority_pages(
     let mut reader = super::friend_request::ManifestAuthorityPageReader::new(authority)?;
     let mut pages = Vec::new();
     loop {
-        let body = read_frame(
+        let body = read_frame_with_authority_admission(
             stream.recv_mut(),
             &[MessageType::DeviceCatalog],
             AUTHORITY_PAGE_FRAME_TIMEOUT,
+            admission,
         )
         .await?
         .decode::<DeviceCatalogBody>()?;

@@ -15,10 +15,10 @@ use iroh::protocol::AcceptError;
 
 use crate::resources::{AUTHORITY_PAGE_FRAME_TIMEOUT, AUTHORITY_TRANSFER_HARD_MAX};
 use crate::{
-    AuthenticatedTransportPeer, FrameIoError, HubConnectError, HubConnection, HubConnectionEvents,
-    HubDialer, HubProtocol, HubProtocolHandler, HubStreamError, HubTransportDiagnosticEvent,
-    HubTransportDiagnosticEvents, IrohEndpoint, IrohEndpointAddr, ProtocolLimits, read_frame,
-    write_wire_body,
+    AuthenticatedTransportPeer, AuthorityTransferPermit, FrameIoError, HubConnectError,
+    HubConnection, HubConnectionEvents, HubDialer, HubProtocol, HubProtocolHandler, HubStreamError,
+    HubTransportDiagnosticEvent, HubTransportDiagnosticEvents, IrohEndpoint, IrohEndpointAddr,
+    ProtocolLimits, read_frame, read_frame_with_authority_admission, write_wire_body,
 };
 
 const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
@@ -273,9 +273,11 @@ impl<S: FriendRequestService> HubProtocolHandler for FriendRequestHandler<S> {
                 ));
             }
         };
-        let authority_pages = read_authority_pages(&mut stream, body.authority())
-            .await
-            .map_err(AcceptError::from_err)?;
+        let mut authority_admission = connection.authority_transfer_resources().begin_transfer();
+        let authority_pages =
+            read_inbound_authority_pages(&mut stream, body.authority(), &mut authority_admission)
+                .await
+                .map_err(AcceptError::from_err)?;
         stream
             .require_request_end(FINISH_TIMEOUT)
             .await
@@ -285,6 +287,7 @@ impl<S: FriendRequestService> HubProtocolHandler for FriendRequestHandler<S> {
             .handle(peer, body, authority_pages)
             .await
             .map_err(AcceptError::from_err)?;
+        drop(authority_admission);
         write_wire_body(
             stream.send_mut(),
             &receipt.body,
@@ -318,6 +321,35 @@ pub(crate) async fn read_authority_pages(
     loop {
         let page: ManifestAuthorityPage =
             crate::read_wire_body(stream.recv_mut(), AUTHORITY_PAGE_FRAME_TIMEOUT).await?;
+        let complete = reader.accept(&page)?;
+        pages.push(page);
+        if complete {
+            hub_core::manifest_authority::assemble_manifest_authority_pages(authority, &pages)
+                .map_err(|_| invalid_authority_pages())?;
+            return Ok(pages);
+        }
+    }
+}
+
+pub(crate) async fn read_inbound_authority_pages(
+    stream: &mut crate::HubBiStream,
+    authority: &ManifestAuthorityCarrier,
+    admission: &mut AuthorityTransferPermit,
+) -> Result<Vec<ManifestAuthorityPage>, FrameIoError> {
+    if !authority.requires_pages() {
+        return Ok(Vec::new());
+    }
+    let mut reader = ManifestAuthorityPageReader::new(authority)?;
+    let mut pages = Vec::new();
+    loop {
+        let page: ManifestAuthorityPage = read_frame_with_authority_admission(
+            stream.recv_mut(),
+            &[MessageType::ManifestAuthority],
+            AUTHORITY_PAGE_FRAME_TIMEOUT,
+            admission,
+        )
+        .await?
+        .decode()?;
         let complete = reader.accept(&page)?;
         pages.push(page);
         if complete {
