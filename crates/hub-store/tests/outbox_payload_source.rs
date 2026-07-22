@@ -1,7 +1,9 @@
 mod support;
 
 use hub_store::{OutboxStoreError, Store};
-use support::outbox::{TwoFillEntropy, build_envelope, recipient, sender};
+use support::outbox::{
+    TwoFillEntropy, build_friend_request_envelope as build_envelope, recipient, sender,
+};
 
 const SEALED_SOURCE: &[u8] = b"opaque-device-sealed-payload";
 

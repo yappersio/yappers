@@ -146,7 +146,6 @@ impl RelationshipRepository<'_> {
             descriptor.document_id,
             &peer_states,
         )?;
-        crate::account_view::invalidate_in_write(&write, descriptor.account_id())?;
         write.commit().map_err(StoreError::from)?;
         let peer_state = peer_states
             .into_iter()

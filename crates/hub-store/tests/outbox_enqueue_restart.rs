@@ -6,7 +6,10 @@ use redb::TableDefinition;
 
 mod support;
 
-use support::outbox::{ConstantEntropy, TwoFillEntropy, build_envelope, recipient, sender};
+use support::outbox::{
+    ConstantEntropy, TwoFillEntropy, build_friend_request_envelope as build_envelope, recipient,
+    sender,
+};
 
 #[test]
 fn store_atomic_enqueue_restart() {

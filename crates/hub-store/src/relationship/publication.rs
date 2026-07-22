@@ -1098,7 +1098,6 @@ pub(crate) fn publish_authored_relationship_in_write(
         )
         .map_err(StoreError::from)?;
     persist_usage(write, &account_usage, &directory_usage)?;
-    crate::account_view::invalidate_in_write(write, local_account)?;
     if quarantine::validate_frontier_in_write(write, local_account)? != frontier {
         return Err(RelationshipStoreError::PublicationCasConflict);
     }

@@ -1,3 +1,5 @@
+mod support;
+
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     ids::{AccountId, DeviceId, EncryptionKeyId, ManifestId},
@@ -10,19 +12,18 @@ use hub_core::{
 use hub_crypto::{
     DeviceKeyBundle, EntropyError, EntropySource, LocalMessageDirection, open_local_message,
 };
-use hub_store::{
-    MessageArchiveStoreError, OutboxAllocation, OutboxStoreError, SenderSelector, Store,
-};
+use hub_store::{MessageArchiveStoreError, OutboxAllocation, OutboxStoreError, SenderSelector};
+use support::outbox::open_store_with_accepted_contact;
 
 const TEXT_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
 
 #[test]
 fn text_enqueue_archives_and_decrypts_message() {
     let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(directory.path())).unwrap();
     let device = device(1);
     let sender = sender(&device);
     let peer = account(2);
+    let store = open_store_with_accepted_contact(directory.path(), sender.account_id, peer);
     let plaintext = b"outgoing archive text";
     let mut entropy = PatternEntropy::new(10);
 
@@ -67,10 +68,10 @@ fn text_enqueue_archives_and_decrypts_message() {
 #[test]
 fn archive_failure_rolls_back_initial_outbox_evidence() {
     let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(directory.path())).unwrap();
     let device = device(3);
     let sender = sender(&device);
     let peer = account(4);
+    let store = open_store_with_accepted_contact(directory.path(), sender.account_id, peer);
     let mut failed_entropy = PatternEntropy::new(20);
 
     let error = store
@@ -124,10 +125,10 @@ fn archive_failure_rolls_back_initial_outbox_evidence() {
 #[test]
 fn non_text_enqueue_does_not_archive_message() {
     let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(directory.path())).unwrap();
     let device = device(5);
     let sender = sender(&device);
     let peer = account(6);
+    let store = open_store_with_accepted_contact(directory.path(), sender.account_id, peer);
     let mut entropy = PatternEntropy::new(30);
 
     store
