@@ -6,9 +6,9 @@ use hub_core::{
     message::MessageType,
 };
 use iroh::endpoint::{ReadExactError, RecvStream, SendStream, VarInt, WriteError};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout, timeout_at};
 
-use crate::{AuthorityTransferPermit, ProtocolResourceError};
+use crate::{AuthorityExchangeDeadline, AuthorityTransferPermit, ProtocolResourceError};
 
 /// Per-exchange declared-frame byte admission.
 ///
@@ -37,6 +37,37 @@ impl MailboxFetchResponseFrameBudget {
             .checked_add(bytes)
             .filter(|total| *total <= self.limit)
             .ok_or(ProtocolResourceError::MailboxFetchResponseByteLimit)?;
+        Ok(())
+    }
+}
+
+/// Per-direction framed-byte admission for one authority exchange.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuthorityExchangeFrameBudget {
+    limit: usize,
+    used: usize,
+}
+
+impl AuthorityExchangeFrameBudget {
+    #[must_use]
+    pub const fn new(limit: usize) -> Self {
+        Self { limit, used: 0 }
+    }
+
+    #[must_use]
+    pub const fn used_bytes(self) -> usize {
+        self.used
+    }
+
+    pub fn reserve_frame_bytes(&mut self, bytes: usize) -> Result<(), ProtocolResourceError> {
+        let used = self
+            .used
+            .checked_add(bytes)
+            .ok_or(ProtocolResourceError::AuthorityExchangeArithmeticOverflow)?;
+        if used > self.limit {
+            return Err(ProtocolResourceError::AuthorityExchangeByteLimit);
+        }
+        self.used = used;
         Ok(())
     }
 }
@@ -117,6 +148,144 @@ pub async fn read_frame_with_byte_budget(
     )
     .await?
     .ok_or(FrameIoError::ReadHeader(ReadExactError::FinishedEarly(0)))
+}
+
+/// Reads one frame with separate absolute header and body deadlines.
+///
+/// Header shape and aggregate framed-byte admission are checked before body
+/// allocation. Body time is derived from its validated declared length and is
+/// capped by the fixed-start phase and hard exchange deadlines.
+pub async fn read_frame_with_authority_exchange_budget(
+    recv: &mut RecvStream,
+    allowed: &[MessageType],
+    header_deadline: Instant,
+    phase_deadline: Instant,
+    exchange_deadline: AuthorityExchangeDeadline,
+    budget: &mut AuthorityExchangeFrameBudget,
+) -> Result<OwnedFrame, FrameIoError> {
+    read_frame_with_authority_exchange_admission_inner(
+        recv,
+        allowed,
+        header_deadline,
+        phase_deadline,
+        exchange_deadline,
+        budget,
+        None,
+    )
+    .await
+}
+
+/// Reads one authority frame with fixed-start deadlines and both local and
+/// shared aggregate admission before body allocation.
+pub async fn read_frame_with_authority_exchange_admission(
+    recv: &mut RecvStream,
+    allowed: &[MessageType],
+    header_deadline: Instant,
+    phase_deadline: Instant,
+    exchange_deadline: AuthorityExchangeDeadline,
+    budget: &mut AuthorityExchangeFrameBudget,
+    admission: &mut AuthorityTransferPermit,
+) -> Result<OwnedFrame, FrameIoError> {
+    read_frame_with_authority_exchange_admission_inner(
+        recv,
+        allowed,
+        header_deadline,
+        phase_deadline,
+        exchange_deadline,
+        budget,
+        Some(admission),
+    )
+    .await
+}
+
+async fn read_frame_with_authority_exchange_admission_inner(
+    recv: &mut RecvStream,
+    allowed: &[MessageType],
+    header_deadline: Instant,
+    phase_deadline: Instant,
+    exchange_deadline: AuthorityExchangeDeadline,
+    budget: &mut AuthorityExchangeFrameBudget,
+    mut admission: Option<&mut AuthorityTransferPermit>,
+) -> Result<OwnedFrame, FrameIoError> {
+    let header_deadline = header_deadline
+        .min(phase_deadline)
+        .min(exchange_deadline.hard_deadline());
+    if header_deadline <= Instant::now() {
+        let _ = recv.stop(frame_abort_code());
+        return Err(FrameIoError::ReadTimeout);
+    }
+
+    let mut header_bytes = [0_u8; FRAME_HEADER_LEN];
+    let header_result = timeout_at(header_deadline, recv.read_exact(&mut header_bytes)).await;
+    match header_result {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            let _ = recv.stop(frame_abort_code());
+            return Err(FrameIoError::ReadHeader(error));
+        }
+        Err(_) => {
+            let _ = recv.stop(frame_abort_code());
+            return Err(FrameIoError::ReadTimeout);
+        }
+    }
+
+    let header = FrameHeader::decode(&header_bytes).map_err(|error| {
+        let _ = recv.stop(frame_abort_code());
+        FrameIoError::Frame(error)
+    })?;
+    if !allowed.contains(&header.message_type()) {
+        let _ = recv.stop(frame_abort_code());
+        return Err(FrameIoError::UnexpectedMessageType {
+            actual: header.message_type(),
+        });
+    }
+    let prepared = (|| {
+        let body_len = usize::try_from(header.body_len())
+            .map_err(|_| ProtocolResourceError::AuthorityExchangeByteLimit)?;
+        let frame_bytes = FRAME_HEADER_LEN
+            .checked_add(body_len)
+            .ok_or(ProtocolResourceError::AuthorityExchangeArithmeticOverflow)?;
+        budget.reserve_frame_bytes(frame_bytes)?;
+        if let Some(admission) = admission.as_mut() {
+            admission.reserve_frame_bytes(frame_bytes)?;
+        }
+        let frame_bytes = u64::try_from(frame_bytes)
+            .map_err(|_| ProtocolResourceError::AuthorityExchangeArithmeticOverflow)?;
+        let byte_limit = u64::try_from(budget.limit)
+            .map_err(|_| ProtocolResourceError::AuthorityExchangeArithmeticOverflow)?;
+        let body_deadline = exchange_deadline.frame_deadline(
+            Instant::now(),
+            frame_bytes,
+            byte_limit,
+            phase_deadline,
+        )?;
+        Ok::<_, ProtocolResourceError>((body_len, body_deadline))
+    })();
+    let (body_len, body_deadline) = match prepared {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            let _ = recv.stop(frame_abort_code());
+            return Err(error.into());
+        }
+    };
+    if body_deadline <= Instant::now() {
+        let _ = recv.stop(frame_abort_code());
+        return Err(FrameIoError::ReadTimeout);
+    }
+
+    let mut body = vec![0_u8; body_len];
+    let body_result = timeout_at(body_deadline, recv.read_exact(&mut body)).await;
+    match body_result {
+        Ok(Ok(())) => Ok(OwnedFrame { header, body }),
+        Ok(Err(error)) => {
+            let _ = recv.stop(frame_abort_code());
+            Err(FrameIoError::ReadBody(error))
+        }
+        Err(_) => {
+            let _ = recv.stop(frame_abort_code());
+            Err(FrameIoError::ReadTimeout)
+        }
+    }
 }
 
 /// Reads one frame, or returns `None` when the peer cleanly finishes before
@@ -214,6 +383,38 @@ pub async fn write_frame(
 ) -> Result<(), FrameIoError> {
     let header = FrameHeader::new(message_type, body.len()).map_err(FrameIoError::Frame)?;
     let result = timeout(deadline, async {
+        send.write_all(&header.encode())
+            .await
+            .map_err(FrameIoError::Write)?;
+        send.write_all(body).await.map_err(FrameIoError::Write)
+    })
+    .await;
+    match result {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(error)) => {
+            let _ = send.reset(frame_abort_code());
+            Err(error)
+        }
+        Err(_) => {
+            let _ = send.reset(frame_abort_code());
+            Err(FrameIoError::WriteTimeout)
+        }
+    }
+}
+
+/// Writes exactly one frame before an absolute deadline.
+pub async fn write_frame_until(
+    send: &mut SendStream,
+    message_type: MessageType,
+    body: &[u8],
+    deadline: Instant,
+) -> Result<(), FrameIoError> {
+    let header = FrameHeader::new(message_type, body.len()).map_err(FrameIoError::Frame)?;
+    if deadline <= Instant::now() {
+        let _ = send.reset(frame_abort_code());
+        return Err(FrameIoError::WriteTimeout);
+    }
+    let result = timeout_at(deadline, async {
         send.write_all(&header.encode())
             .await
             .map_err(FrameIoError::Write)?;

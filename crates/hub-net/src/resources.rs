@@ -16,7 +16,7 @@ use hub_core::{
 };
 use iroh::{Endpoint, EndpointAddr, EndpointId, Watcher};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 
 use crate::HubProtocol;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
@@ -34,6 +34,10 @@ pub const AUTHORITY_TRANSFER_MIN_RATE_BYTES_PER_SECOND: u64 = 128 * 1024;
 pub const AUTHORITY_TRANSFER_PAGE_ALLOWANCE: Duration = Duration::from_secs(1);
 /// Finite router ceiling for authority-bearing protocol handlers.
 pub const AUTHORITY_TRANSFER_HARD_MAX: Duration = Duration::from_secs(20 * 60);
+/// Maximum application/service wait inside one authority-bearing exchange.
+pub const AUTHORITY_EXCHANGE_SERVICE_ALLOWANCE: Duration = Duration::from_secs(60);
+/// Maximum framed authority bytes retained in one direction of an exchange.
+pub const AUTHORITY_EXCHANGE_DIRECTION_BYTE_LIMIT: u64 = 128 * 1024 * 1024;
 /// Per-frame deadline for admitted authority pages, including the wire header.
 pub const AUTHORITY_PAGE_FRAME_TIMEOUT: Duration = authority_page_frame_timeout_for_body_bytes(
     if MAX_ACCOUNT_GOVERNANCE_COMPACT_EVIDENCE_BODY_BYTES
@@ -55,6 +59,166 @@ const fn authority_page_frame_timeout_for_body_bytes(body_bytes: usize) -> Durat
     Duration::from_nanos(
         transfer_nanos.saturating_add(AUTHORITY_TRANSFER_PAGE_ALLOWANCE.as_nanos() as u64),
     )
+}
+
+/// Finite deadline parameters for authority-bearing request/response exchanges.
+///
+/// Production uses [`Default`]. Custom values may only tighten the production
+/// service, frame, and hard ceilings; tests use this to scale time deterministically.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuthorityExchangePolicy {
+    min_rate_bytes_per_second: u64,
+    frame_allowance: Duration,
+    service_allowance: Duration,
+    hard_max: Duration,
+}
+
+impl AuthorityExchangePolicy {
+    pub fn new(
+        min_rate_bytes_per_second: u64,
+        frame_allowance: Duration,
+        service_allowance: Duration,
+        hard_max: Duration,
+    ) -> Result<Self, ProtocolResourceError> {
+        if min_rate_bytes_per_second < AUTHORITY_TRANSFER_MIN_RATE_BYTES_PER_SECOND
+            || frame_allowance.is_zero()
+            || service_allowance.is_zero()
+            || hard_max.is_zero()
+            || frame_allowance > AUTHORITY_TRANSFER_PAGE_ALLOWANCE
+            || service_allowance > AUTHORITY_EXCHANGE_SERVICE_ALLOWANCE
+            || service_allowance > hard_max
+            || hard_max > AUTHORITY_TRANSFER_HARD_MAX
+        {
+            return Err(ProtocolResourceError::AuthorityExchangeInvalidPolicy);
+        }
+        Ok(Self {
+            min_rate_bytes_per_second,
+            frame_allowance,
+            service_allowance,
+            hard_max,
+        })
+    }
+
+    #[must_use]
+    pub const fn service_allowance(self) -> Duration {
+        self.service_allowance
+    }
+
+    fn transfer_duration(
+        self,
+        wire_bytes: u64,
+        byte_limit: u64,
+    ) -> Result<Duration, ProtocolResourceError> {
+        if wire_bytes > byte_limit {
+            return Err(ProtocolResourceError::AuthorityExchangeByteLimit);
+        }
+        let nanos = u128::from(wire_bytes)
+            .checked_mul(u128::from(NANOS_PER_SECOND))
+            .ok_or(ProtocolResourceError::AuthorityExchangeArithmeticOverflow)?
+            .div_ceil(u128::from(self.min_rate_bytes_per_second));
+        let nanos = u64::try_from(nanos)
+            .map_err(|_| ProtocolResourceError::AuthorityExchangeArithmeticOverflow)?;
+        Ok(Duration::from_nanos(nanos))
+    }
+
+    fn cumulative_duration(
+        self,
+        wire_bytes: u64,
+        byte_limit: u64,
+    ) -> Result<Duration, ProtocolResourceError> {
+        self.service_allowance
+            .checked_add(self.transfer_duration(wire_bytes, byte_limit)?)
+            .ok_or(ProtocolResourceError::AuthorityExchangeArithmeticOverflow)
+            .map(|duration| duration.min(self.hard_max))
+    }
+
+    fn frame_duration(
+        self,
+        wire_bytes: u64,
+        byte_limit: u64,
+    ) -> Result<Duration, ProtocolResourceError> {
+        self.transfer_duration(wire_bytes, byte_limit)?
+            .checked_add(self.frame_allowance)
+            .ok_or(ProtocolResourceError::AuthorityExchangeArithmeticOverflow)
+            .map(|duration| duration.min(self.hard_max))
+    }
+}
+
+impl Default for AuthorityExchangePolicy {
+    fn default() -> Self {
+        Self {
+            min_rate_bytes_per_second: AUTHORITY_TRANSFER_MIN_RATE_BYTES_PER_SECOND,
+            frame_allowance: AUTHORITY_TRANSFER_PAGE_ALLOWANCE,
+            service_allowance: AUTHORITY_EXCHANGE_SERVICE_ALLOWANCE,
+            hard_max: AUTHORITY_TRANSFER_HARD_MAX,
+        }
+    }
+}
+
+/// One fixed-start authority exchange deadline. Phase deadlines are always
+/// derived from `started_at`; receiving another frame never resets the exchange.
+#[derive(Clone, Copy, Debug)]
+pub struct AuthorityExchangeDeadline {
+    policy: AuthorityExchangePolicy,
+    started_at: Instant,
+    hard_deadline: Instant,
+}
+
+impl AuthorityExchangeDeadline {
+    pub fn start(policy: AuthorityExchangePolicy) -> Result<Self, ProtocolResourceError> {
+        Self::from_start(Instant::now(), policy)
+    }
+
+    pub fn from_start(
+        started_at: Instant,
+        policy: AuthorityExchangePolicy,
+    ) -> Result<Self, ProtocolResourceError> {
+        let hard_deadline = started_at
+            .checked_add(policy.hard_max)
+            .ok_or(ProtocolResourceError::AuthorityExchangeArithmeticOverflow)?;
+        Ok(Self {
+            policy,
+            started_at,
+            hard_deadline,
+        })
+    }
+
+    #[must_use]
+    pub const fn policy(self) -> AuthorityExchangePolicy {
+        self.policy
+    }
+
+    #[must_use]
+    pub const fn hard_deadline(self) -> Instant {
+        self.hard_deadline
+    }
+
+    pub fn cumulative_deadline(
+        self,
+        wire_bytes: u64,
+        byte_limit: u64,
+    ) -> Result<Instant, ProtocolResourceError> {
+        let duration = self.policy.cumulative_duration(wire_bytes, byte_limit)?;
+        let deadline = self
+            .started_at
+            .checked_add(duration)
+            .ok_or(ProtocolResourceError::AuthorityExchangeArithmeticOverflow)?;
+        Ok(deadline.min(self.hard_deadline))
+    }
+
+    pub fn frame_deadline(
+        self,
+        now: Instant,
+        wire_bytes: u64,
+        byte_limit: u64,
+        phase_deadline: Instant,
+    ) -> Result<Instant, ProtocolResourceError> {
+        let duration = self.policy.frame_duration(wire_bytes, byte_limit)?;
+        let deadline = now
+            .checked_add(duration)
+            .ok_or(ProtocolResourceError::AuthorityExchangeArithmeticOverflow)?;
+        Ok(deadline.min(phase_deadline).min(self.hard_deadline))
+    }
 }
 
 /// One successful outbound Hub protocol connection.
@@ -160,7 +324,7 @@ impl ProtocolLimits {
     pub const fn for_protocol(protocol: HubProtocol) -> Self {
         match protocol {
             HubProtocol::FriendRequest => Self::authority_transfer(8, 2, 1, 5, 125, 15, 15),
-            HubProtocol::FriendPacket => Self::new(16, 4, 4, 10, 60, 15, 15),
+            HubProtocol::FriendPacket => Self::authority_transfer(16, 4, 4, 10, 60, 15, 15),
             HubProtocol::DeviceSync => Self::new(8, 2, 2, 10, 65, 15, 15),
             HubProtocol::Pairing => Self::authority_transfer(8, 2, 2, 10, 120, 15, 15),
             HubProtocol::Mailbox => Self::new(16, 4, 4, 10, 60, 15, 15),
@@ -788,10 +952,11 @@ mod authority_transfer_tests {
     use crate::HubProtocol;
 
     use super::{
+        AUTHORITY_EXCHANGE_DIRECTION_BYTE_LIMIT, AUTHORITY_EXCHANGE_SERVICE_ALLOWANCE,
         AUTHORITY_PAGE_FRAME_TIMEOUT, AUTHORITY_TRANSFER_HARD_MAX,
         AUTHORITY_TRANSFER_MIN_RATE_BYTES_PER_SECOND, AUTHORITY_TRANSFER_PAGE_ALLOWANCE,
-        ProtocolLimits, authority_page_frame_timeout_for_body_bytes,
-        manifest_authority_exchange_timeout,
+        AuthorityExchangePolicy, ProtocolLimits, ProtocolResourceError,
+        authority_page_frame_timeout_for_body_bytes, manifest_authority_exchange_timeout,
     };
 
     fn authority(
@@ -882,6 +1047,56 @@ mod authority_transfer_tests {
     }
 
     #[test]
+    fn authority_exchange_policy_covers_sixty_four_mib_without_unbounded_time() {
+        let policy = AuthorityExchangePolicy::default();
+        let duration = policy
+            .cumulative_duration(64 * 1024 * 1024, AUTHORITY_EXCHANGE_DIRECTION_BYTE_LIMIT)
+            .unwrap();
+
+        assert!(duration > AUTHORITY_EXCHANGE_SERVICE_ALLOWANCE);
+        assert_eq!(duration, std::time::Duration::from_secs(9 * 60 + 32));
+        assert!(duration <= AUTHORITY_TRANSFER_HARD_MAX);
+    }
+
+    #[test]
+    fn authority_exchange_policy_fails_closed_on_cap_overflow_and_invalid_values() {
+        let policy = AuthorityExchangePolicy::default();
+        assert_eq!(
+            policy
+                .transfer_duration(
+                    AUTHORITY_EXCHANGE_DIRECTION_BYTE_LIMIT + 1,
+                    AUTHORITY_EXCHANGE_DIRECTION_BYTE_LIMIT
+                )
+                .unwrap_err(),
+            ProtocolResourceError::AuthorityExchangeByteLimit
+        );
+        assert_eq!(
+            policy.transfer_duration(u64::MAX, u64::MAX).unwrap_err(),
+            ProtocolResourceError::AuthorityExchangeArithmeticOverflow
+        );
+        assert_eq!(
+            AuthorityExchangePolicy::new(
+                0,
+                std::time::Duration::from_millis(1),
+                std::time::Duration::from_millis(1),
+                std::time::Duration::from_millis(2),
+            )
+            .unwrap_err(),
+            ProtocolResourceError::AuthorityExchangeInvalidPolicy
+        );
+        assert_eq!(
+            AuthorityExchangePolicy::new(
+                AUTHORITY_TRANSFER_MIN_RATE_BYTES_PER_SECOND - 1,
+                std::time::Duration::from_millis(1),
+                std::time::Duration::from_millis(1),
+                std::time::Duration::from_millis(2),
+            )
+            .unwrap_err(),
+            ProtocolResourceError::AuthorityExchangeInvalidPolicy
+        );
+    }
+
+    #[test]
     fn inline_authority_keeps_legacy_short_deadlines() {
         let inline = authority(1, 1, true);
         assert_eq!(
@@ -948,6 +1163,16 @@ mod authority_transfer_tests {
             manifest_refresh.frame_write_timeout,
             std::time::Duration::from_secs(15)
         );
+
+        let friend_packet = ProtocolLimits::for_protocol(HubProtocol::FriendPacket);
+        assert_eq!(
+            friend_packet.handler_timeout,
+            Some(AUTHORITY_TRANSFER_HARD_MAX)
+        );
+        assert_eq!(
+            friend_packet.connection_timeout,
+            std::time::Duration::from_secs(60)
+        );
     }
 }
 
@@ -971,6 +1196,12 @@ pub enum ProtocolResourceError {
     PairingPreAuthorizationByteLimit,
     #[error("shared authority-transfer byte budget reached")]
     AuthorityTransferByteLimit,
+    #[error("authority exchange framed-byte limit reached")]
+    AuthorityExchangeByteLimit,
+    #[error("authority exchange deadline arithmetic overflow")]
+    AuthorityExchangeArithmeticOverflow,
+    #[error("authority exchange policy exceeds production ceilings")]
+    AuthorityExchangeInvalidPolicy,
     #[error("mailbox fetch response byte budget reached")]
     MailboxFetchResponseByteLimit,
     #[error("post-ALPN protocol accept deadline elapsed")]
