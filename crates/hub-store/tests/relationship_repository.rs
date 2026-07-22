@@ -16,7 +16,7 @@ use hub_core::{
     hub_card::HubCardUnsigned,
     ids::{
         AccountId, DeliveryId, FriendRequestId, GovernanceOpId, IrohEndpointId, MailboxInboxId,
-        ManifestId, PairingSessionId, RelationshipEventId,
+        ManifestId, PacketId, PairingSessionId, RelationshipEventId,
     },
     manifest::{DeviceManifest, DirectAddresses, RelayUrls, TransportBindingUnsigned},
     pairing_bootstrap::{
@@ -52,19 +52,19 @@ use hub_crypto::{
 };
 use hub_store::{
     AccountViewCheckpointStoreError, DocumentDescriptor, InboxReceiveContext, InboxReceiveKind,
-    InboxStoreError, PairingBootstrapStoreError, RelationshipStoreError, SenderSelector, Store,
-    UntrustedAccountViewEvidence,
+    InboxStoreError, PairingBootstrapStoreError, PeerGovernanceSnapshot, RelationshipStoreError,
+    SenderSelector, StagedRelationshipPublication, Store, UntrustedAccountViewEvidence,
 };
 use hub_viewbase::{
     AccountReducerInput, CompleteGovernance, DocumentCatalog, ExternalContactEvidenceCatalog,
     ManifestCatalog, PrivateRelationshipPolicyInput, RelationshipDirectionInput,
     RelationshipDirectionQuarantine, RelationshipDocumentBaseline, RelationshipLaneInput,
     RelationshipLaneQuarantine, RelationshipLaneReduction, RelationshipLaneSelector,
-    RelationshipPairInput, ValidatedAccountViewCheckpoint, build_account_view,
-    prepare_account_view_checkpoint, prepare_relationship_document_publication,
-    project_account_relationship, reduce_account, reduce_private_relationship_policies,
-    reduce_relationship_direction, reduce_relationship_lane, reduce_relationship_pair,
-    validate_complete_governance,
+    RelationshipPairInput, ValidatedAccountViewCheckpoint,
+    ValidatedRelationshipDocumentPublication, build_account_view, prepare_account_view_checkpoint,
+    prepare_relationship_document_publication, project_account_relationship, reduce_account,
+    reduce_private_relationship_policies, reduce_relationship_direction, reduce_relationship_lane,
+    reduce_relationship_pair, validate_complete_governance,
 };
 use redb::{ReadableDatabase, ReadableTableMetadata, TableDefinition};
 
@@ -1792,7 +1792,7 @@ fn older_published_marker_recovers_after_later_document_publication() {
 }
 
 #[test]
-fn cached_governance_superset_rejects_staged_subset_before_publication() {
+fn cached_governance_superset_rejects_stale_sender_before_staging() {
     let fixture = Fixture::new();
     let event = fixture.event(1, None, 46);
     let full_reduction = fixture.reduce(std::slice::from_ref(&event));
@@ -1836,7 +1836,7 @@ fn cached_governance_superset_rejects_staged_subset_before_publication() {
         &event,
         fixture.initial_sender_governance.clone(),
     );
-    store
+    let error = store
         .relationships()
         .receive_staged_relationship(
             &subset_packet,
@@ -1845,40 +1845,185 @@ fn cached_governance_superset_rejects_staged_subset_before_publication() {
             &initial_reduction,
             |context| Ok(fixture.verified_receipt(context)),
         )
-        .unwrap();
-    let subset_candidate = store
-        .relationships()
-        .load_staged_publication(fixture.peer, subset_packet.envelope().packet_id)
-        .unwrap()
-        .unwrap();
-    let baseline = subset_candidate.document.as_ref().unwrap();
-    let subset_publication = prepare_relationship_document_publication(
-        subset_staging.relationship_descriptor.clone(),
-        Some(RelationshipDocumentBaseline {
-            revision: baseline.revision,
-            heads: &baseline.heads,
-            bytes: &baseline.bytes,
-        }),
-        subset_staging.records.as_slice(),
-    )
-    .unwrap();
-    assert!(matches!(
-        store.relationships().publish_staged_relationship(
-            &subset_candidate,
-            &initial_reduction,
-            &subset_publication,
-        ),
-        Err(RelationshipStoreError::PeerGovernanceUnavailable)
-    ));
-    assert_eq!(
+        .unwrap_err();
+    assert!(matches!(error, InboxStoreError::SenderAuthorityChanged));
+    assert!(
         store
             .relationships()
             .load_staged_publication(fixture.peer, subset_packet.envelope().packet_id)
             .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        store
+            .relationships()
+            .load_published_publication(fixture.peer, full_packet.envelope().packet_id)
             .unwrap()
-            .document
+            .unwrap()
+            .document,
+        published.document,
+    );
+}
+
+#[test]
+fn recovered_staged_publication_accepts_benign_governance_advance() {
+    let fixture = Fixture::new();
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let recovery = fixture.prepare_recovered_publication(&store, 162);
+
+    let published = store
+        .relationships()
+        .publish_recovered_staged_relationship(
+            &recovery.candidate,
+            &recovery.current_peer_governance,
+            &recovery.current_lane,
+            &recovery.publication,
+        )
+        .unwrap();
+    assert_eq!(
+        published.marker.state,
+        RelationshipPublicationState::PUBLISHED
+    );
+    assert_eq!(
+        store
+            .relationships()
+            .usage(fixture.peer)
+            .unwrap()
+            .event_count,
+        1
+    );
+    assert_eq!(
+        store
+            .relationships()
+            .usage(fixture.peer)
+            .unwrap()
+            .staging_count,
+        0
+    );
+    assert!(matches!(
+        store.relationships().publish_recovered_staged_relationship(
+            &recovery.candidate,
+            &recovery.current_peer_governance,
+            &recovery.current_lane,
+            &recovery.publication,
+        ),
+        Err(RelationshipStoreError::PublicationCasConflict)
+    ));
+}
+
+#[test]
+fn recovered_staged_publication_rejects_concurrent_governance_advance_without_effects() {
+    let fixture = Fixture::new();
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let recovery = fixture.prepare_recovered_publication(&store, 163);
+    store
+        .peer_governance()
+        .merge_verified_closure(
+            fixture.peer,
+            fixture.account(),
+            &fixture.sender_governance_after_current(),
+        )
+        .unwrap();
+    let usage_before = store.relationships().usage(fixture.peer).unwrap();
+    let quarantine_before = store
+        .relationships()
+        .quarantine_frontier(fixture.peer)
+        .unwrap();
+
+    assert!(matches!(
+        store.relationships().publish_recovered_staged_relationship(
+            &recovery.candidate,
+            &recovery.current_peer_governance,
+            &recovery.current_lane,
+            &recovery.publication,
+        ),
+        Err(RelationshipStoreError::PublicationCasConflict)
+    ));
+    assert_eq!(
+        store.relationships().usage(fixture.peer).unwrap(),
+        usage_before
+    );
+    assert_eq!(
+        store
+            .relationships()
+            .quarantine_frontier(fixture.peer)
             .unwrap(),
-        published.document
+        quarantine_before
+    );
+    let staged = store
+        .relationships()
+        .load_staged_publication(fixture.peer, recovery.candidate.marker.packet_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(staged.marker, recovery.candidate.marker);
+    assert_eq!(staged.staging, recovery.candidate.staging);
+    assert!(staged.document.is_none());
+}
+
+#[test]
+fn live_staged_publication_still_rejects_benignly_stale_governance() {
+    let fixture = Fixture::new();
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let recovery = fixture.prepare_recovered_publication(&store, 164);
+
+    assert!(matches!(
+        store.relationships().publish_staged_relationship(
+            &recovery.candidate,
+            &recovery.current_lane,
+            &recovery.publication,
+        ),
+        Err(RelationshipStoreError::InvalidStagingAuthority)
+    ));
+    assert_eq!(
+        store
+            .relationships()
+            .usage(fixture.peer)
+            .unwrap()
+            .event_count,
+        0
+    );
+    assert_eq!(
+        store
+            .relationships()
+            .usage(fixture.peer)
+            .unwrap()
+            .staging_count,
+        1
+    );
+}
+
+#[test]
+fn recovered_staged_publication_rejects_marker_packet_mismatch() {
+    let fixture = Fixture::new();
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let recovery = fixture.prepare_recovered_publication(&store, 165);
+    let mut mismatched = recovery.candidate.clone();
+    mismatched.marker.packet_id = PacketId::from_bytes([254; 32]);
+    let usage_before = store.relationships().usage(fixture.peer).unwrap();
+
+    assert!(matches!(
+        store.relationships().publish_recovered_staged_relationship(
+            &mismatched,
+            &recovery.current_peer_governance,
+            &recovery.current_lane,
+            &recovery.publication,
+        ),
+        Err(RelationshipStoreError::InvalidDocumentPublication)
+    ));
+    assert_eq!(
+        store.relationships().usage(fixture.peer).unwrap(),
+        usage_before
+    );
+    assert!(
+        store
+            .relationships()
+            .load_staged_publication(fixture.peer, recovery.candidate.marker.packet_id)
+            .unwrap()
+            .is_some()
     );
 }
 
@@ -2330,6 +2475,13 @@ fn relationship_reservation_requires_the_published_account_document_reserve() {
     );
 }
 
+struct RecoveredPublicationFixture {
+    candidate: StagedRelationshipPublication,
+    current_peer_governance: PeerGovernanceSnapshot,
+    current_lane: RelationshipLaneReduction,
+    publication: ValidatedRelationshipDocumentPublication,
+}
+
 struct Fixture {
     root: hub_crypto::RootSigningKey,
     device: DeviceKeyBundle,
@@ -2493,6 +2645,102 @@ impl Fixture {
 
     fn account(&self) -> AccountId {
         self.root.account_id()
+    }
+
+    fn prepare_recovered_publication(
+        &self,
+        store: &Store,
+        marker: u8,
+    ) -> RecoveredPublicationFixture {
+        let event = self.event(1, None, marker);
+        let staged_lane =
+            self.reduce_with_governance(&self.initial_governance, std::slice::from_ref(&event));
+        let (packet, plaintext) = self.relationship_packet_with_manifest(
+            &event,
+            u64::from(marker),
+            marker,
+            &self.initial_sender_manifest,
+        );
+        let staging =
+            self.staging_with_governance(&packet, &event, self.initial_sender_governance.clone());
+        store
+            .relationships()
+            .receive_staged_relationship(&packet, &plaintext, &staging, &staged_lane, |context| {
+                Ok(self.verified_receipt(context))
+            })
+            .unwrap();
+        let candidate = store
+            .relationships()
+            .load_staged_publication(self.peer, packet.envelope().packet_id)
+            .unwrap()
+            .unwrap();
+        store
+            .peer_governance()
+            .merge_verified_closure(self.peer, self.account(), self.sender_governance.as_slice())
+            .unwrap();
+        let current_peer_governance = store
+            .peer_governance()
+            .snapshot(self.peer, self.account())
+            .unwrap()
+            .unwrap();
+        let current_lane = self.reduce(std::slice::from_ref(&event));
+        let publication = prepare_relationship_document_publication(
+            staging.relationship_descriptor.clone(),
+            None,
+            staging.records.as_slice(),
+        )
+        .unwrap();
+        RecoveredPublicationFixture {
+            candidate,
+            current_peer_governance,
+            current_lane,
+            publication,
+        }
+    }
+
+    fn sender_governance_after_current(&self) -> Vec<RootGovernanceEnvelope> {
+        let device = DeviceKeyBundle::generate(
+            1,
+            &mut ScriptEntropy {
+                values: [[72; 32], [73; 32], [74; 32]],
+                index: 0,
+            },
+        )
+        .unwrap();
+        let binding = device
+            .sign_transport_binding(TransportBindingUnsigned {
+                version: WireVersion::new(),
+                account_id: self.account(),
+                device_id: device.device_id(),
+                device_generation: device.generation(),
+                iroh_endpoint_id: IrohEndpointId::from_bytes([75; 32]),
+                addressing_generation: 1,
+                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+            })
+            .unwrap();
+        let references = GovernanceRefs::new(
+            self.sender_manifest
+                .id_body
+                .governance_heads
+                .as_slice()
+                .to_vec(),
+        )
+        .unwrap();
+        let authorization = self
+            .root
+            .authorize_device(
+                &device,
+                binding,
+                self.sender_manifest.id_body.mailbox_inbox_id,
+                references,
+                2,
+            )
+            .unwrap();
+        let mut operations = self.sender_governance.as_slice().to_vec();
+        operations.push(authorization);
+        operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
+        operations
     }
 
     fn authority_guard(&self, store: &Store) -> hub_store::PeerGovernanceFrontierGuard {

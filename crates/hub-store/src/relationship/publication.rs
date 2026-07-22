@@ -32,7 +32,8 @@ use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, WriteTransact
 
 use crate::{
     InboxReceiveContext, InboxReceiveOutcome, InboxRepository, InboxStoreError,
-    RelationshipDocumentDescriptor, RelationshipDocumentSnapshot, Store, StoreError,
+    PeerGovernanceSnapshot, RelationshipDocumentDescriptor, RelationshipDocumentSnapshot, Store,
+    StoreError,
     documents::{account_document_count, load_relationship_document_in_read},
     schema,
 };
@@ -116,6 +117,12 @@ enum RelationshipStagingDisposition {
     Staged,
     Muted,
     Held,
+}
+
+#[derive(Clone, Copy)]
+enum StagedPublicationMode<'a> {
+    Live,
+    Recovery(&'a PeerGovernanceSnapshot),
 }
 
 fn publication_account_range(
@@ -538,6 +545,56 @@ impl RelationshipRepository<'_> {
         let previous_metrics = persisted_metrics(publication.previous_metrics())?;
         let next_metrics = persisted_metrics(publication.next_metrics())?;
         validate_staged_lane_authority(self.store, &candidate.staging, verified_lane)?;
+        self.publish_validated_staged_relationship(
+            candidate,
+            verified_lane,
+            publication,
+            previous_metrics,
+            next_metrics,
+            StagedPublicationMode::Live,
+        )
+    }
+
+    pub fn publish_recovered_staged_relationship(
+        &self,
+        candidate: &StagedRelationshipPublication,
+        expected_current_peer_governance: &PeerGovernanceSnapshot,
+        verified_lane: &RelationshipLaneReduction,
+        publication: &ValidatedRelationshipDocumentPublication,
+    ) -> Result<PublishedRelationshipPublication, RelationshipStoreError> {
+        let previous_metrics = persisted_metrics(publication.previous_metrics())?;
+        let next_metrics = persisted_metrics(publication.next_metrics())?;
+        validate_staged_marker(
+            candidate.staging.local_account,
+            candidate.staging.packet_id,
+            &candidate.marker,
+            &candidate.staging,
+        )
+        .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
+        validate_recovered_staged_lane_authority(
+            &candidate.staging,
+            expected_current_peer_governance,
+            verified_lane,
+        )?;
+        self.publish_validated_staged_relationship(
+            candidate,
+            verified_lane,
+            publication,
+            previous_metrics,
+            next_metrics,
+            StagedPublicationMode::Recovery(expected_current_peer_governance),
+        )
+    }
+
+    fn publish_validated_staged_relationship(
+        &self,
+        candidate: &StagedRelationshipPublication,
+        verified_lane: &RelationshipLaneReduction,
+        publication: &ValidatedRelationshipDocumentPublication,
+        previous_metrics: PersistedDocumentMetrics,
+        next_metrics: PersistedDocumentMetrics,
+        mode: StagedPublicationMode<'_>,
+    ) -> Result<PublishedRelationshipPublication, RelationshipStoreError> {
         let descriptor =
             RelationshipDocumentDescriptor::new(candidate.staging.relationship_descriptor.clone())?;
         let baseline = candidate.document.as_ref().map(|document| {
@@ -605,7 +662,11 @@ impl RelationshipRepository<'_> {
             descriptor.id_body.peer_account,
         )
         .map_err(|_| RelationshipStoreError::PeerGovernanceUnavailable)?;
-        if current_peer_governance != candidate.peer_governance_frontier {
+        let expected_peer_governance = match mode {
+            StagedPublicationMode::Live => candidate.peer_governance_frontier.as_ref(),
+            StagedPublicationMode::Recovery(snapshot) => Some(&snapshot.frontier),
+        };
+        if current_peer_governance.as_ref() != expected_peer_governance {
             return Err(RelationshipStoreError::PublicationCasConflict);
         }
 
@@ -630,27 +691,33 @@ impl RelationshipRepository<'_> {
         }
 
         append_verified_lane_in_write(&write, candidate.marker.local_account, verified_lane)?;
-        let _peer_governance_frontier = if candidate.staging.governance.is_empty() {
-            current_peer_governance.ok_or(RelationshipStoreError::PeerGovernanceUnavailable)?
-        } else {
-            let frontier = crate::peer_governance::merge_in_write(
-                &write,
-                candidate.marker.local_account,
-                descriptor.id_body.peer_account,
-                candidate.staging.governance.as_slice(),
-            )
-            .map_err(|_| RelationshipStoreError::PeerGovernanceUnavailable)?;
-            if !crate::peer_governance::frontier_matches_evidence(
-                &frontier,
-                candidate.marker.local_account,
-                descriptor.id_body.peer_account,
-                candidate.staging.governance.as_slice(),
-            )
-            .map_err(|_| RelationshipStoreError::PeerGovernanceUnavailable)?
-            {
-                return Err(RelationshipStoreError::PeerGovernanceUnavailable);
+        let _peer_governance_frontier = match mode {
+            StagedPublicationMode::Recovery(_) => {
+                current_peer_governance.ok_or(RelationshipStoreError::PeerGovernanceUnavailable)?
             }
-            frontier
+            StagedPublicationMode::Live if candidate.staging.governance.is_empty() => {
+                current_peer_governance.ok_or(RelationshipStoreError::PeerGovernanceUnavailable)?
+            }
+            StagedPublicationMode::Live => {
+                let frontier = crate::peer_governance::merge_in_write(
+                    &write,
+                    candidate.marker.local_account,
+                    descriptor.id_body.peer_account,
+                    candidate.staging.governance.as_slice(),
+                )
+                .map_err(|_| RelationshipStoreError::PeerGovernanceUnavailable)?;
+                if !crate::peer_governance::frontier_matches_evidence(
+                    &frontier,
+                    candidate.marker.local_account,
+                    descriptor.id_body.peer_account,
+                    candidate.staging.governance.as_slice(),
+                )
+                .map_err(|_| RelationshipStoreError::PeerGovernanceUnavailable)?
+                {
+                    return Err(RelationshipStoreError::PeerGovernanceUnavailable);
+                }
+                frontier
+            }
         };
         let (next_event_count, next_event_bytes) = {
             let index = write
@@ -1055,6 +1122,43 @@ fn validate_staged_lane_authority(
     staging: &RelationshipStaging,
     verified_lane: &RelationshipLaneReduction,
 ) -> Result<(), RelationshipStoreError> {
+    let event_account = validate_staged_lane_binding(staging, verified_lane)?;
+    validate_staged_governance(store, staging, verified_lane, event_account)?;
+    Ok(())
+}
+
+fn validate_recovered_staged_lane_authority(
+    staging: &RelationshipStaging,
+    expected_current_peer_governance: &PeerGovernanceSnapshot,
+    verified_lane: &RelationshipLaneReduction,
+) -> Result<(), RelationshipStoreError> {
+    let event_account = validate_staged_lane_binding(staging, verified_lane)?;
+    if expected_current_peer_governance.frontier.local_account != staging.local_account
+        || expected_current_peer_governance.frontier.peer_account != event_account
+        || expected_current_peer_governance.frontier.refresh_required
+        || !crate::peer_governance::frontier_matches_evidence(
+            &expected_current_peer_governance.frontier,
+            staging.local_account,
+            event_account,
+            &expected_current_peer_governance.operations,
+        )
+        .map_err(|_| RelationshipStoreError::PeerGovernanceUnavailable)?
+    {
+        return Err(RelationshipStoreError::InvalidStagingAuthority);
+    }
+    let current =
+        validate_complete_governance(event_account, &expected_current_peer_governance.operations)
+            .map_err(|_| RelationshipStoreError::InvalidStagingAuthority)?;
+    if current.reduction().governance_heads != verified_lane.governance_heads() {
+        return Err(RelationshipStoreError::InvalidStagingAuthority);
+    }
+    Ok(())
+}
+
+fn validate_staged_lane_binding(
+    staging: &RelationshipStaging,
+    verified_lane: &RelationshipLaneReduction,
+) -> Result<AccountId, RelationshipStoreError> {
     staging
         .validate_shape()
         .map_err(|_| RelationshipStoreError::InvalidStagingAuthority)?;
@@ -1113,8 +1217,7 @@ fn validate_staged_lane_authority(
     {
         return Err(RelationshipStoreError::InvalidStagingAuthority);
     }
-    validate_staged_governance(store, staging, verified_lane, body.account_id)?;
-    Ok(())
+    Ok(body.account_id)
 }
 
 pub(crate) fn publish_authored_relationship_in_write(
