@@ -11,6 +11,7 @@ use hub_core::{
 };
 use hub_crypto::{
     DeviceKeyBundle, EntropyError, EntropySource, PacketMetadata, encrypt_packet_with_nonce,
+    verify_receipt_for_manifest,
 };
 use hub_store::{OutboxState, SenderSelector};
 
@@ -87,9 +88,17 @@ fn repository_delivery_and_verified_receipt_survive_restart() {
         })
         .unwrap();
 
+    let authority_guard = app
+        .store()
+        .peer_governance()
+        .snapshot_with_guard(sender_account, recipient_account)
+        .unwrap()
+        .1;
+    let verified = verify_receipt_for_manifest(&receipt, &recipient_manifest).unwrap();
     let status = app
-        .deliveries()
-        .apply_receipt(&receipt, &recipient_manifest, 4_000)
+        .store()
+        .outbox()
+        .apply_receipt(verified, &authority_guard, 4_000)
         .unwrap();
     assert_eq!(status.state, OutboxState::Delivered);
     drop(app);

@@ -461,7 +461,7 @@ pub(crate) fn require_current_peer_manifest_authority(
     peer_device_generation: u32,
     authenticated_peer: Option<hub_core::ids::IrohEndpointId>,
     unknown_authority: UnknownPeerAuthority,
-) -> Result<(), FriendIngressError> {
+) -> Result<hub_store::PeerGovernanceFrontierGuard, FriendIngressError> {
     let proved_entry = proved
         .manifest
         .id_body
@@ -472,10 +472,10 @@ pub(crate) fn require_current_peer_manifest_authority(
             entry.device_id == peer_device_id && entry.device_generation == peer_device_generation
         })
         .ok_or(FriendIngressError::SenderDeviceInactive)?;
-    let current_entry = match store
+    let (current, authority_guard) = store
         .peer_governance()
-        .snapshot(local_account, peer_account)?
-    {
+        .snapshot_with_guard(local_account, peer_account)?;
+    let current_entry = match current {
         Some(snapshot) => {
             if snapshot.frontier.refresh_required {
                 return Err(FriendIngressError::PeerAuthorityRefreshRequired);
@@ -522,7 +522,7 @@ pub(crate) fn require_current_peer_manifest_authority(
     }) {
         return Err(FriendIngressError::TransportBindingMismatch);
     }
-    Ok(())
+    Ok(authority_guard)
 }
 
 #[derive(Clone, Copy)]

@@ -326,17 +326,18 @@ impl<'store> DeliveryUseCases<'store> {
             .pending_due_for_route(now_ms, local_account, peer_account, limit)
     }
 
-    pub fn apply_receipt(
+    fn apply_receipt(
         &self,
         receipt: &Receipt,
         recipient_manifest: &DeviceManifest,
+        authority_guard: &hub_store::PeerGovernanceFrontierGuard,
         observed_at_ms: u64,
     ) -> Result<OutboxStatus, ApplyReceiptError> {
         let verified = verify_receipt_for_manifest(receipt, recipient_manifest)?;
         Ok(self
             .store
             .outbox()
-            .apply_receipt(verified, observed_at_ms)?)
+            .apply_receipt(verified, authority_guard, observed_at_ms)?)
     }
 
     pub fn apply_receipt_body(
@@ -371,7 +372,7 @@ impl<'store> DeliveryUseCases<'store> {
             authority_pages,
         )
         .map_err(|error| ApplyReceiptError::ManifestProof(Box::new(error)))?;
-        crate::friend_ingress::require_current_peer_manifest_authority(
+        let authority_guard = crate::friend_ingress::require_current_peer_manifest_authority(
             self.store,
             body.receipt.unsigned.sender_account,
             body.receipt.unsigned.receiver_account,
@@ -382,7 +383,12 @@ impl<'store> DeliveryUseCases<'store> {
             crate::friend_ingress::UnknownPeerAuthority::Permit,
         )
         .map_err(|error| ApplyReceiptError::ManifestProof(Box::new(error)))?;
-        self.apply_receipt(&body.receipt, &recipient.manifest, observed_at_ms)
+        self.apply_receipt(
+            &body.receipt,
+            &recipient.manifest,
+            &authority_guard,
+            observed_at_ms,
+        )
     }
 }
 

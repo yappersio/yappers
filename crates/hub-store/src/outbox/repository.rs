@@ -1466,6 +1466,7 @@ impl<'store> OutboxRepository<'store> {
     pub fn apply_receipt(
         &self,
         verified: VerifiedReceipt,
+        authority_guard: &crate::PeerGovernanceFrontierGuard,
         observed_at_ms: u64,
     ) -> Result<OutboxStatus, OutboxStoreError> {
         let receipt = verified.receipt();
@@ -1510,6 +1511,11 @@ impl<'store> OutboxRepository<'store> {
                         && unsigned.sender_account == meta.sender.account_id
                         && unsigned.receiver_account == meta.to_account
                     {
+                        if authority_guard.local_account() != unsigned.sender_account
+                            || authority_guard.peer_account() != unsigned.receiver_account
+                        {
+                            return Err(OutboxStoreError::PeerGovernanceGuardMismatch);
+                        }
                         return Ok(OutboxStatus {
                             state: meta.state,
                             attempt_count: meta.attempt_count,
@@ -1528,6 +1534,11 @@ impl<'store> OutboxRepository<'store> {
             {
                 return Err(OutboxStoreError::ReceiptMismatch);
             }
+            if authority_guard.local_account() != unsigned.sender_account
+                || authority_guard.peer_account() != unsigned.receiver_account
+            {
+                return Err(OutboxStoreError::PeerGovernanceGuardMismatch);
+            }
             let key = revision_key(unsigned.delivery_id, unsigned.delivery_revision);
             let revision = revisions
                 .get(key.as_slice())
@@ -1542,6 +1553,20 @@ impl<'store> OutboxRepository<'store> {
                 return Err(OutboxStoreError::ReceiptMismatch);
             }
             drop(revision);
+            match crate::peer_governance::assert_frontier_guard_in_write(&write, authority_guard) {
+                Ok(()) => {}
+                Err(crate::PeerGovernanceStoreError::FrontierChanged) => {
+                    return Err(OutboxStoreError::PeerGovernanceFrontierChanged);
+                }
+                Err(error) => return Err(error.into()),
+            }
+            if authority_guard.refresh_required()
+                || authority_guard
+                    .current_manifest()
+                    .is_some_and(|manifest| verify_receipt_for_manifest(receipt, manifest).is_err())
+            {
+                return Err(OutboxStoreError::ReceiptAuthorityMismatch);
+            }
             prune_terminal_history(&mut outbox, &mut receipts, &mut attempts, &revisions)?;
             let usage_bytes = usage
                 .get(USAGE_KEY)

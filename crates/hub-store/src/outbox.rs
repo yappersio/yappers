@@ -13,7 +13,7 @@ use hub_core::{
 };
 use hub_crypto::{
     CryptoError, DeviceKeyBundle, EntropyError, EntropySource, LocalMessageDirection,
-    VerifiedReceipt,
+    VerifiedReceipt, verify_receipt_for_manifest,
 };
 use hub_viewbase::CompleteGovernance;
 use hub_viewbase::RelationshipLaneReduction;
@@ -178,6 +178,8 @@ pub enum OutboxStoreError {
     #[error(transparent)]
     Governance(#[from] crate::GovernanceStoreError),
     #[error(transparent)]
+    PeerGovernance(#[from] crate::PeerGovernanceStoreError),
+    #[error(transparent)]
     ActivityPublication(#[from] crate::ActivityPublicationStoreError),
     #[error(transparent)]
     ContentTransfer(#[from] crate::ContentTransferStoreError),
@@ -223,6 +225,12 @@ pub enum OutboxStoreError {
     PayloadSourceTooLarge,
     #[error("verified receipt does not match the pending delivery revision")]
     ReceiptMismatch,
+    #[error("verified receipt signer is not active under current peer authority")]
+    ReceiptAuthorityMismatch,
+    #[error("receipt peer-governance guard does not match receipt accounts")]
+    PeerGovernanceGuardMismatch,
+    #[error("peer-governance frontier changed before receipt commit")]
+    PeerGovernanceFrontierChanged,
     #[error("outbox nonce was already used by this sender generation")]
     NonceReuse,
     #[error("outbox pending delivery count quota exceeded")]
@@ -238,7 +246,29 @@ pub enum OutboxStoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hub_core::{
+        governance::GovernanceRefs,
+        manifest::{
+            ActiveDeviceEntry, ActiveDevices, DeviceManifest, DirectAddresses, ManifestIdBody,
+            RelayUrls, TransportBindingUnsigned, derive_manifest_id,
+        },
+        receipt::ReceiptUnsigned,
+        wire::{ContentType, ReceiptStatus, WireVersion},
+    };
+    use hub_crypto::{AccountMnemonic, PacketMetadata, encrypt_packet_with_nonce};
     use redb::ReadableTableMetadata;
+
+    const PEER_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+    struct PatternEntropy(u8);
+
+    impl EntropySource for PatternEntropy {
+        fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+            destination.fill(self.0);
+            self.0 = self.0.wrapping_add(1);
+            Ok(())
+        }
+    }
 
     #[test]
     fn packet_sequence_quota_boundary_is_exact() {
@@ -335,5 +365,172 @@ mod tests {
             );
         }
         write.commit().unwrap();
+    }
+
+    #[test]
+    fn proofless_large_authority_receipt_does_not_load_evidence_under_writer_lock() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let local_account = AccountId::from_bytes([1; 32]);
+        let local_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap();
+        let local_manifest = test_manifest(local_account, &local_device, Vec::new());
+
+        let peer_root = AccountMnemonic::import(PEER_MNEMONIC)
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap();
+        let peer_account = peer_root.account_id();
+        let peer_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(30)).unwrap();
+        let authorize = peer_root
+            .authorize_device(
+                &peer_device,
+                test_transport_binding(peer_account, &peer_device),
+                MailboxInboxId::from_bytes([31; 32]),
+                GovernanceRefs::new(Vec::new()).unwrap(),
+                0,
+            )
+            .unwrap();
+        let mut frontier = vec![authorize.unsigned.governance_op_id];
+        let mut operations = vec![authorize];
+        while operations.len() <= hub_core::limits::MANIFEST_PROOF_OPERATIONS {
+            let revoke = peer_root
+                .revoke_device(
+                    DeviceId::from_bytes([0xd7; 32]),
+                    1,
+                    0,
+                    None,
+                    GovernanceRefs::new(frontier).unwrap(),
+                    operations.len() as u64,
+                )
+                .unwrap();
+            frontier = vec![revoke.unsigned.governance_op_id];
+            operations.push(revoke);
+        }
+        let authority = hub_viewbase::validate_complete_governance(peer_account, &operations)
+            .unwrap()
+            .authority_snapshot()
+            .unwrap();
+        let peer_manifest = authority.manifest().clone();
+        store
+            .peer_governance()
+            .merge_verified_closure(local_account, peer_account, &operations)
+            .unwrap();
+
+        let sender = SenderSelector {
+            account_id: local_account,
+            device_id: local_device.device_id(),
+            device_generation: local_device.generation(),
+        };
+        let queued = store
+            .outbox()
+            .enqueue_new(
+                sender,
+                peer_account,
+                &mut PatternEntropy(50),
+                |allocation, entropy| {
+                    encrypt_packet_with_nonce(
+                        &local_device,
+                        &local_manifest,
+                        &peer_manifest,
+                        PacketMetadata {
+                            delivery_id: allocation.delivery_id,
+                            delivery_revision: allocation.delivery_revision,
+                            packet_seq: allocation.packet_seq,
+                            created_at_ms: 1_000,
+                            expires_at_ms: None,
+                            kind: PacketKind::GENERIC,
+                            content_type: ContentType::new("application/octet-stream".to_owned())
+                                .unwrap(),
+                            schema_version: 1,
+                            payload_class: PayloadClass::INLINE,
+                        },
+                        allocation.nonce,
+                        b"large authority receipt",
+                        entropy,
+                    )
+                },
+            )
+            .unwrap();
+        let receipt = peer_device
+            .sign_receipt(ReceiptUnsigned {
+                version: WireVersion::new(),
+                delivery_id: queued.envelope.delivery_id,
+                delivery_revision: queued.envelope.delivery_revision,
+                packet_id: queued.envelope.packet_id,
+                sender_account: local_account,
+                receiver_account: peer_account,
+                receiving_device: peer_device.device_id(),
+                receiving_device_generation: peer_device.generation(),
+                recipient_manifest_id: peer_manifest.manifest_id,
+                receipt_seq: 1,
+                status: ReceiptStatus::RECEIVED,
+                received_at_ms: 2_000,
+            })
+            .unwrap();
+        let verified = verify_receipt_for_manifest(&receipt, &peer_manifest).unwrap();
+        let (snapshot, guard) = store
+            .peer_governance()
+            .snapshot_with_guard(local_account, peer_account)
+            .unwrap();
+        assert_eq!(
+            snapshot.unwrap().operations.len(),
+            hub_core::limits::MANIFEST_PROOF_OPERATIONS + 1
+        );
+
+        crate::peer_governance::reset_write_evidence_load_counters();
+        let delivered = store
+            .outbox()
+            .apply_receipt(verified, &guard, 3_000)
+            .unwrap();
+        assert_eq!(delivered.state, OutboxState::Delivered);
+        assert_eq!(
+            crate::peer_governance::write_evidence_load_counters(),
+            (0, 0)
+        );
+    }
+
+    fn test_transport_binding(
+        account_id: AccountId,
+        device: &DeviceKeyBundle,
+    ) -> hub_core::manifest::TransportBinding {
+        device
+            .sign_transport_binding(TransportBindingUnsigned {
+                version: WireVersion::new(),
+                account_id,
+                device_id: device.device_id(),
+                device_generation: device.generation(),
+                iroh_endpoint_id: IrohEndpointId::from_bytes(*device.device_id().as_bytes()),
+                addressing_generation: 1,
+                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+            })
+            .unwrap()
+    }
+
+    fn test_manifest(
+        account_id: AccountId,
+        device: &DeviceKeyBundle,
+        governance_heads: Vec<GovernanceOpId>,
+    ) -> DeviceManifest {
+        let id_body = ManifestIdBody {
+            version: WireVersion::new(),
+            account_id,
+            generation: 1,
+            governance_heads: GovernanceRefs::new(governance_heads).unwrap(),
+            active_devices: ActiveDevices::new(vec![ActiveDeviceEntry {
+                device_id: device.device_id(),
+                device_generation: device.generation(),
+                signing_public_key: device.signing_key().public_key(),
+                encryption_public_key: device.encryption_key().public_key(),
+                transport_binding: test_transport_binding(account_id, device),
+            }])
+            .unwrap(),
+            mailbox_inbox_id: MailboxInboxId::from_bytes([5; 32]),
+        };
+        DeviceManifest {
+            version: WireVersion::new(),
+            manifest_id: derive_manifest_id(&id_body).unwrap(),
+            id_body,
+        }
     }
 }

@@ -18,6 +18,18 @@ use hub_store::{
 };
 use support::outbox::{TwoFillEntropy, build_envelope, recipient, sender};
 
+fn peer_authority_guard(
+    store: &Store,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> hub_store::PeerGovernanceFrontierGuard {
+    store
+        .peer_governance()
+        .snapshot_with_guard(local_account, peer_account)
+        .unwrap()
+        .1
+}
+
 fn mailbox_copy() -> OutboxMailboxCopyState {
     OutboxMailboxCopyState {
         delivery_revision: 0,
@@ -476,7 +488,15 @@ fn receipt_state_binding() {
         };
         let verified = verify_receipt_for_manifest(&receipt, &verification_manifest).unwrap();
         assert!(matches!(
-            store.outbox().apply_receipt(verified, 4_000),
+            store.outbox().apply_receipt(
+                verified,
+                &peer_authority_guard(
+                    &store,
+                    queued.envelope.from_account,
+                    queued.envelope.to_account,
+                ),
+                4_000,
+            ),
             Err(OutboxStoreError::ReceiptMismatch)
         ));
         assert_eq!(
@@ -497,7 +517,15 @@ fn receipt_state_binding() {
         InvalidReceipt::None,
     );
     let verified = verify_receipt_for_manifest(&receipt, &recipient_manifest).unwrap();
-    let delivered = store.outbox().apply_receipt(verified, 4_000).unwrap();
+    let authority_guard = peer_authority_guard(
+        &store,
+        queued.envelope.from_account,
+        queued.envelope.to_account,
+    );
+    let delivered = store
+        .outbox()
+        .apply_receipt(verified, &authority_guard, 4_000)
+        .unwrap();
     assert_eq!(delivered.state, OutboxState::Delivered);
     assert_eq!(delivered.terminal_at_ms, Some(4_000));
     assert_eq!(
@@ -512,7 +540,10 @@ fn receipt_state_binding() {
     );
     let replay = verify_receipt_for_manifest(&receipt, &recipient_manifest).unwrap();
     assert_eq!(
-        store.outbox().apply_receipt(replay, 5_000).unwrap(),
+        store
+            .outbox()
+            .apply_receipt(replay, &authority_guard, 5_000)
+            .unwrap(),
         delivered
     );
     let semantic_replay = device
@@ -528,7 +559,7 @@ fn receipt_state_binding() {
     assert_eq!(
         store
             .outbox()
-            .apply_receipt(semantic_replay, 5_100)
+            .apply_receipt(semantic_replay, &authority_guard, 5_100)
             .unwrap(),
         delivered
     );
@@ -556,6 +587,67 @@ fn receipt_state_binding() {
         OutboxState::Delivered
     );
     reopened.outbox().audit(sender()).unwrap();
+}
+
+#[test]
+fn receipt_guard_account_mismatch_leaves_pending_state_unchanged() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let mut key_entropy = TwoFillEntropy::new(124, 125);
+    let device = DeviceKeyBundle::generate(1, &mut key_entropy).unwrap();
+    let recipient_manifest = manifest(recipient(), &device, 1);
+    let mut enqueue_entropy = TwoFillEntropy::new(126, 127);
+    let queued = store
+        .outbox()
+        .enqueue_new_with_payload_source(
+            sender(),
+            recipient(),
+            &mut enqueue_entropy,
+            |allocation, entropy| {
+                let mut envelope = build_envelope(allocation, entropy)?;
+                envelope.recipient_manifest_id = recipient_manifest.manifest_id;
+                envelope.packet_id = derive_packet_id(&envelope.packet_id_body()).unwrap();
+                Ok((envelope, b"sealed-source".to_vec()))
+            },
+        )
+        .unwrap();
+    let receipt = signed_receipt(
+        &device,
+        &recipient_manifest,
+        &queued.envelope,
+        InvalidReceipt::None,
+    );
+    let verified = verify_receipt_for_manifest(&receipt, &recipient_manifest).unwrap();
+    let mismatched_guard = peer_authority_guard(
+        &store,
+        queued.envelope.from_account,
+        AccountId::from_bytes([99; 32]),
+    );
+
+    assert!(matches!(
+        store
+            .outbox()
+            .apply_receipt(verified, &mismatched_guard, 4_000),
+        Err(OutboxStoreError::PeerGovernanceGuardMismatch)
+    ));
+    assert_eq!(
+        store.outbox().get(queued.envelope.delivery_id).unwrap(),
+        Some(queued.clone())
+    );
+    assert_eq!(
+        store
+            .outbox()
+            .payload_source(queued.envelope.delivery_id)
+            .unwrap(),
+        Some(b"sealed-source".to_vec())
+    );
+    assert_eq!(
+        store
+            .outbox()
+            .archived_received_receipt_identity(queued.envelope.delivery_id)
+            .unwrap(),
+        None
+    );
 }
 
 #[test]
@@ -610,7 +702,19 @@ fn stale_manifest_revision_receipt_completes_logical_delivery() {
     );
     let verified = verify_receipt_for_manifest(&stale_receipt, &recipient_manifest).unwrap();
     assert_eq!(
-        store.outbox().apply_receipt(verified, 4_000).unwrap().state,
+        store
+            .outbox()
+            .apply_receipt(
+                verified,
+                &peer_authority_guard(
+                    &store,
+                    first.envelope.from_account,
+                    first.envelope.to_account,
+                ),
+                4_000,
+            )
+            .unwrap()
+            .state,
         OutboxState::Delivered
     );
     assert_eq!(

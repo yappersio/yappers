@@ -1,10 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(test)]
+use std::cell::Cell;
+
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     governance::RootGovernanceEnvelope,
     ids::{AccountId, GovernanceOpId},
-    manifest::ManifestGovernanceProof,
+    manifest::{DeviceManifest, ManifestGovernanceProof},
     peer_governance::{
         MAX_PEER_GOVERNANCE_RECORDS, PeerGovernanceEvidenceEntry,
         PeerGovernanceEvidenceSetHashBody, PeerGovernanceFrontier,
@@ -38,6 +41,56 @@ pub struct PeerGovernanceSnapshot {
     pub operations: Vec<RootGovernanceEnvelope>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeerGovernanceFrontierGuard {
+    local_account: AccountId,
+    peer_account: AccountId,
+    expected_frontier: Option<PeerGovernanceFrontier>,
+    current_manifest: Option<DeviceManifest>,
+}
+
+impl PeerGovernanceFrontierGuard {
+    #[must_use]
+    pub const fn local_account(&self) -> AccountId {
+        self.local_account
+    }
+
+    #[must_use]
+    pub const fn peer_account(&self) -> AccountId {
+        self.peer_account
+    }
+
+    pub(crate) fn current_manifest(&self) -> Option<&DeviceManifest> {
+        self.current_manifest.as_ref()
+    }
+
+    pub(crate) fn refresh_required(&self) -> bool {
+        self.expected_frontier
+            .as_ref()
+            .is_some_and(|frontier| frontier.refresh_required)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static PAIR_SNAPSHOT_IN_WRITE_CALLS: Cell<usize> = const { Cell::new(0) };
+    static LOAD_PAIR_IN_WRITE_CALLS: Cell<usize> = const { Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_write_evidence_load_counters() {
+    PAIR_SNAPSHOT_IN_WRITE_CALLS.set(0);
+    LOAD_PAIR_IN_WRITE_CALLS.set(0);
+}
+
+#[cfg(test)]
+pub(crate) fn write_evidence_load_counters() -> (usize, usize) {
+    (
+        PAIR_SNAPSHOT_IN_WRITE_CALLS.get(),
+        LOAD_PAIR_IN_WRITE_CALLS.get(),
+    )
+}
+
 pub struct PeerGovernanceRepository<'store> {
     store: &'store Store,
 }
@@ -63,6 +116,48 @@ impl<'store> PeerGovernanceRepository<'store> {
                 operations: snapshot.operations,
             })
         })
+    }
+
+    pub fn snapshot_with_guard(
+        &self,
+        local_account: AccountId,
+        peer_account: AccountId,
+    ) -> Result<
+        (Option<PeerGovernanceSnapshot>, PeerGovernanceFrontierGuard),
+        PeerGovernanceStoreError,
+    > {
+        if local_account == peer_account {
+            return Err(PeerGovernanceStoreError::InvalidGuard);
+        }
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let snapshot = pair_snapshot_in_read(&read, local_account, peer_account)?;
+        let current_manifest = snapshot
+            .as_ref()
+            .map(|snapshot| {
+                validate_complete_governance(peer_account, &snapshot.operations)
+                    .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?
+                    .authority_snapshot()
+                    .map(|authority| authority.manifest().clone())
+                    .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)
+            })
+            .transpose()?;
+        let guard = PeerGovernanceFrontierGuard {
+            local_account,
+            peer_account,
+            expected_frontier: snapshot.as_ref().map(|snapshot| snapshot.frontier.clone()),
+            current_manifest,
+        };
+        Ok((
+            snapshot.map(|snapshot| PeerGovernanceSnapshot {
+                frontier: snapshot.frontier,
+                operations: snapshot.operations,
+            }),
+            guard,
+        ))
     }
 
     pub fn merge_verified_closure(
@@ -317,6 +412,30 @@ pub(crate) fn frontier_in_write(
     load_frontier_in_write(write, local_account, peer_account)
 }
 
+pub(crate) fn assert_frontier_guard_in_write(
+    write: &WriteTransaction,
+    guard: &PeerGovernanceFrontierGuard,
+) -> Result<(), PeerGovernanceStoreError> {
+    if guard.local_account == guard.peer_account
+        || guard.expected_frontier.as_ref().is_some_and(|frontier| {
+            frontier.local_account != guard.local_account
+                || frontier.peer_account != guard.peer_account
+        })
+        || guard.expected_frontier.is_some() != guard.current_manifest.is_some()
+        || guard
+            .current_manifest
+            .as_ref()
+            .is_some_and(|manifest| manifest.id_body.account_id != guard.peer_account)
+    {
+        return Err(PeerGovernanceStoreError::InvalidGuard);
+    }
+    if frontier_in_write(write, guard.local_account, guard.peer_account)? != guard.expected_frontier
+    {
+        return Err(PeerGovernanceStoreError::FrontierChanged);
+    }
+    Ok(())
+}
+
 pub(crate) fn mark_refresh_required_in_write(
     write: &WriteTransaction,
     local_account: AccountId,
@@ -366,6 +485,8 @@ pub(crate) fn pair_snapshot_in_write(
     local_account: AccountId,
     peer_account: AccountId,
 ) -> Result<Option<PeerGovernanceReadSnapshot>, PeerGovernanceStoreError> {
+    #[cfg(test)]
+    PAIR_SNAPSHOT_IN_WRITE_CALLS.set(PAIR_SNAPSHOT_IN_WRITE_CALLS.get() + 1);
     let operations = load_pair_in_write(write, local_account, peer_account)?;
     let frontier = load_frontier_in_write(write, local_account, peer_account)?;
     match (frontier, operations.is_empty()) {
@@ -538,6 +659,8 @@ fn load_pair_in_write(
     local_account: AccountId,
     peer_account: AccountId,
 ) -> Result<BTreeMap<GovernanceOpId, RootGovernanceEnvelope>, PeerGovernanceStoreError> {
+    #[cfg(test)]
+    LOAD_PAIR_IN_WRITE_CALLS.set(LOAD_PAIR_IN_WRITE_CALLS.get() + 1);
     let table = write
         .open_table(schema::PEER_GOVERNANCE_EVIDENCE)
         .map_err(StoreError::from)?;
@@ -1018,6 +1141,10 @@ pub enum PeerGovernanceStoreError {
     RevisionExhausted,
     #[error("peer-governance refresh is in progress")]
     RefreshInProgress,
+    #[error("peer-governance frontier guard is invalid")]
+    InvalidGuard,
+    #[error("peer-governance frontier changed before guarded commit")]
+    FrontierChanged,
     #[error("peer-governance repository is corrupt")]
     Corrupt,
 }
