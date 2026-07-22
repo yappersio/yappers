@@ -10,6 +10,37 @@ use tokio::time::timeout;
 
 use crate::{AuthorityTransferPermit, ProtocolResourceError};
 
+/// Per-exchange declared-frame byte admission.
+///
+/// The owner keeps this local to one response exchange. Reservations are not
+/// released because received bytes remain part of that exchange's response.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MailboxFetchResponseFrameBudget {
+    limit: usize,
+    used: usize,
+}
+
+impl MailboxFetchResponseFrameBudget {
+    #[must_use]
+    pub const fn new(limit: usize) -> Self {
+        Self { limit, used: 0 }
+    }
+
+    #[must_use]
+    pub const fn used_bytes(self) -> usize {
+        self.used
+    }
+
+    pub fn reserve_frame_bytes(&mut self, bytes: usize) -> Result<(), ProtocolResourceError> {
+        self.used = self
+            .used
+            .checked_add(bytes)
+            .filter(|total| *total <= self.limit)
+            .ok_or(ProtocolResourceError::MailboxFetchResponseByteLimit)?;
+        Ok(())
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct OwnedFrame {
     header: FrameHeader,
@@ -58,9 +89,34 @@ pub async fn read_frame_with_authority_admission(
     deadline: Duration,
     admission: &mut AuthorityTransferPermit,
 ) -> Result<OwnedFrame, FrameIoError> {
-    read_frame_inner(recv, allowed, deadline, false, Some(admission))
-        .await?
-        .ok_or(FrameIoError::ReadHeader(ReadExactError::FinishedEarly(0)))
+    read_frame_inner(
+        recv,
+        allowed,
+        deadline,
+        false,
+        Some(FrameAdmission::Authority(admission)),
+    )
+    .await?
+    .ok_or(FrameIoError::ReadHeader(ReadExactError::FinishedEarly(0)))
+}
+
+/// Reads one frame after reserving its declared complete wire size in a local
+/// response budget, before body allocation or read.
+pub async fn read_frame_with_byte_budget(
+    recv: &mut RecvStream,
+    allowed: &[MessageType],
+    deadline: Duration,
+    budget: &mut MailboxFetchResponseFrameBudget,
+) -> Result<OwnedFrame, FrameIoError> {
+    read_frame_inner(
+        recv,
+        allowed,
+        deadline,
+        false,
+        Some(FrameAdmission::MailboxFetchResponse(budget)),
+    )
+    .await?
+    .ok_or(FrameIoError::ReadHeader(ReadExactError::FinishedEarly(0)))
 }
 
 /// Reads one frame, or returns `None` when the peer cleanly finishes before
@@ -78,7 +134,7 @@ async fn read_frame_inner(
     allowed: &[MessageType],
     deadline: Duration,
     allow_eof: bool,
-    mut authority_admission: Option<&mut AuthorityTransferPermit>,
+    mut admission: Option<FrameAdmission<'_>>,
 ) -> Result<Option<OwnedFrame>, FrameIoError> {
     let result = timeout(deadline, async {
         let mut header_bytes = [0_u8; FRAME_HEADER_LEN];
@@ -94,14 +150,20 @@ async fn read_frame_inner(
             });
         }
 
-        if let Some(admission) = authority_admission.as_deref_mut() {
-            let bytes = FRAME_HEADER_LEN
-                .checked_add(header.body_len() as usize)
-                .ok_or(ProtocolResourceError::AuthorityTransferByteLimit)?;
-            admission.reserve_frame_bytes(bytes)?;
+        let byte_limit_error = admission.as_ref().map_or(
+            ProtocolResourceError::MailboxFetchResponseByteLimit,
+            FrameAdmission::byte_limit_error,
+        );
+        let body_len = usize::try_from(header.body_len()).map_err(|_| byte_limit_error)?;
+        if let Some(admission) = admission.as_mut() {
+            admission.reserve_frame_bytes(
+                FRAME_HEADER_LEN
+                    .checked_add(body_len)
+                    .ok_or(byte_limit_error)?,
+            )?;
         }
 
-        let mut body = vec![0_u8; header.body_len() as usize];
+        let mut body = vec![0_u8; body_len];
         recv.read_exact(&mut body)
             .await
             .map_err(FrameIoError::ReadBody)?;
@@ -117,6 +179,27 @@ async fn read_frame_inner(
         Err(_) => {
             let _ = recv.stop(frame_abort_code());
             Err(FrameIoError::ReadTimeout)
+        }
+    }
+}
+
+enum FrameAdmission<'a> {
+    Authority(&'a mut AuthorityTransferPermit),
+    MailboxFetchResponse(&'a mut MailboxFetchResponseFrameBudget),
+}
+
+impl FrameAdmission<'_> {
+    const fn byte_limit_error(&self) -> ProtocolResourceError {
+        match self {
+            Self::Authority(_) => ProtocolResourceError::AuthorityTransferByteLimit,
+            Self::MailboxFetchResponse(_) => ProtocolResourceError::MailboxFetchResponseByteLimit,
+        }
+    }
+
+    fn reserve_frame_bytes(&mut self, bytes: usize) -> Result<(), ProtocolResourceError> {
+        match self {
+            Self::Authority(admission) => admission.reserve_frame_bytes(bytes),
+            Self::MailboxFetchResponse(budget) => budget.reserve_frame_bytes(bytes),
         }
     }
 }

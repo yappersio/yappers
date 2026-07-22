@@ -971,6 +971,8 @@ pub enum ProtocolResourceError {
     PairingPreAuthorizationByteLimit,
     #[error("shared authority-transfer byte budget reached")]
     AuthorityTransferByteLimit,
+    #[error("mailbox fetch response byte budget reached")]
+    MailboxFetchResponseByteLimit,
     #[error("post-ALPN protocol accept deadline elapsed")]
     AcceptTimeout,
     #[error("protocol connection deadline elapsed")]

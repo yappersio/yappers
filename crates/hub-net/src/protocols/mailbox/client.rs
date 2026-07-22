@@ -2,6 +2,7 @@ use std::fmt;
 
 use hub_core::{
     bounded::BoundedVec,
+    codec::WireBody,
     control::MailboxCommand,
     hub_card::HubCard,
     ids::MailboxRequestId,
@@ -16,19 +17,20 @@ use hub_core::{
 
 use super::{
     FINISH_TIMEOUT, MailboxFetchFrame, MailboxFetchFrames, MailboxItemFrame,
-    MailboxProtocolRequest, MailboxProtocolResponse, ResponseExpectation, read_authority_pages,
+    MailboxProtocolRequest, MailboxProtocolResponse, ResponseExpectation,
     reserve_fetch_complete_response_bytes, reserve_fetch_response_bytes, validate_response,
     write_authority_pages,
 };
 use crate::{
     FrameIoError, HubConnectError, HubConnection, HubConnectionEvents, HubDialer, HubProtocol,
-    HubStreamError, IrohEndpoint, IrohEndpointAddr, ProtocolLimits, read_wire_body,
-    write_wire_body,
+    HubStreamError, IrohEndpoint, IrohEndpointAddr, MailboxFetchResponseFrameBudget,
+    ProtocolLimits, read_frame_with_byte_budget, read_wire_body, write_wire_body,
 };
 
 #[derive(Clone, Debug)]
 pub struct MailboxClient {
     dialer: HubDialer,
+    fetch_response_byte_limit: usize,
 }
 
 impl MailboxClient {
@@ -36,6 +38,7 @@ impl MailboxClient {
     pub fn new() -> Self {
         Self {
             dialer: HubDialer::new(HubProtocol::Mailbox),
+            fetch_response_byte_limit: super::MAX_MAILBOX_FETCH_RESPONSE_BYTES,
         }
     }
 
@@ -43,7 +46,16 @@ impl MailboxClient {
     pub fn with_connection_events(connection_events: HubConnectionEvents) -> Self {
         Self {
             dialer: HubDialer::new(HubProtocol::Mailbox).with_connection_events(connection_events),
+            fetch_response_byte_limit: super::MAX_MAILBOX_FETCH_RESPONSE_BYTES,
         }
+    }
+
+    /// Applies a stricter local cap to one fetch response. It can never exceed
+    /// the protocol maximum.
+    #[must_use]
+    pub fn with_fetch_response_byte_limit(mut self, limit: usize) -> Self {
+        self.fetch_response_byte_limit = limit.min(super::MAX_MAILBOX_FETCH_RESPONSE_BYTES);
+        self
     }
 
     pub async fn resolve(
@@ -241,7 +253,12 @@ impl MailboxClient {
         let connection = self.dialer.connect(endpoint, destination).await?;
         let result = match tokio::time::timeout(
             self.dialer.limits().connection_timeout,
-            exchange(&connection, &request, self.dialer.limits()),
+            exchange(
+                &connection,
+                &request,
+                self.dialer.limits(),
+                self.fetch_response_byte_limit,
+            ),
         )
         .await
         {
@@ -295,13 +312,15 @@ async fn exchange(
     connection: &HubConnection,
     request: &MailboxProtocolRequest,
     limits: ProtocolLimits,
+    fetch_response_byte_limit: usize,
 ) -> Result<MailboxProtocolResponse, MailboxClientError> {
     let mut stream = connection.open_bi().await?;
     write_request(&mut stream, request, limits).await?;
     stream.finish_request()?;
     let expectation = ResponseExpectation::from_request(request)
         .map_err(|_| MailboxClientError::InvalidRequest)?;
-    let response = read_response(&mut stream, expectation, limits).await?;
+    let response =
+        read_response(&mut stream, expectation, limits, fetch_response_byte_limit).await?;
     validate_response(expectation, &response).map_err(|_| MailboxClientError::InvalidResponse)?;
     stream
         .require_response_end(FINISH_TIMEOUT)
@@ -370,6 +389,7 @@ async fn read_response(
     stream: &mut crate::HubBiStream,
     expectation: ResponseExpectation,
     limits: ProtocolLimits,
+    fetch_response_byte_limit: usize,
 ) -> Result<MailboxProtocolResponse, MailboxClientError> {
     match expectation {
         ResponseExpectation::Resolve(request_id, _) => {
@@ -416,7 +436,14 @@ async fn read_response(
             })
         }
         ResponseExpectation::Fetch(request_id, max_items) => {
-            read_fetch_response(stream, request_id, max_items, limits).await
+            read_fetch_response(
+                stream,
+                request_id,
+                max_items,
+                limits,
+                fetch_response_byte_limit,
+            )
+            .await
         }
     }
 }
@@ -426,11 +453,13 @@ async fn read_fetch_response(
     request_id: MailboxRequestId,
     max_items: u16,
     limits: ProtocolLimits,
+    fetch_response_byte_limit: usize,
 ) -> Result<MailboxProtocolResponse, MailboxClientError> {
     let mut items = Vec::new();
     let mut response_bytes = 0_usize;
+    let mut frame_budget = MailboxFetchResponseFrameBudget::new(fetch_response_byte_limit);
     loop {
-        let record = read_record(stream, limits).await?;
+        let record = read_fetch_record(stream, limits, &mut frame_budget).await?;
         if record.request_id != request_id || record.operation != MailboxOperation::FETCH {
             return Err(MailboxClientError::InvalidResponse);
         }
@@ -444,18 +473,18 @@ async fn read_fetch_response(
                 }
                 let item = match header.item_kind {
                     MailboxItemKind::PACKET => MailboxItemFrame::Packet(
-                        read_wire_body(stream.recv_mut(), limits.frame_read_timeout)
-                            .await
-                            .map_err(map_response_frame_error)?,
+                        read_fetch_wire_body(stream, limits.frame_read_timeout, &mut frame_budget)
+                            .await?,
                     ),
                     MailboxItemKind::RECEIPT => MailboxItemFrame::Receipt(
-                        read_wire_body(stream.recv_mut(), limits.frame_read_timeout)
-                            .await
-                            .map_err(map_response_frame_error)?,
+                        read_fetch_wire_body(stream, limits.frame_read_timeout, &mut frame_budget)
+                            .await?,
                     ),
                     _ => return Err(MailboxClientError::InvalidResponse),
                 };
-                let authority_pages = read_authority_pages(stream, &header.manifest_proof).await?;
+                let authority_pages =
+                    read_fetch_authority_pages(stream, &header.manifest_proof, &mut frame_budget)
+                        .await?;
                 let frame = MailboxFetchFrame {
                     header,
                     item,
@@ -466,8 +495,12 @@ async fn read_fetch_response(
                 items.push(frame);
             }
             DecodedMailboxRecord::FetchComplete(complete) => {
-                reserve_fetch_complete_response_bytes(response_bytes, request_id, &complete)
-                    .map_err(|_| MailboxClientError::InvalidResponse)?;
+                let canonical_response_bytes =
+                    reserve_fetch_complete_response_bytes(response_bytes, request_id, &complete)
+                        .map_err(|_| MailboxClientError::InvalidResponse)?;
+                if canonical_response_bytes != frame_budget.used_bytes() {
+                    return Err(MailboxClientError::InvalidResponse);
+                }
                 let items =
                     BoundedVec::new(items).map_err(|_| MailboxClientError::InvalidResponse)?;
                 return Ok(MailboxProtocolResponse::Fetch {
@@ -477,6 +510,58 @@ async fn read_fetch_response(
                 });
             }
             _ => return Err(MailboxClientError::InvalidResponse),
+        }
+    }
+}
+
+async fn read_fetch_record(
+    stream: &mut crate::HubBiStream,
+    limits: ProtocolLimits,
+    budget: &mut MailboxFetchResponseFrameBudget,
+) -> Result<MailboxRecord, MailboxClientError> {
+    let carrier: MailboxCommand =
+        read_fetch_wire_body(stream, limits.frame_read_timeout, budget).await?;
+    carrier
+        .decode_record()
+        .map_err(|_| MailboxClientError::InvalidResponse)
+}
+
+async fn read_fetch_wire_body<T: WireBody>(
+    stream: &mut crate::HubBiStream,
+    deadline: std::time::Duration,
+    budget: &mut MailboxFetchResponseFrameBudget,
+) -> Result<T, MailboxClientError> {
+    read_frame_with_byte_budget(stream.recv_mut(), &[T::MESSAGE_TYPE], deadline, budget)
+        .await
+        .map_err(map_response_frame_error)?
+        .decode()
+        .map_err(map_response_frame_error)
+}
+
+async fn read_fetch_authority_pages(
+    stream: &mut crate::HubBiStream,
+    authority: &hub_core::manifest_authority::ManifestAuthorityCarrier,
+    budget: &mut MailboxFetchResponseFrameBudget,
+) -> Result<Vec<ManifestAuthorityPage>, MailboxClientError> {
+    if !authority.requires_pages() {
+        return Ok(Vec::new());
+    }
+    let mut reader = super::super::friend_request::ManifestAuthorityPageReader::new(authority)
+        .map_err(map_response_frame_error)?;
+    let mut pages = Vec::new();
+    loop {
+        let page: ManifestAuthorityPage = read_fetch_wire_body(
+            stream,
+            crate::resources::AUTHORITY_PAGE_FRAME_TIMEOUT,
+            budget,
+        )
+        .await?;
+        let complete = reader.accept(&page).map_err(map_response_frame_error)?;
+        pages.push(page);
+        if complete {
+            hub_core::manifest_authority::assemble_manifest_authority_pages(authority, &pages)
+                .map_err(|_| MailboxClientError::InvalidResponse)?;
+            return Ok(pages);
         }
     }
 }

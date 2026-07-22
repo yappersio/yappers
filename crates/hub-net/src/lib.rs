@@ -45,8 +45,9 @@ pub use diagnostics::{
 };
 pub use endpoint::{EndpointConfig, EndpointHintError, EndpointMode, endpoint_addr_from_hints};
 pub use frame_io::{
-    FrameIoError, OwnedFrame, read_frame, read_frame_or_eof, read_frame_with_authority_admission,
-    read_wire_body, write_frame, write_wire_body,
+    FrameIoError, MailboxFetchResponseFrameBudget, OwnedFrame, read_frame, read_frame_or_eof,
+    read_frame_with_authority_admission, read_frame_with_byte_budget, read_wire_body, write_frame,
+    write_wire_body,
 };
 pub use protocols::{
     DeviceCatalogClient, DeviceCatalogClientError, DeviceCatalogHandler, DeviceCatalogService,
