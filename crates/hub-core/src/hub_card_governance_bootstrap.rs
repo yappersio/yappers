@@ -466,9 +466,7 @@ pub fn assemble_hub_card_governance_bootstrap_pages(
         return Err(HubCardGovernanceBootstrapShapeError::InvalidPagination);
     }
     let claimed_operation_count = anchor.unsigned.operation_count as usize;
-    let page_limit = usize::from(request.unsigned.limit);
-    let maximum_page_count = claimed_operation_count.div_ceil(page_limit);
-    if pages.len() > maximum_page_count {
+    if pages.len() > claimed_operation_count {
         return Err(HubCardGovernanceBootstrapShapeError::InvalidPagination);
     }
 

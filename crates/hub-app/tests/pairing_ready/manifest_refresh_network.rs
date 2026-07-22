@@ -6,11 +6,15 @@ use hub_app::{
     ManifestRefreshRetryRuntimeConfig, ManifestRefreshRetryTrigger, ManifestRefreshRoute,
 };
 use hub_core::{
+    bounded::BoundedString,
     hub_card::HubCardUnsigned,
     hub_card_governance_bootstrap::{
         HubCardGovernanceBootstrapRequest, HubCardGovernanceBootstrapRequestUnsigned,
+        MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES,
+        derive_hub_card_governance_bootstrap_aggregate_closure_byte_count,
         derive_hub_card_governance_bootstrap_request_id, derive_hub_card_hash,
     },
+    limits::MANIFEST_PROOF_OPERATIONS,
     manifest::{DirectAddresses, RelayUrls},
     manifest_refresh::ManifestRefreshRequestUnsigned,
     wire::{
@@ -31,24 +35,118 @@ fn endpoint_id(secret: &IrohSecretKey) -> IrohEndpointId {
 
 const NETWORK_TRIGGER_TIMEOUT: Duration = Duration::from_secs(15);
 
+fn bulky_governance_fixture(
+    first_endpoint: IrohEndpointId,
+    second_endpoint: IrohEndpointId,
+) -> Fixture {
+    let mut fixture = Fixture::new_at(first_endpoint, second_endpoint);
+    let mailbox = fixture.bundle.manifest.id_body.mailbox_inbox_id;
+    let mut governance = fixture.governance.clone();
+    let mut parent = governance
+        .last()
+        .expect("base governance is non-empty")
+        .unsigned
+        .governance_op_id;
+    let mut logical_height = governance.len() as u64;
+
+    for marker in 40_u8..112 {
+        let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(marker)).unwrap();
+        let direct_addresses = DirectAddresses::new(
+            (0..8)
+                .map(|index| {
+                    BoundedString::try_from(format!("{marker:03}-{index:02}-{}", "d".repeat(240)))
+                        .unwrap()
+                })
+                .collect(),
+        )
+        .unwrap();
+        let relay_urls = RelayUrls::new(
+            (0..4)
+                .map(|index| {
+                    BoundedString::try_from(format!("{marker:03}-{index:02}-{}", "r".repeat(490)))
+                        .unwrap()
+                })
+                .collect(),
+        )
+        .unwrap();
+        let transport = device
+            .sign_transport_binding(TransportBindingUnsigned {
+                version: WireVersion::new(),
+                account_id: fixture.account_id(),
+                device_id: device.device_id(),
+                device_generation: device.generation(),
+                iroh_endpoint_id: IrohEndpointId::from_bytes([marker; 32]),
+                addressing_generation: 1,
+                direct_addresses,
+                relay_urls,
+            })
+            .unwrap();
+        let authorization = fixture
+            .root
+            .authorize_device(
+                &device,
+                transport,
+                mailbox,
+                GovernanceRefs::new(vec![parent]).unwrap(),
+                logical_height,
+            )
+            .unwrap();
+        parent = authorization.unsigned.governance_op_id;
+        governance.push(authorization);
+        logical_height += 1;
+
+        let revocation = fixture
+            .root
+            .revoke_device(
+                device.device_id(),
+                device.generation(),
+                0,
+                None,
+                GovernanceRefs::new(vec![parent]).unwrap(),
+                logical_height,
+            )
+            .unwrap();
+        parent = revocation.unsigned.governance_op_id;
+        governance.push(revocation);
+        logical_height += 1;
+    }
+
+    let manifest = validate_complete_governance(fixture.account_id(), &governance)
+        .unwrap()
+        .authority_snapshot()
+        .unwrap()
+        .manifest()
+        .clone();
+    fixture.bundle.catch_up.governance_heads = manifest.id_body.governance_heads.clone();
+    fixture.bundle.manifest = manifest;
+    fixture.governance = governance;
+    fixture
+}
+
 #[tokio::test]
 async fn proofless_hub_card_fetches_and_validates_governance_over_production_ingress() {
     let first_secret = IrohSecretKey::from_bytes(&[120; 32]);
     let second_secret = IrohSecretKey::from_bytes(&[121; 32]);
     let first_endpoint = endpoint_id(&first_secret);
     let second_endpoint = endpoint_id(&second_secret);
-    let fixture = Fixture::new_at(first_endpoint, second_endpoint);
+    let fixture = bulky_governance_fixture(first_endpoint, second_endpoint);
+    assert!(fixture.governance.len() <= MANIFEST_PROOF_OPERATIONS);
+    assert!(
+        derive_hub_card_governance_bootstrap_aggregate_closure_byte_count(&fixture.governance)
+            .unwrap() as usize
+            > MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES
+    );
 
     let responder_directory = tempfile::tempdir().unwrap();
     let responder_app = Arc::new(HubApp::open(Some(responder_directory.path())).unwrap());
-    let mut frontier = Vec::new();
-    for operation in &fixture.governance {
-        frontier = responder_app
-            .store()
-            .governance()
-            .append(operation, &frontier)
-            .unwrap();
-    }
+    responder_app
+        .store()
+        .governance()
+        .merge_closure(
+            &fixture.governance,
+            fixture.bundle.manifest.id_body.governance_heads.as_slice(),
+        )
+        .unwrap();
     responder_app
         .rebuild_current_account_authority(fixture.account_id())
         .unwrap();
@@ -129,7 +227,7 @@ async fn proofless_hub_card_fetches_and_validates_governance_over_production_ing
         responder_endpoint_id: first_endpoint,
         purpose: HubCardGovernanceBootstrapPurpose::HUB_CARD_IMPORT,
         request_nonce: HubCardGovernanceBootstrapRequestNonce::from_bytes([92; 32]),
-        limit: 1,
+        limit: 512,
     };
     let request = HubCardGovernanceBootstrapRequest {
         version: WireVersion::new(),
@@ -141,7 +239,21 @@ async fn proofless_hub_card_fetches_and_validates_governance_over_production_ing
         .fetch_hub_card_governance_bootstrap(&client, router.endpoint().addr(), &card, &request)
         .await
         .unwrap();
-    assert_eq!(response.pages().len(), fixture.governance.len());
+    assert!(response.pages().len() >= 2);
+    assert!(
+        response
+            .pages()
+            .iter()
+            .all(|page| page.unsigned.envelopes.len() < usize::from(request.unsigned.limit))
+    );
+    assert_eq!(
+        response
+            .pages()
+            .iter()
+            .map(|page| page.unsigned.envelopes.len())
+            .sum::<usize>(),
+        fixture.governance.len()
+    );
     let verified = verify_hub_card_governance_bootstrap_evidence(
         &card,
         &request,

@@ -64,8 +64,7 @@ impl HubCardGovernanceBootstrapResponseBuilder {
         page: HubCardGovernanceBootstrapPage,
     ) -> Result<(), HubCardGovernanceBootstrapResponseBuildError> {
         let claimed_operations = self.anchor.unsigned.operation_count as usize;
-        let maximum_pages = claimed_operations.div_ceil(usize::from(self.anchor.unsigned.limit));
-        if self.complete || self.pages.len() >= maximum_pages {
+        if self.complete || self.pages.len() >= claimed_operations {
             return Err(HubCardGovernanceBootstrapResponseBuildError::InvalidPagination);
         }
         page.validate_for_anchor(&self.anchor)?;

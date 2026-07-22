@@ -130,6 +130,19 @@ fn fixture(
     HubCardGovernanceBootstrapAnchor,
     Vec<HubCardGovernanceBootstrapPage>,
 ) {
+    fixture_with_limit(initiator_endpoint_id, responder_endpoint_id, 1)
+}
+
+fn fixture_with_limit(
+    initiator_endpoint_id: IrohEndpointId,
+    responder_endpoint_id: IrohEndpointId,
+    limit: u16,
+) -> (
+    HubCard,
+    HubCardGovernanceBootstrapRequest,
+    HubCardGovernanceBootstrapAnchor,
+    Vec<HubCardGovernanceBootstrapPage>,
+) {
     let account_id = AccountId::from_bytes([1; 32]);
     let responder_device_id = DeviceId::from_bytes([2; 32]);
     let target_manifest_id = ManifestId::from_bytes([3; 32]);
@@ -152,7 +165,7 @@ fn fixture(
         responder_endpoint_id,
         purpose: HubCardGovernanceBootstrapPurpose::HUB_CARD_IMPORT,
         request_nonce: HubCardGovernanceBootstrapRequestNonce::from_bytes([4; 32]),
-        limit: 1,
+        limit,
     };
     let request = HubCardGovernanceBootstrapRequest {
         version: WireVersion::new(),
@@ -240,6 +253,27 @@ fn fixture(
         })
         .collect();
     (card, request, anchor, pages)
+}
+
+#[test]
+fn public_builder_accepts_underfilled_pages_bounded_by_claimed_operations() {
+    let client_key = SecretKey::from_bytes(&[123; 32]);
+    let server_key = SecretKey::from_bytes(&[124; 32]);
+    let (card, request, anchor, pages) =
+        fixture_with_limit(endpoint_id(&client_key), endpoint_id(&server_key), 512);
+    assert_eq!(pages.len(), 2);
+    assert!(
+        pages
+            .iter()
+            .all(|page| page.unsigned.envelopes.len() < usize::from(request.unsigned.limit))
+    );
+
+    let mut builder =
+        HubCardGovernanceBootstrapResponseBuilder::new(card, &request, anchor).unwrap();
+    for page in pages {
+        builder.push(page).unwrap();
+    }
+    builder.finish(&request).unwrap();
 }
 
 #[derive(Debug)]

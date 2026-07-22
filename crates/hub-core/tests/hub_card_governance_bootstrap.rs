@@ -195,9 +195,18 @@ fn pages_for(
     anchor: &HubCardGovernanceBootstrapAnchor,
     envelopes: &[RootGovernanceEnvelope],
 ) -> Vec<HubCardGovernanceBootstrapPage> {
-    let page_count = envelopes.len().div_ceil(usize::from(anchor.unsigned.limit));
+    pages_for_chunk_size(anchor, envelopes, usize::from(anchor.unsigned.limit))
+}
+
+fn pages_for_chunk_size(
+    anchor: &HubCardGovernanceBootstrapAnchor,
+    envelopes: &[RootGovernanceEnvelope],
+    chunk_size: usize,
+) -> Vec<HubCardGovernanceBootstrapPage> {
+    assert!((1..=usize::from(anchor.unsigned.limit)).contains(&chunk_size));
+    let page_count = envelopes.len().div_ceil(chunk_size);
     envelopes
-        .chunks(usize::from(anchor.unsigned.limit))
+        .chunks(chunk_size)
         .enumerate()
         .map(|(index, chunk)| {
             let complete = index + 1 == page_count;
@@ -271,6 +280,44 @@ fn assert_request_tamper_rejected(
     assert_eq!(
         fixture.anchor.validate_for_request(&request),
         Err(HubCardGovernanceBootstrapShapeError::BindingMismatch)
+    );
+}
+
+#[test]
+fn underfilled_public_pages_are_bounded_by_claimed_operation_count() {
+    let mut fixture = fixture(4);
+    assert_eq!(fixture.request.unsigned.limit, 512);
+    fixture.pages = pages_for_chunk_size(&fixture.anchor, &fixture.envelopes, 2);
+    assert_eq!(fixture.pages.len(), 2);
+    assert!(
+        fixture
+            .pages
+            .iter()
+            .all(|page| page.unsigned.envelopes.len() < 512)
+    );
+
+    let assembled = assemble_hub_card_governance_bootstrap_pages(
+        &fixture.card,
+        &fixture.request,
+        &fixture.anchor,
+        &fixture.pages,
+    )
+    .unwrap();
+    assert_eq!(assembled.envelopes, fixture.envelopes);
+}
+
+#[test]
+fn page_count_above_claimed_operation_count_fails_closed() {
+    let fixture = fixture(2);
+    let excess_pages = vec![fixture.pages[0].clone(); 3];
+    assert_eq!(
+        assemble_hub_card_governance_bootstrap_pages(
+            &fixture.card,
+            &fixture.request,
+            &fixture.anchor,
+            &excess_pages,
+        ),
+        Err(HubCardGovernanceBootstrapShapeError::InvalidPagination)
     );
 }
 
