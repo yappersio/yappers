@@ -67,6 +67,7 @@ mod peer_governance;
 mod profile_authoring;
 mod rebuild;
 mod relationship_authoring;
+mod relationship_delivery;
 #[allow(dead_code)] // Called by the direct friend handler after durable receipt commit.
 mod relationship_publication;
 mod retrieve;
@@ -313,6 +314,10 @@ pub use rebuild::{
 };
 pub use relationship_authoring::{
     AcceptFriendRequestError, AcceptedFriendRequest, AuthoredFriendRequest, FriendRequestAuthoring,
+};
+pub use relationship_delivery::{
+    RelationshipCloseIntent, RelationshipDeliveryClosed, RelationshipDeliveryCoordinator,
+    RelationshipDeliveryKey, RelationshipDeliveryPermit,
 };
 pub use retrieve::{ContactRetrieveError, ContactRetrieveReport, ContactRetrieveUseCases};
 pub use room_membership_authoring::{
