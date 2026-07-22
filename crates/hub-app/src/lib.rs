@@ -70,6 +70,7 @@ mod relationship_authoring;
 mod relationship_delivery;
 #[allow(dead_code)] // Called by the direct friend handler after durable receipt commit.
 mod relationship_publication;
+mod relationship_publication_runtime;
 mod retrieve;
 mod room_membership_authoring;
 mod rooms;
@@ -319,6 +320,11 @@ pub use relationship_delivery::{
     RelationshipAccountCloseIntent, RelationshipCloseIntent, RelationshipDeliveryClosed,
     RelationshipDeliveryCoordinator, RelationshipDeliveryKey, RelationshipDeliveryPermit,
 };
+pub use relationship_publication_runtime::{
+    RelationshipPublicationRuntime, RelationshipPublicationRuntimeConfig,
+    RelationshipPublicationRuntimeError, RelationshipPublicationRuntimeReport,
+    RelationshipPublicationRuntimeSnapshot, RelationshipPublicationRuntimeTrigger,
+};
 pub use retrieve::{ContactRetrieveError, ContactRetrieveReport, ContactRetrieveUseCases};
 pub use room_membership_authoring::{
     RoomMembershipAuthoring, RoomMembershipAuthoringError, RoomMembershipWrite,
@@ -423,6 +429,8 @@ pub struct HubApp {
     room_authority: sync::RoomAuthorityRegistry,
     delivery_locks: Mutex<BTreeMap<hub_core::ids::DeliveryId, Weak<tokio::sync::Mutex<()>>>>,
     relationship_delivery: RelationshipDeliveryCoordinator,
+    relationship_publication_owners:
+        relationship_publication_runtime::RelationshipPublicationOwnerRegistry,
     content_transfer_coordination:
         Mutex<BTreeMap<hub_core::ids::ContentId, Weak<ContentTransferCoordination>>>,
     account_backup_operations: Mutex<()>,
@@ -546,6 +554,8 @@ impl HubApp {
             room_authority: sync::RoomAuthorityRegistry::default(),
             delivery_locks: Mutex::new(BTreeMap::new()),
             relationship_delivery: RelationshipDeliveryCoordinator::default(),
+            relationship_publication_owners:
+                relationship_publication_runtime::RelationshipPublicationOwnerRegistry::default(),
             content_transfer_coordination: Mutex::new(BTreeMap::new()),
             account_backup_operations: Mutex::new(()),
             content_blob_operations: tokio::sync::Mutex::new(()),
