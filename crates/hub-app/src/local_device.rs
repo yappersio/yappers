@@ -236,26 +236,31 @@ fn local_ipv4_loopback_port(
     addresses: &DirectAddresses,
     relays: &RelayUrls,
 ) -> Result<Option<NonZeroU16>, LocalDeviceBindError> {
-    if addresses.is_empty() && relays.is_empty() {
-        return Ok(None);
-    }
-    let [address] = addresses.as_slice() else {
-        return Err(LocalDeviceBindError::InvalidLocalTransportRoute);
-    };
     if !relays.is_empty() {
         return Err(LocalDeviceBindError::InvalidLocalTransportRoute);
     }
-    match address.as_str().parse::<SocketAddr>() {
-        Ok(SocketAddr::V4(parsed))
-            if parsed.ip() == &Ipv4Addr::LOCALHOST
-                && address.as_str() == parsed.to_string()
-                && parsed.port() != 0 =>
-        {
-            Ok(Some(
-                NonZeroU16::new(parsed.port()).expect("nonzero port was checked"),
-            ))
+    let mut local_port = None;
+    for address in addresses.as_slice() {
+        let parsed = address
+            .as_str()
+            .parse::<SocketAddr>()
+            .map_err(|_| LocalDeviceBindError::InvalidLocalTransportRoute)?;
+        if address.as_str() != parsed.to_string() || parsed.port() == 0 {
+            return Err(LocalDeviceBindError::InvalidLocalTransportRoute);
         }
-        _ => Err(LocalDeviceBindError::InvalidLocalTransportRoute),
+        if let SocketAddr::V4(parsed) = parsed
+            && parsed.ip() == &Ipv4Addr::LOCALHOST
+        {
+            let port = NonZeroU16::new(parsed.port()).expect("nonzero port was checked");
+            if local_port.replace(port).is_some() {
+                return Err(LocalDeviceBindError::InvalidLocalTransportRoute);
+            }
+        }
+    }
+    match local_port {
+        Some(port) => Ok(Some(port)),
+        None if addresses.is_empty() => Ok(None),
+        None => Err(LocalDeviceBindError::InvalidLocalTransportRoute),
     }
 }
 

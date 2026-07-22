@@ -1,17 +1,23 @@
 #![cfg(windows)]
 
-use std::{sync::Arc, time::SystemTime};
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
 
 use hub_app::{
-    AccountContactState, AccountNetworkSupervisor, FriendDeliveryPath, HubApp,
-    InitialVaultProtector, NetworkActivityState,
+    AccountContactState, AccountNetworkRuntimeConfig, AccountNetworkSupervisor,
+    DeliveryRetryRuntimeConfig, FriendDeliveryPath, HubApp, InitialVaultProtector,
+    MailboxPollRuntimeConfig, NetworkActivityState, RetryPolicy,
 };
 use hub_core::{
     friend::FriendDisplayName,
-    wire::{ActivityDirection, ContentType},
+    wire::{ActivityDirection, ContentType, ReceiptStatus},
 };
+use hub_crypto::verify_receipt_for_manifest;
 use hub_mailbox::{MailboxService, MailboxServiceConfig};
 use hub_net::EndpointMode;
+use hub_store::OutboxState;
 
 const ACCOUNT_A_MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -89,6 +95,16 @@ async fn account_supervisors_publish_request_accept_and_packet_over_existing_end
         assert_eq!(pending_b.contacts.len(), 1);
         assert_eq!(pending_b.contacts[0].account_id, account_a);
         assert_eq!(pending_b.contacts[0].state, AccountContactState::Pending);
+        let peer_governance = app_a
+            .store()
+            .peer_governance()
+            .snapshot(account_a, account_b)
+            .unwrap()
+            .expect("inline friend-code import must persist peer governance");
+        assert_eq!(peer_governance.frontier.local_account, account_a);
+        assert_eq!(peer_governance.frontier.peer_account, account_b);
+        assert!(!peer_governance.frontier.refresh_required);
+        assert!(!peer_governance.operations.is_empty());
         mailbox.shutdown().await.unwrap();
         let accepted = network_b
             .accept_friend(requested.delivery.request_id, now_ms + 3)
@@ -142,6 +158,242 @@ async fn account_supervisors_publish_request_accept_and_packet_over_existing_end
     })
     .await
     .expect("account friendship flow must not hang");
+}
+
+#[tokio::test]
+async fn account_network_runtime_retries_pending_packet_after_restart_and_reconnect() {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let mailbox_directory = tempfile::tempdir().unwrap();
+        let mailbox = MailboxService::start(
+            MailboxServiceConfig::load_or_create(
+                Some(mailbox_directory.path()),
+                EndpointMode::LocalOnly,
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        let route =
+            hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
+
+        let directory_a = tempfile::tempdir().unwrap();
+        let directory_b = tempfile::tempdir().unwrap();
+        let app_a = Arc::new(HubApp::open(Some(directory_a.path())).unwrap());
+        let app_b = Arc::new(HubApp::open(Some(directory_b.path())).unwrap());
+        let account_a = app_a
+            .import_account(ACCOUNT_A_MNEMONIC, InitialVaultProtector::WindowsUser)
+            .unwrap()
+            .account()
+            .identity()
+            .account_id();
+        let account_b = app_b
+            .import_account(ACCOUNT_B_MNEMONIC, InitialVaultProtector::WindowsUser)
+            .unwrap()
+            .account()
+            .identity()
+            .account_id();
+        let friendship_config = AccountNetworkRuntimeConfig {
+            mailbox_poll: MailboxPollRuntimeConfig::new(Duration::from_millis(25), 8).unwrap(),
+            ..AccountNetworkRuntimeConfig::default()
+        };
+        let mut sender_network = AccountNetworkSupervisor::start_with_config(
+            Arc::clone(&app_a),
+            EndpointMode::LocalOnly,
+            route.clone(),
+            friendship_config,
+        )
+        .await
+        .unwrap();
+        let mut receiver_network = AccountNetworkSupervisor::start_with_config(
+            Arc::clone(&app_b),
+            EndpointMode::LocalOnly,
+            route.clone(),
+            friendship_config,
+        )
+        .await
+        .unwrap();
+        let now_ms = current_time_ms();
+
+        sender_network.publish_friend_code(now_ms).await.unwrap();
+        let code_b = receiver_network
+            .publish_friend_code(now_ms)
+            .await
+            .unwrap()
+            .friend_code;
+        let requested = sender_network
+            .request_friend(
+                code_b,
+                FriendDisplayName::new("Account A".to_owned()).unwrap(),
+                now_ms + 1,
+            )
+            .await
+            .unwrap();
+        let pending_b = app_b.project_account(account_b, now_ms + 2).unwrap();
+        assert_eq!(pending_b.contacts.len(), 1);
+        assert_eq!(pending_b.contacts[0].account_id, account_a);
+        assert_eq!(pending_b.contacts[0].state, AccountContactState::Pending);
+        receiver_network
+            .accept_friend(requested.delivery.request_id, now_ms + 3)
+            .await
+            .unwrap();
+        let accepted_b = app_b.project_account(account_b, now_ms + 4).unwrap();
+        assert_eq!(accepted_b.contacts[0].state, AccountContactState::Accepted);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let projected = app_a.project_account(account_a, now_ms + 4).unwrap();
+                if projected.contacts.iter().any(|contact| {
+                    contact.account_id == account_b
+                        && contact.state == AccountContactState::Accepted
+                }) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("sender must durably observe accepted friendship");
+        sender_network.refresh_after_mutation().await.unwrap();
+        assert_eq!(sender_network.route_report().unwrap().delivery_routes, 1);
+
+        mailbox.shutdown().await.unwrap();
+        receiver_network.shutdown().await.unwrap();
+
+        let pending = sender_network
+            .send_packet(
+                account_b,
+                ContentType::new("text/plain; charset=utf-8".to_owned()).unwrap(),
+                b"retry after production runtime restart",
+                now_ms + 5,
+            )
+            .await
+            .unwrap();
+        assert_eq!(pending.path, FriendDeliveryPath::Deferred);
+        assert!(
+            !pending.delivery_state_degraded,
+            "ordinary direct and mailbox unavailability must defer the delivery"
+        );
+        let delivery_id = pending.delivery_id;
+        let packet_id = pending.packet_id;
+        let pending_delivery = app_a.store().outbox().get(delivery_id).unwrap().unwrap();
+        let delivery_revision = pending_delivery.envelope.delivery_revision;
+        assert_eq!(pending_delivery.state, OutboxState::Pending);
+        assert_eq!(pending_delivery.envelope.packet_id, packet_id);
+        let pending_status = app_a.store().outbox().status(delivery_id).unwrap().unwrap();
+        assert_eq!(pending_status.state, OutboxState::Pending);
+        assert!(pending_status.attempt_count >= 1);
+        assert!(pending_status.last_attempt_at_ms.is_some());
+
+        sender_network.shutdown().await.unwrap();
+        drop(app_a);
+        drop(app_b);
+
+        let app_a = Arc::new(HubApp::open(Some(directory_a.path())).unwrap());
+        let app_b = Arc::new(HubApp::open(Some(directory_b.path())).unwrap());
+        assert_eq!(
+            app_a
+                .activate_local_account()
+                .unwrap()
+                .unwrap()
+                .account_id(),
+            account_a
+        );
+        assert_eq!(
+            app_b
+                .activate_local_account()
+                .unwrap()
+                .unwrap()
+                .account_id(),
+            account_b
+        );
+        let runtime_config = AccountNetworkRuntimeConfig {
+            delivery_retry: DeliveryRetryRuntimeConfig::new(
+                Duration::from_millis(25),
+                10,
+                RetryPolicy::new(1, 25).unwrap(),
+            )
+            .unwrap(),
+            ..AccountNetworkRuntimeConfig::default()
+        };
+        let receiver_network = AccountNetworkSupervisor::start_with_config(
+            Arc::clone(&app_b),
+            EndpointMode::LocalOnly,
+            route.clone(),
+            runtime_config,
+        )
+        .await
+        .unwrap();
+        let sender_network = AccountNetworkSupervisor::start_with_config(
+            Arc::clone(&app_a),
+            EndpointMode::LocalOnly,
+            route,
+            runtime_config,
+        )
+        .await
+        .unwrap();
+
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let status = app_a.store().outbox().status(delivery_id).unwrap().unwrap();
+                if status.state == OutboxState::Delivered {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("startup and interval retry must deliver without a manual trigger");
+
+        let receipt = app_b
+            .store()
+            .inbox()
+            .lookup_receipt(packet_id)
+            .unwrap()
+            .expect("receiver must persist the exact packet receipt");
+        assert_eq!(receipt.unsigned.status, ReceiptStatus::RECEIVED);
+        assert_eq!(receipt.unsigned.delivery_id, delivery_id);
+        assert_eq!(receipt.unsigned.delivery_revision, delivery_revision);
+        assert_eq!(receipt.unsigned.packet_id, packet_id);
+        assert_eq!(receipt.unsigned.sender_account, account_a);
+        assert_eq!(receipt.unsigned.receiver_account, account_b);
+        let receiver_manifest = app_b.current_manifest_authority(account_b).unwrap();
+        verify_receipt_for_manifest(&receipt, receiver_manifest.manifest()).unwrap();
+        let received_identity = app_a
+            .store()
+            .outbox()
+            .archived_received_receipt_identity(delivery_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(received_identity.delivery_revision, delivery_revision);
+        assert_eq!(received_identity.packet_id, packet_id);
+
+        let outgoing = app_a
+            .activity()
+            .recent(account_a, 50)
+            .unwrap()
+            .into_iter()
+            .find(|item| item.delivery_id == delivery_id)
+            .unwrap();
+        assert_eq!(outgoing.direction, ActivityDirection::SENT);
+        assert_eq!(outgoing.state, NetworkActivityState::Received);
+        assert_eq!(outgoing.packet_id, packet_id);
+        assert_eq!(outgoing.delivery_revision, delivery_revision);
+        let incoming = app_b
+            .activity()
+            .recent(account_b, 50)
+            .unwrap()
+            .into_iter()
+            .find(|item| item.delivery_id == delivery_id)
+            .expect("receiver must project the incoming packet activity");
+        assert_eq!(incoming.direction, ActivityDirection::RECEIVED);
+        assert_eq!(incoming.state, NetworkActivityState::Received);
+        assert_eq!(incoming.packet_id, packet_id);
+        assert_eq!(incoming.delivery_revision, delivery_revision);
+
+        sender_network.shutdown().await.unwrap();
+        receiver_network.shutdown().await.unwrap();
+    })
+    .await
+    .expect("production runtime restart and retry flow must not hang");
 }
 
 fn current_time_ms() -> u64 {

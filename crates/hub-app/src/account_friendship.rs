@@ -81,7 +81,14 @@ impl AccountNetworkSupervisor {
         };
         let mut entropy = OsEntropy;
         let operation = async {
-            let peer = resolve_friend_code_on_endpoint(&app, &endpoint, &mailbox, code).await?;
+            let peer = resolve_friend_code_on_endpoint(
+                &app,
+                &endpoint,
+                &mailbox,
+                identity.account_id(),
+                code,
+            )
+            .await?;
             let local = app.prepare_local_hub_card_for_active_device(
                 identity,
                 &endpoint,

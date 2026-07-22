@@ -8,7 +8,7 @@ const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
 #[test]
-fn local_restart_port_requires_one_canonical_loopback_route() {
+fn local_restart_port_uses_unique_canonical_loopback_route() {
     let empty_addresses = bounded_addresses(std::iter::empty()).unwrap();
     let empty_relays = bounded_relays(std::iter::empty()).unwrap();
     assert_eq!(
@@ -43,6 +43,29 @@ fn local_restart_port_requires_one_canonical_loopback_route() {
         local_ipv4_loopback_port(&eligible, &empty_relays).unwrap(),
         NonZeroU16::new(6060)
     );
+
+    let discovered = bounded_addresses(
+        ["127.0.0.1:6060", "203.0.113.4:4040"]
+            .into_iter()
+            .map(str::to_owned),
+    )
+    .unwrap();
+    assert_eq!(
+        local_ipv4_loopback_port(&discovered, &empty_relays).unwrap(),
+        NonZeroU16::new(6060)
+    );
+
+    for addresses in [
+        vec!["127.0.0.1:6060", "not-a-socket"],
+        vec!["127.0.0.1:6060", "203.0.113.4:04040"],
+        vec!["127.0.0.1:6060", "203.0.113.4:0"],
+    ] {
+        let addresses = bounded_addresses(addresses.into_iter().map(str::to_owned)).unwrap();
+        assert!(matches!(
+            local_ipv4_loopback_port(&addresses, &empty_relays),
+            Err(LocalDeviceBindError::InvalidLocalTransportRoute)
+        ));
+    }
 }
 
 #[tokio::test]

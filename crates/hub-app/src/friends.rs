@@ -2,6 +2,7 @@
 
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body},
+    governance::RootGovernanceEnvelope,
     hub_card::HubCard,
     ids::AccountId,
     manifest::{DeviceManifest, ManifestGovernanceProof, TransportBinding},
@@ -58,12 +59,32 @@ impl ImportedHubCard {
 
 impl HubApp {
     pub fn import_hub_card(&self, card: &HubCard) -> Result<ImportedHubCard, ImportHubCardError> {
-        let (validated, verified) = validate_import(card)?;
+        let (validated, verified, _) = validate_import(card)?;
         let local_frontier = self.store.governance().frontier(card.unsigned.account_id)?;
         if !local_frontier.is_empty() {
             return Err(ImportHubCardError::LocalRouteRequiresExplicitInstall);
         }
         let put_outcome = self.store.hub_cards().put(&validated, &verified)?;
+
+        Ok(ImportedHubCard::new(verified, put_outcome))
+    }
+
+    pub(crate) fn import_inline_contact_hub_card(
+        &self,
+        local_account: AccountId,
+        card: &HubCard,
+    ) -> Result<ImportedHubCard, ImportHubCardError> {
+        let (validated, verified, governance) = validate_import(card)?;
+        let local_frontier = self.store.governance().frontier(card.unsigned.account_id)?;
+        if !local_frontier.is_empty() {
+            return Err(ImportHubCardError::LocalRouteRequiresExplicitInstall);
+        }
+        let put_outcome = self.store.hub_cards().put_bootstrap_contact(
+            local_account,
+            &validated,
+            &verified,
+            &governance,
+        )?;
 
         Ok(ImportedHubCard::new(verified, put_outcome))
     }
@@ -74,7 +95,8 @@ impl HubApp {
         now_ms: u64,
     ) -> Result<ImportedHubCard, ImportHubCardError> {
         let (validated, verified) = if card.unsigned.inline_manifest_proof.is_some() {
-            validate_import(card)?
+            let (validated, verified, _) = validate_import(card)?;
+            (validated, verified)
         } else {
             validate_local_bootstrap_import(self, card)?
         };
@@ -127,6 +149,7 @@ fn validate_import(
     (
         hub_viewbase::ValidatedManifest,
         CryptographicallyVerifiedHubCard,
+        Vec<RootGovernanceEnvelope>,
     ),
     ImportHubCardError,
 > {
@@ -137,13 +160,14 @@ fn validate_import(
         .ok_or(ImportHubCardError::ManifestResolutionRequired)?;
     let proof = decode_canonical_body::<ManifestGovernanceProof>(proof_bytes.as_slice())?;
     let verified = verify_hub_card(card, &proof.manifest)?;
+    let governance = proof.governance_operations.into_inner();
 
     let mut catalog = ManifestCatalog::new();
-    catalog.validate_and_insert(&proof.manifest, proof.governance_operations.as_slice())?;
+    catalog.validate_and_insert(&proof.manifest, &governance)?;
     let validated = catalog
         .validated_manifest(proof.manifest.manifest_id)
         .ok_or(ImportHubCardError::ManifestNotValidated)?;
-    Ok((validated, verified))
+    Ok((validated, verified, governance))
 }
 
 fn validate_local_bootstrap_import(

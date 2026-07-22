@@ -1,6 +1,6 @@
 use hub_core::{
     friend_code::FriendCode,
-    ids::MailboxRequestId,
+    ids::{AccountId, MailboxRequestId},
     mailbox::MailboxResolveRequest,
     wire::{MailboxOutcome, WireVersion},
 };
@@ -27,13 +27,21 @@ pub async fn resolve_friend_code(
     mailbox: &DefaultMailboxRoute,
     code: FriendCode,
 ) -> Result<ResolvedFriendCode, FriendCodeResolutionError> {
-    resolve_friend_code_on_endpoint(app, node.endpoint(), mailbox, code).await
+    resolve_friend_code_on_endpoint(
+        app,
+        node.endpoint(),
+        mailbox,
+        node.identity().account_id(),
+        code,
+    )
+    .await
 }
 
 pub(crate) async fn resolve_friend_code_on_endpoint(
     app: &HubApp,
     endpoint: &IrohEndpoint,
     mailbox: &DefaultMailboxRoute,
+    local_account: AccountId,
     code: FriendCode,
 ) -> Result<ResolvedFriendCode, FriendCodeResolutionError> {
     let mut request_id = [0_u8; 16];
@@ -63,15 +71,11 @@ pub(crate) async fn resolve_friend_code_on_endpoint(
     {
         return Err(FriendCodeResolutionError::InvalidResolverResponse);
     }
-    if app
-        .store()
-        .local_identity()?
-        .is_some_and(|identity| identity.account_id() == card.unsigned.account_id)
-    {
+    if local_account == card.unsigned.account_id {
         return Err(FriendCodeResolutionError::SelfCode);
     }
     let imported = if card.unsigned.inline_manifest_proof.is_some() {
-        app.import_hub_card(card)?
+        app.import_inline_contact_hub_card(local_account, card)?
     } else {
         app.import_hub_card_via_bootstrap(endpoint, card)
             .await
