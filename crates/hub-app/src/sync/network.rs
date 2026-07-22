@@ -734,7 +734,10 @@ fn sync_diagnostic_outcome(error: &DeviceSyncNetworkError) -> LocalDiagnosticOut
         DeviceSyncNetworkError::Connect(_)
         | DeviceSyncNetworkError::Stream(_)
         | DeviceSyncNetworkError::Frame(
-            FrameIoError::ReadHeader(_) | FrameIoError::ReadBody(_) | FrameIoError::Write(_),
+            FrameIoError::ReadHeader(_)
+            | FrameIoError::ReadBody(_)
+            | FrameIoError::Write(_)
+            | FrameIoError::Resource(_),
         ) => LocalDiagnosticOutcome::TransportError,
         DeviceSyncNetworkError::Session(error) => document_session_outcome(error),
         DeviceSyncNetworkError::RelationshipSession(error) => relationship_session_outcome(error),
@@ -1003,6 +1006,12 @@ mod tests {
                 DocumentSyncSessionError::MessageBytesExceeded,
             )),
             LocalDiagnosticOutcome::RateLimited
+        );
+        assert_eq!(
+            sync_diagnostic_outcome(&DeviceSyncNetworkError::Frame(FrameIoError::Resource(
+                ProtocolResourceError::AuthorityTransferByteLimit
+            ),)),
+            LocalDiagnosticOutcome::TransportError
         );
     }
 }
