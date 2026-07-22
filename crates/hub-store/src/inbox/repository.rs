@@ -17,7 +17,7 @@ use hub_crypto::{
     CryptoError, DeviceKeyBundle, EntropySource, LocalMessageDirection, VerifiedPacket,
     VerifiedReceipt,
 };
-use hub_viewbase::{CompleteGovernance, validate_complete_governance};
+use hub_viewbase::CompleteGovernance;
 use redb::{ReadableDatabase, ReadableTable, WriteTransaction};
 
 use crate::{Store, StoreError, schema};
@@ -130,10 +130,23 @@ pub struct InboxRepository<'store> {
 
 fn require_accepted_contact(
     write: &WriteTransaction,
+    authority_guard: &crate::PeerGovernanceFrontierGuard,
     local_account: AccountId,
     peer_account: AccountId,
     sender_manifest_id: ManifestId,
+    sender_device_id: DeviceId,
+    sender_device_generation: u32,
 ) -> Result<(), InboxStoreError> {
+    require_sender_authority_guard(
+        write,
+        authority_guard,
+        local_account,
+        peer_account,
+        sender_manifest_id,
+        sender_device_id,
+        sender_device_generation,
+        false,
+    )?;
     let checkpoints = write
         .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
         .map_err(StoreError::from)?;
@@ -162,23 +175,59 @@ fn require_accepted_contact(
     if !accepted {
         return Err(InboxStoreError::ContactNotAccepted);
     }
-    let snapshot =
-        crate::peer_governance::pair_snapshot_in_write(write, local_account, peer_account)
-            .map_err(|error| match error {
-                crate::PeerGovernanceStoreError::Store(error) => InboxStoreError::Store(error),
-                _ => InboxStoreError::SenderAuthorityInvalid,
-            })?
-            .ok_or(InboxStoreError::SenderAuthorityUnavailable)?;
-    if snapshot.frontier.refresh_required {
-        return Err(InboxStoreError::SenderAuthorityUnavailable);
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn require_sender_authority_guard(
+    write: &WriteTransaction,
+    authority_guard: &crate::PeerGovernanceFrontierGuard,
+    local_account: AccountId,
+    peer_account: AccountId,
+    sender_manifest_id: ManifestId,
+    sender_device_id: DeviceId,
+    sender_device_generation: u32,
+    allow_absent: bool,
+) -> Result<(), InboxStoreError> {
+    if authority_guard.local_account() != local_account
+        || authority_guard.peer_account() != peer_account
+    {
+        return Err(InboxStoreError::SenderAuthorityGuardMismatch);
     }
-    let governance = validate_complete_governance(peer_account, &snapshot.operations)
-        .map_err(|_| InboxStoreError::SenderAuthorityInvalid)?;
-    let current_manifest = governance
-        .authority_snapshot()
-        .map_err(|_| InboxStoreError::SenderAuthorityInvalid)?;
-    if current_manifest.manifest().manifest_id != sender_manifest_id {
-        return Err(InboxStoreError::SenderManifestStale);
+    match crate::peer_governance::assert_frontier_guard_in_write(write, authority_guard) {
+        Ok(()) => {}
+        Err(crate::PeerGovernanceStoreError::FrontierChanged) => {
+            return Err(InboxStoreError::SenderAuthorityChanged);
+        }
+        Err(crate::PeerGovernanceStoreError::InvalidGuard) => {
+            return Err(InboxStoreError::SenderAuthorityGuardMismatch);
+        }
+        Err(crate::PeerGovernanceStoreError::Store(error)) => {
+            return Err(InboxStoreError::Store(error));
+        }
+        Err(_) => return Err(InboxStoreError::SenderAuthorityInvalid),
+    }
+    let Some(manifest) = authority_guard.current_manifest() else {
+        return if allow_absent {
+            Ok(())
+        } else {
+            Err(InboxStoreError::SenderAuthorityUnavailable)
+        };
+    };
+    if authority_guard.refresh_required()
+        || manifest.id_body.account_id != peer_account
+        || manifest.manifest_id != sender_manifest_id
+        || !manifest
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .any(|entry| {
+                entry.device_id == sender_device_id
+                    && entry.device_generation == sender_device_generation
+            })
+    {
+        return Err(InboxStoreError::SenderAuthorityChanged);
     }
     Ok(())
 }
@@ -189,7 +238,8 @@ impl<'store> InboxRepository<'store> {
         Self { store }
     }
 
-    pub fn receive<F>(
+    #[cfg(test)]
+    pub(crate) fn receive<F>(
         &self,
         verified: &VerifiedPacket,
         build_receipt: F,
@@ -203,6 +253,7 @@ impl<'store> InboxRepository<'store> {
     pub fn receive_from_accepted_contact<F>(
         &self,
         verified: &VerifiedPacket,
+        authority_guard: &crate::PeerGovernanceFrontierGuard,
         build_receipt: F,
     ) -> Result<InboxReceiveOutcome, InboxStoreError>
     where
@@ -215,9 +266,12 @@ impl<'store> InboxRepository<'store> {
             |write| {
                 require_accepted_contact(
                     write,
+                    authority_guard,
                     envelope.to_account,
                     envelope.from_account,
                     envelope.sender_manifest_id,
+                    envelope.from_device,
+                    envelope.from_device_generation,
                 )
             },
             |_| Ok(()),
@@ -227,6 +281,7 @@ impl<'store> InboxRepository<'store> {
     pub fn receive_text_message<F>(
         &self,
         verified: &VerifiedPacket,
+        authority_guard: &crate::PeerGovernanceFrontierGuard,
         local_device: &DeviceKeyBundle,
         plaintext: &[u8],
         admitted_at_ms: u64,
@@ -251,9 +306,12 @@ impl<'store> InboxRepository<'store> {
             |write| {
                 require_accepted_contact(
                     write,
+                    authority_guard,
                     envelope.to_account,
                     envelope.from_account,
                     envelope.sender_manifest_id,
+                    envelope.from_device,
+                    envelope.from_device_generation,
                 )
             },
             |write, kind| {
@@ -277,6 +335,7 @@ impl<'store> InboxRepository<'store> {
     pub fn receive_room_join_request<F>(
         &self,
         verified: &VerifiedPacket,
+        authority_guard: &crate::PeerGovernanceFrontierGuard,
         plaintext: &[u8],
         build_receipt: F,
     ) -> Result<InboxReceiveOutcome, InboxStoreError>
@@ -294,9 +353,12 @@ impl<'store> InboxRepository<'store> {
             |write| {
                 require_accepted_contact(
                     write,
+                    authority_guard,
                     envelope.to_account,
                     envelope.from_account,
                     envelope.sender_manifest_id,
+                    envelope.from_device,
+                    envelope.from_device_generation,
                 )?;
                 crate::room_join_request::insert_in_write(write, envelope, &request)?;
                 Ok(())
@@ -308,6 +370,7 @@ impl<'store> InboxRepository<'store> {
     pub fn receive_content_offer<F>(
         &self,
         verified: &VerifiedPacket,
+        authority_guard: &crate::PeerGovernanceFrontierGuard,
         plaintext: &[u8],
         now_ms: u64,
         build_receipt: F,
@@ -343,9 +406,12 @@ impl<'store> InboxRepository<'store> {
             |write| {
                 require_accepted_contact(
                     write,
+                    authority_guard,
                     envelope.to_account,
                     envelope.from_account,
                     envelope.sender_manifest_id,
+                    envelope.from_device,
+                    envelope.from_device_generation,
                 )
             },
             |write| {
@@ -363,6 +429,7 @@ impl<'store> InboxRepository<'store> {
     pub fn receive_content_provider_claim<F>(
         &self,
         verified: &VerifiedPacket,
+        ingress_authority_guard: &crate::PeerGovernanceFrontierGuard,
         plaintext: &[u8],
         provider_governance: &CompleteGovernance,
         provider_authority_guard: &crate::RoomAccountAuthorityGuard,
@@ -395,9 +462,12 @@ impl<'store> InboxRepository<'store> {
             |write| {
                 require_accepted_contact(
                     write,
+                    ingress_authority_guard,
                     envelope.to_account,
                     envelope.from_account,
                     envelope.sender_manifest_id,
+                    envelope.from_device,
+                    envelope.from_device_generation,
                 )
             },
             |write| {
@@ -417,6 +487,7 @@ impl<'store> InboxRepository<'store> {
     pub fn receive_content_verified_receipt<F>(
         &self,
         verified: &VerifiedPacket,
+        authority_guard: &crate::PeerGovernanceFrontierGuard,
         plaintext: &[u8],
         now_ms: u64,
         build_receipt: F,
@@ -442,9 +513,12 @@ impl<'store> InboxRepository<'store> {
             |write| {
                 require_accepted_contact(
                     write,
+                    authority_guard,
                     envelope.to_account,
                     envelope.from_account,
                     envelope.sender_manifest_id,
+                    envelope.from_device,
+                    envelope.from_device_generation,
                 )
             },
             |write| {
@@ -462,6 +536,7 @@ impl<'store> InboxRepository<'store> {
     pub fn receive_stream_offer<F>(
         &self,
         verified: &VerifiedPacket,
+        authority_guard: &crate::PeerGovernanceFrontierGuard,
         plaintext: &[u8],
         now_ms: u64,
         build_receipt: F,
@@ -475,6 +550,7 @@ impl<'store> InboxRepository<'store> {
         let offer = decode_canonical_body::<StreamOffer>(plaintext)?;
         self.receive_stream_control(
             verified,
+            authority_guard,
             now_ms,
             crate::stream_session::StreamControl::Offer(&offer),
             build_receipt,
@@ -484,6 +560,7 @@ impl<'store> InboxRepository<'store> {
     pub fn receive_audio_offer<F>(
         &self,
         verified: &VerifiedPacket,
+        authority_guard: &crate::PeerGovernanceFrontierGuard,
         plaintext: &[u8],
         now_ms: u64,
         build_receipt: F,
@@ -497,6 +574,7 @@ impl<'store> InboxRepository<'store> {
         let control = decode_canonical_body::<AudioOffer>(plaintext)?;
         self.receive_audio_control(
             verified,
+            authority_guard,
             now_ms,
             crate::AudioControl::Offer(&control),
             build_receipt,
@@ -506,6 +584,7 @@ impl<'store> InboxRepository<'store> {
     pub fn receive_audio_accept<F>(
         &self,
         verified: &VerifiedPacket,
+        authority_guard: &crate::PeerGovernanceFrontierGuard,
         plaintext: &[u8],
         now_ms: u64,
         build_receipt: F,
@@ -519,6 +598,7 @@ impl<'store> InboxRepository<'store> {
         let control = decode_canonical_body::<AudioAccept>(plaintext)?;
         self.receive_audio_control(
             verified,
+            authority_guard,
             now_ms,
             crate::AudioControl::Accept(&control),
             build_receipt,
@@ -528,6 +608,7 @@ impl<'store> InboxRepository<'store> {
     pub fn receive_audio_reject<F>(
         &self,
         verified: &VerifiedPacket,
+        authority_guard: &crate::PeerGovernanceFrontierGuard,
         plaintext: &[u8],
         now_ms: u64,
         build_receipt: F,
@@ -541,6 +622,7 @@ impl<'store> InboxRepository<'store> {
         let control = decode_canonical_body::<AudioReject>(plaintext)?;
         self.receive_audio_control(
             verified,
+            authority_guard,
             now_ms,
             crate::AudioControl::Reject(&control),
             build_receipt,
@@ -550,6 +632,7 @@ impl<'store> InboxRepository<'store> {
     pub fn receive_audio_stop<F>(
         &self,
         verified: &VerifiedPacket,
+        authority_guard: &crate::PeerGovernanceFrontierGuard,
         plaintext: &[u8],
         now_ms: u64,
         build_receipt: F,
@@ -563,6 +646,7 @@ impl<'store> InboxRepository<'store> {
         let control = decode_canonical_body::<AudioStop>(plaintext)?;
         self.receive_audio_control(
             verified,
+            authority_guard,
             now_ms,
             crate::AudioControl::Stop(&control),
             build_receipt,
@@ -572,6 +656,7 @@ impl<'store> InboxRepository<'store> {
     fn receive_audio_control<F>(
         &self,
         verified: &VerifiedPacket,
+        authority_guard: &crate::PeerGovernanceFrontierGuard,
         now_ms: u64,
         control: crate::AudioControl<'_>,
         build_receipt: F,
@@ -589,9 +674,12 @@ impl<'store> InboxRepository<'store> {
             |write| {
                 require_accepted_contact(
                     write,
+                    authority_guard,
                     envelope.to_account,
                     envelope.from_account,
                     envelope.sender_manifest_id,
+                    envelope.from_device,
+                    envelope.from_device_generation,
                 )
             },
             |write| {
@@ -609,6 +697,7 @@ impl<'store> InboxRepository<'store> {
     pub fn receive_stream_accept<F>(
         &self,
         verified: &VerifiedPacket,
+        authority_guard: &crate::PeerGovernanceFrontierGuard,
         plaintext: &[u8],
         now_ms: u64,
         build_receipt: F,
@@ -622,6 +711,7 @@ impl<'store> InboxRepository<'store> {
         let accept = decode_canonical_body::<StreamAccept>(plaintext)?;
         self.receive_stream_control(
             verified,
+            authority_guard,
             now_ms,
             crate::stream_session::StreamControl::Accept(&accept),
             build_receipt,
@@ -631,6 +721,7 @@ impl<'store> InboxRepository<'store> {
     pub fn receive_stream_reject<F>(
         &self,
         verified: &VerifiedPacket,
+        authority_guard: &crate::PeerGovernanceFrontierGuard,
         plaintext: &[u8],
         now_ms: u64,
         build_receipt: F,
@@ -644,6 +735,7 @@ impl<'store> InboxRepository<'store> {
         let reject = decode_canonical_body::<StreamReject>(plaintext)?;
         self.receive_stream_control(
             verified,
+            authority_guard,
             now_ms,
             crate::stream_session::StreamControl::Reject(&reject),
             build_receipt,
@@ -653,6 +745,7 @@ impl<'store> InboxRepository<'store> {
     pub fn receive_stream_stop<F>(
         &self,
         verified: &VerifiedPacket,
+        authority_guard: &crate::PeerGovernanceFrontierGuard,
         plaintext: &[u8],
         now_ms: u64,
         build_receipt: F,
@@ -666,6 +759,7 @@ impl<'store> InboxRepository<'store> {
         let stop = decode_canonical_body::<StreamStop>(plaintext)?;
         self.receive_stream_control(
             verified,
+            authority_guard,
             now_ms,
             crate::stream_session::StreamControl::Stop(&stop),
             build_receipt,
@@ -675,6 +769,7 @@ impl<'store> InboxRepository<'store> {
     fn receive_stream_control<F>(
         &self,
         verified: &VerifiedPacket,
+        authority_guard: &crate::PeerGovernanceFrontierGuard,
         now_ms: u64,
         control: crate::stream_session::StreamControl<'_>,
         build_receipt: F,
@@ -692,9 +787,12 @@ impl<'store> InboxRepository<'store> {
             |write| {
                 require_accepted_contact(
                     write,
+                    authority_guard,
                     envelope.to_account,
                     envelope.from_account,
                     envelope.sender_manifest_id,
+                    envelope.from_device,
+                    envelope.from_device_generation,
                 )
             },
             |write| {
@@ -724,6 +822,47 @@ impl<'store> InboxRepository<'store> {
         self.receive_with_kind_hook(verified, build_receipt, precondition, |write, _| {
             hook(write)
         })
+    }
+
+    pub(crate) fn receive_existing_with_precondition<P>(
+        &self,
+        verified: &VerifiedPacket,
+        precondition: P,
+    ) -> Result<Option<InboxReceiveOutcome>, InboxStoreError>
+    where
+        P: FnOnce(&WriteTransaction) -> Result<(), InboxStoreError>,
+    {
+        let receiver = InboxReceiverSelector {
+            account_id: verified.receiver_account(),
+            device_id: verified.receiving_device(),
+            device_generation: verified.receiving_device_generation(),
+        };
+        let envelope = verified.envelope();
+        validate_receiver(envelope, receiver)?;
+        let packet_key = packet_key(envelope.packet_id);
+        let write = durable_write(self.store.database())?;
+        precondition(&write)?;
+        let existing = {
+            let inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
+            inbox
+                .get(packet_key.as_slice())
+                .map_err(StoreError::from)?
+                .map(|value| decode_inbox_record(value.value()))
+                .transpose()?
+        };
+        let Some(record) = existing else {
+            return Ok(None);
+        };
+        if &record.envelope != envelope {
+            return Err(InboxStoreError::PacketConflict);
+        }
+        validate_receipt(envelope, receiver, None, &record.receipt)?;
+        repair_receipt_index(&write, envelope.packet_id, &record.receipt)?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(Some(InboxReceiveOutcome {
+            receipt: record.receipt,
+            kind: InboxReceiveKind::DuplicateDelivery,
+        }))
     }
 
     fn receive_with_kind_hook<F, P, H>(
@@ -1187,6 +1326,10 @@ pub enum InboxStoreError {
     SenderAuthorityUnavailable,
     #[error("current sender authority is invalid for friend packet admission")]
     SenderAuthorityInvalid,
+    #[error("peer-governance guard does not match friend packet direction")]
+    SenderAuthorityGuardMismatch,
+    #[error("peer authority changed before friend packet admission committed")]
+    SenderAuthorityChanged,
     #[error("friend packet sender manifest is older than locally trusted authority")]
     SenderManifestStale,
     #[error("text message plaintext does not match verified packet")]

@@ -51,6 +51,8 @@ pub struct FriendPacketIngress {
     recipient_authority: crate::CurrentManifestAuthority,
     recipient_manifest: DeviceManifest,
     clock: Clock,
+    #[cfg(test)]
+    before_store_receive: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl std::fmt::Debug for FriendPacketIngress {
@@ -127,7 +129,18 @@ impl FriendPacketIngress {
             recipient_authority,
             recipient_manifest,
             clock,
+            #[cfg(test)]
+            before_store_receive: None,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_before_store_receive_hook<F>(mut self, hook: F) -> Self
+    where
+        F: Fn() + Send + Sync + 'static,
+    {
+        self.before_store_receive = Some(Arc::new(hook));
+        self
     }
 
     pub fn receive(
@@ -185,7 +198,8 @@ impl FriendPacketIngress {
         let envelope = &body.packet;
         let sender =
             validate_manifest_authority(&body.sender_manifest_governance_proof, &authority_pages)?;
-        self.require_current_sender_authority(authenticated_sender, envelope, &sender)?;
+        let authority_guard =
+            self.require_current_sender_authority(authenticated_sender, envelope, &sender)?;
         let (verified_packet, plaintext) = decrypt_verified_packet(
             &self.recipient,
             &self.recipient_manifest,
@@ -193,6 +207,10 @@ impl FriendPacketIngress {
             envelope,
             now_ms,
         )?;
+        #[cfg(test)]
+        if let Some(hook) = &self.before_store_receive {
+            hook();
+        }
         let build_receipt = |context: hub_store::InboxReceiveContext<'_>| {
             let receipt = self.recipient.sign_receipt(ReceiptUnsigned {
                 version: WireVersion::new(),
@@ -213,6 +231,7 @@ impl FriendPacketIngress {
         let outcome = match envelope.content_type.as_str() {
             MESSAGE_ARCHIVE_CONTENT_TYPE => self.app.store().inbox().receive_text_message(
                 &verified_packet,
+                &authority_guard,
                 &self.recipient,
                 &plaintext,
                 now_ms,
@@ -221,6 +240,7 @@ impl FriendPacketIngress {
             )?,
             ROOM_JOIN_REQUEST_CONTENT_TYPE => self.app.store().inbox().receive_room_join_request(
                 &verified_packet,
+                &authority_guard,
                 &plaintext,
                 build_receipt,
             )?,
@@ -229,6 +249,7 @@ impl FriendPacketIngress {
                 open_content_offer(&self.recipient, &self.recipient_manifest, &offer)?;
                 self.app.store().inbox().receive_content_offer(
                     &verified_packet,
+                    &authority_guard,
                     &plaintext,
                     now_ms,
                     build_receipt,
@@ -241,17 +262,19 @@ impl FriendPacketIngress {
                     .peer_governance()
                     .snapshot(envelope.to_account, envelope.from_account)?
                     .ok_or(FriendPacketIngressError::PeerGovernanceUnavailable)?;
-                let authority_guard = self.app.store().peer_governance().room_authority_guard(
-                    envelope.to_account,
-                    envelope.from_account,
-                    &sender.operations,
-                    &peer_authority.frontier,
-                )?;
+                let room_authority_guard =
+                    self.app.store().peer_governance().room_authority_guard(
+                        envelope.to_account,
+                        envelope.from_account,
+                        &sender.operations,
+                        &peer_authority.frontier,
+                    )?;
                 self.app.store().inbox().receive_content_provider_claim(
                     &verified_packet,
+                    &authority_guard,
                     &plaintext,
                     &sender.governance,
-                    &authority_guard,
+                    &room_authority_guard,
                     now_ms,
                     build_receipt,
                 )?
@@ -259,6 +282,7 @@ impl FriendPacketIngress {
             CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE => {
                 self.app.store().inbox().receive_content_verified_receipt(
                     &verified_packet,
+                    &authority_guard,
                     &plaintext,
                     now_ms,
                     build_receipt,
@@ -266,57 +290,65 @@ impl FriendPacketIngress {
             }
             STREAM_OFFER_CONTENT_TYPE => self.app.store().inbox().receive_stream_offer(
                 &verified_packet,
+                &authority_guard,
                 &plaintext,
                 now_ms,
                 build_receipt,
             )?,
             STREAM_ACCEPT_CONTENT_TYPE => self.app.store().inbox().receive_stream_accept(
                 &verified_packet,
+                &authority_guard,
                 &plaintext,
                 now_ms,
                 build_receipt,
             )?,
             STREAM_REJECT_CONTENT_TYPE => self.app.store().inbox().receive_stream_reject(
                 &verified_packet,
+                &authority_guard,
                 &plaintext,
                 now_ms,
                 build_receipt,
             )?,
             STREAM_STOP_CONTENT_TYPE => self.app.store().inbox().receive_stream_stop(
                 &verified_packet,
+                &authority_guard,
                 &plaintext,
                 now_ms,
                 build_receipt,
             )?,
             AUDIO_OFFER_CONTENT_TYPE => self.app.store().inbox().receive_audio_offer(
                 &verified_packet,
+                &authority_guard,
                 &plaintext,
                 now_ms,
                 build_receipt,
             )?,
             AUDIO_ACCEPT_CONTENT_TYPE => self.app.store().inbox().receive_audio_accept(
                 &verified_packet,
+                &authority_guard,
                 &plaintext,
                 now_ms,
                 build_receipt,
             )?,
             AUDIO_REJECT_CONTENT_TYPE => self.app.store().inbox().receive_audio_reject(
                 &verified_packet,
+                &authority_guard,
                 &plaintext,
                 now_ms,
                 build_receipt,
             )?,
             AUDIO_STOP_CONTENT_TYPE => self.app.store().inbox().receive_audio_stop(
                 &verified_packet,
+                &authority_guard,
                 &plaintext,
                 now_ms,
                 build_receipt,
             )?,
-            _ => self
-                .app
-                .store()
-                .inbox()
-                .receive_from_accepted_contact(&verified_packet, build_receipt)?,
+            _ => self.app.store().inbox().receive_from_accepted_contact(
+                &verified_packet,
+                &authority_guard,
+                build_receipt,
+            )?,
         };
         // Receipt and envelope are durable; a failed derived publication is restart-recoverable.
         let _ = self.app.activity().publish_received(
@@ -347,13 +379,13 @@ impl FriendPacketIngress {
         authenticated_sender: Option<hub_core::ids::IrohEndpointId>,
         envelope: &PacketEnvelope,
         sender: &ValidatedManifestAuthority,
-    ) -> Result<(), FriendPacketIngressError> {
-        let snapshot = self
+    ) -> Result<hub_store::PeerGovernanceFrontierGuard, FriendPacketIngressError> {
+        let (snapshot, authority_guard) = self
             .app
             .store()
             .peer_governance()
-            .snapshot(envelope.to_account, envelope.from_account)?
-            .ok_or(FriendPacketIngressError::SenderAuthorityUnavailable)?;
+            .snapshot_with_guard(envelope.to_account, envelope.from_account)?;
+        let snapshot = snapshot.ok_or(FriendPacketIngressError::SenderAuthorityUnavailable)?;
         if snapshot.frontier.refresh_required {
             return Err(FriendPacketIngressError::SenderAuthorityRefreshRequired);
         }
@@ -396,7 +428,7 @@ impl FriendPacketIngress {
         }) {
             return Err(FriendPacketIngressError::TransportBindingMismatch);
         }
-        Ok(())
+        Ok(authority_guard)
     }
 
     fn record_diagnostic(&self, occurred_at_ms: u64, byte_count: u64, accepted: bool) {

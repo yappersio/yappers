@@ -7,7 +7,10 @@ use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     device_sync::SyncHeads,
     document::RelationshipDocumentIdBody,
-    friend::{FRIEND_REQUEST_CONTENT_TYPE, FriendRequestPayload},
+    friend::{
+        FRIEND_DECISION_CONTENT_TYPE, FRIEND_REQUEST_CONTENT_TYPE, FriendDecisionPayload,
+        FriendRequestPayload,
+    },
     governance::{DocumentIdBody, ScopeIdBody, derive_scope_id},
     governance::{GovernanceRefs, RootGovernanceEnvelope},
     hub_card::HubCardUnsigned,
@@ -21,8 +24,9 @@ use hub_core::{
     },
     receipt::{Receipt, ReceiptUnsigned},
     relationship::{
-        RelationshipCausalParents, RelationshipContactRequested, RelationshipEventIdBody,
-        RelationshipEventUnsigned, SignedRelationshipEvent, derive_relationship_event_id,
+        RelationshipCausalParents, RelationshipContactAccepted, RelationshipContactRequested,
+        RelationshipEventIdBody, RelationshipEventUnsigned, SignedRelationshipEvent,
+        derive_relationship_event_id,
     },
     relationship_proof::RelationshipLaneProofCarrier,
     relationship_publication::{
@@ -37,8 +41,8 @@ use hub_core::{
         derive_relationship_quarantine_set_hash,
     },
     wire::{
-        ContentType, DocumentKind, FriendSubmissionSecret, PacketKind, PairingTranscriptDigest,
-        PayloadClass, ReceiptStatus, RelationshipEventKind, WireVersion,
+        ContentType, DocumentKind, FriendDecisionKind, FriendSubmissionSecret, PacketKind,
+        PairingTranscriptDigest, PayloadClass, ReceiptStatus, RelationshipEventKind, WireVersion,
     },
 };
 use hub_crypto::{
@@ -48,7 +52,7 @@ use hub_crypto::{
 };
 use hub_store::{
     AccountViewCheckpointStoreError, DocumentDescriptor, InboxReceiveContext, InboxReceiveKind,
-    PairingBootstrapStoreError, RelationshipStoreError, SenderSelector, Store,
+    InboxStoreError, PairingBootstrapStoreError, RelationshipStoreError, SenderSelector, Store,
     UntrustedAccountViewEvidence,
 };
 use hub_viewbase::{
@@ -582,12 +586,18 @@ fn verified_relationship_receive_stages_receipt_gate_and_restart_atomically() {
     let staging = fixture.staging(&packet, &event);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
+    let authority_guard = fixture.authority_guard(&store);
 
     let first = store
         .relationships()
-        .receive_staged_relationship(&packet, &plaintext, &staging, &reduction, |context| {
-            Ok(fixture.verified_receipt(context))
-        })
+        .receive_staged_relationship_with_authority_guard(
+            &packet,
+            &authority_guard,
+            &plaintext,
+            &staging,
+            &reduction,
+            |context| Ok(fixture.verified_receipt(context)),
+        )
         .unwrap();
     assert_eq!(first.kind, InboxReceiveKind::NewDelivery);
     let frontier = store
@@ -609,7 +619,7 @@ fn verified_relationship_receive_stages_receipt_gate_and_restart_atomically() {
     let stale_reduction = fixture.reduce(std::slice::from_ref(&stale_event));
     let duplicate = store
         .relationships()
-        .receive_staged_relationship(&packet, b"stale", &staging, &stale_reduction, |_| {
+        .receive_staged_relationship(&packet, &plaintext, &staging, &stale_reduction, |_| {
             panic!("exact packet replay must reuse its persisted receipt")
         })
         .unwrap();
@@ -638,6 +648,224 @@ fn verified_relationship_receive_stages_receipt_gate_and_restart_atomically() {
             .unwrap()
             .staging_count,
         1
+    );
+    assert_eq!(
+        reopened
+            .inbox()
+            .lookup_receipt(packet.envelope().packet_id)
+            .unwrap(),
+        Some(first.receipt)
+    );
+    assert!(
+        reopened
+            .relationships()
+            .load_staged_publication(fixture.peer, packet.envelope().packet_id)
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn absent_request_guard_rejects_concurrent_first_frontier_without_effects() {
+    let fixture = Fixture::new();
+    let event = fixture.event(1, None, 33);
+    let reduction = fixture.reduce(std::slice::from_ref(&event));
+    let (packet, plaintext) = fixture.relationship_packet(&event, 1, 34);
+    let staging = fixture.staging(&packet, &event);
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let authority_guard = fixture.authority_guard(&store);
+    store
+        .peer_governance()
+        .merge_verified_closure(
+            fixture.peer,
+            fixture.account(),
+            fixture.sender_governance.as_slice(),
+        )
+        .unwrap();
+    let frontier_before = store
+        .relationships()
+        .quarantine_frontier(fixture.peer)
+        .unwrap();
+
+    let error = store
+        .relationships()
+        .receive_staged_relationship_with_authority_guard(
+            &packet,
+            &authority_guard,
+            &plaintext,
+            &staging,
+            &reduction,
+            |_| panic!("changed absent authority must not build a receipt"),
+        )
+        .unwrap_err();
+    assert!(matches!(error, InboxStoreError::SenderAuthorityChanged));
+    assert_eq!(
+        store
+            .inbox()
+            .lookup_packet(packet.envelope().packet_id)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .inbox()
+            .lookup_receipt(packet.envelope().packet_id)
+            .unwrap(),
+        None
+    );
+    assert!(
+        store
+            .relationships()
+            .load_staged_publication(fixture.peer, packet.envelope().packet_id)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        store.relationships().usage(fixture.peer).unwrap(),
+        Default::default()
+    );
+    assert_eq!(
+        store
+            .relationships()
+            .quarantine_frontier(fixture.peer)
+            .unwrap(),
+        frontier_before
+    );
+    drop(store);
+
+    let reopened = Store::open(Some(temp.path())).unwrap();
+    assert_eq!(
+        reopened
+            .inbox()
+            .lookup_receipt(packet.envelope().packet_id)
+            .unwrap(),
+        None
+    );
+    assert!(
+        reopened
+            .relationships()
+            .load_staged_publication(fixture.peer, packet.envelope().packet_id)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        reopened.relationships().usage(fixture.peer).unwrap(),
+        Default::default()
+    );
+    assert_eq!(
+        reopened
+            .relationships()
+            .quarantine_frontier(fixture.peer)
+            .unwrap(),
+        frontier_before
+    );
+}
+
+#[test]
+fn relationship_decision_guard_rejects_revoke_before_receive_without_effects() {
+    let fixture = Fixture::new();
+    let request = fixture.event(1, None, 35);
+    let decision = fixture.decision_event(&request, 36);
+    let reduction = fixture.reduce_decision(&decision);
+    let (packet, plaintext) = fixture.decision_packet(&request, &decision, 1, 37);
+    let staging = fixture.decision_staging(&packet, &decision);
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    store
+        .peer_governance()
+        .merge_verified_closure(
+            fixture.account(),
+            fixture.peer,
+            std::slice::from_ref(&fixture.peer_authorize),
+        )
+        .unwrap();
+    let authority_guard = store
+        .peer_governance()
+        .snapshot_with_guard(fixture.account(), fixture.peer)
+        .unwrap()
+        .1;
+    let revoked = fixture.governance_after_peer_revoke();
+    store
+        .peer_governance()
+        .merge_verified_closure(fixture.account(), fixture.peer, &revoked)
+        .unwrap();
+    let frontier_before = store
+        .relationships()
+        .quarantine_frontier(fixture.account())
+        .unwrap();
+
+    let error = store
+        .relationships()
+        .receive_staged_relationship_with_authority_guard(
+            &packet,
+            &authority_guard,
+            &plaintext,
+            &staging,
+            &reduction,
+            |_| panic!("revoked decision authority must not build a receipt"),
+        )
+        .unwrap_err();
+    assert!(matches!(error, InboxStoreError::SenderAuthorityChanged));
+    assert_eq!(
+        store
+            .inbox()
+            .lookup_packet(packet.envelope().packet_id)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .inbox()
+            .lookup_receipt(packet.envelope().packet_id)
+            .unwrap(),
+        None
+    );
+    assert!(
+        store
+            .relationships()
+            .load_staged_publication(fixture.account(), packet.envelope().packet_id)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        store.relationships().usage(fixture.account()).unwrap(),
+        Default::default()
+    );
+    assert_eq!(
+        store
+            .relationships()
+            .quarantine_frontier(fixture.account())
+            .unwrap(),
+        frontier_before
+    );
+    drop(store);
+
+    let reopened = Store::open(Some(temp.path())).unwrap();
+    assert_eq!(
+        reopened
+            .inbox()
+            .lookup_receipt(packet.envelope().packet_id)
+            .unwrap(),
+        None
+    );
+    assert!(
+        reopened
+            .relationships()
+            .load_staged_publication(fixture.account(), packet.envelope().packet_id)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        reopened.relationships().usage(fixture.account()).unwrap(),
+        Default::default()
+    );
+    assert_eq!(
+        reopened
+            .relationships()
+            .quarantine_frontier(fixture.account())
+            .unwrap(),
+        frontier_before
     );
 }
 
@@ -1753,6 +1981,7 @@ struct Fixture {
     root: hub_crypto::RootSigningKey,
     device: DeviceKeyBundle,
     peer: AccountId,
+    peer_root: hub_crypto::RootSigningKey,
     peer_device: DeviceKeyBundle,
     sender_manifest: DeviceManifest,
     initial_sender_manifest: DeviceManifest,
@@ -1886,10 +2115,14 @@ impl Fixture {
         catalog
             .validate_and_insert(&alternate_manifest, &operations)
             .unwrap();
+        catalog
+            .validate_and_insert(&peer_manifest, std::slice::from_ref(&peer_authorize))
+            .unwrap();
         Self {
             root,
             device,
             peer: peer_root.account_id(),
+            peer_root,
             peer_device,
             sender_manifest: alternate_manifest.clone(),
             initial_sender_manifest: manifest.clone(),
@@ -1907,6 +2140,59 @@ impl Fixture {
 
     fn account(&self) -> AccountId {
         self.root.account_id()
+    }
+
+    fn authority_guard(&self, store: &Store) -> hub_store::PeerGovernanceFrontierGuard {
+        store
+            .peer_governance()
+            .snapshot_with_guard(self.peer, self.account())
+            .unwrap()
+            .1
+    }
+
+    fn governance_after_peer_revoke(&self) -> Vec<RootGovernanceEnvelope> {
+        let replacement = DeviceKeyBundle::generate(
+            1,
+            &mut ScriptEntropy {
+                values: [[61; 32], [62; 32], [63; 32]],
+                index: 0,
+            },
+        )
+        .unwrap();
+        let binding = replacement
+            .sign_transport_binding(TransportBindingUnsigned {
+                version: WireVersion::new(),
+                account_id: self.peer,
+                device_id: replacement.device_id(),
+                device_generation: replacement.generation(),
+                iroh_endpoint_id: IrohEndpointId::from_bytes([64; 32]),
+                addressing_generation: 1,
+                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+            })
+            .unwrap();
+        let authorization = self
+            .peer_root
+            .authorize_device(
+                &replacement,
+                binding,
+                self.peer_manifest.id_body.mailbox_inbox_id,
+                refs([self.peer_authorize.unsigned.governance_op_id]),
+                1,
+            )
+            .unwrap();
+        let revoke = self
+            .peer_root
+            .revoke_device(
+                self.peer_device.device_id(),
+                self.peer_device.generation(),
+                0,
+                None,
+                refs([authorization.unsigned.governance_op_id]),
+                2,
+            )
+            .unwrap();
+        vec![self.peer_authorize.clone(), authorization, revoke]
     }
 
     fn selector(&self) -> RelationshipLaneSelector {
@@ -1963,6 +2249,66 @@ impl Fixture {
                 id_body,
             })
             .unwrap()
+    }
+
+    fn decision_event(
+        &self,
+        request: &SignedRelationshipEvent,
+        marker: u8,
+    ) -> SignedRelationshipEvent {
+        let requested = decode_canonical_body::<RelationshipContactRequested>(
+            request.unsigned.id_body.event_body.as_slice(),
+        )
+        .unwrap();
+        let payload = RelationshipContactAccepted {
+            version: WireVersion::new(),
+            request_id: requested.request_id,
+            peer_account: self.account(),
+            requested_event_id: request.unsigned.event_id,
+        };
+        let id_body = RelationshipEventIdBody {
+            version: WireVersion::new(),
+            account_id: self.peer,
+            peer_account: self.account(),
+            author_device_id: self.peer_device.device_id(),
+            author_device_generation: self.peer_device.generation(),
+            author_manifest_id: self.peer_manifest.manifest_id,
+            lane_seq: 1,
+            previous_event_id: None,
+            causal_parents: RelationshipCausalParents::new(vec![request.unsigned.event_id])
+                .unwrap(),
+            created_at_ms: u64::from(marker),
+            event_kind: RelationshipEventKind::CONTACT_ACCEPTED,
+            event_body: BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap(),
+        };
+        let event_id = derive_relationship_event_id(&id_body).unwrap();
+        self.peer_device
+            .sign_relationship_event(RelationshipEventUnsigned {
+                version: WireVersion::new(),
+                event_id,
+                id_body,
+            })
+            .unwrap()
+    }
+
+    fn reduce_decision(&self, event: &SignedRelationshipEvent) -> RelationshipLaneReduction {
+        let governance =
+            validate_complete_governance(self.peer, std::slice::from_ref(&self.peer_authorize))
+                .unwrap();
+        reduce_relationship_lane(RelationshipLaneInput {
+            selector: RelationshipLaneSelector {
+                event_account: self.peer,
+                peer_account: self.account(),
+                device_id: self.peer_device.device_id(),
+                device_generation: self.peer_device.generation(),
+            },
+            governance: &governance,
+            events: std::slice::from_ref(event),
+            freeze_openings: &[],
+            manifests: &self.catalog,
+            quarantine: RelationshipLaneQuarantine::default(),
+        })
+        .unwrap()
     }
 
     fn reduce(&self, events: &[SignedRelationshipEvent]) -> RelationshipLaneReduction {
@@ -2070,6 +2416,82 @@ impl Fixture {
         .unwrap()
     }
 
+    fn decision_packet(
+        &self,
+        request: &SignedRelationshipEvent,
+        decision: &SignedRelationshipEvent,
+        sequence: u64,
+        marker: u8,
+    ) -> (VerifiedPacket, Vec<u8>) {
+        let requested = decode_canonical_body::<RelationshipContactRequested>(
+            request.unsigned.id_body.event_body.as_slice(),
+        )
+        .unwrap();
+        let sender_entry = self
+            .peer_manifest
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .find(|entry| entry.device_id == self.peer_device.device_id())
+            .unwrap();
+        let card = self
+            .peer_device
+            .sign_hub_card(HubCardUnsigned {
+                version: WireVersion::new(),
+                account_id: self.peer,
+                rotation_epoch: 1,
+                signer_device_id: self.peer_device.device_id(),
+                signer_device_generation: self.peer_device.generation(),
+                signer_public_key: self.peer_device.signing_key().public_key(),
+                transport_binding: sender_entry.transport_binding.clone(),
+                manifest_id: self.peer_manifest.manifest_id,
+                manifest_generation: self.peer_manifest.id_body.generation,
+                inline_manifest_proof: None,
+                mailbox_service_endpoint_id: IrohEndpointId::from_bytes([65; 32]),
+                mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+                mailbox_inbox_id: self.peer_manifest.id_body.mailbox_inbox_id,
+                friend_submission_secret: FriendSubmissionSecret::from_bytes([marker; 16]),
+            })
+            .unwrap();
+        let payload = FriendDecisionPayload {
+            version: WireVersion::new(),
+            request_id: requested.request_id,
+            decision_kind: FriendDecisionKind::ACCEPTED,
+            proof: self.proof(decision),
+            return_hub_card: card,
+        };
+        let plaintext = encode_canonical_body(&payload).unwrap();
+        let envelope = encrypt_packet(
+            &self.peer_device,
+            &self.peer_manifest,
+            &self.sender_manifest,
+            PacketMetadata {
+                delivery_id: DeliveryId::from_bytes([marker; 16]),
+                delivery_revision: 0,
+                packet_seq: sequence,
+                created_at_ms: 1_000 + sequence,
+                expires_at_ms: None,
+                kind: PacketKind::FRIEND_DECISION,
+                content_type: ContentType::new(FRIEND_DECISION_CONTENT_TYPE.to_owned()).unwrap(),
+                schema_version: 1,
+                payload_class: PayloadClass::INLINE,
+            },
+            &plaintext,
+            &mut PatternEntropy(marker),
+        )
+        .unwrap();
+        decrypt_verified_packet(
+            &self.device,
+            &self.sender_manifest,
+            &self.peer_manifest,
+            &envelope,
+            10_000,
+        )
+        .unwrap()
+    }
+
     fn proof(&self, event: &SignedRelationshipEvent) -> RelationshipLaneProofCarrier {
         RelationshipLaneProofCarrier::active(hub_core::relationship::RelationshipLaneProof {
             version: WireVersion::new(),
@@ -2108,6 +2530,53 @@ impl Fixture {
         let body = RelationshipStagingHashBody {
             version: WireVersion::new(),
             local_account: self.peer,
+            packet_id: envelope.packet_id,
+            delivery_id: envelope.delivery_id,
+            delivery_revision: envelope.delivery_revision,
+            target_event_id: event.unsigned.event_id,
+            relationship_descriptor: descriptor,
+            proof,
+            governance,
+            records,
+        };
+        let staging_hash = derive_relationship_staging_hash(&body).unwrap();
+        RelationshipStaging {
+            version: body.version,
+            local_account: body.local_account,
+            packet_id: body.packet_id,
+            delivery_id: body.delivery_id,
+            delivery_revision: body.delivery_revision,
+            target_event_id: body.target_event_id,
+            relationship_descriptor: body.relationship_descriptor,
+            proof: body.proof,
+            governance: body.governance,
+            records: body.records,
+            staging_hash,
+        }
+    }
+
+    fn decision_staging(
+        &self,
+        packet: &VerifiedPacket,
+        event: &SignedRelationshipEvent,
+    ) -> RelationshipStaging {
+        let envelope = packet.envelope();
+        let descriptor = RelationshipDocumentIdBody {
+            version: WireVersion::new(),
+            owner_account: self.account(),
+            peer_account: self.peer,
+            generation: 1,
+        };
+        let proof = self.proof(event);
+        let records = RelationshipDocumentRecords::new(vec![
+            RelationshipDocumentRecord::relationship_event(event).unwrap(),
+        ])
+        .unwrap();
+        let governance =
+            RelationshipGovernanceEvidence::new(vec![self.peer_authorize.clone()]).unwrap();
+        let body = RelationshipStagingHashBody {
+            version: WireVersion::new(),
+            local_account: self.account(),
             packet_id: envelope.packet_id,
             delivery_id: envelope.delivery_id,
             delivery_revision: envelope.delivery_revision,

@@ -199,7 +199,11 @@ impl FriendRequestIngress {
             ),
         };
         let sender = validate_manifest_authority(proof_bytes, &authority_pages)?;
-        require_current_peer_manifest_authority(
+        let unknown_authority = match payload_kind {
+            PayloadKind::Request => UnknownPeerAuthority::FriendRequestBootstrap,
+            PayloadKind::Decision => UnknownPeerAuthority::Reject,
+        };
+        let _initial_authority_guard = require_current_peer_manifest_authority(
             self.app.store(),
             envelope.to_account,
             envelope.from_account,
@@ -207,10 +211,7 @@ impl FriendRequestIngress {
             envelope.from_device,
             envelope.from_device_generation,
             authenticated_sender,
-            match &payload_kind {
-                PayloadKind::Request => UnknownPeerAuthority::FriendRequestBootstrap,
-                PayloadKind::Decision => UnknownPeerAuthority::Reject,
-            },
+            unknown_authority,
         )?;
 
         let (verified_packet, plaintext) = decrypt_verified_packet(
@@ -243,6 +244,16 @@ impl FriendRequestIngress {
                 )
                 .map_err(FriendIngressError::bootstrap_import)?;
         }
+        let authority_guard = require_current_peer_manifest_authority(
+            self.app.store(),
+            envelope.to_account,
+            envelope.from_account,
+            &sender,
+            envelope.from_device,
+            envelope.from_device_generation,
+            authenticated_sender,
+            unknown_authority,
+        )?;
         let lane = reduce_proof(&payload.proof, &sender.governance, &sender.catalog)?;
         let staging = build_staging(
             envelope,
@@ -256,8 +267,9 @@ impl FriendRequestIngress {
             .app
             .store()
             .relationships()
-            .receive_staged_relationship(
+            .receive_staged_relationship_with_authority_guard(
                 &verified_packet,
+                &authority_guard,
                 &plaintext,
                 &staging,
                 &lane,
@@ -589,6 +601,7 @@ fn peer_has_retained_relationship_authority(
         })
 }
 
+#[derive(Clone, Copy)]
 enum PayloadKind {
     Request,
     Decision,

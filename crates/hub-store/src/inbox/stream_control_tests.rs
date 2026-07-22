@@ -299,6 +299,14 @@ impl Fixture {
             .unwrap();
         verify_receipt_for_manifest(&receipt, &self.answerer_manifest).unwrap()
     }
+
+    fn authority_guard(&self, store: &Store) -> crate::PeerGovernanceFrontierGuard {
+        store
+            .peer_governance()
+            .snapshot_with_guard(self.answerer_account, self.offerer_account)
+            .unwrap()
+            .1
+    }
 }
 
 #[test]
@@ -332,9 +340,13 @@ fn outbound_accept_is_ciphertext_only() {
     let (verified, plaintext) = fixture.incoming_offer(&offer, 21, 1, 1_500);
     store
         .inbox()
-        .receive_stream_offer(&verified, &plaintext, 1_500, |context| {
-            Ok(fixture.receipt(context, 1_500))
-        })
+        .receive_stream_offer(
+            &verified,
+            &fixture.authority_guard(&store),
+            &plaintext,
+            1_500,
+            |context| Ok(fixture.receipt(context, 1_500)),
+        )
         .unwrap();
 
     let accept = StreamAccept {
@@ -420,16 +432,24 @@ fn inbound_conflict_duplicate_expiry_and_lookup_are_durable() {
         original_packet_id = original_envelope.packet_id;
         let first = store
             .inbox()
-            .receive_stream_offer(&verified, &plaintext, 1_500, |context| {
-                Ok(fixture.receipt(context, 1_500))
-            })
+            .receive_stream_offer(
+                &verified,
+                &fixture.authority_guard(&store),
+                &plaintext,
+                1_500,
+                |context| Ok(fixture.receipt(context, 1_500)),
+            )
             .unwrap();
         assert_eq!(first.kind, InboxReceiveKind::NewDelivery);
         let duplicate = store
             .inbox()
-            .receive_stream_offer(&verified, &plaintext, 1_500, |_| {
-                panic!("duplicate must reuse durable receipt")
-            })
+            .receive_stream_offer(
+                &verified,
+                &fixture.authority_guard(&store),
+                &plaintext,
+                1_500,
+                |_| panic!("duplicate must reuse durable receipt"),
+            )
             .unwrap();
         assert_eq!(duplicate.kind, InboxReceiveKind::DuplicateDelivery);
         assert_eq!(duplicate.receipt, first.receipt);
@@ -440,9 +460,13 @@ fn inbound_conflict_duplicate_expiry_and_lookup_are_durable() {
         let conflict_packet_id = conflict_packet.envelope().packet_id;
         let error = store
             .inbox()
-            .receive_stream_offer(&conflict_packet, &conflict_plaintext, 1_500, |context| {
-                Ok(fixture.receipt(context, 1_500))
-            })
+            .receive_stream_offer(
+                &conflict_packet,
+                &fixture.authority_guard(&store),
+                &conflict_plaintext,
+                1_500,
+                |context| Ok(fixture.receipt(context, 1_500)),
+            )
             .unwrap_err();
         assert!(matches!(
             error,
@@ -463,6 +487,7 @@ fn inbound_conflict_duplicate_expiry_and_lookup_are_durable() {
         assert!(matches!(
             store.inbox().receive_stream_offer(
                 &expired_packet,
+                &fixture.authority_guard(&store),
                 &expired_plaintext,
                 2_000,
                 |context| Ok(fixture.receipt(context, 2_000)),
@@ -501,9 +526,13 @@ fn revoked_sender_manifest_rejects_stream_control_without_inbox_effects() {
 
     let error = store
         .inbox()
-        .receive_stream_offer(&packet, &plaintext, 1_500, |_| {
-            panic!("stale sender must not build a receipt")
-        })
+        .receive_stream_offer(
+            &packet,
+            &fixture.authority_guard(&store),
+            &plaintext,
+            1_500,
+            |_| panic!("stale sender must not build a receipt"),
+        )
         .unwrap_err();
 
     assert!(matches!(error, InboxStoreError::SenderManifestStale));
@@ -554,16 +583,24 @@ fn audio_inbox_duplicate_expiry_restart_and_outbox_atomicity() {
         packet_id = verified.envelope().packet_id;
         let first = store
             .inbox()
-            .receive_audio_offer(&verified, &plaintext, 1_500, |context| {
-                Ok(fixture.receipt(context, 1_500))
-            })
+            .receive_audio_offer(
+                &verified,
+                &fixture.authority_guard(&store),
+                &plaintext,
+                1_500,
+                |context| Ok(fixture.receipt(context, 1_500)),
+            )
             .unwrap();
         assert_eq!(first.kind, InboxReceiveKind::NewDelivery);
         let duplicate = store
             .inbox()
-            .receive_audio_offer(&verified, &plaintext, 1_500, |_| {
-                panic!("duplicate must reuse durable receipt")
-            })
+            .receive_audio_offer(
+                &verified,
+                &fixture.authority_guard(&store),
+                &plaintext,
+                1_500,
+                |_| panic!("duplicate must reuse durable receipt"),
+            )
             .unwrap();
         assert_eq!(duplicate.kind, InboxReceiveKind::DuplicateDelivery);
         assert_eq!(duplicate.receipt, first.receipt);
@@ -583,6 +620,7 @@ fn audio_inbox_duplicate_expiry_restart_and_outbox_atomicity() {
         assert!(matches!(
             store.inbox().receive_audio_offer(
                 &expired_packet,
+                &fixture.authority_guard(&store),
                 &expired_plaintext,
                 2_000,
                 |context| Ok(fixture.receipt(context, 2_000)),

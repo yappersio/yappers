@@ -599,16 +599,57 @@ impl RelationshipRepository<'_> {
     where
         F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
     {
+        let envelope = verified_packet.envelope();
+        let (_, authority_guard) = self
+            .store
+            .peer_governance()
+            .snapshot_with_guard(envelope.to_account, envelope.from_account)
+            .map_err(|error| match error {
+                crate::PeerGovernanceStoreError::Store(error) => InboxStoreError::Store(error),
+                _ => InboxStoreError::SenderAuthorityInvalid,
+            })?;
+        self.receive_staged_relationship_with_authority_guard(
+            verified_packet,
+            &authority_guard,
+            plaintext,
+            staging,
+            verified_lane,
+            build_receipt,
+        )
+    }
+
+    pub fn receive_staged_relationship_with_authority_guard<F>(
+        &self,
+        verified_packet: &VerifiedPacket,
+        authority_guard: &crate::PeerGovernanceFrontierGuard,
+        plaintext: &[u8],
+        staging: &RelationshipStaging,
+        verified_lane: &RelationshipLaneReduction,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
         let inbox = InboxRepository::new(self.store);
-        if inbox
-            .lookup_receipt(verified_packet.envelope().packet_id)?
-            .is_some()
+        let envelope = verified_packet.envelope();
+        let require_admission_guard = |write: &WriteTransaction| {
+            validate_staging_packet_binding(verified_packet, plaintext, staging)
+                .map_err(InboxStoreError::from)?;
+            crate::inbox::require_sender_authority_guard(
+                write,
+                authority_guard,
+                envelope.to_account,
+                envelope.from_account,
+                envelope.sender_manifest_id,
+                envelope.from_device,
+                envelope.from_device_generation,
+                envelope.kind == PacketKind::FRIEND_REQUEST,
+            )
+        };
+        if let Some(existing) =
+            inbox.receive_existing_with_precondition(verified_packet, require_admission_guard)?
         {
-            return inbox.receive(verified_packet, |_| {
-                Err(InboxStoreError::Corrupt(
-                    "persisted relationship receipt replay requested a new receipt",
-                ))
-            });
+            return Ok(existing);
         }
         validate_admission(
             self.store,
@@ -620,7 +661,20 @@ impl RelationshipRepository<'_> {
         inbox.receive_with_hook(
             verified_packet,
             build_receipt,
-            |_| Ok(()),
+            |write| {
+                validate_staging_packet_binding(verified_packet, plaintext, staging)
+                    .map_err(InboxStoreError::from)?;
+                crate::inbox::require_sender_authority_guard(
+                    write,
+                    authority_guard,
+                    envelope.to_account,
+                    envelope.from_account,
+                    envelope.sender_manifest_id,
+                    envelope.from_device,
+                    envelope.from_device_generation,
+                    envelope.kind == PacketKind::FRIEND_REQUEST,
+                )
+            },
             |write| {
                 stage_in_write(write, staging)
                     .map(|_| ())
@@ -637,25 +691,8 @@ fn validate_admission(
     staging: &RelationshipStaging,
     verified_lane: &RelationshipLaneReduction,
 ) -> Result<(), RelationshipStoreError> {
+    validate_staging_packet_binding(verified_packet, plaintext, staging)?;
     let envelope = verified_packet.envelope();
-    if !verified_packet.matches_plaintext(plaintext)
-        || encode_canonical_body(staging).is_err()
-        || staging.local_account != verified_packet.receiver_account()
-        || staging.local_account != envelope.to_account
-        || staging.packet_id != envelope.packet_id
-        || staging.delivery_id != envelope.delivery_id
-        || staging.delivery_revision != envelope.delivery_revision
-        || envelope.schema_version != 1
-        || envelope.payload_class != PayloadClass::INLINE
-        || (envelope.kind != PacketKind::FRIEND_REQUEST
-            && envelope.kind != PacketKind::FRIEND_DECISION)
-        || (envelope.kind == PacketKind::FRIEND_REQUEST
-            && envelope.content_type.as_str() != FRIEND_REQUEST_CONTENT_TYPE)
-        || (envelope.kind == PacketKind::FRIEND_DECISION
-            && envelope.content_type.as_str() != FRIEND_DECISION_CONTENT_TYPE)
-    {
-        return Err(RelationshipStoreError::StagingPacketMismatch);
-    }
 
     let (payload_proof, return_hub_card) = if envelope.kind == PacketKind::FRIEND_REQUEST {
         let payload = decode_canonical_body::<FriendRequestPayload>(plaintext)
@@ -761,6 +798,33 @@ fn validate_admission(
     }
     verify_hub_card(&return_hub_card, &current_manifest)
         .map_err(|_| RelationshipStoreError::InvalidStagingAuthority)?;
+    Ok(())
+}
+
+fn validate_staging_packet_binding(
+    verified_packet: &VerifiedPacket,
+    plaintext: &[u8],
+    staging: &RelationshipStaging,
+) -> Result<(), RelationshipStoreError> {
+    let envelope = verified_packet.envelope();
+    if !verified_packet.matches_plaintext(plaintext)
+        || encode_canonical_body(staging).is_err()
+        || staging.local_account != verified_packet.receiver_account()
+        || staging.local_account != envelope.to_account
+        || staging.packet_id != envelope.packet_id
+        || staging.delivery_id != envelope.delivery_id
+        || staging.delivery_revision != envelope.delivery_revision
+        || envelope.schema_version != 1
+        || envelope.payload_class != PayloadClass::INLINE
+        || (envelope.kind != PacketKind::FRIEND_REQUEST
+            && envelope.kind != PacketKind::FRIEND_DECISION)
+        || (envelope.kind == PacketKind::FRIEND_REQUEST
+            && envelope.content_type.as_str() != FRIEND_REQUEST_CONTENT_TYPE)
+        || (envelope.kind == PacketKind::FRIEND_DECISION
+            && envelope.content_type.as_str() != FRIEND_DECISION_CONTENT_TYPE)
+    {
+        return Err(RelationshipStoreError::StagingPacketMismatch);
+    }
     Ok(())
 }
 

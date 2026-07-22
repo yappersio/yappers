@@ -98,6 +98,69 @@ fn assert_pending_receipt_state(
 }
 
 #[tokio::test]
+async fn initial_friend_request_recaptures_guard_after_hub_card_authority_import() {
+    let sender = AccountFixture::new(SENDER_MNEMONIC, 22);
+    let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 52);
+    let sender_live = support::live_authenticated_peer(sender.endpoint_secret.clone()).await;
+    let receiver_account = receiver.root.account_id();
+    let sender_account = sender.root.account_id();
+    let body = request_body(&sender, &receiver);
+    let packet_id = body.packet.packet_id;
+    let receiver_proof = receiver.proof_bytes();
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    install_initial_account(&app, &receiver, RECEIVER_MNEMONIC, 52);
+    assert!(
+        app.store()
+            .peer_governance()
+            .snapshot(receiver_account, sender_account)
+            .unwrap()
+            .is_none()
+    );
+
+    let receipt = FriendRequestIngress::with_clock(
+        Arc::clone(&app),
+        Arc::new(receiver.device),
+        receiver_proof,
+        fixed_time,
+    )
+    .unwrap()
+    .receive(sender_live.peer(), FriendControlBody::Request(body))
+    .unwrap();
+
+    let current = app
+        .store()
+        .peer_governance()
+        .snapshot(receiver_account, sender_account)
+        .unwrap()
+        .unwrap();
+    let current = validate_complete_governance(sender_account, &current.operations).unwrap();
+    assert_eq!(
+        current.reduction().manifest.as_ref().unwrap().manifest_id,
+        sender.proof.manifest.manifest_id
+    );
+    assert_eq!(
+        app.store().inbox().lookup_receipt(packet_id).unwrap(),
+        Some(receipt.receipt)
+    );
+    let checkpoint = app
+        .store()
+        .account_views()
+        .load_current_checkpoint(receiver_account)
+        .unwrap()
+        .unwrap();
+    let contact = checkpoint
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .binary_search_by_key(&sender_account, |contact| contact.peer_account)
+        .map(|index| &checkpoint.snapshot.id_body.contacts.as_slice()[index])
+        .unwrap();
+    assert_eq!(contact.state, hub_core::wire::ContactState::PENDING);
+}
+
+#[tokio::test]
 async fn stale_friend_request_is_rejected_before_decrypt_or_durable_effects() {
     let sender = AccountFixture::new(SENDER_MNEMONIC, 23);
     let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 53);
