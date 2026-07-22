@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{future::Future, sync::Arc};
 
 use hub_core::{
     codec::encode_canonical_body,
@@ -31,7 +31,7 @@ use hub_store::{
     LocalDiagnosticProtocol, OutboxState, OutboxStatus, OutboxStoreError,
 };
 
-use crate::{ApplyReceiptError, HubApp};
+use crate::{ApplyReceiptError, HubApp, RelationshipDeliveryClosed, RelationshipDeliveryKey};
 
 const MAILBOX_MAINTENANCE_INTERVAL_MS: u64 = 21_600_000;
 
@@ -157,6 +157,16 @@ pub struct DeliveryRetry<'app> {
     policy: RetryPolicy,
     #[cfg(test)]
     direct_send_hook: Option<DirectSendHook>,
+    #[cfg(test)]
+    contact_acceptance_hook: Option<ContactAcceptanceHook>,
+    #[cfg(test)]
+    after_direct_hook: Option<AfterDirectHook>,
+    #[cfg(test)]
+    mailbox_submit_hook: Option<MailboxTransportHook>,
+    #[cfg(test)]
+    mailbox_refresh_hook: Option<MailboxTransportHook>,
+    #[cfg(test)]
+    after_mailbox_refresh_hook: Option<AfterMailboxRefreshHook>,
 }
 
 #[cfg(test)]
@@ -166,6 +176,20 @@ type DirectSendHook = Arc<
         > + Send
         + Sync,
 >;
+
+#[cfg(test)]
+type ContactAcceptanceHook = Arc<dyn Fn(AccountId, AccountId) -> bool + Send + Sync>;
+
+#[cfg(test)]
+type AfterDirectHook = Arc<dyn Fn(DeliveryId) + Send + Sync>;
+
+#[cfg(test)]
+type MailboxTransportHook = Arc<
+    dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>> + Send + Sync,
+>;
+
+#[cfg(test)]
+type AfterMailboxRefreshHook = Arc<dyn Fn(DeliveryId) + Send + Sync>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DeliverySnapshot {
@@ -335,6 +359,16 @@ impl<'app> DeliveryRetry<'app> {
             policy: RetryPolicy::default(),
             #[cfg(test)]
             direct_send_hook: None,
+            #[cfg(test)]
+            contact_acceptance_hook: None,
+            #[cfg(test)]
+            after_direct_hook: None,
+            #[cfg(test)]
+            mailbox_submit_hook: None,
+            #[cfg(test)]
+            mailbox_refresh_hook: None,
+            #[cfg(test)]
+            after_mailbox_refresh_hook: None,
         }
     }
 
@@ -347,6 +381,36 @@ impl<'app> DeliveryRetry<'app> {
     #[cfg(test)]
     fn with_direct_send_hook(mut self, hook: DirectSendHook) -> Self {
         self.direct_send_hook = Some(hook);
+        self
+    }
+
+    #[cfg(test)]
+    fn with_contact_acceptance_hook(mut self, hook: ContactAcceptanceHook) -> Self {
+        self.contact_acceptance_hook = Some(hook);
+        self
+    }
+
+    #[cfg(test)]
+    fn with_after_direct_hook(mut self, hook: AfterDirectHook) -> Self {
+        self.after_direct_hook = Some(hook);
+        self
+    }
+
+    #[cfg(test)]
+    fn with_mailbox_submit_hook(mut self, hook: MailboxTransportHook) -> Self {
+        self.mailbox_submit_hook = Some(hook);
+        self
+    }
+
+    #[cfg(test)]
+    fn with_mailbox_refresh_hook(mut self, hook: MailboxTransportHook) -> Self {
+        self.mailbox_refresh_hook = Some(hook);
+        self
+    }
+
+    #[cfg(test)]
+    fn with_after_mailbox_refresh_hook(mut self, hook: AfterMailboxRefreshHook) -> Self {
+        self.after_mailbox_refresh_hook = Some(hook);
         self
     }
 
@@ -576,12 +640,6 @@ impl<'app> DeliveryRetry<'app> {
             if self.expire_session_control_if_due(&delivery, now_ms)? {
                 continue;
             }
-            if delivery.envelope.kind == PacketKind::GENERIC
-                && !contact_is_accepted(self.app, local_account, peer_account)?
-            {
-                report.unsupported = report.unsupported.saturating_add(1);
-                continue;
-            }
             let mut snapshot = DeliverySnapshot::new(&delivery);
             drop(guard);
 
@@ -641,14 +699,20 @@ impl<'app> DeliveryRetry<'app> {
                 report.unsupported = report.unsupported.saturating_add(1);
                 continue;
             }
-            let mut receipt = self
-                .send_direct(
-                    endpoint,
-                    direct_destination.clone(),
-                    local_device,
+            let direct_attempt = self
+                .run_packet_network_attempt(
                     &envelope,
+                    self.send_direct(
+                        endpoint,
+                        direct_destination.clone(),
+                        local_device,
+                        &envelope,
+                    ),
                 )
                 .await;
+            let Some(mut receipt) = Self::finish_network_attempt(direct_attempt)? else {
+                continue;
+            };
             report.attempted = report.attempted.saturating_add(1);
             let guard = lock.lock().await;
             let Some(current) = self.current_if_exact(snapshot)? else {
@@ -664,6 +728,10 @@ impl<'app> DeliveryRetry<'app> {
                 continue;
             }
             drop(guard);
+            #[cfg(test)]
+            if let Some(hook) = &self.after_direct_hook {
+                hook(delivery_id);
+            }
 
             if !delivered
                 && let Some(refresh) = refresh.filter(|_| envelope.kind == PacketKind::GENERIC)
@@ -671,20 +739,24 @@ impl<'app> DeliveryRetry<'app> {
                 let before = current_peer_manifest_id(self.app, peer_account)?;
                 if before == envelope.recipient_manifest_id {
                     let mut entropy = OsEntropy;
-                    let refreshed = refresh
-                        .app
-                        .manifest_refresh()
-                        .refresh_accepted_contact(
-                            endpoint,
-                            direct_destination.clone(),
-                            local_account,
-                            refresh.local_device.as_ref(),
-                            peer_account,
-                            refresh.responder_device_id,
-                            refresh.responder_device_generation,
-                            &mut entropy,
+                    let refresh_attempt = self
+                        .run_packet_network_attempt(
+                            &envelope,
+                            refresh.app.manifest_refresh().refresh_accepted_contact(
+                                endpoint,
+                                direct_destination.clone(),
+                                local_account,
+                                refresh.local_device.as_ref(),
+                                peer_account,
+                                refresh.responder_device_id,
+                                refresh.responder_device_generation,
+                                &mut entropy,
+                            ),
                         )
                         .await;
+                    let Some(refreshed) = Self::finish_network_attempt(refresh_attempt)? else {
+                        continue;
+                    };
                     let guard = lock.lock().await;
                     let Some(current) = self.current_if_exact(snapshot)? else {
                         continue;
@@ -717,9 +789,23 @@ impl<'app> DeliveryRetry<'app> {
                             envelope = delivery.envelope.clone();
                             direct_destination =
                                 current_peer_destination(self.app, peer_account, destination)?;
-                            receipt = self
-                                .send_direct(endpoint, direct_destination, local_device, &envelope)
+                            let direct_attempt = self
+                                .run_packet_network_attempt(
+                                    &envelope,
+                                    self.send_direct(
+                                        endpoint,
+                                        direct_destination,
+                                        local_device,
+                                        &envelope,
+                                    ),
+                                )
                                 .await;
+                            let Some(refreshed_receipt) =
+                                Self::finish_network_attempt(direct_attempt)?
+                            else {
+                                continue;
+                            };
+                            receipt = refreshed_receipt;
                             report.attempted = report.attempted.saturating_add(1);
                             let guard = lock.lock().await;
                             let Some(current) = self.current_if_exact(snapshot)? else {
@@ -750,6 +836,10 @@ impl<'app> DeliveryRetry<'app> {
             let mailbox_result = self
                 .maintain_after_failed_direct(endpoint, mailbox, &delivery, now_ms)
                 .await;
+            let mailbox_result = match mailbox_result {
+                Err(DeliveryRetryError::RelationshipClosed(_)) => continue,
+                result => result,
+            };
             let guard = lock.lock().await;
             let Some(current) = self.current_if_exact(snapshot)? else {
                 continue;
@@ -786,6 +876,48 @@ impl<'app> DeliveryRetry<'app> {
             .outbox()
             .get(snapshot.delivery_id)?
             .filter(|delivery| snapshot.matches(delivery)))
+    }
+
+    async fn run_packet_network_attempt<Output, Work>(
+        &self,
+        envelope: &hub_core::packet::PacketEnvelope,
+        work: Work,
+    ) -> Result<Output, DeliveryRetryError>
+    where
+        Work: Future<Output = Output>,
+    {
+        if envelope.kind != PacketKind::GENERIC {
+            return Ok(work.await);
+        }
+
+        let key = RelationshipDeliveryKey::new(envelope.from_account, envelope.to_account);
+        let permit = self.app.relationship_delivery().acquire(key)?;
+        if !self.contact_is_accepted(envelope.from_account, envelope.to_account)? {
+            return Err(RelationshipDeliveryClosed::ClosedBeforeStart.into());
+        }
+        permit.run(work).await.map_err(Into::into)
+    }
+
+    fn finish_network_attempt<Output>(
+        result: Result<Output, DeliveryRetryError>,
+    ) -> Result<Option<Output>, DeliveryRetryError> {
+        match result {
+            Ok(output) => Ok(Some(output)),
+            Err(DeliveryRetryError::RelationshipClosed(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn contact_is_accepted(
+        &self,
+        local_account: AccountId,
+        peer_account: AccountId,
+    ) -> Result<bool, DeliveryRetryError> {
+        #[cfg(test)]
+        if let Some(hook) = &self.contact_acceptance_hook {
+            return Ok(hook(local_account, peer_account));
+        }
+        contact_is_accepted(self.app, local_account, peer_account)
     }
 
     fn expire_session_control_if_due(
@@ -1098,21 +1230,34 @@ impl<'app> DeliveryRetry<'app> {
             .ok_or(DeliveryRetryError::PacketExpired)?;
         let acknowledged = if renewable_copy.is_some() {
             let refreshed = self
-                .refresh_mailbox(
-                    endpoint,
-                    target,
+                .run_packet_network_attempt(
                     envelope,
-                    now_ms,
-                    requested_copy_expires_at_ms,
+                    self.refresh_mailbox(
+                        endpoint,
+                        target,
+                        envelope,
+                        now_ms,
+                        requested_copy_expires_at_ms,
+                    ),
                 )
-                .await;
+                .await?;
+            #[cfg(test)]
+            if let Some(hook) = &self.after_mailbox_refresh_hook {
+                hook(envelope.delivery_id);
+            }
             let resubmitted = self
-                .submit_mailbox(endpoint, target, envelope, requested_copy_expires_at_ms)
-                .await;
+                .run_packet_network_attempt(
+                    envelope,
+                    self.submit_mailbox(endpoint, target, envelope, requested_copy_expires_at_ms),
+                )
+                .await?;
             refreshed || resubmitted
         } else {
-            self.submit_mailbox(endpoint, target, envelope, requested_copy_expires_at_ms)
-                .await
+            self.run_packet_network_attempt(
+                envelope,
+                self.submit_mailbox(endpoint, target, envelope, requested_copy_expires_at_ms),
+            )
+            .await?
         };
         if !acknowledged {
             return Ok(MailboxMaintenance::Failed);
@@ -1158,6 +1303,10 @@ impl<'app> DeliveryRetry<'app> {
             sender_manifest_proof: authority.carrier,
             requested_copy_expires_at_ms,
         };
+        #[cfg(test)]
+        if let Some(hook) = &self.mailbox_submit_hook {
+            return hook().await;
+        }
         self.mailbox
             .submit_with_authority_pages(
                 endpoint,
@@ -1227,6 +1376,10 @@ impl<'app> DeliveryRetry<'app> {
         else {
             return false;
         };
+        #[cfg(test)]
+        if let Some(hook) = &self.mailbox_refresh_hook {
+            return hook().await;
+        }
         self.mailbox
             .refresh(endpoint, target.destination.clone(), &request)
             .await
@@ -1640,6 +1793,8 @@ pub enum DeliveryRetryError {
     InvalidPolicy,
     #[error("friend packet revision authoring failed: {0}")]
     FriendPacket(Box<crate::FriendPacketAuthoringError>),
+    #[error(transparent)]
+    RelationshipClosed(#[from] RelationshipDeliveryClosed),
 }
 
 impl From<crate::FriendPacketAuthoringError> for DeliveryRetryError {
@@ -1681,6 +1836,8 @@ mod tests {
     use hub_net::{EndpointConfig, EndpointMode, IrohSecretKey};
     use hub_store::{OutboxState, SenderSelector};
     use tokio::sync::{Semaphore, oneshot};
+
+    mod relationship_fence_tests;
 
     struct FixedEntropy(u64);
 
