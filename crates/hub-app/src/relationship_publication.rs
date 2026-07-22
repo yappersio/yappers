@@ -1,16 +1,233 @@
-use hub_core::ids::{AccountId, PacketId};
+use hub_core::{
+    ids::{AccountId, PacketId},
+    relationship::SignedRelationshipEvent,
+    relationship_proof::RelationshipProofCarrierError,
+    relationship_publication::{RelationshipPublication, RelationshipPublicationState},
+    relationship_store::RelationshipPeerHoldReason,
+};
 use hub_store::{
-    AccountViewCheckpointStoreError, PublishedRelationshipPublication, RelationshipStoreError,
-    Store,
+    AccountViewCheckpointStoreError, MAX_RELATIONSHIP_PUBLICATION_PAGE_RECORDS,
+    PeerGovernanceSnapshot, PublishedRelationshipPublication, RelationshipStoreError,
+    StagedRelationshipPublication, Store,
 };
 use hub_viewbase::{
-    RelationshipDocumentBaseline, RelationshipDocumentError, RelationshipLaneReduction,
-    prepare_relationship_document_publication,
+    CompleteGovernanceError, ManifestCatalog, ManifestCatalogError, RelationshipDocumentBaseline,
+    RelationshipDocumentError, RelationshipLaneInput, RelationshipLaneQuarantine,
+    RelationshipLaneReduceError, RelationshipLaneReduction, RelationshipLaneSelector,
+    prepare_relationship_document_publication, reduce_relationship_lane,
+    validate_complete_governance,
 };
 
 use crate::account_view_publication::{
-    AccountViewPublicationError, prepare_account_view_publication,
+    AccountViewPublicationError, prepare_account_view_publication, prepare_rebuilt_account_view,
 };
+
+const MAX_RECONCILE_RACE_RETRIES: usize = 3;
+
+pub(crate) struct RelationshipPublicationRecovery<'store> {
+    store: &'store Store,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RelationshipPublicationRecoveryOutcome {
+    StagedCompleted,
+    PublishedCompleted,
+    TerminalHoldInstalled,
+    AlreadyReconciled,
+}
+
+#[derive(Debug)]
+pub(crate) enum RelationshipPublicationRecoveryDisposition {
+    Completed(RelationshipPublicationRecoveryOutcome),
+    Retryable(RelationshipPublicationError),
+    Terminal(RelationshipPublicationRecoveryOutcome),
+    Fatal(RelationshipPublicationError),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RelationshipPublicationRecoveryPage {
+    pub(crate) scanned: usize,
+    pub(crate) staged_completed: usize,
+    pub(crate) published_completed: usize,
+    pub(crate) terminal_holds: usize,
+    pub(crate) already_reconciled: usize,
+    pub(crate) next_cursor: Option<PacketId>,
+}
+
+impl<'store> RelationshipPublicationRecovery<'store> {
+    pub(crate) const fn new(store: &'store Store) -> Self {
+        Self { store }
+    }
+
+    pub(crate) fn reconcile_one(
+        &self,
+        local_account: AccountId,
+        packet_id: PacketId,
+    ) -> Result<RelationshipPublicationRecoveryOutcome, RelationshipPublicationError> {
+        for _ in 0..MAX_RECONCILE_RACE_RETRIES {
+            match self.reconcile_once(local_account, packet_id) {
+                Err(error) if error.is_publication_race() => continue,
+                result => return result,
+            }
+        }
+        Err(RelationshipPublicationError::PublicationChanged)
+    }
+
+    pub(crate) fn reconcile_one_disposition(
+        &self,
+        local_account: AccountId,
+        packet_id: PacketId,
+    ) -> RelationshipPublicationRecoveryDisposition {
+        match self.reconcile_one(local_account, packet_id) {
+            Ok(outcome @ RelationshipPublicationRecoveryOutcome::TerminalHoldInstalled) => {
+                RelationshipPublicationRecoveryDisposition::Terminal(outcome)
+            }
+            Ok(outcome) => RelationshipPublicationRecoveryDisposition::Completed(outcome),
+            Err(error) if error.is_retryable() => {
+                RelationshipPublicationRecoveryDisposition::Retryable(error)
+            }
+            Err(error) => RelationshipPublicationRecoveryDisposition::Fatal(error),
+        }
+    }
+
+    pub(crate) fn reconcile_page(
+        &self,
+        local_account: AccountId,
+        after: Option<PacketId>,
+        limit: usize,
+    ) -> Result<RelationshipPublicationRecoveryPage, RelationshipPublicationError> {
+        let page = self
+            .store
+            .relationships()
+            .page_publications(local_account, after, limit)?;
+        let mut report = RelationshipPublicationRecoveryPage {
+            scanned: page.records.len(),
+            next_cursor: page.next_cursor,
+            ..RelationshipPublicationRecoveryPage::default()
+        };
+        for record in page.records {
+            match self.reconcile_one(local_account, record.packet_id)? {
+                RelationshipPublicationRecoveryOutcome::StagedCompleted => {
+                    report.staged_completed += 1;
+                }
+                RelationshipPublicationRecoveryOutcome::PublishedCompleted => {
+                    report.published_completed += 1;
+                }
+                RelationshipPublicationRecoveryOutcome::TerminalHoldInstalled => {
+                    report.terminal_holds += 1;
+                }
+                RelationshipPublicationRecoveryOutcome::AlreadyReconciled => {
+                    report.already_reconciled += 1;
+                }
+            }
+        }
+        Ok(report)
+    }
+
+    fn reconcile_once(
+        &self,
+        local_account: AccountId,
+        packet_id: PacketId,
+    ) -> Result<RelationshipPublicationRecoveryOutcome, RelationshipPublicationError> {
+        match publication_state(self.store, local_account, packet_id)? {
+            Some(RelationshipPublicationState::STAGED) => {
+                let candidate = match self
+                    .store
+                    .relationships()
+                    .load_staged_publication(local_account, packet_id)
+                {
+                    Ok(Some(candidate)) => candidate,
+                    Ok(None) => return Err(RelationshipPublicationError::PublicationChanged),
+                    Err(_error)
+                        if publication_state(self.store, local_account, packet_id)?
+                            != Some(RelationshipPublicationState::STAGED) =>
+                    {
+                        return Err(RelationshipPublicationError::PublicationChanged);
+                    }
+                    Err(error) => return Err(error.into()),
+                };
+                self.reconcile_staged(candidate)
+            }
+            Some(RelationshipPublicationState::PUBLISHED) => {
+                finalize_account_view(self.store, local_account, packet_id)?;
+                Ok(RelationshipPublicationRecoveryOutcome::PublishedCompleted)
+            }
+            Some(_) => Err(RelationshipPublicationError::InvalidPublicationState),
+            None => {
+                reconcile_rebuilt_checkpoint(self.store, local_account)?;
+                Ok(RelationshipPublicationRecoveryOutcome::AlreadyReconciled)
+            }
+        }
+    }
+
+    fn reconcile_staged(
+        &self,
+        candidate: StagedRelationshipPublication,
+    ) -> Result<RelationshipPublicationRecoveryOutcome, RelationshipPublicationError> {
+        let recovered = match reconstruct_current_lane(self.store, &candidate) {
+            Ok(recovered) => recovered,
+            Err(error) if error.is_retryable() => return Err(error),
+            Err(error) if error.is_terminal_authority() => {
+                return terminate_with_hold(self.store, &candidate.marker);
+            }
+            Err(error) => return Err(error),
+        };
+        let publication = prepare_relationship_document_publication(
+            candidate.staging.relationship_descriptor.clone(),
+            candidate
+                .document
+                .as_ref()
+                .map(|document| RelationshipDocumentBaseline {
+                    revision: document.revision,
+                    heads: &document.heads,
+                    bytes: &document.bytes,
+                }),
+            candidate.staging.records.as_slice(),
+        )?;
+        #[cfg(test)]
+        run_recovery_before_publish_hook(candidate.marker.packet_id);
+        match self
+            .store
+            .relationships()
+            .publish_recovered_staged_relationship(
+                &candidate,
+                &recovered.peer_governance,
+                &recovered.lane,
+                &publication,
+            ) {
+            Ok(_) => {
+                finalize_account_view(
+                    self.store,
+                    candidate.marker.local_account,
+                    candidate.marker.packet_id,
+                )?;
+                Ok(RelationshipPublicationRecoveryOutcome::StagedCompleted)
+            }
+            Err(RelationshipStoreError::InvalidStagingAuthority) => {
+                terminate_with_hold(self.store, &candidate.marker)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
+fn publication_state(
+    store: &Store,
+    local_account: AccountId,
+    packet_id: PacketId,
+) -> Result<Option<RelationshipPublicationState>, RelationshipPublicationError> {
+    Ok(store
+        .relationships()
+        .page_publications(
+            local_account,
+            None,
+            MAX_RELATIONSHIP_PUBLICATION_PAGE_RECORDS,
+        )?
+        .records
+        .into_iter()
+        .find(|record| record.packet_id == packet_id)
+        .map(|record| record.state))
+}
 
 pub(crate) fn publish_staged_relationship(
     store: &Store,
@@ -49,34 +266,179 @@ pub(crate) fn publish_staged_relationship(
     Ok(Some(published))
 }
 
+fn reconstruct_current_lane(
+    store: &Store,
+    candidate: &StagedRelationshipPublication,
+) -> Result<RecoveredRelationshipLane, RelationshipPublicationError> {
+    let staging = &candidate.staging;
+    let peer_account = staging.relationship_descriptor.peer_account;
+    let snapshot = store
+        .peer_governance()
+        .snapshot(staging.local_account, peer_account)?
+        .ok_or(RelationshipPublicationError::PeerGovernanceUnavailable)?;
+    if snapshot.frontier.refresh_required {
+        return Err(RelationshipPublicationError::PeerGovernanceUnavailable);
+    }
+    let governance = validate_complete_governance(peer_account, &snapshot.operations)?;
+    let current_manifest = governance.authority_snapshot()?.manifest().clone();
+    let mut catalog = ManifestCatalog::new();
+    catalog.seed_from_complete_governance(&current_manifest, &snapshot.operations, &governance)?;
+
+    let target_id = staging.proof.target_event_id()?;
+    if target_id != staging.target_event_id {
+        return Err(RelationshipPublicationError::TargetMismatch);
+    }
+    let (events, freeze_openings) = proof_parts(&staging.proof)?;
+    let target = events
+        .iter()
+        .find(|event| event.unsigned.event_id == target_id)
+        .ok_or(RelationshipPublicationError::TargetMissing)?;
+    let body = &target.unsigned.id_body;
+    let selector = RelationshipLaneSelector {
+        event_account: body.account_id,
+        peer_account: body.peer_account,
+        device_id: body.author_device_id,
+        device_generation: body.author_device_generation,
+    };
+    if body.account_id != peer_account
+        || body.peer_account != staging.local_account
+        || staging.relationship_descriptor.owner_account != staging.local_account
+        || staging.relationship_descriptor.peer_account != body.account_id
+    {
+        return Err(RelationshipPublicationError::SelectorMismatch);
+    }
+    if catalog.manifest(body.author_manifest_id).is_none() {
+        if candidate
+            .staging
+            .governance
+            .as_slice()
+            .iter()
+            .any(|staged| !snapshot.operations.iter().any(|durable| durable == staged))
+        {
+            return Err(RelationshipPublicationError::TargetAuthorityChanged);
+        }
+        let historical_governance =
+            validate_complete_governance(peer_account, candidate.staging.governance.as_slice())
+                .map_err(|_| RelationshipPublicationError::HistoricalManifestUnavailable)?;
+        let historical_manifest = historical_governance
+            .authority_snapshot()
+            .map_err(|_| RelationshipPublicationError::HistoricalManifestUnavailable)?
+            .manifest()
+            .clone();
+        if historical_manifest.manifest_id != body.author_manifest_id {
+            return Err(RelationshipPublicationError::TargetAuthorityChanged);
+        }
+        catalog
+            .validate_and_insert_from_trusted_anchor(
+                &historical_manifest,
+                current_manifest.manifest_id,
+            )
+            .map_err(|_| RelationshipPublicationError::TargetAuthorityChanged)?;
+    }
+    let lane = reduce_relationship_lane(RelationshipLaneInput {
+        selector,
+        governance: &governance,
+        events,
+        freeze_openings,
+        manifests: &catalog,
+        quarantine: RelationshipLaneQuarantine::default(),
+    })?;
+    if !lane
+        .accepted()
+        .iter()
+        .any(|event| event.unsigned.event_id == target_id)
+    {
+        return Err(RelationshipPublicationError::TargetRejected);
+    }
+    Ok(RecoveredRelationshipLane {
+        peer_governance: snapshot,
+        lane,
+    })
+}
+
+struct RecoveredRelationshipLane {
+    peer_governance: PeerGovernanceSnapshot,
+    lane: RelationshipLaneReduction,
+}
+
+fn proof_parts(
+    proof: &hub_core::relationship_proof::RelationshipLaneProofCarrier,
+) -> Result<
+    (
+        &[SignedRelationshipEvent],
+        &[hub_core::relationship_smt::RelationshipLaneFreezeOpening],
+    ),
+    RelationshipPublicationError,
+> {
+    if let Some(active) = proof.active.as_ref() {
+        Ok((active.events.as_slice(), &[]))
+    } else if let Some(frozen) = proof.frozen.as_ref() {
+        Ok((frozen.events.as_slice(), frozen.freeze_openings.as_slice()))
+    } else {
+        Err(RelationshipPublicationError::InvalidProof)
+    }
+}
+
+fn terminate_with_hold(
+    store: &Store,
+    marker: &RelationshipPublication,
+) -> Result<RelationshipPublicationRecoveryOutcome, RelationshipPublicationError> {
+    if store
+        .relationships()
+        .terminate_publication_with_hold(marker, RelationshipPeerHoldReason::AUTHORITY_CHANGED)?
+    {
+        reconcile_rebuilt_checkpoint(store, marker.local_account)?;
+        Ok(RelationshipPublicationRecoveryOutcome::TerminalHoldInstalled)
+    } else {
+        reconcile_rebuilt_checkpoint(store, marker.local_account)?;
+        Ok(RelationshipPublicationRecoveryOutcome::AlreadyReconciled)
+    }
+}
+
+fn reconcile_rebuilt_checkpoint(
+    store: &Store,
+    local_account: AccountId,
+) -> Result<(), RelationshipPublicationError> {
+    let prepared = prepare_rebuilt_account_view(store, local_account)?;
+    store
+        .account_views()
+        .publish_rebuilt_checkpoint(&prepared.evidence, &prepared.checkpoint)?;
+    Ok(())
+}
+
 fn finalize_account_view(
     store: &Store,
     local_account: AccountId,
     packet_id: PacketId,
 ) -> Result<(), RelationshipPublicationError> {
-    let recovery = store
+    store
         .relationships()
         .load_published_publication(local_account, packet_id)?
         .ok_or(RelationshipPublicationError::PublicationChanged)?;
-    let result = prepare_account_view_publication(store, local_account, packet_id)
-        .map_err(RelationshipPublicationError::from)
-        .and_then(|prepared| {
-            store
-                .account_views()
-                .publish_validated_checkpoint(&prepared.evidence, &prepared.checkpoint)
-                .map_err(RelationshipPublicationError::from)
-        });
-    match result {
-        Ok(()) => Ok(()),
-        Err(error) if error.is_retryable() => Err(error),
-        Err(_) => {
-            store.relationships().terminate_published_with_hold(
-                &recovery.marker,
-                hub_core::relationship_store::RelationshipPeerHoldReason::AUTHORITY_CHANGED,
-            )?;
-            Err(RelationshipPublicationError::TerminalHoldInstalled)
-        }
+    #[cfg(test)]
+    if force_unrelated_account_view_failure() {
+        return Err(AccountViewPublicationError::EvidenceMismatch.into());
     }
+    let prepared = prepare_account_view_publication(store, local_account, packet_id)?;
+    store
+        .account_views()
+        .publish_validated_checkpoint(&prepared.evidence, &prepared.checkpoint)?;
+    Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    static FORCE_UNRELATED_ACCOUNT_VIEW_FAILURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+fn force_unrelated_account_view_failure() -> bool {
+    FORCE_UNRELATED_ACCOUNT_VIEW_FAILURE.get()
+}
+
+#[cfg(test)]
+fn set_force_unrelated_account_view_failure(value: bool) {
+    FORCE_UNRELATED_ACCOUNT_VIEW_FAILURE.set(value);
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -89,6 +451,36 @@ pub(crate) enum RelationshipPublicationError {
     AccountView(Box<AccountViewPublicationError>),
     #[error(transparent)]
     Checkpoint(#[from] AccountViewCheckpointStoreError),
+    #[error(transparent)]
+    PeerGovernance(#[from] hub_store::PeerGovernanceStoreError),
+    #[error(transparent)]
+    Governance(#[from] CompleteGovernanceError),
+    #[error(transparent)]
+    Manifest(#[from] ManifestCatalogError),
+    #[error(transparent)]
+    AuthorityManifest(#[from] hub_viewbase::ManifestError),
+    #[error(transparent)]
+    Proof(#[from] RelationshipProofCarrierError),
+    #[error(transparent)]
+    Lane(#[from] RelationshipLaneReduceError),
+    #[error("current durable peer governance is unavailable")]
+    PeerGovernanceUnavailable,
+    #[error("relationship staging proof has no selected branch")]
+    InvalidProof,
+    #[error("relationship staging target does not match its proof")]
+    TargetMismatch,
+    #[error("relationship staging target is missing from its proof")]
+    TargetMissing,
+    #[error("relationship staging selectors mismatch current authority")]
+    SelectorMismatch,
+    #[error("relationship staging target is rejected by current authority")]
+    TargetRejected,
+    #[error("historical target manifest cannot be reconstructed from durable authority")]
+    HistoricalManifestUnavailable,
+    #[error("relationship target authority changed in current durable governance")]
+    TargetAuthorityChanged,
+    #[error("relationship publication has an unsupported state")]
+    InvalidPublicationState,
     #[error("relationship publication changed during recovery")]
     PublicationChanged,
     #[error("relationship authority became unavailable; permanent peer hold installed")]
@@ -102,25 +494,221 @@ impl From<AccountViewPublicationError> for RelationshipPublicationError {
 }
 
 impl RelationshipPublicationError {
-    fn is_retryable(&self) -> bool {
+    pub(crate) fn is_retryable(&self) -> bool {
         match self {
-            Self::AccountView(error) => error.is_retryable(),
-            Self::Checkpoint(
-                AccountViewCheckpointStoreError::CandidateChanged
-                | AccountViewCheckpointStoreError::Store(_)
-                | AccountViewCheckpointStoreError::Governance(
-                    hub_store::GovernanceStoreError::Store(_),
-                )
-                | AccountViewCheckpointStoreError::Source(hub_store::SourceStoreError::Store(_))
-                | AccountViewCheckpointStoreError::Manifest(hub_store::ManifestStoreError::Store(_))
-                | AccountViewCheckpointStoreError::Document(hub_store::DocumentStoreError::Store(_))
-                | AccountViewCheckpointStoreError::Relationship(
-                    hub_store::RelationshipStoreError::Store(_),
-                ),
-            ) => true,
-            Self::Store(hub_store::RelationshipStoreError::Store(_)) => true,
+            Self::AccountView(error) => account_view_publication_retryable(error),
+            Self::Checkpoint(error) => checkpoint_store_retryable(error),
+            Self::Store(error) => relationship_store_retryable(error),
+            Self::PeerGovernanceUnavailable => true,
+            Self::PeerGovernance(error) => peer_governance_store_retryable(error),
             Self::PublicationChanged => true,
             _ => false,
         }
     }
+
+    fn is_publication_race(&self) -> bool {
+        matches!(
+            self,
+            Self::PublicationChanged
+                | Self::Store(hub_store::RelationshipStoreError::PublicationCasConflict)
+                | Self::Checkpoint(AccountViewCheckpointStoreError::CandidateChanged)
+        )
+    }
+
+    fn is_terminal_authority(&self) -> bool {
+        matches!(
+            self,
+            Self::Governance(_)
+                | Self::Manifest(_)
+                | Self::AuthorityManifest(_)
+                | Self::Proof(_)
+                | Self::Lane(_)
+                | Self::InvalidProof
+                | Self::TargetMismatch
+                | Self::TargetMissing
+                | Self::SelectorMismatch
+                | Self::TargetRejected
+                | Self::TargetAuthorityChanged
+                | Self::Store(hub_store::RelationshipStoreError::InvalidStagingAuthority)
+        )
+    }
 }
+
+fn account_view_publication_retryable(error: &AccountViewPublicationError) -> bool {
+    match error {
+        AccountViewPublicationError::Store(error) => account_view_evidence_retryable(error),
+        AccountViewPublicationError::GovernanceStore(error) => governance_store_retryable(error),
+        _ => false,
+    }
+}
+
+fn account_view_evidence_retryable(error: &hub_store::AccountViewEvidenceStoreError) -> bool {
+    match error {
+        hub_store::AccountViewEvidenceStoreError::Store(error) => transient_store_error(error),
+        hub_store::AccountViewEvidenceStoreError::Governance(error) => {
+            governance_store_retryable(error)
+        }
+        hub_store::AccountViewEvidenceStoreError::Source(error) => source_store_retryable(error),
+        hub_store::AccountViewEvidenceStoreError::Manifest(error) => {
+            manifest_store_retryable(error)
+        }
+        hub_store::AccountViewEvidenceStoreError::Document(error) => {
+            document_store_retryable(error)
+        }
+        hub_store::AccountViewEvidenceStoreError::Relationship(error) => {
+            relationship_store_retryable(error)
+        }
+        _ => false,
+    }
+}
+
+fn checkpoint_store_retryable(error: &AccountViewCheckpointStoreError) -> bool {
+    match error {
+        AccountViewCheckpointStoreError::CandidateChanged => true,
+        AccountViewCheckpointStoreError::Store(error) => transient_store_error(error),
+        AccountViewCheckpointStoreError::Governance(error) => governance_store_retryable(error),
+        AccountViewCheckpointStoreError::Source(error) => source_store_retryable(error),
+        AccountViewCheckpointStoreError::Manifest(error) => manifest_store_retryable(error),
+        AccountViewCheckpointStoreError::Document(error) => document_store_retryable(error),
+        AccountViewCheckpointStoreError::Relationship(error) => relationship_store_retryable(error),
+        AccountViewCheckpointStoreError::PairingCatchUp(error) => {
+            pairing_catch_up_store_retryable(error)
+        }
+        _ => false,
+    }
+}
+
+fn relationship_store_retryable(error: &RelationshipStoreError) -> bool {
+    match error {
+        RelationshipStoreError::PublicationCasConflict
+        | RelationshipStoreError::PeerGovernanceUnavailable => true,
+        RelationshipStoreError::Store(error) => transient_store_error(error),
+        RelationshipStoreError::Document(error) => document_store_retryable(error),
+        RelationshipStoreError::Governance(error) => governance_store_retryable(error),
+        RelationshipStoreError::PairingBootstrap(error) => pairing_bootstrap_store_retryable(error),
+        _ => false,
+    }
+}
+
+fn peer_governance_store_retryable(error: &hub_store::PeerGovernanceStoreError) -> bool {
+    match error {
+        hub_store::PeerGovernanceStoreError::RefreshInProgress
+        | hub_store::PeerGovernanceStoreError::FrontierChanged => true,
+        hub_store::PeerGovernanceStoreError::Store(error) => transient_store_error(error),
+        hub_store::PeerGovernanceStoreError::Manifest(error) => manifest_store_retryable(error),
+        _ => false,
+    }
+}
+
+fn governance_store_retryable(error: &hub_store::GovernanceStoreError) -> bool {
+    matches!(error, hub_store::GovernanceStoreError::Store(error) if transient_store_error(error))
+}
+
+fn source_store_retryable(error: &hub_store::SourceStoreError) -> bool {
+    match error {
+        hub_store::SourceStoreError::Store(error) => transient_store_error(error),
+        hub_store::SourceStoreError::Document(error) => document_store_retryable(error),
+        hub_store::SourceStoreError::Governance(error) => governance_store_retryable(error),
+        hub_store::SourceStoreError::PairingBootstrap(error) => {
+            pairing_bootstrap_store_retryable(error)
+        }
+        _ => false,
+    }
+}
+
+fn manifest_store_retryable(error: &hub_store::ManifestStoreError) -> bool {
+    matches!(error, hub_store::ManifestStoreError::Store(error) if transient_store_error(error))
+}
+
+fn document_store_retryable(error: &hub_store::DocumentStoreError) -> bool {
+    match error {
+        hub_store::DocumentStoreError::DocumentConflict { .. }
+        | hub_store::DocumentStoreError::DocumentRevisionConflict { .. } => true,
+        hub_store::DocumentStoreError::Store(error) => transient_store_error(error),
+        hub_store::DocumentStoreError::Governance(error) => governance_store_retryable(error),
+        _ => false,
+    }
+}
+
+fn pairing_bootstrap_store_retryable(error: &hub_store::PairingBootstrapStoreError) -> bool {
+    match error {
+        hub_store::PairingBootstrapStoreError::Store(error) => transient_store_error(error),
+        hub_store::PairingBootstrapStoreError::Governance(error) => {
+            governance_store_retryable(error)
+        }
+        hub_store::PairingBootstrapStoreError::ManifestStore(error) => {
+            manifest_store_retryable(error)
+        }
+        _ => false,
+    }
+}
+
+fn pairing_catch_up_store_retryable(error: &hub_store::PairingCatchUpStoreError) -> bool {
+    match error {
+        hub_store::PairingCatchUpStoreError::Store(error) => transient_store_error(error),
+        hub_store::PairingCatchUpStoreError::Bootstrap(error) => {
+            pairing_bootstrap_store_retryable(error)
+        }
+        hub_store::PairingCatchUpStoreError::Governance(error) => governance_store_retryable(error),
+        hub_store::PairingCatchUpStoreError::Manifest(error) => manifest_store_retryable(error),
+        hub_store::PairingCatchUpStoreError::PeerGovernance(error) => {
+            peer_governance_store_retryable(error)
+        }
+        hub_store::PairingCatchUpStoreError::Relationship(error) => {
+            relationship_store_retryable(error)
+        }
+        _ => false,
+    }
+}
+
+fn transient_store_error(error: &hub_store::StoreError) -> bool {
+    matches!(
+        error,
+        hub_store::StoreError::Transaction(_)
+            | hub_store::StoreError::Durability(_)
+            | hub_store::StoreError::Table(_)
+            | hub_store::StoreError::Storage(_)
+            | hub_store::StoreError::Commit(_)
+    )
+}
+
+#[cfg(test)]
+type RecoveryBeforePublishHook = Box<dyn FnOnce() + Send + 'static>;
+
+#[cfg(test)]
+static RECOVERY_BEFORE_PUBLISH_HOOK: std::sync::OnceLock<
+    std::sync::Mutex<Option<(PacketId, RecoveryBeforePublishHook)>>,
+> = std::sync::OnceLock::new();
+
+#[cfg(test)]
+fn set_recovery_before_publish_hook(packet_id: PacketId, hook: RecoveryBeforePublishHook) {
+    *RECOVERY_BEFORE_PUBLISH_HOOK
+        .get_or_init(|| std::sync::Mutex::new(None))
+        .lock()
+        .expect("recovery test hook lock") = Some((packet_id, hook));
+}
+
+#[cfg(test)]
+fn run_recovery_before_publish_hook(packet_id: PacketId) {
+    let hook = {
+        let mut slot = RECOVERY_BEFORE_PUBLISH_HOOK
+            .get_or_init(|| std::sync::Mutex::new(None))
+            .lock()
+            .expect("recovery test hook lock");
+        if slot
+            .as_ref()
+            .is_some_and(|(target_packet_id, _)| *target_packet_id == packet_id)
+        {
+            slot.take().map(|(_, hook)| hook)
+        } else {
+            None
+        }
+    };
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+#[cfg(test)]
+#[path = "relationship_publication/recovery_tests.rs"]
+mod recovery_tests;
