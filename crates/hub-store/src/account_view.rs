@@ -1,4 +1,5 @@
 use hub_core::{
+    account_view::AccountViewCheckpoint,
     codec::{decode_canonical_body, encode_canonical_body},
     document::{RelationshipDocumentIdBody, SyncDocumentDescriptor},
     governance::{RootGovernanceEnvelope, SignedOp},
@@ -13,9 +14,10 @@ use hub_core::{
         RelationshipPeerHold, RelationshipQuarantineFrontier, RelationshipSelectorQuarantine,
         StoredRelationshipLaneQuarantine,
     },
+    wire::ContactState,
 };
 use hub_viewbase::ValidatedAccountViewCheckpoint;
-use redb::{ReadableDatabase, ReadableTable};
+use redb::{ReadableDatabase, ReadableTable, WriteTransaction};
 
 use crate::{
     DocumentHead, DocumentStoreError, GovernanceStoreError, ManifestStoreError,
@@ -697,6 +699,54 @@ pub(crate) fn invalidate_in_write(
         .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)?
         .remove(account_id.as_bytes().as_slice())?;
     Ok(())
+}
+
+/// Checks the currently materialized relationship view inside the caller's
+/// write transaction. Missing or invalid checkpoints fail closed.
+pub(crate) fn require_accepted_contact_in_write(
+    write: &WriteTransaction,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<(), AcceptedContactInWriteError> {
+    if local_account == peer_account {
+        return Err(AcceptedContactInWriteError::NotAccepted);
+    }
+    let checkpoints = write
+        .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
+        .map_err(StoreError::from)?;
+    let checkpoint = checkpoints
+        .get(local_account.as_bytes().as_slice())
+        .map_err(StoreError::from)?
+        .ok_or(AcceptedContactInWriteError::NotAccepted)?;
+    let checkpoint = decode_canonical_body::<AccountViewCheckpoint>(checkpoint.value())
+        .map_err(|_| AcceptedContactInWriteError::NotAccepted)?;
+    checkpoint
+        .validate_integrity()
+        .map_err(|_| AcceptedContactInWriteError::NotAccepted)?;
+    if checkpoint.account_id != local_account {
+        return Err(AcceptedContactInWriteError::NotAccepted);
+    }
+    let accepted = checkpoint
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .binary_search_by_key(&peer_account, |contact| contact.peer_account)
+        .ok()
+        .is_some_and(|index| {
+            checkpoint.snapshot.id_body.contacts.as_slice()[index].state == ContactState::ACCEPTED
+        });
+    accepted
+        .then_some(())
+        .ok_or(AcceptedContactInWriteError::NotAccepted)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum AcceptedContactInWriteError {
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error("peer is not an accepted contact in the current account view")]
+    NotAccepted,
 }
 
 fn validate_checkpoint_candidate_shape(

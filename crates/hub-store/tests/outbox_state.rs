@@ -1,7 +1,7 @@
 mod support;
 
 use hub_core::{
-    governance::GovernanceRefs,
+    governance::{DocumentIdBody, GovernanceRefs, ScopeIdBody, derive_scope_id},
     ids::{AccountId, CapabilityId, GovernanceOpId, IrohEndpointId, MailboxInboxId, PacketId},
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, DirectAddresses, ManifestIdBody,
@@ -9,14 +9,18 @@ use hub_core::{
     },
     packet::{PacketEnvelope, derive_packet_id},
     receipt::ReceiptUnsigned,
-    wire::{ReceiptStatus, WireVersion},
+    wire::{DocumentKind, ReceiptStatus, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, verify_receipt_for_manifest};
 use hub_store::{
-    GovernanceStoreError, OutboxMailboxCopyState, OutboxState, OutboxStoreError, SenderSelector,
-    Store,
+    DocumentDescriptor, GovernanceStoreError, OutboxMailboxCopyState, OutboxState,
+    OutboxStoreError, SenderSelector, Store,
 };
-use support::outbox::{TwoFillEntropy, build_envelope, recipient, sender};
+use support::outbox::{
+    TwoFillEntropy, build_envelope as build_generic_envelope,
+    build_friend_request_envelope as build_envelope, open_store_with_accepted_contact, recipient,
+    sender,
+};
 
 fn peer_authority_guard(
     store: &Store,
@@ -39,6 +43,131 @@ fn mailbox_copy() -> OutboxMailboxCopyState {
         acknowledged_at_ms: 2_000,
         requested_copy_expires_at_ms: 3_000,
     }
+}
+
+fn invalidate_account_checkpoint(store: &Store) {
+    let account = sender().account_id;
+    let descriptor = DocumentDescriptor::new(
+        account,
+        DocumentIdBody {
+            version: WireVersion::new(),
+            scope_id: derive_scope_id(&ScopeIdBody::account(account)).unwrap(),
+            document_kind: DocumentKind::ACCOUNT_CORE,
+            partition: 0,
+            generation: 1,
+        },
+    )
+    .unwrap();
+    store
+        .documents()
+        .compare_and_replace(&descriptor, None, &[], b"blocked-contact")
+        .unwrap();
+}
+
+#[test]
+fn generic_enqueue_rejects_block_committed_after_prior_app_precheck() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = open_store_with_accepted_contact(temp.path(), sender().account_id, recipient());
+    let mut precheck_entropy = TwoFillEntropy::new(218, 219);
+    let prechecked = store
+        .outbox()
+        .enqueue_new(
+            sender(),
+            recipient(),
+            &mut precheck_entropy,
+            build_generic_envelope,
+        )
+        .unwrap();
+    store
+        .outbox()
+        .cancel(prechecked.envelope.delivery_id, 2_000)
+        .unwrap();
+    invalidate_account_checkpoint(&store);
+
+    let mut rejected_entropy = TwoFillEntropy::new(220, 221);
+    assert!(matches!(
+        store.outbox().enqueue_new(
+            sender(),
+            recipient(),
+            &mut rejected_entropy,
+            build_generic_envelope,
+        ),
+        Err(OutboxStoreError::ContactNotAccepted)
+    ));
+    assert!(store.outbox().pending_due(u64::MAX, 10).unwrap().is_empty());
+
+    // Reusing the allocation entropy proves rejection did not reserve any outbox identity.
+    let mut accepted_entropy = TwoFillEntropy::new(220, 221);
+    let queued = store
+        .outbox()
+        .enqueue_new(sender(), recipient(), &mut accepted_entropy, build_envelope)
+        .unwrap();
+    assert_eq!(queued.envelope.packet_seq, 2);
+    store.outbox().audit(sender()).unwrap();
+}
+
+#[test]
+fn generic_refresh_rejects_blocked_contact_without_mutation() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = open_store_with_accepted_contact(temp.path(), sender().account_id, recipient());
+    let mut initial_entropy = TwoFillEntropy::new(222, 223);
+    let initial = store
+        .outbox()
+        .enqueue_new(
+            sender(),
+            recipient(),
+            &mut initial_entropy,
+            build_generic_envelope,
+        )
+        .unwrap();
+    invalidate_account_checkpoint(&store);
+
+    let mut refresh_entropy = TwoFillEntropy::new(224, 225);
+    assert!(matches!(
+        store.outbox().refresh_revision(
+            initial.envelope.delivery_id,
+            &mut refresh_entropy,
+            build_generic_envelope,
+        ),
+        Err(OutboxStoreError::ContactNotAccepted)
+    ));
+    assert_eq!(
+        store.outbox().get(initial.envelope.delivery_id).unwrap(),
+        Some(initial)
+    );
+    store.outbox().audit(sender()).unwrap();
+}
+
+#[test]
+fn generic_refresh_cannot_change_kind_to_bypass_contact_check() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = open_store_with_accepted_contact(temp.path(), sender().account_id, recipient());
+    let mut initial_entropy = TwoFillEntropy::new(226, 227);
+    let initial = store
+        .outbox()
+        .enqueue_new(
+            sender(),
+            recipient(),
+            &mut initial_entropy,
+            build_generic_envelope,
+        )
+        .unwrap();
+    invalidate_account_checkpoint(&store);
+
+    let mut refresh_entropy = TwoFillEntropy::new(228, 229);
+    assert!(matches!(
+        store.outbox().refresh_revision(
+            initial.envelope.delivery_id,
+            &mut refresh_entropy,
+            build_envelope,
+        ),
+        Err(OutboxStoreError::PacketKindChanged)
+    ));
+    assert_eq!(
+        store.outbox().get(initial.envelope.delivery_id).unwrap(),
+        Some(initial)
+    );
+    store.outbox().audit(sender()).unwrap();
 }
 
 fn queued_with_mailbox_copy(

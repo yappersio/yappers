@@ -219,6 +219,10 @@ pub enum OutboxStoreError {
     DeliveryIdCollision,
     #[error("outbox delivery revision quota exceeded")]
     RevisionQuotaExceeded,
+    #[error("outbox delivery packet kind cannot change across revisions")]
+    PacketKindChanged,
+    #[error("generic outbox recipient is not an Accepted contact")]
+    ContactNotAccepted,
     #[error("outbox envelope does not match its allocated identity")]
     EnvelopeMismatch,
     #[error("outbox payload source exceeds its bounded size")]

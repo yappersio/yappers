@@ -1,14 +1,45 @@
+#![allow(dead_code)]
+
+use std::path::Path;
+
 use hub_core::{
+    account_view::{
+        AccountDocumentFrontier, AccountDocumentFrontiers, AccountEvidenceFrontier,
+        AccountGovernanceHeads, AccountPeerGovernanceFrontiers, AccountViewCheckpoint,
+        AccountViewIdBody, AccountViewSnapshot, ContactViews, TrustedRelationshipLaneHeads,
+        derive_account_view_id,
+    },
     bounded::{BoundedBytes, BoundedVec},
-    ids::{AccountId, DeviceId, EncryptionKeyId, ManifestId},
+    codec::encode_canonical_body,
+    device_sync::SyncHeads,
+    document::{RelationshipDocumentIdBody, SyncDocumentDescriptor},
+    governance::GovernanceRefs,
+    ids::{
+        AccountId, DeviceId, EncryptionKeyId, FriendRequestId, MailboxInboxId, ManifestId,
+        RelationshipEventId,
+    },
+    manifest::{ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id},
     packet::{PacketAad, PacketEnvelope, PacketIdBody, RecipientKeySlot, derive_packet_id},
+    peer_governance::{
+        PeerGovernanceEvidenceSetHashBody, PeerGovernanceFrontier,
+        derive_peer_governance_evidence_set_hash,
+    },
+    relationship_store::RelationshipQuarantineFrontier,
+    view::{
+        ActivityViews, ContactView, RelationshipEventProvenance, RelationshipFreezeGovernanceIds,
+        RelationshipGovernanceHeads, RoomMembershipViews, TrustedSourceHeads,
+    },
     wire::{
-        ContentType, Ed25519Signature, HpkeEncapsulation, KeyWrapSuite, PacketKind, PayloadClass,
-        WireVersion, WrappedKeyCiphertext,
+        ContactState, ContentType, Ed25519Signature, HpkeEncapsulation, KeyWrapSuite, PacketKind,
+        PayloadClass, WireVersion, WrappedKeyCiphertext,
     },
 };
 use hub_crypto::{CryptoError, EntropyError, EntropySource};
-use hub_store::{OutboxAllocation, SenderSelector};
+use hub_store::{OutboxAllocation, SenderSelector, Store};
+use redb::TableDefinition;
+
+const ACCOUNT_VIEW_CHECKPOINTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("account_view_checkpoints");
 
 #[derive(Clone)]
 pub(crate) struct TwoFillEntropy {
@@ -126,4 +157,126 @@ pub(crate) fn build_envelope(
         packet_id,
         device_signature: Ed25519Signature::from_bytes([11; 64]),
     })
+}
+
+pub(crate) fn build_friend_request_envelope(
+    allocation: OutboxAllocation,
+    entropy: &mut impl EntropySource,
+) -> Result<PacketEnvelope, CryptoError> {
+    let mut envelope = build_envelope(allocation, entropy)?;
+    envelope.kind = PacketKind::FRIEND_REQUEST;
+    envelope.packet_id = derive_packet_id(&envelope.packet_id_body()).unwrap();
+    Ok(envelope)
+}
+
+pub(crate) fn open_store_with_accepted_contact(
+    path: &Path,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Store {
+    drop(Store::open(Some(path)).unwrap());
+    let checkpoint = accepted_checkpoint(local_account, peer_account);
+    let encoded = encode_canonical_body(&checkpoint).unwrap();
+    let database = redb::Database::create(path.join("hub.redb")).unwrap();
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(ACCOUNT_VIEW_CHECKPOINTS)
+        .unwrap()
+        .insert(local_account.as_bytes().as_slice(), encoded.as_slice())
+        .unwrap();
+    write.commit().unwrap();
+    drop(database);
+    Store::open(Some(path)).unwrap()
+}
+
+fn accepted_checkpoint(local_account: AccountId, peer_account: AccountId) -> AccountViewCheckpoint {
+    let manifest_body = ManifestIdBody {
+        version: WireVersion::new(),
+        account_id: local_account,
+        generation: 1,
+        governance_heads: GovernanceRefs::new(Vec::new()).unwrap(),
+        active_devices: ActiveDevices::new(Vec::new()).unwrap(),
+        mailbox_inbox_id: MailboxInboxId::from_bytes([31; 32]),
+    };
+    let manifest = DeviceManifest {
+        version: WireVersion::new(),
+        manifest_id: derive_manifest_id(&manifest_body).unwrap(),
+        id_body: manifest_body,
+    };
+    let relationship = RelationshipDocumentIdBody {
+        version: WireVersion::new(),
+        owner_account: local_account,
+        peer_account,
+        generation: 1,
+    };
+    let descriptor = SyncDocumentDescriptor::relationship(relationship);
+    let document_id = descriptor.derive_document_id().unwrap();
+    let governance_hash_body =
+        PeerGovernanceEvidenceSetHashBody::new(local_account, peer_account, Vec::new()).unwrap();
+    let provenance = |event_account, marker| RelationshipEventProvenance {
+        version: WireVersion::new(),
+        event_id: RelationshipEventId::from_bytes([marker; 32]),
+        event_account,
+        author_manifest_id: ManifestId::from_bytes([marker.wrapping_add(1); 32]),
+        governance_heads: RelationshipGovernanceHeads::new(Vec::new()).unwrap(),
+        freeze_governance_ids: RelationshipFreezeGovernanceIds::new(Vec::new()).unwrap(),
+    };
+    let id_body = AccountViewIdBody {
+        version: WireVersion::new(),
+        account_id: local_account,
+        manifest,
+        source_heads: TrustedSourceHeads::new(Vec::new()).unwrap(),
+        relationship_heads: TrustedRelationshipLaneHeads::new(Vec::new()).unwrap(),
+        profile: None,
+        contacts: ContactViews::new(vec![ContactView {
+            version: WireVersion::new(),
+            peer_account,
+            state: ContactState::ACCEPTED,
+            request_id: Some(FriendRequestId::from_bytes([41; 16])),
+            requested: Some(provenance(peer_account, 42)),
+            accepted: Some(provenance(local_account, 43)),
+            private_policy_operation_id: None,
+        }])
+        .unwrap(),
+        room_memberships: RoomMembershipViews::new(Vec::new()).unwrap(),
+        activity_retention: None,
+        activity: ActivityViews::new(Vec::new()).unwrap(),
+    };
+    let checkpoint = AccountViewCheckpoint {
+        version: WireVersion::new(),
+        account_id: local_account,
+        frontier: AccountEvidenceFrontier {
+            version: WireVersion::new(),
+            account_id: local_account,
+            governance_heads: AccountGovernanceHeads::new(Vec::new()).unwrap(),
+            source_heads: TrustedSourceHeads::new(Vec::new()).unwrap(),
+            quarantine: RelationshipQuarantineFrontier::empty(local_account).unwrap(),
+            documents: AccountDocumentFrontiers::new(vec![AccountDocumentFrontier {
+                document_id,
+                descriptor,
+                revision: 1,
+                heads: SyncHeads::new(Vec::new()).unwrap(),
+            }])
+            .unwrap(),
+            peer_governance: AccountPeerGovernanceFrontiers::new(vec![PeerGovernanceFrontier {
+                version: WireVersion::new(),
+                local_account,
+                peer_account,
+                revision: 0,
+                evidence_set_hash: derive_peer_governance_evidence_set_hash(&governance_hash_body)
+                    .unwrap(),
+                record_count: 0,
+                canonical_bytes: 0,
+                refresh_required: false,
+            }])
+            .unwrap(),
+        },
+        snapshot: AccountViewSnapshot {
+            version: WireVersion::new(),
+            view_id: derive_account_view_id(&id_body).unwrap(),
+            id_body,
+        },
+    };
+    checkpoint.validate_integrity().unwrap();
+    checkpoint
 }

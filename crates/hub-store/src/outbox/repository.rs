@@ -441,6 +441,9 @@ impl<'store> OutboxRepository<'store> {
             };
             let (envelope, payload_source) = build(allocation, entropy)?;
             validate_envelope(&envelope, allocation, sender, to_account)?;
+            if envelope.kind == PacketKind::GENERIC {
+                require_accepted_contact(&write, sender.account_id, to_account)?;
+            }
             crate::pairing_bootstrap::enforce_writer_in_write(
                 &write,
                 crate::pairing_bootstrap::PairingWriterSelector {
@@ -770,6 +773,28 @@ impl<'store> OutboxRepository<'store> {
             if meta.mailbox_copy.is_some() {
                 return Err(OutboxStoreError::MailboxCopyRetirementRequired);
             }
+            let active_revision_key = revision_key(delivery_id, meta.active_revision);
+            let current_envelope = revisions
+                .get(active_revision_key.as_slice())
+                .map_err(StoreError::from)?
+                .ok_or(OutboxStoreError::Corrupt(
+                    "active outbox revision is missing",
+                ))?
+                .value()
+                .to_vec();
+            let current_envelope = decode_revision(&current_envelope)?;
+            validate_envelope(
+                &current_envelope,
+                OutboxAllocation {
+                    delivery_id,
+                    delivery_revision: meta.active_revision,
+                    packet_seq: current_envelope.packet_seq,
+                    nonce: current_envelope.nonce,
+                },
+                meta.sender,
+                meta.to_account,
+            )
+            .map_err(|_| OutboxStoreError::Corrupt("stored envelope identity is invalid"))?;
             let writer = crate::pairing_bootstrap::PairingWriterSelector {
                 account_id: meta.sender.account_id,
                 device_id: meta.sender.device_id,
@@ -839,6 +864,12 @@ impl<'store> OutboxRepository<'store> {
             };
             let (envelope, replacement_source, replacement_offer) = build(allocation, entropy)?;
             validate_envelope(&envelope, allocation, meta.sender, meta.to_account)?;
+            if envelope.kind != current_envelope.kind {
+                return Err(OutboxStoreError::PacketKindChanged);
+            }
+            if current_envelope.kind == PacketKind::GENERIC {
+                require_accepted_contact(&write, meta.sender.account_id, meta.to_account)?;
+            }
             if replacement_offer.as_ref().is_some_and(|(offer, _)| {
                 envelope.kind != PacketKind::GENERIC
                     || envelope.payload_class != PayloadClass::CONTENT_REF
@@ -1775,5 +1806,22 @@ impl<'store> OutboxRepository<'store> {
             sender,
             persisted_allocator,
         )
+    }
+}
+
+fn require_accepted_contact(
+    write: &redb::WriteTransaction,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<(), OutboxStoreError> {
+    match crate::account_view::require_accepted_contact_in_write(write, local_account, peer_account)
+    {
+        Ok(()) => Ok(()),
+        Err(crate::account_view::AcceptedContactInWriteError::Store(error)) => {
+            Err(OutboxStoreError::Store(error))
+        }
+        Err(crate::account_view::AcceptedContactInWriteError::NotAccepted) => {
+            Err(OutboxStoreError::ContactNotAccepted)
+        }
     }
 }

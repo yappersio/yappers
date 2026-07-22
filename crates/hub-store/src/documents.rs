@@ -683,6 +683,9 @@ impl<'store> DocumentRepository<'store> {
         remove_peer_states(&write, descriptor.account_id, descriptor.document_id)?;
         let encoded = encode_document(descriptor, next_revision, heads, bytes)?;
         dirty_retention_for_account_core(&write, descriptor)?;
+        if descriptor.id_body.document_kind == DocumentKind::ACCOUNT_CORE {
+            crate::account_view::invalidate_in_write(&write, descriptor.account_id)?;
+        }
         write
             .open_table(schema::DOCUMENTS)
             .map_err(StoreError::from)?
@@ -1240,6 +1243,7 @@ pub(crate) fn replace_relationship_document_in_transaction(
     documents
         .insert(key.as_slice(), encoded.as_slice())
         .map_err(StoreError::from)?;
+    crate::account_view::invalidate_in_write(write, account_id)?;
     Ok(RelationshipDocumentSnapshot {
         descriptor: descriptor.clone(),
         revision,
@@ -2412,6 +2416,72 @@ pub enum DocumentStoreError {
 mod tests {
     use super::*;
 
+    fn raw_checkpoint_exists(store: &Store, account_id: AccountId) -> bool {
+        let read = store.database().begin_read().unwrap();
+        read.open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
+            .unwrap()
+            .get(account_id.as_bytes().as_slice())
+            .unwrap()
+            .is_some()
+    }
+
+    fn insert_raw_checkpoint(store: &Store, account_id: AccountId) {
+        let write = store.database().begin_write().unwrap();
+        write
+            .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
+            .unwrap()
+            .insert(
+                account_id.as_bytes().as_slice(),
+                b"test-checkpoint".as_slice(),
+            )
+            .unwrap();
+        write.commit().unwrap();
+    }
+
+    fn account_descriptor(account_id: AccountId, kind: DocumentKind) -> DocumentDescriptor {
+        DocumentDescriptor::new(
+            account_id,
+            DocumentIdBody {
+                version: WireVersion::new(),
+                scope_id: derive_scope_id(&ScopeIdBody::account(account_id)).unwrap(),
+                document_kind: kind,
+                partition: u32::from(kind != DocumentKind::ACCOUNT_CORE),
+                generation: 1,
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn account_core_commit_invalidates_checkpoint_only_when_changed() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let account = AccountId::from_bytes([78; 32]);
+        let core = account_descriptor(account, DocumentKind::ACCOUNT_CORE);
+        let note = account_descriptor(account, DocumentKind::NOTE);
+
+        insert_raw_checkpoint(&store, account);
+        store
+            .documents()
+            .compare_and_replace(&note, None, &[], b"note")
+            .unwrap();
+        assert!(raw_checkpoint_exists(&store, account));
+
+        assert!(matches!(
+            store
+                .documents()
+                .compare_and_replace(&core, Some(1), &[], b"unchanged"),
+            Err(DocumentStoreError::DocumentConflict { .. })
+        ));
+        assert!(raw_checkpoint_exists(&store, account));
+
+        store
+            .documents()
+            .compare_and_replace(&core, None, &[], b"changed-core")
+            .unwrap();
+        assert!(!raw_checkpoint_exists(&store, account));
+    }
+
     #[test]
     fn relationship_document_codec_round_trips_and_rejects_account_reads() {
         let temp = tempfile::tempdir().unwrap();
@@ -2751,5 +2821,53 @@ mod tests {
             .unwrap();
         assert_eq!(loaded.document.unwrap(), commit.document);
         assert_eq!(loaded.peer_state.unwrap(), commit.peer_states[0]);
+    }
+
+    #[test]
+    fn relationship_replacement_invalidates_checkpoint_but_failed_cas_does_not() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let account = AccountId::from_bytes([86; 32]);
+        let descriptor = RelationshipDocumentDescriptor::new(RelationshipDocumentIdBody {
+            version: WireVersion::new(),
+            owner_account: account,
+            peer_account: AccountId::from_bytes([87; 32]),
+            generation: 1,
+        })
+        .unwrap();
+        let write = store.database().begin_write().unwrap();
+        crate::relationship::reservation::install_materialized_for_test(
+            &write,
+            &descriptor.id_body,
+        );
+        write.commit().unwrap();
+
+        insert_raw_checkpoint(&store, account);
+        store
+            .documents()
+            .compare_and_replace_relationship_peer_states(
+                &descriptor,
+                None,
+                &[[88; 32]],
+                b"relationship-changed",
+                PeerStateWrite::Replace(&[]),
+            )
+            .unwrap();
+        assert!(!raw_checkpoint_exists(&store, account));
+
+        insert_raw_checkpoint(&store, account);
+        assert!(matches!(
+            store
+                .documents()
+                .compare_and_replace_relationship_peer_states(
+                    &descriptor,
+                    Some(99),
+                    &[[89; 32]],
+                    b"relationship-rejected",
+                    PeerStateWrite::Replace(&[]),
+                ),
+            Err(DocumentStoreError::DocumentConflict { .. })
+        ));
+        assert!(raw_checkpoint_exists(&store, account));
     }
 }
