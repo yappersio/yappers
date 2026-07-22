@@ -18,10 +18,13 @@ pub(crate) use repository::{
 pub(crate) use reservation::reserve_pairing_catalog_in_write;
 pub(crate) use sync::apply_document_usage;
 
+#[allow(unused_imports)]
 pub use publication::{
     AuthoredRelationshipPublication, MAX_RELATIONSHIP_FREEZE_BYTES_PER_DOCUMENT,
-    MAX_RELATIONSHIP_SAVED_BYTES_PER_ACCOUNT, MAX_RELATIONSHIP_SAVED_BYTES_PER_DIRECTORY,
-    PublishedRelationshipPublication, PublishedRelationshipRecovery, StagedRelationshipPublication,
+    MAX_RELATIONSHIP_PUBLICATION_PAGE_RECORDS, MAX_RELATIONSHIP_SAVED_BYTES_PER_ACCOUNT,
+    MAX_RELATIONSHIP_SAVED_BYTES_PER_DIRECTORY, PublishedRelationshipPublication,
+    PublishedRelationshipRecovery, RelationshipPublicationPage, RelationshipPublicationPageRecord,
+    StagedRelationshipPublication,
 };
 pub use quarantine::{
     MAX_LANE_QUARANTINE_PER_ACCOUNT, MAX_LANE_QUARANTINE_PER_DIRECTORY,
@@ -95,6 +98,8 @@ pub enum RelationshipStoreError {
     InvalidDocumentPublication,
     #[error("relationship publication candidate changed")]
     PublicationCasConflict,
+    #[error("relationship publication page request is invalid")]
+    InvalidPageRequest,
     #[error("published relationship quarantine needs policy-publication validation")]
     PublishedQuarantineUnavailable,
     #[error("relationship lane reduction omits or changes persisted evidence")]

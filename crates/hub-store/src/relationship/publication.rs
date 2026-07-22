@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Bound,
+};
 
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
@@ -45,6 +48,7 @@ use super::{
 
 pub const MAX_ACTIVE_PUBLICATIONS_PER_ACCOUNT: u32 = 128;
 pub const MAX_ACTIVE_PUBLICATIONS_PER_DIRECTORY: u32 = 512;
+pub const MAX_RELATIONSHIP_PUBLICATION_PAGE_RECORDS: usize = 128;
 pub const MAX_ACTIVE_PUBLICATION_BYTES_PER_ACCOUNT: u64 = 16 * 1024 * 1024;
 pub const MAX_ACTIVE_PUBLICATION_BYTES_PER_DIRECTORY: u64 = 64 * 1024 * 1024;
 pub const MAX_STAGING_ROWS_PER_ACCOUNT: u32 = 128;
@@ -89,6 +93,19 @@ pub struct PublishedRelationshipRecovery {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelationshipPublicationPageRecord {
+    pub packet_id: PacketId,
+    pub state: RelationshipPublicationState,
+    pub marker: RelationshipPublication,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelationshipPublicationPage {
+    pub records: Vec<RelationshipPublicationPageRecord>,
+    pub next_cursor: Option<PacketId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuthoredRelationshipPublication {
     pub target_event_id: RelationshipEventId,
     pub document: RelationshipDocumentSnapshot,
@@ -99,6 +116,15 @@ enum RelationshipStagingDisposition {
     Staged,
     Muted,
     Held,
+}
+
+fn publication_account_range(
+    local_account: AccountId,
+) -> ([u8; keys::EVENT_KEY_BYTES], [u8; keys::EVENT_KEY_BYTES]) {
+    (
+        keys::publication_key(local_account, PacketId::from_bytes([0; 32])),
+        keys::publication_key(local_account, PacketId::from_bytes([u8::MAX; 32])),
+    )
 }
 
 impl RelationshipRepository<'_> {
@@ -134,6 +160,17 @@ impl RelationshipRepository<'_> {
         if expected.state != RelationshipPublicationState::PUBLISHED {
             return Err(RelationshipStoreError::InvalidDocumentPublication);
         }
+        self.terminate_publication_with_hold(expected, reason)
+    }
+
+    pub fn terminate_publication_with_hold(
+        &self,
+        expected: &RelationshipPublication,
+        reason: hub_core::relationship_store::RelationshipPeerHoldReason,
+    ) -> Result<bool, RelationshipStoreError> {
+        expected
+            .validate_shape()
+            .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
         let mut write = self
             .store
             .database()
@@ -146,22 +183,61 @@ impl RelationshipRepository<'_> {
             .map_err(StoreError::from)?
             .get(key.as_slice())
             .map_err(StoreError::from)?
-            .map(|value| decode_canonical_body::<RelationshipPublication>(value.value()))
+            .map(|value| {
+                let bytes = value.value();
+                decode_canonical_body::<RelationshipPublication>(bytes)
+                    .map(|marker| (marker, bytes.len()))
+            })
             .transpose()
             .map_err(|_| RelationshipStoreError::Corrupt("relationship publication is invalid"))?;
-        let Some(current) = current else {
+        let Some((current, marker_bytes)) = current else {
             return Ok(false);
         };
-        if current != *expected
-            || write
-                .open_table(schema::RELATIONSHIP_STAGING)
-                .map_err(StoreError::from)?
-                .get(key.as_slice())
-                .map_err(StoreError::from)?
-                .is_some()
-        {
+        if current != *expected {
             return Err(RelationshipStoreError::PublicationCasConflict);
         }
+        current
+            .validate_shape()
+            .map_err(|_| RelationshipStoreError::Corrupt("relationship publication is invalid"))?;
+        let staging = write
+            .open_table(schema::RELATIONSHIP_STAGING)
+            .map_err(StoreError::from)?
+            .get(key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| {
+                let bytes = value.value();
+                decode_canonical_body::<RelationshipStaging>(bytes)
+                    .map(|staging| (staging, bytes.len()))
+            })
+            .transpose()
+            .map_err(|_| RelationshipStoreError::Corrupt("relationship staging is invalid"))?;
+        let staging_bytes = match (current.state, staging) {
+            (RelationshipPublicationState::STAGED, Some((staging, bytes))) => {
+                validate_staged_marker(
+                    current.local_account,
+                    current.packet_id,
+                    &current,
+                    &staging,
+                )?;
+                Some(bytes)
+            }
+            (RelationshipPublicationState::STAGED, None) => {
+                return Err(RelationshipStoreError::Corrupt(
+                    "staged relationship publication has no staging row",
+                ));
+            }
+            (RelationshipPublicationState::PUBLISHED, None) => None,
+            (RelationshipPublicationState::PUBLISHED, Some(_)) => {
+                return Err(RelationshipStoreError::Corrupt(
+                    "published relationship marker retains staging bytes",
+                ));
+            }
+            _ => {
+                return Err(RelationshipStoreError::Corrupt(
+                    "relationship publication state is invalid",
+                ));
+            }
+        };
         let frontier = quarantine::validate_frontier_in_write(&write, expected.local_account)?;
         let reservation_key = keys::reservation_key(expected.local_account, expected.document_id);
         let mut reservation = write
@@ -172,7 +248,11 @@ impl RelationshipRepository<'_> {
             .map(|value| reservation::decode(value.value()))
             .transpose()?
             .ok_or(RelationshipStoreError::MissingPeerReservation)?;
-        if !reservation.is_materialized() || reservation.publication_gate_count == 0 {
+        if reservation.document_id != expected.document_id
+            || reservation.publication_gate_count == 0
+            || (expected.state == RelationshipPublicationState::PUBLISHED
+                && !reservation.is_materialized())
+        {
             return Err(RelationshipStoreError::PublicationCasConflict);
         }
         reservation.install_hold(reason)?;
@@ -187,12 +267,8 @@ impl RelationshipRepository<'_> {
             .map_err(StoreError::from)?;
         quarantine::advance_frontier(&write, frontier)?;
 
-        let marker_bytes = u64::try_from(
-            encode_canonical_body(expected)
-                .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?
-                .len(),
-        )
-        .map_err(|_| RelationshipStoreError::PublicationQuotaExceeded)?;
+        let marker_bytes = u64::try_from(marker_bytes)
+            .map_err(|_| RelationshipStoreError::PublicationQuotaExceeded)?;
         let mut account_usage = read_account_usage(&write, expected.local_account)?;
         let mut directory_usage = read_directory_usage(&write)?;
         account_usage.active_publication_count = account_usage
@@ -211,6 +287,31 @@ impl RelationshipRepository<'_> {
             .active_publication_bytes
             .checked_sub(marker_bytes)
             .ok_or(RelationshipStoreError::PublicationQuotaExceeded)?;
+        if let Some(staging_bytes) = staging_bytes {
+            let staging_bytes = u64::try_from(staging_bytes)
+                .map_err(|_| RelationshipStoreError::StagingQuotaExceeded)?;
+            account_usage.staging_count = account_usage
+                .staging_count
+                .checked_sub(1)
+                .ok_or(RelationshipStoreError::StagingQuotaExceeded)?;
+            directory_usage.staging_count = directory_usage
+                .staging_count
+                .checked_sub(1)
+                .ok_or(RelationshipStoreError::StagingQuotaExceeded)?;
+            account_usage.staging_bytes = account_usage
+                .staging_bytes
+                .checked_sub(staging_bytes)
+                .ok_or(RelationshipStoreError::StagingQuotaExceeded)?;
+            directory_usage.staging_bytes = directory_usage
+                .staging_bytes
+                .checked_sub(staging_bytes)
+                .ok_or(RelationshipStoreError::StagingQuotaExceeded)?;
+            write
+                .open_table(schema::RELATIONSHIP_STAGING)
+                .map_err(StoreError::from)?
+                .remove(key.as_slice())
+                .map_err(StoreError::from)?;
+        }
         {
             let mut publications = write
                 .open_table(schema::RELATIONSHIP_PUBLICATION)
@@ -226,6 +327,71 @@ impl RelationshipRepository<'_> {
         persist_usage(&write, &account_usage, &directory_usage)?;
         write.commit().map_err(StoreError::from)?;
         Ok(true)
+    }
+
+    pub fn page_publications(
+        &self,
+        local_account: AccountId,
+        after: Option<PacketId>,
+        limit: usize,
+    ) -> Result<RelationshipPublicationPage, RelationshipStoreError> {
+        if !(1..=MAX_RELATIONSHIP_PUBLICATION_PAGE_RECORDS).contains(&limit) {
+            return Err(RelationshipStoreError::InvalidPageRequest);
+        }
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let table = read
+            .open_table(schema::RELATIONSHIP_PUBLICATION)
+            .map_err(StoreError::from)?;
+        let (start, end) = publication_account_range(local_account);
+        let after_key = after.map(|packet_id| keys::publication_key(local_account, packet_id));
+        let mut records = Vec::with_capacity(limit);
+        let mut has_more = false;
+        let range = match after_key.as_ref() {
+            Some(after_key) => table.range::<&[u8]>((
+                Bound::<&[u8]>::Excluded(after_key.as_slice()),
+                Bound::<&[u8]>::Included(end.as_slice()),
+            )),
+            None => table.range(start.as_slice()..=end.as_slice()),
+        }
+        .map_err(StoreError::from)?;
+        for entry in range {
+            let (key, value) = entry.map_err(StoreError::from)?;
+            if records.len() == limit {
+                has_more = true;
+                break;
+            }
+            let (key_account, packet_id) = keys::decode_publication_key(key.value())?;
+            let marker =
+                decode_canonical_body::<RelationshipPublication>(value.value()).map_err(|_| {
+                    RelationshipStoreError::Corrupt("relationship publication is invalid")
+                })?;
+            marker.validate_shape().map_err(|_| {
+                RelationshipStoreError::Corrupt("relationship publication is invalid")
+            })?;
+            if key_account != local_account
+                || marker.local_account != key_account
+                || marker.packet_id != packet_id
+            {
+                return Err(RelationshipStoreError::Corrupt(
+                    "relationship publication key mismatches marker",
+                ));
+            }
+            records.push(RelationshipPublicationPageRecord {
+                packet_id,
+                state: marker.state,
+                marker,
+            });
+        }
+        Ok(RelationshipPublicationPage {
+            next_cursor: has_more
+                .then(|| records.last().map(|record| record.packet_id))
+                .flatten(),
+            records,
+        })
     }
 
     pub fn load_staged_publication(
@@ -1880,6 +2046,9 @@ pub(super) fn audit_publications(
             return Err(RelationshipStoreError::Corrupt(
                 "relationship reservation gate count mismatches active markers",
             ));
+        }
+        if reservation.hold.is_some() {
+            documents.insert(*key);
         }
     }
     Ok(documents)

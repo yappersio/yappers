@@ -1264,6 +1264,15 @@ fn terminate_published_with_authority_hold_is_atomic_and_survives_restart() {
             .active_publication_count,
         0
     );
+    assert!(
+        !store
+            .relationships()
+            .terminate_publication_with_hold(
+                &published.marker,
+                RelationshipPeerHoldReason::AUTHORITY_CHANGED,
+            )
+            .unwrap()
+    );
     drop(store);
 
     let reopened = Store::open(Some(temp.path())).unwrap();
@@ -1288,6 +1297,350 @@ fn terminate_published_with_authority_hold_is_atomic_and_survives_restart() {
             .unwrap()
             .active_publication_count,
         0
+    );
+}
+
+#[test]
+fn publication_page_is_bounded_ordered_and_account_scoped() {
+    let fixture = Fixture::new();
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let mut expected = Vec::new();
+    for marker in [151, 152, 153] {
+        expected.push(fixture.stage_relationship(&store, marker).packet_id);
+    }
+    let request = fixture.event(1, None, 154);
+    let decision = fixture.decision_event(&request, 155);
+    let reduction = fixture.reduce_decision(&decision);
+    let (packet, plaintext) = fixture.decision_packet(&request, &decision, 1, 155);
+    let staging = fixture.decision_staging(&packet, &decision);
+    store
+        .peer_governance()
+        .merge_verified_closure(
+            fixture.account(),
+            fixture.peer,
+            std::slice::from_ref(&fixture.peer_authorize),
+        )
+        .unwrap();
+    store
+        .relationships()
+        .receive_staged_relationship(&packet, &plaintext, &staging, &reduction, |context| {
+            Ok(fixture.verified_local_receipt(context))
+        })
+        .unwrap();
+
+    assert!(matches!(
+        store
+            .relationships()
+            .page_publications(fixture.peer, None, 0),
+        Err(RelationshipStoreError::InvalidPageRequest)
+    ));
+    assert!(matches!(
+        store
+            .relationships()
+            .page_publications(fixture.peer, None, 129),
+        Err(RelationshipStoreError::InvalidPageRequest)
+    ));
+    let first = store
+        .relationships()
+        .page_publications(fixture.peer, None, 2)
+        .unwrap();
+    assert_eq!(first.records.len(), 2);
+    assert!(
+        first
+            .records
+            .iter()
+            .all(|record| record.marker.local_account == fixture.peer
+                && record.packet_id == record.marker.packet_id
+                && record.state == RelationshipPublicationState::STAGED)
+    );
+    assert!(first.records[0].packet_id < first.records[1].packet_id);
+    let cursor = first.next_cursor.expect("continuation");
+    let second = store
+        .relationships()
+        .page_publications(fixture.peer, Some(cursor), 2)
+        .unwrap();
+    assert_eq!(second.records.len(), 1);
+    assert!(second.next_cursor.is_none());
+    let mut seen = first
+        .records
+        .into_iter()
+        .chain(second.records)
+        .map(|record| record.packet_id)
+        .collect::<Vec<_>>();
+    seen.sort();
+    expected.sort();
+    assert_eq!(seen, expected);
+    let foreign = store
+        .relationships()
+        .page_publications(fixture.account(), None, 128)
+        .unwrap();
+    assert_eq!(foreign.records.len(), 1);
+    assert_eq!(foreign.records[0].packet_id, packet.envelope().packet_id);
+}
+
+#[test]
+fn corrupt_publication_marker_fails_startup_audit() {
+    let fixture = Fixture::new();
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let staged = fixture.stage_relationship(&store, 160);
+    let path = store.database_path();
+    drop(store);
+
+    let database = redb::Database::open(path).unwrap();
+    let write = database.begin_write().unwrap();
+    let key = [
+        fixture.peer.as_bytes().as_slice(),
+        staged.packet_id.as_bytes().as_slice(),
+    ]
+    .concat();
+    write
+        .open_table(TableDefinition::<&[u8], &[u8]>::new(
+            "relationship_publication",
+        ))
+        .unwrap()
+        .insert(key.as_slice(), [255_u8].as_slice())
+        .unwrap();
+    write.commit().unwrap();
+    drop(database);
+
+    assert!(Store::open(Some(temp.path())).is_err());
+}
+
+#[test]
+fn terminate_staged_publication_installs_hold_retires_rows_and_releases_gate() {
+    let fixture = Fixture::new();
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let staged = fixture.stage_relationship(&store, 156);
+    let usage_before = store.relationships().usage(fixture.peer).unwrap();
+    assert_eq!(usage_before.active_publication_count, 1);
+    assert_eq!(usage_before.staging_count, 1);
+
+    assert!(store
+        .relationships()
+        .terminate_publication_with_hold(
+            &staged,
+            RelationshipPeerHoldReason::AUTHORITY_CHANGED,
+        )
+        .unwrap());
+    assert!(
+        store
+            .relationships()
+            .load_staged_publication(fixture.peer, staged.packet_id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .relationships()
+            .page_publications(fixture.peer, None, 128)
+            .unwrap()
+            .records
+            .is_empty()
+    );
+    let usage_after = store.relationships().usage(fixture.peer).unwrap();
+    assert_eq!(usage_after.active_publication_count, 0);
+    assert_eq!(usage_after.staging_count, 0);
+    assert_eq!(
+        store
+            .relationships()
+            .quarantine_frontier(fixture.peer)
+            .unwrap()
+            .peer_gate_count,
+        1
+    );
+    assert!(!store
+        .relationships()
+        .terminate_publication_with_hold(
+            &staged,
+            RelationshipPeerHoldReason::AUTHORITY_CHANGED,
+        )
+        .unwrap());
+}
+
+#[test]
+fn terminal_holds_decrement_each_shared_reservation_gate_once() {
+    let fixture = Fixture::new();
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let first = fixture.stage_relationship(&store, 158);
+    let second = fixture.stage_relationship(&store, 159);
+    assert_eq!(
+        store
+            .relationships()
+            .usage(fixture.peer)
+            .unwrap()
+            .active_publication_count,
+        2
+    );
+
+    assert!(
+        store
+            .relationships()
+            .terminate_publication_with_hold(&first, RelationshipPeerHoldReason::AUTHORITY_CHANGED,)
+            .unwrap()
+    );
+    assert_eq!(
+        store
+            .relationships()
+            .usage(fixture.peer)
+            .unwrap()
+            .active_publication_count,
+        1
+    );
+    drop(store);
+
+    let store = Store::open(Some(temp.path())).unwrap();
+    assert_eq!(
+        store
+            .relationships()
+            .page_publications(fixture.peer, None, 128)
+            .unwrap()
+            .records
+            .len(),
+        1
+    );
+    assert!(store
+        .relationships()
+        .terminate_publication_with_hold(
+            &second,
+            RelationshipPeerHoldReason::AUTHORITY_CHANGED,
+        )
+        .unwrap());
+    assert_eq!(
+        store
+            .relationships()
+            .usage(fixture.peer)
+            .unwrap()
+            .active_publication_count,
+        0
+    );
+    drop(store);
+
+    let reopened = Store::open(Some(temp.path())).unwrap();
+    assert!(
+        reopened
+            .relationships()
+            .page_publications(fixture.peer, None, 128)
+            .unwrap()
+            .records
+            .is_empty()
+    );
+}
+
+#[test]
+fn terminal_staged_publication_race_cannot_underflow_gate() {
+    let fixture = Fixture::new();
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let event = fixture.event(1, None, 157);
+    let reduction = fixture.reduce(std::slice::from_ref(&event));
+    let (packet, plaintext) = fixture.relationship_packet(&event, 1, 157);
+    let staging = fixture.staging(&packet, &event);
+    store
+        .relationships()
+        .receive_staged_relationship(&packet, &plaintext, &staging, &reduction, |context| {
+            Ok(fixture.verified_receipt(context))
+        })
+        .unwrap();
+    let candidate = store
+        .relationships()
+        .load_staged_publication(fixture.peer, packet.envelope().packet_id)
+        .unwrap()
+        .unwrap();
+    let publication = prepare_relationship_document_publication(
+        staging.relationship_descriptor.clone(),
+        None,
+        staging.records.as_slice(),
+    )
+    .unwrap();
+    assert!(
+        store
+            .relationships()
+            .terminate_publication_with_hold(
+                &candidate.marker,
+                RelationshipPeerHoldReason::AUTHORITY_CHANGED,
+            )
+            .unwrap()
+    );
+    assert!(matches!(
+        store
+            .relationships()
+            .publish_staged_relationship(&candidate, &reduction, &publication),
+        Err(RelationshipStoreError::PublicationCasConflict)
+    ));
+    assert_eq!(
+        store
+            .relationships()
+            .usage(fixture.peer)
+            .unwrap()
+            .active_publication_count,
+        0
+    );
+    assert_eq!(
+        store
+            .relationships()
+            .quarantine_frontier(fixture.peer)
+            .unwrap()
+            .peer_gate_count,
+        1
+    );
+}
+
+#[test]
+fn publication_completion_wins_over_stale_terminal_hold_without_gate_change() {
+    let fixture = Fixture::new();
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let event = fixture.event(1, None, 161);
+    let reduction = fixture.reduce(std::slice::from_ref(&event));
+    let (packet, plaintext) = fixture.relationship_packet(&event, 1, 161);
+    let staging = fixture.staging(&packet, &event);
+    store
+        .relationships()
+        .receive_staged_relationship(&packet, &plaintext, &staging, &reduction, |context| {
+            Ok(fixture.verified_receipt(context))
+        })
+        .unwrap();
+    let candidate = store
+        .relationships()
+        .load_staged_publication(fixture.peer, packet.envelope().packet_id)
+        .unwrap()
+        .unwrap();
+    let publication = prepare_relationship_document_publication(
+        staging.relationship_descriptor.clone(),
+        None,
+        staging.records.as_slice(),
+    )
+    .unwrap();
+    store
+        .relationships()
+        .publish_staged_relationship(&candidate, &reduction, &publication)
+        .unwrap();
+    assert!(matches!(
+        store.relationships().terminate_publication_with_hold(
+            &candidate.marker,
+            RelationshipPeerHoldReason::AUTHORITY_CHANGED,
+        ),
+        Err(RelationshipStoreError::PublicationCasConflict)
+    ));
+    assert_eq!(
+        store
+            .relationships()
+            .usage(fixture.peer)
+            .unwrap()
+            .active_publication_count,
+        1
+    );
+    assert_eq!(
+        store
+            .relationships()
+            .quarantine_frontier(fixture.peer)
+            .unwrap()
+            .peer_gate_count,
+        1
     );
 }
 
@@ -2682,6 +3035,29 @@ impl Fixture {
         (event, reduction, packet_id)
     }
 
+    fn stage_relationship(
+        &self,
+        store: &Store,
+        marker: u8,
+    ) -> hub_core::relationship_publication::RelationshipPublication {
+        let event = self.event(1, None, marker);
+        let reduction = self.reduce(std::slice::from_ref(&event));
+        let (packet, plaintext) = self.relationship_packet(&event, u64::from(marker), marker);
+        let staging = self.staging(&packet, &event);
+        store
+            .relationships()
+            .receive_staged_relationship(&packet, &plaintext, &staging, &reduction, |context| {
+                Ok(self.verified_receipt(context))
+            })
+            .unwrap();
+        store
+            .relationships()
+            .load_staged_publication(self.peer, packet.envelope().packet_id)
+            .unwrap()
+            .unwrap()
+            .marker
+    }
+
     fn validated_checkpoint(
         &self,
         candidate: &UntrustedAccountViewEvidence,
@@ -2778,6 +3154,27 @@ impl Fixture {
 
     fn verified_receipt(&self, context: InboxReceiveContext<'_>) -> VerifiedReceipt {
         verify_receipt_for_manifest(&self.receipt(context), &self.peer_manifest).unwrap()
+    }
+
+    fn verified_local_receipt(&self, context: InboxReceiveContext<'_>) -> VerifiedReceipt {
+        let receipt = self
+            .device
+            .sign_receipt(ReceiptUnsigned {
+                version: WireVersion::new(),
+                delivery_id: context.envelope.delivery_id,
+                delivery_revision: context.envelope.delivery_revision,
+                packet_id: context.envelope.packet_id,
+                sender_account: context.envelope.from_account,
+                receiver_account: context.envelope.to_account,
+                receiving_device: self.device.device_id(),
+                receiving_device_generation: self.device.generation(),
+                recipient_manifest_id: context.envelope.recipient_manifest_id,
+                receipt_seq: context.receipt_seq,
+                status: ReceiptStatus::RECEIVED,
+                received_at_ms: 2_000 + context.receipt_seq,
+            })
+            .unwrap();
+        verify_receipt_for_manifest(&receipt, &self.sender_manifest).unwrap()
     }
 
     fn receipt(&self, context: InboxReceiveContext<'_>) -> Receipt {
