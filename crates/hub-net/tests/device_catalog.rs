@@ -3,20 +3,24 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant as StdInstant},
 };
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::encode_canonical_body,
     device_catalog::{
-        CatalogIdBody, CatalogPage, CatalogPageUnsigned, CatalogRequest, CatalogRequestUnsigned,
-        DeviceCatalogBody, derive_catalog_id, derive_catalog_page_id, derive_catalog_request_id,
+        CatalogEntry, CatalogIdBody, CatalogPage, CatalogPageUnsigned, CatalogRequest,
+        CatalogRequestUnsigned, DeviceCatalogBody, derive_catalog_id, derive_catalog_page_id,
+        derive_catalog_request_id,
     },
-    frame::FRAME_HEADER_LEN,
+    device_sync::SyncHeads,
+    document::SyncDocumentDescriptor,
+    frame::{FRAME_HEADER_LEN, FrameHeader},
     governance::{
-        DeviceRevokedPayload, GovernanceOpIdBody, GovernanceRefs, RootGovernanceEnvelope,
-        RootGovernanceUnsigned, derive_governance_op_id,
+        DeviceRevokedPayload, DocumentIdBody, GovernanceOpIdBody, GovernanceRefs,
+        RootGovernanceEnvelope, RootGovernanceUnsigned, ScopeIdBody, derive_governance_op_id,
+        derive_scope_id,
     },
     ids::{
         AccountId, DeviceId, GovernanceOpId, IrohEndpointId, ManifestAuthorityBindingId,
@@ -34,19 +38,88 @@ use hub_core::{
         derive_peer_governance_request_id,
     },
     wire::{
-        CatalogRequestNonce, Ed25519Signature, GovernanceActionKind, PeerGovernanceRequestNonce,
-        WireVersion,
+        CatalogRequestNonce, DocumentKind, Ed25519Signature, GovernanceActionKind,
+        PeerGovernanceRequestNonce, WireVersion,
     },
 };
 use hub_net::{
-    AuthenticatedTransportPeer, AuthorityTransferResources, DeviceCatalogClient,
-    DeviceCatalogHandler, DeviceCatalogService, DeviceCatalogServiceError, EndpointConfig,
-    EndpointMode, HubDialer, HubProtocol, HubRouterBuilder, PeerGovernanceClient,
-    PeerGovernanceHandler, PeerGovernanceService, PeerGovernanceServiceError, ProtocolLimits,
+    AuthenticatedTransportPeer, AuthorityExchangePolicy, AuthorityTransferResources,
+    DeviceCatalogClient, DeviceCatalogClientError, DeviceCatalogHandler, DeviceCatalogService,
+    DeviceCatalogServiceError, EndpointConfig, EndpointMode, FrameIoError, HubConnection,
+    HubDialer, HubProtocol, HubProtocolHandler, HubRouterBuilder, PeerGovernanceClient,
+    PeerGovernanceClientError, PeerGovernanceHandler, PeerGovernanceService,
+    PeerGovernanceServiceError, ProtocolAcceptError, ProtocolLimits, ProtocolResourceError,
     read_frame, write_wire_body,
 };
 use iroh::SecretKey;
 use tokio::sync::Notify;
+
+#[derive(Clone, Copy, Debug)]
+enum RawPagedMode {
+    HeaderOnly,
+    StallHeader(Duration),
+    StallBody(Duration),
+}
+
+#[derive(Debug)]
+struct RawPagedHandler {
+    message_type: hub_core::message::MessageType,
+    request_frames: usize,
+    response_bodies: Vec<Vec<u8>>,
+    mode: RawPagedMode,
+}
+
+impl HubProtocolHandler for RawPagedHandler {
+    async fn accept(&self, connection: HubConnection) -> Result<(), ProtocolAcceptError> {
+        let mut stream = connection
+            .accept_bi()
+            .await
+            .map_err(ProtocolAcceptError::from_err)?;
+        for _ in 0..self.request_frames {
+            read_frame(
+                stream.recv_mut(),
+                &[self.message_type],
+                Duration::from_secs(2),
+            )
+            .await
+            .map_err(ProtocolAcceptError::from_err)?;
+        }
+        stream
+            .require_request_end(Duration::from_secs(2))
+            .await
+            .map_err(ProtocolAcceptError::from_err)?;
+        match self.mode {
+            RawPagedMode::HeaderOnly => {
+                let header = FrameHeader::new(self.message_type, self.response_bodies[0].len())
+                    .map_err(ProtocolAcceptError::from_err)?;
+                stream
+                    .send_mut()
+                    .write_all(&header.encode())
+                    .await
+                    .map_err(ProtocolAcceptError::from_err)?;
+                stream
+                    .finish_response(Duration::from_secs(2))
+                    .await
+                    .map_err(ProtocolAcceptError::from_err)
+            }
+            RawPagedMode::StallHeader(delay) => {
+                tokio::time::sleep(delay).await;
+                Ok(())
+            }
+            RawPagedMode::StallBody(delay) => {
+                let header = FrameHeader::new(self.message_type, self.response_bodies[0].len())
+                    .map_err(ProtocolAcceptError::from_err)?;
+                stream
+                    .send_mut()
+                    .write_all(&header.encode())
+                    .await
+                    .map_err(ProtocolAcceptError::from_err)?;
+                tokio::time::sleep(delay).await;
+                Ok(())
+            }
+        }
+    }
+}
 
 #[derive(Debug)]
 struct OnePageService;
@@ -116,6 +189,22 @@ impl DeviceCatalogService for CountingService {
 }
 
 #[derive(Debug)]
+struct DelayedCatalogService(Duration);
+
+impl DeviceCatalogService for DelayedCatalogService {
+    async fn handle(
+        &self,
+        _peer: AuthenticatedTransportPeer,
+        request: CatalogRequest,
+        _manifest_authority: ManifestAuthorityCarrier,
+        _authority_pages: Vec<ManifestAuthorityPage>,
+    ) -> Result<Vec<CatalogPage>, DeviceCatalogServiceError> {
+        tokio::time::sleep(self.0).await;
+        Ok(catalog_pages(&request))
+    }
+}
+
+#[derive(Debug)]
 struct BlockingCatalogService {
     entered: Arc<Notify>,
     release: Arc<Notify>,
@@ -177,6 +266,22 @@ impl PeerGovernanceService for CountingPeerGovernanceService {
             unsigned,
             responder_signature: Ed25519Signature::from_bytes([75; 64]),
         }])
+    }
+}
+
+#[derive(Debug)]
+struct DelayedPeerGovernanceService(Duration);
+
+impl PeerGovernanceService for DelayedPeerGovernanceService {
+    async fn handle(
+        &self,
+        _peer: AuthenticatedTransportPeer,
+        request: PeerGovernanceRequest,
+        _manifest_authority: ManifestAuthorityCarrier,
+        _authority_pages: Vec<ManifestAuthorityPage>,
+    ) -> Result<Vec<PeerGovernancePage>, PeerGovernanceServiceError> {
+        tokio::time::sleep(self.0).await;
+        Ok(peer_governance_pages(&request))
     }
 }
 
@@ -301,6 +406,71 @@ fn request(client_key: &SecretKey, server_key: &SecretKey, marker: u8) -> Catalo
     }
 }
 
+fn catalog_pages(request: &CatalogRequest) -> Vec<CatalogPage> {
+    let scope_id = derive_scope_id(&ScopeIdBody::account(request.unsigned.account_id)).unwrap();
+    let mut entries = (0..2)
+        .map(|partition| {
+            let descriptor = SyncDocumentDescriptor::account(DocumentIdBody {
+                version: WireVersion::new(),
+                scope_id,
+                document_kind: DocumentKind::NOTE,
+                partition,
+                generation: 1,
+            });
+            CatalogEntry {
+                version: WireVersion::new(),
+                document_id: descriptor.derive_document_id().unwrap(),
+                descriptor,
+                heads: SyncHeads::new(Vec::new()).unwrap(),
+            }
+        })
+        .collect::<Vec<_>>();
+    entries.sort_by_key(|entry| entry.document_id);
+    let catalog = CatalogIdBody {
+        version: WireVersion::new(),
+        account_id: request.unsigned.account_id,
+        entries: BoundedVec::new(entries.clone()).unwrap(),
+        manifest_refs: BoundedVec::new(Vec::new()).unwrap(),
+        hub_card_refs: BoundedVec::new(Vec::new()).unwrap(),
+        peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
+    };
+    let catalog_id = derive_catalog_id(&catalog).unwrap();
+    entries
+        .into_iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            let complete = index == 1;
+            let unsigned = CatalogPageUnsigned {
+                version: WireVersion::new(),
+                request_id: request.request_id,
+                request_nonce: request.unsigned.request_nonce,
+                account_id: request.unsigned.account_id,
+                responder_device_id: DeviceId::from_bytes([101; 32]),
+                responder_device_generation: 1,
+                responder_manifest_id: ManifestId::from_bytes([102; 32]),
+                initiator_endpoint_id: request.unsigned.initiator_endpoint_id,
+                responder_endpoint_id: request.unsigned.responder_endpoint_id,
+                catalog_id,
+                page_index: index as u32,
+                next_cursor: (!complete).then_some(entry.document_id),
+                entries: BoundedVec::new(vec![entry]).unwrap(),
+                manifests: BoundedVec::new(Vec::new()).unwrap(),
+                hub_cards: BoundedVec::new(Vec::new()).unwrap(),
+                peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
+                next_manifest_cursor: None,
+                next_hub_card_cursor: None,
+                complete,
+            };
+            CatalogPage {
+                version: WireVersion::new(),
+                page_id: derive_catalog_page_id(&unsigned).unwrap(),
+                unsigned,
+                responder_signature: Ed25519Signature::from_bytes([103 + index as u8; 64]),
+            }
+        })
+        .collect()
+}
+
 fn peer_governance_request(
     client_key: &SecretKey,
     server_key: &SecretKey,
@@ -379,6 +549,45 @@ fn peer_governance_authority(
             complete: true,
         },
     )
+}
+
+fn peer_governance_pages(request: &PeerGovernanceRequest) -> Vec<PeerGovernancePage> {
+    let mut envelopes = vec![
+        governance_envelope(request.unsigned.peer_account, 105),
+        governance_envelope(request.unsigned.peer_account, 106),
+    ];
+    envelopes.sort_by_key(|envelope| envelope.unsigned.governance_op_id);
+    envelopes
+        .into_iter()
+        .enumerate()
+        .map(|(index, envelope)| {
+            let complete = index == 1;
+            let unsigned = PeerGovernancePageUnsigned {
+                version: WireVersion::new(),
+                request_id: request.request_id,
+                request_nonce: request.unsigned.request_nonce,
+                local_account: request.unsigned.local_account,
+                peer_account: request.unsigned.peer_account,
+                target_manifest_id: request.unsigned.target_manifest_id,
+                responder_device_id: DeviceId::from_bytes([107; 32]),
+                responder_device_generation: 1,
+                responder_manifest_id: ManifestId::from_bytes([108; 32]),
+                initiator_endpoint_id: request.unsigned.initiator_endpoint_id,
+                responder_endpoint_id: request.unsigned.responder_endpoint_id,
+                closure_id: PeerGovernanceClosureId::from_bytes([109; 32]),
+                page_index: index as u32,
+                next_cursor: (!complete).then_some(envelope.unsigned.governance_op_id),
+                envelopes: BoundedVec::new(vec![envelope]).unwrap(),
+                complete,
+            };
+            PeerGovernancePage {
+                version: WireVersion::new(),
+                page_id: derive_peer_governance_page_id(&unsigned).unwrap(),
+                unsigned,
+                responder_signature: Ed25519Signature::from_bytes([110 + index as u8; 64]),
+            }
+        })
+        .collect()
 }
 
 #[tokio::test]
@@ -601,6 +810,490 @@ async fn catalog_client_reads_terminal_page_over_alpn() {
 
     client.close().await;
     router.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn catalog_delayed_pages_outlive_scaled_legacy_deadline() {
+    let server_key = SecretKey::from_bytes(&[111; 32]);
+    let client_key = SecretKey::from_bytes(&[112; 32]);
+    let request = request(&client_key, &server_key, 113);
+    let (authority, authority_page) = authority(&request);
+    let pages = catalog_pages(&request);
+    let server = EndpointConfig::new(server_key, EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(
+            HubProtocol::DeviceCatalog,
+            DeviceCatalogHandler::new(DelayedCatalogService(Duration::from_millis(80)))
+                .with_deadline_policy(
+                    AuthorityExchangePolicy::new(
+                        128 * 1024 * 1024,
+                        Duration::from_millis(100),
+                        Duration::from_millis(250),
+                        Duration::from_secs(3),
+                    )
+                    .unwrap(),
+                ),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(client_key, EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let legacy_ceiling = Duration::from_millis(60);
+    let policy = AuthorityExchangePolicy::new(
+        128 * 1024 * 1024,
+        Duration::from_millis(100),
+        Duration::from_millis(250),
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    let started = StdInstant::now();
+    let received = DeviceCatalogClient::with_deadline_policy(policy)
+        .fetch(
+            &client,
+            router.endpoint().addr(),
+            &request,
+            &authority,
+            &[authority_page],
+        )
+        .await
+        .unwrap();
+    assert!(started.elapsed() > legacy_ceiling);
+    assert_eq!(received, pages);
+
+    client.close().await;
+    router.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn catalog_client_rejects_aggregate_crossing_from_header() {
+    let server_key = SecretKey::from_bytes(&[131; 32]);
+    let client_key = SecretKey::from_bytes(&[132; 32]);
+    let request = request(&client_key, &server_key, 133);
+    let (authority, authority_page) = authority(&request);
+    let response_bodies = catalog_pages(&request)
+        .into_iter()
+        .map(|page| encode_canonical_body(&DeviceCatalogBody::from_page(&page).unwrap()).unwrap())
+        .collect();
+    let server = EndpointConfig::new(server_key, EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(
+            HubProtocol::DeviceCatalog,
+            RawPagedHandler {
+                message_type: hub_core::message::MessageType::DeviceCatalog,
+                request_frames: 2,
+                response_bodies,
+                mode: RawPagedMode::HeaderOnly,
+            },
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(client_key, EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+
+    let error = DeviceCatalogClient::new()
+        .with_response_frame_limit(FRAME_HEADER_LEN + 1)
+        .unwrap()
+        .fetch(
+            &client,
+            router.endpoint().addr(),
+            &request,
+            &authority,
+            &[authority_page],
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        DeviceCatalogClientError::Frame(FrameIoError::Resource(
+            ProtocolResourceError::AuthorityExchangeByteLimit
+        ))
+    ));
+
+    client.close().await;
+    router.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn catalog_handler_oversize_writes_no_partial_response() {
+    let server_key = SecretKey::from_bytes(&[137; 32]);
+    let client_key = SecretKey::from_bytes(&[138; 32]);
+    let request = request(&client_key, &server_key, 139);
+    let (authority, authority_page) = authority(&request);
+    let server = EndpointConfig::new(server_key, EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(
+            HubProtocol::DeviceCatalog,
+            DeviceCatalogHandler::new(OnePageService)
+                .with_response_frame_limit(1)
+                .unwrap(),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(client_key, EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let connection = HubDialer::new(HubProtocol::DeviceCatalog)
+        .connect(&client, router.endpoint().addr())
+        .await
+        .unwrap();
+    let mut stream = connection.open_bi().await.unwrap();
+    write_wire_body(
+        stream.send_mut(),
+        &DeviceCatalogBody::from_request(&request, authority).unwrap(),
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
+    write_wire_body(
+        stream.send_mut(),
+        &DeviceCatalogBody::from_manifest_authority_page(&authority_page).unwrap(),
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
+    stream.finish_request().unwrap();
+
+    let first = tokio::time::timeout(
+        Duration::from_secs(2),
+        stream.recv_mut().read_chunk(usize::MAX),
+    )
+    .await
+    .expect("oversize handler must close response");
+    assert!(!matches!(first, Ok(Some(_))));
+
+    connection.close(0u8.into(), b"done");
+    client.close().await;
+    router.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn catalog_stalled_header_and_body_fail_promptly() {
+    for (index, mode) in [
+        RawPagedMode::StallHeader(Duration::from_millis(180)),
+        RawPagedMode::StallBody(Duration::from_millis(180)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let server_key = SecretKey::from_bytes(&[114 + index as u8 * 2; 32]);
+        let client_key = SecretKey::from_bytes(&[115 + index as u8 * 2; 32]);
+        let request = request(&client_key, &server_key, 118 + index as u8);
+        let (authority, authority_page) = authority(&request);
+        let response_bodies = catalog_pages(&request)
+            .iter()
+            .map(|page| {
+                encode_canonical_body(&DeviceCatalogBody::from_page(page).unwrap()).unwrap()
+            })
+            .collect();
+        let server = EndpointConfig::new(server_key, EndpointMode::LocalOnly)
+            .bind()
+            .await
+            .unwrap();
+        let router = HubRouterBuilder::new(server)
+            .accept_handler(
+                HubProtocol::DeviceCatalog,
+                RawPagedHandler {
+                    message_type: hub_core::message::MessageType::DeviceCatalog,
+                    request_frames: 2,
+                    response_bodies,
+                    mode,
+                },
+            )
+            .unwrap()
+            .spawn()
+            .unwrap();
+        let client = EndpointConfig::new(client_key, EndpointMode::LocalOnly)
+            .bind()
+            .await
+            .unwrap();
+        let policy = AuthorityExchangePolicy::new(
+            512 * 1024 * 1024,
+            Duration::from_millis(20),
+            Duration::from_millis(80),
+            Duration::from_millis(300),
+        )
+        .unwrap();
+        let error = tokio::time::timeout(
+            Duration::from_secs(1),
+            DeviceCatalogClient::with_deadline_policy(policy).fetch(
+                &client,
+                router.endpoint().addr(),
+                &request,
+                &authority,
+                &[authority_page],
+            ),
+        )
+        .await
+        .expect("stalled catalog must fail within bounded deadline")
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            DeviceCatalogClientError::Frame(FrameIoError::ReadTimeout)
+        ));
+
+        client.close().await;
+        router.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn peer_governance_delayed_pages_outlive_scaled_legacy_deadline() {
+    let server_key = SecretKey::from_bytes(&[121; 32]);
+    let client_key = SecretKey::from_bytes(&[122; 32]);
+    let request = peer_governance_request(&client_key, &server_key, 123);
+    let (authority, authority_page) = peer_governance_authority(&request);
+    let pages = peer_governance_pages(&request);
+    let server = EndpointConfig::new(server_key, EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(
+            HubProtocol::PeerGovernance,
+            PeerGovernanceHandler::new(DelayedPeerGovernanceService(Duration::from_millis(80)))
+                .with_deadline_policy(
+                    AuthorityExchangePolicy::new(
+                        128 * 1024 * 1024,
+                        Duration::from_millis(100),
+                        Duration::from_millis(250),
+                        Duration::from_secs(3),
+                    )
+                    .unwrap(),
+                ),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(client_key, EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let legacy_ceiling = Duration::from_millis(60);
+    let policy = AuthorityExchangePolicy::new(
+        128 * 1024 * 1024,
+        Duration::from_millis(100),
+        Duration::from_millis(250),
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    let started = StdInstant::now();
+    let received = PeerGovernanceClient::with_deadline_policy(policy)
+        .fetch(
+            &client,
+            router.endpoint().addr(),
+            &request,
+            &authority,
+            &[authority_page],
+        )
+        .await
+        .unwrap();
+    assert!(started.elapsed() > legacy_ceiling);
+    assert_eq!(received, pages);
+
+    client.close().await;
+    router.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn peer_governance_client_rejects_aggregate_crossing_from_header() {
+    let server_key = SecretKey::from_bytes(&[134; 32]);
+    let client_key = SecretKey::from_bytes(&[135; 32]);
+    let request = peer_governance_request(&client_key, &server_key, 136);
+    let (authority, authority_page) = peer_governance_authority(&request);
+    let response_bodies = peer_governance_pages(&request)
+        .into_iter()
+        .map(|page| encode_canonical_body(&PeerGovernanceBody::from_page(&page).unwrap()).unwrap())
+        .collect();
+    let server = EndpointConfig::new(server_key, EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(
+            HubProtocol::PeerGovernance,
+            RawPagedHandler {
+                message_type: hub_core::message::MessageType::PeerGovernance,
+                request_frames: 2,
+                response_bodies,
+                mode: RawPagedMode::HeaderOnly,
+            },
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(client_key, EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+
+    let error = PeerGovernanceClient::new()
+        .with_response_frame_limit(FRAME_HEADER_LEN + 1)
+        .unwrap()
+        .fetch(
+            &client,
+            router.endpoint().addr(),
+            &request,
+            &authority,
+            &[authority_page],
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        PeerGovernanceClientError::Frame(FrameIoError::Resource(
+            ProtocolResourceError::AuthorityExchangeByteLimit
+        ))
+    ));
+
+    client.close().await;
+    router.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn peer_governance_handler_oversize_writes_no_partial_response() {
+    let server_key = SecretKey::from_bytes(&[140; 32]);
+    let client_key = SecretKey::from_bytes(&[141; 32]);
+    let request = peer_governance_request(&client_key, &server_key, 142);
+    let (authority, authority_page) = peer_governance_authority(&request);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let server = EndpointConfig::new(server_key, EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(
+            HubProtocol::PeerGovernance,
+            PeerGovernanceHandler::new(CountingPeerGovernanceService(Arc::clone(&calls)))
+                .with_response_frame_limit(1)
+                .unwrap(),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(client_key, EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let connection = HubDialer::new(HubProtocol::PeerGovernance)
+        .connect(&client, router.endpoint().addr())
+        .await
+        .unwrap();
+    let mut stream = connection.open_bi().await.unwrap();
+    write_wire_body(
+        stream.send_mut(),
+        &PeerGovernanceBody::from_request(&request, authority).unwrap(),
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
+    write_wire_body(
+        stream.send_mut(),
+        &PeerGovernanceBody::from_manifest_authority_page(&authority_page).unwrap(),
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
+    stream.finish_request().unwrap();
+
+    let first = tokio::time::timeout(
+        Duration::from_secs(2),
+        stream.recv_mut().read_chunk(usize::MAX),
+    )
+    .await
+    .expect("oversize handler must close response");
+    assert!(!matches!(first, Ok(Some(_))));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    connection.close(0u8.into(), b"done");
+    client.close().await;
+    router.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn peer_governance_stalled_header_and_body_fail_promptly() {
+    for (index, mode) in [
+        RawPagedMode::StallHeader(Duration::from_millis(180)),
+        RawPagedMode::StallBody(Duration::from_millis(180)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let server_key = SecretKey::from_bytes(&[124 + index as u8 * 2; 32]);
+        let client_key = SecretKey::from_bytes(&[125 + index as u8 * 2; 32]);
+        let request = peer_governance_request(&client_key, &server_key, 128 + index as u8);
+        let (authority, authority_page) = peer_governance_authority(&request);
+        let response_bodies = peer_governance_pages(&request)
+            .iter()
+            .map(|page| {
+                encode_canonical_body(&PeerGovernanceBody::from_page(page).unwrap()).unwrap()
+            })
+            .collect();
+        let server = EndpointConfig::new(server_key, EndpointMode::LocalOnly)
+            .bind()
+            .await
+            .unwrap();
+        let router = HubRouterBuilder::new(server)
+            .accept_handler(
+                HubProtocol::PeerGovernance,
+                RawPagedHandler {
+                    message_type: hub_core::message::MessageType::PeerGovernance,
+                    request_frames: 2,
+                    response_bodies,
+                    mode,
+                },
+            )
+            .unwrap()
+            .spawn()
+            .unwrap();
+        let client = EndpointConfig::new(client_key, EndpointMode::LocalOnly)
+            .bind()
+            .await
+            .unwrap();
+        let policy = AuthorityExchangePolicy::new(
+            512 * 1024 * 1024,
+            Duration::from_millis(20),
+            Duration::from_millis(80),
+            Duration::from_millis(300),
+        )
+        .unwrap();
+        let error = tokio::time::timeout(
+            Duration::from_secs(1),
+            PeerGovernanceClient::with_deadline_policy(policy).fetch(
+                &client,
+                router.endpoint().addr(),
+                &request,
+                &authority,
+                &[authority_page],
+            ),
+        )
+        .await
+        .expect("stalled governance must fail within bounded deadline")
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            PeerGovernanceClientError::Frame(FrameIoError::ReadTimeout)
+        ));
+
+        client.close().await;
+        router.shutdown().await.unwrap();
+    }
 }
 
 #[tokio::test]

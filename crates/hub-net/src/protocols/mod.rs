@@ -20,7 +20,7 @@ mod room_sync_io;
 
 pub use device_catalog::{
     DeviceCatalogClient, DeviceCatalogClientError, DeviceCatalogHandler, DeviceCatalogService,
-    DeviceCatalogServiceError,
+    DeviceCatalogServiceError, MAX_DEVICE_CATALOG_RESPONSE_BYTES,
 };
 pub use friend_packet::{
     FriendPacketClient, FriendPacketClientError, FriendPacketHandler, FriendPacketService,
@@ -41,6 +41,7 @@ pub use mailbox::{
 pub use manifest_refresh::{
     HubCardGovernanceBootstrapResponse, HubCardGovernanceBootstrapResponseBuildError,
     HubCardGovernanceBootstrapResponseBuilder, MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_SESSION_BYTES,
+    MAX_MANIFEST_REFRESH_FRAMED_RESPONSE_BYTES, MAX_MANIFEST_REFRESH_RESPONSE_BODY_BYTES,
     ManifestRefreshClient, ManifestRefreshClientError, ManifestRefreshHandler,
     ManifestRefreshResponse, ManifestRefreshResponseBuilder, ManifestRefreshService,
     ManifestRefreshServiceError, PreparedHubCardGovernanceBootstrapResponse,
@@ -57,8 +58,8 @@ pub use pairing_recovery::{
     PairingRecoveryService, PairingRecoveryServiceError, PreparedPairingRecovery,
 };
 pub use peer_governance::{
-    PeerGovernanceClient, PeerGovernanceClientError, PeerGovernanceHandler, PeerGovernanceService,
-    PeerGovernanceServiceError,
+    MAX_PEER_GOVERNANCE_RESPONSE_BYTES, PeerGovernanceClient, PeerGovernanceClientError,
+    PeerGovernanceHandler, PeerGovernanceService, PeerGovernanceServiceError,
 };
 pub use room_bootstrap::{
     RoomBootstrapClient, RoomBootstrapClientError, RoomBootstrapHandler,

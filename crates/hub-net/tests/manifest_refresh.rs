@@ -3,12 +3,13 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant as StdInstant},
 };
 
 use hub_core::{
     bounded::BoundedBytes,
     codec::encode_canonical_body,
+    frame::FrameHeader,
     governance::{
         DeviceRevokedPayload, GovernanceOpIdBody, GovernanceRefs, RootGovernanceEnvelope,
         RootGovernanceUnsigned, derive_governance_op_id,
@@ -31,11 +32,12 @@ use hub_core::{
     },
 };
 use hub_net::{
-    AuthenticatedTransportPeer, EndpointConfig, EndpointMode, HubConnection, HubDialer,
-    HubProtocol, HubProtocolHandler, HubRouterBuilder, ManifestRefreshClient,
-    ManifestRefreshClientError, ManifestRefreshHandler, ManifestRefreshResponseBuilder,
-    ManifestRefreshService, ManifestRefreshServiceError, PreparedManifestRefreshResponse,
-    ProtocolAcceptError, ProtocolLimits, read_frame, write_wire_body,
+    AuthenticatedTransportPeer, AuthorityExchangePolicy, EndpointConfig, EndpointMode,
+    FrameIoError, HubConnection, HubDialer, HubProtocol, HubProtocolHandler, HubRouterBuilder,
+    ManifestRefreshClient, ManifestRefreshClientError, ManifestRefreshHandler,
+    ManifestRefreshResponseBuilder, ManifestRefreshService, ManifestRefreshServiceError,
+    PreparedManifestRefreshResponse, ProtocolAcceptError, ProtocolLimits, ProtocolResourceError,
+    read_frame, write_wire_body,
 };
 use iroh::{EndpointAddr, SecretKey};
 
@@ -221,6 +223,31 @@ struct FixedService {
     pages: Vec<ManifestRefreshPage>,
 }
 
+#[derive(Debug)]
+struct DelayedFixedService {
+    expected_peer: IrohEndpointId,
+    request: ManifestRefreshRequest,
+    pages: Vec<ManifestRefreshPage>,
+    delay: Duration,
+}
+
+impl ManifestRefreshService for DelayedFixedService {
+    async fn handle(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        request: ManifestRefreshRequest,
+    ) -> Result<PreparedManifestRefreshResponse, ManifestRefreshServiceError> {
+        tokio::time::sleep(self.delay).await;
+        FixedService {
+            expected_peer: self.expected_peer,
+            request: self.request.clone(),
+            pages: self.pages.clone(),
+        }
+        .handle(peer, request)
+        .await
+    }
+}
+
 impl ManifestRefreshService for FixedService {
     async fn handle(
         &self,
@@ -256,6 +283,84 @@ impl ManifestRefreshService for NeverCalledService {
 #[derive(Debug)]
 struct ReindexedPageHandler {
     pages: Vec<ManifestRefreshPage>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum RawRefreshMode {
+    HeaderOnly,
+    StallHeader(Duration),
+    StallBody(Duration),
+}
+
+#[derive(Debug)]
+struct RawRefreshHandler {
+    pages: Vec<ManifestRefreshPage>,
+    mode: RawRefreshMode,
+}
+
+impl HubProtocolHandler for RawRefreshHandler {
+    async fn accept(&self, connection: HubConnection) -> Result<(), ProtocolAcceptError> {
+        let mut stream = connection
+            .accept_bi()
+            .await
+            .map_err(ProtocolAcceptError::from_err)?;
+        read_frame(
+            stream.recv_mut(),
+            &[MessageType::ManifestRefresh],
+            FINISH_TIMEOUT,
+        )
+        .await
+        .map_err(ProtocolAcceptError::from_err)?
+        .decode::<ManifestRefreshBody>()
+        .map_err(ProtocolAcceptError::from_err)?
+        .decode_request()
+        .map_err(ProtocolAcceptError::from_err)?;
+        stream
+            .require_request_end(FINISH_TIMEOUT)
+            .await
+            .map_err(ProtocolAcceptError::from_err)?;
+
+        match self.mode {
+            RawRefreshMode::HeaderOnly => {
+                let body = encode_canonical_body(
+                    &ManifestRefreshBody::from_page(&self.pages[0])
+                        .map_err(ProtocolAcceptError::from_err)?,
+                )
+                .map_err(ProtocolAcceptError::from_err)?;
+                let header = FrameHeader::new(MessageType::ManifestRefresh, body.len())
+                    .map_err(ProtocolAcceptError::from_err)?;
+                stream
+                    .send_mut()
+                    .write_all(&header.encode())
+                    .await
+                    .map_err(ProtocolAcceptError::from_err)?;
+                stream
+                    .finish_response(FINISH_TIMEOUT)
+                    .await
+                    .map_err(ProtocolAcceptError::from_err)
+            }
+            RawRefreshMode::StallHeader(delay) => {
+                tokio::time::sleep(delay).await;
+                Ok(())
+            }
+            RawRefreshMode::StallBody(delay) => {
+                let body = encode_canonical_body(
+                    &ManifestRefreshBody::from_page(&self.pages[0])
+                        .map_err(ProtocolAcceptError::from_err)?,
+                )
+                .map_err(ProtocolAcceptError::from_err)?;
+                let header = FrameHeader::new(MessageType::ManifestRefresh, body.len())
+                    .map_err(ProtocolAcceptError::from_err)?;
+                stream
+                    .send_mut()
+                    .write_all(&header.encode())
+                    .await
+                    .map_err(ProtocolAcceptError::from_err)?;
+                tokio::time::sleep(delay).await;
+                Ok(())
+            }
+        }
+    }
 }
 
 impl HubProtocolHandler for ReindexedPageHandler {
@@ -332,6 +437,213 @@ async fn client_reads_complete_refresh_and_binds_authenticated_peer() {
 
     client.close().await;
     router.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn manifest_refresh_delayed_pages_outlive_scaled_legacy_deadline() {
+    let server_key = SecretKey::from_bytes(&[71; 32]);
+    let client_key = SecretKey::from_bytes(&[72; 32]);
+    let (request, pages) = fixture(endpoint_id(&client_key), endpoint_id(&server_key));
+    let server = EndpointConfig::new(server_key, EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(
+            HubProtocol::ManifestRefresh,
+            ManifestRefreshHandler::new(DelayedFixedService {
+                expected_peer: endpoint_id(&client_key),
+                request: request.clone(),
+                pages: pages.clone(),
+                delay: Duration::from_millis(80),
+            })
+            .with_deadline_policy(
+                AuthorityExchangePolicy::new(
+                    128 * 1024 * 1024,
+                    Duration::from_millis(100),
+                    Duration::from_millis(250),
+                    Duration::from_secs(2),
+                )
+                .unwrap(),
+            ),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(client_key, EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let legacy_ceiling = Duration::from_millis(60);
+    let policy = AuthorityExchangePolicy::new(
+        128 * 1024 * 1024,
+        Duration::from_millis(100),
+        Duration::from_millis(250),
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    let started = StdInstant::now();
+    let received = ManifestRefreshClient::with_deadline_policy(policy)
+        .fetch(&client, router.endpoint().addr(), &request)
+        .await
+        .unwrap();
+    assert!(started.elapsed() > legacy_ceiling);
+    assert_eq!(received.pages(), pages);
+
+    client.close().await;
+    router.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn manifest_refresh_client_rejects_aggregate_crossing_from_header() {
+    let server_key = SecretKey::from_bytes(&[81; 32]);
+    let client_key = SecretKey::from_bytes(&[82; 32]);
+    let (request, pages) = fixture(endpoint_id(&client_key), endpoint_id(&server_key));
+    let server = EndpointConfig::new(server_key, EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(
+            HubProtocol::ManifestRefresh,
+            RawRefreshHandler {
+                pages,
+                mode: RawRefreshMode::HeaderOnly,
+            },
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(client_key, EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+
+    let error = ManifestRefreshClient::new()
+        .with_response_frame_limit(hub_core::frame::FRAME_HEADER_LEN + 1)
+        .unwrap()
+        .fetch(&client, router.endpoint().addr(), &request)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        ManifestRefreshClientError::Frame(FrameIoError::Resource(
+            ProtocolResourceError::AuthorityExchangeByteLimit
+        ))
+    ));
+
+    client.close().await;
+    router.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn manifest_refresh_handler_oversize_writes_no_partial_response() {
+    let server_key = SecretKey::from_bytes(&[83; 32]);
+    let client_key = SecretKey::from_bytes(&[84; 32]);
+    let (request, pages) = fixture(endpoint_id(&client_key), endpoint_id(&server_key));
+    let server = EndpointConfig::new(server_key, EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(
+            HubProtocol::ManifestRefresh,
+            ManifestRefreshHandler::new(FixedService {
+                expected_peer: endpoint_id(&client_key),
+                request: request.clone(),
+                pages,
+            })
+            .with_response_frame_limit(1)
+            .unwrap(),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(client_key, EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let connection = HubDialer::new(HubProtocol::ManifestRefresh)
+        .connect(&client, router.endpoint().addr())
+        .await
+        .unwrap();
+    let mut stream = connection.open_bi().await.unwrap();
+    write_wire_body(
+        stream.send_mut(),
+        &ManifestRefreshBody::from_request(&request).unwrap(),
+        FINISH_TIMEOUT,
+    )
+    .await
+    .unwrap();
+    stream.finish_request().unwrap();
+
+    let first = tokio::time::timeout(
+        Duration::from_secs(2),
+        stream.recv_mut().read_chunk(usize::MAX),
+    )
+    .await
+    .expect("oversize handler must close response");
+    assert!(!matches!(first, Ok(Some(_))));
+
+    connection.close(0u8.into(), b"done");
+    client.close().await;
+    router.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn manifest_refresh_stalled_header_and_body_fail_promptly() {
+    for (index, mode) in [
+        RawRefreshMode::StallHeader(Duration::from_millis(180)),
+        RawRefreshMode::StallBody(Duration::from_millis(180)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let server_key = SecretKey::from_bytes(&[73 + index as u8 * 2; 32]);
+        let client_key = SecretKey::from_bytes(&[74 + index as u8 * 2; 32]);
+        let (request, pages) = fixture(endpoint_id(&client_key), endpoint_id(&server_key));
+        let server = EndpointConfig::new(server_key, EndpointMode::LocalOnly)
+            .bind()
+            .await
+            .unwrap();
+        let router = HubRouterBuilder::new(server)
+            .accept_handler(
+                HubProtocol::ManifestRefresh,
+                RawRefreshHandler { pages, mode },
+            )
+            .unwrap()
+            .spawn()
+            .unwrap();
+        let client = EndpointConfig::new(client_key, EndpointMode::LocalOnly)
+            .bind()
+            .await
+            .unwrap();
+        let policy = AuthorityExchangePolicy::new(
+            512 * 1024 * 1024,
+            Duration::from_millis(20),
+            Duration::from_millis(80),
+            Duration::from_millis(300),
+        )
+        .unwrap();
+        let error = tokio::time::timeout(
+            Duration::from_secs(1),
+            ManifestRefreshClient::with_deadline_policy(policy).fetch(
+                &client,
+                router.endpoint().addr(),
+                &request,
+            ),
+        )
+        .await
+        .expect("stalled refresh must fail within bounded deadline")
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            ManifestRefreshClientError::Frame(FrameIoError::ReadTimeout)
+        ));
+
+        client.close().await;
+        router.shutdown().await.unwrap();
+    }
 }
 
 #[tokio::test]
