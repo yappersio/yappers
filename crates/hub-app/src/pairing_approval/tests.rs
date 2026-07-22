@@ -7,6 +7,7 @@ use hub_core::{
         DocumentIdBody, GovernanceRefs, OperationIdBody, ScopeIdBody, SignedOpUnsigned,
         derive_operation_id, derive_scope_id,
     },
+    limits::PAIRING_SESSION_CONTROL_TTL_MS,
     manifest::{GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes},
     wire::{DeviceOperationKind, DocumentKind, WireVersion},
 };
@@ -25,7 +26,7 @@ use iroh::{EndpointAddr, SecretKey};
 
 use super::{
     PairingApprovalError, PairingApprovalUseCases, ROOT_AUTHORIZATION_STAGE_TTL_MS,
-    ReceivedPairingAuthorization, deadline,
+    ReceivedPairingAuthorization,
 };
 use crate::{
     DeviceCatalogError, DeviceCatalogIngress, HubApp, PairingBootstrapSourceError,
@@ -383,6 +384,9 @@ async fn production_approval_reuses_exact_source_after_post_install_failure() {
     assert!(repeated.documents.is_empty());
     assert_eq!(repeated.ready, catch_up.ready);
 
+    let stale_authority = new_device_app
+        .current_manifest_authority(authorized.account_id())
+        .unwrap();
     append_target_revoke(
         &approver_app,
         &fixture,
@@ -396,8 +400,8 @@ async fn production_approval_reuses_exact_source_after_post_install_failure() {
     assert!(matches!(
         new_device_app
             .device_catalog()
-            .record_pairing_catch_up(&stale_fetched),
-        Err(DeviceCatalogError::Unauthorized)
+            .record_pairing_catch_up(&stale_fetched, &stale_authority),
+        Err(DeviceCatalogError::AuthorityChanged)
     ));
     assert_eq!(
         new_device_store
@@ -443,11 +447,13 @@ fn expired_root_stage_needs_fresh_unlock_for_clean_retry() {
         transcript: fixture.transcript.clone(),
         proposal: verified.clone(),
         clock: Arc::new(clock.clone()),
-        root_authorization_deadline_ms: deadline(0, ROOT_AUTHORIZATION_STAGE_TTL_MS).unwrap(),
-        bootstrap_deadline_ms: deadline(0, 300_000).unwrap(),
     };
+    clock.set(PairingNow::new(0, 426_000));
     let prepared = approval.prepare_root_authorization(received).unwrap();
-    clock.set(PairingNow::new(0, ROOT_AUTHORIZATION_STAGE_TTL_MS));
+    clock.set(PairingNow::new(
+        0,
+        426_000 + ROOT_AUTHORIZATION_STAGE_TTL_MS,
+    ));
     let fresh_use_cases =
         PairingApprovalUseCases::with_clock(&approver_app, FixedClock::new(PairingNow::new(0, 0)));
 
@@ -468,8 +474,6 @@ fn expired_root_stage_needs_fresh_unlock_for_clean_retry() {
         transcript: fixture.transcript.clone(),
         proposal: verified,
         clock: Arc::new(retry_clock),
-        root_authorization_deadline_ms: deadline(0, ROOT_AUTHORIZATION_STAGE_TTL_MS).unwrap(),
-        bootstrap_deadline_ms: deadline(0, 300_000).unwrap(),
     };
     let retry_prepared = retry.prepare_root_authorization(retry_received).unwrap();
     retry
@@ -481,12 +485,89 @@ fn expired_root_stage_needs_fresh_unlock_for_clean_retry() {
     );
 }
 
+#[test]
+fn root_stage_starts_after_stable_preparation() {
+    let fixture = Fixture::new();
+    let approver_directory = tempfile::tempdir().unwrap();
+    let approver_app = HubApp::open(Some(approver_directory.path())).unwrap();
+    install_initial_governance(&approver_app, &fixture);
+    let proposal =
+        create_pairing_authorization_proposal(&fixture.initiator, &fixture.transcript, 1).unwrap();
+    let verified = verify_pairing_authorization_proposal(&proposal, &fixture.transcript).unwrap();
+    let clock = FixedClock::new(PairingNow::new(0, 0));
+    let approval = PairingApprovalUseCases::with_clock(&approver_app, clock.clone());
+    let received = ReceivedPairingAuthorization {
+        transcript: fixture.transcript,
+        proposal: verified,
+        clock: Arc::new(clock.clone()),
+    };
+
+    clock.set(PairingNow::new(0, 426_000));
+    let prepared = approval.prepare_root_authorization(received).unwrap();
+    approval
+        .authorize_with_root(unlock_root_session(), prepared)
+        .unwrap();
+}
+
+#[tokio::test]
+async fn bootstrap_stage_starts_after_exact_bundle_freezes() {
+    let fixture = Fixture::new();
+    let approver_directory = tempfile::tempdir().unwrap();
+    let approver_app = HubApp::open(Some(approver_directory.path())).unwrap();
+    install_initial_governance(&approver_app, &fixture);
+    let proposal =
+        create_pairing_authorization_proposal(&fixture.initiator, &fixture.transcript, 1).unwrap();
+    let verified = verify_pairing_authorization_proposal(&proposal, &fixture.transcript).unwrap();
+    let clock = FixedClock::new(PairingNow::new(0, 0));
+    let approval = PairingApprovalUseCases::with_clock(&approver_app, clock.clone());
+    let received = ReceivedPairingAuthorization {
+        transcript: fixture.transcript.clone(),
+        proposal: verified,
+        clock: Arc::new(clock.clone()),
+    };
+    let prepared = approval.prepare_root_authorization(received).unwrap();
+    let authorized = approval
+        .authorize_with_root(unlock_root_session(), prepared)
+        .unwrap();
+
+    const PRE_FREEZE_WORK_MS: u64 = 456_660;
+    clock.set(PairingNow::new(0, PRE_FREEZE_WORK_MS));
+    let delivery = approval
+        .prepare_bootstrap(Arc::clone(&fixture.approver), &authorized)
+        .unwrap();
+    let endpoint = EndpointConfig::new(fixture.approver_transport.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    clock.set(PairingNow::new(
+        0,
+        PRE_FREEZE_WORK_MS + PAIRING_SESSION_CONTROL_TTL_MS,
+    ));
+    let destination = EndpointAddr::new(SecretKey::from_bytes(&[99; 32]).public());
+    assert!(matches!(
+        approval
+            .send_bootstrap(
+                &endpoint,
+                destination,
+                &fixture.session_secret(),
+                &delivery,
+                &mut PatternEntropy(91),
+            )
+            .await,
+        Err(PairingApprovalError::Expired)
+    ));
+    endpoint.close().await;
+}
+
 fn install_initial_governance(app: &HubApp, fixture: &Fixture) {
     let proof = decode_canonical_body::<ManifestGovernanceProof>(
         fixture
             .transcript
             .challenge
-            .manifest_governance_proof
+            .manifest_authority
+            .inline_manifest_proof
+            .as_ref()
+            .unwrap()
             .as_slice(),
     )
     .unwrap();

@@ -824,6 +824,7 @@ closed_u16_registry!(
     DeviceCatalogKind {
         REQUEST = 1,
         PAGE = 2,
+        MANIFEST_AUTHORITY_PAGE = 3,
     }
 );
 closed_u16_registry!(
@@ -831,6 +832,7 @@ closed_u16_registry!(
     PeerGovernanceKind {
         REQUEST = 1,
         PAGE = 2,
+        MANIFEST_AUTHORITY_PAGE = 3,
     }
 );
 closed_u16_registry!(
@@ -873,6 +875,7 @@ closed_u16_registry!(
         RECOVERY_REQUEST = 10,
         RECOVERY_BOOTSTRAP = 11,
         RECOVERY_INSTALLED = 12,
+        MANIFEST_AUTHORITY_PAGE = 13,
     }
 );
 closed_u16_registry!(

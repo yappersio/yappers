@@ -8,6 +8,12 @@ use hub_core::{
     ids::{
         AccountId, DeviceId, GovernanceOpId, IrohEndpointId, ManifestId, PeerGovernanceClosureId,
     },
+    manifest_authority::{
+        ManifestAuthorityBinding, ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier,
+        ManifestAuthorityCommitment, ManifestAuthorityPage, ManifestAuthorityPageEnvelopes,
+        ManifestAuthoritySubject, derive_manifest_authority_binding_id,
+        derive_manifest_authority_evidence_set_hash,
+    },
     peer_governance_exchange::{
         PeerGovernancePage, PeerGovernancePageUnsigned, PeerGovernanceRequest,
         PeerGovernanceRequestUnsigned, derive_peer_governance_page_id,
@@ -57,6 +63,8 @@ impl PeerGovernanceService for OnePageService {
         &self,
         _peer: AuthenticatedTransportPeer,
         request: PeerGovernanceRequest,
+        _manifest_authority: ManifestAuthorityCarrier,
+        _authority_pages: Vec<ManifestAuthorityPage>,
     ) -> Result<Vec<PeerGovernancePage>, PeerGovernanceServiceError> {
         let unsigned = PeerGovernancePageUnsigned {
             version: WireVersion::new(),
@@ -83,6 +91,57 @@ impl PeerGovernanceService for OnePageService {
             responder_signature: Ed25519Signature::from_bytes([13; 64]),
         }])
     }
+}
+
+fn authority(request: &PeerGovernanceRequest) -> (ManifestAuthorityCarrier, ManifestAuthorityPage) {
+    let authority_envelope = envelope(request.unsigned.local_account);
+    let commitment = ManifestAuthorityCommitment {
+        version: WireVersion::new(),
+        account_id: request.unsigned.local_account,
+        target_manifest_id: request.unsigned.requester_manifest_id,
+        target_manifest_generation: 1,
+        target_governance_heads: BoundedVec::new(vec![
+            authority_envelope.unsigned.governance_op_id,
+        ])
+        .unwrap(),
+        evidence_set_hash: derive_manifest_authority_evidence_set_hash(
+            request.unsigned.local_account,
+            std::slice::from_ref(&authority_envelope),
+        )
+        .unwrap(),
+        operation_count: 1,
+        aggregate_closure_byte_count: encode_canonical_body(&authority_envelope).unwrap().len()
+            as u32,
+    };
+    let unsigned = ManifestAuthorityBindingUnsigned {
+        version: WireVersion::new(),
+        subject: ManifestAuthoritySubject::PeerGovernance(request.request_id),
+        signer_device_id: request.unsigned.requester_device_id,
+        signer_device_generation: request.unsigned.requester_device_generation,
+        commitment: commitment.clone(),
+    };
+    let binding = ManifestAuthorityBinding {
+        version: WireVersion::new(),
+        binding_id: derive_manifest_authority_binding_id(&unsigned).unwrap(),
+        unsigned,
+        device_signature: Ed25519Signature::from_bytes([23; 64]),
+    };
+    (
+        ManifestAuthorityCarrier {
+            version: WireVersion::new(),
+            binding: binding.clone(),
+            inline_manifest_proof: None,
+        },
+        ManifestAuthorityPage {
+            version: WireVersion::new(),
+            binding_id: binding.binding_id,
+            commitment,
+            page_index: 0,
+            envelopes: ManifestAuthorityPageEnvelopes::new(vec![authority_envelope]).unwrap(),
+            next_cursor: None,
+            complete: true,
+        },
+    )
 }
 
 #[tokio::test]
@@ -126,8 +185,15 @@ async fn peer_governance_client_reads_terminal_page_over_alpn() {
         unsigned,
         requester_signature: Ed25519Signature::from_bytes([14; 64]),
     };
+    let (authority, authority_page) = authority(&request);
     let pages = PeerGovernanceClient::new()
-        .fetch(&client, router.endpoint().addr(), &request)
+        .fetch(
+            &client,
+            router.endpoint().addr(),
+            &request,
+            &authority,
+            &[authority_page],
+        )
         .await
         .unwrap();
     assert_eq!(pages.len(), 1);

@@ -17,6 +17,7 @@ use hub_viewbase::{
     ManifestCatalogError, SourceReduceError, SourceReduction, reduce_account,
     reduce_source_generation, validate_complete_governance,
 };
+use std::sync::Arc;
 
 const GOVERNANCE_PAGE_RECORDS: usize = 512;
 const MANIFEST_PAGE_RECORDS: usize = 256;
@@ -58,7 +59,8 @@ pub enum DeferredPersistedSourceReason {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PersistedAccountRebuild {
     pub account: AccountReduction,
-    pub governance: CompleteGovernance,
+    pub governance: Arc<CompleteGovernance>,
+    pub governance_operations: Arc<[RootGovernanceEnvelope]>,
     pub durable_governance_frontier: Vec<GovernanceOpId>,
     pub sources: Vec<SourceReduction>,
     pub rejected_manifests: Vec<RejectedPersistedManifest>,
@@ -130,8 +132,11 @@ fn rebuild_account_from_store_with_checkpoint(
     let loaded_governance = load_governance(store, account_id)?;
     checkpoint(RebuildCheckpoint::GovernanceSnapshot);
     let durable_governance_frontier = loaded_governance.frontier.clone();
-    let governance_operations = loaded_governance.operations;
-    let governance = validate_complete_governance(account_id, &governance_operations)?;
+    let governance_operations: Arc<[RootGovernanceEnvelope]> = loaded_governance.operations.into();
+    let governance = Arc::new(validate_complete_governance(
+        account_id,
+        &governance_operations,
+    )?);
     if governance.reduction().governance_heads != loaded_governance.frontier {
         return Err(AccountRebuildError::Pagination(
             "reduced governance heads do not match persisted frontier",
@@ -299,6 +304,7 @@ fn rebuild_account_from_store_with_checkpoint(
     Ok(PersistedAccountRebuild {
         account,
         governance,
+        governance_operations,
         durable_governance_frontier,
         sources,
         rejected_manifests,

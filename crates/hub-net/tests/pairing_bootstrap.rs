@@ -24,6 +24,10 @@ use hub_core::{
         GovernanceProofOperations, ManifestGovernanceProof, ManifestIdBody, ManifestProofBytes,
         RelayUrls, TransportBindingUnsigned, derive_manifest_id,
     },
+    manifest_authority::{
+        ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier, ManifestAuthorityCommitment,
+        ManifestAuthoritySubject,
+    },
     pairing::{
         PairingApproverChallenge, PairingAuthorizationProposal, PairingAuthorizationRequest,
         PairingDirectAddresses, PairingPreAuthorizationTranscript, PairingRelayUrls,
@@ -89,11 +93,24 @@ impl fmt::Debug for BootstrapService {
 
 impl PairingService for BootstrapService {
     type Pending = ();
+    type PreAuthorizationAdmission = ();
+
+    async fn admit_pre_authorization(
+        &self,
+        _peer: AuthenticatedTransportPeer,
+        _transcript: &PairingPreAuthorizationTranscript,
+    ) -> Result<Self::PreAuthorizationAdmission, PairingServiceError> {
+        Err(PairingServiceError::Rejected)
+    }
+
+    fn abort_pre_authorization(&self, (): Self::PreAuthorizationAdmission) {}
 
     async fn prepare(
         &self,
+        (): Self::PreAuthorizationAdmission,
         _peer: AuthenticatedTransportPeer,
         _transcript: PairingPreAuthorizationTranscript,
+        _authority_pages: Vec<hub_core::manifest_authority::ManifestAuthorityPage>,
         _exporter_secret: PairingExporterSecret,
         _approver_confirmation: hub_core::pairing::PairingConfirmation,
     ) -> Result<PreparedPairingResponse<Self::Pending>, PairingServiceError> {
@@ -493,6 +510,22 @@ impl Fixture {
             relay_urls: PairingRelayUrls::new(Vec::new()).unwrap(),
             initiator_nonce: PairingNonce::from_bytes([34; 32]),
         };
+        let proof_bytes =
+            ManifestProofBytes::new(encode_canonical_body(&stale_proof).unwrap()).unwrap();
+        let commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
+            &stale_proof.manifest,
+            stale_proof.governance_operations.as_slice(),
+        )
+        .unwrap();
+        let binding = approver
+            .sign_manifest_authority_binding(ManifestAuthorityBindingUnsigned {
+                version: WireVersion::new(),
+                subject: ManifestAuthoritySubject::Pairing(offer.session_id),
+                signer_device_id: approver.device_id(),
+                signer_device_generation: approver.generation(),
+                commitment,
+            })
+            .unwrap();
         let transcript = PairingPreAuthorizationTranscript {
             version: WireVersion::new(),
             challenge: PairingApproverChallenge {
@@ -507,10 +540,11 @@ impl Fixture {
                 approver_encryption_public_key: approver.encryption_key().public_key(),
                 approver_transport_binding: approver_binding.clone(),
                 approver_nonce: PairingNonce::from_bytes([35; 32]),
-                manifest_governance_proof: ManifestProofBytes::new(
-                    encode_canonical_body(&stale_proof).unwrap(),
-                )
-                .unwrap(),
+                manifest_authority: ManifestAuthorityCarrier {
+                    version: WireVersion::new(),
+                    binding,
+                    inline_manifest_proof: Some(proof_bytes),
+                },
             },
             offer,
         };

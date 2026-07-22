@@ -14,8 +14,11 @@ use crate::{
         AccountId, CatalogId, CatalogPageId, CatalogRequestId, DeviceId, DocumentId,
         IrohEndpointId, ManifestId, PeerGovernanceEvidenceSetHash,
     },
-    limits::{CONTROL_PAYLOAD_BYTES, DEVICE_CATALOG_BODY_BYTES},
+    limits::CONTROL_PAYLOAD_BYTES,
     manifest::DeviceManifest,
+    manifest_authority::{
+        ManifestAuthorityCarrier, ManifestAuthorityPage, ManifestAuthoritySubject,
+    },
     message::MessageType,
     peer_governance::MAX_PEER_GOVERNANCE_RECORDS,
     wire::{CatalogRequestNonce, DeviceCatalogKind, Ed25519Signature, WireVersion},
@@ -32,6 +35,8 @@ pub const MAX_CATALOG_HUB_CARD_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_PEER_GOVERNANCE_SUMMARIES: usize = 512;
 pub const MAX_PEER_GOVERNANCE_TARGETS: usize = 4_096;
 pub const MAX_CATALOG_SELECTED_BODY_BYTES: usize = 262_000;
+pub const MAX_DEVICE_CATALOG_WIRE_BODY_BYTES: usize =
+    MAX_CATALOG_SELECTED_BODY_BYTES + crate::limits::MANIFEST_AUTHORITY_CARRIER_BODY_BYTES + 128;
 pub const MAX_CATALOG_ID_BODY_BYTES: usize = 36 * 1024 * 1024;
 pub const MAX_CATALOG_ENTRY_BYTES: usize = 35_000;
 
@@ -183,6 +188,7 @@ pub struct DeviceCatalogBody {
     pub kind: DeviceCatalogKind,
     pub schema_version: u16,
     pub payload: DeviceCatalogPayload,
+    pub manifest_authority: Option<ManifestAuthorityCarrier>,
 }
 
 impl CatalogRequestUnsigned {
@@ -296,32 +302,60 @@ impl CatalogPage {
 }
 
 impl DeviceCatalogBody {
-    pub fn from_request(request: &CatalogRequest) -> Result<Self, DeviceCatalogError> {
-        Self::from_selected(DeviceCatalogKind::REQUEST, request)
+    pub fn from_request(
+        request: &CatalogRequest,
+        manifest_authority: ManifestAuthorityCarrier,
+    ) -> Result<Self, DeviceCatalogError> {
+        validate_request_authority(request, &manifest_authority)?;
+        Self::from_selected(
+            DeviceCatalogKind::REQUEST,
+            request,
+            Some(manifest_authority),
+        )
     }
 
     pub fn from_page(page: &CatalogPage) -> Result<Self, DeviceCatalogError> {
-        Self::from_selected(DeviceCatalogKind::PAGE, page)
+        Self::from_selected(DeviceCatalogKind::PAGE, page, None)
+    }
+
+    pub fn from_manifest_authority_page(
+        page: &ManifestAuthorityPage,
+    ) -> Result<Self, DeviceCatalogError> {
+        Self::from_selected(DeviceCatalogKind::MANIFEST_AUTHORITY_PAGE, page, None)
     }
 
     fn from_selected<T: CanonicalBody>(
         kind: DeviceCatalogKind,
         selected: &T,
+        manifest_authority: Option<ManifestAuthorityCarrier>,
     ) -> Result<Self, DeviceCatalogError> {
         Ok(Self {
             version: WireVersion::new(),
             kind,
             schema_version: 1,
             payload: DeviceCatalogPayload::new(encode_canonical_body(selected)?)?,
+            manifest_authority,
         })
     }
 
     pub fn decode_request(&self) -> Result<CatalogRequest, DeviceCatalogError> {
-        self.decode_selected(DeviceCatalogKind::REQUEST)
+        let request = self.decode_selected(DeviceCatalogKind::REQUEST)?;
+        let authority = self
+            .manifest_authority
+            .as_ref()
+            .ok_or(DeviceCatalogError::InvalidRequestAuthority)?;
+        validate_request_authority(&request, authority)?;
+        Ok(request)
     }
 
     pub fn decode_page(&self) -> Result<CatalogPage, DeviceCatalogError> {
         self.decode_selected(DeviceCatalogKind::PAGE)
+    }
+
+    pub fn decode_manifest_authority_page(
+        &self,
+    ) -> Result<ManifestAuthorityPage, DeviceCatalogError> {
+        self.decode_selected(DeviceCatalogKind::MANIFEST_AUTHORITY_PAGE)
     }
 
     fn decode_selected<T: CanonicalBody>(
@@ -339,11 +373,15 @@ impl DeviceCatalogBody {
             return Err(DeviceCatalogShapeError::UnsupportedVersion);
         }
         let valid = match self.kind {
-            DeviceCatalogKind::REQUEST => {
-                decode_canonical_body::<CatalogRequest>(self.payload.as_slice()).is_ok()
-            }
+            DeviceCatalogKind::REQUEST => self.decode_request().is_ok(),
             DeviceCatalogKind::PAGE => {
-                decode_canonical_body::<CatalogPage>(self.payload.as_slice()).is_ok()
+                self.manifest_authority.is_none()
+                    && decode_canonical_body::<CatalogPage>(self.payload.as_slice()).is_ok()
+            }
+            DeviceCatalogKind::MANIFEST_AUTHORITY_PAGE => {
+                self.manifest_authority.is_none()
+                    && decode_canonical_body::<ManifestAuthorityPage>(self.payload.as_slice())
+                        .is_ok()
             }
             _ => false,
         };
@@ -353,6 +391,25 @@ impl DeviceCatalogBody {
             Err(DeviceCatalogShapeError::InvalidSelectedPayload)
         }
     }
+}
+
+fn validate_request_authority(
+    request: &CatalogRequest,
+    authority: &ManifestAuthorityCarrier,
+) -> Result<(), DeviceCatalogError> {
+    authority
+        .validate_shape()
+        .map_err(|_| DeviceCatalogError::InvalidRequestAuthority)?;
+    let binding = &authority.binding.unsigned;
+    if binding.subject != ManifestAuthoritySubject::Catalog(request.request_id)
+        || binding.signer_device_id != request.unsigned.requester_device_id
+        || binding.signer_device_generation != request.unsigned.requester_device_generation
+        || binding.commitment.account_id != request.unsigned.account_id
+        || binding.commitment.target_manifest_id != request.unsigned.requester_manifest_id
+    {
+        return Err(DeviceCatalogError::InvalidRequestAuthority);
+    }
+    Ok(())
 }
 
 pub fn derive_catalog_request_id(
@@ -593,7 +650,7 @@ canonical!(
 canonical!(
     DeviceCatalogBody,
     "device-catalog-body-v1",
-    DEVICE_CATALOG_BODY_BYTES,
+    MAX_DEVICE_CATALOG_WIRE_BODY_BYTES,
     DeviceCatalogBody::validate_shape
 );
 
@@ -647,4 +704,6 @@ pub enum DeviceCatalogError {
     PayloadLimit(#[from] LimitError),
     #[error("unexpected device catalog body kind")]
     UnexpectedKind,
+    #[error("device catalog request manifest authority does not match the request")]
+    InvalidRequestAuthority,
 }

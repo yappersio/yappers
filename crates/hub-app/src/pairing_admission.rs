@@ -1,12 +1,12 @@
 use hub_core::{
-    codec::decode_canonical_body,
     ids::DeviceId,
-    manifest::{ActiveDeviceEntry, ManifestGovernanceProof},
+    manifest::{ActiveDeviceEntry, DeviceManifest},
+    manifest_authority::ManifestAuthorityPage,
     pairing::PairingPreAuthorizationTranscript,
 };
-use hub_crypto::{verify_manifest_governance_proof, verify_transport_binding};
+use hub_crypto::verify_transport_binding;
 use hub_net::AuthenticatedTransportPeer;
-use hub_viewbase::{ManifestCatalog, ValidatedManifest, validate_complete_governance};
+use hub_viewbase::ValidatedManifest;
 
 use crate::{PairingClaimToken, PairingSessionRegistry, PairingSessionRegistryError};
 
@@ -38,6 +38,9 @@ pub fn validate_pairing_approver(
     now_wall_ms: u64,
     now_monotonic_ms: u64,
 ) -> Result<VerifiedPairingApproverProof, PairingApproverAdmissionError> {
+    if transcript.challenge.manifest_authority.requires_pages() {
+        return Err(PairingApproverAdmissionError::AuthorityPagesRequired);
+    }
     validate_pairing_claim_offer(
         registry,
         transcript,
@@ -46,7 +49,7 @@ pub fn validate_pairing_approver(
         now_wall_ms,
         now_monotonic_ms,
     )?;
-    let result = verify_pairing_approver_proof(transcript, peer);
+    let result = verify_pairing_approver_proof(transcript, &[], peer);
     if result.is_err() {
         registry.record_failed_attempt(claim_token, now_wall_ms, now_monotonic_ms)?;
     } else {
@@ -79,12 +82,13 @@ pub(crate) fn validate_pairing_claim_offer(
 
 pub(crate) fn verify_pairing_approver_proof(
     transcript: &PairingPreAuthorizationTranscript,
+    authority_pages: &[ManifestAuthorityPage],
     peer: AuthenticatedTransportPeer,
 ) -> Result<VerifiedPairingApproverProof, PairingApproverAdmissionError> {
     if peer.endpoint_id() != transcript.challenge.approver_endpoint_id {
         return Err(PairingApproverAdmissionError::TransportPeerMismatch);
     }
-    validate_approver_proof(transcript, peer.endpoint_id())
+    validate_approver_proof(transcript, authority_pages, peer.endpoint_id())
 }
 
 pub(crate) fn commit_verified_pairing_approver(
@@ -99,11 +103,21 @@ pub(crate) fn commit_verified_pairing_approver(
 
 pub(crate) fn verified_staged_recovery_sources(
     transcript: &PairingPreAuthorizationTranscript,
+    verified_approver_manifest: Option<&DeviceManifest>,
     requester_device_id: DeviceId,
     requester_device_generation: u32,
 ) -> Result<Vec<ActiveDeviceEntry>, PairingApproverAdmissionError> {
-    let verified = validate_approver_proof(transcript, transcript.challenge.approver_endpoint_id)?;
-    let approver = verified.device();
+    let (manifest, approver) = if let Some(manifest) = verified_approver_manifest {
+        let approver = validate_verified_recovery_manifest(transcript, manifest)?;
+        (manifest.clone(), approver)
+    } else {
+        if transcript.challenge.manifest_authority.requires_pages() {
+            return Err(PairingApproverAdmissionError::AuthorityPagesRequired);
+        }
+        let verified =
+            validate_approver_proof(transcript, &[], transcript.challenge.approver_endpoint_id)?;
+        (verified.manifest().clone(), verified.device().clone())
+    };
     let is_requester = |entry: &ActiveDeviceEntry| {
         entry.device_id == requester_device_id
             && entry.device_generation == requester_device_generation
@@ -112,9 +126,9 @@ pub(crate) fn verified_staged_recovery_sources(
         entry.device_id == approver.device_id
             && entry.device_generation == approver.device_generation
     };
-    let active = verified.manifest().id_body.active_devices.as_slice();
+    let active = manifest.id_body.active_devices.as_slice();
     let mut sources = Vec::with_capacity(active.len().saturating_sub(1));
-    if !is_requester(approver) {
+    if !is_requester(&approver) {
         sources.push(approver.clone());
     }
     sources.extend(
@@ -126,38 +140,77 @@ pub(crate) fn verified_staged_recovery_sources(
     Ok(sources)
 }
 
+fn validate_verified_recovery_manifest(
+    transcript: &PairingPreAuthorizationTranscript,
+    manifest: &DeviceManifest,
+) -> Result<ActiveDeviceEntry, PairingApproverAdmissionError> {
+    transcript
+        .validate_shape()
+        .map_err(|_| PairingApproverAdmissionError::InvalidTranscript)?;
+    let challenge = &transcript.challenge;
+    if manifest.validate_integrity().is_err()
+        || manifest.id_body.account_id != challenge.requested_account_id
+        || manifest.manifest_id != challenge.approver_manifest_id
+    {
+        return Err(PairingApproverAdmissionError::ManifestDoesNotMatchCompleteProof);
+    }
+    let device = manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| {
+            entry.device_id == challenge.approver_device_id
+                && entry.device_generation == challenge.approver_device_generation
+        })
+        .ok_or(PairingApproverAdmissionError::ApproverDeviceInactive)?;
+    if device.encryption_public_key != challenge.approver_encryption_public_key
+        || device.transport_binding.unsigned.iroh_endpoint_id != challenge.approver_endpoint_id
+    {
+        return Err(PairingApproverAdmissionError::ApproverBindingMismatch);
+    }
+    let binding = &challenge.approver_transport_binding;
+    let unsigned = &binding.unsigned;
+    if unsigned.account_id != challenge.requested_account_id
+        || unsigned.device_id != device.device_id
+        || unsigned.device_generation != device.device_generation
+        || unsigned.iroh_endpoint_id != challenge.approver_endpoint_id
+        || unsigned.addressing_generation < device.transport_binding.unsigned.addressing_generation
+    {
+        return Err(PairingApproverAdmissionError::ApproverBindingMismatch);
+    }
+    verify_transport_binding(device.signing_public_key, binding)?;
+    Ok(ActiveDeviceEntry {
+        transport_binding: binding.clone(),
+        ..device.clone()
+    })
+}
+
 fn validate_approver_proof(
     transcript: &PairingPreAuthorizationTranscript,
+    authority_pages: &[ManifestAuthorityPage],
     peer_endpoint_id: hub_core::ids::IrohEndpointId,
 ) -> Result<VerifiedPairingApproverProof, PairingApproverAdmissionError> {
     transcript
         .validate_shape()
         .map_err(|_| PairingApproverAdmissionError::InvalidTranscript)?;
 
-    let proof = decode_canonical_body::<ManifestGovernanceProof>(
-        transcript.challenge.manifest_governance_proof.as_slice(),
-    )?;
-    verify_manifest_governance_proof(&proof)?;
-    let account_id = proof.manifest.id_body.account_id;
-    let governance =
-        validate_complete_governance(account_id, proof.governance_operations.as_slice())?;
-    if governance.authority_snapshot()?.manifest() != &proof.manifest {
-        return Err(PairingApproverAdmissionError::ManifestDoesNotMatchCompleteProof);
-    }
-
-    let mut catalog = ManifestCatalog::new();
-    catalog.validate_and_insert(&proof.manifest, proof.governance_operations.as_slice())?;
-    let manifest = catalog
-        .validated_manifest(proof.manifest.manifest_id)
-        .ok_or(PairingApproverAdmissionError::ManifestNotValidated)?;
+    let validated = crate::friend_ingress::validate_manifest_authority(
+        &transcript.challenge.manifest_authority,
+        authority_pages,
+    )
+    .map_err(|_| PairingApproverAdmissionError::ManifestDoesNotMatchCompleteProof)?;
+    let manifest = validated.manifest;
     let challenge = &transcript.challenge;
-    let mut device = catalog
-        .active_device(
-            challenge.requested_account_id,
-            challenge.approver_manifest_id,
-            challenge.approver_device_id,
-            challenge.approver_device_generation,
-        )
+    let mut device = manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| {
+            entry.device_id == challenge.approver_device_id
+                && entry.device_generation == challenge.approver_device_generation
+        })
         .ok_or(PairingApproverAdmissionError::ApproverDeviceInactive)?
         .clone();
     if device.encryption_public_key != challenge.approver_encryption_public_key
@@ -178,11 +231,34 @@ fn validate_approver_proof(
     verify_transport_binding(device.signing_public_key, binding)?;
     device.transport_binding = binding.clone();
 
-    Ok(VerifiedPairingApproverProof { manifest, device })
+    if manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .any(|entry| {
+            entry.device_id == transcript.offer.initiator_device_id
+                || entry.signing_public_key == transcript.offer.signing_public_key
+                || entry.encryption_public_key == transcript.offer.encryption_public_key
+                || entry.transport_binding.unsigned.iroh_endpoint_id
+                    == transcript.offer.initiator_endpoint_id
+        })
+    {
+        return Err(PairingApproverAdmissionError::ApproverBindingMismatch);
+    }
+    Ok(VerifiedPairingApproverProof {
+        manifest: validated
+            .catalog
+            .validated_manifest(challenge.approver_manifest_id)
+            .ok_or(PairingApproverAdmissionError::ManifestNotValidated)?,
+        device,
+    })
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum PairingApproverAdmissionError {
+    #[error("pairing authority pages are required for recovery")]
+    AuthorityPagesRequired,
     #[error("pairing transcript is invalid")]
     InvalidTranscript,
     #[error("authenticated Iroh peer does not match the pairing approver")]
@@ -357,10 +433,15 @@ mod tests {
                     approver_encryption_public_key: approver.encryption_public_key,
                     approver_transport_binding: approver.transport_binding.clone(),
                     approver_nonce: PairingNonce::from_bytes([72; 32]),
-                    manifest_governance_proof: ManifestProofBytes::new(
-                        encode_canonical_body(proof).unwrap(),
-                    )
-                    .unwrap(),
+                    manifest_authority:
+                        hub_core::manifest_authority::ManifestAuthorityCarrier::inline_for_pairing(
+                            ManifestProofBytes::new(encode_canonical_body(proof).unwrap()).unwrap(),
+                            session_id,
+                            approver.device_id,
+                            approver.device_generation,
+                            hub_core::wire::Ed25519Signature::from_bytes([73; 64]),
+                        )
+                        .unwrap(),
                 },
             }
         }
@@ -378,6 +459,7 @@ mod tests {
 
         let sources = verified_staged_recovery_sources(
             &transcript,
+            None,
             fixture.requester.device_id(),
             fixture.requester.generation(),
         )
@@ -421,6 +503,7 @@ mod tests {
 
         let sources = verified_staged_recovery_sources(
             &transcript,
+            None,
             fixture.requester.device_id(),
             fixture.requester.generation(),
         )
@@ -463,6 +546,7 @@ mod tests {
         assert!(matches!(
             verified_staged_recovery_sources(
                 &transcript,
+                None,
                 fixture.requester.device_id(),
                 fixture.requester.generation(),
             ),
@@ -484,10 +568,54 @@ mod tests {
         assert!(matches!(
             verified_staged_recovery_sources(
                 &transcript,
+                None,
                 fixture.requester.device_id(),
                 fixture.requester.generation(),
             ),
             Err(PairingApproverAdmissionError::Crypto(_))
+        ));
+    }
+
+    #[test]
+    fn proofless_staged_recovery_uses_durable_verified_manifest() {
+        let fixture = Fixture::new();
+        let mut transcript = fixture.transcript(&fixture.proof);
+        transcript
+            .challenge
+            .manifest_authority
+            .inline_manifest_proof = None;
+
+        let sources = verified_staged_recovery_sources(
+            &transcript,
+            Some(&fixture.proof.manifest),
+            fixture.requester.device_id(),
+            fixture.requester.generation(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            sources.first().map(|source| source.device_id),
+            Some(fixture.approver.device_id())
+        );
+    }
+
+    #[test]
+    fn proofless_staged_recovery_without_verified_manifest_fails_closed() {
+        let fixture = Fixture::new();
+        let mut transcript = fixture.transcript(&fixture.proof);
+        transcript
+            .challenge
+            .manifest_authority
+            .inline_manifest_proof = None;
+
+        assert!(matches!(
+            verified_staged_recovery_sources(
+                &transcript,
+                None,
+                fixture.requester.device_id(),
+                fixture.requester.generation(),
+            ),
+            Err(PairingApproverAdmissionError::AuthorityPagesRequired)
         ));
     }
 

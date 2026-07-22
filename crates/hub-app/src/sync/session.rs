@@ -185,6 +185,7 @@ impl<'app> DocumentSyncSession<'app> {
             }
         };
         let applied_changes = received.processed_changes;
+        let document_changed = received.document_changed;
         self.charge_incoming_changes(wire_changes.max(applied_changes))?;
         candidate_state.their_capabilities = Some(vec![Capability::MessageV1]);
         let state_bytes = encode_state_checked(&candidate_state)?;
@@ -195,12 +196,17 @@ impl<'app> DocumentSyncSession<'app> {
             expected_revision: self.peer_state_revision,
             bytes: state_bytes,
         };
-        let committed_state = registry.commit_peer_candidate(
-            &mut persisted,
-            candidate,
-            &expected_authority,
-            peer_update,
-        )?;
+        let committed_state = if !document_changed && persisted.revision().is_some() {
+            registry.commit_peer_state_only(&mut persisted, &expected_authority, peer_update)?
+        } else {
+            registry.commit_peer_candidate(
+                &mut persisted,
+                candidate,
+                received.bytes,
+                &expected_authority,
+                peer_update,
+            )?
+        };
         self.peer_state = candidate_state;
         self.peer_state_revision = Some(committed_state.revision);
         let heads = persisted

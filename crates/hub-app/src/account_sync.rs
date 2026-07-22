@@ -192,12 +192,12 @@ impl AccountSyncUseCases {
         if self.app.store().local_identity()? != Some(identity) {
             return Err(AccountSyncError::LocalIdentityMismatch);
         }
-        let mut proof = self.app.current_manifest_proof(identity.account_id())?;
+        let mut authority = self.app.current_manifest_authority(identity.account_id())?;
         let initial = self
             .fetch_catalog(
                 node,
                 destination.clone(),
-                &proof,
+                &authority,
                 peer_device_id,
                 peer_device_generation,
                 entropy,
@@ -218,12 +218,12 @@ impl AccountSyncUseCases {
                         entropy,
                     )
                     .await?;
-                proof = self.app.current_manifest_proof(identity.account_id())?;
+                authority = self.app.current_manifest_authority(identity.account_id())?;
                 (
                     self.fetch_catalog(
                         node,
                         destination.clone(),
-                        &proof,
+                        &authority,
                         peer_device_id,
                         peer_device_generation,
                         entropy,
@@ -235,7 +235,7 @@ impl AccountSyncUseCases {
             Err(error) => return Err(error),
         };
         let refreshed_peer_governance = self
-            .refresh_peer_governance(node, destination.clone(), &proof, &fetched, entropy)
+            .refresh_peer_governance(node, destination.clone(), &authority, &fetched, entropy)
             .await?;
         let mut entries = self.union_entries(identity.account_id(), &fetched)?;
         let target = DeviceSyncTarget::new(peer_device_id, peer_device_generation, destination)?;
@@ -305,7 +305,7 @@ impl AccountSyncUseCases {
         &self,
         node: &LocalDeviceNode,
         destination: IrohEndpointAddr,
-        proof: &hub_core::manifest::ManifestProofBytes,
+        authority: &crate::CurrentManifestAuthority,
         peer_device_id: DeviceId,
         peer_device_generation: u32,
         entropy: &mut E,
@@ -313,11 +313,11 @@ impl AccountSyncUseCases {
         Ok(self
             .app
             .device_catalog()
-            .fetch(
+            .fetch_with_authority(
                 node.endpoint(),
                 destination,
                 node.signing_device(),
-                proof,
+                authority,
                 peer_device_id,
                 peer_device_generation,
                 entropy,
@@ -360,7 +360,7 @@ impl AccountSyncUseCases {
         &self,
         node: &LocalDeviceNode,
         destination: IrohEndpointAddr,
-        proof: &hub_core::manifest::ManifestProofBytes,
+        authority: &crate::CurrentManifestAuthority,
         fetched: &FetchedDeviceCatalog,
         entropy: &mut E,
     ) -> Result<u32, AccountSyncError> {
@@ -376,11 +376,11 @@ impl AccountSyncUseCases {
             let result = self
                 .app
                 .peer_governance()
-                .refresh(
+                .refresh_with_authority(
                     node.endpoint(),
                     destination.clone(),
                     node.signing_device(),
-                    proof,
+                    authority,
                     fetched.responder_device_id(),
                     fetched.responder_device_generation(),
                     requirement.peer_account,
@@ -525,6 +525,8 @@ pub enum AccountSyncError {
     Limit(#[from] hub_core::bounded::LimitError),
     #[error(transparent)]
     PairingRuntime(#[from] PairingRuntimeError),
+    #[error(transparent)]
+    ManifestAuthority(#[from] crate::ManifestAuthorityError),
     #[error(transparent)]
     EndpointHint(#[from] hub_net::EndpointHintError),
     #[error(transparent)]

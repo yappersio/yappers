@@ -26,7 +26,8 @@ use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 
 use super::{
     AuthorizationPlan, PairingRootAuthorizationError, authorize_prepared_pairing_device,
-    authorize_prepared_with_ttl, plan_authorization, prepare_pairing_authorization,
+    authorize_prepared_with_ttl, load_current_governance, plan_authorization,
+    prepare_pairing_authorization,
 };
 
 const MNEMONIC: &str =
@@ -207,13 +208,8 @@ fn durable_frontier_race_rejects_prepared_authorization() {
 fn manifest_authority_mismatch_rolls_back_governance_append() {
     let fixture = Fixture::new();
     let (directory, store) = fixture.store();
-    let output = match plan_authorization(
-        &fixture.root,
-        &fixture.verified,
-        &fixture.current_operations,
-    )
-    .unwrap()
-    {
+    let snapshot = load_current_governance(&store, fixture.root.account_id()).unwrap();
+    let output = match plan_authorization(&fixture.root, &fixture.verified, &snapshot).unwrap() {
         AuthorizationPlan::Append(output) => output,
         AuthorizationPlan::Existing(_) => panic!("new device unexpectedly existed"),
     };
@@ -387,10 +383,15 @@ impl Fixture {
             approver_encryption_public_key: approver_entry.encryption_public_key,
             approver_transport_binding: approver_entry.transport_binding,
             approver_nonce: PairingNonce::from_bytes([44; 32]),
-            manifest_governance_proof: ManifestProofBytes::new(
-                encode_canonical_body(&stale_proof).unwrap(),
-            )
-            .unwrap(),
+            manifest_authority:
+                hub_core::manifest_authority::ManifestAuthorityCarrier::inline_for_pairing(
+                    ManifestProofBytes::new(encode_canonical_body(&stale_proof).unwrap()).unwrap(),
+                    session_id,
+                    approver.device_id(),
+                    approver.generation(),
+                    hub_core::wire::Ed25519Signature::from_bytes([45; 64]),
+                )
+                .unwrap(),
         };
         let transcript = PairingPreAuthorizationTranscript {
             version: WireVersion::new(),

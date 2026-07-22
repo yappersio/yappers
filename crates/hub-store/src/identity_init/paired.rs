@@ -7,8 +7,11 @@ use std::{
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     ids::{AccountId, DeviceId, IrohEndpointId},
-    limits::{PAIRING_AUTHORIZATION_PROPOSAL_BYTES, PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES},
-    manifest::TransportBinding,
+    limits::{
+        DEVICE_MANIFEST_BODY_BYTES, PAIRING_AUTHORIZATION_PROPOSAL_BYTES,
+        PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES,
+    },
+    manifest::{DeviceManifest, TransportBinding},
     pairing::{PairingAuthorizationProposal, PairingPreAuthorizationTranscript},
     wire::{Ed25519PublicKey, PairingTranscriptDigest, X25519PublicKey},
 };
@@ -26,6 +29,7 @@ const MAX_VAULT_RECORD_BYTES: usize = 16 * 1024;
 const MAX_JOURNAL_BYTES: usize = MAX_VAULT_RECORD_BYTES
     + PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES
     + PAIRING_AUTHORIZATION_PROPOSAL_BYTES
+    + DEVICE_MANIFEST_BODY_BYTES
     + 64;
 
 pub(super) fn has_pending(store: &Store) -> StoreResult<bool> {
@@ -37,6 +41,7 @@ pub struct PairedIdentity {
     device_vault: VaultRecord,
     transcript: PairingPreAuthorizationTranscript,
     proposal: PairingAuthorizationProposal,
+    verified_approver_manifest: Option<DeviceManifest>,
 }
 
 impl PairedIdentity {
@@ -57,7 +62,28 @@ impl PairedIdentity {
             device_vault,
             transcript,
             proposal,
+            verified_approver_manifest: None,
         })
+    }
+
+    pub fn new_with_verified_approver_manifest(
+        device_vault: VaultRecord,
+        transcript: PairingPreAuthorizationTranscript,
+        proposal: PairingAuthorizationProposal,
+        verified_approver_manifest: DeviceManifest,
+    ) -> StoreResult<Self> {
+        let mut paired = Self::new(device_vault, transcript, proposal)?;
+        if verified_approver_manifest.validate_integrity().is_err()
+            || verified_approver_manifest.id_body.account_id != paired.account_id()
+            || verified_approver_manifest.manifest_id
+                != paired.transcript.challenge.approver_manifest_id
+        {
+            return Err(StoreError::IdentityInitCorrupt(
+                "paired identity verified manifest does not match transcript",
+            ));
+        }
+        paired.verified_approver_manifest = Some(verified_approver_manifest);
+        Ok(paired)
     }
 
     #[must_use]
@@ -115,6 +141,11 @@ impl PairedIdentity {
     #[must_use]
     pub const fn proposal(&self) -> &PairingAuthorizationProposal {
         &self.proposal
+    }
+
+    #[must_use]
+    pub const fn verified_approver_manifest(&self) -> Option<&DeviceManifest> {
+        self.verified_approver_manifest.as_ref()
     }
 
     #[must_use]
@@ -281,19 +312,29 @@ fn encode(paired: &PairedIdentity) -> StoreResult<Vec<u8>> {
         .map_err(|_| StoreError::IdentityInitCorrupt("paired transcript encoding failed"))?;
     let proposal = encode_canonical_body(&paired.proposal)
         .map_err(|_| StoreError::IdentityInitCorrupt("paired proposal encoding failed"))?;
+    let verified_approver_manifest = paired
+        .verified_approver_manifest
+        .as_ref()
+        .map(encode_canonical_body)
+        .transpose()
+        .map_err(|_| StoreError::IdentityInitCorrupt("paired verified manifest encoding failed"))?;
     if device_vault.len() > MAX_VAULT_RECORD_BYTES
         || transcript.len() > PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES
         || proposal.len() > PAIRING_AUTHORIZATION_PROPOSAL_BYTES
+        || verified_approver_manifest
+            .as_ref()
+            .is_some_and(|manifest| manifest.len() > DEVICE_MANIFEST_BODY_BYTES)
     {
         return Err(StoreError::IdentityInitCorrupt(
             "paired identity journal field exceeds its limit",
         ));
     }
     let wire = PairedIdentityWire {
-        version: 1,
+        version: 2,
         device_vault,
         transcript,
         proposal,
+        verified_approver_manifest,
     };
     let body = postcard::to_allocvec(&wire)
         .map_err(|_| StoreError::IdentityInitCorrupt("paired identity encoding failed"))?;
@@ -317,11 +358,15 @@ fn decode(encoded: &[u8]) -> StoreResult<PairedIdentity> {
     let (wire, trailing) =
         postcard::take_from_bytes::<PairedIdentityWire>(&encoded[JOURNAL_MAGIC.len()..])
             .map_err(|_| StoreError::IdentityInitCorrupt("paired identity decoding failed"))?;
-    if wire.version != 1
+    if wire.version != 2
         || !trailing.is_empty()
         || wire.device_vault.len() > MAX_VAULT_RECORD_BYTES
         || wire.transcript.len() > PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES
         || wire.proposal.len() > PAIRING_AUTHORIZATION_PROPOSAL_BYTES
+        || wire
+            .verified_approver_manifest
+            .as_ref()
+            .is_some_and(|manifest| manifest.len() > DEVICE_MANIFEST_BODY_BYTES)
     {
         return Err(StoreError::IdentityInitCorrupt(
             "paired identity journal fields are invalid",
@@ -335,13 +380,22 @@ fn decode(encoded: &[u8]) -> StoreResult<PairedIdentity> {
             "paired identity journal is not canonical",
         ));
     }
-    PairedIdentity::new(
-        VaultRecord::decode(&wire.device_vault).map_err(StoreError::VaultCodec)?,
-        decode_canonical_body(&wire.transcript)
-            .map_err(|_| StoreError::IdentityInitCorrupt("paired transcript decoding failed"))?,
-        decode_canonical_body(&wire.proposal)
-            .map_err(|_| StoreError::IdentityInitCorrupt("paired proposal decoding failed"))?,
-    )
+    let device_vault = VaultRecord::decode(&wire.device_vault).map_err(StoreError::VaultCodec)?;
+    let transcript = decode_canonical_body(&wire.transcript)
+        .map_err(|_| StoreError::IdentityInitCorrupt("paired transcript decoding failed"))?;
+    let proposal = decode_canonical_body(&wire.proposal)
+        .map_err(|_| StoreError::IdentityInitCorrupt("paired proposal decoding failed"))?;
+    match wire.verified_approver_manifest {
+        Some(manifest) => PairedIdentity::new_with_verified_approver_manifest(
+            device_vault,
+            transcript,
+            proposal,
+            decode_canonical_body(&manifest).map_err(|_| {
+                StoreError::IdentityInitCorrupt("paired verified manifest decoding failed")
+            })?,
+        ),
+        None => PairedIdentity::new(device_vault, transcript, proposal),
+    }
 }
 
 fn remove_stale_temp(data_dir: &Path) -> StoreResult<()> {
@@ -368,4 +422,5 @@ struct PairedIdentityWire {
     device_vault: Vec<u8>,
     transcript: Vec<u8>,
     proposal: Vec<u8>,
+    verified_approver_manifest: Option<Vec<u8>>,
 }

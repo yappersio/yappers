@@ -44,6 +44,20 @@ fn request(
     fixture: &Fixture,
     responder_endpoint_id: IrohEndpointId,
 ) -> hub_core::account_governance::AccountGovernanceRequest {
+    request_with_limit(
+        source,
+        fixture,
+        responder_endpoint_id,
+        source.bundle().catch_up.governance_page_records,
+    )
+}
+
+fn request_with_limit(
+    source: &PairingBootstrapSource,
+    fixture: &Fixture,
+    responder_endpoint_id: IrohEndpointId,
+    limit: u16,
+) -> hub_core::account_governance::AccountGovernanceRequest {
     fixture
         .new_device()
         .sign_account_governance_request(AccountGovernanceRequestUnsigned {
@@ -58,7 +72,7 @@ fn request(
             initiator_endpoint_id: fixture.transcript().offer.initiator_endpoint_id,
             responder_endpoint_id,
             request_nonce: AccountGovernanceRequestNonce::from_bytes([91; 32]),
-            limit: 1,
+            limit,
         })
         .unwrap()
 }
@@ -182,9 +196,9 @@ async fn authorization_builds_exact_bundle_hints_and_complete_signed_pages() {
         fixture.transcript().challenge.approver_endpoint_id,
     );
     let pages = source.governance_pages(&signed_request).await.unwrap();
-    assert!(pages.len() > 1);
+    assert_eq!(pages.len(), 1);
     for page in &pages {
-        assert!(page.unsigned.envelopes.len() <= 1);
+        assert!(page.unsigned.envelopes.len() <= 512);
         verify_account_governance_page_signature(
             fixture.approver().signing_key().public_key(),
             page,
@@ -197,6 +211,14 @@ async fn authorization_builds_exact_bundle_hints_and_complete_signed_pages() {
         complete.authority_snapshot().unwrap().manifest(),
         authorization.manifest()
     );
+
+    let sparse_request = request_with_limit(
+        &source,
+        &fixture,
+        fixture.transcript().challenge.approver_endpoint_id,
+        1,
+    );
+    assert!(source.governance_pages(&sparse_request).await.is_none());
 }
 
 #[tokio::test]

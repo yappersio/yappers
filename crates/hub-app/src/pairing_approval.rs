@@ -32,8 +32,6 @@ pub struct ReceivedPairingAuthorization {
     transcript: PairingPreAuthorizationTranscript,
     proposal: VerifiedPairingAuthorizationProposal,
     clock: Arc<dyn PairingClock>,
-    root_authorization_deadline_ms: u64,
-    bootstrap_deadline_ms: u64,
 }
 
 /// Stable governance snapshot prepared before root authority is unlocked.
@@ -42,7 +40,6 @@ pub struct PreparedPairingAuthorization {
     ceremony: PreparedPairingAuthorizationCeremony,
     clock: Arc<dyn PairingClock>,
     root_authorization_deadline_ms: u64,
-    bootstrap_deadline_ms: u64,
 }
 
 /// Root-authorized device admission. Contains no root or QR secret material.
@@ -50,7 +47,6 @@ pub struct AuthorizedPairingDevice {
     transcript: PairingPreAuthorizationTranscript,
     authorization: QuarantinedDeviceAuthorization,
     clock: Arc<dyn PairingClock>,
-    bootstrap_deadline_ms: u64,
 }
 
 /// Exact root-free bundle, governance closure, and approver key reused by retries.
@@ -119,13 +115,10 @@ impl<'app> PairingApprovalUseCases<'app> {
             .client
             .request_authorization_proposal(endpoint, destination, &transcript)
             .await?;
-        let now = self.clock.now().monotonic_ms();
         Ok(ReceivedPairingAuthorization {
             transcript,
             proposal,
             clock: Arc::clone(&self.clock),
-            root_authorization_deadline_ms: deadline(now, ROOT_AUTHORIZATION_STAGE_TTL_MS)?,
-            bootstrap_deadline_ms: deadline(now, PAIRING_SESSION_CONTROL_TTL_MS)?,
         })
     }
 
@@ -134,17 +127,16 @@ impl<'app> PairingApprovalUseCases<'app> {
         &self,
         received: ReceivedPairingAuthorization,
     ) -> Result<PreparedPairingAuthorization, PairingApprovalError> {
-        require_before_deadline(
-            received.clock.now().monotonic_ms(),
-            received.root_authorization_deadline_ms,
-        )?;
         let ceremony = prepare_pairing_authorization(&received.proposal, self.app.store())?;
+        let root_authorization_deadline_ms = deadline(
+            received.clock.now().monotonic_ms(),
+            ROOT_AUTHORIZATION_STAGE_TTL_MS,
+        )?;
         Ok(PreparedPairingAuthorization {
             transcript: received.transcript,
             ceremony,
             clock: received.clock,
-            root_authorization_deadline_ms: received.root_authorization_deadline_ms,
-            bootstrap_deadline_ms: received.bootstrap_deadline_ms,
+            root_authorization_deadline_ms,
         })
     }
 
@@ -164,7 +156,6 @@ impl<'app> PairingApprovalUseCases<'app> {
             transcript: prepared.transcript,
             authorization,
             clock: prepared.clock,
-            bootstrap_deadline_ms: prepared.bootstrap_deadline_ms,
         })
     }
 
@@ -174,10 +165,6 @@ impl<'app> PairingApprovalUseCases<'app> {
         approver: Arc<DeviceKeyBundle>,
         authorized: &AuthorizedPairingDevice,
     ) -> Result<PreparedPairingBootstrapDelivery, PairingApprovalError> {
-        require_before_deadline(
-            authorized.clock.now().monotonic_ms(),
-            authorized.bootstrap_deadline_ms,
-        )?;
         let source = PairingBootstrapSource::prepare(
             &authorized.authorization,
             authorized.transcript.clone(),
@@ -187,7 +174,10 @@ impl<'app> PairingApprovalUseCases<'app> {
         Ok(PreparedPairingBootstrapDelivery {
             source,
             clock: Arc::clone(&authorized.clock),
-            bootstrap_deadline_ms: authorized.bootstrap_deadline_ms,
+            bootstrap_deadline_ms: deadline(
+                authorized.clock.now().monotonic_ms(),
+                PAIRING_SESSION_CONTROL_TTL_MS,
+            )?,
         })
     }
 
@@ -235,6 +225,11 @@ impl<'app> PairingApprovalUseCases<'app> {
 }
 
 impl AuthorizedPairingDevice {
+    #[must_use]
+    pub(crate) fn manifest(&self) -> &hub_core::manifest::DeviceManifest {
+        self.authorization.manifest()
+    }
+
     #[must_use]
     pub fn account_id(&self) -> AccountId {
         self.authorization.manifest().id_body.account_id

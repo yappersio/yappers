@@ -365,6 +365,34 @@ pub const fn backend_status() -> BackendStatus {
 
 pub const BASELINE_PHASE: u8 = 0;
 
+pub(crate) fn canonical_governance_set_matches(
+    expected: &[hub_core::governance::RootGovernanceEnvelope],
+    actual: &[hub_core::governance::RootGovernanceEnvelope],
+) -> bool {
+    if expected.len() != actual.len() {
+        return false;
+    }
+    let mut expected_by_id = BTreeMap::new();
+    for envelope in expected {
+        if expected_by_id
+            .insert(envelope.unsigned.governance_op_id, envelope)
+            .is_some()
+        {
+            return false;
+        }
+    }
+    let mut actual_by_id = BTreeMap::new();
+    for envelope in actual {
+        if actual_by_id
+            .insert(envelope.unsigned.governance_op_id, envelope)
+            .is_some()
+        {
+            return false;
+        }
+    }
+    expected_by_id == actual_by_id
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BaselineStatus {
     pub baseline_phase: u8,
@@ -486,6 +514,7 @@ impl AccountStateChange {
 struct AccountAuthorityState {
     owner: sync::AccountAuthorityOwner,
     transport: hub_viewbase::GovernanceAuthoritySnapshot,
+    authority: Arc<CurrentManifestAuthority>,
 }
 
 impl HubApp {
@@ -763,12 +792,45 @@ impl HubApp {
         {
             return Err(sync::AuthorizedPeerError::CurrentViewInvalid.into());
         }
-        self.install_authority_snapshot(transport, durable_frontier)
+        let authority = Arc::new(
+            CurrentManifestAuthority::from_validated_shared(
+                rebuilt.account.snapshot().id_body.manifest.clone(),
+                Arc::clone(&rebuilt.governance_operations),
+                Arc::clone(&rebuilt.governance),
+            )
+            .map_err(|_| sync::AuthorizedPeerError::CurrentViewInvalid)?,
+        );
+        self.install_cached_authority_snapshot(transport, authority, durable_frontier)
     }
 
     fn install_authority_snapshot(
         &self,
         transport: hub_viewbase::GovernanceAuthoritySnapshot,
+        durable_frontier: &[hub_core::ids::GovernanceOpId],
+    ) -> Result<(), SyncAuthorityStateError> {
+        let account_id = transport.account_id();
+        let loaded = rebuild::load_governance(self.store(), account_id)
+            .map_err(|_| sync::AuthorizedPeerError::DurableGovernanceChanged)?;
+        if loaded.frontier != durable_frontier {
+            return Err(sync::AuthorizedPeerError::DurableGovernanceChanged.into());
+        }
+        let governance = hub_viewbase::validate_complete_governance(account_id, &loaded.operations)
+            .map_err(|_| sync::AuthorizedPeerError::CurrentViewInvalid)?;
+        let authority = Arc::new(
+            CurrentManifestAuthority::from_validated(
+                transport.manifest().clone(),
+                loaded.operations,
+                governance,
+            )
+            .map_err(|_| sync::AuthorizedPeerError::CurrentViewInvalid)?,
+        );
+        self.install_cached_authority_snapshot(transport, authority, durable_frontier)
+    }
+
+    fn install_cached_authority_snapshot(
+        &self,
+        transport: hub_viewbase::GovernanceAuthoritySnapshot,
+        authority: Arc<CurrentManifestAuthority>,
         durable_frontier: &[hub_core::ids::GovernanceOpId],
     ) -> Result<(), SyncAuthorityStateError> {
         let account_id = transport.account_id();
@@ -781,6 +843,10 @@ impl HubApp {
         {
             return Err(sync::AuthorizedPeerError::DurableGovernanceChanged.into());
         }
+        if authority.manifest() != transport.manifest() {
+            return Err(sync::AuthorizedPeerError::CurrentViewInvalid.into());
+        }
+        self.verify_cached_authority(&authority, durable_frontier)?;
         let current_bindings = self.resolve_current_bindings(&transport)?;
         let owner = sync::AccountAuthorityOwner::from_governance_authority(
             &transport,
@@ -800,9 +866,77 @@ impl HubApp {
             {
                 return Err(sync::AuthorizedPeerError::DurableGovernanceChanged.into());
             }
-            owners.insert(account_id, AccountAuthorityState { owner, transport });
+            self.verify_cached_authority(&authority, durable_frontier)?;
+            owners.insert(
+                account_id,
+                AccountAuthorityState {
+                    owner,
+                    transport,
+                    authority,
+                },
+            );
         }
         self.ensure_governance_stable(account_id, durable_frontier)
+    }
+
+    pub(crate) fn install_current_authority(
+        &self,
+        authority: &CurrentManifestAuthority,
+    ) -> Result<(), SyncAuthorityStateError> {
+        let account_id = authority.manifest().id_body.account_id;
+        let durable_frontier = self
+            .store
+            .governance()
+            .persisted_frontier_token(account_id)?;
+        if durable_frontier != authority.governance().reduction().governance_heads {
+            return Err(sync::AuthorizedPeerError::DurableGovernanceChanged.into());
+        }
+        let transport = authority
+            .governance()
+            .authority_snapshot()
+            .map_err(|_| sync::AuthorizedPeerError::CurrentViewInvalid)?;
+        self.install_cached_authority_snapshot(
+            transport,
+            Arc::new(authority.clone()),
+            &durable_frontier,
+        )
+    }
+
+    fn verify_cached_authority(
+        &self,
+        authority: &CurrentManifestAuthority,
+        durable_frontier: &[hub_core::ids::GovernanceOpId],
+    ) -> Result<(), SyncAuthorityStateError> {
+        let account_id = authority.manifest().id_body.account_id;
+        if authority.governance().reduction().governance_heads != durable_frontier {
+            return Err(sync::AuthorizedPeerError::DurableGovernanceChanged.into());
+        }
+        let loaded = rebuild::load_governance(self.store(), account_id)
+            .map_err(|_| sync::AuthorizedPeerError::DurableGovernanceChanged)?;
+        if loaded.frontier != durable_frontier
+            || !canonical_governance_set_matches(authority.operations(), &loaded.operations)
+        {
+            return Err(sync::AuthorizedPeerError::DurableGovernanceChanged.into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn cached_current_authority(
+        &self,
+        account_id: hub_core::ids::AccountId,
+    ) -> Result<Option<Arc<CurrentManifestAuthority>>, SyncAuthorityStateError> {
+        let durable_frontier = self
+            .store
+            .governance()
+            .persisted_frontier_token(account_id)?;
+        let owners = self
+            .account_authority
+            .lock()
+            .map_err(|_| SyncAuthorityStateError::Unavailable)?;
+        Ok(owners.get(&account_id).and_then(|state| {
+            (state.authority.governance().reduction().governance_heads == durable_frontier)
+                .then(|| Arc::clone(&state.authority))
+        }))
     }
 
     fn resolve_current_bindings(

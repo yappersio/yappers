@@ -9,10 +9,17 @@ use hub_core::{
     codec::encode_canonical_body,
     governance::GovernanceRefs,
     ids::{DeviceId, IrohEndpointId, MailboxInboxId, PairingSessionId},
-    limits::{DIRECT_ADDRESS_STRING_BYTES, PAIRING_SESSION_CONTROL_TTL_MS},
+    limits::{
+        DIRECT_ADDRESS_STRING_BYTES, PAIRING_AUTHORIZED_BOOTSTRAP_WAIT_TTL_MS,
+        PAIRING_SESSION_CONTROL_TTL_MS,
+    },
     manifest::{
         DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
         RelayUrls, TransportBindingUnsigned,
+    },
+    manifest_authority::{
+        ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier, ManifestAuthorityCommitment,
+        ManifestAuthoritySubject,
     },
     pairing::{
         PairingApproverChallenge, PairingAuthorizationRequest, PairingDirectAddresses,
@@ -241,6 +248,129 @@ async fn same_approver_reconnect_gets_exact_device_signed_proposal() {
 }
 
 #[tokio::test]
+async fn durable_authorization_stage_renews_matching_handoff_once() {
+    let fixture = Fixture::new();
+    let directory = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(Some(directory.path())).unwrap());
+    let clock = FixedClock::new(PairingNow::new(0, 0));
+    let service = PairingConfirmationService::with_bootstrap_store(
+        Arc::clone(&fixture.initiator),
+        IrohEndpointSecret::from_bytes(fixture.initiator_transport.to_bytes()),
+        PatternEntropy(81),
+        clock.clone(),
+        store,
+    );
+    let mut staged = service.subscribe_authorization_staged();
+    service.create_local(fixture.qr_payload()).unwrap();
+    let server = EndpointConfig::new(fixture.initiator_transport.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(HubProtocol::Pairing, PairingHandler::new(service.clone()))
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(fixture.approver_transport.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let pairing = PairingClient::new();
+    pairing
+        .confirm(
+            &client,
+            router.endpoint().addr(),
+            &fixture.transcript,
+            &fixture.session_secret(),
+            fixture.approver.encryption_key(),
+            &mut PatternEntropy(74),
+        )
+        .await
+        .unwrap();
+    take_eventually(&service, fixture.session_id()).await;
+
+    let request = PairingAuthorizationRequest::for_transcript(&fixture.transcript).unwrap();
+    let wrong = live_authenticated_peer(SecretKey::from_bytes(&[99; 32])).await;
+    assert!(matches!(
+        service.authorization_proposal(wrong.peer(), &request),
+        Err(PairingConfirmationServiceError::AuthenticatedPeerMismatch)
+    ));
+    assert_eq!(
+        service
+            .authenticated_claim(fixture.session_id())
+            .unwrap()
+            .unwrap()
+            .expires_at_monotonic_ms(),
+        PAIRING_SESSION_CONTROL_TTL_MS
+    );
+    assert!(matches!(
+        staged.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
+
+    clock.set(PairingNow::new(1, 1));
+    pairing
+        .request_authorization_proposal(&client, router.endpoint().addr(), &fixture.transcript)
+        .await
+        .unwrap();
+    let renewed_expiry = PAIRING_AUTHORIZED_BOOTSTRAP_WAIT_TTL_MS + 1;
+    assert_eq!(
+        service
+            .authenticated_claim(fixture.session_id())
+            .unwrap()
+            .unwrap()
+            .expires_at_monotonic_ms(),
+        renewed_expiry
+    );
+    assert_eq!(
+        staged.recv().await.unwrap().session_id,
+        fixture.session_id()
+    );
+
+    clock.set(PairingNow::new(2, 2));
+    pairing
+        .request_authorization_proposal(&client, router.endpoint().addr(), &fixture.transcript)
+        .await
+        .unwrap();
+    assert_eq!(
+        service
+            .authenticated_claim(fixture.session_id())
+            .unwrap()
+            .unwrap()
+            .expires_at_monotonic_ms(),
+        renewed_expiry
+    );
+    assert!(matches!(
+        staged.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
+
+    clock.set(PairingNow::new(
+        fixture.transcript.offer.expires_at_ms + 1,
+        PAIRING_SESSION_CONTROL_TTL_MS + 1,
+    ));
+    assert!(
+        service
+            .authenticated_claim(fixture.session_id())
+            .unwrap()
+            .is_some()
+    );
+    clock.set(PairingNow::new(
+        fixture.transcript.offer.expires_at_ms + 2,
+        renewed_expiry,
+    ));
+    assert!(
+        service
+            .authenticated_claim(fixture.session_id())
+            .unwrap()
+            .is_none()
+    );
+
+    client.close().await;
+    router.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn authenticated_handoff_expires_at_monotonic_deadline() {
     let fixture = Fixture::new();
     let (service, clock) = fixture.service_with_clock();
@@ -340,6 +470,7 @@ async fn expired_iroh_session_leaves_endpoints_clean_for_fresh_qr_retry() {
     retry_transcript.offer.initiator_nonce = PairingNonce::from_bytes([91; 32]);
     retry_transcript.challenge.session_id = retry_session;
     retry_transcript.challenge.approver_nonce = PairingNonce::from_bytes([92; 32]);
+    retry_transcript.challenge.manifest_authority = fixture.manifest_authority(retry_session);
     service
         .create_local(PairingQrPayload {
             version: WireVersion::new(),
@@ -557,6 +688,10 @@ async fn poisoned_state_rejects_pairing_without_unwinding() {
     let live = live_authenticated_peer(fixture.approver_transport.clone()).await;
     let exporter = PairingExporterSecret::try_from_bytes([73; 32]).unwrap();
     let confirmation = fixture.approver_confirmation(&exporter);
+    let admission =
+        PairingService::admit_pre_authorization(&service, live.peer(), &fixture.transcript)
+            .await
+            .unwrap();
     let poisoned = service.clone();
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
         let _guard = poisoned.state.lock().unwrap();
@@ -565,8 +700,10 @@ async fn poisoned_state_rejects_pairing_without_unwinding() {
 
     let result = PairingService::prepare(
         &service,
+        admission,
         live.peer(),
         fixture.transcript.clone(),
+        Vec::new(),
         exporter,
         confirmation,
     )
@@ -659,6 +796,7 @@ impl Fixture {
             initiator_nonce: PairingNonce::from_bytes([43; 32]),
         };
         let entry = &proof.manifest.id_body.active_devices.as_slice()[0];
+        let manifest_authority = pairing_manifest_authority(&proof, &approver, session_id);
         let challenge = PairingApproverChallenge {
             version: WireVersion::new(),
             mode: PairingMode::QR,
@@ -673,10 +811,7 @@ impl Fixture {
             approver_encryption_public_key: entry.encryption_public_key,
             approver_transport_binding: entry.transport_binding.clone(),
             approver_nonce: PairingNonce::from_bytes([44; 32]),
-            manifest_governance_proof: ManifestProofBytes::new(
-                encode_canonical_body(&proof).unwrap(),
-            )
-            .unwrap(),
+            manifest_authority,
         };
         Self {
             root,
@@ -727,6 +862,11 @@ impl Fixture {
         self.transcript.offer.session_id
     }
 
+    fn manifest_authority(&self, session_id: PairingSessionId) -> ManifestAuthorityCarrier {
+        let proof = approver_proof(&self.root, &self.approver, &self.approver_transport);
+        pairing_manifest_authority(&proof, &self.approver, session_id)
+    }
+
     fn approver_confirmation(
         &self,
         exporter: &PairingExporterSecret,
@@ -743,6 +883,34 @@ impl Fixture {
 }
 
 mod bootstrap;
+
+fn pairing_manifest_authority(
+    proof: &ManifestGovernanceProof,
+    approver: &DeviceKeyBundle,
+    session_id: PairingSessionId,
+) -> ManifestAuthorityCarrier {
+    let commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
+        &proof.manifest,
+        proof.governance_operations.as_slice(),
+    )
+    .unwrap();
+    let binding = approver
+        .sign_manifest_authority_binding(ManifestAuthorityBindingUnsigned {
+            version: WireVersion::new(),
+            subject: ManifestAuthoritySubject::Pairing(session_id),
+            signer_device_id: approver.device_id(),
+            signer_device_generation: approver.generation(),
+            commitment,
+        })
+        .unwrap();
+    ManifestAuthorityCarrier {
+        version: WireVersion::new(),
+        binding,
+        inline_manifest_proof: Some(
+            ManifestProofBytes::new(encode_canonical_body(proof).unwrap()).unwrap(),
+        ),
+    }
+}
 
 fn approver_proof(
     root: &RootSigningKey,

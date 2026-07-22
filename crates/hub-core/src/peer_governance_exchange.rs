@@ -11,7 +11,10 @@ use crate::{
         AccountId, DeviceId, GovernanceOpId, IrohEndpointId, ManifestId, PeerGovernanceClosureId,
         PeerGovernanceEvidenceSetHash, PeerGovernancePageId, PeerGovernanceRequestId,
     },
-    limits::{CONTROL_PAYLOAD_BYTES, PEER_GOVERNANCE_BODY_BYTES},
+    limits::CONTROL_PAYLOAD_BYTES,
+    manifest_authority::{
+        ManifestAuthorityCarrier, ManifestAuthorityPage, ManifestAuthoritySubject,
+    },
     message::MessageType,
     peer_governance::MAX_PEER_GOVERNANCE_RECORDS,
     wire::{Ed25519Signature, PeerGovernanceKind, PeerGovernanceRequestNonce, WireVersion},
@@ -20,6 +23,9 @@ use crate::{
 pub const MAX_PEER_GOVERNANCE_TARGETS: usize = 512;
 pub const MAX_PEER_GOVERNANCE_PAGE_ENVELOPES: usize = 512;
 pub const MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES: usize = 262_000;
+pub const MAX_PEER_GOVERNANCE_WIRE_BODY_BYTES: usize = MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES
+    + crate::limits::MANIFEST_AUTHORITY_CARRIER_BODY_BYTES
+    + 128;
 
 pub type PeerGovernanceTargets = BoundedVec<GovernanceOpId, MAX_PEER_GOVERNANCE_TARGETS>;
 pub type PeerGovernancePageEnvelopes =
@@ -95,6 +101,7 @@ pub struct PeerGovernanceBody {
     pub kind: PeerGovernanceKind,
     pub schema_version: u16,
     pub payload: PeerGovernancePayload,
+    pub manifest_authority: Option<ManifestAuthorityCarrier>,
 }
 
 impl PeerGovernanceRequestUnsigned {
@@ -166,32 +173,58 @@ impl PeerGovernancePage {
 impl PeerGovernanceBody {
     pub fn from_request(
         request: &PeerGovernanceRequest,
+        manifest_authority: ManifestAuthorityCarrier,
     ) -> Result<Self, PeerGovernanceExchangeError> {
-        Self::from_selected(PeerGovernanceKind::REQUEST, request)
+        validate_request_authority(request, &manifest_authority)?;
+        Self::from_selected(
+            PeerGovernanceKind::REQUEST,
+            request,
+            Some(manifest_authority),
+        )
     }
 
     pub fn from_page(page: &PeerGovernancePage) -> Result<Self, PeerGovernanceExchangeError> {
-        Self::from_selected(PeerGovernanceKind::PAGE, page)
+        Self::from_selected(PeerGovernanceKind::PAGE, page, None)
+    }
+
+    pub fn from_manifest_authority_page(
+        page: &ManifestAuthorityPage,
+    ) -> Result<Self, PeerGovernanceExchangeError> {
+        Self::from_selected(PeerGovernanceKind::MANIFEST_AUTHORITY_PAGE, page, None)
     }
 
     fn from_selected<T: CanonicalBody>(
         kind: PeerGovernanceKind,
         selected: &T,
+        manifest_authority: Option<ManifestAuthorityCarrier>,
     ) -> Result<Self, PeerGovernanceExchangeError> {
         Ok(Self {
             version: WireVersion::new(),
             kind,
             schema_version: 1,
             payload: PeerGovernancePayload::new(encode_canonical_body(selected)?)?,
+            manifest_authority,
         })
     }
 
     pub fn decode_request(&self) -> Result<PeerGovernanceRequest, PeerGovernanceExchangeError> {
-        self.decode_selected(PeerGovernanceKind::REQUEST)
+        let request = self.decode_selected(PeerGovernanceKind::REQUEST)?;
+        let authority = self
+            .manifest_authority
+            .as_ref()
+            .ok_or(PeerGovernanceExchangeError::InvalidRequestAuthority)?;
+        validate_request_authority(&request, authority)?;
+        Ok(request)
     }
 
     pub fn decode_page(&self) -> Result<PeerGovernancePage, PeerGovernanceExchangeError> {
         self.decode_selected(PeerGovernanceKind::PAGE)
+    }
+
+    pub fn decode_manifest_authority_page(
+        &self,
+    ) -> Result<ManifestAuthorityPage, PeerGovernanceExchangeError> {
+        self.decode_selected(PeerGovernanceKind::MANIFEST_AUTHORITY_PAGE)
     }
 
     fn decode_selected<T: CanonicalBody>(
@@ -209,11 +242,15 @@ impl PeerGovernanceBody {
             return Err(PeerGovernanceExchangeShapeError::UnsupportedVersion);
         }
         let valid = match self.kind {
-            PeerGovernanceKind::REQUEST => {
-                decode_canonical_body::<PeerGovernanceRequest>(self.payload.as_slice()).is_ok()
-            }
+            PeerGovernanceKind::REQUEST => self.decode_request().is_ok(),
             PeerGovernanceKind::PAGE => {
-                decode_canonical_body::<PeerGovernancePage>(self.payload.as_slice()).is_ok()
+                self.manifest_authority.is_none()
+                    && decode_canonical_body::<PeerGovernancePage>(self.payload.as_slice()).is_ok()
+            }
+            PeerGovernanceKind::MANIFEST_AUTHORITY_PAGE => {
+                self.manifest_authority.is_none()
+                    && decode_canonical_body::<ManifestAuthorityPage>(self.payload.as_slice())
+                        .is_ok()
             }
             _ => false,
         };
@@ -223,6 +260,25 @@ impl PeerGovernanceBody {
             Err(PeerGovernanceExchangeShapeError::InvalidSelectedPayload)
         }
     }
+}
+
+fn validate_request_authority(
+    request: &PeerGovernanceRequest,
+    authority: &ManifestAuthorityCarrier,
+) -> Result<(), PeerGovernanceExchangeError> {
+    authority
+        .validate_shape()
+        .map_err(|_| PeerGovernanceExchangeError::InvalidRequestAuthority)?;
+    let binding = &authority.binding.unsigned;
+    if binding.subject != ManifestAuthoritySubject::PeerGovernance(request.request_id)
+        || binding.signer_device_id != request.unsigned.requester_device_id
+        || binding.signer_device_generation != request.unsigned.requester_device_generation
+        || binding.commitment.account_id != request.unsigned.local_account
+        || binding.commitment.target_manifest_id != request.unsigned.requester_manifest_id
+    {
+        return Err(PeerGovernanceExchangeError::InvalidRequestAuthority);
+    }
+    Ok(())
 }
 
 pub fn derive_peer_governance_request_id(
@@ -330,7 +386,7 @@ canonical!(
 canonical!(
     PeerGovernanceBody,
     "peer-governance-body-v1",
-    PEER_GOVERNANCE_BODY_BYTES,
+    MAX_PEER_GOVERNANCE_WIRE_BODY_BYTES,
     PeerGovernanceBody::validate_shape
 );
 
@@ -368,4 +424,6 @@ pub enum PeerGovernanceExchangeError {
     PayloadLimit(#[from] LimitError),
     #[error("unexpected peer-governance body kind")]
     UnexpectedKind,
+    #[error("peer-governance request manifest authority does not match the request")]
+    InvalidRequestAuthority,
 }

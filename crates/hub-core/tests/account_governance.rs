@@ -4,10 +4,16 @@ use hub_core::{
         AccountGovernanceEvidenceEntry, AccountGovernanceEvidenceSetBody, AccountGovernancePage,
         AccountGovernancePageEnvelopes, AccountGovernancePageUnsigned, AccountGovernanceRequest,
         AccountGovernanceRequestUnsigned, AccountGovernanceShapeError,
-        AccountGovernanceTargetHeads, MAX_ACCOUNT_GOVERNANCE_EVIDENCE_RECORDS,
-        MAX_ACCOUNT_GOVERNANCE_SELECTED_BODY_BYTES, assemble_account_governance_pages,
-        derive_account_governance_closure_id, derive_account_governance_evidence_set_hash,
-        derive_account_governance_page_id, derive_account_governance_request_id,
+        AccountGovernanceTargetHeads, MAX_ACCOUNT_GOVERNANCE_CLOSURE_BYTES,
+        MAX_ACCOUNT_GOVERNANCE_COMPACT_EVIDENCE_BODY_BYTES,
+        MAX_ACCOUNT_GOVERNANCE_DENSE_APPEND_OVERHEAD_BYTES,
+        MAX_ACCOUNT_GOVERNANCE_EVIDENCE_RECORDS, MAX_ACCOUNT_GOVERNANCE_PAGE_ENVELOPES,
+        MAX_ACCOUNT_GOVERNANCE_PAGE_METADATA_BYTES, MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_BYTES,
+        MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_PAGES, MAX_ACCOUNT_GOVERNANCE_SELECTED_BODY_BYTES,
+        assemble_account_governance_pages, checked_account_governance_closure_bytes,
+        checked_account_governance_page_transfer_bytes, derive_account_governance_closure_id,
+        derive_account_governance_evidence_set_hash, derive_account_governance_page_id,
+        derive_account_governance_request_id,
     },
     bounded::{BoundedBytes, BoundedVec},
     codec::{CanonicalBody, decode_canonical_body, encode_canonical_body},
@@ -390,8 +396,67 @@ fn collection_constructors_enforce_page_and_target_caps() {
 }
 
 #[test]
-fn page_sequence_assembly_rejects_omission_and_reordering() {
+fn closure_and_encoded_transfer_budgets_are_distinct_and_bounded() {
+    assert_eq!(
+        AccountGovernanceEvidenceSetBody::MAX_BODY_BYTES,
+        MAX_ACCOUNT_GOVERNANCE_COMPACT_EVIDENCE_BODY_BYTES
+    );
+    assert_eq!(MAX_ACCOUNT_GOVERNANCE_CLOSURE_BYTES, 64 * 1024 * 1024);
+    let record_dense_pages =
+        MAX_ACCOUNT_GOVERNANCE_EVIDENCE_RECORDS.div_ceil(MAX_ACCOUNT_GOVERNANCE_PAGE_ENVELOPES);
+    let byte_dense_pages = (2 * MAX_ACCOUNT_GOVERNANCE_CLOSURE_BYTES).div_ceil(
+        MAX_ACCOUNT_GOVERNANCE_SELECTED_BODY_BYTES
+            - MAX_ACCOUNT_GOVERNANCE_PAGE_METADATA_BYTES
+            - MAX_ACCOUNT_GOVERNANCE_DENSE_APPEND_OVERHEAD_BYTES,
+    );
+    assert_eq!(
+        MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_PAGES,
+        record_dense_pages + byte_dense_pages + 1
+    );
+    let maximum_metadata_bytes =
+        MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_PAGES * MAX_ACCOUNT_GOVERNANCE_PAGE_METADATA_BYTES;
+    assert_eq!(
+        MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_BYTES,
+        MAX_ACCOUNT_GOVERNANCE_CLOSURE_BYTES + maximum_metadata_bytes
+    );
+    assert_eq!(
+        checked_account_governance_closure_bytes(MAX_ACCOUNT_GOVERNANCE_CLOSURE_BYTES - 1, 1),
+        Some(MAX_ACCOUNT_GOVERNANCE_CLOSURE_BYTES)
+    );
+    assert_eq!(
+        checked_account_governance_closure_bytes(MAX_ACCOUNT_GOVERNANCE_CLOSURE_BYTES, 1),
+        None
+    );
+    assert_eq!(
+        checked_account_governance_closure_bytes(usize::MAX, 1),
+        None
+    );
+    assert_eq!(
+        checked_account_governance_page_transfer_bytes(
+            MAX_ACCOUNT_GOVERNANCE_CLOSURE_BYTES,
+            maximum_metadata_bytes
+        ),
+        Some(MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_BYTES)
+    );
+    assert_eq!(
+        checked_account_governance_page_transfer_bytes(
+            MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_BYTES,
+            1
+        ),
+        None
+    );
+    assert_eq!(
+        checked_account_governance_page_transfer_bytes(usize::MAX, 1),
+        None
+    );
+}
+
+#[test]
+fn page_sequence_assembly_rejects_sparse_pages_omission_and_reordering() {
     let fixture = fixture();
+    let single = make_page(&fixture, true);
+    assert!(assemble_account_governance_pages(&fixture.request, &[single]).is_ok());
+
     let mut first = make_page(&fixture, false);
     first.unsigned.envelopes =
         AccountGovernancePageEnvelopes::new(vec![fixture.envelopes[0].clone()]).unwrap();
@@ -404,10 +469,10 @@ fn page_sequence_assembly_rejects_omission_and_reordering() {
         AccountGovernancePageEnvelopes::new(vec![fixture.envelopes[1].clone()]).unwrap();
     second.page_id = derive_account_governance_page_id(&second.unsigned).unwrap();
 
-    let assembled =
-        assemble_account_governance_pages(&fixture.request, &[first.clone(), second.clone()])
-            .unwrap();
-    assert_eq!(assembled.envelopes, fixture.envelopes);
+    assert!(matches!(
+        assemble_account_governance_pages(&fixture.request, &[first.clone(), second.clone()]),
+        Err(AccountGovernanceShapeError::SparsePage)
+    ));
     assert!(assemble_account_governance_pages(&fixture.request, &[first.clone()]).is_err());
     assert!(assemble_account_governance_pages(&fixture.request, &[second, first]).is_err());
 }

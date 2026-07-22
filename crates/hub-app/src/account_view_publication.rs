@@ -47,6 +47,8 @@ pub(crate) struct PreparedAccountViewPublication {
     pub(crate) evidence: UntrustedAccountViewEvidence,
     pub(crate) checkpoint: ValidatedAccountViewCheckpoint,
     pub(crate) base: hub_viewbase::AccountReduction,
+    #[cfg(test)]
+    pub(crate) used_cached_authority: bool,
 }
 
 impl HubApp {
@@ -54,7 +56,7 @@ impl HubApp {
         &self,
         account_id: AccountId,
     ) -> Result<hub_core::account_view::AccountViewCheckpoint, RebuildAccountViewError> {
-        let prepared = prepare_rebuilt_account_view(self.store(), account_id)?;
+        let prepared = self.prepare_rebuilt_account_view(account_id)?;
         let checkpoint = prepared.checkpoint.checkpoint().clone();
         self.store()
             .account_views()
@@ -66,7 +68,7 @@ impl HubApp {
         &self,
         account_id: AccountId,
     ) -> Result<hub_viewbase::AccountReduction, RebuildAccountViewError> {
-        let prepared = prepare_rebuilt_account_view(self.store(), account_id)?;
+        let prepared = self.prepare_rebuilt_account_view(account_id)?;
         let base = prepared.base.clone();
         self.store()
             .account_views()
@@ -78,7 +80,26 @@ impl HubApp {
         &self,
         account_id: AccountId,
     ) -> Result<hub_core::account_view::AccountViewCheckpoint, RebuildAccountViewError> {
-        let prepared = prepare_rebuilt_account_view(self.store(), account_id)?;
+        let prepared = self.prepare_rebuilt_account_view(account_id)?;
+        self.complete_prepared_pairing_catch_up(prepared)
+    }
+
+    fn prepare_rebuilt_account_view(
+        &self,
+        account_id: AccountId,
+    ) -> Result<PreparedAccountViewPublication, RebuildAccountViewError> {
+        let authority = self.cached_current_authority(account_id)?;
+        Ok(prepare_rebuilt_account_view_with_authority(
+            self.store(),
+            account_id,
+            authority.as_deref(),
+        )?)
+    }
+
+    pub(crate) fn complete_prepared_pairing_catch_up(
+        &self,
+        prepared: PreparedAccountViewPublication,
+    ) -> Result<hub_core::account_view::AccountViewCheckpoint, RebuildAccountViewError> {
         let checkpoint = prepared.checkpoint.checkpoint().clone();
         self.store()
             .account_views()
@@ -95,41 +116,127 @@ pub(crate) fn prepare_account_view_publication(
     let evidence = store
         .account_views()
         .load_publication_candidate(account_id, packet_id)?;
-    prepare_account_view_from_evidence(evidence, true)
+    prepare_account_view_from_evidence(evidence, true, None)
 }
 
 pub(crate) fn prepare_rebuilt_account_view(
     store: &Store,
     account_id: AccountId,
 ) -> Result<PreparedAccountViewPublication, AccountViewPublicationError> {
+    prepare_rebuilt_account_view_with_authority(store, account_id, None)
+}
+
+pub(crate) fn prepare_rebuilt_account_view_with_authority(
+    store: &Store,
+    account_id: AccountId,
+    authority: Option<&crate::CurrentManifestAuthority>,
+) -> Result<PreparedAccountViewPublication, AccountViewPublicationError> {
     let evidence = store
         .account_views()
         .load_checkpoint_candidate(account_id)?;
-    prepare_account_view_from_evidence(evidence, false)
+    let authority = match authority {
+        Some(authority) => {
+            let durable_frontier = store.governance().persisted_frontier_token(account_id)?;
+            (authority.governance().reduction().governance_heads == durable_frontier)
+                .then_some(authority)
+        }
+        None => None,
+    };
+    prepare_account_view_from_evidence(evidence, false, authority)
+}
+
+pub(crate) fn prepare_checkpoint_candidate_with_peer_governance(
+    store: &Store,
+    account_id: AccountId,
+) -> Result<Option<PreparedAccountViewPublication>, AccountViewPublicationError> {
+    let evidence = store
+        .account_views()
+        .load_checkpoint_candidate(account_id)?;
+    if evidence.peer_governance().is_empty() {
+        return Ok(None);
+    }
+    prepare_account_view_from_evidence(evidence, false, None).map(Some)
 }
 
 fn prepare_account_view_from_evidence(
     evidence: UntrustedAccountViewEvidence,
     finalize_publication: bool,
+    cached_authority: Option<&crate::CurrentManifestAuthority>,
 ) -> Result<PreparedAccountViewPublication, AccountViewPublicationError> {
     let account_id = evidence.account_id();
-    let local_governance = validate_complete_governance(account_id, evidence.governance())?;
+    let cached_authority = cached_authority.filter(|authority| {
+        authority.manifest().id_body.account_id == account_id
+            && authority.governance().reduction().governance_heads == evidence.governance_frontier()
+            && crate::canonical_governance_set_matches(
+                authority.operations(),
+                evidence.governance(),
+            )
+    });
+    #[cfg(test)]
+    let used_cached_authority = cached_authority.is_some();
+    let validated_governance = if cached_authority.is_none() {
+        Some(validate_complete_governance(
+            account_id,
+            evidence.governance(),
+        )?)
+    } else {
+        None
+    };
+    let local_governance = cached_authority.map_or_else(
+        || {
+            validated_governance
+                .as_ref()
+                .expect("uncached governance is validated")
+        },
+        crate::CurrentManifestAuthority::governance,
+    );
     if local_governance.reduction().governance_heads != evidence.governance_frontier() {
         return Err(AccountViewPublicationError::EvidenceMismatch);
     }
-    let local_manifests = build_manifest_catalog(
-        account_id,
-        &local_governance,
-        evidence.governance(),
-        evidence.manifests(),
-    )?;
+    if evidence
+        .manifests()
+        .iter()
+        .any(|manifest| manifest.id_body.account_id != account_id)
+    {
+        return Err(AccountViewPublicationError::EvidenceMismatch);
+    }
+    let owned_manifests = match cached_authority {
+        Some(authority)
+            if evidence
+                .manifests()
+                .iter()
+                .any(|manifest| manifest.manifest_id != authority.manifest().manifest_id) =>
+        {
+            Some(extend_manifest_catalog(
+                account_id,
+                authority.catalog().clone(),
+                authority.manifest().manifest_id,
+                evidence.manifests(),
+            )?)
+        }
+        Some(_) => None,
+        None => Some(build_manifest_catalog(
+            account_id,
+            local_governance,
+            evidence.governance(),
+            evidence.manifests(),
+        )?),
+    };
+    let local_manifests = owned_manifests.as_ref().map_or_else(
+        || {
+            cached_authority
+                .expect("cached authority without historical manifests")
+                .catalog()
+        },
+        |catalog| catalog,
+    );
     let (source_reductions, account_documents) =
-        reduce_local_account_evidence(account_id, &local_governance, &local_manifests, &evidence)?;
+        reduce_local_account_evidence(account_id, local_governance, local_manifests, &evidence)?;
     let document_catalog = DocumentCatalog::new(account_id, &account_documents)?;
     let external = ExternalContactEvidenceCatalog::empty();
     let base = reduce_account(AccountReducerInput {
         account_id,
-        governance: &local_governance,
+        governance: local_governance,
         sources: &source_reductions,
         documents: &document_catalog,
         external_contacts: &external,
@@ -142,8 +249,8 @@ fn prepare_account_view_from_evidence(
     let relationships = reduce_relationships(
         account_id,
         &evidence,
-        &local_governance,
-        &local_manifests,
+        local_governance,
+        local_manifests,
         &peer_contexts,
         &accepted_source_operations,
     )?;
@@ -158,6 +265,8 @@ fn prepare_account_view_from_evidence(
         evidence,
         checkpoint,
         base,
+        #[cfg(test)]
+        used_cached_authority,
     })
 }
 
@@ -275,13 +384,28 @@ fn build_manifest_catalog(
         .clone()
         .map_err(hub_viewbase::AccountReduceError::from)?;
     let mut catalog = ManifestCatalog::new();
-    catalog.validate_and_insert(&current, operations)?;
+    catalog.seed_from_complete_governance(&current, operations, governance)?;
+    extend_manifest_catalog(account_id, catalog, current.manifest_id, persisted)
+}
+
+fn extend_manifest_catalog(
+    account_id: AccountId,
+    mut catalog: ManifestCatalog,
+    current_manifest_id: hub_core::ids::ManifestId,
+    persisted: &[hub_core::manifest::DeviceManifest],
+) -> Result<ManifestCatalog, AccountViewPublicationError> {
+    let anchor = catalog.trusted_manifest_anchor(current_manifest_id)?;
     for manifest in persisted {
         if manifest.id_body.account_id != account_id {
             return Err(AccountViewPublicationError::EvidenceMismatch);
         }
-        catalog.validate_and_insert(manifest, operations)?;
     }
+    catalog.validate_and_insert_from_trusted_anchor_batch(
+        persisted
+            .iter()
+            .filter(|manifest| manifest.manifest_id != current_manifest_id),
+        &anchor,
+    )?;
     Ok(catalog)
 }
 
@@ -674,6 +798,8 @@ pub enum AccountViewPublicationError {
     #[error(transparent)]
     Store(#[from] AccountViewEvidenceStoreError),
     #[error(transparent)]
+    GovernanceStore(#[from] hub_store::GovernanceStoreError),
+    #[error(transparent)]
     Governance(#[from] CompleteGovernanceError),
     #[error(transparent)]
     Manifest(#[from] ManifestCatalogError),
@@ -719,6 +845,8 @@ pub enum RebuildAccountViewError {
     Prepare(Box<AccountViewPublicationError>),
     #[error(transparent)]
     Store(#[from] AccountViewCheckpointStoreError),
+    #[error(transparent)]
+    Authority(#[from] crate::SyncAuthorityStateError),
 }
 
 impl From<AccountViewPublicationError> for RebuildAccountViewError {

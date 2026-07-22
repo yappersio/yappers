@@ -6,11 +6,14 @@ use hub_core::{
     friend::{FriendDecisionBody, FriendRequestBody, ReceiptBody},
     governance::RootGovernanceEnvelope,
     hub_card_governance_bootstrap::MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_AGGREGATE_CLOSURE_BYTES,
-    manifest_authority::{ManifestAuthorityCarrier, ManifestAuthorityPage},
+    manifest_authority::{
+        MAX_MANIFEST_AUTHORITY_PAGES, ManifestAuthorityCarrier, ManifestAuthorityPage,
+    },
     message::MessageType,
 };
 use iroh::protocol::AcceptError;
 
+use crate::resources::{AUTHORITY_PAGE_FRAME_TIMEOUT, AUTHORITY_TRANSFER_HARD_MAX};
 use crate::{
     AuthenticatedTransportPeer, FrameIoError, HubConnectError, HubConnection, HubConnectionEvents,
     HubDialer, HubProtocol, HubProtocolHandler, HubStreamError, HubTransportDiagnosticEvent,
@@ -83,7 +86,7 @@ impl FriendRequestClient {
     ) -> Result<FriendReceipt, FriendRequestClientError> {
         let connection = self.dialer.connect(endpoint, destination).await?;
         let result = match tokio::time::timeout(
-            self.dialer.limits().connection_timeout,
+            friend_request_exchange_timeout(self.dialer.limits()),
             exchange_friend_control(&connection, body, authority_pages, self.dialer.limits()),
         )
         .await
@@ -108,7 +111,9 @@ async fn exchange_friend_control(
     authority_pages: &[ManifestAuthorityPage],
     limits: ProtocolLimits,
 ) -> Result<FriendReceipt, FriendRequestClientError> {
-    let mut stream = connection.open_bi().await?;
+    let mut stream = tokio::time::timeout(limits.connection_timeout, connection.open_bi())
+        .await
+        .map_err(|_| FriendRequestClientError::Timeout)??;
     match body {
         FriendControlBody::Request(body) => {
             write_wire_body(stream.send_mut(), body, limits.frame_write_timeout).await?;
@@ -117,7 +122,7 @@ async fn exchange_friend_control(
             write_wire_body(stream.send_mut(), body, limits.frame_write_timeout).await?;
         }
     }
-    write_authority_pages(&mut stream, body.authority(), authority_pages, limits).await?;
+    write_authority_pages(&mut stream, body.authority(), authority_pages).await?;
     stream.finish_request()?;
     let body: ReceiptBody = read_frame(
         stream.recv_mut(),
@@ -126,17 +131,17 @@ async fn exchange_friend_control(
     )
     .await?
     .decode()?;
-    let authority_pages = read_authority_pages(
-        &mut stream,
-        &body.receiver_manifest_governance_proof,
-        limits,
-    )
-    .await?;
+    let authority_pages =
+        read_authority_pages(&mut stream, &body.receiver_manifest_governance_proof).await?;
     stream.require_response_end(FINISH_TIMEOUT).await?;
     Ok(FriendReceipt {
         body,
         authority_pages,
     })
+}
+
+const fn friend_request_exchange_timeout(_: ProtocolLimits) -> Duration {
+    AUTHORITY_TRANSFER_HARD_MAX
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -268,7 +273,7 @@ impl<S: FriendRequestService> HubProtocolHandler for FriendRequestHandler<S> {
                 ));
             }
         };
-        let authority_pages = read_authority_pages(&mut stream, body.authority(), self.limits)
+        let authority_pages = read_authority_pages(&mut stream, body.authority())
             .await
             .map_err(AcceptError::from_err)?;
         stream
@@ -291,7 +296,6 @@ impl<S: FriendRequestService> HubProtocolHandler for FriendRequestHandler<S> {
             &mut stream,
             &receipt.body.receiver_manifest_governance_proof,
             &receipt.authority_pages,
-            self.limits,
         )
         .await
         .map_err(AcceptError::from_err)?;
@@ -305,7 +309,6 @@ impl<S: FriendRequestService> HubProtocolHandler for FriendRequestHandler<S> {
 pub(crate) async fn read_authority_pages(
     stream: &mut crate::HubBiStream,
     authority: &ManifestAuthorityCarrier,
-    limits: ProtocolLimits,
 ) -> Result<Vec<ManifestAuthorityPage>, FrameIoError> {
     if !authority.requires_pages() {
         return Ok(Vec::new());
@@ -314,16 +317,18 @@ pub(crate) async fn read_authority_pages(
     let mut pages = Vec::new();
     loop {
         let page: ManifestAuthorityPage =
-            crate::read_wire_body(stream.recv_mut(), limits.frame_read_timeout).await?;
+            crate::read_wire_body(stream.recv_mut(), AUTHORITY_PAGE_FRAME_TIMEOUT).await?;
         let complete = reader.accept(&page)?;
         pages.push(page);
         if complete {
+            hub_core::manifest_authority::assemble_manifest_authority_pages(authority, &pages)
+                .map_err(|_| invalid_authority_pages())?;
             return Ok(pages);
         }
     }
 }
 
-struct ManifestAuthorityPageReader<'a> {
+pub(crate) struct ManifestAuthorityPageReader<'a> {
     authority: &'a ManifestAuthorityCarrier,
     page_index: u32,
     record_count: usize,
@@ -334,7 +339,7 @@ struct ManifestAuthorityPageReader<'a> {
 }
 
 impl<'a> ManifestAuthorityPageReader<'a> {
-    fn new(authority: &'a ManifestAuthorityCarrier) -> Result<Self, FrameIoError> {
+    pub(crate) fn new(authority: &'a ManifestAuthorityCarrier) -> Result<Self, FrameIoError> {
         authority
             .validate_shape()
             .map_err(|_| invalid_authority_pages())?;
@@ -349,8 +354,8 @@ impl<'a> ManifestAuthorityPageReader<'a> {
         })
     }
 
-    fn accept(&mut self, page: &ManifestAuthorityPage) -> Result<bool, FrameIoError> {
-        if self.complete {
+    pub(crate) fn accept(&mut self, page: &ManifestAuthorityPage) -> Result<bool, FrameIoError> {
+        if self.complete || self.page_index as usize >= MAX_MANIFEST_AUTHORITY_PAGES {
             return Err(invalid_authority_pages());
         }
         page.validate_shape()
@@ -444,13 +449,12 @@ pub(crate) async fn write_authority_pages(
     stream: &mut crate::HubBiStream,
     authority: &ManifestAuthorityCarrier,
     pages: &[ManifestAuthorityPage],
-    limits: ProtocolLimits,
 ) -> Result<(), FrameIoError> {
     if authority.requires_pages() == pages.is_empty() {
         return Err(invalid_authority_pages());
     }
     for page in pages {
-        write_wire_body(stream.send_mut(), page, limits.frame_write_timeout).await?;
+        write_wire_body(stream.send_mut(), page, AUTHORITY_PAGE_FRAME_TIMEOUT).await?;
     }
     Ok(())
 }
@@ -466,6 +470,8 @@ fn invalid_authority_pages() -> FrameIoError {
 
 #[cfg(test)]
 mod authority_page_tests {
+    use std::time::Duration;
+
     use hub_core::{
         bounded::{BoundedBytes, BoundedVec},
         codec::encode_canonical_body,
@@ -483,7 +489,13 @@ mod authority_page_tests {
         wire::{Ed25519Signature, GovernanceActionKind, WireVersion},
     };
 
-    use super::ManifestAuthorityPageReader;
+    use crate::{HubProtocol, ProtocolLimits, resources::AUTHORITY_TRANSFER_HARD_MAX};
+
+    use super::{
+        MAX_MANIFEST_AUTHORITY_PAGE_SESSION_BYTES, ManifestAuthorityPageReader,
+        friend_request_exchange_timeout,
+    };
+    use hub_core::manifest_authority::MAX_MANIFEST_AUTHORITY_PAGES;
 
     const ACCOUNT: AccountId = AccountId::from_bytes([1; 32]);
     const DEVICE: DeviceId = DeviceId::from_bytes([2; 32]);
@@ -565,7 +577,7 @@ mod authority_page_tests {
     }
 
     #[test]
-    fn authority_page_reader_rejects_bad_selector_before_progress() {
+    fn pairing_authority_page_reader_rejects_malformed_selector_before_progress() {
         let (carrier, mut page) = carrier_and_page();
         page.binding_id = hub_core::ids::ManifestAuthorityBindingId::from_bytes([7; 32]);
         let mut reader = ManifestAuthorityPageReader::new(&carrier).unwrap();
@@ -585,6 +597,45 @@ mod authority_page_tests {
         assert_eq!(reader.record_count, 1);
         assert!(reader.closure_bytes > 0);
         assert!(reader.session_bytes > reader.closure_bytes);
+    }
+
+    #[test]
+    fn pairing_authority_page_reader_rejects_over_budget_before_progress() {
+        let (carrier, page) = carrier_and_page();
+        let mut reader = ManifestAuthorityPageReader::new(&carrier).unwrap();
+        reader.session_bytes = MAX_MANIFEST_AUTHORITY_PAGE_SESSION_BYTES;
+
+        assert!(reader.accept(&page).is_err());
+        assert_eq!(reader.record_count, 0);
+        assert_eq!(reader.closure_bytes, 0);
+        assert_eq!(
+            reader.session_bytes,
+            MAX_MANIFEST_AUTHORITY_PAGE_SESSION_BYTES
+        );
+    }
+
+    #[test]
+    fn authority_page_reader_rejects_page_cap_before_buffering() {
+        let (carrier, page) = carrier_and_page();
+        let mut reader = ManifestAuthorityPageReader::new(&carrier).unwrap();
+        reader.page_index = MAX_MANIFEST_AUTHORITY_PAGES as u32;
+
+        assert!(reader.accept(&page).is_err());
+        assert_eq!(reader.record_count, 0);
+        assert_eq!(reader.closure_bytes, 0);
+        assert_eq!(reader.session_bytes, 0);
+    }
+
+    #[test]
+    fn paged_friend_exchange_uses_hard_cap_and_legacy_receipt_deadline() {
+        let limits = ProtocolLimits::for_protocol(HubProtocol::FriendRequest);
+
+        assert_eq!(
+            friend_request_exchange_timeout(limits),
+            AUTHORITY_TRANSFER_HARD_MAX
+        );
+        assert_eq!(limits.connection_timeout, Duration::from_secs(125));
+        assert_eq!(limits.frame_read_timeout, Duration::from_secs(15));
     }
 }
 

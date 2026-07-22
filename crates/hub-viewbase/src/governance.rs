@@ -1,7 +1,10 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use hub_core::{
-    codec::decode_canonical_body,
+    codec::{decode_canonical_body, encode_canonical_body},
     governance::{
         DeviceAuthorizedPayload, DeviceRevokedPayload, DeviceRevokedWithLanesPayload,
         RootGovernanceEnvelope,
@@ -21,6 +24,8 @@ use crate::error::{
 
 pub const MAX_GOVERNANCE_OPERATIONS: usize = 100_000;
 pub const MAX_ANCESTRY_STEPS: usize = 10_000_000;
+const COMPLETE_GOVERNANCE_ENVELOPE_DIGEST_DOMAIN: &str =
+    "hub.complete-governance-envelope-digest.v1";
 
 #[derive(Clone, Copy)]
 pub(crate) struct GovernanceLimits {
@@ -95,6 +100,7 @@ pub struct GovernanceReduction {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompleteGovernance {
     reduction: GovernanceReduction,
+    trusted_digests: Arc<BTreeMap<GovernanceOpId, [u8; 32]>>,
 }
 
 /// Compact proof that a manifest was produced by complete validated governance.
@@ -116,6 +122,10 @@ impl CompleteGovernance {
         })
     }
 
+    pub(crate) fn trusted_digest(&self, governance_op_id: GovernanceOpId) -> Option<[u8; 32]> {
+        self.trusted_digests.get(&governance_op_id).copied()
+    }
+
     #[cfg(test)]
     pub(crate) fn from_test_manifest(account_id: AccountId, manifest: DeviceManifest) -> Self {
         Self {
@@ -129,6 +139,7 @@ impl CompleteGovernance {
                 devices: Vec::new(),
                 manifest: Ok(manifest),
             },
+            trusted_digests: Arc::new(BTreeMap::new()),
         }
     }
 }
@@ -166,9 +177,10 @@ enum Action {
 }
 
 #[derive(Clone)]
-struct Node {
-    envelope: RootGovernanceEnvelope,
+struct Node<'a> {
+    envelope: &'a RootGovernanceEnvelope,
     action: Action,
+    digest: Option<[u8; 32]>,
 }
 
 #[derive(Clone, Copy)]
@@ -199,10 +211,55 @@ pub(crate) fn reduce_governance_with_limits(
     operations: &[RootGovernanceEnvelope],
     limits: GovernanceLimits,
 ) -> Result<GovernanceReduction, GovernanceReduceError> {
+    reduce_governance_with_admission(
+        account_id,
+        operations,
+        limits,
+        GovernanceAdmission::VerifyCrypto,
+    )
+}
+
+pub(crate) fn reduce_trusted_governance(
+    account_id: AccountId,
+    operations: &[&RootGovernanceEnvelope],
+) -> Result<GovernanceReduction, GovernanceReduceError> {
+    enforce_governance_operation_limit(
+        operations.len(),
+        GovernanceLimits::PRODUCTION.max_operations,
+    )?;
+    let (nodes, statuses) = validate_and_dedupe(
+        account_id,
+        operations.iter().copied(),
+        GovernanceAdmission::TrustedCatalog,
+    );
+    reduce_semantic_governance(account_id, &nodes, statuses, GovernanceLimits::PRODUCTION)
+}
+
+#[derive(Clone, Copy)]
+enum GovernanceAdmission {
+    VerifyCrypto,
+    TrustedCatalog,
+}
+
+fn reduce_governance_with_admission(
+    account_id: AccountId,
+    operations: &[RootGovernanceEnvelope],
+    limits: GovernanceLimits,
+    admission: GovernanceAdmission,
+) -> Result<GovernanceReduction, GovernanceReduceError> {
     enforce_governance_operation_limit(operations.len(), limits.max_operations)?;
 
-    let (nodes, mut statuses) = validate_and_dedupe(account_id, operations);
-    reduce_dag(&nodes, &mut statuses);
+    let (nodes, statuses) = validate_and_dedupe(account_id, operations.iter(), admission);
+    reduce_semantic_governance(account_id, &nodes, statuses, limits)
+}
+
+fn reduce_semantic_governance(
+    account_id: AccountId,
+    nodes: &BTreeMap<GovernanceOpId, Node<'_>>,
+    mut statuses: BTreeMap<GovernanceOpId, DagStatus>,
+    limits: GovernanceLimits,
+) -> Result<GovernanceReduction, GovernanceReduceError> {
+    reduce_dag(nodes, &mut statuses);
 
     let mut accepted_ids: Vec<_> = statuses
         .iter()
@@ -219,11 +276,11 @@ pub(crate) fn reduce_governance_with_limits(
         .collect();
     let buffered = collect_buffered(&statuses);
     let rejected = collect_rejected(&statuses);
-    let governance_heads = governance_heads(&accepted_ids, &nodes);
-    let mailbox_inbox_id = establish_mailbox(&accepted_ids, &nodes);
+    let governance_heads = governance_heads(&accepted_ids, nodes);
+    let mailbox_inbox_id = establish_mailbox(&accepted_ids, nodes);
     let devices = reduce_devices(
         &accepted_ids,
-        &nodes,
+        nodes,
         mailbox_inbox_id,
         limits.max_ancestry_steps,
     )?;
@@ -281,21 +338,47 @@ pub fn validate_complete_governance(
     account_id: AccountId,
     operations: &[RootGovernanceEnvelope],
 ) -> Result<CompleteGovernance, CompleteGovernanceError> {
-    let reduction = reduce_governance(account_id, operations)?;
+    enforce_governance_operation_limit(
+        operations.len(),
+        GovernanceLimits::PRODUCTION.max_operations,
+    )?;
+    let (nodes, statuses) = validate_and_dedupe(
+        account_id,
+        operations.iter(),
+        GovernanceAdmission::VerifyCrypto,
+    );
+    let reduction =
+        reduce_semantic_governance(account_id, &nodes, statuses, GovernanceLimits::PRODUCTION)?;
     if !reduction.buffered.is_empty() {
         return Err(CompleteGovernanceError::Buffered);
     }
-    Ok(CompleteGovernance { reduction })
+    let trusted_digests = reduction
+        .accepted
+        .iter()
+        .map(|accepted| {
+            (
+                accepted.governance_op_id,
+                nodes[&accepted.governance_op_id]
+                    .digest
+                    .expect("crypto-verified governance envelope has canonical digest"),
+            )
+        })
+        .collect();
+    Ok(CompleteGovernance {
+        reduction,
+        trusted_digests: Arc::new(trusted_digests),
+    })
 }
 
-fn validate_and_dedupe(
+fn validate_and_dedupe<'a>(
     account_id: AccountId,
-    operations: &[RootGovernanceEnvelope],
+    operations: impl IntoIterator<Item = &'a RootGovernanceEnvelope>,
+    admission: GovernanceAdmission,
 ) -> (
-    BTreeMap<GovernanceOpId, Node>,
+    BTreeMap<GovernanceOpId, Node<'a>>,
     BTreeMap<GovernanceOpId, DagStatus>,
 ) {
-    let mut grouped: BTreeMap<GovernanceOpId, Vec<&RootGovernanceEnvelope>> = BTreeMap::new();
+    let mut grouped: BTreeMap<GovernanceOpId, Vec<&'a RootGovernanceEnvelope>> = BTreeMap::new();
     for operation in operations {
         grouped
             .entry(operation.unsigned.governance_op_id)
@@ -313,13 +396,24 @@ fn validate_and_dedupe(
                 saw_wrong_account = true;
                 continue;
             }
-            if verify_governance_operation_crypto(account_id, operation).is_err() {
+            if matches!(admission, GovernanceAdmission::VerifyCrypto)
+                && verify_governance_operation_crypto(account_id, operation).is_err()
+            {
                 continue;
             }
             if let Some(action) = decode_action(operation) {
+                let digest = if matches!(admission, GovernanceAdmission::VerifyCrypto) {
+                    let Some(digest) = complete_governance_envelope_digest(operation) else {
+                        continue;
+                    };
+                    Some(digest)
+                } else {
+                    None
+                };
                 valid = Some(Node {
-                    envelope: operation.clone(),
+                    envelope: operation,
                     action,
+                    digest,
                 });
                 break;
             }
@@ -336,6 +430,16 @@ fn validate_and_dedupe(
         }
     }
     (nodes, statuses)
+}
+
+pub(crate) fn complete_governance_envelope_digest(
+    operation: &RootGovernanceEnvelope,
+) -> Option<[u8; 32]> {
+    let bytes = encode_canonical_body(operation).ok()?;
+    Some(blake3::derive_key(
+        COMPLETE_GOVERNANCE_ENVELOPE_DIGEST_DOMAIN,
+        &bytes,
+    ))
 }
 
 fn decode_action(operation: &RootGovernanceEnvelope) -> Option<Action> {
@@ -357,7 +461,7 @@ fn decode_action(operation: &RootGovernanceEnvelope) -> Option<Action> {
 }
 
 fn reduce_dag(
-    nodes: &BTreeMap<GovernanceOpId, Node>,
+    nodes: &BTreeMap<GovernanceOpId, Node<'_>>,
     statuses: &mut BTreeMap<GovernanceOpId, DagStatus>,
 ) {
     let all_ids: BTreeSet<_> = nodes.keys().chain(statuses.keys()).copied().collect();
@@ -467,7 +571,7 @@ fn collect_rejected(statuses: &BTreeMap<GovernanceOpId, DagStatus>) -> Vec<Rejec
 
 fn governance_heads(
     accepted_ids: &[GovernanceOpId],
-    nodes: &BTreeMap<GovernanceOpId, Node>,
+    nodes: &BTreeMap<GovernanceOpId, Node<'_>>,
 ) -> Vec<GovernanceOpId> {
     let mut heads: BTreeSet<_> = accepted_ids.iter().copied().collect();
     for id in accepted_ids {
@@ -480,7 +584,7 @@ fn governance_heads(
 
 fn establish_mailbox(
     accepted_ids: &[GovernanceOpId],
-    nodes: &BTreeMap<GovernanceOpId, Node>,
+    nodes: &BTreeMap<GovernanceOpId, Node<'_>>,
 ) -> Option<MailboxInboxId> {
     accepted_ids
         .iter()
@@ -498,7 +602,7 @@ fn establish_mailbox(
 
 fn reduce_devices(
     accepted_ids: &[GovernanceOpId],
-    nodes: &BTreeMap<GovernanceOpId, Node>,
+    nodes: &BTreeMap<GovernanceOpId, Node<'_>>,
     mailbox: Option<MailboxInboxId>,
     max_ancestry_steps: usize,
 ) -> Result<Vec<DeviceGovernanceState>, GovernanceReduceError> {
@@ -658,7 +762,7 @@ fn reduce_devices(
 
 fn generation_roots(
     candidates: &[(GovernanceOpId, DeviceAuthorizedPayload)],
-    reachability: &mut Reachability<'_>,
+    reachability: &mut Reachability<'_, '_>,
 ) -> Result<Vec<(GovernanceOpId, DeviceAuthorizedPayload)>, GovernanceReduceError> {
     let candidate_ids: BTreeSet<_> = candidates.iter().map(|(id, _)| *id).collect();
     let mut roots = Vec::new();
@@ -670,17 +774,17 @@ fn generation_roots(
     Ok(roots)
 }
 
-struct Reachability<'a> {
-    nodes: &'a BTreeMap<GovernanceOpId, Node>,
-    accepted: &'a BTreeSet<GovernanceOpId>,
+struct Reachability<'nodes, 'operation> {
+    nodes: &'nodes BTreeMap<GovernanceOpId, Node<'operation>>,
+    accepted: &'nodes BTreeSet<GovernanceOpId>,
     steps: usize,
     max_steps: usize,
 }
 
-impl<'a> Reachability<'a> {
+impl<'nodes, 'operation> Reachability<'nodes, 'operation> {
     fn new(
-        nodes: &'a BTreeMap<GovernanceOpId, Node>,
-        accepted: &'a BTreeSet<GovernanceOpId>,
+        nodes: &'nodes BTreeMap<GovernanceOpId, Node<'operation>>,
+        accepted: &'nodes BTreeSet<GovernanceOpId>,
         max_steps: usize,
     ) -> Self {
         Self {

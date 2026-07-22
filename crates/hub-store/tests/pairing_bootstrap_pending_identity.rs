@@ -126,10 +126,15 @@ impl Fixture {
                     .transport_binding
                     .clone(),
                 approver_nonce: PairingNonce::from_bytes([42; 32]),
-                manifest_governance_proof: ManifestProofBytes::new(
-                    encode_canonical_body(&proof).unwrap(),
-                )
-                .unwrap(),
+                manifest_authority:
+                    hub_core::manifest_authority::ManifestAuthorityCarrier::inline_for_pairing(
+                        ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap(),
+                        session_id,
+                        approver.device_id(),
+                        approver.generation(),
+                        hub_core::wire::Ed25519Signature::from_bytes([43; 64]),
+                    )
+                    .unwrap(),
             },
         };
         let proposal = create_pairing_authorization_proposal(&target, &transcript, 1).unwrap();

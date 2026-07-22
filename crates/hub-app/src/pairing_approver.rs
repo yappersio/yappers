@@ -1,6 +1,10 @@
 //! Root-device pairing approval and catch-up service lifetime.
 
-use std::{fmt, sync::Arc, time::SystemTime};
+use std::{
+    fmt,
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
 
 use hub_core::pairing::PairingQrPayload;
 use hub_crypto::{CryptoError, OsEntropy};
@@ -16,6 +20,9 @@ use crate::{
     sync::{DeviceSyncHandler, DeviceSyncRuntimeConfig},
 };
 
+const MAX_BOOTSTRAP_ATTEMPTS: usize = 3;
+const BOOTSTRAP_RETRY_DELAY: Duration = Duration::from_millis(200);
+
 pub struct PairingApproverServer {
     router: HubRouter,
     report: PairingBootstrapReport,
@@ -29,40 +36,78 @@ impl PairingApproverServer {
     ) -> Result<Self, PairingApproverError> {
         let node = app.unlock_local_device_windows()?.bind(mode).await?;
         let now_ms = wall_time_ms()?;
+        let preparing_app = Arc::clone(&app);
+        let preparing_identity = node.identity();
+        let preparing_endpoint = node.endpoint().clone();
+        let preparing_device = node.shared_signing_device();
+        let preparing_qr = PairingQrPayload {
+            version: qr.version,
+            offer: qr.offer.clone(),
+            session_secret: hub_core::pairing::PairingSessionSecret::from_bytes(
+                *qr.session_secret.as_bytes(),
+            ),
+        };
+        let prepared = tokio::task::spawn_blocking(move || {
+            let mut entropy = OsEntropy;
+            preparing_app.prepare_pairing_transcript_for_active_device(
+                preparing_identity,
+                &preparing_endpoint,
+                &preparing_device,
+                &preparing_qr,
+                now_ms,
+                &mut entropy,
+            )
+        })
+        .await
+        .map_err(|_| PairingApproverError::BlockingTask)??;
         let mut entropy = OsEntropy;
-        let prepared = app.prepare_pairing_transcript(&node, qr, now_ms, &mut entropy)?;
         let transcript = prepared.transcript().clone();
         let destination = prepared.destination();
 
         PairingClient::new()
-            .confirm(
+            .confirm_with_authority_pages(
                 node.endpoint(),
                 destination.clone(),
                 &transcript,
+                prepared.authority_pages(),
                 &qr.session_secret,
                 node.signing_device().encryption_key(),
                 &mut entropy,
             )
             .await?;
-        let approval = app.pairing_approval();
-        let received = approval
+        let received = app
+            .pairing_approval()
             .request_authorization(node.endpoint(), destination.clone(), transcript)
             .await?;
-        let prepared_authorization = approval.prepare_root_authorization(received)?;
-        let root = app.unlock_local_root_windows()?;
-        let authorized = approval.authorize_with_root(root, prepared_authorization)?;
-        app.activate_local_account()?
-            .ok_or(PairingApproverError::AccountNotInitialized)?;
+        let authorizing_app = Arc::clone(&app);
+        let approver_device = node.shared_signing_device();
+        let (authorized, prepared_bootstrap) = tokio::task::spawn_blocking(move || {
+            let approval = authorizing_app.pairing_approval();
+            let prepared_authorization = approval.prepare_root_authorization(received)?;
+            let root = authorizing_app.unlock_local_root_windows()?;
+            let authorized = approval.authorize_with_root(root, prepared_authorization)?;
+            authorizing_app
+                .activate_local_account()?
+                .ok_or(PairingApproverError::AccountNotInitialized)?;
+            let prepared_bootstrap = approval.prepare_bootstrap(approver_device, &authorized)?;
+            Ok::<_, PairingApproverError>((authorized, prepared_bootstrap))
+        })
+        .await
+        .map_err(|_| PairingApproverError::BlockingTask)??;
 
-        let proof = app.current_manifest_proof(authorized.account_id())?;
-        let prepared_bootstrap =
-            approval.prepare_bootstrap(node.shared_signing_device(), &authorized)?;
+        let authorized_manifest = authorized.manifest().clone();
         let (_, device, endpoint) = node.into_runtime_parts();
-        let catalog =
-            DeviceCatalogIngress::new(Arc::clone(&app), Arc::clone(&device), proof.clone())
-                .map_err(|error| PairingApproverError::DeviceCatalog(Box::new(error)))?;
-        let peer_governance =
-            PeerGovernanceIngress::new(Arc::clone(&app), Arc::clone(&device), proof)?;
+        let catalog = DeviceCatalogIngress::new_with_manifest(
+            Arc::clone(&app),
+            Arc::clone(&device),
+            authorized_manifest.clone(),
+        )
+        .map_err(|error| PairingApproverError::DeviceCatalog(Box::new(error)))?;
+        let peer_governance = PeerGovernanceIngress::new_with_manifest(
+            Arc::clone(&app),
+            Arc::clone(&device),
+            authorized_manifest,
+        )?;
         let router = HubRouterBuilder::new(endpoint)
             .accept_handler(
                 HubProtocol::DeviceCatalog,
@@ -82,20 +127,37 @@ impl PairingApproverServer {
                 PeerGovernanceHandler::new(peer_governance),
             )?
             .spawn()?;
-        let report = match approval
-            .send_bootstrap(
-                router.endpoint(),
-                destination,
-                &qr.session_secret,
-                &prepared_bootstrap,
-                &mut entropy,
-            )
-            .await
-        {
+        let approval = app.pairing_approval();
+        let mut attempt = 1;
+        let report_result = loop {
+            match approval
+                .send_bootstrap(
+                    router.endpoint(),
+                    destination.clone(),
+                    &qr.session_secret,
+                    &prepared_bootstrap,
+                    &mut entropy,
+                )
+                .await
+            {
+                Ok(report) => break Ok(report),
+                Err(error)
+                    if attempt < MAX_BOOTSTRAP_ATTEMPTS && retryable_bootstrap_error(&error) =>
+                {
+                    attempt += 1;
+                    tokio::time::sleep(BOOTSTRAP_RETRY_DELAY).await;
+                }
+                Err(error) if retryable_bootstrap_error(&error) => {
+                    break Err(PairingApproverError::BootstrapRetriesExhausted(error));
+                }
+                Err(error) => break Err(PairingApproverError::Approval(error)),
+            }
+        };
+        let report = match report_result {
             Ok(report) => report,
             Err(error) => {
                 let _ = router.shutdown().await;
-                return Err(error.into());
+                return Err(error);
             }
         };
         Ok(Self { router, report })
@@ -137,6 +199,18 @@ fn wall_time_ms() -> Result<u64, PairingApproverError> {
     u64::try_from(millis).map_err(|_| PairingApproverError::ClockOverflow)
 }
 
+fn retryable_bootstrap_error(error: &PairingApprovalError) -> bool {
+    matches!(
+        error,
+        PairingApprovalError::Network(
+            PairingClientError::Connect(_)
+                | PairingClientError::Stream(_)
+                | PairingClientError::Frame(_)
+                | PairingClientError::Timeout
+        )
+    )
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum PairingApproverError {
     #[error("local account is not initialized")]
@@ -147,6 +221,10 @@ pub enum PairingApproverError {
     ClockOverflow,
     #[error("pairing service failed to shut down")]
     RouterShutdown,
+    #[error("pairing bootstrap retries exhausted: {0}")]
+    BootstrapRetriesExhausted(PairingApprovalError),
+    #[error("pairing authorization worker failed")]
+    BlockingTask,
     #[error(transparent)]
     DeviceUnlock(#[from] LocalDeviceUnlockError),
     #[error(transparent)]
@@ -157,6 +235,8 @@ pub enum PairingApproverError {
     Activation(#[from] LocalAccountActivationError),
     #[error(transparent)]
     PairingRuntime(#[from] PairingRuntimeError),
+    #[error(transparent)]
+    ManifestAuthority(#[from] crate::ManifestAuthorityError),
     #[error(transparent)]
     PairingClient(#[from] PairingClientError),
     #[error(transparent)]

@@ -34,6 +34,8 @@ use crate::{
 };
 
 const MAX_AUTHENTICATED_HANDOFFS: usize = MAX_ACTIVE_PAIRING_SESSIONS;
+const AUTHORIZATION_STAGE_EVENT_CAPACITY: usize = MAX_ACTIVE_PAIRING_SESSIONS;
+const VALIDATION_STAGE_EVENT_CAPACITY: usize = MAX_ACTIVE_PAIRING_SESSIONS;
 const BOOTSTRAP_INSTALL_EVENT_CAPACITY: usize = MAX_ACTIVE_PAIRING_SESSIONS;
 const INITIAL_ADDRESSING_GENERATION: u32 = 1;
 
@@ -41,6 +43,17 @@ const INITIAL_ADDRESSING_GENERATION: u32 = 1;
 pub struct PairingBootstrapInstalled {
     pub account_id: AccountId,
     pub transcript: PairingPreAuthorizationTranscript,
+    pub authority: crate::CurrentManifestAuthority,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PairingAuthorizationStaged {
+    pub session_id: PairingSessionId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PairingValidationStarted {
+    pub session_id: PairingSessionId,
 }
 
 impl fmt::Debug for PairingBootstrapInstalled {
@@ -127,10 +140,11 @@ impl PairingClock for SystemPairingClock {
 pub struct PendingPairingClaim {
     session_id: PairingSessionId,
     prepared: PreparedPairingClaim,
+    verified_approver_manifest: hub_core::manifest::DeviceManifest,
 }
 
 #[derive(Clone, Copy)]
-struct ReservedPairingClaim {
+pub struct ReservedPairingClaim {
     session_id: PairingSessionId,
     claim_token: crate::PairingClaimToken,
 }
@@ -185,12 +199,16 @@ struct PairingServiceState<E> {
 struct AuthenticatedPairingHandoff {
     claim: AuthenticatedPairingClaim,
     session_secret: PairingSessionSecret,
+    verified_approver_manifest: hub_core::manifest::DeviceManifest,
+    bootstrap_install_event_pending: bool,
 }
 
 pub struct PairingConfirmationService<E, C> {
     initiator: Arc<DeviceKeyBundle>,
     bootstrap_store: Option<Arc<Store>>,
     endpoint_secret: Option<Arc<IrohEndpointSecret>>,
+    validation_started: broadcast::Sender<PairingValidationStarted>,
+    authorization_staged: broadcast::Sender<PairingAuthorizationStaged>,
     bootstrap_installs: broadcast::Sender<PairingBootstrapInstalled>,
     state: Arc<Mutex<PairingServiceState<E>>>,
     clock: Arc<C>,
@@ -202,6 +220,8 @@ impl<E, C> Clone for PairingConfirmationService<E, C> {
             initiator: Arc::clone(&self.initiator),
             bootstrap_store: self.bootstrap_store.as_ref().map(Arc::clone),
             endpoint_secret: self.endpoint_secret.as_ref().map(Arc::clone),
+            validation_started: self.validation_started.clone(),
+            authorization_staged: self.authorization_staged.clone(),
             bootstrap_installs: self.bootstrap_installs.clone(),
             state: Arc::clone(&self.state),
             clock: Arc::clone(&self.clock),
@@ -212,11 +232,15 @@ impl<E, C> Clone for PairingConfirmationService<E, C> {
 impl<E, C> PairingConfirmationService<E, C> {
     #[must_use]
     pub fn new(initiator: Arc<DeviceKeyBundle>, entropy: E, clock: C) -> Self {
+        let (validation_started, _) = broadcast::channel(VALIDATION_STAGE_EVENT_CAPACITY);
+        let (authorization_staged, _) = broadcast::channel(AUTHORIZATION_STAGE_EVENT_CAPACITY);
         let (bootstrap_installs, _) = broadcast::channel(BOOTSTRAP_INSTALL_EVENT_CAPACITY);
         Self {
             initiator,
             bootstrap_store: None,
             endpoint_secret: None,
+            validation_started,
+            authorization_staged,
             bootstrap_installs,
             state: Arc::new(Mutex::new(PairingServiceState {
                 registry: PairingSessionRegistry::new(),
@@ -247,6 +271,18 @@ impl<E, C> PairingConfirmationService<E, C> {
     #[must_use]
     pub fn subscribe_bootstrap_installs(&self) -> broadcast::Receiver<PairingBootstrapInstalled> {
         self.bootstrap_installs.subscribe()
+    }
+
+    #[must_use]
+    pub fn subscribe_authorization_staged(
+        &self,
+    ) -> broadcast::Receiver<PairingAuthorizationStaged> {
+        self.authorization_staged.subscribe()
+    }
+
+    #[must_use]
+    pub fn subscribe_validation_started(&self) -> broadcast::Receiver<PairingValidationStarted> {
+        self.validation_started.subscribe()
     }
 
     pub fn create_local(
@@ -299,7 +335,7 @@ impl<E, C> PairingConfirmationService<E, C> {
         C: PairingClock,
     {
         let now = self.clock.now();
-        let authenticated = {
+        let (authenticated, verified_approver_manifest) = {
             let mut state = self.lock_state()?;
             let Some(handoff) = state.authenticated.get(&request.session_id) else {
                 return Err(PairingConfirmationServiceError::MissingAuthenticatedHandoff);
@@ -315,7 +351,10 @@ impl<E, C> PairingConfirmationService<E, C> {
             request
                 .validate_for_transcript(authenticated.transcript())
                 .map_err(|_| PairingConfirmationServiceError::AuthorizationRequestMismatch)?;
-            authenticated.clone()
+            (
+                authenticated.clone(),
+                handoff.verified_approver_manifest.clone(),
+            )
         };
         let proposal = create_pairing_authorization_proposal(
             &self.initiator,
@@ -323,7 +362,16 @@ impl<E, C> PairingConfirmationService<E, C> {
             INITIAL_ADDRESSING_GENERATION,
         )
         .map_err(PairingConfirmationServiceError::Crypto)?;
-        self.stage_authorization_identity(authenticated.transcript(), &proposal)?;
+        let staged = self.stage_authorization_identity(
+            authenticated.transcript(),
+            &proposal,
+            &verified_approver_manifest,
+        )?;
+        if staged && self.renew_authenticated_for_bootstrap(&authenticated)? {
+            let _ = self.authorization_staged.send(PairingAuthorizationStaged {
+                session_id: request.session_id,
+            });
+        }
         Ok(proposal)
     }
 
@@ -331,9 +379,10 @@ impl<E, C> PairingConfirmationService<E, C> {
         &self,
         transcript: &PairingPreAuthorizationTranscript,
         proposal: &PairingAuthorizationProposal,
-    ) -> Result<(), PairingConfirmationServiceError> {
+        verified_approver_manifest: &hub_core::manifest::DeviceManifest,
+    ) -> Result<bool, PairingConfirmationServiceError> {
         let Some(store) = self.bootstrap_store.as_ref() else {
-            return Ok(());
+            return Ok(false);
         };
         let endpoint_secret = self
             .endpoint_secret
@@ -350,7 +399,9 @@ impl<E, C> PairingConfirmationService<E, C> {
         }
 
         if let Some(pending) = store.pending_paired_identity()? {
-            if !pending.matches_authorization(transcript, proposal) {
+            if !pending.matches_authorization(transcript, proposal)
+                || pending.verified_approver_manifest() != Some(verified_approver_manifest)
+            {
                 return Err(PairingConfirmationServiceError::IdentityStagingConflict);
             }
         } else {
@@ -360,14 +411,21 @@ impl<E, C> PairingConfirmationService<E, C> {
                 endpoint_secret,
                 &mut OsEntropy,
             )?;
-            let pending = PairedIdentity::new(device_vault, transcript.clone(), proposal.clone())?;
+            let pending = PairedIdentity::new_with_verified_approver_manifest(
+                device_vault,
+                transcript.clone(),
+                proposal.clone(),
+                verified_approver_manifest.clone(),
+            )?;
             store.stage_paired_identity(&pending)?;
         }
 
         let pending = store
             .pending_paired_identity()?
             .ok_or(PairingConfirmationServiceError::IdentityStagingConflict)?;
-        if !pending.matches_authorization(transcript, proposal) {
+        if !pending.matches_authorization(transcript, proposal)
+            || pending.verified_approver_manifest() != Some(verified_approver_manifest)
+        {
             return Err(PairingConfirmationServiceError::IdentityStagingConflict);
         }
         let vault = store.vault().unlock_device_windows(VaultKey::new(
@@ -391,7 +449,30 @@ impl<E, C> PairingConfirmationService<E, C> {
             return Err(PairingConfirmationServiceError::IdentityStagingConflict);
         }
         vault.lock();
-        Ok(())
+        Ok(true)
+    }
+
+    fn renew_authenticated_for_bootstrap(
+        &self,
+        authenticated: &AuthenticatedPairingClaim,
+    ) -> Result<bool, PairingConfirmationServiceError>
+    where
+        C: PairingClock,
+    {
+        let now = self.clock.now();
+        let session_id = authenticated.transcript().offer.session_id;
+        let mut state = self.lock_state()?;
+        let Some(handoff) = state.authenticated.get_mut(&session_id) else {
+            return Err(PairingConfirmationServiceError::MissingAuthenticatedHandoff);
+        };
+        if !handoff.claim.matches_claim(authenticated) {
+            return Err(PairingConfirmationServiceError::MissingAuthenticatedHandoff);
+        }
+        if handoff.claim.is_expired(now.monotonic_ms()) {
+            state.authenticated.remove(&session_id);
+            return Err(PairingConfirmationServiceError::ExpiredAuthenticatedHandoff);
+        }
+        Ok(handoff.claim.renew_for_bootstrap_stage(now.monotonic_ms()))
     }
 
     fn lock_state(
@@ -420,21 +501,37 @@ where
     C: PairingClock,
 {
     type Pending = PendingPairingClaim;
+    type PreAuthorizationAdmission = ReservedPairingClaim;
+
+    async fn admit_pre_authorization(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        transcript: &PairingPreAuthorizationTranscript,
+    ) -> Result<Self::PreAuthorizationAdmission, PairingServiceError> {
+        self.reserve_for_prepare(peer, transcript)
+            .map_err(|_| PairingServiceError::Rejected)
+    }
+
+    fn abort_pre_authorization(&self, admission: Self::PreAuthorizationAdmission) {
+        self.fail_reserved(admission);
+    }
 
     async fn prepare(
         &self,
+        admission: Self::PreAuthorizationAdmission,
         peer: AuthenticatedTransportPeer,
         transcript: PairingPreAuthorizationTranscript,
+        authority_pages: Vec<hub_core::manifest_authority::ManifestAuthorityPage>,
         exporter_secret: PairingExporterSecret,
         approver_confirmation: PairingConfirmation,
     ) -> Result<PreparedPairingResponse<Self::Pending>, PairingServiceError> {
-        let reserved = self
-            .reserve_for_prepare(peer, &transcript)
-            .map_err(|_| PairingServiceError::Rejected)?;
-        let mut reserved = ReservedClaimGuard::new(self, reserved);
+        let mut reserved = ReservedClaimGuard::new(self, admission);
+        let _ = self.validation_started.send(PairingValidationStarted {
+            session_id: transcript.offer.session_id,
+        });
         let proof_transcript = transcript.clone();
         let verified = match tokio::task::spawn_blocking(move || {
-            verify_pairing_approver_proof(&proof_transcript, peer)
+            verify_pairing_approver_proof(&proof_transcript, &authority_pages, peer)
         })
         .await
         {
@@ -494,7 +591,7 @@ where
         approver_confirmation: PairingConfirmation,
     ) -> Result<(PairingConfirmation, PendingPairingClaim), PairingConfirmationServiceError> {
         let reserved = self.reserve_for_prepare(peer, &transcript)?;
-        let verified = match verify_pairing_approver_proof(&transcript, peer) {
+        let verified = match verify_pairing_approver_proof(&transcript, &[], peer) {
             Ok(verified) => verified,
             Err(error) => {
                 self.record_failed_reserved(reserved);
@@ -586,6 +683,7 @@ where
         approver_confirmation: PairingConfirmation,
     ) -> Result<(PairingConfirmation, PendingPairingClaim), PairingConfirmationServiceError> {
         let now = self.clock.now();
+        let verified_approver_manifest = verified.manifest().clone();
         let mut state = self.lock_state()?;
         if !state.pending_handoffs.contains(&reserved.session_id) {
             return Err(PairingConfirmationServiceError::MissingPendingHandoff);
@@ -627,6 +725,7 @@ where
             PendingPairingClaim {
                 session_id: reserved.session_id,
                 prepared,
+                verified_approver_manifest,
             },
         ))
     }
@@ -688,6 +787,8 @@ where
                     AuthenticatedPairingHandoff {
                         claim: authenticated,
                         session_secret,
+                        verified_approver_manifest: pending.verified_approver_manifest,
+                        bootstrap_install_event_pending: false,
                     },
                 );
                 debug_assert!(replaced.is_none());

@@ -372,7 +372,7 @@ impl SignedOpDocument {
             return Ok(AppendOutcome::AlreadyPresent);
         }
 
-        let mut candidate = self.document.fork();
+        let mut candidate = self.fork_document();
         if visible_is_empty {
             candidate
                 .put(ROOT, key, ScalarValue::Bytes(bytes))
@@ -402,8 +402,8 @@ impl SignedOpDocument {
         if self.descriptor != other.descriptor {
             return Err(DocumentError::DescriptorMismatch);
         }
-        let mut candidate = self.document.fork();
-        let mut incoming = other.document.fork();
+        let mut candidate = self.fork_document();
+        let mut incoming = other.fork_document();
         candidate
             .merge(&mut incoming)
             .map_err(DocumentError::Automerge)?;
@@ -424,7 +424,7 @@ impl SignedOpDocument {
             descriptor: self.descriptor.clone(),
             actor: self.actor.clone(),
             limits: self.limits,
-            document: self.document.fork(),
+            document: self.fork_document(),
             metrics: self.metrics,
         }
     }
@@ -438,18 +438,19 @@ impl SignedOpDocument {
         state: &mut State,
         message: Message,
     ) -> Result<CandidateReceive, CandidateReceiveError> {
-        let mut candidate = self.document.fork();
-        let before = candidate.get_changes_meta(&[]).len();
+        let before_bytes = self.document.save_nocompress();
+        let mut candidate = self.fork_document();
+        let before_changes = candidate.get_changes_meta(&[]).len();
         let received = candidate.sync().receive_sync_message(state, message);
         let after = candidate.get_changes_meta(&[]).len();
-        let processed_changes = after.saturating_sub(before);
+        let processed_changes = after.saturating_sub(before_changes);
         if let Err(error) = received {
             return Err(CandidateReceiveError {
                 processed_changes,
                 error: Box::new(DocumentError::Automerge(error)),
             });
         }
-        let metrics =
+        let validated =
             self.validate_candidate(candidate)
                 .map_err(|error| CandidateReceiveError {
                     processed_changes,
@@ -457,14 +458,22 @@ impl SignedOpDocument {
                 })?;
         Ok(CandidateReceive {
             processed_changes,
-            metrics,
+            document_changed: before_bytes != validated.bytes,
+            metrics: validated.metrics,
+            bytes: validated.bytes,
         })
+    }
+
+    fn fork_document(&mut self) -> AutoCommit {
+        let mut document = self.document.fork();
+        document.set_actor(self.actor.automerge_id(&self.descriptor));
+        document
     }
 
     fn validate_candidate(
         &mut self,
         mut candidate: AutoCommit,
-    ) -> Result<DocumentMetrics, DocumentError> {
+    ) -> Result<ValidatedCandidate, DocumentError> {
         let extracted = extract_history(&mut candidate, &self.descriptor, self.limits)?;
         ensure_no_schema_rejections(&extracted)?;
         let bytes = candidate.save_nocompress();
@@ -477,7 +486,7 @@ impl SignedOpDocument {
         let metrics = DocumentMetrics::from_extracted(bytes.len(), &extracted);
         self.document = candidate;
         self.metrics = metrics;
-        Ok(metrics)
+        Ok(ValidatedCandidate { metrics, bytes })
     }
 
     fn validate_operation_descriptor(&self, operation: &SignedOp) -> Result<(), DocumentError> {
@@ -499,7 +508,14 @@ pub(super) struct CandidateReceiveError {
 
 pub(super) struct CandidateReceive {
     pub(super) processed_changes: usize,
+    pub(super) document_changed: bool,
     pub(super) metrics: DocumentMetrics,
+    pub(super) bytes: Vec<u8>,
+}
+
+struct ValidatedCandidate {
+    metrics: DocumentMetrics,
+    bytes: Vec<u8>,
 }
 
 fn initial_key_dependencies(

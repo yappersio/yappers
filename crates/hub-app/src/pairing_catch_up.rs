@@ -1,3 +1,14 @@
+use crate::{
+    DeviceCatalogError, FetchedDeviceCatalog, HubAccountRebuildError, HubApp, PeerGovernanceError,
+    RebuildAccountViewError,
+    account_view_publication::prepare_rebuilt_account_view_with_authority,
+    device_catalog::manifest_and_summaries_from_prepared,
+    friend_ingress::validate_manifest_proof,
+    sync::{
+        AccountDocumentDescriptor, DeviceSyncClient, DeviceSyncNetworkError, DeviceSyncReport,
+        DeviceSyncRuntimeConfig, DeviceSyncTarget,
+    },
+};
 use hub_core::{
     device_catalog::CatalogEntry,
     ids::{CatalogId, DocumentId, IrohEndpointId},
@@ -9,18 +20,6 @@ use hub_net::{IrohEndpoint, IrohEndpointAddr};
 use hub_store::{
     PairingBootstrapStoreError, PairingReadyState, PairingWriterAuthority,
     RelationshipDocumentDescriptor,
-};
-use hub_viewbase::ExternalContactEvidenceCatalog;
-
-use crate::{
-    DeviceCatalogError, FetchedDeviceCatalog, HubAccountRebuildError, HubApp, PeerGovernanceError,
-    RebuildAccountViewError,
-    device_catalog::current_manifest_and_summaries,
-    friend_ingress::validate_manifest_proof,
-    sync::{
-        AccountDocumentDescriptor, DeviceSyncClient, DeviceSyncNetworkError, DeviceSyncReport,
-        DeviceSyncRuntimeConfig, DeviceSyncTarget,
-    },
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,13 +60,51 @@ impl<'app> PairingCatchUpUseCases<'app> {
         fetched: &FetchedDeviceCatalog,
         entropy: &mut E,
     ) -> Result<PairingCatchUpReport, PairingCatchUpError> {
+        let validated =
+            validate_manifest_proof(local_manifest_proof).map_err(DeviceCatalogError::from)?;
+        let authority = crate::CurrentManifestAuthority::from_manifest_and_operations(
+            validated.manifest,
+            validated.proof.governance_operations.into_inner(),
+        )?;
         let account_id = fetched.account_id();
         let result = self
             .complete_once(
                 endpoint,
                 destination,
                 local_device,
-                local_manifest_proof,
+                &authority,
+                fetched,
+                entropy,
+            )
+            .await;
+        if result
+            .as_ref()
+            .is_err_and(|error| error.history_is_unavailable())
+        {
+            self.app
+                .store()
+                .pairing_bootstraps()
+                .mark_history_unavailable(account_id)?;
+        }
+        result
+    }
+
+    pub async fn complete_with_authority<E: EntropySource>(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+        local_device: &DeviceKeyBundle,
+        local_authority: &crate::CurrentManifestAuthority,
+        fetched: &FetchedDeviceCatalog,
+        entropy: &mut E,
+    ) -> Result<PairingCatchUpReport, PairingCatchUpError> {
+        let account_id = fetched.account_id();
+        let result = self
+            .complete_once(
+                endpoint,
+                destination,
+                local_device,
+                local_authority,
                 fetched,
                 entropy,
             )
@@ -89,7 +126,7 @@ impl<'app> PairingCatchUpUseCases<'app> {
         endpoint: &IrohEndpoint,
         destination: IrohEndpointAddr,
         local_device: &DeviceKeyBundle,
-        local_manifest_proof: &ManifestProofBytes,
+        local_authority: &crate::CurrentManifestAuthority,
         fetched: &FetchedDeviceCatalog,
         entropy: &mut E,
     ) -> Result<PairingCatchUpReport, PairingCatchUpError> {
@@ -101,7 +138,7 @@ impl<'app> PairingCatchUpUseCases<'app> {
                 endpoint,
                 &destination,
                 local_device,
-                local_manifest_proof,
+                local_authority,
                 writer_manifest_id,
                 fetched,
             )?;
@@ -119,16 +156,18 @@ impl<'app> PairingCatchUpUseCases<'app> {
             endpoint,
             &destination,
             local_device,
-            local_manifest_proof,
+            local_authority,
             fetched.requester_manifest_id(),
             fetched,
         )?;
-        self.app.device_catalog().record_pairing_catch_up(fetched)?;
+        self.app
+            .device_catalog()
+            .record_pairing_catch_up(fetched, local_authority)?;
         self.app
             .store()
             .pairing_bootstraps()
             .mark_catching_up(fetched.account_id())?;
-        self.install_sync_authority(fetched)?;
+        self.install_sync_authority(local_authority)?;
 
         let mut refreshed_peer_governance = 0_u32;
         for requirement in fetched.refresh_requirements() {
@@ -142,11 +181,11 @@ impl<'app> PairingCatchUpUseCases<'app> {
             let result = self
                 .app
                 .peer_governance()
-                .refresh(
+                .refresh_with_authority(
                     endpoint,
                     destination.clone(),
                     local_device,
-                    local_manifest_proof,
+                    local_authority,
                     fetched.responder_device_id(),
                     fetched.responder_device_generation(),
                     requirement.peer_account,
@@ -172,7 +211,7 @@ impl<'app> PairingCatchUpUseCases<'app> {
         }
         self.app
             .device_catalog()
-            .install_historical_manifests(fetched)?;
+            .install_historical_manifests(fetched, local_authority)?;
 
         let mut documents = Vec::with_capacity(fetched.entries().len());
         let core = account_core_entry(fetched.entries().iter())?;
@@ -183,16 +222,18 @@ impl<'app> PairingCatchUpUseCases<'app> {
             document_id: core.document_id,
             sync,
         });
-        self.app
-            .rebuild_account_view(fetched.account_id())
-            .map_err(PairingCatchUpError::account_view)?;
+        let prepared_after_core = self
+            .prepare_final_account_view(fetched.account_id())
+            .await?;
+        self.publish_rebuilt_account_view(&prepared_after_core)?;
         let ready = self
             .app
             .store()
             .activity_retention()
             .ready(fetched.account_id())?
             .ok_or(PairingCatchUpError::ActivityRetentionUnavailable)?;
-        self.app.store().documents().gc_retired_activity(&ready)?;
+        let gc = self.app.store().documents().gc_retired_activity(&ready)?;
+        let mut evidence_changed = !gc.detached_document_ids.is_empty();
         for entry in fetched
             .entries()
             .iter()
@@ -201,15 +242,22 @@ impl<'app> PairingCatchUpUseCases<'app> {
             let sync = self
                 .sync_entry(endpoint, destination.clone(), local_device, fetched, entry)
                 .await?;
+            evidence_changed = true;
             documents.push(PairingDocumentSyncReport {
                 document_id: entry.document_id,
                 sync,
             });
         }
 
-        self.verify_exact_targets(fetched)?;
+        let prepared = if evidence_changed {
+            self.prepare_final_account_view(fetched.account_id())
+                .await?
+        } else {
+            prepared_after_core
+        };
+        self.verify_exact_targets(fetched, &prepared)?;
         self.app
-            .complete_pairing_catch_up(fetched.account_id())
+            .complete_prepared_pairing_catch_up(prepared)
             .map_err(PairingCatchUpError::account_view)?;
         let restored_peer_routes = u32::try_from(fetched.hub_cards().len())
             .map_err(|_| PairingCatchUpError::ReportOverflow)?;
@@ -257,19 +305,42 @@ impl<'app> PairingCatchUpUseCases<'app> {
 
     fn install_sync_authority(
         &self,
-        fetched: &FetchedDeviceCatalog,
+        authority: &crate::CurrentManifestAuthority,
     ) -> Result<(), PairingCatchUpError> {
-        let descriptors = fetched
-            .entries()
-            .iter()
-            .filter_map(|entry| entry.descriptor.account.clone())
-            .collect::<Vec<_>>();
-        self.app.rebuild_account(
-            fetched.account_id(),
-            descriptors.as_slice(),
-            &ExternalContactEvidenceCatalog::empty(),
-        )?;
+        self.app.install_current_authority(authority)?;
         Ok(())
+    }
+
+    async fn prepare_final_account_view(
+        &self,
+        account_id: hub_core::ids::AccountId,
+    ) -> Result<crate::account_view_publication::PreparedAccountViewPublication, PairingCatchUpError>
+    {
+        let authority = self
+            .app
+            .cached_current_authority(account_id)
+            .map_err(RebuildAccountViewError::from)
+            .map_err(PairingCatchUpError::account_view)?;
+        let store = self.app.shared_store();
+        tokio::task::spawn_blocking(move || {
+            prepare_rebuilt_account_view_with_authority(&store, account_id, authority.as_deref())
+        })
+        .await
+        .map_err(|_| PairingCatchUpError::ValidationTaskFailed)?
+        .map_err(RebuildAccountViewError::from)
+        .map_err(PairingCatchUpError::account_view)
+    }
+
+    fn publish_rebuilt_account_view(
+        &self,
+        prepared: &crate::account_view_publication::PreparedAccountViewPublication,
+    ) -> Result<(), PairingCatchUpError> {
+        self.app
+            .store()
+            .account_views()
+            .publish_rebuilt_checkpoint(&prepared.evidence, &prepared.checkpoint)
+            .map_err(RebuildAccountViewError::from)
+            .map_err(PairingCatchUpError::account_view)
     }
 
     async fn sync_entry(
@@ -316,6 +387,7 @@ impl<'app> PairingCatchUpUseCases<'app> {
     fn verify_exact_targets(
         &self,
         fetched: &FetchedDeviceCatalog,
+        prepared: &crate::account_view_publication::PreparedAccountViewPublication,
     ) -> Result<(), PairingCatchUpError> {
         let local = self
             .app
@@ -331,7 +403,7 @@ impl<'app> PairingCatchUpUseCases<'app> {
         if !exact_catalog {
             return Err(PairingCatchUpError::CatalogTargetMismatch);
         }
-        let (manifest, summaries) = current_manifest_and_summaries(self.app, fetched.account_id())?;
+        let (manifest, summaries) = manifest_and_summaries_from_prepared(self.app, prepared)?;
         if manifest.manifest_id != fetched.requester_manifest_id() {
             return Err(PairingCatchUpError::AuthorityChanged);
         }
@@ -377,15 +449,14 @@ fn validate_source(
     endpoint: &IrohEndpoint,
     destination: &IrohEndpointAddr,
     local_device: &DeviceKeyBundle,
-    local_manifest_proof: &ManifestProofBytes,
+    local_authority: &crate::CurrentManifestAuthority,
     expected_manifest_id: hub_core::ids::ManifestId,
     fetched: &FetchedDeviceCatalog,
 ) -> Result<(), PairingCatchUpError> {
     let initiator_endpoint_id = IrohEndpointId::from_bytes(*endpoint.id().as_bytes());
     let responder_endpoint_id = IrohEndpointId::from_bytes(*destination.id.as_bytes());
-    let proof = validate_manifest_proof(local_manifest_proof).map_err(DeviceCatalogError::from)?;
-    let requester = proof
-        .manifest
+    let requester = local_authority
+        .manifest()
         .id_body
         .active_devices
         .as_slice()
@@ -399,8 +470,8 @@ fn validate_source(
     {
         return Err(PairingCatchUpError::TargetEndpointMismatch);
     }
-    if proof.manifest.id_body.account_id != fetched.account_id()
-        || proof.manifest.manifest_id != expected_manifest_id
+    if local_authority.manifest().id_body.account_id != fetched.account_id()
+        || local_authority.manifest().manifest_id != expected_manifest_id
         || local_device.device_id() != fetched.requester_device_id()
         || local_device.generation() != fetched.requester_device_generation()
         || requester.is_none_or(|entry| {
@@ -451,12 +522,18 @@ pub enum PairingCatchUpError {
     AuthorityChanged,
     #[error("validated activity-retention state is unavailable")]
     ActivityRetentionUnavailable,
+    #[error("pairing catch-up validation task failed")]
+    ValidationTaskFailed,
     #[error(transparent)]
     Catalog(Box<DeviceCatalogError>),
+    #[error(transparent)]
+    ManifestAuthority(#[from] crate::ManifestAuthorityError),
     #[error(transparent)]
     Bootstrap(#[from] PairingBootstrapStoreError),
     #[error(transparent)]
     Rebuild(#[from] HubAccountRebuildError),
+    #[error(transparent)]
+    SyncAuthority(#[from] crate::SyncAuthorityStateError),
     #[error(transparent)]
     Store(#[from] hub_store::DocumentStoreError),
     #[error(transparent)]

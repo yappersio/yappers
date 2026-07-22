@@ -433,6 +433,76 @@ impl<'store> DocumentRepository<'store> {
         )
     }
 
+    pub fn commit_peer_state_only(
+        &self,
+        descriptor: &DocumentDescriptor,
+        expected_revision: u64,
+        expected_authority: &PeerCommitAuthority,
+        peer_update: &PeerSyncStateUpdate,
+    ) -> Result<DocumentPeerCommit, DocumentStoreError> {
+        validate_descriptor(descriptor)?;
+        validate_peer_updates(
+            descriptor.account_id,
+            descriptor.document_id,
+            std::slice::from_ref(peer_update),
+        )?;
+        validate_transport_binding_scope(
+            descriptor.account_id,
+            peer_update,
+            &expected_authority.transport_binding,
+        )?;
+        let key = document_key(descriptor.account_id, descriptor.document_id);
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        durable_write(&mut write)?;
+        enforce_activity_retention_in_write(&write, descriptor)?;
+        enforce_governance_frontier(
+            &write,
+            descriptor.account_id,
+            &expected_authority.governance_frontier,
+        )?;
+        crate::transport_binding::enforce_commit_token(
+            &write,
+            &expected_authority.transport_binding,
+        )?;
+        let current = {
+            let documents = write
+                .open_table(schema::DOCUMENTS)
+                .map_err(StoreError::from)?;
+            let current = documents
+                .get(key.as_slice())
+                .map_err(StoreError::from)?
+                .map(|value| value.value().to_vec())
+                .ok_or(DocumentStoreError::DocumentNotFound)?;
+            decode_document(descriptor.account_id, descriptor.document_id, &current)?
+        };
+        if current.descriptor != *descriptor {
+            return Err(DocumentStoreError::DescriptorConflict);
+        }
+        if current.revision != expected_revision {
+            return Err(DocumentStoreError::DocumentConflict {
+                expected: Some(expected_revision),
+                actual: Some(current.revision),
+            });
+        }
+        let peer_states = prepare_merged_peer_update(
+            &write,
+            descriptor.account_id,
+            descriptor.document_id,
+            peer_update,
+        )?;
+        remove_peer_states(&write, descriptor.account_id, descriptor.document_id)?;
+        persist_peer_states(&write, &peer_states)?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(DocumentPeerCommit {
+            document: current,
+            peer_states,
+        })
+    }
+
     pub fn compare_and_replace_relationship_with_peer_state(
         &self,
         descriptor: &RelationshipDocumentDescriptor,

@@ -10,7 +10,10 @@ use std::{
 use hub_core::{
     bounded::{BoundedString, LimitError},
     ids::{IrohEndpointId, PairingSessionId},
-    limits::{DIRECT_ADDRESS_STRING_BYTES, PAIRING_SESSION_CONTROL_TTL_MS, RELAY_URL_BYTES},
+    limits::{
+        DIRECT_ADDRESS_STRING_BYTES, PAIRING_AUTHORIZED_BOOTSTRAP_WAIT_TTL_MS,
+        PAIRING_SESSION_CONTROL_TTL_MS, RELAY_URL_BYTES,
+    },
     pairing::{
         PairingDirectAddresses, PairingQrPayload, PairingRelayUrls, PairingSessionOffer,
         PairingSessionSecret,
@@ -33,10 +36,11 @@ use hub_store::{
 use tokio::sync::broadcast;
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::pairing_service::{PairingAuthorizationStaged, PairingValidationStarted};
 use crate::{
-    DeviceCatalogError, HubApp, PairingCatchUpError, PairingCatchUpReport,
-    PairingConfirmationService, PairingConfirmationServiceError, PairingRuntimeError,
-    SystemPairingClock,
+    DeviceCatalogError, HubApp, PairingBootstrapInstalled, PairingCatchUpError,
+    PairingCatchUpReport, PairingConfirmationService, PairingConfirmationServiceError,
+    PairingRuntimeError, SystemPairingClock,
 };
 
 mod recovery;
@@ -60,7 +64,9 @@ pub struct PendingDevicePairing {
     app: Arc<HubApp>,
     device: Arc<DeviceKeyBundle>,
     router: HubRouter,
-    bootstrap_installs: broadcast::Receiver<crate::PairingBootstrapInstalled>,
+    validation_started: broadcast::Receiver<PairingValidationStarted>,
+    authorization_staged: broadcast::Receiver<PairingAuthorizationStaged>,
+    bootstrap_installs: broadcast::Receiver<PairingBootstrapInstalled>,
     session_id: PairingSessionId,
     expires_at_ms: u64,
     pairing_code: Zeroizing<String>,
@@ -97,6 +103,8 @@ impl PendingDevicePairing {
             SystemPairingClock::new(),
             app.shared_store(),
         );
+        let validation_started = service.subscribe_validation_started();
+        let authorization_staged = service.subscribe_authorization_staged();
         let bootstrap_installs = service.subscribe_bootstrap_installs();
         service.create_local(payload)?;
         let router = HubRouterBuilder::new(endpoint)
@@ -107,6 +115,8 @@ impl PendingDevicePairing {
             app,
             device,
             router,
+            validation_started,
+            authorization_staged,
             bootstrap_installs,
             session_id,
             expires_at_ms,
@@ -160,19 +170,29 @@ impl PendingDevicePairing {
     where
         F: FnMut(DevicePairingProgress),
     {
-        let installed = tokio::time::timeout(
+        let installed = match tokio::time::timeout(
             Duration::from_millis(PAIRING_SESSION_CONTROL_TTL_MS),
-            async {
-                loop {
-                    let event = self.bootstrap_installs.recv().await?;
-                    if event.transcript.offer.session_id == self.session_id {
-                        return Ok::<_, broadcast::error::RecvError>(event);
-                    }
-                }
-            },
+            self.wait_for_initial_stage(),
         )
         .await
-        .map_err(|_| DevicePairingError::Timeout)??;
+        .map_err(|_| DevicePairingError::Timeout)??
+        {
+            PairingWait::Bootstrap(installed) => installed,
+            PairingWait::ValidationStarted => match tokio::time::timeout(
+                Duration::from_millis(PAIRING_AUTHORIZED_BOOTSTRAP_WAIT_TTL_MS),
+                self.wait_for_validation_stage(),
+            )
+            .await
+            .map_err(|_| DevicePairingError::Timeout)??
+            {
+                PairingWait::Bootstrap(installed) => installed,
+                PairingWait::AuthorizationStaged => self.wait_for_authorized_bootstrap().await?,
+                PairingWait::ValidationStarted => {
+                    unreachable!("validation wait excludes validation events")
+                }
+            },
+            PairingWait::AuthorizationStaged => self.wait_for_authorized_bootstrap().await?,
+        };
         let mut entropy = OsEntropy;
         on_progress(DevicePairingProgress::CatchingUp);
 
@@ -192,15 +212,15 @@ impl PendingDevicePairing {
             &binding.unsigned.direct_addresses,
             &binding.unsigned.relay_urls,
         )?;
-        let local_proof = self.app.current_manifest_proof(installed.account_id)?;
+        let local_authority = installed.authority;
         let fetched = self
             .app
             .device_catalog()
-            .fetch(
+            .fetch_with_authority(
                 self.router.endpoint(),
                 destination.clone(),
                 &self.device,
-                &local_proof,
+                &local_authority,
                 installed.transcript.challenge.approver_device_id,
                 installed.transcript.challenge.approver_device_generation,
                 &mut entropy,
@@ -210,11 +230,11 @@ impl PendingDevicePairing {
         let catch_up = self
             .app
             .pairing_catch_up()
-            .complete(
+            .complete_with_authority(
                 self.router.endpoint(),
                 destination,
                 &self.device,
-                &local_proof,
+                &local_authority,
                 &fetched,
                 &mut entropy,
             )
@@ -223,6 +243,81 @@ impl PendingDevicePairing {
         let identity = self.app.store().finalize_paired_identity()?;
         Ok(DevicePairingReport { identity, catch_up })
     }
+
+    async fn wait_for_authorized_bootstrap(
+        &mut self,
+    ) -> Result<PairingBootstrapInstalled, DevicePairingError> {
+        tokio::time::timeout(
+            Duration::from_millis(PAIRING_AUTHORIZED_BOOTSTRAP_WAIT_TTL_MS),
+            self.wait_for_bootstrap_install(),
+        )
+        .await
+        .map_err(|_| DevicePairingError::Timeout)?
+        .map_err(DevicePairingError::BootstrapEvent)
+    }
+
+    async fn wait_for_initial_stage(&mut self) -> Result<PairingWait, broadcast::error::RecvError> {
+        loop {
+            tokio::select! {
+                event = self.bootstrap_installs.recv() => {
+                    let event = event?;
+                    if event.transcript.offer.session_id == self.session_id {
+                        return Ok(PairingWait::Bootstrap(event));
+                    }
+                }
+                event = self.authorization_staged.recv() => {
+                    let event = event?;
+                    if event.session_id == self.session_id {
+                        return Ok(PairingWait::AuthorizationStaged);
+                    }
+                }
+                event = self.validation_started.recv() => {
+                    let event = event?;
+                    if event.session_id == self.session_id {
+                        return Ok(PairingWait::ValidationStarted);
+                    }
+                }
+            }
+        }
+    }
+
+    async fn wait_for_validation_stage(
+        &mut self,
+    ) -> Result<PairingWait, broadcast::error::RecvError> {
+        loop {
+            tokio::select! {
+                event = self.bootstrap_installs.recv() => {
+                    let event = event?;
+                    if event.transcript.offer.session_id == self.session_id {
+                        return Ok(PairingWait::Bootstrap(event));
+                    }
+                }
+                event = self.authorization_staged.recv() => {
+                    let event = event?;
+                    if event.session_id == self.session_id {
+                        return Ok(PairingWait::AuthorizationStaged);
+                    }
+                }
+            }
+        }
+    }
+
+    async fn wait_for_bootstrap_install(
+        &mut self,
+    ) -> Result<PairingBootstrapInstalled, broadcast::error::RecvError> {
+        loop {
+            let event = self.bootstrap_installs.recv().await?;
+            if event.transcript.offer.session_id == self.session_id {
+                return Ok(event);
+            }
+        }
+    }
+}
+
+enum PairingWait {
+    Bootstrap(PairingBootstrapInstalled),
+    ValidationStarted,
+    AuthorizationStaged,
 }
 
 impl fmt::Debug for PendingDevicePairing {
@@ -313,6 +408,8 @@ fn wall_time_ms() -> Result<u64, DevicePairingError> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum DevicePairingError {
+    #[error(transparent)]
+    ManifestAuthority(#[from] crate::ManifestAuthorityError),
     #[error("local identity is already initialized")]
     IdentityAlreadyInitialized,
     #[error("an interrupted pairing must be recovered before starting a new session")]

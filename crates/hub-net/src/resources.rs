@@ -7,8 +7,12 @@ use std::{
 };
 
 use hub_core::{
+    account_governance::MAX_ACCOUNT_GOVERNANCE_COMPACT_EVIDENCE_BODY_BYTES,
+    frame::FRAME_HEADER_LEN,
+    hub_card_governance_bootstrap::MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES,
     ids::{AccountId, IrohEndpointId as CoreEndpointId},
     limits::{ROOM_LIVE_INBOUND_SESSIONS_PER_ACCOUNT, ROOM_LIVE_INBOUND_SESSIONS_PER_ENDPOINT},
+    manifest_authority::{MAX_MANIFEST_AUTHORITY_PAGES, ManifestAuthorityCarrier},
 };
 use iroh::{Endpoint, EndpointAddr, EndpointId, Watcher};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast};
@@ -18,6 +22,39 @@ use crate::HubProtocol;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 
 const CONNECTION_EVENT_CAPACITY: usize = 64;
+const DEFAULT_PAIRING_PRE_AUTHORIZED_SESSIONS: usize = 2;
+const DEFAULT_PAIRING_PRE_AUTHORIZED_SESSIONS_PER_ENDPOINT: usize = 1;
+const DEFAULT_PAIRING_PRE_AUTHORIZED_BYTES: usize = 128 * 1024 * 1024;
+
+/// Slowest admitted authority-page transfer rate. This is deliberately below
+/// normal relay throughput so valid large account closures have room to finish.
+pub const AUTHORITY_TRANSFER_MIN_RATE_BYTES_PER_SECOND: u64 = 128 * 1024;
+/// Fixed scheduling and canonical decode allowance for each admitted page.
+pub const AUTHORITY_TRANSFER_PAGE_ALLOWANCE: Duration = Duration::from_secs(1);
+/// Finite router ceiling for authority-bearing protocol handlers.
+pub const AUTHORITY_TRANSFER_HARD_MAX: Duration = Duration::from_secs(20 * 60);
+/// Per-frame deadline for admitted authority pages, including the wire header.
+pub const AUTHORITY_PAGE_FRAME_TIMEOUT: Duration = authority_page_frame_timeout_for_body_bytes(
+    if MAX_ACCOUNT_GOVERNANCE_COMPACT_EVIDENCE_BODY_BYTES
+        > MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES
+    {
+        MAX_ACCOUNT_GOVERNANCE_COMPACT_EVIDENCE_BODY_BYTES
+    } else {
+        MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES
+    },
+);
+
+const NANOS_PER_SECOND: u64 = 1_000_000_000;
+
+const fn authority_page_frame_timeout_for_body_bytes(body_bytes: usize) -> Duration {
+    let wire_bytes = body_bytes.saturating_add(FRAME_HEADER_LEN) as u64;
+    let transfer_nanos = wire_bytes
+        .saturating_mul(NANOS_PER_SECOND)
+        .div_ceil(AUTHORITY_TRANSFER_MIN_RATE_BYTES_PER_SECOND);
+    Duration::from_nanos(
+        transfer_nanos.saturating_add(AUTHORITY_TRANSFER_PAGE_ALLOWANCE.as_nanos() as u64),
+    )
+}
 
 /// One successful outbound Hub protocol connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,14 +158,15 @@ impl ProtocolLimits {
     #[must_use]
     pub const fn for_protocol(protocol: HubProtocol) -> Self {
         match protocol {
-            HubProtocol::FriendRequest => Self::new(8, 2, 1, 5, 125, 15, 15),
+            HubProtocol::FriendRequest => Self::authority_transfer(8, 2, 1, 5, 125, 15, 15),
             HubProtocol::FriendPacket => Self::new(16, 4, 4, 10, 60, 15, 15),
             HubProtocol::DeviceSync => Self::new(8, 2, 2, 10, 65, 15, 15),
-            HubProtocol::Pairing => Self::new(8, 2, 2, 10, 60, 15, 15),
+            HubProtocol::Pairing => Self::authority_transfer(8, 2, 2, 10, 120, 15, 15),
             HubProtocol::Mailbox => Self::new(16, 4, 4, 10, 60, 15, 15),
-            HubProtocol::DeviceCatalog
-            | HubProtocol::PeerGovernance
-            | HubProtocol::ManifestRefresh => Self::new(8, 2, 1, 10, 60, 15, 15),
+            HubProtocol::DeviceCatalog | HubProtocol::PeerGovernance => {
+                Self::authority_transfer(8, 2, 1, 10, 60, 15, 15)
+            }
+            HubProtocol::ManifestRefresh => Self::authority_transfer(8, 2, 1, 10, 60, 15, 15),
             HubProtocol::RoomLive => Self::new_long_lived(32, 4, 32, 5, 15, 5, 5),
             HubProtocol::RoomSync => Self::new(8, 2, 1, 10, 125, 15, 15),
             HubProtocol::RoomBootstrap => Self::new(8, 2, 1, 10, 125, 15, 15),
@@ -182,6 +220,28 @@ impl ProtocolLimits {
         limits
     }
 
+    const fn authority_transfer(
+        max_connections: usize,
+        max_inbound_connections_per_endpoint: usize,
+        max_streams: usize,
+        handshake_seconds: u64,
+        connection_seconds: u64,
+        read_seconds: u64,
+        write_seconds: u64,
+    ) -> Self {
+        let mut limits = Self::new(
+            max_connections,
+            max_inbound_connections_per_endpoint,
+            max_streams,
+            handshake_seconds,
+            connection_seconds,
+            read_seconds,
+            write_seconds,
+        );
+        limits.handler_timeout = Some(AUTHORITY_TRANSFER_HARD_MAX);
+        limits
+    }
+
     const fn byte_stream() -> Self {
         let mut limits = Self::new_long_lived(64, 4, 128, 10, 1_800, 60, 60);
         limits.max_bi_streams = 2;
@@ -195,6 +255,38 @@ impl ProtocolLimits {
         limits.max_uni_streams = 0;
         limits
     }
+}
+
+/// Absolute exchange budget after a valid authority carrier was admitted.
+///
+/// Inline carriers retain `connection_timeout`. Paged carriers add transfer
+/// time for exact committed closure bytes plus one bounded allowance for every
+/// page that commitment can admit, then clamp to the finite router ceiling.
+#[must_use]
+pub fn manifest_authority_exchange_timeout(
+    limits: ProtocolLimits,
+    authority: &ManifestAuthorityCarrier,
+) -> Duration {
+    if !authority.requires_pages() {
+        return limits.connection_timeout;
+    }
+
+    let commitment = &authority.binding.unsigned.commitment;
+    let bytes = u64::from(commitment.aggregate_closure_byte_count);
+    let transfer_seconds = bytes.div_ceil(AUTHORITY_TRANSFER_MIN_RATE_BYTES_PER_SECOND);
+    let page_count = usize::min(
+        MAX_MANIFEST_AUTHORITY_PAGES,
+        commitment.operation_count as usize,
+    ) as u64;
+    let page_seconds = AUTHORITY_TRANSFER_PAGE_ALLOWANCE
+        .as_secs()
+        .saturating_mul(page_count);
+    limits
+        .connection_timeout
+        .saturating_add(Duration::from_secs(
+            transfer_seconds.saturating_add(page_seconds),
+        ))
+        .min(AUTHORITY_TRANSFER_HARD_MAX)
 }
 
 #[derive(Clone, Debug)]
@@ -375,6 +467,118 @@ pub struct RoomLiveSessionPermit {
     account_id: AccountId,
 }
 
+/// Process-local admission and retained-byte budget for pairing authority pages.
+///
+/// A session enters only after application pre-authorization accepted its QR
+/// transcript. Page bytes retain permits until application proof validation
+/// completes or the connection closes.
+#[derive(Clone, Debug)]
+pub struct PairingPreAuthorizationResources {
+    inner: Arc<Mutex<PairingPreAuthorizationCounts>>,
+    bytes: Arc<Semaphore>,
+    max_sessions: usize,
+    max_per_endpoint: usize,
+}
+
+impl PairingPreAuthorizationResources {
+    #[must_use]
+    pub fn new(max_sessions: usize, max_per_endpoint: usize, max_bytes: usize) -> Self {
+        assert!(max_sessions > 0, "pairing session limit must be nonzero");
+        assert!(
+            max_per_endpoint > 0,
+            "pairing endpoint session limit must be nonzero"
+        );
+        assert!(
+            max_bytes > 0 && max_bytes <= u32::MAX as usize,
+            "invalid pairing byte budget"
+        );
+        Self {
+            inner: Arc::new(Mutex::new(PairingPreAuthorizationCounts::default())),
+            bytes: Arc::new(Semaphore::new(max_bytes)),
+            max_sessions,
+            max_per_endpoint,
+        }
+    }
+
+    pub fn try_acquire(
+        &self,
+        endpoint_id: CoreEndpointId,
+    ) -> Result<PairingPreAuthorizationSessionPermit, ProtocolResourceError> {
+        let mut counts = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        if counts.total >= self.max_sessions {
+            return Err(ProtocolResourceError::PairingPreAuthorizationSessionLimit);
+        }
+        if counts
+            .by_endpoint
+            .get(&endpoint_id)
+            .is_some_and(|count| *count >= self.max_per_endpoint)
+        {
+            return Err(ProtocolResourceError::PairingPreAuthorizationEndpointLimit);
+        }
+        counts.total += 1;
+        *counts.by_endpoint.entry(endpoint_id).or_default() += 1;
+        drop(counts);
+        Ok(PairingPreAuthorizationSessionPermit {
+            resources: self.clone(),
+            endpoint_id,
+            _bytes: Vec::new(),
+        })
+    }
+}
+
+impl Default for PairingPreAuthorizationResources {
+    fn default() -> Self {
+        Self::new(
+            DEFAULT_PAIRING_PRE_AUTHORIZED_SESSIONS,
+            DEFAULT_PAIRING_PRE_AUTHORIZED_SESSIONS_PER_ENDPOINT,
+            DEFAULT_PAIRING_PRE_AUTHORIZED_BYTES,
+        )
+    }
+}
+
+#[derive(Debug, Default)]
+struct PairingPreAuthorizationCounts {
+    total: usize,
+    by_endpoint: HashMap<CoreEndpointId, usize>,
+}
+
+/// RAII lease for one admitted pairing transcript and its retained authority pages.
+#[derive(Debug)]
+pub struct PairingPreAuthorizationSessionPermit {
+    resources: PairingPreAuthorizationResources,
+    endpoint_id: CoreEndpointId,
+    _bytes: Vec<OwnedSemaphorePermit>,
+}
+
+impl PairingPreAuthorizationSessionPermit {
+    pub fn reserve_page_bytes(&mut self, bytes: usize) -> Result<(), ProtocolResourceError> {
+        let permits = u32::try_from(bytes)
+            .ok()
+            .filter(|permits| *permits > 0)
+            .ok_or(ProtocolResourceError::PairingPreAuthorizationByteLimit)?;
+        let permit = self
+            .resources
+            .bytes
+            .clone()
+            .try_acquire_many_owned(permits)
+            .map_err(|_| ProtocolResourceError::PairingPreAuthorizationByteLimit)?;
+        self._bytes.push(permit);
+        Ok(())
+    }
+}
+
+impl Drop for PairingPreAuthorizationSessionPermit {
+    fn drop(&mut self) {
+        let mut counts = self
+            .resources
+            .inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        counts.total = counts.total.saturating_sub(1);
+        decrement_count(&mut counts.by_endpoint, self.endpoint_id);
+    }
+}
+
 impl Drop for RoomLiveSessionPermit {
     fn drop(&mut self) {
         let mut counts = self.endpoint.sessions.counts();
@@ -399,6 +603,238 @@ fn decrement_count<K: Eq + std::hash::Hash + Copy>(counts: &mut HashMap<K, usize
     }
 }
 
+#[cfg(test)]
+mod pairing_pre_authorization_tests {
+    use hub_core::ids::IrohEndpointId;
+
+    use super::{PairingPreAuthorizationResources, ProtocolResourceError};
+
+    #[test]
+    fn pairing_pre_authorization_rejects_endpoint_and_global_session_overflow() {
+        let resources = PairingPreAuthorizationResources::new(2, 1, 8);
+        let first = resources
+            .try_acquire(IrohEndpointId::from_bytes([1; 32]))
+            .unwrap();
+        assert!(matches!(
+            resources.try_acquire(IrohEndpointId::from_bytes([1; 32])),
+            Err(ProtocolResourceError::PairingPreAuthorizationEndpointLimit)
+        ));
+        let second = resources
+            .try_acquire(IrohEndpointId::from_bytes([2; 32]))
+            .unwrap();
+        assert!(matches!(
+            resources.try_acquire(IrohEndpointId::from_bytes([3; 32])),
+            Err(ProtocolResourceError::PairingPreAuthorizationSessionLimit)
+        ));
+        drop(first);
+        drop(second);
+        assert!(
+            resources
+                .try_acquire(IrohEndpointId::from_bytes([1; 32]))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn pairing_pre_authorization_reclaims_global_page_bytes() {
+        let resources = PairingPreAuthorizationResources::new(2, 1, 4);
+        let mut first = resources
+            .try_acquire(IrohEndpointId::from_bytes([1; 32]))
+            .unwrap();
+        let mut second = resources
+            .try_acquire(IrohEndpointId::from_bytes([2; 32]))
+            .unwrap();
+        first.reserve_page_bytes(3).unwrap();
+        assert!(matches!(
+            second.reserve_page_bytes(2),
+            Err(ProtocolResourceError::PairingPreAuthorizationByteLimit)
+        ));
+        drop(first);
+        second.reserve_page_bytes(2).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod authority_transfer_tests {
+    use hub_core::{
+        governance::GovernanceRefs,
+        ids::{
+            AccountId, DeviceId, GovernanceOpId, ManifestAuthorityBindingId, ManifestId, PacketId,
+        },
+        manifest::ManifestProofBytes,
+        manifest_authority::{
+            ManifestAuthorityBinding, ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier,
+            ManifestAuthorityCommitment, ManifestAuthoritySubject,
+        },
+        wire::{Ed25519Signature, WireVersion},
+    };
+
+    use crate::HubProtocol;
+
+    use super::{
+        AUTHORITY_PAGE_FRAME_TIMEOUT, AUTHORITY_TRANSFER_HARD_MAX,
+        AUTHORITY_TRANSFER_MIN_RATE_BYTES_PER_SECOND, AUTHORITY_TRANSFER_PAGE_ALLOWANCE,
+        ProtocolLimits, authority_page_frame_timeout_for_body_bytes,
+        manifest_authority_exchange_timeout,
+    };
+
+    fn authority(
+        operation_count: u32,
+        closure_bytes: u32,
+        inline: bool,
+    ) -> ManifestAuthorityCarrier {
+        let commitment = ManifestAuthorityCommitment {
+            version: WireVersion::new(),
+            account_id: AccountId::from_bytes([1; 32]),
+            target_manifest_id: ManifestId::from_bytes([2; 32]),
+            target_manifest_generation: 1,
+            target_governance_heads: GovernanceRefs::new(vec![GovernanceOpId::from_bytes([3; 32])])
+                .unwrap(),
+            evidence_set_hash: hub_core::ids::ManifestAuthorityEvidenceSetHash::from_bytes([4; 32]),
+            operation_count,
+            aggregate_closure_byte_count: closure_bytes,
+        };
+        ManifestAuthorityCarrier {
+            version: WireVersion::new(),
+            binding: ManifestAuthorityBinding {
+                version: WireVersion::new(),
+                binding_id: ManifestAuthorityBindingId::from_bytes([5; 32]),
+                unsigned: ManifestAuthorityBindingUnsigned {
+                    version: WireVersion::new(),
+                    subject: ManifestAuthoritySubject::Packet(PacketId::from_bytes([6; 32])),
+                    signer_device_id: DeviceId::from_bytes([7; 32]),
+                    signer_device_generation: 1,
+                    commitment,
+                },
+                device_signature: Ed25519Signature::from_bytes([8; 64]),
+            },
+            inline_manifest_proof: inline.then(|| ManifestProofBytes::new(vec![9]).unwrap()),
+        }
+    }
+
+    #[test]
+    fn authority_budget_counts_exact_bytes_and_page_bound() {
+        let limits = ProtocolLimits::for_protocol(HubProtocol::DeviceCatalog);
+        let authority = authority(
+            1,
+            AUTHORITY_TRANSFER_MIN_RATE_BYTES_PER_SECOND as u32,
+            false,
+        );
+
+        assert_eq!(
+            manifest_authority_exchange_timeout(limits, &authority),
+            limits.connection_timeout
+                + std::time::Duration::from_secs(1)
+                + AUTHORITY_TRANSFER_PAGE_ALLOWANCE
+        );
+    }
+
+    #[test]
+    fn authority_page_frame_timeout_covers_rate_boundary_and_allowance() {
+        let one_second_body = AUTHORITY_TRANSFER_MIN_RATE_BYTES_PER_SECOND as usize
+            - hub_core::frame::FRAME_HEADER_LEN;
+
+        assert_eq!(
+            authority_page_frame_timeout_for_body_bytes(one_second_body),
+            std::time::Duration::from_secs(2)
+        );
+        assert!(
+            authority_page_frame_timeout_for_body_bytes(one_second_body + 1)
+                > std::time::Duration::from_secs(2)
+        );
+    }
+
+    #[test]
+    fn authority_page_frame_timeout_is_large_and_finite() {
+        let pairing = ProtocolLimits::for_protocol(HubProtocol::Pairing);
+
+        assert_eq!(
+            AUTHORITY_PAGE_FRAME_TIMEOUT,
+            std::time::Duration::from_nanos(57_000_122_071)
+        );
+        assert_eq!(
+            pairing.frame_read_timeout,
+            std::time::Duration::from_secs(15)
+        );
+        assert_eq!(
+            pairing.frame_write_timeout,
+            std::time::Duration::from_secs(15)
+        );
+        assert!(AUTHORITY_PAGE_FRAME_TIMEOUT > pairing.frame_read_timeout);
+        assert!(AUTHORITY_PAGE_FRAME_TIMEOUT > pairing.frame_write_timeout);
+        assert!(AUTHORITY_PAGE_FRAME_TIMEOUT < AUTHORITY_TRANSFER_HARD_MAX);
+    }
+
+    #[test]
+    fn inline_authority_keeps_legacy_short_deadlines() {
+        let inline = authority(1, 1, true);
+        assert_eq!(
+            manifest_authority_exchange_timeout(
+                ProtocolLimits::for_protocol(HubProtocol::DeviceCatalog),
+                &inline,
+            ),
+            std::time::Duration::from_secs(60)
+        );
+        assert_eq!(
+            manifest_authority_exchange_timeout(
+                ProtocolLimits::for_protocol(HubProtocol::Pairing),
+                &inline,
+            ),
+            std::time::Duration::from_secs(120)
+        );
+    }
+
+    #[test]
+    fn authority_router_cap_is_finite_at_maximum_commitment() {
+        let limits = ProtocolLimits::for_protocol(HubProtocol::Pairing);
+        let authority = authority(u32::MAX, u32::MAX, false);
+
+        assert_eq!(limits.handler_timeout, Some(AUTHORITY_TRANSFER_HARD_MAX));
+        assert!(
+            manifest_authority_exchange_timeout(limits, &authority) <= AUTHORITY_TRANSFER_HARD_MAX
+        );
+    }
+
+    #[test]
+    fn friend_request_and_public_refresh_select_authority_transfer_outer_limits() {
+        let friend_request = ProtocolLimits::for_protocol(HubProtocol::FriendRequest);
+        assert_eq!(
+            friend_request.handler_timeout,
+            Some(AUTHORITY_TRANSFER_HARD_MAX)
+        );
+        assert_eq!(
+            friend_request.connection_timeout,
+            std::time::Duration::from_secs(125)
+        );
+        assert_eq!(
+            friend_request.frame_read_timeout,
+            std::time::Duration::from_secs(15)
+        );
+        assert_eq!(
+            friend_request.frame_write_timeout,
+            std::time::Duration::from_secs(15)
+        );
+
+        let manifest_refresh = ProtocolLimits::for_protocol(HubProtocol::ManifestRefresh);
+        assert_eq!(
+            manifest_refresh.handler_timeout,
+            Some(AUTHORITY_TRANSFER_HARD_MAX)
+        );
+        assert_eq!(
+            manifest_refresh.connection_timeout,
+            std::time::Duration::from_secs(60)
+        );
+        assert_eq!(
+            manifest_refresh.frame_read_timeout,
+            std::time::Duration::from_secs(15)
+        );
+        assert_eq!(
+            manifest_refresh.frame_write_timeout,
+            std::time::Duration::from_secs(15)
+        );
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ProtocolResourceError {
     #[error("protocol connection limit reached")]
@@ -411,6 +847,12 @@ pub enum ProtocolResourceError {
     RoomLiveEndpointSessionLimit,
     #[error("room-live inbound session limit reached for authenticated account")]
     RoomLiveAccountSessionLimit,
+    #[error("admitted pairing pre-authorization session limit reached")]
+    PairingPreAuthorizationSessionLimit,
+    #[error("admitted pairing pre-authorization endpoint session limit reached")]
+    PairingPreAuthorizationEndpointLimit,
+    #[error("admitted pairing authority-page byte budget reached")]
+    PairingPreAuthorizationByteLimit,
     #[error("post-ALPN protocol accept deadline elapsed")]
     AcceptTimeout,
     #[error("protocol connection deadline elapsed")]

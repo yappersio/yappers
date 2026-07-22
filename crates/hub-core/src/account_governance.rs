@@ -22,7 +22,28 @@ pub const MAX_ACCOUNT_GOVERNANCE_TARGET_HEADS: usize = GOVERNANCE_HEADS_PARENTS;
 pub const MAX_ACCOUNT_GOVERNANCE_PAGE_ENVELOPES: usize = 512;
 pub const MAX_ACCOUNT_GOVERNANCE_EVIDENCE_RECORDS: usize = 100_000;
 pub const MAX_ACCOUNT_GOVERNANCE_SELECTED_BODY_BYTES: usize = 262_000;
-pub const MAX_ACCOUNT_GOVERNANCE_EVIDENCE_BODY_BYTES: usize = 7 * 1024 * 1024;
+/// Compact signed digest evidence carried once for an authority closure.
+pub const MAX_ACCOUNT_GOVERNANCE_COMPACT_EVIDENCE_BODY_BYTES: usize = 7 * 1024 * 1024;
+/// Aggregate standalone canonical governance-envelope bytes in one closure.
+pub const MAX_ACCOUNT_GOVERNANCE_CLOSURE_BYTES: usize = 64 * 1024 * 1024;
+/// Conservative cap for repeated closure and request metadata in one encoded page.
+pub const MAX_ACCOUNT_GOVERNANCE_PAGE_METADATA_BYTES: usize = 128 * 1024;
+/// Reserve for canonical collection framing changing when one envelope is appended.
+pub const MAX_ACCOUNT_GOVERNANCE_DENSE_APPEND_OVERHEAD_BYTES: usize = 1024;
+const MIN_ACCOUNT_GOVERNANCE_DENSE_PAGE_ENVELOPE_BYTES: usize =
+    MAX_ACCOUNT_GOVERNANCE_SELECTED_BODY_BYTES
+        - MAX_ACCOUNT_GOVERNANCE_PAGE_METADATA_BYTES
+        - MAX_ACCOUNT_GOVERNANCE_DENSE_APPEND_OVERHEAD_BYTES;
+const MAX_ACCOUNT_GOVERNANCE_RECORD_DENSE_PAGES: usize =
+    MAX_ACCOUNT_GOVERNANCE_EVIDENCE_RECORDS.div_ceil(MAX_ACCOUNT_GOVERNANCE_PAGE_ENVELOPES);
+const MAX_ACCOUNT_GOVERNANCE_BYTE_DENSE_PAGES: usize = (2 * MAX_ACCOUNT_GOVERNANCE_CLOSURE_BYTES)
+    .div_ceil(MIN_ACCOUNT_GOVERNANCE_DENSE_PAGE_ENVELOPE_BYTES);
+/// Every nonterminal page is record-full or cannot fit its successor's first envelope.
+pub const MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_PAGES: usize =
+    MAX_ACCOUNT_GOVERNANCE_RECORD_DENSE_PAGES + MAX_ACCOUNT_GOVERNANCE_BYTE_DENSE_PAGES + 1;
+/// Closure bytes plus worst-case bounded metadata for every dense page.
+pub const MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_BYTES: usize = MAX_ACCOUNT_GOVERNANCE_CLOSURE_BYTES
+    + MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_PAGES * MAX_ACCOUNT_GOVERNANCE_PAGE_METADATA_BYTES;
 
 pub type AccountGovernanceTargetHeads =
     BoundedVec<GovernanceOpId, MAX_ACCOUNT_GOVERNANCE_TARGET_HEADS>;
@@ -352,6 +373,9 @@ pub fn assemble_account_governance_pages(
     pages: &[AccountGovernancePage],
 ) -> Result<AssembledAccountGovernanceClosure, AccountGovernanceShapeError> {
     request.validate_shape()?;
+    if pages.len() > MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_PAGES {
+        return Err(AccountGovernanceShapeError::PageTransferExceeded);
+    }
     let first = pages
         .first()
         .ok_or(AccountGovernanceShapeError::IncompleteSequence)?;
@@ -362,8 +386,22 @@ pub fn assemble_account_governance_pages(
         first.unsigned.responder_manifest_id,
     );
     let mut envelopes = Vec::new();
+    let mut closure_bytes = 0;
+    let mut page_transfer_bytes = 0;
     for (index, page) in pages.iter().enumerate() {
         page.validate_for_request(request)?;
+        let encoded_len = encode_canonical_body(page)
+            .map_err(|_| AccountGovernanceShapeError::InvalidPage)?
+            .len();
+        let page_envelope_bytes =
+            encoded_account_governance_envelopes_len(page.unsigned.envelopes.as_slice())?;
+        encoded_len
+            .checked_sub(page_envelope_bytes)
+            .filter(|bytes| *bytes <= MAX_ACCOUNT_GOVERNANCE_PAGE_METADATA_BYTES)
+            .ok_or(AccountGovernanceShapeError::PageTransferExceeded)?;
+        page_transfer_bytes =
+            checked_account_governance_page_transfer_bytes(page_transfer_bytes, encoded_len)
+                .ok_or(AccountGovernanceShapeError::PageTransferExceeded)?;
         if page.unsigned.page_index
             != u32::try_from(index).map_err(|_| AccountGovernanceShapeError::IncompleteSequence)?
             || page.unsigned.closure != closure
@@ -375,6 +413,19 @@ pub fn assemble_account_governance_pages(
             || page.unsigned.complete != (index + 1 == pages.len())
         {
             return Err(AccountGovernanceShapeError::IncompleteSequence);
+        }
+        if !page.unsigned.complete
+            && account_governance_page_accepts_next_envelope(
+                page,
+                pages[index + 1]
+                    .unsigned
+                    .envelopes
+                    .as_slice()
+                    .first()
+                    .expect("nonterminal governance page has a following page"),
+            )
+        {
+            return Err(AccountGovernanceShapeError::SparsePage);
         }
         if let (Some(previous), Some(next)) = (
             envelopes
@@ -389,6 +440,9 @@ pub fn assemble_account_governance_pages(
         {
             return Err(AccountGovernanceShapeError::IncompleteSequence);
         }
+        closure_bytes =
+            checked_account_governance_closure_bytes(closure_bytes, page_envelope_bytes)
+                .ok_or(AccountGovernanceShapeError::ClosureBytesExceeded)?;
         envelopes.extend(page.unsigned.envelopes.as_slice().iter().cloned());
         if envelopes.len() > MAX_ACCOUNT_GOVERNANCE_EVIDENCE_RECORDS {
             return Err(AccountGovernanceShapeError::InvalidEvidenceSet);
@@ -399,6 +453,68 @@ pub fn assemble_account_governance_pages(
     closure.validate_evidence(&evidence)?;
     validate_exact_ancestor_closure(closure.target_heads.as_slice(), &envelopes)?;
     Ok(AssembledAccountGovernanceClosure { closure, envelopes })
+}
+
+pub fn account_governance_closure_byte_count(
+    account_id: AccountId,
+    envelopes: &[RootGovernanceEnvelope],
+) -> Result<usize, AccountGovernanceShapeError> {
+    validate_envelopes(account_id, envelopes)?;
+    let encoded_bytes = encoded_account_governance_envelopes_len(envelopes)?;
+    checked_account_governance_closure_bytes(0, encoded_bytes)
+        .ok_or(AccountGovernanceShapeError::ClosureBytesExceeded)
+}
+
+#[must_use]
+pub fn checked_account_governance_closure_bytes(current: usize, next: usize) -> Option<usize> {
+    current
+        .checked_add(next)
+        .filter(|total| *total <= MAX_ACCOUNT_GOVERNANCE_CLOSURE_BYTES)
+}
+
+#[must_use]
+pub fn checked_account_governance_page_transfer_bytes(
+    current: usize,
+    next: usize,
+) -> Option<usize> {
+    current
+        .checked_add(next)
+        .filter(|total| *total <= MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_BYTES)
+}
+
+fn encoded_account_governance_envelopes_len(
+    envelopes: &[RootGovernanceEnvelope],
+) -> Result<usize, AccountGovernanceShapeError> {
+    envelopes.iter().try_fold(0usize, |total, envelope| {
+        let encoded_len = encode_canonical_body(envelope)
+            .map_err(|_| AccountGovernanceShapeError::InvalidEnvelopes)?
+            .len();
+        total
+            .checked_add(encoded_len)
+            .ok_or(AccountGovernanceShapeError::ClosureBytesExceeded)
+    })
+}
+
+fn account_governance_page_accepts_next_envelope(
+    page: &AccountGovernancePage,
+    next_envelope: &RootGovernanceEnvelope,
+) -> bool {
+    if page.unsigned.envelopes.len() == MAX_ACCOUNT_GOVERNANCE_PAGE_ENVELOPES {
+        return false;
+    }
+    let mut envelopes = page.unsigned.envelopes.clone().into_inner();
+    envelopes.push(next_envelope.clone());
+    let Ok(envelopes) = AccountGovernancePageEnvelopes::new(envelopes) else {
+        return false;
+    };
+    let mut candidate = page.clone();
+    candidate.unsigned.envelopes = envelopes;
+    candidate.unsigned.next_cursor = Some(next_envelope.unsigned.governance_op_id);
+    let Ok(page_id) = derive_account_governance_page_id(&candidate.unsigned) else {
+        return false;
+    };
+    candidate.page_id = page_id;
+    encode_canonical_body(&candidate).is_ok()
 }
 
 fn validate_exact_ancestor_closure(
@@ -543,7 +659,7 @@ canonical!(
 canonical!(
     AccountGovernanceEvidenceSetBody,
     "account-governance-evidence-set-v1",
-    MAX_ACCOUNT_GOVERNANCE_EVIDENCE_BODY_BYTES,
+    MAX_ACCOUNT_GOVERNANCE_COMPACT_EVIDENCE_BODY_BYTES,
     AccountGovernanceEvidenceSetBody::validate_shape
 );
 canonical!(
@@ -591,6 +707,12 @@ pub enum AccountGovernanceShapeError {
     RequestMismatch,
     #[error("account-governance page sequence is incomplete or out of order")]
     IncompleteSequence,
+    #[error("account-governance closure exceeds the canonical envelope byte limit")]
+    ClosureBytesExceeded,
+    #[error("account-governance encoded page transfer exceeds its bounded overhead budget")]
+    PageTransferExceeded,
+    #[error("account-governance nonterminal page is not densely packed")]
+    SparsePage,
     #[error("account-governance evidence is not the exact target ancestor closure")]
     IncompleteAncestorClosure,
 }

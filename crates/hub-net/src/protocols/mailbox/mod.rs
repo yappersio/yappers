@@ -334,10 +334,9 @@ async fn read_request(
                     MailboxProtocolServiceError::InvalidRequest,
                 ));
             }
-            let authority_pages =
-                read_authority_pages(stream, &request.sender_manifest_proof, limits)
-                    .await
-                    .map_err(AcceptError::from_err)?;
+            let authority_pages = read_authority_pages(stream, &request.sender_manifest_proof)
+                .await
+                .map_err(AcceptError::from_err)?;
             Ok(MailboxProtocolRequest::Submit {
                 request_id,
                 request: Box::new(request),
@@ -717,14 +716,9 @@ async fn write_response(
                             .map_err(AcceptError::from_err)?;
                     }
                 }
-                write_authority_pages(
-                    stream,
-                    &item.header.manifest_proof,
-                    &item.authority_pages,
-                    limits,
-                )
-                .await
-                .map_err(AcceptError::from_err)?;
+                write_authority_pages(stream, &item.header.manifest_proof, &item.authority_pages)
+                    .await
+                    .map_err(AcceptError::from_err)?;
             }
             write_record(
                 stream,

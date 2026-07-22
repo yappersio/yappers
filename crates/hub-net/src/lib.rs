@@ -82,11 +82,16 @@ pub use protocols::{
     reserve_fetch_response_components,
 };
 pub use resources::{
+    AUTHORITY_TRANSFER_HARD_MAX, AUTHORITY_TRANSFER_MIN_RATE_BYTES_PER_SECOND,
+    AUTHORITY_TRANSFER_PAGE_ALLOWANCE, PairingPreAuthorizationResources,
+    PairingPreAuthorizationSessionPermit, ProtocolLimits, ProtocolResourceError, ProtocolRuntime,
+    manifest_authority_exchange_timeout,
+};
+pub use resources::{
     HubBiStream, HubConnectError, HubConnection, HubConnectionEvent, HubConnectionEvents,
     HubDialer, HubRecvStream, HubSendStream, HubStreamError, HubTransportObservation,
     HubTransportPath, wait_for_endpoint_addr_change,
 };
-pub use resources::{ProtocolLimits, ProtocolResourceError, ProtocolRuntime};
 pub use router::{HubProtocol, HubProtocolHandler, HubRouterBuildError, HubRouterBuilder};
 
 #[must_use]

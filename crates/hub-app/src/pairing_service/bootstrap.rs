@@ -4,7 +4,6 @@ use hub_core::{
     account_governance::{
         AccountGovernancePage, AccountGovernanceRequest, AccountGovernanceRequestUnsigned,
     },
-    governance::RootGovernanceEnvelope,
     pairing::PairingPreAuthorizationTranscript,
     pairing_bootstrap::{
         PairingBootstrapConfirmation, PairingBootstrapEnvelope, derive_pairing_bootstrap_hash,
@@ -32,7 +31,7 @@ pub struct PendingPairingBootstrap {
     exporter_secret: PairingExporterSecret,
     request: AccountGovernanceRequest,
     opened: Option<OpenedPairingBootstrap>,
-    governance: Option<Vec<RootGovernanceEnvelope>>,
+    authority: Option<crate::CurrentManifestAuthority>,
     handoff_stage: BootstrapHandoffStage,
     installed: bool,
 }
@@ -155,6 +154,33 @@ where
         mut pending: Self::BootstrapPending,
         delivery: PairingBootstrapDelivery,
     ) {
+        let install_event = matches!(&delivery, PairingBootstrapDelivery::Acknowledged)
+            .then(|| {
+                pending
+                    .handoff
+                    .as_mut()
+                    .filter(|handoff| pending.installed && handoff.bootstrap_install_event_pending)
+                    .map(|handoff| {
+                        handoff.bootstrap_install_event_pending = false;
+                        PairingBootstrapInstalled {
+                            account_id: pending
+                                .opened
+                                .as_ref()
+                                .expect("installed bootstrap retains opened bundle")
+                                .bundle()
+                                .manifest
+                                .id_body
+                                .account_id,
+                            transcript: pending.transcript.clone(),
+                            authority: pending
+                                .authority
+                                .as_ref()
+                                .expect("installed bootstrap retains validated authority")
+                                .clone(),
+                        }
+                    })
+            })
+            .flatten();
         let restore = match delivery {
             PairingBootstrapDelivery::FailedBeforeInstall if !pending.installed => {
                 Some(pending.handoff_stage)
@@ -167,6 +193,9 @@ where
         };
         if let Some(handoff) = pending.handoff.take() {
             self.finish_bootstrap_handoff(handoff, restore);
+        }
+        if let Some(event) = install_event {
+            let _ = self.bootstrap_installs.send(event);
         }
     }
 }
@@ -277,7 +306,7 @@ where
             exporter_secret,
             request: request.clone(),
             opened: Some(opened),
-            governance: None,
+            authority: None,
             handoff_stage,
             installed: false,
         };
@@ -292,7 +321,7 @@ where
     where
         E: Send + 'static,
     {
-        if pending.governance.is_some() {
+        if pending.authority.is_some() {
             return Err(PairingConfirmationServiceError::InvalidBootstrapState);
         }
         let opened = pending
@@ -300,13 +329,13 @@ where
             .take()
             .ok_or(PairingConfirmationServiceError::InvalidBootstrapState)?;
         let request = pending.request.clone();
-        let (opened, governance) = tokio::task::spawn_blocking(move || {
+        let (opened, authority) = tokio::task::spawn_blocking(move || {
             verify_bootstrap_governance(opened, &request, &pages)
         })
         .await
         .map_err(|_| PairingConfirmationServiceError::InvalidBootstrap)??;
         pending.opened = Some(opened);
-        pending.governance = Some(governance);
+        pending.authority = Some(authority);
 
         Ok(())
     }
@@ -351,19 +380,20 @@ where
             .opened
             .as_ref()
             .ok_or(PairingConfirmationServiceError::InvalidBootstrapState)?;
-        let governance = pending
-            .governance
+        let authority = pending
+            .authority
             .as_ref()
             .ok_or(PairingConfirmationServiceError::InvalidBootstrapState)?;
         let install_outcome = store
             .pairing_bootstraps()
-            .install_for_pending_identity(opened.bundle(), governance)?;
+            .install_for_pending_identity(opened.bundle(), authority.operations())?;
         pending.installed = true;
         if install_outcome == hub_store::PairingBootstrapInstallOutcome::Installed {
-            let _ = self.bootstrap_installs.send(PairingBootstrapInstalled {
-                account_id: opened.bundle().manifest.id_body.account_id,
-                transcript: pending.transcript.clone(),
-            });
+            pending
+                .handoff
+                .as_mut()
+                .ok_or(PairingConfirmationServiceError::InvalidBootstrapState)?
+                .bootstrap_install_event_pending = true;
         }
         Ok(())
     }
@@ -416,8 +446,10 @@ fn verify_bootstrap_governance(
     opened: OpenedPairingBootstrap,
     request: &AccountGovernanceRequest,
     pages: &[AccountGovernancePage],
-) -> Result<(OpenedPairingBootstrap, Vec<RootGovernanceEnvelope>), PairingConfirmationServiceError>
-{
+) -> Result<
+    (OpenedPairingBootstrap, crate::CurrentManifestAuthority),
+    PairingConfirmationServiceError,
+> {
     let verified = verify_account_governance_pages(&opened, request, pages)?;
     let assembled = verified.into_assembled();
     let bundle = opened.bundle();
@@ -440,5 +472,11 @@ fn verify_bootstrap_governance(
     {
         return Err(PairingConfirmationServiceError::InvalidBootstrap);
     }
-    Ok((opened, assembled.envelopes))
+    let authority = crate::CurrentManifestAuthority::from_validated(
+        bundle.manifest.clone(),
+        assembled.envelopes,
+        complete,
+    )
+    .map_err(|_| PairingConfirmationServiceError::InvalidBootstrap)?;
+    Ok((opened, authority))
 }

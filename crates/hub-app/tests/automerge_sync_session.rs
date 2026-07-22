@@ -1,6 +1,6 @@
 use automerge::{
     AutoCommit, ROOT, ScalarValue,
-    sync::{State, SyncDoc},
+    sync::{Message, MessageVersion, State, SyncDoc},
     transaction::Transactable,
 };
 use hub_app::{
@@ -995,6 +995,137 @@ fn concurrent_same_peer_session_rejects_stale_peer_revision() {
     ));
 }
 
+#[test]
+fn out_of_order_sync_change_persists_orphan_across_restart() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let fixture = fixture(dir_a.path(), dir_b.path());
+    let mut remote = AutoCommit::new();
+    let empty = raw_sync_message(&mut remote, Vec::new());
+    let mut session = open_session_a(&fixture, SyncBudget::profile_maximum());
+    let created = session.receive_message(&empty).unwrap();
+    let checkpoint = fixture
+        .app_a
+        .store()
+        .documents()
+        .get(
+            fixture.descriptor.account_id,
+            fixture.descriptor.document_id,
+        )
+        .unwrap()
+        .unwrap();
+    let handshake = session.receive_message(&empty).unwrap();
+    assert_eq!(handshake.applied_changes, 0);
+    assert_eq!(handshake.document_revision, created.document_revision);
+    assert_eq!(
+        fixture
+            .app_a
+            .store()
+            .documents()
+            .get(
+                fixture.descriptor.account_id,
+                fixture.descriptor.document_id,
+            )
+            .unwrap()
+            .unwrap(),
+        checkpoint
+    );
+
+    let ancestor = opaque_operation(
+        &fixture.device_b,
+        &fixture.descriptor,
+        fixture.manifest_id,
+        1,
+        None,
+    );
+    remote
+        .put(
+            ROOT,
+            operation_key(ancestor.unsigned.operation_id),
+            ScalarValue::Bytes(encode_canonical_body(&ancestor).unwrap()),
+        )
+        .unwrap();
+    remote.commit();
+    let ancestor_change = remote.get_last_local_change().unwrap().clone();
+    let descendant = opaque_operation(
+        &fixture.device_b,
+        &fixture.descriptor,
+        fixture.manifest_id,
+        2,
+        Some(ancestor.unsigned.operation_id),
+    );
+    remote
+        .put(
+            ROOT,
+            operation_key(descendant.unsigned.operation_id),
+            ScalarValue::Bytes(encode_canonical_body(&descendant).unwrap()),
+        )
+        .unwrap();
+    remote.commit();
+    let descendant_change = remote.get_last_local_change().unwrap().clone();
+    let orphan = raw_sync_message(&mut remote, vec![descendant_change.raw_bytes().to_vec()]);
+    let ancestor = raw_sync_message(&mut remote, vec![ancestor_change.raw_bytes().to_vec()]);
+    let remote_heads = remote.get_heads();
+
+    let queued = session.receive_message(&orphan).unwrap();
+    assert_eq!(queued.applied_changes, 0);
+    assert!(queued.document_revision > checkpoint.revision);
+    drop(session);
+
+    let Fixture {
+        app_a,
+        app_b,
+        device_a,
+        device_b,
+        descriptor,
+        manifest_id,
+    } = fixture;
+    drop(app_a);
+    drop(app_b);
+    let reopened = HubApp::open(Some(dir_a.path())).unwrap();
+    reopened
+        .rebuild_account(
+            descriptor.account_id,
+            std::slice::from_ref(&descriptor.body),
+            &ExternalContactEvidenceCatalog::empty(),
+        )
+        .unwrap();
+    let context = reopened
+        .authorize_sync_peer(
+            descriptor.account_id,
+            device_b.device_id(),
+            device_b.generation(),
+            IrohEndpointId::from_bytes([12; 32]),
+        )
+        .unwrap();
+    let mut resumed = reopened
+        .open_document_sync_session(
+            context,
+            &sync_open(
+                &descriptor,
+                manifest_id,
+                device_b.device_id(),
+                device_b.generation(),
+            ),
+            descriptor.clone(),
+            actor(&device_a),
+            DocumentLimits::production(),
+            SyncBudget::profile_maximum(),
+        )
+        .unwrap();
+    assert!(resumed.receive_message(&ancestor).unwrap().applied_changes > 0);
+    drop(resumed);
+
+    let mut persisted = DocumentRegistry::new(reopened.store())
+        .load_or_create(descriptor, actor(&device_a), DocumentLimits::production())
+        .unwrap();
+    assert_eq!(
+        persisted.document_mut().extract().unwrap().operations.len(),
+        2
+    );
+    assert_eq!(persisted.document_mut().heads(), remote_heads);
+}
+
 fn exchange_until_idle(
     left: &mut hub_app::sync::DocumentSyncSession<'_>,
     right: &mut hub_app::sync::DocumentSyncSession<'_>,
@@ -1015,6 +1146,21 @@ fn exchange_until_idle(
         }
     }
     panic!("document sync did not converge within the bounded test loop");
+}
+
+fn raw_sync_message(document: &mut AutoCommit, changes: Vec<Vec<u8>>) -> AutomergeSyncMessage {
+    let message = Message {
+        heads: document.get_heads(),
+        need: Vec::new(),
+        have: Vec::new(),
+        changes: changes.into(),
+        flags: None,
+        version: MessageVersion::V1,
+    };
+    AutomergeSyncMessage {
+        version: WireVersion::new(),
+        message: AutomergeMessageBytes::new(message.encode()).unwrap(),
+    }
 }
 
 fn exchange_document(fixture: &Fixture, descriptor: &AccountDocumentDescriptor) {

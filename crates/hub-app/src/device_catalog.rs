@@ -13,10 +13,14 @@ use hub_core::{
     hub_card::HubCard,
     ids::{AccountId, DeviceId, IrohEndpointId, ManifestId},
     manifest::ManifestProofBytes,
+    manifest_authority::{
+        ManifestAuthorityCarrier, ManifestAuthorityPage, ManifestAuthoritySubject,
+    },
     wire::{CatalogRequestNonce, WireVersion},
 };
 use hub_crypto::{
-    DeviceKeyBundle, EntropySource, verify_catalog_page_signature, verify_catalog_request_signature,
+    DeviceKeyBundle, EntropySource, verify_catalog_page_signature,
+    verify_catalog_request_signature, verify_manifest_authority_binding_signature,
 };
 use hub_net::{
     AuthenticatedTransportPeer, DeviceCatalogClient, DeviceCatalogService,
@@ -65,6 +69,8 @@ impl DeviceCatalogIngress {
         &self,
         peer: AuthenticatedTransportPeer,
         request: &CatalogRequest,
+        manifest_authority: &ManifestAuthorityCarrier,
+        authority_pages: &[ManifestAuthorityPage],
     ) -> Result<Vec<CatalogPage>, DeviceCatalogError> {
         let unsigned = &request.unsigned;
         let before = self
@@ -81,6 +87,12 @@ impl DeviceCatalogIngress {
         {
             return Err(DeviceCatalogError::Unauthorized);
         }
+        validate_request_authority(
+            request,
+            manifest_authority,
+            authority_pages,
+            &current_manifest,
+        )?;
         let requester = active_device(
             &current_manifest,
             unsigned.requester_device_id,
@@ -277,10 +289,44 @@ impl DeviceCatalogService for DeviceCatalogIngress {
         &self,
         peer: AuthenticatedTransportPeer,
         request: CatalogRequest,
+        manifest_authority: ManifestAuthorityCarrier,
+        authority_pages: Vec<ManifestAuthorityPage>,
     ) -> Result<Vec<CatalogPage>, DeviceCatalogServiceError> {
-        self.pages(peer, &request)
+        self.pages(peer, &request, &manifest_authority, &authority_pages)
             .map_err(|_| DeviceCatalogServiceError::Rejected)
     }
+}
+
+fn validate_request_authority(
+    request: &CatalogRequest,
+    carrier: &ManifestAuthorityCarrier,
+    pages: &[ManifestAuthorityPage],
+    current_manifest: &hub_core::manifest::DeviceManifest,
+) -> Result<(), DeviceCatalogError> {
+    let binding = &carrier.binding.unsigned;
+    if binding.subject != ManifestAuthoritySubject::Catalog(request.request_id)
+        || binding.signer_device_id != request.unsigned.requester_device_id
+        || binding.signer_device_generation != request.unsigned.requester_device_generation
+        || binding.commitment.account_id != request.unsigned.account_id
+        || binding.commitment.target_manifest_id != request.unsigned.requester_manifest_id
+    {
+        return Err(DeviceCatalogError::Unauthorized);
+    }
+    if binding.commitment.target_manifest_generation != current_manifest.id_body.generation
+        || binding.commitment.target_governance_heads != current_manifest.id_body.governance_heads
+    {
+        return Err(DeviceCatalogError::Unauthorized);
+    }
+    let signer = active_device(
+        current_manifest,
+        binding.signer_device_id,
+        binding.signer_device_generation,
+    )?;
+    verify_manifest_authority_binding_signature(signer.signing_public_key, &carrier.binding)?;
+    if carrier.requires_pages() != !pages.is_empty() {
+        return Err(DeviceCatalogError::Unauthorized);
+    }
+    Ok(())
 }
 
 pub struct DeviceCatalogUseCases<'app> {
@@ -308,24 +354,58 @@ impl<'app> DeviceCatalogUseCases<'app> {
         entropy: &mut E,
     ) -> Result<FetchedDeviceCatalog, DeviceCatalogError> {
         let local = validate_manifest_proof(local_manifest_proof)?;
-        let account_id = local.manifest.id_body.account_id;
+        let authority = crate::CurrentManifestAuthority::from_manifest_and_operations(
+            local.manifest,
+            local.proof.governance_operations.into_inner(),
+        )?;
+        self.fetch_with_authority(
+            endpoint,
+            destination,
+            local_device,
+            &authority,
+            responder_device_id,
+            responder_device_generation,
+            entropy,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn fetch_with_authority<E: EntropySource>(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+        local_device: &DeviceKeyBundle,
+        local_authority: &crate::CurrentManifestAuthority,
+        responder_device_id: DeviceId,
+        responder_device_generation: u32,
+        entropy: &mut E,
+    ) -> Result<FetchedDeviceCatalog, DeviceCatalogError> {
+        let account_id = local_authority.manifest().id_body.account_id;
         let before = self
             .app
             .store()
             .governance()
             .persisted_frontier_token(account_id)?;
-        let (current_manifest, summaries) = current_manifest_and_summaries(self.app, account_id)?;
-        if current_manifest.manifest_id != local.manifest.manifest_id {
-            return Err(DeviceCatalogError::Unauthorized);
-        }
-        require_device(&current_manifest, local_device)?;
+        ensure_governance_frontier(
+            self.app,
+            account_id,
+            local_authority
+                .governance()
+                .reduction()
+                .governance_heads
+                .as_slice(),
+        )?;
+        let current_manifest = local_authority.manifest();
+        let summaries = initial_peer_governance_summaries(self.app, local_authority)?;
+        require_device(current_manifest, local_device)?;
         let requester = active_device(
-            &current_manifest,
+            current_manifest,
             local_device.device_id(),
             local_device.generation(),
         )?;
         let responder = active_device(
-            &current_manifest,
+            current_manifest,
             responder_device_id,
             responder_device_generation,
         )?;
@@ -347,7 +427,17 @@ impl<'app> DeviceCatalogUseCases<'app> {
             peer_governance_summaries: summaries,
             limit: 256,
         })?;
-        let pages = self.client.fetch(endpoint, destination, &request).await?;
+        let authority = local_authority.for_catalog_request(local_device, request.request_id)?;
+        let pages = self
+            .client
+            .fetch(
+                endpoint,
+                destination,
+                &request,
+                &authority.carrier,
+                &authority.pages,
+            )
+            .await?;
         let mut entries = Vec::new();
         let mut manifests = Vec::new();
         let mut hub_cards = Vec::new();
@@ -420,14 +510,26 @@ impl<'app> DeviceCatalogUseCases<'app> {
     pub fn record_pairing_catch_up(
         &self,
         fetched: &FetchedDeviceCatalog,
+        local_authority: &crate::CurrentManifestAuthority,
     ) -> Result<(), DeviceCatalogError> {
         let request = &fetched.evidence.request.unsigned;
-        let (manifest, _) = current_manifest_and_summaries(self.app, request.account_id)?;
-        if manifest.manifest_id != request.requester_manifest_id {
-            return Err(DeviceCatalogError::Unauthorized);
+        if local_authority.manifest().id_body.account_id != request.account_id
+            || local_authority.manifest().manifest_id != request.requester_manifest_id
+        {
+            return Err(DeviceCatalogError::AuthorityChanged);
         }
+        ensure_governance_frontier(
+            self.app,
+            request.account_id,
+            local_authority
+                .governance()
+                .reduction()
+                .governance_heads
+                .as_slice(),
+        )?;
+        let manifest = local_authority.manifest();
         let requester = active_device(
-            &manifest,
+            manifest,
             request.requester_device_id,
             request.requester_device_generation,
         )?;
@@ -437,7 +539,7 @@ impl<'app> DeviceCatalogUseCases<'app> {
             .first()
             .ok_or(DeviceCatalogError::InvalidPagination)?;
         let responder = active_device(
-            &manifest,
+            manifest,
             responder_page.unsigned.responder_device_id,
             responder_page.unsigned.responder_device_generation,
         )?;
@@ -471,7 +573,22 @@ impl<'app> DeviceCatalogUseCases<'app> {
     pub fn install_historical_manifests(
         &self,
         fetched: &FetchedDeviceCatalog,
+        local_authority: &crate::CurrentManifestAuthority,
     ) -> Result<(), DeviceCatalogError> {
+        if local_authority.manifest().id_body.account_id != fetched.account_id()
+            || local_authority.manifest().manifest_id != fetched.requester_manifest_id()
+        {
+            return Err(DeviceCatalogError::AuthorityChanged);
+        }
+        ensure_governance_frontier(
+            self.app,
+            fetched.account_id(),
+            local_authority
+                .governance()
+                .reduction()
+                .governance_heads
+                .as_slice(),
+        )?;
         let mut by_account = std::collections::BTreeMap::<AccountId, Vec<_>>::new();
         for manifest in fetched.manifests() {
             by_account
@@ -480,13 +597,8 @@ impl<'app> DeviceCatalogUseCases<'app> {
                 .push(manifest);
         }
         for (account_id, manifests) in by_account {
-            let (operations, target_manifest_id) = if account_id == fetched.account_id() {
-                let loaded = crate::rebuild::load_governance(self.app.store(), account_id)?;
-                let governance = validate_complete_governance(account_id, &loaded.operations)?;
-                if governance.reduction().governance_heads != loaded.frontier {
-                    return Err(DeviceCatalogError::AuthorityChanged);
-                }
-                (loaded.operations, fetched.requester_manifest_id())
+            if account_id == fetched.account_id() {
+                install_local_historical_manifests(self.app, local_authority, &manifests)?;
             } else {
                 let snapshot = self
                     .app
@@ -495,34 +607,59 @@ impl<'app> DeviceCatalogUseCases<'app> {
                     .snapshot(fetched.account_id(), account_id)?
                     .filter(|snapshot| !snapshot.frontier.refresh_required)
                     .ok_or(DeviceCatalogError::InvalidPeerGovernanceTarget)?;
-                let target = validate_complete_governance(account_id, &snapshot.operations)?
-                    .authority_snapshot()?
-                    .manifest()
-                    .manifest_id;
-                (snapshot.operations, target)
-            };
-            let current = validate_complete_governance(account_id, &operations)?
-                .authority_snapshot()?
-                .manifest()
-                .clone();
-            if current.manifest_id != target_manifest_id {
-                return Err(DeviceCatalogError::AuthorityChanged);
-            }
-            let mut catalog = ManifestCatalog::new();
-            catalog.validate_and_insert(&current, &operations)?;
-            for manifest in manifests {
-                if manifest.manifest_id == current.manifest_id {
-                    return Err(DeviceCatalogError::Unauthorized);
-                }
-                catalog.validate_and_insert(manifest, &operations)?;
-                let validated = catalog
-                    .validated_manifest(manifest.manifest_id)
-                    .ok_or(DeviceCatalogError::Unauthorized)?;
-                self.app.store().manifests().put_trusted(&validated)?;
+                let governance = validate_complete_governance(account_id, &snapshot.operations)?;
+                let current = governance.authority_snapshot()?.manifest().clone();
+                install_historical_manifest_group(
+                    self.app,
+                    &current,
+                    &snapshot.operations,
+                    &manifests,
+                )?;
             }
         }
         Ok(())
     }
+}
+
+fn install_local_historical_manifests(
+    app: &HubApp,
+    local_authority: &crate::CurrentManifestAuthority,
+    manifests: &[&hub_core::manifest::DeviceManifest],
+) -> Result<(), DeviceCatalogError> {
+    let anchor_manifest_id = local_authority.manifest().manifest_id;
+    let mut catalog = local_authority.catalog().clone();
+    for manifest in manifests {
+        if manifest.manifest_id == anchor_manifest_id {
+            return Err(DeviceCatalogError::Unauthorized);
+        }
+        catalog.validate_and_insert_from_trusted_anchor(manifest, anchor_manifest_id)?;
+        let validated = catalog
+            .validated_manifest(manifest.manifest_id)
+            .ok_or(DeviceCatalogError::Unauthorized)?;
+        app.store().manifests().put_trusted(&validated)?;
+    }
+    Ok(())
+}
+
+fn install_historical_manifest_group(
+    app: &HubApp,
+    current: &hub_core::manifest::DeviceManifest,
+    operations: &[hub_core::governance::RootGovernanceEnvelope],
+    manifests: &[&hub_core::manifest::DeviceManifest],
+) -> Result<(), DeviceCatalogError> {
+    let mut catalog = ManifestCatalog::new();
+    catalog.validate_and_insert(current, operations)?;
+    for manifest in manifests {
+        if manifest.manifest_id == current.manifest_id {
+            return Err(DeviceCatalogError::Unauthorized);
+        }
+        catalog.validate_and_insert_from_trusted_anchor(manifest, current.manifest_id)?;
+        let validated = catalog
+            .validated_manifest(manifest.manifest_id)
+            .ok_or(DeviceCatalogError::Unauthorized)?;
+        app.store().manifests().put_trusted(&validated)?;
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -726,12 +863,71 @@ fn make_catalog_page(
     Some(page)
 }
 
-pub(crate) fn current_manifest_and_summaries(
+pub(crate) fn manifest_and_summaries_from_prepared(
+    app: &HubApp,
+    prepared: &crate::account_view_publication::PreparedAccountViewPublication,
+) -> Result<(hub_core::manifest::DeviceManifest, PeerGovernanceSummaries), DeviceCatalogError> {
+    manifest_and_summaries_from_checkpoint(app, prepared.checkpoint.checkpoint())
+}
+
+fn initial_peer_governance_summaries(
+    app: &HubApp,
+    authority: &crate::CurrentManifestAuthority,
+) -> Result<PeerGovernanceSummaries, DeviceCatalogError> {
+    let Some(checkpoint) = app
+        .store()
+        .account_views()
+        .load_current_checkpoint(authority.manifest().id_body.account_id)?
+    else {
+        let Some(prepared) =
+            crate::account_view_publication::prepare_checkpoint_candidate_with_peer_governance(
+                app.store(),
+                authority.manifest().id_body.account_id,
+            )?
+        else {
+            return Ok(BoundedVec::new(Vec::new())?);
+        };
+        let (manifest, summaries) = manifest_and_summaries_from_prepared(app, &prepared)?;
+        if manifest != *authority.manifest() {
+            return Err(DeviceCatalogError::AuthorityChanged);
+        }
+        return Ok(summaries);
+    };
+    if checkpoint.snapshot.id_body.manifest != *authority.manifest() {
+        return Err(DeviceCatalogError::AuthorityChanged);
+    }
+    manifest_and_summaries_from_checkpoint(app, &checkpoint).map(|(_, summaries)| summaries)
+}
+
+fn current_checkpoint_or_rebuild(
     app: &HubApp,
     account_id: AccountId,
+) -> Result<hub_core::account_view::AccountViewCheckpoint, DeviceCatalogError> {
+    if let Some(checkpoint) = app
+        .store()
+        .account_views()
+        .load_current_checkpoint(account_id)?
+    {
+        return Ok(checkpoint);
+    }
+    Ok(app.rebuild_account_view(account_id)?)
+}
+
+fn manifest_and_summaries_from_checkpoint(
+    app: &HubApp,
+    checkpoint: &hub_core::account_view::AccountViewCheckpoint,
 ) -> Result<(hub_core::manifest::DeviceManifest, PeerGovernanceSummaries), DeviceCatalogError> {
-    let (manifest, summaries, _) = current_manifest_summaries_and_contacts(app, account_id)?;
-    Ok((manifest, summaries))
+    let summaries = checkpoint
+        .frontier
+        .peer_governance
+        .as_slice()
+        .iter()
+        .map(|frontier| peer_governance_summary(app, frontier))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((
+        checkpoint.snapshot.id_body.manifest.clone(),
+        BoundedVec::new(summaries)?,
+    ))
 }
 
 fn current_manifest_summaries_and_contacts(
@@ -745,16 +941,8 @@ fn current_manifest_summaries_and_contacts(
     ),
     DeviceCatalogError,
 > {
-    let prepared =
-        crate::account_view_publication::prepare_rebuilt_account_view(app.store(), account_id)?;
-    let checkpoint = prepared.checkpoint.checkpoint();
-    let summaries = checkpoint
-        .frontier
-        .peer_governance
-        .as_slice()
-        .iter()
-        .map(|frontier| peer_governance_summary(app, frontier))
-        .collect::<Result<Vec<_>, _>>()?;
+    let checkpoint = current_checkpoint_or_rebuild(app, account_id)?;
+    let (manifest, summaries) = manifest_and_summaries_from_checkpoint(app, &checkpoint)?;
     let accepted = checkpoint
         .snapshot
         .id_body
@@ -764,11 +952,7 @@ fn current_manifest_summaries_and_contacts(
         .filter(|contact| contact.state == hub_core::wire::ContactState::ACCEPTED)
         .map(|contact| contact.peer_account)
         .collect();
-    Ok((
-        checkpoint.snapshot.id_body.manifest.clone(),
-        BoundedVec::new(summaries)?,
-        accepted,
-    ))
+    Ok((manifest, summaries, accepted))
 }
 
 fn peer_governance_summary(
@@ -989,6 +1173,8 @@ fn plan_refreshes(
 #[derive(Debug, thiserror::Error)]
 pub enum DeviceCatalogError {
     #[error(transparent)]
+    ManifestAuthority(#[from] crate::ManifestAuthorityError),
+    #[error(transparent)]
     Canonical(#[from] hub_core::codec::CanonicalWireError),
     #[error(transparent)]
     FriendIngress(#[from] crate::FriendIngressError),
@@ -1005,6 +1191,8 @@ pub enum DeviceCatalogError {
     #[error(transparent)]
     AccountView(Box<crate::AccountViewPublicationError>),
     #[error(transparent)]
+    AccountViewCheckpoint(#[from] hub_store::AccountViewCheckpointStoreError),
+    #[error(transparent)]
     GovernanceStore(#[from] hub_store::GovernanceStoreError),
     #[error(transparent)]
     Network(#[from] hub_net::DeviceCatalogClientError),
@@ -1020,6 +1208,8 @@ pub enum DeviceCatalogError {
     ManifestCatalog(#[from] hub_viewbase::ManifestCatalogError),
     #[error(transparent)]
     Rebuild(#[from] crate::AccountRebuildError),
+    #[error(transparent)]
+    RebuildAccountView(#[from] crate::RebuildAccountViewError),
     #[error(transparent)]
     PeerGovernanceStore(#[from] hub_store::PeerGovernanceStoreError),
     #[error(transparent)]
@@ -1069,16 +1259,21 @@ mod tests {
         codec::encode_canonical_body,
         governance::GovernanceRefs,
         hub_card::HubCardUnsigned,
-        ids::{MailboxInboxId, PeerGovernanceEvidenceSetHash},
+        ids::{MailboxInboxId, ManifestAuthorityEvidenceSetHash, PeerGovernanceEvidenceSetHash},
         manifest::{
             DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof,
             ManifestProofBytes, RelayUrls, TransportBindingUnsigned,
+        },
+        manifest_authority::{
+            ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier,
+            ManifestAuthorityCommitment, ManifestAuthoritySubject,
         },
         wire::FriendSubmissionSecret,
     };
     use hub_crypto::{AccountMnemonic, EntropyError, EntropySource};
 
     use super::*;
+    use crate::{AccountInitializationOutcome, InitialVaultProtector};
 
     struct PatternEntropy(u8);
 
@@ -1141,6 +1336,167 @@ mod tests {
         .unwrap()
         .manifest()
         .clone()
+    }
+
+    #[test]
+    fn current_checkpoint_is_reused_until_durable_peer_frontier_invalidates_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        let password = hub_crypto::VaultPassword::new("device-catalog-checkpoint-test");
+        let AccountInitializationOutcome::Ready(initialized) = app
+            .import_account(
+                "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+                InitialVaultProtector::Password(&password),
+            )
+            .unwrap()
+        else {
+            panic!("fresh store must create account");
+        };
+        let account_id = initialized.identity().account_id();
+        let initial = app
+            .store()
+            .account_views()
+            .load_current_checkpoint(account_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            current_checkpoint_or_rebuild(&app, account_id).unwrap(),
+            initial
+        );
+
+        let peer_root = AccountMnemonic::import(
+            "legal winner thank year wave sausage worth useful legal winner thank yellow",
+        )
+        .unwrap()
+        .derive_root_signing_key()
+        .unwrap();
+        let peer_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(151)).unwrap();
+        let peer_binding = peer_device
+            .sign_transport_binding(TransportBindingUnsigned {
+                version: WireVersion::new(),
+                account_id: peer_root.account_id(),
+                device_id: peer_device.device_id(),
+                device_generation: peer_device.generation(),
+                iroh_endpoint_id: IrohEndpointId::from_bytes([152; 32]),
+                addressing_generation: 1,
+                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+            })
+            .unwrap();
+        let peer_authorization = peer_root
+            .authorize_device(
+                &peer_device,
+                peer_binding,
+                MailboxInboxId::from_bytes([153; 32]),
+                GovernanceRefs::new(Vec::new()).unwrap(),
+                0,
+            )
+            .unwrap();
+        app.store()
+            .peer_governance()
+            .merge_verified_closure(account_id, peer_root.account_id(), &[peer_authorization])
+            .unwrap();
+
+        assert!(
+            app.store()
+                .account_views()
+                .load_current_checkpoint(account_id)
+                .unwrap()
+                .is_none()
+        );
+        let authority = app.current_manifest_authority(account_id).unwrap();
+        let summaries = initial_peer_governance_summaries(&app, &authority).unwrap();
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries.as_slice()[0].peer_account, peer_root.account_id());
+        assert!(
+            app.store()
+                .account_views()
+                .load_current_checkpoint(account_id)
+                .unwrap()
+                .is_none()
+        );
+        let rebuilt = current_checkpoint_or_rebuild(&app, account_id).unwrap();
+        assert_ne!(
+            rebuilt.frontier.peer_governance,
+            initial.frontier.peer_governance
+        );
+        assert_eq!(
+            current_checkpoint_or_rebuild(&app, account_id).unwrap(),
+            rebuilt
+        );
+        let (manifest, summaries) = manifest_and_summaries_from_checkpoint(&app, &rebuilt).unwrap();
+        assert_eq!(manifest, rebuilt.snapshot.id_body.manifest);
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries.as_slice()[0].peer_account, peer_root.account_id());
+    }
+
+    #[test]
+    fn catalog_authority_subject_and_signer_fail_closed_before_proof_use() {
+        let manifest = test_manifest(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+            11,
+        );
+        let requester = DeviceKeyBundle::generate(1, &mut PatternEntropy(21)).unwrap();
+        let other = DeviceKeyBundle::generate(1, &mut PatternEntropy(31)).unwrap();
+        let unsigned = CatalogRequestUnsigned {
+            version: WireVersion::new(),
+            account_id: manifest.id_body.account_id,
+            requester_device_id: requester.device_id(),
+            requester_device_generation: requester.generation(),
+            requester_manifest_id: manifest.manifest_id,
+            initiator_endpoint_id: IrohEndpointId::from_bytes([41; 32]),
+            responder_endpoint_id: IrohEndpointId::from_bytes([42; 32]),
+            request_nonce: hub_core::wire::CatalogRequestNonce::from_bytes([43; 32]),
+            peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
+            limit: 1,
+        };
+        let request = CatalogRequest {
+            version: WireVersion::new(),
+            request_id: hub_core::device_catalog::derive_catalog_request_id(&unsigned).unwrap(),
+            unsigned,
+            device_signature: hub_core::wire::Ed25519Signature::from_bytes([44; 64]),
+        };
+        let commitment = ManifestAuthorityCommitment {
+            version: WireVersion::new(),
+            account_id: manifest.id_body.account_id,
+            target_manifest_id: manifest.manifest_id,
+            target_manifest_generation: manifest.id_body.generation,
+            target_governance_heads: manifest.id_body.governance_heads.clone(),
+            evidence_set_hash: ManifestAuthorityEvidenceSetHash::from_bytes([45; 32]),
+            operation_count: 1,
+            aggregate_closure_byte_count: 1,
+        };
+        let wrong_subject = requester
+            .sign_manifest_authority_binding(ManifestAuthorityBindingUnsigned {
+                version: WireVersion::new(),
+                subject: ManifestAuthoritySubject::Catalog(
+                    hub_core::ids::CatalogRequestId::from_bytes([46; 32]),
+                ),
+                signer_device_id: requester.device_id(),
+                signer_device_generation: requester.generation(),
+                commitment: commitment.clone(),
+            })
+            .unwrap();
+        let wrong_signer = other
+            .sign_manifest_authority_binding(ManifestAuthorityBindingUnsigned {
+                version: WireVersion::new(),
+                subject: ManifestAuthoritySubject::Catalog(request.request_id),
+                signer_device_id: other.device_id(),
+                signer_device_generation: other.generation(),
+                commitment,
+            })
+            .unwrap();
+        for binding in [wrong_subject, wrong_signer] {
+            let carrier = ManifestAuthorityCarrier {
+                version: WireVersion::new(),
+                binding,
+                inline_manifest_proof: None,
+            };
+            assert!(matches!(
+                validate_request_authority(&request, &carrier, &[], &manifest),
+                Err(DeviceCatalogError::Unauthorized)
+            ));
+        }
     }
 
     #[test]

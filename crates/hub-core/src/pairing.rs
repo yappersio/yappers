@@ -19,7 +19,8 @@ use crate::{
         PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES, PAIRING_QR_PAYLOAD_BYTES, PAIRING_RELAY_URLS,
         PAIRING_SESSION_OFFER_BYTES, RELAY_URL_BYTES,
     },
-    manifest::{ManifestGovernanceProof, ManifestProofBytes, TransportBinding},
+    manifest::{DeviceManifest, ManifestGovernanceProof, TransportBinding},
+    manifest_authority::ManifestAuthorityCarrier,
     wire::{
         Ed25519PublicKey, HpkeEncapsulation, PairingConfirmationCiphertext,
         PairingConfirmationDigest, PairingConfirmationRole, PairingMode, PairingNonce,
@@ -90,7 +91,7 @@ pub struct PairingApproverChallenge {
     pub approver_encryption_public_key: X25519PublicKey,
     pub approver_transport_binding: TransportBinding,
     pub approver_nonce: PairingNonce,
-    pub manifest_governance_proof: ManifestProofBytes,
+    pub manifest_authority: ManifestAuthorityCarrier,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -163,8 +164,8 @@ impl std::fmt::Debug for PairingApproverChallenge {
             .debug_struct("PairingApproverChallenge")
             .field("mode", &self.mode)
             .field(
-                "manifest_governance_proof_bytes",
-                &self.manifest_governance_proof.len(),
+                "manifest_authority_pages_required",
+                &self.manifest_authority.requires_pages(),
             )
             .finish_non_exhaustive()
     }
@@ -235,12 +236,57 @@ impl PairingQrPayload {
 
 impl PairingApproverChallenge {
     pub fn validate_shape(&self) -> Result<(), PairingShapeError> {
-        self.validate_shape_and_decode_proof().map(|_| ())
+        self.validate_shape_without_authority()?;
+        if let Some(proof_bytes) = &self.manifest_authority.inline_manifest_proof {
+            let proof = decode_canonical_body::<ManifestGovernanceProof>(proof_bytes.as_slice())
+                .map_err(|_| PairingShapeError::InvalidApproverManifestProof)?;
+            self.validate_for_derived_manifest(&proof.manifest)?;
+        }
+        Ok(())
     }
 
-    fn validate_shape_and_decode_proof(
+    /// Caller must pass a manifest derived after complete authority-page assembly.
+    /// This validates selectors and reuse only; it does not establish authority.
+    pub fn validate_for_derived_manifest(
         &self,
-    ) -> Result<ManifestGovernanceProof, PairingShapeError> {
+        manifest: &DeviceManifest,
+    ) -> Result<(), PairingShapeError> {
+        self.validate_shape_without_authority()?;
+        manifest
+            .validate_integrity()
+            .map_err(|_| PairingShapeError::ApproverManifestMismatch)?;
+        if manifest.id_body.account_id != self.requested_account_id
+            || manifest.manifest_id != self.approver_manifest_id
+        {
+            return Err(PairingShapeError::ApproverManifestMismatch);
+        }
+        let entry = manifest
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .find(|entry| {
+                entry.device_id == self.approver_device_id
+                    && entry.device_generation == self.approver_device_generation
+            })
+            .ok_or(PairingShapeError::ApproverDeviceNotActive)?;
+        if entry.encryption_public_key != self.approver_encryption_public_key
+            || entry.transport_binding.unsigned.iroh_endpoint_id != self.approver_endpoint_id
+        {
+            return Err(PairingShapeError::ApproverDeviceBindingMismatch);
+        }
+        if self
+            .approver_transport_binding
+            .unsigned
+            .addressing_generation
+            < entry.transport_binding.unsigned.addressing_generation
+        {
+            return Err(PairingShapeError::InvalidApproverTransportBinding);
+        }
+        Ok(())
+    }
+
+    fn validate_shape_without_authority(&self) -> Result<(), PairingShapeError> {
         if self.mode != PairingMode::QR {
             return Err(PairingShapeError::UnsupportedMode);
         }
@@ -268,54 +314,46 @@ impl PairingApproverChallenge {
         if all_zero(self.approver_nonce.as_bytes()) {
             return Err(PairingShapeError::ZeroApproverNonce);
         }
-        let proof = decode_canonical_body::<ManifestGovernanceProof>(
-            self.manifest_governance_proof.as_slice(),
-        )
-        .map_err(|_| PairingShapeError::InvalidApproverManifestProof)?;
-        proof
+        self.manifest_authority
             .validate_shape()
             .map_err(|_| PairingShapeError::InvalidApproverManifestProof)?;
-        let manifest = &proof.manifest;
-        if manifest.id_body.account_id != self.requested_account_id
-            || manifest.manifest_id != self.approver_manifest_id
+        let binding = &self.manifest_authority.binding.unsigned;
+        if binding.commitment.account_id != self.requested_account_id
+            || binding.commitment.target_manifest_id != self.approver_manifest_id
+            || binding.signer_device_id != self.approver_device_id
+            || binding.signer_device_generation != self.approver_device_generation
+            || binding.subject
+                != crate::manifest_authority::ManifestAuthoritySubject::Pairing(self.session_id)
         {
             return Err(PairingShapeError::ApproverManifestMismatch);
         }
-        let entry = manifest
-            .id_body
-            .active_devices
-            .as_slice()
-            .iter()
-            .find(|entry| {
-                entry.device_id == self.approver_device_id
-                    && entry.device_generation == self.approver_device_generation
-            })
-            .ok_or(PairingShapeError::ApproverDeviceNotActive)?;
-        if entry.encryption_public_key != self.approver_encryption_public_key
-            || entry.transport_binding.unsigned.iroh_endpoint_id != self.approver_endpoint_id
-        {
-            return Err(PairingShapeError::ApproverDeviceBindingMismatch);
-        }
-        let binding = &self.approver_transport_binding;
-        let unsigned = &binding.unsigned;
+        let unsigned = &self.approver_transport_binding.unsigned;
         if unsigned.account_id != self.requested_account_id
             || unsigned.device_id != self.approver_device_id
             || unsigned.device_generation != self.approver_device_generation
             || unsigned.iroh_endpoint_id != self.approver_endpoint_id
-            || unsigned.addressing_generation
-                < entry.transport_binding.unsigned.addressing_generation
-            || all_zero(binding.device_signature.as_bytes())
+            || all_zero(self.approver_transport_binding.device_signature.as_bytes())
             || unsigned.validate_hint_order().is_err()
-            || !transport_binding_routes_are_canonical(binding)
+            || !transport_binding_routes_are_canonical(&self.approver_transport_binding)
         {
             return Err(PairingShapeError::InvalidApproverTransportBinding);
         }
-        Ok(proof)
+        Ok(())
     }
 }
 
 impl PairingPreAuthorizationTranscript {
     pub fn validate_shape(&self) -> Result<(), PairingShapeError> {
+        self.validate_shape_without_derived_manifest()?;
+        if let Some(proof_bytes) = &self.challenge.manifest_authority.inline_manifest_proof {
+            let proof = decode_canonical_body::<ManifestGovernanceProof>(proof_bytes.as_slice())
+                .map_err(|_| PairingShapeError::InvalidApproverManifestProof)?;
+            self.validate_for_derived_manifest(&proof.manifest)?;
+        }
+        Ok(())
+    }
+
+    fn validate_shape_without_derived_manifest(&self) -> Result<(), PairingShapeError> {
         if self.offer.mode != self.challenge.mode {
             return Err(PairingShapeError::TranscriptModeMismatch);
         }
@@ -323,9 +361,18 @@ impl PairingPreAuthorizationTranscript {
             return Err(PairingShapeError::TranscriptSessionMismatch);
         }
         self.offer.validate_shape()?;
-        let proof = self.challenge.validate_shape_and_decode_proof()?;
-        if proof
-            .manifest
+        self.challenge.validate_shape_without_authority()
+    }
+
+    /// Caller must pass a manifest derived after complete authority-page assembly.
+    /// This validates pairing semantics; caller still verifies root authority separately.
+    pub fn validate_for_derived_manifest(
+        &self,
+        manifest: &DeviceManifest,
+    ) -> Result<(), PairingShapeError> {
+        self.validate_shape_without_derived_manifest()?;
+        self.challenge.validate_for_derived_manifest(manifest)?;
+        if manifest
             .id_body
             .active_devices
             .as_slice()

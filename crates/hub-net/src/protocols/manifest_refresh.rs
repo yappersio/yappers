@@ -24,6 +24,7 @@ use hub_core::{
 };
 use iroh::protocol::AcceptError;
 
+use crate::resources::{AUTHORITY_PAGE_FRAME_TIMEOUT, AUTHORITY_TRANSFER_HARD_MAX};
 use crate::{
     AuthenticatedTransportPeer, FrameIoError, HubConnectError, HubConnection, HubDialer,
     HubProtocol, HubProtocolHandler, HubStreamError, IrohEndpoint, IrohEndpointAddr,
@@ -33,6 +34,10 @@ use crate::{
 const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
 // A terminal route-only page may follow pages containing the maximum record count.
 const MAX_MANIFEST_REFRESH_PAGES: usize = MAX_MANIFEST_REFRESH_RECORDS + 1;
+
+const fn public_bootstrap_exchange_timeout() -> Duration {
+    AUTHORITY_TRANSFER_HARD_MAX
+}
 const MAX_MANIFEST_REFRESH_SESSION_BYTES: usize = 64 * 1024 * 1024;
 
 pub trait ManifestRefreshService: Send + Sync + std::fmt::Debug + 'static {
@@ -128,10 +133,16 @@ impl<S: ManifestRefreshService> HubProtocolHandler for ManifestRefreshHandler<S>
         let peer = AuthenticatedTransportPeer::from_connection(&connection);
         let local_endpoint_id =
             hub_core::ids::IrohEndpointId::from_bytes(*connection.local_id().as_bytes());
-        let mut stream = connection
-            .accept_bi()
-            .await
-            .map_err(AcceptError::from_err)?;
+        let mut stream =
+            tokio::time::timeout(self.limits.connection_timeout, connection.accept_bi())
+                .await
+                .map_err(|_| {
+                    AcceptError::from_err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "manifest refresh stream accept deadline elapsed",
+                    ))
+                })?
+                .map_err(AcceptError::from_err)?;
         let body = read_frame(
             stream.recv_mut(),
             &[MessageType::ManifestRefresh],
@@ -206,7 +217,7 @@ impl<S: ManifestRefreshService> HubProtocolHandler for ManifestRefreshHandler<S>
                 for page in response.pages {
                     let body = ManifestRefreshBody::from_hub_card_governance_bootstrap_page(&page)
                         .map_err(AcceptError::from_err)?;
-                    write_wire_body(stream.send_mut(), &body, self.limits.frame_write_timeout)
+                    write_wire_body(stream.send_mut(), &body, AUTHORITY_PAGE_FRAME_TIMEOUT)
                         .await
                         .map_err(AcceptError::from_err)?;
                 }
@@ -323,7 +334,7 @@ impl ManifestRefreshClient {
             return Err(ManifestRefreshClientError::EndpointMismatch);
         }
         let result = match tokio::time::timeout(
-            self.dialer.limits().connection_timeout,
+            public_bootstrap_exchange_timeout(),
             public::fetch(
                 &connection,
                 authenticated_peer,
@@ -530,5 +541,16 @@ mod tests {
             reserve_response_bytes(usize::MAX, 1),
             Err(ManifestRefreshServiceError::ResponseTooLarge)
         ));
+    }
+
+    #[test]
+    fn public_bootstrap_uses_hard_cap_without_extending_normal_refresh() {
+        let limits = ProtocolLimits::for_protocol(HubProtocol::ManifestRefresh);
+
+        assert_eq!(limits.connection_timeout, Duration::from_secs(60));
+        assert_eq!(
+            public_bootstrap_exchange_timeout(),
+            AUTHORITY_TRANSFER_HARD_MAX
+        );
     }
 }

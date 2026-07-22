@@ -8,14 +8,16 @@ use hub_core::{
         MAX_CATALOG_MANIFESTS, derive_catalog_hub_card_ref,
     },
     ids::{CatalogId, DocumentId},
+    manifest_authority::{ManifestAuthorityCarrier, ManifestAuthorityPage},
     message::MessageType,
 };
 use iroh::protocol::AcceptError;
 
+use crate::resources::AUTHORITY_PAGE_FRAME_TIMEOUT;
 use crate::{
     AuthenticatedTransportPeer, FrameIoError, HubConnectError, HubConnection, HubDialer,
     HubProtocol, HubProtocolHandler, HubStreamError, IrohEndpoint, IrohEndpointAddr,
-    ProtocolLimits, read_frame, write_wire_body,
+    ProtocolLimits, manifest_authority_exchange_timeout, read_frame, write_wire_body,
 };
 
 const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
@@ -27,6 +29,8 @@ pub trait DeviceCatalogService: Send + Sync + std::fmt::Debug + 'static {
         &self,
         peer: AuthenticatedTransportPeer,
         request: CatalogRequest,
+        manifest_authority: ManifestAuthorityCarrier,
+        authority_pages: Vec<ManifestAuthorityPage>,
     ) -> impl Future<Output = Result<Vec<CatalogPage>, DeviceCatalogServiceError>> + Send;
 }
 
@@ -49,11 +53,17 @@ impl<S> DeviceCatalogHandler<S> {
 impl<S: DeviceCatalogService> HubProtocolHandler for DeviceCatalogHandler<S> {
     async fn accept(&self, connection: HubConnection) -> Result<(), AcceptError> {
         let peer = AuthenticatedTransportPeer::from_connection(&connection);
-        let mut stream = connection
-            .accept_bi()
-            .await
-            .map_err(AcceptError::from_err)?;
-        let request = read_frame(
+        let mut stream =
+            tokio::time::timeout(self.limits.connection_timeout, connection.accept_bi())
+                .await
+                .map_err(|_| {
+                    AcceptError::from_err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "device catalog stream accept deadline elapsed",
+                    ))
+                })?
+                .map_err(AcceptError::from_err)?;
+        let request_body = read_frame(
             stream.recv_mut(),
             &[MessageType::DeviceCatalog],
             self.limits.frame_read_timeout,
@@ -61,17 +71,33 @@ impl<S: DeviceCatalogService> HubProtocolHandler for DeviceCatalogHandler<S> {
         .await
         .map_err(AcceptError::from_err)?
         .decode::<DeviceCatalogBody>()
-        .map_err(AcceptError::from_err)?
-        .decode_request()
         .map_err(AcceptError::from_err)?;
+        let manifest_authority = request_body
+            .manifest_authority
+            .clone()
+            .ok_or_else(|| AcceptError::from_err(DeviceCatalogServiceError::Rejected))?;
+        let request = request_body
+            .decode_request()
+            .map_err(AcceptError::from_err)?;
         if request.unsigned.initiator_endpoint_id != peer.endpoint_id() {
             return Err(AcceptError::from_err(
                 DeviceCatalogServiceError::EndpointMismatch,
             ));
         }
+        let authority_pages = tokio::time::timeout(
+            manifest_authority_exchange_timeout(self.limits, &manifest_authority),
+            read_authority_pages(&mut stream, &manifest_authority),
+        )
+        .await
+        .map_err(|_| AcceptError::from_err(DeviceCatalogServiceError::Rejected))?
+        .map_err(AcceptError::from_err)?;
+        stream
+            .require_request_end(FINISH_TIMEOUT)
+            .await
+            .map_err(AcceptError::from_err)?;
         let pages = self
             .service
-            .handle(peer, request.clone())
+            .handle(peer, request.clone(), manifest_authority, authority_pages)
             .await
             .map_err(AcceptError::from_err)?;
         validate_pages(&request, &pages).map_err(AcceptError::from_err)?;
@@ -82,7 +108,7 @@ impl<S: DeviceCatalogService> HubProtocolHandler for DeviceCatalogHandler<S> {
                 .map_err(AcceptError::from_err)?;
         }
         stream
-            .finish_session(FINISH_TIMEOUT)
+            .finish_response(FINISH_TIMEOUT)
             .await
             .map_err(AcceptError::from_err)
     }
@@ -106,11 +132,19 @@ impl DeviceCatalogClient {
         endpoint: &IrohEndpoint,
         destination: IrohEndpointAddr,
         request: &CatalogRequest,
+        manifest_authority: &ManifestAuthorityCarrier,
+        authority_pages: &[ManifestAuthorityPage],
     ) -> Result<Vec<CatalogPage>, DeviceCatalogClientError> {
         let connection = self.dialer.connect(endpoint, destination).await?;
         let result = match tokio::time::timeout(
-            self.dialer.limits().connection_timeout,
-            exchange_catalog(&connection, request, self.dialer.limits()),
+            manifest_authority_exchange_timeout(self.dialer.limits(), manifest_authority),
+            exchange_catalog(
+                &connection,
+                request,
+                manifest_authority,
+                authority_pages,
+                self.dialer.limits(),
+            ),
         )
         .await
         {
@@ -131,12 +165,27 @@ impl Default for DeviceCatalogClient {
 async fn exchange_catalog(
     connection: &HubConnection,
     request: &CatalogRequest,
+    manifest_authority: &ManifestAuthorityCarrier,
+    authority_pages: &[ManifestAuthorityPage],
     limits: ProtocolLimits,
 ) -> Result<Vec<CatalogPage>, DeviceCatalogClientError> {
     let mut stream = connection.open_bi().await?;
-    let request_body = DeviceCatalogBody::from_request(request)?;
+    if manifest_authority.requires_pages() == authority_pages.is_empty() {
+        return Err(DeviceCatalogClientError::InvalidAuthority);
+    }
+    let request_body = DeviceCatalogBody::from_request(request, manifest_authority.clone())?;
     write_wire_body(stream.send_mut(), &request_body, limits.frame_write_timeout).await?;
+    for page in authority_pages {
+        let body = DeviceCatalogBody::from_manifest_authority_page(page)?;
+        write_wire_body(stream.send_mut(), &body, AUTHORITY_PAGE_FRAME_TIMEOUT).await?;
+    }
+    stream.finish_request()?;
     let mut pages = Vec::new();
+    let first_response_timeout = if authority_pages.is_empty() {
+        limits.frame_read_timeout
+    } else {
+        limits.connection_timeout
+    };
     loop {
         if pages.len() == MAX_CATALOG_PAGES {
             return Err(DeviceCatalogClientError::InvalidPagination);
@@ -144,7 +193,11 @@ async fn exchange_catalog(
         let page = read_frame(
             stream.recv_mut(),
             &[MessageType::DeviceCatalog],
-            limits.frame_read_timeout,
+            if pages.is_empty() {
+                first_response_timeout
+            } else {
+                limits.frame_read_timeout
+            },
         )
         .await?
         .decode::<DeviceCatalogBody>()?
@@ -156,8 +209,48 @@ async fn exchange_catalog(
             break;
         }
     }
-    stream.finish_session(FINISH_TIMEOUT).await?;
+    stream.require_response_end(FINISH_TIMEOUT).await?;
     Ok(pages)
+}
+
+async fn read_authority_pages(
+    stream: &mut crate::HubBiStream,
+    authority: &ManifestAuthorityCarrier,
+) -> Result<Vec<ManifestAuthorityPage>, FrameIoError> {
+    if !authority.requires_pages() {
+        return Ok(Vec::new());
+    }
+    let mut reader = super::friend_request::ManifestAuthorityPageReader::new(authority)?;
+    let mut pages = Vec::new();
+    loop {
+        let body = read_frame(
+            stream.recv_mut(),
+            &[MessageType::DeviceCatalog],
+            AUTHORITY_PAGE_FRAME_TIMEOUT,
+        )
+        .await?
+        .decode::<DeviceCatalogBody>()?;
+        let page = body.decode_manifest_authority_page().map_err(|_| {
+            FrameIoError::Canonical(hub_core::codec::CanonicalWireError::InvalidShape {
+                body_name: "device-catalog-manifest-authority-page-v1",
+                error: hub_core::codec::CanonicalShapeError::new("invalid manifest authority page"),
+            })
+        })?;
+        let complete = reader.accept(&page)?;
+        pages.push(page);
+        if complete {
+            hub_core::manifest_authority::assemble_manifest_authority_pages(authority, &pages)
+                .map_err(|_| {
+                    FrameIoError::Canonical(hub_core::codec::CanonicalWireError::InvalidShape {
+                        body_name: "device-catalog-manifest-authority-page-v1",
+                        error: hub_core::codec::CanonicalShapeError::new(
+                            "invalid manifest authority page",
+                        ),
+                    })
+                })?;
+            return Ok(pages);
+        }
+    }
 }
 
 fn validate_pages(
@@ -305,6 +398,8 @@ pub enum DeviceCatalogClientError {
     Frame(#[from] FrameIoError),
     #[error(transparent)]
     Body(#[from] hub_core::device_catalog::DeviceCatalogError),
+    #[error("device catalog manifest authority pages do not match carrier")]
+    InvalidAuthority,
     #[error("device catalog exchange deadline elapsed")]
     Timeout,
     #[error("device catalog response pagination is invalid")]

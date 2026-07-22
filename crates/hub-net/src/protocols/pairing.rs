@@ -2,13 +2,15 @@ use std::{future::Future, time::Duration};
 
 use hub_core::{
     account_governance::{
-        AccountGovernancePage, AccountGovernanceRequest,
-        MAX_ACCOUNT_GOVERNANCE_EVIDENCE_BODY_BYTES, MAX_ACCOUNT_GOVERNANCE_EVIDENCE_RECORDS,
+        AccountGovernancePage, AccountGovernanceRequest, MAX_ACCOUNT_GOVERNANCE_EVIDENCE_RECORDS,
+        MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_BYTES, MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_PAGES,
         assemble_account_governance_pages,
     },
     codec::encode_canonical_body,
     control::{PairingBody, PairingControlError},
     ids::{IrohEndpointId, PairingSessionId},
+    limits::PAIRING_SESSION_CONTROL_TTL_MS,
+    manifest_authority::ManifestAuthorityPage,
     message::MessageType,
     pairing::{
         PairingAuthorizationProposal, PairingAuthorizationRequest, PairingConfirmation,
@@ -29,15 +31,16 @@ use hub_crypto::{
 use iroh::protocol::AcceptError;
 use zeroize::Zeroizing;
 
+use crate::resources::AUTHORITY_PAGE_FRAME_TIMEOUT;
 use crate::{
-    AuthenticatedTransportPeer, FrameIoError, HubConnectError, HubConnection, HubDialer,
-    HubProtocol, HubProtocolHandler, HubStreamError, IrohEndpoint, IrohEndpointAddr,
-    ProtocolLimits, read_frame, write_wire_body,
+    AUTHORITY_TRANSFER_HARD_MAX, AuthenticatedTransportPeer, FrameIoError, HubConnectError,
+    HubConnection, HubDialer, HubProtocol, HubProtocolHandler, HubStreamError, IrohEndpoint,
+    IrohEndpointAddr, PairingPreAuthorizationResources, PairingPreAuthorizationSessionPermit,
+    ProtocolLimits, manifest_authority_exchange_timeout, read_frame, write_wire_body,
 };
 
 const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
 const EXPORTER_BYTES: usize = 32;
-const MAX_BOOTSTRAP_GOVERNANCE_PAGES: usize = 256;
 
 /// Application boundary for QR-secret verification and initiator confirmation.
 ///
@@ -45,11 +48,27 @@ const MAX_BOOTSTRAP_GOVERNANCE_PAGES: usize = 256;
 /// connection carrying `transcript` and `approver_confirmation`.
 pub trait PairingService: Send + Sync + std::fmt::Debug + 'static {
     type Pending: Send + 'static;
+    type PreAuthorizationAdmission: Send + 'static;
+
+    /// Admits a QR transcript before authority pages can consume retained
+    /// process memory. Implementations must retain enough state to make
+    /// `prepare` consume this exact admission.
+    fn admit_pre_authorization(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        transcript: &PairingPreAuthorizationTranscript,
+    ) -> impl Future<Output = Result<Self::PreAuthorizationAdmission, PairingServiceError>> + Send;
+
+    /// Releases pre-authorization when authority intake ends before `prepare`
+    /// consumes it. This path must not leave a valid session busy until expiry.
+    fn abort_pre_authorization(&self, admission: Self::PreAuthorizationAdmission);
 
     fn prepare(
         &self,
+        admission: Self::PreAuthorizationAdmission,
         peer: AuthenticatedTransportPeer,
         transcript: PairingPreAuthorizationTranscript,
+        authority_pages: Vec<ManifestAuthorityPage>,
         exporter_secret: PairingExporterSecret,
         approver_confirmation: PairingConfirmation,
     ) -> impl Future<Output = Result<PreparedPairingResponse<Self::Pending>, PairingServiceError>> + Send;
@@ -205,6 +224,7 @@ pub enum PairingResponseDelivery {
 pub struct PairingHandler<S> {
     service: S,
     limits: ProtocolLimits,
+    pre_authorization_resources: PairingPreAuthorizationResources,
 }
 
 impl<S> PairingHandler<S> {
@@ -213,7 +233,17 @@ impl<S> PairingHandler<S> {
         Self {
             service,
             limits: ProtocolLimits::for_protocol(HubProtocol::Pairing),
+            pre_authorization_resources: PairingPreAuthorizationResources::default(),
         }
+    }
+
+    #[must_use]
+    pub fn with_pre_authorization_resources(
+        mut self,
+        resources: PairingPreAuthorizationResources,
+    ) -> Self {
+        self.pre_authorization_resources = resources;
+        self
     }
 
     #[must_use]
@@ -227,30 +257,78 @@ impl<S> PairingHandler<S> {
             self.service,
             recovery_service,
         )
+        .with_pre_authorization_resources(self.pre_authorization_resources)
     }
 }
 
 impl<S: PairingBootstrapService> HubProtocolHandler for PairingHandler<S> {
     async fn accept(&self, connection: HubConnection) -> Result<(), AcceptError> {
-        let result = tokio::time::timeout(
-            self.limits.connection_timeout,
-            handle_pairing(&connection, &self.service, self.limits),
+        handle_pairing(
+            &connection,
+            &self.service,
+            &self.pre_authorization_resources,
+            self.limits,
         )
         .await
-        .map_err(|_| AcceptError::from_err(PairingServiceError::Timeout))?;
-        result.map_err(AcceptError::from_err)
+        .map_err(AcceptError::from_err)
     }
 }
 
 async fn handle_pairing<S: PairingBootstrapService>(
     connection: &HubConnection,
     service: &S,
+    pre_authorization_resources: &PairingPreAuthorizationResources,
     limits: ProtocolLimits,
 ) -> Result<(), PairingServiceError> {
     let peer = AuthenticatedTransportPeer::from_connection(connection);
-    let mut stream = connection.accept_bi().await?;
-    let first = read_pairing_body(&mut stream, limits).await?;
-    handle_pairing_from_first(connection, peer, stream, first, service, limits).await
+    let (stream, first) = tokio::time::timeout(limits.connection_timeout, async {
+        let mut stream = connection.accept_bi().await?;
+        let first = read_pairing_body(&mut stream, limits).await?;
+        Ok::<_, PairingServiceError>((stream, first))
+    })
+    .await
+    .map_err(|_| PairingServiceError::Timeout)??;
+    tokio::time::timeout(
+        pairing_exchange_timeout(&first, limits),
+        handle_pairing_from_first(
+            connection,
+            peer,
+            stream,
+            first,
+            service,
+            pre_authorization_resources,
+            limits,
+        ),
+    )
+    .await
+    .map_err(|_| PairingServiceError::Timeout)?
+}
+
+pub(super) fn pairing_exchange_timeout(first: &PairingBody, limits: ProtocolLimits) -> Duration {
+    if first.control_kind == PairingCarrierKind::BOOTSTRAP_ENVELOPE {
+        return account_governance_exchange_timeout();
+    }
+    if first.control_kind == PairingCarrierKind::PRE_AUTHORIZATION {
+        return first
+            .decode_pre_authorization()
+            .map(|transcript| {
+                pre_authorization_exchange_timeout(limits, &transcript.challenge.manifest_authority)
+            })
+            .unwrap_or(limits.connection_timeout);
+    }
+    limits.connection_timeout
+}
+
+pub(super) const fn account_governance_exchange_timeout() -> Duration {
+    AUTHORITY_TRANSFER_HARD_MAX
+}
+
+pub(super) const fn can_accept_account_governance_page(buffered_pages: usize) -> bool {
+    buffered_pages < MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_PAGES
+}
+
+pub(super) const fn valid_account_governance_page_count(page_count: usize) -> bool {
+    page_count > 0 && page_count <= MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_PAGES
 }
 
 pub(super) async fn handle_pairing_from_first<S: PairingBootstrapService>(
@@ -259,6 +337,7 @@ pub(super) async fn handle_pairing_from_first<S: PairingBootstrapService>(
     mut stream: crate::HubBiStream,
     first: PairingBody,
     service: &S,
+    pre_authorization_resources: &PairingPreAuthorizationResources,
     limits: ProtocolLimits,
 ) -> Result<(), PairingServiceError> {
     if first.control_kind == PairingCarrierKind::AUTHORIZATION_REQUEST {
@@ -274,6 +353,12 @@ pub(super) async fn handle_pairing_from_first<S: PairingBootstrapService>(
         return Err(PairingServiceError::AuthenticatedPeerMismatch);
     }
 
+    let admission = service.admit_pre_authorization(peer, &transcript).await?;
+    let mut admission = PendingPreAuthorization::new(service, admission);
+    let mut resource_permit = pre_authorization_resources.try_acquire(peer.endpoint_id())?;
+    let authority_pages =
+        read_pre_authorization_authority_pages(&mut stream, &transcript, &mut resource_permit)
+            .await?;
     let approver_confirmation = read_pairing_body(&mut stream, limits)
         .await?
         .decode_confirmation_for(&transcript)?;
@@ -283,8 +368,10 @@ pub(super) async fn handle_pairing_from_first<S: PairingBootstrapService>(
     let exporter_secret = export_pairing_secret(connection, &transcript)?;
     let prepared = service
         .prepare(
+            admission.take(),
             peer,
             transcript.clone(),
+            authority_pages,
             exporter_secret,
             approver_confirmation,
         )
@@ -333,7 +420,7 @@ async fn handle_bootstrap_reconnect<S: PairingBootstrapService>(
     )?;
     write_wire_body(stream.send_mut(), &request_body, limits.frame_write_timeout).await?;
 
-    let pages = read_bootstrap_governance_pages(&mut stream, &transcript, &request, limits).await?;
+    let pages = read_bootstrap_governance_pages(&mut stream, &transcript, &request).await?;
     stream.require_request_end(FINISH_TIMEOUT).await?;
     service
         .verify_bootstrap_pages(pending.get_mut(), pages)
@@ -364,16 +451,15 @@ async fn read_bootstrap_governance_pages(
     stream: &mut crate::HubBiStream,
     transcript: &PairingPreAuthorizationTranscript,
     request: &AccountGovernanceRequest,
-    limits: ProtocolLimits,
 ) -> Result<Vec<AccountGovernancePage>, PairingServiceError> {
     let mut pages = Vec::new();
     let mut envelope_count = 0usize;
     let mut body_bytes = 0usize;
     loop {
-        if pages.len() == MAX_BOOTSTRAP_GOVERNANCE_PAGES {
+        if !can_accept_account_governance_page(pages.len()) {
             return Err(PairingServiceError::GovernancePagesExceeded);
         }
-        let body = read_pairing_body(stream, limits).await?;
+        let body = read_pairing_page_body(stream).await?;
         body_bytes = checked_governance_body_bytes(body_bytes, body.payload.len())
             .ok_or(PairingServiceError::GovernanceBytesExceeded)?;
         let page = body.decode_account_governance_page_for_request(transcript, request)?;
@@ -395,6 +481,32 @@ async fn read_bootstrap_governance_pages(
     assemble_account_governance_pages(request, &pages)
         .map_err(|_| PairingServiceError::IncompleteGovernancePages)?;
     Ok(pages)
+}
+
+async fn read_pre_authorization_authority_pages(
+    stream: &mut crate::HubBiStream,
+    transcript: &PairingPreAuthorizationTranscript,
+    resource_permit: &mut PairingPreAuthorizationSessionPermit,
+) -> Result<Vec<ManifestAuthorityPage>, PairingServiceError> {
+    let carrier = &transcript.challenge.manifest_authority;
+    if !carrier.requires_pages() {
+        return Ok(Vec::new());
+    }
+    let mut reader = super::friend_request::ManifestAuthorityPageReader::new(carrier)
+        .map_err(PairingServiceError::Frame)?;
+    let mut pages = Vec::new();
+    loop {
+        let body = read_pairing_page_body(stream).await?;
+        resource_permit.reserve_page_bytes(body.payload.len())?;
+        let page = body.decode_manifest_authority_page_for(transcript)?;
+        let complete = reader.accept(&page).map_err(PairingServiceError::Frame)?;
+        pages.push(page);
+        if complete {
+            hub_core::manifest_authority::assemble_manifest_authority_pages(carrier, &pages)
+                .map_err(|_| PairingServiceError::IncompleteGovernancePages)?;
+            return Ok(pages);
+        }
+    }
 }
 
 async fn handle_authorization_reconnect<S: PairingService>(
@@ -432,6 +544,34 @@ async fn write_pairing_response(
 struct PendingFinalize<'a, S: PairingService> {
     service: &'a S,
     pending: Option<S::Pending>,
+}
+
+struct PendingPreAuthorization<'a, S: PairingService> {
+    service: &'a S,
+    admission: Option<S::PreAuthorizationAdmission>,
+}
+
+impl<'a, S: PairingService> PendingPreAuthorization<'a, S> {
+    fn new(service: &'a S, admission: S::PreAuthorizationAdmission) -> Self {
+        Self {
+            service,
+            admission: Some(admission),
+        }
+    }
+
+    fn take(&mut self) -> S::PreAuthorizationAdmission {
+        self.admission
+            .take()
+            .expect("pairing pre-authorization is consumed once")
+    }
+}
+
+impl<S: PairingService> Drop for PendingPreAuthorization<'_, S> {
+    fn drop(&mut self) {
+        if let Some(admission) = self.admission.take() {
+            self.service.abort_pre_authorization(admission);
+        }
+    }
 }
 
 impl<'a, S: PairingService> PendingFinalize<'a, S> {
@@ -519,6 +659,18 @@ pub(super) async fn read_pairing_body(
     .decode::<PairingBody>()
 }
 
+async fn read_pairing_page_body(
+    stream: &mut crate::HubBiStream,
+) -> Result<PairingBody, FrameIoError> {
+    read_frame(
+        stream.recv_mut(),
+        &[MessageType::Pairing],
+        AUTHORITY_PAGE_FRAME_TIMEOUT,
+    )
+    .await?
+    .decode::<PairingBody>()
+}
+
 #[derive(Clone, Debug)]
 pub struct PairingClient {
     dialer: HubDialer,
@@ -541,6 +693,28 @@ impl PairingClient {
         approver_encryption_key: &DeviceEncryptionKey,
         entropy: &mut impl EntropySource,
     ) -> Result<(), PairingClientError> {
+        self.confirm_with_authority_pages(
+            endpoint,
+            destination,
+            transcript,
+            &[],
+            session_secret,
+            approver_encryption_key,
+            entropy,
+        )
+        .await
+    }
+
+    pub async fn confirm_with_authority_pages(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+        transcript: &PairingPreAuthorizationTranscript,
+        authority_pages: &[ManifestAuthorityPage],
+        session_secret: &PairingSessionSecret,
+        approver_encryption_key: &DeviceEncryptionKey,
+        entropy: &mut impl EntropySource,
+    ) -> Result<(), PairingClientError> {
         transcript.validate_shape()?;
         let expected_initiator = iroh_endpoint_id(transcript.offer.initiator_endpoint_id)
             .map_err(|_| PairingClientError::EndpointMismatch)?;
@@ -552,14 +726,18 @@ impl PairingClient {
 
         let connection = self.dialer.connect(endpoint, destination).await?;
         if connection.remote_id() != expected_initiator {
-            connection.close(1u8.into(), b"pairing endpoint mismatch");
+            connection.close(1u8.into(), b"pairing failed");
             return Err(PairingClientError::EndpointMismatch);
         }
         let result = match tokio::time::timeout(
-            self.dialer.limits().connection_timeout,
+            pre_authorization_exchange_timeout(
+                self.dialer.limits(),
+                &transcript.challenge.manifest_authority,
+            ),
             exchange_pairing(
                 &connection,
                 transcript,
+                authority_pages,
                 session_secret,
                 approver_encryption_key,
                 entropy,
@@ -571,8 +749,7 @@ impl PairingClient {
             Ok(result) => result,
             Err(_) => Err(PairingClientError::Timeout),
         };
-        connection.close(0u8.into(), b"pairing confirmation complete");
-        result
+        close_pairing_result(&connection, result, b"pairing confirmation complete")
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -601,11 +778,11 @@ impl PairingClient {
 
         let connection = self.dialer.connect(endpoint, destination).await?;
         if connection.remote_id() != expected_initiator {
-            connection.close(1u8.into(), b"pairing endpoint mismatch");
+            connection.close(1u8.into(), b"pairing failed");
             return Err(PairingClientError::EndpointMismatch);
         }
         let result = match tokio::time::timeout(
-            self.dialer.limits().connection_timeout,
+            account_governance_exchange_timeout(),
             exchange_bootstrap(
                 &connection,
                 transcript,
@@ -622,8 +799,7 @@ impl PairingClient {
             Ok(result) => result,
             Err(_) => Err(PairingClientError::Timeout),
         };
-        connection.close(0u8.into(), b"pairing bootstrap complete");
-        result
+        close_pairing_result(&connection, result, b"pairing bootstrap complete")
     }
 
     pub async fn request_authorization_proposal(
@@ -669,6 +845,7 @@ impl Default for PairingClient {
 async fn exchange_pairing(
     connection: &HubConnection,
     transcript: &PairingPreAuthorizationTranscript,
+    authority_pages: &[ManifestAuthorityPage],
     session_secret: &PairingSessionSecret,
     approver_encryption_key: &DeviceEncryptionKey,
     entropy: &mut impl EntropySource,
@@ -692,6 +869,13 @@ async fn exchange_pairing(
         limits.frame_write_timeout,
     )
     .await?;
+    if transcript.challenge.manifest_authority.requires_pages() == authority_pages.is_empty() {
+        return Err(PairingClientError::IncompleteGovernancePages);
+    }
+    for page in authority_pages {
+        let body = PairingBody::from_manifest_authority_page(transcript, page)?;
+        write_wire_body(stream.send_mut(), &body, AUTHORITY_PAGE_FRAME_TIMEOUT).await?;
+    }
     write_wire_body(
         stream.send_mut(),
         &confirmation_body,
@@ -699,9 +883,14 @@ async fn exchange_pairing(
     )
     .await?;
 
-    let initiator_confirmation = read_pairing_body(&mut stream, limits)
-        .await?
-        .decode_confirmation_for(transcript)?;
+    let initiator_confirmation = read_frame(
+        stream.recv_mut(),
+        &[MessageType::Pairing],
+        pairing_confirmation_read_timeout(limits, &transcript.challenge.manifest_authority),
+    )
+    .await?
+    .decode::<PairingBody>()?
+    .decode_confirmation_for(transcript)?;
     if initiator_confirmation.role != PairingConfirmationRole::INITIATOR {
         return Err(PairingClientError::UnexpectedConfirmationRole);
     }
@@ -799,13 +988,18 @@ async fn exchange_bootstrap<P: PairingGovernanceProvider>(
     for page in &pages {
         let body =
             PairingBody::from_account_governance_page_for_request(transcript, &request, page)?;
-        write_wire_body(stream.send_mut(), &body, limits.frame_write_timeout).await?;
+        write_wire_body(stream.send_mut(), &body, AUTHORITY_PAGE_FRAME_TIMEOUT).await?;
     }
     stream.finish_request()?;
 
-    let confirmation = read_pairing_body(&mut stream, limits)
-        .await?
-        .decode_bootstrap_confirmation_for_envelope(transcript, &envelope)?;
+    let confirmation = read_frame(
+        stream.recv_mut(),
+        &[MessageType::Pairing],
+        bootstrap_confirmation_read_timeout(),
+    )
+    .await?
+    .decode::<PairingBody>()?
+    .decode_bootstrap_confirmation_for_envelope(transcript, &envelope)?;
     open_pairing_bootstrap_confirmation(
         approver_encryption_key,
         session_secret,
@@ -825,7 +1019,7 @@ fn validate_bootstrap_governance_pages(
     if pages.is_empty() {
         return Err(PairingClientError::IncompleteGovernancePages);
     }
-    if pages.len() > MAX_BOOTSTRAP_GOVERNANCE_PAGES {
+    if !valid_account_governance_page_count(pages.len()) {
         return Err(PairingClientError::GovernancePagesExceeded);
     }
     let envelope_count = pages.iter().try_fold(0usize, |count, page| {
@@ -850,7 +1044,51 @@ fn validate_bootstrap_governance_pages(
 fn checked_governance_body_bytes(current: usize, next: usize) -> Option<usize> {
     current
         .checked_add(next)
-        .filter(|total| *total <= MAX_ACCOUNT_GOVERNANCE_EVIDENCE_BODY_BYTES)
+        .filter(|total| *total <= MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_BYTES)
+}
+
+fn pairing_confirmation_read_timeout(
+    limits: ProtocolLimits,
+    authority: &hub_core::manifest_authority::ManifestAuthorityCarrier,
+) -> Duration {
+    if authority.requires_pages() {
+        pre_authorization_exchange_timeout(limits, authority)
+    } else {
+        limits.frame_read_timeout
+    }
+}
+
+fn pre_authorization_exchange_timeout(
+    limits: ProtocolLimits,
+    authority: &hub_core::manifest_authority::ManifestAuthorityCarrier,
+) -> Duration {
+    if authority.requires_pages() {
+        manifest_authority_exchange_timeout(limits, authority)
+            .min(Duration::from_millis(PAIRING_SESSION_CONTROL_TTL_MS))
+    } else {
+        limits.connection_timeout
+    }
+}
+
+const fn bootstrap_confirmation_read_timeout() -> Duration {
+    account_governance_exchange_timeout()
+}
+
+fn close_pairing_result(
+    connection: &HubConnection,
+    result: Result<(), PairingClientError>,
+    success_reason: &'static [u8],
+) -> Result<(), PairingClientError> {
+    match result {
+        Ok(()) => {
+            connection.close(0u8.into(), success_reason);
+            Ok(())
+        }
+        Err(error) => {
+            connection.close(1u8.into(), b"pairing failed");
+            Err(error)
+        }
+    }
 }
 
 fn failed_bootstrap_delivery(installed: bool) -> PairingBootstrapDelivery {
@@ -864,18 +1102,232 @@ fn failed_bootstrap_delivery(installed: bool) -> PairingBootstrapDelivery {
 #[cfg(test)]
 mod tests {
     use super::{
-        PairingBootstrapDelivery, checked_governance_body_bytes, failed_bootstrap_delivery,
+        PairingBootstrapDelivery, PairingResponseDelivery, PairingService, PairingServiceError,
+        PendingFinalize, bootstrap_confirmation_read_timeout, can_accept_account_governance_page,
+        checked_governance_body_bytes, failed_bootstrap_delivery,
+        pairing_confirmation_read_timeout, pairing_exchange_timeout,
+        pre_authorization_exchange_timeout, valid_account_governance_page_count,
     };
-    use hub_core::account_governance::MAX_ACCOUNT_GOVERNANCE_EVIDENCE_BODY_BYTES;
+    use crate::{
+        AUTHORITY_TRANSFER_HARD_MAX, AuthenticatedTransportPeer, HubProtocol, ProtocolLimits,
+    };
+    use hub_core::{
+        account_governance::{
+            MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_BYTES, MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_PAGES,
+        },
+        control::{ControlPayload, PairingBody},
+        governance::GovernanceRefs,
+        ids::{
+            AccountId, DeviceId, GovernanceOpId, ManifestAuthorityBindingId, ManifestId, PacketId,
+            PairingSessionId,
+        },
+        limits::PAIRING_SESSION_CONTROL_TTL_MS,
+        manifest::ManifestProofBytes,
+        manifest_authority::{
+            ManifestAuthorityBinding, ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier,
+            ManifestAuthorityCommitment, ManifestAuthorityPage, ManifestAuthoritySubject,
+        },
+        pairing::{
+            PairingAuthorizationProposal, PairingAuthorizationRequest, PairingConfirmation,
+            PairingPreAuthorizationTranscript,
+        },
+        wire::{Ed25519Signature, PairingCarrierKind, WireVersion},
+    };
+    use hub_crypto::PairingExporterSecret;
+    use std::{future::Future, sync::Mutex, time::Duration};
+
+    fn pairing_body(kind: PairingCarrierKind) -> PairingBody {
+        PairingBody {
+            version: WireVersion::new(),
+            control_kind: kind,
+            session_id: PairingSessionId::from_bytes([1; 16]),
+            expires_at_ms: 1,
+            schema_version: 1,
+            payload: ControlPayload::new(Vec::new()).unwrap(),
+        }
+    }
+
+    fn authority(inline: bool, closure_bytes: u32) -> ManifestAuthorityCarrier {
+        ManifestAuthorityCarrier {
+            version: WireVersion::new(),
+            binding: ManifestAuthorityBinding {
+                version: WireVersion::new(),
+                binding_id: ManifestAuthorityBindingId::from_bytes([5; 32]),
+                unsigned: ManifestAuthorityBindingUnsigned {
+                    version: WireVersion::new(),
+                    subject: ManifestAuthoritySubject::Packet(PacketId::from_bytes([6; 32])),
+                    signer_device_id: DeviceId::from_bytes([7; 32]),
+                    signer_device_generation: 1,
+                    commitment: ManifestAuthorityCommitment {
+                        version: WireVersion::new(),
+                        account_id: AccountId::from_bytes([1; 32]),
+                        target_manifest_id: ManifestId::from_bytes([2; 32]),
+                        target_manifest_generation: 1,
+                        target_governance_heads: GovernanceRefs::new(vec![
+                            GovernanceOpId::from_bytes([3; 32]),
+                        ])
+                        .unwrap(),
+                        evidence_set_hash:
+                            hub_core::ids::ManifestAuthorityEvidenceSetHash::from_bytes([4; 32]),
+                        operation_count: 1,
+                        aggregate_closure_byte_count: closure_bytes,
+                    },
+                },
+                device_signature: Ed25519Signature::from_bytes([8; 64]),
+            },
+            inline_manifest_proof: inline.then(|| ManifestProofBytes::new(vec![9]).unwrap()),
+        }
+    }
+
+    #[derive(Debug, Default)]
+    struct FinalizeRecorder {
+        deliveries: Mutex<Vec<PairingResponseDelivery>>,
+    }
+
+    impl PairingService for FinalizeRecorder {
+        type Pending = ();
+        type PreAuthorizationAdmission = ();
+
+        fn admit_pre_authorization(
+            &self,
+            _: AuthenticatedTransportPeer,
+            _: &PairingPreAuthorizationTranscript,
+        ) -> impl Future<Output = Result<Self::PreAuthorizationAdmission, PairingServiceError>> + Send
+        {
+            async { Err(PairingServiceError::Rejected) }
+        }
+
+        fn abort_pre_authorization(&self, _: Self::PreAuthorizationAdmission) {}
+
+        fn prepare(
+            &self,
+            _: Self::PreAuthorizationAdmission,
+            _: AuthenticatedTransportPeer,
+            _: PairingPreAuthorizationTranscript,
+            _: Vec<ManifestAuthorityPage>,
+            _: PairingExporterSecret,
+            _: PairingConfirmation,
+        ) -> impl Future<
+            Output = Result<super::PreparedPairingResponse<Self::Pending>, PairingServiceError>,
+        > + Send {
+            async { Err(PairingServiceError::Rejected) }
+        }
+
+        fn finalize(
+            &self,
+            _: Self::Pending,
+            delivery: PairingResponseDelivery,
+        ) -> Result<(), PairingServiceError> {
+            self.deliveries.lock().unwrap().push(delivery);
+            Ok(())
+        }
+
+        fn authorization_proposal(
+            &self,
+            _: AuthenticatedTransportPeer,
+            _: PairingAuthorizationRequest,
+        ) -> impl Future<Output = Result<PairingAuthorizationProposal, PairingServiceError>> + Send
+        {
+            async { Err(PairingServiceError::Rejected) }
+        }
+    }
+
+    #[test]
+    fn pairing_timeout_selects_hard_max_only_for_page_bearing_bootstrap() {
+        let limits = ProtocolLimits::for_protocol(HubProtocol::Pairing);
+        assert_eq!(
+            pairing_exchange_timeout(
+                &pairing_body(PairingCarrierKind::BOOTSTRAP_ENVELOPE),
+                limits,
+            ),
+            AUTHORITY_TRANSFER_HARD_MAX
+        );
+        assert_eq!(
+            pairing_exchange_timeout(
+                &pairing_body(PairingCarrierKind::AUTHORIZATION_REQUEST),
+                limits,
+            ),
+            limits.connection_timeout
+        );
+    }
+
+    #[test]
+    fn confirmation_timeout_extends_only_for_paged_authority() {
+        let limits = ProtocolLimits::for_protocol(HubProtocol::Pairing);
+        let paged = authority(false, 1);
+        let inline = authority(true, 1);
+
+        assert_eq!(
+            pairing_confirmation_read_timeout(limits, &paged),
+            pre_authorization_exchange_timeout(limits, &paged)
+        );
+        assert_eq!(
+            pairing_confirmation_read_timeout(limits, &inline),
+            limits.frame_read_timeout
+        );
+    }
+
+    #[test]
+    fn paged_pre_authorization_timeout_is_capped_at_session_control_ttl() {
+        let limits = ProtocolLimits::for_protocol(HubProtocol::Pairing);
+        let paged = authority(false, u32::MAX);
+        let inline = authority(true, 1);
+        let cap = Duration::from_millis(PAIRING_SESSION_CONTROL_TTL_MS);
+
+        assert!(crate::manifest_authority_exchange_timeout(limits, &paged) > cap);
+        assert_eq!(pre_authorization_exchange_timeout(limits, &paged), cap);
+        assert_eq!(
+            pre_authorization_exchange_timeout(limits, &inline),
+            limits.connection_timeout
+        );
+    }
+
+    #[test]
+    fn bootstrap_confirmation_timeout_uses_finite_governance_budget() {
+        assert_eq!(
+            bootstrap_confirmation_read_timeout(),
+            AUTHORITY_TRANSFER_HARD_MAX
+        );
+    }
+
+    #[test]
+    fn cancellation_before_valid_completion_fails_pending_handoff() {
+        let service = FinalizeRecorder::default();
+        let pending = PendingFinalize::new(&service, ());
+
+        drop(pending);
+
+        assert_eq!(
+            *service.deliveries.lock().unwrap(),
+            vec![PairingResponseDelivery::Failed]
+        );
+    }
+
+    #[test]
+    fn account_governance_page_cap_rejects_before_next_page_buffering() {
+        assert!(can_accept_account_governance_page(
+            MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_PAGES - 1
+        ));
+        assert!(!can_accept_account_governance_page(
+            MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_PAGES
+        ));
+        assert!(valid_account_governance_page_count(
+            MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_PAGES
+        ));
+        assert!(!valid_account_governance_page_count(
+            MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_PAGES + 1
+        ));
+        assert!(!valid_account_governance_page_count(0));
+    }
 
     #[test]
     fn governance_stream_byte_budget_is_exact() {
         assert_eq!(
-            checked_governance_body_bytes(MAX_ACCOUNT_GOVERNANCE_EVIDENCE_BODY_BYTES - 1, 1,),
-            Some(MAX_ACCOUNT_GOVERNANCE_EVIDENCE_BODY_BYTES)
+            checked_governance_body_bytes(MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_BYTES - 1, 1,),
+            Some(MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_BYTES)
         );
         assert_eq!(
-            checked_governance_body_bytes(MAX_ACCOUNT_GOVERNANCE_EVIDENCE_BODY_BYTES, 1),
+            checked_governance_body_bytes(MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_BYTES, 1),
             None
         );
         assert_eq!(checked_governance_body_bytes(usize::MAX, 1), None);
@@ -920,6 +1372,8 @@ enum PairingExporterError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum PairingServiceError {
+    #[error(transparent)]
+    Resource(#[from] crate::ProtocolResourceError),
     #[error(transparent)]
     Stream(#[from] HubStreamError),
     #[error(transparent)]

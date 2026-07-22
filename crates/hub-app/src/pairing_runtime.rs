@@ -1,9 +1,9 @@
 //! Runtime preparation shared by desktop and CLI device pairing flows.
 
+use crate::{HubApp, LocalDeviceNode, LocalTransportBindingError};
 use hub_core::{
     bounded::LimitError,
-    codec::{CanonicalWireError, encode_canonical_body},
-    manifest::{GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes},
+    manifest_authority::ManifestAuthorityPage,
     pairing::{
         PairingApproverChallenge, PairingPreAuthorizationTranscript, PairingQrPayload,
         PairingShapeError,
@@ -13,17 +13,12 @@ use hub_core::{
 use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource};
 use hub_net::{EndpointHintError, IrohEndpoint, IrohEndpointAddr, endpoint_addr_from_hints};
 use hub_store::LocalIdentity;
-use hub_viewbase::{CompleteGovernanceError, ManifestError, validate_complete_governance};
-
-use crate::{
-    AccountRebuildError, HubApp, LocalDeviceNode, LocalTransportBindingError,
-    rebuild::load_governance,
-};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreparedPairingTranscript {
     transcript: PairingPreAuthorizationTranscript,
     destination: IrohEndpointAddr,
+    authority_pages: Vec<ManifestAuthorityPage>,
 }
 
 impl PreparedPairingTranscript {
@@ -38,12 +33,27 @@ impl PreparedPairingTranscript {
     }
 
     #[must_use]
+    pub fn authority_pages(&self) -> &[ManifestAuthorityPage] {
+        &self.authority_pages
+    }
+
+    #[must_use]
     pub fn into_transcript(self) -> PairingPreAuthorizationTranscript {
         self.transcript
     }
 }
 
 impl HubApp {
+    pub fn current_manifest_proof(
+        &self,
+        account_id: hub_core::ids::AccountId,
+    ) -> Result<hub_core::manifest::ManifestProofBytes, PairingRuntimeError> {
+        self.current_manifest_authority(account_id)?
+            .inline_manifest_proof()
+            .cloned()
+            .ok_or(PairingRuntimeError::InlineAuthorityUnavailable)
+    }
+
     pub fn prepare_pairing_transcript<E: EntropySource>(
         &self,
         node: &LocalDeviceNode,
@@ -76,11 +86,9 @@ impl HubApp {
         }
         let approver_transport_binding =
             self.refresh_local_transport_binding(identity, endpoint, device)?;
-        let proof = self.current_manifest_proof(identity.account_id())?;
-        let decoded =
-            hub_core::codec::decode_canonical_body::<ManifestGovernanceProof>(proof.as_slice())?;
-        let approver = decoded
-            .manifest
+        let authority = self.current_manifest_authority(identity.account_id())?;
+        let approver = authority
+            .manifest()
             .id_body
             .active_devices
             .as_slice()
@@ -100,6 +108,7 @@ impl HubApp {
 
         let mut nonce = [0_u8; 32];
         entropy.fill(&mut nonce)?;
+        let exchange = authority.for_pairing(device, qr.offer.session_id)?;
         let challenge = PairingApproverChallenge {
             version: WireVersion::new(),
             mode: PairingMode::QR,
@@ -108,11 +117,11 @@ impl HubApp {
             approver_endpoint_id: identity.iroh_endpoint_id(),
             approver_device_id: identity.device_id(),
             approver_device_generation: identity.device_generation(),
-            approver_manifest_id: decoded.manifest.manifest_id,
+            approver_manifest_id: authority.manifest().manifest_id,
             approver_encryption_public_key: approver.encryption_public_key,
             approver_transport_binding,
             approver_nonce: PairingNonce::from_bytes(nonce),
-            manifest_governance_proof: proof,
+            manifest_authority: exchange.carrier,
         };
         let transcript = PairingPreAuthorizationTranscript {
             version: WireVersion::new(),
@@ -128,25 +137,8 @@ impl HubApp {
         Ok(PreparedPairingTranscript {
             transcript,
             destination,
+            authority_pages: exchange.pages,
         })
-    }
-
-    pub fn current_manifest_proof(
-        &self,
-        account_id: hub_core::ids::AccountId,
-    ) -> Result<ManifestProofBytes, PairingRuntimeError> {
-        let loaded = load_governance(self.store(), account_id)?;
-        let governance = validate_complete_governance(account_id, &loaded.operations)?;
-        if governance.reduction().governance_heads != loaded.frontier {
-            return Err(PairingRuntimeError::GovernanceFrontierMismatch);
-        }
-        let proof = ManifestGovernanceProof {
-            version: WireVersion::new(),
-            manifest: governance.authority_snapshot()?.manifest().clone(),
-            governance_operations: GovernanceProofOperations::new(loaded.operations)?,
-            checkpoint: None,
-        };
-        Ok(ManifestProofBytes::new(encode_canonical_body(&proof)?)?)
     }
 }
 
@@ -158,8 +150,8 @@ pub enum PairingRuntimeError {
     ApproverNotActive,
     #[error("local approver keys or endpoint do not match the current manifest")]
     ApproverIdentityMismatch,
-    #[error("durable governance frontier does not match its reduction")]
-    GovernanceFrontierMismatch,
+    #[error("current manifest authority requires bounded pages")]
+    InlineAuthorityUnavailable,
     #[error(transparent)]
     PairingShape(#[from] PairingShapeError),
     #[error(transparent)]
@@ -167,15 +159,9 @@ pub enum PairingRuntimeError {
     #[error(transparent)]
     EndpointHint(#[from] EndpointHintError),
     #[error(transparent)]
-    Canonical(#[from] CanonicalWireError),
-    #[error(transparent)]
     Limit(#[from] LimitError),
     #[error(transparent)]
-    Rebuild(#[from] AccountRebuildError),
-    #[error(transparent)]
-    Governance(#[from] CompleteGovernanceError),
-    #[error(transparent)]
-    Manifest(#[from] ManifestError),
+    Authority(#[from] crate::ManifestAuthorityError),
     #[error(transparent)]
     LocalBinding(#[from] LocalTransportBindingError),
 }

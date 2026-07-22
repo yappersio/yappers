@@ -12,6 +12,7 @@ use crate::{
     ids::PairingSessionId,
     limits::{CONTROL_PAYLOAD_BYTES, DEVICE_SYNC_CONTROL_BODY_BYTES},
     mailbox::{MailboxError, MailboxRecord},
+    manifest_authority::ManifestAuthorityPage,
     message::MessageType,
     pairing::{
         PairingAuthorizationProposal, PairingAuthorizationRequest, PairingCompletion,
@@ -58,6 +59,32 @@ impl std::fmt::Debug for MailboxCommand {
 }
 
 impl PairingBody {
+    pub fn from_manifest_authority_page(
+        transcript: &PairingPreAuthorizationTranscript,
+        page: &ManifestAuthorityPage,
+    ) -> Result<Self, PairingControlError> {
+        validate_manifest_authority_page_for_transcript(transcript, page)?;
+        Self::from_payload(
+            PairingCarrierKind::MANIFEST_AUTHORITY_PAGE,
+            transcript,
+            page,
+        )
+    }
+
+    pub fn decode_manifest_authority_page_for(
+        &self,
+        transcript: &PairingPreAuthorizationTranscript,
+    ) -> Result<ManifestAuthorityPage, PairingControlError> {
+        if self.control_kind != PairingCarrierKind::MANIFEST_AUTHORITY_PAGE {
+            return Err(PairingControlError::UnexpectedKind);
+        }
+        self.validate_transcript_envelope(transcript)?;
+        let page = decode_canonical_body(self.payload.as_slice())
+            .map_err(|_| PairingControlError::InvalidPayload)?;
+        validate_manifest_authority_page_for_transcript(transcript, &page)?;
+        Ok(page)
+    }
+
     pub fn from_pre_authorization(
         transcript: &PairingPreAuthorizationTranscript,
     ) -> Result<Self, PairingControlError> {
@@ -523,6 +550,22 @@ impl PairingBody {
         }
         Ok(())
     }
+}
+
+fn validate_manifest_authority_page_for_transcript(
+    transcript: &PairingPreAuthorizationTranscript,
+    page: &ManifestAuthorityPage,
+) -> Result<(), PairingControlError> {
+    transcript
+        .validate_shape()
+        .map_err(|_| PairingControlError::InvalidPayload)?;
+    page.validate_shape()
+        .map_err(|_| PairingControlError::InvalidPayload)?;
+    let binding = &transcript.challenge.manifest_authority.binding;
+    if page.binding_id != binding.binding_id || page.commitment != binding.unsigned.commitment {
+        return Err(PairingControlError::InvalidPayload);
+    }
+    Ok(())
 }
 
 fn validate_governance_request_for_bootstrap(

@@ -3,7 +3,7 @@ use std::{fmt, future::Future, time::Duration};
 use hub_core::{
     account_governance::{
         AccountGovernancePage, AccountGovernanceRequest, AccountGovernanceRequestUnsigned,
-        MAX_ACCOUNT_GOVERNANCE_EVIDENCE_BODY_BYTES, MAX_ACCOUNT_GOVERNANCE_EVIDENCE_RECORDS,
+        MAX_ACCOUNT_GOVERNANCE_EVIDENCE_RECORDS, MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_BYTES,
         assemble_account_governance_pages,
     },
     codec::encode_canonical_body,
@@ -27,15 +27,20 @@ use hub_crypto::{
 };
 use zeroize::Zeroizing;
 
+use crate::resources::AUTHORITY_PAGE_FRAME_TIMEOUT;
 use crate::{
     AuthenticatedTransportPeer, FrameIoError, HubConnectError, HubConnection, HubDialer,
     HubProtocol, HubStreamError, IrohEndpoint, IrohEndpointAddr, ProtocolLimits, read_frame,
     write_wire_body,
 };
 
+use super::pairing::{
+    account_governance_exchange_timeout, can_accept_account_governance_page,
+    valid_account_governance_page_count,
+};
+
 const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
 const EXPORTER_BYTES: usize = 32;
-const MAX_RECOVERY_GOVERNANCE_PAGES: usize = 256;
 
 /// App boundary for authorized recovery preparation and governance serving.
 pub trait PairingRecoveryService: Send + Sync + fmt::Debug + 'static {
@@ -158,7 +163,7 @@ pub(super) async fn handle_recovery_from_first<S: PairingRecoveryService>(
             &governance_request,
             page,
         )?;
-        write_wire_body(stream.send_mut(), &body, limits.frame_write_timeout).await?;
+        write_wire_body(stream.send_mut(), &body, AUTHORITY_PAGE_FRAME_TIMEOUT).await?;
     }
 
     let installed = read_pairing_body(&mut stream, limits)
@@ -257,7 +262,7 @@ impl PairingRecoveryClient {
             return Err(PairingRecoveryClientError::EndpointMismatch);
         }
         let result = tokio::time::timeout(
-            self.dialer.limits().connection_timeout,
+            account_governance_exchange_timeout(),
             begin_exchange(
                 &connection,
                 endpoint.id(),
@@ -362,7 +367,6 @@ async fn begin_exchange(
         &request,
         &governance_request,
         expected_source_signing_key,
-        limits,
     )
     .await?;
     Ok(BeginExchange {
@@ -407,16 +411,15 @@ async fn read_governance_pages(
     recovery_request: &PairingRecoveryRequest,
     request: &AccountGovernanceRequest,
     source_signing_key: Ed25519PublicKey,
-    limits: ProtocolLimits,
 ) -> Result<Vec<AccountGovernancePage>, PairingRecoveryClientError> {
     let mut pages = Vec::new();
     let mut envelope_count = 0usize;
     let mut body_bytes = 0usize;
     loop {
-        if pages.len() == MAX_RECOVERY_GOVERNANCE_PAGES {
+        if !can_accept_account_governance_page(pages.len()) {
             return Err(PairingRecoveryClientError::Unavailable);
         }
-        let body = read_pairing_body(stream, limits).await?;
+        let body = read_pairing_page_body(stream).await?;
         body_bytes = checked_governance_body_bytes(body_bytes, body.payload.len())
             .ok_or(PairingRecoveryClientError::Unavailable)?;
         let page = body.decode_account_governance_page_for_request(
@@ -447,7 +450,7 @@ fn validate_governance_pages(
     pages: &[AccountGovernancePage],
     source_signing_key: Ed25519PublicKey,
 ) -> Result<(), PairingRecoveryProtocolError> {
-    if pages.is_empty() || pages.len() > MAX_RECOVERY_GOVERNANCE_PAGES {
+    if !valid_account_governance_page_count(pages.len()) {
         return Err(PairingRecoveryProtocolError::Unavailable);
     }
     let mut envelopes = 0usize;
@@ -477,7 +480,7 @@ fn validate_governance_pages(
 fn checked_governance_body_bytes(current: usize, next: usize) -> Option<usize> {
     current
         .checked_add(next)
-        .filter(|total| *total <= MAX_ACCOUNT_GOVERNANCE_EVIDENCE_BODY_BYTES)
+        .filter(|total| *total <= MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_BYTES)
 }
 
 fn iroh_endpoint_id(value: CoreEndpointId) -> Result<iroh::EndpointId, PairingRecoveryClientError> {
@@ -493,6 +496,18 @@ async fn read_pairing_body(
         stream.recv_mut(),
         &[MessageType::Pairing],
         limits.frame_read_timeout,
+    )
+    .await?
+    .decode()
+}
+
+async fn read_pairing_page_body(
+    stream: &mut crate::HubBiStream,
+) -> Result<PairingBody, FrameIoError> {
+    read_frame(
+        stream.recv_mut(),
+        &[MessageType::Pairing],
+        AUTHORITY_PAGE_FRAME_TIMEOUT,
     )
     .await?
     .decode()
@@ -657,20 +672,33 @@ impl From<PairingRecoveryClientError> for PairingRecoveryProtocolError {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_RECOVERY_GOVERNANCE_PAGES, checked_governance_body_bytes};
-    use hub_core::account_governance::MAX_ACCOUNT_GOVERNANCE_EVIDENCE_BODY_BYTES;
+    use super::{account_governance_exchange_timeout, checked_governance_body_bytes};
+    use crate::{AUTHORITY_TRANSFER_HARD_MAX, HubProtocol, ProtocolLimits};
+    use hub_core::account_governance::MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_BYTES;
 
     #[test]
     fn recovery_page_caps_are_bounded() {
-        assert_eq!(MAX_RECOVERY_GOVERNANCE_PAGES, 256);
         assert_eq!(
-            checked_governance_body_bytes(MAX_ACCOUNT_GOVERNANCE_EVIDENCE_BODY_BYTES - 1, 1),
-            Some(MAX_ACCOUNT_GOVERNANCE_EVIDENCE_BODY_BYTES)
+            checked_governance_body_bytes(MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_BYTES - 1, 1),
+            Some(MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_BYTES)
         );
         assert_eq!(
-            checked_governance_body_bytes(MAX_ACCOUNT_GOVERNANCE_EVIDENCE_BODY_BYTES, 1),
+            checked_governance_body_bytes(MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_BYTES, 1),
             None
         );
         assert_eq!(checked_governance_body_bytes(usize::MAX, 1), None);
+    }
+
+    #[test]
+    fn recovery_page_exchange_uses_hard_max_but_short_limit_stays_available() {
+        let limits = ProtocolLimits::for_protocol(HubProtocol::Pairing);
+        assert_eq!(
+            account_governance_exchange_timeout(),
+            AUTHORITY_TRANSFER_HARD_MAX
+        );
+        assert_eq!(
+            limits.connection_timeout,
+            std::time::Duration::from_secs(120)
+        );
     }
 }

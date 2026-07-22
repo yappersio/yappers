@@ -58,10 +58,11 @@ impl AccountNetworkSupervisor {
         let destination = prepared.destination();
 
         PairingClient::new()
-            .confirm(
+            .confirm_with_authority_pages(
                 &endpoint,
                 destination.clone(),
                 &transcript,
+                prepared.authority_pages(),
                 &qr.session_secret,
                 device.encryption_key(),
                 &mut entropy,

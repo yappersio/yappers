@@ -2,11 +2,15 @@ use hub_core::{ids::IrohEndpointId, wire::PairingCarrierKind};
 use iroh::protocol::AcceptError;
 
 use crate::{
-    AuthenticatedTransportPeer, HubConnection, HubProtocol, HubProtocolHandler, ProtocolLimits,
+    AuthenticatedTransportPeer, HubConnection, HubProtocol, HubProtocolHandler,
+    PairingPreAuthorizationResources, ProtocolLimits,
 };
 
 use super::{
-    pairing::{PairingBootstrapService, handle_pairing_from_first, read_pairing_body},
+    pairing::{
+        PairingBootstrapService, account_governance_exchange_timeout, handle_pairing_from_first,
+        pairing_exchange_timeout, read_pairing_body,
+    },
     pairing_recovery::{PairingRecoveryService, handle_recovery_from_first},
 };
 
@@ -31,6 +35,7 @@ pub struct PairingCombinedHandler<P, R> {
     pairing_service: P,
     recovery_service: R,
     limits: ProtocolLimits,
+    pre_authorization_resources: PairingPreAuthorizationResources,
 }
 
 /// Recovery-only `/hub/pairing/1` handler for an account runtime.
@@ -57,8 +62,8 @@ impl<R> PairingRecoveryHandler<R> {
 
 impl<R: PairingRecoveryService> HubProtocolHandler for PairingRecoveryHandler<R> {
     async fn accept(&self, connection: HubConnection) -> Result<(), AcceptError> {
-        let exchange = async {
-            let peer = AuthenticatedTransportPeer::from_connection(&connection);
+        let peer = AuthenticatedTransportPeer::from_connection(&connection);
+        let (stream, first) = tokio::time::timeout(self.limits.connection_timeout, async {
             let mut stream = connection
                 .accept_bi()
                 .await
@@ -66,12 +71,18 @@ impl<R: PairingRecoveryService> HubProtocolHandler for PairingRecoveryHandler<R>
             let first = read_pairing_body(&mut stream, self.limits)
                 .await
                 .map_err(AcceptError::from_err)?;
-            if first.control_kind != PairingCarrierKind::RECOVERY_REQUEST {
-                return Err(AcceptError::from_err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "pairing recovery requires recovery request",
-                )));
-            }
+            Ok::<_, AcceptError>((stream, first))
+        })
+        .await
+        .map_err(|_| pairing_timeout_error())??;
+        if first.control_kind != PairingCarrierKind::RECOVERY_REQUEST {
+            return Err(AcceptError::from_err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "pairing recovery requires recovery request",
+            )));
+        }
+        tokio::time::timeout(
+            account_governance_exchange_timeout(),
             handle_recovery_from_first(
                 &connection,
                 self.local_endpoint_id,
@@ -80,18 +91,11 @@ impl<R: PairingRecoveryService> HubProtocolHandler for PairingRecoveryHandler<R>
                 first,
                 &self.recovery_service,
                 self.limits,
-            )
-            .await
-            .map_err(AcceptError::from_err)
-        };
-        tokio::time::timeout(self.limits.connection_timeout, exchange)
-            .await
-            .map_err(|_| {
-                AcceptError::from_err(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    "pairing exchange deadline elapsed",
-                ))
-            })?
+            ),
+        )
+        .await
+        .map_err(|_| pairing_timeout_error())?
+        .map_err(AcceptError::from_err)
     }
 }
 
@@ -107,7 +111,17 @@ impl<P, R> PairingCombinedHandler<P, R> {
             pairing_service,
             recovery_service,
             limits: ProtocolLimits::for_protocol(HubProtocol::Pairing),
+            pre_authorization_resources: PairingPreAuthorizationResources::default(),
         }
+    }
+
+    #[must_use]
+    pub fn with_pre_authorization_resources(
+        mut self,
+        resources: PairingPreAuthorizationResources,
+    ) -> Self {
+        self.pre_authorization_resources = resources;
+        self
     }
 }
 
@@ -117,8 +131,8 @@ where
     R: PairingRecoveryService,
 {
     async fn accept(&self, connection: HubConnection) -> Result<(), AcceptError> {
-        let exchange = async {
-            let peer = AuthenticatedTransportPeer::from_connection(&connection);
+        let peer = AuthenticatedTransportPeer::from_connection(&connection);
+        let (stream, first) = tokio::time::timeout(self.limits.connection_timeout, async {
             let mut stream = connection
                 .accept_bi()
                 .await
@@ -126,7 +140,18 @@ where
             let first = read_pairing_body(&mut stream, self.limits)
                 .await
                 .map_err(AcceptError::from_err)?;
-            if pairing_route(first.control_kind) == PairingRoute::Recovery {
+            Ok::<_, AcceptError>((stream, first))
+        })
+        .await
+        .map_err(|_| {
+            AcceptError::from_err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "pairing exchange deadline elapsed",
+            ))
+        })??;
+        if pairing_route(first.control_kind) == PairingRoute::Recovery {
+            return tokio::time::timeout(
+                account_governance_exchange_timeout(),
                 handle_recovery_from_first(
                     &connection,
                     self.local_endpoint_id,
@@ -135,31 +160,40 @@ where
                     first,
                     &self.recovery_service,
                     self.limits,
-                )
-                .await
-                .map_err(AcceptError::from_err)
-            } else {
-                handle_pairing_from_first(
-                    &connection,
-                    peer,
-                    stream,
-                    first,
-                    &self.pairing_service,
-                    self.limits,
-                )
-                .await
-                .map_err(AcceptError::from_err)
-            }
-        };
-        tokio::time::timeout(self.limits.connection_timeout, exchange)
+                ),
+            )
             .await
-            .map_err(|_| {
-                AcceptError::from_err(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    "pairing exchange deadline elapsed",
-                ))
-            })?
+            .map_err(|_| pairing_timeout_error())?
+            .map_err(AcceptError::from_err);
+        }
+        tokio::time::timeout(
+            pairing_exchange_timeout(&first, self.limits),
+            handle_pairing_from_first(
+                &connection,
+                peer,
+                stream,
+                first,
+                &self.pairing_service,
+                &self.pre_authorization_resources,
+                self.limits,
+            ),
+        )
+        .await
+        .map_err(|_| {
+            AcceptError::from_err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "pairing exchange deadline elapsed",
+            ))
+        })?
+        .map_err(AcceptError::from_err)
     }
+}
+
+fn pairing_timeout_error() -> AcceptError {
+    AcceptError::from_err(std::io::Error::new(
+        std::io::ErrorKind::TimedOut,
+        "pairing exchange deadline elapsed",
+    ))
 }
 
 #[cfg(test)]

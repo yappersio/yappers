@@ -84,7 +84,41 @@ fn peer_closure() -> (
 #[test]
 fn staged_refresh_is_non_authoritative_and_promotes_after_restart() {
     let temp = tempfile::tempdir().unwrap();
-    let local_account = AccountId::from_bytes([9; 32]);
+    let local_root = AccountMnemonic::import(
+        "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+    )
+    .unwrap()
+    .derive_root_signing_key()
+    .unwrap();
+    let local_device = DeviceKeyBundle::generate(
+        1,
+        &mut ScriptEntropy {
+            values: [[6; 32], [7; 32], [8; 32]],
+            index: 0,
+        },
+    )
+    .unwrap();
+    let local_authorize = local_root
+        .authorize_device(
+            &local_device,
+            local_device
+                .sign_transport_binding(TransportBindingUnsigned {
+                    version: WireVersion::new(),
+                    account_id: local_root.account_id(),
+                    device_id: local_device.device_id(),
+                    device_generation: local_device.generation(),
+                    iroh_endpoint_id: IrohEndpointId::from_bytes([9; 32]),
+                    addressing_generation: 1,
+                    direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                    relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+                })
+                .unwrap(),
+            MailboxInboxId::from_bytes([10; 32]),
+            GovernanceRefs::new(Vec::new()).unwrap(),
+            0,
+        )
+        .unwrap();
+    let local_account = local_root.account_id();
     let (peer_account, responder, authorize, target_manifest_id) = peer_closure();
     let target_manifest =
         validate_complete_governance(peer_account, std::slice::from_ref(&authorize))
@@ -205,13 +239,44 @@ fn staged_refresh_is_non_authoritative_and_promotes_after_restart() {
     assert!(matches!(
         reopened
             .peer_governance_refresh()
-            .complete(local_account, peer_account, &wrong),
+            .complete(local_account, peer_account, &wrong, &[]),
         Err(PeerGovernanceRefreshStoreError::InvalidClosure)
     ));
+    let local_frontier = reopened.governance().append(&local_authorize, &[]).unwrap();
+    assert!(matches!(
+        reopened
+            .peer_governance_refresh()
+            .complete(local_account, peer_account, &closure, &[]),
+        Err(PeerGovernanceRefreshStoreError::LocalAuthorityChanged {
+            expected,
+            actual,
+        }) if expected.is_empty() && actual == local_frontier
+    ));
+    assert!(
+        reopened
+            .peer_governance()
+            .snapshot(local_account, peer_account)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        reopened
+            .manifests()
+            .get_trusted(peer_account, target_manifest_id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        reopened
+            .peer_governance_refresh()
+            .marker(local_account, peer_account)
+            .unwrap()
+            .is_some()
+    );
     assert_eq!(
         reopened
             .peer_governance_refresh()
-            .complete(local_account, peer_account, &closure)
+            .complete(local_account, peer_account, &closure, &local_frontier)
             .unwrap(),
         target_manifest_id
     );

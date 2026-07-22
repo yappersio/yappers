@@ -20,8 +20,8 @@ use hub_net::{
     ProtocolAcceptError, ProtocolLimits, ProtocolResourceError, read_frame, write_frame,
 };
 use hub_store::{
-    LocalDiagnosticDirection, LocalDiagnosticObservation, LocalDiagnosticOutcome,
-    LocalDiagnosticProtocol, RelationshipDocumentDescriptor,
+    AccountViewCheckpointStoreError, LocalDiagnosticDirection, LocalDiagnosticObservation,
+    LocalDiagnosticOutcome, LocalDiagnosticProtocol, RelationshipDocumentDescriptor,
 };
 use tokio::time::timeout;
 
@@ -161,20 +161,16 @@ impl DeviceSyncHandler {
         let retention = rebuild_retention.then_some((self.app.as_ref(), account_id));
         let result =
             run_responder_turns(&mut stream, &mut session, limits, retention, report).await;
-        let final_rebuild = if rebuild_retention {
-            self.app.rebuild_account_view(account_id).map(drop)
-        } else {
-            Ok(())
-        };
-        let outcome = match (result, final_rebuild) {
-            (Ok(()), Ok(())) => Ok(()),
-            (Ok(_), Err(error)) => Err(error.into()),
-            (Err(error), _) => Err(error),
-        };
+        if result.is_err()
+            && rebuild_retention
+            && account_view_rebuild_needed(self.app.as_ref(), account_id, report).unwrap_or(true)
+        {
+            let _ = self.app.rebuild_account_view(account_id);
+        }
         if report.applied_changes > 0 {
             self.app.notify_account_state_changed(account_id);
         }
-        outcome
+        result
     }
 }
 
@@ -524,7 +520,7 @@ async fn run_initiator_turns(
     report: &mut DeviceSyncReport,
 ) -> Result<(), DeviceSyncNetworkError> {
     loop {
-        let local_close = write_next_turn(stream, session, limits, report).await?;
+        let (_, local_close) = write_next_turn(stream, session, limits, report).await?;
         let remote_close = receive_turn(stream, session, limits, report).await?;
         report.turns = report.turns.saturating_add(1);
         if local_close && remote_close {
@@ -544,8 +540,13 @@ async fn run_responder_turns(
     loop {
         let remote_close = receive_turn(stream, session, limits, report).await?;
         let (record, local_close) = next_turn_record(session, report)?;
-        if local_close && let Some((app, account_id)) = retention {
-            app.rebuild_account_view(account_id)?;
+        if let Some((app, account_id)) = retention {
+            let rebuild_needed = local_close
+                && remote_close
+                && account_view_rebuild_needed(app, account_id, report)?;
+            if should_rebuild_on_final_responder_close(local_close, remote_close, rebuild_needed) {
+                app.rebuild_account_view(account_id)?;
+            }
         }
         write_record(stream, &record, limits, report).await?;
         report.turns = report.turns.saturating_add(1);
@@ -561,10 +562,11 @@ async fn write_next_turn(
     session: &mut ActiveSyncSession<'_>,
     limits: ProtocolLimits,
     report: &mut DeviceSyncReport,
-) -> Result<bool, DeviceSyncNetworkError> {
+) -> Result<(DeviceSyncRecordKind, bool), DeviceSyncNetworkError> {
     let (record, close) = next_turn_record(session, report)?;
+    let kind = record.record_kind;
     write_record(stream, &record, limits, report).await?;
-    Ok(close)
+    Ok((kind, close))
 }
 
 fn next_turn_record(
@@ -584,6 +586,27 @@ fn next_turn_record(
         ),
     };
     Ok((record, close))
+}
+
+fn account_view_rebuild_needed(
+    app: &HubApp,
+    account_id: AccountId,
+    report: &DeviceSyncReport,
+) -> Result<bool, AccountViewCheckpointStoreError> {
+    Ok(report.applied_changes > 0
+        || app
+            .store()
+            .account_views()
+            .load_current_checkpoint(account_id)?
+            .is_none())
+}
+
+const fn should_rebuild_on_final_responder_close(
+    local_close: bool,
+    remote_close: bool,
+    rebuild_needed: bool,
+) -> bool {
+    local_close && remote_close && rebuild_needed
 }
 
 async fn receive_turn(
@@ -722,6 +745,7 @@ fn sync_diagnostic_outcome(error: &DeviceSyncNetworkError) -> LocalDiagnosticOut
         | DeviceSyncNetworkError::CatchUp(_)
         | DeviceSyncNetworkError::RelationshipRegistry(_)
         | DeviceSyncNetworkError::Store(_)
+        | DeviceSyncNetworkError::AccountViewCheckpoint(_)
         | DeviceSyncNetworkError::Rebuild(_)
         | DeviceSyncNetworkError::InvalidTarget => LocalDiagnosticOutcome::Rejected,
     }
@@ -888,6 +912,8 @@ pub enum DeviceSyncNetworkError {
     #[error(transparent)]
     Store(#[from] hub_store::DocumentStoreError),
     #[error(transparent)]
+    AccountViewCheckpoint(#[from] AccountViewCheckpointStoreError),
+    #[error(transparent)]
     Rebuild(Box<crate::RebuildAccountViewError>),
     #[error("device-sync peer selected an unexpected document")]
     UnexpectedDocument,
@@ -930,6 +956,20 @@ impl From<crate::RebuildAccountViewError> for DeviceSyncNetworkError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn responder_rebuild_waits_for_final_dirty_close() {
+        let dirty = true;
+        let unchanged_with_current_checkpoint = false;
+
+        assert!(!should_rebuild_on_final_responder_close(true, false, dirty));
+        assert!(should_rebuild_on_final_responder_close(true, true, dirty));
+        assert!(!should_rebuild_on_final_responder_close(
+            true,
+            true,
+            unchanged_with_current_checkpoint,
+        ));
+    }
 
     #[test]
     fn diagnostic_outcomes_preserve_timeout_malformed_and_rate_limit() {

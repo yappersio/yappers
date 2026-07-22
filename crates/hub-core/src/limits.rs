@@ -247,6 +247,9 @@ pub const PAIRING_QR_VISIBLE_CHARS: usize = 1_647;
 pub const ALLOWED_CLOCK_SKEW_MS: u64 = 300_000;
 pub const DEFAULT_MAILBOX_COPY_TTL_MS: u64 = 604_800_000;
 pub const PAIRING_SESSION_CONTROL_TTL_MS: u64 = 300_000;
+// Applies only after an authenticated authorization proposal durably stages identity;
+// does not extend QR or initial unauthenticated pairing acceptance.
+pub const PAIRING_AUTHORIZED_BOOTSTRAP_WAIT_TTL_MS: u64 = 600_000;
 pub const RETRY_INITIAL_DELAY_MS: u64 = 1_000;
 pub const RETRY_MAXIMUM_DELAY_MS: u64 = 300_000;
 pub const RETRY_MULTIPLIER: u32 = 2;
@@ -275,8 +278,10 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         MessageType::FriendRequest => FRIEND_REQUEST_BODY_BYTES,
         MessageType::Packet => PACKET_BODY_BYTES,
         MessageType::Receipt => RECEIPT_CARRIER_BODY_BYTES,
-        MessageType::DeviceCatalog => DEVICE_CATALOG_BODY_BYTES,
-        MessageType::PeerGovernance => PEER_GOVERNANCE_BODY_BYTES,
+        MessageType::DeviceCatalog => crate::device_catalog::MAX_DEVICE_CATALOG_WIRE_BODY_BYTES,
+        MessageType::PeerGovernance => {
+            crate::peer_governance_exchange::MAX_PEER_GOVERNANCE_WIRE_BODY_BYTES
+        }
         MessageType::ManifestRefresh => MANIFEST_REFRESH_BODY_BYTES,
         MessageType::MailboxResolverGovernance | MessageType::ManifestAuthority => {
             MANIFEST_REFRESH_BODY_BYTES

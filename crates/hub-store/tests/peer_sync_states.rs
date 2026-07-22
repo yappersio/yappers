@@ -345,6 +345,102 @@ fn single_peer_state_update_preserves_another_peer() {
 }
 
 #[test]
+fn peer_state_only_commit_preserves_document_revision_and_checkpoint() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let (descriptor, key, authority, token) = authorized_document(&store);
+    let initial = store
+        .documents()
+        .compare_and_replace_with_peer_states(
+            &descriptor,
+            None,
+            &[[1; 32]],
+            b"document",
+            &[update(key, None, b"first state")],
+        )
+        .unwrap();
+    let checkpoint = store
+        .documents()
+        .replace_checkpoint(
+            descriptor.account_id,
+            descriptor.document_id,
+            None,
+            initial.document.revision,
+            &initial.document.heads,
+            CheckpointKind::AutomergeSave,
+            b"checkpoint",
+        )
+        .unwrap();
+
+    assert!(matches!(
+        store.documents().commit_peer_state_only(
+            &descriptor,
+            initial.document.revision,
+            &authority,
+            &update(key, None, b"stale peer state"),
+        ),
+        Err(DocumentStoreError::PeerSyncStateConflict { .. })
+    ));
+    assert!(matches!(
+        store.documents().commit_peer_state_only(
+            &descriptor,
+            initial.document.revision,
+            &PeerCommitAuthority::new(vec![GovernanceOpId::from_bytes([1; 32])], token).unwrap(),
+            &update(key, Some(1), b"stale authority"),
+        ),
+        Err(DocumentStoreError::GovernanceFrontierConflict { .. })
+    ));
+    assert_eq!(
+        store
+            .documents()
+            .get(descriptor.account_id, descriptor.document_id)
+            .unwrap(),
+        Some(initial.document.clone())
+    );
+    assert_eq!(
+        store
+            .documents()
+            .checkpoint(descriptor.account_id, descriptor.document_id)
+            .unwrap(),
+        Some(checkpoint.clone())
+    );
+    assert_eq!(
+        store
+            .documents()
+            .peer_sync_state(key)
+            .unwrap()
+            .unwrap()
+            .bytes,
+        b"first state"
+    );
+
+    let commit = store
+        .documents()
+        .commit_peer_state_only(
+            &descriptor,
+            initial.document.revision,
+            &authority,
+            &update(key, Some(1), b"updated state"),
+        )
+        .unwrap();
+
+    assert_eq!(commit.document, initial.document);
+    assert_eq!(
+        commit.peer_states,
+        vec![store.documents().peer_sync_state(key).unwrap().unwrap()]
+    );
+    assert_eq!(commit.peer_states[0].revision, 2);
+    assert_eq!(commit.peer_states[0].bytes, b"updated state");
+    assert_eq!(
+        store
+            .documents()
+            .checkpoint(descriptor.account_id, descriptor.document_id)
+            .unwrap(),
+        Some(checkpoint)
+    );
+}
+
+#[test]
 fn stale_single_peer_state_cas_rolls_back_document() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();

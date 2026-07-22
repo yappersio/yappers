@@ -111,9 +111,11 @@ impl PairingGovernanceProvider for GovernanceProvider<'_> {
 async fn production_bootstrap_retries_before_and_after_install_then_survives_restart() {
     let fixture = Fixture::new();
     let (bundle, governance) = bootstrap_bundle(&fixture);
+    let governance_len = governance.len();
     let account_id = bundle.manifest.id_body.account_id;
     let directory = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::open(Some(directory.path())).unwrap());
+    let clock = FixedClock::new(PairingNow::new(0, 0));
     let service = PairingConfirmationService::with_bootstrap_store(
         Arc::clone(&fixture.initiator),
         IrohEndpointSecret::from_bytes(fixture.initiator_transport.to_bytes()),
@@ -122,7 +124,7 @@ async fn production_bootstrap_retries_before_and_after_install_then_survives_res
             calls: 0,
             fail_at: 3,
         },
-        FixedClock::new(PairingNow::new(0, 0)),
+        clock.clone(),
         Arc::clone(&store),
     );
     let mut bootstrap_installs = service.subscribe_bootstrap_installs();
@@ -170,6 +172,10 @@ async fn production_bootstrap_retries_before_and_after_install_then_survives_res
         proposal.proposal().initial_transport_binding,
         target.transport_binding
     );
+    clock.set(PairingNow::new(
+        fixture.transcript.offer.expires_at_ms + 1,
+        hub_core::limits::PAIRING_SESSION_CONTROL_TTL_MS + 1,
+    ));
 
     let tampered = GovernanceProvider {
         approver: &fixture.approver,
@@ -231,13 +237,10 @@ async fn production_bootstrap_retries_before_and_after_install_then_survives_res
     let installed = store.pairing_bootstraps().get(account_id).unwrap().unwrap();
     assert_eq!(installed.stage, PairingBootstrapStage::CatchingUp);
     assert_eq!(installed.bundle, bundle);
-    let install_event =
-        tokio::time::timeout(std::time::Duration::from_secs(1), bootstrap_installs.recv())
-            .await
-            .unwrap()
-            .unwrap();
-    assert_eq!(install_event.account_id, account_id);
-    assert_eq!(install_event.transcript, fixture.transcript);
+    assert!(matches!(
+        bootstrap_installs.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
 
     pairing
         .bootstrap(
@@ -252,6 +255,16 @@ async fn production_bootstrap_retries_before_and_after_install_then_survives_res
         )
         .await
         .unwrap();
+
+    let install_event =
+        tokio::time::timeout(std::time::Duration::from_secs(1), bootstrap_installs.recv())
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(install_event.account_id, account_id);
+    assert_eq!(install_event.transcript, fixture.transcript);
+    assert_eq!(install_event.authority.manifest(), &bundle.manifest);
+    assert_eq!(install_event.authority.operations().len(), governance_len);
 
     assert!(
         service
@@ -307,7 +320,10 @@ fn bootstrap_bundle(fixture: &Fixture) -> (PairingBootstrapBundle, Vec<RootGover
         fixture
             .transcript
             .challenge
-            .manifest_governance_proof
+            .manifest_authority
+            .inline_manifest_proof
+            .as_ref()
+            .unwrap()
             .as_slice(),
     )
     .unwrap();

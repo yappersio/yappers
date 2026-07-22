@@ -6,10 +6,17 @@ use hub_core::{
         derive_governance_op_id,
     },
     ids::{
-        AccountId, DeviceId, GovernanceOpId, IrohEndpointId, ManifestId,
-        PeerGovernanceEvidenceSetHash, PeerGovernancePageId, PeerGovernanceRequestId,
+        AccountId, DeviceId, GovernanceOpId, IrohEndpointId, ManifestAuthorityEvidenceSetHash,
+        ManifestId, PeerGovernanceEvidenceSetHash, PeerGovernancePageId, PeerGovernanceRequestId,
     },
+    manifest_authority::{
+        ManifestAuthorityBinding, ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier,
+        ManifestAuthorityCommitment, ManifestAuthoritySubject,
+        derive_manifest_authority_binding_id,
+    },
+    message::MessageType,
     peer_governance_exchange::{
+        MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES, MAX_PEER_GOVERNANCE_WIRE_BODY_BYTES,
         PeerGovernanceBody, PeerGovernanceClosureIdBody, PeerGovernancePage,
         PeerGovernancePageUnsigned, PeerGovernanceRequest, PeerGovernanceRequestUnsigned,
         derive_peer_governance_closure_id, derive_peer_governance_page_id,
@@ -124,12 +131,69 @@ fn page(
     }
 }
 
+fn authority(request: &PeerGovernanceRequest) -> ManifestAuthorityCarrier {
+    let unsigned = ManifestAuthorityBindingUnsigned {
+        version: WireVersion::new(),
+        subject: ManifestAuthoritySubject::PeerGovernance(request.request_id),
+        signer_device_id: request.unsigned.requester_device_id,
+        signer_device_generation: request.unsigned.requester_device_generation,
+        commitment: ManifestAuthorityCommitment {
+            version: WireVersion::new(),
+            account_id: request.unsigned.local_account,
+            target_manifest_id: request.unsigned.requester_manifest_id,
+            target_manifest_generation: 1,
+            target_governance_heads: BoundedVec::new(vec![GovernanceOpId::from_bytes([31; 32])])
+                .unwrap(),
+            evidence_set_hash: ManifestAuthorityEvidenceSetHash::from_bytes([32; 32]),
+            operation_count: 1,
+            aggregate_closure_byte_count: 1,
+        },
+    };
+    ManifestAuthorityCarrier {
+        version: WireVersion::new(),
+        binding: ManifestAuthorityBinding {
+            version: WireVersion::new(),
+            binding_id: derive_manifest_authority_binding_id(&unsigned).unwrap(),
+            unsigned,
+            device_signature: Ed25519Signature::from_bytes([33; 64]),
+        },
+        inline_manifest_proof: None,
+    }
+}
+
+fn refresh_authority_binding_id(authority: &mut ManifestAuthorityCarrier) {
+    authority.binding.binding_id =
+        derive_manifest_authority_binding_id(&authority.binding.unsigned).unwrap();
+}
+
+fn assert_request_authority_rejected(
+    request: &PeerGovernanceRequest,
+    manifest_authority: ManifestAuthorityCarrier,
+) {
+    assert!(PeerGovernanceBody::from_request(request, manifest_authority.clone()).is_err());
+    let mut body = PeerGovernanceBody::from_request(request, authority(request)).unwrap();
+    body.manifest_authority = Some(manifest_authority);
+    assert!(body.decode_request().is_err());
+}
+
 #[test]
 fn request_and_page_round_trip_inside_typed_carriers() {
     let (closure, envelopes) = closure();
     let request = request(&closure);
-    let request_body = PeerGovernanceBody::from_request(&request).unwrap();
+    let authority = authority(&request);
+    let request_body = PeerGovernanceBody::from_request(&request, authority.clone()).unwrap();
     let bytes = encode_canonical_body(&request_body).unwrap();
+    assert_eq!(
+        hub_core::limits::max_body_bytes(MessageType::PeerGovernance),
+        MAX_PEER_GOVERNANCE_WIRE_BODY_BYTES
+    );
+    assert_eq!(
+        MAX_PEER_GOVERNANCE_WIRE_BODY_BYTES,
+        MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES
+            + hub_core::limits::MANIFEST_AUTHORITY_CARRIER_BODY_BYTES
+            + 128
+    );
+    assert!(bytes.len() <= MAX_PEER_GOVERNANCE_WIRE_BODY_BYTES);
     assert_eq!(
         decode_canonical_body::<PeerGovernanceBody>(&bytes)
             .unwrap()
@@ -137,6 +201,15 @@ fn request_and_page_round_trip_inside_typed_carriers() {
             .unwrap(),
         request
     );
+    let carrierless = PeerGovernanceBody {
+        manifest_authority: None,
+        ..request_body.clone()
+    };
+    assert!(encode_canonical_body(&carrierless).is_err());
+    let mut malformed_authority = authority.clone();
+    malformed_authority.binding.binding_id =
+        hub_core::ids::ManifestAuthorityBindingId::from_bytes([34; 32]);
+    assert!(PeerGovernanceBody::from_request(&request, malformed_authority).is_err());
 
     let page = page(&request, &closure, envelopes, true);
     let page_body = PeerGovernanceBody::from_page(&page).unwrap();
@@ -148,6 +221,11 @@ fn request_and_page_round_trip_inside_typed_carriers() {
             .unwrap(),
         page
     );
+    let page_with_authority = PeerGovernanceBody {
+        manifest_authority: Some(authority),
+        ..page_body
+    };
+    assert!(encode_canonical_body(&page_with_authority).is_err());
 
     assert_eq!(
         request.request_id.as_bytes(),
@@ -175,6 +253,42 @@ fn request_and_page_round_trip_inside_typed_carriers() {
             0x3f, 0x69, 0xa0, 0x9f,
         ]
     );
+}
+
+#[test]
+fn request_authority_cross_binds_peer_governance_request() {
+    let (closure, _) = closure();
+    let request = request(&closure);
+
+    let mut manifest_authority = authority(&request);
+    manifest_authority.binding.unsigned.subject =
+        ManifestAuthoritySubject::PeerGovernance(PeerGovernanceRequestId::from_bytes([40; 32]));
+    refresh_authority_binding_id(&mut manifest_authority);
+    assert_request_authority_rejected(&request, manifest_authority);
+
+    let mut manifest_authority = authority(&request);
+    manifest_authority.binding.unsigned.signer_device_id = DeviceId::from_bytes([41; 32]);
+    refresh_authority_binding_id(&mut manifest_authority);
+    assert_request_authority_rejected(&request, manifest_authority);
+
+    let mut manifest_authority = authority(&request);
+    manifest_authority.binding.unsigned.signer_device_generation = 2;
+    refresh_authority_binding_id(&mut manifest_authority);
+    assert_request_authority_rejected(&request, manifest_authority);
+
+    let mut manifest_authority = authority(&request);
+    manifest_authority.binding.unsigned.commitment.account_id = AccountId::from_bytes([42; 32]);
+    refresh_authority_binding_id(&mut manifest_authority);
+    assert_request_authority_rejected(&request, manifest_authority);
+
+    let mut manifest_authority = authority(&request);
+    manifest_authority
+        .binding
+        .unsigned
+        .commitment
+        .target_manifest_id = ManifestId::from_bytes([43; 32]);
+    refresh_authority_binding_id(&mut manifest_authority);
+    assert_request_authority_rejected(&request, manifest_authority);
 }
 
 #[test]

@@ -9,12 +9,16 @@ use std::{
 use hub_core::{
     account_governance::{AccountGovernancePage, AccountGovernanceRequest},
     bounded::{BoundedString, BoundedVec},
-    codec::encode_canonical_body,
-    ids::{AccountId, IrohEndpointId, MailboxInboxId, PairingSessionId},
+    governance::GovernanceRefs,
+    ids::{IrohEndpointId, MailboxInboxId, PairingSessionId},
     limits::{DIRECT_ADDRESS_STRING_BYTES, RELAY_URL_BYTES},
     manifest::{
         ActiveDeviceEntry, DeviceManifest, ManifestGovernanceProof, ManifestIdBody,
-        ManifestProofBytes, TransportBindingUnsigned, derive_manifest_id,
+        TransportBindingUnsigned, derive_manifest_id,
+    },
+    manifest_authority::{
+        ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier, ManifestAuthorityCommitment,
+        ManifestAuthorityPage, ManifestAuthorityPageEnvelopes, ManifestAuthoritySubject,
     },
     pairing::{
         PairingApproverChallenge, PairingAuthorizationProposal, PairingAuthorizationRequest,
@@ -29,7 +33,7 @@ use hub_core::{
     },
 };
 use hub_crypto::{
-    DeviceKeyBundle, EntropyError, EntropySource, PairingExporterSecret,
+    AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, PairingExporterSecret,
     PairingRecoveryExporterSecret, create_pairing_authorization_proposal,
     open_pairing_confirmation, seal_pairing_confirmation,
 };
@@ -58,6 +62,7 @@ struct ConfirmService {
     transcript: PairingPreAuthorizationTranscript,
     session_secret: PairingSessionSecret,
     entropy: Mutex<PatternEntropy>,
+    authority_pages: Vec<ManifestAuthorityPage>,
     tamper_response: bool,
     delivery: Option<Arc<AtomicU8>>,
 }
@@ -73,14 +78,35 @@ impl fmt::Debug for ConfirmService {
 
 impl PairingService for ConfirmService {
     type Pending = ();
+    type PreAuthorizationAdmission = ();
+
+    async fn admit_pre_authorization(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        transcript: &PairingPreAuthorizationTranscript,
+    ) -> Result<Self::PreAuthorizationAdmission, PairingServiceError> {
+        if peer.endpoint_id() != transcript.challenge.approver_endpoint_id
+            || transcript != &self.transcript
+        {
+            return Err(PairingServiceError::Rejected);
+        }
+        Ok(())
+    }
+
+    fn abort_pre_authorization(&self, (): Self::PreAuthorizationAdmission) {}
 
     async fn prepare(
         &self,
+        (): Self::PreAuthorizationAdmission,
         _peer: AuthenticatedTransportPeer,
         transcript: PairingPreAuthorizationTranscript,
+        authority_pages: Vec<ManifestAuthorityPage>,
         exporter_secret: PairingExporterSecret,
         approver_confirmation: hub_core::pairing::PairingConfirmation,
     ) -> Result<PreparedPairingResponse<Self::Pending>, PairingServiceError> {
+        if authority_pages != self.authority_pages {
+            return Err(PairingServiceError::Rejected);
+        }
         open_pairing_confirmation(
             self.initiator.encryption_key(),
             &self.session_secret,
@@ -253,10 +279,11 @@ async fn pairing_confirmation_is_bound_to_authenticated_iroh_connection() {
         .unwrap();
 
     PairingClient::new()
-        .confirm(
+        .confirm_with_authority_pages(
             &client,
             router.endpoint().addr(),
             &fixture.transcript,
+            &fixture.authority_pages,
             &PairingSessionSecret::from_bytes(Fixture::SESSION_SECRET),
             fixture.approver.encryption_key(),
             &mut PatternEntropy(70),
@@ -278,10 +305,11 @@ async fn pairing_client_rejects_wrong_transcript_endpoint_before_dial() {
     let wrong_destination = iroh::EndpointAddr::new(SecretKey::from_bytes(&[99; 32]).public());
 
     let error = PairingClient::new()
-        .confirm(
+        .confirm_with_authority_pages(
             &client,
             wrong_destination,
             &fixture.transcript,
+            &fixture.authority_pages,
             &PairingSessionSecret::from_bytes(Fixture::SESSION_SECRET),
             fixture.approver.encryption_key(),
             &mut PatternEntropy(71),
@@ -315,10 +343,11 @@ async fn pairing_client_rejects_tampered_initiator_confirmation() {
         .unwrap();
 
     let error = PairingClient::new()
-        .confirm(
+        .confirm_with_authority_pages(
             &client,
             router.endpoint().addr(),
             &fixture.transcript,
+            &fixture.authority_pages,
             &PairingSessionSecret::from_bytes(Fixture::SESSION_SECRET),
             fixture.approver.encryption_key(),
             &mut PatternEntropy(72),
@@ -414,6 +443,7 @@ struct Fixture {
     approver_transport: SecretKey,
     approver: DeviceKeyBundle,
     transcript: PairingPreAuthorizationTranscript,
+    authority_pages: Vec<ManifestAuthorityPage>,
 }
 
 impl Fixture {
@@ -424,7 +454,13 @@ impl Fixture {
         let approver_transport = SecretKey::from_bytes(&[42; 32]);
         let initiator = DeviceKeyBundle::generate(2, &mut PatternEntropy(10)).unwrap();
         let approver = DeviceKeyBundle::generate(1, &mut PatternEntropy(20)).unwrap();
-        let account_id = AccountId::from_bytes([30; 32]);
+        let root = AccountMnemonic::import(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+        )
+        .unwrap()
+        .derive_root_signing_key()
+        .unwrap();
+        let account_id = root.account_id();
         let approver_endpoint_id =
             IrohEndpointId::from_bytes(*approver_transport.public().as_bytes());
         let transport_binding = approver
@@ -439,11 +475,21 @@ impl Fixture {
                 relay_urls: BoundedVec::new(Vec::new()).unwrap(),
             })
             .unwrap();
+        let authorize_approver = root
+            .authorize_device(
+                &approver,
+                transport_binding.clone(),
+                MailboxInboxId::from_bytes([33; 32]),
+                GovernanceRefs::new(Vec::new()).unwrap(),
+                0,
+            )
+            .unwrap();
         let id_body = ManifestIdBody {
             version: WireVersion::new(),
             account_id,
             generation: 1,
-            governance_heads: BoundedVec::new(Vec::new()).unwrap(),
+            governance_heads: BoundedVec::new(vec![authorize_approver.unsigned.governance_op_id])
+                .unwrap(),
             active_devices: BoundedVec::new(vec![ActiveDeviceEntry {
                 device_id: approver.device_id(),
                 device_generation: approver.generation(),
@@ -462,7 +508,7 @@ impl Fixture {
                 manifest_id,
                 id_body,
             },
-            governance_operations: BoundedVec::new(Vec::new()).unwrap(),
+            governance_operations: BoundedVec::new(vec![authorize_approver]).unwrap(),
             checkpoint: None,
         };
         let session_id = PairingSessionId::from_bytes([40; 16]);
@@ -488,6 +534,32 @@ impl Fixture {
             .unwrap(),
             initiator_nonce: PairingNonce::from_bytes([43; 32]),
         };
+        let commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
+            &proof.manifest,
+            proof.governance_operations.as_slice(),
+        )
+        .unwrap();
+        let binding = approver
+            .sign_manifest_authority_binding(ManifestAuthorityBindingUnsigned {
+                version: WireVersion::new(),
+                subject: ManifestAuthoritySubject::Pairing(session_id),
+                signer_device_id: approver.device_id(),
+                signer_device_generation: approver.generation(),
+                commitment: commitment.clone(),
+            })
+            .unwrap();
+        let authority_pages = vec![ManifestAuthorityPage {
+            version: WireVersion::new(),
+            binding_id: binding.binding_id,
+            commitment,
+            page_index: 0,
+            envelopes: ManifestAuthorityPageEnvelopes::new(
+                proof.governance_operations.clone().into_inner(),
+            )
+            .unwrap(),
+            next_cursor: None,
+            complete: true,
+        }];
         let challenge = PairingApproverChallenge {
             version: WireVersion::new(),
             mode: PairingMode::QR,
@@ -500,10 +572,11 @@ impl Fixture {
             approver_encryption_public_key: approver.encryption_key().public_key(),
             approver_transport_binding: transport_binding,
             approver_nonce: PairingNonce::from_bytes([44; 32]),
-            manifest_governance_proof: ManifestProofBytes::new(
-                encode_canonical_body(&proof).unwrap(),
-            )
-            .unwrap(),
+            manifest_authority: ManifestAuthorityCarrier {
+                version: WireVersion::new(),
+                binding,
+                inline_manifest_proof: None,
+            },
         };
         Self {
             initiator_transport,
@@ -514,6 +587,7 @@ impl Fixture {
                 offer,
                 challenge,
             },
+            authority_pages,
         }
     }
 
@@ -523,6 +597,7 @@ impl Fixture {
             transcript: self.transcript.clone(),
             session_secret: PairingSessionSecret::from_bytes(Self::SESSION_SECRET),
             entropy: Mutex::new(PatternEntropy(80)),
+            authority_pages: self.authority_pages.clone(),
             tamper_response,
             delivery: None,
         }

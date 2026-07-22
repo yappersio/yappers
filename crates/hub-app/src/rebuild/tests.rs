@@ -16,9 +16,86 @@ use hub_crypto::{
 use hub_viewbase::{ManifestCatalog, ValidatedManifest, validate_complete_governance};
 
 use super::*;
+use crate::{
+    CurrentManifestAuthority,
+    account_view_publication::prepare_rebuilt_account_view_with_authority,
+    canonical_governance_set_matches,
+};
 
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+#[test]
+fn cached_authority_rebuild_matches_full_rebuild_with_historical_manifest() {
+    let fixture = fixture();
+    fixture
+        .store
+        .manifests()
+        .put_trusted(&fixture.extra_manifest)
+        .expect("persist historical manifest");
+    let authority = current_authority(&fixture);
+
+    let full =
+        prepare_rebuilt_account_view_with_authority(&fixture.store, fixture.account_id, None)
+            .expect("full rebuild");
+    let cached = prepare_rebuilt_account_view_with_authority(
+        &fixture.store,
+        fixture.account_id,
+        Some(&authority),
+    )
+    .expect("cached rebuild");
+
+    assert!(!full.used_cached_authority);
+    assert!(cached.used_cached_authority);
+    assert_eq!(cached.base, full.base);
+    assert_eq!(cached.checkpoint.checkpoint(), full.checkpoint.checkpoint());
+}
+
+#[test]
+fn stale_cached_authority_falls_back_and_same_id_tampering_is_rejected() {
+    let fixture = fixture();
+    let authority = current_authority(&fixture);
+    let prepared_before = prepare_rebuilt_account_view_with_authority(
+        &fixture.store,
+        fixture.account_id,
+        Some(&authority),
+    )
+    .expect("prepare cached checkpoint before frontier advance");
+    assert!(prepared_before.used_cached_authority);
+    let mut tampered = authority.operations().to_vec();
+    tampered[0].root_signature = hub_core::wire::Ed25519Signature::from_bytes([42; 64]);
+    assert!(!canonical_governance_set_matches(
+        authority.operations(),
+        &tampered
+    ));
+
+    fixture
+        .store
+        .governance()
+        .append(&fixture.next_governance, &[fixture.governance_head])
+        .expect("advance durable governance frontier");
+    assert!(matches!(
+        fixture
+            .store
+            .account_views()
+            .publish_rebuilt_checkpoint(&prepared_before.evidence, &prepared_before.checkpoint,),
+        Err(hub_store::AccountViewCheckpointStoreError::CandidateChanged)
+    ));
+    let full =
+        prepare_rebuilt_account_view_with_authority(&fixture.store, fixture.account_id, None)
+            .expect("full rebuild after frontier advance");
+    let stale = prepare_rebuilt_account_view_with_authority(
+        &fixture.store,
+        fixture.account_id,
+        Some(&authority),
+    )
+    .expect("stale cache falls back to full rebuild");
+
+    assert!(!full.used_cached_authority);
+    assert!(!stale.used_cached_authority);
+    assert_eq!(stale.base, full.base);
+    assert_eq!(stale.checkpoint.checkpoint(), full.checkpoint.checkpoint());
+}
 
 #[test]
 fn governance_frontier_mutation_after_load_fails_closed() {
@@ -263,6 +340,19 @@ impl RebuildFixture {
             |_| {},
         )
     }
+}
+
+fn current_authority(fixture: &RebuildFixture) -> CurrentManifestAuthority {
+    let loaded = load_governance(&fixture.store, fixture.account_id).expect("load governance");
+    let governance =
+        validate_complete_governance(fixture.account_id, &loaded.operations).expect("governance");
+    let manifest = governance
+        .authority_snapshot()
+        .expect("current authority snapshot")
+        .manifest()
+        .clone();
+    CurrentManifestAuthority::from_validated(manifest, loaded.operations, governance)
+        .expect("current manifest authority")
 }
 
 fn fixture() -> RebuildFixture {

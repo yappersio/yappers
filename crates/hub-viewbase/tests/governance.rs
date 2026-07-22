@@ -11,6 +11,9 @@ mod error;
 #[allow(dead_code)]
 #[path = "../src/governance.rs"]
 mod governance;
+#[allow(dead_code)]
+#[path = "../src/manifest_catalog.rs"]
+mod manifest_catalog;
 
 use error::{
     GovernanceBufferReason, GovernanceReduceError, GovernanceRejectionReason, ManifestError,
@@ -159,6 +162,21 @@ fn missing_parent_buffers_and_invalid_parent_rejects_descendant() {
                 GovernanceRejectionReason::InvalidParent { .. }
             )
     }));
+}
+
+#[test]
+fn public_reducer_rejects_tampered_governance_signature() {
+    let fixture = Fixture::new();
+    let mut operation = fixture.authorize(&fixture.device_a, fixture.mailbox, refs([]), 0, 10);
+    operation.root_signature = tamper(operation.root_signature);
+
+    let result = reduce_governance(fixture.account(), std::slice::from_ref(&operation)).unwrap();
+    assert_eq!(result.accepted.len(), 0);
+    assert_eq!(result.rejected.len(), 1);
+    assert_eq!(
+        result.rejected[0].reason,
+        GovernanceRejectionReason::InvalidCryptography
+    );
 }
 
 #[test]

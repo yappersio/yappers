@@ -1,4 +1,8 @@
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use automerge::{
     AutoCommit,
@@ -33,10 +37,7 @@ use hub_core::{
         AccountId, FriendRequestId, IrohEndpointId, MailboxInboxId, ManifestId, RoomId,
         RoomOperationId,
     },
-    manifest::{
-        DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
-        RelayUrls, TransportBindingUnsigned,
-    },
+    manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
     message::MessageType,
     relationship::{
         RelationshipCausalParents, RelationshipContactRequested, RelationshipEventIdBody,
@@ -49,9 +50,10 @@ use hub_core::{
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
 use hub_net::{
-    DeviceCatalogHandler, EndpointConfig, EndpointMode, HubBiStream, HubConnection, HubDialer,
-    HubProtocol, HubRouterBuilder, IrohEndpoint, IrohSecretKey, PeerGovernanceHandler,
-    ProtocolLimits, read_frame, write_wire_body,
+    AuthenticatedTransportPeer, DeviceCatalogHandler, EndpointConfig, EndpointMode, HubBiStream,
+    HubConnection, HubDialer, HubProtocol, HubRouterBuilder, IrohEndpoint, IrohSecretKey,
+    PeerGovernanceHandler, PeerGovernanceService, PeerGovernanceServiceError, ProtocolLimits,
+    read_frame, write_wire_body,
 };
 use hub_store::{
     DocumentSnapshot, PeerSyncKey, PeerSyncStateSnapshot, RelationshipDocumentDescriptor, Store,
@@ -311,7 +313,21 @@ async fn relationship_document_sync_commits_lane_rows_and_survives_restart() {
 #[tokio::test]
 async fn signed_device_catalog_fetches_current_account_descriptors() {
     let fixture = Fixture::new(61, true).await;
-    let operation = signed_operation(&fixture.device_b, &fixture.descriptor, fixture.manifest_id);
+    let growth_started = Instant::now();
+    let authority_a = grow_governance_to_operation_count(&fixture, 513);
+    eprintln!("catalog authority fixture: {:?}", growth_started.elapsed());
+    let authority_b = fixture
+        .app_b
+        .current_manifest_authority(fixture.descriptor.account_id)
+        .unwrap();
+    assert_eq!(authority_a.manifest(), authority_b.manifest());
+    assert_eq!(authority_a.commitment().operation_count, 513);
+    assert!(authority_a.inline_manifest_proof().is_none());
+    let operation = signed_operation(
+        &fixture.device_b,
+        &fixture.descriptor,
+        authority_a.manifest().manifest_id,
+    );
     fixture
         .app_b
         .local_documents()
@@ -323,12 +339,10 @@ async fn signed_device_catalog_fetches_current_account_descriptors() {
             DocumentLimits::production(),
         )
         .unwrap();
-    let proof_a = manifest_proof(&fixture.app_a, fixture.descriptor.account_id);
-    let proof_b = manifest_proof(&fixture.app_b, fixture.descriptor.account_id);
-    let ingress = DeviceCatalogIngress::new(
+    let ingress = DeviceCatalogIngress::new_with_manifest(
         Arc::clone(&fixture.app_b),
         Arc::clone(&fixture.device_b),
-        proof_b,
+        authority_b.manifest().clone(),
     )
     .unwrap();
     let router = HubRouterBuilder::new(fixture.endpoint_b)
@@ -339,23 +353,24 @@ async fn signed_device_catalog_fetches_current_account_descriptors() {
         .unwrap()
         .spawn()
         .unwrap();
-    let fetched = fixture
-        .app_a
-        .device_catalog()
-        .fetch(
+    let fetched = timeout(
+        Duration::from_secs(120),
+        fixture.app_a.device_catalog().fetch_with_authority(
             &fixture.endpoint_a,
             router.endpoint().addr(),
             &fixture.device_a,
-            &proof_a,
+            &authority_a,
             fixture.device_b.device_id(),
             fixture.device_b.generation(),
             &mut ScriptEntropy {
                 values: [[150; 32], [151; 32], [152; 32]],
                 index: 0,
             },
-        )
-        .await
-        .unwrap();
+        ),
+    )
+    .await
+    .expect("catalog authority request timed out")
+    .unwrap();
     assert_eq!(
         fetched
             .entries()
@@ -387,6 +402,19 @@ async fn signed_device_catalog_fetches_current_account_descriptors() {
 async fn signed_peer_governance_refresh_promotes_verified_closure() {
     let fixture = Fixture::new(71, true).await;
     let local_account = fixture.descriptor.account_id;
+    let growth_started = Instant::now();
+    let authority_a = grow_governance_to_operation_count(&fixture, 513);
+    eprintln!(
+        "peer governance authority fixture: {:?}",
+        growth_started.elapsed()
+    );
+    let authority_b = fixture
+        .app_b
+        .current_manifest_authority(local_account)
+        .unwrap();
+    assert_eq!(authority_a.manifest(), authority_b.manifest());
+    assert_eq!(authority_a.commitment().operation_count, 513);
+    assert!(authority_a.inline_manifest_proof().is_none());
     let peer_root = AccountMnemonic::import(PEER_MNEMONIC)
         .unwrap()
         .derive_root_signing_key()
@@ -414,8 +442,6 @@ async fn signed_peer_governance_refresh_promotes_verified_closure() {
     .unwrap()
     .manifest()
     .manifest_id;
-    let proof_a = manifest_proof(&fixture.app_a, local_account);
-    let proof_b = manifest_proof(&fixture.app_b, local_account);
     fixture
         .app_b
         .store()
@@ -426,10 +452,10 @@ async fn signed_peer_governance_refresh_promotes_verified_closure() {
             std::slice::from_ref(&peer_authorize),
         )
         .unwrap();
-    let ingress = PeerGovernanceIngress::new(
+    let ingress = PeerGovernanceIngress::new_with_manifest(
         Arc::clone(&fixture.app_b),
         Arc::clone(&fixture.device_b),
-        proof_b,
+        authority_b.manifest().clone(),
     )
     .unwrap();
     let router = HubRouterBuilder::new(fixture.endpoint_b)
@@ -440,14 +466,13 @@ async fn signed_peer_governance_refresh_promotes_verified_closure() {
         .unwrap()
         .spawn()
         .unwrap();
-    let result = fixture
-        .app_a
-        .peer_governance()
-        .refresh(
+    let result = timeout(
+        Duration::from_secs(120),
+        fixture.app_a.peer_governance().refresh_with_authority(
             &fixture.endpoint_a,
             router.endpoint().addr(),
             &fixture.device_a,
-            &proof_a,
+            &authority_a,
             fixture.device_b.device_id(),
             fixture.device_b.generation(),
             peer_root.account_id(),
@@ -457,9 +482,11 @@ async fn signed_peer_governance_refresh_promotes_verified_closure() {
                 values: [[123; 32], [124; 32], [125; 32]],
                 index: 0,
             },
-        )
-        .await
-        .unwrap();
+        ),
+    )
+    .await
+    .expect("peer governance authority request timed out")
+    .unwrap();
     assert_eq!(result.manifest_id, peer_manifest);
     assert_eq!(result.frontier.record_count, 1);
     assert_eq!(
@@ -476,6 +503,206 @@ async fn signed_peer_governance_refresh_promotes_verified_closure() {
 
     fixture.endpoint_a.close().await;
     router.shutdown().await.unwrap();
+}
+
+struct FrontierChangingPeerGovernanceService {
+    ingress: PeerGovernanceIngress,
+    requester: Arc<HubApp>,
+}
+
+impl std::fmt::Debug for FrontierChangingPeerGovernanceService {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("FrontierChangingPeerGovernanceService")
+            .finish_non_exhaustive()
+    }
+}
+
+impl FrontierChangingPeerGovernanceService {
+    fn revoke_requester_authority(
+        &self,
+        account_id: AccountId,
+    ) -> Result<(), hub_store::GovernanceStoreError> {
+        let root = AccountMnemonic::import(MNEMONIC)
+            .expect("import fixture mnemonic")
+            .derive_root_signing_key()
+            .expect("derive fixture root");
+        let before = self
+            .requester
+            .store()
+            .governance()
+            .persisted_frontier_token(account_id)?;
+        let temporary = device(251);
+        let authorize = root
+            .authorize_device(
+                &temporary,
+                transport_binding(
+                    account_id,
+                    &temporary,
+                    IrohEndpointId::from_bytes([251; 32]),
+                ),
+                MailboxInboxId::from_bytes([252; 32]),
+                GovernanceRefs::new(before.clone()).expect("governance parent"),
+                2,
+            )
+            .expect("authorize temporary device");
+        let authorized_frontier = self
+            .requester
+            .store()
+            .governance()
+            .append(&authorize, &before)?;
+        let revoke = root
+            .revoke_device(
+                temporary.device_id(),
+                temporary.generation(),
+                0,
+                None,
+                GovernanceRefs::new(authorized_frontier.clone()).expect("governance parent"),
+                3,
+            )
+            .expect("revoke temporary device");
+        self.requester
+            .store()
+            .governance()
+            .append(&revoke, &authorized_frontier)?;
+        Ok(())
+    }
+}
+
+impl PeerGovernanceService for FrontierChangingPeerGovernanceService {
+    async fn handle(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        request: hub_core::peer_governance_exchange::PeerGovernanceRequest,
+        manifest_authority: hub_core::manifest_authority::ManifestAuthorityCarrier,
+        authority_pages: Vec<hub_core::manifest_authority::ManifestAuthorityPage>,
+    ) -> Result<
+        Vec<hub_core::peer_governance_exchange::PeerGovernancePage>,
+        PeerGovernanceServiceError,
+    > {
+        let pages = self
+            .ingress
+            .handle(peer, request.clone(), manifest_authority, authority_pages)
+            .await?;
+        self.revoke_requester_authority(request.unsigned.local_account)
+            .map_err(|_| PeerGovernanceServiceError::Rejected)?;
+        Ok(pages)
+    }
+}
+
+#[tokio::test]
+async fn peer_governance_frontier_change_before_persistence_fails_closed() {
+    let fixture = Fixture::new(76, true).await;
+    let local_account = fixture.descriptor.account_id;
+    let authority_a = fixture
+        .app_a
+        .current_manifest_authority(local_account)
+        .expect("load requester authority");
+    let authority_b = fixture
+        .app_b
+        .current_manifest_authority(local_account)
+        .expect("load responder authority");
+    let peer_root = AccountMnemonic::import(PEER_MNEMONIC)
+        .expect("import peer mnemonic")
+        .derive_root_signing_key()
+        .expect("derive peer root");
+    let peer_device = device(126);
+    let peer_authorize = peer_root
+        .authorize_device(
+            &peer_device,
+            transport_binding(
+                peer_root.account_id(),
+                &peer_device,
+                IrohEndpointId::from_bytes([127; 32]),
+            ),
+            MailboxInboxId::from_bytes([128; 32]),
+            GovernanceRefs::new(Vec::new()).expect("empty governance refs"),
+            0,
+        )
+        .expect("authorize peer device");
+    let peer_manifest = validate_complete_governance(
+        peer_root.account_id(),
+        std::slice::from_ref(&peer_authorize),
+    )
+    .expect("validate peer governance")
+    .authority_snapshot()
+    .expect("peer authority")
+    .manifest()
+    .manifest_id;
+    fixture
+        .app_b
+        .store()
+        .peer_governance()
+        .merge_verified_closure(
+            local_account,
+            peer_root.account_id(),
+            std::slice::from_ref(&peer_authorize),
+        )
+        .expect("install responder closure");
+
+    let ingress = PeerGovernanceIngress::new_with_manifest(
+        Arc::clone(&fixture.app_b),
+        Arc::clone(&fixture.device_b),
+        authority_b.manifest().clone(),
+    )
+    .expect("build responder ingress");
+    let router = HubRouterBuilder::new(fixture.endpoint_b)
+        .accept_handler(
+            HubProtocol::PeerGovernance,
+            PeerGovernanceHandler::new(FrontierChangingPeerGovernanceService {
+                ingress,
+                requester: Arc::clone(&fixture.app_a),
+            }),
+        )
+        .expect("register peer-governance handler")
+        .spawn()
+        .expect("spawn responder router");
+
+    let error = fixture
+        .app_a
+        .peer_governance()
+        .refresh_with_authority(
+            &fixture.endpoint_a,
+            router.endpoint().addr(),
+            &fixture.device_a,
+            &authority_a,
+            fixture.device_b.device_id(),
+            fixture.device_b.generation(),
+            peer_root.account_id(),
+            peer_manifest,
+            vec![peer_authorize.unsigned.governance_op_id],
+            &mut ScriptEntropy {
+                values: [[129; 32], [130; 32], [131; 32]],
+                index: 0,
+            },
+        )
+        .await
+        .expect_err("frontier change must reject before staging");
+    assert!(matches!(
+        error,
+        hub_app::PeerGovernanceError::AuthorityChanged
+    ));
+    let marker = fixture
+        .app_a
+        .store()
+        .peer_governance_refresh()
+        .marker(local_account, peer_root.account_id())
+        .expect("read refresh marker")
+        .expect("refresh remains pending");
+    assert_eq!(marker.staged_record_count, 0);
+    assert_eq!(marker.staged_bytes, 0);
+    assert!(
+        fixture
+            .app_a
+            .store()
+            .peer_governance()
+            .snapshot(local_account, peer_root.account_id())
+            .expect("read peer governance")
+            .is_none()
+    );
+
+    fixture.endpoint_a.close().await;
+    router.shutdown().await.expect("shutdown responder router");
 }
 
 #[tokio::test]
@@ -1292,6 +1519,101 @@ fn install_accounts(
     (app_a, app_b, descriptor, manifest_id)
 }
 
+fn grow_governance_to_operation_count(
+    fixture: &Fixture,
+    target: usize,
+) -> hub_app::CurrentManifestAuthority {
+    let root = AccountMnemonic::import(MNEMONIC)
+        .expect("import fixture mnemonic")
+        .derive_root_signing_key()
+        .expect("derive fixture root");
+    let account_id = root.account_id();
+    let current = fixture
+        .app_a
+        .current_manifest_authority(account_id)
+        .expect("load fixture authority");
+    let mut operations = current.operations().to_vec();
+    let mut frontier = current
+        .manifest()
+        .id_body
+        .governance_heads
+        .as_slice()
+        .to_vec();
+    let mut entropy = CounterEntropy { next: 1 };
+    let mut logical_height = operations
+        .iter()
+        .map(|operation| operation.unsigned.id_body.logical_height)
+        .max()
+        .unwrap_or(0)
+        + 1;
+
+    while operations.len() < target {
+        let device = DeviceKeyBundle::generate(1, &mut entropy).expect("generate temporary device");
+        let endpoint = endpoint_for_operation(operations.len());
+        let temporary_device_id = device.device_id();
+        let authorize = root
+            .authorize_device(
+                &device,
+                transport_binding(account_id, &device, endpoint),
+                MailboxInboxId::from_bytes([9; 32]),
+                GovernanceRefs::new(frontier.clone()).expect("governance parent"),
+                logical_height,
+            )
+            .expect("authorize temporary device");
+        frontier = vec![authorize.unsigned.governance_op_id];
+        logical_height += 1;
+        operations.push(authorize);
+        if operations.len() == target {
+            break;
+        }
+        let revoke = root
+            .revoke_device(
+                temporary_device_id,
+                1,
+                0,
+                None,
+                GovernanceRefs::new(frontier.clone()).expect("governance parent"),
+                logical_height,
+            )
+            .expect("revoke temporary device");
+        frontier = vec![revoke.unsigned.governance_op_id];
+        logical_height += 1;
+        operations.push(revoke);
+    }
+
+    let reduction = validate_complete_governance(account_id, &operations)
+        .expect("accepted temporary governance closure");
+    assert_eq!(reduction.reduction().accepted.len(), target);
+    assert!(reduction.reduction().rejected.is_empty());
+    let expected_manifest = reduction
+        .authority_snapshot()
+        .expect("authority snapshot")
+        .manifest()
+        .clone();
+    for app in [&fixture.app_a, &fixture.app_b] {
+        app.store()
+            .governance()
+            .merge_closure(&operations, &frontier)
+            .expect("persist accepted governance closure");
+        app.rebuild_current_account_authority(account_id)
+            .expect("rebuild accepted governance closure");
+    }
+    let authority = fixture
+        .app_a
+        .current_manifest_authority(account_id)
+        .expect("load rebuilt authority");
+    assert_eq!(authority.operations().len(), target);
+    assert_eq!(authority.commitment().operation_count, target as u32);
+    assert_eq!(authority.manifest(), &expected_manifest);
+    authority
+}
+
+fn endpoint_for_operation(operation_count: usize) -> IrohEndpointId {
+    let mut bytes = [0_u8; 32];
+    bytes[..8].copy_from_slice(&(operation_count as u64).to_le_bytes());
+    IrohEndpointId::from_bytes(bytes)
+}
+
 fn idle_sync_body_bytes(
     app_a: &HubApp,
     app_b: &HubApp,
@@ -1337,22 +1659,6 @@ fn device_sync_body_len(record: &DeviceSyncRecord) -> u64 {
 
 fn endpoint_id(secret: &IrohSecretKey) -> IrohEndpointId {
     IrohEndpointId::from_bytes(*secret.public().as_bytes())
-}
-
-fn manifest_proof(app: &HubApp, account_id: AccountId) -> ManifestProofBytes {
-    let checkpoint = app.rebuild_account_view(account_id).unwrap();
-    let page = app
-        .store()
-        .governance()
-        .load_page(account_id, None, 512)
-        .unwrap();
-    let proof = ManifestGovernanceProof {
-        version: WireVersion::new(),
-        manifest: checkpoint.snapshot.id_body.manifest,
-        governance_operations: GovernanceProofOperations::new(page.operations).unwrap(),
-        checkpoint: None,
-    };
-    ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap()
 }
 
 fn transport_binding(
@@ -1614,6 +1920,19 @@ fn device(seed: u8) -> DeviceKeyBundle {
 struct ScriptEntropy {
     values: [[u8; 32]; 3],
     index: usize,
+}
+
+struct CounterEntropy {
+    next: u64,
+}
+
+impl EntropySource for CounterEntropy {
+    fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+        destination.fill(0);
+        destination[..8].copy_from_slice(&self.next.to_le_bytes());
+        self.next += 1;
+        Ok(())
+    }
 }
 
 impl EntropySource for ScriptEntropy {

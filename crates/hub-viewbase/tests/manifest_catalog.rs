@@ -15,7 +15,7 @@ mod error;
 #[path = "../src/governance.rs"]
 mod governance;
 pub use error::{GovernanceReduceError, ManifestError};
-pub use governance::reduce_governance;
+pub use governance::{reduce_governance, validate_complete_governance};
 #[path = "../src/manifest_catalog.rs"]
 #[allow(dead_code)]
 mod manifest_catalog;
@@ -191,6 +191,255 @@ fn catalogs_valid_historical_and_current_manifests() {
                 1
             )
             .is_some()
+    );
+}
+
+#[test]
+fn trusted_catalog_inserts_valid_historical_manifest() {
+    let fixture = Fixture::new(MNEMONIC_A);
+    let historical_op = fixture.authorize(&fixture.device_a, refs([]), 0, 10);
+    let historical = manifest(&fixture, std::slice::from_ref(&historical_op));
+    let current_op = fixture.authorize(&fixture.device(2, 1), refs([id(&historical_op)]), 1, 11);
+    let current = manifest(&fixture, &[historical_op.clone(), current_op.clone()]);
+
+    let mut catalog = ManifestCatalog::new();
+    catalog
+        .seed_from_complete_governance(
+            &current,
+            &[historical_op.clone(), current_op.clone()],
+            &validate_complete_governance(fixture.root.account_id(), &[historical_op, current_op])
+                .unwrap(),
+        )
+        .unwrap();
+    let mut cached = catalog.clone();
+    let anchor = cached.trusted_manifest_anchor(current.manifest_id).unwrap();
+    cached
+        .validate_and_insert_from_trusted_anchor_token(&historical, &anchor)
+        .unwrap();
+
+    assert_eq!(cached.manifest(historical.manifest_id), Some(&historical));
+}
+
+#[test]
+fn trusted_historical_batch_bounds_aggregate_validation_work_atomically() {
+    let fixture = Fixture::new(MNEMONIC_A);
+    let first = fixture.authorize(&fixture.device_a, refs([]), 0, 10);
+    let first_manifest = manifest(&fixture, std::slice::from_ref(&first));
+    let second = fixture.authorize(&fixture.device(2, 1), refs([id(&first)]), 1, 11);
+    let second_manifest = manifest(&fixture, &[first.clone(), second.clone()]);
+    let third = fixture.authorize(&fixture.device(3, 1), refs([id(&second)]), 2, 12);
+    let operations = vec![first, second, third];
+    let current = manifest(&fixture, &operations);
+    let complete = validate_complete_governance(fixture.root.account_id(), &operations).unwrap();
+    let mut catalog = ManifestCatalog::new();
+    catalog
+        .seed_from_complete_governance(&current, &operations, &complete)
+        .unwrap();
+    let anchor = catalog
+        .trusted_manifest_anchor(current.manifest_id)
+        .unwrap();
+
+    assert_eq!(
+        catalog.validate_and_insert_from_trusted_anchor_batch_inner(
+            [&first_manifest, &second_manifest],
+            &anchor,
+            2,
+        ),
+        Err(ManifestCatalogError::TrustedValidationWorkExceeded {
+            actual: 3,
+            limit: 2,
+        })
+    );
+    assert_eq!(catalog.manifest(first_manifest.manifest_id), None);
+    assert_eq!(catalog.manifest(second_manifest.manifest_id), None);
+
+    catalog
+        .validate_and_insert_from_trusted_anchor_batch_inner(
+            [&first_manifest, &second_manifest],
+            &anchor,
+            3,
+        )
+        .unwrap();
+    assert_eq!(
+        catalog.manifest(first_manifest.manifest_id),
+        Some(&first_manifest)
+    );
+    assert_eq!(
+        catalog.manifest(second_manifest.manifest_id),
+        Some(&second_manifest)
+    );
+}
+
+#[test]
+fn trusted_seed_checks_current_closure_and_ignores_rejected_or_unrelated_extras() {
+    let fixture = Fixture::new(MNEMONIC_A);
+    let first = fixture.authorize(&fixture.device_a, refs([]), 0, 10);
+    let second = fixture.authorize(&fixture.device(2, 1), refs([id(&first)]), 1, 11);
+    let current = manifest(&fixture, &[first.clone(), second.clone()]);
+    let complete =
+        validate_complete_governance(fixture.root.account_id(), &[first.clone(), second.clone()])
+            .unwrap();
+    let foreign = Fixture::new(MNEMONIC_B);
+    let foreign_operation = foreign.authorize(&foreign.device_a, refs([]), 0, 10);
+    let foreign_manifest = manifest(&foreign, std::slice::from_ref(&foreign_operation));
+    let extra = fixture.authorize(&fixture.device(3, 1), refs([]), 0, 12);
+    let historical = manifest(&fixture, std::slice::from_ref(&first));
+    let mut tampered = second.clone();
+    let mut signature = tampered.root_signature.into_bytes();
+    signature[0] ^= 1;
+    tampered.root_signature = hub_core::wire::Ed25519Signature::from_bytes(signature);
+    let mut rejected_extra = extra.clone();
+    let mut rejected_signature = rejected_extra.root_signature.into_bytes();
+    rejected_signature[0] ^= 1;
+    rejected_extra.root_signature =
+        hub_core::wire::Ed25519Signature::from_bytes(rejected_signature);
+    let noisy_complete = validate_complete_governance(
+        fixture.root.account_id(),
+        &[first.clone(), second.clone(), rejected_extra.clone()],
+    )
+    .unwrap();
+    assert!(!noisy_complete.reduction().rejected.is_empty());
+
+    assert_eq!(
+        ManifestCatalog::new().seed_from_complete_governance(
+            &current,
+            std::slice::from_ref(&first),
+            &complete,
+        ),
+        Err(ManifestCatalogError::MissingEvidence {
+            governance_op_id: id(&second),
+        })
+    );
+    for operations in [
+        vec![first.clone(), first.clone(), second.clone()],
+        vec![first.clone(), tampered],
+    ] {
+        assert_eq!(
+            ManifestCatalog::new().seed_from_complete_governance(&current, &operations, &complete),
+            Err(ManifestCatalogError::TrustedGovernanceMismatch)
+        );
+    }
+    let mut cross_account = first.clone();
+    cross_account.unsigned.id_body.account_id = foreign.root.account_id();
+    assert_eq!(
+        ManifestCatalog::new().seed_from_complete_governance(
+            &current,
+            &[cross_account, second.clone()],
+            &complete,
+        ),
+        Err(ManifestCatalogError::CompleteGovernanceAccountMismatch)
+    );
+    assert_eq!(
+        ManifestCatalog::new().seed_from_complete_governance(
+            &historical,
+            &[first.clone(), second.clone()],
+            &complete,
+        ),
+        Err(ManifestCatalogError::CompleteGovernanceManifestMismatch)
+    );
+    assert_eq!(
+        ManifestCatalog::new().seed_from_complete_governance(
+            &foreign_manifest,
+            &[first.clone(), second.clone()],
+            &complete,
+        ),
+        Err(ManifestCatalogError::CompleteGovernanceAccountMismatch)
+    );
+    let mut catalog = ManifestCatalog::new();
+    catalog
+        .seed_from_complete_governance(
+            &current,
+            &[
+                first.clone(),
+                second.clone(),
+                rejected_extra,
+                foreign_operation,
+            ],
+            &noisy_complete,
+        )
+        .unwrap();
+    let anchor = catalog
+        .trusted_manifest_anchor(current.manifest_id)
+        .unwrap();
+    catalog
+        .validate_and_insert_from_trusted_anchor_token(&historical, &anchor)
+        .unwrap();
+    let extra_manifest = manifest(&fixture, std::slice::from_ref(&extra));
+    assert_eq!(
+        catalog.validate_and_insert_from_trusted_anchor_token(&extra_manifest, &anchor),
+        Err(ManifestCatalogError::MissingEvidence {
+            governance_op_id: id(&extra),
+        })
+    );
+}
+
+#[test]
+fn trusted_catalog_rejects_missing_and_forged_historical_manifests() {
+    let fixture = Fixture::new(MNEMONIC_A);
+    let operation = fixture.authorize(&fixture.device_a, refs([]), 0, 10);
+    let trusted = manifest(&fixture, std::slice::from_ref(&operation));
+    let missing_operation = fixture.authorize(&fixture.device(2, 1), refs([]), 0, 11);
+    let missing = manifest(&fixture, std::slice::from_ref(&missing_operation));
+    let mut forged = trusted.clone();
+    forged.id_body.active_devices = ActiveDevices::new(Vec::new()).unwrap();
+    forged.manifest_id = derive_manifest_id(&forged.id_body).unwrap();
+
+    let mut catalog = ManifestCatalog::new();
+    catalog
+        .validate_and_insert(&trusted, std::slice::from_ref(&operation))
+        .unwrap();
+
+    assert_eq!(
+        catalog.validate_and_insert_from_trusted_anchor(&missing, trusted.manifest_id),
+        Err(ManifestCatalogError::MissingEvidence {
+            governance_op_id: id(&missing_operation),
+        })
+    );
+    assert_eq!(
+        catalog.validate_and_insert_from_trusted_anchor(&forged, trusted.manifest_id),
+        Err(ManifestCatalogError::ManifestMismatch)
+    );
+}
+
+#[test]
+fn trusted_catalog_rejects_unrelated_and_cross_account_anchors() {
+    let owner = Fixture::new(MNEMONIC_A);
+    let foreign = Fixture::new(MNEMONIC_B);
+    let owner_operation = owner.authorize(&owner.device_a, refs([]), 0, 10);
+    let owner_manifest = manifest(&owner, std::slice::from_ref(&owner_operation));
+    let unrelated_operation = owner.authorize(&owner.device(2, 1), refs([]), 0, 11);
+    let unrelated_manifest = manifest(&owner, std::slice::from_ref(&unrelated_operation));
+    let foreign_operation = foreign.authorize(&foreign.device_a, refs([]), 0, 10);
+    let foreign_manifest = manifest(&foreign, std::slice::from_ref(&foreign_operation));
+    let mut outside_anchor = owner_manifest.clone();
+    outside_anchor.id_body.governance_heads = refs([id(&unrelated_operation)]);
+    outside_anchor.manifest_id = derive_manifest_id(&outside_anchor.id_body).unwrap();
+
+    let mut catalog = ManifestCatalog::new();
+    catalog
+        .validate_and_insert(&owner_manifest, std::slice::from_ref(&owner_operation))
+        .unwrap();
+    catalog
+        .validate_and_insert(
+            &unrelated_manifest,
+            std::slice::from_ref(&unrelated_operation),
+        )
+        .unwrap();
+    catalog
+        .validate_and_insert(&foreign_manifest, std::slice::from_ref(&foreign_operation))
+        .unwrap();
+
+    assert_eq!(
+        catalog
+            .validate_and_insert_from_trusted_anchor(&outside_anchor, owner_manifest.manifest_id,),
+        Err(ManifestCatalogError::EvidenceOutsideAnchor {
+            governance_op_id: id(&unrelated_operation),
+        })
+    );
+    assert_eq!(
+        catalog
+            .validate_and_insert_from_trusted_anchor(&foreign_manifest, owner_manifest.manifest_id),
+        Err(ManifestCatalogError::AnchorAccountMismatch)
     );
 }
 

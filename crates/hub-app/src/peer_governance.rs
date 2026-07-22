@@ -8,6 +8,9 @@ use hub_core::{
     governance::RootGovernanceEnvelope,
     ids::{AccountId, DeviceId, GovernanceOpId, IrohEndpointId, ManifestId},
     manifest::{DeviceManifest, ManifestProofBytes},
+    manifest_authority::{
+        ManifestAuthorityCarrier, ManifestAuthorityPage, ManifestAuthoritySubject,
+    },
     peer_governance::{
         PeerGovernanceEvidenceEntry, PeerGovernanceEvidenceSetHashBody,
         derive_peer_governance_envelope_digest, derive_peer_governance_evidence_set_hash,
@@ -20,8 +23,8 @@ use hub_core::{
     wire::{GovernanceActionKind, PeerGovernanceRequestNonce, WireVersion},
 };
 use hub_crypto::{
-    DeviceKeyBundle, EntropySource, verify_peer_governance_page_signature,
-    verify_peer_governance_request_signature,
+    DeviceKeyBundle, EntropySource, verify_manifest_authority_binding_signature,
+    verify_peer_governance_page_signature, verify_peer_governance_request_signature,
 };
 use hub_net::{
     AuthenticatedTransportPeer, IrohEndpoint, IrohEndpointAddr, PeerGovernanceClient,
@@ -70,8 +73,15 @@ impl PeerGovernanceIngress {
         &self,
         peer: AuthenticatedTransportPeer,
         request: &PeerGovernanceRequest,
+        manifest_authority: &ManifestAuthorityCarrier,
+        authority_pages: &[ManifestAuthorityPage],
     ) -> Result<Vec<PeerGovernancePage>, PeerGovernanceError> {
         let unsigned = &request.unsigned;
+        let before = self
+            .app
+            .store()
+            .governance()
+            .persisted_frontier_token(unsigned.local_account)?;
         let current_manifest = current_manifest(&self.app, unsigned.local_account)?;
         if current_manifest.manifest_id != self.local_manifest.manifest_id
             || unsigned.requester_manifest_id != current_manifest.manifest_id
@@ -79,6 +89,12 @@ impl PeerGovernanceIngress {
         {
             return Err(PeerGovernanceError::Unauthorized);
         }
+        validate_request_authority(
+            request,
+            manifest_authority,
+            authority_pages,
+            &current_manifest,
+        )?;
         let requester = active_device(
             &current_manifest,
             unsigned.requester_device_id,
@@ -108,13 +124,15 @@ impl PeerGovernanceIngress {
         let closure = select_closure(request, &snapshot)?;
         let closure_body = closure_body(request, &closure)?;
         let closure_id = derive_peer_governance_closure_id(&closure_body)?;
-        paginate(
+        let pages = paginate(
             request,
             &current_manifest,
             &self.local_device,
             closure_id,
             &closure,
-        )
+        )?;
+        ensure_governance_frontier(&self.app, unsigned.local_account, &before)?;
+        Ok(pages)
     }
 }
 
@@ -133,10 +151,44 @@ impl PeerGovernanceService for PeerGovernanceIngress {
         &self,
         peer: AuthenticatedTransportPeer,
         request: PeerGovernanceRequest,
+        manifest_authority: ManifestAuthorityCarrier,
+        authority_pages: Vec<ManifestAuthorityPage>,
     ) -> Result<Vec<PeerGovernancePage>, PeerGovernanceServiceError> {
-        self.pages(peer, &request)
+        self.pages(peer, &request, &manifest_authority, &authority_pages)
             .map_err(|_| PeerGovernanceServiceError::Rejected)
     }
+}
+
+fn validate_request_authority(
+    request: &PeerGovernanceRequest,
+    carrier: &ManifestAuthorityCarrier,
+    pages: &[ManifestAuthorityPage],
+    current_manifest: &DeviceManifest,
+) -> Result<(), PeerGovernanceError> {
+    let binding = &carrier.binding.unsigned;
+    if binding.subject != ManifestAuthoritySubject::PeerGovernance(request.request_id)
+        || binding.signer_device_id != request.unsigned.requester_device_id
+        || binding.signer_device_generation != request.unsigned.requester_device_generation
+        || binding.commitment.account_id != request.unsigned.local_account
+        || binding.commitment.target_manifest_id != request.unsigned.requester_manifest_id
+    {
+        return Err(PeerGovernanceError::Unauthorized);
+    }
+    if binding.commitment.target_manifest_generation != current_manifest.id_body.generation
+        || binding.commitment.target_governance_heads != current_manifest.id_body.governance_heads
+    {
+        return Err(PeerGovernanceError::Unauthorized);
+    }
+    let signer = active_device(
+        current_manifest,
+        binding.signer_device_id,
+        binding.signer_device_generation,
+    )?;
+    verify_manifest_authority_binding_signature(signer.signing_public_key, &carrier.binding)?;
+    if carrier.requires_pages() != !pages.is_empty() {
+        return Err(PeerGovernanceError::Unauthorized);
+    }
+    Ok(())
 }
 
 pub struct PeerGovernanceUseCases<'app> {
@@ -167,8 +219,47 @@ impl<'app> PeerGovernanceUseCases<'app> {
         entropy: &mut E,
     ) -> Result<PeerGovernanceRefreshResult, PeerGovernanceError> {
         let local = validate_manifest_proof(local_manifest_proof)?;
-        let current_manifest = current_manifest(self.app, local.manifest.id_body.account_id)?;
-        if current_manifest.manifest_id != local.manifest.manifest_id
+        let authority = crate::CurrentManifestAuthority::from_manifest_and_operations(
+            local.manifest,
+            local.proof.governance_operations.into_inner(),
+        )?;
+        self.refresh_with_authority(
+            endpoint,
+            destination,
+            local_device,
+            &authority,
+            responder_device_id,
+            responder_device_generation,
+            peer_account,
+            target_manifest_id,
+            target_governance_op_ids,
+            entropy,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn refresh_with_authority<E: EntropySource>(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+        local_device: &DeviceKeyBundle,
+        local_authority: &crate::CurrentManifestAuthority,
+        responder_device_id: DeviceId,
+        responder_device_generation: u32,
+        peer_account: AccountId,
+        target_manifest_id: ManifestId,
+        target_governance_op_ids: Vec<GovernanceOpId>,
+        entropy: &mut E,
+    ) -> Result<PeerGovernanceRefreshResult, PeerGovernanceError> {
+        let account_id = local_authority.manifest().id_body.account_id;
+        let before = self
+            .app
+            .store()
+            .governance()
+            .persisted_frontier_token(account_id)?;
+        let current_manifest = current_manifest(self.app, account_id)?;
+        if current_manifest.manifest_id != local_authority.manifest().manifest_id
             || current_manifest.id_body.account_id == peer_account
         {
             return Err(PeerGovernanceError::Unauthorized);
@@ -208,7 +299,18 @@ impl<'app> PeerGovernanceUseCases<'app> {
             .store()
             .peer_governance_refresh()
             .begin(request.clone())?;
-        let pages = self.client.fetch(endpoint, destination, &request).await?;
+        let authority =
+            local_authority.for_peer_governance_request(local_device, request.request_id)?;
+        let pages = self
+            .client
+            .fetch(
+                endpoint,
+                destination,
+                &request,
+                &authority.carrier,
+                &authority.pages,
+            )
+            .await?;
         let mut operations = Vec::new();
         for page in &pages {
             if page.unsigned.responder_device_id != responder_device_id
@@ -218,10 +320,6 @@ impl<'app> PeerGovernanceUseCases<'app> {
                 return Err(PeerGovernanceError::Unauthorized);
             }
             verify_peer_governance_page_signature(responder.signing_public_key, page)?;
-            self.app
-                .store()
-                .peer_governance_refresh()
-                .stage_page(page)?;
             operations.extend(page.unsigned.envelopes.as_slice().iter().cloned());
         }
         let closure = closure_body(&request, &operations)?;
@@ -232,11 +330,26 @@ impl<'app> PeerGovernanceUseCases<'app> {
         {
             return Err(PeerGovernanceError::InvalidClosure);
         }
-        let manifest_id = self.app.store().peer_governance_refresh().complete(
-            request.unsigned.local_account,
-            peer_account,
-            &closure,
-        )?;
+        ensure_governance_frontier(self.app, account_id, &before)?;
+        for page in &pages {
+            ensure_governance_frontier(self.app, account_id, &before)?;
+            self.app
+                .store()
+                .peer_governance_refresh()
+                .stage_page(page)?;
+        }
+        ensure_governance_frontier(self.app, account_id, &before)?;
+        let manifest_id = self
+            .app
+            .store()
+            .peer_governance_refresh()
+            .complete(
+                request.unsigned.local_account,
+                peer_account,
+                &closure,
+                &before,
+            )
+            .map_err(map_refresh_completion_error)?;
         let frontier = self
             .app
             .store()
@@ -403,6 +516,33 @@ fn current_manifest(
     Ok(complete.authority_snapshot()?.manifest().clone())
 }
 
+fn ensure_governance_frontier(
+    app: &HubApp,
+    account_id: AccountId,
+    expected: &[GovernanceOpId],
+) -> Result<(), PeerGovernanceError> {
+    if app
+        .store()
+        .governance()
+        .persisted_frontier_token(account_id)?
+        != expected
+    {
+        return Err(PeerGovernanceError::AuthorityChanged);
+    }
+    Ok(())
+}
+
+fn map_refresh_completion_error(
+    error: hub_store::PeerGovernanceRefreshStoreError,
+) -> PeerGovernanceError {
+    match error {
+        hub_store::PeerGovernanceRefreshStoreError::LocalAuthorityChanged { .. } => {
+            PeerGovernanceError::AuthorityChanged
+        }
+        error => PeerGovernanceError::RefreshStore(error),
+    }
+}
+
 fn require_device(
     manifest: &DeviceManifest,
     device: &DeviceKeyBundle,
@@ -430,6 +570,154 @@ fn active_device(
         .ok_or(PeerGovernanceError::Unauthorized)
 }
 
+#[cfg(test)]
+mod tests {
+    use hub_core::{
+        bounded::BoundedVec,
+        governance::GovernanceRefs,
+        ids::{MailboxInboxId, ManifestAuthorityEvidenceSetHash, PeerGovernanceRequestId},
+        manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
+        manifest_authority::{
+            ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier,
+            ManifestAuthorityCommitment, ManifestAuthoritySubject,
+        },
+        peer_governance_exchange::derive_peer_governance_request_id,
+        wire::{Ed25519Signature, WireVersion},
+    };
+    use hub_crypto::{AccountMnemonic, EntropyError, EntropySource};
+
+    use super::*;
+
+    struct PatternEntropy(u8);
+
+    impl EntropySource for PatternEntropy {
+        fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+            destination.fill(self.0);
+            self.0 = self.0.wrapping_add(1);
+            Ok(())
+        }
+    }
+
+    fn manifest() -> DeviceManifest {
+        let root = AccountMnemonic::import(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+        )
+        .unwrap()
+        .derive_root_signing_key()
+        .unwrap();
+        let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(1)).unwrap();
+        let binding = device
+            .sign_transport_binding(TransportBindingUnsigned {
+                version: WireVersion::new(),
+                account_id: root.account_id(),
+                device_id: device.device_id(),
+                device_generation: device.generation(),
+                iroh_endpoint_id: IrohEndpointId::from_bytes([2; 32]),
+                addressing_generation: 1,
+                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+            })
+            .unwrap();
+        let authorization = root
+            .authorize_device(
+                &device,
+                binding,
+                MailboxInboxId::from_bytes([3; 32]),
+                GovernanceRefs::new(Vec::new()).unwrap(),
+                0,
+            )
+            .unwrap();
+        validate_complete_governance(root.account_id(), std::slice::from_ref(&authorization))
+            .unwrap()
+            .authority_snapshot()
+            .unwrap()
+            .manifest()
+            .clone()
+    }
+
+    #[test]
+    fn peer_governance_authority_subject_and_signer_fail_closed_before_proof_use() {
+        let manifest = manifest();
+        let requester = DeviceKeyBundle::generate(1, &mut PatternEntropy(11)).unwrap();
+        let other = DeviceKeyBundle::generate(1, &mut PatternEntropy(21)).unwrap();
+        let unsigned = PeerGovernanceRequestUnsigned {
+            version: WireVersion::new(),
+            local_account: manifest.id_body.account_id,
+            peer_account: AccountId::from_bytes([31; 32]),
+            target_manifest_id: ManifestId::from_bytes([32; 32]),
+            target_governance_op_ids: BoundedVec::new(vec![GovernanceOpId::from_bytes([33; 32])])
+                .unwrap(),
+            requester_device_id: requester.device_id(),
+            requester_device_generation: requester.generation(),
+            requester_manifest_id: manifest.manifest_id,
+            initiator_endpoint_id: IrohEndpointId::from_bytes([34; 32]),
+            responder_endpoint_id: IrohEndpointId::from_bytes([35; 32]),
+            request_nonce: PeerGovernanceRequestNonce::from_bytes([36; 32]),
+            limit: 1,
+        };
+        let request = PeerGovernanceRequest {
+            version: WireVersion::new(),
+            request_id: derive_peer_governance_request_id(&unsigned).unwrap(),
+            unsigned,
+            requester_signature: Ed25519Signature::from_bytes([37; 64]),
+        };
+        let commitment = ManifestAuthorityCommitment {
+            version: WireVersion::new(),
+            account_id: manifest.id_body.account_id,
+            target_manifest_id: manifest.manifest_id,
+            target_manifest_generation: manifest.id_body.generation,
+            target_governance_heads: manifest.id_body.governance_heads.clone(),
+            evidence_set_hash: ManifestAuthorityEvidenceSetHash::from_bytes([38; 32]),
+            operation_count: 1,
+            aggregate_closure_byte_count: 1,
+        };
+        let wrong_subject = requester
+            .sign_manifest_authority_binding(ManifestAuthorityBindingUnsigned {
+                version: WireVersion::new(),
+                subject: ManifestAuthoritySubject::PeerGovernance(
+                    PeerGovernanceRequestId::from_bytes([39; 32]),
+                ),
+                signer_device_id: requester.device_id(),
+                signer_device_generation: requester.generation(),
+                commitment: commitment.clone(),
+            })
+            .unwrap();
+        let wrong_signer = other
+            .sign_manifest_authority_binding(ManifestAuthorityBindingUnsigned {
+                version: WireVersion::new(),
+                subject: ManifestAuthoritySubject::PeerGovernance(request.request_id),
+                signer_device_id: other.device_id(),
+                signer_device_generation: other.generation(),
+                commitment,
+            })
+            .unwrap();
+        for binding in [wrong_subject, wrong_signer] {
+            let carrier = ManifestAuthorityCarrier {
+                version: WireVersion::new(),
+                binding,
+                inline_manifest_proof: None,
+            };
+            assert!(matches!(
+                validate_request_authority(&request, &carrier, &[], &manifest),
+                Err(PeerGovernanceError::Unauthorized)
+            ));
+        }
+    }
+
+    #[test]
+    fn refresh_completion_authority_change_maps_to_app_error() {
+        assert!(matches!(
+            map_refresh_completion_error(
+                hub_store::PeerGovernanceRefreshStoreError::LocalAuthorityChanged {
+                    expected: Vec::new(),
+                    actual: vec![GovernanceOpId::from_bytes([1; 32])],
+                }
+            ),
+            PeerGovernanceError::AuthorityChanged
+        ));
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PeerGovernanceRefreshResult {
     pub manifest_id: ManifestId,
@@ -438,6 +726,8 @@ pub struct PeerGovernanceRefreshResult {
 
 #[derive(Debug, thiserror::Error)]
 pub enum PeerGovernanceError {
+    #[error(transparent)]
+    ManifestAuthority(#[from] crate::ManifestAuthorityError),
     #[error(transparent)]
     FriendIngress(#[from] crate::FriendIngressError),
     #[error(transparent)]
@@ -472,4 +762,6 @@ pub enum PeerGovernanceError {
     InvalidClosure,
     #[error("peer-governance pagination is invalid")]
     InvalidPagination,
+    #[error("peer-governance authority changed during the operation")]
+    AuthorityChanged,
 }

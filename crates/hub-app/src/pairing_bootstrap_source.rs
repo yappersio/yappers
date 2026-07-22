@@ -8,8 +8,9 @@ use hub_core::{
     account_governance::{
         AccountGovernanceClosureBody, AccountGovernanceEvidenceSetBody, AccountGovernancePage,
         AccountGovernancePageEnvelopes, AccountGovernancePageUnsigned, AccountGovernanceRequest,
-        MAX_ACCOUNT_GOVERNANCE_EVIDENCE_BODY_BYTES, MAX_ACCOUNT_GOVERNANCE_PAGE_ENVELOPES,
-        MAX_ACCOUNT_GOVERNANCE_SELECTED_BODY_BYTES, assemble_account_governance_pages,
+        MAX_ACCOUNT_GOVERNANCE_PAGE_ENVELOPES, MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_PAGES,
+        MAX_ACCOUNT_GOVERNANCE_SELECTED_BODY_BYTES, account_governance_closure_byte_count,
+        assemble_account_governance_pages, checked_account_governance_page_transfer_bytes,
         derive_account_governance_closure_id,
     },
     codec::{decode_canonical_body, encode_canonical_body},
@@ -35,15 +36,13 @@ use hub_store::{
     DocumentStoreError, GovernanceStoreError, HubCardStoreError, ManifestStoreError, Store,
     TransportBindingSelector, TransportBindingStoreError,
 };
-use hub_viewbase::{CompleteGovernanceError, ManifestError, validate_complete_governance};
+use hub_viewbase::{CompleteGovernanceError, ManifestError};
 
 use crate::pairing_authorization::{
     GovernanceSnapshot, PairingRootAuthorizationError, QuarantinedDeviceAuthorization,
     load_current_governance, selected_active_device_authorization,
     selected_authorization_for_proposal,
 };
-
-const MAX_BOOTSTRAP_GOVERNANCE_PAGES: usize = 256;
 
 pub(crate) struct PairingBootstrapSource {
     transcript: PairingPreAuthorizationTranscript,
@@ -69,12 +68,15 @@ impl PairingBootstrapSource {
         }
 
         let account_id = authorization.manifest().id_body.account_id;
-        let governance = load_current_governance(store, account_id)?;
+        let governance = authorization.governance().clone();
+        if store.governance().persisted_frontier_token(account_id)? != governance.frontier() {
+            return Err(PairingBootstrapSourceError::GovernanceFrontierMismatch);
+        }
         if governance.frontier() != authorization.manifest().id_body.governance_heads.as_slice() {
             return Err(PairingBootstrapSourceError::GovernanceFrontierMismatch);
         }
 
-        let complete = validate_complete_governance(account_id, governance.operations())?;
+        let complete = governance.complete();
         let operation_id = authorization.operation().unsigned.governance_op_id;
         if !governance.operations().iter().any(|operation| {
             operation.unsigned.governance_op_id == operation_id
@@ -170,7 +172,7 @@ impl PairingBootstrapSource {
             .map_err(|_| PairingBootstrapSourceError::InvalidRecoveryRequest)?;
         let account_id = proposal.requested_account_id;
         let governance = load_current_governance(store, account_id)?;
-        let complete = validate_complete_governance(account_id, governance.operations())?;
+        let complete = governance.complete();
         let authorization = selected_authorization_for_proposal(
             complete.reduction(),
             proposal,
@@ -261,14 +263,12 @@ impl PairingBootstrapSource {
             self.governance.operations(),
             request.unsigned.target_heads.as_slice(),
         )?;
-        let complete =
-            validate_complete_governance(request.unsigned.account_id, &envelopes).ok()?;
-        if !complete.reduction().rejected.is_empty()
-            || complete.reduction().accepted.len() != envelopes.len()
-            || complete.authority_snapshot().ok()?.manifest() != &self.bundle.manifest
-        {
+        // `prepare` root-validated this frozen closure. The request is pinned to
+        // its exact manifest heads, so only its exact stored closure may be paged.
+        if envelopes != self.governance.operations() {
             return None;
         }
+        account_governance_closure_byte_count(request.unsigned.account_id, &envelopes).ok()?;
 
         let evidence = AccountGovernanceEvidenceSetBody::from_envelopes(
             request.unsigned.account_id,
@@ -286,11 +286,6 @@ impl PairingBootstrapSource {
         let pages = self.paginate(request, &closure, &envelopes)?;
         let assembled = assemble_account_governance_pages(request, &pages).ok()?;
         if assembled.envelopes != envelopes || assembled.closure != closure {
-            return None;
-        }
-        let assembled_complete =
-            validate_complete_governance(request.unsigned.account_id, &assembled.envelopes).ok()?;
-        if assembled_complete.authority_snapshot().ok()?.manifest() != &self.bundle.manifest {
             return None;
         }
         Some(pages)
@@ -314,8 +309,7 @@ impl PairingBootstrapSource {
                     .source_transport_binding
                     .unsigned
                     .iroh_endpoint_id
-            || usize::from(unsigned.limit)
-                > usize::from(self.bundle.catch_up.governance_page_records)
+            || unsigned.limit != self.bundle.catch_up.governance_page_records
         {
             return None;
         }
@@ -350,7 +344,7 @@ impl PairingBootstrapSource {
         let mut total_bytes = 0usize;
 
         while offset < envelopes.len() {
-            if pages.len() == MAX_BOOTSTRAP_GOVERNANCE_PAGES {
+            if pages.len() == MAX_ACCOUNT_GOVERNANCE_PAGE_TRANSFER_PAGES {
                 return None;
             }
             let mut end = (offset + per_page).min(envelopes.len());
@@ -400,10 +394,7 @@ impl PairingBootstrapSource {
                 end -= 1;
             };
             let encoded_len = encode_canonical_body(&page).ok()?.len();
-            total_bytes = total_bytes.checked_add(encoded_len)?;
-            if total_bytes > MAX_ACCOUNT_GOVERNANCE_EVIDENCE_BODY_BYTES {
-                return None;
-            }
+            total_bytes = checked_account_governance_page_transfer_bytes(total_bytes, encoded_len)?;
             verify_account_governance_page_signature(self.source.signing_key().public_key(), &page)
                 .ok()?;
             pages.push(page);

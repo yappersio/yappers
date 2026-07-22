@@ -39,6 +39,7 @@ pub struct PendingPairingRecovery {
     endpoint: IrohEndpoint,
     transcript: PairingPreAuthorizationTranscript,
     proposal: PairingAuthorizationProposal,
+    verified_approver_manifest: Option<hub_core::manifest::DeviceManifest>,
 }
 
 impl PendingPairingRecovery {
@@ -90,6 +91,7 @@ impl PendingPairingRecovery {
             endpoint,
             transcript: paired.transcript().clone(),
             proposal: paired.proposal().clone(),
+            verified_approver_manifest: paired.verified_approver_manifest().cloned(),
         })
     }
 
@@ -134,7 +136,7 @@ impl PendingPairingRecovery {
             .pairing_bootstraps()
             .get(self.account_id)?
             .ok_or(PairingRecoveryError::BootstrapMissing)?;
-        let local_proof = self.app.current_manifest_proof(self.account_id)?;
+        let local_authority = self.app.current_manifest_authority(self.account_id)?;
         let mut entropy = OsEntropy;
         let mut unavailable = None;
         on_progress(DevicePairingProgress::CatchingUp);
@@ -199,11 +201,11 @@ impl PendingPairingRecovery {
             let fetched = match self
                 .app
                 .device_catalog()
-                .fetch(
+                .fetch_with_authority(
                     &self.endpoint,
                     destination.clone(),
                     &self.device,
-                    &local_proof,
+                    &local_authority,
                     source.device_id,
                     source.device_generation,
                     &mut entropy,
@@ -220,11 +222,11 @@ impl PendingPairingRecovery {
             match self
                 .app
                 .pairing_catch_up()
-                .complete(
+                .complete_with_authority(
                     &self.endpoint,
                     destination,
                     &self.device,
-                    &local_proof,
+                    &local_authority,
                     &fetched,
                     &mut entropy,
                 )
@@ -252,6 +254,7 @@ impl PendingPairingRecovery {
     async fn recover_bootstrap(&self) -> Result<(), PairingRecoveryError> {
         let sources = verified_staged_recovery_sources(
             &self.transcript,
+            self.verified_approver_manifest.as_ref(),
             self.device.device_id(),
             self.device.generation(),
         )?;
@@ -357,6 +360,8 @@ impl HubApp {
 
 #[derive(Debug, thiserror::Error)]
 pub enum PairingRecoveryError {
+    #[error(transparent)]
+    ManifestAuthority(#[from] crate::ManifestAuthorityError),
     #[error("no quarantined paired identity is available")]
     Unavailable,
     #[error("pairing bootstrap is missing")]

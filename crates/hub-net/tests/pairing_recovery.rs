@@ -23,6 +23,10 @@ use hub_core::{
         GovernanceProofOperations, ManifestGovernanceProof, ManifestIdBody, ManifestProofBytes,
         RelayUrls, TransportBinding, TransportBindingUnsigned, derive_manifest_id,
     },
+    manifest_authority::{
+        ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier, ManifestAuthorityCommitment,
+        ManifestAuthoritySubject,
+    },
     pairing::{
         PairingApproverChallenge, PairingAuthorizationProposal, PairingDirectAddresses,
         PairingPreAuthorizationTranscript, PairingRelayUrls, PairingSessionOffer,
@@ -327,6 +331,22 @@ impl Fixture {
             relay_urls: PairingRelayUrls::new(Vec::new()).unwrap(),
             initiator_nonce: PairingNonce::from_bytes([34; 32]),
         };
+        let proof_bytes =
+            ManifestProofBytes::new(encode_canonical_body(&stale_proof).unwrap()).unwrap();
+        let commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
+            &stale_proof.manifest,
+            stale_proof.governance_operations.as_slice(),
+        )
+        .unwrap();
+        let binding = source
+            .sign_manifest_authority_binding(ManifestAuthorityBindingUnsigned {
+                version: WireVersion::new(),
+                subject: ManifestAuthoritySubject::Pairing(offer.session_id),
+                signer_device_id: source.device_id(),
+                signer_device_generation: source.generation(),
+                commitment,
+            })
+            .unwrap();
         let transcript = PairingPreAuthorizationTranscript {
             version: WireVersion::new(),
             challenge: PairingApproverChallenge {
@@ -341,10 +361,11 @@ impl Fixture {
                 approver_encryption_public_key: source.encryption_key().public_key(),
                 approver_transport_binding: source_binding.clone(),
                 approver_nonce: PairingNonce::from_bytes([35; 32]),
-                manifest_governance_proof: ManifestProofBytes::new(
-                    encode_canonical_body(&stale_proof).unwrap(),
-                )
-                .unwrap(),
+                manifest_authority: ManifestAuthorityCarrier {
+                    version: WireVersion::new(),
+                    binding,
+                    inline_manifest_proof: Some(proof_bytes),
+                },
             },
             offer,
         };

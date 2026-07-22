@@ -2,7 +2,7 @@
 
 use std::{
     sync::Arc,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use hub_app::{
@@ -11,9 +11,22 @@ use hub_app::{
     DevicePairingProgress, HubApp, InitialVaultProtector, PairingApproverServer,
     PendingDevicePairing, PendingPairingRecovery, ProfileTextUpdate,
 };
-use hub_core::domain::ProfileDisplayName;
 use hub_core::pairing_code::decode_pairing_qr;
-use hub_crypto::{OsEntropy, VaultRecordKind};
+use hub_core::{
+    codec::encode_canonical_body,
+    domain::ProfileDisplayName,
+    governance::GovernanceRefs,
+    ids::{DeviceId, IrohEndpointId, MailboxInboxId},
+    manifest::{
+        DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, RelayUrls,
+        TransportBindingUnsigned,
+    },
+    wire::WireVersion,
+};
+use hub_crypto::{
+    AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, OsEntropy, RootSigningKey,
+    VaultRecordKind,
+};
 use hub_net::{EndpointConfig, EndpointMode, PairingClient};
 use hub_store::{LocalIdentityKind, PairingBootstrapStage, TransportBindingSelector, VaultKey};
 use iroh::SecretKey;
@@ -95,14 +108,140 @@ async fn local_root_and_joiner_pair_catch_up_and_adopt_device_only_identity() {
 }
 
 #[tokio::test]
-async fn authorized_before_bootstrap_restart_recovers_and_finalizes_device_only_identity() {
-    tokio::time::timeout(Duration::from_secs(90), async {
+async fn pairing_over_512_operations_completes_and_account_syncs() {
+    tokio::time::timeout(Duration::from_secs(900), async {
         let approver_directory = tempfile::tempdir().unwrap();
         let joiner_directory = tempfile::tempdir().unwrap();
         let approver = Arc::new(HubApp::open(Some(approver_directory.path())).unwrap());
         approver
             .import_account(MNEMONIC, InitialVaultProtector::WindowsUser)
             .unwrap();
+        let root = AccountMnemonic::import(MNEMONIC)
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap();
+        grow_governance_to_operation_count(&approver, &root, 513);
+        assert!(
+            approver
+                .current_manifest_authority(root.account_id())
+                .unwrap()
+                .inline_manifest_proof()
+                .is_none()
+        );
+
+        let joiner = Arc::new(HubApp::open(Some(joiner_directory.path())).unwrap());
+        let pending = PendingDevicePairing::start(Arc::clone(&joiner), EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+        let qr = decode_pairing_qr(pending.pairing_code()).unwrap();
+        let joiner_task = tokio::spawn(pending.complete());
+        let approval_started = Instant::now();
+        let approval = tokio::time::timeout(
+            Duration::from_secs(600),
+            PairingApproverServer::approve(Arc::clone(&approver), &qr, EndpointMode::LocalOnly),
+        )
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "over-512 pairing approval timed out after {:?}",
+                approval_started.elapsed()
+            )
+        });
+        if let Err(approver_error) = &approval {
+            let joiner_diagnostic = if joiner_task.is_finished() {
+                match joiner_task.await {
+                    Ok(joiner_result) => format!("finished: {joiner_result:?}"),
+                    Err(joiner_error) => format!("finished task error: {joiner_error:?}"),
+                }
+            } else {
+                "pending".to_owned()
+            };
+            panic!(
+                "over-512 pairing approval failed: {approver_error:?}; joiner task: {joiner_diagnostic}"
+            );
+        }
+        let server = approval.unwrap();
+        eprintln!(
+            "over-512 pairing approval: {:?}",
+            approval_started.elapsed()
+        );
+        let joiner_started = Instant::now();
+        let joined = tokio::time::timeout(Duration::from_secs(120), joiner_task)
+            .await
+            .unwrap_or_else(|_| {
+                panic!(
+                    "over-512 joiner catch-up timed out after {:?}",
+                    joiner_started.elapsed()
+                )
+            })
+            .unwrap()
+            .unwrap();
+        let peer = approver
+            .current_manifest_authority(joined.identity.account_id())
+            .unwrap()
+            .manifest()
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .find(|entry| entry.device_id != joined.identity.device_id())
+            .unwrap()
+            .clone();
+        let node = joiner
+            .unlock_local_device_windows()
+            .unwrap()
+            .bind(EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+        let sync_started = Instant::now();
+        let report = tokio::time::timeout(
+            Duration::from_secs(120),
+            joiner.account_sync().sync_peer(
+                &node,
+                server.endpoint_addr(),
+                peer.device_id,
+                peer.device_generation,
+                &mut OsEntropy,
+            ),
+        )
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "over-512 account sync timed out after {:?}",
+                sync_started.elapsed()
+            )
+        })
+        .unwrap();
+        eprintln!("over-512 account sync: {:?}", sync_started.elapsed());
+        assert_eq!(report.peer_device_id, peer.device_id);
+        assert_eq!(report.peer_device_generation, peer.device_generation);
+        assert!(!report.documents.is_empty());
+        node.shutdown().await;
+        server.shutdown().await.unwrap();
+    })
+    .await
+    .expect("over-512 pairing and account sync must not hang");
+}
+
+#[tokio::test]
+async fn inline_to_paged_authorization_restart_recovers_and_finalizes_device_only_identity() {
+    tokio::time::timeout(Duration::from_secs(350), async {
+        let approver_directory = tempfile::tempdir().unwrap();
+        let joiner_directory = tempfile::tempdir().unwrap();
+        let approver = Arc::new(HubApp::open(Some(approver_directory.path())).unwrap());
+        approver
+            .import_account(MNEMONIC, InitialVaultProtector::WindowsUser)
+            .unwrap();
+        let root = AccountMnemonic::import(MNEMONIC)
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap();
+        let inline_count = grow_governance_to_inline_operation_count(&approver, &root);
+        let pre_authorization = approver
+            .current_manifest_authority(root.account_id())
+            .unwrap();
+        assert!(pre_authorization.inline_manifest_proof().is_some());
+        eprintln!("inline authority operation count: {inline_count}");
         let joiner = Arc::new(HubApp::open(Some(joiner_directory.path())).unwrap());
 
         let pending = PendingDevicePairing::start(Arc::clone(&joiner), EndpointMode::LocalOnly)
@@ -141,13 +280,15 @@ async fn authorized_before_bootstrap_restart_recovers_and_finalizes_device_only_
         let prepared = approver
             .prepare_pairing_transcript(&approver_node, &qr, now_ms, &mut OsEntropy)
             .unwrap();
+        assert!(prepared.authority_pages().is_empty());
         let transcript = prepared.transcript().clone();
         let destination = prepared.destination();
         PairingClient::new()
-            .confirm(
+            .confirm_with_authority_pages(
                 approver_node.endpoint(),
                 destination.clone(),
                 &transcript,
+                prepared.authority_pages(),
                 &qr.session_secret,
                 approver_device.encryption_key(),
                 &mut OsEntropy,
@@ -168,11 +309,18 @@ async fn authorized_before_bootstrap_restart_recovers_and_finalizes_device_only_
             .unwrap();
         let account_id = authorized.account_id();
         let joined_device_id = authorized.device_id();
+        let post_authorization = approver.current_manifest_authority(account_id).unwrap();
+        assert_eq!(post_authorization.operations().len(), inline_count + 1);
+        assert!(post_authorization.inline_manifest_proof().is_none());
         approver.activate_local_account().unwrap().unwrap();
 
         let pending_identity = joiner.store().pending_paired_identity().unwrap().unwrap();
         assert_eq!(pending_identity.account_id(), account_id);
         assert_eq!(pending_identity.device_id(), joined_device_id);
+        assert_eq!(
+            pending_identity.verified_approver_manifest(),
+            Some(pre_authorization.manifest())
+        );
         assert!(joiner.store().local_identity().unwrap().is_none());
         assert!(
             joiner
@@ -198,6 +346,15 @@ async fn authorized_before_bootstrap_restart_recovers_and_finalizes_device_only_
                 .get(account_id)
                 .unwrap()
                 .is_none()
+        );
+        assert_eq!(
+            reopened
+                .store()
+                .pending_paired_identity()
+                .unwrap()
+                .unwrap()
+                .verified_approver_manifest(),
+            Some(pre_authorization.manifest())
         );
         let server = AccountProtocolServer::start(Arc::clone(&approver), EndpointMode::LocalOnly)
             .await
@@ -398,6 +555,19 @@ async fn account_network_approves_pairing_without_changing_endpoint_identity() {
         assert_eq!(supervisor.endpoint_addr().unwrap().id, endpoint_before);
 
         let joined = joiner_task.await.unwrap().unwrap();
+
+        let root = AccountMnemonic::import(MNEMONIC)
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap();
+        grow_governance_to_operation_count(&approver, &root, 513);
+        assert!(
+            approver
+                .current_manifest_authority(joined.identity.account_id())
+                .unwrap()
+                .inline_manifest_proof()
+                .is_none()
+        );
         assert_eq!(joined.identity.kind(), LocalIdentityKind::Paired);
         assert_eq!(joined.identity.account_id(), approved.bootstrap.account_id);
         assert_eq!(joined.identity.device_id(), approved.bootstrap.device_id);
@@ -568,5 +738,176 @@ async fn assert_account_changes_quiesce(
             Ok(Ok(change)) => assert_eq!(change.account_id(), account_id),
             Ok(Err(error)) => panic!("account state stream failed before quiescence: {error}"),
         }
+    }
+}
+
+fn grow_governance_to_operation_count(app: &HubApp, root: &RootSigningKey, target: usize) {
+    let account_id = root.account_id();
+    let authority = app.current_manifest_authority(account_id).unwrap();
+    let mut operations = authority.operations().to_vec();
+    let mut frontier = authority
+        .manifest()
+        .id_body
+        .governance_heads
+        .as_slice()
+        .to_vec();
+    let mut logical_height = operations
+        .iter()
+        .map(|operation| operation.unsigned.id_body.logical_height)
+        .max()
+        .unwrap_or(0)
+        + 1;
+    let mut entropy = CounterEntropy { next: 1 };
+    while operations.len() < target {
+        let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
+        let device_id = device.device_id();
+        let mut endpoint_bytes = [0_u8; 32];
+        endpoint_bytes[..8].copy_from_slice(&(operations.len() as u64).to_le_bytes());
+        let binding = device
+            .sign_transport_binding(TransportBindingUnsigned {
+                version: WireVersion::new(),
+                account_id,
+                device_id,
+                device_generation: device.generation(),
+                iroh_endpoint_id: IrohEndpointId::from_bytes(endpoint_bytes),
+                addressing_generation: 1,
+                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+            })
+            .unwrap();
+        let authorize = root
+            .authorize_device(
+                &device,
+                binding,
+                MailboxInboxId::from_bytes([9; 32]),
+                GovernanceRefs::new(frontier.clone()).unwrap(),
+                logical_height,
+            )
+            .unwrap();
+        frontier = vec![authorize.unsigned.governance_op_id];
+        logical_height += 1;
+        operations.push(authorize);
+        if operations.len() == target {
+            break;
+        }
+        let revoke = root
+            .revoke_device(
+                device_id,
+                1,
+                0,
+                None,
+                GovernanceRefs::new(frontier.clone()).unwrap(),
+                logical_height,
+            )
+            .unwrap();
+        frontier = vec![revoke.unsigned.governance_op_id];
+        logical_height += 1;
+        operations.push(revoke);
+    }
+    let reduced = hub_viewbase::validate_complete_governance(account_id, &operations).unwrap();
+    assert_eq!(reduced.reduction().accepted.len(), target);
+    assert!(reduced.reduction().rejected.is_empty());
+    let expected_manifest = reduced.authority_snapshot().unwrap().manifest().clone();
+    app.store()
+        .governance()
+        .merge_closure(&operations, &frontier)
+        .unwrap();
+    app.rebuild_current_account_authority(account_id).unwrap();
+    let authority = app.current_manifest_authority(account_id).unwrap();
+    assert_eq!(authority.operations().len(), target);
+    assert_eq!(authority.commitment().operation_count, target as u32);
+    assert_eq!(authority.manifest(), &expected_manifest);
+}
+
+fn grow_governance_to_inline_operation_count(app: &HubApp, root: &RootSigningKey) -> usize {
+    let account_id = root.account_id();
+    let authority = app.current_manifest_authority(account_id).unwrap();
+    let mut operations = authority.operations().to_vec();
+    let mut frontier = authority
+        .manifest()
+        .id_body
+        .governance_heads
+        .as_slice()
+        .to_vec();
+    let mut height = operations
+        .iter()
+        .map(|operation| operation.unsigned.id_body.logical_height)
+        .max()
+        .unwrap_or(0)
+        + 1;
+    while operations.len() < hub_core::limits::MANIFEST_PROOF_OPERATIONS {
+        let revoke = root
+            .revoke_device(
+                DeviceId::from_bytes([0xd7; 32]),
+                1,
+                0,
+                None,
+                GovernanceRefs::new(frontier.clone()).unwrap(),
+                height,
+            )
+            .unwrap();
+        frontier = vec![revoke.unsigned.governance_op_id];
+        height += 1;
+        operations.push(revoke);
+    }
+    let prefix_fits = |count: usize| {
+        let mut candidate = operations[..count].to_vec();
+        candidate.sort_by_key(|operation| operation.unsigned.governance_op_id);
+        let governance =
+            hub_viewbase::validate_complete_governance(account_id, &candidate).unwrap();
+        let proof = ManifestGovernanceProof {
+            version: WireVersion::new(),
+            manifest: governance.authority_snapshot().unwrap().manifest().clone(),
+            governance_operations: GovernanceProofOperations::new(candidate).unwrap(),
+            checkpoint: None,
+        };
+        encode_canonical_body(&proof).is_ok()
+    };
+    let mut low = authority.operations().len();
+    let mut high = operations.len();
+    while low < high {
+        let midpoint = low + (high - low + 1) / 2;
+        if prefix_fits(midpoint) {
+            low = midpoint;
+        } else {
+            high = midpoint - 1;
+        }
+    }
+    let selected = low;
+    assert!(selected < hub_core::limits::MANIFEST_PROOF_OPERATIONS);
+    assert!(!prefix_fits(selected + 1));
+    let mut operations = operations[..selected].to_vec();
+    operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
+    let frontier = hub_viewbase::validate_complete_governance(account_id, &operations)
+        .unwrap()
+        .reduction()
+        .governance_heads
+        .clone();
+    app.store()
+        .governance()
+        .merge_closure(&operations, &frontier)
+        .unwrap();
+    app.rebuild_current_account_authority(account_id).unwrap();
+    let authority = app.current_manifest_authority(account_id).unwrap();
+    assert_eq!(authority.operations().len(), selected);
+    assert_eq!(authority.commitment().operation_count, selected as u32);
+    assert_eq!(
+        authority.manifest().id_body.governance_heads.as_slice(),
+        frontier.as_slice()
+    );
+    assert!(authority.inline_manifest_proof().is_some());
+    selected
+}
+
+struct CounterEntropy {
+    next: u64,
+}
+
+impl EntropySource for CounterEntropy {
+    fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+        destination.fill(0);
+        destination[..8].copy_from_slice(&self.next.to_le_bytes());
+        self.next += 1;
+        Ok(())
     }
 }

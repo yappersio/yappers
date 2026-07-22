@@ -359,13 +359,7 @@ async fn write_request(
                     write_wire_body(stream.send_mut(), receipt, limits.frame_write_timeout).await?;
                 }
             }
-            write_authority_pages(
-                stream,
-                &request.sender_manifest_proof,
-                authority_pages,
-                limits,
-            )
-            .await?;
+            write_authority_pages(stream, &request.sender_manifest_proof, authority_pages).await?;
         }
         _ => {}
     }
@@ -461,8 +455,7 @@ async fn read_fetch_response(
                     ),
                     _ => return Err(MailboxClientError::InvalidResponse),
                 };
-                let authority_pages =
-                    read_authority_pages(stream, &header.manifest_proof, limits).await?;
+                let authority_pages = read_authority_pages(stream, &header.manifest_proof).await?;
                 let frame = MailboxFetchFrame {
                     header,
                     item,

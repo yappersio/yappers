@@ -14,8 +14,8 @@ use hub_store::{
     GovernanceManifestCommitError, GovernanceStoreError, MAX_GOVERNANCE_OPERATIONS, Store,
 };
 use hub_viewbase::{
-    CompleteGovernanceError, GovernanceReduction, ManifestCatalog, ManifestCatalogError,
-    ValidatedManifest, validate_complete_governance,
+    CompleteGovernance, CompleteGovernanceError, GovernanceReduction, ManifestCatalog,
+    ManifestCatalogError, ValidatedManifest, validate_complete_governance,
 };
 
 const ROOT_AUTHORIZATION_SESSION_TTL: Duration = Duration::from_secs(60);
@@ -27,6 +27,7 @@ pub(crate) struct QuarantinedDeviceAuthorization {
     transcript_digest: PairingTranscriptDigest,
     operation: RootGovernanceEnvelope,
     manifest: DeviceManifest,
+    governance: GovernanceSnapshot,
 }
 
 impl QuarantinedDeviceAuthorization {
@@ -44,6 +45,10 @@ impl QuarantinedDeviceAuthorization {
 
     pub(crate) fn manifest(&self) -> &DeviceManifest {
         &self.manifest
+    }
+
+    pub(crate) const fn governance(&self) -> &GovernanceSnapshot {
+        &self.governance
     }
 }
 
@@ -89,11 +94,7 @@ fn authorize_prepared_with_ttl(
         if root.unlocked_elapsed() >= ttl {
             return Err(PairingRootAuthorizationError::Expired);
         }
-        let plan = plan_authorization(
-            root.root(),
-            &prepared.proposal,
-            &prepared.snapshot.operations,
-        )?;
+        let plan = plan_authorization(root.root(), &prepared.proposal, &prepared.snapshot)?;
         if root.unlocked_elapsed() >= ttl {
             return Err(PairingRootAuthorizationError::Expired);
         }
@@ -104,14 +105,12 @@ fn authorize_prepared_with_ttl(
 
     let output = match plan {
         AuthorizationPlan::Existing(output) => {
-            let manifest = validated_manifest(&output, &prepared.snapshot.operations)?;
+            let manifest = validated_manifest(&output, output.governance().operations())?;
             store.put_manifest_at_governance_frontier(&prepared.snapshot.frontier, &manifest)?;
             output
         }
         AuthorizationPlan::Append(output) => {
-            let mut operations = prepared.snapshot.operations.clone();
-            operations.push(output.operation().clone());
-            let manifest = validated_manifest(&output, &operations)?;
+            let manifest = validated_manifest(&output, output.governance().operations())?;
             store.append_governance_with_manifest(
                 output.operation(),
                 &prepared.snapshot.frontier,
@@ -174,9 +173,11 @@ impl fmt::Debug for RootLockGuard {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GovernanceSnapshot {
     frontier: Vec<GovernanceOpId>,
     operations: Vec<RootGovernanceEnvelope>,
+    complete: CompleteGovernance,
 }
 
 impl GovernanceSnapshot {
@@ -186,6 +187,10 @@ impl GovernanceSnapshot {
 
     pub(crate) fn operations(&self) -> &[RootGovernanceEnvelope] {
         &self.operations
+    }
+
+    pub(crate) const fn complete(&self) -> &CompleteGovernance {
+        &self.complete
     }
 }
 
@@ -219,6 +224,7 @@ pub(crate) fn load_current_governance(
     Ok(GovernanceSnapshot {
         frontier,
         operations,
+        complete,
     })
 }
 
@@ -230,11 +236,11 @@ enum AuthorizationPlan {
 fn plan_authorization(
     root: &RootSigningKey,
     verified: &VerifiedPairingAuthorizationProposal,
-    current_operations: &[RootGovernanceEnvelope],
+    snapshot: &GovernanceSnapshot,
 ) -> Result<AuthorizationPlan, PairingRootAuthorizationError> {
     let proposal = verified.proposal();
-    let current = validate_complete_governance(root.account_id(), current_operations)?;
-    let reduction = current.reduction();
+    let current_operations = snapshot.operations();
+    let reduction = snapshot.complete().reduction();
     let mailbox_inbox_id = reduction
         .mailbox_inbox_id
         .ok_or(PairingRootAuthorizationError::MissingMailbox)?;
@@ -251,9 +257,12 @@ fn plan_authorization(
     if let Some(existing) =
         selected_active_device_authorization(reduction, &payload, current_operations)?
     {
-        let manifest = current.authority_snapshot()?.manifest().clone();
+        let manifest = snapshot.complete().authority_snapshot()?.manifest().clone();
         return Ok(AuthorizationPlan::Existing(output(
-            proposal, existing, manifest,
+            proposal,
+            existing,
+            manifest,
+            snapshot.clone(),
         )));
     }
     validate_new_device(reduction, proposal)?;
@@ -264,6 +273,7 @@ fn plan_authorization(
     let operation = root.authorize_device_payload(payload.clone(), parents, logical_height)?;
     let mut candidate = current_operations.to_vec();
     candidate.push(operation.clone());
+    candidate.sort_by_key(|operation| operation.unsigned.governance_op_id);
     let updated = validate_complete_governance(root.account_id(), &candidate)?;
     let operation_id = operation.unsigned.governance_op_id;
     if !updated
@@ -278,8 +288,14 @@ fn plan_authorization(
     if !manifest_has_payload(&manifest, &payload) {
         return Err(PairingRootAuthorizationError::AuthorizationRejected);
     }
+    let frontier = updated.reduction().governance_heads.clone();
+    let governance = GovernanceSnapshot {
+        frontier,
+        operations: candidate,
+        complete: updated,
+    };
     Ok(AuthorizationPlan::Append(output(
-        proposal, operation, manifest,
+        proposal, operation, manifest, governance,
     )))
 }
 
@@ -366,12 +382,14 @@ fn output(
     proposal: &hub_core::pairing::PairingAuthorizationProposal,
     operation: RootGovernanceEnvelope,
     manifest: DeviceManifest,
+    governance: GovernanceSnapshot,
 ) -> QuarantinedDeviceAuthorization {
     QuarantinedDeviceAuthorization {
         session_id: proposal.session_id,
         transcript_digest: proposal.transcript_digest,
         operation,
         manifest,
+        governance,
     }
 }
 

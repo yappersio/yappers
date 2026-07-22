@@ -2,16 +2,18 @@ use std::{future::Future, time::Duration};
 
 use hub_core::{
     ids::{DeviceId, GovernanceOpId, ManifestId, PeerGovernanceClosureId},
+    manifest_authority::{ManifestAuthorityCarrier, ManifestAuthorityPage},
     message::MessageType,
     peer_governance::MAX_PEER_GOVERNANCE_RECORDS,
     peer_governance_exchange::{PeerGovernanceBody, PeerGovernancePage, PeerGovernanceRequest},
 };
 use iroh::protocol::AcceptError;
 
+use crate::resources::AUTHORITY_PAGE_FRAME_TIMEOUT;
 use crate::{
     AuthenticatedTransportPeer, FrameIoError, HubConnectError, HubConnection, HubDialer,
     HubProtocol, HubProtocolHandler, HubStreamError, IrohEndpoint, IrohEndpointAddr,
-    ProtocolLimits, read_frame, write_wire_body,
+    ProtocolLimits, manifest_authority_exchange_timeout, read_frame, write_wire_body,
 };
 
 const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
@@ -22,6 +24,8 @@ pub trait PeerGovernanceService: Send + Sync + std::fmt::Debug + 'static {
         &self,
         peer: AuthenticatedTransportPeer,
         request: PeerGovernanceRequest,
+        manifest_authority: ManifestAuthorityCarrier,
+        authority_pages: Vec<ManifestAuthorityPage>,
     ) -> impl Future<Output = Result<Vec<PeerGovernancePage>, PeerGovernanceServiceError>> + Send;
 }
 
@@ -44,11 +48,17 @@ impl<S> PeerGovernanceHandler<S> {
 impl<S: PeerGovernanceService> HubProtocolHandler for PeerGovernanceHandler<S> {
     async fn accept(&self, connection: HubConnection) -> Result<(), AcceptError> {
         let peer = AuthenticatedTransportPeer::from_connection(&connection);
-        let mut stream = connection
-            .accept_bi()
-            .await
-            .map_err(AcceptError::from_err)?;
-        let request = read_frame(
+        let mut stream =
+            tokio::time::timeout(self.limits.connection_timeout, connection.accept_bi())
+                .await
+                .map_err(|_| {
+                    AcceptError::from_err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "peer governance stream accept deadline elapsed",
+                    ))
+                })?
+                .map_err(AcceptError::from_err)?;
+        let request_body = read_frame(
             stream.recv_mut(),
             &[MessageType::PeerGovernance],
             self.limits.frame_read_timeout,
@@ -56,17 +66,33 @@ impl<S: PeerGovernanceService> HubProtocolHandler for PeerGovernanceHandler<S> {
         .await
         .map_err(AcceptError::from_err)?
         .decode::<PeerGovernanceBody>()
-        .map_err(AcceptError::from_err)?
-        .decode_request()
         .map_err(AcceptError::from_err)?;
+        let manifest_authority = request_body
+            .manifest_authority
+            .clone()
+            .ok_or_else(|| AcceptError::from_err(PeerGovernanceServiceError::Rejected))?;
+        let request = request_body
+            .decode_request()
+            .map_err(AcceptError::from_err)?;
         if request.unsigned.initiator_endpoint_id != peer.endpoint_id() {
             return Err(AcceptError::from_err(
                 PeerGovernanceServiceError::EndpointMismatch,
             ));
         }
+        let authority_pages = tokio::time::timeout(
+            manifest_authority_exchange_timeout(self.limits, &manifest_authority),
+            read_authority_pages(&mut stream, &manifest_authority),
+        )
+        .await
+        .map_err(|_| AcceptError::from_err(PeerGovernanceServiceError::Rejected))?
+        .map_err(AcceptError::from_err)?;
+        stream
+            .require_request_end(FINISH_TIMEOUT)
+            .await
+            .map_err(AcceptError::from_err)?;
         let pages = self
             .service
-            .handle(peer, request.clone())
+            .handle(peer, request.clone(), manifest_authority, authority_pages)
             .await
             .map_err(AcceptError::from_err)?;
         validate_pages(&request, &pages).map_err(AcceptError::from_err)?;
@@ -77,7 +103,7 @@ impl<S: PeerGovernanceService> HubProtocolHandler for PeerGovernanceHandler<S> {
                 .map_err(AcceptError::from_err)?;
         }
         stream
-            .finish_session(FINISH_TIMEOUT)
+            .finish_response(FINISH_TIMEOUT)
             .await
             .map_err(AcceptError::from_err)
     }
@@ -101,11 +127,19 @@ impl PeerGovernanceClient {
         endpoint: &IrohEndpoint,
         destination: IrohEndpointAddr,
         request: &PeerGovernanceRequest,
+        manifest_authority: &ManifestAuthorityCarrier,
+        authority_pages: &[ManifestAuthorityPage],
     ) -> Result<Vec<PeerGovernancePage>, PeerGovernanceClientError> {
         let connection = self.dialer.connect(endpoint, destination).await?;
         let result = match tokio::time::timeout(
-            self.dialer.limits().connection_timeout,
-            exchange_governance(&connection, request, self.dialer.limits()),
+            manifest_authority_exchange_timeout(self.dialer.limits(), manifest_authority),
+            exchange_governance(
+                &connection,
+                request,
+                manifest_authority,
+                authority_pages,
+                self.dialer.limits(),
+            ),
         )
         .await
         {
@@ -126,12 +160,27 @@ impl Default for PeerGovernanceClient {
 async fn exchange_governance(
     connection: &HubConnection,
     request: &PeerGovernanceRequest,
+    manifest_authority: &ManifestAuthorityCarrier,
+    authority_pages: &[ManifestAuthorityPage],
     limits: ProtocolLimits,
 ) -> Result<Vec<PeerGovernancePage>, PeerGovernanceClientError> {
     let mut stream = connection.open_bi().await?;
-    let request_body = PeerGovernanceBody::from_request(request)?;
+    if manifest_authority.requires_pages() == authority_pages.is_empty() {
+        return Err(PeerGovernanceClientError::InvalidAuthority);
+    }
+    let request_body = PeerGovernanceBody::from_request(request, manifest_authority.clone())?;
     write_wire_body(stream.send_mut(), &request_body, limits.frame_write_timeout).await?;
+    for page in authority_pages {
+        let body = PeerGovernanceBody::from_manifest_authority_page(page)?;
+        write_wire_body(stream.send_mut(), &body, AUTHORITY_PAGE_FRAME_TIMEOUT).await?;
+    }
+    stream.finish_request()?;
     let mut pages = Vec::new();
+    let first_response_timeout = if authority_pages.is_empty() {
+        limits.frame_read_timeout
+    } else {
+        limits.connection_timeout
+    };
     loop {
         if pages.len() == MAX_PEER_GOVERNANCE_PAGES {
             return Err(PeerGovernanceClientError::InvalidPagination);
@@ -139,7 +188,11 @@ async fn exchange_governance(
         let page = read_frame(
             stream.recv_mut(),
             &[MessageType::PeerGovernance],
-            limits.frame_read_timeout,
+            if pages.is_empty() {
+                first_response_timeout
+            } else {
+                limits.frame_read_timeout
+            },
         )
         .await?
         .decode::<PeerGovernanceBody>()?
@@ -152,8 +205,48 @@ async fn exchange_governance(
             break;
         }
     }
-    stream.finish_session(FINISH_TIMEOUT).await?;
+    stream.require_response_end(FINISH_TIMEOUT).await?;
     Ok(pages)
+}
+
+async fn read_authority_pages(
+    stream: &mut crate::HubBiStream,
+    authority: &ManifestAuthorityCarrier,
+) -> Result<Vec<ManifestAuthorityPage>, FrameIoError> {
+    if !authority.requires_pages() {
+        return Ok(Vec::new());
+    }
+    let mut reader = super::friend_request::ManifestAuthorityPageReader::new(authority)?;
+    let mut pages = Vec::new();
+    loop {
+        let body = read_frame(
+            stream.recv_mut(),
+            &[MessageType::PeerGovernance],
+            AUTHORITY_PAGE_FRAME_TIMEOUT,
+        )
+        .await?
+        .decode::<PeerGovernanceBody>()?;
+        let page = body.decode_manifest_authority_page().map_err(|_| {
+            FrameIoError::Canonical(hub_core::codec::CanonicalWireError::InvalidShape {
+                body_name: "peer-governance-manifest-authority-page-v1",
+                error: hub_core::codec::CanonicalShapeError::new("invalid manifest authority page"),
+            })
+        })?;
+        let complete = reader.accept(&page)?;
+        pages.push(page);
+        if complete {
+            hub_core::manifest_authority::assemble_manifest_authority_pages(authority, &pages)
+                .map_err(|_| {
+                    FrameIoError::Canonical(hub_core::codec::CanonicalWireError::InvalidShape {
+                        body_name: "peer-governance-manifest-authority-page-v1",
+                        error: hub_core::codec::CanonicalShapeError::new(
+                            "invalid manifest authority page",
+                        ),
+                    })
+                })?;
+            return Ok(pages);
+        }
+    }
 }
 
 fn validate_pages(
@@ -238,6 +331,8 @@ pub enum PeerGovernanceClientError {
     Frame(#[from] FrameIoError),
     #[error(transparent)]
     Body(#[from] hub_core::peer_governance_exchange::PeerGovernanceExchangeError),
+    #[error("peer-governance manifest authority pages do not match carrier")]
+    InvalidAuthority,
     #[error("peer-governance exchange deadline elapsed")]
     Timeout,
     #[error("peer-governance response pagination is invalid")]

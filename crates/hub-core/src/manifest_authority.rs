@@ -18,9 +18,9 @@ use crate::{
         MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_ENVELOPES,
     },
     ids::{
-        AccountId, DeviceId, GovernanceOpId, ManifestAuthorityBindingId,
+        AccountId, CatalogRequestId, DeviceId, GovernanceOpId, ManifestAuthorityBindingId,
         ManifestAuthorityEnvelopeDigest, ManifestAuthorityEvidenceSetHash, ManifestId, PacketId,
-        ReceiptAuthoritySubjectId,
+        PairingSessionId, PeerGovernanceRequestId, ReceiptAuthoritySubjectId,
     },
     manifest::{ManifestGovernanceProof, ManifestProofBytes},
     message::MessageType,
@@ -33,10 +33,19 @@ pub type ManifestAuthorityPageEnvelopes =
 pub type ManifestAuthorityEvidenceEntries =
     BoundedVec<ManifestAuthorityEvidenceEntry, MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_OPERATIONS>;
 
+/// A byte-limited nonterminal page can leave room for less than one next envelope.
+/// Two such adjacent pages consume at least one page body of closure bytes.
+pub const MAX_MANIFEST_AUTHORITY_PAGES: usize = 2
+    * MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_AGGREGATE_CLOSURE_BYTES
+        .div_ceil(MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ManifestAuthoritySubject {
     Packet(PacketId),
     Receipt(ReceiptAuthoritySubjectId),
+    Pairing(PairingSessionId),
+    Catalog(CatalogRequestId),
+    PeerGovernance(PeerGovernanceRequestId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,6 +178,21 @@ impl ManifestAuthorityBindingUnsigned {
                     return Err(ManifestAuthorityShapeError::InvalidSubject);
                 }
             }
+            ManifestAuthoritySubject::Pairing(session_id) => {
+                if all_zero(session_id.as_bytes()) {
+                    return Err(ManifestAuthorityShapeError::InvalidSubject);
+                }
+            }
+            ManifestAuthoritySubject::Catalog(request_id) => {
+                if all_zero(request_id.as_bytes()) {
+                    return Err(ManifestAuthorityShapeError::InvalidSubject);
+                }
+            }
+            ManifestAuthoritySubject::PeerGovernance(request_id) => {
+                if all_zero(request_id.as_bytes()) {
+                    return Err(ManifestAuthorityShapeError::InvalidSubject);
+                }
+            }
         }
         Ok(())
     }
@@ -256,6 +280,29 @@ impl ManifestAuthorityCarrier {
             ),
             unsigned.receiving_device,
             unsigned.receiving_device_generation,
+            commitment,
+            proof_bytes,
+            device_signature,
+        )
+    }
+
+    pub fn inline_for_pairing(
+        proof_bytes: ManifestProofBytes,
+        session_id: PairingSessionId,
+        signer_device_id: DeviceId,
+        signer_device_generation: u32,
+        device_signature: Ed25519Signature,
+    ) -> Result<Self, ManifestAuthorityShapeError> {
+        let proof = decode_canonical_body::<ManifestGovernanceProof>(proof_bytes.as_slice())
+            .map_err(|_| ManifestAuthorityShapeError::InvalidInlineProof)?;
+        let commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
+            &proof.manifest,
+            proof.governance_operations.as_slice(),
+        )?;
+        Self::inline(
+            ManifestAuthoritySubject::Pairing(session_id),
+            signer_device_id,
+            signer_device_generation,
             commitment,
             proof_bytes,
             device_signature,
@@ -383,10 +430,9 @@ pub fn assemble_manifest_authority_pages(
         return Err(ManifestAuthorityShapeError::InvalidPagination);
     }
     let commitment = &carrier.binding.unsigned.commitment;
-    // Byte-limited pages may contain far fewer than 512 envelopes. Each page
-    // must still contain an envelope, so the advertised operation count is the
-    // only safe page-count ceiling here.
-    if pages.len() > commitment.operation_count as usize {
+    if pages.len() > MAX_MANIFEST_AUTHORITY_PAGES
+        || pages.len() > commitment.operation_count as usize
+    {
         return Err(ManifestAuthorityShapeError::InvalidPagination);
     }
     let mut envelopes = Vec::new();
@@ -412,6 +458,18 @@ pub fn assemble_manifest_authority_pages(
                 .first()
                 .map(|value| value.unsigned.governance_op_id),
         ) && previous >= next
+        {
+            return Err(ManifestAuthorityShapeError::InvalidPagination);
+        }
+        if !page.complete
+            && page_accepts_next_envelope(
+                page,
+                pages[index + 1]
+                    .envelopes
+                    .as_slice()
+                    .first()
+                    .expect("nonterminal authority page has a following page"),
+            )
         {
             return Err(ManifestAuthorityShapeError::InvalidPagination);
         }
@@ -445,6 +503,75 @@ pub fn assemble_manifest_authority_pages(
         binding: carrier.binding.clone(),
         envelopes,
     })
+}
+
+pub fn paginate_manifest_authority_pages(
+    carrier: &ManifestAuthorityCarrier,
+    envelopes: &[RootGovernanceEnvelope],
+) -> Result<Vec<ManifestAuthorityPage>, ManifestAuthorityShapeError> {
+    carrier.validate_shape()?;
+    if !carrier.requires_pages() {
+        return Err(ManifestAuthorityShapeError::InvalidPagination);
+    }
+
+    let mut pages = Vec::new();
+    let mut start = 0usize;
+    while start < envelopes.len() {
+        if pages.len() >= MAX_MANIFEST_AUTHORITY_PAGES {
+            return Err(ManifestAuthorityShapeError::InvalidPagination);
+        }
+        let maximum =
+            (start + MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_ENVELOPES).min(envelopes.len());
+        let mut selected = None;
+        for end in (start + 1..=maximum).rev() {
+            let complete = end == envelopes.len();
+            let page_envelopes = envelopes[start..end].to_vec();
+            let page = ManifestAuthorityPage {
+                version: WireVersion::new(),
+                binding_id: carrier.binding.binding_id,
+                commitment: carrier.binding.unsigned.commitment.clone(),
+                page_index: u32::try_from(pages.len())
+                    .map_err(|_| ManifestAuthorityShapeError::InvalidPagination)?,
+                next_cursor: (!complete).then(|| {
+                    page_envelopes
+                        .last()
+                        .expect("authority page is non-empty")
+                        .unsigned
+                        .governance_op_id
+                }),
+                envelopes: ManifestAuthorityPageEnvelopes::new(page_envelopes)
+                    .map_err(|_| ManifestAuthorityShapeError::InvalidPage)?,
+                complete,
+            };
+            if encode_canonical_body(&page).is_ok() {
+                selected = Some((end, page));
+                break;
+            }
+        }
+        let (end, page) = selected.ok_or(ManifestAuthorityShapeError::InvalidPage)?;
+        pages.push(page);
+        start = end;
+    }
+    assemble_manifest_authority_pages(carrier, &pages)?;
+    Ok(pages)
+}
+
+fn page_accepts_next_envelope(
+    page: &ManifestAuthorityPage,
+    next_envelope: &RootGovernanceEnvelope,
+) -> bool {
+    if page.envelopes.len() == MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_ENVELOPES {
+        return false;
+    }
+    let mut envelopes = page.envelopes.clone().into_inner();
+    envelopes.push(next_envelope.clone());
+    let Ok(envelopes) = ManifestAuthorityPageEnvelopes::new(envelopes) else {
+        return false;
+    };
+    let mut candidate = page.clone();
+    candidate.envelopes = envelopes;
+    candidate.next_cursor = Some(next_envelope.unsigned.governance_op_id);
+    encode_canonical_body(&candidate).is_ok()
 }
 
 pub fn derive_manifest_authority_binding_id(
@@ -654,7 +781,6 @@ mod tests {
             DeviceAuthorizedPayload, GovernanceOpIdBody, RootGovernanceEnvelope,
             RootGovernanceUnsigned, derive_governance_op_id,
         },
-        hub_card_governance_bootstrap::MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_ENVELOPES,
         ids::{AccountId, DeviceId, GovernanceOpId, IrohEndpointId, MailboxInboxId, PacketId},
         manifest::{
             ActiveDeviceEntry, DeviceManifest, DirectAddresses, GovernanceProofOperations,
@@ -662,10 +788,12 @@ mod tests {
             TransportBinding, TransportBindingUnsigned, derive_manifest_id,
         },
         manifest_authority::{
-            ManifestAuthorityBinding, ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier,
+            MAX_MANIFEST_AUTHORITY_PAGES, ManifestAuthorityBinding,
+            ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier,
             ManifestAuthorityCommitment, ManifestAuthorityPage, ManifestAuthorityPageEnvelopes,
-            ManifestAuthoritySubject, assemble_manifest_authority_pages,
-            derive_manifest_authority_binding_id,
+            ManifestAuthorityShapeError, ManifestAuthoritySubject,
+            assemble_manifest_authority_pages, derive_manifest_authority_binding_id,
+            paginate_manifest_authority_pages,
         },
         wire::{
             Ed25519PublicKey, Ed25519Signature, GovernanceActionKind, WireVersion, X25519PublicKey,
@@ -844,7 +972,7 @@ mod tests {
             inline_manifest_proof: None,
         };
 
-        let pages = production_paginate(&carrier, &chain);
+        let pages = paginate_manifest_authority_pages(&carrier, &chain).unwrap();
         assert!(pages.len() >= 3);
         assert!(pages.iter().all(|page| encode_canonical_body(page).is_ok()));
         assert_eq!(
@@ -852,6 +980,80 @@ mod tests {
                 .unwrap()
                 .envelopes,
             chain
+        );
+    }
+
+    #[test]
+    fn splittable_nonterminal_authority_page_is_rejected() {
+        let (mut manifest, operation, mut unsigned) = fixture();
+        let account_id = manifest.id_body.account_id;
+        let device_id = unsigned.signer_device_id;
+        let child = padded_authorize_operation(
+            account_id,
+            device_id,
+            operation.unsigned.governance_op_id,
+            1,
+        );
+        let mut chain = vec![operation, child.clone()];
+        chain.sort_by_key(|operation| operation.unsigned.governance_op_id);
+
+        manifest.id_body.governance_heads =
+            BoundedVec::new(vec![child.unsigned.governance_op_id]).unwrap();
+        manifest.manifest_id = derive_manifest_id(&manifest.id_body).unwrap();
+        unsigned.commitment =
+            ManifestAuthorityCommitment::from_manifest_and_envelopes(&manifest, &chain).unwrap();
+        let carrier = ManifestAuthorityCarrier {
+            version: WireVersion::new(),
+            binding: binding(unsigned),
+            inline_manifest_proof: None,
+        };
+        let first = ManifestAuthorityPage {
+            version: WireVersion::new(),
+            binding_id: carrier.binding.binding_id,
+            commitment: carrier.binding.unsigned.commitment.clone(),
+            page_index: 0,
+            envelopes: ManifestAuthorityPageEnvelopes::new(vec![chain[0].clone()]).unwrap(),
+            next_cursor: Some(chain[0].unsigned.governance_op_id),
+            complete: false,
+        };
+        let final_page = ManifestAuthorityPage {
+            version: WireVersion::new(),
+            binding_id: carrier.binding.binding_id,
+            commitment: carrier.binding.unsigned.commitment.clone(),
+            page_index: 1,
+            envelopes: ManifestAuthorityPageEnvelopes::new(vec![chain[1].clone()]).unwrap(),
+            next_cursor: None,
+            complete: true,
+        };
+
+        assert_eq!(
+            assemble_manifest_authority_pages(&carrier, &[first, final_page]).unwrap_err(),
+            ManifestAuthorityShapeError::InvalidPagination
+        );
+    }
+
+    #[test]
+    fn authority_page_sequence_above_cap_is_rejected() {
+        let (_manifest, operation, unsigned) = fixture();
+        let carrier = ManifestAuthorityCarrier {
+            version: WireVersion::new(),
+            binding: binding(unsigned),
+            inline_manifest_proof: None,
+        };
+        let page = ManifestAuthorityPage {
+            version: WireVersion::new(),
+            binding_id: carrier.binding.binding_id,
+            commitment: carrier.binding.unsigned.commitment.clone(),
+            page_index: 0,
+            envelopes: ManifestAuthorityPageEnvelopes::new(vec![operation]).unwrap(),
+            next_cursor: None,
+            complete: true,
+        };
+        let pages = vec![page; MAX_MANIFEST_AUTHORITY_PAGES + 1];
+
+        assert_eq!(
+            assemble_manifest_authority_pages(&carrier, &pages).unwrap_err(),
+            ManifestAuthorityShapeError::InvalidPagination
         );
     }
 
@@ -915,43 +1117,5 @@ mod tests {
             },
             root_signature: Ed25519Signature::from_bytes([8; 64]),
         }
-    }
-
-    fn production_paginate(
-        carrier: &ManifestAuthorityCarrier,
-        operations: &[RootGovernanceEnvelope],
-    ) -> Vec<ManifestAuthorityPage> {
-        let mut pages = Vec::new();
-        let mut start = 0usize;
-        while start < operations.len() {
-            let maximum =
-                (start + MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_ENVELOPES).min(operations.len());
-            let (end, page) = (start + 1..=maximum)
-                .rev()
-                .find_map(|end| {
-                    let complete = end == operations.len();
-                    let envelopes = operations[start..end].to_vec();
-                    let page = ManifestAuthorityPage {
-                        version: WireVersion::new(),
-                        binding_id: carrier.binding.binding_id,
-                        commitment: carrier.binding.unsigned.commitment.clone(),
-                        page_index: u32::try_from(pages.len()).ok()?,
-                        next_cursor: (!complete).then(|| {
-                            envelopes
-                                .last()
-                                .expect("authority page is non-empty")
-                                .unsigned
-                                .governance_op_id
-                        }),
-                        envelopes: ManifestAuthorityPageEnvelopes::new(envelopes).ok()?,
-                        complete,
-                    };
-                    encode_canonical_body(&page).ok().map(|_| (end, page))
-                })
-                .expect("each padded authority operation fits one page");
-            pages.push(page);
-            start = end;
-        }
-        pages
     }
 }

@@ -1,9 +1,13 @@
 use std::{collections::BTreeMap, fmt::Write as _};
 
 use hub_core::{
-    bounded::{BoundedString, BoundedVec},
+    bounded::{BoundedBytes, BoundedString, BoundedVec},
     codec::{CanonicalBody, CanonicalWireError, decode_canonical_body, encode_canonical_body},
     control::{PairingBody, PairingControlError},
+    governance::{
+        DeviceAuthorizedPayload, GovernanceOpIdBody, RootGovernanceEnvelope,
+        RootGovernanceUnsigned, derive_governance_op_id,
+    },
     ids::{AccountId, DeviceId, IrohEndpointId, MailboxInboxId, PairingSessionId},
     limits::{
         DEVICE_SYNC_CONTROL_BODY_BYTES, DIRECT_ADDRESS_STRING_BYTES, ENDPOINT_DIRECT_ADDRESSES,
@@ -18,6 +22,11 @@ use hub_core::{
         ActiveDeviceEntry, DeviceManifest, ManifestGovernanceProof, ManifestIdBody,
         ManifestProofBytes, TransportBinding, TransportBindingUnsigned, derive_manifest_id,
     },
+    manifest_authority::{
+        ManifestAuthorityBinding, ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier,
+        ManifestAuthorityCommitment, ManifestAuthorityPage, ManifestAuthorityPageEnvelopes,
+        ManifestAuthoritySubject, derive_manifest_authority_binding_id,
+    },
     pairing::{
         PAIRING_SESSION_SECRET_BYTES, PairingApproverChallenge, PairingAuthorizationProposal,
         PairingAuthorizationRequest, PairingCompletion, PairingConfirmation,
@@ -26,9 +35,10 @@ use hub_core::{
         derive_pairing_transcript_digest,
     },
     wire::{
-        Ed25519PublicKey, Ed25519Signature, HpkeEncapsulation, PairingCarrierKind,
-        PairingConfirmationCiphertext, PairingConfirmationDigest, PairingConfirmationRole,
-        PairingMode, PairingNonce, PairingTranscriptDigest, WireVersion, X25519PublicKey,
+        Ed25519PublicKey, Ed25519Signature, GovernanceActionKind, HpkeEncapsulation,
+        PairingCarrierKind, PairingConfirmationCiphertext, PairingConfirmationDigest,
+        PairingConfirmationRole, PairingMode, PairingNonce, PairingTranscriptDigest, WireVersion,
+        X25519PublicKey,
     },
 };
 use zeroize::ZeroizeOnDrop;
@@ -320,6 +330,57 @@ fn pairing_exchange_carriers_bind_kind_session_and_expiry() {
 }
 
 #[test]
+fn pairing_authority_pages_bind_to_the_challenge_carrier() {
+    let transcript = transcript();
+    let page = unrelated_authority_page();
+    page.validate_shape().unwrap();
+    assert_eq!(
+        PairingBody::from_manifest_authority_page(&transcript, &page),
+        Err(PairingControlError::InvalidPayload)
+    );
+
+    let mut wrong_commitment = page;
+    wrong_commitment.binding_id = transcript.challenge.manifest_authority.binding.binding_id;
+    assert_eq!(
+        PairingBody::from_manifest_authority_page(&transcript, &wrong_commitment),
+        Err(PairingControlError::InvalidPayload)
+    );
+    let body = PairingBody {
+        version: WireVersion::new(),
+        control_kind: PairingCarrierKind::MANIFEST_AUTHORITY_PAGE,
+        session_id: transcript.offer.session_id,
+        expires_at_ms: transcript.offer.expires_at_ms,
+        schema_version: 1,
+        payload: BoundedBytes::new(encode_canonical_body(&wrong_commitment).unwrap()).unwrap(),
+    };
+    assert_eq!(
+        body.decode_manifest_authority_page_for(&transcript),
+        Err(PairingControlError::InvalidPayload)
+    );
+}
+
+#[test]
+fn paged_authority_requires_derived_manifest_pairing_checks() {
+    let mut transcript = transcript();
+    let proof_bytes = transcript
+        .challenge
+        .manifest_authority
+        .inline_manifest_proof
+        .take()
+        .unwrap();
+    let proof = decode_canonical_body::<ManifestGovernanceProof>(proof_bytes.as_slice()).unwrap();
+    transcript.offer.encryption_public_key = X25519PublicKey::from_bytes([11; 32]);
+
+    // A proofless carrier only binds selectors. Authority and active-device reuse
+    // are checked after the caller derives this manifest from every page.
+    transcript.validate_shape().unwrap();
+    assert_eq!(
+        transcript.validate_for_derived_manifest(&proof.manifest),
+        Err(PairingShapeError::TranscriptActiveDeviceReuse)
+    );
+}
+
+#[test]
 fn authorization_proposal_binds_exact_transcript_and_transport() {
     let transcript = transcript();
     let proposal = authorization_proposal();
@@ -426,7 +487,16 @@ fn pairing_shapes_fail_closed() {
     );
 
     let mut value = challenge();
-    value.manifest_governance_proof = ManifestProofBytes::new(vec![0xff]).unwrap();
+    value.approver_endpoint_id = IrohEndpointId::from_bytes([15; 32]);
+    value.approver_transport_binding.unsigned.iroh_endpoint_id = value.approver_endpoint_id;
+    assert_eq!(
+        value.validate_shape(),
+        Err(PairingShapeError::ApproverDeviceBindingMismatch)
+    );
+
+    let mut value = challenge();
+    value.manifest_authority.inline_manifest_proof =
+        Some(ManifestProofBytes::new(vec![0xff]).unwrap());
     assert_eq!(
         value.validate_shape(),
         Err(PairingShapeError::InvalidApproverManifestProof)
@@ -642,7 +712,9 @@ fn challenge() -> PairingApproverChallenge {
     let account_id = AccountId::from_bytes([7; 32]);
     let device_id = DeviceId::from_bytes([9; 32]);
     let endpoint_id = IrohEndpointId::from_bytes([8; 32]);
+    let signing_public_key = Ed25519PublicKey::from_bytes([10; 32]);
     let encryption_public_key = X25519PublicKey::from_bytes([11; 32]);
+    let mailbox_inbox_id = MailboxInboxId::from_bytes([13; 32]);
     let transport_binding = TransportBinding {
         version: WireVersion::new(),
         unsigned: TransportBindingUnsigned {
@@ -657,20 +729,49 @@ fn challenge() -> PairingApproverChallenge {
         },
         device_signature: Ed25519Signature::from_bytes([12; 64]),
     };
+    let authorization_payload = DeviceAuthorizedPayload {
+        version: WireVersion::new(),
+        device_id,
+        device_generation: 1,
+        signing_public_key,
+        encryption_public_key,
+        initial_transport_binding: transport_binding.clone(),
+        mailbox_inbox_id,
+    };
+    let governance_id_body = GovernanceOpIdBody {
+        version: WireVersion::new(),
+        account_id,
+        parents: BoundedVec::new(Vec::new()).unwrap(),
+        logical_height: 0,
+        action_kind: GovernanceActionKind::AUTHORIZE,
+        action_schema_version: 1,
+        action_payload: BoundedBytes::new(encode_canonical_body(&authorization_payload).unwrap())
+            .unwrap(),
+    };
+    let authorization_operation = RootGovernanceEnvelope {
+        version: WireVersion::new(),
+        unsigned: RootGovernanceUnsigned {
+            version: WireVersion::new(),
+            governance_op_id: derive_governance_op_id(&governance_id_body).unwrap(),
+            id_body: governance_id_body,
+        },
+        root_signature: Ed25519Signature::from_bytes([17; 64]),
+    };
     let id_body = ManifestIdBody {
         version: WireVersion::new(),
         account_id,
         generation: 1,
-        governance_heads: BoundedVec::new(Vec::new()).unwrap(),
+        governance_heads: BoundedVec::new(vec![authorization_operation.unsigned.governance_op_id])
+            .unwrap(),
         active_devices: BoundedVec::new(vec![ActiveDeviceEntry {
             device_id,
             device_generation: 1,
-            signing_public_key: Ed25519PublicKey::from_bytes([10; 32]),
+            signing_public_key,
             encryption_public_key,
             transport_binding,
         }])
         .unwrap(),
-        mailbox_inbox_id: MailboxInboxId::from_bytes([13; 32]),
+        mailbox_inbox_id,
     };
     let manifest_id = derive_manifest_id(&id_body).unwrap();
     let proof = ManifestGovernanceProof {
@@ -680,7 +781,7 @@ fn challenge() -> PairingApproverChallenge {
             manifest_id,
             id_body,
         },
-        governance_operations: BoundedVec::new(Vec::new()).unwrap(),
+        governance_operations: BoundedVec::new(vec![authorization_operation]).unwrap(),
         checkpoint: None,
     };
 
@@ -709,8 +810,110 @@ fn challenge() -> PairingApproverChallenge {
             device_signature: Ed25519Signature::from_bytes([18; 64]),
         },
         approver_nonce: PairingNonce::from_bytes([14; 32]),
-        manifest_governance_proof: ManifestProofBytes::new(encode_canonical_body(&proof).unwrap())
-            .unwrap(),
+        manifest_authority: ManifestAuthorityCarrier::inline_for_pairing(
+            ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap(),
+            PairingSessionId::from_bytes([1; 16]),
+            device_id,
+            1,
+            Ed25519Signature::from_bytes([19; 64]),
+        )
+        .unwrap(),
+    }
+}
+
+fn unrelated_authority_page() -> ManifestAuthorityPage {
+    let account_id = AccountId::from_bytes([40; 32]);
+    let device_id = DeviceId::from_bytes([41; 32]);
+    let signing_public_key = Ed25519PublicKey::from_bytes([42; 32]);
+    let encryption_public_key = X25519PublicKey::from_bytes([43; 32]);
+    let mailbox_inbox_id = MailboxInboxId::from_bytes([44; 32]);
+    let transport_binding = TransportBinding {
+        version: WireVersion::new(),
+        unsigned: TransportBindingUnsigned {
+            version: WireVersion::new(),
+            account_id,
+            device_id,
+            device_generation: 1,
+            iroh_endpoint_id: IrohEndpointId::from_bytes([45; 32]),
+            addressing_generation: 1,
+            direct_addresses: BoundedVec::new(Vec::new()).unwrap(),
+            relay_urls: BoundedVec::new(Vec::new()).unwrap(),
+        },
+        device_signature: Ed25519Signature::from_bytes([46; 64]),
+    };
+    let payload = DeviceAuthorizedPayload {
+        version: WireVersion::new(),
+        device_id,
+        device_generation: 1,
+        signing_public_key,
+        encryption_public_key,
+        initial_transport_binding: transport_binding.clone(),
+        mailbox_inbox_id,
+    };
+    let id_body = GovernanceOpIdBody {
+        version: WireVersion::new(),
+        account_id,
+        parents: BoundedVec::new(Vec::new()).unwrap(),
+        logical_height: 0,
+        action_kind: GovernanceActionKind::AUTHORIZE,
+        action_schema_version: 1,
+        action_payload: BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap(),
+    };
+    let operation = RootGovernanceEnvelope {
+        version: WireVersion::new(),
+        unsigned: RootGovernanceUnsigned {
+            version: WireVersion::new(),
+            governance_op_id: derive_governance_op_id(&id_body).unwrap(),
+            id_body,
+        },
+        root_signature: Ed25519Signature::from_bytes([47; 64]),
+    };
+    let manifest_body = ManifestIdBody {
+        version: WireVersion::new(),
+        account_id,
+        generation: 1,
+        governance_heads: BoundedVec::new(vec![operation.unsigned.governance_op_id]).unwrap(),
+        active_devices: BoundedVec::new(vec![ActiveDeviceEntry {
+            device_id,
+            device_generation: 1,
+            signing_public_key,
+            encryption_public_key,
+            transport_binding,
+        }])
+        .unwrap(),
+        mailbox_inbox_id,
+    };
+    let manifest = DeviceManifest {
+        version: WireVersion::new(),
+        manifest_id: derive_manifest_id(&manifest_body).unwrap(),
+        id_body: manifest_body,
+    };
+    let commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
+        &manifest,
+        std::slice::from_ref(&operation),
+    )
+    .unwrap();
+    let binding_unsigned = ManifestAuthorityBindingUnsigned {
+        version: WireVersion::new(),
+        subject: ManifestAuthoritySubject::Pairing(PairingSessionId::from_bytes([48; 16])),
+        signer_device_id: device_id,
+        signer_device_generation: 1,
+        commitment,
+    };
+    let binding = ManifestAuthorityBinding {
+        version: WireVersion::new(),
+        binding_id: derive_manifest_authority_binding_id(&binding_unsigned).unwrap(),
+        unsigned: binding_unsigned,
+        device_signature: Ed25519Signature::from_bytes([49; 64]),
+    };
+    ManifestAuthorityPage {
+        version: WireVersion::new(),
+        binding_id: binding.binding_id,
+        commitment: binding.unsigned.commitment,
+        page_index: 0,
+        envelopes: ManifestAuthorityPageEnvelopes::new(vec![operation]).unwrap(),
+        next_cursor: None,
+        complete: true,
     }
 }
 

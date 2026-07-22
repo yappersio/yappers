@@ -109,6 +109,7 @@ impl<'store> DocumentRegistry<'store> {
         &self,
         persisted: &mut PersistedSignedOpDocument,
         mut candidate: SignedOpDocument,
+        bytes: Vec<u8>,
         expected_authority: &hub_store::PeerCommitAuthority,
         peer_update: PeerSyncStateUpdate,
     ) -> Result<PeerSyncStateSnapshot, DocumentRegistryError> {
@@ -117,7 +118,6 @@ impl<'store> DocumentRegistry<'store> {
         }
         let descriptor = to_store_descriptor(candidate.descriptor())?;
         let heads = canonical_heads(candidate.heads());
-        let bytes = candidate.save()?;
         let commit = self.repository.compare_and_replace_with_peer_state(
             &descriptor,
             persisted.revision,
@@ -132,6 +132,31 @@ impl<'store> DocumentRegistry<'store> {
             .find(|state| state.key == peer_update.key)
             .ok_or(DocumentRegistryError::CommittedPeerStateMissing)?;
         persisted.document = candidate;
+        persisted.set_revision(commit.document.revision);
+        Ok(peer_state)
+    }
+
+    pub(super) fn commit_peer_state_only(
+        &self,
+        persisted: &mut PersistedSignedOpDocument,
+        expected_authority: &hub_store::PeerCommitAuthority,
+        peer_update: PeerSyncStateUpdate,
+    ) -> Result<PeerSyncStateSnapshot, DocumentRegistryError> {
+        let descriptor = to_store_descriptor(persisted.document.descriptor())?;
+        let expected_revision = persisted
+            .revision()
+            .ok_or(DocumentRegistryError::PeerStateOnlyNeedsDocument)?;
+        let commit = self.repository.commit_peer_state_only(
+            &descriptor,
+            expected_revision,
+            expected_authority,
+            &peer_update,
+        )?;
+        let peer_state = commit
+            .peer_states
+            .into_iter()
+            .find(|state| state.key == peer_update.key)
+            .ok_or(DocumentRegistryError::CommittedPeerStateMissing)?;
         persisted.set_revision(commit.document.revision);
         Ok(peer_state)
     }
@@ -187,6 +212,8 @@ pub enum DocumentRegistryError {
     PersistedHeadsMismatch,
     #[error("peer sync state exists without its document")]
     PeerStateWithoutDocument,
+    #[error("peer-state-only commit requires a persisted document")]
+    PeerStateOnlyNeedsDocument,
     #[error("atomic document commit omitted the updated peer sync state")]
     CommittedPeerStateMissing,
     #[error(transparent)]

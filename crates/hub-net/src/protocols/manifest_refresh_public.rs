@@ -14,6 +14,7 @@ use hub_core::{
     message::MessageType,
 };
 
+use crate::resources::AUTHORITY_PAGE_FRAME_TIMEOUT;
 use crate::{
     AuthenticatedTransportPeer, HubConnection, IrohEndpoint, IrohEndpointAddr, ProtocolLimits,
     read_frame, write_wire_body,
@@ -213,7 +214,7 @@ pub(super) async fn fetch(
         let frame = read_frame(
             stream.recv_mut(),
             &[MessageType::ManifestRefresh],
-            limits.frame_read_timeout,
+            AUTHORITY_PAGE_FRAME_TIMEOUT,
         )
         .await?;
         if frame.body().len() > MANIFEST_REFRESH_BODY_BYTES {

@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     ManifestStoreError, Store, StoreError,
+    governance::persisted_frontier_in_write,
     manifest::put_trusted_in_write,
     peer_governance::{PeerGovernanceStoreError, mark_refresh_required_in_write, merge_in_write},
     repository_usage, schema,
@@ -273,6 +274,7 @@ impl<'store> PeerGovernanceRefreshRepository<'store> {
         local: AccountId,
         peer: AccountId,
         closure: &PeerGovernanceClosureIdBody,
+        expected_local_governance_frontier: &[GovernanceOpId],
     ) -> Result<ManifestId, PeerGovernanceRefreshStoreError> {
         closure
             .validate_shape()
@@ -340,6 +342,13 @@ impl<'store> PeerGovernanceRefreshRepository<'store> {
             .validated_manifest(manifest_id)
             .ok_or(PeerGovernanceRefreshStoreError::InvalidEvidence)?;
 
+        let actual_local_governance_frontier = persisted_frontier_in_write(&write, local)?;
+        if actual_local_governance_frontier != expected_local_governance_frontier {
+            return Err(PeerGovernanceRefreshStoreError::LocalAuthorityChanged {
+                expected: expected_local_governance_frontier.to_vec(),
+                actual: actual_local_governance_frontier,
+            });
+        }
         merge_in_write(&write, local, peer, &operations)?;
         put_trusted_in_write(&write, &validated_manifest)?;
         crate::account_view::invalidate_in_write(&write, local)?;
@@ -471,6 +480,8 @@ pub enum PeerGovernanceRefreshStoreError {
     ManifestCatalog(#[from] hub_viewbase::ManifestCatalogError),
     #[error(transparent)]
     ManifestStore(#[from] ManifestStoreError),
+    #[error(transparent)]
+    Governance(#[from] crate::GovernanceStoreError),
     #[error("peer-governance refresh request is invalid")]
     InvalidRequest,
     #[error("peer-governance refresh page is invalid")]
@@ -485,6 +496,11 @@ pub enum PeerGovernanceRefreshStoreError {
     TargetManifestMismatch,
     #[error("peer-governance refresh does not exist")]
     RefreshNotFound,
+    #[error("local governance authority changed: expected {expected:?}, actual {actual:?}")]
+    LocalAuthorityChanged {
+        expected: Vec<GovernanceOpId>,
+        actual: Vec<GovernanceOpId>,
+    },
     #[error("peer-governance refresh evidence is invalid")]
     InvalidEvidence,
     #[error("peer-governance refresh evidence conflicts with staged bytes")]

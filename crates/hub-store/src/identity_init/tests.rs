@@ -395,10 +395,15 @@ fn pairing_transcript(initiator: &DeviceKeyBundle) -> PairingPreAuthorizationTra
             approver_encryption_public_key: approver.encryption_key().public_key(),
             approver_transport_binding: transport_binding,
             approver_nonce: PairingNonce::from_bytes([43; 32]),
-            manifest_governance_proof: ManifestProofBytes::new(
-                encode_canonical_body(&proof).unwrap(),
-            )
-            .unwrap(),
+            manifest_authority:
+                hub_core::manifest_authority::ManifestAuthorityCarrier::inline_for_pairing(
+                    ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap(),
+                    session_id,
+                    approver.device_id(),
+                    approver.generation(),
+                    hub_core::wire::Ed25519Signature::from_bytes([44; 64]),
+                )
+                .unwrap(),
         },
     }
 }

@@ -1,7 +1,7 @@
 use std::fmt;
 
 use hub_core::{
-    limits::PAIRING_SESSION_CONTROL_TTL_MS,
+    limits::{PAIRING_AUTHORIZED_BOOTSTRAP_WAIT_TTL_MS, PAIRING_SESSION_CONTROL_TTL_MS},
     pairing::{PairingConfirmation, PairingPreAuthorizationTranscript, PairingSessionSecret},
 };
 use hub_crypto::{
@@ -60,6 +60,7 @@ pub struct AuthenticatedPairingClaim {
     approver: VerifiedPairingApproverProof,
     transcript: PairingPreAuthorizationTranscript,
     expires_at_monotonic_ms: u64,
+    bootstrap_stage_renewed: bool,
 }
 
 impl AuthenticatedPairingClaim {
@@ -86,6 +87,20 @@ impl AuthenticatedPairingClaim {
     #[must_use]
     pub const fn is_expired(&self, now_monotonic_ms: u64) -> bool {
         now_monotonic_ms >= self.expires_at_monotonic_ms
+    }
+
+    pub(crate) fn renew_for_bootstrap_stage(&mut self, now_monotonic_ms: u64) -> bool {
+        if self.bootstrap_stage_renewed {
+            return false;
+        }
+        self.expires_at_monotonic_ms =
+            now_monotonic_ms.saturating_add(PAIRING_AUTHORIZED_BOOTSTRAP_WAIT_TTL_MS);
+        self.bootstrap_stage_renewed = true;
+        true
+    }
+
+    pub(crate) fn matches_claim(&self, other: &Self) -> bool {
+        self.claim_token == other.claim_token && self.transcript == other.transcript
     }
 }
 
@@ -260,6 +275,7 @@ pub(crate) fn complete_pairing_confirmation(
             transcript: prepared.transcript,
             expires_at_monotonic_ms: now_monotonic_ms
                 .saturating_add(PAIRING_SESSION_CONTROL_TTL_MS),
+            bootstrap_stage_renewed: false,
         },
         session_secret,
     })

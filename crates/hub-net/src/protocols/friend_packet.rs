@@ -89,7 +89,6 @@ async fn exchange_friend_packet(
         &mut stream,
         &body.sender_manifest_governance_proof,
         authority_pages,
-        limits,
     )
     .await?;
     stream.finish_request()?;
@@ -100,12 +99,8 @@ async fn exchange_friend_packet(
     )
     .await?
     .decode()?;
-    let authority_pages = read_authority_pages(
-        &mut stream,
-        &body.receiver_manifest_governance_proof,
-        limits,
-    )
-    .await?;
+    let authority_pages =
+        read_authority_pages(&mut stream, &body.receiver_manifest_governance_proof).await?;
     stream.require_response_end(FINISH_TIMEOUT).await?;
     Ok(FriendReceipt {
         body,
@@ -219,13 +214,10 @@ impl<S: FriendPacketService> HubProtocolHandler for FriendPacketHandler<S> {
                 return Err(AcceptError::from_err(error));
             }
         };
-        let authority_pages = read_authority_pages(
-            &mut stream,
-            &body.sender_manifest_governance_proof,
-            self.limits,
-        )
-        .await
-        .map_err(AcceptError::from_err)?;
+        let authority_pages =
+            read_authority_pages(&mut stream, &body.sender_manifest_governance_proof)
+                .await
+                .map_err(AcceptError::from_err)?;
         stream
             .require_request_end(FINISH_TIMEOUT)
             .await
@@ -246,7 +238,6 @@ impl<S: FriendPacketService> HubProtocolHandler for FriendPacketHandler<S> {
             &mut stream,
             &receipt.body.receiver_manifest_governance_proof,
             &receipt.authority_pages,
-            self.limits,
         )
         .await
         .map_err(AcceptError::from_err)?;
