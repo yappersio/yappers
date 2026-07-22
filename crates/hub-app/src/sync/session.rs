@@ -11,7 +11,7 @@ use hub_core::{
     device_sync::{AutomergeMessageBytes, SyncBudget},
     device_sync::{AutomergeSyncMessage, SyncOpen},
     limits::DOCUMENT_SYNC_HEADS,
-    wire::WireVersion,
+    wire::{DocumentKind, WireVersion},
 };
 use hub_store::{
     MAX_PEER_SYNC_STATE_BYTES, PeerSyncKey, PeerSyncStateSnapshot, PeerSyncStateUpdate,
@@ -21,7 +21,7 @@ use super::{
     AccountDocumentDescriptor, AuthorizedPeerContext, DocumentActor, DocumentLimits,
     DocumentOwnerError, DocumentRegistry, DocumentRegistryError,
 };
-use crate::{HubApp, SyncAuthorityStateError};
+use crate::{HubApp, RelationshipAccountCloseIntent, SyncAuthorityStateError};
 
 pub struct DocumentSyncSession<'app> {
     app: &'app HubApp,
@@ -39,6 +39,9 @@ pub struct DocumentSyncSession<'app> {
     processed_changes: u32,
     schema_rejected_messages: u32,
     terminal: bool,
+    // Held for the session. If caller rebuilds after session drop, atomic
+    // checkpoint invalidation keeps generic delivery closed in that gap.
+    account_close_intent: Option<RelationshipAccountCloseIntent>,
 }
 
 impl<'app> DocumentSyncSession<'app> {
@@ -90,6 +93,7 @@ impl<'app> DocumentSyncSession<'app> {
             processed_changes: 0,
             schema_rejected_messages: 0,
             terminal: false,
+            account_close_intent: None,
         })
     }
 
@@ -196,6 +200,10 @@ impl<'app> DocumentSyncSession<'app> {
             expected_revision: self.peer_state_revision,
             bytes: state_bytes,
         };
+        let close_intent = (document_changed
+            && self.descriptor.body.document_kind == DocumentKind::ACCOUNT_CORE
+            && self.account_close_intent.is_none())
+        .then(|| begin_account_core_close(self.app, self.descriptor.account_id));
         let committed_state = if !document_changed && persisted.revision().is_some() {
             registry.commit_peer_state_only(&mut persisted, &expected_authority, peer_update)?
         } else {
@@ -207,6 +215,9 @@ impl<'app> DocumentSyncSession<'app> {
                 peer_update,
             )?
         };
+        if let Some(close_intent) = close_intent {
+            self.account_close_intent = Some(close_intent);
+        }
         self.peer_state = candidate_state;
         self.peer_state_revision = Some(committed_state.revision);
         let heads = persisted
@@ -338,6 +349,14 @@ impl<'app> DocumentSyncSession<'app> {
         }
         Ok(())
     }
+}
+
+fn begin_account_core_close(
+    app: &HubApp,
+    account_id: hub_core::ids::AccountId,
+) -> RelationshipAccountCloseIntent {
+    app.relationship_delivery()
+        .begin_close_for_local(account_id)
 }
 
 pub(super) fn load_peer_state(
@@ -515,3 +534,7 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+#[path = "session/lifecycle_tests.rs"]
+mod lifecycle_tests;

@@ -13,7 +13,7 @@ use hub_crypto::{CryptoError, DeviceKeyBundle};
 use hub_store::{SourceHead, SourceSelector, SourceStoreError, StoreError};
 
 use crate::{
-    HubApp, RebuildAccountViewError,
+    HubApp, RebuildAccountViewError, RelationshipCloseIntent, RelationshipDeliveryKey,
     sync::{
         AccountDocumentDescriptor, DocumentActor, DocumentError, DocumentLimits, PublicationError,
     },
@@ -109,6 +109,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             return Err(FriendPrivateDecisionError::LocalDeviceMismatch);
         }
         let account_id = identity.account_id();
+        let mut close_intent = None;
 
         for _ in 0..MAX_SOURCE_HEAD_RETRIES {
             let checkpoint = self.app.rebuild_account_view(account_id)?;
@@ -136,6 +137,9 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                 });
             }
             require_transition(context.state, kind)?;
+            if kind == FriendPrivateDecisionKind::Blocked && close_intent.is_none() {
+                close_intent = Some(begin_block_close(self.app, account_id, peer_account));
+            }
 
             let descriptor = AccountDocumentDescriptor::account_core(account_id)?;
             let selector = SourceSelector {
@@ -187,6 +191,15 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         }
         Err(FriendPrivateDecisionError::ConcurrentSourceUpdates)
     }
+}
+
+fn begin_block_close(
+    app: &HubApp,
+    account_id: AccountId,
+    peer_account: AccountId,
+) -> RelationshipCloseIntent {
+    app.relationship_delivery()
+        .begin_close(RelationshipDeliveryKey::new(account_id, peer_account))
 }
 
 fn decision_context(
@@ -415,3 +428,7 @@ pub enum FriendPrivateDecisionError {
     #[error(transparent)]
     Rebuild(#[from] RebuildAccountViewError),
 }
+
+#[cfg(test)]
+#[path = "friend_private_decision/lifecycle_tests.rs"]
+pub(crate) mod lifecycle_tests;

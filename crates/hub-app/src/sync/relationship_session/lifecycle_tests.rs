@@ -1,0 +1,181 @@
+use std::sync::Arc;
+
+use hub_core::{
+    device_sync::SyncBudget, document::RelationshipDocumentIdBody, ids::AccountId,
+    wire::WireVersion,
+};
+use hub_store::{OutboxState, RelationshipDocumentDescriptor};
+
+use crate::{
+    DeliveryRetryReport, DeliveryRetryTarget, RelationshipDeliveryClosed, RelationshipDeliveryKey,
+    friend_private_decision::lifecycle_tests::AcceptedFixture,
+};
+
+#[tokio::test]
+async fn relationship_receive_change_fences_only_exact_peer_and_real_retry() {
+    let fixture = Arc::new(AcceptedFixture::new());
+    let queued = fixture.enqueue_generic(171);
+    let before = fixture
+        .app
+        .store()
+        .outbox()
+        .get(queued.envelope.delivery_id)
+        .unwrap()
+        .unwrap();
+    let (_replica_directory, replica) = fixture.install_second_device_accepted_app();
+    let replica_device = fixture.local.device(1);
+    let descriptor = RelationshipDocumentDescriptor::new(RelationshipDocumentIdBody {
+        version: WireVersion::new(),
+        owner_account: fixture.local.account_id(),
+        peer_account: fixture.peer.account_id(),
+        generation: 1,
+    })
+    .unwrap();
+    let remote_open = replica
+        .build_relationship_sync_open(&descriptor, &replica_device, SyncBudget::profile_maximum())
+        .unwrap();
+    let local_device = fixture.local.device(0);
+    let local_context = fixture
+        .app
+        .authorize_sync_peer(
+            fixture.local.account_id(),
+            replica_device.device_id(),
+            replica_device.generation(),
+            fixture.local.endpoint_id(1),
+        )
+        .unwrap();
+    let mut local_session = fixture
+        .app
+        .open_relationship_sync_session(
+            local_context,
+            &remote_open,
+            descriptor.clone(),
+            SyncBudget::profile_maximum(),
+        )
+        .unwrap();
+    let local_open = fixture
+        .app
+        .build_relationship_sync_open(&descriptor, &local_device, SyncBudget::profile_maximum())
+        .unwrap();
+    let remote_context = replica
+        .authorize_sync_peer(
+            fixture.local.account_id(),
+            local_device.device_id(),
+            local_device.generation(),
+            fixture.local.endpoint_id(0),
+        )
+        .unwrap();
+    let mut remote_session = replica
+        .open_relationship_sync_session(
+            remote_context,
+            &local_open,
+            descriptor,
+            SyncBudget::profile_maximum(),
+        )
+        .unwrap();
+    let local_message = local_session.next_message().unwrap().unwrap();
+    remote_session.receive_message(&local_message).unwrap();
+    let message = remote_session.next_message().unwrap().unwrap();
+
+    let other_peer = AccountId::from_bytes([242; 32]);
+    let unrelated_key = RelationshipDeliveryKey::new(fixture.local.account_id(), other_peer);
+    let unrelated = fixture
+        .app
+        .relationship_delivery()
+        .acquire(unrelated_key)
+        .unwrap();
+    let mut stalled = fixture.start_stalled_retry().await;
+    let processed = local_session.receive_message(&message).unwrap();
+
+    assert!(processed > 0);
+    assert!(
+        fixture
+            .app
+            .store()
+            .account_views()
+            .load_current_checkpoint(fixture.local.account_id())
+            .unwrap()
+            .is_none()
+    );
+    assert!(!unrelated.is_cancelled());
+    assert!(
+        fixture
+            .app
+            .relationship_delivery()
+            .acquire(unrelated_key)
+            .is_ok()
+    );
+    assert!(matches!(
+        fixture
+            .app
+            .relationship_delivery()
+            .acquire(RelationshipDeliveryKey::new(
+                fixture.local.account_id(),
+                fixture.peer.account_id(),
+            )),
+        Err(RelationshipDeliveryClosed::ClosedBeforeStart)
+    ));
+    assert_eq!(
+        stalled.finish_cancelled().await,
+        DeliveryRetryReport::default()
+    );
+    let after = fixture
+        .app
+        .store()
+        .outbox()
+        .get(queued.envelope.delivery_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(after.state, OutboxState::Pending);
+    assert_eq!(after.attempt_count, before.attempt_count);
+    assert_eq!(after.next_retry_at_ms, before.next_retry_at_ms);
+
+    let destination = stalled.router.endpoint().addr();
+    let blocked = fixture
+        .app
+        .delivery_retry()
+        .flush_route(
+            &stalled.endpoint,
+            DeliveryRetryTarget {
+                destination: &destination,
+                mailbox: None,
+                local_device: local_device.as_ref(),
+                local_account: fixture.local.account_id(),
+                peer_account: fixture.peer.account_id(),
+            },
+            5_001,
+            10,
+        )
+        .await
+        .unwrap();
+    assert_eq!(blocked, DeliveryRetryReport::default());
+    assert_eq!(
+        stalled.accepts.load(std::sync::atomic::Ordering::Acquire),
+        1
+    );
+
+    drop(local_session);
+    let checkpoint_blocked = fixture
+        .app
+        .delivery_retry()
+        .flush_route(
+            &stalled.endpoint,
+            DeliveryRetryTarget {
+                destination: &destination,
+                mailbox: None,
+                local_device: local_device.as_ref(),
+                local_account: fixture.local.account_id(),
+                peer_account: fixture.peer.account_id(),
+            },
+            5_002,
+            10,
+        )
+        .await
+        .unwrap();
+    assert_eq!(checkpoint_blocked, DeliveryRetryReport::default());
+    assert_eq!(
+        stalled.accepts.load(std::sync::atomic::Ordering::Acquire),
+        1
+    );
+    stalled.shutdown().await;
+}

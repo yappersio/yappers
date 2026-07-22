@@ -18,7 +18,7 @@ use super::{
     RelationshipDocumentRegistry, RelationshipDocumentRegistryError,
     session::{decode_message_exact, encode_state_checked, load_peer_state},
 };
-use crate::{HubApp, SyncAuthorityStateError};
+use crate::{HubApp, RelationshipCloseIntent, RelationshipDeliveryKey, SyncAuthorityStateError};
 
 pub struct RelationshipSyncSession<'app> {
     app: &'app HubApp,
@@ -33,6 +33,9 @@ pub struct RelationshipSyncSession<'app> {
     transferred_bytes: u64,
     processed_changes: u32,
     terminal: bool,
+    // Held for the session. A later rebuild may happen after drop; the
+    // invalidated account checkpoint keeps delivery closed until then.
+    close_intent: Option<RelationshipCloseIntent>,
 }
 
 impl<'app> RelationshipSyncSession<'app> {
@@ -78,6 +81,7 @@ impl<'app> RelationshipSyncSession<'app> {
             transferred_bytes: 0,
             processed_changes: 0,
             terminal: false,
+            close_intent: None,
         })
     }
 
@@ -156,6 +160,14 @@ impl<'app> RelationshipSyncSession<'app> {
             encode_state_checked(&candidate_state).map_err(RelationshipSyncSessionError::from)?;
         self.ensure_time_budget()?;
         let expected_authority = self.app.validated_sync_frontier(&self.context)?;
+        let close_intent =
+            (received.processed_changes != 0 && self.close_intent.is_none()).then(|| {
+                begin_relationship_close(
+                    self.app,
+                    self.descriptor.account_id(),
+                    self.descriptor.id_body.peer_account,
+                )
+            });
         let committed = registry.commit_peer_candidate(
             &mut persisted,
             candidate,
@@ -166,6 +178,9 @@ impl<'app> RelationshipSyncSession<'app> {
                 bytes: state_bytes,
             },
         )?;
+        if let Some(close_intent) = close_intent {
+            self.close_intent = Some(close_intent);
+        }
         self.peer_state = candidate_state;
         self.peer_state_revision = Some(committed.revision);
         u32::try_from(received.processed_changes)
@@ -255,6 +270,15 @@ impl<'app> RelationshipSyncSession<'app> {
     }
 }
 
+fn begin_relationship_close(
+    app: &HubApp,
+    account_id: hub_core::ids::AccountId,
+    peer_account: hub_core::ids::AccountId,
+) -> RelationshipCloseIntent {
+    app.relationship_delivery()
+        .begin_close(RelationshipDeliveryKey::new(account_id, peer_account))
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum RelationshipSyncSessionError {
     #[error("document owner is unavailable")]
@@ -305,3 +329,7 @@ impl From<RelationshipDocumentRegistryError> for RelationshipSyncSessionError {
         Self::Registry(Box::new(error))
     }
 }
+
+#[cfg(test)]
+#[path = "relationship_session/lifecycle_tests.rs"]
+mod lifecycle_tests;
