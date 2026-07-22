@@ -316,8 +316,8 @@ pub use relationship_authoring::{
     AcceptFriendRequestError, AcceptedFriendRequest, AuthoredFriendRequest, FriendRequestAuthoring,
 };
 pub use relationship_delivery::{
-    RelationshipCloseIntent, RelationshipDeliveryClosed, RelationshipDeliveryCoordinator,
-    RelationshipDeliveryKey, RelationshipDeliveryPermit,
+    RelationshipAccountCloseIntent, RelationshipCloseIntent, RelationshipDeliveryClosed,
+    RelationshipDeliveryCoordinator, RelationshipDeliveryKey, RelationshipDeliveryPermit,
 };
 pub use retrieve::{ContactRetrieveError, ContactRetrieveReport, ContactRetrieveUseCases};
 pub use room_membership_authoring::{
@@ -422,6 +422,7 @@ pub struct HubApp {
     room_owners: sync::RoomOwners,
     room_authority: sync::RoomAuthorityRegistry,
     delivery_locks: Mutex<BTreeMap<hub_core::ids::DeliveryId, Weak<tokio::sync::Mutex<()>>>>,
+    relationship_delivery: RelationshipDeliveryCoordinator,
     content_transfer_coordination:
         Mutex<BTreeMap<hub_core::ids::ContentId, Weak<ContentTransferCoordination>>>,
     account_backup_operations: Mutex<()>,
@@ -544,6 +545,7 @@ impl HubApp {
             room_owners: sync::RoomOwners::default(),
             room_authority: sync::RoomAuthorityRegistry::default(),
             delivery_locks: Mutex::new(BTreeMap::new()),
+            relationship_delivery: RelationshipDeliveryCoordinator::default(),
             content_transfer_coordination: Mutex::new(BTreeMap::new()),
             account_backup_operations: Mutex::new(()),
             content_blob_operations: tokio::sync::Mutex::new(()),
@@ -562,6 +564,10 @@ impl HubApp {
 
     pub(crate) fn notify_account_state_changed(&self, account_id: hub_core::ids::AccountId) {
         let _ = self.account_changes.send(AccountStateChange { account_id });
+    }
+
+    pub(crate) fn relationship_delivery(&self) -> &RelationshipDeliveryCoordinator {
+        &self.relationship_delivery
     }
 
     #[must_use]
