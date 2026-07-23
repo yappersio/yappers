@@ -62,8 +62,9 @@ pub use hub_card_governance_bootstrap::{
     validate_hub_card_governance_bootstrap,
 };
 pub use manifest_catalog::{
-    MAX_MANIFEST_GOVERNANCE_BYTES, MAX_MANIFEST_GOVERNANCE_OPERATIONS, MAX_TRUSTED_MANIFESTS,
-    ManifestCatalog, ManifestCatalogError, ValidatedManifest,
+    HistoricalPacketAuthorError, MAX_MANIFEST_GOVERNANCE_BYTES, MAX_MANIFEST_GOVERNANCE_OPERATIONS,
+    MAX_TRUSTED_MANIFESTS, ManifestCatalog, ManifestCatalogError, TrustedHistoricalManifest,
+    TrustedManifestAnchor, ValidatedManifest, evaluate_historical_packet_author,
 };
 pub use profile::{
     AcceptedProfileOperation, BufferedProfileOperation, ProfileBufferReason, ProfileReduction,

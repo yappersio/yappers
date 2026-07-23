@@ -253,7 +253,9 @@ pub use mailbox_poll_runtime::{
 };
 pub use manifest_authority::{
     CurrentManifestAuthority, LocalManifestAuthority, ManifestAuthorityError,
-    ManifestAuthorityExchange,
+    ManifestAuthorityExchange, PacketRetryAuthority, PacketRetryAuthorityError,
+    PacketRetryAuthorship, PacketRetryCurrentAdmission, PacketRetrySelectedTransport,
+    PacketRetryTransportMode,
 };
 pub use manifest_refresh::{
     AcceptedContactDeliveryRefreshReport, AcceptedContactManifestRefreshError,

@@ -50,12 +50,67 @@ pub struct ManifestCatalog {
 pub struct TrustedManifestAnchor {
     account_id: AccountId,
     manifest_id: ManifestId,
+    manifest: Arc<DeviceManifest>,
     closure_ids: Arc<BTreeSet<GovernanceOpId>>,
+}
+
+/// Exact historical manifest and ancestor closure validated under one current anchor.
+#[derive(Clone, Debug)]
+pub struct TrustedHistoricalManifest {
+    manifest: Arc<DeviceManifest>,
+    anchor_manifest_id: ManifestId,
+    governance: Arc<BTreeMap<GovernanceOpId, RootGovernanceEnvelope>>,
+    operation_ids: Arc<[GovernanceOpId]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ValidatedManifest {
     manifest: DeviceManifest,
+}
+
+impl TrustedManifestAnchor {
+    #[must_use]
+    pub const fn account_id(&self) -> AccountId {
+        self.account_id
+    }
+
+    #[must_use]
+    pub const fn manifest_id(&self) -> ManifestId {
+        self.manifest_id
+    }
+
+    #[must_use]
+    pub fn manifest(&self) -> &DeviceManifest {
+        &self.manifest
+    }
+}
+
+impl TrustedHistoricalManifest {
+    #[must_use]
+    pub fn manifest(&self) -> &DeviceManifest {
+        &self.manifest
+    }
+
+    #[must_use]
+    pub const fn anchor_manifest_id(&self) -> ManifestId {
+        self.anchor_manifest_id
+    }
+
+    #[must_use]
+    pub fn operation_ids(&self) -> &[GovernanceOpId] {
+        &self.operation_ids
+    }
+
+    #[must_use]
+    pub fn operations(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = &RootGovernanceEnvelope> + ExactSizeIterator {
+        self.operation_ids.iter().map(|operation_id| {
+            self.governance
+                .get(operation_id)
+                .expect("validated historical closure operation remains shared")
+        })
+    }
 }
 
 impl ValidatedManifest {
@@ -146,6 +201,7 @@ impl ManifestCatalog {
         Ok(TrustedManifestAnchor {
             account_id: anchor.id_body.account_id,
             manifest_id,
+            manifest: Arc::new(anchor.clone()),
             closure_ids: Arc::new(
                 closure
                     .into_iter()
@@ -163,6 +219,21 @@ impl ManifestCatalog {
     ) -> Result<(), ManifestCatalogError> {
         let mut validation_work = 0;
         self.validate_and_insert_from_trusted_anchor_token_with_work(
+            advertised,
+            anchor,
+            &mut validation_work,
+            MAX_MANIFEST_GOVERNANCE_OPERATIONS,
+        )
+    }
+
+    /// Returns one exact historical manifest and its exact ancestor closure.
+    pub fn validate_historical_manifest(
+        &self,
+        advertised: &DeviceManifest,
+        anchor: &TrustedManifestAnchor,
+    ) -> Result<TrustedHistoricalManifest, ManifestCatalogError> {
+        let mut validation_work = 0;
+        self.validate_historical_manifest_with_work(
             advertised,
             anchor,
             &mut validation_work,
@@ -210,6 +281,31 @@ impl ManifestCatalog {
         validation_work: &mut usize,
         max_validation_operations: usize,
     ) -> Result<(), ManifestCatalogError> {
+        self.validate_historical_manifest_with_work(
+            advertised,
+            anchor,
+            validation_work,
+            max_validation_operations,
+        )?;
+
+        let is_new_manifest = !self.manifests.contains_key(&advertised.manifest_id);
+        if is_new_manifest && self.manifests.len() >= MAX_TRUSTED_MANIFESTS {
+            return Err(ManifestCatalogError::ManifestQuotaExceeded {
+                limit: MAX_TRUSTED_MANIFESTS,
+            });
+        }
+        self.manifests
+            .insert(advertised.manifest_id, advertised.clone());
+        Ok(())
+    }
+
+    fn validate_historical_manifest_with_work(
+        &self,
+        advertised: &DeviceManifest,
+        anchor: &TrustedManifestAnchor,
+        validation_work: &mut usize,
+        max_validation_operations: usize,
+    ) -> Result<TrustedHistoricalManifest, ManifestCatalogError> {
         advertised
             .validate_integrity()
             .map_err(|_| ManifestCatalogError::InvalidAdvertisedManifest)?;
@@ -276,19 +372,25 @@ impl ManifestCatalog {
                 governance_op_id: buffered.governance_op_id,
             });
         }
-        if reduction.manifest? != *advertised {
+        let reduced_manifest = reduction.manifest?;
+        let reduced_bytes = encode_canonical_body(&reduced_manifest)
+            .map_err(|_| ManifestCatalogError::ManifestMismatch)?;
+        let advertised_bytes = encode_canonical_body(advertised)
+            .map_err(|_| ManifestCatalogError::InvalidAdvertisedManifest)?;
+        if reduced_bytes != advertised_bytes {
             return Err(ManifestCatalogError::ManifestMismatch);
         }
 
-        let is_new_manifest = !self.manifests.contains_key(&advertised.manifest_id);
-        if is_new_manifest && self.manifests.len() >= MAX_TRUSTED_MANIFESTS {
-            return Err(ManifestCatalogError::ManifestQuotaExceeded {
-                limit: MAX_TRUSTED_MANIFESTS,
-            });
-        }
-        self.manifests
-            .insert(advertised.manifest_id, advertised.clone());
-        Ok(())
+        Ok(TrustedHistoricalManifest {
+            manifest: Arc::new(advertised.clone()),
+            anchor_manifest_id: anchor.manifest_id,
+            governance: Arc::clone(&self.governance),
+            operation_ids: closure
+                .iter()
+                .map(|operation| operation.unsigned.governance_op_id)
+                .collect::<Vec<_>>()
+                .into(),
+        })
     }
 
     #[must_use]
@@ -482,6 +584,56 @@ impl ManifestCatalog {
             limits,
         )
     }
+}
+
+/// Requires packet authorship entry to remain fully unchanged and currently active.
+pub fn evaluate_historical_packet_author(
+    historical: &TrustedHistoricalManifest,
+    current: &TrustedManifestAnchor,
+    device_id: DeviceId,
+    device_generation: u32,
+) -> Result<(), HistoricalPacketAuthorError> {
+    if historical.manifest().id_body.account_id != current.account_id {
+        return Err(HistoricalPacketAuthorError::IncomparableAuthority);
+    }
+    if historical.anchor_manifest_id != current.manifest_id {
+        return Err(HistoricalPacketAuthorError::UntrustedHistoricalAuthority);
+    }
+    let historical_entry = find_active_device(historical.manifest(), device_id, device_generation)
+        .ok_or(HistoricalPacketAuthorError::HistoricalAuthorMissing)?;
+    let current_entry = find_active_device(current.manifest(), device_id, device_generation)
+        .ok_or(HistoricalPacketAuthorError::CurrentAuthorInactive)?;
+    if historical_entry != current_entry {
+        return Err(HistoricalPacketAuthorError::GovernanceEntryChanged);
+    }
+    Ok(())
+}
+
+fn find_active_device(
+    manifest: &DeviceManifest,
+    device_id: DeviceId,
+    device_generation: u32,
+) -> Option<&ActiveDeviceEntry> {
+    manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| entry.device_id == device_id && entry.device_generation == device_generation)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum HistoricalPacketAuthorError {
+    #[error("historical packet authority belongs to a different account")]
+    IncomparableAuthority,
+    #[error("historical packet authority was not validated under this current anchor")]
+    UntrustedHistoricalAuthority,
+    #[error("historical manifest does not contain the packet author")]
+    HistoricalAuthorMissing,
+    #[error("packet author generation is no longer active in the current manifest")]
+    CurrentAuthorInactive,
+    #[error("packet author governance entry changed after historical authorship")]
+    GovernanceEntryChanged,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -836,7 +988,24 @@ fn add_evidence_bytes(
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_MANIFEST_GOVERNANCE_BYTES, ManifestCatalogError, add_evidence_bytes};
+    use std::{collections::BTreeMap, sync::Arc};
+
+    use hub_core::{
+        governance::GovernanceRefs,
+        ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId},
+        manifest::{
+            ActiveDeviceEntry, ActiveDevices, DeviceManifest, DirectAddresses, ManifestIdBody,
+            RelayUrls, TransportBindingUnsigned,
+        },
+        wire::WireVersion,
+    };
+    use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource};
+
+    use super::{
+        HistoricalPacketAuthorError, MAX_MANIFEST_GOVERNANCE_BYTES, ManifestCatalogError,
+        TrustedHistoricalManifest, TrustedManifestAnchor, add_evidence_bytes,
+        evaluate_historical_packet_author,
+    };
 
     #[test]
     fn evidence_byte_limit_accepts_boundary_and_rejects_boundary_plus_one() {
@@ -858,5 +1027,137 @@ mod tests {
                 limit: MAX_MANIFEST_GOVERNANCE_BYTES,
             })
         );
+    }
+
+    #[test]
+    fn packet_author_compatibility_types_governance_entry_and_generation_changes() {
+        let author = device(1, 1);
+        let replacement = device(2, 1);
+        let historical_manifest = manifest(&author, 10);
+
+        for mutation in [
+            EntryMutation::SigningKey,
+            EntryMutation::EncryptionKey,
+            EntryMutation::BaselineBinding,
+        ] {
+            let (historical, mut anchor) = trusted_pair(&historical_manifest);
+            let current = Arc::make_mut(&mut anchor.manifest);
+            let mut entries = current.id_body.active_devices.as_slice().to_vec();
+            let entry = &mut entries[0];
+            match mutation {
+                EntryMutation::SigningKey => {
+                    entry.signing_public_key = replacement.signing_key().public_key();
+                }
+                EntryMutation::EncryptionKey => {
+                    entry.encryption_public_key = replacement.encryption_key().public_key();
+                }
+                EntryMutation::BaselineBinding => {
+                    entry.transport_binding = binding(&author, 11);
+                }
+            }
+            current.id_body.active_devices = ActiveDevices::new(entries).unwrap();
+            assert_eq!(
+                evaluate_historical_packet_author(
+                    &historical,
+                    &anchor,
+                    author.device_id(),
+                    author.generation(),
+                ),
+                Err(HistoricalPacketAuthorError::GovernanceEntryChanged)
+            );
+        }
+
+        let (historical, mut anchor) = trusted_pair(&historical_manifest);
+        let current = Arc::make_mut(&mut anchor.manifest);
+        let mut entries = current.id_body.active_devices.as_slice().to_vec();
+        entries[0].device_generation = 2;
+        current.id_body.active_devices = ActiveDevices::new(entries).unwrap();
+        assert_eq!(
+            evaluate_historical_packet_author(
+                &historical,
+                &anchor,
+                author.device_id(),
+                author.generation(),
+            ),
+            Err(HistoricalPacketAuthorError::CurrentAuthorInactive)
+        );
+    }
+
+    #[derive(Clone, Copy)]
+    enum EntryMutation {
+        SigningKey,
+        EncryptionKey,
+        BaselineBinding,
+    }
+
+    fn trusted_pair(
+        manifest: &DeviceManifest,
+    ) -> (TrustedHistoricalManifest, TrustedManifestAnchor) {
+        let manifest = Arc::new(manifest.clone());
+        (
+            TrustedHistoricalManifest {
+                manifest: Arc::clone(&manifest),
+                anchor_manifest_id: manifest.manifest_id,
+                governance: Arc::new(BTreeMap::new()),
+                operation_ids: Arc::new([]),
+            },
+            TrustedManifestAnchor {
+                account_id: manifest.id_body.account_id,
+                manifest_id: manifest.manifest_id,
+                manifest,
+                closure_ids: Arc::default(),
+            },
+        )
+    }
+
+    fn manifest(device: &DeviceKeyBundle, endpoint: u8) -> DeviceManifest {
+        DeviceManifest {
+            version: WireVersion::new(),
+            manifest_id: ManifestId::from_bytes([3; 32]),
+            id_body: ManifestIdBody {
+                version: WireVersion::new(),
+                account_id: AccountId::from_bytes([4; 32]),
+                generation: 1,
+                governance_heads: GovernanceRefs::new(Vec::new()).unwrap(),
+                active_devices: ActiveDevices::new(vec![ActiveDeviceEntry {
+                    device_id: device.device_id(),
+                    device_generation: device.generation(),
+                    signing_public_key: device.signing_key().public_key(),
+                    encryption_public_key: device.encryption_key().public_key(),
+                    transport_binding: binding(device, endpoint),
+                }])
+                .unwrap(),
+                mailbox_inbox_id: MailboxInboxId::from_bytes([5; 32]),
+            },
+        }
+    }
+
+    fn binding(device: &DeviceKeyBundle, endpoint: u8) -> hub_core::manifest::TransportBinding {
+        device
+            .sign_transport_binding(TransportBindingUnsigned {
+                version: WireVersion::new(),
+                account_id: AccountId::from_bytes([4; 32]),
+                device_id: device.device_id(),
+                device_generation: device.generation(),
+                iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint; 32]),
+                addressing_generation: u32::from(endpoint),
+                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+            })
+            .unwrap()
+    }
+
+    fn device(marker: u8, generation: u32) -> DeviceKeyBundle {
+        DeviceKeyBundle::generate(generation, &mut PatternEntropy(marker)).unwrap()
+    }
+
+    struct PatternEntropy(u8);
+
+    impl EntropySource for PatternEntropy {
+        fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+            destination.fill(self.0);
+            self.0 = self.0.wrapping_add(1);
+            Ok(())
+        }
     }
 }

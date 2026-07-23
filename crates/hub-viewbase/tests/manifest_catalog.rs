@@ -21,8 +21,9 @@ pub use governance::{reduce_governance, validate_complete_governance};
 mod manifest_catalog;
 
 use manifest_catalog::{
-    MAX_MANIFEST_GOVERNANCE_BYTES, MAX_MANIFEST_GOVERNANCE_OPERATIONS, MAX_TRUSTED_MANIFESTS,
-    ManifestCatalog, ManifestCatalogError, ManifestCatalogLimits,
+    HistoricalPacketAuthorError, MAX_MANIFEST_GOVERNANCE_BYTES, MAX_MANIFEST_GOVERNANCE_OPERATIONS,
+    MAX_TRUSTED_MANIFESTS, ManifestCatalog, ManifestCatalogError, ManifestCatalogLimits,
+    evaluate_historical_packet_author,
 };
 
 const MNEMONIC_A: &str =
@@ -218,6 +219,171 @@ fn trusted_catalog_inserts_valid_historical_manifest() {
         .unwrap();
 
     assert_eq!(cached.manifest(historical.manifest_id), Some(&historical));
+}
+
+#[test]
+fn trusted_historical_manifest_returns_exact_deterministic_ancestor_closure() {
+    let fixture = Fixture::new(MNEMONIC_A);
+    let root = fixture.authorize(&fixture.device_a, refs([]), 0, 10);
+    let left = fixture.authorize(&fixture.device(2, 1), refs([id(&root)]), 1, 11);
+    let right = fixture.authorize(&fixture.device(3, 1), refs([id(&root)]), 1, 12);
+    let historical = manifest(&fixture, &[root.clone(), left.clone(), right.clone()]);
+    let mut descendant_parents = vec![id(&left), id(&right)];
+    descendant_parents.sort_unstable();
+    let descendant = fixture.authorize(
+        &fixture.device(4, 1),
+        GovernanceRefs::new(descendant_parents).unwrap(),
+        2,
+        13,
+    );
+    let operations = vec![right.clone(), descendant, root.clone(), left.clone()];
+    let current = manifest(&fixture, &operations);
+    let complete = validate_complete_governance(fixture.root.account_id(), &operations).unwrap();
+    let mut catalog = ManifestCatalog::new();
+    catalog
+        .seed_from_complete_governance(&current, &operations, &complete)
+        .unwrap();
+    let anchor = catalog
+        .trusted_manifest_anchor(current.manifest_id)
+        .unwrap();
+
+    let trusted = catalog
+        .validate_historical_manifest(&historical, &anchor)
+        .unwrap();
+    let mut expected_ids = vec![id(&root), id(&left), id(&right)];
+    expected_ids.sort_unstable();
+    assert_eq!(trusted.manifest(), &historical);
+    assert_eq!(trusted.operation_ids(), expected_ids);
+    assert_eq!(
+        trusted
+            .operations()
+            .map(|operation| operation.unsigned.governance_op_id)
+            .collect::<Vec<_>>(),
+        expected_ids
+    );
+}
+
+#[test]
+fn historical_packet_author_accepts_unchanged_entry_and_benign_device_advance() {
+    let fixture = Fixture::new(MNEMONIC_A);
+    let historical_op = fixture.authorize(&fixture.device_a, refs([]), 0, 10);
+    let historical = manifest(&fixture, std::slice::from_ref(&historical_op));
+    let added = fixture.authorize(&fixture.device(2, 1), refs([id(&historical_op)]), 1, 11);
+    let operations = vec![historical_op, added];
+    let current = manifest(&fixture, &operations);
+    let complete = validate_complete_governance(fixture.root.account_id(), &operations).unwrap();
+    let mut catalog = ManifestCatalog::new();
+    catalog
+        .seed_from_complete_governance(&current, &operations, &complete)
+        .unwrap();
+    let anchor = catalog
+        .trusted_manifest_anchor(current.manifest_id)
+        .unwrap();
+    let trusted = catalog
+        .validate_historical_manifest(&historical, &anchor)
+        .unwrap();
+
+    assert_eq!(
+        evaluate_historical_packet_author(
+            &trusted,
+            &anchor,
+            fixture.device_a.device_id(),
+            fixture.device_a.generation(),
+        ),
+        Ok(())
+    );
+}
+
+#[test]
+fn historical_packet_author_rejects_inactive_untrusted_and_incomparable_authority() {
+    let fixture = Fixture::new(MNEMONIC_A);
+    let historical_op = fixture.authorize(&fixture.device_a, refs([]), 0, 10);
+    let historical = manifest(&fixture, std::slice::from_ref(&historical_op));
+    let device_b = fixture.device(2, 1);
+    let added = fixture.authorize(&device_b, refs([id(&historical_op)]), 1, 11);
+    let revoked = fixture
+        .root
+        .revoke_device(
+            fixture.device_a.device_id(),
+            fixture.device_a.generation(),
+            0,
+            None,
+            refs([id(&added)]),
+            2,
+        )
+        .unwrap();
+    let operations = vec![historical_op.clone(), added.clone(), revoked];
+    let current = manifest(&fixture, &operations);
+    let complete = validate_complete_governance(fixture.root.account_id(), &operations).unwrap();
+    let mut catalog = ManifestCatalog::new();
+    catalog
+        .seed_from_complete_governance(&current, &operations, &complete)
+        .unwrap();
+    let anchor = catalog
+        .trusted_manifest_anchor(current.manifest_id)
+        .unwrap();
+    let trusted = catalog
+        .validate_historical_manifest(&historical, &anchor)
+        .unwrap();
+    assert_eq!(
+        evaluate_historical_packet_author(
+            &trusted,
+            &anchor,
+            fixture.device_a.device_id(),
+            fixture.device_a.generation(),
+        ),
+        Err(HistoricalPacketAuthorError::CurrentAuthorInactive)
+    );
+
+    let older_current = manifest(&fixture, &[historical_op.clone(), added.clone()]);
+    let older_complete = validate_complete_governance(
+        fixture.root.account_id(),
+        &[historical_op.clone(), added.clone()],
+    )
+    .unwrap();
+    let mut older_catalog = ManifestCatalog::new();
+    older_catalog
+        .seed_from_complete_governance(&older_current, &[historical_op, added], &older_complete)
+        .unwrap();
+    let older_anchor = older_catalog
+        .trusted_manifest_anchor(older_current.manifest_id)
+        .unwrap();
+    assert_eq!(
+        evaluate_historical_packet_author(
+            &trusted,
+            &older_anchor,
+            fixture.device_a.device_id(),
+            fixture.device_a.generation(),
+        ),
+        Err(HistoricalPacketAuthorError::UntrustedHistoricalAuthority)
+    );
+
+    let foreign = Fixture::new(MNEMONIC_B);
+    let foreign_op = foreign.authorize(&foreign.device_a, refs([]), 0, 20);
+    let foreign_manifest = manifest(&foreign, std::slice::from_ref(&foreign_op));
+    let foreign_complete =
+        validate_complete_governance(foreign.root.account_id(), std::slice::from_ref(&foreign_op))
+            .unwrap();
+    let mut foreign_catalog = ManifestCatalog::new();
+    foreign_catalog
+        .seed_from_complete_governance(
+            &foreign_manifest,
+            std::slice::from_ref(&foreign_op),
+            &foreign_complete,
+        )
+        .unwrap();
+    let foreign_anchor = foreign_catalog
+        .trusted_manifest_anchor(foreign_manifest.manifest_id)
+        .unwrap();
+    assert_eq!(
+        evaluate_historical_packet_author(
+            &trusted,
+            &foreign_anchor,
+            fixture.device_a.device_id(),
+            fixture.device_a.generation(),
+        ),
+        Err(HistoricalPacketAuthorError::IncomparableAuthority)
+    );
 }
 
 #[test]
