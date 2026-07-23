@@ -150,8 +150,10 @@ pub use pairing_catch_up::{
     PairingCatchUpStoreError,
 };
 pub use peer_governance::{
-    PeerGovernanceFrontierGuard, PeerGovernanceRepository, PeerGovernanceSnapshot,
-    PeerGovernanceStoreError,
+    PeerGovernanceDeltaApplyError, PeerGovernanceDeltaApplyOutcome,
+    PeerGovernanceDeltaPrepareError, PeerGovernanceFrontierGuard, PeerGovernanceRepository,
+    PeerGovernanceSnapshot, PeerGovernanceStoreError, PreparedPeerGovernanceDelta,
+    PreparedPeerGovernanceExpected, PreparedPeerGovernanceOperation,
 };
 pub use peer_governance_refresh::{
     PeerGovernanceRefresh, PeerGovernanceRefreshRepository, PeerGovernanceRefreshState,

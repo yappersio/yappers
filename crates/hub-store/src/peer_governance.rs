@@ -23,6 +23,14 @@ use redb::{
 
 use crate::{Store, StoreError, repository_usage, schema};
 
+pub(crate) mod prepared_delta;
+
+pub use prepared_delta::{
+    PeerGovernanceDeltaApplyError, PeerGovernanceDeltaApplyOutcome,
+    PeerGovernanceDeltaPrepareError, PreparedPeerGovernanceDelta, PreparedPeerGovernanceExpected,
+    PreparedPeerGovernanceOperation,
+};
+
 const EVIDENCE_KEY_BYTES: usize = 96;
 const FRONTIER_KEY_BYTES: usize = 64;
 const MAX_RECORDS_PER_DIRECTORY: u64 = 200_000;
@@ -75,6 +83,83 @@ impl PeerGovernanceFrontierGuard {
 thread_local! {
     static PAIR_SNAPSHOT_IN_WRITE_CALLS: Cell<usize> = const { Cell::new(0) };
     static LOAD_PAIR_IN_WRITE_CALLS: Cell<usize> = const { Cell::new(0) };
+    static PREPARED_WRITER_ACTIVE: Cell<bool> = const { Cell::new(false) };
+    static PREPARED_WRITER_ACTIVITY: Cell<PreparedWriterActivity> =
+        const { Cell::new(PreparedWriterActivity::NONE) };
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PreparedWriterActivity {
+    pub(crate) point_reads: usize,
+    pub(crate) closure_iterations: usize,
+    pub(crate) closure_decodes: usize,
+    pub(crate) trust_reductions: usize,
+}
+
+#[cfg(test)]
+impl PreparedWriterActivity {
+    const NONE: Self = Self {
+        point_reads: 0,
+        closure_iterations: 0,
+        closure_decodes: 0,
+        trust_reductions: 0,
+    };
+}
+
+#[cfg(test)]
+pub(crate) struct PreparedWriterActivityGuard;
+
+#[cfg(test)]
+impl Drop for PreparedWriterActivityGuard {
+    fn drop(&mut self) {
+        PREPARED_WRITER_ACTIVE.set(false);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn begin_prepared_writer_activity() -> PreparedWriterActivityGuard {
+    assert!(!PREPARED_WRITER_ACTIVE.replace(true));
+    PreparedWriterActivityGuard
+}
+
+#[cfg(test)]
+pub(crate) fn reset_prepared_writer_activity() {
+    PREPARED_WRITER_ACTIVITY.set(PreparedWriterActivity::NONE);
+}
+
+#[cfg(test)]
+pub(crate) fn prepared_writer_activity() -> PreparedWriterActivity {
+    PREPARED_WRITER_ACTIVITY.get()
+}
+
+#[cfg(test)]
+pub(crate) fn record_prepared_writer_point_read() {
+    record_prepared_writer_activity(|activity| activity.point_reads += 1);
+}
+
+#[cfg(test)]
+pub(crate) fn record_prepared_writer_trust_reduction() {
+    record_prepared_writer_activity(|activity| activity.trust_reductions += 1);
+}
+
+#[cfg(test)]
+fn record_prepared_writer_closure_iteration() {
+    record_prepared_writer_activity(|activity| activity.closure_iterations += 1);
+}
+
+#[cfg(test)]
+fn record_prepared_writer_closure_decode() {
+    record_prepared_writer_activity(|activity| activity.closure_decodes += 1);
+}
+
+#[cfg(test)]
+fn record_prepared_writer_activity(update: impl FnOnce(&mut PreparedWriterActivity)) {
+    if PREPARED_WRITER_ACTIVE.get() {
+        let mut activity = PREPARED_WRITER_ACTIVITY.get();
+        update(&mut activity);
+        PREPARED_WRITER_ACTIVITY.set(activity);
+    }
 }
 
 #[cfg(test)]
@@ -593,6 +678,8 @@ pub(crate) fn validate_closure(
     peer_account: AccountId,
     governance: &[RootGovernanceEnvelope],
 ) -> Result<(), PeerGovernanceStoreError> {
+    #[cfg(test)]
+    record_prepared_writer_trust_reduction();
     if local_account == peer_account || governance.is_empty() {
         return Err(PeerGovernanceStoreError::InvalidEvidence);
     }
@@ -675,6 +762,8 @@ fn load_pair<T>(
 where
     T: ReadableTable<&'static [u8], &'static [u8]>,
 {
+    #[cfg(test)]
+    record_prepared_writer_closure_iteration();
     let (start, end) = evidence_range(local_account, peer_account);
     let mut result = BTreeMap::new();
     for entry in table
@@ -683,6 +772,8 @@ where
     {
         let (key, value) = entry.map_err(StoreError::from)?;
         let (_, _, operation_id) = decode_evidence_key(key.value())?;
+        #[cfg(test)]
+        record_prepared_writer_closure_decode();
         let envelope = decode_canonical_body::<RootGovernanceEnvelope>(value.value())
             .map_err(|_| PeerGovernanceStoreError::Corrupt)?;
         if envelope.unsigned.governance_op_id != operation_id

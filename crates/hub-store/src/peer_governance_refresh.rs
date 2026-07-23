@@ -32,8 +32,8 @@ use crate::{
 mod audit;
 mod persistence;
 pub(crate) use audit::audit;
-pub(crate) use persistence::refresh_exists_in_write;
 use persistence::*;
+pub(crate) use persistence::{refresh_exists_in_read, refresh_exists_in_write};
 
 const REFRESH_KEY_BYTES: usize = 64;
 const STAGING_KEY_BYTES: usize = 128;

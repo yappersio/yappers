@@ -25,6 +25,19 @@ pub(crate) fn refresh_exists_in_write(
         .is_some())
 }
 
+pub(crate) fn refresh_exists_in_read(
+    read: &redb::ReadTransaction,
+    local: AccountId,
+    peer: AccountId,
+) -> Result<bool, PeerGovernanceStoreError> {
+    Ok(read
+        .open_table(schema::PEER_GOVERNANCE_REFRESH)
+        .map_err(StoreError::from)?
+        .get(refresh_key(local, peer).as_slice())
+        .map_err(StoreError::from)?
+        .is_some())
+}
+
 pub(super) fn put_marker(
     write: &WriteTransaction,
     marker: &PeerGovernanceRefresh,
