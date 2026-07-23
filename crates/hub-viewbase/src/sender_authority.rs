@@ -6,6 +6,7 @@ use hub_core::{
     ids::{
         AccountId, DeviceId, GovernanceOpId, IrohEndpointId, ManifestId, SenderAuthorityBindingId,
     },
+    limits::ACTIVE_DEVICES,
     manifest::{ActiveDeviceEntry, DeviceManifest, TransportBinding},
     manifest_authority::{ManifestAuthorityCommitment, derive_receipt_authority_subject_id},
     packet::PacketEnvelope,
@@ -70,6 +71,32 @@ pub enum PersistedPeerTransport<'a> {
         generation: u32,
         competing_fingerprints: &'a [TransportEvidenceFingerprint],
     },
+}
+
+/// One durable non-absent transport frontier record for a peer device selector.
+///
+/// Missing selectors represent `Absent`; callers must pass every stored record
+/// for the peer so ownership can be checked as a complete bounded book.
+#[derive(Clone, Copy, Debug)]
+pub enum PersistedPeerTransportRecord<'a> {
+    Selected {
+        selector: DeviceSelector,
+        binding: &'a TransportBinding,
+    },
+    Conflicted {
+        selector: DeviceSelector,
+        first: &'a TransportBinding,
+        second: &'a TransportBinding,
+    },
+}
+
+impl PersistedPeerTransportRecord<'_> {
+    #[must_use]
+    pub const fn selector(&self) -> DeviceSelector {
+        match self {
+            Self::Selected { selector, .. } | Self::Conflicted { selector, .. } => *selector,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -138,6 +165,27 @@ pub struct TransportCasSnapshot {
 }
 
 impl TransportCasSnapshot {
+    /// Rebuilds one selector's snapshot from a trusted peer manifest and its full durable book.
+    ///
+    /// Store callers must use this read-side boundary before a write transaction.
+    /// It verifies selected bindings under active device keys and rejects incomplete,
+    /// noncanonical, stale, or orphaned owner state before fingerprinting.
+    pub fn from_persisted(
+        anchor: &TrustedManifestAnchor,
+        selector: DeviceSelector,
+        records: &[PersistedPeerTransportRecord<'_>],
+        endpoint_owners: &[EndpointOwner],
+    ) -> Result<Self, SenderAuthorityError> {
+        validate_persisted_transport_book(anchor, selector, records, endpoint_owners)?;
+        let state = records
+            .iter()
+            .find(|record| record.selector() == selector)
+            .map(record_transport_state)
+            .transpose()?
+            .unwrap_or(TransportCasState::Absent);
+        Self::from_state(state, endpoint_owners.to_vec())
+    }
+
     #[must_use]
     pub const fn fingerprint(&self) -> &[u8; 32] {
         &self.fingerprint
@@ -709,8 +757,7 @@ fn evaluate_transport(
         .as_ref()
         .ok_or(SenderAuthorityError::InvalidTransport)?;
     let binding = selected.binding();
-    verify_transport_binding(signer.signing_public_key, binding)
-        .map_err(|_| SenderAuthorityError::InvalidTransportSignature)?;
+    verify_active_transport_binding(signer, binding)?;
     if binding.unsigned.account_id != current.id_body.account_id
         || binding.unsigned.device_id != signer.device_id
         || binding.unsigned.device_generation != signer.device_generation
@@ -806,6 +853,15 @@ fn validate_persisted_selector(
     Ok(())
 }
 
+fn verify_active_transport_binding(
+    active: &ActiveDeviceEntry,
+    binding: &TransportBinding,
+) -> Result<(), SenderAuthorityError> {
+    verify_transport_binding(active.signing_public_key, binding)
+        .map(|_| ())
+        .map_err(|_| SenderAuthorityError::InvalidTransportSignature)
+}
+
 fn reject_endpoint_conflict(
     current: &DeviceManifest,
     selector: DeviceSelector,
@@ -879,6 +935,13 @@ impl TransportCasSnapshot {
                 }
             }
         };
+        Self::from_state(state, endpoint_owners)
+    }
+
+    fn from_state(
+        state: TransportCasState,
+        endpoint_owners: Vec<EndpointOwner>,
+    ) -> Result<Self, SenderAuthorityError> {
         let bytes = transport_snapshot_bytes(&state, &endpoint_owners)?;
         Ok(Self {
             state,
@@ -891,17 +954,164 @@ impl TransportCasSnapshot {
     }
 }
 
+fn validate_persisted_transport_book(
+    anchor: &TrustedManifestAnchor,
+    selector: DeviceSelector,
+    records: &[PersistedPeerTransportRecord<'_>],
+    endpoint_owners: &[EndpointOwner],
+) -> Result<(), SenderAuthorityError> {
+    if records.len() > ACTIVE_DEVICES || endpoint_owners.len() > ACTIVE_DEVICES {
+        return Err(SenderAuthorityError::InvalidTransportState);
+    }
+    active_entry(
+        anchor.manifest(),
+        selector.device_id,
+        selector.device_generation,
+    )
+    .map_err(|_| SenderAuthorityError::InvalidTransportState)?;
+    validate_canonical_endpoint_owners(endpoint_owners)?;
+    if records
+        .windows(2)
+        .any(|pair| pair[0].selector() >= pair[1].selector())
+    {
+        return Err(SenderAuthorityError::InvalidTransportState);
+    }
+
+    let mut expected_owners = Vec::with_capacity(records.len());
+    for record in records {
+        let active = active_entry(
+            anchor.manifest(),
+            record.selector().device_id,
+            record.selector().device_generation,
+        )
+        .map_err(|_| SenderAuthorityError::InvalidTransportState)?;
+        match record {
+            PersistedPeerTransportRecord::Selected { selector, binding } => {
+                validate_persisted_selected_binding(anchor, *selector, binding, active)?;
+                expected_owners.push(EndpointOwner {
+                    endpoint_id: binding.unsigned.iroh_endpoint_id,
+                    selector: *selector,
+                });
+            }
+            PersistedPeerTransportRecord::Conflicted {
+                selector,
+                first,
+                second,
+            } => validate_persisted_conflict(anchor, *selector, first, second, active)?,
+        }
+    }
+    validate_canonical_endpoint_owners(&expected_owners)?;
+    if expected_owners != endpoint_owners {
+        return Err(SenderAuthorityError::InvalidEndpointOwners);
+    }
+    Ok(())
+}
+
+fn validate_persisted_selected_binding(
+    anchor: &TrustedManifestAnchor,
+    selector: DeviceSelector,
+    binding: &TransportBinding,
+    active: &ActiveDeviceEntry,
+) -> Result<(), SenderAuthorityError> {
+    validate_persisted_binding(anchor, selector, binding, active)?;
+    let baseline = &active.transport_binding;
+    if binding.unsigned.addressing_generation < baseline.unsigned.addressing_generation
+        || binding.unsigned.addressing_generation == baseline.unsigned.addressing_generation
+            && binding != baseline
+    {
+        return Err(SenderAuthorityError::InvalidTransportState);
+    }
+    Ok(())
+}
+
+fn validate_persisted_conflict(
+    anchor: &TrustedManifestAnchor,
+    selector: DeviceSelector,
+    first: &TransportBinding,
+    second: &TransportBinding,
+    active: &ActiveDeviceEntry,
+) -> Result<(), SenderAuthorityError> {
+    validate_persisted_binding(anchor, selector, first, active)?;
+    validate_persisted_binding(anchor, selector, second, active)?;
+    let generation = first.unsigned.addressing_generation;
+    let baseline = &active.transport_binding;
+    if generation != second.unsigned.addressing_generation
+        || generation < baseline.unsigned.addressing_generation
+        || generation == baseline.unsigned.addressing_generation
+            && first != baseline
+            && second != baseline
+        || TransportEvidenceFingerprint::from_binding(first)?
+            >= TransportEvidenceFingerprint::from_binding(second)?
+    {
+        return Err(SenderAuthorityError::InvalidTransportState);
+    }
+    Ok(())
+}
+
+fn validate_persisted_binding(
+    anchor: &TrustedManifestAnchor,
+    selector: DeviceSelector,
+    binding: &TransportBinding,
+    active: &ActiveDeviceEntry,
+) -> Result<(), SenderAuthorityError> {
+    validate_persisted_selector(binding, anchor.account_id(), selector)?;
+    binding
+        .unsigned
+        .validate_hint_order()
+        .map_err(|_| SenderAuthorityError::InvalidTransportState)?;
+    verify_active_transport_binding(active, binding)?;
+    Ok(())
+}
+
+fn record_transport_state(
+    record: &PersistedPeerTransportRecord<'_>,
+) -> Result<TransportCasState, SenderAuthorityError> {
+    match record {
+        PersistedPeerTransportRecord::Selected { binding, .. } => {
+            Ok(TransportCasState::Selected((*binding).clone()))
+        }
+        PersistedPeerTransportRecord::Conflicted { first, second, .. } => {
+            let mut competing_fingerprints = [
+                TransportEvidenceFingerprint::from_binding(first)?,
+                TransportEvidenceFingerprint::from_binding(second)?,
+            ];
+            competing_fingerprints.sort_unstable();
+            Ok(TransportCasState::Conflicted {
+                generation: first.unsigned.addressing_generation,
+                competing_fingerprints: competing_fingerprints.to_vec(),
+            })
+        }
+    }
+}
+
+fn validate_canonical_endpoint_owners(
+    endpoint_owners: &[EndpointOwner],
+) -> Result<(), SenderAuthorityError> {
+    if endpoint_owners
+        .iter()
+        .any(|owner| owner.selector.device_generation == 0)
+        || endpoint_owners
+            .windows(2)
+            .any(|pair| endpoint_owner_key(&pair[0]) >= endpoint_owner_key(&pair[1]))
+    {
+        return Err(SenderAuthorityError::InvalidEndpointOwners);
+    }
+    normalize_endpoint_owners(endpoint_owners).map(|_| ())
+}
+
+fn endpoint_owner_key(owner: &EndpointOwner) -> (DeviceId, u32, IrohEndpointId) {
+    (
+        owner.selector.device_id,
+        owner.selector.device_generation,
+        owner.endpoint_id,
+    )
+}
+
 fn normalize_endpoint_owners(
     endpoint_owners: &[EndpointOwner],
 ) -> Result<Vec<EndpointOwner>, SenderAuthorityError> {
     let mut owners = endpoint_owners.to_vec();
-    owners.sort_by_key(|owner| {
-        (
-            owner.selector.device_id,
-            owner.selector.device_generation,
-            owner.endpoint_id,
-        )
-    });
+    owners.sort_by_key(endpoint_owner_key);
     owners.dedup();
     for (index, owner) in owners.iter().enumerate() {
         for other in &owners[index + 1..] {

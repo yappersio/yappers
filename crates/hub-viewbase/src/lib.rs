@@ -122,11 +122,11 @@ pub use room_membership::{
 };
 pub use sender_authority::{
     DeviceSelector, EndpointOwner, GovernanceCas, GovernanceCasSnapshot, PacketAuthorityContext,
-    PersistedPeerAuthority, PersistedPeerTransport, PreparedPacketAuthority,
-    PreparedReceiptAuthority, PreparedTransportConflict, ReceiptAuthorityContext,
-    SelectedBindingCandidate, SelectedBindingMode, SenderAuthorityError, SenderAuthorityEvaluation,
-    TransportCasSnapshot, TransportEvidenceFingerprint, evaluate_packet_sender_authority,
-    evaluate_receipt_sender_authority,
+    PersistedPeerAuthority, PersistedPeerTransport, PersistedPeerTransportRecord,
+    PreparedPacketAuthority, PreparedReceiptAuthority, PreparedTransportConflict,
+    ReceiptAuthorityContext, SelectedBindingCandidate, SelectedBindingMode, SenderAuthorityError,
+    SenderAuthorityEvaluation, TransportCasSnapshot, TransportEvidenceFingerprint,
+    evaluate_packet_sender_authority, evaluate_receipt_sender_authority,
 };
 pub use source::{
     AcceptedSourceOperation, BufferedSourceOperation, MAX_SOURCE_CANONICAL_BYTES,
