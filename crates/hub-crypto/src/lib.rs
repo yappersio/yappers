@@ -114,7 +114,8 @@ pub use signing::{
     verify_receipt_for_manifest, verify_relationship_event_signature,
     verify_room_durability_claim_signature, verify_room_operation_signature,
     verify_room_provider_hint_signature, verify_room_session_proof_signature,
-    verify_root_governance, verify_stream_session_proof_signature, verify_transport_binding,
+    verify_root_governance, verify_sender_authority_binding_signature,
+    verify_stream_session_proof_signature, verify_transport_binding,
 };
 pub use stream_resume::{
     CryptographicallyVerifiedStreamResumeCapability, verify_stream_resume_capability,

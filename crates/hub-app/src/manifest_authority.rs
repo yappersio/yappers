@@ -18,6 +18,12 @@ use hub_core::{
     },
     packet::PacketEnvelope,
     receipt::Receipt,
+    sender_authority::{
+        AuthorityRole, PreparedSenderAuthority, SelectedTransportEvidence,
+        SenderAuthorityBindingUnsigned, SenderAuthorityClosureSource,
+        SenderAuthorityEvidenceSource, SenderAuthorityPagePlan, SenderAuthoritySubject,
+        derive_selected_transport_evidence_digest, prepare_sender_authority,
+    },
     wire::WireVersion,
 };
 use hub_crypto::{DeviceKeyBundle, verify_packet_signature, verify_transport_binding};
@@ -85,6 +91,11 @@ pub struct PacketRetryAuthority {
     envelope: Arc<PacketEnvelope>,
     authorship: PacketRetryAuthorship,
     current_admission: PacketRetryCurrentAdmission,
+}
+
+#[derive(Debug)]
+pub struct PacketRetryAuthorityProjection {
+    prepared: PreparedSenderAuthority,
 }
 
 impl PacketRetrySelectedTransport {
@@ -168,6 +179,111 @@ impl PacketRetryAuthority {
     pub const fn current_admission(&self) -> &PacketRetryCurrentAdmission {
         &self.current_admission
     }
+
+    pub fn project_sender_authority(
+        &self,
+        local_device: &DeviceKeyBundle,
+    ) -> Result<PacketRetryAuthorityProjection, PacketRetryAuthorityProjectionError> {
+        let envelope = self.envelope();
+        if local_device.device_id() != envelope.from_device
+            || local_device.generation() != envelope.from_device_generation
+        {
+            return Err(PacketRetryAuthorityProjectionError::LocalAuthorMismatch);
+        }
+        let current = self.current_admission.authority();
+        let (historical_closure, historical_inline) = if self
+            .authorship
+            .historical()
+            .manifest()
+            .manifest_id
+            == current.manifest().manifest_id
+        {
+            (
+                SenderAuthorityClosureSource::from_arc(Arc::clone(&current.operations)),
+                current.inline_manifest_proof.clone(),
+            )
+        } else {
+            let closure = self.authorship.historical().closure_source().clone();
+            let inline = inline_manifest_proof_for_iter(
+                self.authorship.historical().manifest(),
+                closure.iter(),
+            )?;
+            (closure, inline)
+        };
+        let authorship_source = SenderAuthorityEvidenceSource::from_closure_source(
+            self.authorship.historical().manifest().clone(),
+            historical_closure,
+            historical_inline,
+        )?;
+        let current_source = SenderAuthorityEvidenceSource::new(
+            current.manifest.clone(),
+            Arc::clone(&current.operations),
+            current.inline_manifest_proof.clone(),
+        )?;
+        let selected_transport = match self.current_admission.selected_transport().mode() {
+            PacketRetryTransportMode::Baseline => SelectedTransportEvidence::Baseline(
+                self.current_admission
+                    .selected_transport()
+                    .binding()
+                    .clone(),
+            ),
+            PacketRetryTransportMode::Dynamic => SelectedTransportEvidence::Dynamic(
+                self.current_admission
+                    .selected_transport()
+                    .binding()
+                    .clone(),
+            ),
+        };
+        let subject = SenderAuthoritySubject::Packet(envelope.packet_id);
+        let authorship_binding =
+            local_device.sign_sender_authority_binding(SenderAuthorityBindingUnsigned {
+                version: WireVersion::new(),
+                role: AuthorityRole::Authorship,
+                subject,
+                signer_device_id: envelope.from_device,
+                signer_device_generation: envelope.from_device_generation,
+                commitment: authorship_source.commitment().clone(),
+                selected_transport_digest: None,
+            })?;
+        let current_binding =
+            local_device.sign_sender_authority_binding(SenderAuthorityBindingUnsigned {
+                version: WireVersion::new(),
+                role: AuthorityRole::Current,
+                subject,
+                signer_device_id: envelope.from_device,
+                signer_device_generation: envelope.from_device_generation,
+                commitment: current_source.commitment().clone(),
+                selected_transport_digest: Some(derive_selected_transport_evidence_digest(
+                    &selected_transport,
+                )?),
+            })?;
+        let prepared = prepare_sender_authority(
+            authorship_binding,
+            current_binding,
+            selected_transport,
+            authorship_source,
+            current_source,
+        )?;
+        prepared.bundle().validate_packet_same_author()?;
+        Ok(PacketRetryAuthorityProjection { prepared })
+    }
+}
+
+impl PacketRetryAuthorityProjection {
+    #[must_use]
+    pub fn bundle(&self) -> &hub_core::sender_authority::SenderAuthorityBundle {
+        self.prepared.bundle()
+    }
+
+    #[must_use]
+    pub const fn page_plan(&self) -> &SenderAuthorityPagePlan {
+        self.prepared.page_plan()
+    }
+
+    #[must_use]
+    pub fn into_prepared(self) -> PreparedSenderAuthority {
+        self.prepared
+    }
 }
 
 impl From<ManifestProofBytes> for LocalManifestAuthority {
@@ -211,25 +327,7 @@ impl CurrentManifestAuthority {
         catalog.seed_from_complete_governance(&manifest, &operations, &governance)?;
         let commitment =
             ManifestAuthorityCommitment::from_manifest_and_envelopes(&manifest, &operations)?;
-        let inline_manifest_proof = if operations.len() <= MANIFEST_PROOF_OPERATIONS {
-            let proof = ManifestGovernanceProof {
-                version: WireVersion::new(),
-                manifest: manifest.clone(),
-                governance_operations: GovernanceProofOperations::new(operations.to_vec())?,
-                checkpoint: None,
-            };
-            match encode_canonical_body(&proof) {
-                Ok(encoded) => match ManifestProofBytes::new(encoded) {
-                    Ok(proof) => Some(proof),
-                    Err(LimitError::Bytes { .. }) => None,
-                    Err(error) => return Err(error.into()),
-                },
-                Err(hub_core::codec::CanonicalWireError::BodyTooLarge { .. }) => None,
-                Err(error) => return Err(error.into()),
-            }
-        } else {
-            None
-        };
+        let inline_manifest_proof = inline_manifest_proof_for(&manifest, &operations)?;
         Ok(Self {
             manifest,
             operations,
@@ -565,6 +663,38 @@ fn active_entry(
         .find(|entry| entry.device_id == device_id && entry.device_generation == device_generation)
 }
 
+fn inline_manifest_proof_for(
+    manifest: &DeviceManifest,
+    operations: &[RootGovernanceEnvelope],
+) -> Result<Option<ManifestProofBytes>, ManifestAuthorityError> {
+    inline_manifest_proof_for_iter(manifest, operations.iter())
+}
+
+fn inline_manifest_proof_for_iter<'a>(
+    manifest: &DeviceManifest,
+    operations: impl ExactSizeIterator<Item = &'a RootGovernanceEnvelope>,
+) -> Result<Option<ManifestProofBytes>, ManifestAuthorityError> {
+    if operations.len() > MANIFEST_PROOF_OPERATIONS {
+        return Ok(None);
+    }
+    let operations = operations.cloned().collect::<Vec<_>>();
+    let proof = ManifestGovernanceProof {
+        version: WireVersion::new(),
+        manifest: manifest.clone(),
+        governance_operations: GovernanceProofOperations::new(operations)?,
+        checkpoint: None,
+    };
+    match encode_canonical_body(&proof) {
+        Ok(encoded) => match ManifestProofBytes::new(encoded) {
+            Ok(proof) => Ok(Some(proof)),
+            Err(LimitError::Bytes { .. }) => Ok(None),
+            Err(error) => Err(error.into()),
+        },
+        Err(hub_core::codec::CanonicalWireError::BodyTooLarge { .. }) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum PacketRetryAuthorityError {
     #[error("retry packet envelope has invalid canonical integrity")]
@@ -603,6 +733,18 @@ pub enum PacketRetryAuthorityError {
     TransportBindingStore(TransportBindingStoreError),
     #[error(transparent)]
     Canonical(#[from] hub_core::codec::CanonicalWireError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PacketRetryAuthorityProjectionError {
+    #[error("local device is not the immutable packet author")]
+    LocalAuthorMismatch,
+    #[error(transparent)]
+    ManifestAuthority(#[from] ManifestAuthorityError),
+    #[error(transparent)]
+    SenderAuthority(#[from] hub_core::sender_authority::SenderAuthorityShapeError),
+    #[error(transparent)]
+    Crypto(#[from] hub_crypto::CryptoError),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -645,13 +787,15 @@ impl From<AccountRebuildError> for ManifestAuthorityError {
 mod tests {
     use hub_core::{
         governance::GovernanceRefs,
-        ids::{AccountId, DeliveryId, IrohEndpointId, MailboxInboxId},
+        ids::{AccountId, DeliveryId, IrohEndpointId, MailboxInboxId, ReceiptAuthoritySubjectId},
         manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
+        sender_authority::{AuthorityRole, SelectedTransportEvidence},
         wire::{ContentType, PacketKind, PacketNonce, PayloadClass},
     };
     use hub_crypto::{
         AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, PacketMetadata,
         VaultPassword, VaultRecordKind, encrypt_packet_with_nonce,
+        verify_manifest_authority_binding_signature, verify_sender_authority_binding_signature,
     };
     use hub_store::VaultKey;
 
@@ -828,6 +972,103 @@ mod tests {
             built.current_admission().selected_transport().mode(),
             PacketRetryTransportMode::Baseline
         );
+        let projection = built
+            .project_sender_authority(local.signing_device())
+            .unwrap();
+        let bundle = projection.bundle();
+        assert_eq!(bundle.roles[0].role, AuthorityRole::Authorship);
+        assert_eq!(bundle.roles[1].role, AuthorityRole::Current);
+        assert_ne!(
+            bundle.roles[0].binding.binding_id,
+            bundle.roles[1].binding.binding_id
+        );
+        assert_eq!(bundle.evidence.len(), 2);
+        assert_ne!(
+            bundle.roles[0].governance_evidence_ref,
+            bundle.roles[1].governance_evidence_ref
+        );
+        assert_eq!(
+            bundle.evidence.as_slice()[bundle.roles[0].governance_evidence_ref as usize].commitment,
+            bundle.roles[0].binding.unsigned.commitment
+        );
+        assert_eq!(
+            bundle.evidence.as_slice()[bundle.roles[1].governance_evidence_ref as usize].commitment,
+            bundle.roles[1].binding.unsigned.commitment
+        );
+        for slot in &bundle.roles {
+            verify_sender_authority_binding_signature(
+                local.signing_device().signing_key().public_key(),
+                &slot.binding,
+            )
+            .unwrap();
+            assert_eq!(
+                slot.binding.unsigned.subject,
+                SenderAuthoritySubject::Packet(envelope.packet_id)
+            );
+        }
+        let key = local.signing_device().signing_key().public_key();
+        let old = local
+            .signing_device()
+            .sign_manifest_authority_binding(ManifestAuthorityBindingUnsigned {
+                version: WireVersion::new(),
+                subject: ManifestAuthoritySubject::Packet(envelope.packet_id),
+                signer_device_id: envelope.from_device,
+                signer_device_generation: envelope.from_device_generation,
+                commitment: bundle.roles[0].binding.unsigned.commitment.clone(),
+            })
+            .unwrap();
+        let mut old_signature_on_sender = bundle.roles[0].binding.clone();
+        old_signature_on_sender.device_signature = old.device_signature;
+        assert!(verify_sender_authority_binding_signature(key, &old_signature_on_sender).is_err());
+        let mut sender_signature_on_old = old.clone();
+        sender_signature_on_old.device_signature = bundle.roles[0].binding.device_signature;
+        assert!(
+            verify_manifest_authority_binding_signature(key, &sender_signature_on_old).is_err()
+        );
+
+        let mut role_swap = bundle.roles[0].binding.clone();
+        role_swap.unsigned.role = AuthorityRole::Current;
+        role_swap.unsigned.selected_transport_digest =
+            bundle.roles[1].binding.unsigned.selected_transport_digest;
+        role_swap.binding_id =
+            hub_core::sender_authority::derive_sender_authority_binding_id(&role_swap.unsigned)
+                .unwrap();
+        assert!(verify_sender_authority_binding_signature(key, &role_swap).is_err());
+
+        let receipt_subject =
+            SenderAuthoritySubject::Receipt(ReceiptAuthoritySubjectId::from_bytes([71; 32]));
+        let mut packet_as_receipt = bundle.roles[0].binding.clone();
+        packet_as_receipt.unsigned.subject = receipt_subject;
+        packet_as_receipt.binding_id =
+            hub_core::sender_authority::derive_sender_authority_binding_id(
+                &packet_as_receipt.unsigned,
+            )
+            .unwrap();
+        assert!(verify_sender_authority_binding_signature(key, &packet_as_receipt).is_err());
+        let receipt_binding = local
+            .signing_device()
+            .sign_sender_authority_binding(SenderAuthorityBindingUnsigned {
+                version: WireVersion::new(),
+                role: AuthorityRole::Authorship,
+                subject: receipt_subject,
+                signer_device_id: envelope.from_device,
+                signer_device_generation: envelope.from_device_generation,
+                commitment: bundle.roles[0].binding.unsigned.commitment.clone(),
+                selected_transport_digest: None,
+            })
+            .unwrap();
+        let mut receipt_as_packet = receipt_binding;
+        receipt_as_packet.unsigned.subject = SenderAuthoritySubject::Packet(envelope.packet_id);
+        receipt_as_packet.binding_id =
+            hub_core::sender_authority::derive_sender_authority_binding_id(
+                &receipt_as_packet.unsigned,
+            )
+            .unwrap();
+        assert!(verify_sender_authority_binding_signature(key, &receipt_as_packet).is_err());
+        assert_eq!(
+            encode_canonical_body(built.envelope()).unwrap(),
+            original_bytes
+        );
 
         root.lock();
         local.lock();
@@ -907,6 +1148,20 @@ mod tests {
             selected.binding().unsigned.iroh_endpoint_id,
             IrohEndpointId::from_bytes([91; 32])
         );
+        let projection = built
+            .project_sender_authority(local.signing_device())
+            .unwrap();
+        match projection.bundle().roles[1]
+            .selected_transport
+            .as_ref()
+            .unwrap()
+        {
+            SelectedTransportEvidence::Dynamic(binding) => {
+                assert_eq!(binding, &dynamic);
+                assert_eq!(encode_canonical_body(binding).unwrap(), dynamic_bytes);
+            }
+            SelectedTransportEvidence::Baseline(_) => panic!("dynamic provenance was downgraded"),
+        }
     }
 
     #[test]

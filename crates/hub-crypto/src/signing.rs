@@ -54,6 +54,9 @@ use hub_core::{
     room_live::{RoomProviderHintUnsigned, SignedRoomProviderHint},
     room_operation::{RoomOperationUnsigned, SignedRoomOperation},
     room_session::{RoomSessionProofUnsigned, SignedRoomSessionProof},
+    sender_authority::{
+        SenderAuthorityBinding, SenderAuthorityBindingUnsigned, derive_sender_authority_binding_id,
+    },
     stream_resume::{StreamResumeCapability, StreamResumeCapabilityUnsigned},
     stream_session::{StreamSessionProof, StreamSessionProofUnsigned},
     wire::{Ed25519PublicKey, Ed25519Signature, WireVersion},
@@ -845,6 +848,43 @@ pub fn verify_manifest_authority_binding_signature(
     verify_canonical(
         signing_public_key,
         SignatureDomain::ManifestAuthorityBinding,
+        &binding.unsigned,
+        binding.device_signature,
+    )
+}
+
+pub(crate) fn sign_sender_authority_binding(
+    signing_key: &SigningSecret,
+    unsigned: SenderAuthorityBindingUnsigned,
+) -> Result<SenderAuthorityBinding, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let binding_id = derive_sender_authority_binding_id(&unsigned)
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let device_signature = sign_canonical(
+        signing_key,
+        SignatureDomain::SenderAuthorityBinding,
+        &unsigned,
+    )?;
+    Ok(SenderAuthorityBinding {
+        version: WireVersion::new(),
+        binding_id,
+        unsigned,
+        device_signature,
+    })
+}
+
+pub fn verify_sender_authority_binding_signature(
+    signing_public_key: Ed25519PublicKey,
+    binding: &SenderAuthorityBinding,
+) -> Result<(), CryptoError> {
+    binding
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    verify_canonical(
+        signing_public_key,
+        SignatureDomain::SenderAuthorityBinding,
         &binding.unsigned,
         binding.device_signature,
     )

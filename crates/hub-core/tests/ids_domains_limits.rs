@@ -9,6 +9,7 @@ use hub_core::ids::{
     MailboxItemId, MailboxLeaseId, MailboxRequestId, ManifestAuthorityBindingId,
     ManifestAuthorityEnvelopeDigest, ManifestAuthorityEvidenceSetHash, PairingSessionId,
     ReceiptAuthoritySubjectId, RelationshipEventId, RoomId, RoomOperationId,
+    SelectedTransportEvidenceDigest, SenderAuthorityBindingId,
 };
 use hub_core::limits;
 use hub_core::message::MessageType;
@@ -41,6 +42,8 @@ fn fixed_ids_preserve_exact_bytes_and_postcard_shape() {
     assert_eq!(ManifestAuthorityEvidenceSetHash::BYTE_LEN, 32);
     assert_eq!(ManifestAuthorityEnvelopeDigest::BYTE_LEN, 32);
     assert_eq!(ReceiptAuthoritySubjectId::BYTE_LEN, 32);
+    assert_eq!(SenderAuthorityBindingId::BYTE_LEN, 32);
+    assert_eq!(SelectedTransportEvidenceDigest::BYTE_LEN, 32);
 
     let delivery = DeliveryId::from_bytes([0xa5; 16]);
     assert_eq!(
@@ -280,6 +283,11 @@ fn signature_domain_registry_is_exact() {
         (
             SignatureDomain::ManifestAuthorityBinding,
             b"hub.manifest-authority-binding.v1".as_slice(),
+            MessageType::ManifestAuthority,
+        ),
+        (
+            SignatureDomain::SenderAuthorityBinding,
+            b"hub.sender-authority-binding.v1".as_slice(),
             MessageType::ManifestAuthority,
         ),
     ];

@@ -61,6 +61,7 @@ pub mod room_retention;
 pub mod room_retention_evidence;
 pub mod room_session;
 pub mod room_sync;
+pub mod sender_authority;
 pub mod sparse_merkle;
 pub mod stream;
 pub mod stream_resume;

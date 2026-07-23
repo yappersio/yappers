@@ -204,6 +204,11 @@ pub const SMALL_AVATAR_BYTES: usize = 65_536;
 pub const MANIFEST_PROOF_BYTES: usize = 65_536;
 pub const MANIFEST_PROOF_OPERATIONS: usize = 512;
 pub const MANIFEST_AUTHORITY_CARRIER_BODY_BYTES: usize = MANIFEST_PROOF_BYTES + 16 * 1024;
+pub const SENDER_AUTHORITY_EVIDENCE_SLOTS: usize = 2;
+pub const SENDER_AUTHORITY_COMBINED_OPERATIONS: usize = 200_000;
+pub const SENDER_AUTHORITY_COMBINED_CLOSURE_BYTES: usize = 128 * 1024 * 1024;
+pub const SENDER_AUTHORITY_SESSION_BYTES: usize = 128 * 1024 * 1024;
+pub const SENDER_AUTHORITY_BUNDLE_BODY_BYTES: usize = DEVICE_SYNC_CONTROL_BODY_BYTES;
 // version, submission secret, inbox id, item kind, item id, expiry, authority carrier
 pub const MAILBOX_SUBMIT_BODY_BYTES: usize = MANIFEST_AUTHORITY_CARRIER_BODY_BYTES + 92;
 // version, lease id, lease expiry, item kind, item id, authority carrier

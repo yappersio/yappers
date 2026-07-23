@@ -261,6 +261,9 @@ fn trusted_historical_manifest_returns_exact_deterministic_ancestor_closure() {
             .collect::<Vec<_>>(),
         expected_ids
     );
+    assert!(catalog.historical_source_shares_catalog_storage(&trusted));
+    let shared = trusted.closure_source().clone();
+    assert!(trusted.closure_source().shares_source_with(&shared));
 }
 
 #[test]

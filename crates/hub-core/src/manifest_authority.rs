@@ -136,25 +136,35 @@ impl ManifestAuthorityCommitment {
         manifest: &crate::manifest::DeviceManifest,
         envelopes: &[RootGovernanceEnvelope],
     ) -> Result<Self, ManifestAuthorityShapeError> {
+        let envelope_refs = envelopes.iter().collect::<Vec<_>>();
+        Self::from_manifest_and_envelope_refs(manifest, &envelope_refs)
+    }
+
+    pub fn from_manifest_and_envelope_refs(
+        manifest: &crate::manifest::DeviceManifest,
+        envelopes: &[&RootGovernanceEnvelope],
+    ) -> Result<Self, ManifestAuthorityShapeError> {
         manifest
             .validate_integrity()
             .map_err(|_| ManifestAuthorityShapeError::ManifestMismatch)?;
-        validate_exact_ancestor_closure(manifest.id_body.governance_heads.as_slice(), envelopes)?;
+        validate_exact_ancestor_closure_refs(
+            manifest.id_body.governance_heads.as_slice(),
+            envelopes,
+        )?;
         let commitment = Self {
             version: WireVersion::new(),
             account_id: manifest.id_body.account_id,
             target_manifest_id: manifest.manifest_id,
             target_manifest_generation: manifest.id_body.generation,
             target_governance_heads: manifest.id_body.governance_heads.clone(),
-            evidence_set_hash: derive_manifest_authority_evidence_set_hash(
+            evidence_set_hash: derive_manifest_authority_evidence_set_hash_refs(
                 manifest.id_body.account_id,
                 envelopes,
             )?,
             operation_count: u32::try_from(envelopes.len())
                 .map_err(|_| ManifestAuthorityShapeError::InvalidClosure)?,
-            aggregate_closure_byte_count: derive_manifest_authority_aggregate_closure_byte_count(
-                envelopes,
-            )?,
+            aggregate_closure_byte_count:
+                derive_manifest_authority_aggregate_closure_byte_count_refs(envelopes)?,
         };
         commitment.validate_shape()?;
         Ok(commitment)
@@ -370,7 +380,15 @@ impl ManifestAuthorityEvidenceSetBody {
         account_id: AccountId,
         envelopes: &[RootGovernanceEnvelope],
     ) -> Result<Self, ManifestAuthorityShapeError> {
-        if !valid_envelopes(account_id, envelopes) {
+        let envelope_refs = envelopes.iter().collect::<Vec<_>>();
+        Self::from_envelope_refs(account_id, &envelope_refs)
+    }
+
+    pub fn from_envelope_refs(
+        account_id: AccountId,
+        envelopes: &[&RootGovernanceEnvelope],
+    ) -> Result<Self, ManifestAuthorityShapeError> {
+        if !valid_envelope_refs(account_id, envelopes) {
             return Err(ManifestAuthorityShapeError::InvalidEvidenceSet);
         }
         let entries = envelopes
@@ -702,7 +720,15 @@ pub fn derive_manifest_authority_evidence_set_hash(
     account_id: AccountId,
     envelopes: &[RootGovernanceEnvelope],
 ) -> Result<ManifestAuthorityEvidenceSetHash, ManifestAuthorityShapeError> {
-    let body = ManifestAuthorityEvidenceSetBody::from_envelopes(account_id, envelopes)?;
+    let envelope_refs = envelopes.iter().collect::<Vec<_>>();
+    derive_manifest_authority_evidence_set_hash_refs(account_id, &envelope_refs)
+}
+
+pub fn derive_manifest_authority_evidence_set_hash_refs(
+    account_id: AccountId,
+    envelopes: &[&RootGovernanceEnvelope],
+) -> Result<ManifestAuthorityEvidenceSetHash, ManifestAuthorityShapeError> {
+    let body = ManifestAuthorityEvidenceSetBody::from_envelope_refs(account_id, envelopes)?;
     body.validate_shape()?;
     let bytes = encode_canonical_body(&body)
         .map_err(|_| ManifestAuthorityShapeError::InvalidEvidenceSet)?;
@@ -727,10 +753,17 @@ pub fn derive_manifest_authority_envelope_digest(
 pub fn derive_manifest_authority_aggregate_closure_byte_count(
     envelopes: &[RootGovernanceEnvelope],
 ) -> Result<u32, ManifestAuthorityShapeError> {
+    let envelope_refs = envelopes.iter().collect::<Vec<_>>();
+    derive_manifest_authority_aggregate_closure_byte_count_refs(&envelope_refs)
+}
+
+pub fn derive_manifest_authority_aggregate_closure_byte_count_refs(
+    envelopes: &[&RootGovernanceEnvelope],
+) -> Result<u32, ManifestAuthorityShapeError> {
     let bytes = envelopes.iter().try_fold(0usize, |total, envelope| {
         total
             .checked_add(
-                encode_canonical_body(envelope)
+                encode_canonical_body(*envelope)
                     .map_err(|_| ManifestAuthorityShapeError::InvalidClosure)?
                     .len(),
             )
@@ -745,6 +778,14 @@ pub fn derive_manifest_authority_aggregate_closure_byte_count(
 fn validate_exact_ancestor_closure(
     target_heads: &[GovernanceOpId],
     envelopes: &[RootGovernanceEnvelope],
+) -> Result<(), ManifestAuthorityShapeError> {
+    let envelope_refs = envelopes.iter().collect::<Vec<_>>();
+    validate_exact_ancestor_closure_refs(target_heads, &envelope_refs)
+}
+
+fn validate_exact_ancestor_closure_refs(
+    target_heads: &[GovernanceOpId],
+    envelopes: &[&RootGovernanceEnvelope],
 ) -> Result<(), ManifestAuthorityShapeError> {
     if !valid_heads(target_heads) {
         return Err(ManifestAuthorityShapeError::InvalidClosure);
@@ -777,6 +818,11 @@ fn valid_heads(heads: &[GovernanceOpId]) -> bool {
 }
 
 fn valid_envelopes(account_id: AccountId, envelopes: &[RootGovernanceEnvelope]) -> bool {
+    let envelope_refs = envelopes.iter().collect::<Vec<_>>();
+    valid_envelope_refs(account_id, &envelope_refs)
+}
+
+fn valid_envelope_refs(account_id: AccountId, envelopes: &[&RootGovernanceEnvelope]) -> bool {
     !envelopes.is_empty()
         && envelopes.len() <= MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_OPERATIONS
         && envelopes

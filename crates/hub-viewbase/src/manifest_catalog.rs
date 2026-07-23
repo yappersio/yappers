@@ -8,6 +8,7 @@ use hub_core::{
     governance::RootGovernanceEnvelope,
     ids::{AccountId, DeviceId, GovernanceOpId, ManifestId},
     manifest::{ActiveDeviceEntry, DeviceManifest, DeviceManifestCheckpoint},
+    sender_authority::{SenderAuthorityClosure, SenderAuthorityClosureSource},
 };
 use hub_crypto::{verify_governance_operation_crypto, verify_manifest_checkpoint};
 
@@ -59,6 +60,12 @@ pub struct TrustedManifestAnchor {
 pub struct TrustedHistoricalManifest {
     manifest: Arc<DeviceManifest>,
     anchor_manifest_id: ManifestId,
+    closure: Arc<HistoricalClosureSource>,
+    closure_source: SenderAuthorityClosureSource,
+}
+
+#[derive(Debug)]
+struct HistoricalClosureSource {
     governance: Arc<BTreeMap<GovernanceOpId, RootGovernanceEnvelope>>,
     operation_ids: Arc<[GovernanceOpId]>,
 }
@@ -98,18 +105,31 @@ impl TrustedHistoricalManifest {
 
     #[must_use]
     pub fn operation_ids(&self) -> &[GovernanceOpId] {
-        &self.operation_ids
+        &self.closure.operation_ids
     }
 
     #[must_use]
     pub fn operations(
         &self,
     ) -> impl DoubleEndedIterator<Item = &RootGovernanceEnvelope> + ExactSizeIterator {
-        self.operation_ids.iter().map(|operation_id| {
-            self.governance
-                .get(operation_id)
-                .expect("validated historical closure operation remains shared")
-        })
+        self.closure_source.iter()
+    }
+
+    #[must_use]
+    pub const fn closure_source(&self) -> &SenderAuthorityClosureSource {
+        &self.closure_source
+    }
+}
+
+impl SenderAuthorityClosure for HistoricalClosureSource {
+    fn len(&self) -> usize {
+        self.operation_ids.len()
+    }
+
+    fn envelope(&self, index: usize) -> Option<&RootGovernanceEnvelope> {
+        self.operation_ids
+            .get(index)
+            .and_then(|operation_id| self.governance.get(operation_id))
     }
 }
 
@@ -381,21 +401,35 @@ impl ManifestCatalog {
             return Err(ManifestCatalogError::ManifestMismatch);
         }
 
-        Ok(TrustedHistoricalManifest {
-            manifest: Arc::new(advertised.clone()),
-            anchor_manifest_id: anchor.manifest_id,
+        let closure = Arc::new(HistoricalClosureSource {
             governance: Arc::clone(&self.governance),
             operation_ids: closure
                 .iter()
                 .map(|operation| operation.unsigned.governance_op_id)
                 .collect::<Vec<_>>()
                 .into(),
+        });
+        let closure_source =
+            SenderAuthorityClosureSource::new(Arc::<HistoricalClosureSource>::clone(&closure));
+        Ok(TrustedHistoricalManifest {
+            manifest: Arc::new(advertised.clone()),
+            anchor_manifest_id: anchor.manifest_id,
+            closure,
+            closure_source,
         })
     }
 
     #[must_use]
     pub fn manifest(&self, manifest_id: ManifestId) -> Option<&DeviceManifest> {
         self.manifests.get(&manifest_id)
+    }
+
+    #[must_use]
+    pub fn historical_source_shares_catalog_storage(
+        &self,
+        historical: &TrustedHistoricalManifest,
+    ) -> bool {
+        Arc::ptr_eq(&self.governance, &historical.closure.governance)
     }
 
     #[must_use]
@@ -997,13 +1031,14 @@ mod tests {
             ActiveDeviceEntry, ActiveDevices, DeviceManifest, DirectAddresses, ManifestIdBody,
             RelayUrls, TransportBindingUnsigned,
         },
+        sender_authority::SenderAuthorityClosureSource,
         wire::WireVersion,
     };
     use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource};
 
     use super::{
-        HistoricalPacketAuthorError, MAX_MANIFEST_GOVERNANCE_BYTES, ManifestCatalogError,
-        TrustedHistoricalManifest, TrustedManifestAnchor, add_evidence_bytes,
+        HistoricalClosureSource, HistoricalPacketAuthorError, MAX_MANIFEST_GOVERNANCE_BYTES,
+        ManifestCatalogError, TrustedHistoricalManifest, TrustedManifestAnchor, add_evidence_bytes,
         evaluate_historical_packet_author,
     };
 
@@ -1094,12 +1129,18 @@ mod tests {
         manifest: &DeviceManifest,
     ) -> (TrustedHistoricalManifest, TrustedManifestAnchor) {
         let manifest = Arc::new(manifest.clone());
+        let closure = Arc::new(HistoricalClosureSource {
+            governance: Arc::new(BTreeMap::new()),
+            operation_ids: Arc::new([]),
+        });
+        let closure_source =
+            SenderAuthorityClosureSource::new(Arc::<HistoricalClosureSource>::clone(&closure));
         (
             TrustedHistoricalManifest {
                 manifest: Arc::clone(&manifest),
                 anchor_manifest_id: manifest.manifest_id,
-                governance: Arc::new(BTreeMap::new()),
-                operation_ids: Arc::new([]),
+                closure,
+                closure_source,
             },
             TrustedManifestAnchor {
                 account_id: manifest.id_body.account_id,

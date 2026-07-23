@@ -300,6 +300,16 @@ fixed_id!(
     32
 );
 fixed_id!(
+    /// Domain-separated identity of one signed sender-authority role binding.
+    SenderAuthorityBindingId,
+    32
+);
+fixed_id!(
+    /// Domain-separated digest of exact selected transport evidence.
+    SelectedTransportEvidenceDigest,
+    32
+);
+fixed_id!(
     /// Domain-separated identity of one signed manifest-refresh request.
     ManifestRefreshRequestId,
     32
