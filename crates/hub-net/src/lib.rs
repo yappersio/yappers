@@ -14,6 +14,7 @@ pub mod live_audio;
 pub mod protocols;
 pub mod resources;
 pub mod router;
+pub mod sender_authority_stream;
 pub mod streams;
 
 use hub_core::{
@@ -101,6 +102,12 @@ pub use resources::{
     HubTransportPath, wait_for_endpoint_addr_change,
 };
 pub use router::{HubProtocol, HubProtocolHandler, HubRouterBuildError, HubRouterBuilder};
+pub use sender_authority_stream::{
+    ReceivedSenderAuthority, SenderAuthorityStreamError, SenderAuthorityStreamSubject,
+    SenderAuthorityWriteReport, read_sender_authority_stream,
+    read_sender_authority_stream_with_cap, write_sender_authority_stream,
+    write_sender_authority_stream_with_cap,
+};
 
 #[must_use]
 pub fn hub_alpns() -> impl ExactSizeIterator<Item = &'static [u8]> {

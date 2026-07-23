@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     bounded::BoundedVec,
     codec::encode_canonical_body,
+    frame::FRAME_HEADER_LEN,
     governance::RootGovernanceEnvelope,
     hub_card_governance_bootstrap::{
         MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES,
@@ -58,7 +59,14 @@ pub struct SenderAuthorityPage {
 
 #[derive(Debug)]
 pub struct SenderAuthorityPagePlan {
+    bundle_digest: [u8; 32],
     evidence: Vec<PlannedEvidence>,
+}
+
+pub struct SenderAuthorityPageCursor<'a> {
+    plan: &'a SenderAuthorityPagePlan,
+    evidence_index: usize,
+    range_index: usize,
 }
 
 #[derive(Debug)]
@@ -206,6 +214,7 @@ impl SenderAuthorityPagePlan {
         bundle: &SenderAuthorityBundle,
         sources: Vec<SenderAuthorityEvidenceSource>,
     ) -> Result<Self, SenderAuthorityShapeError> {
+        let bundle_digest = page_plan_bundle_digest(bundle)?;
         let mut evidence = Vec::new();
         for (index, source) in sources.into_iter().enumerate() {
             let wire_evidence = &bundle.evidence.as_slice()[index];
@@ -229,7 +238,10 @@ impl SenderAuthorityPagePlan {
                 ranges,
             });
         }
-        Ok(Self { evidence })
+        Ok(Self {
+            bundle_digest,
+            evidence,
+        })
     }
 
     #[must_use]
@@ -258,42 +270,131 @@ impl SenderAuthorityPagePlan {
         &self,
         mut visitor: impl FnMut(&SenderAuthorityPage),
     ) -> Result<(), SenderAuthorityShapeError> {
-        for evidence in &self.evidence {
-            for (page_index, range) in evidence.ranges.iter().enumerate() {
-                let complete = page_index + 1 == evidence.ranges.len();
-                let page_envelopes: Vec<RootGovernanceEnvelope> = range
-                    .clone()
-                    .map(|index| {
-                        evidence
-                            .closure
-                            .envelope(index)
-                            .expect("planned authority closure index remains valid")
-                            .clone()
-                    })
-                    .collect();
-                let page = SenderAuthorityPage {
-                    version: WireVersion::new(),
-                    governance_evidence_ref: evidence.governance_evidence_ref,
-                    commitment: evidence.commitment.clone(),
-                    page_index: u32::try_from(page_index)
-                        .map_err(|_| SenderAuthorityShapeError::InvalidPageSequence)?,
-                    next_cursor: (!complete).then(|| {
-                        page_envelopes
-                            .last()
-                            .expect("planned authority page is non-empty")
-                            .unsigned
-                            .governance_op_id
-                    }),
-                    envelopes: SenderAuthorityPageEnvelopes::new(page_envelopes)
-                        .map_err(|_| SenderAuthorityShapeError::InvalidPage)?,
-                    complete,
-                };
-                page.validate_shape()?;
-                encode_canonical_body(&page).map_err(|_| SenderAuthorityShapeError::InvalidPage)?;
-                visitor(&page);
+        let mut cursor = self.cursor();
+        while let Some(page) = cursor.next_page()? {
+            visitor(&page);
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn cursor(&self) -> SenderAuthorityPageCursor<'_> {
+        SenderAuthorityPageCursor {
+            plan: self,
+            evidence_index: 0,
+            range_index: 0,
+        }
+    }
+
+    pub fn validate_for_bundle(
+        &self,
+        bundle: &SenderAuthorityBundle,
+    ) -> Result<(), SenderAuthorityShapeError> {
+        bundle.validate_shape()?;
+        if self.bundle_digest != page_plan_bundle_digest(bundle)? {
+            return Err(SenderAuthorityShapeError::PagePlanMismatch);
+        }
+        let expected = bundle
+            .evidence
+            .as_slice()
+            .iter()
+            .enumerate()
+            .filter(|(_, evidence)| evidence.requires_pages());
+        if expected.clone().count() != self.evidence.len() {
+            return Err(SenderAuthorityShapeError::PagePlanMismatch);
+        }
+        for ((index, wire), planned) in expected.zip(&self.evidence) {
+            if planned.governance_evidence_ref as usize != index
+                || planned.commitment != wire.commitment
+                || planned.ranges.is_empty()
+                || planned.closure.len() != wire.commitment.operation_count as usize
+            {
+                return Err(SenderAuthorityShapeError::PagePlanMismatch);
             }
         }
         Ok(())
+    }
+
+    pub fn exact_framed_bytes(&self) -> Result<usize, SenderAuthorityShapeError> {
+        let mut total = 0usize;
+        for evidence in &self.evidence {
+            for (page_index, range) in evidence.ranges.iter().enumerate() {
+                let complete = page_index + 1 == evidence.ranges.len();
+                let last = evidence
+                    .closure
+                    .envelope(range.end - 1)
+                    .ok_or(SenderAuthorityShapeError::InvalidPage)?;
+                let page = BorrowedSenderAuthorityPage {
+                    version: WireVersion::new(),
+                    governance_evidence_ref: evidence.governance_evidence_ref,
+                    commitment: &evidence.commitment,
+                    page_index: u32::try_from(page_index)
+                        .map_err(|_| SenderAuthorityShapeError::ArithmeticOverflow)?,
+                    envelopes: BorrowedClosureRange {
+                        closure: &evidence.closure,
+                        range: range.clone(),
+                    },
+                    next_cursor: (!complete).then_some(last.unsigned.governance_op_id),
+                    complete,
+                };
+                let body_bytes = postcard::experimental::serialized_size(&page)
+                    .map_err(|_| SenderAuthorityShapeError::InvalidPage)?;
+                total = total
+                    .checked_add(FRAME_HEADER_LEN)
+                    .and_then(|value| value.checked_add(body_bytes))
+                    .ok_or(SenderAuthorityShapeError::ArithmeticOverflow)?;
+            }
+        }
+        Ok(total)
+    }
+}
+
+impl SenderAuthorityPageCursor<'_> {
+    pub fn next_page(&mut self) -> Result<Option<SenderAuthorityPage>, SenderAuthorityShapeError> {
+        let Some(evidence) = self.plan.evidence.get(self.evidence_index) else {
+            return Ok(None);
+        };
+        let range = evidence
+            .ranges
+            .get(self.range_index)
+            .expect("planned authority evidence has at least one page");
+        let complete = self.range_index + 1 == evidence.ranges.len();
+        let page_envelopes: Vec<RootGovernanceEnvelope> = range
+            .clone()
+            .map(|index| {
+                evidence
+                    .closure
+                    .envelope(index)
+                    .expect("planned authority closure index remains valid")
+                    .clone()
+            })
+            .collect();
+        let page = SenderAuthorityPage {
+            version: WireVersion::new(),
+            governance_evidence_ref: evidence.governance_evidence_ref,
+            commitment: evidence.commitment.clone(),
+            page_index: u32::try_from(self.range_index)
+                .map_err(|_| SenderAuthorityShapeError::InvalidPageSequence)?,
+            next_cursor: (!complete).then(|| {
+                page_envelopes
+                    .last()
+                    .expect("planned authority page is non-empty")
+                    .unsigned
+                    .governance_op_id
+            }),
+            envelopes: SenderAuthorityPageEnvelopes::new(page_envelopes)
+                .map_err(|_| SenderAuthorityShapeError::InvalidPage)?,
+            complete,
+        };
+        page.validate_shape()?;
+
+        if complete {
+            self.evidence_index += 1;
+            self.range_index = 0;
+        } else {
+            self.range_index += 1;
+        }
+        Ok(Some(page))
     }
 }
 
@@ -431,6 +532,43 @@ impl SenderAuthorityPageSequence {
     }
 }
 
+impl SenderAuthorityBundle {
+    pub fn admitted_page_framed_bytes(&self) -> Result<usize, SenderAuthorityShapeError> {
+        self.validate_shape()?;
+        self.evidence
+            .as_slice()
+            .iter()
+            .enumerate()
+            .filter(|(_, evidence)| evidence.requires_pages())
+            .try_fold(0usize, |total, (index, evidence)| {
+                let metadata = SenderAuthorityPageMetadataAllowance {
+                    version: WireVersion::new(),
+                    governance_evidence_ref: u8::try_from(index)
+                        .map_err(|_| SenderAuthorityShapeError::ArithmeticOverflow)?,
+                    commitment: &evidence.commitment,
+                    page_index: u32::MAX,
+                    envelopes: MaximumEnvelopeSequence,
+                    next_cursor: Some(GovernanceOpId::from_bytes([u8::MAX; 32])),
+                    complete: false,
+                };
+                let metadata_bytes = postcard::experimental::serialized_size(&metadata)
+                    .map_err(|_| SenderAuthorityShapeError::InvalidPage)?;
+                let page_overhead = FRAME_HEADER_LEN
+                    .checked_add(metadata_bytes)
+                    .ok_or(SenderAuthorityShapeError::ArithmeticOverflow)?;
+                let framing = page_overhead
+                    .checked_mul(evidence.commitment.operation_count as usize)
+                    .ok_or(SenderAuthorityShapeError::ArithmeticOverflow)?;
+                total
+                    .checked_add(framing)
+                    .and_then(|value| {
+                        value.checked_add(evidence.commitment.aggregate_closure_byte_count as usize)
+                    })
+                    .ok_or(SenderAuthorityShapeError::ArithmeticOverflow)
+            })
+    }
+}
+
 #[derive(Serialize)]
 struct BorrowedSenderAuthorityPage<'a> {
     version: WireVersion,
@@ -445,6 +583,32 @@ struct BorrowedSenderAuthorityPage<'a> {
 struct BorrowedClosureRange<'a> {
     closure: &'a SenderAuthorityClosureSource,
     range: Range<usize>,
+}
+
+#[derive(Serialize)]
+struct SenderAuthorityPageMetadataAllowance<'a> {
+    version: WireVersion,
+    governance_evidence_ref: u8,
+    commitment: &'a ManifestAuthorityCommitment,
+    page_index: u32,
+    envelopes: MaximumEnvelopeSequence,
+    next_cursor: Option<GovernanceOpId>,
+    complete: bool,
+}
+
+struct MaximumEnvelopeSequence;
+
+impl Serialize for MaximumEnvelopeSequence {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeSeq;
+
+        serializer
+            .serialize_seq(Some(MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_ENVELOPES))?
+            .end()
+    }
 }
 
 impl Serialize for BorrowedClosureRange<'_> {
@@ -515,4 +679,15 @@ fn page_ranges(
         start = end;
     }
     Ok(ranges)
+}
+
+fn page_plan_bundle_digest(
+    bundle: &SenderAuthorityBundle,
+) -> Result<[u8; 32], SenderAuthorityShapeError> {
+    let bytes =
+        encode_canonical_body(bundle).map_err(|_| SenderAuthorityShapeError::PagePlanMismatch)?;
+    Ok(blake3::derive_key(
+        "hub.sender-authority-page-plan.v1",
+        &bytes,
+    ))
 }

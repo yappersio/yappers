@@ -169,6 +169,33 @@ impl ManifestAuthorityCommitment {
         commitment.validate_shape()?;
         Ok(commitment)
     }
+
+    pub fn validate_envelopes(
+        &self,
+        envelopes: &[RootGovernanceEnvelope],
+    ) -> Result<(), ManifestAuthorityShapeError> {
+        self.validate_shape()?;
+        if envelopes.len() != self.operation_count as usize
+            || envelopes
+                .windows(2)
+                .any(|pair| pair[0].unsigned.governance_op_id >= pair[1].unsigned.governance_op_id)
+            || envelopes.iter().any(|envelope| {
+                envelope.unsigned.id_body.account_id != self.account_id
+                    || envelope.validate_integrity().is_err()
+            })
+            || derive_manifest_authority_aggregate_closure_byte_count(envelopes)?
+                != self.aggregate_closure_byte_count
+        {
+            return Err(ManifestAuthorityShapeError::InvalidClosure);
+        }
+        validate_exact_ancestor_closure(self.target_governance_heads.as_slice(), envelopes)?;
+        if derive_manifest_authority_evidence_set_hash(self.account_id, envelopes)?
+            != self.evidence_set_hash
+        {
+            return Err(ManifestAuthorityShapeError::CommitmentMismatch);
+        }
+        Ok(())
+    }
 }
 
 impl ManifestAuthorityBindingUnsigned {

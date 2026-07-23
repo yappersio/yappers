@@ -30,8 +30,8 @@ mod paging;
 pub use accounting::{SenderAuthorityAccountingError, SenderAuthoritySessionAccounting};
 pub use paging::{
     SenderAuthorityClosure, SenderAuthorityClosureIter, SenderAuthorityClosureSource,
-    SenderAuthorityPage, SenderAuthorityPageEnvelopes, SenderAuthorityPagePlan,
-    SenderAuthorityPageSequence,
+    SenderAuthorityPage, SenderAuthorityPageCursor, SenderAuthorityPageEnvelopes,
+    SenderAuthorityPagePlan, SenderAuthorityPageSequence,
 };
 
 pub type SenderAuthorityEvidenceSlots =
@@ -578,6 +578,8 @@ pub enum SenderAuthorityShapeError {
     InvalidPageCursor,
     #[error("sender authority page sequence is invalid")]
     InvalidPageSequence,
+    #[error("sender authority page plan mismatches its bundle")]
+    PagePlanMismatch,
     #[error("sender authority EOF state is invalid")]
     InvalidEof,
     #[error("sender authority arithmetic overflow")]
