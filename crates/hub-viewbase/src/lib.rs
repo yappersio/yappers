@@ -18,12 +18,15 @@ pub mod relationship_pair;
 pub mod relationship_private;
 pub mod relationship_projection;
 pub mod room_membership;
+pub mod sender_authority;
 pub mod source;
 
 #[cfg(test)]
 mod relationship_private_tests;
 #[cfg(test)]
 mod relationship_projection_tests;
+#[cfg(test)]
+mod sender_authority_tests;
 
 pub use account::{
     AccountRelationshipView, AccountViewBuildError, BuiltAccountView,
@@ -116,6 +119,14 @@ pub use relationship_projection::{
 };
 pub use room_membership::{
     RoomMembershipReduceError, RoomMembershipReduction, reduce_room_memberships,
+};
+pub use sender_authority::{
+    DeviceSelector, EndpointOwner, GovernanceCas, GovernanceCasSnapshot, PacketAuthorityContext,
+    PersistedPeerAuthority, PersistedPeerTransport, PreparedPacketAuthority,
+    PreparedReceiptAuthority, PreparedTransportConflict, ReceiptAuthorityContext,
+    SelectedBindingCandidate, SelectedBindingMode, SenderAuthorityError, SenderAuthorityEvaluation,
+    TransportCasSnapshot, TransportEvidenceFingerprint, evaluate_packet_sender_authority,
+    evaluate_receipt_sender_authority,
 };
 pub use source::{
     AcceptedSourceOperation, BufferedSourceOperation, MAX_SOURCE_CANONICAL_BYTES,
