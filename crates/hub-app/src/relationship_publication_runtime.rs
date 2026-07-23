@@ -2,7 +2,10 @@ use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     future::Future,
     pin::Pin,
-    sync::{Arc, Mutex, Weak},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -118,19 +121,29 @@ pub struct RelationshipPublicationRuntimeReport {
     pub deferred: u32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RelationshipPublicationRuntimeDisposition {
+    Healthy,
+    Retryable,
+    Fatal,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RelationshipPublicationRuntimeSnapshot {
     pub trigger: RelationshipPublicationRuntimeTrigger,
     pub report: RelationshipPublicationRuntimeReport,
     pub running: bool,
     pub degraded: bool,
+    pub fatal: bool,
+    pub fatal_count: usize,
+    pub disposition: RelationshipPublicationRuntimeDisposition,
     pub last_error: Option<String>,
     pub pending_estimate: usize,
     pub last_sweep: Option<Instant>,
 }
 
 pub struct RelationshipPublicationRuntime {
-    commands: mpsc::Sender<RuntimeCommand>,
+    wake: Arc<RelationshipPublicationWakeHandle>,
     snapshots: watch::Receiver<Option<RelationshipPublicationRuntimeSnapshot>>,
     startup: Option<oneshot::Receiver<RelationshipPublicationRuntimeSnapshot>>,
     cancel: CancellationToken,
@@ -149,6 +162,7 @@ impl RelationshipPublicationRuntime {
             app: Arc::clone(&app),
         });
         Ok(Self::spawn_owned(
+            app.relationship_publication_wakes.clone(),
             local_account,
             config,
             owner,
@@ -158,6 +172,7 @@ impl RelationshipPublicationRuntime {
     }
 
     fn spawn_owned(
+        wake_registry: Arc<RelationshipPublicationWakeRegistry>,
         local_account: AccountId,
         config: RelationshipPublicationRuntimeConfig,
         owner: RelationshipPublicationOwnerClaim,
@@ -165,6 +180,11 @@ impl RelationshipPublicationRuntime {
         clock: Arc<dyn MonotonicClock>,
     ) -> Self {
         let (commands, command_rx) = mpsc::channel(COMMAND_CAPACITY);
+        let wake = Arc::new(RelationshipPublicationWakeHandle {
+            commands,
+            pending_error: Mutex::new(None),
+        });
+        let wake_registration = wake_registry.register(local_account, &wake);
         let (snapshot_tx, snapshots) = watch::channel(None);
         let (startup_tx, startup) = oneshot::channel();
         let cancel = CancellationToken::new();
@@ -174,13 +194,15 @@ impl RelationshipPublicationRuntime {
             worker,
             clock,
             owner,
+            Arc::clone(&wake),
+            wake_registration,
             command_rx,
             snapshot_tx,
             startup_tx,
             cancel.clone(),
         ));
         Self {
-            commands,
+            wake,
             snapshots,
             startup: Some(startup),
             cancel,
@@ -199,6 +221,7 @@ impl RelationshipPublicationRuntime {
         let config = config.validate()?;
         let owner = app.relationship_publication_owners.claim(local_account)?;
         Ok(Self::spawn_owned(
+            app.relationship_publication_wakes.clone(),
             local_account,
             config,
             owner,
@@ -213,19 +236,15 @@ impl RelationshipPublicationRuntime {
     }
 
     pub fn wake(&self) -> Result<(), RelationshipPublicationRuntimeError> {
-        match self.commands.try_send(RuntimeCommand::Wake) {
-            Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => Ok(()),
-            Err(mpsc::error::TrySendError::Closed(_)) => {
-                Err(RelationshipPublicationRuntimeError::RuntimeClosed)
-            }
-        }
+        self.wake.signal(None)
     }
 
     pub async fn reconcile_now(
         &self,
     ) -> Result<RelationshipPublicationRuntimeSnapshot, RelationshipPublicationRuntimeError> {
         let (reply, response) = oneshot::channel();
-        self.commands
+        self.wake
+            .commands
             .send(RuntimeCommand::Manual { reply })
             .await
             .map_err(|_| RelationshipPublicationRuntimeError::RuntimeClosed)?;
@@ -275,6 +294,8 @@ async fn run(
     worker: Arc<dyn RecoveryWorker>,
     clock: Arc<dyn MonotonicClock>,
     _owner: RelationshipPublicationOwnerClaim,
+    wake: Arc<RelationshipPublicationWakeHandle>,
+    _wake_registration: RelationshipPublicationWakeRegistration,
     mut commands: mpsc::Receiver<RuntimeCommand>,
     snapshots: watch::Sender<Option<RelationshipPublicationRuntimeSnapshot>>,
     startup: oneshot::Sender<RelationshipPublicationRuntimeSnapshot>,
@@ -282,7 +303,7 @@ async fn run(
 ) {
     let mut finalizer = RuntimeFinalizer::new(snapshots);
     let mut state = RuntimeState::default();
-    let startup_snapshot = sweep(
+    let mut startup_snapshot = sweep(
         local_account,
         &config,
         &worker,
@@ -291,6 +312,7 @@ async fn run(
         RelationshipPublicationRuntimeTrigger::Startup,
     )
     .await;
+    apply_external_failure(&mut startup_snapshot, wake.take_error());
     finalizer.publish(startup_snapshot.clone());
     let _ = startup.send(startup_snapshot);
 
@@ -301,7 +323,7 @@ async fn run(
         }
         let now = clock.now();
         if state.continuation && state.account_retry_due(now) {
-            let snapshot = sweep(
+            let mut snapshot = sweep(
                 local_account,
                 &config,
                 &worker,
@@ -310,6 +332,7 @@ async fn run(
                 RelationshipPublicationRuntimeTrigger::Continuation,
             )
             .await;
+            apply_external_failure(&mut snapshot, wake.take_error());
             finalizer.publish(snapshot);
             continue;
         }
@@ -330,16 +353,19 @@ async fn run(
                 } else {
                     RelationshipPublicationRuntimeTrigger::Interval
                 };
-                let snapshot = sweep(local_account, &config, &worker, &clock, &mut state, trigger).await;
+                let mut snapshot = sweep(local_account, &config, &worker, &clock, &mut state, trigger).await;
+                apply_external_failure(&mut snapshot, wake.take_error());
                 finalizer.publish(snapshot);
             }
             command = commands.recv() => match command {
                 Some(RuntimeCommand::Wake) => {
-                    let snapshot = sweep(local_account, &config, &worker, &clock, &mut state, RelationshipPublicationRuntimeTrigger::Wake).await;
+                    let mut snapshot = sweep(local_account, &config, &worker, &clock, &mut state, RelationshipPublicationRuntimeTrigger::Wake).await;
+                    apply_external_failure(&mut snapshot, wake.take_error());
                     finalizer.publish(snapshot);
                 }
                 Some(RuntimeCommand::Manual { reply }) => {
-                    let snapshot = sweep(local_account, &config, &worker, &clock, &mut state, RelationshipPublicationRuntimeTrigger::Manual).await;
+                    let mut snapshot = sweep(local_account, &config, &worker, &clock, &mut state, RelationshipPublicationRuntimeTrigger::Manual).await;
+                    apply_external_failure(&mut snapshot, wake.take_error());
                     finalizer.publish(snapshot.clone());
                     let _ = reply.send(snapshot);
                 }
@@ -348,6 +374,19 @@ async fn run(
         }
     }
     finalizer.finish();
+}
+
+fn apply_external_failure(
+    snapshot: &mut RelationshipPublicationRuntimeSnapshot,
+    error: Option<String>,
+) {
+    if let Some(error) = error {
+        snapshot.degraded = true;
+        if !snapshot.fatal {
+            snapshot.disposition = RelationshipPublicationRuntimeDisposition::Retryable;
+        }
+        snapshot.last_error = Some(error);
+    }
 }
 
 async fn sweep(
@@ -529,7 +568,10 @@ impl RuntimeState {
     }
 
     fn refresh_health(&mut self) {
-        self.degraded = self.account_fatal || !self.fatal_markers.is_empty();
+        self.degraded = self.account_fatal
+            || self.account_retry.is_some()
+            || !self.retries.is_empty()
+            || !self.fatal_markers.is_empty();
         self.pending_estimate = self
             .retries
             .len()
@@ -567,11 +609,26 @@ impl RuntimeState {
         now: Instant,
     ) -> RelationshipPublicationRuntimeSnapshot {
         self.last_sweep = Some(now);
+        let fatal_count = self
+            .fatal_markers
+            .len()
+            .saturating_add(usize::from(self.account_fatal));
+        let fatal = fatal_count != 0;
+        let disposition = if fatal {
+            RelationshipPublicationRuntimeDisposition::Fatal
+        } else if self.account_retry.is_some() || !self.retries.is_empty() {
+            RelationshipPublicationRuntimeDisposition::Retryable
+        } else {
+            RelationshipPublicationRuntimeDisposition::Healthy
+        };
         RelationshipPublicationRuntimeSnapshot {
             trigger,
             report,
             running: true,
             degraded: self.degraded,
+            fatal,
+            fatal_count,
+            disposition,
             last_error: self.last_error.clone(),
             pending_estimate: self.pending_estimate,
             last_sweep: self.last_sweep,
@@ -690,6 +747,11 @@ impl RecoveryWorker for StoreRecoveryWorker {
         cursor: Option<PacketId>,
         limit: usize,
     ) -> Result<WorkPage, WorkError> {
+        if take_forced_store_recovery_page_failure(local_account) {
+            return Err(WorkError::fatal(
+                "relationship publication page failed by test hook",
+            ));
+        }
         self.app
             .store()
             .relationships()
@@ -719,6 +781,33 @@ impl RecoveryWorker for StoreRecoveryWorker {
             }
         }
     }
+}
+
+#[cfg(test)]
+static FORCED_STORE_RECOVERY_PAGE_FAILURES: std::sync::OnceLock<Mutex<BTreeSet<AccountId>>> =
+    std::sync::OnceLock::new();
+
+#[cfg(test)]
+pub(crate) fn fail_next_store_recovery_page(local_account: AccountId) {
+    FORCED_STORE_RECOVERY_PAGE_FAILURES
+        .get_or_init(|| Mutex::new(BTreeSet::new()))
+        .lock()
+        .expect("store recovery page test hook lock")
+        .insert(local_account);
+}
+
+#[cfg(test)]
+fn take_forced_store_recovery_page_failure(local_account: AccountId) -> bool {
+    FORCED_STORE_RECOVERY_PAGE_FAILURES
+        .get_or_init(|| Mutex::new(BTreeSet::new()))
+        .lock()
+        .expect("store recovery page test hook lock")
+        .remove(&local_account)
+}
+
+#[cfg(not(test))]
+fn take_forced_store_recovery_page_failure(_local_account: AccountId) -> bool {
+    false
 }
 
 fn work_error(error: hub_store::RelationshipStoreError) -> WorkError {
@@ -763,6 +852,9 @@ impl RuntimeFinalizer {
                 report: RelationshipPublicationRuntimeReport::default(),
                 running: true,
                 degraded: true,
+                fatal: false,
+                fatal_count: 0,
+                disposition: RelationshipPublicationRuntimeDisposition::Retryable,
                 last_error: Some(
                     "relationship publication runtime stopped before startup".to_owned(),
                 ),
@@ -804,6 +896,180 @@ pub(crate) struct RelationshipPublicationOwnerRegistry {
     owners: Mutex<BTreeMap<AccountId, Weak<RelationshipPublicationOwnerLease>>>,
 }
 
+struct RelationshipPublicationWakeHandle {
+    commands: mpsc::Sender<RuntimeCommand>,
+    pending_error: Mutex<Option<String>>,
+}
+
+impl RelationshipPublicationWakeHandle {
+    fn signal(&self, error: Option<String>) -> Result<(), RelationshipPublicationRuntimeError> {
+        if let Some(error) = error {
+            *self
+                .pending_error
+                .lock()
+                .map_err(|_| RelationshipPublicationRuntimeError::WakeUnavailable)? = Some(error);
+        }
+        match self.commands.try_send(RuntimeCommand::Wake) {
+            Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => Ok(()),
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                Err(RelationshipPublicationRuntimeError::RuntimeClosed)
+            }
+        }
+    }
+
+    fn take_error(&self) -> Option<String> {
+        self.pending_error.lock().ok()?.take()
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct RelationshipPublicationWakeRegistry {
+    next_id: AtomicU64,
+    state: Mutex<RelationshipPublicationWakeRegistryState>,
+}
+
+#[derive(Default)]
+struct RelationshipPublicationWakeRegistryState {
+    handles: BTreeMap<AccountId, RegisteredRelationshipPublicationWake>,
+    unowned_errors: BTreeMap<AccountId, String>,
+}
+
+struct RegisteredRelationshipPublicationWake {
+    id: u64,
+    handle: Weak<RelationshipPublicationWakeHandle>,
+}
+
+impl RelationshipPublicationWakeRegistry {
+    fn register(
+        self: &Arc<Self>,
+        local_account: AccountId,
+        handle: &Arc<RelationshipPublicationWakeHandle>,
+    ) -> RelationshipPublicationWakeRegistration {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let pending_error = self.state.lock().ok().and_then(|mut state| {
+            let pending_error = state.unowned_errors.remove(&local_account);
+            state.handles.insert(
+                local_account,
+                RegisteredRelationshipPublicationWake {
+                    id,
+                    handle: Arc::downgrade(handle),
+                },
+            );
+            pending_error
+        });
+        if let Some(error) = pending_error {
+            let _ = handle.signal(Some(error));
+        }
+        RelationshipPublicationWakeRegistration {
+            registry: Arc::clone(self),
+            local_account,
+            id,
+        }
+    }
+
+    pub(crate) fn signal_failure(&self, local_account: AccountId, error: String) -> bool {
+        let registered = match self.state.lock() {
+            Ok(mut state) => {
+                let registered = state.handles.get(&local_account).and_then(|registered| {
+                    registered
+                        .handle
+                        .upgrade()
+                        .map(|handle| (registered.id, handle))
+                });
+                if registered.is_none() {
+                    state.handles.remove(&local_account);
+                    state.unowned_errors.insert(local_account, error.clone());
+                }
+                registered
+            }
+            Err(_) => return false,
+        };
+        let Some((id, handle)) = registered else {
+            return false;
+        };
+        if handle.signal(Some(error.clone())).is_ok() {
+            return true;
+        }
+        if let Ok(mut state) = self.state.lock() {
+            if state
+                .handles
+                .get(&local_account)
+                .is_some_and(|registered| registered.id == id)
+            {
+                state.handles.remove(&local_account);
+                state.unowned_errors.insert(local_account, error);
+            } else if let Some(replacement) = state
+                .handles
+                .get(&local_account)
+                .and_then(|registered| registered.handle.upgrade())
+            {
+                drop(state);
+                return replacement.signal(Some(error)).is_ok();
+            }
+        }
+        false
+    }
+
+    pub(crate) fn signal_wake(&self, local_account: AccountId) -> bool {
+        let registered = match self.state.lock() {
+            Ok(mut state) => {
+                let registered = state
+                    .handles
+                    .get(&local_account)
+                    .and_then(|registered| registered.handle.upgrade());
+                if registered.is_none() {
+                    state.handles.remove(&local_account);
+                }
+                registered
+            }
+            Err(_) => return false,
+        };
+        registered.is_some_and(|handle| handle.signal(None).is_ok())
+    }
+
+    pub(crate) fn unowned_error(&self, local_account: AccountId) -> Option<String> {
+        self.state
+            .lock()
+            .ok()?
+            .unowned_errors
+            .get(&local_account)
+            .cloned()
+    }
+
+    pub(crate) fn clear_unowned_error(
+        &self,
+        local_account: AccountId,
+    ) -> Result<bool, RelationshipPublicationRuntimeError> {
+        self.state
+            .lock()
+            .map(|mut state| state.unowned_errors.remove(&local_account).is_some())
+            .map_err(|_| RelationshipPublicationRuntimeError::WakeUnavailable)
+    }
+
+    fn unregister(&self, local_account: AccountId, id: u64) {
+        if let Ok(mut state) = self.state.lock()
+            && state
+                .handles
+                .get(&local_account)
+                .is_some_and(|registered| registered.id == id)
+        {
+            state.handles.remove(&local_account);
+        }
+    }
+}
+
+struct RelationshipPublicationWakeRegistration {
+    registry: Arc<RelationshipPublicationWakeRegistry>,
+    local_account: AccountId,
+    id: u64,
+}
+
+impl Drop for RelationshipPublicationWakeRegistration {
+    fn drop(&mut self) {
+        self.registry.unregister(self.local_account, self.id);
+    }
+}
+
 impl RelationshipPublicationOwnerRegistry {
     fn claim(
         &self,
@@ -820,6 +1086,92 @@ impl RelationshipPublicationOwnerRegistry {
         let lease = Arc::new(RelationshipPublicationOwnerLease);
         owners.insert(local_account, Arc::downgrade(&lease));
         Ok(RelationshipPublicationOwnerClaim { _lease: lease })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_active_owner(&self, local_account: AccountId) -> bool {
+        self.owners
+            .lock()
+            .ok()
+            .and_then(|owners| owners.get(&local_account).and_then(Weak::upgrade))
+            .is_some()
+    }
+}
+
+impl HubApp {
+    #[cfg(test)]
+    pub(crate) fn relationship_publication_owner_active(&self, local_account: AccountId) -> bool {
+        self.relationship_publication_owners
+            .has_active_owner(local_account)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn relationship_publication_wake_registered(
+        &self,
+        local_account: AccountId,
+    ) -> bool {
+        self.relationship_publication_wakes
+            .signal_wake(local_account)
+    }
+
+    pub(crate) fn recover_pending_relationship_publications_for_activation(
+        &self,
+        local_account: AccountId,
+    ) -> Result<
+        crate::RelationshipPublicationActivationRecoveryReport,
+        crate::RelationshipPublicationActivationRecoveryError,
+    > {
+        let Some(packet_id) = crate::relationship_publication::first_pending_for_activation(
+            self.store(),
+            local_account,
+        )?
+        else {
+            return Ok(crate::RelationshipPublicationActivationRecoveryReport::default());
+        };
+        let _owner = self
+            .relationship_publication_owners
+            .claim(local_account)
+            .map_err(|error| match error {
+                RelationshipPublicationRuntimeError::DuplicateOwner => {
+                    let _ = self
+                        .relationship_publication_wakes
+                        .signal_wake(local_account);
+                    crate::RelationshipPublicationActivationRecoveryError::RecoveryInProgress {
+                        packet_id,
+                    }
+                }
+                _ => crate::RelationshipPublicationActivationRecoveryError::OwnerUnavailable,
+            })?;
+        crate::relationship_publication::recover_pending_for_activation(self.store(), local_account)
+    }
+
+    pub(crate) fn ensure_no_pending_relationship_publications_for_activation(
+        &self,
+        local_account: AccountId,
+    ) -> Result<(), crate::RelationshipPublicationActivationRecoveryError> {
+        let Some(packet_id) = crate::relationship_publication::first_pending_for_activation(
+            self.store(),
+            local_account,
+        )?
+        else {
+            return Ok(());
+        };
+        match self.relationship_publication_owners.claim(local_account) {
+            Err(RelationshipPublicationRuntimeError::DuplicateOwner) => {
+                let _ = self
+                    .relationship_publication_wakes
+                    .signal_wake(local_account);
+                Err(
+                    crate::RelationshipPublicationActivationRecoveryError::RecoveryInProgress {
+                        packet_id,
+                    },
+                )
+            }
+            Err(_) => Err(crate::RelationshipPublicationActivationRecoveryError::OwnerUnavailable),
+            Ok(_owner) => Err(
+                crate::RelationshipPublicationActivationRecoveryError::MarkerAppeared { packet_id },
+            ),
+        }
     }
 }
 
@@ -843,6 +1195,8 @@ pub enum RelationshipPublicationRuntimeError {
     StartupAlreadyObserved,
     #[error("relationship publication runtime task failed")]
     RuntimeJoin,
+    #[error("relationship publication recovery wake state is unavailable")]
+    WakeUnavailable,
 }
 
 #[cfg(test)]

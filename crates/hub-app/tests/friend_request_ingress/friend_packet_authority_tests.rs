@@ -134,6 +134,11 @@ async fn initial_friend_request_recaptures_guard_after_hub_card_authority_import
         .snapshot(receiver_account, sender_account)
         .unwrap()
         .unwrap();
+    assert!(!current.frontier.refresh_required);
+    assert_eq!(
+        current.operations,
+        sender.proof.governance_operations.as_slice()
+    );
     let current = validate_complete_governance(sender_account, &current.operations).unwrap();
     assert_eq!(
         current.reduction().manifest.as_ref().unwrap().manifest_id,

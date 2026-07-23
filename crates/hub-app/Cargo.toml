@@ -18,6 +18,7 @@ hub-store.workspace = true
 hub-viewbase.workspace = true
 iroh.workspace = true
 iroh-blobs.workspace = true
+redb.workspace = true
 thiserror.workspace = true
 time.workspace = true
 tokio.workspace = true

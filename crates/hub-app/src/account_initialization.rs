@@ -241,11 +241,61 @@ impl HubApp {
             return Err(LocalAccountActivationError::IdentityMismatch);
         }
         self.recover_local_account_core_document(identity)?;
+        self.recover_pending_relationship_publications_for_activation(account_id)?;
+        run_after_relationship_publication_preflight_hook(self, account_id);
+        self.ensure_no_pending_relationship_publications_for_activation(account_id)?;
         self.rebuild_account_view(account_id)?;
+        self.ensure_no_pending_relationship_publications_for_activation(account_id)?;
         self.rebuild_account(account_id, &[], &ExternalContactEvidenceCatalog::empty())?;
+        self.ensure_no_pending_relationship_publications_for_activation(account_id)?;
+        self.clear_pending_relationship_publication_error(account_id)
+            .map_err(|_| crate::RelationshipPublicationActivationRecoveryError::OwnerUnavailable)?;
         Ok(())
     }
 }
+
+#[cfg(test)]
+type AfterRelationshipPublicationPreflightHook = Box<dyn FnOnce(&HubApp) + Send + 'static>;
+
+#[cfg(test)]
+static AFTER_RELATIONSHIP_PUBLICATION_PREFLIGHT_HOOK: std::sync::OnceLock<
+    std::sync::Mutex<Option<(AccountId, AfterRelationshipPublicationPreflightHook)>>,
+> = std::sync::OnceLock::new();
+
+#[cfg(test)]
+pub(crate) fn set_after_relationship_publication_preflight_hook(
+    account_id: AccountId,
+    hook: AfterRelationshipPublicationPreflightHook,
+) {
+    *AFTER_RELATIONSHIP_PUBLICATION_PREFLIGHT_HOOK
+        .get_or_init(|| std::sync::Mutex::new(None))
+        .lock()
+        .expect("account activation test hook lock") = Some((account_id, hook));
+}
+
+#[cfg(test)]
+fn run_after_relationship_publication_preflight_hook(app: &HubApp, account_id: AccountId) {
+    let hook = {
+        let mut slot = AFTER_RELATIONSHIP_PUBLICATION_PREFLIGHT_HOOK
+            .get_or_init(|| std::sync::Mutex::new(None))
+            .lock()
+            .expect("account activation test hook lock");
+        if slot
+            .as_ref()
+            .is_some_and(|(target_account, _)| *target_account == account_id)
+        {
+            slot.take().map(|(_, hook)| hook)
+        } else {
+            None
+        }
+    };
+    if let Some(hook) = hook {
+        hook(app);
+    }
+}
+
+#[cfg(not(test))]
+fn run_after_relationship_publication_preflight_hook(_app: &HubApp, _account_id: AccountId) {}
 
 fn endpoint_id(secret: &IrohEndpointSecret) -> IrohEndpointId {
     let bytes = secret.to_bytes();
@@ -307,6 +357,10 @@ pub enum LocalAccountActivationError {
     Recovery(#[source] Box<AccountCoreRecoveryError>),
     #[error("initial account-view publication failed")]
     View(#[source] Box<RebuildAccountViewError>),
+    #[error("pending relationship publication recovery failed")]
+    RelationshipPublicationRecovery(
+        #[source] Box<crate::RelationshipPublicationActivationRecoveryError>,
+    ),
     #[error("initial account runtime rebuild failed")]
     Runtime(#[source] Box<HubAccountRebuildError>),
 }
@@ -320,6 +374,12 @@ impl From<AccountCoreRecoveryError> for LocalAccountActivationError {
 impl From<RebuildAccountViewError> for LocalAccountActivationError {
     fn from(error: RebuildAccountViewError) -> Self {
         Self::View(Box::new(error))
+    }
+}
+
+impl From<crate::RelationshipPublicationActivationRecoveryError> for LocalAccountActivationError {
+    fn from(error: crate::RelationshipPublicationActivationRecoveryError) -> Self {
+        Self::RelationshipPublicationRecovery(Box::new(error))
     }
 }
 

@@ -4,7 +4,10 @@ use std::{
     time::SystemTime,
 };
 
-use hub_core::ids::{IrohEndpointId, ManifestId};
+#[cfg(test)]
+use std::collections::BTreeMap;
+
+use hub_core::ids::{AccountId, IrohEndpointId, ManifestId};
 use hub_net::{
     DeviceCatalogHandler, EndpointMode, FriendPacketHandler, FriendRequestHandler,
     HubConnectionEvents, HubProtocol, HubRouter, HubRouterBuilder, IrohEndpoint, IrohEndpointAddr,
@@ -69,10 +72,9 @@ impl AccountProtocolServer {
         mailbox: Option<&DefaultMailboxRoute>,
         content: Option<&AccountContentRuntimeConfig>,
     ) -> Result<(Self, Option<ContentServePolicyRuntime>), AccountProtocolServerError> {
-        let node = app
-            .unlock_local_device_windows()?
-            .bind_account_runtime(&app, mode)
-            .await?;
+        let unlocked = app.unlock_local_device_windows()?;
+        run_protocol_bind_hook(&app, unlocked.identity().account_id())?;
+        let node = unlocked.bind_account_runtime(&app, mode).await?;
         node.refresh_transport_binding(&app)?;
         let now_ms = system_now_ms()?;
         let prepared_card = match mailbox {
@@ -305,6 +307,9 @@ pub enum AccountProtocolServerError {
     ClockUnavailable,
     #[error("system clock exceeds the supported range")]
     ClockOverflow,
+    #[cfg(test)]
+    #[error("protocol bind failed by test hook")]
+    TestBindFailure,
     #[error(transparent)]
     DeviceUnlock(#[from] LocalDeviceUnlockError),
     #[error(transparent)]
@@ -329,6 +334,57 @@ pub enum AccountProtocolServerError {
     RoomLive(Box<RoomLiveNetworkError>),
     #[error(transparent)]
     RouterBuild(#[from] hub_net::HubRouterBuildError),
+}
+
+#[cfg(test)]
+type ProtocolBindHook = Box<dyn FnOnce(&HubApp) -> bool + Send + 'static>;
+
+#[cfg(test)]
+static PROTOCOL_BIND_HOOKS: std::sync::OnceLock<Mutex<BTreeMap<AccountId, ProtocolBindHook>>> =
+    std::sync::OnceLock::new();
+
+#[cfg(test)]
+pub(crate) fn set_protocol_bind_hook(account_id: AccountId, hook: ProtocolBindHook) {
+    PROTOCOL_BIND_HOOKS
+        .get_or_init(|| Mutex::new(BTreeMap::new()))
+        .lock()
+        .expect("protocol bind test hook lock")
+        .insert(account_id, hook);
+}
+
+#[cfg(test)]
+pub(crate) fn clear_protocol_bind_hook(account_id: AccountId) {
+    if let Some(hooks) = PROTOCOL_BIND_HOOKS.get() {
+        hooks
+            .lock()
+            .expect("protocol bind test hook lock")
+            .remove(&account_id);
+    }
+}
+
+#[cfg(test)]
+fn run_protocol_bind_hook(
+    app: &HubApp,
+    account_id: AccountId,
+) -> Result<(), AccountProtocolServerError> {
+    let hook = PROTOCOL_BIND_HOOKS
+        .get_or_init(|| Mutex::new(BTreeMap::new()))
+        .lock()
+        .expect("protocol bind test hook lock")
+        .remove(&account_id);
+    if hook.is_none_or(|hook| hook(app)) {
+        Ok(())
+    } else {
+        Err(AccountProtocolServerError::TestBindFailure)
+    }
+}
+
+#[cfg(not(test))]
+fn run_protocol_bind_hook(
+    _app: &HubApp,
+    _account_id: AccountId,
+) -> Result<(), AccountProtocolServerError> {
+    Ok(())
 }
 
 impl From<RoomLiveNetworkError> for AccountProtocolServerError {

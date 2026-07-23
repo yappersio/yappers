@@ -839,6 +839,50 @@ async fn retry_and_fatal_entries_prune_only_after_complete_cycle() {
 }
 
 #[tokio::test]
+async fn deferred_snapshot_preserves_fatal_disposition_until_marker_pruned() {
+    let app = app();
+    let clock = Arc::new(ManualClock::new());
+    let worker = Arc::new(PagedRecoveryWorker::new(Arc::clone(&clock)));
+    worker.insert(ACCOUNT_A, PACKET_A);
+    worker.set_results(ACCOUNT_A, PACKET_A, [NextResult::Fatal]);
+    let mut runtime = RelationshipPublicationRuntime::spawn_with_worker(
+        app.app,
+        ACCOUNT_A,
+        config(),
+        worker.clone(),
+        clock,
+    )
+    .unwrap();
+
+    let startup = runtime.wait_startup().await.unwrap();
+    assert!(startup.fatal);
+    assert_eq!(startup.fatal_count, 1);
+    assert_eq!(
+        startup.disposition,
+        RelationshipPublicationRuntimeDisposition::Fatal
+    );
+    let deferred = runtime.reconcile_now().await.unwrap();
+    assert_eq!(deferred.report.deferred, 1);
+    assert!(deferred.fatal);
+    assert_eq!(deferred.fatal_count, 1);
+    assert_eq!(
+        deferred.disposition,
+        RelationshipPublicationRuntimeDisposition::Fatal
+    );
+    assert_eq!(deferred.last_error, startup.last_error);
+
+    worker.remove(ACCOUNT_A, PACKET_A);
+    let pruned = runtime.reconcile_now().await.unwrap();
+    assert!(!pruned.fatal);
+    assert_eq!(pruned.fatal_count, 0);
+    assert_eq!(
+        pruned.disposition,
+        RelationshipPublicationRuntimeDisposition::Healthy
+    );
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn marker_deadline_blocks_wake_and_manual_pressure() {
     let app = app();
     let clock = Arc::new(ManualClock::new());
@@ -873,6 +917,45 @@ async fn marker_deadline_blocks_wake_and_manual_pressure() {
     runtime.wake().unwrap();
     clock.advance(first.at - clock.now());
     wait_for_count(|| worker.reconcile_call_count(), 2).await;
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn full_manual_command_queue_surfaces_external_failure() {
+    let app = app();
+    let clock = Arc::new(ManualClock::new());
+    let worker = Arc::new(PagedRecoveryWorker::new(Arc::clone(&clock)));
+    let mut runtime = RelationshipPublicationRuntime::spawn_with_worker(
+        Arc::clone(&app.app),
+        ACCOUNT_A,
+        config(),
+        worker,
+        clock,
+    )
+    .unwrap();
+    runtime.wait_startup().await.unwrap();
+    let (reply, response) = oneshot::channel();
+    runtime
+        .wake
+        .commands
+        .try_send(RuntimeCommand::Manual { reply })
+        .unwrap();
+
+    assert!(app.app.signal_relationship_publication_failure(
+        ACCOUNT_A,
+        "external publication failure".to_owned()
+    ));
+    let snapshot = response.await.unwrap();
+
+    assert_eq!(
+        snapshot.trigger,
+        RelationshipPublicationRuntimeTrigger::Manual
+    );
+    assert!(snapshot.degraded);
+    assert_eq!(
+        snapshot.last_error.as_deref(),
+        Some("external publication failure")
+    );
     runtime.shutdown().await.unwrap();
 }
 

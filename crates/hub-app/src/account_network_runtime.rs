@@ -20,7 +20,9 @@ use crate::{
     IncomingAudioSessions, LocalMailboxRouteError, MailboxInbox, MailboxInboxError,
     MailboxPollRuntime, MailboxPollRuntimeConfig, MailboxPollRuntimeError,
     ManifestRefreshRetryRoute, ManifestRefreshRetryRuntime, ManifestRefreshRetryRuntimeConfig,
-    ManifestRefreshRetryRuntimeError,
+    ManifestRefreshRetryRuntimeError, RelationshipPublicationRuntime,
+    RelationshipPublicationRuntimeConfig, RelationshipPublicationRuntimeError,
+    RelationshipPublicationRuntimeSnapshot,
 };
 
 #[derive(Clone, Debug)]
@@ -75,6 +77,7 @@ pub struct AccountNetworkRuntimeConfig {
     pub mailbox_poll: MailboxPollRuntimeConfig,
     pub manifest_refresh: ManifestRefreshRetryRuntimeConfig,
     pub account_sync: AccountSyncRuntimeConfig,
+    pub relationship_publication: RelationshipPublicationRuntimeConfig,
 }
 
 pub struct AccountNetworkRuntime {
@@ -87,6 +90,7 @@ pub struct AccountNetworkRuntime {
     mailbox_poll: MailboxPollRuntime,
     manifest_refresh: ManifestRefreshRetryRuntime,
     account_sync: AccountSyncRuntime,
+    relationship_publication: RelationshipPublicationRuntime,
     content: Option<AccountContentRuntimes>,
     server: AccountProtocolServer,
 }
@@ -134,16 +138,59 @@ impl AccountNetworkRuntime {
         config: AccountNetworkRuntimeConfig,
         content: Option<AccountContentRuntimeConfig>,
     ) -> Result<Self, AccountNetworkRuntimeError> {
+        let local_account = app
+            .activate_local_account()?
+            .ok_or(AccountNetworkRuntimeError::AccountNotInitialized)?
+            .account_id();
+        let mut relationship_publication = RelationshipPublicationRuntime::spawn(
+            Arc::clone(&app),
+            local_account,
+            config.relationship_publication,
+        )?;
+        let publication_startup = match relationship_publication.wait_startup().await {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                return Err(Self::stop_publication_after_startup_error(
+                    relationship_publication,
+                    error.into(),
+                )
+                .await);
+            }
+        };
+        if publication_startup.fatal {
+            let error = AccountNetworkRuntimeError::RelationshipPublicationStartupFatal {
+                fatal_count: publication_startup.fatal_count,
+                error: publication_startup
+                    .last_error
+                    .unwrap_or_else(|| "fatal recovery state".to_owned()),
+            };
+            return Err(Self::stop_publication_after_startup_error(
+                relationship_publication,
+                error,
+            )
+            .await);
+        }
         let (server, content) = match content {
             Some(content) => {
                 let signals = content.signals();
-                let (server, serve) = AccountProtocolServer::start_with_mailbox_route_and_content(
-                    Arc::clone(&app),
-                    mode,
-                    mailbox,
-                    &content,
-                )
-                .await?;
+                let (server, serve) =
+                    match AccountProtocolServer::start_with_mailbox_route_and_content(
+                        Arc::clone(&app),
+                        mode,
+                        mailbox,
+                        &content,
+                    )
+                    .await
+                    {
+                        Ok(started) => started,
+                        Err(error) => {
+                            return Err(Self::stop_publication_after_startup_error(
+                                relationship_publication,
+                                error.into(),
+                            )
+                            .await);
+                        }
+                    };
                 let mut lifecycle = match ContentProviderLifecycleRuntime::spawn(
                     Arc::clone(&app),
                     server.signing_device(),
@@ -154,7 +201,11 @@ impl AccountNetworkRuntime {
                     Err(error) => {
                         let _ = server.shutdown().await;
                         serve.shutdown().await;
-                        return Err(error.into());
+                        return Err(Self::stop_publication_after_startup_error(
+                            relationship_publication,
+                            error.into(),
+                        )
+                        .await);
                     }
                 };
                 let room_claims = lifecycle
@@ -172,7 +223,11 @@ impl AccountNetworkRuntime {
                         let _ = lifecycle.shutdown().await;
                         let _ = server.shutdown().await;
                         serve.shutdown().await;
-                        return Err(AccountNetworkRuntimeError::RoomLive(Box::new(error)));
+                        return Err(Self::stop_publication_after_startup_error(
+                            relationship_publication,
+                            AccountNetworkRuntimeError::RoomLive(Box::new(error)),
+                        )
+                        .await);
                     }
                 };
                 if let Err(error) = lifecycle.wait_startup().await {
@@ -180,7 +235,11 @@ impl AccountNetworkRuntime {
                     let _ = live.shutdown().await;
                     let _ = server.shutdown().await;
                     serve.shutdown().await;
-                    return Err(error.into());
+                    return Err(Self::stop_publication_after_startup_error(
+                        relationship_publication,
+                        error.into(),
+                    )
+                    .await);
                 }
                 (
                     server,
@@ -191,12 +250,24 @@ impl AccountNetworkRuntime {
                     }),
                 )
             }
-            None => (
-                AccountProtocolServer::start_with_mailbox_route(Arc::clone(&app), mode, mailbox)
-                    .await?,
-                None,
-            ),
+            None => match AccountProtocolServer::start_with_mailbox_route(
+                Arc::clone(&app),
+                mode,
+                mailbox,
+            )
+            .await
+            {
+                Ok(server) => (server, None),
+                Err(error) => {
+                    return Err(Self::stop_publication_after_startup_error(
+                        relationship_publication,
+                        error.into(),
+                    )
+                    .await);
+                }
+            },
         };
+        debug_assert_eq!(server.identity().account_id(), local_account);
         match Self::start_backgrounds(Arc::clone(&app), &server, config) {
             Ok(backgrounds) => Ok(Self {
                 app,
@@ -208,17 +279,38 @@ impl AccountNetworkRuntime {
                 mailbox_poll: backgrounds.mailbox_poll,
                 manifest_refresh: backgrounds.manifest_refresh,
                 account_sync: backgrounds.account_sync,
+                relationship_publication,
                 content,
                 server,
             }),
             Err(error) => {
+                let publication_failed = relationship_publication.shutdown().await.is_err();
                 if let Some(content) = content {
                     let _ = content.shutdown(server).await;
                 } else {
                     let _ = server.shutdown().await;
                 }
-                Err(error)
+                if publication_failed {
+                    Err(AccountNetworkRuntimeError::StartupCleanup {
+                        startup: Box::new(error),
+                    })
+                } else {
+                    Err(error)
+                }
             }
+        }
+    }
+
+    async fn stop_publication_after_startup_error(
+        relationship_publication: RelationshipPublicationRuntime,
+        startup: AccountNetworkRuntimeError,
+    ) -> AccountNetworkRuntimeError {
+        if relationship_publication.shutdown().await.is_err() {
+            AccountNetworkRuntimeError::StartupCleanup {
+                startup: Box::new(startup),
+            }
+        } else {
+            startup
         }
     }
 
@@ -311,6 +403,20 @@ impl AccountNetworkRuntime {
     }
 
     #[must_use]
+    pub fn relationship_publication_snapshot(
+        &self,
+    ) -> Option<RelationshipPublicationRuntimeSnapshot> {
+        self.relationship_publication.subscribe().borrow().clone()
+    }
+
+    #[must_use]
+    pub fn subscribe_relationship_publication(
+        &self,
+    ) -> tokio::sync::watch::Receiver<Option<RelationshipPublicationRuntimeSnapshot>> {
+        self.relationship_publication.subscribe()
+    }
+
+    #[must_use]
     pub(crate) const fn authority_manifest_id(&self) -> ManifestId {
         self.authority_manifest_id
     }
@@ -395,6 +501,7 @@ impl AccountNetworkRuntime {
             mailbox_poll,
             manifest_refresh,
             account_sync,
+            relationship_publication,
             content,
             server,
             ..
@@ -403,6 +510,7 @@ impl AccountNetworkRuntime {
         failed |= account_sync.shutdown().await.is_err();
         failed |= manifest_refresh.shutdown().await.is_err();
         failed |= delivery_retry.shutdown().await.is_err();
+        failed |= relationship_publication.shutdown().await.is_err();
         if let Some(content) = content {
             failed |= content.shutdown(server).await;
         } else {
@@ -612,12 +720,22 @@ fn now_ms() -> Result<u64, AccountNetworkRuntimeError> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum AccountNetworkRuntimeError {
+    #[error("local account is not initialized")]
+    AccountNotInitialized,
     #[error("system clock is unavailable")]
     ClockUnavailable,
     #[error("system clock exceeds the supported range")]
     ClockOverflow,
     #[error("account network runtime failed to shut down cleanly")]
     Shutdown,
+    #[error("relationship publication recovery startup is fatal ({fatal_count} states): {error}")]
+    RelationshipPublicationStartupFatal { fatal_count: usize, error: String },
+    #[error(
+        "account network startup failed and relationship recovery cleanup also failed: {startup}"
+    )]
+    StartupCleanup {
+        startup: Box<AccountNetworkRuntimeError>,
+    },
     #[error(
         "account network authority changed from {started_manifest_id:?} to {current_manifest_id:?}; runtime restart is required"
     )]
@@ -650,11 +768,15 @@ pub enum AccountNetworkRuntimeError {
     #[error(transparent)]
     AccountSync(#[from] AccountSyncRuntimeError),
     #[error(transparent)]
+    RelationshipPublication(#[from] RelationshipPublicationRuntimeError),
+    #[error(transparent)]
     ContentProviderLifecycle(#[from] ContentProviderLifecycleRuntimeError),
     #[error(transparent)]
     RoomLive(Box<crate::sync::RoomLiveNetworkError>),
     #[error(transparent)]
     PairingRuntime(#[from] crate::PairingRuntimeError),
+    #[error(transparent)]
+    LocalAccountActivation(#[from] crate::LocalAccountActivationError),
 }
 
 impl From<AccountProtocolServerError> for AccountNetworkRuntimeError {
@@ -662,3 +784,7 @@ impl From<AccountProtocolServerError> for AccountNetworkRuntimeError {
         Self::Protocol(Box::new(error))
     }
 }
+
+#[cfg(all(test, windows))]
+#[path = "account_network_runtime/publication_tests.rs"]
+mod publication_tests;

@@ -1,0 +1,347 @@
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+use hub_app::{RelationshipPublicationRuntime, RelationshipPublicationRuntimeConfig};
+use hub_mailbox::{MailboxService, MailboxServiceConfig};
+use hub_net::EndpointMode;
+
+use super::*;
+use crate::network::{clear_before_full_network_start_hook, set_before_full_network_start_hook};
+use crate::state::recovery_test_support::stage_missing_peer_governance;
+
+async fn local_network_config() -> (tempfile::TempDir, MailboxService, DesktopNetworkConfig) {
+    let directory = tempfile::tempdir().unwrap();
+    let mailbox = MailboxService::start(
+        MailboxServiceConfig::load_or_create(Some(directory.path()), EndpointMode::LocalOnly)
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    let route = hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
+    (directory, mailbox, DesktopNetworkConfig::local(route))
+}
+
+async fn ready_state(
+    network_config: Option<DesktopNetworkConfig>,
+) -> (tempfile::TempDir, DesktopState, LocalIdentity) {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open_with_network(Some(directory.path()), network_config).unwrap();
+    state.create_account().await.unwrap();
+    let StartupAccount::Ready(identity) = *state.account.lock().unwrap() else {
+        panic!("account must initialize ready");
+    };
+    (directory, state, identity)
+}
+
+#[tokio::test]
+async fn retryable_startup_owns_only_recovery_runtime() {
+    let (_directory, state, identity) = ready_state(None).await;
+    *state.account.lock().unwrap() = StartupAccount::Recovering(identity);
+
+    let mut network = state.network.lock().await;
+    let _snapshots = network
+        .ensure_recovery_running(Arc::clone(&state.app), identity.account_id())
+        .unwrap();
+    assert_eq!(network.owner_kind(), Some("recovery"));
+    assert!(!network.is_running());
+    drop(network);
+
+    state.shutdown_network().await;
+    assert_eq!(state.network.lock().await.owner_kind(), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recovery_success_joins_before_full_network_start_boundary() {
+    let (_mailbox_directory, mailbox, config) = local_network_config().await;
+    let (_directory, state, identity) = ready_state(Some(config)).await;
+    *state.account.lock().unwrap() = StartupAccount::Recovering(identity);
+    let starts = Arc::new(AtomicUsize::new(0));
+    let hook_starts = Arc::clone(&starts);
+    let session = *state.network_generation.borrow() + 1;
+    set_before_full_network_start_hook(
+        identity.account_id(),
+        session,
+        Box::new(move || {
+            hook_starts.fetch_add(1, Ordering::SeqCst);
+            false
+        }),
+    );
+
+    state.start_network().await;
+
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+    assert!(matches!(
+        *state.account.lock().unwrap(),
+        StartupAccount::Ready(active) if active.account_id() == identity.account_id()
+    ));
+    assert_eq!(state.network.lock().await.owner_kind(), None);
+    mailbox.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn fatal_recovery_state_never_starts_any_network_owner() {
+    let (_mailbox_directory, mailbox, config) = local_network_config().await;
+    let (_directory, state, identity) = ready_state(Some(config)).await;
+    *state.account.lock().unwrap() = StartupAccount::RecoveryRequired(Some(identity));
+    let starts = Arc::new(AtomicUsize::new(0));
+    let hook_starts = Arc::clone(&starts);
+    let session = *state.network_generation.borrow() + 1;
+    set_before_full_network_start_hook(
+        identity.account_id(),
+        session,
+        Box::new(move || {
+            hook_starts.fetch_add(1, Ordering::SeqCst);
+            true
+        }),
+    );
+
+    state.start_network().await;
+
+    assert_eq!(starts.load(Ordering::SeqCst), 0);
+    assert_eq!(state.network.lock().await.owner_kind(), None);
+    assert!(matches!(
+        state.snapshot().unwrap().account,
+        AccountSnapshot::RecoveryRequired { .. }
+    ));
+    clear_before_full_network_start_hook(identity.account_id(), session);
+    mailbox.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn shutdown_joins_recovery_and_releases_account_owner() {
+    let (_directory, state, identity) = ready_state(None).await;
+    {
+        let mut network = state.network.lock().await;
+        network
+            .ensure_recovery_running(Arc::clone(&state.app), identity.account_id())
+            .unwrap();
+        assert_eq!(network.owner_kind(), Some("recovery"));
+    }
+
+    state.shutdown_network().await;
+
+    assert_eq!(state.network.lock().await.owner_kind(), None);
+    let runtime = RelationshipPublicationRuntime::spawn(
+        Arc::clone(&state.app),
+        identity.account_id(),
+        RelationshipPublicationRuntimeConfig::default(),
+    )
+    .unwrap();
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stale_recovery_monitor_cannot_replace_newer_account_state() {
+    let (_mailbox_directory, mailbox, config) = local_network_config().await;
+    let (_directory, state, identity) = ready_state(Some(config)).await;
+    let state = Arc::new(state);
+    *state.account.lock().unwrap() = StartupAccount::Recovering(identity);
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let session = *state.network_generation.borrow() + 1;
+    set_before_full_network_start_hook(
+        identity.account_id(),
+        session,
+        Box::new(move || {
+            entered_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            false
+        }),
+    );
+
+    let task_state = Arc::clone(&state);
+    let monitor = tokio::spawn(async move { task_state.start_network().await });
+    tokio::task::spawn_blocking(move || entered_rx.recv().unwrap())
+        .await
+        .unwrap();
+    *state.account.lock().unwrap() = StartupAccount::Uninitialized;
+    state.begin_network_generation();
+    release_tx.send(()).unwrap();
+    monitor.await.unwrap();
+
+    assert!(matches!(
+        *state.account.lock().unwrap(),
+        StartupAccount::Uninitialized
+    ));
+    assert_eq!(state.network.lock().await.owner_kind(), None);
+    mailbox.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn generation_change_between_check_and_wait_cannot_be_lost() {
+    let account_directory = tempfile::tempdir().unwrap();
+    let initial = DesktopState::open_with_network(Some(account_directory.path()), None).unwrap();
+    initial.create_account().await.unwrap();
+    let staged = stage_missing_peer_governance(&initial, 139);
+    drop(initial);
+    let state =
+        Arc::new(DesktopState::open_with_network(Some(account_directory.path()), None).unwrap());
+    let session = *state.network_generation.borrow() + 1;
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    set_before_generation_wait_hook(
+        staged.local_account,
+        session,
+        Box::new(move || {
+            entered_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+        }),
+    );
+
+    let monitor_state = Arc::clone(&state);
+    let monitor = tokio::spawn(async move { monitor_state.start_network().await });
+    tokio::task::spawn_blocking(move || entered_rx.recv().unwrap())
+        .await
+        .unwrap();
+    state.begin_network_generation();
+    release_tx.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), monitor)
+        .await
+        .expect("registered generation change must wake stale monitor")
+        .unwrap();
+
+    assert!(matches!(
+        *state.account.lock().unwrap(),
+        StartupAccount::Recovering(identity) if identity.account_id() == staged.local_account
+    ));
+    assert_eq!(state.network.lock().await.owner_kind(), Some("recovery"));
+    state.shutdown_network().await;
+    assert_eq!(state.network.lock().await.owner_kind(), None);
+}
+
+#[tokio::test]
+async fn full_and_recovery_owners_cannot_coexist() {
+    let (_mailbox_directory, mailbox, config) = local_network_config().await;
+    let (_directory, state, identity) = ready_state(None).await;
+    let mut network = DesktopNetwork::new(Some(config));
+    network
+        .ensure_recovery_running(Arc::clone(&state.app), identity.account_id())
+        .unwrap();
+
+    assert!(matches!(
+        network.ensure_running(Arc::clone(&state.app)).await,
+        Err(hub_app::AccountNetworkSupervisorError::Stopped)
+    ));
+    assert_eq!(network.owner_kind(), Some("recovery"));
+    assert!(!network.is_running());
+    network.shutdown().await.unwrap();
+    mailbox.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn persisted_missing_governance_recovers_same_process_then_starts_full_once() {
+    let account_directory = tempfile::tempdir().unwrap();
+    let initial = DesktopState::open_with_network(Some(account_directory.path()), None).unwrap();
+    initial.create_account().await.unwrap();
+    let staged = stage_missing_peer_governance(&initial, 141);
+    drop(initial);
+
+    let (_mailbox_directory, mailbox, config) = local_network_config().await;
+    let state = Arc::new(
+        DesktopState::open_with_network(Some(account_directory.path()), Some(config)).unwrap(),
+    );
+    assert!(matches!(
+        *state.account.lock().unwrap(),
+        StartupAccount::Recovering(identity) if identity.account_id() == staged.local_account
+    ));
+    let starts = Arc::new(AtomicUsize::new(0));
+    let hook_starts = Arc::clone(&starts);
+    let session = *state.network_generation.borrow() + 1;
+    set_before_full_network_start_hook(
+        staged.local_account,
+        session,
+        Box::new(move || {
+            hook_starts.fetch_add(1, Ordering::SeqCst);
+            true
+        }),
+    );
+
+    let monitor_state = Arc::clone(&state);
+    let monitor = tokio::spawn(async move { monitor_state.start_network().await });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if state.network.lock().await.owner_kind() == Some("recovery") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("recovery-only runtime must start");
+    assert!(!state.network.lock().await.is_running());
+    state
+        .app
+        .store()
+        .peer_governance()
+        .merge_verified_closure(
+            staged.local_account,
+            staged.sender_account,
+            &staged.sender_governance,
+        )
+        .unwrap();
+    state
+        .network
+        .lock()
+        .await
+        .wake_recovery(staged.local_account)
+        .unwrap();
+
+    tokio::time::timeout(Duration::from_secs(20), monitor)
+        .await
+        .expect("recovery monitor must finish after governance arrives")
+        .unwrap();
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+    assert!(matches!(
+        *state.account.lock().unwrap(),
+        StartupAccount::Ready(identity) if identity.account_id() == staged.local_account
+    ));
+    {
+        let network = state.network.lock().await;
+        assert_eq!(network.owner_kind(), Some("full"));
+        assert!(network.is_running());
+        assert!(network.authority_checkpoint().is_some());
+    }
+    state.shutdown_network().await;
+    assert_eq!(state.network.lock().await.owner_kind(), None);
+    mailbox.shutdown().await.unwrap();
+}
+
+#[test]
+fn desktop_maps_hub_app_persisted_corrupt_evidence_fatal_variant_to_recovery_required() {
+    let error = LocalAccountActivationError::RelationshipPublicationRecovery(Box::new(
+        hub_app::RelationshipPublicationActivationRecoveryError::Fatal {
+            packet_id: hub_core::ids::PacketId::from_bytes([199; 32]),
+            error: "persisted relationship evidence is corrupt".to_owned(),
+        },
+    ));
+    assert!(!activation_error_is_retryable(&error));
+}
+
+#[test]
+fn deferred_core_fatal_disposition_remains_fatal_for_desktop() {
+    let snapshot = RelationshipPublicationRuntimeSnapshot {
+        trigger: hub_app::RelationshipPublicationRuntimeTrigger::Manual,
+        report: hub_app::RelationshipPublicationRuntimeReport {
+            deferred: 1,
+            ..Default::default()
+        },
+        running: true,
+        degraded: true,
+        fatal: true,
+        fatal_count: 1,
+        disposition: hub_app::RelationshipPublicationRuntimeDisposition::Fatal,
+        last_error: Some("persistent core fatal".to_owned()),
+        pending_estimate: 1,
+        last_sweep: None,
+    };
+    assert_eq!(snapshot.report.fatal, 0);
+    assert_eq!(
+        relationship_recovery_snapshot_state(&snapshot),
+        RelationshipRecoverySnapshotState::Fatal
+    );
+}

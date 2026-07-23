@@ -320,10 +320,16 @@ pub use relationship_delivery::{
     RelationshipAccountCloseIntent, RelationshipCloseIntent, RelationshipDeliveryClosed,
     RelationshipDeliveryCoordinator, RelationshipDeliveryKey, RelationshipDeliveryPermit,
 };
+pub use relationship_publication::{
+    ACTIVATION_RECOVERY_PAGE_LIMIT, MAX_ACTIVATION_RECOVERY_MARKERS, MAX_ACTIVATION_RECOVERY_PAGES,
+    RelationshipPublicationActivationRecoveryError,
+    RelationshipPublicationActivationRecoveryReport,
+};
 pub use relationship_publication_runtime::{
     RelationshipPublicationRuntime, RelationshipPublicationRuntimeConfig,
-    RelationshipPublicationRuntimeError, RelationshipPublicationRuntimeReport,
-    RelationshipPublicationRuntimeSnapshot, RelationshipPublicationRuntimeTrigger,
+    RelationshipPublicationRuntimeDisposition, RelationshipPublicationRuntimeError,
+    RelationshipPublicationRuntimeReport, RelationshipPublicationRuntimeSnapshot,
+    RelationshipPublicationRuntimeTrigger,
 };
 pub use retrieve::{ContactRetrieveError, ContactRetrieveReport, ContactRetrieveUseCases};
 pub use room_membership_authoring::{
@@ -431,6 +437,8 @@ pub struct HubApp {
     relationship_delivery: RelationshipDeliveryCoordinator,
     relationship_publication_owners:
         relationship_publication_runtime::RelationshipPublicationOwnerRegistry,
+    relationship_publication_wakes:
+        Arc<relationship_publication_runtime::RelationshipPublicationWakeRegistry>,
     content_transfer_coordination:
         Mutex<BTreeMap<hub_core::ids::ContentId, Weak<ContentTransferCoordination>>>,
     account_backup_operations: Mutex<()>,
@@ -556,6 +564,9 @@ impl HubApp {
             relationship_delivery: RelationshipDeliveryCoordinator::default(),
             relationship_publication_owners:
                 relationship_publication_runtime::RelationshipPublicationOwnerRegistry::default(),
+            relationship_publication_wakes: Arc::new(
+                relationship_publication_runtime::RelationshipPublicationWakeRegistry::default(),
+            ),
             content_transfer_coordination: Mutex::new(BTreeMap::new()),
             account_backup_operations: Mutex::new(()),
             content_blob_operations: tokio::sync::Mutex::new(()),
@@ -574,6 +585,32 @@ impl HubApp {
 
     pub(crate) fn notify_account_state_changed(&self, account_id: hub_core::ids::AccountId) {
         let _ = self.account_changes.send(AccountStateChange { account_id });
+    }
+
+    pub(crate) fn signal_relationship_publication_failure(
+        &self,
+        account_id: hub_core::ids::AccountId,
+        error: String,
+    ) -> bool {
+        self.relationship_publication_wakes
+            .signal_failure(account_id, error)
+    }
+
+    #[must_use]
+    pub fn pending_relationship_publication_error(
+        &self,
+        account_id: hub_core::ids::AccountId,
+    ) -> Option<String> {
+        self.relationship_publication_wakes
+            .unowned_error(account_id)
+    }
+
+    pub fn clear_pending_relationship_publication_error(
+        &self,
+        account_id: hub_core::ids::AccountId,
+    ) -> Result<bool, RelationshipPublicationRuntimeError> {
+        self.relationship_publication_wakes
+            .clear_unowned_error(account_id)
     }
 
     pub(crate) fn relationship_delivery(&self) -> &RelationshipDeliveryCoordinator {

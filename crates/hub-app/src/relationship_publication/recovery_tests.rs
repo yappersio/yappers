@@ -27,13 +27,14 @@ use hub_core::{
     },
 };
 use hub_crypto::{
-    AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, PacketMetadata, RootSigningKey,
-    decrypt_verified_packet, encrypt_packet, verify_receipt_for_manifest,
+    AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
+    PacketMetadata, RootSigningKey, VaultPassword, VaultRecord, decrypt_verified_packet,
+    encrypt_packet, verify_receipt_for_manifest,
 };
 use hub_store::{
-    AccountViewEvidenceStoreError, GovernanceStoreError, InboxReceiveContext, PeerCommitAuthority,
-    PeerSyncKey, PeerSyncStateUpdate, RelationshipDocumentDescriptor, RelationshipStoreError,
-    Store, StoreError, TransportBindingSelector,
+    AccountViewEvidenceStoreError, GovernanceStoreError, InboxReceiveContext, InitialIdentity,
+    PeerCommitAuthority, PeerSyncKey, PeerSyncStateUpdate, RelationshipDocumentDescriptor,
+    RelationshipStoreError, Store, StoreError, TransportBindingSelector,
 };
 use hub_viewbase::{
     ExternalContactEvidenceCatalog, ManifestCatalog, RelationshipLaneInput,
@@ -42,13 +43,18 @@ use hub_viewbase::{
     validate_complete_governance,
 };
 
-use crate::HubApp;
+use crate::{
+    HubApp, RelationshipPublicationRuntime, RelationshipPublicationRuntimeConfig,
+    RelationshipPublicationRuntimeTrigger,
+    account_initialization::set_after_relationship_publication_preflight_hook,
+};
 
 use super::{
     RelationshipPublicationError, RelationshipPublicationRecovery,
     RelationshipPublicationRecoveryDisposition, RelationshipPublicationRecoveryOutcome,
     publish_staged_relationship, reconstruct_current_lane,
     set_force_unrelated_account_view_failure, set_recovery_before_publish_hook,
+    transient_store_error,
 };
 
 const ACCOUNT_A: &str =
@@ -74,6 +80,7 @@ struct TestAccount {
     device: DeviceKeyBundle,
     authorization: RootGovernanceEnvelope,
     manifest: DeviceManifest,
+    endpoint_secret: IrohEndpointSecret,
 }
 
 impl TestAccount {
@@ -83,13 +90,15 @@ impl TestAccount {
             .derive_root_signing_key()
             .unwrap();
         let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(marker)).unwrap();
+        let endpoint_secret = IrohEndpointSecret::from_bytes([marker.wrapping_add(40); 32]);
+        let endpoint = hub_net::IrohSecretKey::from_bytes(&endpoint_secret.to_bytes()).public();
         let binding = device
             .sign_transport_binding(TransportBindingUnsigned {
                 version: WireVersion::new(),
                 account_id: root.account_id(),
                 device_id: device.device_id(),
                 device_generation: device.generation(),
-                iroh_endpoint_id: IrohEndpointId::from_bytes([marker.wrapping_add(40); 32]),
+                iroh_endpoint_id: IrohEndpointId::from_bytes(*endpoint.as_bytes()),
                 addressing_generation: 1,
                 direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
                 relay_urls: RelayUrls::new(Vec::new()).unwrap(),
@@ -113,6 +122,7 @@ impl TestAccount {
             device,
             authorization,
             manifest,
+            endpoint_secret,
         }
     }
 
@@ -158,6 +168,7 @@ impl TestAccount {
 struct TestPair {
     local: TestAccount,
     sender: TestAccount,
+    local_mnemonic: &'static str,
 }
 
 struct StagedCase {
@@ -166,10 +177,11 @@ struct StagedCase {
 }
 
 impl TestPair {
-    fn new(local_mnemonic: &str, sender_mnemonic: &str, marker: u8) -> Self {
+    fn new(local_mnemonic: &'static str, sender_mnemonic: &str, marker: u8) -> Self {
         Self {
             local: TestAccount::new(local_mnemonic, marker),
             sender: TestAccount::new(sender_mnemonic, marker.wrapping_add(20)),
+            local_mnemonic,
         }
     }
 
@@ -177,6 +189,40 @@ impl TestPair {
         app.store()
             .governance()
             .append(&self.local.authorization, &[])
+            .unwrap();
+        let mut catalog = ManifestCatalog::new();
+        catalog
+            .validate_and_insert(&self.local.manifest, &self.local.governance())
+            .unwrap();
+        app.persist_validated_manifest(&catalog, self.local.manifest.manifest_id)
+            .unwrap();
+        app.rebuild_account(
+            self.local.account_id(),
+            &[],
+            &ExternalContactEvidenceCatalog::empty(),
+        )
+        .unwrap();
+        app.rebuild_account_view(self.local.account_id()).unwrap();
+    }
+
+    fn install_local_identity(&self, app: &HubApp, password: &VaultPassword, marker: u8) {
+        let mnemonic = AccountMnemonic::import(self.local_mnemonic).unwrap();
+        let mut entropy = PatternEntropy(marker);
+        let root_vault =
+            VaultRecord::seal_root_password(&mnemonic, password, &mut entropy).unwrap();
+        let device_vault = VaultRecord::seal_device_password(
+            self.local.account_id(),
+            &self.local.device,
+            &self.local.endpoint_secret,
+            password,
+            &mut entropy,
+        )
+        .unwrap();
+        app.store()
+            .install_initial_identity(
+                &InitialIdentity::new(root_vault, device_vault, self.local.authorization.clone())
+                    .unwrap(),
+            )
             .unwrap();
         let mut catalog = ManifestCatalog::new();
         catalog
@@ -468,6 +514,338 @@ fn reservation_state(store: &Store, account: AccountId) -> (u32, bool, u64) {
         reservation.hold.is_some(),
         evidence.quarantine_frontier().revision,
     )
+}
+
+#[test]
+fn staged_activation_restart_recovers_before_account_rebuild() {
+    let directory = tempfile::tempdir().unwrap();
+    let pair = TestPair::new(ACCOUNT_A, ACCOUNT_B, 6);
+    let password = VaultPassword::new("staged-activation-restart");
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    pair.install_local_identity(&app, &password, 7);
+    pair.import_sender_governance(app.store());
+    let staged = pair.stage(app.store(), 8);
+    drop(app);
+
+    let reopened = HubApp::open(Some(directory.path())).unwrap();
+    assert_eq!(
+        reopened
+            .activate_local_account()
+            .unwrap()
+            .unwrap()
+            .account_id(),
+        pair.local.account_id()
+    );
+    assert!(
+        reopened
+            .store()
+            .relationships()
+            .load_staged_publication(pair.local.account_id(), staged.packet_id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        reopened
+            .store()
+            .account_views()
+            .load_current_checkpoint(pair.local.account_id())
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn published_activation_restart_recovers_before_account_rebuild() {
+    let directory = tempfile::tempdir().unwrap();
+    let pair = TestPair::new(ACCOUNT_A, ACCOUNT_B, 9);
+    let password = VaultPassword::new("published-activation-restart");
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    pair.install_local_identity(&app, &password, 10);
+    pair.import_sender_governance(app.store());
+    let staged = pair.stage(app.store(), 11);
+    let candidate = app
+        .store()
+        .relationships()
+        .load_staged_publication(pair.local.account_id(), staged.packet_id)
+        .unwrap()
+        .unwrap();
+    let publication = prepare_relationship_document_publication(
+        candidate.staging.relationship_descriptor.clone(),
+        None,
+        candidate.staging.records.as_slice(),
+    )
+    .unwrap();
+    app.store()
+        .relationships()
+        .publish_staged_relationship(&candidate, &staged.lane, &publication)
+        .unwrap();
+    drop(app);
+
+    let reopened = HubApp::open(Some(directory.path())).unwrap();
+    reopened.activate_local_account().unwrap().unwrap();
+    assert!(
+        reopened
+            .store()
+            .relationships()
+            .load_published_publication(pair.local.account_id(), staged.packet_id)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        reservation_state(reopened.store(), pair.local.account_id()).0,
+        0
+    );
+}
+
+#[test]
+fn missing_governance_activation_fails_closed_with_marker() {
+    let directory = tempfile::tempdir().unwrap();
+    let pair = TestPair::new(ACCOUNT_A, ACCOUNT_B, 12);
+    let password = VaultPassword::new("missing-governance-activation");
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    pair.install_local_identity(&app, &password, 13);
+    let staged = pair.stage(app.store(), 14);
+    drop(app);
+
+    let reopened = HubApp::open(Some(directory.path())).unwrap();
+    let error = reopened.activate_local_account().unwrap_err();
+    assert!(matches!(
+        error,
+        crate::LocalAccountActivationError::RelationshipPublicationRecovery(error)
+            if matches!(
+                *error,
+                crate::RelationshipPublicationActivationRecoveryError::Retryable {
+                    packet_id,
+                    ..
+                } if packet_id == staged.packet_id
+            )
+    ));
+    let persisted = reopened
+        .store()
+        .relationships()
+        .load_staged_publication(pair.local.account_id(), staged.packet_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(persisted.frontier.peer_gate_count, 1);
+}
+
+#[test]
+fn corrupt_evidence_activation_fails_closed_with_marker() {
+    let directory = tempfile::tempdir().unwrap();
+    let pair = TestPair::new(ACCOUNT_A, ACCOUNT_B, 15);
+    let password = VaultPassword::new("corrupt-evidence-activation");
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    pair.install_local_identity(&app, &password, 16);
+    pair.import_sender_governance(app.store());
+    let staged = pair.stage(app.store(), 17);
+    let candidate = app
+        .store()
+        .relationships()
+        .load_staged_publication(pair.local.account_id(), staged.packet_id)
+        .unwrap()
+        .unwrap();
+    let publication = prepare_relationship_document_publication(
+        candidate.staging.relationship_descriptor.clone(),
+        None,
+        candidate.staging.records.as_slice(),
+    )
+    .unwrap();
+    app.store()
+        .relationships()
+        .publish_staged_relationship(&candidate, &staged.lane, &publication)
+        .unwrap();
+
+    set_force_unrelated_account_view_failure(true);
+    let error = app.activate_local_account().unwrap_err();
+    set_force_unrelated_account_view_failure(false);
+    assert!(matches!(
+        error,
+        crate::LocalAccountActivationError::RelationshipPublicationRecovery(error)
+            if matches!(
+                *error,
+                crate::RelationshipPublicationActivationRecoveryError::Fatal {
+                    packet_id,
+                    ..
+                } if packet_id == staged.packet_id
+            )
+    ));
+    assert!(
+        app.store()
+            .relationships()
+            .load_published_publication(pair.local.account_id(), staged.packet_id)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        app.store()
+            .relationships()
+            .quarantine_frontier(pair.local.account_id())
+            .unwrap()
+            .peer_gate_count,
+        1
+    );
+}
+
+#[tokio::test]
+async fn active_owner_with_marker_returns_recovery_in_progress_and_wakes_runtime() {
+    let directory = tempfile::tempdir().unwrap();
+    let pair = TestPair::new(ACCOUNT_A, ACCOUNT_B, 18);
+    let password = VaultPassword::new("active-owner-marker");
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    pair.install_local_identity(&app, &password, 19);
+    let mut runtime = RelationshipPublicationRuntime::spawn(
+        Arc::clone(&app),
+        pair.local.account_id(),
+        RelationshipPublicationRuntimeConfig::default(),
+    )
+    .unwrap();
+    runtime.wait_startup().await.unwrap();
+    let mut snapshots = runtime.subscribe();
+    pair.import_sender_governance(app.store());
+    let staged = pair.stage(app.store(), 20);
+
+    let error = app.activate_local_account().unwrap_err();
+    assert!(matches!(
+        error,
+        crate::LocalAccountActivationError::RelationshipPublicationRecovery(error)
+            if matches!(
+                *error,
+                crate::RelationshipPublicationActivationRecoveryError::RecoveryInProgress {
+                    packet_id
+                } if packet_id == staged.packet_id
+            )
+    ));
+    let snapshot = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let Some(snapshot) = snapshots.borrow().clone()
+                && snapshot.trigger == RelationshipPublicationRuntimeTrigger::Wake
+                && snapshot.report.completed == 1
+            {
+                break snapshot;
+            }
+            snapshots.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    assert!(snapshot.running);
+    assert!(
+        app.store()
+            .relationships()
+            .load_staged_publication(pair.local.account_id(), staged.packet_id)
+            .unwrap()
+            .is_none()
+    );
+    runtime.shutdown().await.unwrap();
+}
+
+#[test]
+fn marker_appearing_after_preflight_fails_closed_before_rebuild() {
+    let directory = tempfile::tempdir().unwrap();
+    let pair = TestPair::new(ACCOUNT_A, ACCOUNT_B, 21);
+    let password = VaultPassword::new("marker-after-preflight");
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    pair.install_local_identity(&app, &password, 22);
+    let local_account = pair.local.account_id();
+    let staged_packet = Arc::new(std::sync::Mutex::new(None));
+    let staged_packet_for_hook = Arc::clone(&staged_packet);
+    set_after_relationship_publication_preflight_hook(
+        local_account,
+        Box::new(move |app| {
+            pair.import_sender_governance(app.store());
+            let staged = pair.stage(app.store(), 23);
+            *staged_packet_for_hook.lock().unwrap() = Some(staged.packet_id);
+        }),
+    );
+
+    let error = app.activate_local_account().unwrap_err();
+    let packet_id = staged_packet.lock().unwrap().unwrap();
+    assert!(matches!(
+        error,
+        crate::LocalAccountActivationError::RelationshipPublicationRecovery(error)
+            if matches!(
+                *error,
+                crate::RelationshipPublicationActivationRecoveryError::MarkerAppeared {
+                    packet_id: actual
+                } if actual == packet_id
+            )
+    ));
+    assert!(
+        app.store()
+            .relationships()
+            .load_staged_publication(local_account, packet_id)
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn successful_activation_clears_stale_unowned_publication_error() {
+    let directory = tempfile::tempdir().unwrap();
+    let pair = TestPair::new(ACCOUNT_A, ACCOUNT_B, 24);
+    let password = VaultPassword::new("clear-stale-publication-error");
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    pair.install_local_identity(&app, &password, 25);
+    let local_account = pair.local.account_id();
+    assert!(!app.signal_relationship_publication_failure(
+        local_account,
+        "stale publication failure".to_owned()
+    ));
+    assert!(
+        app.pending_relationship_publication_error(local_account)
+            .is_some()
+    );
+
+    app.activate_local_account().unwrap().unwrap();
+
+    assert!(
+        app.pending_relationship_publication_error(local_account)
+            .is_none()
+    );
+}
+
+#[test]
+fn failed_activation_preserves_stale_unowned_publication_error() {
+    let directory = tempfile::tempdir().unwrap();
+    let pair = TestPair::new(ACCOUNT_A, ACCOUNT_B, 26);
+    let password = VaultPassword::new("preserve-stale-publication-error");
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    pair.install_local_identity(&app, &password, 27);
+    let local_account = pair.local.account_id();
+    pair.stage(app.store(), 28);
+    let expected = "preserved publication failure";
+    assert!(!app.signal_relationship_publication_failure(local_account, expected.to_owned()));
+
+    assert!(app.activate_local_account().is_err());
+
+    assert_eq!(
+        app.pending_relationship_publication_error(local_account)
+            .as_deref(),
+        Some(expected)
+    );
+}
+
+#[test]
+fn redb_retry_classification_is_recursive_and_fail_closed() {
+    let type_mismatch = StoreError::Table(redb::TableError::TableTypeMismatch {
+        table: "relationships".to_owned(),
+        key: redb::TypeName::new("key"),
+        value: redb::TypeName::new("value"),
+    });
+    let corrupted = StoreError::Storage(redb::StorageError::Corrupted("bad page".to_owned()));
+    let value_too_large = StoreError::Storage(redb::StorageError::ValueTooLarge(usize::MAX));
+    let transient_io = StoreError::Storage(redb::StorageError::Io(std::io::Error::from(
+        std::io::ErrorKind::WouldBlock,
+    )));
+    let nested_transient_io = StoreError::Table(redb::TableError::Storage(redb::StorageError::Io(
+        std::io::Error::from(std::io::ErrorKind::TimedOut),
+    )));
+
+    assert!(!transient_store_error(&type_mismatch));
+    assert!(!transient_store_error(&corrupted));
+    assert!(!transient_store_error(&value_too_large));
+    assert!(transient_store_error(&transient_io));
+    assert!(transient_store_error(&nested_transient_io));
 }
 
 #[test]
@@ -951,6 +1329,27 @@ fn nested_store_corruption_and_schema_errors_are_fatal() {
         ),
     ));
     assert!(!schema.is_retryable());
+}
+
+#[test]
+fn activation_page_retryability_preserves_typed_store_classification() {
+    let cas = super::RelationshipPublicationActivationRecoveryError::Page(Box::new(
+        RelationshipStoreError::PublicationCasConflict,
+    ));
+    let unavailable = super::RelationshipPublicationActivationRecoveryError::Page(Box::new(
+        RelationshipStoreError::PeerGovernanceUnavailable,
+    ));
+    let corrupt = super::RelationshipPublicationActivationRecoveryError::Page(Box::new(
+        RelationshipStoreError::Store(StoreError::Corrupt("activation page")),
+    ));
+    let malformed = super::RelationshipPublicationActivationRecoveryError::Page(Box::new(
+        RelationshipStoreError::Corrupt("activation marker"),
+    ));
+
+    assert!(cas.is_retryable());
+    assert!(unavailable.is_retryable());
+    assert!(!corrupt.is_retryable());
+    assert!(!malformed.is_retryable());
 }
 
 #[test]

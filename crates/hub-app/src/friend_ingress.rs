@@ -233,7 +233,8 @@ impl FriendRequestIngress {
             .inline_manifest_proof
             .is_some()
         {
-            self.app.import_hub_card(&payload.return_hub_card)?;
+            self.app
+                .import_inline_contact_hub_card(envelope.to_account, &payload.return_hub_card)?;
         } else {
             self.app
                 .import_hub_card_with_governance(
@@ -294,12 +295,16 @@ impl FriendRequestIngress {
             )?;
 
         // Receipt is durable now. Publication failure leaves its recovery marker intact.
-        let _ = publish_staged_relationship(
+        let publication = publish_staged_relationship_live(
             self.app.store(),
             envelope.to_account,
             envelope.packet_id,
             &lane,
         );
+        if let Err(error) = publication {
+            self.app
+                .signal_relationship_publication_failure(envelope.to_account, error.to_string());
+        }
         let _ = self.app.activity().publish_received(
             &self.recipient,
             &self.recipient_manifest,
@@ -342,6 +347,51 @@ impl FriendRequestIngress {
                 stream_detail: None,
             },
         );
+    }
+}
+
+fn publish_staged_relationship_live(
+    store: &hub_store::Store,
+    local_account: hub_core::ids::AccountId,
+    packet_id: hub_core::ids::PacketId,
+    lane: &RelationshipLaneReduction,
+) -> Result<
+    Option<hub_store::PublishedRelationshipPublication>,
+    crate::relationship_publication::RelationshipPublicationError,
+> {
+    #[cfg(test)]
+    if fail_live_publication(packet_id) {
+        return Err(
+            crate::relationship_publication::RelationshipPublicationError::PublicationChanged,
+        );
+    }
+    publish_staged_relationship(store, local_account, packet_id, lane)
+}
+
+#[cfg(test)]
+static LIVE_PUBLICATION_FAILURE: std::sync::OnceLock<
+    std::sync::Mutex<Option<hub_core::ids::PacketId>>,
+> = std::sync::OnceLock::new();
+
+#[cfg(test)]
+pub(crate) fn fail_next_live_publication(packet_id: hub_core::ids::PacketId) {
+    *LIVE_PUBLICATION_FAILURE
+        .get_or_init(|| std::sync::Mutex::new(None))
+        .lock()
+        .expect("friend publication failure hook lock") = Some(packet_id);
+}
+
+#[cfg(test)]
+fn fail_live_publication(packet_id: hub_core::ids::PacketId) -> bool {
+    let mut target = LIVE_PUBLICATION_FAILURE
+        .get_or_init(|| std::sync::Mutex::new(None))
+        .lock()
+        .expect("friend publication failure hook lock");
+    if target.is_some_and(|target| target == packet_id) {
+        target.take();
+        true
+    } else {
+        false
     }
 }
 

@@ -13,8 +13,8 @@ use hub_app::{
     AccountInitializationOutcome, AccountPairingApprovalError, AccountStateChange,
     BACKUP_VERIFICATION_WORDS, ContentPinReconciliationError, ContentPinReconciliationReport,
     ContentResourceSignals, FriendPrivateDecisionError, HubApp, InitialVaultProtector,
-    ProfileAuthoringError, collect_next_content_gc, reconcile_content_pins,
-    recover_content_gc_claims,
+    LocalAccountActivationError, ProfileAuthoringError, RelationshipPublicationRuntimeSnapshot,
+    collect_next_content_gc, reconcile_content_pins, recover_content_gc_claims,
 };
 use hub_core::{
     ids::{AccountId, DeliveryId, FriendRequestId},
@@ -72,9 +72,11 @@ pub struct DesktopState {
     joiner_pairing_task: Mutex<Option<joiner_pairing::JoinerPairingTaskSlot>>,
     next_pairing_attempt: AtomicU64,
     network: AsyncMutex<DesktopNetwork>,
+    network_owner_transition: AsyncMutex<()>,
     content_blobs: AsyncMutex<Option<FilesystemBlobStore>>,
     content_resource_signals: tokio::sync::watch::Sender<ContentResourceSignals>,
     network_status: AtomicU8,
+    network_generation: tokio::sync::watch::Sender<u64>,
     friend_code_published: AtomicBool,
     content_storage_degraded: AtomicBool,
     shutting_down: AtomicBool,
@@ -86,6 +88,7 @@ const CONTENT_GC_BATCH_LIMIT: usize = 8;
 enum StartupAccount {
     Uninitialized,
     Ready(LocalIdentity),
+    Recovering(LocalIdentity),
     RecoveryRequired(Option<LocalIdentity>),
 }
 
@@ -294,7 +297,12 @@ impl DesktopState {
         let account = match app.activate_local_account() {
             Ok(Some(identity)) => StartupAccount::Ready(identity),
             Ok(None) => StartupAccount::Uninitialized,
-            Err(_) => StartupAccount::RecoveryRequired(app.store().local_identity()?),
+            Err(error) => match app.store().local_identity()? {
+                Some(identity) if activation_error_is_retryable(&error) => {
+                    StartupAccount::Recovering(identity)
+                }
+                identity => StartupAccount::RecoveryRequired(identity),
+            },
         };
         let network_status = initial_network_status(account, network_config.is_some());
         let joiner_pairing = if matches!(account, StartupAccount::Uninitialized) {
@@ -304,6 +312,7 @@ impl DesktopState {
         };
         let (content_resource_signals, _) =
             tokio::sync::watch::channel(ContentResourceSignals::unknown());
+        let (network_generation, _) = tokio::sync::watch::channel(0);
         Ok(Self {
             app,
             revision: AtomicU64::new(0),
@@ -315,9 +324,11 @@ impl DesktopState {
             joiner_pairing_task: Mutex::new(None),
             next_pairing_attempt: AtomicU64::new(0),
             network: AsyncMutex::new(DesktopNetwork::new(network_config)),
+            network_owner_transition: AsyncMutex::new(()),
             content_blobs: AsyncMutex::new(None),
             content_resource_signals,
             network_status: AtomicU8::new(network_status as u8),
+            network_generation,
             friend_code_published: AtomicBool::new(false),
             content_storage_degraded: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
@@ -529,30 +540,264 @@ impl DesktopState {
         if self.shutting_down.load(Ordering::Acquire) {
             return None;
         }
-        let _operation = self.operations.lock().await;
-        if self.shutting_down.load(Ordering::Acquire) {
-            return None;
+        let generation = self.begin_network_generation();
+        let mut generation_changes = self.network_generation.subscribe();
+        let mut revision = None;
+        loop {
+            if !self.network_generation_is_current(generation) {
+                return revision;
+            }
+            if self.shutting_down.load(Ordering::Acquire) {
+                return revision;
+            }
+            let account = match self.account.lock() {
+                Ok(account) => *account,
+                Err(_) => return self.set_network_status(NetworkStatus::Error).or(revision),
+            };
+            match account {
+                StartupAccount::Ready(identity) => {
+                    revision = self
+                        .set_network_status(NetworkStatus::Starting)
+                        .or(revision);
+                    let status = {
+                        let _transition = self.network_owner_transition.lock().await;
+                        let mut network = self.network.lock().await;
+                        if !self.network_generation_is_current(generation)
+                            || !self.account_matches(identity.account_id())
+                        {
+                            return revision;
+                        }
+                        match network
+                            .ensure_running_for_session(Arc::clone(&self.app), generation)
+                            .await
+                        {
+                            Ok(true) => NetworkStatus::Ready,
+                            Ok(false) => NetworkStatus::Unconfigured,
+                            Err(_) => NetworkStatus::Error,
+                        }
+                    };
+                    if self.network_generation_is_current(generation)
+                        && self.account_matches(identity.account_id())
+                    {
+                        revision = self.set_network_status(status).or(revision);
+                    }
+                    return revision;
+                }
+                StartupAccount::Recovering(identity) => {
+                    revision = self
+                        .set_network_status(NetworkStatus::Starting)
+                        .or(revision);
+                    match self
+                        .drive_relationship_recovery(generation, identity, &mut generation_changes)
+                        .await
+                    {
+                        RecoveryDriveOutcome::Ready => continue,
+                        RecoveryDriveOutcome::Retry => continue,
+                        RecoveryDriveOutcome::Fatal => {
+                            revision = self
+                                .set_network_status(NetworkStatus::WaitingForAccount)
+                                .or(revision);
+                            return revision;
+                        }
+                        RecoveryDriveOutcome::Stale => return revision,
+                    }
+                }
+                StartupAccount::Uninitialized | StartupAccount::RecoveryRequired(_) => {
+                    revision = self
+                        .set_network_status(NetworkStatus::WaitingForAccount)
+                        .or(revision);
+                    return revision;
+                }
+            }
         }
-        let account = match self.account.lock() {
-            Ok(account) => *account,
-            Err(_) => return self.set_network_status(NetworkStatus::Error),
-        };
-        if !matches!(account, StartupAccount::Ready(_)) {
-            return self.set_network_status(NetworkStatus::WaitingForAccount);
-        }
+    }
 
-        let mut network = self.network.lock().await;
-        if !network.is_configured() {
-            return self.set_network_status(NetworkStatus::Unconfigured);
-        }
-        let mut revision = self.set_network_status(NetworkStatus::Starting);
-        let status = match network.ensure_running(Arc::clone(&self.app)).await {
-            Ok(true) => NetworkStatus::Ready,
-            Ok(false) => NetworkStatus::Unconfigured,
-            Err(_) => NetworkStatus::Error,
+    async fn drive_relationship_recovery(
+        &self,
+        generation: u64,
+        identity: LocalIdentity,
+        generation_changes: &mut tokio::sync::watch::Receiver<u64>,
+    ) -> RecoveryDriveOutcome {
+        let account_id = identity.account_id();
+        let mut snapshots = {
+            let _transition = self.network_owner_transition.lock().await;
+            let stale_runtime = {
+                let mut network = self.network.lock().await;
+                match network.recovery_account_id() {
+                    Some(active_account) if active_account != account_id => {
+                        network.take_recovery(active_account).ok().flatten()
+                    }
+                    _ => None,
+                }
+            };
+            if let Some(runtime) = stale_runtime {
+                let _ = runtime.shutdown().await;
+            }
+            let mut network = self.network.lock().await;
+            if !self.network_generation_is_current(generation)
+                || !self.account_is_recovering(account_id)
+            {
+                return RecoveryDriveOutcome::Stale;
+            }
+            match network.ensure_recovery_running(Arc::clone(&self.app), account_id) {
+                Ok(snapshots) => snapshots,
+                Err(_) => {
+                    self.set_recovery_required(generation, account_id, identity);
+                    return RecoveryDriveOutcome::Fatal;
+                }
+            }
         };
-        revision = self.set_network_status(status).or(revision);
-        revision
+
+        loop {
+            if !self.network_generation_is_current(generation)
+                || !self.account_is_recovering(account_id)
+            {
+                return RecoveryDriveOutcome::Stale;
+            }
+            let snapshot = { snapshots.borrow().clone() };
+            if let Some(snapshot) = snapshot {
+                match relationship_recovery_snapshot_state(&snapshot) {
+                    RelationshipRecoverySnapshotState::Pending => {}
+                    RelationshipRecoverySnapshotState::Complete => {
+                        return self
+                            .finish_relationship_recovery(generation, identity)
+                            .await;
+                    }
+                    RelationshipRecoverySnapshotState::Fatal => {
+                        self.stop_relationship_recovery(account_id).await;
+                        self.set_recovery_required(generation, account_id, identity);
+                        return RecoveryDriveOutcome::Fatal;
+                    }
+                }
+            }
+
+            run_before_generation_wait_hook(account_id, generation);
+            tokio::select! {
+                biased;
+                changed = generation_changes.changed() => {
+                    if changed.is_err() {
+                        return RecoveryDriveOutcome::Stale;
+                    }
+                    if !self.network_generation_is_current(generation) {
+                        return RecoveryDriveOutcome::Stale;
+                    }
+                }
+                changed = snapshots.changed() => {
+                    if changed.is_err() {
+                        self.stop_relationship_recovery(account_id).await;
+                        self.set_recovery_required(generation, account_id, identity);
+                        return RecoveryDriveOutcome::Fatal;
+                    }
+                }
+            }
+        }
+    }
+
+    async fn finish_relationship_recovery(
+        &self,
+        generation: u64,
+        identity: LocalIdentity,
+    ) -> RecoveryDriveOutcome {
+        let account_id = identity.account_id();
+        self.stop_relationship_recovery(account_id).await;
+        if !self.network_generation_is_current(generation)
+            || !self.account_is_recovering(account_id)
+        {
+            return RecoveryDriveOutcome::Stale;
+        }
+        match self.app.activate_local_account() {
+            Ok(Some(activated)) if activated.account_id() == account_id => {
+                if self.replace_recovering_account(
+                    generation,
+                    account_id,
+                    StartupAccount::Ready(activated),
+                ) {
+                    RecoveryDriveOutcome::Ready
+                } else {
+                    RecoveryDriveOutcome::Stale
+                }
+            }
+            Err(error) if activation_error_is_retryable(&error) => RecoveryDriveOutcome::Retry,
+            _ => {
+                self.set_recovery_required(generation, account_id, identity);
+                RecoveryDriveOutcome::Fatal
+            }
+        }
+    }
+
+    async fn stop_relationship_recovery(&self, account_id: AccountId) {
+        let _transition = self.network_owner_transition.lock().await;
+        let runtime = {
+            let mut network = self.network.lock().await;
+            network.take_recovery(account_id).ok().flatten()
+        };
+        if let Some(runtime) = runtime {
+            let _ = runtime.shutdown().await;
+        }
+    }
+
+    fn begin_network_generation(&self) -> u64 {
+        let mut generation = 0;
+        self.network_generation.send_modify(|current| {
+            *current = current.checked_add(1).unwrap_or(u64::MAX);
+            generation = *current;
+        });
+        generation
+    }
+
+    fn network_generation_is_current(&self, generation: u64) -> bool {
+        *self.network_generation.borrow() == generation
+    }
+
+    fn account_matches(&self, account_id: AccountId) -> bool {
+        self.account.lock().is_ok_and(|account| match *account {
+            StartupAccount::Ready(identity)
+            | StartupAccount::Recovering(identity)
+            | StartupAccount::RecoveryRequired(Some(identity)) => {
+                identity.account_id() == account_id
+            }
+            _ => false,
+        })
+    }
+
+    fn account_is_recovering(&self, account_id: AccountId) -> bool {
+        self.account.lock().is_ok_and(|account| {
+            matches!(*account, StartupAccount::Recovering(identity) if identity.account_id() == account_id)
+        })
+    }
+
+    fn replace_recovering_account(
+        &self,
+        generation: u64,
+        account_id: AccountId,
+        replacement: StartupAccount,
+    ) -> bool {
+        if !self.network_generation_is_current(generation) {
+            return false;
+        }
+        let Ok(mut account) = self.account.lock() else {
+            return false;
+        };
+        if !matches!(*account, StartupAccount::Recovering(identity) if identity.account_id() == account_id)
+        {
+            return false;
+        }
+        *account = replacement;
+        self.revision.fetch_add(1, Ordering::AcqRel);
+        true
+    }
+
+    fn set_recovery_required(
+        &self,
+        generation: u64,
+        account_id: AccountId,
+        identity: LocalIdentity,
+    ) {
+        let _ = self.replace_recovering_account(
+            generation,
+            account_id,
+            StartupAccount::RecoveryRequired(Some(identity)),
+        );
     }
 
     async fn refresh_network_after_mutation(&self) -> Option<u64> {
@@ -721,17 +966,17 @@ impl DesktopState {
 
     pub async fn shutdown_network(&self) -> Option<u64> {
         self.shutting_down.store(true, Ordering::Release);
+        self.begin_network_generation();
         self.shutdown_joiner_pairing().await;
         let _operation = self.operations.lock().await;
         let status = {
+            let _transition = self.network_owner_transition.lock().await;
             let mut network = self.network.lock().await;
-            if !network.is_configured() {
-                NetworkStatus::Unconfigured
-            } else {
-                match network.shutdown().await {
-                    Ok(_) => NetworkStatus::Stopped,
-                    Err(_) => NetworkStatus::Error,
-                }
+            let configured = network.is_configured();
+            match network.shutdown().await {
+                Ok(_) if configured => NetworkStatus::Stopped,
+                Ok(_) => NetworkStatus::Unconfigured,
+                Err(_) => NetworkStatus::Error,
             }
         };
         let status = if self.shutdown_content_storage().await.is_ok() {
@@ -818,7 +1063,9 @@ fn require_uninitialized(account: StartupAccount) -> Result<(), DesktopStateErro
 fn require_local_account(account: StartupAccount) -> Result<(), DesktopStateError> {
     if matches!(
         account,
-        StartupAccount::Ready(_) | StartupAccount::RecoveryRequired(Some(_))
+        StartupAccount::Ready(_)
+            | StartupAccount::Recovering(_)
+            | StartupAccount::RecoveryRequired(Some(_))
     ) {
         Ok(())
     } else {
@@ -856,10 +1103,91 @@ fn account_from_outcome(outcome: &AccountInitializationOutcome) -> StartupAccoun
     let identity = outcome.account().identity();
     if outcome.is_ready() {
         StartupAccount::Ready(identity)
+    } else if outcome
+        .recovery_error()
+        .is_some_and(activation_error_is_retryable)
+    {
+        StartupAccount::Recovering(identity)
     } else {
         StartupAccount::RecoveryRequired(Some(identity))
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RecoveryDriveOutcome {
+    Ready,
+    Retry,
+    Fatal,
+    Stale,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RelationshipRecoverySnapshotState {
+    Pending,
+    Complete,
+    Fatal,
+}
+
+fn relationship_recovery_snapshot_state(
+    snapshot: &RelationshipPublicationRuntimeSnapshot,
+) -> RelationshipRecoverySnapshotState {
+    if !snapshot.running
+        || snapshot.fatal
+        || snapshot.disposition == hub_app::RelationshipPublicationRuntimeDisposition::Fatal
+    {
+        RelationshipRecoverySnapshotState::Fatal
+    } else if snapshot.disposition == hub_app::RelationshipPublicationRuntimeDisposition::Healthy
+        && snapshot.pending_estimate == 0
+        && !snapshot.degraded
+    {
+        RelationshipRecoverySnapshotState::Complete
+    } else {
+        RelationshipRecoverySnapshotState::Pending
+    }
+}
+
+fn activation_error_is_retryable(error: &LocalAccountActivationError) -> bool {
+    let LocalAccountActivationError::RelationshipPublicationRecovery(error) = error else {
+        return false;
+    };
+    error.is_retryable()
+}
+
+#[cfg(test)]
+type BeforeGenerationWaitHook = Box<dyn FnOnce() + Send + 'static>;
+
+#[cfg(test)]
+static BEFORE_GENERATION_WAIT_HOOKS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::BTreeMap<(AccountId, u64), BeforeGenerationWaitHook>>,
+> = std::sync::OnceLock::new();
+
+#[cfg(test)]
+fn set_before_generation_wait_hook(
+    account_id: AccountId,
+    generation: u64,
+    hook: BeforeGenerationWaitHook,
+) {
+    BEFORE_GENERATION_WAIT_HOOKS
+        .get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()))
+        .lock()
+        .expect("generation wait hook lock")
+        .insert((account_id, generation), hook);
+}
+
+#[cfg(test)]
+fn run_before_generation_wait_hook(account_id: AccountId, generation: u64) {
+    let hook = BEFORE_GENERATION_WAIT_HOOKS
+        .get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()))
+        .lock()
+        .expect("generation wait hook lock")
+        .remove(&(account_id, generation));
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+#[cfg(not(test))]
+fn run_before_generation_wait_hook(_account_id: AccountId, _generation: u64) {}
 
 fn map_initialization_error(error: AccountInitializationError) -> DesktopStateError {
     match error {
@@ -950,16 +1278,24 @@ fn account_snapshot(
             now_ms,
             friend_code_published,
         )?),
-        StartupAccount::RecoveryRequired(identity) => AccountSnapshot::RecoveryRequired {
-            account_id: identity.map(|value| encode_id(value.account_id().as_bytes())),
-            device_id: identity.map(|value| encode_id(value.device_id().as_bytes())),
-            device_generation: identity.map(|value| value.device_generation()),
-            backup_pending: identity
-                .map(|value| app.account_backup_pending(value.account_id()))
-                .transpose()
-                .map_err(|_| DesktopStateError::BackupProjection)?
-                .unwrap_or(false),
-        },
+        StartupAccount::Recovering(identity) => recovery_required_snapshot(app, Some(identity))?,
+        StartupAccount::RecoveryRequired(identity) => recovery_required_snapshot(app, identity)?,
+    })
+}
+
+fn recovery_required_snapshot(
+    app: &HubApp,
+    identity: Option<LocalIdentity>,
+) -> Result<AccountSnapshot, DesktopStateError> {
+    Ok(AccountSnapshot::RecoveryRequired {
+        account_id: identity.map(|value| encode_id(value.account_id().as_bytes())),
+        device_id: identity.map(|value| encode_id(value.device_id().as_bytes())),
+        device_generation: identity.map(|value| value.device_generation()),
+        backup_pending: identity
+            .map(|value| app.account_backup_pending(value.account_id()))
+            .transpose()
+            .map_err(|_| DesktopStateError::BackupProjection)?
+            .unwrap_or(false),
     })
 }
 
@@ -988,5 +1324,11 @@ pub(crate) fn encode_id(bytes: &[u8]) -> String {
     encoded
 }
 
+#[cfg(test)]
+#[path = "state/recovery_test_support.rs"]
+mod recovery_test_support;
+#[cfg(test)]
+#[path = "state/recovery_tests.rs"]
+mod recovery_tests;
 #[cfg(test)]
 mod tests;

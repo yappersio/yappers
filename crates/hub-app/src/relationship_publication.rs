@@ -23,6 +23,126 @@ use crate::account_view_publication::{
 };
 
 const MAX_RECONCILE_RACE_RETRIES: usize = 3;
+pub const ACTIVATION_RECOVERY_PAGE_LIMIT: usize = 32;
+pub const MAX_ACTIVATION_RECOVERY_PAGES: usize = 4;
+pub const MAX_ACTIVATION_RECOVERY_MARKERS: usize =
+    ACTIVATION_RECOVERY_PAGE_LIMIT * MAX_ACTIVATION_RECOVERY_PAGES;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RelationshipPublicationActivationRecoveryReport {
+    pub pages: usize,
+    pub markers: usize,
+    pub completed: usize,
+    pub terminal: usize,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RelationshipPublicationActivationRecoveryError {
+    #[error("relationship publication activation recovery owner is unavailable")]
+    OwnerUnavailable,
+    #[error(
+        "relationship publication activation recovery is already running for marker {packet_id:?}"
+    )]
+    RecoveryInProgress { packet_id: PacketId },
+    #[error("relationship publication marker {packet_id:?} appeared during account activation")]
+    MarkerAppeared { packet_id: PacketId },
+    #[error("relationship publication marker {packet_id:?} remained after bounded recovery")]
+    UnresolvedMarker { packet_id: PacketId },
+    #[error("relationship publication activation recovery page failed: {0}")]
+    Page(#[source] Box<RelationshipStoreError>),
+    #[error("relationship publication activation recovery deferred marker {packet_id:?}: {error}")]
+    Retryable { packet_id: PacketId, error: String },
+    #[error("relationship publication activation recovery rejected marker {packet_id:?}: {error}")]
+    Fatal { packet_id: PacketId, error: String },
+    #[error("relationship publication activation recovery exceeded bounded work")]
+    WorkLimitExceeded,
+}
+
+impl RelationshipPublicationActivationRecoveryError {
+    #[must_use]
+    pub fn is_retryable(&self) -> bool {
+        match self {
+            Self::RecoveryInProgress { .. }
+            | Self::MarkerAppeared { .. }
+            | Self::UnresolvedMarker { .. }
+            | Self::Retryable { .. }
+            | Self::WorkLimitExceeded => true,
+            Self::Page(error) => relationship_store_retryable(error),
+            Self::OwnerUnavailable | Self::Fatal { .. } => false,
+        }
+    }
+}
+
+pub(crate) fn recover_pending_for_activation(
+    store: &Store,
+    local_account: AccountId,
+) -> Result<
+    RelationshipPublicationActivationRecoveryReport,
+    RelationshipPublicationActivationRecoveryError,
+> {
+    let recovery = RelationshipPublicationRecovery::new(store);
+    let mut report = RelationshipPublicationActivationRecoveryReport::default();
+    let mut cursor = None;
+    loop {
+        if report.pages >= MAX_ACTIVATION_RECOVERY_PAGES {
+            return Err(RelationshipPublicationActivationRecoveryError::WorkLimitExceeded);
+        }
+        let page = store
+            .relationships()
+            .page_publications(local_account, cursor, ACTIVATION_RECOVERY_PAGE_LIMIT)
+            .map_err(|error| {
+                RelationshipPublicationActivationRecoveryError::Page(Box::new(error))
+            })?;
+        report.pages += 1;
+        for record in page.records {
+            report.markers = report
+                .markers
+                .checked_add(1)
+                .filter(|count| *count <= MAX_ACTIVATION_RECOVERY_MARKERS)
+                .ok_or(RelationshipPublicationActivationRecoveryError::WorkLimitExceeded)?;
+            match recovery.reconcile_one_disposition(local_account, record.packet_id) {
+                RelationshipPublicationRecoveryDisposition::Completed(_) => {
+                    report.completed += 1;
+                }
+                RelationshipPublicationRecoveryDisposition::Terminal(_) => {
+                    report.terminal += 1;
+                }
+                RelationshipPublicationRecoveryDisposition::Retryable(error) => {
+                    return Err(RelationshipPublicationActivationRecoveryError::Retryable {
+                        packet_id: record.packet_id,
+                        error: error.to_string(),
+                    });
+                }
+                RelationshipPublicationRecoveryDisposition::Fatal(error) => {
+                    return Err(RelationshipPublicationActivationRecoveryError::Fatal {
+                        packet_id: record.packet_id,
+                        error: error.to_string(),
+                    });
+                }
+            }
+        }
+        let Some(next_cursor) = page.next_cursor else {
+            if let Some(packet_id) = first_pending_for_activation(store, local_account)? {
+                return Err(
+                    RelationshipPublicationActivationRecoveryError::UnresolvedMarker { packet_id },
+                );
+            }
+            return Ok(report);
+        };
+        cursor = Some(next_cursor);
+    }
+}
+
+pub(crate) fn first_pending_for_activation(
+    store: &Store,
+    local_account: AccountId,
+) -> Result<Option<PacketId>, RelationshipPublicationActivationRecoveryError> {
+    store
+        .relationships()
+        .page_publications(local_account, None, 1)
+        .map(|page| page.records.first().map(|record| record.packet_id))
+        .map_err(|error| RelationshipPublicationActivationRecoveryError::Page(Box::new(error)))
+}
 
 pub(crate) struct RelationshipPublicationRecovery<'store> {
     store: &'store Store,
@@ -662,13 +782,78 @@ fn pairing_catch_up_store_retryable(error: &hub_store::PairingCatchUpStoreError)
 }
 
 fn transient_store_error(error: &hub_store::StoreError) -> bool {
+    match error {
+        hub_store::StoreError::DataDir(error) => transient_io_error(error),
+        hub_store::StoreError::LockOpen { source, .. }
+        | hub_store::StoreError::LockAcquire { source, .. } => transient_io_error(source),
+        hub_store::StoreError::DatabaseOpen { source, .. } => database_error_retryable(source),
+        hub_store::StoreError::Transaction(error) => transaction_error_retryable(error),
+        hub_store::StoreError::Durability(_) => false,
+        hub_store::StoreError::Table(error) => table_error_retryable(error),
+        hub_store::StoreError::Storage(error) => storage_error_retryable(error),
+        hub_store::StoreError::Commit(error) => commit_error_retryable(error),
+        _ => false,
+    }
+}
+
+fn database_error_retryable(error: &redb::DatabaseError) -> bool {
+    match error {
+        redb::DatabaseError::DatabaseAlreadyOpen | redb::DatabaseError::TransactionInProgress => {
+            true
+        }
+        redb::DatabaseError::Storage(error) => storage_error_retryable(error),
+        redb::DatabaseError::RepairAborted | redb::DatabaseError::UpgradeRequired(_) => false,
+        _ => false,
+    }
+}
+
+fn transaction_error_retryable(error: &redb::TransactionError) -> bool {
+    match error {
+        redb::TransactionError::Storage(error) => storage_error_retryable(error),
+        redb::TransactionError::ReadTransactionStillInUse(_) => false,
+        _ => false,
+    }
+}
+
+fn table_error_retryable(error: &redb::TableError) -> bool {
+    match error {
+        redb::TableError::Storage(error) => storage_error_retryable(error),
+        redb::TableError::TableTypeMismatch { .. }
+        | redb::TableError::TableIsMultimap(_)
+        | redb::TableError::TableIsNotMultimap(_)
+        | redb::TableError::TypeDefinitionChanged { .. }
+        | redb::TableError::TableDoesNotExist(_)
+        | redb::TableError::TableExists(_)
+        | redb::TableError::TableAlreadyOpen(_, _) => false,
+        _ => false,
+    }
+}
+
+fn commit_error_retryable(error: &redb::CommitError) -> bool {
+    match error {
+        redb::CommitError::Storage(error) => storage_error_retryable(error),
+        _ => false,
+    }
+}
+
+fn storage_error_retryable(error: &redb::StorageError) -> bool {
+    match error {
+        redb::StorageError::Io(error) => transient_io_error(error),
+        redb::StorageError::Corrupted(_)
+        | redb::StorageError::ValueTooLarge(_)
+        | redb::StorageError::PreviousIo
+        | redb::StorageError::DatabaseClosed
+        | redb::StorageError::LockPoisoned(_) => false,
+        _ => false,
+    }
+}
+
+fn transient_io_error(error: &std::io::Error) -> bool {
     matches!(
-        error,
-        hub_store::StoreError::Transaction(_)
-            | hub_store::StoreError::Durability(_)
-            | hub_store::StoreError::Table(_)
-            | hub_store::StoreError::Storage(_)
-            | hub_store::StoreError::Commit(_)
+        error.kind(),
+        std::io::ErrorKind::Interrupted
+            | std::io::ErrorKind::WouldBlock
+            | std::io::ErrorKind::TimedOut
     )
 }
 

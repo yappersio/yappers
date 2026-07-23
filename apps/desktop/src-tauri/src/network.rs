@@ -12,7 +12,9 @@ use hub_app::{
     AccountFriendControlReport, AccountNetworkRefresh, AccountNetworkSupervisor,
     AccountNetworkSupervisorError, AccountPacketError, AccountPairingApprovalError,
     AccountPairingApprovalReport, DefaultMailboxRoute, DeliveryCancelReport, DeliveryRetryReport,
-    FriendPacketDelivery, HubApp,
+    FriendPacketDelivery, HubApp, RelationshipPublicationRuntime,
+    RelationshipPublicationRuntimeConfig, RelationshipPublicationRuntimeError,
+    RelationshipPublicationRuntimeSnapshot,
 };
 use hub_core::{
     bounded::BoundedString,
@@ -117,7 +119,15 @@ impl DesktopNetworkConfig {
 pub struct DesktopNetwork {
     config: Option<DesktopNetworkConfig>,
     content: Option<AccountContentRuntimeConfig>,
-    supervisor: Option<AccountNetworkSupervisor>,
+    owner: Option<DesktopNetworkOwner>,
+}
+
+enum DesktopNetworkOwner {
+    Full(AccountNetworkSupervisor),
+    Recovery {
+        account_id: AccountId,
+        runtime: RelationshipPublicationRuntime,
+    },
 }
 
 impl DesktopNetwork {
@@ -125,7 +135,7 @@ impl DesktopNetwork {
         Self {
             config,
             content: None,
-            supervisor: None,
+            owner: None,
         }
     }
 
@@ -149,14 +159,111 @@ impl DesktopNetwork {
     }
 
     pub fn is_running(&self) -> bool {
-        self.supervisor
-            .as_ref()
-            .is_some_and(|supervisor| supervisor.identity().is_some())
+        matches!(
+            self.owner.as_ref(),
+            Some(DesktopNetworkOwner::Full(supervisor)) if supervisor.identity().is_some()
+        )
+    }
+
+    pub fn ensure_recovery_running(
+        &mut self,
+        app: Arc<HubApp>,
+        account_id: AccountId,
+    ) -> Result<
+        tokio::sync::watch::Receiver<Option<RelationshipPublicationRuntimeSnapshot>>,
+        DesktopRecoveryNetworkError,
+    > {
+        match self.owner.as_ref() {
+            Some(DesktopNetworkOwner::Full(_)) => {
+                return Err(DesktopRecoveryNetworkError::FullNetworkActive);
+            }
+            Some(DesktopNetworkOwner::Recovery {
+                account_id: active_account,
+                runtime,
+            }) if *active_account == account_id => {
+                runtime.wake()?;
+                return Ok(runtime.subscribe());
+            }
+            Some(DesktopNetworkOwner::Recovery { .. }) => {
+                return Err(DesktopRecoveryNetworkError::AccountMismatch);
+            }
+            None => {}
+        }
+
+        let runtime = RelationshipPublicationRuntime::spawn(
+            app,
+            account_id,
+            RelationshipPublicationRuntimeConfig::default(),
+        )?;
+        let snapshots = runtime.subscribe();
+        self.owner = Some(DesktopNetworkOwner::Recovery {
+            account_id,
+            runtime,
+        });
+        Ok(snapshots)
+    }
+
+    pub fn take_recovery(
+        &mut self,
+        account_id: AccountId,
+    ) -> Result<Option<RelationshipPublicationRuntime>, DesktopRecoveryNetworkError> {
+        match self.owner.as_ref() {
+            Some(DesktopNetworkOwner::Full(_)) => {
+                return Err(DesktopRecoveryNetworkError::FullNetworkActive);
+            }
+            Some(DesktopNetworkOwner::Recovery {
+                account_id: active_account,
+                ..
+            }) if *active_account != account_id => {
+                return Err(DesktopRecoveryNetworkError::AccountMismatch);
+            }
+            _ => {}
+        }
+        Ok(match self.owner.take() {
+            Some(DesktopNetworkOwner::Recovery { runtime, .. }) => Some(runtime),
+            None => None,
+            Some(DesktopNetworkOwner::Full(_)) => unreachable!("full owner checked above"),
+        })
+    }
+
+    pub fn recovery_account_id(&self) -> Option<AccountId> {
+        match self.owner.as_ref() {
+            Some(DesktopNetworkOwner::Recovery { account_id, .. }) => Some(*account_id),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn wake_recovery(&self, account_id: AccountId) -> Result<(), DesktopRecoveryNetworkError> {
+        match self.owner.as_ref() {
+            Some(DesktopNetworkOwner::Recovery {
+                account_id: active_account,
+                runtime,
+            }) if *active_account == account_id => runtime.wake().map_err(Into::into),
+            Some(DesktopNetworkOwner::Recovery { .. }) => {
+                Err(DesktopRecoveryNetworkError::AccountMismatch)
+            }
+            Some(DesktopNetworkOwner::Full(_)) => {
+                Err(DesktopRecoveryNetworkError::FullNetworkActive)
+            }
+            None => Err(DesktopRecoveryNetworkError::RecoveryNotRunning),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn owner_kind(&self) -> Option<&'static str> {
+        match self.owner.as_ref() {
+            Some(DesktopNetworkOwner::Full(_)) => Some("full"),
+            Some(DesktopNetworkOwner::Recovery { .. }) => Some("recovery"),
+            None => None,
+        }
     }
 
     #[cfg(test)]
     pub fn authority_checkpoint(&self) -> Option<(hub_core::ids::ManifestId, u64)> {
-        let supervisor = self.supervisor.as_ref()?;
+        let DesktopNetworkOwner::Full(supervisor) = self.owner.as_ref()? else {
+            return None;
+        };
         Some((
             supervisor.authority_manifest_id()?,
             supervisor.restart_count(),
@@ -165,27 +272,52 @@ impl DesktopNetwork {
 
     #[cfg(test)]
     pub fn route_report(&self) -> Option<hub_app::AccountNetworkRouteReport> {
-        self.supervisor
-            .as_ref()
-            .and_then(AccountNetworkSupervisor::route_report)
+        match self.owner.as_ref() {
+            Some(DesktopNetworkOwner::Full(supervisor)) => supervisor.route_report(),
+            _ => None,
+        }
     }
 
     pub async fn ensure_running(
         &mut self,
         app: Arc<HubApp>,
     ) -> Result<bool, AccountNetworkSupervisorError> {
+        self.ensure_running_inner(app, None).await
+    }
+
+    pub async fn ensure_running_for_session(
+        &mut self,
+        app: Arc<HubApp>,
+        session: u64,
+    ) -> Result<bool, AccountNetworkSupervisorError> {
+        self.ensure_running_inner(app, Some(session)).await
+    }
+
+    async fn ensure_running_inner(
+        &mut self,
+        app: Arc<HubApp>,
+        session: Option<u64>,
+    ) -> Result<bool, AccountNetworkSupervisorError> {
         let Some(config) = self.config.as_ref() else {
             return Ok(false);
         };
 
-        match self.supervisor.as_mut() {
-            Some(supervisor) if supervisor.identity().is_some() => Ok(true),
-            Some(supervisor) => {
+        match self.owner.as_mut() {
+            Some(DesktopNetworkOwner::Full(supervisor)) if supervisor.identity().is_some() => {
+                Ok(true)
+            }
+            Some(DesktopNetworkOwner::Full(supervisor)) => {
                 supervisor.recover().await?;
                 Ok(true)
             }
+            Some(DesktopNetworkOwner::Recovery { .. }) => {
+                Err(AccountNetworkSupervisorError::Stopped)
+            }
             None => {
-                self.supervisor = Some(match self.content.clone() {
+                if !run_before_full_network_start_hook(&app, session) {
+                    return Err(AccountNetworkSupervisorError::Stopped);
+                }
+                let supervisor = match self.content.clone() {
                     Some(content) => {
                         AccountNetworkSupervisor::start_with_content(
                             app,
@@ -199,7 +331,8 @@ impl DesktopNetwork {
                         AccountNetworkSupervisor::start(app, config.mode, config.mailbox.clone())
                             .await?
                     }
-                });
+                };
+                self.owner = Some(DesktopNetworkOwner::Full(supervisor));
                 Ok(true)
             }
         }
@@ -209,8 +342,11 @@ impl DesktopNetwork {
         &mut self,
         app: Arc<HubApp>,
     ) -> Result<bool, AccountNetworkSupervisorError> {
-        let Some(supervisor) = self.supervisor.as_mut() else {
+        let Some(owner) = self.owner.as_mut() else {
             return self.ensure_running(app).await;
+        };
+        let DesktopNetworkOwner::Full(supervisor) = owner else {
+            return Err(AccountNetworkSupervisorError::Stopped);
         };
         if supervisor.identity().is_none() {
             supervisor.recover().await?;
@@ -228,8 +364,7 @@ impl DesktopNetwork {
         if !self.ensure_running(app).await? {
             return Err(DesktopPairingNetworkError::Unconfigured);
         }
-        self.supervisor
-            .as_mut()
+        self.full_supervisor_mut()
             .ok_or(DesktopPairingNetworkError::Unconfigured)?
             .approve_pairing(qr)
             .await
@@ -244,8 +379,7 @@ impl DesktopNetwork {
         if !self.ensure_running(app).await? {
             return Err(DesktopFriendNetworkError::Unconfigured);
         }
-        self.supervisor
-            .as_mut()
+        self.full_supervisor_mut()
             .ok_or(DesktopFriendNetworkError::Unconfigured)?
             .publish_friend_code(now_ms)
             .await
@@ -262,8 +396,7 @@ impl DesktopNetwork {
         if !self.ensure_running(app).await? {
             return Err(DesktopFriendNetworkError::Unconfigured);
         }
-        self.supervisor
-            .as_mut()
+        self.full_supervisor_mut()
             .ok_or(DesktopFriendNetworkError::Unconfigured)?
             .request_friend(code, display_name, now_ms)
             .await
@@ -279,8 +412,7 @@ impl DesktopNetwork {
         if !self.ensure_running(app).await? {
             return Err(DesktopFriendNetworkError::Unconfigured);
         }
-        self.supervisor
-            .as_mut()
+        self.full_supervisor_mut()
             .ok_or(DesktopFriendNetworkError::Unconfigured)?
             .accept_friend(request_id, now_ms)
             .await
@@ -298,8 +430,7 @@ impl DesktopNetwork {
         if !self.ensure_running(app).await? {
             return Err(DesktopPacketNetworkError::Unconfigured);
         }
-        self.supervisor
-            .as_ref()
+        self.full_supervisor()
             .ok_or(DesktopPacketNetworkError::Unconfigured)?
             .send_packet(peer_account, content_type, payload, now_ms)
             .await
@@ -316,8 +447,7 @@ impl DesktopNetwork {
         if !self.ensure_running(app).await? {
             return Err(DesktopPacketNetworkError::Unconfigured);
         }
-        self.supervisor
-            .as_ref()
+        self.full_supervisor()
             .ok_or(DesktopPacketNetworkError::Unconfigured)?
             .retry_delivery(peer_account, delivery_id, now_ms)
             .await
@@ -334,21 +464,112 @@ impl DesktopNetwork {
         if !self.ensure_running(app).await? {
             return Err(DesktopPacketNetworkError::Unconfigured);
         }
-        self.supervisor
-            .as_ref()
+        self.full_supervisor()
             .ok_or(DesktopPacketNetworkError::Unconfigured)?
             .cancel_delivery(peer_account, delivery_id, now_ms)
             .await
             .map_err(Into::into)
     }
 
-    pub async fn shutdown(&mut self) -> Result<bool, AccountNetworkSupervisorError> {
-        let Some(supervisor) = self.supervisor.take() else {
+    pub async fn shutdown(&mut self) -> Result<bool, DesktopNetworkShutdownError> {
+        let Some(owner) = self.owner.take() else {
             return Ok(false);
         };
-        supervisor.shutdown().await?;
+        match owner {
+            DesktopNetworkOwner::Full(supervisor) => supervisor.shutdown().await?,
+            DesktopNetworkOwner::Recovery { runtime, .. } => runtime.shutdown().await?,
+        }
         Ok(true)
     }
+
+    fn full_supervisor(&self) -> Option<&AccountNetworkSupervisor> {
+        match self.owner.as_ref() {
+            Some(DesktopNetworkOwner::Full(supervisor)) => Some(supervisor),
+            _ => None,
+        }
+    }
+
+    fn full_supervisor_mut(&mut self) -> Option<&mut AccountNetworkSupervisor> {
+        match self.owner.as_mut() {
+            Some(DesktopNetworkOwner::Full(supervisor)) => Some(supervisor),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum DesktopRecoveryNetworkError {
+    #[error("full account network is active during relationship recovery")]
+    FullNetworkActive,
+    #[error("relationship recovery belongs to another account")]
+    AccountMismatch,
+    #[cfg(test)]
+    #[error("relationship recovery is not running")]
+    RecoveryNotRunning,
+    #[error(transparent)]
+    Runtime(#[from] RelationshipPublicationRuntimeError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum DesktopNetworkShutdownError {
+    #[error(transparent)]
+    Supervisor(#[from] AccountNetworkSupervisorError),
+    #[error(transparent)]
+    Recovery(#[from] RelationshipPublicationRuntimeError),
+}
+
+#[cfg(test)]
+type BeforeFullNetworkStartHook = Box<dyn FnOnce() -> bool + Send + 'static>;
+
+#[cfg(test)]
+static BEFORE_FULL_NETWORK_START_HOOKS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::BTreeMap<(AccountId, u64), BeforeFullNetworkStartHook>>,
+> = std::sync::OnceLock::new();
+
+#[cfg(test)]
+pub(crate) fn set_before_full_network_start_hook(
+    account_id: AccountId,
+    session: u64,
+    hook: BeforeFullNetworkStartHook,
+) {
+    BEFORE_FULL_NETWORK_START_HOOKS
+        .get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()))
+        .lock()
+        .expect("full network start hook lock")
+        .insert((account_id, session), hook);
+}
+
+#[cfg(test)]
+pub(crate) fn clear_before_full_network_start_hook(account_id: AccountId, session: u64) {
+    BEFORE_FULL_NETWORK_START_HOOKS
+        .get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()))
+        .lock()
+        .expect("full network start hook lock")
+        .remove(&(account_id, session));
+}
+
+#[cfg(test)]
+fn run_before_full_network_start_hook(app: &HubApp, session: Option<u64>) -> bool {
+    let Ok(Some(identity)) = app.store().local_identity() else {
+        return true;
+    };
+    let Some(session) = session else {
+        return true;
+    };
+    let hook = BEFORE_FULL_NETWORK_START_HOOKS
+        .get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()))
+        .lock()
+        .expect("full network start hook lock")
+        .remove(&(identity.account_id(), session));
+    if let Some(hook) = hook {
+        return hook();
+    }
+    true
+}
+
+#[cfg(not(test))]
+fn run_before_full_network_start_hook(_app: &HubApp, _session: Option<u64>) -> bool {
+    true
 }
 
 #[derive(Debug, Deserialize)]
@@ -447,5 +668,60 @@ mod tests {
         assert_eq!(config.mode, EndpointMode::Public);
         assert_eq!(config.mailbox.destination().ip_addrs().count(), 0);
         assert_eq!(config.mailbox.destination().relay_urls().count(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn full_start_hooks_are_isolated_by_account_and_session() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let first_directory = tempfile::tempdir().unwrap();
+        let second_directory = tempfile::tempdir().unwrap();
+        let first = HubApp::open(Some(first_directory.path())).unwrap();
+        let second = HubApp::open(Some(second_directory.path())).unwrap();
+        first
+            .create_account(hub_app::InitialVaultProtector::WindowsUser)
+            .unwrap();
+        second
+            .create_account(hub_app::InitialVaultProtector::WindowsUser)
+            .unwrap();
+        let first_account = first
+            .store()
+            .local_identity()
+            .unwrap()
+            .unwrap()
+            .account_id();
+        let second_account = second
+            .store()
+            .local_identity()
+            .unwrap()
+            .unwrap()
+            .account_id();
+        let first_calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let second_calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let first_hook_calls = std::sync::Arc::clone(&first_calls);
+        let second_hook_calls = std::sync::Arc::clone(&second_calls);
+        set_before_full_network_start_hook(
+            first_account,
+            7,
+            Box::new(move || {
+                first_hook_calls.fetch_add(1, Ordering::SeqCst);
+                false
+            }),
+        );
+        set_before_full_network_start_hook(
+            second_account,
+            9,
+            Box::new(move || {
+                second_hook_calls.fetch_add(1, Ordering::SeqCst);
+                false
+            }),
+        );
+
+        assert!(run_before_full_network_start_hook(&first, Some(9)));
+        assert!(!run_before_full_network_start_hook(&second, Some(9)));
+        assert!(!run_before_full_network_start_hook(&first, Some(7)));
+        assert_eq!(first_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(second_calls.load(Ordering::SeqCst), 1);
     }
 }
