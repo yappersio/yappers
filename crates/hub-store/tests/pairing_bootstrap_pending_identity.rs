@@ -13,15 +13,21 @@ use hub_core::{
     pairing::{
         PairingApproverChallenge, PairingAuthorizationProposal, PairingDirectAddresses,
         PairingPreAuthorizationTranscript, PairingRelayUrls, PairingSessionOffer,
+        PairingSessionSecret,
     },
     pairing_bootstrap::{
         PairingBootstrapBundle, PairingBootstrapCatchUpPlan, PairingBootstrapDocuments,
     },
+    pairing_recovery::PairingRecoveryDeviceSelector,
     wire::{Ed25519Signature, PairingMode, PairingNonce, WireVersion},
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
-    RootSigningKey, VaultRecord, create_pairing_authorization_proposal,
+    OpenedPairingBootstrap, OpenedPairingRecoveryBootstrap, PairingExporterSecret,
+    PairingRecoveryExporterSecret, RootSigningKey, VaultRecord,
+    create_pairing_authorization_proposal, create_pairing_recovery_request, open_pairing_bootstrap,
+    open_pairing_recovery_bootstrap, prepare_pairing_recovery_request, seal_pairing_bootstrap,
+    seal_pairing_recovery_bootstrap, verify_pairing_recovery_request,
 };
 use hub_store::{
     PairedIdentity, PairingBootstrapInstallOutcome, PairingBootstrapStoreError, Store,
@@ -44,7 +50,7 @@ impl EntropySource for PatternEntropy {
 
 struct Fixture {
     root: RootSigningKey,
-    source: DeviceKeyBundle,
+    approver: DeviceKeyBundle,
     target: DeviceKeyBundle,
     endpoint_secret: IrohEndpointSecret,
     transcript: PairingPreAuthorizationTranscript,
@@ -175,7 +181,7 @@ impl Fixture {
             .active_devices
             .as_slice()
             .iter()
-            .find(|entry| entry.device_id == source.device_id())
+            .find(|entry| entry.device_id == approver.device_id())
             .unwrap()
             .transport_binding
             .clone();
@@ -199,7 +205,7 @@ impl Fixture {
         };
         Self {
             root,
-            source,
+            approver,
             target,
             endpoint_secret,
             transcript,
@@ -223,6 +229,74 @@ impl Fixture {
         .unwrap();
         PairedIdentity::new(vault, self.transcript.clone(), self.proposal.clone()).unwrap()
     }
+
+    fn opened_initial(&self, bundle: &PairingBootstrapBundle) -> OpenedPairingBootstrap {
+        self.opened_initial_result(bundle).unwrap()
+    }
+
+    fn opened_initial_result(
+        &self,
+        bundle: &PairingBootstrapBundle,
+    ) -> Result<OpenedPairingBootstrap, hub_crypto::CryptoError> {
+        let session = PairingSessionSecret::from_bytes([70; 32]);
+        let exporter = PairingExporterSecret::try_from_bytes([71; 32]).unwrap();
+        let envelope = seal_pairing_bootstrap(
+            &session,
+            &exporter,
+            &self.transcript,
+            bundle,
+            &mut PatternEntropy(72),
+        )?;
+        open_pairing_bootstrap(
+            self.target.encryption_key(),
+            &session,
+            &exporter,
+            &self.transcript,
+            &envelope,
+        )
+    }
+
+    fn opened_recovery(&self, bundle: &PairingBootstrapBundle) -> OpenedPairingRecoveryBootstrap {
+        let source = PairingRecoveryDeviceSelector {
+            account_id: self.account_id(),
+            device_id: self.approver.device_id(),
+            device_generation: self.approver.generation(),
+        };
+        let exporter = PairingRecoveryExporterSecret::try_from_bytes([73; 32]).unwrap();
+        let prepared = prepare_pairing_recovery_request(
+            &self.target,
+            &self.transcript,
+            &self.proposal,
+            source,
+            bundle.source_transport_binding.unsigned.iroh_endpoint_id,
+            &mut PatternEntropy(74),
+        )
+        .unwrap();
+        let request = create_pairing_recovery_request(&self.target, prepared, &exporter).unwrap();
+        let verified = verify_pairing_recovery_request(
+            &request,
+            source,
+            bundle.source_transport_binding.unsigned.iroh_endpoint_id,
+            &exporter,
+        )
+        .unwrap();
+        let bootstrap = seal_pairing_recovery_bootstrap(
+            &self.approver,
+            &verified,
+            bundle,
+            &exporter,
+            &mut PatternEntropy(75),
+        )
+        .unwrap();
+        open_pairing_recovery_bootstrap(
+            self.target.encryption_key(),
+            &request,
+            self.approver.signing_key().public_key(),
+            &exporter,
+            &bootstrap,
+        )
+        .unwrap()
+    }
 }
 
 #[test]
@@ -237,7 +311,10 @@ fn pending_identity_install_survives_restart_and_replays_exactly() {
     assert_eq!(
         store
             .pairing_bootstraps()
-            .install_for_pending_identity(&fixture.bundle, &reversed)
+            .install_opened_for_pending_identity(
+                &fixture.opened_initial(&fixture.bundle),
+                &reversed
+            )
             .unwrap(),
         PairingBootstrapInstallOutcome::Installed
     );
@@ -248,7 +325,10 @@ fn pending_identity_install_survives_restart_and_replays_exactly() {
     assert_eq!(
         reopened
             .pairing_bootstraps()
-            .install_for_pending_identity(&fixture.bundle, &fixture.governance)
+            .install_opened_for_pending_identity(
+                &fixture.opened_initial(&fixture.bundle),
+                &fixture.governance,
+            )
             .unwrap(),
         PairingBootstrapInstallOutcome::AlreadyInstalled
     );
@@ -264,12 +344,12 @@ fn pending_identity_install_survives_restart_and_replays_exactly() {
 
     let mut conflicting = fixture.bundle.clone();
     conflicting.source_transport_binding = fixture
-        .source
+        .approver
         .sign_transport_binding(TransportBindingUnsigned {
             version: WireVersion::new(),
             account_id: fixture.account_id(),
-            device_id: fixture.source.device_id(),
-            device_generation: fixture.source.generation(),
+            device_id: fixture.approver.device_id(),
+            device_generation: fixture.approver.generation(),
             iroh_endpoint_id: fixture
                 .bundle
                 .source_transport_binding
@@ -283,7 +363,10 @@ fn pending_identity_install_survives_restart_and_replays_exactly() {
     assert!(matches!(
         reopened
             .pairing_bootstraps()
-            .install_for_pending_identity(&conflicting, &fixture.governance),
+            .install_opened_for_pending_identity(
+                &fixture.opened_initial(&conflicting),
+                &fixture.governance,
+            ),
         Err(PairingBootstrapStoreError::InstallConflict)
     ));
     assert_eq!(
@@ -298,6 +381,65 @@ fn pending_identity_install_survives_restart_and_replays_exactly() {
 }
 
 #[test]
+fn recovery_opened_token_installs_only_its_exact_bundle() {
+    let fixture = Fixture::new(50, 60);
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    store
+        .stage_paired_identity(&fixture.paired_identity())
+        .unwrap();
+
+    assert_eq!(
+        store
+            .pairing_bootstraps()
+            .install_opened_recovery_for_pending_identity(
+                &fixture.opened_recovery(&fixture.bundle),
+                &fixture.governance,
+            )
+            .unwrap(),
+        PairingBootstrapInstallOutcome::Installed
+    );
+    assert_eq!(
+        store
+            .pairing_bootstraps()
+            .install_opened_recovery_for_pending_identity(
+                &fixture.opened_recovery(&fixture.bundle),
+                &fixture.governance,
+            )
+            .unwrap(),
+        PairingBootstrapInstallOutcome::AlreadyInstalled
+    );
+
+    let mut conflicting = fixture.bundle.clone();
+    conflicting.source_transport_binding = fixture
+        .approver
+        .sign_transport_binding(TransportBindingUnsigned {
+            version: WireVersion::new(),
+            account_id: fixture.account_id(),
+            device_id: fixture.approver.device_id(),
+            device_generation: fixture.approver.generation(),
+            iroh_endpoint_id: fixture
+                .bundle
+                .source_transport_binding
+                .unsigned
+                .iroh_endpoint_id,
+            addressing_generation: 2,
+            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+        })
+        .unwrap();
+    assert!(matches!(
+        store
+            .pairing_bootstraps()
+            .install_opened_recovery_for_pending_identity(
+                &fixture.opened_recovery(&conflicting),
+                &fixture.governance,
+            ),
+        Err(PairingBootstrapStoreError::InstallConflict)
+    ));
+}
+
+#[test]
 fn missing_pending_identity_is_distinct_and_writes_nothing() {
     let fixture = Fixture::new(51, 61);
     let directory = tempfile::tempdir().unwrap();
@@ -305,7 +447,10 @@ fn missing_pending_identity_is_distinct_and_writes_nothing() {
     assert!(matches!(
         store
             .pairing_bootstraps()
-            .install_for_pending_identity(&fixture.bundle, &fixture.governance),
+            .install_opened_for_pending_identity(
+                &fixture.opened_initial(&fixture.bundle),
+                &fixture.governance,
+            ),
         Err(PairingBootstrapStoreError::PendingIdentityMissing)
     ));
     assert_no_bootstrap_rows(&store, &fixture);
@@ -333,7 +478,11 @@ fn mismatched_vault_or_proposal_writes_nothing_and_preserves_journal() {
     store.stage_paired_identity(&wrong_pending).unwrap();
     let journal = directory.path().join("paired-identity.pending");
     let before = std::fs::read(&journal).unwrap();
-    assert_pending_mismatch(&store, &fixture.bundle, &fixture.governance);
+    assert_pending_mismatch(
+        &store,
+        &fixture.opened_initial(&fixture.bundle),
+        &fixture.governance,
+    );
     assert_eq!(std::fs::read(&journal).unwrap(), before);
     assert_no_bootstrap_rows(&store, &fixture);
 
@@ -344,7 +493,11 @@ fn mismatched_vault_or_proposal_writes_nothing_and_preserves_journal() {
         .stage_paired_identity(&fixture.paired_identity())
         .unwrap();
     let other = Fixture::new(53, 63);
-    assert_pending_mismatch(&other_store, &other.bundle, &other.governance);
+    assert_pending_mismatch(
+        &other_store,
+        &other.opened_initial(&other.bundle),
+        &other.governance,
+    );
     assert_no_bootstrap_rows(&other_store, &other);
 }
 
@@ -369,13 +522,13 @@ fn mismatched_authorization_or_source_binding_writes_nothing() {
     let mut wrong_authorization = fixture.bundle.clone();
     wrong_authorization.authorization_operation_id = source_authorization.unsigned.governance_op_id;
     wrong_authorization.authorization_operation = source_authorization;
-    assert_pending_mismatch(&store, &wrong_authorization, &fixture.governance);
+    assert!(fixture.opened_initial_result(&wrong_authorization).is_err());
     assert_no_bootstrap_rows(&store, &fixture);
 
     let mut wrong_binding = fixture.bundle.clone();
     wrong_binding.source_transport_binding.device_signature =
         Ed25519Signature::from_bytes([0x99; 64]);
-    assert_pending_mismatch(&store, &wrong_binding, &fixture.governance);
+    assert!(fixture.opened_initial_result(&wrong_binding).is_err());
     assert_no_bootstrap_rows(&store, &fixture);
 }
 
@@ -432,19 +585,21 @@ fn non_selected_matching_authorization_fails_closed_without_partial_rows() {
 
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
-    assert!(matches!(
-        store.pairing_bootstraps().install(&bundle, &governance),
-        Err(PairingBootstrapStoreError::AuthorityMismatch)
-    ));
-    assert_no_bootstrap_rows(&store, &fixture);
-
     store
         .stage_paired_identity(&fixture.paired_identity())
         .unwrap();
     assert!(matches!(
         store
             .pairing_bootstraps()
-            .install_for_pending_identity(&bundle, &governance),
+            .install_opened_for_pending_identity(&fixture.opened_initial(&bundle), &governance),
+        Err(PairingBootstrapStoreError::AuthorityMismatch)
+    ));
+    assert_no_bootstrap_rows(&store, &fixture);
+
+    assert!(matches!(
+        store
+            .pairing_bootstraps()
+            .install_opened_for_pending_identity(&fixture.opened_initial(&bundle), &governance),
         Err(PairingBootstrapStoreError::AuthorityMismatch)
     ));
     assert_no_bootstrap_rows(&store, &fixture);
@@ -453,7 +608,7 @@ fn non_selected_matching_authorization_fails_closed_without_partial_rows() {
 
 fn assert_pending_mismatch(
     store: &Store,
-    bundle: &PairingBootstrapBundle,
+    opened: &OpenedPairingBootstrap,
     governance: &[RootGovernanceEnvelope],
 ) {
     let pending = store.pending_paired_identity().unwrap().unwrap();
@@ -462,7 +617,7 @@ fn assert_pending_mismatch(
     assert!(matches!(
         store
             .pairing_bootstraps()
-            .install_for_pending_identity(bundle, governance),
+            .install_opened_for_pending_identity(opened, governance),
         Err(PairingBootstrapStoreError::PendingIdentityMismatch)
     ));
     assert!(

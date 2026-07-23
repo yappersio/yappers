@@ -2,22 +2,27 @@ use std::sync::Arc;
 
 use hub_core::{
     account_governance::{AccountGovernanceRequestUnsigned, assemble_account_governance_pages},
+    codec::encode_canonical_body,
     governance::{
         DeviceAuthorizedPayload, DocumentIdBody, GovernanceRefs, ScopeIdBody, derive_scope_id,
     },
-    ids::{IrohEndpointId, MailboxInboxId},
-    manifest::{DirectAddresses, RelayUrls},
-    pairing_bootstrap::{PairingBootstrapAccountRoute, derive_pairing_bootstrap_hash},
+    hub_card::HubCardUnsigned,
+    ids::IrohEndpointId,
+    manifest::{
+        DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
+        RelayUrls,
+    },
+    pairing_bootstrap::derive_pairing_bootstrap_hash,
     pairing_recovery::{PairingRecoveryDeviceSelector, PairingRecoveryRequest},
     wire::{AccountGovernanceRequestNonce, DocumentKind, FriendSubmissionSecret, WireVersion},
 };
 use hub_crypto::{
     DeviceKeyBundle, PairingRecoveryExporterSecret, create_pairing_recovery_request,
-    prepare_pairing_recovery_request, verify_account_governance_page_signature,
+    prepare_pairing_recovery_request, verify_account_governance_page_signature, verify_hub_card,
 };
 use hub_net::PairingGovernanceProvider;
-use hub_store::DocumentDescriptor;
-use hub_viewbase::validate_complete_governance;
+use hub_store::{DocumentDescriptor, HubCardStoreError};
+use hub_viewbase::{ManifestCatalog, ValidatedManifest, validate_complete_governance};
 
 use super::{PairingBootstrapSource, PairingBootstrapSourceError};
 use crate::pairing_authorization::{
@@ -77,15 +82,63 @@ fn request_with_limit(
         .unwrap()
 }
 
-fn route(epoch: u32, marker: u8) -> PairingBootstrapAccountRoute {
-    PairingBootstrapAccountRoute {
-        rotation_epoch: epoch,
-        mailbox_service_endpoint_id: IrohEndpointId::from_bytes([marker; 32]),
-        mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-        mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        mailbox_inbox_id: MailboxInboxId::from_bytes([9; 32]),
-        friend_submission_secret: FriendSubmissionSecret::from_bytes([marker; 16]),
-    }
+fn current_card(
+    authorization: &crate::pairing_authorization::QuarantinedDeviceAuthorization,
+    signer: &DeviceKeyBundle,
+    rotation_epoch: u32,
+    mailbox_service_marker: u8,
+) -> (
+    ValidatedManifest,
+    hub_crypto::CryptographicallyVerifiedHubCard,
+) {
+    let manifest = authorization.manifest();
+    let mut operations = authorization.governance().operations().to_vec();
+    operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
+    let proof = ManifestGovernanceProof {
+        version: WireVersion::new(),
+        manifest: manifest.clone(),
+        governance_operations: GovernanceProofOperations::new(operations).unwrap(),
+        checkpoint: None,
+    };
+    let mut catalog = ManifestCatalog::new();
+    catalog
+        .validate_and_insert(manifest, proof.governance_operations.as_slice())
+        .unwrap();
+    let validated = catalog.validated_manifest(manifest.manifest_id).unwrap();
+    let entry = manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| {
+            entry.device_id == signer.device_id() && entry.device_generation == signer.generation()
+        })
+        .unwrap();
+    let card = signer
+        .sign_hub_card(HubCardUnsigned {
+            version: WireVersion::new(),
+            account_id: manifest.id_body.account_id,
+            rotation_epoch,
+            signer_device_id: signer.device_id(),
+            signer_device_generation: signer.generation(),
+            signer_public_key: signer.signing_key().public_key(),
+            transport_binding: entry.transport_binding.clone(),
+            manifest_id: manifest.manifest_id,
+            manifest_generation: manifest.id_body.generation,
+            inline_manifest_proof: Some(
+                ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap(),
+            ),
+            mailbox_service_endpoint_id: IrohEndpointId::from_bytes([mailbox_service_marker; 32]),
+            mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+            mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+            mailbox_inbox_id: manifest.id_body.mailbox_inbox_id,
+            friend_submission_secret: FriendSubmissionSecret::from_bytes(
+                [mailbox_service_marker; 16],
+            ),
+        })
+        .unwrap();
+    let verified = verify_hub_card(&card, manifest).unwrap();
+    (validated, verified)
 }
 
 fn source_endpoint(
@@ -134,17 +187,64 @@ fn recovery_request(
 }
 
 #[test]
-fn account_route_selection_uses_high_epoch_and_rejects_equal_conflict() {
-    let stale_local = route(1, 10);
-    let current = route(2, 11);
+fn newer_cached_card_never_supplies_or_overrides_pairing_bootstrap_route() {
+    let (fixture, _directory, store, authorization) = authorized_source_fixture();
+    let (manifest, cached) = current_card(&authorization, fixture.approver(), 2, 70);
+    store.hub_cards().put(&manifest, &cached).unwrap();
+    let source = PairingBootstrapSource::prepare(
+        &authorization,
+        fixture.transcript().clone(),
+        Arc::clone(fixture.approver()),
+        &store,
+    )
+    .unwrap();
+    assert!(source.bundle().account_route.is_none());
+
+    let (_, local) = current_card(&authorization, fixture.approver(), 1, 71);
+    store
+        .hub_cards()
+        .put_current_local_route(&manifest, &local, 1)
+        .unwrap();
+    let source = PairingBootstrapSource::prepare(
+        &authorization,
+        fixture.transcript().clone(),
+        Arc::clone(fixture.approver()),
+        &store,
+    )
+    .unwrap();
     assert_eq!(
-        super::select_account_route(Some(stale_local), Some(current.clone())).unwrap(),
-        Some(current)
+        source.bundle().account_route,
+        Some(super::account_route(local.card()))
     );
+}
+
+#[test]
+fn equal_conflicting_cached_cards_never_override_pairing_bootstrap_route() {
+    let (fixture, _directory, store, authorization) = authorized_source_fixture();
+    let (manifest, local) = current_card(&authorization, fixture.approver(), 1, 80);
+    store
+        .hub_cards()
+        .put_current_local_route(&manifest, &local, 1)
+        .unwrap();
+    let (_, first_cached) = current_card(&authorization, fixture.approver(), 2, 81);
+    let (_, conflicting_cached) = current_card(&authorization, fixture.approver(), 2, 82);
+    store.hub_cards().put(&manifest, &first_cached).unwrap();
     assert!(matches!(
-        super::select_account_route(Some(route(2, 12)), Some(route(2, 13))),
-        Err(PairingBootstrapSourceError::AccountRouteConflict)
+        store.hub_cards().put(&manifest, &conflicting_cached),
+        Err(HubCardStoreError::RotationEpochConflicted { .. })
     ));
+
+    let source = PairingBootstrapSource::prepare(
+        &authorization,
+        fixture.transcript().clone(),
+        Arc::clone(fixture.approver()),
+        &store,
+    )
+    .unwrap();
+    assert_eq!(
+        source.bundle().account_route,
+        Some(super::account_route(local.card()))
+    );
 }
 
 #[tokio::test]

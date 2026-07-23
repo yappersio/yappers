@@ -7,7 +7,7 @@ use hub_core::{
 use hub_net::AuthenticatedTransportPeer;
 use hub_store::{
     AcceptedContactManifestAdoption, AcceptedContactManifestAdoptionError,
-    SameAccountManifestAdoption, SameAccountManifestAdoptionError,
+    SameAccountManifestAdoption, SameAccountManifestAdoptionError, TransportBindingSelector,
 };
 use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 
@@ -100,6 +100,7 @@ impl HubApp {
                     unsigned.initiator_endpoint_id,
                 )
                 .map_err(SyncAuthorityStateError::from)?
+                .active()
                 .clone()
         };
         hub_crypto::verify_manifest_refresh_request_signature(
@@ -173,7 +174,7 @@ impl HubApp {
             .store
             .governance()
             .persisted_frontier_token(unsigned.requester_account)?;
-        let requester = {
+        let (requester, requester_binding) = {
             let owners = self
                 .account_authority
                 .lock()
@@ -185,7 +186,7 @@ impl HubApp {
                 .owner
                 .ensure_durable_frontier(&before)
                 .map_err(SyncAuthorityStateError::from)?;
-            state
+            let authorized = state
                 .owner
                 .authorize_manifest_refresh_requester(
                     unsigned.requester_manifest_id,
@@ -193,13 +194,28 @@ impl HubApp {
                     unsigned.requester_device_generation,
                     unsigned.initiator_endpoint_id,
                 )
-                .map_err(SyncAuthorityStateError::from)?
-                .clone()
+                .map_err(SyncAuthorityStateError::from)?;
+            (authorized.active().clone(), authorized.binding().clone())
         };
         hub_crypto::verify_manifest_refresh_request_signature(
             requester.signing_public_key,
             request,
         )?;
+
+        let requester_selector = TransportBindingSelector {
+            account_id: unsigned.requester_account,
+            device_id: unsigned.requester_device_id,
+            device_generation: unsigned.requester_device_generation,
+        };
+        let (durable_requester_binding, requester_token) =
+            self.store.transport_bindings().selected_with_token(
+                requester_selector,
+                unsigned.initiator_endpoint_id,
+                requester_binding.unsigned.addressing_generation,
+            )?;
+        if durable_requester_binding != requester_binding {
+            return Err(SameAccountManifestRefreshError::RequesterBindingChanged);
+        }
 
         let assembled = assemble_manifest_refresh_pages(request, pages)?;
         let governance =
@@ -224,31 +240,34 @@ impl HubApp {
         {
             return Err(SameAccountManifestRefreshError::RequesterKeyChanged);
         }
-        if target_requester.transport_binding.unsigned.iroh_endpoint_id
-            != unsigned.initiator_endpoint_id
-        {
-            return Err(SameAccountManifestRefreshError::EndpointMismatch);
-        }
         let responder = active_device(
             target.manifest(),
             unsigned.responder_device_id,
             unsigned.responder_device_generation,
         )
         .ok_or(SameAccountManifestRefreshError::ResponderNotActive)?;
-        if responder.transport_binding.unsigned.iroh_endpoint_id != unsigned.responder_endpoint_id {
-            return Err(SameAccountManifestRefreshError::EndpointMismatch);
-        }
         for page in pages {
             hub_crypto::verify_manifest_refresh_page_signature(responder.signing_public_key, page)?;
         }
         hub_crypto::verify_hub_card(&assembled.route_card, target.manifest())?;
+        let route_binding = &assembled.route_card.unsigned.transport_binding.unsigned;
+        if route_binding.account_id != unsigned.responder_account
+            || route_binding.device_id != unsigned.responder_device_id
+            || route_binding.device_generation != unsigned.responder_device_generation
+            || route_binding.iroh_endpoint_id != unsigned.responder_endpoint_id
+        {
+            return Err(SameAccountManifestRefreshError::RouteCardBindingMismatch);
+        }
 
         let durable = self.store.adopt_same_account_manifest(
-            unsigned.requester_manifest_id,
+            request,
+            &requester_token,
             &assembled,
             now_ms,
         )?;
-        self.notify_account_state_changed(unsigned.requester_account);
+        if durable.changed {
+            self.notify_account_state_changed(unsigned.requester_account);
+        }
         let live = match self.rebuild_current_account_authority(unsigned.requester_account) {
             Ok(live) => live,
             Err(source) => {
@@ -353,8 +372,12 @@ pub enum SameAccountManifestRefreshError {
     RequesterRevoked,
     #[error("manifest refresh requester keys changed within one device generation")]
     RequesterKeyChanged,
+    #[error("current requester transport binding changed during manifest refresh")]
+    RequesterBindingChanged,
     #[error("manifest refresh responder is not active in the target manifest")]
     ResponderNotActive,
+    #[error("manifest refresh HubCard binding does not match its responder route")]
+    RouteCardBindingMismatch,
     #[error("manifest refresh committed durably but live authority rebuild failed: {source}")]
     PostCommit {
         adoption: Box<SameAccountManifestAdoption>,
@@ -373,6 +396,8 @@ pub enum SameAccountManifestRefreshError {
     ManifestCatalog(#[from] hub_viewbase::ManifestCatalogError),
     #[error(transparent)]
     StoreGovernance(#[from] hub_store::GovernanceStoreError),
+    #[error(transparent)]
+    TransportBinding(#[from] hub_store::TransportBindingStoreError),
     #[error(transparent)]
     Authority(#[from] SyncAuthorityStateError),
     #[error(transparent)]

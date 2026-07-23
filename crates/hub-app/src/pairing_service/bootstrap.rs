@@ -386,7 +386,7 @@ where
             .ok_or(PairingConfirmationServiceError::InvalidBootstrapState)?;
         let install_outcome = store
             .pairing_bootstraps()
-            .install_for_pending_identity(opened.bundle(), authority.operations())?;
+            .install_opened_for_pending_identity(opened, authority.operations())?;
         pending.installed = true;
         if install_outcome == hub_store::PairingBootstrapInstallOutcome::Installed {
             pending

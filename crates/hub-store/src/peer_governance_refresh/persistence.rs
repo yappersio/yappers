@@ -62,48 +62,6 @@ pub(super) fn decode_marker(
     Ok(marker)
 }
 
-pub(super) fn load_staging(
-    write: &WriteTransaction,
-    marker: &PeerGovernanceRefresh,
-) -> Result<Vec<RootGovernanceEnvelope>, PeerGovernanceRefreshStoreError> {
-    let table = write
-        .open_table(schema::PEER_GOVERNANCE_STAGING)
-        .map_err(StoreError::from)?;
-    let (start, end) = staging_range(
-        marker.local_account,
-        marker.peer_account,
-        marker.request.request_id,
-    );
-    let mut operations = Vec::new();
-    let mut bytes = 0_u64;
-    for row in table
-        .range(start.as_slice()..=end.as_slice())
-        .map_err(StoreError::from)?
-    {
-        let (key, value) = row.map_err(StoreError::from)?;
-        let operation_id = GovernanceOpId::from_bytes(
-            key.value()[96..128]
-                .try_into()
-                .map_err(|_| PeerGovernanceRefreshStoreError::Corrupt)?,
-        );
-        let operation: RootGovernanceEnvelope = decode_exact(value.value())?;
-        if operation.unsigned.governance_op_id != operation_id {
-            return Err(PeerGovernanceRefreshStoreError::Corrupt);
-        }
-        bytes = bytes
-            .checked_add(
-                u64::try_from(value.value().len())
-                    .map_err(|_| PeerGovernanceRefreshStoreError::Corrupt)?,
-            )
-            .ok_or(PeerGovernanceRefreshStoreError::Corrupt)?;
-        operations.push(operation);
-    }
-    if operations.len() as u64 != marker.staged_record_count || bytes != marker.staged_bytes {
-        return Err(PeerGovernanceRefreshStoreError::Corrupt);
-    }
-    Ok(operations)
-}
-
 pub(super) fn remove_staging(
     write: &WriteTransaction,
     marker: &PeerGovernanceRefresh,

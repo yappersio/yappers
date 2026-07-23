@@ -1363,12 +1363,20 @@ mod tests {
     }
 
     fn operation_for_device(device: u8, seq: u64, previous: Option<OperationId>) -> SignedOp {
+        operation_for_device_id(DeviceId::from_bytes([device; 32]), seq, previous)
+    }
+
+    fn operation_for_device_id(
+        device_id: DeviceId,
+        seq: u64,
+        previous: Option<OperationId>,
+    ) -> SignedOp {
         let id_body = OperationIdBody {
             version: WireVersion::new(),
             account_id: AccountId::from_bytes([1; 32]),
             scope_id: ScopeId::from_bytes([2; 32]),
             document_id: DocumentId::from_bytes([3; 32]),
-            author_device_id: DeviceId::from_bytes([device; 32]),
+            author_device_id: device_id,
             author_device_generation: 1,
             author_manifest_id: ManifestId::from_bytes([5; 32]),
             source_seq: seq,
@@ -1542,6 +1550,48 @@ mod tests {
                 .unwrap(),
             Some(head)
         );
+    }
+
+    #[test]
+    fn aggregate_usage_guard_covers_more_than_max_prepared_source_heads() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let account_id = AccountId::from_bytes([1; 32]);
+        let mut first = None;
+        for index in 0..=4_096_u32 {
+            let mut bytes = [0_u8; 32];
+            bytes[..4].copy_from_slice(&index.to_be_bytes());
+            let operation = operation_for_device_id(DeviceId::from_bytes(bytes), 1, None);
+            let head = store
+                .local_sources()
+                .append_local_operation(&operation, None)
+                .unwrap();
+            if index == 0 {
+                first = Some((operation, head));
+            }
+        }
+        let candidate = store
+            .account_views()
+            .load_checkpoint_candidate(account_id)
+            .unwrap();
+        let prepared = candidate.prepared_account_cas().unwrap().clone();
+        assert!(prepared.guard_count_for_test() < 4_096);
+
+        let (first, head) = first.unwrap();
+        let next = operation_for_device_id(
+            first.unsigned.id_body.author_device_id,
+            2,
+            Some(head.operation_id),
+        );
+        store
+            .local_sources()
+            .append_local_operation(&next, Some(head))
+            .unwrap();
+        let write = store.database().begin_write().unwrap();
+        assert!(matches!(
+            crate::account_view::check_prepared_account_evidence_in_write(&write, &prepared),
+            Err(crate::account_view::AccountViewCheckpointStoreError::CandidateChanged)
+        ));
     }
 
     #[test]

@@ -5,10 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use hub_core::{
     codec::decode_canonical_body,
     governance::{DeviceAuthorizedPayload, RootGovernanceEnvelope},
-    ids::{AccountId, GovernanceOpId},
-    pairing_bootstrap::PairingBootstrapBundle,
+    ids::{AccountId, GovernanceOpId, IrohEndpointId},
+    pairing_bootstrap::{
+        PairingBootstrapBundle, PairingBootstrapHash, derive_pairing_bootstrap_hash,
+    },
     pairing_recovery::PairingRecoveryDeviceSelector,
 };
+use hub_crypto::{OpenedPairingBootstrap, OpenedPairingRecoveryBootstrap};
 use hub_viewbase::{
     CompleteGovernanceError, GovernanceAuthoritySnapshot, ManifestCatalog, ManifestCatalogError,
     ManifestError, ValidatedManifest, validate_complete_governance,
@@ -19,7 +22,10 @@ use crate::{
     GovernanceStoreError, ManifestPutOutcome, ManifestStoreError, Store, StoreError,
     TransportBindingStoreError,
     governance::{install_closure_in_empty_account_in_write, snapshot_in_read, snapshot_in_write},
-    manifest::{put_trusted_in_write, trusted_snapshot_in_read, trusted_snapshot_in_write},
+    manifest::{
+        apply_prepared_trusted_in_write, prepare_trusted_in_read, trusted_snapshot_in_read,
+        trusted_snapshot_in_write,
+    },
     schema,
     transport_binding::{
         install_pairing_baselines_in_write, verify_pairing_baselines_in_read,
@@ -29,17 +35,21 @@ use crate::{
 
 mod pending;
 mod ready;
+pub(crate) mod state;
 mod value;
 
-pub use ready::{PairingReadyState, PairingWriterAuthority, PairingWriterManifestOutcome};
 pub(crate) use ready::{
-    PairingWriterSelector, advance_writer_manifest_in_write, enforce_writer_in_write,
-    enforce_writer_selector_in_write, mark_ready_in_write, target_device,
+    CheckedWriterManifestTransition, PairingWriterSelector, PreparedWriterManifestTransition,
+    apply_checked_writer_manifest_transition_in_write,
+    check_prepared_writer_manifest_transition_in_write, enforce_writer_in_write,
+    enforce_writer_selector_in_write, prepare_writer_manifest_transition_in_read, target_device,
 };
+pub use ready::{PairingReadyState, PairingWriterAuthority, PairingWriterManifestOutcome};
+pub(crate) use value::encode_value as encode_bootstrap_value;
 use value::{decode_value, encode_value};
 
-const MAX_PAIRING_BOOTSTRAPS_TOTAL: usize = 64;
-const MAX_PAIRING_BOOTSTRAP_BYTES_TOTAL: usize = 16 * 1024 * 1024;
+pub(super) const MAX_PAIRING_BOOTSTRAPS_TOTAL: usize = 64;
+pub(super) const MAX_PAIRING_BOOTSTRAP_BYTES_TOTAL: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u16)]
@@ -156,13 +166,12 @@ impl<'store> PairingBootstrapRepository<'store> {
         stage: PairingBootstrapStage,
     ) -> Result<(), PairingBootstrapStoreError> {
         debug_assert!(stage.is_catching_up());
-        let mut write = self
+        let read = self
             .store
             .database()
-            .begin_write()
+            .begin_read()
             .map_err(StoreError::from)?;
-        configure_write(&mut write)?;
-        let mut snapshot = bootstrap_snapshot_in_write(&write, account_id)?
+        let mut snapshot = bootstrap_snapshot_in_read(&read, account_id)?
             .ok_or(PairingBootstrapStoreError::InvalidBootstrap)?;
         if snapshot.stage == PairingBootstrapStage::Ready {
             return Ok(());
@@ -171,7 +180,7 @@ impl<'store> PairingBootstrapRepository<'store> {
             return Ok(());
         }
         if stage == PairingBootstrapStage::HistoryUnavailable
-            && write
+            && read
                 .open_table(schema::PAIRING_CATCH_UP)
                 .map_err(StoreError::from)?
                 .get(account_id.as_bytes().as_slice())
@@ -182,29 +191,58 @@ impl<'store> PairingBootstrapRepository<'store> {
         }
         snapshot.stage = stage;
         let encoded = encode_value(&snapshot)?;
-        write
-            .open_table(schema::PAIRING_BOOTSTRAPS)
-            .map_err(StoreError::from)?
-            .insert(account_id.as_bytes().as_slice(), encoded.as_slice())
+        let prepared = state::prepare_mutation_in_read(&read, account_id, Some(encoded))?;
+        drop(read);
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
             .map_err(StoreError::from)?;
+        configure_write(&mut write)?;
+        let checked = state::check_prepared_in_write(&write, &prepared)?;
+        if stage == PairingBootstrapStage::HistoryUnavailable
+            && write
+                .open_table(schema::PAIRING_CATCH_UP)
+                .map_err(StoreError::from)?
+                .get(account_id.as_bytes().as_slice())
+                .map_err(StoreError::from)?
+                .is_none()
+        {
+            return Err(PairingBootstrapStoreError::HistoryEvidenceMissing);
+        }
+        state::apply_checked_in_write(checked)?;
         write.commit().map_err(StoreError::from)?;
         Ok(())
     }
 
-    pub fn install(
+    pub fn install_opened_for_pending_identity(
         &self,
-        bundle: &PairingBootstrapBundle,
+        opened: &OpenedPairingBootstrap,
         governance: &[RootGovernanceEnvelope],
     ) -> Result<PairingBootstrapInstallOutcome, PairingBootstrapStoreError> {
-        let prepared = PreparedBootstrap::new(bundle, governance)?;
-        self.install_prepared(bundle, &prepared)
+        self.install_opened_for_pending_identity_ref(
+            OpenedBootstrapRef::initial(opened)?,
+            governance,
+        )
     }
 
-    pub fn install_for_pending_identity(
+    pub fn install_opened_recovery_for_pending_identity(
         &self,
-        bundle: &PairingBootstrapBundle,
+        opened: &OpenedPairingRecoveryBootstrap,
         governance: &[RootGovernanceEnvelope],
     ) -> Result<PairingBootstrapInstallOutcome, PairingBootstrapStoreError> {
+        self.install_opened_for_pending_identity_ref(
+            OpenedBootstrapRef::recovery(opened)?,
+            governance,
+        )
+    }
+
+    fn install_opened_for_pending_identity_ref(
+        &self,
+        opened: OpenedBootstrapRef<'_>,
+        governance: &[RootGovernanceEnvelope],
+    ) -> Result<PairingBootstrapInstallOutcome, PairingBootstrapStoreError> {
+        let bundle = opened.bundle;
         let _identity_guard = self
             .store
             .account_backup_guard
@@ -239,7 +277,7 @@ impl<'store> PairingBootstrapRepository<'store> {
             }
             Err(error) => return Err(error.into()),
         };
-        let prepared = PreparedBootstrap::new(bundle, governance)?;
+        let prepared = PreparedBootstrap::new(&opened, governance)?;
         pending::validate(&pending, &vault, bundle, &prepared)?;
         vault.lock();
         self.install_prepared(bundle, &prepared)
@@ -251,6 +289,27 @@ impl<'store> PairingBootstrapRepository<'store> {
         prepared: &PreparedBootstrap,
     ) -> Result<PairingBootstrapInstallOutcome, PairingBootstrapStoreError> {
         let account_id = bundle.manifest.id_body.account_id;
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let prepared_manifest = prepare_trusted_in_read(&read, &prepared.validated_manifest)?;
+        let existing = bootstrap_snapshot_in_read(&read, account_id)?;
+        let proposed = match existing.as_ref() {
+            Some(existing) if existing.bundle != *bundle => {
+                return Err(PairingBootstrapStoreError::InstallConflict);
+            }
+            Some(existing) => existing.clone(),
+            None => PairingBootstrapSnapshot {
+                stage: PairingBootstrapStage::CatchingUp,
+                ready: None,
+                bundle: bundle.clone(),
+            },
+        };
+        let prepared_bootstrap =
+            state::prepare_mutation_in_read(&read, account_id, Some(encode_value(&proposed)?))?;
+        drop(read);
         let mut write = self
             .store
             .database()
@@ -258,22 +317,10 @@ impl<'store> PairingBootstrapRepository<'store> {
             .map_err(StoreError::from)?;
         configure_write(&mut write)?;
 
-        let (existing, usage) = {
-            let table = write
-                .open_table(schema::PAIRING_BOOTSTRAPS)
-                .map_err(StoreError::from)?;
-            let existing = table
-                .get(account_id.as_bytes().as_slice())
-                .map_err(StoreError::from)?
-                .map(|value| decode_value(value.value(), account_id))
-                .transpose()?;
-            (existing, audit_table(&table)?)
-        };
-        if let Some(existing) = existing {
-            if existing.bundle != *bundle {
-                return Err(PairingBootstrapStoreError::InstallConflict);
-            }
+        let checked_bootstrap = state::check_prepared_in_write(&write, &prepared_bootstrap)?;
+        if existing.is_some() {
             verify_durable_install(&write, prepared)?;
+            state::apply_checked_in_write(checked_bootstrap)?;
             write.commit().map_err(StoreError::from)?;
             return Ok(PairingBootstrapInstallOutcome::AlreadyInstalled);
         }
@@ -288,29 +335,11 @@ impl<'store> PairingBootstrapRepository<'store> {
             &prepared.topological_operations,
             bundle.manifest.id_body.governance_heads.as_slice(),
         )?;
-        let manifest = put_trusted_in_write(&write, &prepared.validated_manifest)?;
+        let manifest = apply_prepared_trusted_in_write(&write, &prepared_manifest)?;
         debug_assert!(matches!(manifest, ManifestPutOutcome::Inserted));
         install_pairing_baselines_in_write(&write, &prepared.authority)?;
 
-        let snapshot = PairingBootstrapSnapshot {
-            stage: PairingBootstrapStage::CatchingUp,
-            ready: None,
-            bundle: bundle.clone(),
-        };
-        let encoded = encode_value(&snapshot)?;
-        if usage.rows >= MAX_PAIRING_BOOTSTRAPS_TOTAL
-            || usage
-                .bytes
-                .checked_add(encoded.len())
-                .is_none_or(|bytes| bytes > MAX_PAIRING_BOOTSTRAP_BYTES_TOTAL)
-        {
-            return Err(PairingBootstrapStoreError::InstallQuotaExceeded);
-        }
-        write
-            .open_table(schema::PAIRING_BOOTSTRAPS)
-            .map_err(StoreError::from)?
-            .insert(account_id.as_bytes().as_slice(), encoded.as_slice())
-            .map_err(StoreError::from)?;
+        state::apply_checked_in_write(checked_bootstrap)?;
         write.commit().map_err(StoreError::from)?;
         Ok(PairingBootstrapInstallOutcome::Installed)
     }
@@ -375,8 +404,17 @@ pub(crate) fn audit_pairing_bootstraps(database: &redb::Database) -> Result<(), 
                     .governance_heads
                     .as_slice(),
             )?;
-            let prepared = PreparedBootstrap::new(&bootstrap.bundle, &closure)?;
+            let opened = OpenedBootstrapRef::durable(&bootstrap.bundle)?;
+            let prepared = PreparedBootstrap::new(&opened, &closure)?;
             verify_durable_install_in_read(&read, &prepared, &durable)?;
+            match bootstrap.stage {
+                PairingBootstrapStage::CatchingUp | PairingBootstrapStage::HistoryUnavailable => {
+                    verify_pairing_baselines_in_read(&read, &prepared.authority)?;
+                }
+                PairingBootstrapStage::Ready => {
+                    verify_ready_install_in_read(&read, &bootstrap, &durable)?;
+                }
+            }
         }
         Ok(())
     })();
@@ -458,7 +496,69 @@ fn verify_durable_install_in_read(
             "pairing bootstrap trusted manifest is missing",
         ));
     }
-    verify_pairing_baselines_in_read(read, &prepared.authority)?;
+    Ok(())
+}
+
+fn verify_ready_install_in_read(
+    read: &redb::ReadTransaction,
+    bootstrap: &PairingBootstrapSnapshot,
+    durable: &crate::governance::GovernanceReadSnapshot,
+) -> Result<(), PairingBootstrapStoreError> {
+    let account_id = bootstrap.bundle.manifest.id_body.account_id;
+    let current = validate_complete_governance(account_id, &durable.operations)?;
+    let authority = current.authority_snapshot()?;
+    let manifest = authority.manifest();
+    if !trusted_snapshot_in_read(read, account_id)?
+        .iter()
+        .any(|trusted| trusted == manifest)
+    {
+        return Err(PairingBootstrapStoreError::Corrupt(
+            "pairing ready current manifest is not trusted",
+        ));
+    }
+
+    let ready = bootstrap
+        .ready
+        .as_ref()
+        .ok_or(PairingBootstrapStoreError::Corrupt(
+            "pairing ready state is missing",
+        ))?;
+    let original = bootstrap
+        .bundle
+        .manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| {
+            entry.device_id == ready.writer_device_id
+                && entry.device_generation == ready.writer_device_generation
+        })
+        .ok_or(PairingBootstrapStoreError::Corrupt(
+            "pairing ready writer is missing from bootstrap manifest",
+        ))?;
+    let current_writer = manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| {
+            entry.device_id == ready.writer_device_id
+                && entry.device_generation == ready.writer_device_generation
+        });
+    match (ready.writer_authority, current_writer) {
+        (PairingWriterAuthority::Enabled(manifest_id), Some(current_writer))
+            if manifest.manifest_id == manifest_id
+                && current_writer.signing_public_key == original.signing_public_key
+                && current_writer.encryption_public_key == original.encryption_public_key => {}
+        (PairingWriterAuthority::Disabled, None) => {}
+        _ => {
+            return Err(PairingBootstrapStoreError::Corrupt(
+                "pairing ready writer authority mismatches current governance",
+            ));
+        }
+    }
+    verify_pairing_baselines_in_read(read, &authority)?;
     Ok(())
 }
 
@@ -472,9 +572,20 @@ struct PreparedBootstrap {
 
 impl PreparedBootstrap {
     fn new(
-        bundle: &PairingBootstrapBundle,
+        opened: &OpenedBootstrapRef<'_>,
         governance: &[RootGovernanceEnvelope],
     ) -> Result<Self, PairingBootstrapStoreError> {
+        let bundle = opened.bundle;
+        let bootstrap_hash = derive_pairing_bootstrap_hash(bundle)
+            .map_err(|_| PairingBootstrapStoreError::InvalidBootstrap)?;
+        let source = pairing_source(bundle)?;
+        if opened.bootstrap_hash != bootstrap_hash
+            || opened.source != source
+            || opened.source_endpoint_id
+                != bundle.source_transport_binding.unsigned.iroh_endpoint_id
+        {
+            return Err(PairingBootstrapStoreError::InvalidBootstrap);
+        }
         bundle
             .validate_shape()
             .map_err(|_| PairingBootstrapStoreError::InvalidBootstrap)?;
@@ -558,6 +669,62 @@ impl PreparedBootstrap {
             validated_manifest,
         })
     }
+}
+
+struct OpenedBootstrapRef<'a> {
+    bundle: &'a PairingBootstrapBundle,
+    bootstrap_hash: PairingBootstrapHash,
+    source: PairingRecoveryDeviceSelector,
+    source_endpoint_id: IrohEndpointId,
+}
+
+impl<'a> OpenedBootstrapRef<'a> {
+    fn initial(opened: &'a OpenedPairingBootstrap) -> Result<Self, PairingBootstrapStoreError> {
+        Self::from_bundle(opened.bundle())
+    }
+
+    fn durable(bundle: &'a PairingBootstrapBundle) -> Result<Self, PairingBootstrapStoreError> {
+        Self::from_bundle(bundle)
+    }
+
+    fn recovery(
+        opened: &'a OpenedPairingRecoveryBootstrap,
+    ) -> Result<Self, PairingBootstrapStoreError> {
+        let reference = Self::from_bundle(opened.bundle())?;
+        let metadata = opened.metadata();
+        if metadata.bootstrap_hash != reference.bootstrap_hash
+            || metadata.authorization_operation_id != reference.bundle.authorization_operation_id
+            || metadata.source != reference.source
+            || metadata.source_endpoint_id != reference.source_endpoint_id
+        {
+            return Err(PairingBootstrapStoreError::InvalidBootstrap);
+        }
+        Ok(reference)
+    }
+
+    fn from_bundle(bundle: &'a PairingBootstrapBundle) -> Result<Self, PairingBootstrapStoreError> {
+        Ok(Self {
+            bundle,
+            bootstrap_hash: derive_pairing_bootstrap_hash(bundle)
+                .map_err(|_| PairingBootstrapStoreError::InvalidBootstrap)?,
+            source: pairing_source(bundle)?,
+            source_endpoint_id: bundle.source_transport_binding.unsigned.iroh_endpoint_id,
+        })
+    }
+}
+
+fn pairing_source(
+    bundle: &PairingBootstrapBundle,
+) -> Result<PairingRecoveryDeviceSelector, PairingBootstrapStoreError> {
+    let source = &bundle.source_transport_binding.unsigned;
+    if source.account_id != bundle.manifest.id_body.account_id {
+        return Err(PairingBootstrapStoreError::InvalidBootstrap);
+    }
+    Ok(PairingRecoveryDeviceSelector {
+        account_id: source.account_id,
+        device_id: source.device_id,
+        device_generation: source.device_generation,
+    })
 }
 
 fn validate_exact_ancestor_closure(
@@ -661,6 +828,8 @@ pub enum PairingBootstrapStoreError {
     WriterUnauthorized,
     #[error("pairing ready state conflicts with the durable state")]
     ReadyConflict,
+    #[error("pairing bootstrap state changed after preparation")]
+    PreparedStateChanged,
     #[error("pairing bootstrap storage is corrupt: {0}")]
     Corrupt(&'static str),
     #[error(transparent)]

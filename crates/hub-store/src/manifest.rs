@@ -7,9 +7,12 @@ use hub_core::{
     manifest::DeviceManifest,
 };
 use hub_viewbase::ValidatedManifest;
-use redb::{ReadableDatabase, ReadableTable};
+use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 
 use crate::{Store, StoreError, schema};
+
+mod candidate_state;
+mod state;
 
 const VALUE_VERSION: u16 = 1;
 const VALUE_HEADER_BYTES: usize = 2 + 4;
@@ -19,6 +22,7 @@ pub const MAX_MANIFEST_CANDIDATES_PER_ACCOUNT: usize = 512;
 pub const MAX_MANIFEST_CANDIDATE_BYTES_PER_ACCOUNT: usize = 16 * 1024 * 1024;
 pub const MAX_MANIFEST_PAGE_RECORDS: usize = 256;
 const MAX_MANIFEST_PAGE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_TRUSTED_MANIFEST_RECORD_BYTES: usize = VALUE_HEADER_BYTES + DEVICE_MANIFEST_BODY_BYTES;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ManifestPutOutcome {
@@ -38,6 +42,62 @@ pub struct TrustedManifestUsageSnapshot {
     pub stored_bytes: usize,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PreparedTrustedManifestInsert {
+    account_id: AccountId,
+    target: state::RawGuard,
+    candidate: state::RawGuard,
+    candidate_global: Option<candidate_state::RawGuard>,
+    account: state::RawGuard,
+    global: state::RawGuard,
+    outcome: ManifestPutOutcome,
+    digest: [u8; 32],
+}
+
+/// Sealed point-read proof for one trusted manifest and its account aggregate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PreparedTrustedManifestGuard {
+    account_id: AccountId,
+    manifest_id: ManifestId,
+    key: Vec<u8>,
+    manifest: Vec<u8>,
+    account_state: Vec<u8>,
+    digest: [u8; 32],
+    _seal: TrustedManifestGuardSeal,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TrustedManifestGuardSeal;
+
+impl PreparedTrustedManifestGuard {
+    pub(crate) const fn manifest_id(&self) -> ManifestId {
+        self.manifest_id
+    }
+
+    pub(crate) const fn digest(&self) -> [u8; 32] {
+        self.digest
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PreparedCandidateMutation {
+    target: state::RawGuard,
+    global: candidate_state::RawGuard,
+    outcome: ManifestPutOutcome,
+    digest: [u8; 32],
+}
+
+pub(crate) struct CheckedTrustedManifestInsert<'prepared, 'write> {
+    prepared: &'prepared PreparedTrustedManifestInsert,
+    _write: &'write redb::WriteTransaction,
+}
+
+impl PreparedTrustedManifestInsert {
+    pub(crate) const fn digest(&self) -> &[u8; 32] {
+        &self.digest
+    }
+}
+
 pub struct ManifestRepository<'store> {
     store: &'store Store,
 }
@@ -52,6 +112,13 @@ impl<'store> ManifestRepository<'store> {
         &self,
         validated: &ValidatedManifest,
     ) -> Result<ManifestPutOutcome, ManifestStoreError> {
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let prepared = prepare_trusted_in_read(&read, validated)?;
+        drop(read);
         let mut write = self
             .store
             .database()
@@ -62,7 +129,7 @@ impl<'store> ManifestRepository<'store> {
             .map_err(StoreError::from)?;
         write.set_two_phase_commit(true);
         write.set_quick_repair(true);
-        let outcome = put_trusted_in_write(&write, validated)?;
+        let outcome = apply_prepared_trusted_in_write(&write, &prepared)?;
         write.commit().map_err(StoreError::from)?;
         Ok(outcome)
     }
@@ -71,26 +138,39 @@ impl<'store> ManifestRepository<'store> {
         &self,
         manifest: &DeviceManifest,
     ) -> Result<ManifestPutOutcome, ManifestStoreError> {
-        self.put_into(
-            schema::MANIFEST_CANDIDATES,
-            StorageClass::Candidate,
-            manifest,
-        )
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let prepared = prepare_candidate_insert_in_read(&read, manifest)?;
+        drop(read);
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        write
+            .set_durability(redb::Durability::Immediate)
+            .map_err(StoreError::from)?;
+        write.set_two_phase_commit(true);
+        write.set_quick_repair(true);
+        let outcome = apply_prepared_candidate_in_write(&write, &prepared)?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(outcome)
     }
 
     pub fn promote_candidate(
         &self,
         validated: &ValidatedManifest,
     ) -> Result<ManifestPutOutcome, ManifestStoreError> {
-        let manifest = validated.manifest();
-        manifest
-            .validate_integrity()
-            .map_err(|_| ManifestStoreError::InvalidManifest)?;
-        let canonical = encode_canonical_body(manifest)?;
-        let encoded = encode_value(&canonical)?;
-        let account_id = manifest.id_body.account_id;
-        let manifest_id = manifest.manifest_id;
-        let key = manifest_key(account_id, manifest_id);
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let prepared = prepare_candidate_promotion_in_read(&read, validated)?;
+        drop(read);
 
         let mut write = self
             .store
@@ -103,59 +183,7 @@ impl<'store> ManifestRepository<'store> {
         write.set_two_phase_commit(true);
         write.set_quick_repair(true);
 
-        let outcome;
-        {
-            let mut trusted = write
-                .open_table(schema::MANIFESTS)
-                .map_err(StoreError::from)?;
-            let mut candidates = write
-                .open_table(schema::MANIFEST_CANDIDATES)
-                .map_err(StoreError::from)?;
-            let trusted_usage = scan_account_usage(&trusted, account_id, StorageClass::Trusted)?;
-            let candidate = candidates
-                .get(key.as_slice())
-                .map_err(StoreError::from)?
-                .map(|candidate| candidate.value().to_vec());
-            let candidate_present = match candidate.as_deref() {
-                Some(candidate) => {
-                    decode_value(candidate, account_id, manifest_id)?;
-                    if candidate != encoded.as_slice() {
-                        return Err(ManifestStoreError::ManifestCollision);
-                    }
-                    true
-                }
-                None => false,
-            };
-
-            let existing = trusted
-                .get(key.as_slice())
-                .map_err(StoreError::from)?
-                .map(|existing| existing.value().to_vec());
-            outcome = match existing.as_deref() {
-                Some(existing) => {
-                    decode_value(existing, account_id, manifest_id)?;
-                    if existing != encoded.as_slice() {
-                        return Err(ManifestStoreError::ManifestCollision);
-                    }
-                    ManifestPutOutcome::AlreadyPresent
-                }
-                None => {
-                    validate_insert_usage(StorageClass::Trusted, trusted_usage, encoded.len())?;
-                    trusted
-                        .insert(key.as_slice(), encoded.as_slice())
-                        .map_err(StoreError::from)?;
-                    ManifestPutOutcome::Inserted
-                }
-            };
-            if candidate_present {
-                candidates
-                    .remove(key.as_slice())
-                    .map_err(StoreError::from)?;
-            }
-        }
-        if outcome == ManifestPutOutcome::Inserted {
-            invalidate_account_view_checkpoint(&write, account_id)?;
-        }
+        let outcome = apply_prepared_trusted_in_write(&write, &prepared)?;
         write.commit().map_err(StoreError::from)?;
         Ok(outcome)
     }
@@ -179,6 +207,7 @@ impl<'store> ManifestRepository<'store> {
         })
     }
 
+    #[cfg(test)]
     fn put_into(
         &self,
         definition: redb::TableDefinition<&'static [u8], &'static [u8]>,
@@ -193,6 +222,44 @@ impl<'store> ManifestRepository<'store> {
         let account_id = manifest.id_body.account_id;
         let manifest_id = manifest.manifest_id;
         let key = manifest_key(account_id, manifest_id);
+
+        if class == StorageClass::Trusted {
+            let read = self
+                .store
+                .database()
+                .begin_read()
+                .map_err(StoreError::from)?;
+            let prepared = prepare_trusted_from_tables(
+                &read
+                    .open_table(schema::MANIFESTS)
+                    .map_err(StoreError::from)?,
+                &read
+                    .open_table(schema::MANIFEST_CANDIDATES)
+                    .map_err(StoreError::from)?,
+                &read
+                    .open_table(schema::MANIFEST_STATE)
+                    .map_err(StoreError::from)?,
+                &read
+                    .open_table(schema::MANIFEST_CANDIDATE_STATE)
+                    .map_err(StoreError::from)?,
+                manifest,
+                false,
+            )?;
+            drop(read);
+            let mut write = self
+                .store
+                .database()
+                .begin_write()
+                .map_err(StoreError::from)?;
+            write
+                .set_durability(redb::Durability::Immediate)
+                .map_err(StoreError::from)?;
+            write.set_two_phase_commit(true);
+            write.set_quick_repair(true);
+            let outcome = apply_prepared_trusted_in_write(&write, &prepared)?;
+            write.commit().map_err(StoreError::from)?;
+            return Ok(outcome);
+        }
 
         let mut write = self
             .store
@@ -221,9 +288,6 @@ impl<'store> ManifestRepository<'store> {
             table
                 .insert(key.as_slice(), encoded.as_slice())
                 .map_err(StoreError::from)?;
-        }
-        if class == StorageClass::Trusted {
-            invalidate_account_view_checkpoint(&write, account_id)?;
         }
         write.commit().map_err(StoreError::from)?;
         Ok(ManifestPutOutcome::Inserted)
@@ -266,10 +330,7 @@ impl<'store> ManifestRepository<'store> {
             .map_err(StoreError::from)?;
         let table = read.open_table(definition).map_err(StoreError::from)?;
         let key = manifest_key(account_id, manifest_id);
-        let encoded = table
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
-            .map(|value| value.value().to_vec());
+        let encoded = bounded_manifest_value(&table, key.as_slice())?;
         encoded
             .as_deref()
             .map(|bytes| decode_value(bytes, account_id, manifest_id))
@@ -281,7 +342,16 @@ impl<'store> ManifestRepository<'store> {
         account_id: AccountId,
         manifest_id: ManifestId,
     ) -> Result<bool, ManifestStoreError> {
-        let key = manifest_key(account_id, manifest_id);
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let Some(prepared) = prepare_candidate_remove_in_read(&read, account_id, manifest_id)?
+        else {
+            return Ok(false);
+        };
+        drop(read);
         let mut write = self
             .store
             .database()
@@ -292,17 +362,9 @@ impl<'store> ManifestRepository<'store> {
             .map_err(StoreError::from)?;
         write.set_two_phase_commit(true);
         write.set_quick_repair(true);
-        let removed = {
-            let mut table = write
-                .open_table(schema::MANIFEST_CANDIDATES)
-                .map_err(StoreError::from)?;
-            table
-                .remove(key.as_slice())
-                .map_err(StoreError::from)?
-                .is_some()
-        };
+        apply_prepared_candidate_in_write(&write, &prepared)?;
         write.commit().map_err(StoreError::from)?;
-        Ok(removed)
+        Ok(true)
     }
 
     pub fn list_trusted_page(
@@ -405,11 +467,228 @@ impl<'store> ManifestRepository<'store> {
     }
 }
 
-pub(crate) fn put_trusted_in_write(
+fn prepare_candidate_insert_in_read(
+    read: &redb::ReadTransaction,
+    manifest: &DeviceManifest,
+) -> Result<PreparedCandidateMutation, ManifestStoreError> {
+    manifest
+        .validate_integrity()
+        .map_err(|_| ManifestStoreError::InvalidManifest)?;
+    let encoded = encode_value(&encode_canonical_body(manifest)?)?;
+    let account_id = manifest.id_body.account_id;
+    let manifest_id = manifest.manifest_id;
+    let key = manifest_key(account_id, manifest_id);
+    let candidates = read
+        .open_table(schema::MANIFEST_CANDIDATES)
+        .map_err(StoreError::from)?;
+    let existing = bounded_manifest_value(&candidates, key.as_slice())?;
+    let outcome = if let Some(existing) = existing.as_deref() {
+        decode_value(existing, account_id, manifest_id)?;
+        if existing != encoded.as_slice() {
+            return Err(ManifestStoreError::ManifestCollision);
+        }
+        ManifestPutOutcome::AlreadyPresent
+    } else {
+        ManifestPutOutcome::Inserted
+    };
+    let states = read
+        .open_table(schema::MANIFEST_CANDIDATE_STATE)
+        .map_err(StoreError::from)?;
+    let (mut global, usage) = candidate_state::read_guard(&states)?;
+    if existing.is_some() && usage.records == 0 {
+        return Err(ManifestStoreError::Corrupt(
+            "manifest candidate state is inconsistent",
+        ));
+    }
+    if outcome == ManifestPutOutcome::Inserted {
+        validate_insert_usage(
+            StorageClass::Candidate,
+            scan_account_usage(&candidates, account_id, StorageClass::Candidate)?,
+            encoded.len(),
+        )?;
+        global.proposed = Some(candidate_state::encode(usage.inserted(encoded.len())?));
+    }
+    let mut prepared = PreparedCandidateMutation {
+        target: state::RawGuard {
+            key,
+            expected: existing,
+            proposed: Some(encoded),
+        },
+        global,
+        outcome,
+        digest: [0; 32],
+    };
+    prepared.digest = prepared_candidate_digest(&prepared)?;
+    Ok(prepared)
+}
+
+fn prepare_candidate_remove_in_read(
+    read: &redb::ReadTransaction,
+    account_id: AccountId,
+    manifest_id: ManifestId,
+) -> Result<Option<PreparedCandidateMutation>, ManifestStoreError> {
+    let key = manifest_key(account_id, manifest_id);
+    let candidates = read
+        .open_table(schema::MANIFEST_CANDIDATES)
+        .map_err(StoreError::from)?;
+    let Some(existing) = bounded_manifest_value(&candidates, key.as_slice())? else {
+        return Ok(None);
+    };
+    decode_value(&existing, account_id, manifest_id)?;
+    let states = read
+        .open_table(schema::MANIFEST_CANDIDATE_STATE)
+        .map_err(StoreError::from)?;
+    let (mut global, usage) = candidate_state::read_guard(&states)?;
+    if usage.records == 0 {
+        return Err(ManifestStoreError::Corrupt(
+            "manifest candidate state is inconsistent",
+        ));
+    }
+    global.proposed = Some(candidate_state::encode(usage.removed(existing.len())?));
+    let mut prepared = PreparedCandidateMutation {
+        target: state::RawGuard {
+            key,
+            expected: Some(existing),
+            proposed: None,
+        },
+        global,
+        outcome: ManifestPutOutcome::Inserted,
+        digest: [0; 32],
+    };
+    prepared.digest = prepared_candidate_digest(&prepared)?;
+    Ok(Some(prepared))
+}
+
+fn apply_prepared_candidate_in_write(
     write: &redb::WriteTransaction,
-    validated: &ValidatedManifest,
+    prepared: &PreparedCandidateMutation,
 ) -> Result<ManifestPutOutcome, ManifestStoreError> {
-    let manifest = validated.manifest();
+    if prepared_candidate_digest(prepared)? != prepared.digest {
+        return Err(ManifestStoreError::Corrupt(
+            "prepared manifest candidate digest is invalid",
+        ));
+    }
+    check_raw_guard(write, schema::MANIFEST_CANDIDATES, &prepared.target)?;
+    check_candidate_state_guard(write, &prepared.global)?;
+    if prepared.target.expected != prepared.target.proposed {
+        apply_optional_raw_guard(write, schema::MANIFEST_CANDIDATES, &prepared.target)?;
+        apply_candidate_state_guard(write, &prepared.global)?;
+    }
+    Ok(prepared.outcome)
+}
+
+fn check_candidate_state_guard(
+    write: &redb::WriteTransaction,
+    guard: &candidate_state::RawGuard,
+) -> Result<(), ManifestStoreError> {
+    let table = write
+        .open_table(schema::MANIFEST_CANDIDATE_STATE)
+        .map_err(StoreError::from)?;
+    #[cfg(test)]
+    crate::peer_governance::record_prepared_writer_point_read();
+    let current = table
+        .get(candidate_state::GLOBAL_KEY)
+        .map_err(StoreError::from)?;
+    if current.as_ref().map(|value| value.value()) != guard.expected.as_deref() {
+        return Err(ManifestStoreError::PreparedStateChanged);
+    }
+    Ok(())
+}
+
+fn apply_candidate_state_guard(
+    write: &redb::WriteTransaction,
+    guard: &candidate_state::RawGuard,
+) -> Result<(), ManifestStoreError> {
+    let value = guard
+        .proposed
+        .as_deref()
+        .ok_or(ManifestStoreError::Corrupt(
+            "prepared manifest candidate state is absent",
+        ))?;
+    write
+        .open_table(schema::MANIFEST_CANDIDATE_STATE)
+        .map_err(StoreError::from)?
+        .insert(candidate_state::GLOBAL_KEY, value)
+        .map_err(StoreError::from)?;
+    Ok(())
+}
+
+fn prepared_candidate_digest(
+    prepared: &PreparedCandidateMutation,
+) -> Result<[u8; 32], ManifestStoreError> {
+    let mut hasher = blake3::Hasher::new_derive_key("hub.prepared-manifest-candidate.v1");
+    digest_manifest_part(&mut hasher, &prepared.target.key)?;
+    digest_manifest_optional(&mut hasher, prepared.target.expected.as_deref())?;
+    digest_manifest_optional(&mut hasher, prepared.target.proposed.as_deref())?;
+    digest_manifest_optional(&mut hasher, prepared.global.expected.as_deref())?;
+    digest_manifest_optional(&mut hasher, prepared.global.proposed.as_deref())?;
+    hasher.update(&[match prepared.outcome {
+        ManifestPutOutcome::Inserted => 1,
+        ManifestPutOutcome::AlreadyPresent => 0,
+    }]);
+    Ok(*hasher.finalize().as_bytes())
+}
+
+pub(crate) fn prepare_trusted_in_read(
+    read: &redb::ReadTransaction,
+    validated: &ValidatedManifest,
+) -> Result<PreparedTrustedManifestInsert, ManifestStoreError> {
+    prepare_trusted_from_tables(
+        &read
+            .open_table(schema::MANIFESTS)
+            .map_err(StoreError::from)?,
+        &read
+            .open_table(schema::MANIFEST_CANDIDATES)
+            .map_err(StoreError::from)?,
+        &read
+            .open_table(schema::MANIFEST_STATE)
+            .map_err(StoreError::from)?,
+        &read
+            .open_table(schema::MANIFEST_CANDIDATE_STATE)
+            .map_err(StoreError::from)?,
+        validated.manifest(),
+        false,
+    )
+}
+
+fn prepare_candidate_promotion_in_read(
+    read: &redb::ReadTransaction,
+    validated: &ValidatedManifest,
+) -> Result<PreparedTrustedManifestInsert, ManifestStoreError> {
+    prepare_trusted_from_tables(
+        &read
+            .open_table(schema::MANIFESTS)
+            .map_err(StoreError::from)?,
+        &read
+            .open_table(schema::MANIFEST_CANDIDATES)
+            .map_err(StoreError::from)?,
+        &read
+            .open_table(schema::MANIFEST_STATE)
+            .map_err(StoreError::from)?,
+        &read
+            .open_table(schema::MANIFEST_CANDIDATE_STATE)
+            .map_err(StoreError::from)?,
+        validated.manifest(),
+        true,
+    )
+}
+
+fn prepare_trusted_from_tables<M, C, S, CS>(
+    manifests: &M,
+    candidates: &C,
+    states: &S,
+    candidate_states: &CS,
+    manifest: &DeviceManifest,
+    remove_candidate: bool,
+) -> Result<PreparedTrustedManifestInsert, ManifestStoreError>
+where
+    M: ReadableTable<&'static [u8], &'static [u8]>,
+    C: ReadableTable<&'static [u8], &'static [u8]>,
+    S: ReadableTable<&'static [u8], &'static [u8]>,
+    CS: ReadableTable<&'static [u8], &'static [u8]>,
+{
+    #[cfg(test)]
+    crate::peer_governance::record_prepared_writer_manifest_trust();
     manifest
         .validate_integrity()
         .map_err(|_| ManifestStoreError::InvalidManifest)?;
@@ -418,30 +697,260 @@ pub(crate) fn put_trusted_in_write(
     let account_id = manifest.id_body.account_id;
     let manifest_id = manifest.manifest_id;
     let key = manifest_key(account_id, manifest_id);
-    let mut trusted = write
-        .open_table(schema::MANIFESTS)
-        .map_err(StoreError::from)?;
-    let usage = scan_account_usage(&trusted, account_id, StorageClass::Trusted)?;
-    let outcome = if let Some(existing) = trusted.get(key.as_slice()).map_err(StoreError::from)? {
-        let existing = existing.value();
+    state::validate_table_shape(states)?;
+    let existing = bounded_manifest_value(manifests, key.as_slice())?;
+    let outcome = if let Some(existing) = existing.as_deref() {
         decode_value(existing, account_id, manifest_id)?;
         if existing != encoded.as_slice() {
             return Err(ManifestStoreError::ManifestCollision);
         }
         ManifestPutOutcome::AlreadyPresent
     } else {
-        validate_insert_usage(StorageClass::Trusted, usage, encoded.len())?;
-        trusted
-            .insert(key.as_slice(), encoded.as_slice())
-            .map_err(StoreError::from)?;
         ManifestPutOutcome::Inserted
     };
-    drop(trusted);
-    if outcome == ManifestPutOutcome::Inserted {
-        invalidate_account_view_checkpoint(write, account_id)?;
-        crate::activity_retention::dirty_in_write(write, account_id)?;
+    let (mut account_guard, account_state) =
+        state::read_guard(states, &state::account_key(account_id))?;
+    let (mut global_guard, global_state) = state::read_guard(states, state::GLOBAL_KEY)?;
+    if account_state.revision > global_state.revision
+        || account_state.records > global_state.records
+        || account_state.stored_bytes > global_state.stored_bytes
+        || existing.is_some() && (account_state.records == 0 || global_state.records == 0)
+    {
+        return Err(ManifestStoreError::Corrupt(
+            "trusted manifest state is inconsistent",
+        ));
     }
-    Ok(outcome)
+    if outcome == ManifestPutOutcome::Inserted {
+        let revision = global_state
+            .revision
+            .checked_add(1)
+            .ok_or(ManifestStoreError::Corrupt(
+                "trusted manifest revision exhausted",
+            ))?;
+        account_guard.proposed = Some(state::encode(account_state.inserted(
+            revision,
+            encoded.len(),
+            false,
+        )?));
+        global_guard.proposed = Some(state::encode(global_state.inserted(
+            revision,
+            encoded.len(),
+            true,
+        )?));
+    }
+    let target = state::RawGuard {
+        key: key.clone(),
+        expected: existing.clone(),
+        proposed: Some(encoded),
+    };
+    let candidate_expected = bounded_manifest_value(candidates, key.as_slice())?;
+    if let Some(candidate) = candidate_expected.as_deref() {
+        decode_value(candidate, account_id, manifest_id)?;
+        if candidate != target.proposed.as_deref().expect("encoded manifest") {
+            return Err(ManifestStoreError::ManifestCollision);
+        }
+    }
+    let candidate = state::RawGuard {
+        key,
+        expected: candidate_expected.clone(),
+        proposed: if remove_candidate {
+            None
+        } else {
+            candidate_expected
+        },
+    };
+    let candidate_global = if remove_candidate {
+        let (mut guard, usage) = candidate_state::read_guard(candidate_states)?;
+        if let Some(candidate) = candidate.expected.as_deref() {
+            if usage.records == 0 {
+                return Err(ManifestStoreError::Corrupt(
+                    "manifest candidate state is inconsistent",
+                ));
+            }
+            guard.proposed = Some(candidate_state::encode(usage.removed(candidate.len())?));
+        }
+        Some(guard)
+    } else {
+        None
+    };
+    let mut prepared = PreparedTrustedManifestInsert {
+        account_id,
+        target,
+        candidate,
+        candidate_global,
+        account: account_guard,
+        global: global_guard,
+        outcome,
+        digest: [0; 32],
+    };
+    prepared.digest = prepared_manifest_digest(&prepared)?;
+    Ok(prepared)
+}
+
+pub(crate) fn apply_prepared_trusted_in_write(
+    write: &redb::WriteTransaction,
+    prepared: &PreparedTrustedManifestInsert,
+) -> Result<ManifestPutOutcome, ManifestStoreError> {
+    let checked = check_prepared_trusted_in_write(write, prepared)?;
+    apply_checked_trusted_in_write(checked)
+}
+
+pub(crate) fn check_prepared_trusted_in_write<'prepared, 'write>(
+    write: &'write redb::WriteTransaction,
+    prepared: &'prepared PreparedTrustedManifestInsert,
+) -> Result<CheckedTrustedManifestInsert<'prepared, 'write>, ManifestStoreError> {
+    if prepared_manifest_digest(prepared)? != prepared.digest {
+        return Err(ManifestStoreError::Corrupt(
+            "prepared trusted manifest digest is invalid",
+        ));
+    }
+    check_raw_guard(write, schema::MANIFESTS, &prepared.target)?;
+    check_raw_guard(write, schema::MANIFEST_CANDIDATES, &prepared.candidate)?;
+    if let Some(candidate_global) = &prepared.candidate_global {
+        check_candidate_state_guard(write, candidate_global)?;
+    }
+    check_raw_guard(write, schema::MANIFEST_STATE, &prepared.account)?;
+    check_raw_guard(write, schema::MANIFEST_STATE, &prepared.global)?;
+    Ok(CheckedTrustedManifestInsert {
+        prepared,
+        _write: write,
+    })
+}
+
+pub(crate) fn apply_checked_trusted_in_write(
+    checked: CheckedTrustedManifestInsert<'_, '_>,
+) -> Result<ManifestPutOutcome, ManifestStoreError> {
+    let prepared = checked.prepared;
+    let write = checked._write;
+    if prepared.outcome == ManifestPutOutcome::Inserted {
+        apply_raw_guard(write, schema::MANIFESTS, &prepared.target)?;
+        apply_raw_guard(write, schema::MANIFEST_STATE, &prepared.account)?;
+        apply_raw_guard(write, schema::MANIFEST_STATE, &prepared.global)?;
+        invalidate_account_view_checkpoint(write, prepared.account_id)?;
+        crate::activity_retention::dirty_in_write(write, prepared.account_id)?;
+    }
+    if prepared.candidate.expected != prepared.candidate.proposed {
+        apply_optional_raw_guard(write, schema::MANIFEST_CANDIDATES, &prepared.candidate)?;
+    }
+    if let Some(candidate_global) = &prepared.candidate_global
+        && candidate_global.expected != candidate_global.proposed
+    {
+        apply_candidate_state_guard(write, candidate_global)?;
+    }
+    Ok(prepared.outcome)
+}
+
+fn check_raw_guard(
+    write: &redb::WriteTransaction,
+    table: redb::TableDefinition<&'static [u8], &'static [u8]>,
+    guard: &state::RawGuard,
+) -> Result<(), ManifestStoreError> {
+    let table = write.open_table(table).map_err(StoreError::from)?;
+    #[cfg(test)]
+    crate::peer_governance::record_prepared_writer_point_read();
+    let current = table.get(guard.key.as_slice()).map_err(StoreError::from)?;
+    if current.as_ref().map(|value| value.value()) != guard.expected.as_deref() {
+        return Err(ManifestStoreError::PreparedStateChanged);
+    }
+    Ok(())
+}
+
+fn apply_raw_guard(
+    write: &redb::WriteTransaction,
+    table: redb::TableDefinition<&'static [u8], &'static [u8]>,
+    guard: &state::RawGuard,
+) -> Result<(), ManifestStoreError> {
+    let value = guard.proposed.as_ref().ok_or(ManifestStoreError::Corrupt(
+        "prepared trusted manifest value is absent",
+    ))?;
+    write
+        .open_table(table)
+        .map_err(StoreError::from)?
+        .insert(guard.key.as_slice(), value.as_slice())
+        .map_err(StoreError::from)?;
+    Ok(())
+}
+
+fn apply_optional_raw_guard(
+    write: &redb::WriteTransaction,
+    table: redb::TableDefinition<&'static [u8], &'static [u8]>,
+    guard: &state::RawGuard,
+) -> Result<(), ManifestStoreError> {
+    let mut table = write.open_table(table).map_err(StoreError::from)?;
+    match guard.proposed.as_deref() {
+        Some(value) => {
+            table
+                .insert(guard.key.as_slice(), value)
+                .map_err(StoreError::from)?;
+        }
+        None => {
+            table
+                .remove(guard.key.as_slice())
+                .map_err(StoreError::from)?;
+        }
+    }
+    Ok(())
+}
+
+fn prepared_manifest_digest(
+    prepared: &PreparedTrustedManifestInsert,
+) -> Result<[u8; 32], ManifestStoreError> {
+    let mut hasher = blake3::Hasher::new_derive_key("hub.prepared-trusted-manifest.v1");
+    hasher.update(prepared.account_id.as_bytes());
+    for guard in [
+        &prepared.target,
+        &prepared.candidate,
+        &prepared.account,
+        &prepared.global,
+    ] {
+        digest_manifest_part(&mut hasher, &guard.key)?;
+        digest_manifest_optional(&mut hasher, guard.expected.as_deref())?;
+        digest_manifest_optional(&mut hasher, guard.proposed.as_deref())?;
+    }
+    match &prepared.candidate_global {
+        Some(guard) => {
+            hasher.update(&[1]);
+            digest_manifest_optional(&mut hasher, guard.expected.as_deref())?;
+            digest_manifest_optional(&mut hasher, guard.proposed.as_deref())?;
+        }
+        None => {
+            hasher.update(&[0]);
+        }
+    }
+    hasher.update(&[match prepared.outcome {
+        ManifestPutOutcome::Inserted => 1,
+        ManifestPutOutcome::AlreadyPresent => 0,
+    }]);
+    Ok(*hasher.finalize().as_bytes())
+}
+
+fn digest_manifest_optional(
+    hasher: &mut blake3::Hasher,
+    value: Option<&[u8]>,
+) -> Result<(), ManifestStoreError> {
+    match value {
+        Some(value) => {
+            hasher.update(&[1]);
+            digest_manifest_part(hasher, value)
+        }
+        None => {
+            hasher.update(&[0]);
+            Ok(())
+        }
+    }
+}
+
+fn digest_manifest_part(
+    hasher: &mut blake3::Hasher,
+    bytes: &[u8],
+) -> Result<(), ManifestStoreError> {
+    hasher.update(
+        &u64::try_from(bytes.len())
+            .map_err(|_| ManifestStoreError::InvalidManifest)?
+            .to_be_bytes(),
+    );
+    hasher.update(bytes);
+    Ok(())
 }
 
 fn invalidate_account_view_checkpoint(
@@ -480,6 +989,115 @@ pub(crate) fn trusted_manifest_in_read(
         .open_table(schema::MANIFESTS)
         .map_err(StoreError::from)?;
     trusted_manifest_from_table(&table, account_id, manifest_id)
+}
+
+pub(crate) fn prepare_trusted_manifest_guard_in_read(
+    read: &redb::ReadTransaction,
+    manifest: &DeviceManifest,
+) -> Result<PreparedTrustedManifestGuard, ManifestStoreError> {
+    let account_id = manifest.id_body.account_id;
+    let manifest_id = manifest.manifest_id;
+    let key = manifest_key(account_id, manifest_id);
+    let manifests = read
+        .open_table(schema::MANIFESTS)
+        .map_err(StoreError::from)?;
+    let stored = manifests
+        .get(key.as_slice())
+        .map_err(StoreError::from)?
+        .ok_or(ManifestStoreError::PreparedStateChanged)?;
+    if stored.value().len() > MAX_TRUSTED_MANIFEST_RECORD_BYTES
+        || decode_value(stored.value(), account_id, manifest_id)? != *manifest
+    {
+        return Err(ManifestStoreError::PreparedStateChanged);
+    }
+    let manifest_bytes = stored.value().to_vec();
+    let states = read
+        .open_table(schema::MANIFEST_STATE)
+        .map_err(StoreError::from)?;
+    let state_key = state::account_key(account_id);
+    let state = states
+        .get(state_key.as_slice())
+        .map_err(StoreError::from)?
+        .ok_or(ManifestStoreError::PreparedStateChanged)?;
+    state::decode(state.value())?;
+    let account_state = state.value().to_vec();
+    let mut prepared = PreparedTrustedManifestGuard {
+        account_id,
+        manifest_id,
+        key,
+        manifest: manifest_bytes,
+        account_state,
+        digest: [0; 32],
+        _seal: TrustedManifestGuardSeal,
+    };
+    prepared.digest = trusted_manifest_guard_digest(&prepared);
+    Ok(prepared)
+}
+
+pub(crate) fn verify_prepared_trusted_manifest_guard(
+    prepared: &PreparedTrustedManifestGuard,
+) -> Result<(), ManifestStoreError> {
+    if prepared.key != manifest_key(prepared.account_id, prepared.manifest_id)
+        || prepared.manifest.len() > MAX_TRUSTED_MANIFEST_RECORD_BYTES
+        || prepared.digest != trusted_manifest_guard_digest(prepared)
+    {
+        return Err(ManifestStoreError::PreparedStateChanged);
+    }
+    let _ = decode_value(
+        prepared.manifest.as_slice(),
+        prepared.account_id,
+        prepared.manifest_id,
+    )?;
+    state::decode(prepared.account_state.as_slice())?;
+    Ok(())
+}
+
+/// Writer check is intentionally exact raw point reads only.
+pub(crate) fn check_prepared_trusted_manifest_guard_in_write(
+    write: &redb::WriteTransaction,
+    prepared: &PreparedTrustedManifestGuard,
+) -> Result<(), ManifestStoreError> {
+    let manifests = write
+        .open_table(schema::MANIFESTS)
+        .map_err(StoreError::from)?;
+    #[cfg(test)]
+    crate::peer_governance::record_prepared_writer_point_read();
+    if manifests
+        .get(prepared.key.as_slice())
+        .map_err(StoreError::from)?
+        .as_ref()
+        .map(|value| value.value())
+        != Some(prepared.manifest.as_slice())
+    {
+        return Err(ManifestStoreError::PreparedStateChanged);
+    }
+    let states = write
+        .open_table(schema::MANIFEST_STATE)
+        .map_err(StoreError::from)?;
+    let state_key = state::account_key(prepared.account_id);
+    #[cfg(test)]
+    crate::peer_governance::record_prepared_writer_point_read();
+    if states
+        .get(state_key.as_slice())
+        .map_err(StoreError::from)?
+        .as_ref()
+        .map(|value| value.value())
+        != Some(prepared.account_state.as_slice())
+    {
+        return Err(ManifestStoreError::PreparedStateChanged);
+    }
+    Ok(())
+}
+
+fn trusted_manifest_guard_digest(prepared: &PreparedTrustedManifestGuard) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new_derive_key("hub.prepared-trusted-manifest-guard.v1");
+    hasher.update(prepared.account_id.as_bytes());
+    hasher.update(prepared.manifest_id.as_bytes());
+    digest_manifest_part(&mut hasher, &prepared.key).expect("bounded manifest guard key");
+    digest_manifest_part(&mut hasher, &prepared.manifest).expect("bounded manifest guard value");
+    digest_manifest_part(&mut hasher, &prepared.account_state)
+        .expect("bounded manifest state guard");
+    *hasher.finalize().as_bytes()
 }
 
 pub(crate) fn trusted_manifest_in_write(
@@ -538,11 +1156,247 @@ where
     Ok(manifests)
 }
 
-fn manifest_key(account_id: AccountId, manifest_id: ManifestId) -> Vec<u8> {
+pub(crate) fn manifest_key(account_id: AccountId, manifest_id: ManifestId) -> Vec<u8> {
     let mut key = Vec::with_capacity(AccountId::BYTE_LEN + ManifestId::BYTE_LEN);
     key.extend_from_slice(account_id.as_bytes());
     key.extend_from_slice(manifest_id.as_bytes());
     key
+}
+
+pub(crate) fn trusted_record(
+    manifest: &DeviceManifest,
+) -> Result<(Vec<u8>, Vec<u8>), ManifestStoreError> {
+    manifest
+        .validate_integrity()
+        .map_err(|_| ManifestStoreError::InvalidManifest)?;
+    let canonical = encode_canonical_body(manifest)?;
+    Ok((
+        manifest_key(manifest.id_body.account_id, manifest.manifest_id),
+        encode_value(&canonical)?,
+    ))
+}
+
+pub(crate) fn audit_trusted(database: &redb::Database) -> Result<(), StoreError> {
+    let read = database.begin_read().map_err(StoreError::from)?;
+    let manifests = read
+        .open_table(schema::MANIFESTS)
+        .map_err(StoreError::from)?;
+    if manifests.len().map_err(StoreError::from)? > state::MAX_TRUSTED_MANIFESTS_TOTAL {
+        return Err(StoreError::Corrupt("trusted manifest row quota exceeded"));
+    }
+    let mut accounts = std::collections::BTreeMap::<AccountId, (u64, u64)>::new();
+    let mut global_records = 0_u64;
+    let mut global_bytes = 0_u64;
+    for entry in manifests.iter().map_err(StoreError::from)? {
+        let (key, value) = entry.map_err(StoreError::from)?;
+        if key.value().len() != AccountId::BYTE_LEN + ManifestId::BYTE_LEN
+            || value.value().len() > VALUE_HEADER_BYTES + DEVICE_MANIFEST_BODY_BYTES
+        {
+            return Err(StoreError::Corrupt("trusted manifest row is oversized"));
+        }
+        let account_id = AccountId::from_bytes(
+            key.value()[..AccountId::BYTE_LEN]
+                .try_into()
+                .map_err(|_| StoreError::Corrupt("trusted manifest key is invalid"))?,
+        );
+        let manifest_id = manifest_id_from_key(key.value(), account_id)
+            .map_err(|_| StoreError::Corrupt("trusted manifest key is invalid"))?;
+        decode_value(value.value(), account_id, manifest_id)
+            .map_err(|_| StoreError::Corrupt("trusted manifest value is invalid"))?;
+        let stored_bytes = u64::try_from(value.value().len())
+            .map_err(|_| StoreError::Corrupt("trusted manifest byte usage overflow"))?;
+        global_records = global_records
+            .checked_add(1)
+            .filter(|records| *records <= state::MAX_TRUSTED_MANIFESTS_TOTAL)
+            .ok_or(StoreError::Corrupt("trusted manifest row quota exceeded"))?;
+        global_bytes = global_bytes
+            .checked_add(stored_bytes)
+            .filter(|bytes| *bytes <= state::MAX_TRUSTED_MANIFEST_BYTES_TOTAL)
+            .ok_or(StoreError::Corrupt("trusted manifest byte quota exceeded"))?;
+        let usage = accounts.entry(account_id).or_default();
+        usage.0 = usage
+            .0
+            .checked_add(1)
+            .filter(|records| *records <= MAX_MANIFESTS_PER_ACCOUNT as u64)
+            .ok_or(StoreError::Corrupt(
+                "trusted manifest account quota exceeded",
+            ))?;
+        usage.1 = usage
+            .1
+            .checked_add(stored_bytes)
+            .filter(|bytes| *bytes <= MAX_MANIFEST_BYTES_PER_ACCOUNT as u64)
+            .ok_or(StoreError::Corrupt(
+                "trusted manifest account byte quota exceeded",
+            ))?;
+    }
+
+    let states = read
+        .open_table(schema::MANIFEST_STATE)
+        .map_err(StoreError::from)?;
+    state::validate_table_shape(&states)
+        .map_err(|_| StoreError::Corrupt("trusted manifest state quota exceeded"))?;
+    let mut found_accounts = std::collections::BTreeSet::new();
+    let mut global = None;
+    let mut maximum_revision = 0_u64;
+    for entry in states.iter().map_err(StoreError::from)? {
+        let (key, value) = entry.map_err(StoreError::from)?;
+        let decoded = state::decode(value.value())
+            .map_err(|_| StoreError::Corrupt("trusted manifest state is invalid"))?;
+        if key.value() == state::GLOBAL_KEY {
+            if decoded.records > state::MAX_TRUSTED_MANIFESTS_TOTAL
+                || decoded.stored_bytes > state::MAX_TRUSTED_MANIFEST_BYTES_TOTAL
+            {
+                return Err(StoreError::Corrupt(
+                    "trusted manifest global state exceeds quota",
+                ));
+            }
+            global = Some(decoded);
+            continue;
+        }
+        if key.value().len() != AccountId::BYTE_LEN {
+            return Err(StoreError::Corrupt(
+                "trusted manifest account state key is invalid",
+            ));
+        }
+        let account_id = AccountId::from_bytes(
+            key.value()
+                .try_into()
+                .map_err(|_| StoreError::Corrupt("trusted manifest state key is invalid"))?,
+        );
+        if decoded.records > MAX_MANIFESTS_PER_ACCOUNT as u64
+            || decoded.stored_bytes > MAX_MANIFEST_BYTES_PER_ACCOUNT as u64
+        {
+            return Err(StoreError::Corrupt(
+                "trusted manifest account state exceeds quota",
+            ));
+        }
+        let expected = accounts.get(&account_id).ok_or(StoreError::Corrupt(
+            "trusted manifest account state is dangling",
+        ))?;
+        if !found_accounts.insert(account_id)
+            || decoded.records != expected.0
+            || decoded.stored_bytes != expected.1
+        {
+            return Err(StoreError::Corrupt(
+                "trusted manifest account state mismatches rows",
+            ));
+        }
+        maximum_revision = maximum_revision.max(decoded.revision);
+    }
+    if found_accounts.len() != accounts.len() {
+        return Err(StoreError::Corrupt(
+            "trusted manifest account state is missing",
+        ));
+    }
+    match global {
+        Some(global)
+            if global.records == global_records
+                && global.stored_bytes == global_bytes
+                && global.revision >= maximum_revision => {}
+        None if global_records == 0 && states.len().map_err(StoreError::from)? == 0 => {}
+        _ => {
+            return Err(StoreError::Corrupt(
+                "trusted manifest global state mismatches rows",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn audit_candidates(database: &redb::Database) -> Result<(), StoreError> {
+    let read = database.begin_read().map_err(StoreError::from)?;
+    let candidates = read
+        .open_table(schema::MANIFEST_CANDIDATES)
+        .map_err(StoreError::from)?;
+    let mut accounts = std::collections::BTreeMap::<AccountId, (u64, u64)>::new();
+    let mut global_records = 0_u64;
+    let mut global_bytes = 0_u64;
+    for entry in candidates.iter().map_err(StoreError::from)? {
+        let (key, value) = entry.map_err(StoreError::from)?;
+        if key.value().len() != AccountId::BYTE_LEN + ManifestId::BYTE_LEN
+            || value.value().len() > VALUE_HEADER_BYTES + DEVICE_MANIFEST_BODY_BYTES
+        {
+            return Err(StoreError::Corrupt("manifest candidate row is oversized"));
+        }
+        global_records = global_records
+            .checked_add(1)
+            .filter(|records| *records <= candidate_state::MAX_CANDIDATES_TOTAL)
+            .ok_or(StoreError::Corrupt("manifest candidate row quota exceeded"))?;
+        global_bytes = global_bytes
+            .checked_add(
+                u64::try_from(value.value().len())
+                    .map_err(|_| StoreError::Corrupt("manifest candidate byte overflow"))?,
+            )
+            .filter(|bytes| *bytes <= candidate_state::MAX_CANDIDATE_BYTES_TOTAL)
+            .ok_or(StoreError::Corrupt(
+                "manifest candidate byte quota exceeded",
+            ))?;
+        let account_id = AccountId::from_bytes(
+            key.value()[..AccountId::BYTE_LEN]
+                .try_into()
+                .map_err(|_| StoreError::Corrupt("manifest candidate key is invalid"))?,
+        );
+        let manifest_id = manifest_id_from_key(key.value(), account_id)
+            .map_err(|_| StoreError::Corrupt("manifest candidate key is invalid"))?;
+        decode_value(value.value(), account_id, manifest_id)
+            .map_err(|_| StoreError::Corrupt("manifest candidate value is invalid"))?;
+        let usage = accounts.entry(account_id).or_default();
+        usage.0 = usage
+            .0
+            .checked_add(1)
+            .filter(|records| *records <= MAX_MANIFEST_CANDIDATES_PER_ACCOUNT as u64)
+            .ok_or(StoreError::Corrupt(
+                "manifest candidate account quota exceeded",
+            ))?;
+        usage.1 = usage
+            .1
+            .checked_add(
+                u64::try_from(value.value().len())
+                    .map_err(|_| StoreError::Corrupt("manifest candidate byte overflow"))?,
+            )
+            .filter(|bytes| *bytes <= MAX_MANIFEST_CANDIDATE_BYTES_PER_ACCOUNT as u64)
+            .ok_or(StoreError::Corrupt(
+                "manifest candidate account byte quota exceeded",
+            ))?;
+    }
+    let states = read
+        .open_table(schema::MANIFEST_CANDIDATE_STATE)
+        .map_err(StoreError::from)?;
+    candidate_state::validate_table_shape(&states)
+        .map_err(|_| StoreError::Corrupt("manifest candidate state quota exceeded"))?;
+    let stored = states
+        .get(candidate_state::GLOBAL_KEY)
+        .map_err(StoreError::from)?
+        .map(|value| candidate_state::decode(value.value()))
+        .transpose()
+        .map_err(|_| StoreError::Corrupt("manifest candidate state is invalid"))?;
+    match stored {
+        Some(stored) if stored.records == global_records && stored.stored_bytes == global_bytes => {
+        }
+        None if global_records == 0 && states.len().map_err(StoreError::from)? == 0 => {}
+        _ => {
+            return Err(StoreError::Corrupt(
+                "manifest candidate state mismatches rows",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn bounded_manifest_value<T>(table: &T, key: &[u8]) -> Result<Option<Vec<u8>>, ManifestStoreError>
+where
+    T: ReadableTable<&'static [u8], &'static [u8]>,
+{
+    let value = table.get(key).map_err(StoreError::from)?;
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if value.value().len() > VALUE_HEADER_BYTES + DEVICE_MANIFEST_BODY_BYTES {
+        return Err(ManifestStoreError::Corrupt(
+            "manifest value exceeds bounded storage size",
+        ));
+    }
+    Ok(Some(value.value().to_vec()))
 }
 
 fn manifest_id_from_key(
@@ -580,6 +1434,8 @@ fn decode_value(
     account_id: AccountId,
     manifest_id: ManifestId,
 ) -> Result<DeviceManifest, ManifestStoreError> {
+    #[cfg(test)]
+    crate::peer_governance::record_prepared_writer_manifest_decode();
     validate_encoded_layout(encoded)?;
     let manifest = decode_canonical_body::<DeviceManifest>(&encoded[VALUE_HEADER_BYTES..])
         .map_err(|_| ManifestStoreError::Corrupt("manifest canonical value is invalid"))?;
@@ -667,6 +1523,8 @@ fn scan_account_usage<T>(
 where
     T: ReadableTable<&'static [u8], &'static [u8]>,
 {
+    #[cfg(test)]
+    crate::peer_governance::record_prepared_writer_manifest_scan();
     let range_start = manifest_key(account_id, ManifestId::from_bytes([0; 32]));
     let range_end = manifest_key(account_id, ManifestId::from_bytes([0xff; 32]));
     let mut usage = ManifestUsage::default();
@@ -730,6 +1588,8 @@ pub enum ManifestStoreError {
     Canonical(#[from] CanonicalWireError),
     #[error("manifest id collides with a different canonical value")]
     ManifestCollision,
+    #[error("trusted manifest state changed before commit")]
+    PreparedStateChanged,
     #[error("account exceeds {MAX_MANIFESTS_PER_ACCOUNT} stored manifests")]
     ManifestQuotaExceeded,
     #[error("account exceeds {MAX_MANIFEST_BYTES_PER_ACCOUNT} stored manifest bytes")]
@@ -858,6 +1718,28 @@ mod tests {
     }
 
     #[test]
+    fn stale_candidate_insert_loses_after_insert_remove_aba() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let candidate = test_manifest(AccountId::from_bytes([40; 32]), 1);
+        let read = store.database().begin_read().unwrap();
+        let stale = prepare_candidate_insert_in_read(&read, &candidate).unwrap();
+        drop(read);
+
+        store.manifests().put_candidate(&candidate).unwrap();
+        store
+            .manifests()
+            .remove_candidate(candidate.id_body.account_id, candidate.manifest_id)
+            .unwrap();
+
+        let write = store.database().begin_write().unwrap();
+        assert!(matches!(
+            apply_prepared_candidate_in_write(&write, &stale),
+            Err(ManifestStoreError::PreparedStateChanged)
+        ));
+    }
+
+    #[test]
     fn account_usage_counts_real_encoded_rows() {
         let temp = tempfile::tempdir().expect("tempdir");
         let account_id = AccountId::from_bytes([41; 32]);
@@ -886,6 +1768,165 @@ mod tests {
                 stored_bytes: expected_bytes,
             }
         );
+    }
+
+    #[test]
+    fn trusted_manifest_guard_rejects_missing_or_replaced_exact_row() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let account_id = AccountId::from_bytes([42; 32]);
+        let store = Store::open(Some(temp.path())).expect("store");
+        let manifest = test_manifest(account_id, 1);
+        let replacement = test_manifest(account_id, 2);
+        let repository = ManifestRepository::new(&store);
+        repository
+            .put_into(schema::MANIFESTS, StorageClass::Trusted, &manifest)
+            .expect("trusted manifest");
+        let (key, manifest_bytes) = trusted_record(&manifest).expect("trusted record");
+        let (_, replacement_bytes) = trusted_record(&replacement).expect("replacement record");
+        let state_key = state::account_key(account_id);
+
+        let read = store.database().begin_read().expect("read state");
+        let state_before = read
+            .open_table(schema::MANIFEST_STATE)
+            .expect("manifest state")
+            .get(state_key.as_slice())
+            .expect("state read")
+            .expect("account state")
+            .value()
+            .to_vec();
+        drop(read);
+
+        let read = store
+            .database()
+            .begin_read()
+            .expect("prepare missing guard");
+        let missing_guard = prepare_trusted_manifest_guard_in_read(&read, &manifest)
+            .expect("prepare missing guard");
+        drop(read);
+        let write = store
+            .database()
+            .begin_write()
+            .expect("delete trusted manifest");
+        write
+            .open_table(schema::MANIFESTS)
+            .expect("trusted manifests")
+            .remove(key.as_slice())
+            .expect("remove trusted manifest");
+        write.commit().expect("commit deletion");
+
+        crate::peer_governance::reset_prepared_writer_activity();
+        let write = store.database().begin_write().expect("check missing guard");
+        let activity_scope = crate::peer_governance::begin_prepared_writer_activity();
+        assert!(matches!(
+            check_prepared_trusted_manifest_guard_in_write(&write, &missing_guard),
+            Err(ManifestStoreError::PreparedStateChanged)
+        ));
+        drop(activity_scope);
+        let activity = crate::peer_governance::prepared_writer_activity();
+        assert_eq!(activity.point_reads, 1);
+        assert_eq!(activity.manifest_scans, 0);
+        assert_eq!(activity.manifest_decodes, 0);
+        assert_eq!(activity.manifest_trust_reductions, 0);
+        assert_eq!(activity.manifest_quota_computations, 0);
+        drop(write);
+
+        let read = store.database().begin_read().expect("read unchanged state");
+        assert_eq!(
+            read.open_table(schema::MANIFEST_STATE)
+                .expect("manifest state")
+                .get(state_key.as_slice())
+                .expect("state read")
+                .expect("account state")
+                .value(),
+            state_before.as_slice()
+        );
+        drop(read);
+
+        let write = store
+            .database()
+            .begin_write()
+            .expect("restore trusted manifest");
+        write
+            .open_table(schema::MANIFESTS)
+            .expect("trusted manifests")
+            .insert(key.as_slice(), manifest_bytes.as_slice())
+            .expect("restore trusted manifest");
+        write.commit().expect("commit restore");
+
+        let read = store
+            .database()
+            .begin_read()
+            .expect("prepare replacement guard");
+        let replacement_guard = prepare_trusted_manifest_guard_in_read(&read, &manifest)
+            .expect("prepare replacement guard");
+        drop(read);
+        let write = store
+            .database()
+            .begin_write()
+            .expect("replace trusted manifest");
+        write
+            .open_table(schema::MANIFESTS)
+            .expect("trusted manifests")
+            .insert(key.as_slice(), replacement_bytes.as_slice())
+            .expect("replace trusted manifest");
+        write.commit().expect("commit replacement");
+
+        let write = store
+            .database()
+            .begin_write()
+            .expect("check replacement guard");
+        assert!(matches!(
+            check_prepared_trusted_manifest_guard_in_write(&write, &replacement_guard),
+            Err(ManifestStoreError::PreparedStateChanged)
+        ));
+        drop(write);
+
+        let read = store
+            .database()
+            .begin_read()
+            .expect("read unchanged replacement state");
+        assert_eq!(
+            read.open_table(schema::MANIFEST_STATE)
+                .expect("manifest state")
+                .get(state_key.as_slice())
+                .expect("state read")
+                .expect("account state")
+                .value(),
+            state_before.as_slice()
+        );
+    }
+
+    #[test]
+    fn reopen_rejects_persisted_manifest_state_quota_overflow() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let store = Store::open(Some(temp.path())).expect("store");
+        let path = store.database_path();
+        drop(store);
+
+        let database = redb::Database::open(path).expect("database");
+        let write = database.begin_write().expect("write");
+        write
+            .open_table(schema::MANIFEST_STATE)
+            .expect("manifest state")
+            .insert(
+                state::GLOBAL_KEY,
+                state::encode(state::UsageState {
+                    revision: 1,
+                    records: state::MAX_TRUSTED_MANIFESTS_TOTAL + 1,
+                    stored_bytes: 1,
+                })
+                .as_slice(),
+            )
+            .expect("insert corrupt state");
+        write.commit().expect("commit");
+        drop(database);
+
+        assert!(matches!(
+            Store::open(Some(temp.path())),
+            Err(StoreError::Corrupt(
+                "trusted manifest global state exceeds quota"
+            ))
+        ));
     }
 
     #[test]

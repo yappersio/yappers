@@ -112,7 +112,7 @@ impl HubApp {
         let put_outcome = self
             .store
             .hub_cards()
-            .put_local_route(&validated, &verified, now_ms)?;
+            .put_current_local_route(&validated, &verified, now_ms)?;
 
         Ok(ImportedHubCard::new(verified, put_outcome))
     }

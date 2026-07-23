@@ -11,8 +11,10 @@ use super::{
 
 const VALUE_VERSION: u16 = 1;
 const VALUE_HEADER_BYTES: usize = 12;
+pub(super) const MAX_PAIRING_BOOTSTRAP_VALUE_BYTES: usize =
+    VALUE_HEADER_BYTES + hub_core::limits::PAIRING_BOOTSTRAP_BUNDLE_BYTES + READY_STATE_BYTES;
 
-pub(super) fn encode_value(
+pub(crate) fn encode_value(
     snapshot: &PairingBootstrapSnapshot,
 ) -> Result<Vec<u8>, PairingBootstrapStoreError> {
     match (snapshot.stage, snapshot.ready.as_ref()) {
@@ -47,9 +49,9 @@ pub(super) fn decode_value(
     encoded: &[u8],
     account_id: AccountId,
 ) -> Result<PairingBootstrapSnapshot, PairingBootstrapStoreError> {
-    if encoded.len() < VALUE_HEADER_BYTES {
+    if encoded.len() < VALUE_HEADER_BYTES || encoded.len() > MAX_PAIRING_BOOTSTRAP_VALUE_BYTES {
         return Err(PairingBootstrapStoreError::Corrupt(
-            "pairing bootstrap value is truncated",
+            "pairing bootstrap value length is invalid",
         ));
     }
     let version = u16::from_be_bytes(encoded[0..2].try_into().expect("fixed version"));

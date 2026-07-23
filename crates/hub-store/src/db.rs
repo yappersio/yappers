@@ -43,6 +43,10 @@ impl Store {
         crate::identity_init::recover_pending(&store)?;
         crate::identity_init::marker::audit(&store)?;
         crate::account_backup::reconcile(&store)?;
+        crate::transport_binding::bootstrap_transport_binding_state(&store.database)?;
+        crate::manifest::audit_trusted(&store.database)?;
+        crate::manifest::audit_candidates(&store.database)?;
+        crate::pairing_bootstrap::state::audit(&store.database)?;
         crate::pairing_bootstrap::audit_pairing_bootstraps(&store.database)?;
         crate::pairing_catch_up::audit_pairing_catch_up(&store.database)?;
         crate::relationship::audit(&store.database)?;
@@ -53,6 +57,7 @@ impl Store {
         crate::profile_cache::audit(&store)?;
         crate::peer_governance::audit(&store.database)?;
         crate::peer_governance_refresh::audit(&store.database)?;
+        crate::peer_transport::audit(&store.database)?;
         crate::documents::audit_documents(&store.database)?;
         crate::document_recovery::audit(&store.database)?;
         crate::outbox::audit_packet_evidence(&store.database)?;
@@ -61,7 +66,6 @@ impl Store {
         crate::inbox::audit_inbox(&store.database)?;
         crate::hub_card::audit_hub_cards(&store.database)?;
         crate::hub_card::local_route::audit(&store.database)?;
-        crate::hub_card::audit_mailbox_route_grace(&store.database)?;
         crate::transport_binding::audit_transport_bindings(&store.database)?;
         crate::room_core::audit(&store.database)?;
         crate::room_genesis_freeze::audit(&store.database)?;
@@ -214,6 +218,11 @@ impl Store {
     #[must_use]
     pub fn peer_governance_refresh(&self) -> crate::PeerGovernanceRefreshRepository<'_> {
         crate::PeerGovernanceRefreshRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn peer_transports(&self) -> crate::PeerTransportRepository<'_> {
+        crate::PeerTransportRepository::new(self)
     }
 
     #[must_use]

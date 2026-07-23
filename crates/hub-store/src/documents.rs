@@ -17,6 +17,7 @@ use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 
 use crate::{ActivityRetentionReady, Store, StoreError, TransportBindingCommitToken, schema};
 
+mod account_state;
 mod peer_state;
 
 pub use peer_state::{
@@ -35,6 +36,15 @@ pub const MAX_DOCUMENT_HEADS: usize = hub_core::limits::DOCUMENT_SYNC_HEADS;
 pub const MAX_DOCUMENTS_PER_ACCOUNT: usize = 1_024;
 pub const MAX_DOCUMENTS_TOTAL: usize = 4_096;
 pub const MAX_DOCUMENT_PAGE_RECORDS: usize = 256;
+pub(crate) const MAX_DOCUMENT_VALUE_BYTES_FOR_GUARD: usize =
+    account_state::MAX_DOCUMENT_VALUE_BYTES;
+
+pub(crate) fn document_account_state_raw_in_read(
+    read: &redb::ReadTransaction,
+    account_id: AccountId,
+) -> Result<Option<Vec<u8>>, DocumentStoreError> {
+    account_state::raw_in_read(read, account_id)
+}
 
 pub type DocumentHead = [u8; 32];
 
@@ -686,11 +696,12 @@ impl<'store> DocumentRepository<'store> {
         if descriptor.id_body.document_kind == DocumentKind::ACCOUNT_CORE {
             crate::account_view::invalidate_in_write(&write, descriptor.account_id)?;
         }
-        write
-            .open_table(schema::DOCUMENTS)
-            .map_err(StoreError::from)?
-            .insert(key.as_slice(), encoded.as_slice())
-            .map_err(StoreError::from)?;
+        account_state::upsert_in_write(
+            &write,
+            descriptor.account_id,
+            key.as_slice(),
+            encoded.as_slice(),
+        )?;
         write
             .open_table(schema::CHECKPOINTS)
             .map_err(StoreError::from)?
@@ -1065,7 +1076,7 @@ impl<'store> DocumentRepository<'store> {
             .map_err(StoreError::from)?;
         durable_write(&mut write)?;
         let snapshot = {
-            let mut documents = write
+            let documents = write
                 .open_table(schema::DOCUMENTS)
                 .map_err(StoreError::from)?;
             let encoded = documents
@@ -1080,7 +1091,10 @@ impl<'store> DocumentRepository<'store> {
                     actual: snapshot.revision,
                 });
             }
-            documents.remove(key.as_slice()).map_err(StoreError::from)?;
+            drop(documents);
+            if !account_state::remove_in_write(&write, account_id, key.as_slice())? {
+                return Err(DocumentStoreError::DocumentNotFound);
+            }
             if snapshot.descriptor.id_body.document_kind == DocumentKind::ACCOUNT_CORE {
                 crate::activity_retention::dirty_in_write(&write, account_id)?;
             }
@@ -1118,11 +1132,9 @@ impl<'store> DocumentRepository<'store> {
         )?;
         for document_id in &detached_document_ids {
             let key = document_key(expected_ready.account_id, *document_id);
-            write
-                .open_table(schema::DOCUMENTS)
-                .map_err(StoreError::from)?
-                .remove(key.as_slice())
-                .map_err(StoreError::from)?;
+            if !account_state::remove_in_write(&write, expected_ready.account_id, key.as_slice())? {
+                return Err(DocumentStoreError::DocumentNotFound);
+            }
             write
                 .open_table(schema::CHECKPOINTS)
                 .map_err(StoreError::from)?
@@ -1155,7 +1167,7 @@ pub(crate) fn create_document_in_transaction(
     )?;
     enforce_activity_retention_in_write(write, descriptor)?;
     let key = document_key(descriptor.account_id, descriptor.document_id);
-    let mut documents = write
+    let documents = write
         .open_table(schema::DOCUMENTS)
         .map_err(StoreError::from)?;
     let current = documents
@@ -1172,10 +1184,8 @@ pub(crate) fn create_document_in_transaction(
     enforce_create_quotas(&documents, descriptor.account_id)?;
     let revision = 1;
     let encoded = encode_document(descriptor, revision, heads, bytes)?;
-    documents
-        .insert(key.as_slice(), encoded.as_slice())
-        .map_err(StoreError::from)?;
     drop(documents);
+    account_state::upsert_in_write(write, descriptor.account_id, key.as_slice(), &encoded)?;
     dirty_retention_for_account_core(write, descriptor)?;
     Ok(DocumentSnapshot {
         descriptor: descriptor.clone(),
@@ -1202,7 +1212,7 @@ pub(crate) fn replace_relationship_document_in_transaction(
     )?;
     let account_id = descriptor.account_id();
     let key = document_key(account_id, descriptor.document_id);
-    let mut documents = write
+    let documents = write
         .open_table(schema::DOCUMENTS)
         .map_err(StoreError::from)?;
     let current = documents
@@ -1240,9 +1250,8 @@ pub(crate) fn replace_relationship_document_in_transaction(
         heads,
         bytes,
     )?;
-    documents
-        .insert(key.as_slice(), encoded.as_slice())
-        .map_err(StoreError::from)?;
+    drop(documents);
+    account_state::upsert_in_write(write, account_id, key.as_slice(), &encoded)?;
     crate::account_view::invalidate_in_write(write, account_id)?;
     Ok(RelationshipDocumentSnapshot {
         descriptor: descriptor.clone(),
@@ -1319,6 +1328,7 @@ pub(crate) fn audit_documents(database: &redb::Database) -> Result<(), StoreErro
     if peer_states.len()? > max_peer_rows as u64 {
         return Err(StoreError::Corrupt("peer sync state total quota exceeded"));
     }
+    account_state::audit(&read, &documents)?;
     let mut account_counts = BTreeMap::<AccountId, usize>::new();
     for entry in documents.iter()? {
         let (key, value) = entry?;
@@ -2480,6 +2490,172 @@ mod tests {
             .compare_and_replace(&core, None, &[], b"changed-core")
             .unwrap();
         assert!(!raw_checkpoint_exists(&store, account));
+    }
+
+    #[test]
+    fn document_account_state_tracks_insert_replace_remove_and_restart() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let account = AccountId::from_bytes([79; 32]);
+        let note = account_descriptor(account, DocumentKind::NOTE);
+
+        store
+            .documents()
+            .compare_and_replace(&note, None, &[], b"first")
+            .unwrap();
+        let read = store.database().begin_read().unwrap();
+        let inserted = account_state::raw_in_read(&read, account).unwrap().unwrap();
+        drop(read);
+
+        store
+            .documents()
+            .compare_and_replace(&note, Some(1), &[], b"second")
+            .unwrap();
+        let read = store.database().begin_read().unwrap();
+        let replaced = account_state::raw_in_read(&read, account).unwrap().unwrap();
+        drop(read);
+        assert_ne!(inserted, replaced);
+
+        store
+            .documents()
+            .detach(account, note.document_id, 2)
+            .unwrap();
+        let read = store.database().begin_read().unwrap();
+        let removed = account_state::raw_in_read(&read, account).unwrap().unwrap();
+        drop(read);
+        assert_ne!(replaced, removed);
+
+        drop(store);
+        Store::open(Some(temp.path())).unwrap();
+    }
+
+    #[test]
+    fn document_account_state_tracks_transactional_create() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let account = AccountId::from_bytes([73; 32]);
+        let note = account_descriptor(account, DocumentKind::NOTE);
+        let write = store.database().begin_write().unwrap();
+        create_document_in_transaction(&write, &note, &[], b"transactional").unwrap();
+        write.commit().unwrap();
+
+        let read = store.database().begin_read().unwrap();
+        let (revision, records, stored_bytes, commitment) =
+            account_state::decoded_in_read(&read, account)
+                .unwrap()
+                .unwrap();
+        assert_eq!((revision, records), (1, 1));
+        assert!(stored_bytes > b"transactional".len() as u64);
+        assert_ne!(commitment, [0; 32]);
+        drop(read);
+        drop(store);
+        Store::open(Some(temp.path())).unwrap();
+    }
+
+    #[test]
+    fn document_account_state_tracks_relationship_replacement() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let account = AccountId::from_bytes([74; 32]);
+        let descriptor = RelationshipDocumentDescriptor::new(RelationshipDocumentIdBody {
+            version: WireVersion::new(),
+            owner_account: account,
+            peer_account: AccountId::from_bytes([75; 32]),
+            generation: 1,
+        })
+        .unwrap();
+
+        let write = store.database().begin_write().unwrap();
+        replace_relationship_document_in_transaction(&write, &descriptor, None, &[], b"first")
+            .unwrap();
+        write.commit().unwrap();
+        let read = store.database().begin_read().unwrap();
+        let first = account_state::decoded_in_read(&read, account)
+            .unwrap()
+            .unwrap();
+        drop(read);
+
+        let write = store.database().begin_write().unwrap();
+        replace_relationship_document_in_transaction(&write, &descriptor, Some(1), &[], b"second")
+            .unwrap();
+        write.commit().unwrap();
+        let read = store.database().begin_read().unwrap();
+        let second = account_state::decoded_in_read(&read, account)
+            .unwrap()
+            .unwrap();
+        assert_eq!((first.0, first.1), (1, 1));
+        assert_eq!((second.0, second.1), (2, 1));
+        assert_ne!((first.2, first.3), (second.2, second.3));
+    }
+
+    #[test]
+    fn document_account_state_tracks_gc_removal() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let account = AccountId::from_bytes([76; 32]);
+        let retired = account_descriptor(account, DocumentKind::ACTIVITY);
+        crate::activity_retention::put_ready_for_test(
+            &store,
+            &ActivityRetentionReady {
+                account_id: account,
+                selected: None,
+                account_view_id: hub_core::ids::AccountViewCheckpointId::from_bytes([1; 32]),
+            },
+        );
+        store
+            .documents()
+            .compare_and_replace(&retired, None, &[], b"retired")
+            .unwrap();
+        let read = store.database().begin_read().unwrap();
+        let before = account_state::decoded_in_read(&read, account)
+            .unwrap()
+            .unwrap();
+        drop(read);
+
+        let ready = ActivityRetentionReady {
+            account_id: account,
+            selected: Some(hub_core::view::ActivityRetentionView {
+                checkpoint_operation_id: hub_core::ids::OperationId::from_bytes([2; 32]),
+                minimum_partition: 2,
+                minimum_generation: 1,
+            }),
+            account_view_id: hub_core::ids::AccountViewCheckpointId::from_bytes([2; 32]),
+        };
+        crate::activity_retention::put_ready_for_test(&store, &ready);
+        let report = store.documents().gc_retired_activity(&ready).unwrap();
+        assert_eq!(report.detached_document_ids, vec![retired.document_id]);
+
+        let read = store.database().begin_read().unwrap();
+        let after = account_state::decoded_in_read(&read, account)
+            .unwrap()
+            .unwrap();
+        assert_eq!((before.0, before.1), (1, 1));
+        assert_eq!((after.0, after.1, after.2, after.3), (2, 0, 0, [0; 32]));
+        drop(read);
+        drop(store);
+        Store::open(Some(temp.path())).unwrap();
+    }
+
+    #[test]
+    fn startup_rejects_malformed_document_account_state_before_decode() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let account = AccountId::from_bytes([80; 32]);
+        let write = store.database().begin_write().unwrap();
+        write
+            .open_table(schema::DOCUMENT_ACCOUNT_STATE)
+            .unwrap()
+            .insert(account.as_bytes().as_slice(), vec![0; 4_096].as_slice())
+            .unwrap();
+        write.commit().unwrap();
+        drop(store);
+
+        assert!(matches!(
+            Store::open(Some(temp.path())),
+            Err(StoreError::Corrupt(
+                "document account state row shape is invalid"
+            ))
+        ));
     }
 
     #[test]

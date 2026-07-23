@@ -622,6 +622,31 @@ impl RelationshipRepository<'_> {
         {
             return Err(RelationshipStoreError::InvalidDocumentPublication);
         }
+        let prepared_peer_governance = match mode {
+            StagedPublicationMode::Live if !candidate.staging.governance.is_empty() => {
+                let prepared = self
+                    .store
+                    .peer_governance()
+                    .prepare_merge(
+                        candidate.marker.local_account,
+                        descriptor.id_body.peer_account,
+                        candidate.staging.governance.as_slice(),
+                    )
+                    .map_err(|_| RelationshipStoreError::PeerGovernanceUnavailable)?;
+                if !crate::peer_governance::frontier_matches_evidence(
+                    prepared.proposed_frontier(),
+                    candidate.marker.local_account,
+                    descriptor.id_body.peer_account,
+                    candidate.staging.governance.as_slice(),
+                )
+                .map_err(|_| RelationshipStoreError::PeerGovernanceUnavailable)?
+                {
+                    return Err(RelationshipStoreError::PeerGovernanceUnavailable);
+                }
+                Some(prepared)
+            }
+            _ => None,
+        };
 
         let mut write = self
             .store
@@ -699,24 +724,12 @@ impl RelationshipRepository<'_> {
                 current_peer_governance.ok_or(RelationshipStoreError::PeerGovernanceUnavailable)?
             }
             StagedPublicationMode::Live => {
-                let frontier = crate::peer_governance::merge_in_write(
-                    &write,
-                    candidate.marker.local_account,
-                    descriptor.id_body.peer_account,
-                    candidate.staging.governance.as_slice(),
-                )
-                .map_err(|_| RelationshipStoreError::PeerGovernanceUnavailable)?;
-                if !crate::peer_governance::frontier_matches_evidence(
-                    &frontier,
-                    candidate.marker.local_account,
-                    descriptor.id_body.peer_account,
-                    candidate.staging.governance.as_slice(),
-                )
-                .map_err(|_| RelationshipStoreError::PeerGovernanceUnavailable)?
-                {
-                    return Err(RelationshipStoreError::PeerGovernanceUnavailable);
-                }
-                frontier
+                let prepared = prepared_peer_governance
+                    .as_ref()
+                    .ok_or(RelationshipStoreError::PeerGovernanceUnavailable)?;
+                crate::peer_governance::prepared_delta::apply_prepared_in_write(&write, prepared)
+                    .map_err(|_| RelationshipStoreError::PeerGovernanceUnavailable)?;
+                prepared.proposed_frontier().clone()
             }
         };
         let (next_event_count, next_event_bytes) = {

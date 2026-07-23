@@ -29,7 +29,10 @@ use hub_core::{
         FRIEND_REQUEST_CONTENT_TYPE, FriendDisplayName, FriendPacketBody, FriendPayloadError,
         FriendRequestBody, FriendRequestPayload, ReceiptBody,
     },
-    governance::GovernanceRefs,
+    governance::{
+        DocumentIdBody, GovernanceRefs, OperationIdBody, ScopeIdBody, SignedOpUnsigned,
+        derive_document_id, derive_operation_id, derive_scope_id,
+    },
     hub_card::HubCardUnsigned,
     ids::{
         AccountId, CiphertextBlobHash, DeliveryId, DeviceId, FriendRequestId, IrohEndpointId,
@@ -50,8 +53,8 @@ use hub_core::{
     room::{RoomLimitProfile, RoomVisibility},
     room_join::{ROOM_JOIN_REQUEST_CONTENT_TYPE, RoomJoinRequest},
     wire::{
-        ActivityDirection, ContentType, FriendSubmissionSecret, PacketKind, PayloadClass,
-        RelationshipEventKind, WireVersion,
+        ActivityDirection, ContentType, DeviceOperationKind, DocumentKind, FriendSubmissionSecret,
+        PacketKind, PayloadClass, RelationshipEventKind, WireVersion,
     },
 };
 use hub_crypto::{
@@ -60,7 +63,7 @@ use hub_crypto::{
     VaultRecord, decrypt_content_container_to_staging, decrypt_packet, encrypt_content_container,
     encrypt_packet, encrypt_packet_with_nonce, open_content_offer, open_local_message,
     open_outbox_payload, seal_content_offer, seal_content_source, seal_outbox_payload,
-    verify_receipt_for_manifest,
+    verify_hub_card, verify_receipt_for_manifest,
 };
 use hub_net::{
     AuthenticatedTransportPeer, EndpointConfig, EndpointMode, FilesystemBlobStore,
@@ -70,9 +73,9 @@ use hub_net::{
     ProtocolLimits, read_frame, write_wire_body,
 };
 use hub_store::{
-    ContentPinOwnerId, ContentPinReason, ContentPinReference, ContentTransferDirection,
-    ContentTransferState, InitialIdentity, MESSAGE_ARCHIVE_CONTENT_TYPE, OutboxMailboxCopyState,
-    SenderSelector,
+    AcceptedContactManifestAdoptionError, ContentPinOwnerId, ContentPinReason, ContentPinReference,
+    ContentTransferDirection, ContentTransferState, InitialIdentity, MESSAGE_ARCHIVE_CONTENT_TYPE,
+    OutboxMailboxCopyState, SenderSelector, SourceSelector,
 };
 use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 use iroh::SecretKey;
@@ -185,6 +188,10 @@ impl AccountFixture {
     fn card(&self) -> hub_core::hub_card::HubCard {
         card_for(&self.root, &self.device, &self.proof, 1)
     }
+
+    fn refresh_card(&self) -> hub_core::hub_card::HubCard {
+        card_for_with_inline_proof(&self.root, &self.device, &self.proof, 1, false)
+    }
 }
 
 fn card_for(
@@ -192,6 +199,16 @@ fn card_for(
     device: &DeviceKeyBundle,
     proof: &ManifestGovernanceProof,
     rotation_epoch: u32,
+) -> hub_core::hub_card::HubCard {
+    card_for_with_inline_proof(root, device, proof, rotation_epoch, true)
+}
+
+fn card_for_with_inline_proof(
+    root: &RootSigningKey,
+    device: &DeviceKeyBundle,
+    proof: &ManifestGovernanceProof,
+    rotation_epoch: u32,
+    include_inline_proof: bool,
 ) -> hub_core::hub_card::HubCard {
     let entry = proof
         .manifest
@@ -214,9 +231,8 @@ fn card_for(
             transport_binding: entry.transport_binding.clone(),
             manifest_id: proof.manifest.manifest_id,
             manifest_generation: proof.manifest.id_body.generation,
-            inline_manifest_proof: Some(
-                ManifestProofBytes::new(encode_canonical_body(proof).unwrap()).unwrap(),
-            ),
+            inline_manifest_proof: include_inline_proof
+                .then(|| ManifestProofBytes::new(encode_canonical_body(proof).unwrap()).unwrap()),
             mailbox_service_endpoint_id: IrohEndpointId::from_bytes([90; 32]),
             mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
             mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
@@ -563,6 +579,57 @@ fn install_local_account(app: &HubApp, account: &AccountFixture) {
     app.persist_validated_manifest(&catalog, account.proof.manifest.manifest_id)
         .unwrap();
     app.rebuild_account_view(account.root.account_id()).unwrap();
+}
+
+fn append_stale_local_source(
+    app: &HubApp,
+    account_id: AccountId,
+    proof: &ManifestGovernanceProof,
+    device: &DeviceKeyBundle,
+) {
+    let selector = SourceSelector {
+        account_id,
+        device_id: device.device_id(),
+        device_generation: device.generation(),
+    };
+    let previous = app.store().local_sources().head(selector).unwrap();
+    let source_seq = previous.map_or(1, |head| head.source_seq + 1);
+    let scope_id = derive_scope_id(&ScopeIdBody::account(account_id)).unwrap();
+    let document_id = derive_document_id(&DocumentIdBody {
+        version: WireVersion::new(),
+        scope_id,
+        document_kind: DocumentKind::ACCOUNT_CORE,
+        partition: 0,
+        generation: 1,
+    })
+    .unwrap();
+    let id_body = OperationIdBody {
+        version: WireVersion::new(),
+        account_id,
+        scope_id,
+        document_id,
+        author_device_id: device.device_id(),
+        author_device_generation: device.generation(),
+        author_manifest_id: proof.manifest.manifest_id,
+        source_seq,
+        previous_operation_id: previous.map(|head| head.operation_id),
+        created_at_ms: 4_000,
+        carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
+        schema_version: 1,
+        payload: BoundedBytes::new(vec![99]).unwrap(),
+    };
+    let operation = device
+        .sign_operation(SignedOpUnsigned {
+            version: WireVersion::new(),
+            operation_id: derive_operation_id(&id_body).unwrap(),
+            id_body,
+        })
+        .unwrap();
+    let local = device.prove_locally_authored(&operation).unwrap();
+    app.store()
+        .local_sources()
+        .append(&local, previous)
+        .unwrap();
 }
 
 #[tokio::test]
@@ -2653,6 +2720,41 @@ async fn authored_request_accept_then_outbound_origin_block_converges() {
         authored.checkpoint.snapshot.id_body.contacts.as_slice()[0].state,
         hub_core::wire::ContactState::PENDING
     );
+    assert!(
+        sender_app
+            .store()
+            .peer_governance()
+            .snapshot(sender_account, receiver_account)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        sender_app
+            .store()
+            .hub_cards()
+            .current(receiver_account)
+            .unwrap()
+            .is_some()
+    );
+    let pending = sender_app
+        .store()
+        .account_views()
+        .load_current_checkpoint(sender_account)
+        .unwrap()
+        .unwrap();
+    assert!(
+        pending
+            .snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .any(|contact| {
+                contact.peer_account == receiver_account
+                    && contact.state == hub_core::wire::ContactState::PENDING
+                    && contact.request_id == Some(authored.request_id)
+            })
+    );
     let receiver_ingress = FriendRequestIngress::with_clock(
         Arc::clone(&receiver_app),
         Arc::clone(&receiver_device),
@@ -2751,6 +2853,213 @@ async fn authored_request_accept_then_outbound_origin_block_converges() {
     assert_eq!(
         checkpoint.snapshot.id_body.contacts.as_slice()[0].state,
         hub_core::wire::ContactState::BLOCKED
+    );
+}
+
+#[tokio::test]
+async fn accepted_contact_manifest_adoption_denies_stale_published_source() {
+    let sender = AccountFixture::new(SENDER_MNEMONIC, 17);
+    let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 38);
+    let sender_live = support::live_authenticated_peer(sender.endpoint_secret.clone()).await;
+    let receiver_live = support::live_authenticated_peer(receiver.endpoint_secret.clone()).await;
+    let sender_account = sender.root.account_id();
+    let receiver_account = receiver.root.account_id();
+    let sender_proof = sender.proof_bytes();
+    let receiver_proof = receiver.proof_bytes();
+    let sender_card = sender.card();
+    let receiver_card = receiver.card();
+    let receiver_refresh_card = receiver.refresh_card();
+    let sender_dir = tempfile::tempdir().unwrap();
+    let receiver_dir = tempfile::tempdir().unwrap();
+    let sender_app = Arc::new(HubApp::open(Some(sender_dir.path())).unwrap());
+    let receiver_app = Arc::new(HubApp::open(Some(receiver_dir.path())).unwrap());
+    install_initial_account(&sender_app, &sender, SENDER_MNEMONIC, 17);
+    install_local_account(&receiver_app, &receiver);
+    sender_app
+        .store()
+        .peer_governance()
+        .merge_verified_closure(
+            sender_account,
+            receiver_account,
+            receiver.proof.governance_operations.as_slice(),
+        )
+        .unwrap();
+    let sender_device = Arc::new(sender.device);
+    let receiver_device = Arc::new(receiver.device);
+
+    let authored = sender_app
+        .friend_authoring()
+        .request(
+            Arc::clone(&sender_device),
+            sender_proof.clone(),
+            &sender_card,
+            &receiver_card,
+            FriendDisplayName::new("Sender".to_owned()).unwrap(),
+            None,
+            1_000,
+            &mut PatternEntropy(70),
+        )
+        .unwrap();
+    let receiver_ingress = FriendRequestIngress::with_clock(
+        Arc::clone(&receiver_app),
+        Arc::clone(&receiver_device),
+        receiver_proof.clone(),
+        fixed_time,
+    )
+    .unwrap();
+    let request_receipt = receiver_ingress
+        .receive(
+            sender_live.peer(),
+            FriendControlBody::Request(authored.request),
+        )
+        .unwrap();
+    sender_app
+        .deliveries()
+        .apply_receipt_body(&request_receipt, 2_100)
+        .unwrap();
+    let accepted = receiver_app
+        .friend_authoring()
+        .accept(
+            Arc::clone(&receiver_device),
+            receiver_proof,
+            &receiver_card,
+            sender_account,
+            authored.request_id,
+            2_500,
+            &mut PatternEntropy(80),
+        )
+        .unwrap();
+    let sender_ingress = FriendRequestIngress::with_clock(
+        Arc::clone(&sender_app),
+        Arc::clone(&sender_device),
+        sender_proof,
+        later_time,
+    )
+    .unwrap();
+    let decision_receipt = sender_ingress
+        .receive(
+            receiver_live.peer(),
+            FriendControlBody::Decision(accepted.decision),
+        )
+        .unwrap();
+    receiver_app
+        .deliveries()
+        .apply_receipt_body(&decision_receipt, 3_100)
+        .unwrap();
+
+    let checkpoint = sender_app
+        .store()
+        .account_views()
+        .load_current_checkpoint(sender_account)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        checkpoint.snapshot.id_body.contacts.as_slice()[0].state,
+        hub_core::wire::ContactState::ACCEPTED
+    );
+
+    let mut catalog = ManifestCatalog::new();
+    catalog
+        .validate_and_insert(
+            &receiver.proof.manifest,
+            receiver.proof.governance_operations.as_slice(),
+        )
+        .unwrap();
+    let receiver_manifest = catalog
+        .validated_manifest(receiver.proof.manifest.manifest_id)
+        .unwrap();
+    let verified_refresh_card =
+        verify_hub_card(&receiver_refresh_card, &receiver.proof.manifest).unwrap();
+    let baseline = sender_app
+        .store()
+        .adopt_accepted_contact_manifest(
+            sender_account,
+            receiver_account,
+            receiver.proof.governance_operations.as_slice(),
+            &receiver_manifest,
+            &verified_refresh_card,
+        )
+        .unwrap();
+    assert_eq!(baseline.peer_account(), receiver_account);
+    assert_eq!(baseline.manifest_id(), receiver.proof.manifest.manifest_id);
+    let checkpoint = sender_app.rebuild_account_view(sender_account).unwrap();
+    assert_eq!(
+        checkpoint.snapshot.id_body.contacts.as_slice()[0].state,
+        hub_core::wire::ContactState::ACCEPTED
+    );
+    let peer_before = sender_app
+        .store()
+        .peer_governance()
+        .snapshot(sender_account, receiver_account)
+        .unwrap();
+    let card_before = sender_app
+        .store()
+        .hub_cards()
+        .current(receiver_account)
+        .unwrap()
+        .map(|snapshot| {
+            (
+                snapshot.account_id(),
+                snapshot.manifest_id(),
+                snapshot.manifest_generation(),
+                snapshot.manifest().clone(),
+                snapshot.rotation_epoch(),
+                snapshot.cards().to_vec(),
+                snapshot.transport_bindings().to_vec(),
+            )
+        });
+
+    append_stale_local_source(
+        &sender_app,
+        sender_account,
+        &sender.proof,
+        sender_device.as_ref(),
+    );
+    assert!(
+        sender_app
+            .store()
+            .account_views()
+            .load_current_checkpoint(sender_account)
+            .unwrap()
+            .is_none()
+    );
+
+    assert!(matches!(
+        sender_app.store().adopt_accepted_contact_manifest(
+            sender_account,
+            receiver_account,
+            receiver.proof.governance_operations.as_slice(),
+            &receiver_manifest,
+            &verified_refresh_card,
+        ),
+        Err(AcceptedContactManifestAdoptionError::AccountViewUnavailable)
+    ));
+    assert_eq!(
+        sender_app
+            .store()
+            .peer_governance()
+            .snapshot(sender_account, receiver_account)
+            .unwrap(),
+        peer_before
+    );
+    assert_eq!(
+        sender_app
+            .store()
+            .hub_cards()
+            .current(receiver_account)
+            .unwrap()
+            .map(|snapshot| {
+                (
+                    snapshot.account_id(),
+                    snapshot.manifest_id(),
+                    snapshot.manifest_generation(),
+                    snapshot.manifest().clone(),
+                    snapshot.rotation_epoch(),
+                    snapshot.cards().to_vec(),
+                    snapshot.transport_bindings().to_vec(),
+                )
+            }),
+        card_before
     );
 }
 

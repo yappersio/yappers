@@ -13,10 +13,16 @@ pub(crate) const GOVERNANCE_FRONTIER: TableDefinition<&[u8], &[u8]> =
 pub(crate) const GOVERNANCE_REFERENCED: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("governance_referenced");
 pub(crate) const MANIFESTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("manifests");
+pub(crate) const MANIFEST_STATE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("manifest_state");
 pub(crate) const MANIFEST_CANDIDATES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("manifest_candidates");
+pub(crate) const MANIFEST_CANDIDATE_STATE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("manifest_candidate_state");
 pub(crate) const PAIRING_BOOTSTRAPS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("pairing_bootstraps");
+pub(crate) const PAIRING_BOOTSTRAP_STATE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("pairing_bootstrap_state");
 pub(crate) const PAIRING_CATCH_UP: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("pairing_catch_up");
 pub(crate) const OUTBOX: TableDefinition<&[u8], &[u8]> = TableDefinition::new("outbox");
@@ -44,6 +50,8 @@ pub(crate) const INBOX_RECEIPTS: TableDefinition<&[u8], &[u8]> =
 pub(crate) const OUTBOX_RECEIPTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("outbox_receipts");
 pub(crate) const DOCUMENTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("documents");
+pub(crate) const DOCUMENT_ACCOUNT_STATE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("document_account_state");
 pub(crate) const DOCUMENT_RECOVERY: TableDefinition<&[u8], u64> =
     TableDefinition::new("document_recovery");
 pub(crate) const CHECKPOINTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("checkpoints");
@@ -68,8 +76,6 @@ pub(crate) const LOCAL_MAILBOX_ROUTES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("local_mailbox_routes");
 pub(crate) const LOCAL_MAILBOX_ROUTE_GRACE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("local_mailbox_route_grace");
-pub(crate) const MAILBOX_ROUTE_GRACE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("mailbox_route_grace");
 pub(crate) const RELATIONSHIP_EVENTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("relationship_events");
 pub(crate) const RELATIONSHIP_LANE_INDEX: TableDefinition<&[u8], &[u8]> =
@@ -108,6 +114,20 @@ pub(crate) const PEER_GOVERNANCE_USAGE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("peer_governance_usage");
 pub(crate) const PEER_GOVERNANCE_DIRECTORY_USAGE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("peer_governance_directory_usage");
+pub(crate) const PEER_TRANSPORT_BINDINGS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("peer_transport_bindings");
+pub(crate) const PEER_TRANSPORT_FRONTIER: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("peer_transport_frontier");
+pub(crate) const PEER_ENDPOINT_OWNERS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("peer_endpoint_owners");
+pub(crate) const HUB_CARD_CURRENT: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("hub_card_current");
+pub(crate) const PEER_TRANSPORT_PAIRS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("peer_transport_pairs");
+pub(crate) const PEER_TRANSPORT_USAGE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("peer_transport_usage");
+pub(crate) const PEER_TRANSPORT_DIRECTORY_USAGE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("peer_transport_directory_usage");
 pub(crate) const ROOM_CORE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("room_core");
 pub(crate) const ROOM_FREEZE_OPENINGS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_freeze_openings");
@@ -165,7 +185,10 @@ pub(crate) const MESSAGE_ARCHIVE_CONVERSATION_USAGE: TableDefinition<&[u8], &[u8
 pub(crate) const MESSAGE_ARCHIVE_READ_CURSORS: TableDefinition<&[u8], u64> =
     TableDefinition::new("message_archive_read_cursors");
 
-pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 20] = [
+pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 30] = [
+    MANIFEST_STATE,
+    MANIFEST_CANDIDATE_STATE,
+    DOCUMENT_ACCOUNT_STATE,
     RELATIONSHIP_EVENTS,
     RELATIONSHIP_LANE_INDEX,
     RELATIONSHIP_LANE_REDUCTION,
@@ -186,9 +209,16 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 20] = [
     PEER_GOVERNANCE_STAGING,
     PEER_GOVERNANCE_USAGE,
     PEER_GOVERNANCE_DIRECTORY_USAGE,
+    PEER_TRANSPORT_BINDINGS,
+    PEER_TRANSPORT_FRONTIER,
+    PEER_ENDPOINT_OWNERS,
+    HUB_CARD_CURRENT,
+    PEER_TRANSPORT_PAIRS,
+    PEER_TRANSPORT_USAGE,
+    PEER_TRANSPORT_DIRECTORY_USAGE,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 89] = [
+pub(crate) const TABLE_NAMES: [&str; 99] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -197,8 +227,11 @@ pub(crate) const TABLE_NAMES: [&str; 89] = [
     "governance_frontier",
     "governance_referenced",
     "manifests",
+    "manifest_state",
     "manifest_candidates",
+    "manifest_candidate_state",
     "pairing_bootstraps",
+    "pairing_bootstrap_state",
     "pairing_catch_up",
     "outbox",
     "outbox_revisions",
@@ -215,6 +248,7 @@ pub(crate) const TABLE_NAMES: [&str; 89] = [
     "inbox_receipts",
     "outbox_receipts",
     "documents",
+    "document_account_state",
     "document_recovery",
     "checkpoints",
     "peer_sync_states",
@@ -228,7 +262,6 @@ pub(crate) const TABLE_NAMES: [&str; 89] = [
     "hub_cards",
     "local_mailbox_routes",
     "local_mailbox_route_grace",
-    "mailbox_route_grace",
     "relationship_events",
     "relationship_lane_index",
     "relationship_lane_reduction",
@@ -248,6 +281,13 @@ pub(crate) const TABLE_NAMES: [&str; 89] = [
     "peer_governance_staging",
     "peer_governance_usage",
     "peer_governance_directory_usage",
+    "peer_transport_bindings",
+    "peer_transport_frontier",
+    "peer_endpoint_owners",
+    "hub_card_current",
+    "peer_transport_pairs",
+    "peer_transport_usage",
+    "peer_transport_directory_usage",
     "room_core",
     "room_freeze_openings",
     "room_genesis_freeze_openings",

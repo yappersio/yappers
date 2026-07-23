@@ -432,16 +432,11 @@ fn build_bundle(
         .collect::<Result<Vec<_>, PairingBootstrapSourceError>>()?;
     let document_hints = PairingBootstrapDocuments::new(hints)
         .map_err(|_| PairingBootstrapSourceError::InvalidBootstrap)?;
-    let local_route = store
+    let account_route = store
         .hub_cards()
         .local_route_card(account_id)?
         .as_ref()
         .map(account_route);
-    let current_route = store
-        .hub_cards()
-        .current(account_id)?
-        .and_then(|snapshot| snapshot.cards().first().map(account_route));
-    let account_route = select_account_route(local_route, current_route)?;
 
     Ok(PairingBootstrapBundle {
         version: WireVersion::new(),
@@ -519,22 +514,6 @@ fn account_route(card: &hub_core::hub_card::HubCard) -> PairingBootstrapAccountR
         mailbox_service_relay_urls: card.unsigned.mailbox_service_relay_urls.clone(),
         mailbox_inbox_id: card.unsigned.mailbox_inbox_id,
         friend_submission_secret: card.unsigned.friend_submission_secret,
-    }
-}
-
-fn select_account_route(
-    local: Option<PairingBootstrapAccountRoute>,
-    current: Option<PairingBootstrapAccountRoute>,
-) -> Result<Option<PairingBootstrapAccountRoute>, PairingBootstrapSourceError> {
-    match (local, current) {
-        (Some(local), Some(current)) => match local.rotation_epoch.cmp(&current.rotation_epoch) {
-            std::cmp::Ordering::Greater => Ok(Some(local)),
-            std::cmp::Ordering::Less => Ok(Some(current)),
-            std::cmp::Ordering::Equal if local == current => Ok(Some(local)),
-            std::cmp::Ordering::Equal => Err(PairingBootstrapSourceError::AccountRouteConflict),
-        },
-        (Some(route), None) | (None, Some(route)) => Ok(Some(route)),
-        (None, None) => Ok(None),
     }
 }
 
@@ -653,8 +632,6 @@ pub enum PairingBootstrapSourceError {
     SourceMismatch,
     #[error("recovery source transport route is missing")]
     SourceRouteMissing,
-    #[error("local account mailbox routes conflict at the same rotation epoch")]
-    AccountRouteConflict,
     #[error("pairing bootstrap bundle is invalid")]
     InvalidBootstrap,
     #[error(transparent)]

@@ -15,7 +15,7 @@ use hub_crypto::{
 };
 use hub_store::{HubCardPutOutcome, HubCardStoreError, Store, StoreError};
 use hub_viewbase::{ManifestCatalog, ValidatedManifest, reduce_governance};
-use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
+use redb::{ReadableDatabase, ReadableTableMetadata};
 
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -165,6 +165,57 @@ impl Fixture {
             .unwrap();
         (validated, verified)
     }
+
+    fn detached_card_at_mailbox(
+        &self,
+        proof: &ManifestGovernanceProof,
+        signer: &DeviceKeyBundle,
+        transport_binding: TransportBinding,
+        rotation_epoch: u32,
+        mailbox_service_marker: u8,
+        route_marker: u8,
+    ) -> (ValidatedManifest, CryptographicallyVerifiedHubCard) {
+        let (manifest, inline) = self.card_at_mailbox(
+            proof,
+            signer,
+            transport_binding,
+            rotation_epoch,
+            mailbox_service_marker,
+            route_marker,
+        );
+        let mut unsigned = inline.card().unsigned.clone();
+        unsigned.inline_manifest_proof = None;
+        let card = signer.sign_hub_card(unsigned).unwrap();
+        let verified = verify_hub_card(&card, manifest.manifest()).unwrap();
+        (manifest, verified)
+    }
+}
+
+fn install_current_authority(
+    store: &Store,
+    manifest: &ValidatedManifest,
+    proof: &ManifestGovernanceProof,
+) {
+    store
+        .governance()
+        .merge_closure(
+            proof.governance_operations.as_slice(),
+            manifest.manifest().id_body.governance_heads.as_slice(),
+        )
+        .unwrap();
+    store.manifests().put_trusted(manifest).unwrap();
+    let complete = hub_viewbase::validate_complete_governance(
+        manifest.manifest().id_body.account_id,
+        proof.governance_operations.as_slice(),
+    )
+    .unwrap();
+    let authority = complete.authority_snapshot().unwrap();
+    for device in manifest.manifest().id_body.active_devices.as_slice() {
+        store
+            .transport_bindings()
+            .reconcile_baseline(&authority, device.device_id, device.device_generation)
+            .unwrap();
+    }
 }
 
 #[test]
@@ -188,10 +239,11 @@ fn local_mailbox_route_grace_survives_restart_expires_and_blocks_overlap() {
     let (_, third) = fixture.card_at_mailbox(&proof, &fixture.device_a, binding, 4, 52, 60);
     {
         let store = Store::open(Some(temp.path())).unwrap();
+        install_current_authority(&store, &manifest, &proof);
         assert_eq!(
             store
                 .hub_cards()
-                .put_local_route(&manifest, &first, NOW_MS)
+                .put_current_local_route(&manifest, &first, NOW_MS)
                 .unwrap(),
             HubCardPutOutcome::Inserted
         );
@@ -207,13 +259,13 @@ fn local_mailbox_route_grace_survives_restart_expires_and_blocks_overlap() {
         assert!(matches!(
             store
                 .hub_cards()
-                .put_local_route(&manifest, &capability_mismatch, NOW_MS + 1),
+                .put_current_local_route(&manifest, &capability_mismatch, NOW_MS + 1),
             Err(HubCardStoreError::GraceCapabilityMismatch)
         ));
         assert_eq!(
             store
                 .hub_cards()
-                .put_local_route(&manifest, &second, NOW_MS + 1)
+                .put_current_local_route(&manifest, &second, NOW_MS + 1)
                 .unwrap(),
             HubCardPutOutcome::Updated
         );
@@ -234,7 +286,7 @@ fn local_mailbox_route_grace_survives_restart_expires_and_blocks_overlap() {
     );
     reopened
         .hub_cards()
-        .put_local_route(&manifest, &rollback, NOW_MS + 3)
+        .put_current_local_route(&manifest, &rollback, NOW_MS + 3)
         .unwrap();
     let rolled_back = reopened
         .hub_cards()
@@ -261,7 +313,7 @@ fn local_mailbox_route_grace_survives_restart_expires_and_blocks_overlap() {
     assert!(matches!(
         reopened
             .hub_cards()
-            .put_local_route(&manifest, &third, NOW_MS + 4),
+            .put_current_local_route(&manifest, &third, NOW_MS + 4),
         Err(HubCardStoreError::GraceRotationInProgress)
     ));
 
@@ -274,7 +326,7 @@ fn local_mailbox_route_grace_survives_restart_expires_and_blocks_overlap() {
     assert!(expired.grace().is_none());
     reopened
         .hub_cards()
-        .put_local_route(&manifest, &third, expiry)
+        .put_current_local_route(&manifest, &third, expiry)
         .unwrap();
     let rotated = reopened
         .hub_cards()
@@ -286,7 +338,7 @@ fn local_mailbox_route_grace_survives_restart_expires_and_blocks_overlap() {
 }
 
 #[test]
-fn ordinary_peer_route_import_does_not_create_local_grace_state() {
+fn cached_peer_card_never_becomes_a_local_poll_route() {
     let temp = tempfile::tempdir().unwrap();
     let fixture = Fixture::new();
     let proof = fixture.proof(std::slice::from_ref(&fixture.authorize_a));
@@ -299,66 +351,102 @@ fn ordinary_peer_route_import_does_not_create_local_grace_state() {
     let store = Store::open(Some(temp.path())).unwrap();
     store.hub_cards().put(&manifest, &first).unwrap();
     store.hub_cards().put(&manifest, &second).unwrap();
-    let routes = store
-        .hub_cards()
-        .mailbox_poll_routes(fixture.root.account_id(), 1)
-        .unwrap()
-        .unwrap();
-    assert_eq!(routes.current().unsigned.rotation_epoch, 2);
-    assert!(routes.grace().is_none());
+    assert!(
+        store
+            .hub_cards()
+            .mailbox_poll_routes(fixture.root.account_id(), 1)
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
-fn startup_rejects_tampered_grace_expiry_and_signature() {
-    fn corrupt_grace(mut tamper: impl FnMut(&mut Vec<u8>)) {
-        let temp = tempfile::tempdir().unwrap();
-        let fixture = Fixture::new();
-        let proof = fixture.proof(std::slice::from_ref(&fixture.authorize_a));
-        let binding = proof.manifest.id_body.active_devices.as_slice()[0]
-            .transport_binding
-            .clone();
-        let (manifest, first) =
-            fixture.card_at_mailbox(&proof, &fixture.device_a, binding.clone(), 1, 50, 60);
-        let (_, second) = fixture.card_at_mailbox(&proof, &fixture.device_a, binding, 2, 51, 60);
-        let database_path = {
-            let store = Store::open(Some(temp.path())).unwrap();
+fn current_inline_and_detached_routes_survive_restart_and_polling() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let proof = fixture.proof(std::slice::from_ref(&fixture.authorize_a));
+    let binding = proof.manifest.id_body.active_devices.as_slice()[0]
+        .transport_binding
+        .clone();
+    let (manifest, inline) =
+        fixture.card_at_mailbox(&proof, &fixture.device_a, binding.clone(), 1, 50, 60);
+    let (_, detached) =
+        fixture.detached_card_at_mailbox(&proof, &fixture.device_a, binding, 2, 51, 60);
+    {
+        let store = Store::open(Some(temp.path())).unwrap();
+        install_current_authority(&store, &manifest, &proof);
+        store
+            .hub_cards()
+            .put_current_local_route(&manifest, &inline, 1)
+            .unwrap();
+        assert_eq!(
             store
                 .hub_cards()
-                .put_local_route(&manifest, &first, 1)
-                .unwrap();
-            store
-                .hub_cards()
-                .put_local_route(&manifest, &second, 2)
-                .unwrap();
-            store.database_path()
-        };
-        let database = redb::Database::create(&database_path).unwrap();
-        let write = database.begin_write().unwrap();
-        {
-            const GRACE: TableDefinition<&[u8], &[u8]> =
-                TableDefinition::new("mailbox_route_grace");
-            let account_id = fixture.root.account_id();
-            let key = account_id.as_bytes();
-            let mut value = {
-                let table = write.open_table(GRACE).unwrap();
-                table.get(key.as_slice()).unwrap().unwrap().value().to_vec()
-            };
-            tamper(&mut value);
-            let mut table = write.open_table(GRACE).unwrap();
-            table.insert(key.as_slice(), value.as_slice()).unwrap();
-        }
-        write.commit().unwrap();
-        drop(database);
-        assert!(matches!(
-            Store::open(Some(temp.path())),
-            Err(StoreError::Corrupt(
-                "mailbox grace route startup audit failed"
-            ))
-        ));
+                .mailbox_poll_routes(fixture.root.account_id(), 1)
+                .unwrap()
+                .unwrap()
+                .current()
+                .unsigned
+                .rotation_epoch,
+            1
+        );
+        store
+            .hub_cards()
+            .put_current_local_route(&manifest, &detached, 2)
+            .unwrap();
     }
+    let reopened = Store::open(Some(temp.path())).unwrap();
+    let routes = reopened
+        .hub_cards()
+        .mailbox_poll_routes(fixture.root.account_id(), 2)
+        .unwrap()
+        .unwrap();
+    assert_eq!(routes.current().unsigned.rotation_epoch, 2);
+    assert_eq!(routes.grace().unwrap().card().unsigned.rotation_epoch, 1);
+}
 
-    corrupt_grace(|value| value[10..18].copy_from_slice(&u64::MAX.to_be_bytes()));
-    corrupt_grace(|value| *value.last_mut().unwrap() ^= 1);
+#[test]
+fn historical_inline_card_cannot_become_a_local_poll_route() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let historical_proof = fixture.proof(std::slice::from_ref(&fixture.authorize_a));
+    let historical_binding = historical_proof.manifest.id_body.active_devices.as_slice()[0]
+        .transport_binding
+        .clone();
+    let (historical_manifest, historical_card) = fixture.card_at_mailbox(
+        &historical_proof,
+        &fixture.device_a,
+        historical_binding,
+        1,
+        50,
+        60,
+    );
+    let current_proof = fixture.proof(&[fixture.authorize_a.clone(), fixture.authorize_b.clone()]);
+    let mut catalog = ManifestCatalog::new();
+    catalog
+        .validate_and_insert(
+            &current_proof.manifest,
+            current_proof.governance_operations.as_slice(),
+        )
+        .unwrap();
+    let current_manifest = catalog
+        .validated_manifest(current_proof.manifest.manifest_id)
+        .unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    install_current_authority(&store, &current_manifest, &current_proof);
+    assert!(matches!(
+        store
+            .hub_cards()
+            .put_current_local_route(&historical_manifest, &historical_card, 1),
+        Err(HubCardStoreError::AuthorityMismatch)
+    ));
+    assert!(
+        store
+            .hub_cards()
+            .mailbox_poll_routes(fixture.root.account_id(), 1)
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]

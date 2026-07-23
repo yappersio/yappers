@@ -326,7 +326,7 @@ impl PendingPairingRecovery {
                 .app
                 .store()
                 .pairing_bootstraps()
-                .install_for_pending_identity(session.opened().bundle(), &governance)?;
+                .install_opened_recovery_for_pending_identity(session.opened(), &governance)?;
             match outcome {
                 PairingBootstrapInstallOutcome::Installed
                 | PairingBootstrapInstallOutcome::AlreadyInstalled => {

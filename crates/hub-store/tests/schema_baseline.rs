@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use hub_store::{CURRENT_SCHEMA_VERSION, Store, StoreError};
 use redb::{ReadableDatabase, TableDefinition, TableHandle};
 
-const EXPECTED_TABLES: [&str; 83] = [
+const EXPECTED_TABLES: [&str; 99] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -12,8 +12,11 @@ const EXPECTED_TABLES: [&str; 83] = [
     "governance_frontier",
     "governance_referenced",
     "manifests",
+    "manifest_state",
     "manifest_candidates",
+    "manifest_candidate_state",
     "pairing_bootstraps",
+    "pairing_bootstrap_state",
     "pairing_catch_up",
     "outbox",
     "outbox_revisions",
@@ -30,6 +33,7 @@ const EXPECTED_TABLES: [&str; 83] = [
     "inbox_receipts",
     "outbox_receipts",
     "documents",
+    "document_account_state",
     "document_recovery",
     "checkpoints",
     "peer_sync_states",
@@ -43,7 +47,6 @@ const EXPECTED_TABLES: [&str; 83] = [
     "hub_cards",
     "local_mailbox_routes",
     "local_mailbox_route_grace",
-    "mailbox_route_grace",
     "relationship_events",
     "relationship_lane_index",
     "relationship_lane_reduction",
@@ -63,6 +66,13 @@ const EXPECTED_TABLES: [&str; 83] = [
     "peer_governance_staging",
     "peer_governance_usage",
     "peer_governance_directory_usage",
+    "peer_transport_bindings",
+    "peer_transport_frontier",
+    "peer_endpoint_owners",
+    "hub_card_current",
+    "peer_transport_pairs",
+    "peer_transport_usage",
+    "peer_transport_directory_usage",
     "room_core",
     "room_freeze_openings",
     "room_genesis_freeze_openings",
@@ -87,10 +97,17 @@ const EXPECTED_TABLES: [&str; 83] = [
     "stream_resume_state",
     "stream_resume_tickets",
     "audio_sessions",
+    "message_archive_records",
+    "message_archive_conversations",
+    "message_archive_deliveries",
+    "message_archive_usage",
+    "message_archive_conversation_usage",
+    "message_archive_read_cursors",
 ];
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
+    assert_eq!(CURRENT_SCHEMA_VERSION, 29);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -127,7 +144,7 @@ fn stale_prerelease_schema_is_rejected() {
     write
         .open_table(TableDefinition::<&str, u64>::new("meta"))
         .unwrap()
-        .insert("schema_version", 2)
+        .insert("schema_version", CURRENT_SCHEMA_VERSION - 1)
         .unwrap();
     write.commit().unwrap();
     drop(database);
@@ -135,9 +152,9 @@ fn stale_prerelease_schema_is_rejected() {
     assert!(matches!(
         Store::open(Some(temp.path())),
         Err(StoreError::UnsupportedSchema {
-            found: 2,
+            found,
             supported
-        }) if supported == CURRENT_SCHEMA_VERSION
+        }) if found == CURRENT_SCHEMA_VERSION - 1 && supported == CURRENT_SCHEMA_VERSION
     ));
 }
 

@@ -1,11 +1,24 @@
 use hub_core::{
+    account_view::{
+        AccountDocumentFrontiers, AccountEvidenceFrontier, AccountGovernanceHeads,
+        AccountPeerGovernanceFrontiers, AccountViewCheckpoint, AccountViewIdBody,
+        AccountViewSnapshot, ContactViews, TrustedRelationshipLaneHeads, derive_account_view_id,
+    },
+    bounded::BoundedVec,
+    codec::encode_canonical_body,
+    document::RelationshipDocumentIdBody,
     governance::{GovernanceRefs, RootGovernanceEnvelope},
     ids::{AccountId, IrohEndpointId, MailboxInboxId},
-    manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
+    manifest::{
+        ActiveDevices, DeviceManifest, DirectAddresses, ManifestIdBody, RelayUrls,
+        TransportBindingUnsigned, derive_manifest_id,
+    },
+    relationship_store::RelationshipQuarantineFrontier,
     wire::WireVersion,
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
 use hub_viewbase::{GovernanceCasSnapshot, validate_complete_governance};
+use redb::ReadableDatabase;
 
 use super::*;
 use crate::Store;
@@ -199,6 +212,7 @@ fn prepare(
         proposed,
         &expected,
         &proposed_cas,
+        false,
     )
 }
 
@@ -246,6 +260,90 @@ fn usage_bytes(store: &Store, local: AccountId) -> (Option<Vec<u8>>, Option<Vec<
     (account, directory)
 }
 
+fn checkpoint_bytes(store: &Store, account: AccountId) -> Option<Vec<u8>> {
+    let read = store.database().begin_read().unwrap();
+    let table = read.open_table(schema::ACCOUNT_VIEW_CHECKPOINTS).unwrap();
+    table
+        .get(account.as_bytes().as_slice())
+        .unwrap()
+        .map(|value| value.value().to_vec())
+}
+
+fn install_current_checkpoint(store: &Store, local: AccountId, peer: AccountId) {
+    let frontier = store
+        .peer_governance()
+        .snapshot(local, peer)
+        .unwrap()
+        .unwrap()
+        .frontier;
+    let relationship = RelationshipDocumentIdBody {
+        version: WireVersion::new(),
+        owner_account: local,
+        peer_account: peer,
+        generation: 1,
+    };
+    let manifest = empty_manifest(local);
+    let id_body = AccountViewIdBody {
+        version: WireVersion::new(),
+        account_id: local,
+        manifest,
+        source_heads: BoundedVec::new(Vec::new()).unwrap(),
+        relationship_heads: TrustedRelationshipLaneHeads::new(Vec::new()).unwrap(),
+        profile: None,
+        contacts: ContactViews::new(Vec::new()).unwrap(),
+        room_memberships: BoundedVec::new(Vec::new()).unwrap(),
+        activity_retention: None,
+        activity: BoundedVec::new(Vec::new()).unwrap(),
+    };
+    let checkpoint = AccountViewCheckpoint {
+        version: WireVersion::new(),
+        account_id: local,
+        frontier: AccountEvidenceFrontier {
+            version: WireVersion::new(),
+            account_id: local,
+            governance_heads: AccountGovernanceHeads::new(Vec::new()).unwrap(),
+            source_heads: BoundedVec::new(Vec::new()).unwrap(),
+            quarantine: RelationshipQuarantineFrontier::empty(local).unwrap(),
+            documents: AccountDocumentFrontiers::new(Vec::new()).unwrap(),
+            peer_governance: AccountPeerGovernanceFrontiers::new(vec![frontier]).unwrap(),
+        },
+        snapshot: AccountViewSnapshot {
+            version: WireVersion::new(),
+            view_id: derive_account_view_id(&id_body).unwrap(),
+            id_body,
+        },
+    };
+    checkpoint.validate_integrity().unwrap();
+
+    let write = store.database().begin_write().unwrap();
+    crate::relationship::reservation::install_materialized_for_test(&write, &relationship);
+    write
+        .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
+        .unwrap()
+        .insert(
+            local.as_bytes().as_slice(),
+            encode_canonical_body(&checkpoint).unwrap().as_slice(),
+        )
+        .unwrap();
+    write.commit().unwrap();
+}
+
+fn empty_manifest(account: AccountId) -> DeviceManifest {
+    let id_body = ManifestIdBody {
+        version: WireVersion::new(),
+        account_id: account,
+        generation: 1,
+        governance_heads: GovernanceRefs::new(Vec::new()).unwrap(),
+        active_devices: ActiveDevices::new(Vec::new()).unwrap(),
+        mailbox_inbox_id: MailboxInboxId::from_bytes([40; 32]),
+    };
+    DeviceManifest {
+        version: WireVersion::new(),
+        manifest_id: derive_manifest_id(&id_body).unwrap(),
+        id_body,
+    }
+}
+
 #[test]
 fn absent_bootstrap_applies_owned_delta_and_manifest() {
     let temp = tempfile::tempdir().unwrap();
@@ -284,6 +382,42 @@ fn absent_bootstrap_applies_owned_delta_and_manifest() {
             .unwrap(),
         Some(prepared.proposed_manifest().clone())
     );
+}
+
+#[test]
+fn startup_audit_requires_exact_governance_manifest_row() {
+    for corruption in ["missing", "wrong-value"] {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let fixture = Fixture::new();
+        let local = AccountId::from_bytes([60; 32]);
+        let closure = fixture.base();
+        store
+            .peer_governance()
+            .merge_verified_closure(local, fixture.peer_account(), &closure)
+            .unwrap();
+        let current_manifest = manifest(&closure);
+        let (key, _) = crate::manifest::trusted_record(&current_manifest).unwrap();
+        let write = store.database().begin_write().unwrap();
+        {
+            let mut manifests = write.open_table(schema::MANIFESTS).unwrap();
+            match corruption {
+                "missing" => {
+                    manifests.remove(key.as_slice()).unwrap();
+                }
+                "wrong-value" => {
+                    manifests.insert(key.as_slice(), &[1_u8][..]).unwrap();
+                }
+                _ => unreachable!(),
+            }
+        }
+        write.commit().unwrap();
+
+        assert!(
+            super::super::audit(store.database()).is_err(),
+            "{corruption}"
+        );
+    }
 }
 
 #[test]
@@ -353,6 +487,64 @@ fn exact_current_application_is_idempotent() {
 }
 
 #[test]
+fn exact_replay_preserves_current_checkpoint_but_advance_invalidates_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let fixture = Fixture::new();
+    let local = AccountId::from_bytes([73; 32]);
+    let base = fixture.base();
+    let descendant = fixture.descendant();
+    let bootstrap = prepare(&store, local, fixture.peer_account(), None, &base).unwrap();
+    assert_eq!(
+        store.peer_governance().apply_prepared(&bootstrap).unwrap(),
+        PeerGovernanceDeltaApplyOutcome::Applied
+    );
+    install_current_checkpoint(&store, local, fixture.peer_account());
+
+    let checkpoint_before = checkpoint_bytes(&store, local).unwrap();
+    let current_before = store
+        .account_views()
+        .load_current_checkpoint(local)
+        .unwrap()
+        .unwrap();
+    let exact = prepare(&store, local, fixture.peer_account(), Some(&base), &base).unwrap();
+    assert_eq!(
+        store.peer_governance().apply_prepared(&exact).unwrap(),
+        PeerGovernanceDeltaApplyOutcome::AlreadyCurrent
+    );
+    assert_eq!(checkpoint_bytes(&store, local).unwrap(), checkpoint_before);
+    assert_eq!(
+        store
+            .account_views()
+            .load_current_checkpoint(local)
+            .unwrap(),
+        Some(current_before)
+    );
+
+    let advance = prepare(
+        &store,
+        local,
+        fixture.peer_account(),
+        Some(&base),
+        &descendant,
+    )
+    .unwrap();
+    assert_eq!(advance.operations().len(), 1);
+    assert_eq!(
+        store.peer_governance().apply_prepared(&advance).unwrap(),
+        PeerGovernanceDeltaApplyOutcome::Applied
+    );
+    assert_eq!(checkpoint_bytes(&store, local), None);
+    assert_eq!(
+        store
+            .account_views()
+            .load_current_checkpoint(local)
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
 fn advance_revoke_and_fork_after_prepare_all_lose_cas_without_partial_writes() {
     let races = ["advance", "revoke", "fork"];
     for race in races {
@@ -379,7 +571,11 @@ fn advance_revoke_and_fork_after_prepare_all_lose_cas_without_partial_writes() {
                 fixture.authorize_a.clone(),
                 fixture.authorize_c.clone(),
             ]),
-            "revoke" => sorted(vec![fixture.authorize_a.clone(), fixture.revoke_a.clone()]),
+            "revoke" => sorted(vec![
+                fixture.authorize_a.clone(),
+                fixture.authorize_b.clone(),
+                fixture.revoke_a.clone(),
+            ]),
             "fork" => sorted(vec![
                 fixture.authorize_a.clone(),
                 fixture.authorize_b.clone(),
@@ -390,7 +586,7 @@ fn advance_revoke_and_fork_after_prepare_all_lose_cas_without_partial_writes() {
         store
             .peer_governance()
             .merge_verified_closure(local, fixture.peer_account(), &raced)
-            .unwrap();
+            .unwrap_or_else(|error| panic!("{race}: {error:?}"));
         let before = store
             .peer_governance()
             .snapshot(local, fixture.peer_account())
@@ -641,7 +837,8 @@ fn preparation_rejects_scope_and_stale_expected_facts() {
             fixture.peer_account(),
             &closure,
             &GovernanceCasSnapshot::Absent,
-            &proposed
+            &proposed,
+            false,
         ),
         Err(PeerGovernanceDeltaPrepareError::CurrentConflict)
     ));
@@ -712,6 +909,13 @@ fn deleted_frontier_after_prepare_loses_cas_without_closure_load() {
     assert_eq!(activity.closure_iterations, 0);
     assert_eq!(activity.closure_decodes, 0);
     assert_eq!(activity.trust_reductions, 0);
+    assert_eq!(activity.manifest_scans, 0);
+    assert_eq!(activity.manifest_decodes, 0);
+    assert_eq!(activity.manifest_trust_reductions, 0);
+    assert_eq!(activity.manifest_quota_computations, 0);
+    assert_eq!(activity.hub_card_scans, 0);
+    assert_eq!(activity.hub_card_decodes, 0);
+    assert_eq!(activity.hub_card_trust_reductions, 0);
 }
 
 #[test]
@@ -758,10 +962,17 @@ fn writer_path_never_loads_or_decodes_governance_closure() {
     super::super::reset_prepared_writer_activity();
     store.peer_governance().apply_prepared(&prepared).unwrap();
     let activity = super::super::prepared_writer_activity();
-    assert_eq!(activity.point_reads, prepared.operations().len());
+    assert_eq!(activity.point_reads, prepared.operations().len() + 6);
     assert_eq!(activity.closure_iterations, 0);
     assert_eq!(activity.closure_decodes, 0);
     assert_eq!(activity.trust_reductions, 0);
+    assert_eq!(activity.manifest_scans, 0);
+    assert_eq!(activity.manifest_decodes, 0);
+    assert_eq!(activity.manifest_trust_reductions, 0);
+    assert_eq!(activity.manifest_quota_computations, 0);
+    assert_eq!(activity.hub_card_scans, 0);
+    assert_eq!(activity.hub_card_decodes, 0);
+    assert_eq!(activity.hub_card_trust_reductions, 0);
 }
 
 #[test]

@@ -66,7 +66,7 @@ impl ManifestRefreshIngress {
             return Err(ManifestRefreshNetworkError::Unauthorized);
         }
 
-        let candidate_card = self.route_card(&manifest, responder)?;
+        let candidate_card = self.route_card(&manifest, &responder.transport_binding)?;
         request.validate_for_card(&candidate_card)?;
         let operations = ancestor_closure(
             &loaded.operations,

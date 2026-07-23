@@ -39,7 +39,11 @@ fn bulky_governance_fixture(
     first_endpoint: IrohEndpointId,
     second_endpoint: IrohEndpointId,
 ) -> Fixture {
-    let mut fixture = Fixture::new_at(first_endpoint, second_endpoint);
+    let mut fixture = Fixture::new_at(
+        first_endpoint,
+        second_endpoint,
+        IrohEndpointSecret::from_bytes([121; 32]),
+    );
     let mailbox = fixture.bundle.manifest.id_body.mailbox_inbox_id;
     let mut governance = fixture.governance.clone();
     let mut parent = governance
@@ -278,7 +282,12 @@ async fn stale_device_fetches_and_adopts_current_manifest_over_iroh() {
     let second_secret = IrohSecretKey::from_bytes(&[121; 32]);
     let first_endpoint = endpoint_id(&first_secret);
     let second_endpoint = endpoint_id(&second_secret);
-    let fixture = Fixture::new_at(first_endpoint, second_endpoint);
+    let baseline_requester_secret = IrohEndpointSecret::from_bytes([122; 32]);
+    let fixture = Fixture::new_at(
+        IrohEndpointId::from_bytes([123; 32]),
+        baseline_requester_secret.endpoint_id(),
+        baseline_requester_secret,
+    );
 
     let third = DeviceKeyBundle::generate(1, &mut PatternEntropy(62)).unwrap();
     let third_authorization = fixture
@@ -299,6 +308,10 @@ async fn stale_device_fetches_and_adopts_current_manifest_over_iroh() {
         .unwrap()
         .manifest()
         .clone();
+    let current_authority = validate_complete_governance(fixture.account_id(), &current_governance)
+        .unwrap()
+        .authority_snapshot()
+        .unwrap();
 
     let responder_directory = tempfile::tempdir().unwrap();
     let responder_app = Arc::new(HubApp::open(Some(responder_directory.path())).unwrap());
@@ -335,6 +348,45 @@ async fn stale_device_fetches_and_adopts_current_manifest_over_iroh() {
                 .unwrap(),
         )
         .unwrap();
+    responder_app
+        .rebuild_current_account_authority(fixture.account_id())
+        .unwrap();
+    let requester_binding = fixture
+        .second
+        .sign_transport_binding(TransportBindingUnsigned {
+            version: WireVersion::new(),
+            account_id: fixture.account_id(),
+            device_id: fixture.second.device_id(),
+            device_generation: fixture.second.generation(),
+            iroh_endpoint_id: second_endpoint,
+            addressing_generation: 2,
+            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+        })
+        .unwrap();
+    let responder_binding = fixture
+        .first
+        .sign_transport_binding(TransportBindingUnsigned {
+            version: WireVersion::new(),
+            account_id: fixture.account_id(),
+            device_id: fixture.first.device_id(),
+            device_generation: fixture.first.generation(),
+            iroh_endpoint_id: first_endpoint,
+            addressing_generation: 2,
+            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+        })
+        .unwrap();
+    for binding in [&requester_binding, &responder_binding] {
+        assert_eq!(
+            responder_app
+                .store()
+                .transport_bindings()
+                .install_update(&current_authority, binding)
+                .unwrap(),
+            TransportBindingInstallOutcome::Updated
+        );
+    }
     responder_app
         .rebuild_current_account_authority(fixture.account_id())
         .unwrap();
@@ -377,6 +429,24 @@ async fn stale_device_fetches_and_adopts_current_manifest_over_iroh() {
     requester_app
         .rebuild_current_account_authority(fixture.account_id())
         .unwrap();
+    let baseline_authority =
+        validate_complete_governance(fixture.account_id(), &fixture.governance)
+            .unwrap()
+            .authority_snapshot()
+            .unwrap();
+    for binding in [&requester_binding, &responder_binding] {
+        assert_eq!(
+            requester_app
+                .store()
+                .transport_bindings()
+                .install_update(&baseline_authority, binding)
+                .unwrap(),
+            TransportBindingInstallOutcome::Updated
+        );
+    }
+    requester_app
+        .rebuild_current_account_authority(fixture.account_id())
+        .unwrap();
     let client = EndpointConfig::new(second_secret, EndpointMode::LocalOnly)
         .bind()
         .await
@@ -403,6 +473,29 @@ async fn stale_device_fetches_and_adopts_current_manifest_over_iroh() {
     assert!(
         ManifestRefreshClient::new()
             .fetch(&client, router.endpoint().addr(), &bad_request)
+            .await
+            .is_err()
+    );
+    let wrong_endpoint_request = fixture
+        .second
+        .sign_manifest_refresh_request(ManifestRefreshRequestUnsigned {
+            version: WireVersion::new(),
+            requester_account: fixture.account_id(),
+            requester_device_id: fixture.second.device_id(),
+            requester_device_generation: fixture.second.generation(),
+            requester_manifest_id: fixture.bundle.manifest.manifest_id,
+            initiator_endpoint_id: IrohEndpointId::from_bytes([124; 32]),
+            responder_account: fixture.account_id(),
+            responder_device_id: fixture.first.device_id(),
+            responder_device_generation: fixture.first.generation(),
+            responder_endpoint_id: first_endpoint,
+            request_nonce: ManifestRefreshRequestNonce::from_bytes([125; 32]),
+            limit: 512,
+        })
+        .unwrap();
+    assert!(
+        ManifestRefreshClient::new()
+            .fetch(&client, router.endpoint().addr(), &wrong_endpoint_request)
             .await
             .is_err()
     );
@@ -477,6 +570,24 @@ async fn stale_device_fetches_and_adopts_current_manifest_over_iroh() {
         current_manifest.manifest_id
     );
     assert!(routes.current().unsigned.inline_manifest_proof.is_none());
+    assert_eq!(
+        routes
+            .current()
+            .unsigned
+            .transport_binding
+            .unsigned
+            .iroh_endpoint_id,
+        first_endpoint
+    );
+    assert_eq!(
+        routes
+            .current()
+            .unsigned
+            .transport_binding
+            .unsigned
+            .addressing_generation,
+        2
+    );
     requester_app
         .authorize_sync_peer(
             fixture.account_id(),

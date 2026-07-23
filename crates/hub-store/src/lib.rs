@@ -31,6 +31,7 @@ mod pairing_bootstrap;
 mod pairing_catch_up;
 mod peer_governance;
 mod peer_governance_refresh;
+mod peer_transport;
 mod pins;
 mod profile_cache;
 mod relationship;
@@ -107,8 +108,10 @@ pub use documents::{
 };
 pub use error::{StoreError, StoreResult};
 pub use governance::{
+    GovernanceDeltaApplyError, GovernanceDeltaApplyOutcome, GovernanceDeltaPrepareError,
     GovernancePage, GovernanceRepository, GovernanceStoreError, MAX_GOVERNANCE_BYTES_PER_ACCOUNT,
     MAX_GOVERNANCE_FRONTIER, MAX_GOVERNANCE_OPERATIONS, MAX_GOVERNANCE_PAGE_BYTES,
+    PreparedGovernanceDelta, PreparedGovernanceOperation,
 };
 pub use hub_card::{
     HubCardPutOutcome, HubCardRepository, HubCardSnapshot, HubCardStoreError,
@@ -127,7 +130,11 @@ pub use manifest::{
     ManifestPage, ManifestPutOutcome, ManifestRepository, ManifestStoreError,
     TrustedManifestUsageSnapshot,
 };
-pub use manifest_adoption::{SameAccountManifestAdoption, SameAccountManifestAdoptionError};
+pub use manifest_adoption::{
+    SameAccountManifestAdoption, SameAccountManifestAdoptionError, SameAccountRouteOutcome,
+    SameAccountTransportAdoption, SameAccountTransportConflict, SameAccountTransportRowOutcome,
+    SameAccountTransportSelectorOutcome,
+};
 pub use message_archive::{
     ArchivedMessage, MAX_MESSAGE_ARCHIVE_BYTES, MAX_MESSAGE_ARCHIVE_PAGE,
     MAX_MESSAGE_ARCHIVE_RECORDS, MAX_MESSAGES_PER_CONVERSATION, MESSAGE_ARCHIVE_CONTENT_TYPE,
@@ -158,6 +165,14 @@ pub use peer_governance::{
 pub use peer_governance_refresh::{
     PeerGovernanceRefresh, PeerGovernanceRefreshRepository, PeerGovernanceRefreshState,
     PeerGovernanceRefreshStoreError,
+};
+pub use peer_transport::{
+    MAX_PEER_TRANSPORT_BINDING_BYTES_PER_ACCOUNT, MAX_PEER_TRANSPORT_BINDING_BYTES_TOTAL,
+    MAX_PEER_TRANSPORT_BINDINGS_PER_PAIR, MAX_PEER_TRANSPORT_PAIRS_PER_ACCOUNT,
+    MAX_PEER_TRANSPORT_PAIRS_TOTAL, MAX_PEER_TRANSPORT_SELECTORS_PER_PAIR, PeerCurrentCardToken,
+    PeerTransportApplyError, PeerTransportApplyOutcome, PeerTransportAuthority,
+    PeerTransportPrepareError, PeerTransportRepository, PeerTransportSnapshot,
+    PreparedPeerTransportDelta,
 };
 pub use pins::{
     CONTENT_GC_GRACE_MS, CONTENT_QUARANTINE_RECORD_RESERVE, ContentGcClaim, ContentGcClaimToken,

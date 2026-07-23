@@ -24,8 +24,10 @@ use serde::{Deserialize, Serialize};
 use crate::{
     ManifestStoreError, Store, StoreError,
     governance::persisted_frontier_in_write,
-    manifest::put_trusted_in_write,
-    peer_governance::{PeerGovernanceStoreError, mark_refresh_required_in_write, merge_in_write},
+    peer_governance::{
+        PeerGovernanceDeltaApplyError, PeerGovernanceDeltaPrepareError, PeerGovernanceStoreError,
+        PreparedPeerGovernanceDelta, mark_refresh_required_in_write,
+    },
     repository_usage, schema,
 };
 
@@ -42,6 +44,28 @@ const MAX_STAGED_RECORDS_PER_ACCOUNT: u64 = 100_000;
 const MAX_STAGED_BYTES_PER_ACCOUNT: u64 = 512 * 1024 * 1024;
 const MAX_STAGED_RECORDS_PER_DIRECTORY: u64 = 200_000;
 const MAX_STAGED_BYTES_PER_DIRECTORY: u64 = 1024 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RefreshRawGuard {
+    key: Vec<u8>,
+    expected: Option<Vec<u8>>,
+    proposed: Option<Vec<u8>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PreparedRefreshCompletion {
+    local: AccountId,
+    peer: AccountId,
+    manifest_id: ManifestId,
+    marker: RefreshRawGuard,
+    staging: Vec<RefreshRawGuard>,
+    local_frontier: RefreshRawGuard,
+    expected_local_frontier: Vec<GovernanceOpId>,
+    account_usage: RefreshRawGuard,
+    directory_usage: RefreshRawGuard,
+    governance: PreparedPeerGovernanceDelta,
+    digest: [u8; 32],
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -279,14 +303,20 @@ impl<'store> PeerGovernanceRefreshRepository<'store> {
         closure
             .validate_shape()
             .map_err(|_| PeerGovernanceRefreshStoreError::InvalidClosure)?;
-        let mut write = self
+        let read = self
             .store
             .database()
-            .begin_write()
+            .begin_read()
             .map_err(StoreError::from)?;
-        durable(&mut write)?;
-        let marker = marker_in_write(&write, local, peer)?
+        let marker_key = refresh_key(local, peer);
+        let marker_bytes = read
+            .open_table(schema::PEER_GOVERNANCE_REFRESH)
+            .map_err(StoreError::from)?
+            .get(marker_key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| value.value().to_vec())
             .ok_or(PeerGovernanceRefreshStoreError::RefreshNotFound)?;
+        let marker = decode_marker(&marker_bytes)?;
         if marker.state != PeerGovernanceRefreshState::VALIDATING
             || closure.local_account != local
             || closure.peer_account != peer
@@ -302,7 +332,7 @@ impl<'store> PeerGovernanceRefreshRepository<'store> {
             return Err(PeerGovernanceRefreshStoreError::InvalidClosure);
         }
 
-        let operations = load_staging(&write, &marker)?;
+        let (operations, staging) = prepare_staging_guards(&read, &marker)?;
         let hash = evidence_set_hash(local, peer, &operations)?;
         if hash != closure.evidence_set_hash
             || u64::try_from(operations.len())
@@ -341,34 +371,117 @@ impl<'store> PeerGovernanceRefreshRepository<'store> {
         let validated_manifest = catalog
             .validated_manifest(manifest_id)
             .ok_or(PeerGovernanceRefreshStoreError::InvalidEvidence)?;
-
-        let actual_local_governance_frontier = persisted_frontier_in_write(&write, local)?;
+        if validated_manifest.manifest().manifest_id != manifest_id {
+            return Err(PeerGovernanceRefreshStoreError::InvalidEvidence);
+        }
+        let actual_local_governance_frontier =
+            self.store.governance().persisted_frontier_token(local)?;
         if actual_local_governance_frontier != expected_local_governance_frontier {
             return Err(PeerGovernanceRefreshStoreError::LocalAuthorityChanged {
                 expected: expected_local_governance_frontier.to_vec(),
                 actual: actual_local_governance_frontier,
             });
         }
-        merge_in_write(&write, local, peer, &operations)?;
-        put_trusted_in_write(&write, &validated_manifest)?;
-        crate::account_view::invalidate_in_write(&write, local)?;
-        let mut account_usage = account_usage(&write, local)?;
-        let mut directory_usage = directory_usage(&write)?;
-        remove_staging(&write, &marker, &mut account_usage, &mut directory_usage)?;
+        let local_frontier = read_refresh_guard(
+            &read,
+            schema::GOVERNANCE_FRONTIER,
+            local.as_bytes().to_vec(),
+        )?;
+        let governance = self
+            .store
+            .peer_governance()
+            .prepare_refresh(local, peer, &operations)
+            .map_err(map_refresh_prepare_error)?;
+        let inserted_records = u64::try_from(governance.operations().len())
+            .map_err(|_| PeerGovernanceRefreshStoreError::QuotaExceeded)?;
+        let inserted_bytes = governance
+            .operations()
+            .iter()
+            .try_fold(0_u64, |total, operation| {
+                total.checked_add(u64::try_from(operation.canonical_bytes().len()).ok()?)
+            })
+            .ok_or(PeerGovernanceRefreshStoreError::QuotaExceeded)?;
+        let mut account_usage = read_account_usage_for_refresh(&read, local)?;
+        let mut directory_usage = read_directory_usage_for_refresh(&read)?;
+        account_usage.record_count = account_usage
+            .record_count
+            .checked_add(inserted_records)
+            .ok_or(PeerGovernanceRefreshStoreError::QuotaExceeded)?;
+        account_usage.canonical_envelope_bytes = account_usage
+            .canonical_envelope_bytes
+            .checked_add(inserted_bytes)
+            .ok_or(PeerGovernanceRefreshStoreError::QuotaExceeded)?;
+        account_usage.staging_record_count = account_usage
+            .staging_record_count
+            .checked_sub(marker.staged_record_count)
+            .ok_or(PeerGovernanceRefreshStoreError::Corrupt)?;
+        account_usage.staging_bytes = account_usage
+            .staging_bytes
+            .checked_sub(marker.staged_bytes)
+            .ok_or(PeerGovernanceRefreshStoreError::Corrupt)?;
         account_usage.refresh_count = account_usage
             .refresh_count
             .checked_sub(1)
+            .ok_or(PeerGovernanceRefreshStoreError::Corrupt)?;
+        directory_usage.record_count = directory_usage
+            .record_count
+            .checked_add(inserted_records)
+            .ok_or(PeerGovernanceRefreshStoreError::QuotaExceeded)?;
+        directory_usage.canonical_envelope_bytes = directory_usage
+            .canonical_envelope_bytes
+            .checked_add(inserted_bytes)
+            .ok_or(PeerGovernanceRefreshStoreError::QuotaExceeded)?;
+        directory_usage.staging_record_count = directory_usage
+            .staging_record_count
+            .checked_sub(marker.staged_record_count)
+            .ok_or(PeerGovernanceRefreshStoreError::Corrupt)?;
+        directory_usage.staging_bytes = directory_usage
+            .staging_bytes
+            .checked_sub(marker.staged_bytes)
             .ok_or(PeerGovernanceRefreshStoreError::Corrupt)?;
         directory_usage.refresh_count = directory_usage
             .refresh_count
             .checked_sub(1)
             .ok_or(PeerGovernanceRefreshStoreError::Corrupt)?;
-        write
-            .open_table(schema::PEER_GOVERNANCE_REFRESH)
-            .map_err(StoreError::from)?
-            .remove(refresh_key(local, peer).as_slice())
+        let account_usage = prepare_usage_guard(
+            &read,
+            schema::PEER_GOVERNANCE_USAGE,
+            local.as_bytes().to_vec(),
+            repository_usage::encode_peer_governance_usage(&account_usage)?,
+        )?;
+        let directory_usage = prepare_usage_guard(
+            &read,
+            schema::PEER_GOVERNANCE_DIRECTORY_USAGE,
+            repository_usage::DIRECTORY_USAGE_KEY.to_vec(),
+            repository_usage::encode_peer_governance_directory_usage(&directory_usage)?,
+        )?;
+        let mut prepared = PreparedRefreshCompletion {
+            local,
+            peer,
+            manifest_id,
+            marker: RefreshRawGuard {
+                key: marker_key.to_vec(),
+                expected: Some(marker_bytes),
+                proposed: None,
+            },
+            staging,
+            local_frontier,
+            expected_local_frontier: expected_local_governance_frontier.to_vec(),
+            account_usage,
+            directory_usage,
+            governance,
+            digest: [0; 32],
+        };
+        prepared.digest = refresh_completion_digest(&prepared)?;
+        drop(read);
+
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
             .map_err(StoreError::from)?;
-        persist_usage(&write, &account_usage, &directory_usage)?;
+        durable(&mut write)?;
+        apply_refresh_completion_in_write(&write, &prepared)?;
         write.commit().map_err(StoreError::from)?;
         Ok(manifest_id)
     }
@@ -408,6 +521,320 @@ impl<'store> PeerGovernanceRefreshRepository<'store> {
             .map_err(StoreError::from)?
             .is_some();
         Ok(marker)
+    }
+}
+
+fn prepare_staging_guards(
+    read: &redb::ReadTransaction,
+    marker: &PeerGovernanceRefresh,
+) -> Result<(Vec<RootGovernanceEnvelope>, Vec<RefreshRawGuard>), PeerGovernanceRefreshStoreError> {
+    let table = read
+        .open_table(schema::PEER_GOVERNANCE_STAGING)
+        .map_err(StoreError::from)?;
+    let (start, end) = staging_range(
+        marker.local_account,
+        marker.peer_account,
+        marker.request.request_id,
+    );
+    let mut operations = Vec::new();
+    let mut guards = Vec::new();
+    let mut bytes = 0_u64;
+    for row in table
+        .range(start.as_slice()..=end.as_slice())
+        .map_err(StoreError::from)?
+    {
+        let (key, value) = row.map_err(StoreError::from)?;
+        if key.value().len() != STAGING_KEY_BYTES {
+            return Err(PeerGovernanceRefreshStoreError::Corrupt);
+        }
+        let next_bytes = bytes
+            .checked_add(
+                u64::try_from(value.value().len())
+                    .map_err(|_| PeerGovernanceRefreshStoreError::Corrupt)?,
+            )
+            .filter(|value| *value <= marker.staged_bytes)
+            .ok_or(PeerGovernanceRefreshStoreError::Corrupt)?;
+        let operation_id = GovernanceOpId::from_bytes(
+            key.value()
+                .get(96..128)
+                .ok_or(PeerGovernanceRefreshStoreError::Corrupt)?
+                .try_into()
+                .map_err(|_| PeerGovernanceRefreshStoreError::Corrupt)?,
+        );
+        let operation: RootGovernanceEnvelope = decode_exact(value.value())?;
+        if operation.unsigned.governance_op_id != operation_id {
+            return Err(PeerGovernanceRefreshStoreError::Corrupt);
+        }
+        bytes = next_bytes;
+        operations.push(operation);
+        guards.push(RefreshRawGuard {
+            key: key.value().to_vec(),
+            expected: Some(value.value().to_vec()),
+            proposed: None,
+        });
+        if guards.len() as u64 > marker.staged_record_count {
+            return Err(PeerGovernanceRefreshStoreError::Corrupt);
+        }
+    }
+    if guards.len() as u64 != marker.staged_record_count || bytes != marker.staged_bytes {
+        return Err(PeerGovernanceRefreshStoreError::Corrupt);
+    }
+    Ok((operations, guards))
+}
+
+fn read_account_usage_for_refresh(
+    read: &redb::ReadTransaction,
+    local: AccountId,
+) -> Result<repository_usage::PeerGovernanceUsage, PeerGovernanceRefreshStoreError> {
+    let usage = read
+        .open_table(schema::PEER_GOVERNANCE_USAGE)
+        .map_err(StoreError::from)?
+        .get(local.as_bytes().as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| repository_usage::decode_peer_governance_usage(value.value()))
+        .transpose()?
+        .ok_or(PeerGovernanceRefreshStoreError::Corrupt)?;
+    if usage.local_account != local {
+        return Err(PeerGovernanceRefreshStoreError::Corrupt);
+    }
+    Ok(usage)
+}
+
+fn read_directory_usage_for_refresh(
+    read: &redb::ReadTransaction,
+) -> Result<repository_usage::PeerGovernanceDirectoryUsage, PeerGovernanceRefreshStoreError> {
+    read.open_table(schema::PEER_GOVERNANCE_DIRECTORY_USAGE)
+        .map_err(StoreError::from)?
+        .get(repository_usage::DIRECTORY_USAGE_KEY.as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| repository_usage::decode_peer_governance_directory_usage(value.value()))
+        .transpose()?
+        .ok_or(PeerGovernanceRefreshStoreError::Corrupt)
+}
+
+fn prepare_usage_guard(
+    read: &redb::ReadTransaction,
+    table: redb::TableDefinition<&'static [u8], &'static [u8]>,
+    key: Vec<u8>,
+    proposed: Vec<u8>,
+) -> Result<RefreshRawGuard, PeerGovernanceRefreshStoreError> {
+    let expected = read
+        .open_table(table)
+        .map_err(StoreError::from)?
+        .get(key.as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| value.value().to_vec())
+        .ok_or(PeerGovernanceRefreshStoreError::Corrupt)?;
+    Ok(RefreshRawGuard {
+        key,
+        expected: Some(expected),
+        proposed: Some(proposed),
+    })
+}
+
+fn read_refresh_guard(
+    read: &redb::ReadTransaction,
+    table: redb::TableDefinition<&'static [u8], &'static [u8]>,
+    key: Vec<u8>,
+) -> Result<RefreshRawGuard, PeerGovernanceRefreshStoreError> {
+    let expected = read
+        .open_table(table)
+        .map_err(StoreError::from)?
+        .get(key.as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| value.value().to_vec());
+    Ok(RefreshRawGuard {
+        key,
+        expected: expected.clone(),
+        proposed: expected,
+    })
+}
+
+fn apply_refresh_completion_in_write(
+    write: &WriteTransaction,
+    prepared: &PreparedRefreshCompletion,
+) -> Result<(), PeerGovernanceRefreshStoreError> {
+    if refresh_completion_digest(prepared)? != prepared.digest
+        || prepared.local == prepared.peer
+        || prepared.governance.local_account() != prepared.local
+        || prepared.governance.peer_account() != prepared.peer
+        || prepared.governance.proposed_manifest().manifest_id != prepared.manifest_id
+    {
+        return Err(PeerGovernanceRefreshStoreError::InvalidEvidence);
+    }
+    check_refresh_guard(write, schema::PEER_GOVERNANCE_REFRESH, &prepared.marker)?;
+    for guard in &prepared.staging {
+        check_refresh_guard(write, schema::PEER_GOVERNANCE_STAGING, guard)?;
+    }
+    check_refresh_guard(write, schema::GOVERNANCE_FRONTIER, &prepared.local_frontier)?;
+    check_refresh_guard(
+        write,
+        schema::PEER_GOVERNANCE_USAGE,
+        &prepared.account_usage,
+    )?;
+    check_refresh_guard(
+        write,
+        schema::PEER_GOVERNANCE_DIRECTORY_USAGE,
+        &prepared.directory_usage,
+    )?;
+    let actual_local_frontier = persisted_frontier_in_write(write, prepared.local)?;
+    if actual_local_frontier != prepared.expected_local_frontier {
+        return Err(PeerGovernanceRefreshStoreError::LocalAuthorityChanged {
+            expected: prepared.expected_local_frontier.clone(),
+            actual: actual_local_frontier,
+        });
+    }
+
+    crate::peer_governance::prepared_delta::apply_prepared_in_write(write, &prepared.governance)
+        .map_err(map_refresh_apply_error)?;
+    for guard in &prepared.staging {
+        apply_refresh_guard(write, schema::PEER_GOVERNANCE_STAGING, guard)?;
+    }
+    apply_refresh_guard(write, schema::PEER_GOVERNANCE_REFRESH, &prepared.marker)?;
+    apply_refresh_guard(
+        write,
+        schema::PEER_GOVERNANCE_USAGE,
+        &prepared.account_usage,
+    )?;
+    apply_refresh_guard(
+        write,
+        schema::PEER_GOVERNANCE_DIRECTORY_USAGE,
+        &prepared.directory_usage,
+    )?;
+    Ok(())
+}
+
+fn check_refresh_guard(
+    write: &WriteTransaction,
+    table: redb::TableDefinition<&'static [u8], &'static [u8]>,
+    guard: &RefreshRawGuard,
+) -> Result<(), PeerGovernanceRefreshStoreError> {
+    let table = write.open_table(table).map_err(StoreError::from)?;
+    let current = table.get(guard.key.as_slice()).map_err(StoreError::from)?;
+    if current.as_ref().map(|value| value.value()) != guard.expected.as_deref() {
+        return Err(PeerGovernanceRefreshStoreError::ConflictingEvidence);
+    }
+    Ok(())
+}
+
+fn apply_refresh_guard(
+    write: &WriteTransaction,
+    table: redb::TableDefinition<&'static [u8], &'static [u8]>,
+    guard: &RefreshRawGuard,
+) -> Result<(), PeerGovernanceRefreshStoreError> {
+    let mut table = write.open_table(table).map_err(StoreError::from)?;
+    match guard.proposed.as_deref() {
+        Some(value) => {
+            table
+                .insert(guard.key.as_slice(), value)
+                .map_err(StoreError::from)?;
+        }
+        None => {
+            table
+                .remove(guard.key.as_slice())
+                .map_err(StoreError::from)?;
+        }
+    }
+    Ok(())
+}
+
+fn refresh_completion_digest(
+    prepared: &PreparedRefreshCompletion,
+) -> Result<[u8; 32], PeerGovernanceRefreshStoreError> {
+    let mut hasher = blake3::Hasher::new_derive_key("hub.prepared-peer-governance-refresh.v1");
+    hasher.update(prepared.local.as_bytes());
+    hasher.update(prepared.peer.as_bytes());
+    hasher.update(prepared.manifest_id.as_bytes());
+    refresh_digest_part(&mut hasher, prepared.governance.digest())?;
+    for head in &prepared.expected_local_frontier {
+        refresh_digest_part(&mut hasher, head.as_bytes())?;
+    }
+    for guard in std::iter::once(&prepared.marker)
+        .chain(&prepared.staging)
+        .chain(std::iter::once(&prepared.local_frontier))
+        .chain(std::iter::once(&prepared.account_usage))
+        .chain(std::iter::once(&prepared.directory_usage))
+    {
+        refresh_digest_part(&mut hasher, &guard.key)?;
+        refresh_digest_optional(&mut hasher, guard.expected.as_deref())?;
+        refresh_digest_optional(&mut hasher, guard.proposed.as_deref())?;
+    }
+    Ok(*hasher.finalize().as_bytes())
+}
+
+fn refresh_digest_optional(
+    hasher: &mut blake3::Hasher,
+    value: Option<&[u8]>,
+) -> Result<(), PeerGovernanceRefreshStoreError> {
+    match value {
+        Some(value) => {
+            hasher.update(&[1]);
+            refresh_digest_part(hasher, value)
+        }
+        None => {
+            hasher.update(&[0]);
+            Ok(())
+        }
+    }
+}
+
+fn refresh_digest_part(
+    hasher: &mut blake3::Hasher,
+    value: &[u8],
+) -> Result<(), PeerGovernanceRefreshStoreError> {
+    hasher.update(
+        &u64::try_from(value.len())
+            .map_err(|_| PeerGovernanceRefreshStoreError::Canonical)?
+            .to_be_bytes(),
+    );
+    hasher.update(value);
+    Ok(())
+}
+
+fn map_refresh_prepare_error(
+    error: PeerGovernanceDeltaPrepareError,
+) -> PeerGovernanceRefreshStoreError {
+    match error {
+        PeerGovernanceDeltaPrepareError::Store(error) => {
+            PeerGovernanceRefreshStoreError::Store(error)
+        }
+        PeerGovernanceDeltaPrepareError::QuotaExceeded => {
+            PeerGovernanceRefreshStoreError::QuotaExceeded
+        }
+        PeerGovernanceDeltaPrepareError::Corrupt => PeerGovernanceRefreshStoreError::Corrupt,
+        PeerGovernanceDeltaPrepareError::InvalidScope
+        | PeerGovernanceDeltaPrepareError::InvalidEvidence
+        | PeerGovernanceDeltaPrepareError::CurrentRefreshRequired
+        | PeerGovernanceDeltaPrepareError::CurrentConflict
+        | PeerGovernanceDeltaPrepareError::RevisionExhausted => {
+            PeerGovernanceRefreshStoreError::InvalidEvidence
+        }
+    }
+}
+
+fn map_refresh_apply_error(
+    error: PeerGovernanceDeltaApplyError,
+) -> PeerGovernanceRefreshStoreError {
+    match error {
+        PeerGovernanceDeltaApplyError::Store(error) => {
+            PeerGovernanceRefreshStoreError::Store(error)
+        }
+        PeerGovernanceDeltaApplyError::Manifest(error) => {
+            PeerGovernanceRefreshStoreError::ManifestStore(error)
+        }
+        PeerGovernanceDeltaApplyError::QuotaExceeded => {
+            PeerGovernanceRefreshStoreError::QuotaExceeded
+        }
+        PeerGovernanceDeltaApplyError::Corrupt => PeerGovernanceRefreshStoreError::Corrupt,
+        PeerGovernanceDeltaApplyError::InvalidPrepared
+        | PeerGovernanceDeltaApplyError::CasChanged
+        | PeerGovernanceDeltaApplyError::EvidenceChanged => {
+            PeerGovernanceRefreshStoreError::ConflictingEvidence
+        }
+        #[cfg(test)]
+        PeerGovernanceDeltaApplyError::InjectedWriteFault => {
+            PeerGovernanceRefreshStoreError::ConflictingEvidence
+        }
     }
 }
 

@@ -10,7 +10,7 @@ use hub_core::{
     wire::GovernanceActionKind,
 };
 use hub_viewbase::{RelationshipDocument, RelationshipRecordApply, ValidatedManifest};
-use redb::ReadableTable;
+use redb::{ReadableDatabase, ReadableTable};
 
 use crate::{
     GovernanceStoreError, ManifestPutOutcome, ManifestStoreError, RelationshipDocumentDescriptor,
@@ -19,7 +19,7 @@ use crate::{
         load_relationship_document_in_write, replace_relationship_document_in_transaction,
     },
     governance::{append_in_write, append_room_freeze_in_write, assert_frontier_in_write},
-    manifest::put_trusted_in_write,
+    manifest::{apply_prepared_trusted_in_write, prepare_trusted_in_read},
     relationship::{
         apply_document_usage, keys, persist_usage, quarantine, read_account_usage,
         read_directory_usage, reservation,
@@ -63,11 +63,14 @@ impl Store {
         expected_frontier: &[GovernanceOpId],
         manifest: &ValidatedManifest,
     ) -> Result<GovernanceManifestCommit, GovernanceManifestCommitError> {
+        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let prepared_manifest = prepare_trusted_in_read(&read, manifest)?;
+        drop(read);
         let mut write = self.database().begin_write().map_err(StoreError::from)?;
         configure_write(&mut write)?;
         let frontier = append_in_write(&write, operation, expected_frontier)?;
         validate_manifest_frontier(operation, &frontier, manifest)?;
-        let manifest_outcome = put_trusted_in_write(&write, manifest)?;
+        let manifest_outcome = apply_prepared_trusted_in_write(&write, &prepared_manifest)?;
         write.commit().map_err(StoreError::from)?;
         Ok(GovernanceManifestCommit {
             frontier,
@@ -91,6 +94,9 @@ impl Store {
             room_genesis_publications,
         )?;
         let account_id = operation.unsigned.id_body.account_id;
+        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let prepared_manifest = prepare_trusted_in_read(&read, manifest)?;
+        drop(read);
         let mut write = self.database().begin_write().map_err(StoreError::from)?;
         configure_write(&mut write)?;
         let frontier = if payload.room_lane_map_root.is_some() {
@@ -99,7 +105,7 @@ impl Store {
             append_in_write(&write, operation, expected_frontier)?
         };
         validate_manifest_frontier(operation, &frontier, manifest)?;
-        let manifest_outcome = put_trusted_in_write(&write, manifest)?;
+        let manifest_outcome = apply_prepared_trusted_in_write(&write, &prepared_manifest)?;
 
         if !relationship_publications.is_empty() {
             quarantine::ensure_empty_frontier(&write, account_id)?;
@@ -150,10 +156,13 @@ impl Store {
         if manifest.manifest().id_body.governance_heads.as_slice() != expected_frontier {
             return Err(GovernanceManifestCommitError::AuthorityMismatch);
         }
+        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let prepared_manifest = prepare_trusted_in_read(&read, manifest)?;
+        drop(read);
         let mut write = self.database().begin_write().map_err(StoreError::from)?;
         configure_write(&mut write)?;
         assert_frontier_in_write(&write, account_id, expected_frontier)?;
-        let manifest_outcome = put_trusted_in_write(&write, manifest)?;
+        let manifest_outcome = apply_prepared_trusted_in_write(&write, &prepared_manifest)?;
         write.commit().map_err(StoreError::from)?;
         Ok(GovernanceManifestCommit {
             frontier: expected_frontier.to_vec(),

@@ -1,21 +1,32 @@
 //! Atomic accepted-contact manifest refresh adoption.
 
 use hub_core::{
-    account_view::AccountViewCheckpoint,
-    codec::decode_canonical_body,
     governance::RootGovernanceEnvelope,
     ids::{AccountId, ManifestId},
     peer_governance::PeerGovernanceFrontier,
-    wire::ContactState,
 };
 use hub_crypto::CryptographicallyVerifiedHubCard;
 use hub_viewbase::{ValidatedManifest, validate_complete_governance};
-use redb::{ReadableTable, WriteTransaction};
+use redb::ReadableDatabase;
 
 use crate::{
     HubCardPutOutcome, HubCardStoreError, ManifestStoreError, PeerGovernanceStoreError, Store,
-    StoreError, account_view, hub_card, manifest, peer_governance, schema,
+    StoreError, account_view, hub_card, peer_governance,
 };
+
+struct PreparedAcceptedContactAdoption {
+    local_account: AccountId,
+    peer_account: AccountId,
+    manifest_id: ManifestId,
+    governance: peer_governance::PreparedPeerGovernanceDelta,
+    hub_cards: hub_card::PreparedHubCardBatch,
+    hub_card_outcome: HubCardPutOutcome,
+    current_contact: account_view::PreparedCurrentAcceptedContact,
+    digest: [u8; 32],
+    _seal: PreparedAcceptedContactSeal,
+}
+
+struct PreparedAcceptedContactSeal;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AcceptedContactManifestAdoption {
@@ -74,22 +85,6 @@ impl Store {
         {
             return Err(AcceptedContactManifestAdoptionError::AuthorityMismatch);
         }
-
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
-        write.set_two_phase_commit(true);
-        write.set_quick_repair(true);
-
-        require_accepted_contact(&write, local_account, peer_account)?;
-        if crate::peer_governance_refresh::refresh_exists_in_write(
-            &write,
-            local_account,
-            peer_account,
-        )? {
-            return Err(PeerGovernanceStoreError::RefreshInProgress.into());
-        }
         peer_governance::validate_closure(local_account, peer_account, governance)?;
         let complete = validate_complete_governance(peer_account, governance)
             .map_err(|_| AcceptedContactManifestAdoptionError::InvalidGovernance)?;
@@ -99,64 +94,176 @@ impl Store {
         if authority.manifest() != validated_manifest.manifest() {
             return Err(AcceptedContactManifestAdoptionError::AuthorityMismatch);
         }
-
-        let frontier =
-            peer_governance::merge_in_write(&write, local_account, peer_account, governance)?;
-        manifest::put_trusted_in_write(&write, validated_manifest)?;
-        let hub_card_outcome = hub_card::put_accepted_contact_in_write(
-            &write,
-            local_account,
-            validated_manifest,
-            verified_card,
-            governance,
-        )?;
-        account_view::invalidate_in_write(&write, local_account)?;
-        write.commit().map_err(StoreError::from)?;
-
-        Ok(AcceptedContactManifestAdoption {
+        let prepared = prepare_accepted_contact_adoption(
+            self,
             local_account,
             peer_account,
-            manifest_id: validated_manifest.manifest_id(),
-            peer_governance_frontier: frontier,
-            hub_card_outcome,
-        })
+            governance,
+            validated_manifest,
+            verified_card,
+        )?;
+        apply_prepared_accepted_contact_adoption(self, &prepared, false)
     }
 }
 
-fn require_accepted_contact(
-    write: &WriteTransaction,
+fn prepare_accepted_contact_adoption(
+    store: &Store,
     local_account: AccountId,
     peer_account: AccountId,
-) -> Result<(), AcceptedContactManifestAdoptionError> {
-    let checkpoints = write
-        .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
+    governance: &[RootGovernanceEnvelope],
+    validated_manifest: &ValidatedManifest,
+    verified_card: &CryptographicallyVerifiedHubCard,
+) -> Result<PreparedAcceptedContactAdoption, AcceptedContactManifestAdoptionError> {
+    let prepared_governance = store
+        .peer_governance()
+        .prepare_merge(local_account, peer_account, governance)
+        .map_err(|_| AcceptedContactManifestAdoptionError::InvalidGovernance)?;
+    let read = store.database().begin_read().map_err(StoreError::from)?;
+    let current_contact =
+        account_view::prepare_current_accepted_contact_in_read(&read, local_account, peer_account)
+            .map_err(map_current_contact_error)?;
+    let prepared_cards = hub_card::prepare_accepted_contacts_batch_in_read(
+        &read,
+        local_account,
+        &[hub_card::AcceptedContactBatchInput {
+            validated_manifest,
+            verified_card,
+            governance,
+        }],
+    )?;
+    let hub_card_outcome = prepared_cards
+        .singleton_outcome()
+        .filter(|(account, _)| *account == peer_account)
+        .map(|(_, outcome)| outcome)
+        .ok_or(AcceptedContactManifestAdoptionError::InvalidPrepared)?;
+    drop(read);
+    let mut prepared = PreparedAcceptedContactAdoption {
+        local_account,
+        peer_account,
+        manifest_id: validated_manifest.manifest_id(),
+        governance: prepared_governance,
+        hub_cards: prepared_cards,
+        hub_card_outcome,
+        current_contact,
+        digest: [0; 32],
+        _seal: PreparedAcceptedContactSeal,
+    };
+    prepared.digest = accepted_contact_digest(&prepared)?;
+    Ok(prepared)
+}
+
+fn apply_prepared_accepted_contact_adoption(
+    store: &Store,
+    prepared: &PreparedAcceptedContactAdoption,
+    inject_fault: bool,
+) -> Result<AcceptedContactManifestAdoption, AcceptedContactManifestAdoptionError> {
+    verify_prepared_accepted_contact(prepared)?;
+    #[cfg(test)]
+    let _writer_activity = crate::peer_governance::begin_prepared_writer_activity();
+    let mut write = store.database().begin_write().map_err(StoreError::from)?;
+    write
+        .set_durability(redb::Durability::Immediate)
         .map_err(StoreError::from)?;
-    let checkpoint = checkpoints
-        .get(local_account.as_bytes().as_slice())
-        .map_err(StoreError::from)?
-        .ok_or(AcceptedContactManifestAdoptionError::AccountViewUnavailable)?;
-    let checkpoint = decode_canonical_body::<AccountViewCheckpoint>(checkpoint.value())
-        .map_err(|_| AcceptedContactManifestAdoptionError::InvalidAccountView)?;
-    checkpoint
-        .validate_integrity()
-        .map_err(|_| AcceptedContactManifestAdoptionError::InvalidAccountView)?;
-    if checkpoint.account_id != local_account {
-        return Err(AcceptedContactManifestAdoptionError::InvalidAccountView);
+    write.set_two_phase_commit(true);
+    write.set_quick_repair(true);
+
+    account_view::check_prepared_current_accepted_contact_in_write(
+        &write,
+        &prepared.current_contact,
+    )
+    .map_err(map_current_contact_error)?;
+    let checked_cards =
+        hub_card::check_prepared_hub_card_batch_in_write(&write, &prepared.hub_cards)?;
+    peer_governance::prepared_delta::apply_prepared_in_write(&write, &prepared.governance)
+        .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?;
+    let frontier = prepared.governance.proposed_frontier().clone();
+    let outcomes = hub_card::apply_checked_hub_card_batch_in_write(checked_cards)?;
+    let hub_card_outcome = match outcomes.as_slice() {
+        [(account, outcome)]
+            if *account == prepared.peer_account && *outcome == prepared.hub_card_outcome =>
+        {
+            *outcome
+        }
+        _ => return Err(AcceptedContactManifestAdoptionError::InvalidPrepared),
+    };
+    account_view::invalidate_in_write(&write, prepared.local_account)?;
+    if inject_fault {
+        return Err(AcceptedContactManifestAdoptionError::InjectedWriteFault);
     }
-    let accepted = checkpoint
-        .snapshot
-        .id_body
-        .contacts
-        .as_slice()
-        .binary_search_by_key(&peer_account, |contact| contact.peer_account)
-        .ok()
-        .is_some_and(|index| {
-            checkpoint.snapshot.id_body.contacts.as_slice()[index].state == ContactState::ACCEPTED
-        });
-    if !accepted {
-        return Err(AcceptedContactManifestAdoptionError::ContactNotAccepted);
+    write.commit().map_err(StoreError::from)?;
+
+    Ok(AcceptedContactManifestAdoption {
+        local_account: prepared.local_account,
+        peer_account: prepared.peer_account,
+        manifest_id: prepared.manifest_id,
+        peer_governance_frontier: frontier,
+        hub_card_outcome,
+    })
+}
+
+fn verify_prepared_accepted_contact(
+    prepared: &PreparedAcceptedContactAdoption,
+) -> Result<(), AcceptedContactManifestAdoptionError> {
+    if prepared.local_account == prepared.peer_account
+        || prepared.manifest_id != prepared.governance.proposed_manifest().manifest_id
+        || prepared.governance.local_account() != prepared.local_account
+        || prepared.governance.peer_account() != prepared.peer_account
+        || prepared.hub_cards.singleton_outcome()
+            != Some((prepared.peer_account, prepared.hub_card_outcome))
+        || prepared.digest != accepted_contact_digest(prepared)?
+    {
+        return Err(AcceptedContactManifestAdoptionError::InvalidPrepared);
     }
+    account_view::verify_prepared_current_accepted_contact(
+        &prepared.current_contact,
+        prepared.local_account,
+        prepared.peer_account,
+    )
+    .map_err(map_current_contact_error)?;
     Ok(())
+}
+
+fn accepted_contact_digest(
+    prepared: &PreparedAcceptedContactAdoption,
+) -> Result<[u8; 32], AcceptedContactManifestAdoptionError> {
+    let mut hasher = blake3::Hasher::new_derive_key("hub.accepted-contact-adoption.v1");
+    hasher.update(prepared.local_account.as_bytes());
+    hasher.update(prepared.peer_account.as_bytes());
+    hasher.update(prepared.manifest_id.as_bytes());
+    hasher.update(prepared.governance.digest());
+    hasher.update(&prepared.hub_cards.digest());
+    hasher.update(&prepared.current_contact.digest());
+    hasher.update(&[match prepared.hub_card_outcome {
+        HubCardPutOutcome::Inserted => 1,
+        HubCardPutOutcome::Updated => 2,
+        HubCardPutOutcome::AlreadyPresent => 3,
+    }]);
+    Ok(*hasher.finalize().as_bytes())
+}
+
+fn map_current_contact_error(
+    error: account_view::PreparedCurrentAcceptedContactError,
+) -> AcceptedContactManifestAdoptionError {
+    match error {
+        account_view::PreparedCurrentAcceptedContactError::Store(error) => {
+            AcceptedContactManifestAdoptionError::Store(error)
+        }
+        account_view::PreparedCurrentAcceptedContactError::AccountViewUnavailable => {
+            AcceptedContactManifestAdoptionError::AccountViewUnavailable
+        }
+        account_view::PreparedCurrentAcceptedContactError::InvalidAccountView => {
+            AcceptedContactManifestAdoptionError::InvalidAccountView
+        }
+        account_view::PreparedCurrentAcceptedContactError::ContactNotAccepted => {
+            AcceptedContactManifestAdoptionError::ContactNotAccepted
+        }
+        account_view::PreparedCurrentAcceptedContactError::PreparedStateChanged => {
+            AcceptedContactManifestAdoptionError::PreparedStateChanged
+        }
+        account_view::PreparedCurrentAcceptedContactError::InvalidPrepared => {
+            AcceptedContactManifestAdoptionError::InvalidPrepared
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -179,6 +286,12 @@ pub enum AcceptedContactManifestAdoptionError {
     InvalidGovernance,
     #[error("manifest refresh authority does not match the accepted contact")]
     AuthorityMismatch,
+    #[error("accepted-contact prepared state changed before commit")]
+    PreparedStateChanged,
+    #[error("accepted-contact prepared transition is invalid")]
+    InvalidPrepared,
+    #[error("injected accepted-contact write fault")]
+    InjectedWriteFault,
 }
 
 #[cfg(test)]
@@ -186,21 +299,25 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
+    use crate::schema;
     use hub_core::{
         account_view::{
             AccountDocumentFrontier, AccountDocumentFrontiers, AccountEvidenceFrontier,
-            AccountGovernanceHeads, AccountPeerGovernanceFrontiers, AccountViewIdBody,
-            AccountViewSnapshot, ContactViews, TrustedRelationshipLaneHeads,
+            AccountGovernanceHeads, AccountPeerGovernanceFrontiers, AccountViewCheckpoint,
+            AccountViewIdBody, AccountViewSnapshot, ContactViews, TrustedRelationshipLaneHeads,
             derive_account_view_id,
         },
-        bounded::BoundedVec,
+        bounded::{BoundedBytes, BoundedString, BoundedVec},
         codec::encode_canonical_body,
         device_sync::SyncHeads,
         document::{RelationshipDocumentIdBody, SyncDocumentDescriptor},
-        governance::{GovernanceRefs, RootGovernanceEnvelope},
+        governance::{
+            DocumentIdBody, GovernanceRefs, OperationIdBody, RootGovernanceEnvelope, ScopeIdBody,
+            SignedOpUnsigned, derive_document_id, derive_operation_id, derive_scope_id,
+        },
         hub_card::HubCardUnsigned,
         ids::{
-            AccountId, FriendRequestId, IrohEndpointId, MailboxInboxId, ManifestId,
+            AccountId, DeviceId, FriendRequestId, IrohEndpointId, MailboxInboxId, ManifestId,
             RelationshipEventId,
         },
         manifest::{
@@ -208,17 +325,33 @@ mod tests {
             ManifestGovernanceProof, ManifestIdBody, ManifestProofBytes, RelayUrls,
             TransportBindingUnsigned, derive_manifest_id,
         },
-        relationship_store::RelationshipQuarantineFrontier,
+        relationship::{
+            RelationshipCausalParents, RelationshipContactRequested, RelationshipEventIdBody,
+            RelationshipEventUnsigned, SignedRelationshipEvent, derive_relationship_event_id,
+        },
+        relationship_policy::RelationshipLaneOverflowWitnessHash,
+        relationship_publication::RelationshipDocumentRecord,
+        relationship_store::{
+            RelationshipLaneQuarantineState, RelationshipQuarantineEntry,
+            RelationshipQuarantineFrontier, RelationshipQuarantineSetHashBody,
+            StoredRelationshipLaneQuarantine, derive_relationship_quarantine_set_hash,
+        },
         view::{
             ContactView, RelationshipEventProvenance, RelationshipFreezeGovernanceIds,
             RelationshipGovernanceHeads,
         },
-        wire::{ContactState, FriendSubmissionSecret, WireVersion},
+        wire::{
+            ContactState, DeviceOperationKind, DocumentKind, FriendSubmissionSecret,
+            RelationshipEventKind, WireVersion,
+        },
     };
     use hub_crypto::{
         AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, verify_hub_card,
     };
-    use hub_viewbase::{ManifestCatalog, validate_complete_governance};
+    use hub_viewbase::{
+        ManifestCatalog, RelationshipDocument, RelationshipLaneInput, RelationshipLaneQuarantine,
+        RelationshipLaneSelector, reduce_relationship_lane, validate_complete_governance,
+    };
 
     const PEER_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
@@ -237,6 +370,7 @@ mod tests {
 
     struct PeerFixture {
         account: AccountId,
+        current_device: DeviceKeyBundle,
         governance: Vec<RootGovernanceEnvelope>,
         old_manifest: ValidatedManifest,
         old_card: CryptographicallyVerifiedHubCard,
@@ -415,6 +549,7 @@ mod tests {
                 .unwrap();
             Self {
                 account: root.account_id(),
+                current_device,
                 governance,
                 old_manifest: old_validated,
                 old_card: verify_hub_card(&old_card, &old_manifest).unwrap(),
@@ -432,15 +567,20 @@ mod tests {
         let peer = PeerFixture::new();
         {
             let store = Store::open(Some(temp.path())).unwrap();
-            let write = store.database().begin_write().unwrap();
-            crate::hub_card::put_pairing_contact_in_write(
-                &write,
+            let read = store.database().begin_read().unwrap();
+            let prepared = crate::hub_card::prepare_pairing_contact_in_read(
+                &read,
                 local,
                 &peer.manifest,
                 &peer.inline_card,
                 &peer.governance,
             )
             .unwrap();
+            drop(read);
+            let write = store.database().begin_write().unwrap();
+            let checked =
+                crate::hub_card::check_prepared_hub_card_in_write(&write, &prepared).unwrap();
+            crate::hub_card::apply_checked_hub_card_in_write(checked).unwrap();
             write.commit().unwrap();
         }
         let reopened = Store::open(Some(temp.path())).unwrap();
@@ -472,6 +612,7 @@ mod tests {
             install_checkpoint(
                 &store,
                 local,
+                &peer,
                 peer.account,
                 peer.old_manifest.manifest_id(),
                 ContactState::ACCEPTED,
@@ -535,6 +676,7 @@ mod tests {
         install_checkpoint(
             &store,
             local,
+            &peer,
             peer.account,
             peer.old_manifest.manifest_id(),
             ContactState::PENDING,
@@ -569,6 +711,7 @@ mod tests {
         install_checkpoint(
             &store,
             first,
+            &peer,
             peer.account,
             peer.manifest.manifest_id(),
             ContactState::ACCEPTED,
@@ -585,6 +728,7 @@ mod tests {
         install_checkpoint(
             &store,
             second,
+            &peer,
             peer.account,
             peer.manifest.manifest_id(),
             ContactState::ACCEPTED,
@@ -611,20 +755,405 @@ mod tests {
         );
     }
 
+    #[test]
+    fn quarantine_frontier_advance_before_prepare_denies_accepted_contact_adoption() {
+        let temp = tempfile::tempdir().unwrap();
+        let local = AccountId::from_bytes([5; 32]);
+        let peer = PeerFixture::new();
+        let store = Store::open(Some(temp.path())).unwrap();
+        install_checkpoint(
+            &store,
+            local,
+            &peer,
+            peer.account,
+            peer.manifest.manifest_id(),
+            ContactState::ACCEPTED,
+        );
+        advance_quarantine_frontier(&store, local, peer.account);
+
+        assert!(matches!(
+            store.adopt_accepted_contact_manifest(
+                local,
+                peer.account,
+                &peer.governance,
+                &peer.manifest,
+                &peer.card,
+            ),
+            Err(AcceptedContactManifestAdoptionError::AccountViewUnavailable)
+        ));
+        assert!(
+            store
+                .peer_governance()
+                .snapshot(local, peer.account)
+                .unwrap()
+                .is_none()
+        );
+        assert!(store.hub_cards().current(peer.account).unwrap().is_none());
+    }
+
+    #[test]
+    fn quarantine_frontier_advance_after_prepare_aborts_without_peer_or_card_effects() {
+        let temp = tempfile::tempdir().unwrap();
+        let local = AccountId::from_bytes([6; 32]);
+        let peer = PeerFixture::new();
+        let store = Store::open(Some(temp.path())).unwrap();
+        install_checkpoint(
+            &store,
+            local,
+            &peer,
+            peer.account,
+            peer.manifest.manifest_id(),
+            ContactState::ACCEPTED,
+        );
+        let prepared = prepare_accepted_contact_adoption(
+            &store,
+            local,
+            peer.account,
+            &peer.governance,
+            &peer.manifest,
+            &peer.card,
+        )
+        .unwrap();
+        advance_quarantine_frontier(&store, local, peer.account);
+        assert!(matches!(
+            apply_prepared_accepted_contact_adoption(&store, &prepared, false),
+            Err(AcceptedContactManifestAdoptionError::PreparedStateChanged)
+        ));
+        assert!(
+            store
+                .peer_governance()
+                .snapshot(local, peer.account)
+                .unwrap()
+                .is_none()
+        );
+        assert!(store.hub_cards().current(peer.account).unwrap().is_none());
+    }
+
+    #[test]
+    fn source_frontier_advance_before_prepare_denies_accepted_contact_adoption() {
+        let temp = tempfile::tempdir().unwrap();
+        let local = AccountId::from_bytes([11; 32]);
+        let peer = PeerFixture::new();
+        let store = Store::open(Some(temp.path())).unwrap();
+        install_checkpoint(
+            &store,
+            local,
+            &peer,
+            peer.account,
+            peer.manifest.manifest_id(),
+            ContactState::ACCEPTED,
+        );
+        advance_source_frontier(&store, local, &peer);
+
+        assert!(matches!(
+            store.adopt_accepted_contact_manifest(
+                local,
+                peer.account,
+                &peer.governance,
+                &peer.manifest,
+                &peer.card,
+            ),
+            Err(AcceptedContactManifestAdoptionError::AccountViewUnavailable)
+        ));
+        assert!(
+            store
+                .peer_governance()
+                .snapshot(local, peer.account)
+                .unwrap()
+                .is_none()
+        );
+        assert!(store.hub_cards().current(peer.account).unwrap().is_none());
+    }
+
+    #[test]
+    fn source_frontier_advance_after_prepare_aborts_without_peer_or_card_effects() {
+        let temp = tempfile::tempdir().unwrap();
+        let local = AccountId::from_bytes([12; 32]);
+        let peer = PeerFixture::new();
+        let store = Store::open(Some(temp.path())).unwrap();
+        install_checkpoint(
+            &store,
+            local,
+            &peer,
+            peer.account,
+            peer.manifest.manifest_id(),
+            ContactState::ACCEPTED,
+        );
+        let prepared = prepare_accepted_contact_adoption(
+            &store,
+            local,
+            peer.account,
+            &peer.governance,
+            &peer.manifest,
+            &peer.card,
+        )
+        .unwrap();
+        advance_source_frontier(&store, local, &peer);
+        assert!(matches!(
+            apply_prepared_accepted_contact_adoption(&store, &prepared, false),
+            Err(AcceptedContactManifestAdoptionError::PreparedStateChanged)
+        ));
+        assert!(
+            store
+                .peer_governance()
+                .snapshot(local, peer.account)
+                .unwrap()
+                .is_none()
+        );
+        assert!(store.hub_cards().current(peer.account).unwrap().is_none());
+    }
+
+    #[test]
+    fn accepted_contact_writer_uses_only_prepared_point_reads() {
+        let temp = tempfile::tempdir().unwrap();
+        let local = AccountId::from_bytes([7; 32]);
+        let peer = PeerFixture::new();
+        let store = Store::open(Some(temp.path())).unwrap();
+        install_checkpoint(
+            &store,
+            local,
+            &peer,
+            peer.account,
+            peer.manifest.manifest_id(),
+            ContactState::ACCEPTED,
+        );
+        let prepared = prepare_accepted_contact_adoption(
+            &store,
+            local,
+            peer.account,
+            &peer.governance,
+            &peer.manifest,
+            &peer.card,
+        )
+        .unwrap();
+        crate::peer_governance::reset_prepared_writer_activity();
+        apply_prepared_accepted_contact_adoption(&store, &prepared, false).unwrap();
+        let activity = crate::peer_governance::prepared_writer_activity();
+        assert!(activity.point_reads > 0);
+        assert_eq!(activity.closure_iterations, 0);
+        assert_eq!(activity.closure_decodes, 0);
+        assert_eq!(activity.trust_reductions, 0);
+        assert_eq!(activity.manifest_scans, 0);
+        assert_eq!(activity.manifest_decodes, 0);
+        assert_eq!(activity.manifest_trust_reductions, 0);
+        assert_eq!(activity.manifest_quota_computations, 0);
+        assert_eq!(activity.hub_card_scans, 0);
+        assert_eq!(activity.hub_card_decodes, 0);
+        assert_eq!(activity.hub_card_trust_reductions, 0);
+    }
+
+    #[test]
+    fn accepted_contact_tampered_outer_digest_has_no_writer_effects() {
+        let temp = tempfile::tempdir().unwrap();
+        let local = AccountId::from_bytes([8; 32]);
+        let peer = PeerFixture::new();
+        let store = Store::open(Some(temp.path())).unwrap();
+        install_checkpoint(
+            &store,
+            local,
+            &peer,
+            peer.account,
+            peer.manifest.manifest_id(),
+            ContactState::ACCEPTED,
+        );
+        let mut prepared = prepare_accepted_contact_adoption(
+            &store,
+            local,
+            peer.account,
+            &peer.governance,
+            &peer.manifest,
+            &peer.card,
+        )
+        .unwrap();
+        prepared.digest[0] ^= 0xff;
+        assert_invalid_prepared_has_no_writer_effects(&store, local, peer.account, &prepared);
+    }
+
+    #[test]
+    fn accepted_contact_tampered_hub_card_scope_has_no_writer_effects() {
+        let temp = tempfile::tempdir().unwrap();
+        let local = AccountId::from_bytes([9; 32]);
+        let peer = PeerFixture::new();
+        let store = Store::open(Some(temp.path())).unwrap();
+        install_checkpoint(
+            &store,
+            local,
+            &peer,
+            peer.account,
+            peer.manifest.manifest_id(),
+            ContactState::ACCEPTED,
+        );
+        let mut prepared = prepare_accepted_contact_adoption(
+            &store,
+            local,
+            peer.account,
+            &peer.governance,
+            &peer.manifest,
+            &peer.card,
+        )
+        .unwrap();
+        prepared.hub_card_outcome = match prepared.hub_card_outcome {
+            HubCardPutOutcome::Inserted => HubCardPutOutcome::Updated,
+            HubCardPutOutcome::Updated | HubCardPutOutcome::AlreadyPresent => {
+                HubCardPutOutcome::Inserted
+            }
+        };
+        prepared.digest = accepted_contact_digest(&prepared).unwrap();
+        assert_invalid_prepared_has_no_writer_effects(&store, local, peer.account, &prepared);
+    }
+
+    #[test]
+    fn accepted_contact_tampered_current_contact_digest_has_no_writer_effects() {
+        let temp = tempfile::tempdir().unwrap();
+        let local = AccountId::from_bytes([10; 32]);
+        let peer = PeerFixture::new();
+        let store = Store::open(Some(temp.path())).unwrap();
+        install_checkpoint(
+            &store,
+            local,
+            &peer,
+            peer.account,
+            peer.manifest.manifest_id(),
+            ContactState::ACCEPTED,
+        );
+        let mut prepared = prepare_accepted_contact_adoption(
+            &store,
+            local,
+            peer.account,
+            &peer.governance,
+            &peer.manifest,
+            &peer.card,
+        )
+        .unwrap();
+        prepared.current_contact.corrupt_digest_for_test();
+        prepared.digest = accepted_contact_digest(&prepared).unwrap();
+        assert_invalid_prepared_has_no_writer_effects(&store, local, peer.account, &prepared);
+    }
+
+    #[test]
+    fn accepted_contact_injected_abort_survives_restart_without_partial_state() {
+        let temp = tempfile::tempdir().unwrap();
+        let local = AccountId::from_bytes([7; 32]);
+        let peer = PeerFixture::new();
+        {
+            let store = Store::open(Some(temp.path())).unwrap();
+            store
+                .hub_cards()
+                .put(&peer.old_manifest, &peer.old_card)
+                .unwrap();
+            install_checkpoint(
+                &store,
+                local,
+                &peer,
+                peer.account,
+                peer.old_manifest.manifest_id(),
+                ContactState::ACCEPTED,
+            );
+            let prepared = prepare_accepted_contact_adoption(
+                &store,
+                local,
+                peer.account,
+                &peer.governance,
+                &peer.manifest,
+                &peer.card,
+            )
+            .unwrap();
+            assert!(matches!(
+                apply_prepared_accepted_contact_adoption(&store, &prepared, true),
+                Err(AcceptedContactManifestAdoptionError::InjectedWriteFault)
+            ));
+        }
+        let reopened = Store::open(Some(temp.path())).unwrap();
+        assert!(
+            reopened
+                .peer_governance()
+                .snapshot(local, peer.account)
+                .unwrap()
+                .is_none()
+        );
+        let current = reopened.hub_cards().current(peer.account).unwrap().unwrap();
+        assert_eq!(current.manifest(), peer.old_manifest.manifest());
+        assert!(
+            reopened
+                .manifests()
+                .get_trusted(peer.account, peer.manifest.manifest_id())
+                .unwrap()
+                .is_none()
+        );
+    }
+
     fn install_checkpoint(
         store: &Store,
         local: AccountId,
+        peer_fixture: &PeerFixture,
         peer: AccountId,
         peer_manifest: ManifestId,
         state: ContactState,
     ) {
         let local_manifest = empty_manifest(local);
-        let descriptor = SyncDocumentDescriptor::relationship(RelationshipDocumentIdBody {
+        let relationship = RelationshipDocumentIdBody {
             version: WireVersion::new(),
             owner_account: local,
             peer_account: peer,
             generation: 1,
-        });
+        };
+        let descriptor = SyncDocumentDescriptor::relationship(relationship.clone());
+        let document_id = descriptor.derive_document_id().unwrap();
+        let event = relationship_fixture_event(peer_fixture, local);
+        let governance = validate_complete_governance(peer, &peer_fixture.governance).unwrap();
+        let mut catalog = ManifestCatalog::new();
+        catalog
+            .validate_and_insert(peer_fixture.manifest.manifest(), &peer_fixture.governance)
+            .unwrap();
+        let reduction = reduce_relationship_lane(RelationshipLaneInput {
+            selector: RelationshipLaneSelector {
+                event_account: peer,
+                peer_account: local,
+                device_id: peer_fixture.current_device.device_id(),
+                device_generation: peer_fixture.current_device.generation(),
+            },
+            governance: &governance,
+            events: std::slice::from_ref(&event),
+            freeze_openings: &[],
+            manifests: &catalog,
+            quarantine: RelationshipLaneQuarantine::default(),
+        })
+        .unwrap();
+        store
+            .relationships()
+            .append_verified_lane(local, &reduction)
+            .unwrap();
+        let relationship_descriptor =
+            crate::RelationshipDocumentDescriptor::new(relationship.clone()).unwrap();
+        let mut document = RelationshipDocument::new(relationship.clone()).unwrap();
+        document
+            .apply_record(&RelationshipDocumentRecord::relationship_event(&event).unwrap())
+            .unwrap();
+        let document_snapshot = document.save().unwrap();
+        let mut write = store.database().begin_write().unwrap();
+        crate::relationship::durable_write(&mut write).unwrap();
+        crate::relationship::reservation::install_materialized_for_test(&write, &relationship);
+        crate::documents::replace_relationship_document_in_transaction(
+            &write,
+            &relationship_descriptor,
+            None,
+            &document_snapshot.heads,
+            &document_snapshot.bytes,
+        )
+        .unwrap();
+        let mut account_usage = crate::relationship::read_account_usage(&write, local).unwrap();
+        let mut directory_usage = crate::relationship::read_directory_usage(&write).unwrap();
+        crate::relationship::apply_document_usage(
+            &mut account_usage,
+            &mut directory_usage,
+            0,
+            document.metrics().change_count,
+            0,
+            document_snapshot.bytes.len(),
+            true,
+        )
+        .unwrap();
+        crate::relationship::persist_usage(&write, &account_usage, &directory_usage).unwrap();
         let requested = provenance(30, peer, peer_manifest);
         let accepted = (state == ContactState::ACCEPTED)
             .then(|| provenance(31, local, local_manifest.manifest_id));
@@ -650,7 +1179,7 @@ mod tests {
             activity: BoundedVec::new(Vec::new()).unwrap(),
         };
         let peer_frontier =
-            peer_governance::build_frontier(local, peer, 0, false, &BTreeMap::new()).unwrap();
+            peer_governance::build_frontier(local, peer, 0, true, &BTreeMap::new()).unwrap();
         let checkpoint = AccountViewCheckpoint {
             version: WireVersion::new(),
             account_id: local,
@@ -661,10 +1190,10 @@ mod tests {
                 source_heads: BoundedVec::new(Vec::new()).unwrap(),
                 quarantine: RelationshipQuarantineFrontier::empty(local).unwrap(),
                 documents: AccountDocumentFrontiers::new(vec![AccountDocumentFrontier {
-                    document_id: descriptor.derive_document_id().unwrap(),
+                    document_id,
                     descriptor,
                     revision: 1,
-                    heads: SyncHeads::new(Vec::new()).unwrap(),
+                    heads: SyncHeads::new(document_snapshot.heads.clone()).unwrap(),
                 }])
                 .unwrap(),
                 peer_governance: AccountPeerGovernanceFrontiers::new(vec![peer_frontier]).unwrap(),
@@ -676,7 +1205,6 @@ mod tests {
             },
         };
         checkpoint.validate_integrity().unwrap();
-        let write = store.database().begin_write().unwrap();
         write
             .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
             .unwrap()
@@ -686,6 +1214,196 @@ mod tests {
             )
             .unwrap();
         write.commit().unwrap();
+    }
+
+    fn relationship_fixture_event(peer: &PeerFixture, local: AccountId) -> SignedRelationshipEvent {
+        let payload = RelationshipContactRequested {
+            version: WireVersion::new(),
+            request_id: FriendRequestId::from_bytes([32; 16]),
+            peer_account: local,
+            display_name: BoundedString::new("Peer".to_owned()).unwrap(),
+            avatar_included: false,
+        };
+        let id_body = RelationshipEventIdBody {
+            version: WireVersion::new(),
+            account_id: peer.account,
+            peer_account: local,
+            author_device_id: peer.current_device.device_id(),
+            author_device_generation: peer.current_device.generation(),
+            author_manifest_id: peer.manifest.manifest_id(),
+            lane_seq: 1,
+            previous_event_id: None,
+            causal_parents: RelationshipCausalParents::new(Vec::new()).unwrap(),
+            created_at_ms: 1,
+            event_kind: RelationshipEventKind::CONTACT_REQUESTED,
+            event_body: BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap(),
+        };
+        peer.current_device
+            .sign_relationship_event(RelationshipEventUnsigned {
+                version: WireVersion::new(),
+                event_id: derive_relationship_event_id(&id_body).unwrap(),
+                id_body,
+            })
+            .unwrap()
+    }
+
+    fn advance_quarantine_frontier(store: &Store, local: AccountId, peer: AccountId) {
+        let device = DeviceId::from_bytes([91; 32]);
+        let record = StoredRelationshipLaneQuarantine::new(
+            local,
+            local,
+            peer,
+            device,
+            1,
+            RelationshipLaneOverflowWitnessHash::from_bytes([92; 32]),
+            RelationshipLaneQuarantineState::UNPUBLISHED,
+            None,
+        )
+        .unwrap();
+        let body = RelationshipQuarantineSetHashBody::from_entries(
+            local,
+            vec![RelationshipQuarantineEntry::lane(record.clone())],
+        )
+        .unwrap();
+        let frontier = RelationshipQuarantineFrontier::new(
+            local,
+            1,
+            derive_relationship_quarantine_set_hash(&body).unwrap(),
+            1,
+            0,
+            0,
+        )
+        .unwrap();
+        let mut lane_key = [0_u8; 132];
+        lane_key[..32].copy_from_slice(local.as_bytes());
+        lane_key[32..64].copy_from_slice(local.as_bytes());
+        lane_key[64..96].copy_from_slice(peer.as_bytes());
+        lane_key[96..128].copy_from_slice(device.as_bytes());
+        lane_key[128..].copy_from_slice(&1_u32.to_be_bytes());
+        let write = store.database().begin_write().unwrap();
+        write
+            .open_table(schema::RELATIONSHIP_LANE_QUARANTINE)
+            .unwrap()
+            .insert(
+                lane_key.as_slice(),
+                encode_canonical_body(&record).unwrap().as_slice(),
+            )
+            .unwrap();
+        write
+            .open_table(schema::RELATIONSHIP_QUARANTINE_FRONTIER)
+            .unwrap()
+            .insert(
+                local.as_bytes().as_slice(),
+                encode_canonical_body(&frontier).unwrap().as_slice(),
+            )
+            .unwrap();
+        write.commit().unwrap();
+    }
+
+    fn advance_source_frontier(store: &Store, local: AccountId, peer: &PeerFixture) {
+        let scope_id = derive_scope_id(&ScopeIdBody::account(local)).unwrap();
+        let document_id = derive_document_id(&DocumentIdBody {
+            version: WireVersion::new(),
+            scope_id,
+            document_kind: DocumentKind::ACCOUNT_CORE,
+            partition: 0,
+            generation: 1,
+        })
+        .unwrap();
+        let manifest_id = empty_manifest(local).manifest_id;
+        let id_body = OperationIdBody {
+            version: WireVersion::new(),
+            account_id: local,
+            scope_id,
+            document_id,
+            author_device_id: peer.current_device.device_id(),
+            author_device_generation: peer.current_device.generation(),
+            author_manifest_id: manifest_id,
+            source_seq: 1,
+            previous_operation_id: None,
+            created_at_ms: 1,
+            carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
+            schema_version: 1,
+            payload: BoundedBytes::new(vec![1]).unwrap(),
+        };
+        let operation = peer
+            .current_device
+            .sign_operation(SignedOpUnsigned {
+                version: WireVersion::new(),
+                operation_id: derive_operation_id(&id_body).unwrap(),
+                id_body,
+            })
+            .unwrap();
+        let canonical = encode_canonical_body(&operation).unwrap();
+        let mut source_value = Vec::with_capacity(6 + canonical.len());
+        source_value.extend_from_slice(&1_u16.to_be_bytes());
+        source_value.extend_from_slice(&u32::try_from(canonical.len()).unwrap().to_be_bytes());
+        source_value.extend_from_slice(&canonical);
+        let selector = [
+            local.as_bytes().as_slice(),
+            peer.current_device.device_id().as_bytes(),
+            &peer.current_device.generation().to_be_bytes(),
+        ]
+        .concat();
+        let mut operation_key = selector.clone();
+        operation_key.extend_from_slice(&1_u64.to_be_bytes());
+        let mut head = Vec::with_capacity(42);
+        head.extend_from_slice(&1_u16.to_be_bytes());
+        head.extend_from_slice(&1_u64.to_be_bytes());
+        head.extend_from_slice(operation.unsigned.operation_id.as_bytes());
+        let mut usage = Vec::with_capacity(26);
+        usage.extend_from_slice(&1_u16.to_be_bytes());
+        usage.extend_from_slice(&1_u64.to_be_bytes());
+        usage.extend_from_slice(&1_u64.to_be_bytes());
+        usage.extend_from_slice(&u64::try_from(source_value.len()).unwrap().to_be_bytes());
+
+        let write = store.database().begin_write().unwrap();
+        write
+            .open_table(schema::LOCAL_SOURCE_LOG)
+            .unwrap()
+            .insert(operation_key.as_slice(), source_value.as_slice())
+            .unwrap();
+        write
+            .open_table(schema::LOCAL_SOURCE_HEADS)
+            .unwrap()
+            .insert(selector.as_slice(), head.as_slice())
+            .unwrap();
+        write
+            .open_table(schema::LOCAL_SOURCE_USAGE)
+            .unwrap()
+            .insert(local.as_bytes().as_slice(), usage.as_slice())
+            .unwrap();
+        write.commit().unwrap();
+    }
+
+    fn assert_invalid_prepared_has_no_writer_effects(
+        store: &Store,
+        local: AccountId,
+        peer: AccountId,
+        prepared: &PreparedAcceptedContactAdoption,
+    ) {
+        crate::peer_governance::reset_prepared_writer_activity();
+        assert!(matches!(
+            apply_prepared_accepted_contact_adoption(store, prepared, false),
+            Err(AcceptedContactManifestAdoptionError::InvalidPrepared)
+        ));
+        let activity = crate::peer_governance::prepared_writer_activity();
+        assert_eq!(activity.point_reads, 0);
+        assert!(
+            store
+                .peer_governance()
+                .snapshot(local, peer)
+                .unwrap()
+                .is_none()
+        );
+        assert!(store.hub_cards().current(peer).unwrap().is_none());
+        assert!(
+            store
+                .account_views()
+                .load_current_checkpoint(local)
+                .unwrap()
+                .is_some()
+        );
     }
 
     fn empty_manifest(account: AccountId) -> DeviceManifest {

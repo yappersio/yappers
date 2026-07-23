@@ -2,16 +2,16 @@ use hub_core::{
     codec::decode_canonical_body,
     governance::DeviceAuthorizedPayload,
     ids::{AccountId, AccountViewCheckpointId, CatalogId, DeviceId, ManifestId},
+    manifest::DeviceManifest,
     pairing_bootstrap::PairingBootstrapBundle,
 };
 use hub_viewbase::validate_complete_governance;
-use redb::{ReadableTable, Table};
+use redb::ReadableTable;
 
 use crate::{StoreError, schema};
 
 use super::{
-    MAX_PAIRING_BOOTSTRAP_BYTES_TOTAL, PairingBootstrapSnapshot, PairingBootstrapStage,
-    PairingBootstrapStoreError, audit_table, bootstrap_snapshot_in_write,
+    PairingBootstrapSnapshot, PairingBootstrapStage, PairingBootstrapStoreError, state,
     value::{decode_value, encode_value},
 };
 
@@ -19,6 +19,8 @@ pub(super) const READY_STATE_BYTES: usize = 201;
 
 const WRITER_ENABLED: u8 = 1;
 const WRITER_DISABLED: u8 = 2;
+const PREPARED_WRITER_MANIFEST_DIGEST_DOMAIN: &str =
+    "hub.prepared-pairing-writer-manifest-transition.v1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PairingWriterSelector {
@@ -52,6 +54,45 @@ pub enum PairingWriterManifestOutcome {
     AlreadyCurrent,
     Disabled,
     AlreadyDisabled,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PreparedWriterManifestTransition {
+    account_id: AccountId,
+    expected_manifest_id: ManifestId,
+    target_manifest_id: ManifestId,
+    mutation: state::PreparedBootstrapMutation,
+    proposed_row: Option<Vec<u8>>,
+    outcome: PairingWriterManifestOutcome,
+    digest: [u8; 32],
+    _seal: WriterManifestTransitionSeal,
+}
+
+#[derive(Clone, Debug)]
+struct WriterManifestTransitionSeal;
+
+pub(crate) struct CheckedWriterManifestTransition<'prepared, 'write> {
+    prepared: &'prepared PreparedWriterManifestTransition,
+    mutation: state::CheckedBootstrapMutation<'prepared, 'write>,
+    _seal: WriterManifestTransitionSeal,
+}
+
+impl PreparedWriterManifestTransition {
+    pub(crate) const fn account_id(&self) -> AccountId {
+        self.account_id
+    }
+
+    pub(crate) const fn target_manifest_id(&self) -> ManifestId {
+        self.target_manifest_id
+    }
+
+    pub(crate) const fn outcome(&self) -> PairingWriterManifestOutcome {
+        self.outcome
+    }
+
+    pub(crate) const fn digest(&self) -> [u8; 32] {
+        self.digest
+    }
 }
 
 impl PairingWriterAuthority {
@@ -126,43 +167,95 @@ fn enforce_writer(
     Ok(())
 }
 
-pub(crate) fn mark_ready_in_write(
-    write: &redb::WriteTransaction,
-    account_id: AccountId,
-    ready: PairingReadyState,
-) -> Result<(), PairingBootstrapStoreError> {
-    let current = bootstrap_snapshot_in_write(write, account_id)?
-        .ok_or(PairingBootstrapStoreError::InvalidBootstrap)?;
-    validate_ready_state(&current.bundle, &ready)?;
-    if current.stage == PairingBootstrapStage::Ready {
-        return if current.ready == Some(ready) {
-            Ok(())
-        } else {
-            Err(PairingBootstrapStoreError::ReadyConflict)
-        };
-    }
-    let next = PairingBootstrapSnapshot {
-        stage: PairingBootstrapStage::Ready,
-        ready: Some(ready),
-        bundle: current.bundle,
-    };
-    let encoded = encode_value(&next)?;
-    let mut table = write
-        .open_table(schema::PAIRING_BOOTSTRAPS)
-        .map_err(StoreError::from)?;
-    replace_within_quota(&mut table, account_id, encoded.as_slice())?;
-    Ok(())
-}
-
-pub(crate) fn advance_writer_manifest_in_write(
-    write: &redb::WriteTransaction,
+pub(crate) fn prepare_writer_manifest_transition_in_read(
+    read: &redb::ReadTransaction,
     account_id: AccountId,
     expected_manifest_id: ManifestId,
-    target_manifest: &hub_core::manifest::DeviceManifest,
-) -> Result<PairingWriterManifestOutcome, PairingBootstrapStoreError> {
-    let Some(current) = bootstrap_snapshot_in_write(write, account_id)? else {
-        return Ok(PairingWriterManifestOutcome::NotManaged);
+    target_manifest: &DeviceManifest,
+) -> Result<PreparedWriterManifestTransition, PairingBootstrapStoreError> {
+    let expected_row = raw_row_in_read(read, account_id)?;
+    let decision = prepare_writer_manifest_decision(
+        account_id,
+        expected_manifest_id,
+        target_manifest,
+        expected_row.as_deref(),
+    )?;
+    let mutation = state::prepare_mutation_in_read(
+        read,
+        account_id,
+        decision
+            .proposed_row
+            .clone()
+            .or_else(|| expected_row.clone()),
+    )?;
+    let mut prepared = PreparedWriterManifestTransition {
+        account_id,
+        expected_manifest_id,
+        target_manifest_id: target_manifest.manifest_id,
+        mutation,
+        proposed_row: decision.proposed_row,
+        outcome: decision.outcome,
+        digest: [0; 32],
+        _seal: WriterManifestTransitionSeal,
     };
+    prepared.digest = derive_writer_manifest_transition_digest(&prepared);
+    Ok(prepared)
+}
+
+pub(crate) fn check_prepared_writer_manifest_transition_in_write<'prepared, 'write>(
+    write: &'write redb::WriteTransaction,
+    prepared: &'prepared PreparedWriterManifestTransition,
+) -> Result<CheckedWriterManifestTransition<'prepared, 'write>, PairingBootstrapStoreError> {
+    if derive_writer_manifest_transition_digest(prepared) != prepared.digest
+        || prepared
+            .proposed_row
+            .as_deref()
+            .is_some_and(|row| prepared.mutation.proposed_row() != Some(row))
+    {
+        return Err(PairingBootstrapStoreError::Corrupt(
+            "prepared pairing writer manifest transition is invalid",
+        ));
+    }
+    let mutation = state::check_prepared_in_write(write, &prepared.mutation)?;
+    Ok(CheckedWriterManifestTransition {
+        prepared,
+        mutation,
+        _seal: WriterManifestTransitionSeal,
+    })
+}
+
+pub(crate) fn apply_checked_writer_manifest_transition_in_write(
+    checked: CheckedWriterManifestTransition<'_, '_>,
+) -> Result<PairingWriterManifestOutcome, PairingBootstrapStoreError> {
+    let CheckedWriterManifestTransition {
+        prepared,
+        mutation,
+        _seal: _,
+    } = checked;
+    if prepared.proposed_row.is_some() {
+        state::apply_checked_in_write(mutation)?;
+    }
+    Ok(prepared.outcome)
+}
+
+struct WriterManifestDecision {
+    proposed_row: Option<Vec<u8>>,
+    outcome: PairingWriterManifestOutcome,
+}
+
+fn prepare_writer_manifest_decision(
+    account_id: AccountId,
+    expected_manifest_id: ManifestId,
+    target_manifest: &DeviceManifest,
+    expected_row: Option<&[u8]>,
+) -> Result<WriterManifestDecision, PairingBootstrapStoreError> {
+    let Some(expected_row) = expected_row else {
+        return Ok(WriterManifestDecision {
+            proposed_row: None,
+            outcome: PairingWriterManifestOutcome::NotManaged,
+        });
+    };
+    let current = decode_value(expected_row, account_id)?;
     let mut ready = current
         .ready
         .ok_or(PairingBootstrapStoreError::WriterCatchingUp)?;
@@ -194,7 +287,10 @@ pub(crate) fn advance_writer_manifest_in_write(
         });
     let (next_authority, outcome) = match (ready.writer_authority, target) {
         (PairingWriterAuthority::Disabled, None) => {
-            return Ok(PairingWriterManifestOutcome::AlreadyDisabled);
+            return Ok(WriterManifestDecision {
+                proposed_row: None,
+                outcome: PairingWriterManifestOutcome::AlreadyDisabled,
+            });
         }
         (PairingWriterAuthority::Disabled, Some(_)) => {
             return Err(PairingBootstrapStoreError::WriterUnauthorized);
@@ -210,7 +306,10 @@ pub(crate) fn advance_writer_manifest_in_write(
                 return Err(PairingBootstrapStoreError::WriterUnauthorized);
             }
             if current == target_manifest.manifest_id {
-                return Ok(PairingWriterManifestOutcome::AlreadyCurrent);
+                return Ok(WriterManifestDecision {
+                    proposed_row: None,
+                    outcome: PairingWriterManifestOutcome::AlreadyCurrent,
+                });
             }
             if current != expected_manifest_id {
                 return Err(PairingBootstrapStoreError::WriterUnauthorized);
@@ -229,37 +328,64 @@ pub(crate) fn advance_writer_manifest_in_write(
         ready: Some(ready),
         bundle: current.bundle,
     };
-    let encoded = encode_value(&next)?;
-    let mut table = write
-        .open_table(schema::PAIRING_BOOTSTRAPS)
-        .map_err(StoreError::from)?;
-    replace_within_quota(&mut table, account_id, encoded.as_slice())?;
-    Ok(outcome)
+    Ok(WriterManifestDecision {
+        proposed_row: Some(encode_value(&next)?),
+        outcome,
+    })
 }
 
-fn replace_within_quota(
-    table: &mut Table<'_, &[u8], &[u8]>,
+fn raw_row_in_read(
+    read: &redb::ReadTransaction,
     account_id: AccountId,
-    encoded: &[u8],
-) -> Result<(), PairingBootstrapStoreError> {
-    let usage = audit_table(table)?;
-    let previous_len = table
-        .get(account_id.as_bytes().as_slice())
-        .map_err(StoreError::from)?
-        .map(|value| value.value().len())
-        .ok_or(PairingBootstrapStoreError::InvalidBootstrap)?;
-    let next_bytes = usage
-        .bytes
-        .checked_sub(previous_len)
-        .and_then(|bytes| bytes.checked_add(encoded.len()))
-        .ok_or(PairingBootstrapStoreError::InstallQuotaExceeded)?;
-    if next_bytes > MAX_PAIRING_BOOTSTRAP_BYTES_TOTAL {
-        return Err(PairingBootstrapStoreError::InstallQuotaExceeded);
-    }
-    table
-        .insert(account_id.as_bytes().as_slice(), encoded)
+) -> Result<Option<Vec<u8>>, PairingBootstrapStoreError> {
+    let table = read
+        .open_table(schema::PAIRING_BOOTSTRAPS)
         .map_err(StoreError::from)?;
-    Ok(())
+    let value = table
+        .get(account_id.as_bytes().as_slice())
+        .map_err(StoreError::from)?;
+    Ok(value.map(|value| value.value().to_vec()))
+}
+
+fn derive_writer_manifest_transition_digest(
+    prepared: &PreparedWriterManifestTransition,
+) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hash_digest_part(
+        &mut hasher,
+        PREPARED_WRITER_MANIFEST_DIGEST_DOMAIN.as_bytes(),
+    );
+    hash_digest_part(&mut hasher, prepared.account_id.as_bytes());
+    hash_digest_part(&mut hasher, prepared.expected_manifest_id.as_bytes());
+    hash_digest_part(&mut hasher, prepared.target_manifest_id.as_bytes());
+    hash_digest_part(&mut hasher, &prepared.mutation.digest());
+    hash_digest_part(
+        &mut hasher,
+        &[writer_manifest_outcome_tag(prepared.outcome)],
+    );
+    match prepared.proposed_row.as_deref() {
+        Some(row) => {
+            hash_digest_part(&mut hasher, &[1]);
+            hash_digest_part(&mut hasher, row);
+        }
+        None => hash_digest_part(&mut hasher, &[0]),
+    }
+    *hasher.finalize().as_bytes()
+}
+
+fn writer_manifest_outcome_tag(outcome: PairingWriterManifestOutcome) -> u8 {
+    match outcome {
+        PairingWriterManifestOutcome::NotManaged => 1,
+        PairingWriterManifestOutcome::Advanced => 2,
+        PairingWriterManifestOutcome::AlreadyCurrent => 3,
+        PairingWriterManifestOutcome::Disabled => 4,
+        PairingWriterManifestOutcome::AlreadyDisabled => 5,
+    }
+}
+
+fn hash_digest_part(hasher: &mut blake3::Hasher, bytes: &[u8]) {
+    hasher.update(&(bytes.len() as u64).to_be_bytes());
+    hasher.update(bytes);
 }
 
 pub(crate) fn target_device(
@@ -453,3 +579,7 @@ mod tests {
         assert!(decode_ready_state(&encoded_disabled).is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "ready/tests.rs"]
+mod prepared_transition_tests;

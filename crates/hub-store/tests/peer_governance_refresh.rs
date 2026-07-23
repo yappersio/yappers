@@ -360,7 +360,7 @@ fn begin_refresh_survives_restart_before_first_page() {
 fn begin_refresh_marks_existing_frontier_fail_closed() {
     let temp = tempfile::tempdir().unwrap();
     let local_account = AccountId::from_bytes([31; 32]);
-    let (peer_account, _, authorize, target_manifest_id) = peer_closure();
+    let (peer_account, responder, authorize, target_manifest_id) = peer_closure();
     let requester = DeviceKeyBundle::generate(
         1,
         &mut ScriptEntropy {
@@ -386,6 +386,43 @@ fn begin_refresh_marks_existing_frontier_fail_closed() {
             limit: 16,
         })
         .unwrap();
+    let entry = PeerGovernanceEvidenceEntry {
+        governance_op_id: authorize.unsigned.governance_op_id,
+        envelope_digest: derive_peer_governance_envelope_digest(&authorize).unwrap(),
+    };
+    let closure = PeerGovernanceClosureIdBody {
+        version: WireVersion::new(),
+        local_account,
+        peer_account,
+        target_manifest_id,
+        target_governance_op_ids: request.unsigned.target_governance_op_ids.clone(),
+        evidence_set_hash: derive_peer_governance_evidence_set_hash(
+            &PeerGovernanceEvidenceSetHashBody::new(local_account, peer_account, vec![entry])
+                .unwrap(),
+        )
+        .unwrap(),
+        record_count: 1,
+    };
+    let page = responder
+        .sign_peer_governance_page(PeerGovernancePageUnsigned {
+            version: WireVersion::new(),
+            request_id: request.request_id,
+            request_nonce: request.unsigned.request_nonce,
+            local_account,
+            peer_account,
+            target_manifest_id,
+            responder_device_id: responder.device_id(),
+            responder_device_generation: responder.generation(),
+            responder_manifest_id: target_manifest_id,
+            initiator_endpoint_id: request.unsigned.initiator_endpoint_id,
+            responder_endpoint_id: request.unsigned.responder_endpoint_id,
+            closure_id: derive_peer_governance_closure_id(&closure).unwrap(),
+            page_index: 0,
+            envelopes: BoundedVec::new(vec![authorize.clone()]).unwrap(),
+            next_cursor: None,
+            complete: true,
+        })
+        .unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     let initial = store
         .peer_governance()
@@ -407,13 +444,30 @@ fn begin_refresh_marks_existing_frontier_fail_closed() {
     drop(store);
 
     let reopened = Store::open(Some(temp.path())).unwrap();
-    assert!(
-        reopened
-            .peer_governance()
-            .snapshot(local_account, peer_account)
-            .unwrap()
-            .unwrap()
-            .frontier
-            .refresh_required
-    );
+    reopened
+        .peer_governance_refresh()
+        .stage_page(&page)
+        .unwrap();
+    reopened
+        .peer_governance_refresh()
+        .complete(local_account, peer_account, &closure, &[])
+        .unwrap();
+    let refreshed = reopened
+        .peer_governance()
+        .snapshot(local_account, peer_account)
+        .unwrap()
+        .unwrap();
+    assert_eq!(refreshed.operations, vec![authorize]);
+    assert!(!refreshed.frontier.refresh_required);
+    assert_eq!(refreshed.frontier.revision, blocked.revision + 1);
+    drop(reopened);
+
+    let reopened = Store::open(Some(temp.path())).unwrap();
+    let refreshed = reopened
+        .peer_governance()
+        .snapshot(local_account, peer_account)
+        .unwrap()
+        .unwrap();
+    assert!(!refreshed.frontier.refresh_required);
+    assert_eq!(refreshed.frontier.revision, blocked.revision + 1);
 }

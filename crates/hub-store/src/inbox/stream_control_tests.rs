@@ -535,7 +535,7 @@ fn revoked_sender_manifest_rejects_stream_control_without_inbox_effects() {
         )
         .unwrap_err();
 
-    assert!(matches!(error, InboxStoreError::SenderManifestStale));
+    assert!(matches!(error, InboxStoreError::SenderAuthorityChanged));
     assert_eq!(
         store
             .inbox()

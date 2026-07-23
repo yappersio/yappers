@@ -3,7 +3,7 @@ use hub_core::{
         AccountDocumentFrontier, AccountDocumentFrontiers, AccountEvidenceFrontier,
         AccountGovernanceHeads, AccountPeerGovernanceFrontiers, AccountViewCheckpoint,
     },
-    bounded::BoundedBytes,
+    bounded::{BoundedBytes, BoundedString},
     codec::{decode_canonical_body, encode_canonical_body},
     device_sync::SyncHeads,
     document::RelationshipDocumentIdBody,
@@ -18,7 +18,15 @@ use hub_core::{
         AccountId, DeliveryId, FriendRequestId, GovernanceOpId, IrohEndpointId, MailboxInboxId,
         ManifestId, PacketId, PairingSessionId, RelationshipEventId,
     },
-    manifest::{DeviceManifest, DirectAddresses, RelayUrls, TransportBindingUnsigned},
+    limits::DIRECT_ADDRESS_STRING_BYTES,
+    manifest::{
+        DeviceManifest, DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof,
+        ManifestProofBytes, RelayUrls, TransportBindingUnsigned,
+    },
+    pairing::{
+        PairingApproverChallenge, PairingDirectAddresses, PairingPreAuthorizationTranscript,
+        PairingRelayUrls, PairingSessionOffer, PairingSessionSecret,
+    },
     pairing_bootstrap::{
         PairingBootstrapBundle, PairingBootstrapCatchUpPlan, PairingBootstrapDocuments,
     },
@@ -42,18 +50,21 @@ use hub_core::{
     },
     wire::{
         ContentType, DocumentKind, FriendDecisionKind, FriendSubmissionSecret, PacketKind,
-        PairingTranscriptDigest, PayloadClass, ReceiptStatus, RelationshipEventKind, WireVersion,
+        PairingMode, PairingNonce, PayloadClass, ReceiptStatus, RelationshipEventKind, WireVersion,
     },
 };
 use hub_crypto::{
-    AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, PacketMetadata, VerifiedPacket,
-    VerifiedReceipt, decrypt_verified_packet, encrypt_packet, encrypt_packet_with_nonce,
+    AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
+    PacketMetadata, PairingExporterSecret, VaultRecord, VerifiedPacket, VerifiedReceipt,
+    create_pairing_authorization_proposal, decrypt_verified_packet, encrypt_packet,
+    encrypt_packet_with_nonce, open_pairing_bootstrap, seal_pairing_bootstrap,
     verify_receipt_for_manifest,
 };
 use hub_store::{
     AccountViewCheckpointStoreError, DocumentDescriptor, InboxReceiveContext, InboxReceiveKind,
-    InboxStoreError, PairingBootstrapStoreError, PeerGovernanceSnapshot, RelationshipStoreError,
-    SenderSelector, StagedRelationshipPublication, Store, UntrustedAccountViewEvidence,
+    InboxStoreError, PairedIdentity, PairingBootstrapStoreError, PeerGovernanceSnapshot,
+    RelationshipStoreError, SenderSelector, StagedRelationshipPublication, Store,
+    UntrustedAccountViewEvidence,
 };
 use hub_viewbase::{
     AccountReducerInput, CompleteGovernance, DocumentCatalog, ExternalContactEvidenceCatalog,
@@ -207,27 +218,103 @@ fn pairing_catch_up_blocks_authored_relationship_before_mutation() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     let authorization = fixture.initial_sender_governance.as_slice()[0].clone();
+    let target = DeviceKeyBundle::generate(
+        1,
+        &mut ScriptEntropy {
+            values: [[94; 32], [95; 32], [96; 32]],
+            index: 0,
+        },
+    )
+    .unwrap();
+    let target_endpoint_secret = IrohEndpointSecret::from_bytes([90; 32]);
+    let source_binding = fixture
+        .initial_sender_manifest
+        .id_body
+        .active_devices
+        .as_slice()[0]
+        .transport_binding
+        .clone();
+    let session_id = PairingSessionId::from_bytes([90; 16]);
+    let proof = ManifestGovernanceProof {
+        version: WireVersion::new(),
+        manifest: fixture.initial_sender_manifest.clone(),
+        governance_operations: GovernanceProofOperations::new(
+            fixture.initial_sender_governance.as_slice().to_vec(),
+        )
+        .unwrap(),
+        checkpoint: None,
+    };
+    let transcript = PairingPreAuthorizationTranscript {
+        version: WireVersion::new(),
+        offer: PairingSessionOffer {
+            version: WireVersion::new(),
+            mode: PairingMode::QR,
+            session_id,
+            expires_at_ms: 300_000,
+            initiator_endpoint_id: target_endpoint_secret.endpoint_id(),
+            initiator_device_id: target.device_id(),
+            proposed_device_generation: target.generation(),
+            signing_public_key: target.signing_key().public_key(),
+            encryption_public_key: target.encryption_key().public_key(),
+            direct_addresses: PairingDirectAddresses::new(vec![
+                BoundedString::<DIRECT_ADDRESS_STRING_BYTES>::new("127.0.0.1:4041".into()).unwrap(),
+            ])
+            .unwrap(),
+            relay_urls: PairingRelayUrls::new(Vec::new()).unwrap(),
+            initiator_nonce: PairingNonce::from_bytes([91; 32]),
+        },
+        challenge: PairingApproverChallenge {
+            version: WireVersion::new(),
+            mode: PairingMode::QR,
+            session_id,
+            requested_account_id: fixture.account(),
+            approver_endpoint_id: source_binding.unsigned.iroh_endpoint_id,
+            approver_device_id: fixture.device.device_id(),
+            approver_device_generation: fixture.device.generation(),
+            approver_manifest_id: fixture.initial_sender_manifest.manifest_id,
+            approver_encryption_public_key: fixture.device.encryption_key().public_key(),
+            approver_transport_binding: source_binding.clone(),
+            approver_nonce: PairingNonce::from_bytes([92; 32]),
+            manifest_authority:
+                hub_core::manifest_authority::ManifestAuthorityCarrier::inline_for_pairing(
+                    ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap(),
+                    session_id,
+                    fixture.device.device_id(),
+                    fixture.device.generation(),
+                    hub_core::wire::Ed25519Signature::from_bytes([93; 64]),
+                )
+                .unwrap(),
+        },
+    };
+    let proposal = create_pairing_authorization_proposal(&target, &transcript, 1).unwrap();
+    let paired_authorization = fixture
+        .root
+        .authorize_device(
+            &target,
+            proposal.initial_transport_binding.clone(),
+            fixture.initial_sender_manifest.id_body.mailbox_inbox_id,
+            refs([authorization.unsigned.governance_op_id]),
+            1,
+        )
+        .unwrap();
+    let pairing_governance = vec![authorization.clone(), paired_authorization.clone()];
+    let pairing_manifest = validate_complete_governance(fixture.account(), &pairing_governance)
+        .unwrap()
+        .authority_snapshot()
+        .unwrap()
+        .manifest()
+        .clone();
     let bundle = PairingBootstrapBundle {
         version: WireVersion::new(),
-        session_id: PairingSessionId::from_bytes([90; 16]),
-        transcript_digest: PairingTranscriptDigest::from_bytes([91; 32]),
-        authorization_operation_id: authorization.unsigned.governance_op_id,
-        authorization_operation: authorization,
-        source_transport_binding: fixture
-            .initial_sender_manifest
-            .id_body
-            .active_devices
-            .as_slice()[0]
-            .transport_binding
-            .clone(),
-        manifest: fixture.initial_sender_manifest.clone(),
+        session_id,
+        transcript_digest: proposal.transcript_digest,
+        authorization_operation_id: paired_authorization.unsigned.governance_op_id,
+        authorization_operation: paired_authorization,
+        source_transport_binding: source_binding,
+        manifest: pairing_manifest.clone(),
         account_route: None,
         catch_up: PairingBootstrapCatchUpPlan {
-            governance_heads: fixture
-                .initial_sender_manifest
-                .id_body
-                .governance_heads
-                .clone(),
+            governance_heads: pairing_manifest.id_body.governance_heads.clone(),
             governance_page_records: 512,
             document_catalog_page_records: 256,
             require_complete_governance: true,
@@ -235,9 +322,36 @@ fn pairing_catch_up_blocks_authored_relationship_before_mutation() {
         },
         document_hints: PairingBootstrapDocuments::new(Vec::new()).unwrap(),
     };
+    let vault = VaultRecord::seal_device_windows(
+        fixture.account(),
+        &target,
+        &target_endpoint_secret,
+        &mut ScriptEntropy::new(),
+    )
+    .unwrap();
+    let paired = PairedIdentity::new(vault, transcript.clone(), proposal).unwrap();
+    store.stage_paired_identity(&paired).unwrap();
+    let session = PairingSessionSecret::from_bytes([94; 32]);
+    let exporter = PairingExporterSecret::try_from_bytes([95; 32]).unwrap();
+    let envelope = seal_pairing_bootstrap(
+        &session,
+        &exporter,
+        &transcript,
+        &bundle,
+        &mut ScriptEntropy::new(),
+    )
+    .unwrap();
+    let opened = open_pairing_bootstrap(
+        target.encryption_key(),
+        &session,
+        &exporter,
+        &transcript,
+        &envelope,
+    )
+    .unwrap();
     store
         .pairing_bootstraps()
-        .install(&bundle, fixture.initial_sender_governance.as_slice())
+        .install_opened_for_pending_identity(&opened, &pairing_governance)
         .unwrap();
     let event =
         fixture.event_with_manifest(fixture.initial_sender_manifest.manifest_id, 1, None, 93);
@@ -2510,15 +2624,20 @@ impl Fixture {
         .derive_root_signing_key()
         .unwrap();
         let device = DeviceKeyBundle::generate(1, &mut ScriptEntropy::new()).unwrap();
+        let endpoint_secret = IrohEndpointSecret::from_bytes([8; 32]);
         let binding = device
             .sign_transport_binding(TransportBindingUnsigned {
                 version: WireVersion::new(),
                 account_id: root.account_id(),
                 device_id: device.device_id(),
                 device_generation: 1,
-                iroh_endpoint_id: IrohEndpointId::from_bytes([8; 32]),
+                iroh_endpoint_id: endpoint_secret.endpoint_id(),
                 addressing_generation: 1,
-                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                direct_addresses: DirectAddresses::new(vec![
+                    BoundedString::<DIRECT_ADDRESS_STRING_BYTES>::new("127.0.0.1:4040".into())
+                        .unwrap(),
+                ])
+                .unwrap(),
                 relay_urls: RelayUrls::new(Vec::new()).unwrap(),
             })
             .unwrap();
@@ -3471,7 +3590,13 @@ impl ScriptEntropy {
 
 impl EntropySource for ScriptEntropy {
     fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
-        destination.copy_from_slice(&self.values[self.index]);
+        let value = self
+            .values
+            .get(self.index)
+            .ok_or(EntropyError::Unavailable)?;
+        for (index, byte) in destination.iter_mut().enumerate() {
+            *byte = value[index % value.len()];
+        }
         self.index += 1;
         Ok(())
     }

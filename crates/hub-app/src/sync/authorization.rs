@@ -24,6 +24,21 @@ pub struct AuthorizedPeerContext {
 
 pub(crate) type CurrentTransportBindings = BTreeMap<(DeviceId, u32), TransportBinding>;
 
+pub(crate) struct AuthorizedManifestRefreshRequester<'a> {
+    active: &'a hub_core::manifest::ActiveDeviceEntry,
+    binding: &'a TransportBinding,
+}
+
+impl AuthorizedManifestRefreshRequester<'_> {
+    pub(crate) const fn active(&self) -> &hub_core::manifest::ActiveDeviceEntry {
+        self.active
+    }
+
+    pub(crate) const fn binding(&self) -> &TransportBinding {
+        self.binding
+    }
+}
+
 pub(crate) struct AccountAuthorityOwner {
     account_id: AccountId,
     current_manifest: DeviceManifest,
@@ -252,20 +267,16 @@ impl AccountAuthorityOwner {
         device_id: DeviceId,
         device_generation: u32,
         endpoint_id: IrohEndpointId,
-    ) -> Result<&hub_core::manifest::ActiveDeviceEntry, AuthorizedPeerError> {
+    ) -> Result<AuthorizedManifestRefreshRequester<'_>, AuthorizedPeerError> {
         if self.current_manifest.manifest_id != manifest_id {
             return Err(AuthorizedPeerError::CurrentManifestChanged);
         }
         let active = self.active_peer(device_id, device_generation)?;
-        if self
-            .current_binding(device_id, device_generation)?
-            .unsigned
-            .iroh_endpoint_id
-            != endpoint_id
-        {
+        let binding = self.current_binding(device_id, device_generation)?;
+        if binding.unsigned.iroh_endpoint_id != endpoint_id {
             return Err(AuthorizedPeerError::EndpointMismatch);
         }
-        Ok(active)
+        Ok(AuthorizedManifestRefreshRequester { active, binding })
     }
 
     pub(crate) fn install_current_binding(

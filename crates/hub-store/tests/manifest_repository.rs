@@ -12,12 +12,15 @@ use hub_core::{
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
 use hub_store::{
     MAX_MANIFEST_CANDIDATES_PER_ACCOUNT, MAX_MANIFEST_PAGE_RECORDS, ManifestPutOutcome,
-    ManifestRepository, ManifestStoreError, Store,
+    ManifestRepository, ManifestStoreError, Store, StoreError,
 };
 use hub_viewbase::{ManifestCatalog, ValidatedManifest, reduce_governance};
-use redb::TableDefinition;
+use redb::{ReadableTable, TableDefinition};
 
 const MANIFESTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("manifests");
+const MANIFEST_STATE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("manifest_state");
+const MANIFEST_CANDIDATE_STATE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("manifest_candidate_state");
 const MNEMONIC_A: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 const MNEMONIC_B: &str =
@@ -118,6 +121,95 @@ fn candidate_removal_cannot_touch_same_key_in_trusted_store() {
 }
 
 #[test]
+fn candidate_global_revision_survives_empty_state_and_prevents_aba() {
+    let temp = tempfile::tempdir().unwrap();
+    let account_id = AccountId::from_bytes([42; 32]);
+    let candidate = manifest(account_id, 1);
+    let store = Store::open(Some(temp.path())).unwrap();
+    let repository = store.manifests();
+
+    repository.put_candidate(&candidate).unwrap();
+    assert_eq!(
+        candidate_state(&store),
+        (1, 1, persisted_value(&candidate).len() as u64)
+    );
+    assert!(
+        repository
+            .remove_candidate(account_id, candidate.manifest_id)
+            .unwrap()
+    );
+    assert_eq!(candidate_state(&store), (2, 0, 0));
+    repository.put_candidate(&candidate).unwrap();
+    assert_eq!(candidate_state(&store).0, 3);
+    drop(store);
+
+    let reopened = Store::open(Some(temp.path())).unwrap();
+    assert_eq!(candidate_state(&reopened).0, 3);
+    assert_eq!(
+        reopened
+            .manifests()
+            .get_candidate(account_id, candidate.manifest_id)
+            .unwrap(),
+        Some(candidate)
+    );
+}
+
+#[test]
+fn startup_rejects_invalid_candidate_global_state() {
+    for corruption in ["missing", "mismatch", "impossible-parity"] {
+        let temp = tempfile::tempdir().unwrap();
+        let candidate = manifest(AccountId::from_bytes([43; 32]), 1);
+        let store = Store::open(Some(temp.path())).unwrap();
+        store.manifests().put_candidate(&candidate).unwrap();
+        if corruption == "impossible-parity" {
+            store
+                .manifests()
+                .remove_candidate(candidate.id_body.account_id, candidate.manifest_id)
+                .unwrap();
+        }
+        let path = store.database_path();
+        drop(store);
+
+        let database = redb::Database::open(&path).unwrap();
+        let write = database.begin_write().unwrap();
+        {
+            let mut states = write.open_table(MANIFEST_CANDIDATE_STATE).unwrap();
+            match corruption {
+                "missing" => {
+                    states.remove(b"global".as_slice()).unwrap();
+                }
+                "mismatch" => {
+                    let value =
+                        candidate_state_value(2, 2, persisted_value(&candidate).len() as u64);
+                    states
+                        .insert(b"global".as_slice(), value.as_slice())
+                        .unwrap();
+                }
+                "impossible-parity" => {
+                    states.remove(b"global".as_slice()).unwrap();
+                    let value = candidate_state_value(1, 0, 0);
+                    states
+                        .insert(b"global".as_slice(), value.as_slice())
+                        .unwrap();
+                }
+                _ => unreachable!(),
+            }
+        }
+        write.commit().unwrap();
+        drop(database);
+
+        let expected = match corruption {
+            "impossible-parity" => "manifest candidate state is invalid",
+            _ => "manifest candidate state mismatches rows",
+        };
+        assert!(
+            matches!(Store::open(Some(temp.path())), Err(StoreError::Corrupt(message)) if message == expected),
+            "{corruption}"
+        );
+    }
+}
+
+#[test]
 fn candidate_promotion_is_atomic_idempotent_and_durable() {
     let temp = tempfile::tempdir().expect("tempdir");
     let validated = validated_manifest(MNEMONIC_A, 8);
@@ -148,6 +240,7 @@ fn candidate_promotion_is_atomic_idempotent_and_durable() {
             .expect("candidate removed")
             .is_none()
     );
+    assert_eq!(candidate_state(&store), (2, 0, 0));
     assert_eq!(
         repository
             .promote_candidate(&validated)
@@ -159,6 +252,7 @@ fn candidate_promotion_is_atomic_idempotent_and_durable() {
 
     let reopened = Store::open(Some(temp.path())).expect("reopen");
     let repository = reopened.manifests();
+    assert_eq!(candidate_state(&reopened), (2, 0, 0));
     assert_eq!(
         repository
             .get_trusted(account_id, value.manifest_id)
@@ -204,17 +298,25 @@ fn failed_promotion_keeps_candidate_and_trusted_store_unchanged() {
 
     let database = redb::Database::open(&database_path).expect("raw database");
     let write = database.begin_write().expect("write");
+    let mut stored_bytes = 0_usize;
     {
         let mut trusted = write.open_table(MANIFESTS).expect("trusted manifests");
         for generation in 1..=hub_store::MAX_MANIFESTS_PER_ACCOUNT as u32 {
             let occupied = manifest(account_id, generation);
             let key = manifest_key(account_id, occupied.manifest_id);
             let encoded = persisted_value(&occupied);
+            stored_bytes += encoded.len();
             trusted
                 .insert(key.as_slice(), encoded.as_slice())
                 .expect("quota fixture");
         }
     }
+    insert_manifest_state(
+        &write,
+        account_id,
+        hub_store::MAX_MANIFESTS_PER_ACCOUNT,
+        stored_bytes,
+    );
     write.commit().expect("commit quota fixture");
     drop(database);
 
@@ -329,6 +431,7 @@ fn page_byte_budget_returns_continuation_without_losing_rows() {
                 .expect("insert trusted row");
         }
     }
+    insert_manifest_state(&write, account_id, rows.len(), stored_bytes);
     write.commit().expect("commit");
     drop(database);
 
@@ -461,19 +564,9 @@ fn corrupt_value_is_rejected_and_never_overwritten() {
     write.commit().expect("commit");
     drop(database);
 
-    let reopened = Store::open(Some(temp.path())).expect("reopen");
-    let repository = ManifestRepository::new(&reopened);
     assert!(matches!(
-        repository.get_trusted(account_id, corrupt.manifest_id),
-        Err(ManifestStoreError::Corrupt(
-            "manifest value header is truncated"
-        ))
-    ));
-    assert!(matches!(
-        repository.put_trusted(&validated),
-        Err(ManifestStoreError::Corrupt(
-            "manifest value header is truncated"
-        ))
+        Store::open(Some(temp.path())),
+        Err(StoreError::Corrupt("trusted manifest value is invalid"))
     ));
 }
 
@@ -504,11 +597,60 @@ fn key_account_mismatch_is_typed_corruption() {
     write.commit().expect("commit");
     drop(database);
 
-    let reopened = Store::open(Some(temp.path())).expect("reopen");
     assert!(matches!(
-        ManifestRepository::new(&reopened).get_trusted(stored_account, value.manifest_id),
-        Err(ManifestStoreError::Corrupt("manifest storage key mismatch"))
+        Store::open(Some(temp.path())),
+        Err(StoreError::Corrupt("trusted manifest value is invalid"))
     ));
+}
+
+fn insert_manifest_state(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    records: usize,
+    stored_bytes: usize,
+) {
+    let value = manifest_state_value(records as u64, stored_bytes as u64);
+    let mut state = write.open_table(MANIFEST_STATE).expect("manifest state");
+    state
+        .insert(account_id.as_bytes().as_slice(), value.as_slice())
+        .expect("account manifest state");
+    state
+        .insert(b"global".as_slice(), value.as_slice())
+        .expect("global manifest state");
+}
+
+fn manifest_state_value(records: u64, stored_bytes: u64) -> Vec<u8> {
+    let mut value = Vec::with_capacity(58);
+    value.extend_from_slice(&1_u16.to_be_bytes());
+    value.extend_from_slice(&1_u64.to_be_bytes());
+    value.extend_from_slice(&records.to_be_bytes());
+    value.extend_from_slice(&stored_bytes.to_be_bytes());
+    value.extend_from_slice(&blake3::derive_key("hub.trusted-manifest-state.v1", &value));
+    value
+}
+
+fn candidate_state(store: &Store) -> (u64, u64, u64) {
+    let read = store.database().begin_read().unwrap();
+    let table = read.open_table(MANIFEST_CANDIDATE_STATE).unwrap();
+    let value = table.get(b"global".as_slice()).unwrap().unwrap();
+    (
+        u64::from_be_bytes(value.value()[2..10].try_into().unwrap()),
+        u64::from_be_bytes(value.value()[10..18].try_into().unwrap()),
+        u64::from_be_bytes(value.value()[18..26].try_into().unwrap()),
+    )
+}
+
+fn candidate_state_value(revision: u64, records: u64, stored_bytes: u64) -> Vec<u8> {
+    let mut value = Vec::with_capacity(58);
+    value.extend_from_slice(&1_u16.to_be_bytes());
+    value.extend_from_slice(&revision.to_be_bytes());
+    value.extend_from_slice(&records.to_be_bytes());
+    value.extend_from_slice(&stored_bytes.to_be_bytes());
+    value.extend_from_slice(&blake3::derive_key(
+        "hub.manifest-candidate-state.v1",
+        &value,
+    ));
+    value
 }
 
 fn manifest_key(account_id: AccountId, manifest_id: ManifestId) -> Vec<u8> {

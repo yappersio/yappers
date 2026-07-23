@@ -1,19 +1,33 @@
 use hub_core::{
-    bounded::BoundedBytes,
+    bounded::{BoundedBytes, BoundedString},
+    codec::encode_canonical_body,
     governance::{
         DocumentIdBody, GovernanceRefs, OperationIdBody, RootGovernanceEnvelope, ScopeIdBody,
         SignedOpUnsigned, derive_document_id, derive_operation_id, derive_scope_id,
     },
     ids::{AccountId, IrohEndpointId, MailboxInboxId, PairingSessionId},
-    manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
+    limits::DIRECT_ADDRESS_STRING_BYTES,
+    manifest::{
+        DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
+        RelayUrls, TransportBindingUnsigned,
+    },
+    pairing::{
+        PairingApproverChallenge, PairingAuthorizationProposal, PairingDirectAddresses,
+        PairingPreAuthorizationTranscript, PairingRelayUrls, PairingSessionOffer,
+        PairingSessionSecret,
+    },
     pairing_bootstrap::{
         PairingBootstrapBundle, PairingBootstrapCatchUpPlan, PairingBootstrapDocuments,
     },
-    wire::{DeviceOperationKind, DocumentKind, PairingTranscriptDigest, WireVersion},
+    wire::{DeviceOperationKind, DocumentKind, PairingMode, PairingNonce, WireVersion},
 };
-use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
+use hub_crypto::{
+    AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
+    OpenedPairingBootstrap, PairingExporterSecret, RootSigningKey, VaultRecord,
+    create_pairing_authorization_proposal, open_pairing_bootstrap, seal_pairing_bootstrap,
+};
 use hub_store::{
-    OutboxStoreError, PairingBootstrapInstallOutcome, PairingBootstrapStage,
+    OutboxStoreError, PairedIdentity, PairingBootstrapInstallOutcome, PairingBootstrapStage,
     PairingBootstrapStoreError, SenderSelector, SourceSelector, SourceStoreError, Store,
     StoreError, TransportBindingInstallOutcome, TransportBindingSelector,
 };
@@ -39,6 +53,9 @@ struct Fixture {
     second: DeviceKeyBundle,
     governance: Vec<RootGovernanceEnvelope>,
     bundle: PairingBootstrapBundle,
+    transcript: PairingPreAuthorizationTranscript,
+    proposal: PairingAuthorizationProposal,
+    endpoint_secret: IrohEndpointSecret,
 }
 
 impl Fixture {
@@ -49,6 +66,7 @@ impl Fixture {
             .unwrap();
         let first = DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap();
         let second = DeviceKeyBundle::generate(1, &mut PatternEntropy(20)).unwrap();
+        let endpoint_secret = IrohEndpointSecret::from_bytes([30; 32]);
         let mailbox = MailboxInboxId::from_bytes([30; 32]);
         let first_authorization = root
             .authorize_device(
@@ -59,10 +77,70 @@ impl Fixture {
                 0,
             )
             .unwrap();
+        let first_governance = vec![first_authorization.clone()];
+        let first_manifest = validate_complete_governance(root.account_id(), &first_governance)
+            .unwrap()
+            .authority_snapshot()
+            .unwrap()
+            .manifest()
+            .clone();
+        let proof = ManifestGovernanceProof {
+            version: WireVersion::new(),
+            manifest: first_manifest.clone(),
+            governance_operations: GovernanceProofOperations::new(first_governance).unwrap(),
+            checkpoint: None,
+        };
+        let session_id = PairingSessionId::from_bytes([33; 16]);
+        let transcript = PairingPreAuthorizationTranscript {
+            version: WireVersion::new(),
+            offer: PairingSessionOffer {
+                version: WireVersion::new(),
+                mode: PairingMode::QR,
+                session_id,
+                expires_at_ms: 300_000,
+                initiator_endpoint_id: endpoint_secret.endpoint_id(),
+                initiator_device_id: second.device_id(),
+                proposed_device_generation: second.generation(),
+                signing_public_key: second.signing_key().public_key(),
+                encryption_public_key: second.encryption_key().public_key(),
+                direct_addresses: PairingDirectAddresses::new(vec![
+                    BoundedString::<DIRECT_ADDRESS_STRING_BYTES>::new("127.0.0.1:4040".into())
+                        .unwrap(),
+                ])
+                .unwrap(),
+                relay_urls: PairingRelayUrls::new(Vec::new()).unwrap(),
+                initiator_nonce: PairingNonce::from_bytes([33; 32]),
+            },
+            challenge: PairingApproverChallenge {
+                version: WireVersion::new(),
+                mode: PairingMode::QR,
+                session_id,
+                requested_account_id: root.account_id(),
+                approver_endpoint_id: IrohEndpointId::from_bytes([31; 32]),
+                approver_device_id: first.device_id(),
+                approver_device_generation: first.generation(),
+                approver_manifest_id: first_manifest.manifest_id,
+                approver_encryption_public_key: first.encryption_key().public_key(),
+                approver_transport_binding: first_manifest.id_body.active_devices.as_slice()[0]
+                    .transport_binding
+                    .clone(),
+                approver_nonce: PairingNonce::from_bytes([34; 32]),
+                manifest_authority:
+                    hub_core::manifest_authority::ManifestAuthorityCarrier::inline_for_pairing(
+                        ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap(),
+                        session_id,
+                        first.device_id(),
+                        first.generation(),
+                        hub_core::wire::Ed25519Signature::from_bytes([35; 64]),
+                    )
+                    .unwrap(),
+            },
+        };
+        let proposal = create_pairing_authorization_proposal(&second, &transcript, 1).unwrap();
         let second_authorization = root
             .authorize_device(
                 &second,
-                binding(&root, &second, IrohEndpointId::from_bytes([32; 32])),
+                proposal.initial_transport_binding.clone(),
                 mailbox,
                 GovernanceRefs::new(vec![first_authorization.unsigned.governance_op_id]).unwrap(),
                 1,
@@ -77,8 +155,8 @@ impl Fixture {
             .clone();
         let bundle = PairingBootstrapBundle {
             version: WireVersion::new(),
-            session_id: PairingSessionId::from_bytes([33; 16]),
-            transcript_digest: PairingTranscriptDigest::from_bytes([34; 32]),
+            session_id,
+            transcript_digest: proposal.transcript_digest,
             authorization_operation_id: second_authorization.unsigned.governance_op_id,
             authorization_operation: second_authorization,
             source_transport_binding: manifest.id_body.active_devices.as_slice()[0]
@@ -101,11 +179,60 @@ impl Fixture {
             second,
             governance,
             bundle,
+            transcript,
+            proposal,
+            endpoint_secret,
         }
     }
 
     fn account_id(&self) -> AccountId {
         self.root.account_id()
+    }
+
+    fn opened(&self, bundle: &PairingBootstrapBundle) -> OpenedPairingBootstrap {
+        let session = PairingSessionSecret::from_bytes([36; 32]);
+        let exporter = PairingExporterSecret::try_from_bytes([37; 32]).unwrap();
+        let envelope = seal_pairing_bootstrap(
+            &session,
+            &exporter,
+            &self.transcript,
+            bundle,
+            &mut PatternEntropy(38),
+        )
+        .unwrap();
+        open_pairing_bootstrap(
+            self.second.encryption_key(),
+            &session,
+            &exporter,
+            &self.transcript,
+            &envelope,
+        )
+        .unwrap()
+    }
+
+    fn paired_identity(&self) -> PairedIdentity {
+        let vault = VaultRecord::seal_device_windows(
+            self.account_id(),
+            &self.second,
+            &self.endpoint_secret,
+            &mut PatternEntropy(39),
+        )
+        .unwrap();
+        PairedIdentity::new(vault, self.transcript.clone(), self.proposal.clone()).unwrap()
+    }
+
+    fn stage(&self, store: &Store) {
+        store
+            .stage_paired_identity(&self.paired_identity())
+            .unwrap();
+    }
+
+    fn install(&self, store: &Store) {
+        self.stage(store);
+        store
+            .pairing_bootstraps()
+            .install_opened_for_pending_identity(&self.opened(&self.bundle), &self.governance)
+            .unwrap();
     }
 }
 
@@ -115,11 +242,12 @@ fn atomic_install_survives_restart_and_exact_replay() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
     let reversed = fixture.governance.iter().cloned().rev().collect::<Vec<_>>();
+    fixture.stage(&store);
 
     assert_eq!(
         store
             .pairing_bootstraps()
-            .install(&fixture.bundle, &reversed)
+            .install_opened_for_pending_identity(&fixture.opened(&fixture.bundle), &reversed)
             .unwrap(),
         PairingBootstrapInstallOutcome::Installed
     );
@@ -224,7 +352,10 @@ fn atomic_install_survives_restart_and_exact_replay() {
     assert_eq!(
         reopened
             .pairing_bootstraps()
-            .install(&fixture.bundle, &fixture.governance)
+            .install_opened_for_pending_identity(
+                &fixture.opened(&fixture.bundle),
+                &fixture.governance
+            )
             .unwrap(),
         PairingBootstrapInstallOutcome::AlreadyInstalled
     );
@@ -244,10 +375,7 @@ fn history_unavailable_requires_durable_catch_up_evidence() {
     let fixture = Fixture::new();
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
-    store
-        .pairing_bootstraps()
-        .install(&fixture.bundle, &fixture.governance)
-        .unwrap();
+    fixture.install(&store);
     assert!(matches!(
         store
             .pairing_bootstraps()
@@ -270,10 +398,7 @@ fn corrupt_persisted_bootstrap_fails_startup_audit() {
     let fixture = Fixture::new();
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
-    store
-        .pairing_bootstraps()
-        .install(&fixture.bundle, &fixture.governance)
-        .unwrap();
+    fixture.install(&store);
     let path = store.database_path();
     drop(store);
 
@@ -290,8 +415,91 @@ fn corrupt_persisted_bootstrap_fails_startup_audit() {
     assert!(matches!(
         Store::open(Some(directory.path())),
         Err(StoreError::Corrupt(
-            "pairing bootstrap startup audit failed"
+            "pairing bootstrap state mismatches rows"
         ))
+    ));
+}
+
+#[test]
+fn missing_pairing_bootstrap_state_fails_startup() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let path = store.database_path();
+    drop(store);
+
+    let database = redb::Database::open(path).unwrap();
+    let write = database.begin_write().unwrap();
+    assert!(
+        write
+            .open_table(TableDefinition::<&[u8], &[u8]>::new(
+                "pairing_bootstrap_state"
+            ))
+            .unwrap()
+            .remove(&b"global"[..])
+            .unwrap()
+            .is_some()
+    );
+    write.commit().unwrap();
+    drop(database);
+
+    assert!(matches!(
+        Store::open(Some(directory.path())),
+        Err(StoreError::Corrupt("pairing bootstrap state audit failed"))
+    ));
+}
+
+#[test]
+fn orphan_pairing_bootstrap_state_fails_startup() {
+    let fixture = Fixture::new();
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    fixture.install(&store);
+    let path = store.database_path();
+    drop(store);
+
+    let database = redb::Database::open(path).unwrap();
+    let write = database.begin_write().unwrap();
+    assert!(
+        write
+            .open_table(TableDefinition::<&[u8], &[u8]>::new("pairing_bootstraps"))
+            .unwrap()
+            .remove(fixture.account_id().as_bytes().as_slice())
+            .unwrap()
+            .is_some()
+    );
+    write.commit().unwrap();
+    drop(database);
+
+    assert!(matches!(
+        Store::open(Some(directory.path())),
+        Err(StoreError::Corrupt(
+            "pairing bootstrap state mismatches rows"
+        ))
+    ));
+}
+
+#[test]
+fn oversized_pairing_bootstrap_state_fails_before_decode() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let path = store.database_path();
+    drop(store);
+
+    let database = redb::Database::open(path).unwrap();
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(TableDefinition::<&[u8], &[u8]>::new(
+            "pairing_bootstrap_state",
+        ))
+        .unwrap()
+        .insert(&b"global"[..], vec![0_u8; 8 * 1024].as_slice())
+        .unwrap();
+    write.commit().unwrap();
+    drop(database);
+
+    assert!(matches!(
+        Store::open(Some(directory.path())),
+        Err(StoreError::Corrupt("pairing bootstrap state audit failed"))
     ));
 }
 
@@ -300,10 +508,7 @@ fn missing_trusted_manifest_fails_bootstrap_cross_audit() {
     let fixture = Fixture::new();
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
-    store
-        .pairing_bootstraps()
-        .install(&fixture.bundle, &fixture.governance)
-        .unwrap();
+    fixture.install(&store);
     let path = store.database_path();
     drop(store);
 
@@ -326,7 +531,7 @@ fn missing_trusted_manifest_fails_bootstrap_cross_audit() {
     assert!(matches!(
         Store::open(Some(directory.path())),
         Err(StoreError::Corrupt(
-            "pairing bootstrap startup audit failed"
+            "trusted manifest account state is dangling"
         ))
     ));
 }
@@ -338,10 +543,11 @@ fn conflict_and_invalid_closure_leave_no_partial_install() {
     let store = Store::open(Some(directory.path())).unwrap();
     let mut duplicated = fixture.governance.clone();
     duplicated.push(fixture.governance[0].clone());
+    fixture.stage(&store);
     assert!(matches!(
         store
             .pairing_bootstraps()
-            .install(&fixture.bundle, &duplicated),
+            .install_opened_for_pending_identity(&fixture.opened(&fixture.bundle), &duplicated),
         Err(PairingBootstrapStoreError::InvalidGovernanceClosure)
     ));
     assert!(
@@ -361,14 +567,33 @@ fn conflict_and_invalid_closure_leave_no_partial_install() {
 
     store
         .pairing_bootstraps()
-        .install(&fixture.bundle, &fixture.governance)
+        .install_opened_for_pending_identity(&fixture.opened(&fixture.bundle), &fixture.governance)
         .unwrap();
     let mut conflicting = fixture.bundle.clone();
-    conflicting.transcript_digest = PairingTranscriptDigest::from_bytes([90; 32]);
+    conflicting.source_transport_binding = fixture
+        .first
+        .sign_transport_binding(TransportBindingUnsigned {
+            version: WireVersion::new(),
+            account_id: fixture.account_id(),
+            device_id: fixture.first.device_id(),
+            device_generation: fixture.first.generation(),
+            iroh_endpoint_id: fixture
+                .bundle
+                .source_transport_binding
+                .unsigned
+                .iroh_endpoint_id,
+            addressing_generation: 2,
+            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+        })
+        .unwrap();
     assert!(matches!(
         store
             .pairing_bootstraps()
-            .install(&conflicting, &fixture.governance),
+            .install_opened_for_pending_identity(
+                &fixture.opened(&conflicting),
+                &fixture.governance
+            ),
         Err(PairingBootstrapStoreError::InstallConflict)
     ));
     assert_eq!(
@@ -391,10 +616,14 @@ fn preexisting_account_governance_rejects_pairing_install() {
         .governance()
         .append(&fixture.governance[0], &[])
         .unwrap();
+    fixture.stage(&store);
     assert!(matches!(
         store
             .pairing_bootstraps()
-            .install(&fixture.bundle, &fixture.governance),
+            .install_opened_for_pending_identity(
+                &fixture.opened(&fixture.bundle),
+                &fixture.governance
+            ),
         Err(PairingBootstrapStoreError::ExistingAccountState)
     ));
     assert!(
@@ -411,10 +640,7 @@ fn catching_up_blocks_source_and_outbox_before_mutation() {
     let fixture = Fixture::new();
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
-    store
-        .pairing_bootstraps()
-        .install(&fixture.bundle, &fixture.governance)
-        .unwrap();
+    fixture.install(&store);
     drop(store);
     let store = Store::open(Some(directory.path())).unwrap();
 

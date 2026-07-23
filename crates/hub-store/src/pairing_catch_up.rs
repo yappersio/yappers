@@ -21,9 +21,7 @@ use hub_core::{
 use hub_crypto::{
     CryptoError, verify_catalog_page_signature, verify_catalog_request_signature, verify_hub_card,
 };
-use hub_viewbase::{
-    CompleteGovernanceError, ManifestCatalog, ManifestError, validate_complete_governance,
-};
+use hub_viewbase::{CompleteGovernanceError, ManifestError, validate_complete_governance};
 use redb::{ReadableDatabase, ReadableTable};
 use serde::{Deserialize, Serialize};
 
@@ -35,13 +33,18 @@ use crate::{
         snapshot_in_read as governance_in_read, snapshot_in_write as governance_in_write,
     },
     manifest::{trusted_snapshot_in_read, trusted_snapshot_in_write},
-    pairing_bootstrap::{
-        bootstrap_snapshot_in_read, bootstrap_snapshot_in_write, mark_ready_in_write, target_device,
-    },
-    peer_governance::{build_frontier, pair_snapshot_in_read, pair_snapshot_in_write},
+    pairing_bootstrap::{bootstrap_snapshot_in_read, bootstrap_snapshot_in_write, target_device},
+    peer_governance::{build_frontier, pair_snapshot_in_read},
     relationship::reserve_pairing_catalog_in_write,
     schema,
-    transport_binding::{enforce_commit_token_for_binding, enforce_current_binding_in_write},
+    transport_binding::enforce_commit_token_for_binding,
+};
+
+mod ready_transition;
+pub(crate) use ready_transition::{
+    apply_in_write as apply_ready_transition_in_write,
+    prepare_in_read as prepare_ready_transition_in_read,
+    verify_prepared as verify_prepared_ready_transition,
 };
 
 const VALUE_VERSION: u16 = 1;
@@ -378,119 +381,6 @@ fn validate_evidence(
     })
 }
 
-pub(crate) fn transition_ready_in_write(
-    write: &redb::WriteTransaction,
-    checkpoint: &AccountViewCheckpoint,
-) -> Result<PairingReadyState, PairingCatchUpStoreError> {
-    checkpoint
-        .validate_integrity()
-        .map_err(|_| PairingCatchUpStoreError::CheckpointMismatch)?;
-    let account_id = checkpoint.account_id;
-    let bootstrap = bootstrap_snapshot_in_write(write, account_id)?
-        .ok_or(PairingCatchUpStoreError::BootstrapMissing)?;
-    let evidence =
-        evidence_in_write(write, account_id)?.ok_or(PairingCatchUpStoreError::EvidenceMissing)?;
-    let current_manifest = current_manifest_in_write(write, account_id)?;
-    if !trusted_snapshot_in_write(write, account_id)?
-        .iter()
-        .any(|manifest| manifest == &current_manifest)
-    {
-        return Err(PairingCatchUpStoreError::AuthorityMismatch);
-    }
-    let prepared = validate_evidence(&evidence, &bootstrap, &current_manifest)?;
-    enforce_current_binding_in_write(write, &prepared.requester_binding)?;
-    enforce_current_binding_in_write(write, &prepared.responder_binding)?;
-    validate_peer_governance_targets_in_write(
-        write,
-        account_id,
-        prepared.catalog.peer_governance_summaries.as_slice(),
-    )?;
-    validate_catalog_manifests_in_write(write, prepared.catalog.manifest_refs.as_slice())?;
-    install_catalog_hub_cards_in_write(
-        write,
-        checkpoint,
-        prepared.catalog.peer_governance_summaries.as_slice(),
-        &prepared.hub_cards,
-    )?;
-    let ready = validate_ready_checkpoint(checkpoint, &current_manifest, &prepared)?;
-    mark_ready_in_write(write, account_id, ready)?;
-    Ok(ready)
-}
-
-fn install_catalog_hub_cards_in_write(
-    write: &redb::WriteTransaction,
-    checkpoint: &AccountViewCheckpoint,
-    summaries: &[PeerGovernanceSummary],
-    cards: &[HubCard],
-) -> Result<(), PairingCatchUpStoreError> {
-    let accepted = checkpoint
-        .snapshot
-        .id_body
-        .contacts
-        .as_slice()
-        .iter()
-        .filter(|contact| contact.state == hub_core::wire::ContactState::ACCEPTED)
-        .map(|contact| contact.peer_account)
-        .collect::<BTreeSet<_>>();
-    for card in cards {
-        let peer_account = card.unsigned.account_id;
-        if !accepted.contains(&peer_account) {
-            return Err(PairingCatchUpStoreError::CheckpointMismatch);
-        }
-        let summary = summaries
-            .binary_search_by_key(&peer_account, |summary| summary.peer_account)
-            .ok()
-            .map(|index| &summaries[index])
-            .ok_or(PairingCatchUpStoreError::CheckpointMismatch)?;
-        let target_manifest_id = summary
-            .target_manifest_id
-            .ok_or(PairingCatchUpStoreError::CheckpointMismatch)?;
-        let snapshot = pair_snapshot_in_write(write, checkpoint.account_id, peer_account)?
-            .filter(|snapshot| !snapshot.frontier.refresh_required)
-            .ok_or(PairingCatchUpStoreError::CheckpointMismatch)?;
-        validate_peer_governance_target(summary, &snapshot.operations)?;
-        let governance = validate_complete_governance(peer_account, &snapshot.operations)?;
-        let manifest = governance.authority_snapshot()?.manifest().clone();
-        if manifest.manifest_id != target_manifest_id
-            || card.unsigned.manifest_id != target_manifest_id
-        {
-            return Err(PairingCatchUpStoreError::AuthorityMismatch);
-        }
-        let verified = verify_hub_card(card, &manifest)?;
-        let mut catalog = ManifestCatalog::new();
-        catalog
-            .validate_and_insert(&manifest, &snapshot.operations)
-            .map_err(|_| PairingCatchUpStoreError::AuthorityMismatch)?;
-        let validated = catalog
-            .validated_manifest(manifest.manifest_id)
-            .ok_or(PairingCatchUpStoreError::AuthorityMismatch)?;
-        crate::hub_card::put_pairing_contact_in_write(
-            write,
-            checkpoint.account_id,
-            &validated,
-            &verified,
-            &snapshot.operations,
-        )?;
-    }
-    Ok(())
-}
-
-fn validate_catalog_manifests_in_write(
-    write: &redb::WriteTransaction,
-    references: &[CatalogManifestRef],
-) -> Result<(), PairingCatchUpStoreError> {
-    for (account_id, expected) in group_manifest_references(references) {
-        let available = trusted_snapshot_in_write(write, account_id)?
-            .into_iter()
-            .map(|manifest| manifest.manifest_id)
-            .collect::<BTreeSet<_>>();
-        if !expected.is_subset(&available) {
-            return Err(PairingCatchUpStoreError::CheckpointMismatch);
-        }
-    }
-    Ok(())
-}
-
 fn validate_catalog_manifests_in_read(
     read: &redb::ReadTransaction,
     references: &[CatalogManifestRef],
@@ -544,19 +434,6 @@ fn group_manifest_references(
             .insert(reference.manifest_id);
     }
     grouped
-}
-
-fn validate_peer_governance_targets_in_write(
-    write: &redb::WriteTransaction,
-    local_account: AccountId,
-    summaries: &[PeerGovernanceSummary],
-) -> Result<(), PairingCatchUpStoreError> {
-    for summary in summaries {
-        let snapshot = pair_snapshot_in_write(write, local_account, summary.peer_account)?
-            .ok_or(PairingCatchUpStoreError::CheckpointMismatch)?;
-        validate_peer_governance_target(summary, &snapshot.operations)?;
-    }
-    Ok(())
 }
 
 fn validate_retained_peer_governance_targets_in_read(
@@ -648,19 +525,6 @@ fn validate_peer_governance_target(
         return Err(PairingCatchUpStoreError::CheckpointMismatch);
     }
     Ok(())
-}
-
-fn evidence_in_write(
-    write: &redb::WriteTransaction,
-    account_id: AccountId,
-) -> Result<Option<PairingCatchUpEvidence>, PairingCatchUpStoreError> {
-    write
-        .open_table(schema::PAIRING_CATCH_UP)
-        .map_err(StoreError::from)?
-        .get(account_id.as_bytes().as_slice())
-        .map_err(StoreError::from)?
-        .map(|value| decode_value(value.value()))
-        .transpose()
 }
 
 fn validate_ready_checkpoint(
@@ -1083,6 +947,10 @@ pub enum PairingCatchUpStoreError {
     WriterAlreadyReady,
     #[error("pairing catch-up storage quota is exceeded")]
     QuotaExceeded,
+    #[error("pairing readiness state changed after preparation")]
+    PreparedStateChanged,
+    #[error("injected pairing-ready write fault")]
+    InjectedWriteFault,
     #[error("pairing catch-up storage is corrupt: {0}")]
     Corrupt(&'static str),
     #[error(transparent)]
@@ -1099,6 +967,8 @@ pub enum PairingCatchUpStoreError {
     Manifest(#[from] ManifestStoreError),
     #[error(transparent)]
     HubCard(#[from] crate::HubCardStoreError),
+    #[error(transparent)]
+    AccountView(#[from] crate::AccountViewCheckpointStoreError),
     #[error(transparent)]
     PeerGovernance(Box<crate::PeerGovernanceStoreError>),
     #[error(transparent)]

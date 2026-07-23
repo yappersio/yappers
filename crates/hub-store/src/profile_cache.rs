@@ -80,6 +80,13 @@ impl<'store> ProfileCacheRepository<'store> {
         let encoded = encode_value(card, cached_at_ms)?;
         let normalized = normalize(card.unsigned.display_name.as_str());
         let new_index_key = index_key(local_account, profile_account, &normalized)?;
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let prepared_manifest = crate::manifest::prepare_trusted_in_read(&read, manifest)?;
+        drop(read);
 
         let mut write = self
             .store
@@ -92,7 +99,7 @@ impl<'store> ProfileCacheRepository<'store> {
         write.set_two_phase_commit(true);
         write.set_quick_repair(true);
         require_visible_contact(&write, local_account, profile_account)?;
-        crate::manifest::put_trusted_in_write(&write, manifest)?;
+        crate::manifest::apply_prepared_trusted_in_write(&write, &prepared_manifest)?;
 
         let existing = {
             let table = write
@@ -107,6 +114,7 @@ impl<'store> ProfileCacheRepository<'store> {
         };
         let outcome = classify_update(existing.as_ref(), card)?;
         if outcome == ProfileCachePutOutcome::AlreadyPresent {
+            write.commit().map_err(StoreError::from)?;
             return Ok(outcome);
         }
         enforce_quota(&write, local_account, existing.is_some())?;

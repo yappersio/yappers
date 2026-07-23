@@ -72,6 +72,10 @@ impl PeerGovernanceFrontierGuard {
         self.current_manifest.as_ref()
     }
 
+    pub(crate) fn expected_frontier(&self) -> Option<&PeerGovernanceFrontier> {
+        self.expected_frontier.as_ref()
+    }
+
     pub(crate) fn refresh_required(&self) -> bool {
         self.expected_frontier
             .as_ref()
@@ -83,7 +87,7 @@ impl PeerGovernanceFrontierGuard {
 thread_local! {
     static PAIR_SNAPSHOT_IN_WRITE_CALLS: Cell<usize> = const { Cell::new(0) };
     static LOAD_PAIR_IN_WRITE_CALLS: Cell<usize> = const { Cell::new(0) };
-    static PREPARED_WRITER_ACTIVE: Cell<bool> = const { Cell::new(false) };
+    static PREPARED_WRITER_DEPTH: Cell<usize> = const { Cell::new(0) };
     static PREPARED_WRITER_ACTIVITY: Cell<PreparedWriterActivity> =
         const { Cell::new(PreparedWriterActivity::NONE) };
 }
@@ -95,6 +99,13 @@ pub(crate) struct PreparedWriterActivity {
     pub(crate) closure_iterations: usize,
     pub(crate) closure_decodes: usize,
     pub(crate) trust_reductions: usize,
+    pub(crate) manifest_scans: usize,
+    pub(crate) manifest_decodes: usize,
+    pub(crate) manifest_trust_reductions: usize,
+    pub(crate) manifest_quota_computations: usize,
+    pub(crate) hub_card_scans: usize,
+    pub(crate) hub_card_decodes: usize,
+    pub(crate) hub_card_trust_reductions: usize,
 }
 
 #[cfg(test)]
@@ -104,6 +115,13 @@ impl PreparedWriterActivity {
         closure_iterations: 0,
         closure_decodes: 0,
         trust_reductions: 0,
+        manifest_scans: 0,
+        manifest_decodes: 0,
+        manifest_trust_reductions: 0,
+        manifest_quota_computations: 0,
+        hub_card_scans: 0,
+        hub_card_decodes: 0,
+        hub_card_trust_reductions: 0,
     };
 }
 
@@ -113,13 +131,23 @@ pub(crate) struct PreparedWriterActivityGuard;
 #[cfg(test)]
 impl Drop for PreparedWriterActivityGuard {
     fn drop(&mut self) {
-        PREPARED_WRITER_ACTIVE.set(false);
+        PREPARED_WRITER_DEPTH.set(
+            PREPARED_WRITER_DEPTH
+                .get()
+                .checked_sub(1)
+                .expect("prepared writer activity scope is balanced"),
+        );
     }
 }
 
 #[cfg(test)]
 pub(crate) fn begin_prepared_writer_activity() -> PreparedWriterActivityGuard {
-    assert!(!PREPARED_WRITER_ACTIVE.replace(true));
+    PREPARED_WRITER_DEPTH.set(
+        PREPARED_WRITER_DEPTH
+            .get()
+            .checked_add(1)
+            .expect("prepared writer activity depth exhausted"),
+    );
     PreparedWriterActivityGuard
 }
 
@@ -144,6 +172,41 @@ pub(crate) fn record_prepared_writer_trust_reduction() {
 }
 
 #[cfg(test)]
+pub(crate) fn record_prepared_writer_manifest_scan() {
+    record_prepared_writer_activity(|activity| activity.manifest_scans += 1);
+}
+
+#[cfg(test)]
+pub(crate) fn record_prepared_writer_manifest_decode() {
+    record_prepared_writer_activity(|activity| activity.manifest_decodes += 1);
+}
+
+#[cfg(test)]
+pub(crate) fn record_prepared_writer_manifest_trust() {
+    record_prepared_writer_activity(|activity| activity.manifest_trust_reductions += 1);
+}
+
+#[cfg(test)]
+pub(crate) fn record_prepared_writer_manifest_quota() {
+    record_prepared_writer_activity(|activity| activity.manifest_quota_computations += 1);
+}
+
+#[cfg(test)]
+pub(crate) fn record_prepared_writer_hub_card_scan() {
+    record_prepared_writer_activity(|activity| activity.hub_card_scans += 1);
+}
+
+#[cfg(test)]
+pub(crate) fn record_prepared_writer_hub_card_decode() {
+    record_prepared_writer_activity(|activity| activity.hub_card_decodes += 1);
+}
+
+#[cfg(test)]
+pub(crate) fn record_prepared_writer_hub_card_trust() {
+    record_prepared_writer_activity(|activity| activity.hub_card_trust_reductions += 1);
+}
+
+#[cfg(test)]
 fn record_prepared_writer_closure_iteration() {
     record_prepared_writer_activity(|activity| activity.closure_iterations += 1);
 }
@@ -155,7 +218,7 @@ fn record_prepared_writer_closure_decode() {
 
 #[cfg(test)]
 fn record_prepared_writer_activity(update: impl FnOnce(&mut PreparedWriterActivity)) {
-    if PREPARED_WRITER_ACTIVE.get() {
+    if PREPARED_WRITER_DEPTH.get() != 0 {
         let mut activity = PREPARED_WRITER_ACTIVITY.get();
         update(&mut activity);
         PREPARED_WRITER_ACTIVITY.set(activity);
@@ -251,25 +314,12 @@ impl<'store> PeerGovernanceRepository<'store> {
         peer_account: AccountId,
         governance: &[RootGovernanceEnvelope],
     ) -> Result<PeerGovernanceFrontier, PeerGovernanceStoreError> {
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
-        write.set_two_phase_commit(true);
-        write.set_quick_repair(true);
-        if crate::peer_governance_refresh::refresh_exists_in_write(
-            &write,
-            local_account,
-            peer_account,
-        )? {
-            return Err(PeerGovernanceStoreError::RefreshInProgress);
-        }
-        let frontier = merge_in_write(&write, local_account, peer_account, governance)?;
-        write.commit().map_err(StoreError::from)?;
+        let prepared = self
+            .prepare_merge(local_account, peer_account, governance)
+            .map_err(map_delta_prepare_error)?;
+        let frontier = prepared.proposed_frontier().clone();
+        self.apply_prepared(&prepared)
+            .map_err(map_delta_apply_error)?;
         Ok(frontier)
     }
 
@@ -301,31 +351,16 @@ impl<'store> PeerGovernanceRepository<'store> {
                 .validate_and_insert(&proof.manifest, governance)
                 .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?;
         }
-        let manifest = manifests
+        let _manifest = manifests
             .validated_manifest(proof.manifest.manifest_id)
             .ok_or(PeerGovernanceStoreError::InvalidEvidence)?;
 
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
-        write.set_two_phase_commit(true);
-        write.set_quick_repair(true);
-        if crate::peer_governance_refresh::refresh_exists_in_write(
-            &write,
-            local_account,
-            peer_account,
-        )? {
-            return Err(PeerGovernanceStoreError::RefreshInProgress);
-        }
-        let frontier = merge_in_write(&write, local_account, peer_account, governance)?;
-        crate::manifest::put_trusted_in_write(&write, &manifest)?;
-        crate::account_view::invalidate_in_write(&write, local_account)?;
-        write.commit().map_err(StoreError::from)?;
+        let prepared = self
+            .prepare_merge(local_account, peer_account, governance)
+            .map_err(map_delta_prepare_error)?;
+        let frontier = prepared.proposed_frontier().clone();
+        self.apply_prepared(&prepared)
+            .map_err(map_delta_apply_error)?;
         Ok(frontier)
     }
 
@@ -359,134 +394,6 @@ impl<'store> PeerGovernanceRepository<'store> {
             expected_frontier.clone(),
         ))
     }
-}
-
-pub(crate) fn merge_in_write(
-    write: &WriteTransaction,
-    local_account: AccountId,
-    peer_account: AccountId,
-    governance: &[RootGovernanceEnvelope],
-) -> Result<PeerGovernanceFrontier, PeerGovernanceStoreError> {
-    let incoming = governance
-        .iter()
-        .filter(|envelope| envelope.unsigned.id_body.account_id == peer_account)
-        .cloned()
-        .collect::<Vec<_>>();
-    validate_closure(local_account, peer_account, &incoming)?;
-    let mut union = load_pair_in_write(write, local_account, peer_account)?;
-    let current = load_frontier_in_write(write, local_account, peer_account)?;
-    match (&current, union.is_empty()) {
-        (Some(frontier), false)
-            if *frontier
-                == build_frontier(
-                    local_account,
-                    peer_account,
-                    frontier.revision,
-                    frontier.refresh_required,
-                    &union,
-                )? => {}
-        (None, true) => {}
-        _ => return Err(PeerGovernanceStoreError::Corrupt),
-    }
-    let mut new_count = 0_u64;
-    let mut new_bytes = 0_u64;
-    for envelope in incoming {
-        let operation_id = envelope.unsigned.governance_op_id;
-        let bytes = encode_canonical_body(&envelope)
-            .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?;
-        match union.get(&operation_id) {
-            Some(existing) if existing == &envelope => {}
-            Some(_) => return Err(PeerGovernanceStoreError::ConflictingEvidence),
-            None => {
-                new_count = new_count
-                    .checked_add(1)
-                    .ok_or(PeerGovernanceStoreError::QuotaExceeded)?;
-                new_bytes = new_bytes
-                    .checked_add(
-                        u64::try_from(bytes.len())
-                            .map_err(|_| PeerGovernanceStoreError::QuotaExceeded)?,
-                    )
-                    .ok_or(PeerGovernanceStoreError::QuotaExceeded)?;
-                union.insert(operation_id, envelope);
-            }
-        }
-    }
-    validate_closure(
-        local_account,
-        peer_account,
-        &union.values().cloned().collect::<Vec<_>>(),
-    )?;
-
-    let mut account_usage = read_account_usage(write, local_account)?;
-    let mut directory_usage = read_directory_usage(write)?;
-    account_usage.record_count = account_usage
-        .record_count
-        .checked_add(new_count)
-        .filter(|count| *count <= MAX_PEER_GOVERNANCE_RECORDS as u64)
-        .ok_or(PeerGovernanceStoreError::QuotaExceeded)?;
-    directory_usage.record_count = directory_usage
-        .record_count
-        .checked_add(new_count)
-        .filter(|count| *count <= MAX_RECORDS_PER_DIRECTORY)
-        .ok_or(PeerGovernanceStoreError::QuotaExceeded)?;
-    account_usage.canonical_envelope_bytes = account_usage
-        .canonical_envelope_bytes
-        .checked_add(new_bytes)
-        .filter(|bytes| *bytes <= MAX_BYTES_PER_ACCOUNT)
-        .ok_or(PeerGovernanceStoreError::QuotaExceeded)?;
-    directory_usage.canonical_envelope_bytes = directory_usage
-        .canonical_envelope_bytes
-        .checked_add(new_bytes)
-        .filter(|bytes| *bytes <= MAX_BYTES_PER_DIRECTORY)
-        .ok_or(PeerGovernanceStoreError::QuotaExceeded)?;
-
-    if new_count != 0 {
-        let mut evidence = write
-            .open_table(schema::PEER_GOVERNANCE_EVIDENCE)
-            .map_err(StoreError::from)?;
-        for (operation_id, envelope) in &union {
-            let key = evidence_key(local_account, peer_account, *operation_id);
-            if evidence
-                .get(key.as_slice())
-                .map_err(StoreError::from)?
-                .is_none()
-            {
-                let bytes = encode_canonical_body(envelope)
-                    .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?;
-                evidence
-                    .insert(key.as_slice(), bytes.as_slice())
-                    .map_err(StoreError::from)?;
-            }
-        }
-    }
-    let state_changed = new_count != 0
-        || current
-            .as_ref()
-            .is_some_and(|frontier| frontier.refresh_required);
-    let revision = if !state_changed {
-        current
-            .as_ref()
-            .ok_or(PeerGovernanceStoreError::Corrupt)?
-            .revision
-    } else {
-        current
-            .as_ref()
-            .map_or(Some(1), |frontier| frontier.revision.checked_add(1))
-            .ok_or(PeerGovernanceStoreError::RevisionExhausted)?
-    };
-    let frontier = build_frontier(local_account, peer_account, revision, false, &union)?;
-    write
-        .open_table(schema::PEER_GOVERNANCE_FRONTIER)
-        .map_err(StoreError::from)?
-        .insert(
-            frontier_key(local_account, peer_account).as_slice(),
-            encode_canonical_body(&frontier)
-                .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?
-                .as_slice(),
-        )
-        .map_err(StoreError::from)?;
-    persist_usage(write, &account_usage, &directory_usage)?;
-    Ok(frontier)
 }
 
 pub(crate) fn frontier_in_write(
@@ -990,6 +897,9 @@ fn audit_inner(database: &redb::Database) -> Result<(), PeerGovernanceStoreError
     let frontiers = read
         .open_table(schema::PEER_GOVERNANCE_FRONTIER)
         .map_err(StoreError::from)?;
+    let manifests = read
+        .open_table(schema::MANIFESTS)
+        .map_err(StoreError::from)?;
     if evidence.len().map_err(StoreError::from)? > MAX_RECORDS_PER_DIRECTORY {
         return Err(PeerGovernanceStoreError::QuotaExceeded);
     }
@@ -1016,6 +926,22 @@ fn audit_inner(database: &redb::Database) -> Result<(), PeerGovernanceStoreError
     for ((local, peer), union) in &pairs {
         let envelopes = union.values().cloned().collect::<Vec<_>>();
         validate_closure(*local, *peer, &envelopes)?;
+        let current = validate_complete_governance(*peer, &envelopes)
+            .map_err(|_| PeerGovernanceStoreError::Corrupt)?;
+        let manifest = current
+            .authority_snapshot()
+            .map_err(|_| PeerGovernanceStoreError::Corrupt)?
+            .manifest()
+            .clone();
+        let (manifest_key, manifest_value) = crate::manifest::trusted_record(&manifest)
+            .map_err(|_| PeerGovernanceStoreError::Corrupt)?;
+        let stored_manifest = manifests
+            .get(manifest_key.as_slice())
+            .map_err(StoreError::from)?
+            .ok_or(PeerGovernanceStoreError::Corrupt)?;
+        if stored_manifest.value() != manifest_value.as_slice() {
+            return Err(PeerGovernanceStoreError::Corrupt);
+        }
         let stored = frontiers
             .get(frontier_key(*local, *peer).as_slice())
             .map_err(StoreError::from)?
@@ -1209,11 +1135,48 @@ fn decode_evidence_key(
     ))
 }
 
-fn frontier_key(local: AccountId, peer: AccountId) -> [u8; FRONTIER_KEY_BYTES] {
+pub(crate) fn frontier_key(local: AccountId, peer: AccountId) -> [u8; FRONTIER_KEY_BYTES] {
     let mut key = [0_u8; FRONTIER_KEY_BYTES];
     key[..32].copy_from_slice(local.as_bytes());
     key[32..].copy_from_slice(peer.as_bytes());
     key
+}
+
+fn map_delta_prepare_error(error: PeerGovernanceDeltaPrepareError) -> PeerGovernanceStoreError {
+    match error {
+        PeerGovernanceDeltaPrepareError::Store(error) => PeerGovernanceStoreError::Store(error),
+        PeerGovernanceDeltaPrepareError::CurrentRefreshRequired => {
+            PeerGovernanceStoreError::RefreshInProgress
+        }
+        PeerGovernanceDeltaPrepareError::QuotaExceeded => PeerGovernanceStoreError::QuotaExceeded,
+        PeerGovernanceDeltaPrepareError::RevisionExhausted => {
+            PeerGovernanceStoreError::RevisionExhausted
+        }
+        PeerGovernanceDeltaPrepareError::Corrupt => PeerGovernanceStoreError::Corrupt,
+        PeerGovernanceDeltaPrepareError::InvalidScope
+        | PeerGovernanceDeltaPrepareError::InvalidEvidence
+        | PeerGovernanceDeltaPrepareError::CurrentConflict => {
+            PeerGovernanceStoreError::InvalidEvidence
+        }
+    }
+}
+
+fn map_delta_apply_error(error: PeerGovernanceDeltaApplyError) -> PeerGovernanceStoreError {
+    match error {
+        PeerGovernanceDeltaApplyError::Store(error) => PeerGovernanceStoreError::Store(error),
+        PeerGovernanceDeltaApplyError::Manifest(error) => PeerGovernanceStoreError::Manifest(error),
+        PeerGovernanceDeltaApplyError::QuotaExceeded => PeerGovernanceStoreError::QuotaExceeded,
+        PeerGovernanceDeltaApplyError::CasChanged
+        | PeerGovernanceDeltaApplyError::EvidenceChanged => {
+            PeerGovernanceStoreError::FrontierChanged
+        }
+        PeerGovernanceDeltaApplyError::Corrupt => PeerGovernanceStoreError::Corrupt,
+        PeerGovernanceDeltaApplyError::InvalidPrepared => PeerGovernanceStoreError::InvalidEvidence,
+        #[cfg(test)]
+        PeerGovernanceDeltaApplyError::InjectedWriteFault => {
+            PeerGovernanceStoreError::InvalidEvidence
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]

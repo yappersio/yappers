@@ -14,6 +14,7 @@ use hub_core::{
         RelationshipPeerHold, RelationshipQuarantineFrontier, RelationshipSelectorQuarantine,
         StoredRelationshipLaneQuarantine,
     },
+    view::TrustedSourceHeads,
     wire::ContactState,
 };
 use hub_viewbase::ValidatedAccountViewCheckpoint;
@@ -26,6 +27,29 @@ use crate::{
     relationship::{keys, quarantine, reservation},
     schema, source_log,
 };
+
+mod prepared_cas;
+pub(crate) use prepared_cas::PreparedAccountEvidenceCas;
+
+/// Sealed proof that one Accepted contact was present in an account-view
+/// checkpoint whose complete persisted evidence was current when prepared.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PreparedCurrentAcceptedContact {
+    local_account: AccountId,
+    peer_account: AccountId,
+    evidence: PreparedAccountEvidenceCas,
+    digest: [u8; 32],
+    _seal: PreparedCurrentAcceptedContactSeal,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PreparedCurrentAcceptedContactSeal;
+
+impl PreparedCurrentAcceptedContact {
+    pub(crate) const fn digest(&self) -> [u8; 32] {
+        self.digest
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountViewSourceChainEvidence {
@@ -63,6 +87,7 @@ pub struct AccountViewRelationshipReservation {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UntrustedAccountViewEvidence {
     evidence_token: [u8; 32],
+    prepared_cas: Option<prepared_cas::PreparedAccountEvidenceCas>,
     account_id: AccountId,
     publication: Option<RelationshipPublication>,
     governance_frontier: Vec<GovernanceOpId>,
@@ -116,6 +141,11 @@ impl UntrustedAccountViewEvidence {
     }
     pub fn reservations(&self) -> &[AccountViewRelationshipReservation] {
         &self.reservations
+    }
+
+    #[allow(dead_code)] // Consumed by the upcoming pairing-ready composite preparation.
+    pub(crate) fn prepared_account_cas(&self) -> Option<&PreparedAccountEvidenceCas> {
+        self.prepared_cas.as_ref()
     }
 }
 
@@ -250,6 +280,7 @@ impl<'store> AccountViewRepository<'store> {
             return Err(AccountViewCheckpointStoreError::InvalidCheckpoint);
         }
         let governance = governance::snapshot_in_read(&read, account_id)?;
+        let sources = source_log::account_snapshot_in_read(&read, account_id)?;
         let documents = documents::account_view_documents_in_read(&read, account_id)?;
         let quarantine = quarantine::account_snapshot_in_read(&read, account_id)?;
         let reservations = reservation::account_snapshot_in_read(&read, account_id)?;
@@ -273,6 +304,11 @@ impl<'store> AccountViewRepository<'store> {
         peer_frontiers.sort_by_key(|frontier| frontier.peer_account);
         let current = &checkpoint.frontier;
         let stale = governance.frontier != current.governance_heads.as_slice()
+            || !checkpoint_sources_match(
+                &current.source_heads,
+                account_id,
+                sources.iter().map(|source| (source.selector, source.head)),
+            )
             || documents.len() != current.documents.len()
             || documents
                 .iter()
@@ -323,7 +359,12 @@ impl<'store> AccountViewRepository<'store> {
             .begin_write()
             .map_err(StoreError::from)?;
         crate::relationship::durable_write(&mut write)?;
-        compare_candidate_in_write(&write, candidate)?;
+        check_prepared_account_evidence_in_write(
+            &write,
+            candidate
+                .prepared_account_cas()
+                .ok_or(AccountViewCheckpointStoreError::CandidateMismatch)?,
+        )?;
 
         let reservation_key = keys::reservation_key(candidate.account_id, publication.document_id);
         let mut target_reservation = write
@@ -434,7 +475,12 @@ impl<'store> AccountViewRepository<'store> {
             .begin_write()
             .map_err(StoreError::from)?;
         crate::relationship::durable_write(&mut write)?;
-        compare_candidate_in_write(&write, candidate)?;
+        check_prepared_account_evidence_in_write(
+            &write,
+            candidate
+                .prepared_account_cas()
+                .ok_or(AccountViewCheckpointStoreError::CandidateMismatch)?,
+        )?;
         write
             .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
             .map_err(StoreError::from)?
@@ -471,23 +517,26 @@ impl<'store> AccountViewRepository<'store> {
         validate_checkpoint_candidate_shape(checkpoint, candidate)?;
         let checkpoint_bytes = encode_canonical_body(checkpoint)
             .map_err(|_| AccountViewCheckpointStoreError::InvalidCheckpoint)?;
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let prepared = crate::pairing_catch_up::prepare_ready_transition_in_read(
+            &read,
+            candidate,
+            checkpoint,
+            checkpoint_bytes,
+        )?;
+        drop(read);
+        crate::pairing_catch_up::verify_prepared_ready_transition(&prepared)?;
         let mut write = self
             .store
             .database()
             .begin_write()
             .map_err(StoreError::from)?;
         crate::relationship::durable_write(&mut write)?;
-        compare_candidate_in_write(&write, candidate)?;
-        crate::pairing_catch_up::transition_ready_in_write(&write, checkpoint)?;
-        write
-            .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
-            .map_err(StoreError::from)?
-            .insert(
-                candidate.account_id.as_bytes().as_slice(),
-                checkpoint_bytes.as_slice(),
-            )
-            .map_err(StoreError::from)?;
-        crate::activity_retention::publish_ready_in_write(&write, checkpoint)?;
+        crate::pairing_catch_up::apply_ready_transition_in_write(&write, &prepared)?;
         write.commit().map_err(StoreError::from)?;
         Ok(())
     }
@@ -572,6 +621,7 @@ fn load_evidence_in_read(
     )?;
     let mut evidence = UntrustedAccountViewEvidence {
         evidence_token: [0; 32],
+        prepared_cas: None,
         account_id,
         publication,
         governance_frontier: governance.frontier,
@@ -586,7 +636,153 @@ fn load_evidence_in_read(
         reservations,
     };
     evidence.evidence_token = derive_evidence_token(&evidence)?;
+    evidence.prepared_cas = Some(prepared_cas::prepare_in_read(read, &evidence)?);
     Ok(evidence)
+}
+
+#[allow(dead_code)] // Consumed by the upcoming pairing-ready composite writer.
+pub(crate) fn check_prepared_account_evidence_in_write(
+    write: &redb::WriteTransaction,
+    prepared: &PreparedAccountEvidenceCas,
+) -> Result<(), AccountViewCheckpointStoreError> {
+    prepared_cas::check_in_write(write, prepared)
+}
+
+pub(crate) fn check_prepared_account_evidence_in_read(
+    read: &redb::ReadTransaction,
+    prepared: &PreparedAccountEvidenceCas,
+) -> Result<(), AccountViewCheckpointStoreError> {
+    prepared_cas::check_in_read(read, prepared)
+}
+
+pub(crate) fn prepare_current_accepted_contact_in_read(
+    read: &redb::ReadTransaction,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<PreparedCurrentAcceptedContact, PreparedCurrentAcceptedContactError> {
+    if local_account == peer_account {
+        return Err(PreparedCurrentAcceptedContactError::ContactNotAccepted);
+    }
+    let checkpoint = read
+        .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
+        .map_err(StoreError::from)?
+        .get(local_account.as_bytes().as_slice())
+        .map_err(StoreError::from)?
+        .ok_or(PreparedCurrentAcceptedContactError::AccountViewUnavailable)?;
+    if checkpoint.value().len() > hub_core::limits::ACCOUNT_VIEW_CHECKPOINT_BYTES {
+        return Err(PreparedCurrentAcceptedContactError::InvalidAccountView);
+    }
+    let checkpoint = decode_canonical_body::<AccountViewCheckpoint>(checkpoint.value())
+        .map_err(|_| PreparedCurrentAcceptedContactError::InvalidAccountView)?;
+    checkpoint
+        .validate_integrity()
+        .map_err(|_| PreparedCurrentAcceptedContactError::InvalidAccountView)?;
+    if checkpoint.account_id != local_account {
+        return Err(PreparedCurrentAcceptedContactError::InvalidAccountView);
+    }
+
+    let evidence = load_evidence_in_read(read, local_account, None)
+        .map_err(map_current_accepted_contact_evidence_error)?;
+    if checkpoint.frontier.quarantine != evidence.quarantine_frontier
+        || validate_checkpoint_candidate_shape(&checkpoint, &evidence).is_err()
+    {
+        return Err(PreparedCurrentAcceptedContactError::AccountViewUnavailable);
+    }
+    let accepted = checkpoint
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .binary_search_by_key(&peer_account, |contact| contact.peer_account)
+        .ok()
+        .is_some_and(|index| {
+            checkpoint.snapshot.id_body.contacts.as_slice()[index].state == ContactState::ACCEPTED
+        });
+    if !accepted {
+        return Err(PreparedCurrentAcceptedContactError::ContactNotAccepted);
+    }
+    let evidence = evidence
+        .prepared_account_cas()
+        .cloned()
+        .ok_or(PreparedCurrentAcceptedContactError::InvalidPrepared)?;
+    let mut prepared = PreparedCurrentAcceptedContact {
+        local_account,
+        peer_account,
+        evidence,
+        digest: [0; 32],
+        _seal: PreparedCurrentAcceptedContactSeal,
+    };
+    prepared.digest = derive_prepared_current_accepted_contact_digest(&prepared);
+    Ok(prepared)
+}
+
+pub(crate) fn check_prepared_current_accepted_contact_in_write(
+    write: &redb::WriteTransaction,
+    prepared: &PreparedCurrentAcceptedContact,
+) -> Result<(), PreparedCurrentAcceptedContactError> {
+    if prepared.local_account == prepared.peer_account
+        || prepared.evidence.account_id() != prepared.local_account
+    {
+        return Err(PreparedCurrentAcceptedContactError::InvalidPrepared);
+    }
+    prepared_cas::check_sealed_in_write(write, &prepared.evidence).map_err(|error| match error {
+        AccountViewCheckpointStoreError::Store(error) => {
+            PreparedCurrentAcceptedContactError::Store(error)
+        }
+        AccountViewCheckpointStoreError::CandidateChanged => {
+            PreparedCurrentAcceptedContactError::PreparedStateChanged
+        }
+        _ => PreparedCurrentAcceptedContactError::InvalidPrepared,
+    })
+}
+
+pub(crate) fn verify_prepared_current_accepted_contact(
+    prepared: &PreparedCurrentAcceptedContact,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<(), PreparedCurrentAcceptedContactError> {
+    if local_account == peer_account
+        || prepared.local_account != local_account
+        || prepared.peer_account != peer_account
+        || prepared.evidence.account_id() != local_account
+        || prepared.digest != derive_prepared_current_accepted_contact_digest(prepared)
+    {
+        return Err(PreparedCurrentAcceptedContactError::InvalidPrepared);
+    }
+    prepared_cas::verify_prepared(&prepared.evidence).map_err(|error| match error {
+        AccountViewCheckpointStoreError::Store(error) => {
+            PreparedCurrentAcceptedContactError::Store(error)
+        }
+        _ => PreparedCurrentAcceptedContactError::InvalidPrepared,
+    })
+}
+
+#[cfg(test)]
+impl PreparedCurrentAcceptedContact {
+    pub(crate) fn corrupt_digest_for_test(&mut self) {
+        self.digest[0] ^= 0xff;
+    }
+}
+
+fn derive_prepared_current_accepted_contact_digest(
+    prepared: &PreparedCurrentAcceptedContact,
+) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new_derive_key("hub.current-accepted-contact.v1");
+    hasher.update(prepared.local_account.as_bytes());
+    hasher.update(prepared.peer_account.as_bytes());
+    hasher.update(&prepared.evidence.digest());
+    *hasher.finalize().as_bytes()
+}
+
+fn map_current_accepted_contact_evidence_error(
+    error: AccountViewEvidenceStoreError,
+) -> PreparedCurrentAcceptedContactError {
+    match error {
+        AccountViewEvidenceStoreError::Store(error) => {
+            PreparedCurrentAcceptedContactError::Store(error)
+        }
+        _ => PreparedCurrentAcceptedContactError::InvalidAccountView,
+    }
 }
 
 fn derive_evidence_token(
@@ -599,6 +795,10 @@ fn derive_evidence_token(
         hash_canonical(&mut hasher, publication)?;
     } else {
         hasher.update(&[0]);
+    }
+    hash_len(&mut hasher, evidence.governance_frontier.len());
+    for operation_id in &evidence.governance_frontier {
+        hasher.update(operation_id.as_bytes());
     }
     hash_len(&mut hasher, evidence.governance.len());
     for operation in &evidence.governance {
@@ -664,6 +864,7 @@ fn derive_evidence_token(
     hash_len(&mut hasher, evidence.reservations.len());
     for reservation in &evidence.reservations {
         hasher.update(reservation.document_id.as_bytes());
+        hash_canonical(&mut hasher, &reservation.descriptor)?;
         hasher.update(&[u8::from(reservation.materialized)]);
         hasher.update(&reservation.publication_gate_count.to_be_bytes());
         if let Some(hold) = &reservation.hold {
@@ -672,6 +873,23 @@ fn derive_evidence_token(
         } else {
             hasher.update(&[0]);
         }
+    }
+    Ok(*hasher.finalize().as_bytes())
+}
+
+fn derive_account_evidence_semantic_binding(
+    evidence: &UntrustedAccountViewEvidence,
+) -> Result<[u8; 32], AccountViewEvidenceStoreError> {
+    let mut hasher = blake3::Hasher::new_derive_key("hub.account-evidence-cas-semantic-binding.v1");
+    hasher.update(evidence.account_id.as_bytes());
+    hash_len(&mut hasher, evidence.governance_frontier.len());
+    for operation_id in &evidence.governance_frontier {
+        hasher.update(operation_id.as_bytes());
+    }
+    hash_len(&mut hasher, evidence.reservations.len());
+    for reservation in &evidence.reservations {
+        hasher.update(reservation.document_id.as_bytes());
+        hash_canonical(&mut hasher, &reservation.descriptor)?;
     }
     Ok(*hasher.finalize().as_bytes())
 }
@@ -749,11 +967,35 @@ pub(crate) enum AcceptedContactInWriteError {
     NotAccepted,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum PreparedCurrentAcceptedContactError {
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error("current account-view checkpoint is unavailable")]
+    AccountViewUnavailable,
+    #[error("current account-view checkpoint is invalid")]
+    InvalidAccountView,
+    #[error("peer is not an accepted contact in the current account view")]
+    ContactNotAccepted,
+    #[error("accepted-contact prepared state changed before commit")]
+    PreparedStateChanged,
+    #[error("accepted-contact prepared transition is invalid")]
+    InvalidPrepared,
+}
+
 fn validate_checkpoint_candidate_shape(
     checkpoint: &hub_core::account_view::AccountViewCheckpoint,
     candidate: &UntrustedAccountViewEvidence,
 ) -> Result<(), AccountViewCheckpointStoreError> {
     if checkpoint.frontier.governance_heads.as_slice() != candidate.governance_frontier
+        || !checkpoint_sources_match(
+            &checkpoint.frontier.source_heads,
+            candidate.account_id,
+            candidate
+                .sources
+                .iter()
+                .map(|source| (source.selector, source.head)),
+        )
         || checkpoint.frontier.documents.len() != candidate.documents.len()
         || checkpoint
             .frontier
@@ -789,6 +1031,22 @@ fn validate_checkpoint_candidate_shape(
     Ok(())
 }
 
+fn checkpoint_sources_match(
+    frontier: &TrustedSourceHeads,
+    account_id: AccountId,
+    mut sources: impl Iterator<Item = (SourceSelector, SourceHead)>,
+) -> bool {
+    frontier.as_slice().iter().all(|head| {
+        sources.next().is_some_and(|(selector, current)| {
+            selector.account_id == account_id
+                && head.device_id == selector.device_id
+                && head.device_generation == selector.device_generation
+                && head.source_seq == current.source_seq
+                && head.operation_id == current.operation_id
+        })
+    }) && sources.next().is_none()
+}
+
 fn empty_peer_frontier(
     local_account: AccountId,
     peer_account: AccountId,
@@ -806,108 +1064,6 @@ fn empty_peer_frontier(
         canonical_bytes: 0,
         refresh_required: true,
     })
-}
-
-fn compare_candidate_in_write(
-    write: &redb::WriteTransaction,
-    candidate: &UntrustedAccountViewEvidence,
-) -> Result<(), AccountViewCheckpointStoreError> {
-    if let Some(expected) = candidate.publication.as_ref() {
-        let publication_key = keys::publication_key(candidate.account_id, expected.packet_id);
-        let publication = write
-            .open_table(schema::RELATIONSHIP_PUBLICATION)
-            .map_err(StoreError::from)?
-            .get(publication_key.as_slice())
-            .map_err(StoreError::from)?
-            .map(|value| decode_canonical_body::<RelationshipPublication>(value.value()))
-            .transpose()
-            .map_err(|_| AccountViewCheckpointStoreError::InvalidPublication)?;
-        if publication.as_ref() != Some(expected)
-            || write
-                .open_table(schema::RELATIONSHIP_STAGING)
-                .map_err(StoreError::from)?
-                .get(publication_key.as_slice())
-                .map_err(StoreError::from)?
-                .is_some()
-        {
-            return Err(AccountViewCheckpointStoreError::CandidateChanged);
-        }
-    }
-
-    let governance = governance::snapshot_in_write(write, candidate.account_id)?;
-    if governance.frontier != candidate.governance_frontier
-        || governance.operations != candidate.governance
-    {
-        return Err(AccountViewCheckpointStoreError::CandidateChanged);
-    }
-    let sources = source_log::account_snapshot_in_write(write, candidate.account_id)?;
-    if sources.len() != candidate.sources.len()
-        || sources
-            .iter()
-            .zip(&candidate.sources)
-            .any(|(current, expected)| {
-                current.selector != expected.selector
-                    || current.head != expected.head
-                    || current.operations != expected.operations
-            })
-        || manifest::trusted_snapshot_in_write(write, candidate.account_id)? != candidate.manifests
-    {
-        return Err(AccountViewCheckpointStoreError::CandidateChanged);
-    }
-    let documents = documents::account_view_documents_in_write(write, candidate.account_id)?;
-    if documents.len() != candidate.documents.len()
-        || documents
-            .iter()
-            .zip(&candidate.documents)
-            .any(|(current, expected)| {
-                current.document_id != expected.document_id
-                    || current.descriptor != expected.descriptor
-                    || current.revision != expected.revision
-                    || current.heads != expected.heads
-                    || current.bytes != expected.bytes
-            })
-    {
-        return Err(AccountViewCheckpointStoreError::CandidateChanged);
-    }
-    if quarantine::current_frontier_in_write(write, candidate.account_id)?
-        != candidate.quarantine_frontier
-    {
-        return Err(AccountViewCheckpointStoreError::CandidateChanged);
-    }
-    let reservations = reservation::account_snapshot_in_write(write, candidate.account_id)?;
-    if reservations.len() != candidate.reservations.len()
-        || reservations
-            .iter()
-            .zip(&candidate.reservations)
-            .any(|(current, expected)| {
-                current.local_account != candidate.account_id
-                    || current.document_id != expected.document_id
-                    || current.descriptor != expected.descriptor
-                    || current.materialized != expected.materialized
-                    || current.publication_gate_count != expected.publication_gate_count
-                    || current.hold != expected.hold
-            })
-    {
-        return Err(AccountViewCheckpointStoreError::CandidateChanged);
-    }
-    for peer in &candidate.peer_governance {
-        let current = peer_governance::pair_snapshot_in_write(
-            write,
-            candidate.account_id,
-            peer.peer_account,
-        )?;
-        if current.as_ref().map(|snapshot| &snapshot.frontier) != peer.frontier.as_ref()
-            || current
-                .as_ref()
-                .map_or(!peer.operations.is_empty(), |snapshot| {
-                    snapshot.operations != peer.operations
-                })
-            || manifest::trusted_snapshot_in_write(write, peer.peer_account)? != peer.manifests
-        {
-            return Err(AccountViewCheckpointStoreError::CandidateChanged);
-        }
-    }
-    Ok(())
 }
 
 fn validate_cross_evidence(

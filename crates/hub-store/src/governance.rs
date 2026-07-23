@@ -13,6 +13,18 @@ use redb::{ReadableDatabase, ReadableTable};
 
 use crate::{Store, StoreError, schema};
 
+mod prepared;
+
+#[allow(unused_imports)] // Consumed by the upcoming same-account adoption composite.
+pub(crate) use prepared::{
+    AppliedGovernanceAuthority, PreparedFullClosure, apply_prepared_full_closure_in_write,
+    prepare_full_closure_in_read,
+};
+pub use prepared::{
+    GovernanceDeltaApplyError, GovernanceDeltaApplyOutcome, GovernanceDeltaPrepareError,
+    PreparedGovernanceDelta, PreparedGovernanceOperation,
+};
+
 const VALUE_VERSION: u16 = 1;
 const VALUE_HEADER_BYTES: usize = 2 + 4;
 const FRONTIER_HEADER_BYTES: usize = 2 + 2;
