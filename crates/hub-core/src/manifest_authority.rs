@@ -552,8 +552,111 @@ pub fn paginate_manifest_authority_pages(
         pages.push(page);
         start = end;
     }
-    assemble_manifest_authority_pages(carrier, &pages)?;
+    validate_generated_manifest_authority_pages(carrier, &pages, envelopes)?;
     Ok(pages)
+}
+
+fn validate_generated_manifest_authority_pages(
+    carrier: &ManifestAuthorityCarrier,
+    pages: &[ManifestAuthorityPage],
+    envelopes: &[RootGovernanceEnvelope],
+) -> Result<(), ManifestAuthorityShapeError> {
+    carrier.validate_shape()?;
+    if !carrier.requires_pages() || pages.is_empty() {
+        return Err(ManifestAuthorityShapeError::InvalidPagination);
+    }
+    let commitment = &carrier.binding.unsigned.commitment;
+    if pages.len() > MAX_MANIFEST_AUTHORITY_PAGES
+        || pages.len() > commitment.operation_count as usize
+    {
+        return Err(ManifestAuthorityShapeError::InvalidPagination);
+    }
+    for (index, page) in pages.iter().enumerate() {
+        page.validate_shape()?;
+        encode_canonical_body(page).map_err(|_| ManifestAuthorityShapeError::InvalidPage)?;
+        if page.binding_id != carrier.binding.binding_id
+            || page.commitment != *commitment
+            || page.page_index
+                != u32::try_from(index)
+                    .map_err(|_| ManifestAuthorityShapeError::InvalidPagination)?
+            || page.complete != (index + 1 == pages.len())
+        {
+            return Err(ManifestAuthorityShapeError::BindingMismatch);
+        }
+        if let (Some(previous), Some(next)) = (
+            pages[..index].last().and_then(|page| {
+                page.envelopes
+                    .as_slice()
+                    .last()
+                    .map(|envelope| envelope.unsigned.governance_op_id)
+            }),
+            page.envelopes
+                .as_slice()
+                .first()
+                .map(|envelope| envelope.unsigned.governance_op_id),
+        ) && previous >= next
+        {
+            return Err(ManifestAuthorityShapeError::InvalidPagination);
+        }
+        if !page.complete
+            && page_accepts_next_envelope(
+                page,
+                pages[index + 1]
+                    .envelopes
+                    .as_slice()
+                    .first()
+                    .expect("nonterminal authority page has a following page"),
+            )
+        {
+            return Err(ManifestAuthorityShapeError::InvalidPagination);
+        }
+    }
+
+    let page_envelope_count = pages.iter().try_fold(0usize, |count, page| {
+        count
+            .checked_add(page.envelopes.len())
+            .ok_or(ManifestAuthorityShapeError::InvalidClosure)
+    })?;
+    if page_envelope_count != commitment.operation_count as usize
+        || envelopes.len() != commitment.operation_count as usize
+    {
+        return Err(ManifestAuthorityShapeError::InvalidClosure);
+    }
+
+    let mut offset = 0usize;
+    for page in pages {
+        let end = offset
+            .checked_add(page.envelopes.len())
+            .filter(|end| *end <= envelopes.len())
+            .ok_or(ManifestAuthorityShapeError::InvalidPagination)?;
+        if page.envelopes.as_slice() != &envelopes[offset..end] {
+            return Err(ManifestAuthorityShapeError::InvalidPagination);
+        }
+        offset = end;
+    }
+    if offset != envelopes.len() {
+        return Err(ManifestAuthorityShapeError::InvalidPagination);
+    }
+
+    let aggregate_bytes = envelopes.iter().try_fold(0usize, |total, envelope| {
+        total
+            .checked_add(
+                encode_canonical_body(envelope)
+                    .map_err(|_| ManifestAuthorityShapeError::InvalidClosure)?
+                    .len(),
+            )
+            .ok_or(ManifestAuthorityShapeError::InvalidClosure)
+    })?;
+    if aggregate_bytes != commitment.aggregate_closure_byte_count as usize {
+        return Err(ManifestAuthorityShapeError::InvalidClosure);
+    }
+    validate_exact_ancestor_closure(commitment.target_governance_heads.as_slice(), envelopes)?;
+    if derive_manifest_authority_evidence_set_hash(commitment.account_id, envelopes)?
+        != commitment.evidence_set_hash
+    {
+        return Err(ManifestAuthorityShapeError::CommitmentMismatch);
+    }
+    Ok(())
 }
 
 fn page_accepts_next_envelope(
@@ -781,7 +884,10 @@ mod tests {
             DeviceAuthorizedPayload, GovernanceOpIdBody, RootGovernanceEnvelope,
             RootGovernanceUnsigned, derive_governance_op_id,
         },
-        ids::{AccountId, DeviceId, GovernanceOpId, IrohEndpointId, MailboxInboxId, PacketId},
+        ids::{
+            AccountId, DeviceId, GovernanceOpId, IrohEndpointId, MailboxInboxId,
+            ManifestAuthorityBindingId, PacketId,
+        },
         manifest::{
             ActiveDeviceEntry, DeviceManifest, DirectAddresses, GovernanceProofOperations,
             ManifestGovernanceProof, ManifestIdBody, ManifestProofBytes, RelayUrls,
@@ -793,7 +899,7 @@ mod tests {
             ManifestAuthorityCommitment, ManifestAuthorityPage, ManifestAuthorityPageEnvelopes,
             ManifestAuthorityShapeError, ManifestAuthoritySubject,
             assemble_manifest_authority_pages, derive_manifest_authority_binding_id,
-            paginate_manifest_authority_pages,
+            paginate_manifest_authority_pages, validate_generated_manifest_authority_pages,
         },
         wire::{
             Ed25519PublicKey, Ed25519Signature, GovernanceActionKind, WireVersion, X25519PublicKey,
@@ -980,6 +1086,41 @@ mod tests {
                 .unwrap()
                 .envelopes,
             chain
+        );
+    }
+
+    #[test]
+    fn borrowed_pagination_reports_page_errors_before_closure_errors() {
+        let (_manifest, operation, unsigned) = fixture();
+        let carrier = ManifestAuthorityCarrier {
+            version: WireVersion::new(),
+            binding: binding(unsigned),
+            inline_manifest_proof: None,
+        };
+        let page = ManifestAuthorityPage {
+            version: WireVersion::new(),
+            binding_id: carrier.binding.binding_id,
+            commitment: carrier.binding.unsigned.commitment.clone(),
+            page_index: 0,
+            envelopes: ManifestAuthorityPageEnvelopes::new(vec![operation.clone()]).unwrap(),
+            next_cursor: None,
+            complete: true,
+        };
+
+        let mut invalid_page = page.clone();
+        invalid_page.binding_id = ManifestAuthorityBindingId::from_bytes([0; 32]);
+        assert_eq!(
+            validate_generated_manifest_authority_pages(&carrier, &[invalid_page], &[])
+                .unwrap_err(),
+            ManifestAuthorityShapeError::InvalidPage
+        );
+
+        let mut invalid_pagination = page;
+        invalid_pagination.next_cursor = Some(operation.unsigned.governance_op_id);
+        assert_eq!(
+            validate_generated_manifest_authority_pages(&carrier, &[invalid_pagination], &[])
+                .unwrap_err(),
+            ManifestAuthorityShapeError::InvalidPagination
         );
     }
 

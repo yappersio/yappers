@@ -22,7 +22,10 @@ use hub_store::{
 };
 use hub_viewbase::CompleteGovernance;
 
-use crate::{HubApp, LocalManifestAuthority, friend_ingress::validate_local_manifest_authority};
+use crate::{
+    CurrentManifestAuthority, HubApp, LocalManifestAuthority,
+    friend_ingress::validate_local_manifest_authority,
+};
 
 pub struct FriendPacketAuthoring<'app> {
     app: &'app HubApp,
@@ -60,21 +63,21 @@ impl<'app> FriendPacketAuthoring<'app> {
     pub fn enqueue_content_verified<E: EntropySource>(
         &self,
         device: &DeviceKeyBundle,
-        local_manifest_authority: impl Into<LocalManifestAuthority>,
+        local_manifest_authority: &CurrentManifestAuthority,
         finalizing: &ContentTransferRecord,
         lease_token: ContentTransferLeaseToken,
         published: &PublishedContent,
         verified_at_ms: u64,
         entropy: &mut E,
-    ) -> Result<AuthoredFriendPacket, FriendPacketAuthoringError> {
+    ) -> Result<OutboxDelivery, FriendPacketAuthoringError> {
         if finalizing.direction != ContentTransferDirection::Incoming
             || finalizing.state != ContentTransferState::Finalizing
         {
             return Err(FriendPacketAuthoringError::InvalidContentFinalization);
         }
-        let local = validate_local_manifest_authority(local_manifest_authority.into())?;
-        let local_account = local.manifest.id_body.account_id;
-        validate_local_device(self.app, &local.manifest, device)?;
+        let local_manifest = local_manifest_authority.manifest();
+        let local_account = local_manifest.id_body.account_id;
+        validate_local_device(self.app, local_manifest, device)?;
         require_accepted_contact(self.app, local_account, finalizing.peer_account)?;
         let peer_route = self
             .app
@@ -101,7 +104,7 @@ impl<'app> FriendPacketAuthoring<'app> {
         let delivery = self.app.deliveries().enqueue_content_finalization(
             sender,
             finalizing.peer_account,
-            local.manifest.id_body.governance_heads.as_slice(),
+            local_manifest.id_body.governance_heads.as_slice(),
             finalizing.revision,
             lease_token,
             published,
@@ -110,7 +113,7 @@ impl<'app> FriendPacketAuthoring<'app> {
             |allocation, entropy| {
                 let envelope = encrypt_packet_with_nonce(
                     device,
-                    &local.manifest,
+                    local_manifest,
                     peer_route.manifest(),
                     PacketMetadata {
                         delivery_id: allocation.delivery_id,
@@ -141,27 +144,15 @@ impl<'app> FriendPacketAuthoring<'app> {
         let _ = self
             .app
             .activity()
-            .publish_sent(device, &local.manifest, &delivery.envelope);
-        let authority = self
-            .app
-            .current_manifest_authority(local_account)?
-            .for_packet(device, &delivery.envelope)?;
-        Ok(AuthoredFriendPacket {
-            packet: FriendPacketBody {
-                version: WireVersion::new(),
-                sender_manifest_governance_proof: authority.carrier,
-                packet: delivery.envelope.clone(),
-            },
-            authority_pages: authority.pages,
-            delivery,
-        })
+            .publish_sent(device, local_manifest, &delivery.envelope);
+        Ok(delivery)
     }
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn enqueue_content_provider_claim<E: EntropySource>(
         &self,
         device: Arc<DeviceKeyBundle>,
-        local_manifest_authority: impl Into<LocalManifestAuthority>,
+        local_manifest_authority: &CurrentManifestAuthority,
         peer_account: AccountId,
         expected_provider_revision: Option<u64>,
         provider_governance: &CompleteGovernance,
@@ -169,13 +160,13 @@ impl<'app> FriendPacketAuthoring<'app> {
         claim: ContentProviderClaim,
         created_at_ms: u64,
         entropy: &mut E,
-    ) -> Result<AuthoredFriendPacket, FriendPacketAuthoringError> {
-        let local = validate_local_manifest_authority(local_manifest_authority.into())?;
-        let local_account = local.manifest.id_body.account_id;
+    ) -> Result<OutboxDelivery, FriendPacketAuthoringError> {
+        let local_manifest = local_manifest_authority.manifest();
+        let local_account = local_manifest.id_body.account_id;
         let payload = encode_canonical_body(&claim)?;
         let content_type = ContentType::new(CONTENT_PROVIDER_CLAIM_CONTENT_TYPE.to_owned())
             .map_err(|_| FriendPacketAuthoringError::InvalidProtocolConstant)?;
-        validate_local_device(self.app, &local.manifest, &device)?;
+        validate_local_device(self.app, local_manifest, &device)?;
         require_accepted_contact(self.app, local_account, peer_account)?;
         let peer_route = self
             .app
@@ -191,7 +182,7 @@ impl<'app> FriendPacketAuthoring<'app> {
         let delivery = self.app.deliveries().enqueue_content_provider_claim(
             sender,
             peer_account,
-            local.manifest.id_body.governance_heads.as_slice(),
+            local_manifest.id_body.governance_heads.as_slice(),
             local_account,
             expected_provider_revision,
             provider_governance,
@@ -202,7 +193,7 @@ impl<'app> FriendPacketAuthoring<'app> {
             |allocation, entropy| {
                 let envelope = encrypt_packet_with_nonce(
                     &device,
-                    &local.manifest,
+                    local_manifest,
                     peer_route.manifest(),
                     PacketMetadata {
                         delivery_id: allocation.delivery_id,
@@ -233,20 +224,8 @@ impl<'app> FriendPacketAuthoring<'app> {
         let _ = self
             .app
             .activity()
-            .publish_sent(&device, &local.manifest, &delivery.envelope);
-        let authority = self
-            .app
-            .current_manifest_authority(local_account)?
-            .for_packet(&device, &delivery.envelope)?;
-        Ok(AuthoredFriendPacket {
-            packet: FriendPacketBody {
-                version: WireVersion::new(),
-                sender_manifest_governance_proof: authority.carrier,
-                packet: delivery.envelope.clone(),
-            },
-            authority_pages: authority.pages,
-            delivery,
-        })
+            .publish_sent(&device, local_manifest, &delivery.envelope);
+        Ok(delivery)
     }
 
     #[allow(clippy::too_many_arguments)]
