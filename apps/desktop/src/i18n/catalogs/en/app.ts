@@ -31,4 +31,11 @@ export const appMessages = {
   connected: "Connected",
   irohNetworkReady: "Iroh network ready",
   outboxPreserved: "Outbox is preserved",
+  destinationUnavailable: "Destination unavailable",
+  destinationUnavailableShort: "Not available",
+  destinationUnavailableDetail:
+    "This destination is unavailable. It may have been removed or is not supported here.",
+  returnToPeople: "Return to People",
+  routeOpenFailed: "This view could not be opened",
+  routeOpenFailedDetail: "Return to People and try the destination again.",
 } as const;

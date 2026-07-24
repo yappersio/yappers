@@ -1,0 +1,119 @@
+import assert from "node:assert/strict";
+import path from "node:path";
+
+import { installTauriMock, mockState } from "./product-shell-mock.mjs";
+
+export async function navigateProductRouter(page, to, options) {
+  await page.evaluate(
+    async ({ destination, navigationOptions }) => {
+      const { productRouter } = await import("/src/app/router/router.tsx");
+      await productRouter.navigate(destination, navigationOptions);
+    },
+    { destination: to, navigationOptions: options },
+  );
+}
+
+export async function productRouterState(page) {
+  return page.evaluate(async () => {
+    const { productRouter } = await import("/src/app/router/router.tsx");
+    return {
+      pathname: productRouter.state.location.pathname,
+      accountId: productRouter.state.location.state?.accountId ?? null,
+    };
+  });
+}
+
+export async function captureRouteGateEvidence({ browser, url, artifacts }) {
+  await captureOnboardingGate(browser, url, artifacts);
+  await captureBackupGate(browser, url, artifacts);
+  await captureRecoveryGate(browser, url, artifacts);
+}
+
+async function captureOnboardingGate(browser, url, artifacts) {
+  const state = mockState();
+  state.snapshot.account = { state: "uninitialized", pairing: null };
+  state.snapshot.backend.network.state = "waiting_for_account";
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+  });
+  await context.addInitScript(installTauriMock, state);
+  const page = await context.newPage();
+  await page.goto(url);
+  await page.getByRole("heading", { name: "Your Hub account" }).waitFor();
+  await assertGateCannotNavigate(page, "Your Hub account");
+  await page.screenshot({
+    path: path.join(artifacts, "shell-onboarding-desktop.png"),
+  });
+  await page.setViewportSize({ width: 560, height: 700 });
+  await page.screenshot({
+    path: path.join(artifacts, "shell-onboarding-compact.png"),
+    fullPage: true,
+  });
+  await context.close();
+}
+
+async function captureBackupGate(browser, url, artifacts) {
+  const state = mockState();
+  state.snapshot.account.backupPending = true;
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+  });
+  await context.addInitScript(installTauriMock, state);
+  const page = await context.newPage();
+  await page.goto(url);
+  await page
+    .getByRole("heading", { name: "Back up your seed words" })
+    .waitFor();
+  await assertGateCannotNavigate(page, "Back up your seed words");
+  await page.screenshot({
+    path: path.join(artifacts, "shell-backup-desktop.png"),
+  });
+  await page.setViewportSize({ width: 560, height: 700 });
+  await page.screenshot({
+    path: path.join(artifacts, "shell-backup-compact.png"),
+    fullPage: true,
+  });
+  await context.close();
+}
+
+async function captureRecoveryGate(browser, url, artifacts) {
+  const state = mockState();
+  state.snapshot.account = {
+    state: "recovery_required",
+    accountId: state.snapshot.account.accountId,
+    deviceId: state.snapshot.account.deviceId,
+    deviceGeneration: state.snapshot.account.deviceGeneration,
+    backupPending: false,
+  };
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+  });
+  await context.addInitScript(installTauriMock, state);
+  const page = await context.newPage();
+  await page.goto(url);
+  await page
+    .getByRole("heading", { name: "Account recovery required" })
+    .waitFor();
+  await assertGateCannotNavigate(page, "Account recovery required");
+  await page.screenshot({
+    path: path.join(artifacts, "shell-recovery-desktop.png"),
+  });
+  await page.setViewportSize({ width: 560, height: 700 });
+  await page.screenshot({
+    path: path.join(artifacts, "shell-recovery-compact.png"),
+    fullPage: true,
+  });
+  await context.close();
+}
+
+async function assertGateCannotNavigate(page, heading) {
+  await navigateProductRouter(page, "/devices", {
+    state: { accountId: "bypass-attempt" },
+  });
+  await page.getByRole("heading", { name: heading }).waitFor();
+  assert.equal(
+    await page.getByRole("heading", { name: "Devices", exact: true }).count(),
+    0,
+    `${heading} gate was bypassed by product router navigation`,
+  );
+}

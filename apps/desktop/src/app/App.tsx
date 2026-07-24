@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { RefreshCw } from "lucide-react";
 
 import {
   commandErrorCode,
@@ -8,16 +7,10 @@ import {
   type AppSnapshot,
   type AccountBackupResponse,
 } from "../bridge/backend";
-import { BackupFlow } from "../features/onboarding/BackupFlow";
-import { useI18n } from "../i18n/I18nProvider";
 import { useCanonicalStore } from "../state/canonical/canonicalStore";
-import { AppContent, BackupResumeState } from "./AppStates";
-import { useSnapshotCoordinator } from "./bootstrap/SnapshotOwner";
-import { ProductShell } from "./ProductShell";
+import { ShellGate } from "./shell/ShellGate";
 
 export function App() {
-  const { messages } = useI18n();
-  const coordinator = useSnapshotCoordinator();
   const state = useCanonicalStore((store) => store.loadState);
   const acceptSnapshot = useCanonicalStore((store) => store.acceptSnapshot);
   const [backupWords, setBackupWords] = useState<string | null>(null);
@@ -25,11 +18,6 @@ export function App() {
   const [backupResumeLoading, setBackupResumeLoading] = useState(false);
   const backupResumeAccount = useRef<string | null>(null);
   const backupRequestToken = useRef(0);
-
-  const refresh = useCallback(
-    () => coordinator.refresh(),
-    [coordinator],
-  );
 
   function accountCreated(response: AccountBackupResponse) {
     backupRequestToken.current += 1;
@@ -103,67 +91,17 @@ export function App() {
     backupResumeAccount.current = null;
   }
 
-  const readySnapshot =
-    backupWords === null &&
-    pendingBackupAccount === null &&
-    state.kind === "ready" &&
-    state.snapshot.account.state === "ready"
-      ? state.snapshot
-      : null;
-
-  if (readySnapshot !== null && readySnapshot.account.state === "ready") {
-    return (
-      <main className="shell product-root">
-        <ProductShell
-          revision={readySnapshot.revision}
-          backend={readySnapshot.backend}
-          account={readySnapshot.account}
-          onRefresh={refresh}
-          onSnapshot={acceptSnapshot}
-        />
-      </main>
-    );
-  }
-
   return (
-    <main className="shell">
-      <header className="topbar">
-        <strong className="brand">{messages.common.appName}</strong>
-        <div className="topbar-actions">
-          <button
-            className="icon-button"
-            type="button"
-            onClick={() => void refresh()}
-            aria-label={messages.app.refreshStatus}
-            title={messages.app.refreshStatus}
-            disabled={
-              state.kind === "loading" || backupWords !== null || pendingBackupAccount !== null
-            }
-          >
-            <RefreshCw aria-hidden="true" size={18} />
-          </button>
-        </div>
-      </header>
-
-      <section className="content" aria-live="polite">
-        {backupWords !== null ? (
-          <div className="workspace onboarding-workspace">
-            <BackupFlow words={backupWords} onComplete={completeBackup} />
-          </div>
-        ) : pendingBackupAccount !== null ? (
-          <BackupResumeState
-            loading={backupResumeLoading || backupResumeError === null}
-            onRetry={() => void resumeBackup(pendingBackupAccount)}
-          />
-        ) : (
-          <AppContent
-            state={state}
-            onRetry={() => void coordinator.retryStartup()}
-            onCreated={accountCreated}
-            onImported={acceptSnapshot}
-          />
-        )}
-      </section>
-    </main>
+    <ShellGate
+      state={state}
+      backupWords={backupWords}
+      pendingBackupAccount={pendingBackupAccount}
+      backupResumeLoading={backupResumeLoading}
+      backupResumeError={backupResumeError}
+      onRetryBackup={(accountId) => void resumeBackup(accountId)}
+      onCompleteBackup={completeBackup}
+      onCreated={accountCreated}
+      onImported={acceptSnapshot}
+    />
   );
 }

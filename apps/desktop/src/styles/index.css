@@ -125,6 +125,26 @@
   background: var(--hub-surface-content);
 }
 
+.route-not-found {
+  min-height: 100%;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: var(--hub-space-3);
+  padding: var(--hub-space-6);
+  text-align: center;
+}
+
+.route-not-found h1,
+.route-not-found p {
+  margin: 0;
+}
+
+.route-not-found p {
+  max-width: var(--hub-layout-reading-max);
+  color: var(--hub-text-secondary);
+}
+
 .product-view > .friends-main {
   width: min(100%, 1120px);
   min-height: 100%;
@@ -609,7 +629,7 @@
   gap: 4px;
 }
 
-.primary-nav button {
+.primary-nav a {
   min-height: 44px;
   display: flex;
   align-items: center;
@@ -622,33 +642,34 @@
   font: inherit;
   font-size: 13px;
   text-align: left;
+  text-decoration: none;
   cursor: pointer;
 }
 
-.primary-nav button span {
+.primary-nav a span {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.primary-nav button small {
+.primary-nav a small {
   margin-left: auto;
   color: var(--hub-text-subtle-1);
   font-size: 11px;
 }
 
-.primary-nav button.active small {
+.primary-nav a.active small {
   color: var(--hub-text-subtle-5);
 }
 
-.primary-nav button:hover,
-.primary-nav button.active {
+.primary-nav a:hover,
+.primary-nav a.active {
   color: var(--hub-text-primary);
   background: var(--hub-surface-interactive);
 }
 
-.primary-nav button.active {
+.primary-nav a.active {
   box-shadow: var(--hub-depth-active-edge);
 }
 

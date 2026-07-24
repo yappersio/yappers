@@ -62,6 +62,12 @@ export function installTauriMock(initial) {
           }
           return structuredClone(snapshot);
         }
+        case "resume_account_backup":
+          return {
+            snapshot: structuredClone(snapshot),
+            backupWords:
+              "anchor bamboo cabin drift ember fabric galaxy harbor island jungle kernel lunar",
+          };
         case "get_recent_activity":
           return { revision: snapshot.revision, items: initial.activity, providerItems: [] };
         case "get_activity_page":
@@ -131,6 +137,16 @@ export function installTauriMock(initial) {
         account: {
           ...snapshot.account,
           profile: { ...snapshot.account.profile, displayName, revision },
+        },
+      };
+    },
+    setAccount(accountId, revision) {
+      snapshot = {
+        ...snapshot,
+        revision,
+        account: {
+          ...snapshot.account,
+          accountId,
         },
       };
     },

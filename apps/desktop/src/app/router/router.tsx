@@ -1,0 +1,60 @@
+import { Navigate, createMemoryRouter } from "react-router";
+
+import { DesktopShell } from "../shell/DesktopShell";
+import { RouteError } from "./RouteError";
+import {
+  productLocationState,
+  productRoutePaths,
+} from "./routeDescriptors";
+import {
+  DevicesRoute,
+  PeopleRoute,
+  ProductNotFoundRoute,
+} from "./routes";
+
+export const productRouter = createMemoryRouter(
+  [
+    {
+      path: "/",
+      element: <DesktopShell />,
+      errorElement: <RouteError />,
+      children: [
+        {
+          index: true,
+          element: <Navigate to={productRoutePaths.people} replace />,
+        },
+        {
+          path: productRoutePaths.people.slice(1),
+          element: <PeopleRoute />,
+        },
+        {
+          path: productRoutePaths.devices.slice(1),
+          element: <DevicesRoute />,
+        },
+        {
+          path: "*",
+          element: <ProductNotFoundRoute />,
+        },
+      ],
+    },
+  ],
+  { initialEntries: [productRoutePaths.people] },
+);
+
+let activeAccountId: string | null = null;
+let activationGeneration = 0;
+
+export async function activateProductAccount(accountId: string): Promise<void> {
+  if (activeAccountId === accountId) {
+    return;
+  }
+  activationGeneration += 1;
+  const generation = activationGeneration;
+  await productRouter.navigate(productRoutePaths.people, {
+    replace: true,
+    state: productLocationState(accountId),
+  });
+  if (generation === activationGeneration) {
+    activeAccountId = accountId;
+  }
+}

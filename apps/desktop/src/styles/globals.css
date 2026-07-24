@@ -37,7 +37,7 @@ h5,
 h6,
 .brand,
 .brand-lockup strong,
-.primary-nav button {
+.primary-nav a {
   font-family: var(--hub-font-display);
 }
 

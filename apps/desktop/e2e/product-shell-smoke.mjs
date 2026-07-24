@@ -6,6 +6,11 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { capturePrimitiveEvidence } from "./primitive-foundation-evidence.mjs";
 import { installTauriMock, mockState } from "./product-shell-mock.mjs";
+import {
+  captureRouteGateEvidence,
+  navigateProductRouter,
+  productRouterState,
+} from "./shell-routing-evidence.mjs";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, "..");
 const repoRoot = path.resolve(desktopDir, "..", "..");
@@ -36,6 +41,11 @@ try {
 
   await page.goto(url);
   await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
+  assert.equal(new URL(page.url()).pathname, "/", "memory routing changed the WebView URL");
+  assert.deepEqual(await productRouterState(page), {
+    pathname: "/people",
+    accountId: "a".repeat(64),
+  });
   await page.evaluate(() => document.fonts.ready);
   const startupOrder = await page.evaluate(() => window.__HUB_TEST__.startupOrder());
   assert.ok(
@@ -47,6 +57,9 @@ try {
   assert.equal(await page.evaluate(() => window.__HUB_TEST__.activeListeners()), 1);
   await assertLayout(page, "desktop");
   await page.screenshot({ path: path.join(artifacts, "friends-1280.png") });
+  await page.screenshot({
+    path: path.join(artifacts, "shell-product-people-desktop.png"),
+  });
   await page.evaluate(() => {
     window.__HUB_TEST__.setProfile(
       "ÇĞİÖŞÜ çğıöşü — A deliberately long English profile fixture for clipping checks",
@@ -93,12 +106,42 @@ try {
   await refreshButton.click();
   await page.getByText("Status could not be refreshed.", { exact: true }).waitFor({ state: "detached" });
 
-  await page.getByRole("button", { name: "Devices", exact: true }).click();
+  await page.getByRole("link", { name: "Devices", exact: true }).click();
   await page.getByRole("heading", { name: "Devices", exact: true }).waitFor();
   await assertLayout(page, "devices");
   await page.screenshot({ path: path.join(artifacts, "devices-1280.png") });
+  await page.screenshot({
+    path: path.join(artifacts, "shell-product-devices-desktop.png"),
+  });
 
-  await page.getByRole("button", { name: "Friends", exact: true }).click();
+  await navigateProductRouter(page, -1);
+  await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
+  await navigateProductRouter(page, 1);
+  await page.getByRole("heading", { name: "Devices", exact: true }).waitFor();
+  await page.getByRole("link", { name: "Friends", exact: true }).click();
+  const removedTarget = "9".repeat(64);
+  await navigateProductRouter(page, `/people/${removedTarget}`, {
+    state: { accountId: "a".repeat(64) },
+  });
+  await page
+    .getByRole("heading", { name: "Destination unavailable" })
+    .waitFor();
+  assert.equal(
+    (await page.locator("body").innerText()).includes(removedTarget),
+    false,
+    "unknown route leaked target identity",
+  );
+  await page.screenshot({
+    path: path.join(artifacts, "shell-unknown-route-desktop.png"),
+  });
+  await page.setViewportSize({ width: 560, height: 700 });
+  await page.screenshot({
+    path: path.join(artifacts, "shell-unknown-route-compact.png"),
+    fullPage: true,
+  });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.getByRole("button", { name: "Return to People" }).click();
+  await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
   const activityButton = page.getByRole("button", { name: "Network activity" });
   await activityButton.click();
   await page.getByRole("heading", { name: "Network activity" }).waitFor();
@@ -120,17 +163,54 @@ try {
   await page.getByRole("dialog", { name: "Edit profile" }).waitFor({ state: "detached" });
   await assertFocused(page, profileButton, "profile trigger");
 
+  await page.getByRole("link", { name: "Devices", exact: true }).click();
+  await page.getByRole("heading", { name: "Devices", exact: true }).waitFor();
+  const nextAccount = "z".repeat(64);
+  await page.evaluate(
+    ({ accountId }) => {
+      window.__HUB_TEST__.setAccount(accountId, 13);
+      window.__HUB_TEST__.emitStateChanged(13);
+    },
+    { accountId: nextAccount },
+  );
+  await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
+  await navigateProductRouter(page, -1);
+  await page.waitForFunction(
+    async ({ accountId }) => {
+      const { productRouter } = await import("/src/app/router/router.tsx");
+      return (
+        productRouter.state.location.pathname === "/people" &&
+        productRouter.state.location.state?.accountId === accountId
+      );
+    },
+    { accountId: nextAccount },
+  );
+  assert.deepEqual(await productRouterState(page), {
+    pathname: "/people",
+    accountId: nextAccount,
+  });
+
   await page.setViewportSize({ width: 720, height: 520 });
   await assertLayout(page, "compact");
   await page.screenshot({ path: path.join(artifacts, "friends-720.png") });
+  await page.screenshot({
+    path: path.join(artifacts, "shell-product-people-compact.png"),
+  });
+  await page.getByRole("link", { name: "Devices", exact: true }).click();
+  await page.getByRole("heading", { name: "Devices", exact: true }).waitFor();
+  await page.screenshot({
+    path: path.join(artifacts, "shell-product-devices-compact.png"),
+  });
+  await page.getByRole("link", { name: "Friends", exact: true }).click();
+  await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
 
   await page.setViewportSize({ width: 560, height: 700 });
   await page.evaluate(() => {
     window.__HUB_TEST__.setProfile(
       "ÇĞİÖŞÜ çğıöşü — A deliberately long English profile fixture for clipping checks",
-      12,
+      14,
     );
-    window.__HUB_TEST__.emitStateChanged(12);
+    window.__HUB_TEST__.emitStateChanged(14);
   });
   await page.getByText(/ÇĞİÖŞÜ çğıöşü/).waitFor();
   await assertLayout(page, "collapsed");
@@ -176,6 +256,7 @@ try {
     assertFocused,
   });
   await captureSnapshotCoordinatorEvidence({ browser, url, artifacts });
+  await captureRouteGateEvidence({ browser, url, artifacts });
 } finally {
   await browser?.close();
   server.kill();
