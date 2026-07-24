@@ -92,6 +92,7 @@ try {
     path: path.join(artifacts, "shell-product-people-desktop.png"),
   });
   await exerciseMessageRouteEligibility(browser);
+  await exerciseMessageDelivery(browser);
   await page.evaluate(() => {
     window.__HUB_TEST__.setProfile(
       "ÇĞİÖŞÜ çğıöşü — A deliberately long English profile fixture for clipping checks",
@@ -2397,6 +2398,333 @@ async function exerciseMessageRouteEligibility(browser) {
   );
   await page.screenshot({
     path: path.join(artifacts, "messages-relationship-lost-safe-route.png"),
+  });
+  await context.close();
+}
+
+async function exerciseMessageDelivery(browser) {
+  const peerAccountId = "b".repeat(64);
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 900 },
+  });
+  await context.addInitScript(installTauriMock, mockState());
+  const page = await context.newPage();
+  await page.goto(url);
+  await page.getByRole("link", { name: "Messages", exact: true }).click();
+  await page.getByRole("link", { name: "Open conversation with Ada" }).click();
+  await page.getByText("Private message 12 from encrypted local history").waitFor();
+  const composer = page.getByRole("textbox", { name: "Message draft" });
+  const send = page.getByRole("button", { name: "Send", exact: true });
+
+  await composer.fill("a".repeat(16_385));
+  assert.equal(await send.isDisabled(), true);
+  assert.equal(
+    await page.evaluate(() => window.__HUB_TEST__.sendPacketCalls().length),
+    0,
+    "16385-byte draft reached backend invoke",
+  );
+
+  await composer.fill("a".repeat(16_384));
+  assert.equal(await send.isEnabled(), true);
+  await send.click();
+  await page.waitForFunction(
+    () => window.__HUB_TEST__.sendPacketCalls().length === 1,
+  );
+  const boundaryCall = (
+    await page.evaluate(() => window.__HUB_TEST__.sendPacketCalls())
+  )[0];
+  assert.equal(boundaryCall.contentType, "text/plain; charset=utf-8");
+  assert.equal(boundaryCall.payload.length, 16_384);
+
+  await composer.fill("Keep this draft after failure");
+  await page.evaluate(() =>
+    window.__HUB_TEST__.failNext("send_packet", "packet_delivery_failed"),
+  );
+  await send.click();
+  await page
+    .getByText("Message send failed. Your draft is still here.", {
+      exact: true,
+    })
+    .waitFor();
+  assert.equal(
+    await composer.inputValue(),
+    "Keep this draft after failure",
+    "failed send cleared draft",
+  );
+
+  const queuedMessage = {
+    ...messageHistoryFixture(peerAccountId, 20),
+    direction: "outgoing",
+    deliveryId: "queued-delivery",
+    packetId: "queued-packet",
+    text: "Queued message evidence",
+  };
+  await page.evaluate(
+    ({ outcome }) => window.__HUB_TEST__.setNextPacketOutcome(outcome),
+    {
+      outcome: {
+        deliveryId: queuedMessage.deliveryId,
+        packetId: queuedMessage.packetId,
+        deliveryPath: "mailbox_submitted",
+        receiptVerified: false,
+        outboxPending: true,
+        historyMessage: queuedMessage,
+      },
+    },
+  );
+  await composer.fill(queuedMessage.text);
+  await send.click();
+  await page.getByText(queuedMessage.text, { exact: true }).waitFor();
+  await page
+    .getByText("Submitted to mailbox · Queued", { exact: true })
+    .waitFor();
+  assert.equal(
+    await page.getByText("Receipt verified", { exact: true }).count(),
+    0,
+    "mailbox submission rendered verified delivery",
+  );
+  await page.screenshot({
+    path: path.join(artifacts, "delivery-queued.png"),
+  });
+
+  const degradedMessage = {
+    ...messageHistoryFixture(peerAccountId, 21),
+    direction: "outgoing",
+    deliveryId: "degraded-delivery",
+    packetId: "degraded-packet",
+    text: "Degraded message evidence",
+  };
+  await page.evaluate(
+    ({ outcome }) => window.__HUB_TEST__.setNextPacketOutcome(outcome),
+    {
+      outcome: {
+        deliveryId: degradedMessage.deliveryId,
+        packetId: degradedMessage.packetId,
+        deliveryPath: "deferred",
+        receiptVerified: false,
+        outboxPending: true,
+        deliveryStateDegraded: true,
+        historyMessage: degradedMessage,
+      },
+    },
+  );
+  await composer.fill(degradedMessage.text);
+  await send.click();
+  await page
+    .getByText("Delivery state could not be fully refreshed", { exact: true })
+    .waitFor();
+  await page.screenshot({
+    path: path.join(artifacts, "delivery-degraded.png"),
+  });
+
+  const verifiedMessage = {
+    ...messageHistoryFixture(peerAccountId, 22),
+    direction: "outgoing",
+    deliveryId: "verified-delivery",
+    packetId: "verified-packet",
+    text: "Verified message evidence",
+  };
+  await page.evaluate(
+    ({ outcome }) => window.__HUB_TEST__.setNextPacketOutcome(outcome),
+    {
+      outcome: {
+        deliveryId: verifiedMessage.deliveryId,
+        packetId: verifiedMessage.packetId,
+        deliveryPath: "direct_receipt",
+        receiptVerified: true,
+        outboxPending: false,
+        historyMessage: verifiedMessage,
+      },
+    },
+  );
+  await composer.fill(verifiedMessage.text);
+  await send.click();
+  await page.getByText("Receipt verified", { exact: true }).waitFor();
+  await page.screenshot({
+    path: path.join(artifacts, "delivery-verified.png"),
+  });
+
+  const pendingActivity = activityFixture("message-delivery-12", {
+    packetId: "message-packet-12",
+    peerAccountId,
+    state: "pending",
+  });
+  await page.evaluate(
+    ({ item, revision }) => {
+      window.__HUB_TEST__.setActivity([item], [], revision);
+      window.__HUB_TEST__.emitStateChanged(revision);
+    },
+    { item: pendingActivity, revision: 8 },
+  );
+  await page
+    .getByText("Waiting for a verified receipt", { exact: true })
+    .waitFor();
+  await page.screenshot({
+    path: path.join(artifacts, "delivery-pending.png"),
+  });
+  await page.getByRole("button", { name: "Retry delivery" }).click();
+  await page.waitForFunction(
+    () => window.__HUB_TEST__.deliveryActionCalls().length > 0,
+  );
+  assert.deepEqual(
+    (await page.evaluate(() => window.__HUB_TEST__.deliveryActionCalls())).at(
+      -1,
+    ),
+    {
+      command: "retry_delivery",
+      peerAccountId,
+      deliveryId: "message-delivery-12",
+    },
+  );
+
+  await page.evaluate(
+    ({ item, revision }) => {
+      window.__HUB_TEST__.setActivity(
+        [{ ...item, state: "failed" }],
+        [],
+        revision,
+      );
+      window.__HUB_TEST__.emitStateChanged(revision);
+    },
+    { item: pendingActivity, revision: 9 },
+  );
+  await page
+    .getByText("Delivery needs attention", { exact: true })
+    .waitFor();
+  assert.equal(
+    await page.getByRole("button", { name: "Retry delivery" }).count(),
+    0,
+    "failed Activity state exposed unsupported retry",
+  );
+  await page.screenshot({
+    path: path.join(artifacts, "delivery-failed.png"),
+  });
+
+  await page.evaluate(() => {
+    window.__HUB_TEST__.failNext(
+      "get_recent_activity",
+      "store_unavailable",
+    );
+    window.__HUB_TEST__.setNetworkState("ready", 10);
+    window.__HUB_TEST__.emitStateChanged(10);
+  });
+  await page
+    .getByText(
+      "Delivery activity could not be refreshed. Unproven messages remain neutral.",
+      { exact: true },
+    )
+    .waitFor();
+  await page.screenshot({
+    path: path.join(artifacts, "delivery-refresh-degraded.png"),
+  });
+
+  await page.getByRole("link", { name: "People", exact: true }).click();
+  await page.getByRole("heading", { name: "People", exact: true }).waitFor();
+  await page.evaluate(() => {
+    window.__HUB_TEST__.setActivity([], [], 11);
+    window.__HUB_TEST__.emitStateChanged(11);
+  });
+  await page.getByRole("link", { name: "Messages", exact: true }).click();
+  await page.getByRole("link", { name: "Open conversation with Ada" }).click();
+  await page.getByText(verifiedMessage.text, { exact: true }).waitFor();
+  assert.equal(
+    await page
+      .locator(`[data-delivery-id="${verifiedMessage.deliveryId}"]`)
+      .locator(".message-delivery")
+      .count(),
+    0,
+    "restart invented delivery indicator without projection",
+  );
+  await page.screenshot({
+    path: path.join(artifacts, "delivery-neutral-restart.png"),
+  });
+
+  const secondPeer = "c".repeat(64);
+  const secondPeerMessage = {
+    ...messageHistoryFixture(secondPeer, 30),
+    direction: "outgoing",
+    deliveryId: "second-peer-delivery",
+    packetId: "second-peer-packet",
+    text: "Second peer neutral projection",
+  };
+  await page.evaluate(
+    ({ contacts, item, revision }) => {
+      window.__HUB_TEST__.setActivity([item], [], revision);
+      window.__HUB_TEST__.holdNextRecentActivity();
+      window.__HUB_TEST__.setContacts(contacts, revision);
+      window.__HUB_TEST__.emitStateChanged(revision);
+    },
+    {
+      contacts: [
+        {
+          accountId: peerAccountId,
+          state: "accepted",
+          requestId: null,
+          canAccept: false,
+          canIgnore: false,
+          canBlock: true,
+          profile: {
+            displayName: "Ada",
+            about: null,
+            status: null,
+            hasAvatar: false,
+            revision: 3,
+          },
+        },
+        {
+          accountId: secondPeer,
+          state: "accepted",
+          requestId: null,
+          canAccept: false,
+          canIgnore: false,
+          canBlock: true,
+          profile: {
+            displayName: "Mert",
+            about: null,
+            status: null,
+            hasAvatar: false,
+            revision: 2,
+          },
+        },
+      ],
+      item: pendingActivity,
+      revision: 12,
+    },
+  );
+  await page.getByRole("link", { name: "People", exact: true }).click();
+  await page.getByRole("button", { name: "Message Mert" }).waitFor();
+  await page.evaluate(
+    ({ message }) => {
+      window.__HUB_TEST__.setConversationPages([
+        {
+          beforeSeq: null,
+          response: {
+            revision: 12,
+            messages: [message],
+            nextBeforeSeq: null,
+            readThroughSeq: null,
+          },
+        },
+      ]);
+    },
+    { message: secondPeerMessage },
+  );
+  await page.getByRole("button", { name: "Message Mert" }).click();
+  await page.getByText(secondPeerMessage.text, { exact: true }).waitFor();
+  await page.evaluate(() => window.__HUB_TEST__.releaseNextRecentActivity());
+  await page
+    .getByText("Refreshing delivery facts", { exact: true })
+    .waitFor({ state: "detached" });
+  assert.equal(
+    await page
+      .locator(`[data-delivery-id="${secondPeerMessage.deliveryId}"]`)
+      .locator(".message-delivery")
+      .count(),
+    0,
+    "late prior-peer Activity mutated new delivery projection",
+  );
+  await page.screenshot({
+    path: path.join(artifacts, "delivery-stale-target-neutral.png"),
   });
   await context.close();
 }

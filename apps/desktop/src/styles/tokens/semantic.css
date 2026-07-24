@@ -38,6 +38,7 @@
 
   --hub-state-info: #9fa7a3;
   --hub-state-pending: #d6c07a;
+  --hub-state-success: #73e2c2;
   --hub-state-warning: #e2c77a;
   --hub-state-warning-strong: #f2b84b;
   --hub-state-danger: #d99a91;
@@ -104,6 +105,7 @@
   --hub-accent-on-muted: #09282e;
   --hub-state-info: #31575d;
   --hub-state-pending: #705b08;
+  --hub-state-success: #176c5d;
   --hub-state-warning: #735200;
   --hub-state-warning-strong: #7c4d00;
   --hub-state-danger: #8c3731;
@@ -170,6 +172,7 @@
     --hub-accent-on-muted: #09282e;
     --hub-state-info: #31575d;
     --hub-state-pending: #705b08;
+    --hub-state-success: #176c5d;
     --hub-state-warning: #735200;
     --hub-state-warning-strong: #7c4d00;
     --hub-state-danger: #8c3731;

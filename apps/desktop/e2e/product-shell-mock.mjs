@@ -98,8 +98,11 @@ export function installTauriMock(initial) {
   let conversationPageCalls = 0;
   const conversationPageCursors = [];
   const conversationReadCalls = [];
+  const sendPacketCalls = [];
   let nextConversationGate = null;
   let releaseNextConversation = null;
+  let nextActivityGate = null;
+  let releaseNextActivity = null;
   const deliveryActionCalls = [];
   let contentSettingsCalls = 0;
   const contentPolicyCalls = [];
@@ -117,6 +120,7 @@ export function installTauriMock(initial) {
   let nextFriendOutcome = null;
   let nextRevokeOutcome = null;
   let nextDeliveryActionOutcome = null;
+  let nextPacketOutcome = null;
   let nextFriendRequestGate = null;
   let releaseNextFriendRequest = null;
   Object.defineProperty(navigator, "clipboard", {
@@ -368,13 +372,20 @@ export function installTauriMock(initial) {
             snapshotRefreshFailed: outcome.snapshotRefreshFailed ?? false,
           };
         }
-        case "get_recent_activity":
+        case "get_recent_activity": {
           recentActivityCalls += 1;
-          return {
+          const response = {
             revision: snapshot.revision,
             items: structuredClone(activity),
             providerItems: structuredClone(providerActivity),
           };
+          if (nextActivityGate !== null) {
+            await nextActivityGate;
+            nextActivityGate = null;
+            releaseNextActivity = null;
+          }
+          return response;
+        }
         case "get_activity_page":
           activityPageCalls += 1;
           activityPageCursors.push(structuredClone(args.after ?? null));
@@ -426,6 +437,36 @@ export function installTauriMock(initial) {
             revision: snapshot.revision,
             readThroughSeq: args.archiveSeq,
           };
+        case "send_packet": {
+          sendPacketCalls.push({
+            peerAccountId: args.peerAccountId,
+            contentType: args.contentType,
+            payload: [...args.payload],
+          });
+          const outcome = nextPacketOutcome ?? {};
+          nextPacketOutcome = null;
+          if (outcome.historyMessage !== undefined) {
+            const newest = conversationPages.find(
+              (entry) => entry.beforeSeq === null,
+            );
+            newest?.response.messages.unshift(
+              structuredClone(outcome.historyMessage),
+            );
+          }
+          return {
+            revision: snapshot.revision,
+            snapshot: null,
+            deliveryId: outcome.deliveryId ?? "mock-send-delivery",
+            packetId: outcome.packetId ?? "mock-send-packet",
+            deliveryPath: outcome.deliveryPath ?? "deferred",
+            receiptVerified: outcome.receiptVerified ?? false,
+            outboxPending: outcome.outboxPending ?? true,
+            deliveryStateDegraded:
+              outcome.deliveryStateDegraded ?? false,
+            snapshotRefreshFailed:
+              outcome.snapshotRefreshFailed ?? false,
+          };
+        }
         case "retry_delivery":
         case "cancel_delivery": {
           deliveryActionCalls.push({
@@ -648,6 +689,7 @@ export function installTauriMock(initial) {
     conversationPageCalls: () => conversationPageCalls,
     conversationPageCursors: () => conversationPageCursors.slice(),
     conversationReadCalls: () => structuredClone(conversationReadCalls),
+    sendPacketCalls: () => structuredClone(sendPacketCalls),
     deliveryActionCalls: () => structuredClone(deliveryActionCalls),
     contentSettingsCalls: () => contentSettingsCalls,
     contentPolicyCalls: () => structuredClone(contentPolicyCalls),
@@ -698,6 +740,9 @@ export function installTauriMock(initial) {
     setNextDeliveryActionOutcome(outcome) {
       nextDeliveryActionOutcome = structuredClone(outcome);
     },
+    setNextPacketOutcome(outcome) {
+      nextPacketOutcome = structuredClone(outcome);
+    },
     setConversationPages(pages) {
       conversationPages = structuredClone(pages);
     },
@@ -708,6 +753,14 @@ export function installTauriMock(initial) {
     },
     releaseNextConversationPage() {
       releaseNextConversation?.();
+    },
+    holdNextRecentActivity() {
+      nextActivityGate = new Promise((resolve) => {
+        releaseNextActivity = resolve;
+      });
+    },
+    releaseNextRecentActivity() {
+      releaseNextActivity?.();
     },
     holdNextFriendRequest() {
       nextFriendRequestGate = new Promise((resolve) => {

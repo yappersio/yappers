@@ -8,13 +8,18 @@ import {
   useState,
 } from "react";
 
-import type { ConversationMessageSnapshot } from "../../bridge/backend";
+import type {
+  ActivityItemSnapshot,
+  ConversationMessageSnapshot,
+  PacketDeliveryResponse,
+} from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import {
   chronologicalMessages,
   highestIncomingArchiveSequence,
 } from "./messagesModel";
+import { DeliveryIndicator } from "./DeliveryIndicator";
 
 interface MessageTimelineProps {
   messages: readonly ConversationMessageSnapshot[];
@@ -23,6 +28,9 @@ interface MessageTimelineProps {
   olderStatus: "idle" | "loading" | "error";
   onLoadOlder(): Promise<unknown>;
   onVisibleIncoming(archiveSeq: string): void;
+  sendResponses: Record<string, PacketDeliveryResponse>;
+  activityItems: readonly ActivityItemSnapshot[];
+  onRetryRequested(): void;
 }
 
 export function MessageTimeline({
@@ -32,6 +40,9 @@ export function MessageTimeline({
   olderStatus,
   onLoadOlder,
   onVisibleIncoming,
+  sendResponses,
+  activityItems,
+  onRetryRequested,
 }: MessageTimelineProps) {
   const { localeTag, messages } = useI18n();
   const timelineRef = useRef<HTMLDivElement>(null);
@@ -217,6 +228,14 @@ export function MessageTimeline({
                   >
                     {timeFormat.format(message.createdAtMs)}
                   </time>
+                  {message.direction === "outgoing" && (
+                    <DeliveryIndicator
+                      message={message}
+                      response={sendResponses[message.deliveryId]}
+                      activityItems={activityItems}
+                      onRetryRequested={onRetryRequested}
+                    />
+                  )}
                 </article>
               </li>
             ))}

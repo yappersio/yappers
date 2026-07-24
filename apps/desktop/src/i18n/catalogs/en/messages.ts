@@ -23,4 +23,44 @@ export const messagesMessages = {
   jumpToNew: (count: number) => `${count} new messages · Jump`,
   readOnThisDevice: (archiveSeq: string) =>
     `Read on this device through archive sequence ${archiveSeq}.`,
+  messageDraft: "Message draft",
+  composerPlaceholder: "Write a message",
+  byteCount: (count: number, limit: number) => `${count} / ${limit} bytes`,
+  draftTooLarge: "Message must be no more than 16384 UTF-8 bytes.",
+  send: "Send",
+  sending: "Sending",
+  sendFailed: (code: string) => {
+    switch (code) {
+      case "packet_payload_too_large":
+        return "Message is too large.";
+      case "packet_network_unavailable":
+        return "Message could not be queued on this device.";
+      case "packet_delivery_failed":
+        return "Message send failed. Your draft is still here.";
+      default:
+        return `Message send failed. Your draft is still here. Diagnostic code: ${code}`;
+    }
+  },
+  deliveryState: (
+    state: "pending" | "queued" | "verified" | "failed" | "degraded",
+  ) => {
+    switch (state) {
+      case "pending":
+        return "Waiting for a verified receipt";
+      case "queued":
+        return "Submitted to mailbox · Queued";
+      case "verified":
+        return "Receipt verified";
+      case "failed":
+        return "Delivery needs attention";
+      case "degraded":
+        return "Delivery state could not be fully refreshed";
+    }
+  },
+  deliveryRefreshFailed:
+    "Delivery activity could not be refreshed. Unproven messages remain neutral.",
+  deliveryRefreshing: "Refreshing delivery facts",
+  retryDelivery: "Retry delivery",
+  retryPending: "Requesting retry",
+  retryFailed: (code: string) => `Retry failed. Diagnostic code: ${code}`,
 } as const;

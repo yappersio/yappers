@@ -7,7 +7,7 @@ import {
   productLocationState,
   productRoutePaths,
 } from "../../app/router/routeDescriptors";
-import type { ContactSnapshot } from "../../bridge/backend";
+import type { AppSnapshot, ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { shortId } from "../../shared/format/shortId";
 import { ConversationPanel } from "./ConversationPanel";
@@ -17,10 +17,12 @@ export function MessagesRoute({
   accountId,
   contacts,
   canonicalRevision,
+  onSnapshot,
 }: {
   accountId: string;
   contacts: ContactSnapshot[];
   canonicalRevision: number;
+  onSnapshot(snapshot: AppSnapshot): void;
 }) {
   const { messages } = useI18n();
   const { peerAccountId } = useParams<{ peerAccountId?: string }>();
@@ -106,6 +108,7 @@ export function MessagesRoute({
         accountId={accountId}
         contact={eligibility.contact}
         canonicalRevision={canonicalRevision}
+        onSnapshot={onSnapshot}
       />
     </section>
   );

@@ -69,6 +69,9 @@ export function PeopleRoute() {
 
 export function MessagesProductRoute() {
   const state = useCanonicalStore((canonical) => canonical.loadState);
+  const acceptSnapshot = useCanonicalStore(
+    (canonical) => canonical.acceptSnapshot,
+  );
   if (
     state.kind !== "ready" ||
     state.snapshot.account.state !== "ready" ||
@@ -81,6 +84,7 @@ export function MessagesProductRoute() {
       accountId={state.snapshot.account.accountId}
       contacts={state.snapshot.account.contacts}
       canonicalRevision={state.snapshot.revision}
+      onSnapshot={acceptSnapshot}
     />
   );
 }

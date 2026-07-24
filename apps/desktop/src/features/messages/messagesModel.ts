@@ -82,3 +82,25 @@ export function highestIncomingArchiveSequence(
   }
   return highest;
 }
+
+export const MESSAGE_TEXT_CONTENT_TYPE = "text/plain; charset=utf-8";
+export const MESSAGE_TEXT_MAX_BYTES = 16 * 1024;
+
+export type MessageDraftEncoding =
+  | { kind: "valid"; payload: Uint8Array; byteLength: number }
+  | { kind: "invalid"; reason: "empty" | "too_large"; byteLength: number };
+
+export function encodeMessageDraft(draft: string): MessageDraftEncoding {
+  const payload = new TextEncoder().encode(draft);
+  if (payload.byteLength === 0) {
+    return { kind: "invalid", reason: "empty", byteLength: 0 };
+  }
+  if (payload.byteLength > MESSAGE_TEXT_MAX_BYTES) {
+    return {
+      kind: "invalid",
+      reason: "too_large",
+      byteLength: payload.byteLength,
+    };
+  }
+  return { kind: "valid", payload, byteLength: payload.byteLength };
+}

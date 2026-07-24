@@ -9,6 +9,9 @@ import {
   compareDecimalStrings,
   conversationEligibility,
   highestIncomingArchiveSequence,
+  encodeMessageDraft,
+  MESSAGE_TEXT_CONTENT_TYPE,
+  MESSAGE_TEXT_MAX_BYTES,
   mergeNewestFirstMessages,
 } from "./messagesModel";
 
@@ -93,6 +96,30 @@ describe("conversation history model", () => {
         message("c", "18446744073709551615", "outgoing"),
       ]),
     ).toBe("18446744073709551614");
+  });
+
+  it("enforces exact UTF-8 composer boundaries", () => {
+    expect(MESSAGE_TEXT_CONTENT_TYPE).toBe("text/plain; charset=utf-8");
+    expect(encodeMessageDraft("")).toEqual({
+      kind: "invalid",
+      reason: "empty",
+      byteLength: 0,
+    });
+    expect(encodeMessageDraft("a".repeat(MESSAGE_TEXT_MAX_BYTES))).toMatchObject({
+      kind: "valid",
+      byteLength: 16_384,
+    });
+    expect(
+      encodeMessageDraft("a".repeat(MESSAGE_TEXT_MAX_BYTES + 1)),
+    ).toEqual({
+      kind: "invalid",
+      reason: "too_large",
+      byteLength: 16_385,
+    });
+    expect(encodeMessageDraft("🙂".repeat(4_096))).toMatchObject({
+      kind: "valid",
+      byteLength: 16_384,
+    });
   });
 });
 

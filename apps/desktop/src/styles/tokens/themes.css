@@ -45,6 +45,7 @@
     --hub-accent-on-muted: CanvasText;
     --hub-state-info: CanvasText;
     --hub-state-pending: CanvasText;
+    --hub-state-success: CanvasText;
     --hub-state-warning: CanvasText;
     --hub-state-warning-strong: CanvasText;
     --hub-state-danger: CanvasText;

@@ -1,7 +1,11 @@
 import { RotateCcw } from "lucide-react";
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { ContactSnapshot } from "../../bridge/backend";
+import type {
+  AppSnapshot,
+  ContactSnapshot,
+  PacketDeliveryResponse,
+} from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import {
@@ -9,6 +13,8 @@ import {
   useConversationEntry,
 } from "./conversationStore";
 import { conversationQueryAdapter } from "./ConversationQueryAdapter";
+import { useDeliveryProjection } from "./deliveryProjector";
+import { MessageComposer } from "./MessageComposer";
 import { compareDecimalStrings } from "./messagesModel";
 import { MessageTimeline } from "./MessageTimeline";
 
@@ -16,18 +22,33 @@ export function ConversationPanel({
   accountId,
   contact,
   canonicalRevision,
+  onSnapshot,
 }: {
   accountId: string;
   contact: ContactSnapshot;
   canonicalRevision: number;
+  onSnapshot(snapshot: AppSnapshot): void;
 }) {
   const { messages } = useI18n();
   const key = conversationKey(accountId, contact.accountId);
   const entry = useConversationEntry(key);
   const lastRefreshRevision = useRef(-1);
+  const [projectionGeneration, setProjectionGeneration] = useState(0);
+  const [sendSession, setSendSession] = useState<{
+    peerAccountId: string;
+    responses: Record<string, PacketDeliveryResponse>;
+  }>({ peerAccountId: contact.accountId, responses: {} });
+  const deliveryQuery = useDeliveryProjection(
+    accountId,
+    contact.accountId,
+    canonicalRevision,
+    projectionGeneration,
+  );
 
   useEffect(() => {
     lastRefreshRevision.current = canonicalRevision;
+    setProjectionGeneration(0);
+    setSendSession({ peerAccountId: contact.accountId, responses: {} });
     void conversationQueryAdapter.loadNewest(accountId, contact.accountId);
   }, [accountId, contact.accountId]);
 
@@ -69,6 +90,31 @@ export function ConversationPanel({
       entry.read.status,
       entry.readThroughSeq,
     ],
+  );
+
+  const handleSent = useCallback(
+    (response: PacketDeliveryResponse) => {
+      if (response.snapshot !== null) onSnapshot(response.snapshot);
+      setSendSession((current) => {
+        const responses =
+          current.peerAccountId === contact.accountId
+            ? current.responses
+            : {};
+        const next = {
+          ...responses,
+          [response.deliveryId]: response,
+        };
+        const keys = Object.keys(next);
+        if (keys.length > 50) delete next[keys[0]];
+        return { peerAccountId: contact.accountId, responses: next };
+      });
+      setProjectionGeneration((generation) => generation + 1);
+      void conversationQueryAdapter.loadNewest(
+        accountId,
+        contact.accountId,
+      );
+    },
+    [accountId, contact.accountId, onSnapshot],
   );
 
   if (entry.status === "idle" || entry.status === "loading") {
@@ -115,6 +161,17 @@ export function ConversationPanel({
           {messages.messages.historyRefreshFailed}
         </div>
       )}
+      {deliveryQuery.status === "degraded" && (
+        <div className="message-history-degraded" role="alert">
+          {messages.messages.deliveryRefreshFailed}
+        </div>
+      )}
+      {(deliveryQuery.status === "loading" ||
+        deliveryQuery.status === "refreshing") && (
+        <div className="message-delivery-refresh" role="status">
+          {messages.messages.deliveryRefreshing}
+        </div>
+      )}
       <MessageTimeline
         messages={entry.messages}
         nextBeforeSeq={entry.nextBeforeSeq}
@@ -124,6 +181,19 @@ export function ConversationPanel({
           conversationQueryAdapter.loadOlder(accountId, contact.accountId)
         }
         onVisibleIncoming={markVisibleIncoming}
+        sendResponses={
+          sendSession.peerAccountId === contact.accountId
+            ? sendSession.responses
+            : {}
+        }
+        activityItems={deliveryQuery.items}
+        onRetryRequested={() =>
+          setProjectionGeneration((generation) => generation + 1)
+        }
+      />
+      <MessageComposer
+        peerAccountId={contact.accountId}
+        onSent={handleSent}
       />
     </div>
   );
