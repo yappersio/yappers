@@ -1,30 +1,16 @@
-import {
-  CircleAlert,
-  House,
-  Laptop,
-  Pencil,
-  UserRound,
-  UsersRound,
-} from "lucide-react";
+import { CircleAlert } from "lucide-react";
 import { motion, useReducedMotion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
-import {
-  Navigate,
-  NavLink,
-  Outlet,
-  useLocation,
-} from "react-router";
+import { Navigate, Outlet, useLocation } from "react-router";
 
 import type { AccountSnapshot, AppSnapshot } from "../../bridge/backend";
+import { HubDock } from "../../features/dock/HubDock";
 import { useI18n } from "../../i18n/I18nProvider";
 import type { PersistedEntityRef } from "../../shared/entities/EntityRef";
-import { shortId } from "../../shared/format/shortId";
 import {
   hubMotionTransitions,
   hubShellHandoffAnimation,
 } from "../../shared/ui/motion/motionConfig";
-import { HubIconButton } from "../../shared/ui/primitive/HubButton";
-import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { uiLayoutStore } from "../../state/layout/uiLayoutStore";
 import { useUtilityStore } from "../../state/utility/utilityStore";
@@ -36,7 +22,7 @@ import {
   productRoutePaths,
   readProductLocationAccount,
 } from "../router/routeDescriptors";
-import { CoarseNetworkStatus, GlobalStatusEdge } from "./GlobalStatusEdge";
+import { GlobalStatusEdge } from "./GlobalStatusEdge";
 
 type ReadyAccount = Extract<AccountSnapshot, { state: "ready" }>;
 
@@ -95,12 +81,19 @@ function ReadyDesktopShell({
 
   useEffect(() => {
     let cancelled = false;
-    const eligibleContacts: PersistedEntityRef[] = account.contacts
+    const eligibleRefs: PersistedEntityRef[] = account.contacts
       .filter((contact) => contact.state === "accepted")
       .map((contact) => ({
         kind: "contact",
         accountId: contact.accountId,
       }));
+    eligibleRefs.push(
+      ...account.devices.items.map((device) => ({
+        kind: "device" as const,
+        deviceId: device.deviceId,
+        deviceGeneration: device.deviceGeneration,
+      })),
+    );
     void (async () => {
       await uiLayoutStore.getState().hydrate(account.accountId);
       if (
@@ -109,12 +102,12 @@ function ReadyDesktopShell({
       ) {
         return;
       }
-      await uiLayoutStore.getState().reconcile(eligibleContacts);
+      await uiLayoutStore.getState().reconcile(eligibleRefs);
     })();
     return () => {
       cancelled = true;
     };
-  }, [account.accountId, account.contacts]);
+  }, [account.accountId, account.contacts, account.devices.items]);
 
   useEffect(() => {
     if (locationAccountId === account.accountId) {
@@ -202,81 +195,29 @@ function ReadyDesktopShell({
             })
           }
           onRefresh={() => void refreshSnapshot()}
+          onEditProfile={() =>
+            void openModal({
+              kind: "profile-edit",
+              target: { accountId: account.accountId },
+              origin: "profile-trigger",
+            })
+          }
         />
 
         <div className="product-workspace">
-          <aside className="product-sidebar">
-            <div className="account-summary">
-              <div className="avatar" aria-hidden="true">
-                <UserRound size={22} />
-              </div>
-              <div className="account-labels">
-                <strong>
-                  {account.profile?.displayName ?? messages.app.myAccount}
-                </strong>
-                <span>{shortId(account.accountId)}</span>
-              </div>
-              <HubTooltip label={messages.app.editProfile}>
-                <HubIconButton
-                  className="profile-edit-button"
-                  size="compact"
-                  type="button"
-                  onClick={() =>
-                    void openModal({
-                      kind: "profile-edit",
-                      target: { accountId: account.accountId },
-                      origin: "profile-trigger",
-                    })
-                  }
-                  label={messages.app.editProfile}
-                  data-focus-origin="profile-trigger"
-                >
-                  <Pencil aria-hidden="true" size={15} />
-                </HubIconButton>
-              </HubTooltip>
-            </div>
-
-            <nav
-              className="primary-nav"
-              aria-label={messages.app.primarySections}
-            >
-              <NavLink
-                to={productRoutePaths.home}
-                state={productLocationState(account.accountId)}
-                className={({ isActive }) => (isActive ? "active" : undefined)}
-                aria-label={messages.home.title}
-                data-route-focus-fallback
-                end
-              >
-                <House aria-hidden="true" size={18} />
-                <span>{messages.home.title}</span>
-              </NavLink>
-              <NavLink
-                to={productRoutePaths.people}
-                state={productLocationState(account.accountId)}
-                className={({ isActive }) => (isActive ? "active" : undefined)}
-                aria-label={messages.app.friends}
-                end
-              >
-                <UsersRound aria-hidden="true" size={18} />
-                <span>{messages.app.friends}</span>
-                <small>{acceptedCount}</small>
-              </NavLink>
-              <NavLink
-                to={productRoutePaths.devices}
-                state={productLocationState(account.accountId)}
-                className={({ isActive }) => (isActive ? "active" : undefined)}
-                aria-label={messages.app.devices}
-              >
-                <Laptop aria-hidden="true" size={18} />
-                <span>{messages.app.devices}</span>
-                <small>{activeDeviceCount}</small>
-              </NavLink>
-            </nav>
-
-            <div className="sidebar-spacer" />
-            <CoarseNetworkStatus state={backend.network.state} />
-          </aside>
+          <HubDock
+            accountId={account.accountId}
+            contacts={account.contacts}
+            devices={account.devices}
+            activityOpen={activityOpen}
+            onToggleActivity={() =>
+              void toggleInspector({
+                kind: "network-activity",
+                target: { scope: "recent" },
+                origin: "activity-trigger",
+              })
+            }
+          />
 
           <section className="product-view">
             {(refreshError ||

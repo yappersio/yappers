@@ -127,7 +127,10 @@ try {
 
   seedWords.fill("");
 
-  const activityButton = page.getByRole("button", { name: "Network activity" });
+  const activityButton = page.getByRole("button", {
+    name: "Network activity",
+    exact: true,
+  });
   await activityButton.click();
   await page.getByRole("heading", { name: "Network activity" }).waitFor();
   await page.screenshot({ path: path.join(artifacts, "activity-sidebar.png") });

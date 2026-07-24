@@ -1,0 +1,40 @@
+import type { DeviceSnapshot } from "../../../bridge/backend";
+
+export const dockMessages = {
+  navigation: "Hub Dock",
+  home: "Home",
+  people: "People",
+  devicesDestination: "Devices",
+  activity: "Network activity",
+  openActivityFromDock: "Open Network activity from Dock",
+  devices: "Account devices",
+  localDevice: "This device",
+  device: (generation: number, id: string) =>
+    `Device generation ${generation}, ${id}`,
+  deviceState: (state: DeviceSnapshot["status"]): string => {
+    switch (state) {
+      case "active":
+        return "Active";
+      case "revoked":
+        return "Revoked";
+      case "conflict":
+        return "Conflict";
+      case "inactive":
+        return "Inactive";
+    }
+  },
+  manage: (label: string) => `Manage ${label}`,
+  pin: "Pin",
+  unpin: "Unpin",
+  moveUp: "Move up",
+  moveDown: "Move down",
+  moveToNewGroup: "Move to new group",
+  moveToGroup: (label: string) => `Move to ${label}`,
+  removeFromGroup: "Remove from group",
+  newGroup: "New group",
+  group: (label: string) => `${label} group`,
+  more: "More Dock items",
+  layoutLoading: "Loading Dock layout",
+  layoutError: "Dock layout could not be saved.",
+  resetLayout: "Reset Dock layout",
+} as const;

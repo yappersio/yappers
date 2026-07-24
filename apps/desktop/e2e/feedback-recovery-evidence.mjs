@@ -114,7 +114,9 @@ export async function captureRecoveryEvidence({
   const page = await context.newPage();
   await page.goto(url);
   await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
-  await page.getByRole("button", { name: "Network activity" }).click();
+  await page
+    .getByRole("button", { name: "Network activity", exact: true })
+    .click();
   await page.getByRole("heading", { name: "Network activity" }).waitFor();
   await page.evaluate(() => {
     window.__HUB_TEST__.setRecovery(8);

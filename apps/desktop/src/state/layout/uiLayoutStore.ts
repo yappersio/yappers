@@ -2,6 +2,15 @@ import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 
 import type { PersistedEntityRef } from "../../shared/entities/EntityRef";
+import {
+  createDockFolder,
+  moveDockEntity,
+  moveDockEntityToFolder,
+  pinDockEntity,
+  removeDockEntityFromFolder,
+  unpinDockEntity,
+  type DockMoveDirection,
+} from "./dockMutations";
 import { migrateUiLayout } from "./migrations";
 import { reconcileLayoutEligibility } from "./reconcileLayout";
 import {
@@ -22,6 +31,12 @@ export interface UiLayoutState {
   errorCode: string | null;
   hydrate(accountId: string): Promise<void>;
   reconcile(eligibleRefs: readonly PersistedEntityRef[]): Promise<void>;
+  pin(ref: PersistedEntityRef): Promise<void>;
+  unpin(ref: PersistedEntityRef): Promise<void>;
+  move(ref: PersistedEntityRef, direction: DockMoveDirection): Promise<void>;
+  createFolder(folderId: string, label: string): Promise<void>;
+  moveToFolder(ref: PersistedEntityRef, folderId: string): Promise<void>;
+  removeFromFolder(ref: PersistedEntityRef): Promise<void>;
   reset(): Promise<void>;
 }
 
@@ -29,93 +44,136 @@ export type UiLayoutStore = StoreApi<UiLayoutState>;
 
 export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
   let hydrationGeneration = 0;
-  return createStore<UiLayoutState>()((set, get) => ({
-    accountId: null,
-    document: null,
-    hydration: "idle",
-    errorCode: null,
-    async hydrate(accountId) {
-      if (get().accountId === accountId && get().hydration === "ready") return;
-      const generation = ++hydrationGeneration;
-      set({
-        accountId,
-        document: null,
-        hydration: "loading",
-        errorCode: null,
-      });
-      try {
-        const serialized = await storage.read(accountId);
-        if (generation !== hydrationGeneration || get().accountId !== accountId) {
+  return createStore<UiLayoutState>()((set, get) => {
+    let writeQueue = Promise.resolve();
+    const commit = (
+      mutation: (document: UiLayoutDocument) => UiLayoutDocument,
+    ): Promise<void> => {
+      const targetAccountId = get().accountId;
+      const operation = writeQueue.then(async () => {
+        const current = get();
+        if (
+          targetAccountId === null ||
+          current.accountId !== targetAccountId ||
+          current.hydration !== "ready" ||
+          current.document === null
+        ) {
           return;
         }
-        let parsed: UiLayoutDocument | null = null;
-        if (serialized !== null) {
-          try {
-            parsed = migrateUiLayout(
-              JSON.parse(serialized) as unknown,
-              accountId,
-            );
-          } catch {
-            parsed = null;
+        const next = mutation(current.document);
+        if (next === current.document) return;
+        try {
+          await storage.replace(current.accountId!, JSON.stringify(next));
+          if (
+            get().accountId === current.accountId &&
+            get().document === current.document
+          ) {
+            set({ document: next, errorCode: null });
+          }
+        } catch {
+          if (get().accountId === current.accountId) {
+            set({ errorCode: "ui_layout_write_failed" });
           }
         }
-        const document = parsed ?? createDefaultUiLayout(accountId);
-        if (parsed === null) {
+      });
+      writeQueue = operation.catch(() => undefined);
+      return operation;
+    };
+    return {
+      accountId: null,
+      document: null,
+      hydration: "idle",
+      errorCode: null,
+      async hydrate(accountId) {
+        if (get().accountId === accountId && get().hydration === "ready") {
+          return;
+        }
+        const generation = ++hydrationGeneration;
+        set({
+          accountId,
+          document: null,
+          hydration: "loading",
+          errorCode: null,
+        });
+        try {
+          const serialized = await storage.read(accountId);
+          if (
+            generation !== hydrationGeneration ||
+            get().accountId !== accountId
+          ) {
+            return;
+          }
+          let parsed: UiLayoutDocument | null = null;
+          if (serialized !== null) {
+            try {
+              parsed = migrateUiLayout(
+                JSON.parse(serialized) as unknown,
+                accountId,
+              );
+            } catch {
+              parsed = null;
+            }
+          }
+          const document = parsed ?? createDefaultUiLayout(accountId);
+          if (parsed === null) {
+            await storage.replace(accountId, JSON.stringify(document));
+          }
+          if (
+            generation === hydrationGeneration &&
+            get().accountId === accountId
+          ) {
+            set({ document, hydration: "ready", errorCode: null });
+          }
+        } catch {
+          if (
+            generation === hydrationGeneration &&
+            get().accountId === accountId
+          ) {
+            set({
+              document: createDefaultUiLayout(accountId),
+              hydration: "error",
+              errorCode: "ui_layout_read_failed",
+            });
+          }
+        }
+      },
+      async reconcile(eligibleRefs) {
+        await commit((document) =>
+          reconcileLayoutEligibility(document, eligibleRefs),
+        );
+      },
+      pin: (ref) => commit((document) => pinDockEntity(document, ref)),
+      unpin: (ref) => commit((document) => unpinDockEntity(document, ref)),
+      move: (ref, direction) =>
+        commit((document) => moveDockEntity(document, ref, direction)),
+      createFolder: (folderId, label) =>
+        commit((document) => createDockFolder(document, folderId, label)),
+      moveToFolder: (ref, folderId) =>
+        commit((document) => moveDockEntityToFolder(document, ref, folderId)),
+      removeFromFolder: (ref) =>
+        commit((document) => removeDockEntityFromFolder(document, ref)),
+      async reset() {
+        const accountId = get().accountId;
+        if (accountId === null) return;
+        const document = createDefaultUiLayout(accountId);
+        try {
+          await storage.remove(accountId);
           await storage.replace(accountId, JSON.stringify(document));
+          if (get().accountId === accountId) {
+            set({
+              document,
+              hydration: "ready",
+              errorCode: null,
+            });
+          }
+        } catch {
+          if (get().accountId === accountId) {
+            set({ errorCode: "ui_layout_write_failed" });
+          }
         }
-        if (generation === hydrationGeneration && get().accountId === accountId) {
-          set({ document, hydration: "ready", errorCode: null });
-        }
-      } catch {
-        if (generation === hydrationGeneration && get().accountId === accountId) {
-          set({
-            document: createDefaultUiLayout(accountId),
-            hydration: "error",
-            errorCode: "ui_layout_read_failed",
-          });
-        }
-      }
-    },
-    async reconcile(eligibleRefs) {
-      const current = get();
-      if (current.hydration !== "ready" || current.document === null) return;
-      const next = reconcileLayoutEligibility(current.document, eligibleRefs);
-      if (next === current.document) return;
-      try {
-        await storage.replace(current.accountId!, JSON.stringify(next));
-        if (
-          get().accountId === current.accountId &&
-          get().document === current.document
-        ) {
-          set({ document: next, errorCode: null });
-        }
-      } catch {
-        if (get().accountId === current.accountId) {
-          set({ errorCode: "ui_layout_write_failed" });
-        }
-      }
-    },
-    async reset() {
-      const accountId = get().accountId;
-      if (accountId === null) return;
-      const document = createDefaultUiLayout(accountId);
-      try {
-        await storage.remove(accountId);
-        await storage.replace(accountId, JSON.stringify(document));
-        if (get().accountId === accountId) {
-          set({
-            document,
-            hydration: "ready",
-            errorCode: null,
-          });
-        }
-      } catch {
-        if (get().accountId === accountId) {
-          set({ errorCode: "ui_layout_write_failed" });
-        }
-      }
-    },
-  }));
+      },
+    };
+  });
 }
 
 export const uiLayoutStore = createUiLayoutStore(

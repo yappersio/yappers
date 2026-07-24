@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
@@ -72,7 +72,7 @@ try {
     "Activity update remounted the product shell",
   );
   await page.getByRole("button", { name: "Close activity" }).click();
-  await page.getByRole("link", { name: "Friends", exact: true }).click();
+  await page.getByRole("link", { name: "People", exact: true }).click();
   await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
   assert.equal(new URL(page.url()).pathname, "/", "memory routing changed the WebView URL");
   assert.deepEqual(await productRouterState(page), {
@@ -98,6 +98,7 @@ try {
     );
     window.__HUB_TEST__.emitStateChanged(8);
   });
+  await page.getByRole("link", { name: "Home", exact: true }).click();
   await page.getByText(/ÇĞİÖŞÜ çğıöşü/).waitFor();
   await assertNoTextClipping(page, "foundation desktop");
   await page.screenshot({ path: path.join(artifacts, "foundation-desktop.png") });
@@ -146,10 +147,10 @@ try {
   });
 
   await navigateProductRouter(page, -1);
-  await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
   await navigateProductRouter(page, 1);
   await page.getByRole("heading", { name: "Devices", exact: true }).waitFor();
-  await page.getByRole("link", { name: "Friends", exact: true }).click();
+  await page.getByRole("link", { name: "People", exact: true }).click();
   const removedTarget = "9".repeat(64);
   await navigateProductRouter(page, `/people/${removedTarget}`, {
     state: { accountId: "a".repeat(64) },
@@ -229,7 +230,7 @@ try {
     fullPage: true,
   });
   await page.setViewportSize({ width: 720, height: 520 });
-  await page.getByRole("link", { name: "Friends", exact: true }).click();
+  await page.getByRole("link", { name: "People", exact: true }).click();
   await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
   await page.screenshot({ path: path.join(artifacts, "friends-720.png") });
   await page.screenshot({
@@ -240,7 +241,7 @@ try {
   await page.screenshot({
     path: path.join(artifacts, "shell-product-devices-compact.png"),
   });
-  await page.getByRole("link", { name: "Friends", exact: true }).click();
+  await page.getByRole("link", { name: "People", exact: true }).click();
   await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
 
   await page.setViewportSize({ width: 560, height: 700 });
@@ -251,7 +252,12 @@ try {
     );
     window.__HUB_TEST__.emitStateChanged(14);
   });
-  await page.getByText(/ÇĞİÖŞÜ çğıöşü/).waitFor();
+  await page.waitForFunction(async () => {
+    const { canonicalStore } = await import(
+      "/src/state/canonical/canonicalStore.ts"
+    );
+    return canonicalStore.getState().revision >= 14;
+  });
   await assertLayout(page, "collapsed");
   await assertNoTextClipping(page, "foundation compact");
   await page.screenshot({ path: path.join(artifacts, "friends-560.png"), fullPage: true });
@@ -263,7 +269,7 @@ try {
   await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
   await assertTruthfulHome(page);
   await page.screenshot({ path: path.join(artifacts, "home-390.png"), fullPage: true });
-  await page.getByRole("link", { name: "Friends", exact: true }).click();
+  await page.getByRole("link", { name: "People", exact: true }).click();
   await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
   await page.screenshot({ path: path.join(artifacts, "friends-390.png"), fullPage: true });
 
@@ -294,6 +300,7 @@ try {
   await assertNoTextClipping(fallbackPage, "font fallback");
   await fallbackContext.close();
 
+  await captureDockEvidence({ browser, url, artifacts });
   await capturePrimitiveEvidence({
     browser,
     url,
@@ -341,9 +348,120 @@ async function waitForServer(target) {
   throw new Error("Vite did not start");
 }
 
+async function captureDockEvidence({ browser, url, artifacts }) {
+  const accountA = "a".repeat(64);
+  const accountB = "z".repeat(64);
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+  });
+  await context.addInitScript(installTauriMock, mockState());
+  const page = await context.newPage();
+  await page.goto(url);
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
+  await waitForLayoutAccount(page, accountA);
+  await page.screenshot({
+    path: path.join(artifacts, "home-device-governance.png"),
+  });
+
+  const manageLocalDevice = page.getByLabel("Manage This device", {
+    exact: true,
+  });
+  await manageLocalDevice.focus();
+  await page.keyboard.press("Enter");
+  const moveToNewGroup = page.getByRole("menuitem", {
+    name: "Move to new group",
+    exact: true,
+  });
+  await moveToNewGroup.focus();
+  await page.keyboard.press("Enter");
+  await page.getByLabel("New group group", { exact: true }).waitFor();
+  await page.screenshot({
+    path: path.join(artifacts, "dock-folder-keyboard.png"),
+  });
+  const accountADocument = await currentLayoutDocument(page);
+
+  await page.evaluate(
+    ({ accountId }) => {
+      window.__HUB_TEST__.setAccount(accountId, 8);
+      window.__HUB_TEST__.emitStateChanged(8);
+    },
+    { accountId: accountB },
+  );
+  await waitForLayoutAccount(page, accountB);
+  const accountBDocument = await currentLayoutDocument(page);
+  assert.deepEqual(
+    Object.keys(accountBDocument.dock.folders),
+    [],
+    "new account inherited another account's Dock folders",
+  );
+
+  await page.evaluate(
+    ({ accountId }) => {
+      window.__HUB_TEST__.setAccount(accountId, 9);
+      window.__HUB_TEST__.emitStateChanged(9);
+    },
+    { accountId: accountA },
+  );
+  await waitForLayoutAccount(page, accountA);
+  const restoredAccountADocument = await currentLayoutDocument(page);
+  assert.deepEqual(
+    restoredAccountADocument.dock,
+    accountADocument.dock,
+    "returning to account A did not restore its Dock layout",
+  );
+
+  await writeFile(
+    path.join(artifacts, "dock-account-switch-persistence.json"),
+    `${JSON.stringify(
+      {
+        sequence: [accountA, accountB, accountA],
+        accountA: accountADocument.dock,
+        accountB: accountBDocument.dock,
+        restoredAccountA: restoredAccountADocument.dock,
+      },
+      null,
+      2,
+    )}\n`,
+  );
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByLabel("More Dock items", { exact: true }).waitFor();
+  await page.screenshot({
+    path: path.join(artifacts, "dock-compact-overflow.png"),
+    fullPage: true,
+  });
+  await context.close();
+}
+
+async function waitForLayoutAccount(page, accountId) {
+  await page.waitForFunction(
+    async (expectedAccountId) => {
+      const { uiLayoutStore } = await import(
+        "/src/state/layout/uiLayoutStore.ts"
+      );
+      const state = uiLayoutStore.getState();
+      return (
+        state.accountId === expectedAccountId &&
+        state.hydration === "ready" &&
+        state.document?.accountId === expectedAccountId
+      );
+    },
+    accountId,
+  );
+}
+
+async function currentLayoutDocument(page) {
+  return page.evaluate(async () => {
+    const { uiLayoutStore } = await import(
+      "/src/state/layout/uiLayoutStore.ts"
+    );
+    return structuredClone(uiLayoutStore.getState().document);
+  });
+}
+
 async function assertLayout(page, label) {
   const result = await page.evaluate(() => {
-    const sidebar = document.querySelector(".product-sidebar")?.getBoundingClientRect();
+    const sidebar = document.querySelector(".hub-dock")?.getBoundingClientRect();
     const view = document.querySelector(".product-view")?.getBoundingClientRect();
     return {
       viewport: window.innerWidth,

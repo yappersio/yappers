@@ -10,6 +10,7 @@ export async function exerciseUtilityLayer({
   const trace = [];
   const activityButton = page.getByRole("button", {
     name: "Network activity",
+    exact: true,
   });
   const settingsButton = page.getByRole("button", {
     name: "Content sharing settings",

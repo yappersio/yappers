@@ -1,10 +1,9 @@
 import {
   Activity,
-  CircleAlert,
-  CircleCheck,
   LoaderCircle,
   RefreshCw,
   Settings,
+  UserRound,
 } from "lucide-react";
 
 import type { AppSnapshot } from "../../bridge/backend";
@@ -22,6 +21,7 @@ interface GlobalStatusEdgeProps {
   onToggleActivity(): void;
   onToggleContentSettings(): void;
   onRefresh(): void;
+  onEditProfile(): void;
 }
 
 export function GlobalStatusEdge({
@@ -33,6 +33,7 @@ export function GlobalStatusEdge({
   onToggleActivity,
   onToggleContentSettings,
   onRefresh,
+  onEditProfile,
 }: GlobalStatusEdgeProps) {
   const { messages } = useI18n();
   return (
@@ -90,35 +91,18 @@ export function GlobalStatusEdge({
             )}
           </HubIconButton>
         </HubTooltip>
+        <HubTooltip label={messages.app.editProfile}>
+          <HubIconButton
+            type="button"
+            onClick={onEditProfile}
+            label={messages.app.editProfile}
+            data-focus-origin="profile-trigger"
+          >
+            <UserRound aria-hidden="true" size={18} />
+          </HubIconButton>
+        </HubTooltip>
       </div>
     </header>
-  );
-}
-
-export function CoarseNetworkStatus({
-  state,
-}: {
-  state: AppSnapshot["backend"]["network"]["state"];
-}) {
-  const { messages } = useI18n();
-  const descriptor = coarseNetworkState(state);
-  return (
-    <div
-      className={`sidebar-network${descriptor.tone === "running" ? " ready" : ""}`}
-      data-network-state={state}
-    >
-      {descriptor.tone === "running" ? (
-        <CircleCheck aria-hidden="true" size={16} />
-      ) : descriptor.tone === "pending" ? (
-        <LoaderCircle className="button-spinner" aria-hidden="true" size={16} />
-      ) : (
-        <CircleAlert aria-hidden="true" size={16} />
-      )}
-      <span>
-        <strong>{messages.app[descriptor.title]}</strong>
-        <small>{messages.app[descriptor.detail]}</small>
-      </span>
-    </div>
   );
 }
 

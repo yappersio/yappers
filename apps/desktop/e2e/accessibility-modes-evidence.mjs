@@ -9,7 +9,7 @@ const keyboardTargets = [
   "Network activity",
   "Refresh status",
   "Edit profile",
-  "Friends",
+  "People",
   "Devices",
 ];
 
@@ -38,7 +38,7 @@ export async function exerciseAccessibilityModes({ page, artifacts }) {
   await page.getByRole("link", { name: "Devices", exact: true }).focus();
   await page.keyboard.press("Enter");
   await page.getByRole("heading", { name: "Devices", exact: true }).waitFor();
-  await page.getByRole("link", { name: "Friends", exact: true }).focus();
+  await page.getByRole("link", { name: "People", exact: true }).focus();
   await page.keyboard.press("Enter");
   await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
 
@@ -164,7 +164,9 @@ export async function captureLifecycleCleanup({
     mountDesktopApp(document.getElementById("root"));
   });
   await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
-  await page.getByRole("button", { name: "Network activity" }).click();
+  await page
+    .getByRole("button", { name: "Network activity", exact: true })
+    .click();
   await page.getByRole("heading", { name: "Network activity" }).waitFor();
   const mounted = await resourceSnapshot(page);
   assert.equal(mounted.stateListeners, 1);
@@ -219,7 +221,9 @@ async function collectTabOrder(page, attempts) {
 }
 
 async function openAndDismiss(page, buttonName, headingName, role = "heading") {
-  await page.getByRole("button", { name: buttonName }).focus();
+  await page
+    .getByRole("button", { name: buttonName, exact: true })
+    .focus();
   await page.keyboard.press("Enter");
   await page.getByRole(role, { name: headingName }).waitFor();
   await page.keyboard.press("Escape");

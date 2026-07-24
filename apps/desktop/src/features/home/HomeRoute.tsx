@@ -3,7 +3,6 @@ import {
   CircleAlert,
   Laptop,
   Network,
-  UserRound,
   UsersRound,
 } from "lucide-react";
 import { Link } from "react-router";
@@ -20,18 +19,19 @@ import type {
 } from "../../bridge/backend";
 import { formatNumber } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
-import { shortId } from "../../shared/format/shortId";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubStatus } from "../../shared/ui/primitive/HubStatus";
 import type { RefreshState } from "../../state/canonical/canonicalStore";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import { deriveHomeAttention, type HomeAttention } from "./homeModel";
+import { IdentityConstellation } from "./IdentityConstellation";
 
 export function HomeRoute({
   accountId,
   profile,
   contacts,
   devices,
+  isAdmin,
   backend,
   refreshState,
 }: {
@@ -39,6 +39,7 @@ export function HomeRoute({
   profile: ProfileSnapshot | null;
   contacts: ContactSnapshot[];
   devices: DeviceListSnapshot;
+  isAdmin: boolean;
   backend: AppSnapshot["backend"];
   refreshState: RefreshState;
 }) {
@@ -56,8 +57,6 @@ export function HomeRoute({
     networkState: backend.network.state,
     refreshState,
   });
-  const displayName = profile?.displayName ?? shortId(accountId);
-
   return (
     <section className="home-surface" aria-labelledby="home-title">
       <header className="home-heading">
@@ -67,29 +66,12 @@ export function HomeRoute({
       </header>
 
       <div className="home-composition">
-        <section
-          className="home-identity"
-          aria-labelledby="home-identity-title"
-        >
-          <div className="home-identity-mark" aria-hidden="true">
-            <UserRound size={30} />
-          </div>
-          <div>
-            <p>{messages.home.accountIdentity}</p>
-            <h2 id="home-identity-title">{displayName}</h2>
-            <code>{shortId(accountId)}</code>
-          </div>
-          <dl>
-            <div>
-              <dt>{messages.home.knownPeople}</dt>
-              <dd>{formatNumber(acceptedCount, localeTag, 0)}</dd>
-            </div>
-            <div>
-              <dt>{messages.home.accountDevices}</dt>
-              <dd>{formatNumber(devices.items.length, localeTag, 0)}</dd>
-            </div>
-          </dl>
-        </section>
+        <IdentityConstellation
+          accountId={accountId}
+          profile={profile}
+          devices={devices}
+          isAdmin={isAdmin}
+        />
 
         <section
           className="home-runtime"

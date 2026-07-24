@@ -31,6 +31,7 @@ export function HomeProductRoute() {
       profile={account.profile}
       contacts={account.contacts}
       devices={account.devices}
+      isAdmin={account.isAdmin}
       backend={backend}
       refreshState={refreshState}
     />

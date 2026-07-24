@@ -7,6 +7,11 @@ export const homeMessages = {
   accountIdentity: "Account identity",
   knownPeople: "Known people",
   accountDevices: "Account devices",
+  rootAdminAvailable: "Root admin capability is available on this device",
+  standardDeviceAuthority: "Normal device authority",
+  deviceGovernance: "Governed account devices",
+  deviceIdentity: (id: string, generation: number) =>
+    `${id}, generation ${generation}`,
   localRuntime: "Local network runtime",
   networkMeaning:
     "Runtime state does not prove peer availability or delivery completion.",
