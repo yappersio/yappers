@@ -9,6 +9,7 @@ export const activityMessages = {
   showAll: "Show all activity",
   allActivity: "All network activity",
   closeActivity: "Close activity",
+  help: "About Network Activity",
   closeHistory: "Close activity history",
   pageSummary: (page: number, limit: number) => `Page ${page} · Up to ${limit} records`,
   previous: "Previous",

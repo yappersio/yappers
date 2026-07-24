@@ -6,7 +6,6 @@ import {
   RefreshCw,
   Settings,
 } from "lucide-react";
-import type { RefObject } from "react";
 
 import type { AppSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -17,8 +16,6 @@ import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 interface GlobalStatusEdgeProps {
   routeTitle: string;
   routeSummary: string;
-  activityButton: RefObject<HTMLButtonElement | null>;
-  settingsButton: RefObject<HTMLButtonElement | null>;
   activityOpen: boolean;
   contentSettingsOpen: boolean;
   refreshing: boolean;
@@ -30,8 +27,6 @@ interface GlobalStatusEdgeProps {
 export function GlobalStatusEdge({
   routeTitle,
   routeSummary,
-  activityButton,
-  settingsButton,
   activityOpen,
   contentSettingsOpen,
   refreshing,
@@ -55,24 +50,24 @@ export function GlobalStatusEdge({
       <div className="topbar-actions">
         <HubTooltip label={messages.app.contentSharing}>
           <HubIconButton
-            ref={settingsButton}
             type="button"
             onClick={onToggleContentSettings}
             label={messages.app.contentSharingSettings}
             aria-expanded={contentSettingsOpen}
             aria-controls="content-settings-sidebar"
+            data-focus-origin="content-settings-trigger"
           >
             <Settings aria-hidden="true" size={18} />
           </HubIconButton>
         </HubTooltip>
         <HubTooltip label={messages.app.networkActivity}>
           <HubIconButton
-            ref={activityButton}
             type="button"
             onClick={onToggleActivity}
             label={messages.app.networkActivity}
             aria-expanded={activityOpen}
             aria-controls="activity-sidebar"
+            data-focus-origin="activity-trigger"
           >
             <Activity aria-hidden="true" size={18} />
           </HubIconButton>

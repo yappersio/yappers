@@ -1,0 +1,277 @@
+import { useStore } from "zustand";
+import { createStore, type StoreApi } from "zustand/vanilla";
+
+export type FocusOrigin =
+  | "activity-trigger"
+  | "content-settings-trigger"
+  | "profile-trigger"
+  | "inspector-help-trigger"
+  | "route-fallback";
+
+export type InspectorDescriptor =
+  | {
+      kind: "network-activity";
+      target: { scope: "recent" };
+      origin: FocusOrigin;
+    }
+  | {
+      kind: "content-settings";
+      target: { section: "overview" | "conditions" };
+      origin: FocusOrigin;
+    };
+
+export type ModalDescriptor =
+  | {
+      kind: "activity-history";
+      target: { scope: "all" };
+      origin: FocusOrigin;
+    }
+  | {
+      kind: "profile-edit";
+      target: { accountId: string };
+      origin: FocusOrigin;
+    };
+
+export interface CommandDescriptor {
+  kind: "command";
+  target: { scope: "global" };
+  origin: FocusOrigin;
+}
+
+export interface FloatingDescriptor {
+  kind: "inspector-help";
+  target: { inspectorKind: InspectorDescriptor["kind"] };
+  ownerSessionId: number;
+  origin: FocusOrigin;
+}
+
+type ClosedSlot = { status: "closed" };
+type OpenSlot<Descriptor> = {
+  status: "open";
+  descriptor: Descriptor;
+  sessionId: number;
+};
+
+export type InspectorSlot = ClosedSlot | OpenSlot<InspectorDescriptor>;
+export type ModalSlot = ClosedSlot | OpenSlot<ModalDescriptor>;
+export type CommandSlot = ClosedSlot | OpenSlot<CommandDescriptor>;
+export type FloatingSlot = ClosedSlot | OpenSlot<FloatingDescriptor>;
+
+export type DismissedUtility =
+  | "floating"
+  | "modal"
+  | "command"
+  | "inspector";
+
+export interface UtilityState {
+  inspector: InspectorSlot;
+  modal: ModalSlot;
+  command: CommandSlot;
+  floating: FloatingSlot;
+  focusReturn: FocusOrigin | null;
+  openInspector(descriptor: InspectorDescriptor): boolean;
+  toggleInspector(descriptor: InspectorDescriptor): boolean;
+  closeInspector(sessionId?: number): boolean;
+  openModal(descriptor: ModalDescriptor): boolean;
+  closeModal(sessionId?: number): boolean;
+  openCommand(descriptor: CommandDescriptor): boolean;
+  closeCommand(sessionId?: number): boolean;
+  openFloating(descriptor: FloatingDescriptor): boolean;
+  closeFloating(sessionId?: number): boolean;
+  dismissTop(): DismissedUtility | null;
+  clearFocusReturn(): void;
+  reset(): void;
+}
+
+export type UtilityStore = StoreApi<UtilityState>;
+
+const closed = (): ClosedSlot => ({ status: "closed" });
+
+function sameInspector(
+  current: InspectorDescriptor,
+  next: InspectorDescriptor,
+): boolean {
+  if (current.kind !== next.kind) return false;
+  switch (current.kind) {
+    case "network-activity":
+      return next.kind === current.kind && current.target.scope === next.target.scope;
+    case "content-settings":
+      return next.kind === current.kind && current.target.section === next.target.section;
+  }
+}
+
+export function createUtilityStore(): UtilityStore {
+  let nextSessionId = 1;
+  const sessionId = () => nextSessionId++;
+  return createStore<UtilityState>()((set, get) => ({
+    inspector: closed(),
+    modal: closed(),
+    command: closed(),
+    floating: closed(),
+    focusReturn: null,
+    openInspector: (descriptor) => {
+      const state = get();
+      if (state.modal.status === "open") return false;
+      if (
+        state.inspector.status === "open" &&
+        sameInspector(state.inspector.descriptor, descriptor)
+      ) {
+        return true;
+      }
+      set({
+        inspector: { status: "open", descriptor, sessionId: sessionId() },
+        command: closed(),
+        floating: closed(),
+        focusReturn: null,
+      });
+      return true;
+    },
+    toggleInspector: (descriptor) => {
+      const state = get();
+      if (
+        state.inspector.status === "open" &&
+        sameInspector(state.inspector.descriptor, descriptor)
+      ) {
+        return state.closeInspector(state.inspector.sessionId);
+      }
+      return state.openInspector(descriptor);
+    },
+    closeInspector: (expectedSessionId) => {
+      const state = get();
+      if (
+        state.inspector.status === "closed" ||
+        (expectedSessionId !== undefined &&
+          state.inspector.sessionId !== expectedSessionId)
+      ) {
+        return false;
+      }
+      set({
+        inspector: closed(),
+        floating: closed(),
+        focusReturn: state.inspector.descriptor.origin,
+      });
+      return true;
+    },
+    openModal: (descriptor) => {
+      set({
+        modal: { status: "open", descriptor, sessionId: sessionId() },
+        inspector: closed(),
+        command: closed(),
+        floating: closed(),
+        focusReturn: null,
+      });
+      return true;
+    },
+    closeModal: (expectedSessionId) => {
+      const state = get();
+      if (
+        state.modal.status === "closed" ||
+        (expectedSessionId !== undefined &&
+          state.modal.sessionId !== expectedSessionId)
+      ) {
+        return false;
+      }
+      set({
+        modal: closed(),
+        focusReturn: state.modal.descriptor.origin,
+      });
+      return true;
+    },
+    openCommand: (descriptor) => {
+      if (get().modal.status === "open") return false;
+      set({
+        command: { status: "open", descriptor, sessionId: sessionId() },
+        inspector: closed(),
+        floating: closed(),
+        focusReturn: null,
+      });
+      return true;
+    },
+    closeCommand: (expectedSessionId) => {
+      const state = get();
+      if (
+        state.command.status === "closed" ||
+        (expectedSessionId !== undefined &&
+          state.command.sessionId !== expectedSessionId)
+      ) {
+        return false;
+      }
+      set({
+        command: closed(),
+        floating: closed(),
+        focusReturn: state.command.descriptor.origin,
+      });
+      return true;
+    },
+    openFloating: (descriptor) => {
+      const state = get();
+      const ownerMatches =
+        (state.inspector.status === "open" &&
+          state.inspector.sessionId === descriptor.ownerSessionId) ||
+        (state.command.status === "open" &&
+          state.command.sessionId === descriptor.ownerSessionId);
+      if (!ownerMatches || state.modal.status === "open") return false;
+      set({
+        floating: {
+          status: "open",
+          descriptor,
+          sessionId: sessionId(),
+        },
+        focusReturn: null,
+      });
+      return true;
+    },
+    closeFloating: (expectedSessionId) => {
+      const state = get();
+      if (
+        state.floating.status === "closed" ||
+        (expectedSessionId !== undefined &&
+          state.floating.sessionId !== expectedSessionId)
+      ) {
+        return false;
+      }
+      set({
+        floating: closed(),
+        focusReturn: state.floating.descriptor.origin,
+      });
+      return true;
+    },
+    dismissTop: () => {
+      const state = get();
+      if (state.floating.status === "open") {
+        state.closeFloating(state.floating.sessionId);
+        return "floating";
+      }
+      if (state.modal.status === "open") {
+        state.closeModal(state.modal.sessionId);
+        return "modal";
+      }
+      if (state.command.status === "open") {
+        state.closeCommand(state.command.sessionId);
+        return "command";
+      }
+      if (state.inspector.status === "open") {
+        state.closeInspector(state.inspector.sessionId);
+        return "inspector";
+      }
+      return null;
+    },
+    clearFocusReturn: () => set({ focusReturn: null }),
+    reset: () =>
+      set({
+        inspector: closed(),
+        modal: closed(),
+        command: closed(),
+        floating: closed(),
+        focusReturn: null,
+      }),
+  }));
+}
+
+export const utilityStore = createUtilityStore();
+
+export function useUtilityStore<Selected>(
+  selector: (state: UtilityState) => Selected,
+): Selected {
+  return useStore(utilityStore, selector);
+}

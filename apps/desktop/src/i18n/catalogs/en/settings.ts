@@ -1,6 +1,7 @@
 import type { ContentResourceSettings } from "../../../bridge/backend";
 
 export const settingsMessages = {
+  help: "About content sharing",
   title: "Content sharing",
   subtitle: "Local resource policy",
   closeSettings: "Close settings",

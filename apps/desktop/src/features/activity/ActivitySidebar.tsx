@@ -1,4 +1,12 @@
-import { ChevronLeft, ChevronRight, CircleAlert, History, LoaderCircle, X } from "lucide-react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  CircleAlert,
+  CircleHelp,
+  History,
+  LoaderCircle,
+  X,
+} from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 
 import {
@@ -32,7 +40,8 @@ export function ActivitySidebar({
   contacts,
   onClose,
   onViewAll,
-}: ActivityProps & { onViewAll(): void }) {
+  onHelp,
+}: ActivityProps & { onViewAll(): void; onHelp(): void }) {
   const { messages } = useI18n();
   const [items, setItems] = useState<ActivityItemSnapshot[] | null>(null);
   const [providerItems, setProviderItems] = useState<ContentProviderActivitySnapshot[] | null>(null);
@@ -66,8 +75,6 @@ export function ActivitySidebar({
     };
   }, [reloadToken, revision]);
 
-  useCloseOnEscape(onClose);
-
   return (
     <GlassSurface
       as="aside"
@@ -82,6 +89,16 @@ export function ActivitySidebar({
           <span>{messages.activity.recentPackets(MAX_ACTIVITY_ITEMS)}</span>
         </div>
         <div className="activity-sidebar-header-actions">
+          <button
+            className="icon-button compact-icon-button"
+            type="button"
+            onClick={onHelp}
+            aria-label={messages.activity.help}
+            title={messages.activity.help}
+            data-focus-origin="inspector-help-trigger"
+          >
+            <CircleHelp aria-hidden="true" size={18} />
+          </button>
           <button
             className="icon-button compact-icon-button"
             type="button"
@@ -154,7 +171,6 @@ export function ActivityHistory({ revision, contacts, onClose }: ActivityProps) 
     };
   }, [cursor, reloadToken, revision]);
 
-  useCloseOnEscape(onClose);
   useDialogFocusTrap(dialogRef);
 
   function nextPage() {
@@ -342,17 +358,6 @@ function ActivityBody({
       )}
     </div>
   );
-}
-
-
-function useCloseOnEscape(onClose: () => void) {
-  useEffect(() => {
-    function closeOnEscape(event: KeyboardEvent) {
-      if (event.key === "Escape") onClose();
-    }
-    window.addEventListener("keydown", closeOnEscape);
-    return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [onClose]);
 }
 
 function useDialogFocusTrap(dialogRef: RefObject<HTMLElement | null>) {

@@ -1,0 +1,160 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  createUtilityStore,
+  type InspectorDescriptor,
+} from "./utilityStore";
+
+const activity: InspectorDescriptor = {
+  kind: "network-activity",
+  target: { scope: "recent" },
+  origin: "activity-trigger",
+};
+
+describe("utility slot ownership", () => {
+  it("keeps the same inspector session for the same target", () => {
+    const store = createUtilityStore();
+    store.getState().openInspector(activity);
+    const first = store.getState().inspector;
+    store.getState().openInspector(activity);
+    expect(store.getState().inspector).toEqual(first);
+  });
+
+  it("retargets one inspector host with a new session", () => {
+    const store = createUtilityStore();
+    store.getState().openInspector({
+      kind: "content-settings",
+      target: { section: "overview" },
+      origin: "content-settings-trigger",
+    });
+    const first = store.getState().inspector;
+    expect(first.status).toBe("open");
+
+    store.getState().openInspector({
+      kind: "content-settings",
+      target: { section: "conditions" },
+      origin: "content-settings-trigger",
+    });
+    const second = store.getState().inspector;
+    expect(second.status).toBe("open");
+    if (first.status === "open" && second.status === "open") {
+      expect(second.sessionId).toBeGreaterThan(first.sessionId);
+      expect(second.descriptor.target).toEqual({ section: "conditions" });
+    }
+  });
+
+  it("replaces a different inspector kind in the same slot", () => {
+    const store = createUtilityStore();
+    store.getState().openInspector(activity);
+    store.getState().openInspector({
+      kind: "content-settings",
+      target: { section: "overview" },
+      origin: "content-settings-trigger",
+    });
+    expect(store.getState().inspector).toMatchObject({
+      status: "open",
+      descriptor: { kind: "content-settings" },
+    });
+  });
+
+  it("gives a blocking modal precedence over root utilities", () => {
+    const store = createUtilityStore();
+    store.getState().openInspector(activity);
+    const inspector = store.getState().inspector;
+    if (inspector.status !== "open") throw new Error("inspector missing");
+    store.getState().openFloating({
+      kind: "inspector-help",
+      target: { inspectorKind: "network-activity" },
+      ownerSessionId: inspector.sessionId,
+      origin: "inspector-help-trigger",
+    });
+    store.getState().openModal({
+      kind: "activity-history",
+      target: { scope: "all" },
+      origin: "activity-trigger",
+    });
+
+    expect(store.getState().modal.status).toBe("open");
+    expect(store.getState().inspector.status).toBe("closed");
+    expect(store.getState().floating.status).toBe("closed");
+    expect(store.getState().openInspector(activity)).toBe(false);
+    expect(
+      store.getState().openCommand({
+        kind: "command",
+        target: { scope: "global" },
+        origin: "route-fallback",
+      }),
+    ).toBe(false);
+  });
+
+  it("owns one command slot and dismisses it as a root utility", () => {
+    const store = createUtilityStore();
+    store.getState().openInspector(activity);
+    expect(
+      store.getState().openCommand({
+        kind: "command",
+        target: { scope: "global" },
+        origin: "route-fallback",
+      }),
+    ).toBe(true);
+    expect(store.getState().inspector.status).toBe("closed");
+    expect(store.getState().command.status).toBe("open");
+    expect(store.getState().dismissTop()).toBe("command");
+    expect(store.getState().command.status).toBe("closed");
+  });
+
+  it("dismisses child before its root utility", () => {
+    const store = createUtilityStore();
+    store.getState().openInspector(activity);
+    const inspector = store.getState().inspector;
+    if (inspector.status !== "open") throw new Error("inspector missing");
+    store.getState().openFloating({
+      kind: "inspector-help",
+      target: { inspectorKind: "network-activity" },
+      ownerSessionId: inspector.sessionId,
+      origin: "inspector-help-trigger",
+    });
+
+    expect(store.getState().dismissTop()).toBe("floating");
+    expect(store.getState().inspector.status).toBe("open");
+    expect(store.getState().dismissTop()).toBe("inspector");
+    expect(store.getState().dismissTop()).toBeNull();
+  });
+
+  it("rejects stale owner and stale close generations", () => {
+    const store = createUtilityStore();
+    store.getState().openInspector(activity);
+    const first = store.getState().inspector;
+    if (first.status !== "open") throw new Error("inspector missing");
+    store.getState().openInspector({
+      kind: "content-settings",
+      target: { section: "overview" },
+      origin: "content-settings-trigger",
+    });
+
+    expect(store.getState().closeInspector(first.sessionId)).toBe(false);
+    expect(
+      store.getState().openFloating({
+        kind: "inspector-help",
+        target: { inspectorKind: "network-activity" },
+        ownerSessionId: first.sessionId,
+        origin: "inspector-help-trigger",
+      }),
+    ).toBe(false);
+    expect(store.getState().inspector.status).toBe("open");
+  });
+
+  it("keeps only ids and typed descriptors in session state", () => {
+    const store = createUtilityStore();
+    store.getState().openModal({
+      kind: "profile-edit",
+      target: { accountId: "account-a" },
+      origin: "profile-trigger",
+    });
+    expect(JSON.parse(JSON.stringify(store.getState().modal))).toEqual(
+      store.getState().modal,
+    );
+    expect(JSON.stringify(store.getState().modal)).not.toContain("contacts");
+    expect(JSON.stringify(store.getState().modal)).not.toContain("devices");
+  });
+});

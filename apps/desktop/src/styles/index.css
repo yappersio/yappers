@@ -37,6 +37,10 @@
   background: var(--hub-surface-shell);
 }
 
+.product-shell.utility-inspector-open {
+  padding-right: var(--hub-layout-inspector-width);
+}
+
 .product-topbar {
   min-width: 0;
   display: grid;
@@ -1086,12 +1090,39 @@
   top: 52px;
   right: 0;
   bottom: 0;
-  width: min(420px, 100vw);
+  width: min(var(--hub-layout-inspector-width), 100vw);
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
   border-left: 1px solid var(--hub-border-material);
   background: var(--hub-surface-content);
   box-shadow: var(--hub-depth-inspector);
+}
+
+.utility-child-popover {
+  position: fixed;
+  z-index: var(--hub-layer-popover);
+  top: calc(var(--hub-space-10) + var(--hub-space-4));
+  right: var(--hub-space-4);
+  width: min(
+    calc(var(--hub-layout-inspector-width) - var(--hub-space-8)),
+    calc(100vw - var(--hub-space-8))
+  );
+  padding: var(--hub-space-4);
+}
+
+.utility-child-popover h2,
+.utility-child-popover p {
+  margin: 0;
+}
+
+.utility-child-popover p {
+  margin-top: var(--hub-space-3);
+  color: var(--hub-text-secondary);
+}
+
+.feedback-host {
+  position: fixed;
+  z-index: var(--hub-layer-feedback);
 }
 
 .activity-sidebar-header {
@@ -1586,6 +1617,12 @@
   }
 }
 
+@media (max-width: 900px) {
+  .product-shell.utility-inspector-open {
+    padding-right: 0;
+  }
+}
+
 @media (max-width: 640px) {
   .content {
     padding: 12px;
@@ -1599,7 +1636,8 @@
     grid-template-columns: 1fr;
   }
 
-  .activity-sidebar {
+  .activity-sidebar,
+  .settings-sidebar {
     left: 0;
     width: 100%;
     border-left: 0;

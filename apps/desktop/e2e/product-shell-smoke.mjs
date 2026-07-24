@@ -11,6 +11,7 @@ import {
   navigateProductRouter,
   productRouterState,
 } from "./shell-routing-evidence.mjs";
+import { exerciseUtilityLayer } from "./utility-layer-evidence.mjs";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, "..");
 const repoRoot = path.resolve(desktopDir, "..", "..");
@@ -142,26 +143,7 @@ try {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.getByRole("button", { name: "Return to People" }).click();
   await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
-  const activityButton = page.getByRole("button", { name: "Network activity" });
-  await activityButton.click();
-  await page.getByRole("heading", { name: "Network activity" }).waitFor();
-  await page.keyboard.press("Escape");
-  await page.locator("#activity-sidebar").waitFor({ state: "detached" });
-  await assertFocused(page, activityButton, "activity trigger");
-
-  const settingsButton = page.getByRole("button", { name: "Content sharing settings" });
-  await settingsButton.click();
-  await page.getByRole("heading", { name: "Content sharing" }).waitFor();
-  await page.keyboard.press("Escape");
-  await page.locator("#content-settings-sidebar").waitFor({ state: "detached" });
-  await assertFocused(page, settingsButton, "settings trigger");
-
-  const profileButton = page.getByRole("button", { name: "Edit profile" });
-  await profileButton.click();
-  await page.getByRole("dialog", { name: "Edit profile" }).waitFor();
-  await page.keyboard.press("Escape");
-  await page.getByRole("dialog", { name: "Edit profile" }).waitFor({ state: "detached" });
-  await assertFocused(page, profileButton, "profile trigger");
+  await exerciseUtilityLayer({ page, artifacts, assertFocused });
 
   await page.getByRole("link", { name: "Devices", exact: true }).click();
   await page.getByRole("heading", { name: "Devices", exact: true }).waitFor();

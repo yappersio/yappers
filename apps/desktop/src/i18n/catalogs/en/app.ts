@@ -38,4 +38,10 @@ export const appMessages = {
   returnToPeople: "Return to People",
   routeOpenFailed: "This view could not be opened",
   routeOpenFailedDetail: "Return to People and try the destination again.",
+  utilityHelp: "Utility help",
+  closeUtilityHelp: "Close utility help",
+  activityInspectorHelp:
+    "Network Activity shows local packet and provider records. A running network does not prove a peer is online or a delivery is complete.",
+  contentSettingsHelp:
+    "Content sharing controls local ciphertext storage and serving limits. It does not send, download, or pin files.",
 } as const;
