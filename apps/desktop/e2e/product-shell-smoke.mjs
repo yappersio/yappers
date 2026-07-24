@@ -308,6 +308,7 @@ try {
   await captureGovernanceEvidence({ browser, url, artifacts });
   await captureActivityRevisionEvidence({ browser, url, artifacts });
   await captureActivityRouteEvidence({ browser, url, artifacts });
+  await captureSettingsEvidence({ browser, url, artifacts });
   await capturePrimitiveEvidence({
     browser,
     url,
@@ -1292,6 +1293,232 @@ function activityFixture(deliveryId, overrides = {}) {
     },
     ...overrides,
   };
+}
+
+async function captureSettingsEvidence({ browser, url, artifacts }) {
+  const state = mockState();
+  const accountA = state.snapshot.account.accountId;
+  const preferenceKey = `hub.preferences.v1.${encodeURIComponent(accountA)}`;
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    reducedMotion: "no-preference",
+  });
+  await context.addInitScript(
+    ({ key }) => localStorage.setItem(key, "{corrupt"),
+    { key: preferenceKey },
+  );
+  await context.addInitScript(installTauriMock, state);
+  const page = await context.newPage();
+  await page.goto(url);
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
+  assert.equal(await page.getByRole("link", { name: "Language & region" }).count(), 0);
+  assert.equal(await page.getByRole("link", { name: "Content contribution" }).count(), 0);
+  const repaired = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)), preferenceKey);
+  assert.equal(repaired.version, 1);
+  assert.equal(repaired.accountId, accountA);
+  await page.screenshot({
+    path: path.join(artifacts, "settings-desktop.png"),
+  });
+
+  await page.getByRole("link", { name: "Appearance & motion", exact: true }).click();
+  await page.waitForFunction(async () => {
+    const [{ productRouter }, { preferencesStore }] = await Promise.all([
+      import("/src/app/router/router.tsx"),
+      import("/src/state/preferences/preferencesStore.ts"),
+    ]);
+    return (
+      productRouter.state.location.pathname === "/settings/appearance" &&
+      preferencesStore.getState().hydration === "ready"
+    );
+  });
+  await page.getByRole("combobox", { name: /^Theme/ }).selectOption("light");
+  assert.equal(
+    await page.evaluate(() => document.documentElement.dataset.hubTheme),
+    "light",
+  );
+  assert.equal(
+    await page.evaluate((key) => JSON.parse(localStorage.getItem(key)).theme, preferenceKey),
+    "system",
+    "appearance preview persisted before explicit commit",
+  );
+  await page.screenshot({
+    path: path.join(artifacts, "settings-preview.png"),
+  });
+  await page.getByRole("link", { name: "People", exact: true }).click();
+  await page.getByRole("heading", { name: "People", exact: true }).waitFor();
+  assert.equal(
+    await page.evaluate(() => document.documentElement.dataset.hubTheme),
+    "system",
+    "route exit did not roll back appearance preview",
+  );
+
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await page.getByRole("link", { name: "Appearance & motion", exact: true }).click();
+  await page.getByRole("heading", { name: "Appearance & motion", exact: true }).waitFor();
+  await page.getByRole("combobox", { name: /^Theme/ }).selectOption("dark");
+  await page.getByRole("button", { name: "Keep changes", exact: true }).click();
+  await page.waitForFunction(
+    (key) => JSON.parse(localStorage.getItem(key)).theme === "dark",
+    preferenceKey,
+  );
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.getByRole("combobox", { name: /^Motion/ }).selectOption("full");
+  assert.equal(
+    await page.evaluate(() =>
+      getComputedStyle(document.documentElement)
+        .getPropertyValue("--hub-motion-route")
+        .trim(),
+    ),
+    "0ms",
+    "full motion preference overrode reduced-motion system bound",
+  );
+  await page
+    .getByRole("combobox", { name: /^Material/ })
+    .selectOption("reduced-transparency");
+  assert.equal(
+    await page.evaluate(
+      () => document.documentElement.dataset.hubReducedTransparency,
+    ),
+    "true",
+  );
+  await page
+    .getByRole("button", { name: "Network activity", exact: true })
+    .click();
+  const activitySurface = page.locator("#activity-sidebar");
+  await activitySurface.waitFor();
+  assert.equal(
+    await activitySurface.evaluate((element) => getComputedStyle(element).backdropFilter),
+    "none",
+    "reduced-transparency preference retained inspector blur",
+  );
+  await page.getByRole("button", { name: "Close activity" }).click();
+  await page.getByRole("button", { name: "Cancel preview", exact: true }).click();
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+
+  await page.getByRole("link", { name: "Profile", exact: true }).click();
+  const profileForm = page.locator(".settings-profile-form");
+  const displayName = profileForm.getByLabel("Display name", { exact: true });
+  await displayName.fill("<invalid>");
+  await page.evaluate(() =>
+    window.__HUB_TEST__.failNext("update_profile", "invalid_display_name"),
+  );
+  await profileForm.getByRole("button", { name: "Save", exact: true }).click();
+  await page
+    .getByText("Profile details are invalid.", { exact: true })
+    .waitFor();
+  await page.screenshot({
+    path: path.join(artifacts, "settings-profile-error.png"),
+  });
+
+  await displayName.fill("Updated identity");
+  const fetchesBeforePending = await page.evaluate(
+    () => window.__HUB_TEST__.snapshotFetches(),
+  );
+  await page.evaluate(() =>
+    window.__HUB_TEST__.failNext("update_profile", "profile_refresh_pending"),
+  );
+  await profileForm.getByRole("button", { name: "Save", exact: true }).click();
+  await page
+    .getByText(
+      "Profile update may have committed. Current account state was refreshed.",
+      { exact: true },
+    )
+    .waitFor();
+  assert.equal(
+    await page.evaluate(() => window.__HUB_TEST__.snapshotFetches()),
+    fetchesBeforePending + 1,
+    "profile_refresh_pending did not fetch canonical state",
+  );
+  await page.screenshot({
+    path: path.join(artifacts, "settings-profile-degraded.png"),
+  });
+
+  await profileForm.getByRole("button", { name: "Save", exact: true }).click();
+  await page.getByText("Profile saved locally.", { exact: false }).waitFor();
+  await page.waitForFunction(async () => {
+    const { canonicalStore } = await import(
+      "/src/state/canonical/canonicalStore.ts"
+    );
+    const loadState = canonicalStore.getState().loadState;
+    return (
+      loadState.kind === "ready" &&
+      loadState.snapshot.account.state === "ready" &&
+      loadState.snapshot.account.profile?.displayName === "Updated identity"
+    );
+  });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const compactWidths = await page.evaluate(() => ({
+    scrollWidth: document.documentElement.scrollWidth,
+    clientWidth: document.documentElement.clientWidth,
+  }));
+  assert.ok(
+    compactWidths.scrollWidth <= compactWidths.clientWidth + 1,
+    `compact Settings overflowed horizontally: ${JSON.stringify(compactWidths)}`,
+  );
+  await page.screenshot({
+    path: path.join(artifacts, "settings-compact.png"),
+    fullPage: true,
+  });
+  await page.setViewportSize({ width: 1280, height: 800 });
+
+  const accountB = "z".repeat(64);
+  await page.evaluate(
+    ({ accountId }) => {
+      window.__HUB_TEST__.setAccount(accountId, 30);
+      window.__HUB_TEST__.emitStateChanged(30);
+    },
+    { accountId: accountB },
+  );
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
+  await page.waitForFunction(
+    async ({ accountId }) => {
+      const { preferencesStore } = await import(
+        "/src/state/preferences/preferencesStore.ts"
+      );
+      return (
+        preferencesStore.getState().accountId === accountId &&
+        preferencesStore.getState().hydration === "ready"
+      );
+    },
+    { accountId: accountB },
+  );
+  assert.deepEqual(
+    await page.evaluate(() => {
+      const root = document.documentElement;
+      return {
+        theme: root.dataset.hubTheme,
+        preview: root.dataset.hubReducedTransparency,
+      };
+    }),
+    { theme: "system", preview: "false" },
+    "preferences crossed the account boundary",
+  );
+  assert.equal(
+    await page.evaluate((key) => JSON.parse(localStorage.getItem(key)).theme, preferenceKey),
+    "dark",
+    "account switch rewrote prior account preferences",
+  );
+  await writeFile(
+    path.join(artifacts, "settings-preferences-trace.json"),
+    `${JSON.stringify(
+      {
+        corruptionRepaired: true,
+        previewPersistedBeforeCommit: false,
+        routeExitRolledBack: true,
+        systemReducedMotionUpperBound: true,
+        reducedTransparencyApplied: true,
+        profileRefreshTriggered: true,
+        accountBoundaryPreserved: true,
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  await context.close();
 }
 
 async function assertSecretAbsent(page, secret, label) {

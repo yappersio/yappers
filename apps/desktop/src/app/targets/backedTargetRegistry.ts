@@ -3,6 +3,7 @@ export const backedRouteTargets = [
   { kind: "people", path: "/people", placement: "anchored" },
   { kind: "devices", path: "/devices", placement: "entity" },
   { kind: "activity", path: "/activity", placement: "anchored" },
+  { kind: "settings", path: "/settings", placement: "anchored" },
 ] as const;
 
 export const backedUtilityTargets = [
@@ -26,6 +27,11 @@ export function backedRouteKind(pathname: string): BackedRouteKind | null {
       ? pathname.slice(0, -1)
       : pathname;
   return (
-    backedRouteTargets.find((target) => target.path === normalized)?.kind ?? null
+    backedRouteTargets.find(
+      (target) =>
+        target.path === normalized ||
+        (target.kind === "settings" &&
+          normalized.startsWith(`${target.path}/`)),
+    )?.kind ?? null
   );
 }

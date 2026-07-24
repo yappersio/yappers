@@ -9,10 +9,11 @@ describe("Dock target registry", () => {
       "home",
       "people",
       "devices",
+      "settings",
       "activity",
     ]);
     expect(JSON.stringify(dockSystemTargets)).not.toMatch(
-      /settings|spaces|files|apps|messages/i,
+      /spaces|files|apps|messages/i,
     );
   });
 

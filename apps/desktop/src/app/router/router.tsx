@@ -12,6 +12,7 @@ import {
   HomeProductRoute,
   PeopleRoute,
   ProductNotFoundRoute,
+  SettingsProductRoute,
 } from "./routes";
 
 export const productRouter = createMemoryRouter(
@@ -40,6 +41,10 @@ export const productRouter = createMemoryRouter(
         {
           path: productRoutePaths.activity.slice(1),
           element: <ActivityProductRoute />,
+        },
+        {
+          path: `${productRoutePaths.settings.slice(1)}/:section?`,
+          element: <SettingsProductRoute />,
         },
         {
           path: "*",

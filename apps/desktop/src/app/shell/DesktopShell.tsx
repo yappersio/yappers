@@ -13,6 +13,7 @@ import {
 } from "../../shared/ui/motion/motionConfig";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { uiLayoutStore } from "../../state/layout/uiLayoutStore";
+import { PreferenceEffects } from "../../state/preferences/PreferenceEffects";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import { UtilityLayer } from "../../shared/utility/UtilityLayer";
 import { useSnapshotCoordinator } from "../bootstrap/SnapshotOwner";
@@ -141,6 +142,8 @@ function ReadyDesktopShell({
   const routeTitle =
     activeRoute?.kind === "home"
       ? messages.home.title
+      : activeRoute?.kind === "settings"
+      ? messages.settings.routeTitle
       : activeRoute?.kind === "activity"
       ? messages.activity.allActivity
       : activeRoute?.kind === "devices"
@@ -151,6 +154,8 @@ function ReadyDesktopShell({
   const routeSummary =
     activeRoute?.kind === "home"
       ? messages.home.introduction
+      : activeRoute?.kind === "settings"
+      ? messages.settings.routeSummary
       : activeRoute?.kind === "activity"
       ? messages.activity.deliveryHistory
       : activeRoute?.kind === "devices"
@@ -175,6 +180,7 @@ function ReadyDesktopShell({
           : hubMotionTransitions.utility
       }
     >
+      <PreferenceEffects accountId={account.accountId} />
       <div
         className={`product-shell${inspectorOpen ? " utility-inspector-open" : ""}`}
       >

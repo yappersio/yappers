@@ -40,6 +40,11 @@
   backdrop-filter: none;
 }
 
+:root[data-hub-material="clear"] .hub-glass-surface {
+  background: var(--hub-surface-content-muted);
+  backdrop-filter: none;
+}
+
 @media (prefers-reduced-transparency: reduce) {
   .hub-glass-surface {
     background: var(--hub-surface-content);

@@ -5,6 +5,7 @@ export const dockMessages = {
   home: "Home",
   people: "People",
   devicesDestination: "Devices",
+  settings: "Settings",
   activity: "Network activity",
   openActivityFromDock: "Open Network activity from Dock",
   devices: "Account devices",

@@ -9,6 +9,7 @@ export const productRoutePaths = {
   people: backedRoutePath("people"),
   devices: backedRoutePath("devices"),
   activity: backedRoutePath("activity"),
+  settings: backedRoutePath("settings"),
 } as const;
 
 export type BackedProductRoute = { kind: BackedRouteKind };
@@ -27,6 +28,8 @@ export function buildProductRoute(route: BackedProductRoute): string {
       return productRoutePaths.devices;
     case "activity":
       return productRoutePaths.activity;
+    case "settings":
+      return productRoutePaths.settings;
   }
 }
 

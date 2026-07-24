@@ -5,10 +5,12 @@ import { DevicesRoute as DevicesSurface } from "../../features/devices/DevicesRo
 import { ActivityRoute } from "../../features/activity/ActivityRoute";
 import { projectReadyDevices } from "../../features/devices/deviceModel";
 import { HomeRoute } from "../../features/home/HomeRoute";
+import { SettingsRoute } from "../../features/settings/SettingsRoute";
 import { PeopleLibrary } from "../../features/people/PeopleLibrary";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
+import { useSnapshotCoordinator } from "../bootstrap/SnapshotOwner";
 import {
   productLocationState,
   productRoutePaths,
@@ -91,6 +93,29 @@ export function ActivityProductRoute() {
       revision={state.snapshot.revision}
       contacts={state.snapshot.account.contacts}
       networkState={state.snapshot.backend.network.state}
+    />
+  );
+}
+
+export function SettingsProductRoute() {
+  const coordinator = useSnapshotCoordinator();
+  const state = useCanonicalStore((canonical) => canonical.loadState);
+  const acceptSnapshot = useCanonicalStore(
+    (canonical) => canonical.acceptSnapshot,
+  );
+  if (
+    state.kind !== "ready" ||
+    state.snapshot.account.state !== "ready" ||
+    state.snapshot.account.backupPending
+  ) {
+    return null;
+  }
+  return (
+    <SettingsRoute
+      snapshot={state.snapshot}
+      account={state.snapshot.account}
+      onSnapshot={acceptSnapshot}
+      onRefresh={() => coordinator.refresh()}
     />
   );
 }

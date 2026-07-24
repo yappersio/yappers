@@ -1,6 +1,92 @@
 import type { ContentResourceSettings } from "../../../bridge/backend";
 
 export const settingsMessages = {
+  routeTitle: "Settings",
+  routeSummary: "Account and this-device preferences",
+  searchSections: "Find a settings section",
+  noSections: "No settings sections match.",
+  sectionGeneral: "General",
+  sectionProfile: "Profile",
+  sectionAppearance: "Appearance & motion",
+  sectionPrivacy: "Identity & privacy",
+  sectionDesktop: "Desktop behavior",
+  sectionDevices: "Devices & authority",
+  sectionAbout: "About & diagnostics",
+  scopeAccount: "Account",
+  scopeDevice: "This device",
+  generalTitle: "General",
+  generalDescription: "Current product capabilities and local defaults.",
+  languageTitle: "Language",
+  englishOnly:
+    "English is the only bundled language. No language selector is shown until another catalog ships.",
+  profileTitle: "Profile",
+  profileDescription:
+    "Signed account details shown according to the relationship privacy boundary.",
+  profileSaved:
+    "Profile saved locally. This does not prove remote peers have observed it.",
+  profileRefreshPending:
+    "Profile update may have committed. Current account state was refreshed.",
+  profileRefreshFailed:
+    "Profile update may have committed, but current account state could not be refreshed.",
+  profileStale:
+    "Profile changed while this draft was open. Reset the draft before saving.",
+  resetDraft: "Reset draft",
+  statusNotPresence:
+    "Status is profile text shared with accepted contacts. It is not live presence.",
+  appearanceTitle: "Appearance & motion",
+  appearanceDescription:
+    "Preview local presentation preferences. System accessibility settings remain upper bounds.",
+  theme: "Theme",
+  themeSystem: "System",
+  themeLight: "Light",
+  themeDark: "Dark",
+  material: "Material",
+  materialClear: "Clear",
+  materialSoftGlass: "Soft glass",
+  materialReduced: "Reduced transparency",
+  motion: "Motion",
+  motionSystem: "System",
+  motionFull: "Full",
+  motionReduced: "Reduced",
+  density: "Density",
+  densityComfortable: "Comfortable",
+  densityCompact: "Compact",
+  previewActive: "Preview active",
+  keepChanges: "Keep changes",
+  cancelPreview: "Cancel preview",
+  resetPreferences: "Reset preferences",
+  preferenceError: "Local preferences could not be saved.",
+  previewControl: "Hub control",
+  notSet: "Not set",
+  privacyTitle: "Identity & privacy",
+  privacyDescription:
+    "Account public key is identity; display names are not globally unique.",
+  privacyRoot:
+    "Root seed governs the account. Normal device operations use device keys.",
+  privacyRestore:
+    "Seed restore preserves identity, not guaranteed history or backup.",
+  privacyRelationship:
+    "About and status are accepted-contact data. Pre-acceptance identity stays bounded.",
+  desktopTitle: "Desktop behavior",
+  desktopDescription:
+    "Closing the main window hides Hub to the tray. Only tray Quit fully exits.",
+  desktopUnavailable:
+    "Run-at-startup is not shown because no read/write desktop capability is projected.",
+  devicesTitle: "Devices & authority",
+  devicesDescription:
+    "Device generations and root-admin availability come from the current account projection.",
+  manageDevices: "Manage devices",
+  aboutTitle: "About & diagnostics",
+  aboutDescription:
+    "Local projection facts only. These values are not a release or health claim.",
+  schemaVersion: "Schema version",
+  supportedSchemaVersion: "Supported schema version",
+  storeOpen: "Store open",
+  prereleaseArchived: "Prerelease data archived",
+  contentDegraded: "Content storage degraded",
+  coarseNetwork: "Local network service state",
+  yes: "Yes",
+  no: "No",
   help: "About content sharing",
   title: "Content sharing",
   subtitle: "Local resource policy",

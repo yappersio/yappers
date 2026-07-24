@@ -22,3 +22,13 @@
     --hub-motion-skeleton: 0ms;
   }
 }
+
+:root[data-hub-motion="reduced"] {
+  --hub-motion-micro: 0ms;
+  --hub-motion-control: 0ms;
+  --hub-motion-utility: 0ms;
+  --hub-motion-route: 0ms;
+  --hub-motion-atmosphere: 0ms;
+  --hub-motion-spinner: 0ms;
+  --hub-motion-skeleton: 0ms;
+}
