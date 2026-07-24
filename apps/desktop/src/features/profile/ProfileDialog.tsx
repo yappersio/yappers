@@ -13,12 +13,14 @@ export function ProfileDialog({
   profile,
   busy,
   error,
+  errorCode,
   onClose,
   onSubmit,
 }: {
   profile: ProfileSnapshot | null;
   busy: boolean;
   error: string | null;
+  errorCode: string | null;
   onClose(): void;
   onSubmit(displayName: string, about: string, status: string): Promise<void>;
 }) {
@@ -89,7 +91,14 @@ export function ProfileDialog({
                 />
               </HubField>
             </HubFieldGroup>
-            {error !== null && <p className="form-error">{error}</p>}
+            {error !== null && (
+              <div className="form-error" role="alert">
+                <p>{error}</p>
+                {errorCode !== null && (
+                  <code>{messages.feedback.diagnosticCode(errorCode)}</code>
+                )}
+              </div>
+            )}
             <HubButton
               variant="primary"
               type="submit"

@@ -5,10 +5,12 @@ import {
   updateProfile,
   type AppSnapshot,
 } from "../../bridge/backend";
+import { classifyFeedback } from "../../features/feedback/feedbackModel";
 import { ActivityHistory } from "../../features/activity/ActivitySidebar";
 import { ProfileDialog } from "../../features/profile/ProfileDialog";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
+import { feedbackStore } from "../../state/utility/feedbackStore";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 
 export function ModalHost() {
@@ -63,7 +65,10 @@ function ProfileModal({
   const { messages } = useI18n();
   const closeModal = useUtilityStore((state) => state.closeModal);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{
+    message: string;
+    code: string;
+  } | null>(null);
   const account =
     snapshot.account.state === "ready" &&
     snapshot.account.accountId === targetAccountId
@@ -77,6 +82,7 @@ function ProfileModal({
   }, [account, closeModal, sessionId]);
 
   if (account === null) return null;
+  const currentAccount = account;
 
   async function saveProfile(
     displayName: string,
@@ -91,14 +97,39 @@ function ProfileModal({
       onClose();
     } catch (cause) {
       const code = commandErrorCode(cause);
-      if (code === "profile_refresh_pending") {
+      const classification = classifyFeedback("profile-save", code);
+      if (classification.code === "profile_refresh_pending") {
+        feedbackStore.getState().publish(
+          {
+            owner: {
+              accountId: currentAccount.accountId,
+              surface: "profile",
+              targetId: currentAccount.accountId,
+              generation: currentAccount.profile?.revision ?? 0,
+            },
+            placement: classification.placement,
+            tone: classification.tone,
+            message: "profile-refresh-pending",
+            code: classification.code,
+            retry: {
+              kind: "refresh-snapshot",
+              target: {
+                accountId: currentAccount.accountId,
+                generation: snapshot.revision,
+              },
+            },
+          },
+          messages.feedback.profileRefreshPending,
+        );
         onClose();
       } else {
-        setError(
-          code === "profile_invalid"
-            ? messages.profile.invalid
-            : messages.profile.saveFailed,
-        );
+        setError({
+          message:
+            code === "profile_invalid"
+              ? messages.profile.invalid
+              : messages.profile.saveFailed,
+          code: classification.code,
+        });
       }
     } finally {
       setBusy(false);
@@ -107,9 +138,10 @@ function ProfileModal({
 
   return (
     <ProfileDialog
-      profile={account.profile}
+      profile={currentAccount.profile}
       busy={busy}
-      error={error}
+      error={error?.message ?? null}
+      errorCode={error?.code ?? null}
       onClose={() => {
         if (!busy) onClose();
       }}

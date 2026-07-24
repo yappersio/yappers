@@ -7,6 +7,7 @@ import {
   type AppSnapshot,
   type AccountBackupResponse,
 } from "../bridge/backend";
+import { retainsAccountSecret } from "../features/recovery/secretLifecycle";
 import { useCanonicalStore } from "../state/canonical/canonicalStore";
 import { ShellGate } from "./shell/ShellGate";
 
@@ -17,12 +18,17 @@ export function App() {
   const [backupResumeError, setBackupResumeError] = useState<string | null>(null);
   const [backupResumeLoading, setBackupResumeLoading] = useState(false);
   const backupResumeAccount = useRef<string | null>(null);
+  const backupWordsAccount = useRef<string | null>(null);
   const backupRequestToken = useRef(0);
 
   function accountCreated(response: AccountBackupResponse) {
     backupRequestToken.current += 1;
     acceptSnapshot(response.snapshot);
     setBackupResumeError(null);
+    backupWordsAccount.current =
+      response.snapshot.account.state === "uninitialized"
+        ? null
+        : response.snapshot.account.accountId;
     setBackupWords(response.backupWords);
   }
 
@@ -51,6 +57,7 @@ export function App() {
         return;
       }
       acceptSnapshot(response.snapshot);
+      backupWordsAccount.current = accountId;
       setBackupWords(response.backupWords);
     } catch (error) {
       if (requestToken === backupRequestToken.current) {
@@ -75,6 +82,22 @@ export function App() {
     void resumeBackup(pendingBackupAccount);
   }, [backupWords, pendingBackupAccount, resumeBackup]);
 
+  useEffect(() => {
+    if (
+      backupWords !== null &&
+      !retainsAccountSecret(
+        backupWordsAccount.current,
+        pendingBackupAccount,
+      )
+    ) {
+      backupRequestToken.current += 1;
+      setBackupWords(null);
+      setBackupResumeError(null);
+      backupResumeAccount.current = null;
+      backupWordsAccount.current = null;
+    }
+  }, [backupWords, pendingBackupAccount]);
+
   useEffect(
     () => () => {
       backupRequestToken.current += 1;
@@ -87,6 +110,7 @@ export function App() {
     const snapshot = await confirmAccountBackup(verificationWords);
     acceptSnapshot(snapshot);
     setBackupWords(null);
+    backupWordsAccount.current = null;
     setBackupResumeError(null);
     backupResumeAccount.current = null;
   }

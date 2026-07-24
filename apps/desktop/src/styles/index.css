@@ -1123,6 +1123,52 @@
 .feedback-host {
   position: fixed;
   z-index: var(--hub-layer-feedback);
+  right: var(--hub-space-4);
+  bottom: var(--hub-space-4);
+  display: grid;
+  width: min(420px, calc(100vw - var(--hub-space-8)));
+  gap: var(--hub-space-2);
+  pointer-events: none;
+}
+
+.feedback-ribbon {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--hub-space-3);
+  padding: var(--hub-space-3);
+  border: 1px solid var(--hub-border-quiet);
+  border-radius: var(--hub-radius-control);
+  background: var(--hub-surface-content);
+  box-shadow: var(--hub-depth-raised);
+  pointer-events: auto;
+}
+
+.feedback-ribbon > div {
+  display: grid;
+  gap: var(--hub-space-1);
+}
+
+.feedback-ribbon strong,
+.feedback-ribbon code {
+  overflow-wrap: anywhere;
+}
+
+.feedback-ribbon code {
+  color: var(--hub-text-secondary);
+  font-size: 12px;
+}
+
+.feedback-degraded {
+  border-color: var(--hub-state-warning);
+}
+
+.feedback-danger {
+  border-color: var(--hub-state-danger);
+}
+
+.recovery-gate {
+  max-width: 620px;
 }
 
 .activity-sidebar-header {

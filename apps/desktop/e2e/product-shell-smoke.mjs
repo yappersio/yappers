@@ -12,6 +12,10 @@ import {
   productRouterState,
 } from "./shell-routing-evidence.mjs";
 import { exerciseUtilityLayer } from "./utility-layer-evidence.mjs";
+import {
+  captureRecoveryEvidence,
+  exerciseFeedback,
+} from "./feedback-recovery-evidence.mjs";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, "..");
 const repoRoot = path.resolve(desktopDir, "..", "..");
@@ -135,6 +139,9 @@ try {
   await page.screenshot({
     path: path.join(artifacts, "shell-unknown-route-desktop.png"),
   });
+  await page.screenshot({
+    path: path.join(artifacts, "feedback-route-recovery.png"),
+  });
   await page.setViewportSize({ width: 560, height: 700 });
   await page.screenshot({
     path: path.join(artifacts, "shell-unknown-route-compact.png"),
@@ -144,6 +151,7 @@ try {
   await page.getByRole("button", { name: "Return to People" }).click();
   await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
   await exerciseUtilityLayer({ page, artifacts, assertFocused });
+  await exerciseFeedback({ page, artifacts, assertFocused });
 
   await page.getByRole("link", { name: "Devices", exact: true }).click();
   await page.getByRole("heading", { name: "Devices", exact: true }).waitFor();
@@ -156,6 +164,20 @@ try {
     { accountId: nextAccount },
   );
   await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
+  assert.equal(
+    await page
+      .locator(".feedback-ribbon")
+      .filter({ hasText: "Profile saved" })
+      .count(),
+    0,
+    "feedback from the previous account crossed the account boundary",
+  );
+  await page.evaluate(async () => {
+    const { feedbackStore } = await import(
+      "/src/state/utility/feedbackStore.ts"
+    );
+    feedbackStore.getState().reset();
+  });
   await navigateProductRouter(page, -1);
   await page.waitForFunction(
     async ({ accountId }) => {
@@ -239,6 +261,7 @@ try {
   });
   await captureSnapshotCoordinatorEvidence({ browser, url, artifacts });
   await captureRouteGateEvidence({ browser, url, artifacts });
+  await captureRecoveryEvidence({ browser, url, artifacts });
 } finally {
   await browser?.close();
   server.kill();

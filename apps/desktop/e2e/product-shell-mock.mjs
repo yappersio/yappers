@@ -4,6 +4,7 @@ export function installTauriMock(initial) {
   let nextEvent = 1;
   const listeners = new Map();
   let failCommand = null;
+  let failCode = "mock_command_failed";
   let startupErrorCode = initial.initialStartupErrorCode ?? null;
   let holdStartupError = initial.holdStartupError ?? false;
   let startupRelease;
@@ -34,7 +35,9 @@ export function installTauriMock(initial) {
     async invoke(command, args = {}) {
       if (failCommand === command) {
         failCommand = null;
-        throw { code: "mock_command_failed" };
+        const code = failCode;
+        failCode = "mock_command_failed";
+        throw { code };
       }
       switch (command) {
         case "plugin:event|listen": {
@@ -127,8 +130,9 @@ export function installTauriMock(initial) {
         });
       }
     },
-    failNext(command) {
+    failNext(command, code = "mock_command_failed") {
       failCommand = command;
+      failCode = code;
     },
     setProfile(displayName, revision) {
       snapshot = {
@@ -147,6 +151,19 @@ export function installTauriMock(initial) {
         account: {
           ...snapshot.account,
           accountId,
+        },
+      };
+    },
+    setRecovery(revision) {
+      snapshot = {
+        ...snapshot,
+        revision,
+        account: {
+          state: "recovery_required",
+          accountId: snapshot.account.accountId ?? null,
+          deviceId: snapshot.account.deviceId ?? null,
+          deviceGeneration: snapshot.account.deviceGeneration ?? null,
+          backupPending: false,
         },
       };
     },

@@ -37,6 +37,14 @@ export function Onboarding({ pairing, onCreated, onImported }: OnboardingProps) 
     }
   }, [pairing?.state]);
 
+  useEffect(() => {
+    if (pairing !== null) {
+      setSeed("");
+      setSeedVisible(false);
+      setImporting(false);
+    }
+  }, [pairing]);
+
   async function create() {
     setPending(true);
     setError(null);

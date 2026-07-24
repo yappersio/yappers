@@ -1,0 +1,49 @@
+import { describe, expect, it } from "vitest";
+
+import type { FeedbackNotice } from "./feedbackModel";
+import { createFeedbackStore } from "../../state/utility/feedbackStore";
+
+const notice: FeedbackNotice = {
+  owner: {
+    accountId: "account-a",
+    surface: "profile",
+    targetId: "account-a",
+    generation: 2,
+  },
+  placement: "entity",
+  tone: "degraded",
+  message: "profile-refresh-pending",
+  code: "profile_refresh_pending",
+  retry: {
+    kind: "refresh-snapshot",
+    target: { accountId: "account-a", generation: 2 },
+  },
+};
+
+describe("feedback store", () => {
+  it("replaces feedback only for the same owner generation", () => {
+    const store = createFeedbackStore();
+    store.getState().publish(notice, "Saved; refresh pending.");
+    store.getState().publish(
+      {
+        ...notice,
+        owner: { ...notice.owner, generation: 3 },
+        code: "new_generation",
+      },
+      "New generation",
+    );
+    expect(Object.keys(store.getState().notices)).toHaveLength(2);
+    store.getState().dismiss(notice.owner);
+    expect(Object.values(store.getState().notices)).toEqual([
+      expect.objectContaining({ code: "new_generation" }),
+    ]);
+  });
+
+  it("clears bounded notices and announcement together", () => {
+    const store = createFeedbackStore();
+    store.getState().publish(notice, "Saved; refresh pending.");
+    store.getState().reset();
+    expect(store.getState().notices).toEqual({});
+    expect(store.getState().announcement).toBeNull();
+  });
+});

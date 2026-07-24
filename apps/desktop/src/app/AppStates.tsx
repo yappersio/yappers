@@ -6,6 +6,7 @@ import type {
   JoinerPairingSnapshot,
 } from "../bridge/backend";
 import { Onboarding } from "../features/onboarding/Onboarding";
+import { AccountRecoveryGate } from "../features/recovery/AccountRecoveryGate";
 import { useI18n } from "../i18n/I18nProvider";
 import { SolidSurface } from "../shared/ui/material/Surfaces";
 import { HubButton } from "../shared/ui/primitive/HubButton";
@@ -15,11 +16,13 @@ import type { LoadState } from "../state/canonical/canonicalStore";
 export function AppContent({
   state,
   onRetry,
+  onRefresh,
   onCreated,
   onImported,
 }: {
   state: LoadState;
   onRetry(): void;
+  onRefresh(): Promise<void>;
   onCreated(response: AccountBackupResponse): void;
   onImported(snapshot: AppSnapshot): void;
 }) {
@@ -32,6 +35,7 @@ export function AppContent({
   return (
     <ReadyState
       snapshot={state.snapshot}
+      onRefresh={onRefresh}
       onCreated={onCreated}
       onImported={onImported}
     />
@@ -99,10 +103,12 @@ function ErrorState({ code, onRetry }: { code: string; onRetry(): void }) {
 
 function ReadyState({
   snapshot,
+  onRefresh,
   onCreated,
   onImported,
 }: {
   snapshot: AppSnapshot;
+  onRefresh(): Promise<void>;
   onCreated(response: AccountBackupResponse): void;
   onImported(snapshot: AppSnapshot): void;
 }) {
@@ -112,25 +118,33 @@ function ReadyState({
 
   return (
     <SolidSurface className="workspace">
-      <div className="health-row">
-        <ConnectionStatus
-          accountReady={account.state === "ready"}
-          networkState={networkState}
-          pairing={account.state === "uninitialized" ? account.pairing : null}
-        />
-        {snapshot.backend.prereleaseDataArchived && (
-          <span className="health-warning" role="status">
-            <CircleAlert aria-hidden="true" size={15} />
-            {messages.app.prereleaseDataArchived}
-          </span>
-        )}
-        {snapshot.backend.contentStorageDegraded && (
-          <span className="health-warning" role="status">
-            <CircleAlert aria-hidden="true" size={15} />
-            {messages.app.contentStorageDegraded}
-          </span>
-        )}
-      </div>
+      {(account.state !== "recovery_required" ||
+        snapshot.backend.prereleaseDataArchived ||
+        snapshot.backend.contentStorageDegraded) && (
+        <div className="health-row">
+          {account.state !== "recovery_required" && (
+            <ConnectionStatus
+              accountReady={account.state === "ready"}
+              networkState={networkState}
+              pairing={
+                account.state === "uninitialized" ? account.pairing : null
+              }
+            />
+          )}
+          {snapshot.backend.prereleaseDataArchived && (
+            <span className="health-warning" role="status">
+              <CircleAlert aria-hidden="true" size={15} />
+              {messages.app.prereleaseDataArchived}
+            </span>
+          )}
+          {snapshot.backend.contentStorageDegraded && (
+            <span className="health-warning" role="status">
+              <CircleAlert aria-hidden="true" size={15} />
+              {messages.app.contentStorageDegraded}
+            </span>
+          )}
+        </div>
+      )}
 
       {account.state === "uninitialized" && (
         <Onboarding
@@ -141,10 +155,7 @@ function ReadyState({
       )}
 
       {account.state === "recovery_required" && (
-        <div className="status-panel error-state">
-          <CircleAlert aria-hidden="true" size={30} />
-          <h1>{messages.app.accountRecoveryRequired}</h1>
-        </div>
+        <AccountRecoveryGate account={account} onRefresh={onRefresh} />
       )}
     </SolidSurface>
   );

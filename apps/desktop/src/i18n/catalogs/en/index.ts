@@ -2,9 +2,11 @@ import { activityMessages } from "./activity";
 import { appMessages } from "./app";
 import { commonMessages } from "./common";
 import { deviceMessages } from "./devices";
+import { feedbackMessages } from "./feedback";
 import { onboardingMessages } from "./onboarding";
 import { peopleMessages } from "./people";
 import { profileMessages } from "./profile";
+import { recoveryMessages } from "./recovery";
 import { settingsMessages } from "./settings";
 
 export const enCatalog = {
@@ -13,7 +15,9 @@ export const enCatalog = {
   onboarding: onboardingMessages,
   people: peopleMessages,
   devices: deviceMessages,
+  feedback: feedbackMessages,
   activity: activityMessages,
   settings: settingsMessages,
   profile: profileMessages,
+  recovery: recoveryMessages,
 } as const;

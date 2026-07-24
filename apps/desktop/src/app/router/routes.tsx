@@ -50,6 +50,7 @@ export function DevicesRoute() {
   const { account, backend } = state.snapshot;
   return (
     <DevicesPanel
+      accountId={account.accountId}
       devices={account.devices}
       isAdmin={account.isAdmin}
       networkReady={backend.network.state === "ready"}

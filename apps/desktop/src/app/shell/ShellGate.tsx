@@ -72,6 +72,7 @@ export function ShellGate({
       <AppContent
         state={state}
         onRetry={() => void coordinator.retryStartup()}
+        onRefresh={() => coordinator.refresh()}
         onCreated={onCreated}
         onImported={onImported}
       />
