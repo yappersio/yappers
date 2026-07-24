@@ -38,17 +38,15 @@ await access(mailboxExecutable);
 await mkdir(artifacts, { recursive: true });
 
 try {
-  if (isDebugDesktopExecutable()) {
-    await access(vite);
-    launchWebServer();
-    await waitFor(async () => {
-      try {
-        return (await fetch("http://127.0.0.1:1420")).ok;
-      } catch {
-        return false;
-      }
-    }, startupTimeoutMs, "debug frontend server did not start");
-  }
+  await access(vite);
+  launchWebServer();
+  await waitFor(async () => {
+    try {
+      return (await fetch("http://127.0.0.1:1420")).ok;
+    } catch {
+      return false;
+    }
+  }, startupTimeoutMs, "frontend server did not start");
 
   mailbox = launchMailbox();
   await waitForMailboxConfig();
@@ -506,12 +504,6 @@ function launchWebServer() {
     { cwd: desktopDir, stdio: "ignore", windowsHide: true },
   );
   running.add(child);
-}
-
-function isDebugDesktopExecutable() {
-  return desktopExecutable
-    .toLowerCase()
-    .includes(`${path.sep}debug${path.sep}`);
 }
 
 async function startApp(dataDir, label) {
