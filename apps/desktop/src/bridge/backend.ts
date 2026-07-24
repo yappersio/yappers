@@ -107,6 +107,7 @@ export interface BackendCommandError {
 
 export interface AccountBackupResponse {
   snapshot: AppSnapshot;
+  verificationPositions: [number, number, number];
   backupWords: string;
 }
 

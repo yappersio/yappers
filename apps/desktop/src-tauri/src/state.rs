@@ -11,10 +11,11 @@ use std::{
 use hub_app::{
     AccountBackupError, AccountContentRuntimeConfig, AccountInitializationError,
     AccountInitializationOutcome, AccountPairingApprovalError, AccountStateChange,
-    BACKUP_VERIFICATION_WORDS, ContentPinReconciliationError, ContentPinReconciliationReport,
-    ContentResourceSignals, FriendPrivateDecisionError, HubApp, InitialVaultProtector,
-    LocalAccountActivationError, ProfileAuthoringError, RelationshipPublicationRuntimeSnapshot,
-    collect_next_content_gc, reconcile_content_pins, recover_content_gc_claims,
+    BACKUP_VERIFICATION_POSITIONS, BACKUP_VERIFICATION_WORDS, ContentPinReconciliationError,
+    ContentPinReconciliationReport, ContentResourceSignals, FriendPrivateDecisionError, HubApp,
+    InitialVaultProtector, LocalAccountActivationError, ProfileAuthoringError,
+    RelationshipPublicationRuntimeSnapshot, collect_next_content_gc, reconcile_content_pins,
+    recover_content_gc_claims,
 };
 use hub_core::{
     ids::{AccountId, DeliveryId, FriendRequestId},
@@ -159,6 +160,7 @@ enum AccountSnapshot {
 #[serde(rename_all = "camelCase")]
 pub struct AccountBackupResponse {
     snapshot: AppSnapshot,
+    verification_positions: [usize; BACKUP_VERIFICATION_WORDS],
     #[serde(serialize_with = "serialize_secret")]
     backup_words: Zeroizing<String>,
 }
@@ -462,6 +464,7 @@ impl DesktopState {
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         Ok(AccountBackupResponse {
             snapshot: self.build_snapshot(account, revision)?,
+            verification_positions: BACKUP_VERIFICATION_POSITIONS,
             backup_words,
         })
     }
@@ -479,6 +482,7 @@ impl DesktopState {
             .map_err(map_backup_resume_error)?;
         Ok(AccountBackupResponse {
             snapshot: self.build_snapshot(account, self.revision())?,
+            verification_positions: BACKUP_VERIFICATION_POSITIONS,
             backup_words,
         })
     }

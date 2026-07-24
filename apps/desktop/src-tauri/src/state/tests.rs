@@ -342,6 +342,18 @@ async fn create_returns_seed_once_and_redacts_debug() {
     assert_eq!(serialized["devices"]["items"][0]["status"], "active");
     assert_eq!(serialized["isAdmin"], true);
     assert_eq!(serialized["backupPending"], true);
+    assert_eq!(
+        created.verification_positions,
+        hub_app::BACKUP_VERIFICATION_POSITIONS
+    );
+    let mut serialized_response = serde_json::to_value(&created).unwrap();
+    let response_fields = serialized_response.as_object_mut().unwrap();
+    let serialized_positions = response_fields.remove("verificationPositions").unwrap();
+    response_fields.remove("backupWords");
+    assert_eq!(
+        serialized_positions,
+        serde_json::json!(hub_app::BACKUP_VERIFICATION_POSITIONS)
+    );
     assert_eq!(created.backup_words.split_whitespace().count(), 12);
     assert!(!format!("{created:?}").contains(created.backup_words.as_str()));
     assert!(matches!(
@@ -371,6 +383,10 @@ async fn backup_resume_requires_backend_verification_and_survives_restart() {
     };
     assert!(ready.backup_pending);
     let resumed = reopened.resume_account_backup().await.unwrap();
+    assert_eq!(
+        resumed.verification_positions,
+        hub_app::BACKUP_VERIFICATION_POSITIONS
+    );
     assert_eq!(
         resumed.backup_words.split_whitespace().count(),
         phrase.len()
