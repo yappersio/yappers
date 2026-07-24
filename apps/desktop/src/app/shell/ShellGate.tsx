@@ -7,6 +7,7 @@ import type {
   AppSnapshot,
 } from "../../bridge/backend";
 import { BackupFlow } from "../../features/onboarding/BackupFlow";
+import { deriveOnboardingStage } from "../../features/onboarding/model/deriveStage";
 import { useI18n } from "../../i18n/I18nProvider";
 import type { LoadState } from "../../state/canonical/canonicalStore";
 import { AppContent, BackupResumeState } from "../AppStates";
@@ -16,7 +17,7 @@ import { activateProductAccount, productRouter } from "../router/router";
 interface ShellGateProps {
   state: LoadState;
   backupWords: string | null;
-  pendingBackupAccount: string | null;
+  backupSessionAccountId: string | null;
   backupResumeLoading: boolean;
   backupResumeError: string | null;
   onRetryBackup(accountId: string): void;
@@ -28,7 +29,7 @@ interface ShellGateProps {
 export function ShellGate({
   state,
   backupWords,
-  pendingBackupAccount,
+  backupSessionAccountId,
   backupResumeLoading,
   backupResumeError,
   onRetryBackup,
@@ -37,8 +38,16 @@ export function ShellGate({
   onImported,
 }: ShellGateProps) {
   const coordinator = useSnapshotCoordinator();
+  const [entrySubstep, setEntrySubstep] = useState<"entry" | "import">(
+    "entry",
+  );
+  const stage = deriveOnboardingStage(state, {
+    entrySubstep,
+    backupSessionAccountId:
+      backupWords === null ? null : backupSessionAccountId,
+  });
 
-  if (backupWords !== null) {
+  if (stage.kind === "backup_reveal" && backupWords !== null) {
     return (
       <GateFrame refreshDisabled>
         <div className="workspace onboarding-workspace">
@@ -48,33 +57,32 @@ export function ShellGate({
     );
   }
 
-  if (pendingBackupAccount !== null) {
+  if (stage.kind === "backup_resume") {
     return (
       <GateFrame refreshDisabled>
         <BackupResumeState
           loading={backupResumeLoading || backupResumeError === null}
-          onRetry={() => onRetryBackup(pendingBackupAccount)}
+          onRetry={() => onRetryBackup(stage.accountId)}
         />
       </GateFrame>
     );
   }
 
-  if (
-    state.kind === "ready" &&
-    state.snapshot.account.state === "ready" &&
-    !state.snapshot.account.backupPending
-  ) {
-    return <ProductRouterGate accountId={state.snapshot.account.accountId} />;
+  if (stage.kind === "product") {
+    return <ProductRouterGate accountId={stage.accountId} />;
   }
 
   return (
     <GateFrame refreshDisabled={state.kind !== "ready"}>
       <AppContent
         state={state}
+        onboardingStage={stage}
         onRetry={() => void coordinator.retryStartup()}
         onRefresh={() => coordinator.refresh()}
         onCreated={onCreated}
         onImported={onImported}
+        onSelectImport={() => setEntrySubstep("import")}
+        onReturnToEntry={() => setEntrySubstep("entry")}
       />
     </GateFrame>
   );

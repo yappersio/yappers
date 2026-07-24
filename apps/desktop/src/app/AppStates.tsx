@@ -6,6 +6,10 @@ import type {
   JoinerPairingSnapshot,
 } from "../bridge/backend";
 import { Onboarding } from "../features/onboarding/Onboarding";
+import {
+  isUninitializedOnboardingStage,
+  type OnboardingStage,
+} from "../features/onboarding/model/deriveStage";
 import { AccountRecoveryGate } from "../features/recovery/AccountRecoveryGate";
 import { useI18n } from "../i18n/I18nProvider";
 import { SolidSurface } from "../shared/ui/material/Surfaces";
@@ -16,16 +20,22 @@ import { coarseNetworkState } from "./shell/GlobalStatusEdge";
 
 export function AppContent({
   state,
+  onboardingStage,
   onRetry,
   onRefresh,
   onCreated,
   onImported,
+  onSelectImport,
+  onReturnToEntry,
 }: {
   state: LoadState;
+  onboardingStage: OnboardingStage;
   onRetry(): void;
   onRefresh(): Promise<void>;
   onCreated(response: AccountBackupResponse): void;
   onImported(snapshot: AppSnapshot): void;
+  onSelectImport(): void;
+  onReturnToEntry(): void;
 }) {
   if (state.kind === "loading") {
     return <LoadingState />;
@@ -36,9 +46,12 @@ export function AppContent({
   return (
     <ReadyState
       snapshot={state.snapshot}
+      onboardingStage={onboardingStage}
       onRefresh={onRefresh}
       onCreated={onCreated}
       onImported={onImported}
+      onSelectImport={onSelectImport}
+      onReturnToEntry={onReturnToEntry}
     />
   );
 }
@@ -104,14 +117,20 @@ function ErrorState({ code, onRetry }: { code: string; onRetry(): void }) {
 
 function ReadyState({
   snapshot,
+  onboardingStage,
   onRefresh,
   onCreated,
   onImported,
+  onSelectImport,
+  onReturnToEntry,
 }: {
   snapshot: AppSnapshot;
+  onboardingStage: OnboardingStage;
   onRefresh(): Promise<void>;
   onCreated(response: AccountBackupResponse): void;
   onImported(snapshot: AppSnapshot): void;
+  onSelectImport(): void;
+  onReturnToEntry(): void;
 }) {
   const { messages } = useI18n();
   const { account } = snapshot;
@@ -147,16 +166,21 @@ function ReadyState({
         </div>
       )}
 
-      {account.state === "uninitialized" && (
+      {isUninitializedOnboardingStage(onboardingStage) && (
         <Onboarding
-          pairing={account.pairing}
+          stage={onboardingStage}
           onCreated={onCreated}
           onImported={onImported}
+          onSelectImport={onSelectImport}
+          onReturnToEntry={onReturnToEntry}
         />
       )}
 
-      {account.state === "recovery_required" && (
-        <AccountRecoveryGate account={account} onRefresh={onRefresh} />
+      {onboardingStage.kind === "account_recovery" && (
+        <AccountRecoveryGate
+          account={onboardingStage.account}
+          onRefresh={onRefresh}
+        />
       )}
     </SolidSurface>
   );

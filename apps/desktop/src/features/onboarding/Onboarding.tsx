@@ -10,46 +10,49 @@ import {
   startDevicePairing,
   type AppSnapshot,
   type AccountBackupResponse,
-  type JoinerPairingSnapshot,
 } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
+import type { UninitializedOnboardingStage } from "./model/deriveStage";
 import { PairingFlow } from "./PairingFlow";
 
 interface OnboardingProps {
-  pairing: JoinerPairingSnapshot | null;
+  stage: UninitializedOnboardingStage;
   onCreated(response: AccountBackupResponse): void;
   onImported(snapshot: AppSnapshot): void;
+  onSelectImport(): void;
+  onReturnToEntry(): void;
 }
 
-export function Onboarding({ pairing, onCreated, onImported }: OnboardingProps) {
+export function Onboarding({
+  stage,
+  onCreated,
+  onImported,
+  onSelectImport,
+  onReturnToEntry,
+}: OnboardingProps) {
   const { messages } = useI18n();
-  const [importing, setImporting] = useState(false);
   const [seed, setSeed] = useState("");
   const [seedVisible, setSeedVisible] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [failedDismissed, setFailedDismissed] = useState(false);
 
   useEffect(() => {
     setError(null);
-    if (pairing?.state !== "failed") {
-      setFailedDismissed(false);
-    }
-  }, [pairing?.state]);
+  }, [stage.kind]);
 
   useEffect(() => {
-    if (pairing !== null) {
+    if (isPairingStage(stage)) {
       setSeed("");
       setSeedVisible(false);
-      setImporting(false);
     }
-  }, [pairing]);
+  }, [stage.kind]);
 
   async function create() {
     setPending(true);
     setError(null);
     try {
       onCreated(await createAccount());
+      onReturnToEntry();
     } catch (cause) {
       setError(messages.onboarding.error(commandErrorCode(cause)));
     } finally {
@@ -62,6 +65,7 @@ export function Onboarding({ pairing, onCreated, onImported }: OnboardingProps) 
     setError(null);
     try {
       onImported(await startDevicePairing());
+      onReturnToEntry();
     } catch (cause) {
       setError(messages.onboarding.error(commandErrorCode(cause)));
     } finally {
@@ -86,6 +90,7 @@ export function Onboarding({ pairing, onCreated, onImported }: OnboardingProps) 
     setError(null);
     try {
       onImported(await cancelDevicePairing());
+      onReturnToEntry();
     } catch (cause) {
       setError(messages.onboarding.error(commandErrorCode(cause)));
     } finally {
@@ -108,24 +113,21 @@ export function Onboarding({ pairing, onCreated, onImported }: OnboardingProps) 
     }
   }
 
-  if (pairing !== null && !(pairing.state === "failed" && failedDismissed)) {
+  if (isPairingStage(stage)) {
     return (
       <PairingFlow
-        pairing={pairing}
+        pairing={stage.pairing}
         pending={pending}
         error={error}
         onCancel={() => void cancelPairing()}
         onRetry={() => void startPairing()}
         onResume={() => void resumePairing()}
-        onBack={() => {
-          setError(null);
-          setFailedDismissed(true);
-        }}
+        onBack={() => void cancelPairing()}
       />
     );
   }
 
-  if (importing) {
+  if (stage.kind === "import") {
     return (
       <form className="onboarding" onSubmit={(event) => void submitImport(event)}>
         <button
@@ -134,7 +136,7 @@ export function Onboarding({ pairing, onCreated, onImported }: OnboardingProps) 
           onClick={() => {
             setSeed("");
             setError(null);
-            setImporting(false);
+            onReturnToEntry();
           }}
           aria-label={messages.common.back}
           title={messages.common.back}
@@ -210,7 +212,7 @@ export function Onboarding({ pairing, onCreated, onImported }: OnboardingProps) 
         <button
           className="secondary-button"
           type="button"
-          onClick={() => setImporting(true)}
+          onClick={onSelectImport}
           disabled={pending}
         >
           <KeyRound aria-hidden="true" size={18} />
@@ -229,4 +231,10 @@ export function Onboarding({ pairing, onCreated, onImported }: OnboardingProps) 
       {error && <p className="form-error">{error}</p>}
     </div>
   );
+}
+
+function isPairingStage(
+  stage: UninitializedOnboardingStage,
+): stage is Exclude<UninitializedOnboardingStage, { kind: "entry" | "import" }> {
+  return stage.kind !== "entry" && stage.kind !== "import";
 }

@@ -15,20 +15,23 @@ export function App() {
   const state = useCanonicalStore((store) => store.loadState);
   const acceptSnapshot = useCanonicalStore((store) => store.acceptSnapshot);
   const [backupWords, setBackupWords] = useState<string | null>(null);
+  const [backupSessionAccountId, setBackupSessionAccountId] = useState<
+    string | null
+  >(null);
   const [backupResumeError, setBackupResumeError] = useState<string | null>(null);
   const [backupResumeLoading, setBackupResumeLoading] = useState(false);
   const backupResumeAccount = useRef<string | null>(null);
-  const backupWordsAccount = useRef<string | null>(null);
   const backupRequestToken = useRef(0);
 
   function accountCreated(response: AccountBackupResponse) {
     backupRequestToken.current += 1;
     acceptSnapshot(response.snapshot);
     setBackupResumeError(null);
-    backupWordsAccount.current =
+    setBackupSessionAccountId(
       response.snapshot.account.state === "uninitialized"
         ? null
-        : response.snapshot.account.accountId;
+        : response.snapshot.account.accountId,
+    );
     setBackupWords(response.backupWords);
   }
 
@@ -57,7 +60,7 @@ export function App() {
         return;
       }
       acceptSnapshot(response.snapshot);
-      backupWordsAccount.current = accountId;
+      setBackupSessionAccountId(accountId);
       setBackupWords(response.backupWords);
     } catch (error) {
       if (requestToken === backupRequestToken.current) {
@@ -86,7 +89,7 @@ export function App() {
     if (
       backupWords !== null &&
       !retainsAccountSecret(
-        backupWordsAccount.current,
+        backupSessionAccountId,
         pendingBackupAccount,
       )
     ) {
@@ -94,9 +97,9 @@ export function App() {
       setBackupWords(null);
       setBackupResumeError(null);
       backupResumeAccount.current = null;
-      backupWordsAccount.current = null;
+      setBackupSessionAccountId(null);
     }
-  }, [backupWords, pendingBackupAccount]);
+  }, [backupSessionAccountId, backupWords, pendingBackupAccount]);
 
   useEffect(
     () => () => {
@@ -110,7 +113,7 @@ export function App() {
     const snapshot = await confirmAccountBackup(verificationWords);
     acceptSnapshot(snapshot);
     setBackupWords(null);
-    backupWordsAccount.current = null;
+    setBackupSessionAccountId(null);
     setBackupResumeError(null);
     backupResumeAccount.current = null;
   }
@@ -119,7 +122,7 @@ export function App() {
     <ShellGate
       state={state}
       backupWords={backupWords}
-      pendingBackupAccount={pendingBackupAccount}
+      backupSessionAccountId={backupSessionAccountId}
       backupResumeLoading={backupResumeLoading}
       backupResumeError={backupResumeError}
       onRetryBackup={(accountId) => void resumeBackup(accountId)}

@@ -144,6 +144,7 @@ export function installTauriMock(initial) {
         case "resume_account_backup":
           return {
             snapshot: structuredClone(snapshot),
+            verificationPositions: [2, 6, 11],
             backupWords:
               "anchor bamboo cabin drift ember fabric galaxy harbor island jungle kernel lunar",
           };

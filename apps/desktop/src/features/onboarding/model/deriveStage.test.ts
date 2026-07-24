@@ -1,0 +1,222 @@
+import { describe, expect, it } from "vitest";
+
+import type {
+  AppSnapshot,
+  JoinerPairingSnapshot,
+} from "../../../bridge/backend";
+import { createCanonicalStore } from "../../../state/canonical/canonicalStore";
+import {
+  deriveOnboardingStage,
+  type LocalOnboardingState,
+} from "./deriveStage";
+
+const localEntry: LocalOnboardingState = {
+  entrySubstep: "entry",
+  backupSessionAccountId: null,
+};
+
+const pairingCases: ReadonlyArray<{
+  pairing: JoinerPairingSnapshot;
+  kind:
+    | "pairing_waiting"
+    | "pairing_catching_up"
+    | "pairing_installing"
+    | "pairing_cancelling"
+    | "pairing_recovery"
+    | "pairing_failed";
+}> = [
+  {
+    pairing: {
+      state: "waiting",
+      pairing_code: "code",
+      expires_at_ms: 4,
+    },
+    kind: "pairing_waiting",
+  },
+  { pairing: { state: "catching_up" }, kind: "pairing_catching_up" },
+  { pairing: { state: "installing" }, kind: "pairing_installing" },
+  { pairing: { state: "cancelling" }, kind: "pairing_cancelling" },
+  {
+    pairing: {
+      state: "recovery",
+      history_unavailable: true,
+      reason: "source_unavailable",
+    },
+    kind: "pairing_recovery",
+  },
+  {
+    pairing: { state: "failed", reason: "interrupted" },
+    kind: "pairing_failed",
+  },
+];
+
+describe("deriveOnboardingStage", () => {
+  it("keeps startup and startup failure outside product state", () => {
+    expect(deriveOnboardingStage({ kind: "loading" }, localEntry)).toEqual({
+      kind: "startup_loading",
+    });
+    expect(
+      deriveOnboardingStage(
+        { kind: "error", code: "backend_unavailable" },
+        localEntry,
+      ),
+    ).toEqual({
+      kind: "startup_error",
+      code: "backend_unavailable",
+    });
+  });
+
+  it("enters product for a ready account regardless of network state", () => {
+    for (const networkState of [
+      "unconfigured",
+      "waiting_for_account",
+      "starting",
+      "ready",
+      "error",
+      "stopped",
+    ] as const) {
+      const stage = deriveOnboardingStage(
+        { kind: "ready", snapshot: readySnapshot(10, false, networkState) },
+        localEntry,
+      );
+      expect(stage).toEqual({ kind: "product", accountId: "account-id" });
+    }
+  });
+
+  it("resumes pending backup unless matching mounted words exist", () => {
+    const state = {
+      kind: "ready",
+      snapshot: readySnapshot(10, true, "starting"),
+    } as const;
+
+    expect(deriveOnboardingStage(state, localEntry)).toEqual({
+      kind: "backup_resume",
+      accountId: "account-id",
+    });
+    expect(
+      deriveOnboardingStage(state, {
+        ...localEntry,
+        backupSessionAccountId: "other-account",
+      }),
+    ).toEqual({
+      kind: "backup_resume",
+      accountId: "account-id",
+    });
+    expect(
+      deriveOnboardingStage(state, {
+        ...localEntry,
+        backupSessionAccountId: "account-id",
+      }),
+    ).toEqual({
+      kind: "backup_reveal",
+      accountId: "account-id",
+    });
+  });
+
+  it("keeps account recovery blocking even with a local backup session", () => {
+    const snapshot = readySnapshot(10, true, "ready");
+    snapshot.account = {
+      state: "recovery_required",
+      accountId: "account-id",
+      deviceId: "device-id",
+      deviceGeneration: 1,
+      backupPending: true,
+    };
+
+    expect(
+      deriveOnboardingStage(
+        { kind: "ready", snapshot },
+        {
+          entrySubstep: "import",
+          backupSessionAccountId: "account-id",
+        },
+      ).kind,
+    ).toBe("account_recovery");
+  });
+
+  it("uses local entry substep only when no pairing state exists", () => {
+    const state = {
+      kind: "ready",
+      snapshot: uninitializedSnapshot(3, null),
+    } as const;
+
+    expect(deriveOnboardingStage(state, localEntry)).toEqual({ kind: "entry" });
+    expect(
+      deriveOnboardingStage(state, {
+        ...localEntry,
+        entrySubstep: "import",
+      }),
+    ).toEqual({ kind: "import" });
+  });
+
+  it.each(pairingCases)(
+    "maps $pairing.state exhaustively and hides entry choices",
+    ({ pairing, kind }) => {
+      const stage = deriveOnboardingStage(
+        {
+          kind: "ready",
+          snapshot: uninitializedSnapshot(3, pairing),
+        },
+        { ...localEntry, entrySubstep: "import" },
+      );
+
+      expect(stage.kind).toBe(kind);
+    },
+  );
+
+  it("cannot move backward after a stale snapshot result", () => {
+    const store = createCanonicalStore();
+    expect(
+      store.getState().acceptSnapshot(readySnapshot(12, false, "starting")),
+    ).toBe(true);
+    expect(
+      store.getState().acceptSnapshot(uninitializedSnapshot(11, null)),
+    ).toBe(false);
+
+    expect(
+      deriveOnboardingStage(store.getState().loadState, localEntry),
+    ).toEqual({
+      kind: "product",
+      accountId: "account-id",
+    });
+  });
+});
+
+function readySnapshot(
+  revision: number,
+  backupPending: boolean,
+  networkState: AppSnapshot["backend"]["network"]["state"],
+): AppSnapshot {
+  return {
+    revision,
+    backend: {
+      storeOpen: true,
+      schemaVersion: 1,
+      supportedSchemaVersion: 1,
+      prereleaseDataArchived: false,
+      contentStorageDegraded: false,
+      network: { state: networkState },
+    },
+    account: {
+      state: "ready",
+      accountId: "account-id",
+      deviceId: "device-id",
+      deviceGeneration: 1,
+      profile: null,
+      friendCode: null,
+      contacts: [],
+      devices: { manifestId: "manifest-id", items: [] },
+      isAdmin: true,
+      backupPending,
+    },
+  };
+}
+
+function uninitializedSnapshot(
+  revision: number,
+  pairing: JoinerPairingSnapshot | null,
+): AppSnapshot {
+  const snapshot = readySnapshot(revision, false, "waiting_for_account");
+  snapshot.account = { state: "uninitialized", pairing };
+  return snapshot;
+}

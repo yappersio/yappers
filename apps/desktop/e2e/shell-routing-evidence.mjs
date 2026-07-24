@@ -27,6 +27,8 @@ export async function captureRouteGateEvidence({ browser, url, artifacts }) {
   await captureOnboardingGate(browser, url, artifacts);
   await captureBackupGate(browser, url, artifacts);
   await captureRecoveryGate(browser, url, artifacts);
+  await capturePairingStages(browser, url, artifacts);
+  await assertOnboardingRevisionRace(browser, url);
 }
 
 async function captureOnboardingGate(browser, url, artifacts) {
@@ -103,6 +105,129 @@ async function captureRecoveryGate(browser, url, artifacts) {
     path: path.join(artifacts, "shell-recovery-compact.png"),
     fullPage: true,
   });
+  await context.close();
+}
+
+async function capturePairingStages(browser, url, artifacts) {
+  const cases = [
+    {
+      name: "waiting",
+      pairing: {
+        state: "waiting",
+        pairing_code: "mock-pairing-code",
+        expires_at_ms: Date.now() + 300_000,
+      },
+      heading: "Pair this device",
+    },
+    {
+      name: "catching-up",
+      pairing: { state: "catching_up" },
+      heading: "Syncing account",
+    },
+    {
+      name: "installing",
+      pairing: { state: "installing" },
+      heading: "Preparing device",
+    },
+    {
+      name: "cancelling",
+      pairing: { state: "cancelling" },
+      heading: "Cancelling pairing",
+    },
+    {
+      name: "recovery",
+      pairing: {
+        state: "recovery",
+        history_unavailable: true,
+        reason: "source_unavailable",
+      },
+      heading: "Resume sync",
+    },
+    {
+      name: "failed",
+      pairing: { state: "failed", reason: "interrupted" },
+      heading: "Pairing was interrupted",
+    },
+  ];
+
+  for (const pairingCase of cases) {
+    const state = mockState();
+    state.snapshot.account = {
+      state: "uninitialized",
+      pairing: pairingCase.pairing,
+    };
+    state.snapshot.backend.network.state = "waiting_for_account";
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+    });
+    await context.addInitScript(installTauriMock, state);
+    const page = await context.newPage();
+    await page.goto(url);
+    await page
+      .getByRole("heading", { name: pairingCase.heading })
+      .waitFor();
+    assert.equal(
+      await page.getByRole("button", { name: "Create new account" }).count(),
+      0,
+      `${pairingCase.name} exposed unavailable account choices`,
+    );
+    await page.screenshot({
+      path: path.join(
+        artifacts,
+        `onboarding-pairing-${pairingCase.name}-desktop.png`,
+      ),
+    });
+    await page.setViewportSize({ width: 560, height: 700 });
+    await page.screenshot({
+      path: path.join(
+        artifacts,
+        `onboarding-pairing-${pairingCase.name}-compact.png`,
+      ),
+      fullPage: true,
+    });
+    await context.close();
+  }
+}
+
+async function assertOnboardingRevisionRace(browser, url) {
+  const state = mockState();
+  const readySnapshot = structuredClone(state.snapshot);
+  state.snapshot.account = { state: "uninitialized", pairing: null };
+  state.snapshot.backend.network.state = "waiting_for_account";
+  const staleSnapshot = structuredClone(state.snapshot);
+  staleSnapshot.revision = readySnapshot.revision + 1;
+  readySnapshot.revision = staleSnapshot.revision + 1;
+
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+  });
+  await context.addInitScript(installTauriMock, state);
+  const page = await context.newPage();
+  await page.goto(url);
+  await page.getByRole("heading", { name: "Your Hub account" }).waitFor();
+
+  const result = await page.evaluate(
+    async ({ newer, stale }) => {
+      const { canonicalStore } = await import(
+        "/src/state/canonical/canonicalStore.ts"
+      );
+      return {
+        newerAccepted: canonicalStore.getState().acceptSnapshot(newer),
+        staleAccepted: canonicalStore.getState().acceptSnapshot(stale),
+      };
+    },
+    { newer: readySnapshot, stale: staleSnapshot },
+  );
+  assert.deepEqual(result, {
+    newerAccepted: true,
+    staleAccepted: false,
+  });
+  await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
+  assert.equal(
+    await page.getByRole("heading", { name: "Your Hub account" }).count(),
+    0,
+    "stale onboarding snapshot moved ready stage backward",
+  );
   await context.close();
 }
 
