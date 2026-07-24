@@ -47,28 +47,28 @@ try {
   browser = primary.browser;
   const page = primary.page;
 
-  await page.getByRole("heading", { name: "Hub hesabın" }).waitFor();
+  await page.getByRole("heading", { name: "Your Hub account" }).waitFor();
   await assertLayout(page);
   await page.waitForTimeout(250);
   await page.screenshot({ path: path.join(artifacts, "onboarding.png") });
 
-  await page.getByRole("button", { name: "Seed ile içe aktar" }).click();
+  await page.getByRole("button", { name: "Import with seed" }).click();
   await page
-    .getByText("Seed hesabını geri getirir. Geçmiş veriler için önceki cihaz gerekir.", {
+    .getByText("Your seed restores your identity. Previous devices are required for historical data.", {
       exact: true,
     })
     .waitFor();
-  await page.getByRole("button", { name: "Geri" }).click();
-  await page.getByRole("heading", { name: "Hub hesabın" }).waitFor();
+  await page.getByRole("button", { name: "Back" }).click();
+  await page.getByRole("heading", { name: "Your Hub account" }).waitFor();
 
-  await page.getByRole("button", { name: "Yeni hesap" }).click();
-  await page.getByRole("heading", { name: "Seed kelimelerini yedekle" }).waitFor();
+  await page.getByRole("button", { name: "Create new account" }).click();
+  await page.getByRole("heading", { name: "Back up your seed words" }).waitFor();
   const seedWords = await page.locator(".seed-grid li strong").allTextContents();
   assert.ok(seedWords.length >= 12, "backend must return a complete mnemonic");
   const phrase = seedWords.join(" ");
 
-  await page.getByRole("button", { name: "Yedekledim" }).click();
-  await page.getByRole("heading", { name: "Yedeğini doğrula" }).waitFor();
+  await page.getByRole("button", { name: "I backed them up" }).click();
+  await page.getByRole("heading", { name: "Verify your backup" }).waitFor();
   const verificationFields = page.locator(".verify-grid label");
   for (let index = 0; index < (await verificationFields.count()); index += 1) {
     const field = verificationFields.nth(index);
@@ -77,8 +77,8 @@ try {
     assert.ok(Number.isInteger(position) && position > 0 && position <= seedWords.length);
     await field.locator("input").fill(seedWords[position - 1]);
   }
-  await page.getByRole("button", { name: "Doğrula ve devam et" }).click();
-  await page.getByRole("heading", { name: "Arkadaşlar", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Verify and continue" }).click();
+  await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
   assert.equal(await page.locator(".seed-grid").count(), 0);
   assert.equal(await page.locator(".backup-flow").count(), 0);
   assert.ok(
@@ -97,11 +97,11 @@ try {
   assert.equal(authoredProfile.account.profile.displayName, "Runtime profile");
 
   const restored = await startApp(restoredDataDir, "seed-restore");
-  await restored.page.getByRole("heading", { name: "Hub hesabın" }).waitFor();
-  await restored.page.getByRole("button", { name: "Seed ile içe aktar" }).click();
+  await restored.page.getByRole("heading", { name: "Your Hub account" }).waitFor();
+  await restored.page.getByRole("button", { name: "Import with seed" }).click();
   await restored.page.locator('input[data-1p-ignore="true"]').fill(phrase);
-  await restored.page.getByRole("button", { name: "İçe aktar", exact: true }).click();
-  await restored.page.getByRole("heading", { name: "Arkadaşlar", exact: true }).waitFor();
+  await restored.page.getByRole("button", { name: "Import", exact: true }).click();
+  await restored.page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
   const restoredSnapshot = await restored.page.evaluate(() =>
     window.__TAURI_INTERNALS__.invoke("get_app_snapshot"),
   );
@@ -120,9 +120,9 @@ try {
 
   seedWords.fill("");
 
-  const activityButton = page.getByRole("button", { name: "Ağ etkinliği" });
+  const activityButton = page.getByRole("button", { name: "Network activity" });
   await activityButton.click();
-  await page.getByRole("heading", { name: "Ağ aktivitesi" }).waitFor();
+  await page.getByRole("heading", { name: "Network activity" }).waitFor();
   await page.screenshot({ path: path.join(artifacts, "activity-sidebar.png") });
   await page.keyboard.press("Escape");
   await page.locator("#activity-sidebar").waitFor({ state: "detached" });
@@ -133,24 +133,24 @@ try {
   );
 
   await activityButton.click();
-  await page.getByRole("button", { name: "Tüm aktiviteyi göster" }).click();
-  await page.getByRole("dialog", { name: "Tüm ağ aktivitesi" }).waitFor();
+  await page.getByRole("button", { name: "Show all activity" }).click();
+  await page.getByRole("dialog", { name: "All network activity" }).waitFor();
   await page.keyboard.press("Escape");
-  await page.getByRole("dialog", { name: "Tüm ağ aktivitesi" }).waitFor({ state: "detached" });
+  await page.getByRole("dialog", { name: "All network activity" }).waitFor({ state: "detached" });
   await waitFor(
     () => activityButton.evaluate((button) => document.activeElement === button),
     1_000,
     "activity history did not restore trigger focus",
   );
 
-  const settingsButton = page.getByRole("button", { name: "İçerik paylaşımı ayarları" });
+  const settingsButton = page.getByRole("button", { name: "Content sharing settings" });
   await settingsButton.click();
-  await page.getByRole("heading", { name: "İçerik paylaşımı" }).waitFor();
+  await page.getByRole("heading", { name: "Content sharing" }).waitFor();
   const settingsPanel = page.locator("#content-settings-sidebar");
   await settingsPanel.locator('.settings-toggle input[type="checkbox"]').first().check();
-  await settingsPanel.getByLabel("Ağ").selectOption("allow_unknown");
-  await settingsPanel.getByLabel("Batarya").selectOption("allow_unknown");
-  await settingsPanel.getByRole("button", { name: "Kaydet" }).click();
+  await settingsPanel.getByLabel("Network").selectOption("allow_unknown");
+  await settingsPanel.getByLabel("Battery").selectOption("allow_unknown");
+  await settingsPanel.getByRole("button", { name: "Save" }).click();
   await waitFor(async () => {
     const settings = await page.evaluate(() =>
       window.__TAURI_INTERNALS__.invoke("get_content_resource_settings"),
@@ -207,7 +207,7 @@ try {
   const restarted = await startApp(primaryDataDir, "forced-restart");
   browser = restarted.browser;
   await restarted.page
-    .getByRole("heading", { name: "Arkadaşlar", exact: true })
+    .getByRole("heading", { name: "Friends", exact: true })
     .waitFor();
   assert.equal(await restarted.page.locator(".seed-grid").count(), 0);
   assert.ok(!(await restarted.page.locator("body").innerText()).includes(phrase));
@@ -242,7 +242,7 @@ async function runExistingSmoke() {
   try {
     installed = await startApp(primaryDataDir, "installed-reinstall");
     browser = installed.browser;
-    await installed.page.getByRole("heading", { name: "Arkadaşlar", exact: true }).waitFor();
+    await installed.page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
     assert.equal(await installed.page.locator(".seed-grid").count(), 0);
     assert.equal(await installed.page.locator(".backup-flow").count(), 0);
     await assertLayout(installed.page);
@@ -326,7 +326,7 @@ async function proveColdStartSingleInstanceRace() {
   running.delete(exited[0].process);
 
   const winner = await attachApp(alive[0], "race-winner");
-  await winner.page.getByRole("heading", { name: "Hub hesabın" }).waitFor();
+  await winner.page.getByRole("heading", { name: "Your Hub account" }).waitFor();
   await assertNoPageErrors(winner, "cold-start winner");
   await winner.browser.close();
   await forceTerminateTree(winner.process, "cold-start race winner");

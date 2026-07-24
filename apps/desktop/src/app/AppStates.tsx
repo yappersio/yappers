@@ -1,0 +1,198 @@
+import { CircleAlert, CircleCheck } from "lucide-react";
+
+import type {
+  AccountBackupResponse,
+  AppSnapshot,
+  JoinerPairingSnapshot,
+} from "../bridge/backend";
+import { Onboarding } from "../features/onboarding/Onboarding";
+import { useI18n } from "../i18n/I18nProvider";
+import type { LoadState } from "../state/canonicalStore";
+
+export function AppContent({
+  state,
+  onCreated,
+  onImported,
+}: {
+  state: LoadState;
+  onCreated(response: AccountBackupResponse): void;
+  onImported(snapshot: AppSnapshot): void;
+}) {
+  if (state.kind === "loading") {
+    return <LoadingState />;
+  }
+  if (state.kind === "error") {
+    return <ErrorState code={state.code} />;
+  }
+  return (
+    <ReadyState
+      snapshot={state.snapshot}
+      onCreated={onCreated}
+      onImported={onImported}
+    />
+  );
+}
+
+export function BackupResumeState({
+  loading,
+  onRetry,
+}: {
+  loading: boolean;
+  onRetry(): void;
+}) {
+  const { messages } = useI18n();
+  if (loading) {
+    return (
+      <div className="status-panel">
+        <span className="spinner" aria-hidden="true" />
+        <p>{messages.app.backupOpening}</p>
+      </div>
+    );
+  }
+  return (
+    <div className="status-panel error-state">
+      <CircleAlert aria-hidden="true" size={28} />
+      <h1>{messages.app.backupOpenFailed}</h1>
+      <p>{messages.app.backupOpenFailedDetail}</p>
+      <button className="primary-button" type="button" onClick={onRetry}>
+        {messages.common.retry}
+      </button>
+    </div>
+  );
+}
+
+function LoadingState() {
+  const { messages } = useI18n();
+  return (
+    <div className="status-panel">
+      <span className="spinner" aria-hidden="true" />
+      <p>{messages.app.appOpening}</p>
+    </div>
+  );
+}
+
+function ErrorState({ code }: { code: string }) {
+  const { messages } = useI18n();
+  return (
+    <div className="status-panel error-state">
+      <CircleAlert aria-hidden="true" size={28} />
+      <h1>{messages.app.appOpenFailed}</h1>
+      <p>
+        {code === "store_unavailable"
+          ? messages.app.localDataUnavailable
+          : messages.app.backendUnavailable}
+      </p>
+    </div>
+  );
+}
+
+function ReadyState({
+  snapshot,
+  onCreated,
+  onImported,
+}: {
+  snapshot: AppSnapshot;
+  onCreated(response: AccountBackupResponse): void;
+  onImported(snapshot: AppSnapshot): void;
+}) {
+  const { messages } = useI18n();
+  const { account } = snapshot;
+  const networkState = snapshot.backend.network.state;
+
+  return (
+    <div className="workspace">
+      <div className="health-row">
+        <ConnectionStatus
+          accountReady={account.state === "ready"}
+          networkState={networkState}
+          pairing={account.state === "uninitialized" ? account.pairing : null}
+        />
+        {snapshot.backend.prereleaseDataArchived && (
+          <span className="health-warning" role="status">
+            <CircleAlert aria-hidden="true" size={15} />
+            {messages.app.prereleaseDataArchived}
+          </span>
+        )}
+        {snapshot.backend.contentStorageDegraded && (
+          <span className="health-warning" role="status">
+            <CircleAlert aria-hidden="true" size={15} />
+            {messages.app.contentStorageDegraded}
+          </span>
+        )}
+      </div>
+
+      {account.state === "uninitialized" && (
+        <Onboarding
+          pairing={account.pairing}
+          onCreated={onCreated}
+          onImported={onImported}
+        />
+      )}
+
+      {account.state === "recovery_required" && (
+        <div className="status-panel error-state">
+          <CircleAlert aria-hidden="true" size={30} />
+          <h1>{messages.app.accountRecoveryRequired}</h1>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ConnectionStatus({
+  accountReady,
+  networkState,
+  pairing,
+}: {
+  accountReady: boolean;
+  networkState: AppSnapshot["backend"]["network"]["state"];
+  pairing: JoinerPairingSnapshot | null;
+}) {
+  const { messages } = useI18n();
+  if (pairing !== null) {
+    if (pairing.state === "failed") {
+      return (
+        <span className="health-offline">
+          <CircleAlert aria-hidden="true" size={16} />
+          {messages.app.pairingFailed}
+        </span>
+      );
+    }
+    if (pairing.state === "recovery") {
+      return (
+        <span className="health-pending">
+          <CircleAlert aria-hidden="true" size={16} />
+          {messages.app.syncWaiting}
+        </span>
+      );
+    }
+    return (
+      <span className="health-pending">
+        <span className="spinner" aria-hidden="true" />
+        {messages.app.pairing}
+      </span>
+    );
+  }
+  if (!accountReady || networkState === "ready") {
+    return (
+      <span className="health-ok">
+        <CircleCheck aria-hidden="true" size={16} />
+        {messages.app.ready}
+      </span>
+    );
+  }
+  if (networkState === "starting" || networkState === "waiting_for_account") {
+    return (
+      <span className="health-pending">
+        <span className="spinner" aria-hidden="true" />
+        {messages.app.connecting}
+      </span>
+    );
+  }
+  return (
+    <span className="health-offline">
+      <CircleAlert aria-hidden="true" size={16} />
+      {messages.app.offline}
+    </span>
+  );
+}

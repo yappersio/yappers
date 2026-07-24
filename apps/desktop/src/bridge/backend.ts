@@ -1,0 +1,417 @@
+import { invoke } from "@tauri-apps/api/core";
+
+export type AccountSnapshot =
+  | { state: "uninitialized"; pairing: JoinerPairingSnapshot | null }
+  | {
+      state: "ready";
+      accountId: string;
+      deviceId: string;
+      deviceGeneration: number;
+      profile: ProfileSnapshot | null;
+      friendCode: string | null;
+      contacts: ContactSnapshot[];
+      devices: DeviceListSnapshot;
+      isAdmin: boolean;
+      backupPending: boolean;
+    }
+  | {
+      state: "recovery_required";
+      accountId: string | null;
+      deviceId: string | null;
+      deviceGeneration: number | null;
+      backupPending: boolean;
+    };
+
+export type JoinerPairingSnapshot =
+  | {
+      state: "waiting";
+      pairing_code: string;
+      expires_at_ms: number;
+    }
+  | { state: "catching_up" }
+  | { state: "installing" }
+  | { state: "cancelling" }
+  | {
+      state: "recovery";
+      history_unavailable: boolean;
+      reason: PairingFailure;
+    }
+  | { state: "failed"; reason: PairingFailure };
+
+export type PairingFailure =
+  | "timed_out"
+  | "source_unavailable"
+  | "interrupted"
+  | "failed";
+
+export interface ProfileSnapshot {
+  displayName: string;
+  about: string | null;
+  status: string | null;
+  hasAvatar: boolean;
+  revision: number;
+}
+
+export interface ContactSnapshot {
+  accountId: string;
+  state: "pending" | "ignored" | "accepted" | "blocked";
+  requestId: string | null;
+  profile: ContactProfileSnapshot | null;
+}
+
+export interface ContactProfileSnapshot {
+  displayName: string;
+  about: string | null;
+  status: string | null;
+  hasAvatar: boolean;
+  revision: number | null;
+}
+
+export interface DeviceListSnapshot {
+  manifestId: string;
+  items: DeviceSnapshot[];
+}
+
+export interface DeviceSnapshot {
+  deviceId: string;
+  deviceGeneration: number;
+  status: "active" | "revoked" | "conflict" | "inactive";
+  isLocal: boolean;
+  irohEndpointId: string | null;
+}
+
+export interface AppSnapshot {
+  revision: number;
+  backend: {
+    storeOpen: boolean;
+    schemaVersion: number;
+    supportedSchemaVersion: number;
+    prereleaseDataArchived: boolean;
+    contentStorageDegraded: boolean;
+    network: {
+      state:
+        | "unconfigured"
+        | "waiting_for_account"
+        | "starting"
+        | "ready"
+        | "error"
+        | "stopped";
+    };
+  };
+  account: AccountSnapshot;
+}
+
+export interface BackendCommandError {
+  code: string;
+}
+
+export interface AccountBackupResponse {
+  snapshot: AppSnapshot;
+  backupWords: string;
+}
+
+export interface ApprovedPairingResponse {
+  snapshot: AppSnapshot;
+  pairedDeviceId: string;
+  pairedDeviceGeneration: number;
+}
+
+export interface DeviceRevokeResponse {
+  revision: number;
+  snapshot: AppSnapshot | null;
+  deviceId: string;
+  deviceGeneration: number;
+  manifestId: string;
+  frozenSeq: number;
+  viewRefreshDegraded: boolean;
+  networkRefreshFailed: boolean;
+  snapshotRefreshFailed: boolean;
+}
+
+export interface FriendControlResponse {
+  snapshot: AppSnapshot;
+  requestId: string;
+  deliveryId: string;
+  packetId: string;
+  deliveryPath: "direct_receipt" | "mailbox_submitted" | "deferred";
+  receiptVerified: boolean;
+  outboxPending: boolean;
+  localFriendCodePublished: boolean;
+  deliveryStateDegraded: boolean;
+  networkRefreshFailed: boolean;
+}
+
+export interface PacketDeliveryResponse {
+  revision: number;
+  snapshot: AppSnapshot | null;
+  deliveryId: string;
+  packetId: string;
+  deliveryPath: "direct_receipt" | "mailbox_submitted" | "deferred";
+  receiptVerified: boolean;
+  outboxPending: boolean;
+  deliveryStateDegraded: boolean;
+  snapshotRefreshFailed: boolean;
+}
+
+export interface ActivityItemSnapshot {
+  deliveryId: string;
+  packetId: string;
+  localDeviceId: string;
+  localDeviceGeneration: number;
+  direction: "incoming" | "outgoing";
+  peerAccountId: string;
+  deliveryRevision: number;
+  packetKind: "generic" | "friend_request" | "friend_decision";
+  contentType: string;
+  byteCount: number;
+  createdAtMs: number;
+  state:
+    | "sent"
+    | "pending"
+    | "retrying"
+    | "received"
+    | "failed"
+    | "expired"
+    | "unavailable"
+    | "ignored"
+    | "blocked";
+  localDelivery: {
+    attemptCount: number;
+    lastAttemptAtMs: number | null;
+    nextRetryAtMs: number | null;
+    terminalAtMs: number | null;
+  } | null;
+}
+
+export interface RecentActivityResponse {
+  revision: number;
+  items: ActivityItemSnapshot[];
+  providerItems: ContentProviderActivitySnapshot[];
+}
+
+export interface ContentProviderActivitySnapshot {
+  sequence: number;
+  occurredAtMs: number;
+  direction: "inbound" | "outbound" | "internal";
+  outcome:
+    | "connected"
+    | "accepted"
+    | "rejected"
+    | "malformed"
+    | "invalid_signature"
+    | "timed_out"
+    | "rate_limited"
+    | "retry_scheduled"
+    | "transport_error";
+  byteCount: number;
+  contentIdPrefix: string | null;
+  ciphertextHashPrefix: string;
+  endpointIdPrefix: string | null;
+  authorizedPeerAccountId: string | null;
+}
+
+export type ContentConditionPolicy = "require_allowed" | "allow_unknown" | "allow_constrained";
+
+export interface ContentResourceSettings {
+  revision: number;
+  policyRevision: number;
+  enabled: boolean;
+  paused: boolean;
+  maxDiskBytes: number;
+  maxContentCount: number;
+  maxServeConcurrency: number;
+  maxUploadBytesPerSecond: number;
+  networkCondition: ContentConditionPolicy;
+  batteryCondition: ContentConditionPolicy;
+  retentionMs: number;
+  networkSignal: "allowed" | "constrained" | "unknown";
+  batterySignal: "allowed" | "constrained" | "unknown";
+  ciphertextBytes: number;
+  contentCount: number;
+  decision:
+    | "allowed"
+    | "disabled"
+    | "paused"
+    | "bandwidth_limit"
+    | "network_constrained"
+    | "battery_constrained"
+    | "disk_limit"
+    | "content_count_limit"
+    | "serve_concurrency_limit";
+}
+
+export interface ContentResourcePolicyInput {
+  expectedRevision: number;
+  enabled: boolean;
+  paused: boolean;
+  maxDiskBytes: number;
+  maxContentCount: number;
+  maxServeConcurrency: number;
+  maxUploadBytesPerSecond: number;
+  networkCondition: ContentConditionPolicy;
+  batteryCondition: ContentConditionPolicy;
+  retentionMs: number;
+}
+
+export interface ActivityCursorSnapshot {
+  createdAtMs: number;
+  deliveryId: string;
+}
+
+export interface ActivityPageResponse {
+  revision: number;
+  items: ActivityItemSnapshot[];
+  nextCursor: ActivityCursorSnapshot | null;
+}
+
+export interface DeliveryActionResponse {
+  revision: number;
+  attempted: number;
+  delivered: number;
+  deferred: number;
+  state: "cancelled" | null;
+  mailboxDelete: "not_queued" | "deleted" | "failed" | null;
+}
+
+export function getAppSnapshot(): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("get_app_snapshot");
+}
+
+export function createAccount(): Promise<AccountBackupResponse> {
+  return invoke<AccountBackupResponse>("create_account");
+}
+
+export function resumeAccountBackup(): Promise<AccountBackupResponse> {
+  return invoke<AccountBackupResponse>("resume_account_backup");
+}
+
+export function confirmAccountBackup(verificationWords: string[]): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("confirm_account_backup", { verificationWords });
+}
+
+export function importAccount(words: string): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("import_account", { words });
+}
+
+export function startDevicePairing(): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("start_device_pairing");
+}
+
+export function resumeDevicePairing(): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("resume_device_pairing");
+}
+
+export function cancelDevicePairing(): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("cancel_device_pairing");
+}
+
+export function enableDeviceAdmin(words: string): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("enable_device_admin", { words });
+}
+
+export function approvePairing(pairingCode: string): Promise<ApprovedPairingResponse> {
+  return invoke<ApprovedPairingResponse>("approve_pairing", { pairingCode });
+}
+
+export function revokeDevice(
+  deviceId: string,
+  deviceGeneration: number,
+): Promise<DeviceRevokeResponse> {
+  return invoke<DeviceRevokeResponse>("revoke_device", {
+    deviceId,
+    deviceGeneration,
+  });
+}
+
+export function publishFriendCode(): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("publish_friend_code");
+}
+
+export function updateProfile(
+  displayName: string,
+  about: string,
+  status: string,
+): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("update_profile", { displayName, about, status });
+}
+
+export function requestFriend(
+  friendCode: string,
+  displayName: string,
+): Promise<FriendControlResponse> {
+  return invoke<FriendControlResponse>("request_friend", { friendCode, displayName });
+}
+
+export function acceptContact(requestId: string): Promise<FriendControlResponse> {
+  return invoke<FriendControlResponse>("accept_contact", { requestId });
+}
+
+export function sendPacket(
+  peerAccountId: string,
+  contentType: string,
+  payload: Uint8Array,
+): Promise<PacketDeliveryResponse> {
+  return invoke<PacketDeliveryResponse>("send_packet", {
+    peerAccountId,
+    contentType,
+    payload: Array.from(payload),
+  });
+}
+
+export function getRecentActivity(): Promise<RecentActivityResponse> {
+  return invoke<RecentActivityResponse>("get_recent_activity");
+}
+
+export function getContentResourceSettings(): Promise<ContentResourceSettings> {
+  return invoke<ContentResourceSettings>("get_content_resource_settings");
+}
+
+export function updateContentResourceSettings(
+  settings: ContentResourcePolicyInput,
+): Promise<ContentResourceSettings> {
+  return invoke<ContentResourceSettings>("update_content_resource_settings", { settings });
+}
+
+export function getActivityPage(
+  after: ActivityCursorSnapshot | null,
+): Promise<ActivityPageResponse> {
+  return invoke<ActivityPageResponse>("get_activity_page", { after });
+}
+
+export function retryDelivery(
+  peerAccountId: string,
+  deliveryId: string,
+): Promise<DeliveryActionResponse> {
+  return invoke<DeliveryActionResponse>("retry_delivery", {
+    peerAccountId,
+    deliveryId,
+  });
+}
+
+export function cancelDelivery(
+  peerAccountId: string,
+  deliveryId: string,
+): Promise<DeliveryActionResponse> {
+  return invoke<DeliveryActionResponse>("cancel_delivery", {
+    peerAccountId,
+    deliveryId,
+  });
+}
+
+export function ignoreContact(
+  peerAccountId: string,
+  requestId: string,
+): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("ignore_contact", { peerAccountId, requestId });
+}
+
+export function blockContact(peerAccountId: string): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("block_contact", { peerAccountId });
+}
+
+export function commandErrorCode(error: unknown): string {
+  if (typeof error === "object" && error !== null && "code" in error) {
+    return String((error as BackendCommandError).code);
+  }
+  return "backend_unavailable";
+}

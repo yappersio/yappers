@@ -32,55 +32,55 @@ try {
   page.on("pageerror", (error) => pageErrors.push(error.message));
 
   await page.goto(url);
-  await page.getByRole("heading", { name: "Arkadaşlar", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
   assert.equal(await page.evaluate(() => window.__HUB_TEST__.activeListeners()), 1);
   await assertLayout(page, "desktop");
   await page.screenshot({ path: path.join(artifacts, "friends-1280.png") });
 
   await page.evaluate(() => {
-    window.__HUB_TEST__.setProfile("Yeni profil", 9);
+    window.__HUB_TEST__.setProfile("New profile", 9);
     window.__HUB_TEST__.emitStateChanged(9);
   });
-  await page.getByText("Yeni profil", { exact: true }).waitFor();
-  await page.evaluate(() => window.__HUB_TEST__.setProfile("Eski profil", 8));
-  const refreshButton = page.getByRole("button", { name: "Durumu yenile" });
+  await page.getByText("New profile", { exact: true }).waitFor();
+  await page.evaluate(() => window.__HUB_TEST__.setProfile("Old profile", 8));
+  const refreshButton = page.getByRole("button", { name: "Refresh status" });
   await refreshButton.click();
-  await page.waitForFunction(() => !document.querySelector('[aria-label="Durumu yenile"]')?.hasAttribute("disabled"));
-  assert.equal(await page.getByText("Eski profil", { exact: true }).count(), 0);
-  await page.getByText("Yeni profil", { exact: true }).waitFor();
+  await page.waitForFunction(() => !document.querySelector('[aria-label="Refresh status"]')?.hasAttribute("disabled"));
+  assert.equal(await page.getByText("Old profile", { exact: true }).count(), 0);
+  await page.getByText("New profile", { exact: true }).waitFor();
 
   await page.evaluate(() => window.__HUB_TEST__.failNext("get_app_snapshot"));
   await refreshButton.click();
-  await page.getByRole("alert").filter({ hasText: "Durum yenilenemedi." }).waitFor();
-  await page.waitForFunction(() => !document.querySelector('[aria-label="Durumu yenile"]')?.hasAttribute("disabled"));
+  await page.getByRole("alert").filter({ hasText: "Status could not be refreshed." }).waitFor();
+  await page.waitForFunction(() => !document.querySelector('[aria-label="Refresh status"]')?.hasAttribute("disabled"));
   await refreshButton.click();
-  await page.getByText("Durum yenilenemedi.", { exact: true }).waitFor({ state: "detached" });
+  await page.getByText("Status could not be refreshed.", { exact: true }).waitFor({ state: "detached" });
 
-  await page.getByRole("button", { name: "Cihazlar", exact: true }).click();
-  await page.getByRole("heading", { name: "Cihazlar", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Devices", exact: true }).click();
+  await page.getByRole("heading", { name: "Devices", exact: true }).waitFor();
   await assertLayout(page, "devices");
   await page.screenshot({ path: path.join(artifacts, "devices-1280.png") });
 
-  await page.getByRole("button", { name: "Arkadaşlar", exact: true }).click();
-  const activityButton = page.getByRole("button", { name: "Ağ etkinliği" });
+  await page.getByRole("button", { name: "Friends", exact: true }).click();
+  const activityButton = page.getByRole("button", { name: "Network activity" });
   await activityButton.click();
-  await page.getByRole("heading", { name: "Ağ aktivitesi" }).waitFor();
+  await page.getByRole("heading", { name: "Network activity" }).waitFor();
   await page.keyboard.press("Escape");
   await page.locator("#activity-sidebar").waitFor({ state: "detached" });
   await assertFocused(page, activityButton, "activity trigger");
 
-  const settingsButton = page.getByRole("button", { name: "İçerik paylaşımı ayarları" });
+  const settingsButton = page.getByRole("button", { name: "Content sharing settings" });
   await settingsButton.click();
-  await page.getByRole("heading", { name: "İçerik paylaşımı" }).waitFor();
+  await page.getByRole("heading", { name: "Content sharing" }).waitFor();
   await page.keyboard.press("Escape");
   await page.locator("#content-settings-sidebar").waitFor({ state: "detached" });
   await assertFocused(page, settingsButton, "settings trigger");
 
-  const profileButton = page.getByRole("button", { name: "Profili düzenle" });
+  const profileButton = page.getByRole("button", { name: "Edit profile" });
   await profileButton.click();
-  await page.getByRole("dialog", { name: "Profili düzenle" }).waitFor();
+  await page.getByRole("dialog", { name: "Edit profile" }).waitFor();
   await page.keyboard.press("Escape");
-  await page.getByRole("dialog", { name: "Profili düzenle" }).waitFor({ state: "detached" });
+  await page.getByRole("dialog", { name: "Edit profile" }).waitFor({ state: "detached" });
   await assertFocused(page, profileButton, "profile trigger");
 
   await page.setViewportSize({ width: 720, height: 520 });
@@ -287,7 +287,7 @@ function mockState() {
         profile: {
           displayName: "Deniz",
           about: "P2P builder",
-          status: "Çevrimiçi",
+          status: "Online",
           hasAvatar: false,
           revision: 2,
         },
@@ -299,8 +299,8 @@ function mockState() {
             requestId: null,
             profile: {
               displayName: "Ada",
-              about: "Dağıtık sistemler",
-              status: "Hazır",
+              about: "Distributed systems",
+              status: "Ready",
               hasAvatar: false,
               revision: 3,
             },

@@ -1,0 +1,21 @@
+export const commonMessages = {
+  appName: "Hub",
+  appMark: "H",
+  close: "Close",
+  back: "Back",
+  save: "Save",
+  cancel: "Cancel",
+  retry: "Retry",
+  loading: "Loading",
+  unknownPeer: "Unknown peer",
+  generation: (value: number) => `Generation ${value}`,
+  units: {
+    byte: "B",
+    kibibyte: "KB",
+    mebibyte: "MB",
+    gibibyte: "GB",
+    gibibyteLong: "GiB",
+    mebibytesPerSecond: "MiB/s",
+    day: "days",
+  },
+} as const;
