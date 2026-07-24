@@ -26,6 +26,7 @@ export async function productRouterState(page) {
 export async function captureRouteGateEvidence({ browser, url, artifacts }) {
   await captureOnboardingGate(browser, url, artifacts);
   await exerciseSecretSafeCreate(browser, url, artifacts);
+  await exerciseOptionalProfile(browser, url, artifacts);
   await exerciseSecretSafeImport(browser, url, artifacts);
   await captureBackupGate(browser, url, artifacts);
   await captureRecoveryGate(browser, url, artifacts);
@@ -154,6 +155,15 @@ async function exerciseSecretSafeCreate(browser, url, artifacts) {
   assert.equal(await word10.inputValue(), "sample-10");
 
   await page.getByRole("button", { name: "Verify and continue" }).click();
+  await page
+    .getByRole("heading", { name: "Set up your profile" })
+    .waitFor();
+  assert.equal(
+    (await page.locator("body").innerText()).includes("sample-"),
+    false,
+    "confirmed backup words remained during optional profile setup",
+  );
+  await page.getByRole("button", { name: "Skip for now" }).click();
   await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
 
   const secretLeak = await page.evaluate(() => ({
@@ -177,6 +187,118 @@ async function exerciseSecretSafeCreate(browser, url, artifacts) {
   );
   await page.screenshot({
     path: path.join(artifacts, "onboarding-create-secret-cleared.png"),
+  });
+  await context.close();
+}
+
+async function exerciseOptionalProfile(browser, url, artifacts) {
+  const state = mockState();
+  state.snapshot.account = { state: "uninitialized", pairing: null };
+  state.snapshot.backend.network.state = "waiting_for_account";
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+  });
+  await context.addInitScript(installTauriMock, state);
+  const page = await context.newPage();
+  await page.goto(url);
+  await page.getByRole("button", { name: "Create new account" }).click();
+  await page.getByRole("button", { name: "I backed them up" }).click();
+  await page.getByLabel("Word 2").fill("sample-02");
+  await page.getByLabel("Word 6").fill("sample-06");
+  await page.getByLabel("Word 10").fill("sample-10");
+  await page.getByRole("button", { name: "Verify and continue" }).click();
+  await page
+    .getByRole("heading", { name: "Set up your profile" })
+    .waitFor();
+
+  const displayName = page.getByLabel("Display name");
+  assert.equal(
+    await displayName.evaluate((element) => element === document.activeElement),
+    true,
+    "optional profile did not receive deterministic field focus",
+  );
+  await page.screenshot({
+    path: path.join(artifacts, "onboarding-profile-desktop.png"),
+  });
+  await page.setViewportSize({ width: 560, height: 700 });
+  await page.screenshot({
+    path: path.join(artifacts, "onboarding-profile-compact.png"),
+    fullPage: true,
+  });
+  await page.setViewportSize({ width: 1280, height: 800 });
+
+  await displayName.evaluate((element) => {
+    const valueSetter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )?.set;
+    if (!valueSetter) throw new Error("input value setter unavailable");
+    element.dispatchEvent(
+      new CompositionEvent("compositionstart", { bubbles: true }),
+    );
+    valueSetter.call(element, "İ");
+    element.dispatchEvent(
+      new InputEvent("input", {
+        bubbles: true,
+        data: "İ",
+        inputType: "insertCompositionText",
+        isComposing: true,
+      }),
+    );
+    element.dispatchEvent(
+      new CompositionEvent("compositionend", {
+        bubbles: true,
+        data: "İ",
+      }),
+    );
+  });
+  assert.equal(
+    await displayName.inputValue(),
+    "İ",
+    "IME composition input was not retained",
+  );
+  await displayName.pressSequentially("pek");
+  assert.equal(
+    await displayName.inputValue(),
+    "İpek",
+    "keyboard Unicode input was not retained",
+  );
+  await page.getByLabel("About").fill("Building Hub");
+  const profileStatus = page.getByLabel("Profile status");
+  await profileStatus.fill("1234567890123456");
+  await page.getByRole("button", { name: "Save profile" }).click();
+  await page
+    .getByText("Profile status must be 15 characters or fewer.", {
+      exact: true,
+    })
+    .waitFor();
+  await page.screenshot({
+    path: path.join(artifacts, "onboarding-profile-validation.png"),
+  });
+  await profileStatus.fill("");
+  await profileStatus.pressSequentially("Focusing");
+  assert.equal(
+    await profileStatus.inputValue(),
+    "Focusing",
+    "keyboard status input was not retained",
+  );
+  await page.evaluate(() =>
+    window.__HUB_TEST__.failNext("update_profile", "profile_text_too_long"),
+  );
+  await page.getByRole("button", { name: "Save profile" }).click();
+  await page.getByText("Profile text is too long.", { exact: true }).waitFor();
+  assert.equal(await displayName.inputValue(), "İpek");
+  assert.equal(await page.getByLabel("About").inputValue(), "Building Hub");
+  assert.equal(await profileStatus.inputValue(), "Focusing");
+  await page.screenshot({
+    path: path.join(artifacts, "onboarding-profile-command-error.png"),
+  });
+
+  await page.getByRole("button", { name: "Save profile" }).click();
+  await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
+  await page.getByText("İpek", { exact: true }).waitFor();
+  await page.screenshot({
+    path: path.join(artifacts, "onboarding-profile-settled.png"),
   });
   await context.close();
 }

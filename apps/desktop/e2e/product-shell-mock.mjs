@@ -250,7 +250,7 @@ export function installTauriMock(initial) {
                 about: args.about || null,
                 status: args.status || null,
                 hasAvatar: false,
-                revision: snapshot.account.profile.revision + 1,
+                revision: (snapshot.account.profile?.revision ?? 0) + 1,
               },
             },
           };

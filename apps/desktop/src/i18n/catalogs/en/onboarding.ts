@@ -28,6 +28,21 @@ export const onboardingMessages = {
   wordsDidNotMatch: "The words did not match.",
   verifying: "Verifying",
   verifyAndContinue: "Verify and continue",
+  profileSetupTitle: "Set up your profile",
+  profileSetupOptional:
+    "Optional for this create session. You can skip and edit it later.",
+  profilePreviewName: "Your display name",
+  displayName: "Display name",
+  about: "About",
+  profileStatus: "Profile status",
+  profileStatusTemplates: ["Available", "Busy", "Focusing", "Away"],
+  profileStatusCount: (count: number, limit: number) =>
+    `${count} of ${limit} characters`,
+  profilePrivacy:
+    "Display names are not globally unique and may be visible before friendship. About and status are shared with accepted contacts. Status is not live presence.",
+  skipProfile: "Skip for now",
+  saveProfile: "Save profile",
+  savingProfile: "Saving profile",
   accountSyncing: "Syncing account",
   accountSyncingDetail:
     "Your profile, friends, and account data are being retrieved from your previous devices.",
@@ -90,6 +105,18 @@ export const onboardingMessages = {
         return "Recovery words could not be reopened.";
       case "backup_response_invalid":
         return "The backup challenge could not be opened safely.";
+      case "invalid_display_name":
+        return "Enter a display name.";
+      case "display_name_too_long":
+        return "The display name is too long.";
+      case "profile_text_too_long":
+        return "Profile text is too long.";
+      case "invalid_profile_status":
+        return "Profile status cannot contain line breaks or control characters.";
+      case "profile_status_too_long":
+        return "Profile status must be 15 characters or fewer.";
+      case "profile_refresh_pending":
+        return "The profile may be saved, but its current view has not refreshed.";
       case "account_exists":
         return "An account already exists on this device.";
       case "pairing_in_progress":

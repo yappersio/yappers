@@ -24,6 +24,8 @@ export function ShellGate({
   onSnapshot,
 }: ShellGateProps) {
   const coordinator = useSnapshotCoordinator();
+  const [createProfileSessionActive, setCreateProfileSessionActive] =
+    useState(false);
   const stage = deriveOnboardingStage(state, {
     entrySubstep: "entry",
     backupSessionAccountId: null,
@@ -32,11 +34,16 @@ export function ShellGate({
   if (
     state.kind === "ready" &&
     (isUninitializedOnboardingStage(stage) ||
-      stage.kind === "backup_resume")
+      stage.kind === "backup_resume" ||
+      (stage.kind === "product" && createProfileSessionActive))
   ) {
     return (
       <GateFrame refreshDisabled>
-        <OnboardingRoute state={state} onSnapshot={onSnapshot} />
+        <OnboardingRoute
+          state={state}
+          onSnapshot={onSnapshot}
+          onProfileSessionActiveChange={setCreateProfileSessionActive}
+        />
       </GateFrame>
     );
   }

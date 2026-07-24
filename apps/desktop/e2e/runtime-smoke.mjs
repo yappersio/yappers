@@ -54,9 +54,10 @@ try {
 
   await page.getByRole("button", { name: "Import with seed" }).click();
   await page
-    .getByText("Your seed restores your identity. Previous devices are required for historical data.", {
-      exact: true,
-    })
+    .getByText(
+      "Import restores identity and root administrator authority on this device. Account history still requires an existing device or backup.",
+      { exact: true },
+    )
     .waitFor();
   await page.getByRole("button", { name: "Back" }).click();
   await page.getByRole("heading", { name: "Your Hub account" }).waitFor();
@@ -78,6 +79,12 @@ try {
     await field.locator("input").fill(seedWords[position - 1]);
   }
   await page.getByRole("button", { name: "Verify and continue" }).click();
+  await page.getByRole("heading", { name: "Set up your profile" }).waitFor();
+  assert.ok(
+    !(await page.locator("body").innerText()).includes(phrase),
+    "confirmed mnemonic must leave the DOM before optional profile",
+  );
+  await page.getByRole("button", { name: "Skip for now" }).click();
   await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
   assert.equal(await page.locator(".seed-grid").count(), 0);
   assert.equal(await page.locator(".backup-flow").count(), 0);

@@ -340,7 +340,8 @@
 }
 
 .onboarding,
-.backup-flow {
+.backup-flow,
+.profile-setup {
   min-height: 270px;
   display: grid;
   place-content: center;
@@ -351,19 +352,61 @@
 }
 
 .onboarding h1,
-.backup-flow h1 {
+.backup-flow h1,
+.profile-setup h1 {
   margin: 0;
   font-size: 22px;
 }
 
 .onboarding > svg,
-.backup-flow > svg {
+.backup-flow > svg,
+.profile-setup > svg {
   color: var(--hub-accent-primary);
 }
 
 .onboarding-actions {
   width: min(100%, 300px);
   display: grid;
+  gap: 10px;
+}
+
+.profile-setup {
+  width: min(100%, 620px);
+  margin: 0 auto;
+}
+
+.identity-preview {
+  width: min(100%, 420px);
+  min-height: 88px;
+  display: grid;
+  place-content: center;
+  gap: 4px;
+  padding: 16px;
+  border: 1px solid var(--hub-border-interactive);
+  border-radius: var(--hub-radius-panel);
+  background: var(--hub-surface-canvas);
+}
+
+.identity-preview span,
+.identity-preview p {
+  margin: 0;
+  color: var(--hub-text-muted);
+  font-size: 13px;
+}
+
+.profile-privacy {
+  width: min(100%, 420px);
+  margin: 0;
+  color: var(--hub-text-subtle-7);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: left;
+}
+
+.profile-actions {
+  width: min(100%, 420px);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
 }
 

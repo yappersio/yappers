@@ -16,10 +16,12 @@ import {
 } from "../../state/canonical/canonicalStore";
 import { Onboarding } from "./Onboarding";
 import { BackupFlow } from "./create/BackupFlow";
+import { ProfileSetup } from "./create/ProfileSetup";
 import {
   backupCompletionSettled,
   canInstallBackupSession,
   clearBackupSession,
+  offersCreateSessionProfile,
   retainsBackupSession,
   takeBackupSession,
   type BackupSecretSession,
@@ -34,9 +36,11 @@ type ReadyLoadState = Extract<LoadState, { kind: "ready" }>;
 export function OnboardingRoute({
   state,
   onSnapshot,
+  onProfileSessionActiveChange,
 }: {
   state: ReadyLoadState;
   onSnapshot(snapshot: AppSnapshot): boolean;
+  onProfileSessionActiveChange(active: boolean): void;
 }) {
   const { messages } = useI18n();
   const [entrySubstep, setEntrySubstep] = useState<"entry" | "import">(
@@ -46,6 +50,7 @@ export function OnboardingRoute({
     useState<BackupSecretSession | null>(null);
   const [resumeLoading, setResumeLoading] = useState(false);
   const [resumeErrorCode, setResumeErrorCode] = useState<string | null>(null);
+  const [profileAccountId, setProfileAccountId] = useState<string | null>(null);
   const backupSessionRef = useRef<BackupSecretSession | null>(null);
   const requestToken = useRef(0);
   const mounted = useRef(true);
@@ -63,10 +68,18 @@ export function OnboardingRoute({
     },
     [],
   );
+  const settleProfile = useCallback(() => {
+    setProfileAccountId(null);
+    onProfileSessionActiveChange(false);
+  }, [onProfileSessionActiveChange]);
 
   const installResponse = useCallback(
-    (response: Awaited<ReturnType<typeof createAccount>>, token: number) => {
-      const result = takeBackupSession(response);
+    (
+      response: Awaited<ReturnType<typeof createAccount>>,
+      token: number,
+      origin: BackupSecretSession["origin"],
+    ) => {
+      const result = takeBackupSession(response, origin);
       onSnapshot(response.snapshot);
       if (result.kind === "invalid") {
         return result.code;
@@ -114,7 +127,7 @@ export function OnboardingRoute({
           }
           return;
         }
-        const code = installResponse(response, token);
+        const code = installResponse(response, token, "resume");
         if (code !== null && mounted.current && token === requestToken.current) {
           setResumeErrorCode(code);
         }
@@ -161,9 +174,10 @@ export function OnboardingRoute({
         resumeAttemptAccount.current = null;
         clearBackupSession(backupSessionRef.current);
         backupSessionRef.current = null;
+        onProfileSessionActiveChange(false);
       };
     },
-    [],
+    [onProfileSessionActiveChange],
   );
 
   async function createBackup(): Promise<string | null> {
@@ -173,7 +187,7 @@ export function OnboardingRoute({
     replaceBackupSession(null);
     try {
       const response = await createAccount();
-      return installResponse(response, token);
+      return installResponse(response, token, "create");
     } catch (error) {
       return token === requestToken.current
         ? commandErrorCode(error)
@@ -184,30 +198,58 @@ export function OnboardingRoute({
   async function completeBackup(
     verificationWords: [string, string, string],
   ): Promise<string | null> {
+    const session = backupSessionRef.current;
+    if (session === null) {
+      return "backup_response_invalid";
+    }
+    const offerProfile = offersCreateSessionProfile(session);
+    if (offerProfile) {
+      onProfileSessionActiveChange(true);
+    }
     const token = requestToken.current + 1;
     requestToken.current = token;
     try {
       const snapshot = await confirmAccountBackup(verificationWords);
       if (!mounted.current || token !== requestToken.current) {
         replaceBackupSession(null);
+        onProfileSessionActiveChange(false);
         return null;
       }
       onSnapshot(snapshot);
-      if (backupCompletionSettled(snapshot)) {
+      const canonicalState = canonicalStore.getState().loadState;
+      const canonicalAccount =
+        canonicalState.kind === "ready"
+          ? canonicalState.snapshot.account
+          : null;
+      if (
+        backupCompletionSettled(snapshot) &&
+        canonicalAccount?.state === "ready" &&
+        canonicalAccount.accountId === session.accountId &&
+        !canonicalAccount.backupPending
+      ) {
         replaceBackupSession(null);
+        if (offerProfile) {
+          setProfileAccountId(session.accountId);
+        } else {
+          onProfileSessionActiveChange(false);
+        }
         return null;
       }
 
-      const canonicalState = canonicalStore.getState().loadState;
       if (
         canonicalState.kind === "ready" &&
         canonicalState.snapshot.revision > snapshot.revision
       ) {
         replaceBackupSession(null);
+        onProfileSessionActiveChange(false);
         return null;
       }
+      onProfileSessionActiveChange(false);
       return "backup_not_pending";
     } catch (error) {
+      if (offerProfile) {
+        onProfileSessionActiveChange(false);
+      }
       return mounted.current && token === requestToken.current
         ? commandErrorCode(error)
         : null;
@@ -251,6 +293,19 @@ export function OnboardingRoute({
           </>
         )}
       </div>
+    );
+  }
+
+  if (
+    stage.kind === "product" &&
+    profileAccountId === stage.accountId
+  ) {
+    return (
+      <ProfileSetup
+        accountId={stage.accountId}
+        onSnapshot={onSnapshot}
+        onSettled={settleProfile}
+      />
     );
   }
 
