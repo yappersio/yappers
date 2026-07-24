@@ -7,8 +7,13 @@ export const peopleMessages = {
   addFriend: "Add person",
   friendCode: "Friend code",
   yourFriendCode: "Your friend code",
-  preparingFriendCode: "Preparing",
-  republishFriendCode: "Prepare friend code again",
+  publishFriendCode: "Publish friend code",
+  copyFriendCode: "Copy friend code",
+  showFriendCodeQr: "Show friend code QR",
+  friendCodeCopied: "Copied",
+  friendCodeQr: "Friend code QR",
+  friendCodeQrDetail:
+    "Share this QR only with the person you want to connect with.",
   search: "Search people",
   searchPrivacy: "Search stays in memory and uses only loaded profile data.",
   profileStatusMeaning: "Profile status is profile text, not live presence.",
@@ -24,6 +29,65 @@ export const peopleMessages = {
   noSearchResults: "No matching people in this group.",
   profileRequiredForRequest:
     "Set an account profile before sending a friend request.",
+  requestPending: "Submitting durable friend request",
+  requestPendingDetail:
+    "The attempt may queue even when the network service is not ready.",
+  requestFailed: "Friend request attempt failed",
+  requestOutcomeTitle: (
+    kind:
+      | "direct_verified"
+      | "mailbox_submitted"
+      | "deferred"
+      | "degraded",
+  ): string => {
+    switch (kind) {
+      case "direct_verified":
+        return "Request receipt verified";
+      case "mailbox_submitted":
+        return "Request submitted to mailbox";
+      case "deferred":
+        return "Request queued for retry";
+      case "degraded":
+        return "Request outcome needs attention";
+    }
+  },
+  requestOutcomeDetail: (
+    kind:
+      | "direct_verified"
+      | "mailbox_submitted"
+      | "deferred"
+      | "degraded",
+  ): string => {
+    switch (kind) {
+      case "direct_verified":
+        return "The recipient verified receipt of this request.";
+      case "mailbox_submitted":
+        return "Submitted and queued for retrieval. Recipient delivery is not verified.";
+      case "deferred":
+        return "Local retry responsibility remains active.";
+      case "degraded":
+        return "The attempt returned with degraded or incomplete state.";
+    }
+  },
+  durableOutboxPending: "The durable outbox still has pending work.",
+  requestIssue: (
+    issue:
+      | "receipt_unverified"
+      | "delivery_state_degraded"
+      | "network_refresh_failed"
+      | "friend_code_publication_failed",
+  ): string => {
+    switch (issue) {
+      case "receipt_unverified":
+        return "A direct receipt was not verified.";
+      case "delivery_state_degraded":
+        return "Delivery state is degraded.";
+      case "network_refresh_failed":
+        return "Network state refresh failed.";
+      case "friend_code_publication_failed":
+        return "Local friend code publication failed.";
+    }
+  },
   sendRequest: "Send request",
   contactState: (state: ContactSnapshot["state"]): string => {
     switch (state) {
@@ -45,6 +109,8 @@ export const peopleMessages = {
         return "Connection is not ready.";
       case "friend_code_publication_failed":
         return "Friend code could not be prepared.";
+      case "clipboard_write_failed":
+        return "Friend code could not be copied.";
       case "profile_required_for_friend_request":
         return "Set an account profile before sending a request.";
       case "display_name_too_long":

@@ -156,5 +156,14 @@ describe("utility slot ownership", () => {
     );
     expect(JSON.stringify(store.getState().modal)).not.toContain("contacts");
     expect(JSON.stringify(store.getState().modal)).not.toContain("devices");
+    store.getState().openModal({
+      kind: "friend-code-qr",
+      target: { accountId: "account-a" },
+      origin: "friend-code-qr-trigger",
+    });
+    expect(JSON.stringify(store.getState().modal)).not.toContain(
+      "friendCode",
+    );
+    expect(JSON.stringify(store.getState().modal)).not.toContain("hub1");
   });
 });

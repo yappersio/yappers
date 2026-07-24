@@ -1,61 +1,88 @@
 import {
   Ban,
   Clock3,
+  Copy,
   EyeOff,
   Plus,
+  QrCode,
   RefreshCw,
   Search,
   UsersRound,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import {
   commandErrorCode,
   publishFriendCode,
-  requestFriend,
   type AppSnapshot,
   type ContactSnapshot,
   type ProfileSnapshot,
 } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
-import { AddFriendDialog } from "./PeopleDialogs";
+import {
+  utilityStore,
+  useUtilityStore,
+} from "../../state/utility/utilityStore";
 import { ContactSection } from "./ContactSection";
+import { FriendRequestOutcomePanel } from "./FriendRequestOutcomePanel";
+import { initialFriendRequestSession } from "./friendRequestSession";
 import { buildPeopleLibrary } from "./peopleModel";
+import {
+  peopleSessionStore,
+  usePeopleSessionStore,
+} from "./peopleSessionStore";
 
 export function PeopleLibrary({
+  accountId,
   profile,
   friendCode,
   contacts,
-  networkReady,
   onSnapshot,
 }: {
+  accountId: string;
   profile: ProfileSnapshot | null;
   friendCode: string | null;
   contacts: ContactSnapshot[];
-  networkReady: boolean;
   onSnapshot(snapshot: AppSnapshot): void;
 }) {
   const { messages } = useI18n();
   const [query, setQuery] = useState("");
-  const [addOpen, setAddOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [publishingCode, setPublishingCode] = useState(false);
-  const publishing = useRef(false);
-  const addButton = useRef<HTMLButtonElement>(null);
+  const [copyStatus, setCopyStatus] = useState<"idle" | "copied">("idle");
+  const sessionAccountId = usePeopleSessionStore((state) => state.accountId);
+  const storedRequestSession = usePeopleSessionStore((state) => state.request);
+  const requestSession =
+    sessionAccountId === accountId
+      ? storedRequestSession
+      : initialFriendRequestSession;
+  const openModal = useUtilityStore((state) => state.openModal);
   const library = useMemo(
     () => buildPeopleLibrary(contacts, query),
     [contacts, query],
   );
 
   useEffect(() => {
-    if (!networkReady || friendCode !== null || publishing.current) return;
-    void publishCode();
-  }, [friendCode, networkReady, onSnapshot]);
+    peopleSessionStore.getState().activate(accountId);
+    return () => {
+      const modal = utilityStore.getState().modal;
+      if (
+        modal.status === "open" &&
+        (modal.descriptor.kind === "friend-request" ||
+          modal.descriptor.kind === "friend-code-qr") &&
+        modal.descriptor.target.accountId === accountId
+      ) {
+        utilityStore.getState().closeModal(modal.sessionId);
+      }
+      peopleSessionStore.getState().deactivate(accountId);
+    };
+  }, [accountId]);
+  useEffect(() => {
+    setCopyStatus("idle");
+  }, [friendCode]);
 
   async function publishCode() {
-    if (publishing.current) return;
-    publishing.current = true;
+    if (publishingCode) return;
     setPublishingCode(true);
     setErrorCode(null);
     try {
@@ -63,34 +90,18 @@ export function PeopleLibrary({
     } catch (error) {
       setErrorCode(commandErrorCode(error));
     } finally {
-      publishing.current = false;
       setPublishingCode(false);
     }
   }
 
-  function closeAddDialog() {
-    setAddOpen(false);
-    window.setTimeout(() => addButton.current?.focus(), 0);
-  }
-
-  async function addFriend(code: string) {
-    if (profile === null) {
-      setErrorCode("profile_required_for_friend_request");
-      return;
-    }
-    setBusy(true);
+  async function copyFriendCode() {
+    if (friendCode === null) return;
     setErrorCode(null);
     try {
-      const response = await requestFriend(code, profile.displayName);
-      onSnapshot(response.snapshot);
-      if (!response.localFriendCodePublished) {
-        setErrorCode("friend_code_publication_failed");
-      }
-      closeAddDialog();
-    } catch (error) {
-      setErrorCode(commandErrorCode(error));
-    } finally {
-      setBusy(false);
+      await navigator.clipboard.writeText(friendCode);
+      setCopyStatus("copied");
+    } catch {
+      setErrorCode("clipboard_write_failed");
     }
   }
 
@@ -110,16 +121,20 @@ export function PeopleLibrary({
                 </p>
               </div>
               <button
-                ref={addButton}
                 className="icon-button compact-icon-button"
                 type="button"
                 onClick={() => {
                   setErrorCode(null);
-                  setAddOpen(true);
+                  void openModal({
+                    kind: "friend-request",
+                    target: { accountId },
+                    origin: "add-person-trigger",
+                  });
                 }}
                 aria-label={messages.people.addFriend}
                 title={messages.people.addFriend}
-                disabled={!networkReady || profile === null}
+                disabled={profile === null}
+                data-focus-origin="add-person-trigger"
               >
                 <Plus aria-hidden="true" size={18} />
               </button>
@@ -130,17 +145,13 @@ export function PeopleLibrary({
           </div>
           <div className="friend-code" aria-label={messages.people.friendCode}>
             <span>{messages.people.yourFriendCode}</span>
-            <div className="friend-code-value">
-              <strong>
-                {friendCode ?? messages.people.preparingFriendCode}
-              </strong>
-              {friendCode === null && networkReady && (
+            {friendCode === null ? (
+              <div className="friend-code-value">
                 <button
-                  className="friend-code-retry"
+                  className="friend-code-publish"
                   type="button"
                   onClick={() => void publishCode()}
-                  aria-label={messages.people.republishFriendCode}
-                  title={messages.common.retry}
+                  aria-label={messages.people.publishFriendCode}
                   disabled={publishingCode}
                 >
                   <RefreshCw
@@ -148,9 +159,42 @@ export function PeopleLibrary({
                     aria-hidden="true"
                     size={14}
                   />
+                  {messages.people.publishFriendCode}
                 </button>
-              )}
-            </div>
+              </div>
+            ) : (
+              <>
+                <strong>{friendCode}</strong>
+                <div className="friend-code-actions">
+                  <button
+                    type="button"
+                    onClick={() => void copyFriendCode()}
+                    aria-label={messages.people.copyFriendCode}
+                  >
+                    <Copy aria-hidden="true" size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void openModal({
+                        kind: "friend-code-qr",
+                        target: { accountId },
+                        origin: "friend-code-qr-trigger",
+                      })
+                    }
+                    aria-label={messages.people.showFriendCodeQr}
+                    data-focus-origin="friend-code-qr-trigger"
+                  >
+                    <QrCode aria-hidden="true" size={15} />
+                  </button>
+                  <span aria-live="polite">
+                    {copyStatus === "copied"
+                      ? messages.people.friendCodeCopied
+                      : ""}
+                  </span>
+                </div>
+              </>
+            )}
           </div>
         </div>
 
@@ -176,6 +220,7 @@ export function PeopleLibrary({
         {errorCode !== null && (
           <p className="friends-error">{messages.people.error(errorCode)}</p>
         )}
+        <FriendRequestOutcomePanel session={requestSession} />
 
         <ContactSection
           state="pending"
@@ -226,14 +271,6 @@ export function PeopleLibrary({
         )}
       </section>
 
-      {addOpen && (
-        <AddFriendDialog
-          busy={busy}
-          errorCode={errorCode}
-          onClose={closeAddDialog}
-          onSubmit={addFriend}
-        />
-      )}
     </>
   );
 }

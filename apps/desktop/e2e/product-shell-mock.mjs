@@ -92,9 +92,22 @@ export function installTauriMock(initial) {
   let nextSnapshotGate = null;
   let nextSnapshotRelease = null;
   let snapshotFetches = 0;
+  let friendRequestCalls = 0;
+  let clipboardText = null;
   const startupOrder = [];
   let snapshot = structuredClone(initial.snapshot);
   let settings = structuredClone(initial.settings);
+  let nextFriendOutcome = null;
+  let nextFriendRequestGate = null;
+  let releaseNextFriendRequest = null;
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: {
+      async writeText(value) {
+        clipboardText = value;
+      },
+    },
+  });
   const backupWords =
     "sample-01 sample-02 sample-03 sample-04 sample-05 sample-06 sample-07 sample-08 sample-09 sample-10 sample-11 sample-12";
   const verificationPositions = [1, 5, 9];
@@ -255,6 +268,42 @@ export function installTauriMock(initial) {
             },
           };
           return structuredClone(snapshot);
+        case "publish_friend_code":
+          snapshot = {
+            ...snapshot,
+            revision: snapshot.revision + 1,
+            account: {
+              ...snapshot.account,
+              friendCode: "hub1-published-friend-code",
+            },
+          };
+          return structuredClone(snapshot);
+        case "request_friend": {
+          friendRequestCalls += 1;
+          const outcome = nextFriendOutcome ?? {
+            deliveryPath: "direct_receipt",
+            receiptVerified: true,
+            outboxPending: false,
+            localFriendCodePublished: true,
+            deliveryStateDegraded: false,
+            networkRefreshFailed: false,
+          };
+          nextFriendOutcome = null;
+          const gate = nextFriendRequestGate;
+          nextFriendRequestGate = null;
+          if (gate !== null) await gate;
+          snapshot = {
+            ...snapshot,
+            revision: snapshot.revision + 1,
+          };
+          return {
+            snapshot: structuredClone(snapshot),
+            requestId: `request-${friendRequestCalls}`,
+            deliveryId: `delivery-${friendRequestCalls}`,
+            packetId: `packet-${friendRequestCalls}`,
+            ...outcome,
+          };
+        }
         default:
           throw { code: `unexpected_mock_command:${command}` };
       }
@@ -267,6 +316,8 @@ export function installTauriMock(initial) {
   };
   window.__HUB_TEST__ = {
     startupOrder: () => startupOrder.slice(),
+    clipboardText: () => clipboardText,
+    friendRequestCalls: () => friendRequestCalls,
     allowStartup() {
       holdStartupError = false;
       startupErrorCode = null;
@@ -310,6 +361,18 @@ export function installTauriMock(initial) {
       failCommand = command;
       failCode = code;
     },
+    setNextFriendOutcome(outcome) {
+      nextFriendOutcome = structuredClone(outcome);
+    },
+    holdNextFriendRequest() {
+      nextFriendRequestGate = new Promise((resolve) => {
+        releaseNextFriendRequest = resolve;
+      });
+    },
+    releaseNextFriendRequest() {
+      releaseNextFriendRequest?.();
+      releaseNextFriendRequest = null;
+    },
     setProfile(displayName, revision) {
       snapshot = {
         ...snapshot,
@@ -327,6 +390,26 @@ export function installTauriMock(initial) {
         account: {
           ...snapshot.account,
           contacts: structuredClone(contacts),
+        },
+      };
+    },
+    setFriendCode(friendCode, revision) {
+      snapshot = {
+        ...snapshot,
+        revision,
+        account: {
+          ...snapshot.account,
+          friendCode,
+        },
+      };
+    },
+    setNetworkState(state, revision) {
+      snapshot = {
+        ...snapshot,
+        revision,
+        backend: {
+          ...snapshot.backend,
+          network: { state },
         },
       };
     },

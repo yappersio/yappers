@@ -302,6 +302,7 @@ try {
 
   await captureDockEvidence({ browser, url, artifacts });
   await capturePeopleLibraryEvidence({ browser, url, artifacts });
+  await captureFriendFlowEvidence({ browser, url, artifacts });
   await capturePrimitiveEvidence({
     browser,
     url,
@@ -579,6 +580,293 @@ async function capturePeopleLibraryEvidence({ browser, url, artifacts }) {
     path: path.join(artifacts, "people-duplicate-names.png"),
   });
   await context.close();
+}
+
+async function captureFriendFlowEvidence({ browser, url, artifacts }) {
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+  });
+  await context.addInitScript(installTauriMock, mockState());
+  const page = await context.newPage();
+  const consoleMessages = [];
+  page.on("console", (message) => consoleMessages.push(message.text()));
+  await page.goto(url);
+  await page.getByRole("link", { name: "People", exact: true }).click();
+  await page.getByRole("heading", { name: "People", exact: true }).waitFor();
+
+  await page
+    .getByRole("button", { name: "Copy friend code", exact: true })
+    .click();
+  assert.equal(
+    await page.evaluate(() => window.__HUB_TEST__.clipboardText()),
+    "hub1-friend-code-demo",
+    "friend code copy did not use the explicit published code",
+  );
+  await page
+    .getByRole("button", { name: "Show friend code QR", exact: true })
+    .click();
+  await page
+    .getByRole("dialog", { name: "Friend code QR", exact: true })
+    .waitFor();
+  await page
+    .getByRole("dialog", { name: "Friend code QR", exact: true })
+    .getByRole("button", { name: "Close", exact: true })
+    .click();
+
+  await page.evaluate(() => {
+    window.__HUB_TEST__.setFriendCode(null, 8);
+    window.__HUB_TEST__.emitStateChanged(8);
+  });
+  const publishButton = page.getByRole("button", {
+    name: "Publish friend code",
+    exact: true,
+  });
+  await publishButton.waitFor();
+  await publishButton.click();
+  await page.getByText("hub1-published-friend-code", { exact: true }).waitFor();
+  await assertSecretAbsentFromStorageAndLogs(
+    page,
+    consoleMessages,
+    "hub1-published-friend-code",
+  );
+
+  const outcomes = [
+    {
+      secret: "target-direct-secret",
+      expected: "direct_verified",
+      screenshot: "friend-outcome-direct.png",
+      response: {
+        deliveryPath: "direct_receipt",
+        receiptVerified: true,
+        outboxPending: false,
+        localFriendCodePublished: true,
+        deliveryStateDegraded: false,
+        networkRefreshFailed: false,
+      },
+    },
+    {
+      secret: "target-mailbox-secret",
+      expected: "mailbox_submitted",
+      screenshot: "friend-outcome-mailbox.png",
+      response: {
+        deliveryPath: "mailbox_submitted",
+        receiptVerified: false,
+        outboxPending: true,
+        localFriendCodePublished: true,
+        deliveryStateDegraded: false,
+        networkRefreshFailed: false,
+      },
+    },
+    {
+      secret: "target-deferred-secret",
+      expected: "deferred",
+      screenshot: "friend-outcome-deferred.png",
+      response: {
+        deliveryPath: "deferred",
+        receiptVerified: false,
+        outboxPending: true,
+        localFriendCodePublished: true,
+        deliveryStateDegraded: false,
+        networkRefreshFailed: false,
+      },
+    },
+    {
+      secret: "target-degraded-secret",
+      expected: "degraded",
+      screenshot: "friend-outcome-degraded.png",
+      response: {
+        deliveryPath: "mailbox_submitted",
+        receiptVerified: false,
+        outboxPending: true,
+        localFriendCodePublished: false,
+        deliveryStateDegraded: true,
+        networkRefreshFailed: true,
+      },
+    },
+  ];
+  for (const [index, outcome] of outcomes.entries()) {
+    if (outcome.expected === "deferred") {
+      await page.evaluate(() => {
+        window.__HUB_TEST__.setNetworkState("stopped", 20);
+        window.__HUB_TEST__.emitStateChanged(20);
+      });
+    }
+    const callsBefore = await page.evaluate(
+      () => window.__HUB_TEST__.friendRequestCalls(),
+    );
+    await page.evaluate(
+      (response) => window.__HUB_TEST__.setNextFriendOutcome(response),
+      outcome.response,
+    );
+    await page
+      .getByRole("button", { name: "Add person", exact: true })
+      .click();
+    const codeInput = page
+      .getByRole("dialog", { name: "Add person", exact: true })
+      .getByRole("textbox", { name: "Friend code", exact: true });
+    await codeInput.fill(outcome.secret);
+    assert.equal(
+      await page.evaluate(() => window.__HUB_TEST__.friendRequestCalls()),
+      callsBefore,
+      "recognizing a friend code auto-submitted it",
+    );
+    await page
+      .getByRole("button", { name: "Send request", exact: true })
+      .click();
+    await page
+      .locator(`[data-outcome="${outcome.expected}"]`)
+      .waitFor();
+    await assertSecretAbsentFromPageStorageAndLogs(
+      page,
+      consoleMessages,
+      outcome.secret,
+    );
+    await page.screenshot({
+      path: path.join(artifacts, outcome.screenshot),
+    });
+    assert.equal(
+      await page.evaluate(() => window.__HUB_TEST__.friendRequestCalls()),
+      callsBefore + 1,
+      `friend outcome ${index} did not use one explicit submit`,
+    );
+  }
+
+  const staleSecret = "stale-target-secret";
+  const currentSecret = "current-target-secret";
+  await page.evaluate(() => {
+    window.__HUB_TEST__.setNextFriendOutcome({
+      deliveryPath: "deferred",
+      receiptVerified: false,
+      outboxPending: true,
+      localFriendCodePublished: true,
+      deliveryStateDegraded: false,
+      networkRefreshFailed: false,
+    });
+    window.__HUB_TEST__.holdNextFriendRequest();
+  });
+  await page.getByRole("button", { name: "Add person", exact: true }).click();
+  const staleDialog = page.getByRole("dialog", {
+    name: "Add person",
+    exact: true,
+  });
+  const staleInput = staleDialog.getByRole("textbox", {
+    name: "Friend code",
+    exact: true,
+  });
+  await staleInput.fill(staleSecret);
+  await staleDialog
+    .getByRole("button", { name: "Send request", exact: true })
+    .click();
+  assert.equal(await staleInput.inputValue(), "", "submitted input was retained");
+  await staleDialog
+    .getByRole("button", { name: "Close", exact: true })
+    .click();
+
+  await page.evaluate(() => {
+    window.__HUB_TEST__.setNextFriendOutcome({
+      deliveryPath: "direct_receipt",
+      receiptVerified: true,
+      outboxPending: false,
+      localFriendCodePublished: true,
+      deliveryStateDegraded: false,
+      networkRefreshFailed: false,
+    });
+  });
+  await page.getByRole("button", { name: "Add person", exact: true }).click();
+  const currentDialog = page.getByRole("dialog", {
+    name: "Add person",
+    exact: true,
+  });
+  await currentDialog
+    .getByRole("textbox", { name: "Friend code", exact: true })
+    .fill(currentSecret);
+  await currentDialog
+    .getByRole("button", { name: "Send request", exact: true })
+    .click();
+  await page.locator('[data-outcome="direct_verified"]').waitFor();
+  await page.evaluate(() => window.__HUB_TEST__.releaseNextFriendRequest());
+  await page.waitForTimeout(50);
+  await page.locator('[data-outcome="direct_verified"]').waitFor();
+  assert.equal(
+    await page.locator('[data-outcome="deferred"]').count(),
+    0,
+    "stale request response replaced the current target outcome",
+  );
+  await assertSecretAbsentFromPageStorageAndLogs(
+    page,
+    consoleMessages,
+    staleSecret,
+  );
+  await assertSecretAbsentFromPageStorageAndLogs(
+    page,
+    consoleMessages,
+    currentSecret,
+  );
+  await writeFile(
+    path.join(artifacts, "friend-flow-secret-safety.json"),
+    `${JSON.stringify(
+      {
+        explicitPublish: true,
+        copy: true,
+        qr: true,
+        autoSubmit: false,
+        storageSecretAbsent: true,
+        logSecretAbsent: true,
+        staleResponseRejected: true,
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  await context.close();
+}
+
+async function assertSecretAbsentFromPageStorageAndLogs(
+  page,
+  consoleMessages,
+  secret,
+) {
+  const exposed = await page.evaluate((candidate) => {
+    const storage = [
+      ...Object.entries(localStorage),
+      ...Object.entries(sessionStorage),
+    ];
+    return {
+      body: document.body.innerText.includes(candidate),
+      storage: JSON.stringify(storage).includes(candidate),
+    };
+  }, secret);
+  assert.equal(exposed.body, false, "friend target code remained in the DOM");
+  assert.equal(
+    exposed.storage,
+    false,
+    "friend target code was written to browser storage",
+  );
+  assert.equal(
+    consoleMessages.some((message) => message.includes(secret)),
+    false,
+    "friend target code was written to console output",
+  );
+}
+
+async function assertSecretAbsentFromStorageAndLogs(
+  page,
+  consoleMessages,
+  secret,
+) {
+  const stored = await page.evaluate((candidate) => {
+    const storage = [
+      ...Object.entries(localStorage),
+      ...Object.entries(sessionStorage),
+    ];
+    return JSON.stringify(storage).includes(candidate);
+  }, secret);
+  assert.equal(stored, false, "friend code was written to browser storage");
+  assert.equal(
+    consoleMessages.some((message) => message.includes(secret)),
+    false,
+    "friend code was written to console output",
+  );
 }
 
 async function waitForLayoutAccount(page, accountId) {

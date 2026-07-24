@@ -50,13 +50,13 @@ export function PeopleRoute() {
   ) {
     return null;
   }
-  const { account, backend } = state.snapshot;
+  const { account } = state.snapshot;
   return (
     <PeopleLibrary
+      accountId={account.accountId}
       profile={account.profile}
       friendCode={account.friendCode}
       contacts={account.contacts}
-      networkReady={backend.network.state === "ready"}
       onSnapshot={acceptSnapshot}
     />
   );

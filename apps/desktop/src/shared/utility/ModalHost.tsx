@@ -7,6 +7,10 @@ import {
 } from "../../bridge/backend";
 import { classifyFeedback } from "../../features/feedback/feedbackModel";
 import { ActivityHistory } from "../../features/activity/ActivitySidebar";
+import {
+  FriendCodeQrDialog,
+  FriendRequestModal,
+} from "../../features/people/PeopleDialogs";
 import { ProfileDialog } from "../../features/profile/ProfileDialog";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
@@ -37,6 +41,40 @@ export function ModalHost() {
     );
   }
 
+  if (modal.descriptor.kind === "friend-request") {
+    const account = loadState.snapshot.account;
+    const displayName =
+      account.accountId === modal.descriptor.target.accountId
+        ? account.profile?.displayName ?? null
+        : null;
+    return (
+      <FriendRequestModal
+        key={modal.sessionId}
+        accountId={modal.descriptor.target.accountId}
+        displayName={displayName}
+        onSnapshot={acceptSnapshot}
+        onClose={() => void closeModal(modal.sessionId)}
+      />
+    );
+  }
+
+  if (modal.descriptor.kind === "friend-code-qr") {
+    const account = loadState.snapshot.account;
+    const friendCode =
+      account.accountId === modal.descriptor.target.accountId
+        ? account.friendCode
+        : null;
+    return friendCode === null ? (
+      <CloseInvalidModal sessionId={modal.sessionId} />
+    ) : (
+      <FriendCodeQrDialog
+        key={modal.sessionId}
+        friendCode={friendCode}
+        onClose={() => void closeModal(modal.sessionId)}
+      />
+    );
+  }
+
   return (
     <ProfileModal
       key={modal.sessionId}
@@ -47,6 +85,14 @@ export function ModalHost() {
       onClose={() => void closeModal(modal.sessionId)}
     />
   );
+}
+
+function CloseInvalidModal({ sessionId }: { sessionId: number }) {
+  const closeModal = useUtilityStore((state) => state.closeModal);
+  useEffect(() => {
+    closeModal(sessionId);
+  }, [closeModal, sessionId]);
+  return null;
 }
 
 function ProfileModal({

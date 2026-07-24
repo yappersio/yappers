@@ -1,13 +1,148 @@
 import { LoaderCircle, X } from "lucide-react";
-import { useRef, useState, type FormEvent } from "react";
+import { QRCodeCanvas } from "qrcode.react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 
+import {
+  commandErrorCode,
+  requestFriend,
+  type AppSnapshot,
+} from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useModalKeyboard } from "../../shared/hooks/useModalKeyboard";
+import { peopleSessionStore, usePeopleSessionStore } from "./peopleSessionStore";
 
 interface DialogStateProps {
   busy: boolean;
   errorCode: string | null;
   onClose(): void;
+}
+
+export function FriendRequestModal({
+  accountId,
+  displayName,
+  onSnapshot,
+  onClose,
+}: {
+  accountId: string;
+  displayName: string | null;
+  onSnapshot(snapshot: AppSnapshot): void;
+  onClose(): void;
+}) {
+  const request = usePeopleSessionStore((state) => state.request);
+  const activeGeneration = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (activeGeneration.current !== null) {
+        peopleSessionStore
+          .getState()
+          .abandon(accountId, activeGeneration.current);
+      }
+    },
+    [accountId],
+  );
+
+  useEffect(() => {
+    if (displayName === null) onClose();
+  }, [displayName, onClose]);
+
+  if (displayName === null) return null;
+  const requestDisplayName = displayName;
+
+  async function submit(code: string) {
+    const session = peopleSessionStore.getState();
+    const generation = session.begin(accountId);
+    activeGeneration.current = generation;
+    try {
+      const response = await requestFriend(code, requestDisplayName);
+      const current = peopleSessionStore.getState();
+      if (!current.isCurrent(accountId, generation)) return;
+      onSnapshot(response.snapshot);
+      current.settle(accountId, generation, response);
+      activeGeneration.current = null;
+      onClose();
+    } catch (error) {
+      const current = peopleSessionStore.getState();
+      if (!current.isCurrent(accountId, generation)) return;
+      current.fail(accountId, generation, commandErrorCode(error));
+      activeGeneration.current = null;
+    }
+  }
+
+  function close() {
+    if (activeGeneration.current !== null) {
+      peopleSessionStore
+        .getState()
+        .abandon(accountId, activeGeneration.current);
+      activeGeneration.current = null;
+    }
+    onClose();
+  }
+
+  return (
+    <AddFriendDialog
+      busy={request.phase === "pending"}
+      errorCode={request.phase === "failed" ? request.errorCode : null}
+      onClose={close}
+      onSubmit={submit}
+    />
+  );
+}
+
+export function FriendCodeQrDialog({
+  friendCode,
+  onClose,
+}: {
+  friendCode: string;
+  onClose(): void;
+}) {
+  const { messages } = useI18n();
+  const dialog = useRef<HTMLElement>(null);
+  useModalKeyboard(dialog, onClose, false);
+  return (
+    <div
+      className="dialog-backdrop"
+      role="presentation"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <section
+        ref={dialog}
+        className="friend-code-qr"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="friend-code-qr-title"
+      >
+        <div className="dialog-title-row">
+          <h2 id="friend-code-qr-title">{messages.people.friendCodeQr}</h2>
+          <button
+            className="icon-button compact-icon-button"
+            type="button"
+            onClick={onClose}
+            aria-label={messages.common.close}
+          >
+            <X aria-hidden="true" size={18} />
+          </button>
+        </div>
+        <div
+          className="friend-code-qr-canvas"
+          role="img"
+          aria-label={messages.people.friendCodeQr}
+        >
+          <QRCodeCanvas
+            value={friendCode}
+            size={224}
+            level="Q"
+            marginSize={4}
+            bgColor="#ffffff"
+            fgColor="#111312"
+          />
+        </div>
+        <p>{messages.people.friendCodeQrDetail}</p>
+      </section>
+    </div>
+  );
 }
 
 export function AddFriendDialog({
@@ -21,11 +156,14 @@ export function AddFriendDialog({
   const { messages } = useI18n();
   const [code, setCode] = useState("");
   const dialog = useRef<HTMLElement>(null);
-  useModalKeyboard(dialog, onClose, busy);
+  useModalKeyboard(dialog, onClose, false);
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (code.trim() !== "" && !busy) void onSubmit(code);
+    const submittedCode = code.trim();
+    if (submittedCode === "" || busy) return;
+    setCode("");
+    void onSubmit(submittedCode);
   }
 
   return (
@@ -33,7 +171,7 @@ export function AddFriendDialog({
       className="dialog-backdrop"
       role="presentation"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) onClose();
+        if (event.target === event.currentTarget) onClose();
       }}
     >
       <section
@@ -46,7 +184,7 @@ export function AddFriendDialog({
         <DialogHeader
           id="add-title"
           title={messages.people.addFriend}
-          busy={busy}
+          busy={false}
           onClose={onClose}
         />
         <form onSubmit={submit}>

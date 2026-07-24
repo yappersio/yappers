@@ -5,6 +5,8 @@ export type FocusOrigin =
   | "activity-trigger"
   | "content-settings-trigger"
   | "profile-trigger"
+  | "add-person-trigger"
+  | "friend-code-qr-trigger"
   | "inspector-help-trigger"
   | "route-fallback";
 
@@ -28,6 +30,16 @@ export type ModalDescriptor =
     }
   | {
       kind: "profile-edit";
+      target: { accountId: string };
+      origin: FocusOrigin;
+    }
+  | {
+      kind: "friend-request";
+      target: { accountId: string };
+      origin: FocusOrigin;
+    }
+  | {
+      kind: "friend-code-qr";
       target: { accountId: string };
       origin: FocusOrigin;
     };
