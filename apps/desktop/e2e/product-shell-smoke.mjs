@@ -73,7 +73,7 @@ try {
   );
   await page.getByRole("button", { name: "Close activity" }).click();
   await page.getByRole("link", { name: "People", exact: true }).click();
-  await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "People", exact: true }).waitFor();
   assert.equal(new URL(page.url()).pathname, "/", "memory routing changed the WebView URL");
   assert.deepEqual(await productRouterState(page), {
     pathname: "/people",
@@ -87,7 +87,7 @@ try {
   );
   assert.equal(await page.evaluate(() => window.__HUB_TEST__.activeListeners()), 1);
   await assertLayout(page, "desktop");
-  await page.screenshot({ path: path.join(artifacts, "friends-1280.png") });
+  await page.screenshot({ path: path.join(artifacts, "people-1280.png") });
   await page.screenshot({
     path: path.join(artifacts, "shell-product-people-desktop.png"),
   });
@@ -176,7 +176,7 @@ try {
   });
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.getByRole("button", { name: "Return to People" }).click();
-  await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "People", exact: true }).waitFor();
   await exerciseAccessibilityModes({ page, artifacts });
   await exerciseUtilityLayer({ page, artifacts, assertFocused });
   await exerciseFeedback({ page, artifacts, assertFocused });
@@ -231,8 +231,8 @@ try {
   });
   await page.setViewportSize({ width: 720, height: 520 });
   await page.getByRole("link", { name: "People", exact: true }).click();
-  await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
-  await page.screenshot({ path: path.join(artifacts, "friends-720.png") });
+  await page.getByRole("heading", { name: "People", exact: true }).waitFor();
+  await page.screenshot({ path: path.join(artifacts, "people-720.png") });
   await page.screenshot({
     path: path.join(artifacts, "shell-product-people-compact.png"),
   });
@@ -242,7 +242,7 @@ try {
     path: path.join(artifacts, "shell-product-devices-compact.png"),
   });
   await page.getByRole("link", { name: "People", exact: true }).click();
-  await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "People", exact: true }).waitFor();
 
   await page.setViewportSize({ width: 560, height: 700 });
   await page.evaluate(() => {
@@ -260,7 +260,7 @@ try {
   });
   await assertLayout(page, "collapsed");
   await assertNoTextClipping(page, "foundation compact");
-  await page.screenshot({ path: path.join(artifacts, "friends-560.png"), fullPage: true });
+  await page.screenshot({ path: path.join(artifacts, "people-560.png"), fullPage: true });
   await page.screenshot({ path: path.join(artifacts, "foundation-compact.png"), fullPage: true });
 
   await page.setViewportSize({ width: 390, height: 844 });
@@ -270,8 +270,8 @@ try {
   await assertTruthfulHome(page);
   await page.screenshot({ path: path.join(artifacts, "home-390.png"), fullPage: true });
   await page.getByRole("link", { name: "People", exact: true }).click();
-  await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
-  await page.screenshot({ path: path.join(artifacts, "friends-390.png"), fullPage: true });
+  await page.getByRole("heading", { name: "People", exact: true }).waitFor();
+  await page.screenshot({ path: path.join(artifacts, "people-390.png"), fullPage: true });
 
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.emulateMedia({ forcedColors: "active" });
@@ -301,6 +301,7 @@ try {
   await fallbackContext.close();
 
   await captureDockEvidence({ browser, url, artifacts });
+  await capturePeopleLibraryEvidence({ browser, url, artifacts });
   await capturePrimitiveEvidence({
     browser,
     url,
@@ -429,6 +430,153 @@ async function captureDockEvidence({ browser, url, artifacts }) {
   await page.screenshot({
     path: path.join(artifacts, "dock-compact-overflow.png"),
     fullPage: true,
+  });
+  await context.close();
+}
+
+async function capturePeopleLibraryEvidence({ browser, url, artifacts }) {
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+  });
+  await context.addInitScript(installTauriMock, mockState());
+  const page = await context.newPage();
+  await page.goto(url);
+  await page.getByRole("link", { name: "People", exact: true }).click();
+  await page.getByRole("heading", { name: "People", exact: true }).waitFor();
+
+  const pendingSection = page.locator('[data-contact-state="pending"]');
+  const pendingText = await pendingSection.innerText();
+  assert.equal(
+    pendingText.includes("Pending private about"),
+    false,
+    "pending row exposed profile about text",
+  );
+  assert.equal(
+    pendingText.includes("Pending private status"),
+    false,
+    "pending row exposed profile status text",
+  );
+  assert.equal(
+    await page.getByRole("button", { name: /Accept|Ignore|Send message/ }).count(),
+    0,
+    "People exposed relationship actions without eligibility projection",
+  );
+
+  const fetchesBeforeSearch = await page.evaluate(
+    () => window.__HUB_TEST__.snapshotFetches(),
+  );
+  const search = page.getByRole("searchbox", {
+    name: "Search people",
+    exact: true,
+  });
+  await search.focus();
+  await page.keyboard.type("Ada");
+  await page
+    .locator('[data-contact-state="accepted"]')
+    .getByText("Ada", { exact: true })
+    .waitFor();
+  assert.equal(
+    await page.locator('[data-contact-state="ignored"]').count(),
+    0,
+    "local search included ignored contacts by default",
+  );
+  assert.equal(
+    await page.locator('[data-contact-state="blocked"]').count(),
+    0,
+    "local search included blocked contacts by default",
+  );
+  assert.equal(
+    await page.evaluate(() => window.__HUB_TEST__.snapshotFetches()),
+    fetchesBeforeSearch,
+    "local People search queried the backend",
+  );
+  await page.getByRole("link", { name: "Home", exact: true }).click();
+  await page.getByRole("link", { name: "People", exact: true }).click();
+  await page.getByRole("heading", { name: "People", exact: true }).waitFor();
+  assert.equal(
+    await page
+      .getByRole("searchbox", { name: "Search people", exact: true })
+      .inputValue(),
+    "",
+    "People search persisted after the route unmounted",
+  );
+
+  const ignoredGroup = page.locator(
+    '[data-contact-state="ignored"] summary',
+  );
+  await ignoredGroup.focus();
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector('[data-contact-state="ignored"] details')
+        ?.hasAttribute("open") === true,
+  );
+  assert.equal(
+    await page
+      .locator('[data-contact-state="ignored"] .contact-avatar')
+      .getAttribute("data-avatar-source"),
+    "neutral",
+    "profile metadata implied avatar bytes that were not loaded",
+  );
+
+  await page.evaluate(() => {
+    window.__HUB_TEST__.setContacts(
+      [
+        {
+          accountId: "b".repeat(64),
+          state: "accepted",
+          requestId: null,
+          profile: {
+            displayName: "Ada",
+            about: "Distributed systems",
+            status: "Ready",
+            hasAvatar: false,
+            revision: 3,
+          },
+        },
+        {
+          accountId: "e".repeat(64),
+          state: "accepted",
+          requestId: null,
+          profile: {
+            displayName: "Ada",
+            about: null,
+            status: null,
+            hasAvatar: false,
+            revision: 2,
+          },
+        },
+        {
+          accountId: "c".repeat(64),
+          state: "pending",
+          requestId: "opaque-request",
+          profile: {
+            displayName: "Mert",
+            about: "Still private",
+            status: "Still private",
+            hasAvatar: false,
+            revision: 1,
+          },
+        },
+      ],
+      8,
+    );
+    window.__HUB_TEST__.emitStateChanged(8);
+  });
+  await page.waitForFunction(async () => {
+    const { canonicalStore } = await import(
+      "/src/state/canonical/canonicalStore.ts"
+    );
+    return canonicalStore.getState().revision >= 8;
+  });
+  assert.equal(
+    await page.locator('[data-contact-state="accepted"] .contact-name code').count(),
+    2,
+    "duplicate display names did not expose shortened stable identities",
+  );
+  await page.screenshot({
+    path: path.join(artifacts, "people-duplicate-names.png"),
   });
   await context.close();
 }

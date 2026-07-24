@@ -1357,11 +1357,48 @@
   cursor: default;
 }
 
+.people-search {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(220px, 360px);
+  align-items: center;
+  gap: var(--hub-space-2) var(--hub-space-4);
+  padding: var(--hub-space-5) 0 var(--hub-space-2);
+}
+
+.people-search > span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  color: var(--hub-text-secondary);
+  font-size: var(--hub-type-control-size);
+  font-weight: 650;
+}
+
+.people-search input {
+  min-height: var(--hub-control-default);
+  padding: 0 var(--hub-space-3);
+  border: 1px solid var(--hub-border-interactive);
+  border-radius: var(--hub-radius-control);
+  color: var(--hub-text-primary);
+  background: var(--hub-surface-canvas);
+}
+
+.people-search small {
+  grid-column: 2;
+  color: var(--hub-text-muted);
+}
+
+.people-profile-status-note {
+  margin: var(--hub-space-1) 0 0;
+  color: var(--hub-text-muted);
+  font-size: var(--hub-type-caption-size);
+}
+
 .contact-section {
   padding-top: 22px;
 }
 
-.contact-section h2 {
+.contact-section-heading {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1371,8 +1408,17 @@
   font-weight: 650;
 }
 
-.contact-section h2 span {
+.contact-section summary.contact-section-heading {
+  width: max-content;
+  cursor: pointer;
+}
+
+.contact-section-heading span:last-child {
   color: var(--hub-text-quiet);
+}
+
+.contact-section details[open] > summary {
+  color: var(--hub-text-primary);
 }
 
 .contact-list {
@@ -1386,7 +1432,7 @@
 .contact-list li {
   min-width: 0;
   display: grid;
-  grid-template-columns: 34px minmax(0, 1fr) auto;
+  grid-template-columns: 34px minmax(0, 1fr);
   align-items: center;
   gap: 10px;
   min-height: 52px;
@@ -1396,6 +1442,26 @@
 
 .contact-copy {
   min-width: 0;
+}
+
+.contact-name {
+  display: flex;
+  align-items: baseline;
+  gap: var(--hub-space-2);
+}
+
+.contact-name code {
+  color: var(--hub-text-muted);
+  font-size: var(--hub-type-caption-size);
+}
+
+.contact-about,
+.contact-profile-status {
+  color: var(--hub-text-muted);
+}
+
+.contact-profile-status {
+  font-style: italic;
 }
 
 .contact-actions {
@@ -2274,6 +2340,14 @@
 
   .friend-code-value {
     justify-content: flex-start;
+  }
+
+  .people-search {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .people-search small {
+    grid-column: 1;
   }
 
   .contact-list li {

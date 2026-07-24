@@ -1,89 +1,13 @@
-import { LoaderCircle, Send, X } from "lucide-react";
+import { LoaderCircle, X } from "lucide-react";
 import { useRef, useState, type FormEvent } from "react";
 
-import type { ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
-import { shortId } from "../../shared/format/shortId";
 import { useModalKeyboard } from "../../shared/hooks/useModalKeyboard";
 
 interface DialogStateProps {
   busy: boolean;
   errorCode: string | null;
   onClose(): void;
-}
-
-export function PacketComposeDialog({
-  contact,
-  busy,
-  errorCode,
-  onClose,
-  onSubmit,
-}: DialogStateProps & {
-  contact: ContactSnapshot;
-  onSubmit(message: string): Promise<void>;
-}) {
-  const { messages } = useI18n();
-  const [message, setMessage] = useState("");
-  const dialog = useRef<HTMLElement>(null);
-  const name = contact.profile?.displayName ?? shortId(contact.accountId);
-  useModalKeyboard(dialog, onClose, busy);
-
-  function submit(event: FormEvent) {
-    event.preventDefault();
-    if (message.trim() !== "" && !busy) void onSubmit(message);
-  }
-
-  return (
-    <div
-      className="dialog-backdrop"
-      role="presentation"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) onClose();
-      }}
-    >
-      <section
-        ref={dialog}
-        className="friend-dialog packet-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="packet-title"
-      >
-        <DialogHeader
-          id="packet-title"
-          title={name}
-          subtitle={messages.people.sendMessage}
-          busy={busy}
-          onClose={onClose}
-        />
-        <form onSubmit={submit}>
-          <label className="field">
-            <span>{messages.people.message}</span>
-            <textarea
-              autoFocus
-              value={message}
-              onChange={(event) => setMessage(event.target.value)}
-              maxLength={262_144}
-            />
-          </label>
-          {errorCode !== null && (
-            <p className="form-error">{messages.people.error(errorCode)}</p>
-          )}
-          <button
-            className="primary-button"
-            type="submit"
-            disabled={busy || message.trim() === ""}
-          >
-            {busy ? (
-              <LoaderCircle className="button-spinner" aria-hidden="true" size={17} />
-            ) : (
-              <Send aria-hidden="true" size={17} />
-            )}
-            {messages.people.send}
-          </button>
-        </form>
-      </section>
-    </div>
-  );
 }
 
 export function AddFriendDialog({

@@ -320,6 +320,16 @@ export function installTauriMock(initial) {
         },
       };
     },
+    setContacts(contacts, revision) {
+      snapshot = {
+        ...snapshot,
+        revision,
+        account: {
+          ...snapshot.account,
+          contacts: structuredClone(contacts),
+        },
+      };
+    },
     setAccount(accountId, revision) {
       snapshot = {
         ...snapshot,
@@ -392,11 +402,29 @@ export function mockState() {
             requestId: "request-1",
             profile: {
               displayName: "Mert",
-              about: null,
-              status: null,
+              about: "Pending private about",
+              status: "Pending private status",
               hasAvatar: false,
               revision: 1,
             },
+          },
+          {
+            accountId: "8".repeat(64),
+            state: "ignored",
+            requestId: null,
+            profile: {
+              displayName: "Ipek",
+              about: "Ignored profile detail",
+              status: "Away",
+              hasAvatar: true,
+              revision: 1,
+            },
+          },
+          {
+            accountId: "9".repeat(64),
+            state: "blocked",
+            requestId: null,
+            profile: null,
           },
         ],
         devices: {

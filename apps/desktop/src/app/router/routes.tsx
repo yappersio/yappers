@@ -3,7 +3,7 @@ import { useNavigate } from "react-router";
 
 import { DevicesPanel } from "../../features/devices/DevicesPanel";
 import { HomeRoute } from "../../features/home/HomeRoute";
-import { FriendsHome } from "../../features/people/FriendsHome";
+import { PeopleLibrary } from "../../features/people/PeopleLibrary";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
@@ -52,7 +52,7 @@ export function PeopleRoute() {
   }
   const { account, backend } = state.snapshot;
   return (
-    <FriendsHome
+    <PeopleLibrary
       profile={account.profile}
       friendCode={account.friendCode}
       contacts={account.contacts}

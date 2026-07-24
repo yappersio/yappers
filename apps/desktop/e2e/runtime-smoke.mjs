@@ -85,7 +85,7 @@ try {
     "confirmed mnemonic must leave the DOM before optional profile",
   );
   await page.getByRole("button", { name: "Skip for now" }).click();
-  await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "People", exact: true }).waitFor();
   assert.equal(await page.locator(".seed-grid").count(), 0);
   assert.equal(await page.locator(".backup-flow").count(), 0);
   assert.ok(
@@ -108,7 +108,7 @@ try {
   await restored.page.getByRole("button", { name: "Import with seed" }).click();
   await restored.page.locator('input[data-1p-ignore="true"]').fill(phrase);
   await restored.page.getByRole("button", { name: "Import", exact: true }).click();
-  await restored.page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
+  await restored.page.getByRole("heading", { name: "People", exact: true }).waitFor();
   const restoredSnapshot = await restored.page.evaluate(() =>
     window.__TAURI_INTERNALS__.invoke("get_app_snapshot"),
   );
@@ -217,7 +217,7 @@ try {
   const restarted = await startApp(primaryDataDir, "forced-restart");
   browser = restarted.browser;
   await restarted.page
-    .getByRole("heading", { name: "Friends", exact: true })
+    .getByRole("heading", { name: "People", exact: true })
     .waitFor();
   assert.equal(await restarted.page.locator(".seed-grid").count(), 0);
   assert.ok(!(await restarted.page.locator("body").innerText()).includes(phrase));
@@ -252,7 +252,7 @@ async function runExistingSmoke() {
   try {
     installed = await startApp(primaryDataDir, "installed-reinstall");
     browser = installed.browser;
-    await installed.page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
+    await installed.page.getByRole("heading", { name: "People", exact: true }).waitFor();
     assert.equal(await installed.page.locator(".seed-grid").count(), 0);
     assert.equal(await installed.page.locator(".backup-flow").count(), 0);
     await assertLayout(installed.page);

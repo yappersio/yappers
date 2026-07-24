@@ -40,7 +40,7 @@ export async function exerciseAccessibilityModes({ page, artifacts }) {
   await page.getByRole("heading", { name: "Devices", exact: true }).waitFor();
   await page.getByRole("link", { name: "People", exact: true }).focus();
   await page.keyboard.press("Enter");
-  await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "People", exact: true }).waitFor();
 
   await page.setViewportSize({ width: 560, height: 700 });
   await assertNoPrimaryActionClipping(page, "compact");

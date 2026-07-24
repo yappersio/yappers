@@ -160,7 +160,7 @@ try {
   );
   traceState(readySnapshot, "joiner-restarted");
   await joiner.page
-    .getByRole("heading", { name: "Friends", exact: true })
+    .getByRole("heading", { name: "People", exact: true })
     .waitFor();
   await joiner.page.screenshot({
     path: path.join(artifacts, "pairing-ready.png"),
@@ -256,7 +256,7 @@ async function createReadyAccount(page) {
     .getByRole("heading", { name: "Set up your profile", exact: true })
     .waitFor();
   await page.getByRole("button", { name: "Skip for now", exact: true }).click();
-  await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "People", exact: true }).waitFor();
 }
 
 function launchMailbox() {

@@ -1,25 +1,30 @@
 import type { ContactSnapshot } from "../../../bridge/backend";
 
 export const peopleMessages = {
-  title: "Friends",
-  connectionCount: (count: number) => `${count} connections`,
-  addFriend: "Add friend",
+  title: "People",
+  librarySummary: (accepted: number, pending: number) =>
+    `${accepted} accepted, ${pending} pending`,
+  addFriend: "Add person",
   friendCode: "Friend code",
   yourFriendCode: "Your friend code",
   preparingFriendCode: "Preparing",
   republishFriendCode: "Prepare friend code again",
+  search: "Search people",
+  searchPrivacy: "Search stays in memory and uses only loaded profile data.",
+  profileStatusMeaning: "Profile status is profile text, not live presence.",
+  profileStatus: (status: string) => `Profile status: ${status}`,
   pending: "Pending",
-  accept: "Accept",
-  ignore: "Ignore",
-  block: "Block",
-  friends: "Friends",
-  noFriends: "You have no friends yet.",
-  sendMessage: "Send message",
-  restricted: "Restricted",
-  message: "Message",
-  send: "Send",
+  accepted: "Accepted",
+  ignored: "Ignored",
+  blocked: "Blocked",
+  noPending: "No pending relationships.",
+  noAccepted: "No accepted people yet.",
+  noIgnored: "No ignored people.",
+  noBlocked: "No blocked people.",
+  noSearchResults: "No matching people in this group.",
+  profileRequiredForRequest:
+    "Set an account profile before sending a friend request.",
   sendRequest: "Send request",
-  defaultDisplayName: "Hub user",
   contactState: (state: ContactSnapshot["state"]): string => {
     switch (state) {
       case "pending":
@@ -37,16 +42,11 @@ export const peopleMessages = {
       case "invalid_friend_code":
         return "Friend code is invalid.";
       case "friend_network_unavailable":
-      case "packet_network_unavailable":
         return "Connection is not ready.";
       case "friend_code_publication_failed":
         return "Friend code could not be prepared.";
-      case "packet_payload_too_large":
-        return "Message is too large.";
-      case "packet_delivery_failed":
-        return "Message could not be sent.";
-      case "packet_state_refresh_failed":
-        return "Message was sent, but status could not be refreshed.";
+      case "profile_required_for_friend_request":
+        return "Set an account profile before sending a request.";
       case "display_name_too_long":
         return "Display name is too long.";
       case "invalid_display_name":

@@ -1,82 +1,123 @@
-import { LoaderCircle, UserRound } from "lucide-react";
-import type { MouseEvent, ReactNode } from "react";
+import { UserRound } from "lucide-react";
+import type { ReactNode } from "react";
 
 import type { ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { shortId } from "../../shared/format/shortId";
 
 export function ContactSection({
+  state,
   title,
   icon,
   contacts,
+  duplicateNameAccountIds,
   empty,
-  actions,
+  showProfileDetails = true,
+  collapsed = false,
 }: {
+  state: ContactSnapshot["state"];
   title: string;
   icon: ReactNode;
   contacts: ContactSnapshot[];
+  duplicateNameAccountIds: Set<string>;
   empty?: string;
-  actions?(contact: ContactSnapshot): ReactNode;
+  showProfileDetails?: boolean;
+  collapsed?: boolean;
 }) {
-  const { messages } = useI18n();
+  const heading = (
+    <>
+      {icon}
+      <span>{title}</span>
+      <span aria-label={`${contacts.length} ${title.toLocaleLowerCase("en-US")}`}>
+        {contacts.length}
+      </span>
+    </>
+  );
+  const list = (
+    <ContactList
+      contacts={contacts}
+      duplicateNameAccountIds={duplicateNameAccountIds}
+      empty={empty}
+      showProfileDetails={showProfileDetails}
+    />
+  );
+
   return (
-    <section className="contact-section">
-      <h2>
-        {icon}
-        {title}
-        <span>{contacts.length}</span>
-      </h2>
-      {contacts.length === 0 ? (
-        <p className="empty-list">{empty}</p>
+    <section
+      className="contact-section"
+      data-contact-state={state}
+      aria-label={collapsed ? title : undefined}
+    >
+      {collapsed ? (
+        <details>
+          <summary className="contact-section-heading">{heading}</summary>
+          {list}
+        </details>
       ) : (
-        <ul className="contact-list">
-          {contacts.map((contact) => (
-            <li key={contact.accountId}>
-              <div className="contact-avatar" aria-hidden="true">
-                <UserRound size={18} />
-              </div>
-              <div className="contact-copy">
-                <strong>{contact.profile?.displayName ?? shortId(contact.accountId)}</strong>
-                <span>{messages.people.contactState(contact.state)}</span>
-              </div>
-              {actions?.(contact)}
-            </li>
-          ))}
-        </ul>
+        <>
+          <h2 className="contact-section-heading">{heading}</h2>
+          {list}
+        </>
       )}
     </section>
   );
 }
 
-export function ContactAction({
-  label,
-  busy = false,
-  disabled = false,
-  danger = false,
-  onClick,
-  children,
+function ContactList({
+  contacts,
+  duplicateNameAccountIds,
+  empty,
+  showProfileDetails,
 }: {
-  label: string;
-  busy?: boolean;
-  disabled?: boolean;
-  danger?: boolean;
-  onClick(event: MouseEvent<HTMLButtonElement>): void;
-  children: ReactNode;
+  contacts: ContactSnapshot[];
+  duplicateNameAccountIds: Set<string>;
+  empty?: string;
+  showProfileDetails: boolean;
 }) {
+  const { messages } = useI18n();
+  if (contacts.length === 0) {
+    return <p className="empty-list">{empty}</p>;
+  }
   return (
-    <button
-      className={`contact-action${danger ? " danger" : ""}`}
-      type="button"
-      onClick={onClick}
-      aria-label={label}
-      title={label}
-      disabled={disabled}
-    >
-      {busy ? (
-        <LoaderCircle className="button-spinner" aria-hidden="true" size={17} />
-      ) : (
-        children
-      )}
-    </button>
+    <ul className="contact-list">
+      {contacts.map((contact) => {
+        const displayName =
+          contact.profile?.displayName ?? shortId(contact.accountId);
+        return (
+          <li key={contact.accountId}>
+            <div
+              className="contact-avatar"
+              data-avatar-source="neutral"
+              aria-hidden="true"
+            >
+              <UserRound size={18} />
+            </div>
+            <div className="contact-copy">
+              <span className="contact-name">
+                <strong>{displayName}</strong>
+                {duplicateNameAccountIds.has(contact.accountId) && (
+                  <code>{shortId(contact.accountId)}</code>
+                )}
+              </span>
+              <span>{messages.people.contactState(contact.state)}</span>
+              {showProfileDetails &&
+                contact.profile?.about !== null &&
+                contact.profile?.about !== undefined && (
+                  <span className="contact-about">
+                    {contact.profile.about}
+                  </span>
+                )}
+              {showProfileDetails &&
+                contact.profile?.status !== null &&
+                contact.profile?.status !== undefined && (
+                  <span className="contact-profile-status">
+                    {messages.people.profileStatus(contact.profile.status)}
+                  </span>
+                )}
+            </div>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
