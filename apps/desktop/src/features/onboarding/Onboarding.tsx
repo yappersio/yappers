@@ -1,15 +1,15 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft, Eye, EyeOff, KeyRound, Link2, Plus } from "lucide-react";
+import { KeyRound, Link2, Plus } from "lucide-react";
 
 import {
   cancelDevicePairing,
   commandErrorCode,
-  importAccount,
   resumeDevicePairing,
   startDevicePairing,
   type AppSnapshot,
 } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
+import { ImportFlow } from "./import/ImportFlow";
 import type { UninitializedOnboardingStage } from "./model/deriveStage";
 import { PairingFlow } from "./PairingFlow";
 
@@ -29,20 +29,11 @@ export function Onboarding({
   onReturnToEntry,
 }: OnboardingProps) {
   const { messages } = useI18n();
-  const [seed, setSeed] = useState("");
-  const [seedVisible, setSeedVisible] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     setError(null);
-  }, [stage.kind]);
-
-  useEffect(() => {
-    if (isPairingStage(stage)) {
-      setSeed("");
-      setSeedVisible(false);
-    }
   }, [stage.kind]);
 
   async function create() {
@@ -99,21 +90,6 @@ export function Onboarding({
     }
   }
 
-  async function submitImport(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setPending(true);
-    setError(null);
-    try {
-      const snapshot = await importAccount(seed.trim());
-      setSeed("");
-      onImported(snapshot);
-    } catch (cause) {
-      setError(messages.onboarding.error(commandErrorCode(cause)));
-    } finally {
-      setPending(false);
-    }
-  }
-
   if (isPairingStage(stage)) {
     return (
       <PairingFlow
@@ -130,69 +106,10 @@ export function Onboarding({
 
   if (stage.kind === "import") {
     return (
-      <form className="onboarding" onSubmit={(event) => void submitImport(event)}>
-        <button
-          className="back-button"
-          type="button"
-          onClick={() => {
-            setSeed("");
-            setError(null);
-            onReturnToEntry();
-          }}
-          aria-label={messages.common.back}
-          title={messages.common.back}
-        >
-          <ArrowLeft aria-hidden="true" size={18} />
-        </button>
-        <KeyRound aria-hidden="true" size={28} />
-        <h1>{messages.onboarding.importAccount}</h1>
-        <p className="security-note">
-          {messages.onboarding.importSecurityNote}
-        </p>
-        <label className="field">
-          <span>{messages.onboarding.seedWords}</span>
-          <span className="secret-field">
-            <input
-              type={seedVisible ? "text" : "password"}
-              value={seed}
-              onChange={(event) => setSeed(event.target.value)}
-              autoComplete="off"
-              autoCapitalize="none"
-              spellCheck={false}
-              data-1p-ignore="true"
-              disabled={pending}
-              required
-              maxLength={512}
-              autoFocus
-            />
-            <button
-              className="field-icon-button"
-              type="button"
-              onClick={() => setSeedVisible((visible) => !visible)}
-              aria-label={
-                seedVisible
-                  ? messages.onboarding.hideSeedWords
-                  : messages.onboarding.showSeedWords
-              }
-              title={seedVisible ? messages.onboarding.hide : messages.onboarding.show}
-            >
-              {seedVisible ? (
-                <EyeOff aria-hidden="true" size={18} />
-              ) : (
-                <Eye aria-hidden="true" size={18} />
-              )}
-            </button>
-          </span>
-        </label>
-        {error && <p className="form-error">{error}</p>}
-        <button
-          className="primary-button"
-          type="submit"
-          disabled={pending || seed.trim().length === 0}
-        >
-          {pending ? messages.onboarding.importing : messages.onboarding.import}
-        </button>
-      </form>
+      <ImportFlow
+        onImported={onImported}
+        onBack={onReturnToEntry}
+      />
     );
   }
 

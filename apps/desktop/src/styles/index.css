@@ -512,6 +512,10 @@
   padding-right: 48px;
 }
 
+.secret-field input::-ms-reveal {
+  display: none;
+}
+
 .field-icon-button {
   position: absolute;
   top: 2px;
@@ -522,6 +526,14 @@
   margin: 0;
   color: var(--hub-state-danger-text);
   font-size: 13px;
+}
+
+.field-hint {
+  width: min(100%, 420px);
+  margin: -8px 0 0;
+  color: var(--hub-text-muted);
+  font-size: 12px;
+  text-align: left;
 }
 
 .security-note {

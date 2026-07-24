@@ -8,8 +8,11 @@ export const onboardingMessages = {
   pairThisDevice: "Pair this device",
   importAccount: "Import account",
   importSecurityNote:
-    "Your seed restores your identity. Previous devices are required for historical data.",
+    "Import restores identity and root administrator authority on this device. Account history still requires an existing device or backup.",
   seedWords: "Seed words",
+  seedWordCount: (count: number) => `${count} of 12 or 24 words`,
+  seedWordCountRequirement: "Enter exactly 12 or 24 English BIP39 words.",
+  clearSeedWords: "Clear all",
   hideSeedWords: "Hide seed words",
   showSeedWords: "Show seed words",
   hide: "Hide",

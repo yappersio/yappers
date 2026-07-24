@@ -1,0 +1,71 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  analyzeSeedInput,
+  eraseSeedRef,
+  MAX_SEED_INPUT_BYTES,
+} from "./seedInput";
+
+describe("seed import input", () => {
+  it.each([12, 24])("accepts backend-supported %s-word shape", (count) => {
+    const analysis = analyzeSeedInput(words(count));
+
+    expect(analysis.wordCount).toBe(count);
+    expect(analysis.supportedWordCount).toBe(true);
+    expect(analysis.canSubmit).toBe(true);
+  });
+
+  it.each([0, 1, 11, 13, 23, 25])(
+    "rejects unsupported %s-word shape",
+    (count) => {
+      const analysis = analyzeSeedInput(words(count));
+
+      expect(analysis.wordCount).toBe(count);
+      expect(analysis.supportedWordCount).toBe(false);
+      expect(analysis.canSubmit).toBe(false);
+    },
+  );
+
+  it("normalizes harmless whitespace without changing word order", () => {
+    const analysis = analyzeSeedInput(
+      `  ${words(12).replaceAll(" ", " \n\t")}  `,
+    );
+
+    expect(analysis.normalized).toBe(words(12));
+    expect(analysis.canSubmit).toBe(true);
+  });
+
+  it("rejects input beyond backend byte bound", () => {
+    const oversized = Array.from(
+      { length: 12 },
+      () => "x".repeat(MAX_SEED_INPUT_BYTES),
+    ).join(" ");
+    const analysis = analyzeSeedInput(oversized);
+
+    expect(analysis.supportedWordCount).toBe(true);
+    expect(analysis.withinByteLimit).toBe(false);
+    expect(analysis.canSubmit).toBe(false);
+  });
+
+  it.each([
+    "success",
+    "abandon",
+    "stale result",
+    "route change",
+    "unmount",
+    "flow replacement",
+  ])("erases mounted phrase reference on %s", () => {
+    const seedRef = { current: words(12) };
+
+    eraseSeedRef(seedRef);
+
+    expect(seedRef.current).toBe("");
+  });
+});
+
+function words(count: number): string {
+  return Array.from(
+    { length: count },
+    (_, index) => `restore-${String(index + 1).padStart(2, "0")}`,
+  ).join(" ");
+}

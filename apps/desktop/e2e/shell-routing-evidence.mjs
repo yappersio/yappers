@@ -26,10 +26,85 @@ export async function productRouterState(page) {
 export async function captureRouteGateEvidence({ browser, url, artifacts }) {
   await captureOnboardingGate(browser, url, artifacts);
   await exerciseSecretSafeCreate(browser, url, artifacts);
+  await exerciseSecretSafeImport(browser, url, artifacts);
   await captureBackupGate(browser, url, artifacts);
   await captureRecoveryGate(browser, url, artifacts);
   await capturePairingStages(browser, url, artifacts);
   await assertOnboardingRevisionRace(browser, url);
+}
+
+async function exerciseSecretSafeImport(browser, url, artifacts) {
+  const state = mockState();
+  state.snapshot.account = { state: "uninitialized", pairing: null };
+  state.snapshot.backend.network.state = "waiting_for_account";
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+  });
+  await context.addInitScript(installTauriMock, state);
+  const page = await context.newPage();
+  const consoleMessages = [];
+  page.on("console", (message) => consoleMessages.push(message.text()));
+  await page.goto(url);
+  await page.getByRole("button", { name: "Import with seed" }).click();
+  const seedInput = page.getByLabel("Seed words", { exact: true });
+  await seedInput.fill("restore-abandon");
+  await page.getByRole("button", { name: "Back" }).click();
+  await page.getByRole("button", { name: "Import with seed" }).click();
+  assert.equal(await seedInput.inputValue(), "");
+
+  const elevenWords = Array.from(
+    { length: 11 },
+    (_, index) => `restore-${String(index + 1).padStart(2, "0")}`,
+  ).join(" ");
+  const twelveWords = `${elevenWords} restore-12`;
+  await seedInput.fill(elevenWords);
+  await page
+    .getByText("Enter exactly 12 or 24 English BIP39 words.", {
+      exact: true,
+    })
+    .waitFor();
+  assert.equal(
+    await page.getByRole("button", { name: "Import", exact: true }).isDisabled(),
+    true,
+  );
+  await page.screenshot({
+    path: path.join(artifacts, "onboarding-import-invalid-length.png"),
+  });
+
+  await seedInput.fill(twelveWords);
+  await page.evaluate(() =>
+    window.__HUB_TEST__.failNext("import_account", "invalid_seed_phrase"),
+  );
+  await page.getByRole("button", { name: "Import", exact: true }).click();
+  await page.getByText("Seed words are invalid.", { exact: true }).waitFor();
+  assert.equal(await seedInput.inputValue(), twelveWords);
+
+  await page.getByRole("button", { name: "Import", exact: true }).click();
+  await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
+  await page.getByText("Imported identity", { exact: true }).waitFor();
+  const secretLeak = await page.evaluate(() => ({
+    body: document.body.textContent?.includes("restore-") ?? false,
+    localStorage: Object.values(localStorage).some((value) =>
+      value.includes("restore-"),
+    ),
+    sessionStorage: Object.values(sessionStorage).some((value) =>
+      value.includes("restore-"),
+    ),
+  }));
+  assert.deepEqual(secretLeak, {
+    body: false,
+    localStorage: false,
+    sessionStorage: false,
+  });
+  assert.equal(
+    consoleMessages.some((message) => message.includes("restore-")),
+    false,
+    "import words entered the console",
+  );
+  await page.screenshot({
+    path: path.join(artifacts, "onboarding-import-secret-cleared.png"),
+  });
+  await context.close();
 }
 
 async function exerciseSecretSafeCreate(browser, url, artifacts) {

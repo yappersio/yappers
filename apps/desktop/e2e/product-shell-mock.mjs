@@ -121,6 +121,17 @@ export function installTauriMock(initial) {
     isAdmin: true,
     backupPending: true,
   };
+  const importedAccount = {
+    ...structuredClone(createdAccount),
+    profile: {
+      displayName: "Imported identity",
+      about: "Recovered profile",
+      status: null,
+      hasAvatar: false,
+      revision: 4,
+    },
+    backupPending: false,
+  };
   window.__TAURI_INTERNALS__ = {
     callbacks,
     transformCallback(callback, once = false) {
@@ -204,6 +215,18 @@ export function installTauriMock(initial) {
               ...snapshot.account,
               backupPending: false,
             },
+          };
+          return structuredClone(snapshot);
+        }
+        case "import_account": {
+          const wordCount = args.words.trim().split(/\s+/).length;
+          if (wordCount !== 12 && wordCount !== 24) {
+            throw { code: "invalid_seed_phrase" };
+          }
+          snapshot = {
+            ...snapshot,
+            revision: snapshot.revision + 1,
+            account: structuredClone(importedAccount),
           };
           return structuredClone(snapshot);
         }
