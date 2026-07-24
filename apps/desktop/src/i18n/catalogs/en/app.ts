@@ -7,6 +7,7 @@ export const appMessages = {
   appOpenFailed: "Hub could not be opened",
   localDataUnavailable: "Local data could not be read.",
   backendUnavailable: "Backend is not responding.",
+  diagnosticCode: (code: string) => `Diagnostic code: ${code}`,
   prereleaseDataArchived: "Old development data was archived.",
   contentStorageDegraded: "Content storage needs maintenance.",
   accountRecoveryRequired: "Account recovery required",

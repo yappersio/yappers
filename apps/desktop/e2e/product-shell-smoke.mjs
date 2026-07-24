@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { capturePrimitiveEvidence } from "./primitive-foundation-evidence.mjs";
+import { installTauriMock, mockState } from "./product-shell-mock.mjs";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, "..");
 const repoRoot = path.resolve(desktopDir, "..", "..");
@@ -36,6 +37,12 @@ try {
   await page.goto(url);
   await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
   await page.evaluate(() => document.fonts.ready);
+  const startupOrder = await page.evaluate(() => window.__HUB_TEST__.startupOrder());
+  assert.ok(
+    startupOrder.indexOf("listen") >= 0 &&
+      startupOrder.indexOf("listen") < startupOrder.indexOf("get_app_snapshot"),
+    `state listener must register before initial snapshot fetch: ${startupOrder.join(", ")}`,
+  );
   await assertFoundationFonts(page);
   assert.equal(await page.evaluate(() => window.__HUB_TEST__.activeListeners()), 1);
   await assertLayout(page, "desktop");
@@ -57,12 +64,27 @@ try {
     window.__HUB_TEST__.emitStateChanged(9);
   });
   await page.getByText("New profile", { exact: true }).waitFor();
+  const fetchesBeforeRace = await page.evaluate(() => window.__HUB_TEST__.snapshotFetches());
+  await page.evaluate(() => {
+    window.__HUB_TEST__.holdNextSnapshot();
+    window.__HUB_TEST__.setProfile("Race profile 10", 10);
+    window.__HUB_TEST__.emitStateChanged(10);
+    window.__HUB_TEST__.setProfile("Race profile 11", 11);
+    window.__HUB_TEST__.emitStateChanged(11);
+    window.__HUB_TEST__.releaseNextSnapshot();
+  });
+  await page.getByText("Race profile 11", { exact: true }).waitFor();
+  assert.equal(
+    await page.evaluate(() => window.__HUB_TEST__.snapshotFetches()),
+    fetchesBeforeRace + 1,
+    "nearby invalidations did not coalesce into one sufficient refresh",
+  );
   await page.evaluate(() => window.__HUB_TEST__.setProfile("Old profile", 8));
   const refreshButton = page.getByRole("button", { name: "Refresh status" });
   await refreshButton.click();
   await page.waitForFunction(() => !document.querySelector('[aria-label="Refresh status"]')?.hasAttribute("disabled"));
   assert.equal(await page.getByText("Old profile", { exact: true }).count(), 0);
-  await page.getByText("New profile", { exact: true }).waitFor();
+  await page.getByText("Race profile 11", { exact: true }).waitFor();
 
   await page.evaluate(() => window.__HUB_TEST__.failNext("get_app_snapshot"));
   await refreshButton.click();
@@ -106,9 +128,9 @@ try {
   await page.evaluate(() => {
     window.__HUB_TEST__.setProfile(
       "ÇĞİÖŞÜ çğıöşü — A deliberately long English profile fixture for clipping checks",
-      10,
+      12,
     );
-    window.__HUB_TEST__.emitStateChanged(10);
+    window.__HUB_TEST__.emitStateChanged(12);
   });
   await page.getByText(/ÇĞİÖŞÜ çğıöşü/).waitFor();
   await assertLayout(page, "collapsed");
@@ -153,6 +175,7 @@ try {
     artifacts,
     assertFocused,
   });
+  await captureSnapshotCoordinatorEvidence({ browser, url, artifacts });
 } finally {
   await browser?.close();
   server.kill();
@@ -283,217 +306,55 @@ async function assertZoomLayout(page) {
   });
 }
 
-function installTauriMock(initial) {
-  const callbacks = {};
-  let nextCallback = 1;
-  let nextEvent = 1;
-  const listeners = new Map();
-  let failCommand = null;
-  let snapshot = structuredClone(initial.snapshot);
-  let settings = structuredClone(initial.settings);
-  window.__TAURI_INTERNALS__ = {
-    callbacks,
-    transformCallback(callback, once = false) {
-      const id = nextCallback++;
-      callbacks[id] = (payload) => {
-        callback?.(payload);
-        if (once) delete callbacks[id];
-      };
-      return id;
-    },
-    unregisterCallback(id) {
-      delete callbacks[id];
-    },
-    async invoke(command, args = {}) {
-      if (failCommand === command) {
-        failCommand = null;
-        throw { code: "mock_command_failed" };
-      }
-      switch (command) {
-        case "plugin:event|listen": {
-          const eventId = nextEvent++;
-          listeners.set(eventId, args.handler);
-          return eventId;
-        }
-        case "plugin:event|unlisten":
-          listeners.delete(args.eventId);
-          return null;
-        case "get_app_snapshot":
-          return structuredClone(snapshot);
-        case "get_recent_activity":
-          return { revision: snapshot.revision, items: initial.activity, providerItems: [] };
-        case "get_activity_page":
-          return { revision: snapshot.revision, items: initial.activity, nextCursor: null };
-        case "get_content_resource_settings":
-          return structuredClone(settings);
-        case "update_content_resource_settings":
-          settings = { ...settings, ...args.settings, revision: settings.revision + 1 };
-          return structuredClone(settings);
-        case "update_profile":
-          snapshot = {
-            ...snapshot,
-            revision: snapshot.revision + 1,
-            account: {
-              ...snapshot.account,
-              profile: {
-                displayName: args.displayName,
-                about: args.about || null,
-                status: args.status || null,
-                hasAvatar: false,
-                revision: snapshot.account.profile.revision + 1,
-              },
-            },
-          };
-          return structuredClone(snapshot);
-        default:
-          throw { code: `unexpected_mock_command:${command}` };
-      }
-    },
-  };
-  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
-    unregisterListener(_event, eventId) {
-      listeners.delete(eventId);
-    },
-  };
-  window.__HUB_TEST__ = {
-    activeListeners() {
-      return listeners.size;
-    },
-    emitStateChanged(revision) {
-      for (const [eventId, callbackId] of listeners) {
-        callbacks[callbackId]?.({
-          event: "app-state-changed",
-          id: eventId,
-          payload: { revision },
-        });
-      }
-    },
-    failNext(command) {
-      failCommand = command;
-    },
-    setProfile(displayName, revision) {
-      snapshot = {
-        ...snapshot,
-        revision,
-        account: {
-          ...snapshot.account,
-          profile: { ...snapshot.account.profile, displayName, revision },
-        },
-      };
-    },
-  };
-}
+async function captureSnapshotCoordinatorEvidence({ browser, url, artifacts }) {
+  const loadingState = mockState();
+  loadingState.holdSnapshot = true;
+  const loadingContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  await loadingContext.addInitScript(installTauriMock, loadingState);
+  const loadingPage = await loadingContext.newPage();
+  await loadingPage.goto(url);
+  await loadingPage.getByText("Opening Hub", { exact: true }).waitFor();
+  await loadingPage.screenshot({ path: path.join(artifacts, "shell-loading.png") });
+  await loadingContext.close();
 
-function mockState() {
-  const accountA = "a".repeat(64);
-  const accountB = "b".repeat(64);
-  return {
-    snapshot: {
-      revision: 7,
-      backend: {
-        storeOpen: true,
-        schemaVersion: 20,
-        supportedSchemaVersion: 20,
-        prereleaseDataArchived: false,
-        contentStorageDegraded: false,
-        network: { state: "ready" },
-      },
-      account: {
-        state: "ready",
-        accountId: accountA,
-        deviceId: "d".repeat(64),
-        deviceGeneration: 1,
-        profile: {
-          displayName: "Deniz",
-          about: "P2P builder",
-          status: "Online",
-          hasAvatar: false,
-          revision: 2,
-        },
-        friendCode: "hub1-friend-code-demo",
-        contacts: [
-          {
-            accountId: accountB,
-            state: "accepted",
-            requestId: null,
-            profile: {
-              displayName: "Ada",
-              about: "Distributed systems",
-              status: "Ready",
-              hasAvatar: false,
-              revision: 3,
-            },
-          },
-          {
-            accountId: "c".repeat(64),
-            state: "pending",
-            requestId: "request-1",
-            profile: {
-              displayName: "Mert",
-              about: null,
-              status: null,
-              hasAvatar: false,
-              revision: 1,
-            },
-          },
-        ],
-        devices: {
-          manifestId: "manifest-1",
-          items: [
-            {
-              deviceId: "d".repeat(64),
-              deviceGeneration: 1,
-              status: "active",
-              isLocal: true,
-              irohEndpointId: "e".repeat(64),
-            },
-            {
-              deviceId: "f".repeat(64),
-              deviceGeneration: 2,
-              status: "active",
-              isLocal: false,
-              irohEndpointId: "1".repeat(64),
-            },
-          ],
-        },
-        isAdmin: true,
-        backupPending: false,
-      },
-    },
-    activity: [
-      {
-        deliveryId: "delivery-1",
-        packetId: "packet-1",
-        localDeviceId: "d".repeat(64),
-        localDeviceGeneration: 1,
-        direction: "outgoing",
-        peerAccountId: accountB,
-        deliveryRevision: 1,
-        packetKind: "generic",
-        contentType: "text/plain; charset=utf-8",
-        byteCount: 96,
-        createdAtMs: Date.now(),
-        state: "received",
-        localDelivery: { attemptCount: 1, lastAttemptAtMs: Date.now(), nextRetryAtMs: null, terminalAtMs: Date.now() },
-      },
-    ],
-    settings: {
-      revision: 7,
-      policyRevision: 1,
-      enabled: true,
-      paused: false,
-      maxDiskBytes: 1_073_741_824,
-      maxContentCount: 100,
-      maxServeConcurrency: 4,
-      maxUploadBytesPerSecond: 8_388_608,
-      networkCondition: "allow_unknown",
-      batteryCondition: "allow_unknown",
-      retentionMs: 604_800_000,
-      networkSignal: "allowed",
-      batterySignal: "unknown",
-      ciphertextBytes: 262_144,
-      contentCount: 2,
-      decision: "allowed",
-    },
+  const errorState = mockState();
+  errorState.initialStartupErrorCode = "store_unavailable";
+  errorState.holdStartupError = true;
+  const errorContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  await errorContext.addInitScript(installTauriMock, errorState);
+  const errorPage = await errorContext.newPage();
+  await errorPage.goto(url);
+  await errorPage.getByRole("heading", { name: "Hub could not be opened" }).waitFor({
+    timeout: 5_000,
+  }).catch(async () => {
+    const diagnostic = await errorPage.evaluate(() => ({
+      body: document.body.innerText,
+      startupOrder: window.__HUB_TEST__.startupOrder(),
+      snapshotFetches: window.__HUB_TEST__.snapshotFetches(),
+    }));
+    assert.fail(`startup error state missing: ${JSON.stringify(diagnostic)}`);
+  });
+  await errorPage.getByText("Diagnostic code: store_unavailable", { exact: true }).waitFor();
+  await errorPage.screenshot({ path: path.join(artifacts, "shell-startup-error.png") });
+  await errorPage.evaluate(() => window.__HUB_TEST__.allowStartup());
+  await errorPage.getByRole("button", { name: "Retry" }).click();
+  await errorPage.getByRole("heading", { name: "Friends", exact: true }).waitFor();
+  assert.equal(await errorPage.evaluate(() => window.__HUB_TEST__.activeListeners()), 1);
+  await errorContext.close();
+
+  const recoveryState = mockState();
+  recoveryState.snapshot.account = {
+    state: "recovery_required",
+    accountId: recoveryState.snapshot.account.accountId,
+    deviceId: recoveryState.snapshot.account.deviceId,
+    deviceGeneration: recoveryState.snapshot.account.deviceGeneration,
+    backupPending: false,
   };
+  const recoveryContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  await recoveryContext.addInitScript(installTauriMock, recoveryState);
+  const recoveryPage = await recoveryContext.newPage();
+  await recoveryPage.goto(url);
+  await recoveryPage.getByRole("heading", { name: "Account recovery required" }).waitFor();
+  await recoveryPage.screenshot({ path: path.join(artifacts, "shell-recovery.png") });
+  await recoveryContext.close();
 }

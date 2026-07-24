@@ -1,0 +1,257 @@
+export function installTauriMock(initial) {
+  const callbacks = {};
+  let nextCallback = 1;
+  let nextEvent = 1;
+  const listeners = new Map();
+  let failCommand = null;
+  let startupErrorCode = initial.initialStartupErrorCode ?? null;
+  let holdStartupError = initial.holdStartupError ?? false;
+  let startupRelease;
+  const startupGate = initial.holdSnapshot
+    ? new Promise((resolve) => {
+        startupRelease = resolve;
+      })
+    : null;
+  let nextSnapshotGate = null;
+  let nextSnapshotRelease = null;
+  let snapshotFetches = 0;
+  const startupOrder = [];
+  let snapshot = structuredClone(initial.snapshot);
+  let settings = structuredClone(initial.settings);
+  window.__TAURI_INTERNALS__ = {
+    callbacks,
+    transformCallback(callback, once = false) {
+      const id = nextCallback++;
+      callbacks[id] = (payload) => {
+        callback?.(payload);
+        if (once) delete callbacks[id];
+      };
+      return id;
+    },
+    unregisterCallback(id) {
+      delete callbacks[id];
+    },
+    async invoke(command, args = {}) {
+      if (failCommand === command) {
+        failCommand = null;
+        throw { code: "mock_command_failed" };
+      }
+      switch (command) {
+        case "plugin:event|listen": {
+          startupOrder.push("listen");
+          const eventId = nextEvent++;
+          listeners.set(eventId, args.handler);
+          return eventId;
+        }
+        case "plugin:event|unlisten":
+          listeners.delete(args.eventId);
+          return null;
+        case "get_app_snapshot": {
+          startupOrder.push("get_app_snapshot");
+          snapshotFetches += 1;
+          if (startupErrorCode !== null) {
+            const code = startupErrorCode;
+            if (!holdStartupError) startupErrorCode = null;
+            throw { code };
+          }
+          if (startupGate !== null) await startupGate;
+          if (nextSnapshotGate !== null) {
+            await nextSnapshotGate;
+            nextSnapshotGate = null;
+            nextSnapshotRelease = null;
+          }
+          return structuredClone(snapshot);
+        }
+        case "get_recent_activity":
+          return { revision: snapshot.revision, items: initial.activity, providerItems: [] };
+        case "get_activity_page":
+          return { revision: snapshot.revision, items: initial.activity, nextCursor: null };
+        case "get_content_resource_settings":
+          return structuredClone(settings);
+        case "update_content_resource_settings":
+          settings = { ...settings, ...args.settings, revision: settings.revision + 1 };
+          return structuredClone(settings);
+        case "update_profile":
+          snapshot = {
+            ...snapshot,
+            revision: snapshot.revision + 1,
+            account: {
+              ...snapshot.account,
+              profile: {
+                displayName: args.displayName,
+                about: args.about || null,
+                status: args.status || null,
+                hasAvatar: false,
+                revision: snapshot.account.profile.revision + 1,
+              },
+            },
+          };
+          return structuredClone(snapshot);
+        default:
+          throw { code: `unexpected_mock_command:${command}` };
+      }
+    },
+  };
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+    unregisterListener(_event, eventId) {
+      listeners.delete(eventId);
+    },
+  };
+  window.__HUB_TEST__ = {
+    startupOrder: () => startupOrder.slice(),
+    allowStartup() {
+      holdStartupError = false;
+      startupErrorCode = null;
+    },
+    snapshotFetches: () => snapshotFetches,
+    activeListeners: () => listeners.size,
+    releaseSnapshot: () => startupRelease?.(),
+    holdNextSnapshot() {
+      nextSnapshotGate = new Promise((resolve) => {
+        nextSnapshotRelease = resolve;
+      });
+    },
+    releaseNextSnapshot: () => nextSnapshotRelease?.(),
+    emitStateChanged(revision) {
+      for (const [eventId, callbackId] of listeners) {
+        callbacks[callbackId]?.({
+          event: "app-state-changed",
+          id: eventId,
+          payload: { revision },
+        });
+      }
+    },
+    failNext(command) {
+      failCommand = command;
+    },
+    setProfile(displayName, revision) {
+      snapshot = {
+        ...snapshot,
+        revision,
+        account: {
+          ...snapshot.account,
+          profile: { ...snapshot.account.profile, displayName, revision },
+        },
+      };
+    },
+  };
+}
+
+export function mockState() {
+  const accountA = "a".repeat(64);
+  const accountB = "b".repeat(64);
+  return {
+    snapshot: {
+      revision: 7,
+      backend: {
+        storeOpen: true,
+        schemaVersion: 20,
+        supportedSchemaVersion: 20,
+        prereleaseDataArchived: false,
+        contentStorageDegraded: false,
+        network: { state: "ready" },
+      },
+      account: {
+        state: "ready",
+        accountId: accountA,
+        deviceId: "d".repeat(64),
+        deviceGeneration: 1,
+        profile: {
+          displayName: "Deniz",
+          about: "P2P builder",
+          status: "Online",
+          hasAvatar: false,
+          revision: 2,
+        },
+        friendCode: "hub1-friend-code-demo",
+        contacts: [
+          {
+            accountId: accountB,
+            state: "accepted",
+            requestId: null,
+            profile: {
+              displayName: "Ada",
+              about: "Distributed systems",
+              status: "Ready",
+              hasAvatar: false,
+              revision: 3,
+            },
+          },
+          {
+            accountId: "c".repeat(64),
+            state: "pending",
+            requestId: "request-1",
+            profile: {
+              displayName: "Mert",
+              about: null,
+              status: null,
+              hasAvatar: false,
+              revision: 1,
+            },
+          },
+        ],
+        devices: {
+          manifestId: "manifest-1",
+          items: [
+            {
+              deviceId: "d".repeat(64),
+              deviceGeneration: 1,
+              status: "active",
+              isLocal: true,
+              irohEndpointId: "e".repeat(64),
+            },
+            {
+              deviceId: "f".repeat(64),
+              deviceGeneration: 2,
+              status: "active",
+              isLocal: false,
+              irohEndpointId: "1".repeat(64),
+            },
+          ],
+        },
+        isAdmin: true,
+        backupPending: false,
+      },
+    },
+    activity: [
+      {
+        deliveryId: "delivery-1",
+        packetId: "packet-1",
+        localDeviceId: "d".repeat(64),
+        localDeviceGeneration: 1,
+        direction: "outgoing",
+        peerAccountId: accountB,
+        deliveryRevision: 1,
+        packetKind: "generic",
+        contentType: "text/plain; charset=utf-8",
+        byteCount: 96,
+        createdAtMs: Date.now(),
+        state: "received",
+        localDelivery: {
+          attemptCount: 1,
+          lastAttemptAtMs: Date.now(),
+          nextRetryAtMs: null,
+          terminalAtMs: Date.now(),
+        },
+      },
+    ],
+    settings: {
+      revision: 7,
+      policyRevision: 1,
+      enabled: true,
+      paused: false,
+      maxDiskBytes: 1_073_741_824,
+      maxContentCount: 100,
+      maxServeConcurrency: 4,
+      maxUploadBytesPerSecond: 8_388_608,
+      networkCondition: "allow_unknown",
+      batteryCondition: "allow_unknown",
+      retentionMs: 604_800_000,
+      networkSignal: "allowed",
+      batterySignal: "unknown",
+      ciphertextBytes: 262_144,
+      contentCount: 2,
+      decision: "allowed",
+    },
+  };
+}

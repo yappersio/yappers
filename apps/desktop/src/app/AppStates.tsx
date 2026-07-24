@@ -8,15 +8,18 @@ import type {
 import { Onboarding } from "../features/onboarding/Onboarding";
 import { useI18n } from "../i18n/I18nProvider";
 import { SolidSurface } from "../shared/ui/material/Surfaces";
+import { HubButton } from "../shared/ui/primitive/HubButton";
 import { HubStatus } from "../shared/ui/primitive/HubStatus";
-import type { LoadState } from "../state/canonicalStore";
+import type { LoadState } from "../state/canonical/canonicalStore";
 
 export function AppContent({
   state,
+  onRetry,
   onCreated,
   onImported,
 }: {
   state: LoadState;
+  onRetry(): void;
   onCreated(response: AccountBackupResponse): void;
   onImported(snapshot: AppSnapshot): void;
 }) {
@@ -24,7 +27,7 @@ export function AppContent({
     return <LoadingState />;
   }
   if (state.kind === "error") {
-    return <ErrorState code={state.code} />;
+    return <ErrorState code={state.code} onRetry={onRetry} />;
   }
   return (
     <ReadyState
@@ -73,7 +76,7 @@ function LoadingState() {
   );
 }
 
-function ErrorState({ code }: { code: string }) {
+function ErrorState({ code, onRetry }: { code: string; onRetry(): void }) {
   const { messages } = useI18n();
   return (
     <div className="status-panel error-state">
@@ -84,6 +87,12 @@ function ErrorState({ code }: { code: string }) {
           ? messages.app.localDataUnavailable
           : messages.app.backendUnavailable}
       </p>
+      <p className="diagnostic-code">
+        {messages.app.diagnosticCode(code)}
+      </p>
+      <HubButton type="button" onClick={onRetry}>
+        {messages.common.retry}
+      </HubButton>
     </div>
   );
 }

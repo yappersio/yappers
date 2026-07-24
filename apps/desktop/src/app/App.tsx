@@ -4,79 +4,32 @@ import { RefreshCw } from "lucide-react";
 import {
   commandErrorCode,
   confirmAccountBackup,
-  getAppSnapshot,
   resumeAccountBackup,
   type AppSnapshot,
   type AccountBackupResponse,
 } from "../bridge/backend";
 import { BackupFlow } from "../features/onboarding/BackupFlow";
 import { useI18n } from "../i18n/I18nProvider";
-import { useCanonicalStore } from "../state/canonicalStore";
-import { listenForStateChanges, needsSnapshot } from "../bridge/stateEvents";
+import { useCanonicalStore } from "../state/canonical/canonicalStore";
 import { AppContent, BackupResumeState } from "./AppStates";
+import { useSnapshotCoordinator } from "./bootstrap/SnapshotOwner";
 import { ProductShell } from "./ProductShell";
 
 export function App() {
   const { messages } = useI18n();
+  const coordinator = useSnapshotCoordinator();
   const state = useCanonicalStore((store) => store.loadState);
   const acceptSnapshot = useCanonicalStore((store) => store.acceptSnapshot);
-  const setLoading = useCanonicalStore((store) => store.setLoading);
-  const setError = useCanonicalStore((store) => store.setError);
   const [backupWords, setBackupWords] = useState<string | null>(null);
   const [backupResumeError, setBackupResumeError] = useState<string | null>(null);
   const [backupResumeLoading, setBackupResumeLoading] = useState(false);
   const backupResumeAccount = useRef<string | null>(null);
   const backupRequestToken = useRef(0);
 
-  const refresh = useCallback(async () => {
-    if (useCanonicalStore.getState().loadState.kind !== "ready") {
-      setLoading();
-    }
-    try {
-      acceptSnapshot(await getAppSnapshot());
-    } catch (error) {
-      if (useCanonicalStore.getState().loadState.kind === "ready") {
-        throw error;
-      }
-      setError(commandErrorCode(error));
-    }
-  }, [acceptSnapshot, setError, setLoading]);
-
-  useEffect(() => {
-    let disposed = false;
-    let stopListening: (() => void) | undefined;
-
-    void listenForStateChanges((eventRevision) => {
-      if (!needsSnapshot(useCanonicalStore.getState().revision, eventRevision)) {
-        return;
-      }
-      void getAppSnapshot()
-        .then((snapshot) => {
-          if (!disposed && snapshot.revision >= eventRevision) {
-            acceptSnapshot(snapshot);
-          }
-        })
-        .catch(() => undefined);
-    })
-      .then((unlisten) => {
-        if (disposed) {
-          unlisten();
-          return;
-        }
-        stopListening = unlisten;
-        void refresh();
-      })
-      .catch(() => {
-        if (!disposed) {
-          void refresh();
-        }
-      });
-
-    return () => {
-      disposed = true;
-      stopListening?.();
-    };
-  }, [acceptSnapshot, refresh]);
+  const refresh = useCallback(
+    () => coordinator.refresh(),
+    [coordinator],
+  );
 
   function accountCreated(response: AccountBackupResponse) {
     backupRequestToken.current += 1;
@@ -205,6 +158,7 @@ export function App() {
         ) : (
           <AppContent
             state={state}
+            onRetry={() => void coordinator.retryStartup()}
             onCreated={accountCreated}
             onImported={acceptSnapshot}
           />
