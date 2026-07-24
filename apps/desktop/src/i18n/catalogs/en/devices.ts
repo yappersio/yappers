@@ -2,6 +2,54 @@ import type { DeviceSnapshot } from "../../../bridge/backend";
 
 export const deviceMessages = {
   title: "Devices",
+  authorityEyebrow: "Account authority",
+  routeDescription:
+    "Inspect every device generation currently projected for this account.",
+  account: "Account",
+  adminState: "Admin controls",
+  adminAvailable: "Available on this device",
+  adminUnavailable: "Root seed required",
+  fieldTitle: "Device field",
+  fieldDescription: "A spatial view of the same canonical device ledger.",
+  ledgerTitle: "Device ledger",
+  ledgerDescription:
+    "Device generations ordered by local identity and exact backend state.",
+  securityNotesTitle: "Authority notes",
+  securityNotesDescription:
+    "The root seed governs account authority. Device state reflects the current manifest; it does not report reachability, synchronization, operating system, or location.",
+  emptyTitle: "Device projection unavailable",
+  emptyDescription:
+    "Hub did not project the local device in the current account snapshot.",
+  activeCount: (count: number) => `${count} active`,
+  inactiveCount: (count: number) => `${count} inactive`,
+  conflictCount: (count: number) => `${count} need attention`,
+  revokedCount: (count: number) => `${count} revoked`,
+  openDetails: (name: string, generation: number) =>
+    `Open ${name}, generation ${generation} details`,
+  endpointAvailable: "Endpoint id available",
+  endpointUnavailable: "No endpoint id projected",
+  inspectorEyebrow: "Device detail",
+  closeDetails: "Close device details",
+  localMarker: "Local device generation",
+  remoteMarker: "Account device generation",
+  deviceId: "Device id",
+  generationLabel: "Generation",
+  endpoint: "Iroh endpoint id",
+  endpointNotProjected: "Not projected",
+  copyDeviceId: "Copy device id",
+  copyEndpointId: "Copy endpoint id",
+  technicalDetails: "Technical details",
+  manifestId: "Current manifest id",
+  governanceTitle: "Governance",
+  localRevokeUnavailable:
+    "This local device cannot revoke itself through the device action.",
+  remoteGovernanceDescription:
+    "Authority changes target this exact device id and generation.",
+  removedTitle: "Device no longer projected",
+  removedDescription:
+    "The selected device generation is absent from the latest canonical snapshot.",
+  detailHelp:
+    "Device details come from the latest account snapshot and identify one exact device generation.",
   activeDevices: (count: number) => `${count} active devices`,
   pairDevice: "Pair device",
   manageWithSeed: "Manage with seed",
@@ -37,7 +85,7 @@ export const deviceMessages = {
       case "revoked":
         return "Revoked";
       case "conflict":
-        return "Conflict";
+        return "Needs attention";
       case "inactive":
         return "Inactive";
     }

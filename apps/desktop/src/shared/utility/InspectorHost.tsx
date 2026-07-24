@@ -1,5 +1,7 @@
 import { ActivitySidebar } from "../../features/activity/ActivitySidebar";
 import { ContentSettingsSidebar } from "../../features/content-settings/ContentSettingsSidebar";
+import { DeviceInspector } from "../../features/devices/DeviceInspector";
+import { projectReadyDevices } from "../../features/devices/deviceModel";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 
@@ -22,7 +24,9 @@ export function InspectorHost() {
   const target =
     descriptor.kind === "network-activity"
       ? descriptor.target.scope
-      : descriptor.target.section;
+      : descriptor.kind === "content-settings"
+        ? descriptor.target.section
+        : `${descriptor.target.deviceId}:${descriptor.target.deviceGeneration}`;
   const openHelp = () =>
     openFloating({
       kind: "inspector-help",
@@ -52,10 +56,17 @@ export function InspectorHost() {
           }
           onHelp={() => void openHelp()}
         />
-      ) : (
+      ) : descriptor.kind === "content-settings" ? (
         <ContentSettingsSidebar
           onClose={() => void closeInspector(sessionId)}
           onHelp={() => void openHelp()}
+        />
+      ) : (
+        <DeviceInspector
+          projection={projectReadyDevices(loadState.snapshot.account)!}
+          target={descriptor.target}
+          sessionId={sessionId}
+          onClose={() => void closeInspector(sessionId)}
         />
       )}
     </div>

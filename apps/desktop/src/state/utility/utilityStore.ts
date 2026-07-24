@@ -7,6 +7,7 @@ export type FocusOrigin =
   | "profile-trigger"
   | "add-person-trigger"
   | "friend-code-qr-trigger"
+  | "device-trigger"
   | "inspector-help-trigger"
   | "route-fallback";
 
@@ -19,6 +20,11 @@ export type InspectorDescriptor =
   | {
       kind: "content-settings";
       target: { section: "overview" | "conditions" };
+      origin: FocusOrigin;
+    }
+  | {
+      kind: "device-detail";
+      target: { deviceId: string; deviceGeneration: number };
       origin: FocusOrigin;
     };
 
@@ -109,6 +115,12 @@ function sameInspector(
       return next.kind === current.kind && current.target.scope === next.target.scope;
     case "content-settings":
       return next.kind === current.kind && current.target.section === next.target.section;
+    case "device-detail":
+      return (
+        next.kind === current.kind &&
+        current.target.deviceId === next.target.deviceId &&
+        current.target.deviceGeneration === next.target.deviceGeneration
+      );
   }
 }
 

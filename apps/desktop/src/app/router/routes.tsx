@@ -1,7 +1,8 @@
 import { CircleAlert } from "lucide-react";
 import { useNavigate } from "react-router";
 
-import { DevicesPanel } from "../../features/devices/DevicesPanel";
+import { DevicesRoute as DevicesSurface } from "../../features/devices/DevicesRoute";
+import { projectReadyDevices } from "../../features/devices/deviceModel";
 import { HomeRoute } from "../../features/home/HomeRoute";
 import { PeopleLibrary } from "../../features/people/PeopleLibrary";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -64,9 +65,6 @@ export function PeopleRoute() {
 
 export function DevicesRoute() {
   const state = useCanonicalStore((canonical) => canonical.loadState);
-  const acceptSnapshot = useCanonicalStore(
-    (canonical) => canonical.acceptSnapshot,
-  );
   if (
     state.kind !== "ready" ||
     state.snapshot.account.state !== "ready" ||
@@ -74,16 +72,8 @@ export function DevicesRoute() {
   ) {
     return null;
   }
-  const { account, backend } = state.snapshot;
-  return (
-    <DevicesPanel
-      accountId={account.accountId}
-      devices={account.devices}
-      isAdmin={account.isAdmin}
-      networkReady={backend.network.state === "ready"}
-      onSnapshot={acceptSnapshot}
-    />
-  );
+  const projection = projectReadyDevices(state.snapshot.account);
+  return projection === null ? null : <DevicesSurface projection={projection} />;
 }
 
 export function ProductNotFoundRoute() {

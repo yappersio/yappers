@@ -1,0 +1,93 @@
+import { Fingerprint, KeyRound, ShieldCheck } from "lucide-react";
+
+import { useI18n } from "../../i18n/I18nProvider";
+import { shortId } from "../../shared/format/shortId";
+import { useUtilityStore } from "../../state/utility/utilityStore";
+import type { DevicesProjection, DeviceTarget } from "./deviceModel";
+import { deviceStateCounts } from "./deviceModel";
+import { DeviceField } from "./DeviceField";
+import { DeviceLedger } from "./DeviceLedger";
+
+export function DevicesRoute({
+  projection,
+}: {
+  projection: DevicesProjection;
+}) {
+  const { messages } = useI18n();
+  const openInspector = useUtilityStore((state) => state.openInspector);
+  const counts = deviceStateCounts(projection.devices);
+  const local = projection.devices.find(
+    (device) =>
+      device.deviceId === projection.localDeviceId &&
+      device.deviceGeneration === projection.localDeviceGeneration,
+  );
+
+  function inspect(target: DeviceTarget) {
+    void openInspector({
+      kind: "device-detail",
+      target,
+      origin: "device-trigger",
+    });
+  }
+
+  return (
+    <main className="devices-route" aria-labelledby="devices-heading">
+      <header className="devices-authority-header">
+        <div>
+          <span className="devices-eyebrow">
+            <ShieldCheck aria-hidden="true" size={15} />
+            {messages.devices.authorityEyebrow}
+          </span>
+          <h1 id="devices-heading">{messages.devices.title}</h1>
+          <p>{messages.devices.routeDescription}</p>
+        </div>
+        <dl className="devices-authority-summary">
+          <div>
+            <dt>
+              <Fingerprint aria-hidden="true" size={15} />
+              {messages.devices.account}
+            </dt>
+            <dd>
+              <code>{shortId(projection.accountId)}</code>
+            </dd>
+          </div>
+          <div>
+            <dt>
+              <KeyRound aria-hidden="true" size={15} />
+              {messages.devices.adminState}
+            </dt>
+            <dd>
+              {projection.isAdmin
+                ? messages.devices.adminAvailable
+                : messages.devices.adminUnavailable}
+            </dd>
+          </div>
+        </dl>
+      </header>
+
+      <div className="devices-state-summary" role="status">
+        <span>{messages.devices.activeCount(counts.active)}</span>
+        <span>{messages.devices.inactiveCount(counts.inactive)}</span>
+        <span>{messages.devices.conflictCount(counts.conflict)}</span>
+        <span>{messages.devices.revokedCount(counts.revoked)}</span>
+      </div>
+
+      {local === undefined || projection.devices.length === 0 ? (
+        <section className="devices-empty" role="status">
+          <h2>{messages.devices.emptyTitle}</h2>
+          <p>{messages.devices.emptyDescription}</p>
+        </section>
+      ) : (
+        <div className="devices-route-grid">
+          <DeviceField devices={projection.devices} onSelect={inspect} />
+          <DeviceLedger devices={projection.devices} onSelect={inspect} />
+        </div>
+      )}
+
+      <section className="devices-security-notes">
+        <h2>{messages.devices.securityNotesTitle}</h2>
+        <p>{messages.devices.securityNotesDescription}</p>
+      </section>
+    </main>
+  );
+}

@@ -495,6 +495,19 @@ export function installTauriMock(initial) {
         },
       };
     },
+    setDevices(devices, revision, manifestId = `manifest-${revision}`) {
+      snapshot = {
+        ...snapshot,
+        revision,
+        account: {
+          ...snapshot.account,
+          devices: {
+            manifestId,
+            items: structuredClone(devices),
+          },
+        },
+      };
+    },
     setFriendCode(friendCode, revision) {
       snapshot = {
         ...snapshot,

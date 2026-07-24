@@ -30,7 +30,9 @@ export function FloatingHost() {
   const copy =
     floating.descriptor.target.inspectorKind === "network-activity"
       ? messages.app.activityInspectorHelp
-      : messages.app.contentSettingsHelp;
+      : floating.descriptor.target.inspectorKind === "content-settings"
+        ? messages.app.contentSettingsHelp
+        : messages.devices.detailHelp;
 
   return (
     <HubPortal>

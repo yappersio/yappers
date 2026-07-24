@@ -304,6 +304,7 @@ try {
   await capturePeopleLibraryEvidence({ browser, url, artifacts });
   await captureRelationshipActionEvidence({ browser, url, artifacts });
   await captureFriendFlowEvidence({ browser, url, artifacts });
+  await captureDevicesEvidence({ browser, url, artifacts });
   await capturePrimitiveEvidence({
     browser,
     url,
@@ -589,6 +590,182 @@ async function capturePeopleLibraryEvidence({ browser, url, artifacts }) {
   );
   await page.screenshot({
     path: path.join(artifacts, "people-duplicate-names.png"),
+  });
+  await context.close();
+}
+
+async function captureDevicesEvidence({ browser, url, artifacts }) {
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+  });
+  await context.addInitScript(installTauriMock, mockState());
+  const page = await context.newPage();
+  await page.goto(url);
+  await page.getByRole("link", { name: "Devices", exact: true }).click();
+  await page.getByRole("heading", { name: "Devices", exact: true }).waitFor();
+
+  const local = {
+    deviceId: "d".repeat(64),
+    deviceGeneration: 1,
+    status: "active",
+    isLocal: true,
+    irohEndpointId: "e".repeat(64),
+  };
+  await page.evaluate(
+    ({ devices }) => {
+      window.__HUB_TEST__.setDevices(devices, 20, "manifest-one");
+      window.__HUB_TEST__.emitStateChanged(20);
+    },
+    { devices: [local] },
+  );
+  await page
+    .locator(".devices-state-summary")
+    .getByText("1 active", { exact: true })
+    .waitFor();
+  assert.equal(
+    await page.getByRole("button", { name: /Open This device/ }).count(),
+    2,
+    "field and ledger must expose the same single canonical device",
+  );
+  await page.screenshot({
+    path: path.join(artifacts, "devices-one.png"),
+  });
+
+  const devices = [
+    local,
+    {
+      deviceId: "1".repeat(64),
+      deviceGeneration: 2,
+      status: "active",
+      isLocal: false,
+      irohEndpointId: "2".repeat(64),
+    },
+    {
+      deviceId: "3".repeat(64),
+      deviceGeneration: 3,
+      status: "inactive",
+      isLocal: false,
+      irohEndpointId: null,
+    },
+    {
+      deviceId: "4".repeat(64),
+      deviceGeneration: 4,
+      status: "conflict",
+      isLocal: false,
+      irohEndpointId: "5".repeat(64),
+    },
+    {
+      deviceId: "6".repeat(64),
+      deviceGeneration: 5,
+      status: "revoked",
+      isLocal: false,
+      irohEndpointId: null,
+    },
+  ];
+  await page.evaluate(
+    ({ nextDevices }) => {
+      window.__HUB_TEST__.setDevices(nextDevices, 21, "manifest-all-states");
+      window.__HUB_TEST__.emitStateChanged(21);
+    },
+    { nextDevices: devices },
+  );
+  await page
+    .locator(".devices-state-summary")
+    .getByText("1 revoked", { exact: true })
+    .waitFor();
+  for (const label of ["Active", "Inactive", "Needs attention", "Revoked"]) {
+    assert.ok(
+      (await page.getByText(label, { exact: true }).count()) >= 2,
+      `${label} missing from field or ledger`,
+    );
+  }
+  const routeText = await page.locator(".devices-route").innerText();
+  for (const forbidden of [
+    "online now",
+    "last seen",
+    "windows 11",
+    "macos",
+    "istanbul",
+    "trust score",
+    "fully synchronized",
+  ]) {
+    assert.equal(
+      routeText.toLowerCase().includes(forbidden),
+      false,
+      `Devices inferred unsupported ${forbidden} state`,
+    );
+  }
+  await page.screenshot({
+    path: path.join(artifacts, "devices-many-all-states.png"),
+  });
+
+  const activeRemote = page
+    .locator(".device-ledger-list button")
+    .filter({ hasText: "Generation 2" });
+  await activeRemote.focus();
+  await page.keyboard.press("Enter");
+  const inspector = page.locator('[data-utility-kind="device-detail"]');
+  await inspector.waitFor({ state: "attached" });
+  await page.locator(".device-inspector").waitFor();
+  const firstSession = await inspector.getAttribute("data-utility-session");
+  await page.getByRole("button", { name: "Close device details" }).focus();
+  await page.evaluate(async () => {
+    const { utilityStore } = await import(
+      "/src/state/utility/utilityStore.ts"
+    );
+    utilityStore.getState().openInspector({
+      kind: "device-detail",
+      target: { deviceId: "3".repeat(64), deviceGeneration: 3 },
+      origin: "device-trigger",
+    });
+  });
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector('[data-utility-kind="device-detail"]')
+        ?.getAttribute("data-utility-target") ===
+      `${"3".repeat(64)}:3`,
+  );
+  assert.equal(
+    await page.locator('[data-utility-kind="device-detail"]').count(),
+    1,
+    "retarget spawned a second device inspector",
+  );
+  assert.notEqual(
+    await inspector.getAttribute("data-utility-session"),
+    firstSession,
+    "retarget reused the old request generation",
+  );
+  assert.equal(
+    await page.getByRole("button", { name: "Close device details" }).evaluate(
+      (element) => element === document.activeElement,
+    ),
+    true,
+    "retarget moved focus out of the shared inspector",
+  );
+  await page.screenshot({
+    path: path.join(artifacts, "devices-retarget.png"),
+  });
+
+  await page.evaluate(
+    ({ nextDevices }) => {
+      window.__HUB_TEST__.setDevices(nextDevices, 22, "manifest-removed");
+      window.__HUB_TEST__.emitStateChanged(22);
+    },
+    { nextDevices: devices.filter((device) => device.deviceId !== "3".repeat(64)) },
+  );
+  await page.getByText("Device no longer projected", { exact: true }).waitFor();
+
+  await page.getByRole("button", { name: "Close device details" }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({
+    path: path.join(artifacts, "devices-compact.png"),
+    fullPage: true,
+  });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.emulateMedia({ forcedColors: "active", reducedMotion: "reduce" });
+  await page.screenshot({
+    path: path.join(artifacts, "devices-forced-colors-reduced-motion.png"),
   });
   await context.close();
 }
