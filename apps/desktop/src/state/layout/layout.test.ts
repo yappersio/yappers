@@ -1,0 +1,168 @@
+import { describe, expect, it } from "vitest";
+
+import type { PersistedEntityRef } from "../../shared/entities/EntityRef";
+import { migrateUiLayout } from "./migrations";
+import { reconcileLayoutEligibility } from "./reconcileLayout";
+import {
+  createDefaultUiLayout,
+  parseUiLayoutDocument,
+  UI_LAYOUT_MAX_BYTES,
+} from "./schema";
+import type { UiLayoutStorage } from "./storageAdapter";
+import { createUiLayoutStore } from "./uiLayoutStore";
+
+const ayse: PersistedEntityRef = { kind: "contact", accountId: "ayse" };
+const deniz: PersistedEntityRef = { kind: "contact", accountId: "deniz" };
+const device: PersistedEntityRef = {
+  kind: "device",
+  deviceId: "device-a",
+  deviceGeneration: 2,
+};
+
+describe("UI layout schema", () => {
+  it("accepts only account-bound stable entity refs", () => {
+    const valid = createDefaultUiLayout("account-a");
+    valid.dock.order = [ayse, device];
+    expect(parseUiLayoutDocument(valid, "account-a")).toEqual(valid);
+    expect(parseUiLayoutDocument(valid, "account-b")).toBeNull();
+    expect(
+      parseUiLayoutDocument(
+        {
+          ...valid,
+          dock: {
+            ...valid.dock,
+            order: [{ kind: "home" }],
+          },
+        },
+        "account-a",
+      ),
+    ).toBeNull();
+  });
+
+  it("migrates the bounded v0 dock shape into schema v1", () => {
+    const migrated = migrateUiLayout(
+      {
+        schemaVersion: 0,
+        accountId: "account-a",
+        dock: {
+          pinned: [ayse],
+          order: [device],
+          folders: {},
+          preferences: { placement: "left", density: "comfortable" },
+        },
+      },
+      "account-a",
+    );
+    expect(migrated).toMatchObject({
+      schemaVersion: 1,
+      accountId: "account-a",
+      layoutRevision: 0,
+    });
+  });
+
+  it("rejects invalid and oversized persisted data", async () => {
+    expect(migrateUiLayout({ schemaVersion: 99 }, "account-a")).toBeNull();
+    const storage = createMemoryStorage();
+    storage.values.set("account-a", "{invalid");
+    const store = createUiLayoutStore(storage);
+    await store.getState().hydrate("account-a");
+    expect(store.getState().document).toEqual(createDefaultUiLayout("account-a"));
+    expect(storage.values.get("account-a")).toBe(
+      JSON.stringify(createDefaultUiLayout("account-a")),
+    );
+
+    storage.values.set("account-b", "x".repeat(UI_LAYOUT_MAX_BYTES + 1));
+    await store.getState().hydrate("account-b");
+    expect(store.getState().document).toEqual(createDefaultUiLayout("account-b"));
+  });
+});
+
+describe("layout eligibility reconciliation", () => {
+  it("removes ineligible refs from pinned, order, and folders", () => {
+    const document = createDefaultUiLayout("account-a");
+    document.dock.pinned = [ayse];
+    document.dock.order = [deniz, { kind: "folder", folderId: "close" }];
+    document.dock.folders.close = { label: "Close", children: [device] };
+    const result = reconcileLayoutEligibility(document, [deniz]);
+    expect(result.dock.pinned).toEqual([]);
+    expect(result.dock.order).toEqual([
+      deniz,
+      { kind: "folder", folderId: "close" },
+    ]);
+    expect(result.dock.folders.close.children).toEqual([]);
+  });
+
+  it("adds newly eligible refs to Unpinned deterministically", () => {
+    const document = createDefaultUiLayout("account-a");
+    document.dock.order = [deniz];
+    const result = reconcileLayoutEligibility(document, [deniz, device, ayse]);
+    expect(result.dock.order).toEqual([ayse, device, deniz]);
+  });
+
+  it("preserves stable order when only current metadata changes", () => {
+    const document = createDefaultUiLayout("account-a");
+    document.dock.order = [deniz, ayse];
+    expect(reconcileLayoutEligibility(document, [ayse, deniz])).toBe(document);
+  });
+});
+
+describe("account-scoped layout store", () => {
+  it("clears the previous account before a switched account read resolves", async () => {
+    const storage = createMemoryStorage();
+    storage.values.set(
+      "account-a",
+      JSON.stringify({
+        ...createDefaultUiLayout("account-a"),
+        dock: {
+          ...createDefaultUiLayout("account-a").dock,
+          order: [ayse],
+        },
+      }),
+    );
+    const store = createUiLayoutStore(storage);
+    await store.getState().hydrate("account-a");
+    expect(store.getState().document?.dock.order).toEqual([ayse]);
+
+    const pending = store.getState().hydrate("account-b");
+    expect(store.getState()).toMatchObject({
+      accountId: "account-b",
+      document: null,
+      hydration: "loading",
+    });
+    await pending;
+    expect(store.getState().document).toEqual(createDefaultUiLayout("account-b"));
+  });
+
+  it("atomically replaces reconciled and reset documents", async () => {
+    const storage = createMemoryStorage();
+    const store = createUiLayoutStore(storage);
+    await store.getState().hydrate("account-a");
+    await store.getState().reconcile([ayse]);
+    expect(JSON.parse(storage.values.get("account-a")!)).toMatchObject({
+      dock: { order: [ayse] },
+    });
+    await store.getState().reset();
+    expect(store.getState().document).toEqual(createDefaultUiLayout("account-a"));
+  });
+});
+
+function createMemoryStorage(): UiLayoutStorage & {
+  values: Map<string, string>;
+} {
+  const values = new Map<string, string>();
+  return {
+    values,
+    async read(accountId) {
+      const value = values.get(accountId) ?? null;
+      return value !== null && new TextEncoder().encode(value).byteLength > UI_LAYOUT_MAX_BYTES
+        ? null
+        : value;
+    },
+    async replace(accountId, value) {
+      values.set(accountId, value);
+    },
+    async remove(accountId) {
+      values.delete(accountId);
+    },
+  };
+}

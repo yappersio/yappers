@@ -16,6 +16,7 @@ import {
 
 import type { AccountSnapshot, AppSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
+import type { PersistedEntityRef } from "../../shared/entities/EntityRef";
 import { shortId } from "../../shared/format/shortId";
 import {
   hubMotionTransitions,
@@ -24,6 +25,7 @@ import {
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
+import { uiLayoutStore } from "../../state/layout/uiLayoutStore";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import { UtilityLayer } from "../../shared/utility/UtilityLayer";
 import { useSnapshotCoordinator } from "../bootstrap/SnapshotOwner";
@@ -89,6 +91,29 @@ function ReadyDesktopShell({
   const activeDeviceCount = account.devices.items.filter(
     (device) => device.status === "active",
   ).length;
+
+  useEffect(() => {
+    let cancelled = false;
+    const eligibleContacts: PersistedEntityRef[] = account.contacts
+      .filter((contact) => contact.state === "accepted")
+      .map((contact) => ({
+        kind: "contact",
+        accountId: contact.accountId,
+      }));
+    void (async () => {
+      await uiLayoutStore.getState().hydrate(account.accountId);
+      if (
+        cancelled ||
+        uiLayoutStore.getState().accountId !== account.accountId
+      ) {
+        return;
+      }
+      await uiLayoutStore.getState().reconcile(eligibleContacts);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [account.accountId, account.contacts]);
 
   useEffect(() => {
     if (locationAccountId === account.accountId) {
