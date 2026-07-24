@@ -306,6 +306,7 @@ try {
   await captureFriendFlowEvidence({ browser, url, artifacts });
   await captureDevicesEvidence({ browser, url, artifacts });
   await captureGovernanceEvidence({ browser, url, artifacts });
+  await captureActivityRevisionEvidence({ browser, url, artifacts });
   await capturePrimitiveEvidence({
     browser,
     url,
@@ -911,6 +912,155 @@ async function captureGovernanceEvidence({ browser, url, artifacts }) {
     await page.getByRole("button", { name: "Revoke access", exact: true }).count(),
     0,
     "local device exposed revoke action",
+  );
+  await context.close();
+}
+
+async function captureActivityRevisionEvidence({ browser, url, artifacts }) {
+  const state = mockState();
+  const unsafePlaintext = "activity-private-plaintext";
+  const unsafeCiphertext = "activity-private-ciphertext";
+  state.activity = Array.from({ length: 60 }, (_, index) => ({
+    deliveryId: `delivery-${index}`,
+    packetId: `packet-${index}`,
+    localDeviceId: "d".repeat(64),
+    localDeviceGeneration: 1,
+    direction: index % 2 === 0 ? "outgoing" : "incoming",
+    peerAccountId: "b".repeat(64),
+    deliveryRevision: index + 1,
+    packetKind: "generic",
+    contentType: "text/plain; charset=utf-8",
+    byteCount: index + 1,
+    createdAtMs: Date.now() - index * 1_000,
+    state: index % 2 === 0 ? "received" : "sent",
+    localDelivery: null,
+    payload: unsafePlaintext,
+    ciphertext: unsafeCiphertext,
+  }));
+  state.providerActivity = [
+    {
+      sequence: 1,
+      occurredAtMs: Date.now(),
+      direction: "inbound",
+      outcome: "accepted",
+      byteCount: 24,
+      contentIdPrefix: "content",
+      ciphertextHashPrefix: "ciphertext-hash",
+      endpointIdPrefix: "endpoint",
+      authorizedPeerAccountId: "b".repeat(64),
+      payload: unsafePlaintext,
+      ciphertext: unsafeCiphertext,
+    },
+  ];
+
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+  });
+  await context.addInitScript(installTauriMock, state);
+  const page = await context.newPage();
+  await page.goto(url);
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
+  const intervalsBeforeOpen = (
+    await page.evaluate(() => window.__HUB_TEST__.resources())
+  ).intervals;
+  await page.getByRole("button", { name: "Open activity" }).click();
+  await page.getByRole("heading", { name: "Network activity" }).waitFor();
+
+  const deliveryRows = page.locator(
+    ".activity-scroll > .activity-list > li.activity-item",
+  );
+  await deliveryRows.first().waitFor();
+  assert.equal(await deliveryRows.count(), 50, "recent Activity was not capped at 50");
+  const sanitized = await page.evaluate(async () => {
+    const { activityStore } = await import(
+      "/src/features/activity/activityStore.ts"
+    );
+    return JSON.stringify(activityStore.getState().recent);
+  });
+  assert.equal(sanitized.includes(unsafePlaintext), false);
+  assert.equal(sanitized.includes(unsafeCiphertext), false);
+  assert.equal((await page.locator("body").innerText()).includes(unsafePlaintext), false);
+  assert.equal((await page.locator("body").innerText()).includes(unsafeCiphertext), false);
+  await page.screenshot({
+    path: path.join(artifacts, "activity-sidebar-50.png"),
+  });
+
+  const callsAfterOpen = await page.evaluate(
+    () => window.__HUB_TEST__.recentActivityCalls(),
+  );
+  await page.waitForTimeout(3_200);
+  assert.equal(
+    await page.evaluate(() => window.__HUB_TEST__.recentActivityCalls()),
+    callsAfterOpen,
+    "visible Activity used timer polling",
+  );
+  assert.equal(
+    (await page.evaluate(() => window.__HUB_TEST__.resources())).intervals,
+    intervalsBeforeOpen,
+    "visible Activity added an interval",
+  );
+
+  await page.evaluate(() => {
+    window.__HUB_TEST__.failNext("get_recent_activity", "store_unavailable");
+    window.__HUB_TEST__.setActivity([], [], 8);
+    window.__HUB_TEST__.emitStateChanged(8);
+  });
+  const refreshError = page.locator(".activity-sidebar-error");
+  await refreshError.waitFor();
+  assert.equal(
+    await deliveryRows.count(),
+    50,
+    "failed refresh discarded safe Activity rows",
+  );
+  await page.screenshot({
+    path: path.join(artifacts, "activity-refresh-degraded.png"),
+  });
+
+  const callsBeforeRetry = await page.evaluate(
+    () => window.__HUB_TEST__.recentActivityCalls(),
+  );
+  await refreshError.getByRole("button", { name: "Retry", exact: true }).click();
+  await refreshError.waitFor({ state: "detached" });
+  assert.equal(
+    await page.evaluate(() => window.__HUB_TEST__.recentActivityCalls()),
+    callsBeforeRetry + 1,
+    "explicit Activity retry did not issue exactly one query",
+  );
+
+  await page.getByRole("button", { name: "Close activity" }).click();
+  const callsAfterClose = await page.evaluate(
+    () => window.__HUB_TEST__.recentActivityCalls(),
+  );
+  await page.evaluate(() => {
+    window.__HUB_TEST__.setActivity([], [], 9);
+    window.__HUB_TEST__.emitStateChanged(9);
+  });
+  await page.waitForFunction(async () => {
+    const { canonicalStore } = await import(
+      "/src/state/canonical/canonicalStore.ts"
+    );
+    return canonicalStore.getState().revision >= 9;
+  });
+  assert.equal(
+    await page.evaluate(() => window.__HUB_TEST__.recentActivityCalls()),
+    callsAfterClose,
+    "closed Activity queried after revision invalidation",
+  );
+
+  const trace = {
+    recentLimit: 50,
+    callsAfterOpen,
+    callsBeforeRetry,
+    callsAfterRetry: callsBeforeRetry + 1,
+    callsAfterClose,
+    activityIntervalDelta: 0,
+    closedRevisionQueryDelta: 0,
+    safeRowsPreservedOnFailure: 50,
+    payloadOrCiphertextRetained: false,
+  };
+  await writeFile(
+    path.join(artifacts, "activity-revision-query-trace.json"),
+    `${JSON.stringify(trace, null, 2)}\n`,
   );
   await context.close();
 }

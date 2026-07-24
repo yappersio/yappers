@@ -12,8 +12,6 @@ import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
   cancelDelivery,
   commandErrorCode,
-  getActivityPage,
-  getRecentActivity,
   retryDelivery,
   type ActivityCursorSnapshot,
   type ActivityItemSnapshot,
@@ -23,10 +21,12 @@ import {
 import { useI18n } from "../../i18n/I18nProvider";
 import { shortId } from "../../shared/format/shortId";
 import { GlassSurface } from "../../shared/ui/material/Surfaces";
+import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { ActivityItem, ProviderActivityItem } from "./ActivityItems";
+import { activityQueryAdapter } from "./ActivityQueryAdapter";
+import { useActivityStore } from "./activityStore";
 
-const POLL_INTERVAL_MS = 3_000;
 const MAX_ACTIVITY_ITEMS = 50;
 
 interface ActivityProps {
@@ -43,37 +43,17 @@ export function ActivitySidebar({
   onHelp,
 }: ActivityProps & { onViewAll(): void; onHelp(): void }) {
   const { messages } = useI18n();
-  const [items, setItems] = useState<ActivityItemSnapshot[] | null>(null);
-  const [providerItems, setProviderItems] = useState<ContentProviderActivitySnapshot[] | null>(null);
-  const [errorCode, setErrorCode] = useState<string | null>(null);
-  const [reloadToken, setReloadToken] = useState(0);
+  const recent = useActivityStore((state) => state.recent);
+  const [actionErrorCode, setActionErrorCode] = useState<string | null>(null);
 
   useEffect(() => {
-    let disposed = false;
-    let pollTimer: number | undefined;
+    void activityQueryAdapter.openRecent(revision);
+    return () => activityQueryAdapter.closeRecent();
+  }, []);
 
-    async function refresh() {
-      try {
-        const response = await getRecentActivity();
-        if (disposed) return;
-        setItems(response.items.slice(0, MAX_ACTIVITY_ITEMS));
-        setProviderItems(response.providerItems.slice(0, MAX_ACTIVITY_ITEMS));
-        setErrorCode(null);
-      } catch (error) {
-        if (!disposed) setErrorCode(commandErrorCode(error));
-      } finally {
-        if (!disposed) {
-          pollTimer = window.setTimeout(() => void refresh(), POLL_INTERVAL_MS);
-        }
-      }
-    }
-
-    void refresh();
-    return () => {
-      disposed = true;
-      if (pollTimer !== undefined) window.clearTimeout(pollTimer);
-    };
-  }, [reloadToken, revision]);
+  useEffect(() => {
+    void activityQueryAdapter.invalidateRecent(revision);
+  }, [revision]);
 
   return (
     <GlassSurface
@@ -122,12 +102,13 @@ export function ActivitySidebar({
       </header>
 
       <ActivityBody
-        items={items}
-        providerItems={providerItems}
-        errorCode={errorCode}
+        items={recent.items}
+        providerItems={recent.providerItems}
+        errorCode={actionErrorCode ?? recent.errorCode}
         contacts={contacts}
-        onChanged={() => setReloadToken((value) => value + 1)}
-        onError={setErrorCode}
+        onChanged={() => void activityQueryAdapter.retryRecent(revision)}
+        onRetryLoad={() => void activityQueryAdapter.retryRecent(revision)}
+        onError={setActionErrorCode}
       />
     </GlassSurface>
   );
@@ -138,45 +119,24 @@ export function ActivityHistory({ revision, contacts, onClose }: ActivityProps) 
   const dialogRef = useRef<HTMLElement>(null);
   const [cursor, setCursor] = useState<ActivityCursorSnapshot | null>(null);
   const [backStack, setBackStack] = useState<(ActivityCursorSnapshot | null)[]>([]);
-  const [nextCursor, setNextCursor] = useState<ActivityCursorSnapshot | null>(null);
-  const [items, setItems] = useState<ActivityItemSnapshot[] | null>(null);
-  const [errorCode, setErrorCode] = useState<string | null>(null);
-  const [reloadToken, setReloadToken] = useState(0);
+  const page = useActivityStore((state) => state.page);
+  const [actionErrorCode, setActionErrorCode] = useState<string | null>(null);
 
   useEffect(() => {
-    let disposed = false;
-    let pollTimer: number | undefined;
+    void activityQueryAdapter.openPage(cursor, revision);
+    return () => activityQueryAdapter.closePage();
+  }, []);
 
-    async function refresh() {
-      try {
-        const response = await getActivityPage(cursor);
-        if (disposed) return;
-        setItems(response.items);
-        setNextCursor(response.nextCursor);
-        setErrorCode(null);
-      } catch (error) {
-        if (!disposed) setErrorCode(commandErrorCode(error));
-      } finally {
-        if (!disposed) {
-          pollTimer = window.setTimeout(() => void refresh(), POLL_INTERVAL_MS);
-        }
-      }
-    }
-
-    setItems(null);
-    void refresh();
-    return () => {
-      disposed = true;
-      if (pollTimer !== undefined) window.clearTimeout(pollTimer);
-    };
-  }, [cursor, reloadToken, revision]);
+  useEffect(() => {
+    void activityQueryAdapter.invalidatePage(cursor, revision);
+  }, [cursor, revision]);
 
   useDialogFocusTrap(dialogRef);
 
   function nextPage() {
-    if (nextCursor === null) return;
+    if (page.nextCursor === null) return;
     setBackStack((stack) => [...stack, cursor]);
-    setCursor(nextCursor);
+    setCursor(page.nextCursor);
   }
 
   function previousPage() {
@@ -213,12 +173,13 @@ export function ActivityHistory({ revision, contacts, onClose }: ActivityProps) 
         </header>
 
         <ActivityBody
-          items={items}
+          items={page.items}
           providerItems={[]}
-          errorCode={errorCode}
+          errorCode={actionErrorCode ?? page.errorCode}
           contacts={contacts}
-          onChanged={() => setReloadToken((value) => value + 1)}
-          onError={setErrorCode}
+          onChanged={() => void activityQueryAdapter.retryPage()}
+          onRetryLoad={() => void activityQueryAdapter.retryPage()}
+          onError={setActionErrorCode}
         />
 
         <footer className="activity-history-pagination">
@@ -227,7 +188,7 @@ export function ActivityHistory({ revision, contacts, onClose }: ActivityProps) 
             {messages.activity.previous}
           </button>
           <span>{backStack.length + 1}</span>
-          <button type="button" onClick={nextPage} disabled={nextCursor === null}>
+          <button type="button" onClick={nextPage} disabled={page.nextCursor === null}>
             {messages.activity.next}
             <ChevronRight aria-hidden="true" size={16} />
           </button>
@@ -243,6 +204,7 @@ function ActivityBody({
   errorCode,
   contacts,
   onChanged,
+  onRetryLoad,
   onError,
 }: {
   items: ActivityItemSnapshot[] | null;
@@ -250,6 +212,7 @@ function ActivityBody({
   errorCode: string | null;
   contacts: ContactSnapshot[];
   onChanged(): void;
+  onRetryLoad(): void;
   onError(code: string | null): void;
 }) {
   const { messages } = useI18n();
@@ -313,10 +276,18 @@ function ActivityBody({
         </div>
       )}
       {errorCode !== null && (
-        <p className="activity-sidebar-error" role="alert">
+        <div className="activity-sidebar-error" role="alert">
           <CircleAlert aria-hidden="true" size={17} />
-          {messages.activity.error(errorCode)}
-        </p>
+          <span>{messages.activity.error(errorCode)}</span>
+          <HubButton
+            type="button"
+            variant="quiet"
+            size="compact"
+            onClick={onRetryLoad}
+          >
+            {messages.common.retry}
+          </HubButton>
+        </div>
       )}
       {actionNotice !== null && (
         <p className="activity-sidebar-warning" role="alert">

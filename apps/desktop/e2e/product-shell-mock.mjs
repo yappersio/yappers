@@ -92,12 +92,16 @@ export function installTauriMock(initial) {
   let nextSnapshotGate = null;
   let nextSnapshotRelease = null;
   let snapshotFetches = 0;
+  let recentActivityCalls = 0;
+  let activityPageCalls = 0;
   let friendRequestCalls = 0;
   const relationshipCalls = [];
   const governanceCalls = [];
   let clipboardText = null;
   const startupOrder = [];
   let snapshot = structuredClone(initial.snapshot);
+  let activity = structuredClone(initial.activity);
+  let providerActivity = structuredClone(initial.providerActivity ?? []);
   let settings = structuredClone(initial.settings);
   let nextFriendOutcome = null;
   let nextRevokeOutcome = null;
@@ -166,6 +170,8 @@ export function installTauriMock(initial) {
         failCommand = null;
         const code = failCode;
         failCode = "mock_command_failed";
+        if (command === "get_recent_activity") recentActivityCalls += 1;
+        if (command === "get_activity_page") activityPageCalls += 1;
         throw { code };
       }
       switch (command) {
@@ -346,9 +352,19 @@ export function installTauriMock(initial) {
           };
         }
         case "get_recent_activity":
-          return { revision: snapshot.revision, items: initial.activity, providerItems: [] };
+          recentActivityCalls += 1;
+          return {
+            revision: snapshot.revision,
+            items: structuredClone(activity),
+            providerItems: structuredClone(providerActivity),
+          };
         case "get_activity_page":
-          return { revision: snapshot.revision, items: initial.activity, nextCursor: null };
+          activityPageCalls += 1;
+          return {
+            revision: snapshot.revision,
+            items: structuredClone(activity),
+            nextCursor: null,
+          };
         case "get_content_resource_settings":
           return structuredClone(settings);
         case "update_content_resource_settings":
@@ -527,6 +543,8 @@ export function installTauriMock(initial) {
       startupErrorCode = null;
     },
     snapshotFetches: () => snapshotFetches,
+    recentActivityCalls: () => recentActivityCalls,
+    activityPageCalls: () => activityPageCalls,
     activeListeners: () => listeners.size,
     resources: () => ({
       timeouts: activeTimeouts.size,
@@ -642,6 +660,11 @@ export function installTauriMock(initial) {
           network: { state },
         },
       };
+    },
+    setActivity(items, providerItems, revision) {
+      activity = structuredClone(items);
+      providerActivity = structuredClone(providerItems);
+      snapshot = { ...snapshot, revision };
     },
     setAccount(accountId, revision) {
       snapshot = {
