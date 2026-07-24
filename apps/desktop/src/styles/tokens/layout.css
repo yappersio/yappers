@@ -1,0 +1,21 @@
+:root {
+  --hub-layout-compact-max: 640px;
+  --hub-layout-narrow-max: 900px;
+  --hub-layout-standard-max: 1280px;
+  --hub-layout-route-max: 1120px;
+  --hub-layout-reading-max: 880px;
+  --hub-layout-settings-nav: 240px;
+  --hub-layout-dock-width: 64px;
+  --hub-layer-ambient: 0;
+  --hub-layer-route: 10;
+  --hub-layer-sticky: 20;
+  --hub-layer-dock: 30;
+  --hub-layer-popover: 50;
+  --hub-layer-inspector: 60;
+  --hub-layer-backdrop: 70;
+  --hub-layer-modal: 80;
+  --hub-layer-command: 90;
+  --hub-layer-feedback: 100;
+  --hub-layer-drag: 110;
+  --hub-layer-transition: 120;
+}

@@ -1,0 +1,58 @@
+:root {
+  color: var(--hub-text-primary);
+  background: var(--hub-surface-canvas);
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-hub-theme]),
+  :root[data-hub-theme="system"] {
+    color-scheme: light;
+  }
+}
+
+@media (forced-colors: active) {
+  :root {
+    --hub-surface-canvas: Canvas;
+    --hub-surface-shell: Canvas;
+    --hub-surface-sidebar: Canvas;
+    --hub-surface-sticky: Canvas;
+    --hub-surface-content: Canvas;
+    --hub-surface-content-muted: Canvas;
+    --hub-surface-interactive: Canvas;
+    --hub-surface-interactive-hover: Highlight;
+    --hub-surface-interactive-strong: Canvas;
+    --hub-surface-accent-muted: Canvas;
+    --hub-surface-danger-muted: Canvas;
+    --hub-surface-qr: Canvas;
+    --hub-surface-scrim: Canvas;
+    --hub-surface-scrim-strong: Canvas;
+    --hub-text-primary: CanvasText;
+    --hub-text-secondary: CanvasText;
+    --hub-text-muted: GrayText;
+    --hub-text-quiet: GrayText;
+    --hub-text-inverse: HighlightText;
+    --hub-text-on-accent: HighlightText;
+    --hub-text-bright: CanvasText;
+    --hub-border-quiet: CanvasText;
+    --hub-border-material: CanvasText;
+    --hub-border-interactive: ButtonText;
+    --hub-border-strong: ButtonText;
+    --hub-border-accent-muted: CanvasText;
+    --hub-border-focus: Highlight;
+    --hub-accent-primary: Highlight;
+    --hub-accent-hover: Highlight;
+    --hub-accent-soft: Highlight;
+    --hub-accent-on-muted: CanvasText;
+    --hub-state-info: CanvasText;
+    --hub-state-pending: CanvasText;
+    --hub-state-warning: CanvasText;
+    --hub-state-warning-strong: CanvasText;
+    --hub-state-danger: CanvasText;
+    --hub-state-danger-text: CanvasText;
+    --hub-depth-raised: none;
+    --hub-depth-inspector: none;
+    --hub-depth-floating: none;
+    --hub-depth-modal: none;
+    --hub-depth-active-edge: inset 3px 0 Highlight;
+  }
+}

@@ -1,0 +1,180 @@
+:root,
+:root[data-hub-theme="dark"] {
+  color-scheme: dark;
+  --hub-surface-canvas: #111312;
+  --hub-surface-shell: #121412;
+  --hub-surface-sidebar: #151816;
+  --hub-surface-sticky: #171918;
+  --hub-surface-content: #191c1a;
+  --hub-surface-content-muted: #1d201d;
+  --hub-surface-interactive: #202421;
+  --hub-surface-interactive-hover: #292d2b;
+  --hub-surface-interactive-strong: #303632;
+  --hub-surface-accent-muted: #26322e;
+  --hub-surface-danger-muted: #3a2724;
+  --hub-surface-qr: #ffffff;
+  --hub-surface-scrim: rgb(0 0 0 / 64%);
+  --hub-surface-scrim-strong: rgb(7 9 8 / 72%);
+
+  --hub-text-primary: #f7f7f4;
+  --hub-text-secondary: #c7cdca;
+  --hub-text-muted: #89918d;
+  --hub-text-quiet: #707975;
+  --hub-text-inverse: #101412;
+  --hub-text-on-accent: #101412;
+  --hub-text-bright: #ffffff;
+
+  --hub-border-quiet: #303432;
+  --hub-border-material: #3a3f3c;
+  --hub-border-interactive: #444a47;
+  --hub-border-strong: #4a504d;
+  --hub-border-accent-muted: #4d665d;
+  --hub-border-focus: #52d6b3;
+
+  --hub-accent-primary: #52d6b3;
+  --hub-accent-hover: #73e2c2;
+  --hub-accent-soft: #6de0bd;
+  --hub-accent-on-muted: #d8fff2;
+
+  --hub-state-info: #9fa7a3;
+  --hub-state-pending: #d6c07a;
+  --hub-state-warning: #e2c77a;
+  --hub-state-warning-strong: #f2b84b;
+  --hub-state-danger: #d99a91;
+  --hub-state-danger-text: #ffb4a8;
+
+  --hub-text-subtle-1: #737b77;
+  --hub-text-subtle-2: #7f8984;
+  --hub-text-subtle-3: #9ba39f;
+  --hub-text-subtle-4: #aeb5b1;
+  --hub-text-subtle-5: #b5bcb8;
+  --hub-text-subtle-6: #b7bdb9;
+  --hub-text-subtle-7: #b9c0bc;
+  --hub-text-subtle-8: #cbd1ce;
+  --hub-text-subtle-9: #d6d9d7;
+  --hub-text-subtle-10: #dce1de;
+  --hub-text-subtle-11: #dfe3e0;
+
+  --hub-depth-raised: 0 12px 32px rgb(0 0 0 / 28%);
+  --hub-depth-inspector: -16px 0 36px rgb(0 0 0 / 28%);
+  --hub-depth-floating: 0 18px 52px rgb(0 0 0 / 42%);
+  --hub-depth-modal: 0 20px 60px rgb(0 0 0 / 38%);
+  --hub-depth-active-edge: inset 2px 0 var(--hub-accent-primary);
+}
+
+:root[data-hub-theme="light"] {
+  color-scheme: light;
+  --hub-surface-canvas: #edf4f0;
+  --hub-surface-shell: #e5efeb;
+  --hub-surface-sidebar: #dfeae6;
+  --hub-surface-sticky: #e8f1ed;
+  --hub-surface-content: #f0eee7;
+  --hub-surface-content-muted: #d9e7e4;
+  --hub-surface-interactive: #d5e4e0;
+  --hub-surface-interactive-hover: #c7dbd6;
+  --hub-surface-interactive-strong: #bad1cc;
+  --hub-surface-accent-muted: #c8dfda;
+  --hub-surface-danger-muted: #f1d9d4;
+  --hub-surface-qr: #ffffff;
+  --hub-surface-scrim: rgb(6 20 23 / 50%);
+  --hub-surface-scrim-strong: rgb(6 20 23 / 62%);
+  --hub-text-primary: #061417;
+  --hub-text-secondary: #102a30;
+  --hub-text-muted: #31575d;
+  --hub-text-quiet: #4b747a;
+  --hub-text-inverse: #edf4f0;
+  --hub-text-on-accent: #061417;
+  --hub-text-bright: #061417;
+  --hub-border-quiet: #b7cbc7;
+  --hub-border-material: #9fbab5;
+  --hub-border-interactive: #789b96;
+  --hub-border-strong: #567c78;
+  --hub-border-accent-muted: #4b747a;
+  --hub-border-focus: #09282e;
+  --hub-accent-primary: #6fcab6;
+  --hub-accent-hover: #54b9a4;
+  --hub-accent-soft: #176c5d;
+  --hub-accent-on-muted: #09282e;
+  --hub-state-info: #31575d;
+  --hub-state-pending: #705b08;
+  --hub-state-warning: #735200;
+  --hub-state-warning-strong: #7c4d00;
+  --hub-state-danger: #8c3731;
+  --hub-state-danger-text: #862b25;
+  --hub-text-subtle-1: #56756f;
+  --hub-text-subtle-2: #4b6d67;
+  --hub-text-subtle-3: #41625d;
+  --hub-text-subtle-4: #355b56;
+  --hub-text-subtle-5: #2c524e;
+  --hub-text-subtle-6: #244b47;
+  --hub-text-subtle-7: #1f4541;
+  --hub-text-subtle-8: #183d3a;
+  --hub-text-subtle-9: #123532;
+  --hub-text-subtle-10: #0e302d;
+  --hub-text-subtle-11: #092a28;
+  --hub-depth-raised: 0 12px 32px rgb(6 20 23 / 12%);
+  --hub-depth-inspector: -16px 0 36px rgb(6 20 23 / 12%);
+  --hub-depth-floating: 0 18px 52px rgb(6 20 23 / 18%);
+  --hub-depth-modal: 0 20px 60px rgb(6 20 23 / 22%);
+  --hub-depth-active-edge: inset 2px 0 var(--hub-accent-primary);
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-hub-theme="dark"]),
+  :root[data-hub-theme="system"] {
+    color-scheme: light;
+    --hub-surface-canvas: #edf4f0;
+    --hub-surface-shell: #e5efeb;
+    --hub-surface-sidebar: #dfeae6;
+    --hub-surface-sticky: #e8f1ed;
+    --hub-surface-content: #f0eee7;
+    --hub-surface-content-muted: #d9e7e4;
+    --hub-surface-interactive: #d5e4e0;
+    --hub-surface-interactive-hover: #c7dbd6;
+    --hub-surface-interactive-strong: #bad1cc;
+    --hub-surface-accent-muted: #c8dfda;
+    --hub-surface-danger-muted: #f1d9d4;
+    --hub-surface-qr: #ffffff;
+    --hub-surface-scrim: rgb(6 20 23 / 50%);
+    --hub-surface-scrim-strong: rgb(6 20 23 / 62%);
+    --hub-text-primary: #061417;
+    --hub-text-secondary: #102a30;
+    --hub-text-muted: #31575d;
+    --hub-text-quiet: #4b747a;
+    --hub-text-inverse: #edf4f0;
+    --hub-text-on-accent: #061417;
+    --hub-text-bright: #061417;
+    --hub-border-quiet: #b7cbc7;
+    --hub-border-material: #9fbab5;
+    --hub-border-interactive: #789b96;
+    --hub-border-strong: #567c78;
+    --hub-border-accent-muted: #4b747a;
+    --hub-border-focus: #09282e;
+    --hub-accent-primary: #6fcab6;
+    --hub-accent-hover: #54b9a4;
+    --hub-accent-soft: #176c5d;
+    --hub-accent-on-muted: #09282e;
+    --hub-state-info: #31575d;
+    --hub-state-pending: #705b08;
+    --hub-state-warning: #735200;
+    --hub-state-warning-strong: #7c4d00;
+    --hub-state-danger: #8c3731;
+    --hub-state-danger-text: #862b25;
+    --hub-text-subtle-1: #56756f;
+    --hub-text-subtle-2: #4b6d67;
+    --hub-text-subtle-3: #41625d;
+    --hub-text-subtle-4: #355b56;
+    --hub-text-subtle-5: #2c524e;
+    --hub-text-subtle-6: #244b47;
+    --hub-text-subtle-7: #1f4541;
+    --hub-text-subtle-8: #183d3a;
+    --hub-text-subtle-9: #123532;
+    --hub-text-subtle-10: #0e302d;
+    --hub-text-subtle-11: #092a28;
+    --hub-depth-raised: 0 12px 32px rgb(6 20 23 / 12%);
+    --hub-depth-inspector: -16px 0 36px rgb(6 20 23 / 12%);
+    --hub-depth-floating: 0 18px 52px rgb(6 20 23 / 18%);
+    --hub-depth-modal: 0 20px 60px rgb(6 20 23 / 22%);
+    --hub-depth-active-edge: inset 2px 0 var(--hub-accent-primary);
+  }
+}

@@ -1,0 +1,22 @@
+:root {
+  --hub-motion-instant: 0ms;
+  --hub-motion-micro: 120ms;
+  --hub-motion-control: 180ms;
+  --hub-motion-utility: 260ms;
+  --hub-motion-route: 420ms;
+  --hub-motion-atmosphere: 650ms;
+  --hub-motion-spinner: 700ms;
+  --hub-ease-standard: cubic-bezier(0.22, 1, 0.36, 1);
+  --hub-ease-settle: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --hub-motion-micro: 0ms;
+    --hub-motion-control: 0ms;
+    --hub-motion-utility: 0ms;
+    --hub-motion-route: 0ms;
+    --hub-motion-atmosphere: 0ms;
+    --hub-motion-spinner: 0ms;
+  }
+}

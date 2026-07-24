@@ -29,13 +29,30 @@ try {
   await context.addInitScript(installTauriMock, mockState());
   const page = await context.newPage();
   const pageErrors = [];
+  const externalRequests = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
+  page.on("request", (request) => {
+    if (new URL(request.url()).origin !== url) externalRequests.push(request.url());
+  });
 
   await page.goto(url);
   await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
+  await page.evaluate(() => document.fonts.ready);
+  await assertFoundationFonts(page);
   assert.equal(await page.evaluate(() => window.__HUB_TEST__.activeListeners()), 1);
   await assertLayout(page, "desktop");
   await page.screenshot({ path: path.join(artifacts, "friends-1280.png") });
+  await page.evaluate(() => {
+    window.__HUB_TEST__.setProfile(
+      "ÇĞİÖŞÜ çğıöşü — A deliberately long English profile fixture for clipping checks",
+      8,
+    );
+    window.__HUB_TEST__.emitStateChanged(8);
+  });
+  await page.getByText(/ÇĞİÖŞÜ çğıöşü/).waitFor();
+  await assertNoTextClipping(page, "foundation desktop");
+  await page.screenshot({ path: path.join(artifacts, "foundation-desktop.png") });
+  await assertZoomLayout(page);
 
   await page.evaluate(() => {
     window.__HUB_TEST__.setProfile("New profile", 9);
@@ -88,15 +105,49 @@ try {
   await page.screenshot({ path: path.join(artifacts, "friends-720.png") });
 
   await page.setViewportSize({ width: 560, height: 700 });
+  await page.evaluate(() => {
+    window.__HUB_TEST__.setProfile(
+      "ÇĞİÖŞÜ çğıöşü — A deliberately long English profile fixture for clipping checks",
+      10,
+    );
+    window.__HUB_TEST__.emitStateChanged(10);
+  });
+  await page.getByText(/ÇĞİÖŞÜ çğıöşü/).waitFor();
   await assertLayout(page, "collapsed");
+  await assertNoTextClipping(page, "foundation compact");
   await page.screenshot({ path: path.join(artifacts, "friends-560.png"), fullPage: true });
+  await page.screenshot({ path: path.join(artifacts, "foundation-compact.png"), fullPage: true });
 
   await page.setViewportSize({ width: 390, height: 844 });
   await assertLayout(page, "mobile");
   await page.screenshot({ path: path.join(artifacts, "friends-390.png"), fullPage: true });
 
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.emulateMedia({ forcedColors: "active" });
+  await assertLayout(page, "forced colors");
+  await page.screenshot({ path: path.join(artifacts, "foundation-forced-colors.png") });
+  await page.emulateMedia({ forcedColors: "none" });
+  await page.emulateMedia({ colorScheme: "light" });
+  assert.equal(
+    await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme),
+    "light",
+    "system light theme did not activate",
+  );
+  await page.emulateMedia({ colorScheme: "dark" });
+
   assert.deepEqual(pageErrors, [], `page errors: ${pageErrors.join(" | ")}`);
+  assert.deepEqual(externalRequests, [], `external runtime requests: ${externalRequests.join(" | ")}`);
   await context.close();
+
+  const fallbackContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  await fallbackContext.addInitScript(installTauriMock, mockState());
+  await fallbackContext.route("**/*.woff2", (route) => route.abort());
+  const fallbackPage = await fallbackContext.newPage();
+  await fallbackPage.goto(url);
+  await fallbackPage.getByRole("heading", { name: "Friends", exact: true }).waitFor();
+  await assertLayout(fallbackPage, "font fallback");
+  await assertNoTextClipping(fallbackPage, "font fallback");
+  await fallbackContext.close();
 } finally {
   await browser?.close();
   server.kill();
@@ -162,6 +213,69 @@ async function assertFocused(page, locator, label) {
     await locator.elementHandle(),
     { timeout: 1_000 },
   ).catch(() => assert.fail(`${label} did not regain focus`));
+}
+
+async function assertFoundationFonts(page) {
+  const fonts = await page.evaluate(async () => {
+    await Promise.all([
+      document.fonts.load('22px "Monda"', "ÇĞİÖŞÜ çğıöşü"),
+      document.fonts.load('15px "Fira Code"', "ÇĞİÖŞÜ çğıöşü"),
+    ]);
+    return {
+      heading: getComputedStyle(document.querySelector("h1")).fontFamily,
+      body: getComputedStyle(document.body).fontFamily,
+      mondaLoaded: document.fonts.check('22px "Monda"', "ÇĞİÖŞÜ çğıöşü"),
+      firaLoaded: document.fonts.check('15px "Fira Code"', "ÇĞİÖŞÜ çğıöşü"),
+    };
+  });
+  assert.match(fonts.heading, /Monda/, "heading does not use Monda");
+  assert.match(fonts.body, /Fira Code/, "body does not use Fira Code");
+  assert.equal(fonts.mondaLoaded, true, "Monda Turkish glyph fixture did not load");
+  assert.equal(fonts.firaLoaded, true, "Fira Code Turkish glyph fixture did not load");
+}
+
+async function assertNoTextClipping(page, label) {
+  const clipped = await page.evaluate(() =>
+    [...document.querySelectorAll("h1, h2, h3, p, button, label, strong")]
+      .filter(
+        (element) => {
+          const style = getComputedStyle(element);
+          return (
+            element.clientWidth > 0 &&
+            element.clientHeight > 0 &&
+            ((["hidden", "clip"].includes(style.overflowY) &&
+              element.scrollHeight > element.clientHeight + 1) ||
+              (["hidden", "clip"].includes(style.overflowX) &&
+                style.textOverflow !== "ellipsis" &&
+                element.scrollWidth > element.clientWidth + 1))
+          );
+        },
+      )
+      .map((element) => ({
+        tag: element.tagName,
+        className: element.className,
+        text: element.textContent?.slice(0, 80),
+        client: [element.clientWidth, element.clientHeight],
+        scroll: [element.scrollWidth, element.scrollHeight],
+      })),
+  );
+  assert.deepEqual(clipped, [], `${label}: visible text clipped`);
+}
+
+async function assertZoomLayout(page) {
+  await page.evaluate(() => {
+    document.documentElement.style.zoom = "2";
+  });
+  const result = await page.evaluate(() => ({
+    documentWidth: document.documentElement.scrollWidth,
+    clientWidth: document.documentElement.clientWidth,
+    bodyWidth: document.body.scrollWidth,
+  }));
+  assert.ok(result.documentWidth <= result.clientWidth + 1, "200% zoom: document overflow");
+  assert.ok(result.bodyWidth <= result.clientWidth + 1, "200% zoom: body overflow");
+  await page.evaluate(() => {
+    document.documentElement.style.zoom = "";
+  });
 }
 
 function installTauriMock(initial) {

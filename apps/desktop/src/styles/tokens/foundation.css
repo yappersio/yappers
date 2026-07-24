@@ -1,0 +1,54 @@
+:root {
+  --hub-ink-1000: #061417;
+  --hub-ink-950: #0b2227;
+  --hub-ink-900: #102a30;
+  --hub-mist-200: #d9e7e4;
+  --hub-paper-100: #edf4f0;
+  --hub-cream-100: #f0eee7;
+  --hub-teal-900: #09282e;
+  --hub-teal-600: #31575d;
+  --hub-teal-500: #4b747a;
+  --hub-cyan-200: #addde3;
+
+  --hub-font-display: "Monda", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  --hub-font-body: "Fira Code", "Cascadia Code", "Segoe UI", ui-monospace, monospace;
+
+  --hub-space-1: 4px;
+  --hub-space-2: 8px;
+  --hub-space-3: 12px;
+  --hub-space-4: 16px;
+  --hub-space-5: 20px;
+  --hub-space-6: 24px;
+  --hub-space-8: 32px;
+  --hub-space-10: 40px;
+  --hub-space-12: 48px;
+  --hub-space-16: 64px;
+  --hub-space-20: 80px;
+
+  --hub-radius-technical: 8px;
+  --hub-radius-control: 12px;
+  --hub-radius-row: 16px;
+  --hub-radius-panel: 22px;
+  --hub-radius-floating: 28px;
+  --hub-radius-capsule: 999px;
+
+  --hub-control-compact: 36px;
+  --hub-control-default: 44px;
+  --hub-control-large: 48px;
+
+  --hub-type-display-size: 42px;
+  --hub-type-display-line: 48px;
+  --hub-type-page-size: 30px;
+  --hub-type-page-line: 36px;
+  --hub-type-section-size: 22px;
+  --hub-type-section-line: 28px;
+  --hub-type-panel-size: 17px;
+  --hub-type-panel-line: 24px;
+  --hub-type-body-size: 15px;
+  --hub-type-body-line: 24px;
+  --hub-type-control-size: 13px;
+  --hub-type-control-line: 18px;
+  --hub-type-caption-size: 11px;
+  --hub-type-caption-line: 16px;
+  --hub-type-heading-line: 1.3;
+}
