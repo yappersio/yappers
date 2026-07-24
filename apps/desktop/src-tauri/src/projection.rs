@@ -37,6 +37,9 @@ pub struct ContactSnapshot {
     state: ContactSnapshotState,
     request_id: Option<String>,
     profile: Option<ContactProfileSnapshot>,
+    can_accept: bool,
+    can_ignore: bool,
+    can_block: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -164,6 +167,9 @@ fn map_projection(
                     has_avatar: profile.has_avatar,
                     revision: profile.revision,
                 }),
+                can_accept: contact.can_accept,
+                can_ignore: contact.can_ignore,
+                can_block: contact.can_block,
             })
             .collect(),
         devices: DeviceListSnapshot {
@@ -187,5 +193,28 @@ fn map_projection(
         },
         is_admin,
         backup_pending,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serializes_contact_action_eligibility_with_camel_case_keys() {
+        let snapshot = ContactSnapshot {
+            account_id: "peer".to_owned(),
+            state: ContactSnapshotState::Pending,
+            request_id: Some("request".to_owned()),
+            profile: None,
+            can_accept: true,
+            can_ignore: true,
+            can_block: true,
+        };
+        let value = serde_json::to_value(snapshot).unwrap();
+        assert_eq!(value["canAccept"], true);
+        assert_eq!(value["canIgnore"], true);
+        assert_eq!(value["canBlock"], true);
+        assert!(value.get("can_accept").is_none());
     }
 }

@@ -57,6 +57,9 @@ export interface ContactSnapshot {
   state: "pending" | "ignored" | "accepted" | "blocked";
   requestId: string | null;
   profile: ContactProfileSnapshot | null;
+  canAccept: boolean;
+  canIgnore: boolean;
+  canBlock: boolean;
 }
 
 export interface ContactProfileSnapshot {

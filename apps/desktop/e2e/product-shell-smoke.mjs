@@ -528,6 +528,9 @@ async function capturePeopleLibraryEvidence({ browser, url, artifacts }) {
           accountId: "b".repeat(64),
           state: "accepted",
           requestId: null,
+          canAccept: false,
+          canIgnore: false,
+          canBlock: true,
           profile: {
             displayName: "Ada",
             about: "Distributed systems",
@@ -540,6 +543,9 @@ async function capturePeopleLibraryEvidence({ browser, url, artifacts }) {
           accountId: "e".repeat(64),
           state: "accepted",
           requestId: null,
+          canAccept: false,
+          canIgnore: false,
+          canBlock: true,
           profile: {
             displayName: "Ada",
             about: null,
@@ -552,6 +558,9 @@ async function capturePeopleLibraryEvidence({ browser, url, artifacts }) {
           accountId: "c".repeat(64),
           state: "pending",
           requestId: "opaque-request",
+          canAccept: true,
+          canIgnore: true,
+          canBlock: true,
           profile: {
             displayName: "Mert",
             about: "Still private",

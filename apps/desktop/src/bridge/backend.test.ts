@@ -5,6 +5,7 @@ import {
   createAccount,
   resumeAccountBackup,
   type AccountBackupResponse,
+  type ContactSnapshot,
 } from "./backend";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -53,5 +54,28 @@ describe("account backup bridge contract", () => {
 
     expect(invoke).toHaveBeenCalledWith(command);
     expect(result.verificationPositions).toEqual([0, 4, 8]);
+  });
+});
+
+describe("desktop bridge contact contract", () => {
+  it("matches the Tauri camelCase action eligibility projection", () => {
+    const contact = {
+      accountId: "peer",
+      state: "pending",
+      requestId: "request",
+      profile: null,
+      canAccept: true,
+      canIgnore: true,
+      canBlock: true,
+    } satisfies ContactSnapshot;
+    expect(Object.keys(contact)).toEqual([
+      "accountId",
+      "state",
+      "requestId",
+      "profile",
+      "canAccept",
+      "canIgnore",
+      "canBlock",
+    ]);
   });
 });

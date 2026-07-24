@@ -49,6 +49,9 @@ function contact(
     accountId,
     state,
     requestId: state === "pending" ? "opaque-request" : null,
+    canAccept: state === "pending",
+    canIgnore: state === "pending",
+    canBlock: state !== "blocked",
     profile:
       displayName === null
         ? null

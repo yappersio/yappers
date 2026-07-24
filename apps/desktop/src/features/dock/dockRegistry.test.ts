@@ -23,12 +23,18 @@ describe("Dock target registry", () => {
         state: "pending",
         requestId: "request",
         profile: null,
+        canAccept: true,
+        canIgnore: true,
+        canBlock: true,
       },
       {
         accountId: "accepted",
         state: "accepted",
         requestId: null,
         profile: null,
+        canAccept: false,
+        canIgnore: false,
+        canBlock: true,
       },
     ];
     const devices: DeviceSnapshot[] = [
