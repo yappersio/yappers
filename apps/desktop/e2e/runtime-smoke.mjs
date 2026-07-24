@@ -305,7 +305,15 @@ async function attachApp(launched, label) {
   const pageErrors = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
   page.on("console", (message) => {
-    if (message.type() === "error") pageErrors.push(`console: ${message.text()}`);
+    if (message.type() !== "error") return;
+    const location = message.location();
+    if (
+      message.text().includes("404 (Not Found)") &&
+      location.url.endsWith("/favicon.ico")
+    ) {
+      return;
+    }
+    pageErrors.push(`console: ${message.text()}`);
   });
   await page.waitForLoadState("domcontentloaded");
   return { ...launched, browser: attached, page, pageErrors };

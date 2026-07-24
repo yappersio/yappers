@@ -5,7 +5,8 @@ import {
   UserRound,
   UsersRound,
 } from "lucide-react";
-import { useState } from "react";
+import { motion, useReducedMotion } from "motion/react";
+import { useEffect, useRef, useState } from "react";
 import {
   Navigate,
   NavLink,
@@ -16,6 +17,10 @@ import {
 import type { AccountSnapshot, AppSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { shortId } from "../../shared/format/shortId";
+import {
+  hubMotionTransitions,
+  hubShellHandoffAnimation,
+} from "../../shared/ui/motion/motionConfig";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
@@ -74,6 +79,10 @@ function ReadyDesktopShell({
   const inspectorOpen = inspector.status === "open";
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState(false);
+  const shellRoot = useRef<HTMLElement>(null);
+  const reducedMotion = useReducedMotion() ?? false;
+  const handoffAnimation = hubShellHandoffAnimation(reducedMotion);
+  const locationAccountId = readProductLocationAccount(location.state);
   const acceptedCount = account.contacts.filter(
     (contact) => contact.state === "accepted",
   ).length;
@@ -81,7 +90,13 @@ function ReadyDesktopShell({
     (device) => device.status === "active",
   ).length;
 
-  if (readProductLocationAccount(location.state) !== account.accountId) {
+  useEffect(() => {
+    if (locationAccountId === account.accountId) {
+      shellRoot.current?.focus({ preventScroll: true });
+    }
+  }, [account.accountId, locationAccountId]);
+
+  if (locationAccountId !== account.accountId) {
     return (
       <Navigate
         to={productRoutePaths.people}
@@ -118,7 +133,21 @@ function ReadyDesktopShell({
         : messages.app.destinationUnavailableShort;
 
   return (
-    <main className="shell product-root">
+    <motion.main
+      ref={shellRoot}
+      className="shell product-root"
+      tabIndex={-1}
+      data-onboarding-shell-handoff=""
+      data-handoff-motion={reducedMotion ? "static" : "bounded"}
+      data-handoff-media="static"
+      initial={handoffAnimation.initial}
+      animate={handoffAnimation.animate}
+      transition={
+        reducedMotion
+          ? { duration: 0 }
+          : hubMotionTransitions.utility
+      }
+    >
       <div
         className={`product-shell${inspectorOpen ? " utility-inspector-open" : ""}`}
       >
@@ -240,6 +269,6 @@ function ReadyDesktopShell({
 
         <UtilityLayer />
       </div>
-    </main>
+    </motion.main>
   );
 }

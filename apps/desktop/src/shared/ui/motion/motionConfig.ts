@@ -25,3 +25,16 @@ export function hubRevealAnimation(reducedMotion: boolean) {
     exit: { opacity: 0, y: -4 },
   };
 }
+
+export function hubShellHandoffAnimation(reducedMotion: boolean) {
+  if (reducedMotion) {
+    return {
+      initial: { opacity: 1 },
+      animate: { opacity: 1 },
+    };
+  }
+  return {
+    initial: { opacity: 0.96, y: 6 },
+    animate: { opacity: 1, y: 0 },
+  };
+}

@@ -28,10 +28,105 @@ export async function captureRouteGateEvidence({ browser, url, artifacts }) {
   await exerciseSecretSafeCreate(browser, url, artifacts);
   await exerciseOptionalProfile(browser, url, artifacts);
   await exerciseSecretSafeImport(browser, url, artifacts);
+  await captureHandoffEvidence(browser, url, artifacts, {
+    label: "normal",
+    reducedMotion: "no-preference",
+    disableMedia: false,
+  });
+  await captureHandoffEvidence(browser, url, artifacts, {
+    label: "reduced-motion",
+    reducedMotion: "reduce",
+    disableMedia: false,
+  });
+  await captureHandoffEvidence(browser, url, artifacts, {
+    label: "media-failure",
+    reducedMotion: "no-preference",
+    disableMedia: true,
+  });
   await captureBackupGate(browser, url, artifacts);
   await captureRecoveryGate(browser, url, artifacts);
   await capturePairingStages(browser, url, artifacts);
   await assertOnboardingRevisionRace(browser, url);
+}
+
+async function captureHandoffEvidence(
+  browser,
+  url,
+  artifacts,
+  { label, reducedMotion, disableMedia },
+) {
+  const initialState = mockState();
+  const readySnapshot = structuredClone(initialState.snapshot);
+  initialState.snapshot.account = { state: "uninitialized", pairing: null };
+  initialState.snapshot.backend.network.state = "waiting_for_account";
+  readySnapshot.revision = initialState.snapshot.revision + 1;
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    reducedMotion,
+  });
+  if (disableMedia) {
+    await context.addInitScript(() => {
+      Object.defineProperty(HTMLMediaElement.prototype, "play", {
+        configurable: true,
+        value: () => Promise.reject(new Error("media disabled by test")),
+      });
+      Object.defineProperty(HTMLCanvasElement.prototype, "getContext", {
+        configurable: true,
+        value: () => null,
+      });
+    });
+  }
+  await context.addInitScript(installTauriMock, initialState);
+  const page = await context.newPage();
+  await page.goto(url);
+  await page.getByRole("heading", { name: "Your Hub account" }).waitFor();
+  await page.evaluate(
+    (snapshot) =>
+      import("/src/state/canonical/canonicalStore.ts").then(
+        ({ canonicalStore }) =>
+          canonicalStore.getState().acceptSnapshot(snapshot),
+      ),
+    readySnapshot,
+  );
+  await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
+
+  const handoff = page.locator("[data-onboarding-shell-handoff]");
+  await handoff.waitFor();
+  assert.equal(
+    await handoff.getAttribute("data-handoff-motion"),
+    reducedMotion === "reduce" ? "static" : "bounded",
+    `${label} handoff used the wrong motion mode`,
+  );
+  assert.equal(
+    await handoff.getAttribute("data-handoff-media"),
+    "static",
+    `${label} handoff depended on media`,
+  );
+  assert.equal(
+    await handoff.evaluate((element) => element === document.activeElement),
+    true,
+    `${label} handoff did not focus the product landmark`,
+  );
+  assert.equal(
+    await page.getByRole("heading", { name: "Your Hub account" }).count(),
+    0,
+    `${label} handoff retained the onboarding surface`,
+  );
+  assert.equal(
+    await page.locator("video, canvas").count(),
+    0,
+    `${label} handoff retained media or GPU surfaces`,
+  );
+  await page.waitForTimeout(300);
+  assert.equal(
+    await handoff.evaluate((element) => getComputedStyle(element).opacity),
+    "1",
+    `${label} handoff did not settle visibly`,
+  );
+  await page.screenshot({
+    path: path.join(artifacts, `onboarding-handoff-${label}.png`),
+  });
+  await context.close();
 }
 
 async function exerciseSecretSafeImport(browser, url, artifacts) {
