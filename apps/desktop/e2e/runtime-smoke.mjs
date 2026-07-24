@@ -144,19 +144,18 @@ try {
 
   await activityButton.click();
   await page.getByRole("button", { name: "Show all activity" }).click();
-  await page.getByRole("dialog", { name: "All network activity" }).waitFor();
-  await page.keyboard.press("Escape");
-  await page.getByRole("dialog", { name: "All network activity" }).waitFor({ state: "detached" });
-  await waitFor(
-    () => activityButton.evaluate((button) => document.activeElement === button),
-    1_000,
-    "activity history did not restore trigger focus",
-  );
+  await page.getByRole("heading", { name: "All network activity", exact: true }).waitFor();
+  await page.evaluate(async () => {
+    const { productRouter } = await import("/src/app/router/router.tsx");
+    await productRouter.navigate(-1);
+  });
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
 
-  const settingsButton = page.getByRole("button", { name: "Content sharing settings" });
+  const settingsButton = page.getByRole("link", { name: "Settings", exact: true });
   await settingsButton.click();
-  await page.getByRole("heading", { name: "Content sharing" }).waitFor();
-  const settingsPanel = page.locator("#content-settings-sidebar");
+  await page.getByRole("link", { name: "Content contribution", exact: true }).click();
+  await page.getByRole("heading", { name: "Content contribution", exact: true }).waitFor();
+  const settingsPanel = page.locator(".content-contribution-section");
   await settingsPanel.locator('.settings-toggle input[type="checkbox"]').first().check();
   await settingsPanel.getByLabel("Network").selectOption("allow_unknown");
   await settingsPanel.getByLabel("Battery").selectOption("allow_unknown");
@@ -168,13 +167,6 @@ try {
     return settings.enabled === true && settings.decision === "allowed";
   }, 2_000, "content settings did not persist");
   await page.screenshot({ path: path.join(artifacts, "content-settings.png") });
-  await page.keyboard.press("Escape");
-  await settingsPanel.waitFor({ state: "detached" });
-  await waitFor(
-    () => settingsButton.evaluate((button) => document.activeElement === button),
-    1_000,
-    "content settings did not restore trigger focus",
-  );
 
   await page.setViewportSize({ width: 720, height: 520 });
   await assertLayout(page);

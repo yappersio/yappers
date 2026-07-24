@@ -96,6 +96,8 @@ export function installTauriMock(initial) {
   let activityPageCalls = 0;
   const activityPageCursors = [];
   const deliveryActionCalls = [];
+  let contentSettingsCalls = 0;
+  const contentPolicyCalls = [];
   let friendRequestCalls = 0;
   const relationshipCalls = [];
   const governanceCalls = [];
@@ -176,6 +178,10 @@ export function installTauriMock(initial) {
         failCode = "mock_command_failed";
         if (command === "get_recent_activity") recentActivityCalls += 1;
         if (command === "get_activity_page") activityPageCalls += 1;
+        if (command === "get_content_resource_settings") contentSettingsCalls += 1;
+        if (command === "update_content_resource_settings") {
+          contentPolicyCalls.push(structuredClone(args.settings));
+        }
         throw { code };
       }
       switch (command) {
@@ -403,10 +409,26 @@ export function installTauriMock(initial) {
           };
         }
         case "get_content_resource_settings":
+          contentSettingsCalls += 1;
           return structuredClone(settings);
-        case "update_content_resource_settings":
-          settings = { ...settings, ...args.settings, revision: settings.revision + 1 };
+        case "update_content_resource_settings": {
+          contentPolicyCalls.push(structuredClone(args.settings));
+          settings = {
+            ...settings,
+            enabled: args.settings.enabled,
+            paused: args.settings.paused,
+            maxDiskBytes: args.settings.maxDiskBytes,
+            maxContentCount: args.settings.maxContentCount,
+            maxServeConcurrency: args.settings.maxServeConcurrency,
+            maxUploadBytesPerSecond: args.settings.maxUploadBytesPerSecond,
+            networkCondition: args.settings.networkCondition,
+            batteryCondition: args.settings.batteryCondition,
+            retentionMs: args.settings.retentionMs,
+            revision: settings.revision + 1,
+            policyRevision: settings.policyRevision + 1,
+          };
           return structuredClone(settings);
+        }
         case "update_profile":
           snapshot = {
             ...snapshot,
@@ -584,6 +606,8 @@ export function installTauriMock(initial) {
     activityPageCalls: () => activityPageCalls,
     activityPageCursors: () => structuredClone(activityPageCursors),
     deliveryActionCalls: () => structuredClone(deliveryActionCalls),
+    contentSettingsCalls: () => contentSettingsCalls,
+    contentPolicyCalls: () => structuredClone(contentPolicyCalls),
     activeListeners: () => listeners.size,
     resources: () => ({
       timeouts: activeTimeouts.size,
@@ -710,6 +734,9 @@ export function installTauriMock(initial) {
     },
     setActivityPages(pages) {
       activityPages = structuredClone(pages);
+    },
+    setContentSettings(nextSettings) {
+      settings = structuredClone(nextSettings);
     },
     setAccount(accountId, revision) {
       snapshot = {

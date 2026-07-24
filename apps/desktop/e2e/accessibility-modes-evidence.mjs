@@ -5,7 +5,7 @@ import path from "node:path";
 import { installTauriMock, mockState } from "./product-shell-mock.mjs";
 
 const keyboardTargets = [
-  "Content sharing settings",
+  "Settings",
   "Network activity",
   "Refresh status",
   "Edit profile",
@@ -27,11 +27,6 @@ export async function exerciseAccessibilityModes({ page, artifacts }) {
     );
   }
 
-  await openAndDismiss(
-    page,
-    "Content sharing settings",
-    "Content sharing",
-  );
   await openAndDismiss(page, "Network activity", "Network activity");
   await openAndDismiss(page, "Edit profile", "Edit profile", "dialog");
 

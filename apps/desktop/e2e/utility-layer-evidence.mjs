@@ -12,9 +12,6 @@ export async function exerciseUtilityLayer({
     name: "Network activity",
     exact: true,
   });
-  const settingsButton = page.getByRole("button", {
-    name: "Content sharing settings",
-  });
   const profileButton = page.getByRole("button", { name: "Edit profile" });
 
   await activityButton.click();
@@ -41,8 +38,10 @@ export async function exerciseUtilityLayer({
   await assertFocused(page, activityButton, "activity trigger");
   trace.push("escape:inspector");
 
-  await settingsButton.click();
-  await page.getByRole("heading", { name: "Content sharing" }).waitFor();
+  await page.getByRole("link", { name: "Devices", exact: true }).click();
+  await page.getByRole("heading", { name: "Devices", exact: true }).waitFor();
+  await page.locator(".device-ledger-list button").first().click();
+  await page.getByRole("heading", { name: "This device", exact: true }).waitFor();
   const host = page.locator(".utility-inspector-host");
   await host.evaluate((element) => {
     element.dataset.testHostIdentity = "stable";
@@ -53,14 +52,20 @@ export async function exerciseUtilityLayer({
       "/src/state/utility/utilityStore.ts"
     );
     utilityStore.getState().openInspector({
-      kind: "content-settings",
-      target: { section: "conditions" },
-      origin: "content-settings-trigger",
+      kind: "device-detail",
+      target: {
+        deviceId: "f".repeat(64),
+        deviceGeneration: 2,
+      },
+      origin: "device-trigger",
     });
   });
   await page.waitForFunction(() => {
     const element = document.querySelector(".utility-inspector-host");
-    return element?.getAttribute("data-utility-target") === "conditions";
+    return (
+      element?.getAttribute("data-utility-target") ===
+      `${"f".repeat(64)}:2`
+    );
   });
   assert.equal(await host.count(), 1, "retarget spawned another inspector host");
   assert.equal(
@@ -73,23 +78,19 @@ export async function exerciseUtilityLayer({
     firstSession,
     "retarget did not create a new target-bound session",
   );
-  trace.push("retarget:content-settings:conditions");
+  trace.push("retarget:device-detail:generation-2");
 
-  const enabled = page.locator(".settings-toggle input").first();
-  await enabled.waitFor();
-  if (await enabled.isChecked()) await enabled.uncheck();
   const compactSession = await host.getAttribute("data-utility-session");
   await page.screenshot({
     path: path.join(artifacts, "utility-wide.png"),
   });
   await page.setViewportSize({ width: 560, height: 700 });
-  await page.locator("#content-settings-sidebar").waitFor();
+  await page.locator(".device-inspector").waitFor();
   assert.equal(
     await host.getAttribute("data-utility-session"),
     compactSession,
     "responsive adaptation changed utility session",
   );
-  assert.equal(await enabled.isChecked(), false, "responsive adaptation lost draft state");
   await page.screenshot({
     path: path.join(artifacts, "utility-compact.png"),
     fullPage: true,
@@ -97,8 +98,9 @@ export async function exerciseUtilityLayer({
   trace.push("responsive:wide-to-compact:same-session");
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.keyboard.press("Escape");
-  await page.locator("#content-settings-sidebar").waitFor({ state: "detached" });
-  await assertFocused(page, settingsButton, "settings trigger");
+  await page.locator(".device-inspector").waitFor({ state: "detached" });
+  await page.getByRole("link", { name: "People", exact: true }).click();
+  await page.getByRole("heading", { name: "People", exact: true }).waitFor();
 
   await activityButton.click();
   await page.getByRole("heading", { name: "Network activity" }).waitFor();

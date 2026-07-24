@@ -9,11 +9,13 @@ export const settingsMessages = {
   sectionProfile: "Profile",
   sectionAppearance: "Appearance & motion",
   sectionPrivacy: "Identity & privacy",
+  sectionContribution: "Content contribution",
   sectionDesktop: "Desktop behavior",
   sectionDevices: "Devices & authority",
   sectionAbout: "About & diagnostics",
   scopeAccount: "Account",
   scopeDevice: "This device",
+  scopeContribution: "Contribution policy",
   generalTitle: "General",
   generalDescription: "Current product capabilities and local defaults.",
   languageTitle: "Language",
@@ -67,6 +69,14 @@ export const settingsMessages = {
     "Seed restore preserves identity, not guaranteed history or backup.",
   privacyRelationship:
     "About and status are accepted-contact data. Pre-acceptance identity stays bounded.",
+  contributionTitle: "Content contribution",
+  contributionDescription:
+    "Local limits for storing and serving verified encrypted content.",
+  contributionBoundary:
+    "Hub may store and serve verified encrypted content within these limits. These controls do not reveal plaintext and do not select, send, download, or pin files.",
+  contributionSaved: "Contribution policy saved.",
+  contributionRefreshPending:
+    "Policy may have committed. Current policy was fetched again before editing continues.",
   desktopTitle: "Desktop behavior",
   desktopDescription:
     "Closing the main window hides Hub to the tray. Only tray Quit fully exits.",
@@ -121,13 +131,13 @@ export const settingsMessages = {
   decision: (decision: ContentResourceSettings["decision"]): string => {
     switch (decision) {
       case "allowed":
-        return "Enabled";
+        return "Contribution allowed";
       case "disabled":
-        return "Disabled";
+        return "Contribution disabled";
       case "paused":
-        return "Paused";
+        return "Contribution paused";
       case "bandwidth_limit":
-        return "Bandwidth limit is zero";
+        return "Bandwidth limit reached";
       case "network_constrained":
         return "Waiting for network conditions";
       case "battery_constrained":

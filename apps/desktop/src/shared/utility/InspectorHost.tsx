@@ -1,6 +1,5 @@
 import { ActivitySidebar } from "../../features/activity/ActivitySidebar";
 import { useNavigate } from "react-router";
-import { ContentSettingsSidebar } from "../../features/content-settings/ContentSettingsSidebar";
 import { DeviceInspector } from "../../features/devices/DeviceInspector";
 import { projectReadyDevices } from "../../features/devices/deviceModel";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
@@ -30,9 +29,7 @@ export function InspectorHost() {
   const target =
     descriptor.kind === "network-activity"
       ? descriptor.target.scope
-      : descriptor.kind === "content-settings"
-        ? descriptor.target.section
-        : `${descriptor.target.deviceId}:${descriptor.target.deviceGeneration}`;
+      : `${descriptor.target.deviceId}:${descriptor.target.deviceGeneration}`;
   const openHelp = () =>
     openFloating({
       kind: "inspector-help",
@@ -61,11 +58,6 @@ export function InspectorHost() {
               ),
             });
           }}
-          onHelp={() => void openHelp()}
-        />
-      ) : descriptor.kind === "content-settings" ? (
-        <ContentSettingsSidebar
-          onClose={() => void closeInspector(sessionId)}
           onHelp={() => void openHelp()}
         />
       ) : (

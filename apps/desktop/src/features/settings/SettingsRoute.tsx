@@ -18,6 +18,7 @@ import {
 } from "../../app/router/routeDescriptors";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { ContentContributionSection } from "./ContentContributionSection";
 import { SettingsAppearanceSection } from "./SettingsAppearanceSection";
 import { SettingsProfileSection } from "./SettingsProfileSection";
 
@@ -28,6 +29,7 @@ const sectionIds = [
   "profile",
   "appearance",
   "privacy",
+  "contribution",
   "desktop",
   "devices",
   "about",
@@ -108,6 +110,9 @@ export function SettingsRoute({
               </ul>
             </InfoSection>
           )}
+          {activeSection === "contribution" && (
+            <ContentContributionSection />
+          )}
           {activeSection === "desktop" && (
             <InfoSection
               title={messages.settings.desktopTitle}
@@ -181,6 +186,7 @@ function SettingsNavigator({
       ["profile", messages.settings.sectionProfile, CircleUserRound],
       ["appearance", messages.settings.sectionAppearance, Gauge],
       ["privacy", messages.settings.sectionPrivacy, Shield],
+      ["contribution", messages.settings.sectionContribution, Gauge],
       ["desktop", messages.settings.sectionDesktop, MonitorCog],
       ["devices", messages.settings.sectionDevices, Laptop],
       ["about", messages.settings.sectionAbout, Info],

@@ -26,8 +26,6 @@ export const appMessages = {
   devices: "Devices",
   connectionCount: (count: number) => `${count} accepted`,
   activeCount: (count: number) => `${count} active`,
-  contentSharingSettings: "Content sharing settings",
-  contentSharing: "Content sharing",
   networkActivity: "Network activity",
   editProfile: "Edit profile",
   primarySections: "Primary sections",
@@ -44,6 +42,4 @@ export const appMessages = {
   closeUtilityHelp: "Close utility help",
   activityInspectorHelp:
     "Network Activity shows local packet and provider records. A running network does not prove a peer is online or a delivery is complete.",
-  contentSettingsHelp:
-    "Content sharing controls local ciphertext storage and serving limits. It does not send, download, or pin files.",
 } as const;

@@ -8,7 +8,6 @@ export const backedRouteTargets = [
 
 export const backedUtilityTargets = [
   { kind: "network-activity", slot: "inspector" },
-  { kind: "content-settings", slot: "inspector" },
 ] as const;
 
 export type BackedRouteKind = (typeof backedRouteTargets)[number]["kind"];

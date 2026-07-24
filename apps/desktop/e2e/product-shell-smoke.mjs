@@ -309,6 +309,7 @@ try {
   await captureActivityRevisionEvidence({ browser, url, artifacts });
   await captureActivityRouteEvidence({ browser, url, artifacts });
   await captureSettingsEvidence({ browser, url, artifacts });
+  await captureContentContributionEvidence({ browser, url, artifacts });
   await capturePrimitiveEvidence({
     browser,
     url,
@@ -1314,7 +1315,6 @@ async function captureSettingsEvidence({ browser, url, artifacts }) {
   await page.getByRole("link", { name: "Settings", exact: true }).click();
   await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
   assert.equal(await page.getByRole("link", { name: "Language & region" }).count(), 0);
-  assert.equal(await page.getByRole("link", { name: "Content contribution" }).count(), 0);
   const repaired = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)), preferenceKey);
   assert.equal(repaired.version, 1);
   assert.equal(repaired.accountId, accountA);
@@ -1518,6 +1518,139 @@ async function captureSettingsEvidence({ browser, url, artifacts }) {
       2,
     )}\n`,
   );
+  await context.close();
+}
+
+async function captureContentContributionEvidence({ browser, url, artifacts }) {
+  const state = mockState();
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+  });
+  await context.addInitScript(installTauriMock, state);
+  const page = await context.newPage();
+  await page.goto(url);
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await page.getByRole("link", { name: "Content contribution", exact: true }).click();
+  const section = page.locator(".content-contribution-section");
+  await section
+    .getByRole("heading", { name: "Content contribution", exact: true })
+    .waitFor();
+  assert.ok(
+    (await page.evaluate(() => window.__HUB_TEST__.contentSettingsCalls())) >= 1,
+    "content policy edit opened without reading current policy",
+  );
+  assert.ok(
+    (await section.innerText()).includes(
+      "These controls do not reveal plaintext and do not select, send, download, or pin files.",
+    ),
+    "content policy omitted ciphertext/file-management boundary",
+  );
+  await page.screenshot({
+    path: path.join(artifacts, "content-contribution-allowed.png"),
+  });
+  await section.locator(".settings-usage").scrollIntoViewIfNeeded();
+  await page.screenshot({
+    path: path.join(artifacts, "content-contribution-usage.png"),
+  });
+
+  const enabled = section.locator('.settings-toggle input[type="checkbox"]').first();
+  const paused = section.locator('.settings-toggle input[type="checkbox"]').nth(1);
+  await paused.check();
+  await section.getByLabel("Disk limit").fill("2");
+  await section.getByLabel("Content limit").fill("250");
+  await section.getByLabel("Concurrent transfers").fill("6");
+  await section.getByLabel("Upload rate").fill("4");
+  await section.getByLabel("Retention").fill("14");
+  await section.getByLabel("Network").selectOption("require_allowed");
+  await section.getByLabel("Battery").selectOption("allow_constrained");
+  await section.getByRole("button", { name: "Save", exact: true }).click();
+  const savedNotice = section.getByText("Contribution policy saved.", { exact: true });
+  await savedNotice.waitFor();
+  assert.deepEqual(
+    (await page.evaluate(() => window.__HUB_TEST__.contentPolicyCalls())).at(-1),
+    {
+      expectedRevision: 1,
+      enabled: true,
+      paused: true,
+      maxDiskBytes: 2_147_483_648,
+      maxContentCount: 250,
+      maxServeConcurrency: 6,
+      maxUploadBytesPerSecond: 4_194_304,
+      networkCondition: "require_allowed",
+      batteryCondition: "allow_constrained",
+      retentionMs: 1_209_600_000,
+    },
+    "content policy submission omitted or changed a complete policy field",
+  );
+  await savedNotice.scrollIntoViewIfNeeded();
+  await page.screenshot({
+    path: path.join(artifacts, "content-contribution-paused.png"),
+  });
+
+  const freshSettings = {
+    ...state.settings,
+    revision: 12,
+    policyRevision: 9,
+    enabled: false,
+    paused: false,
+    maxContentCount: 333,
+    decision: "disabled",
+  };
+  const readsBeforeRefreshPending = await page.evaluate(
+    () => window.__HUB_TEST__.contentSettingsCalls(),
+  );
+  await page.evaluate((nextSettings) => {
+    window.__HUB_TEST__.setContentSettings(nextSettings);
+    window.__HUB_TEST__.failNext(
+      "update_content_resource_settings",
+      "content_resource_policy_refresh_pending",
+    );
+  }, freshSettings);
+  await section.getByRole("button", { name: "Save", exact: true }).click();
+  const refreshPendingNotice = section
+    .getByText(
+      "Policy may have committed. Current policy was fetched again before editing continues.",
+      { exact: true },
+    );
+  await refreshPendingNotice.waitFor();
+  assert.equal(await enabled.isChecked(), false);
+  assert.equal(await section.getByLabel("Content limit").inputValue(), "333");
+  assert.equal(
+    await page.evaluate(() => window.__HUB_TEST__.contentSettingsCalls()),
+    readsBeforeRefreshPending + 1,
+    "refresh-pending policy did not refetch exactly once",
+  );
+  await refreshPendingNotice.scrollIntoViewIfNeeded();
+  await page.screenshot({
+    path: path.join(artifacts, "content-contribution-refresh-pending.png"),
+  });
+
+  await page.evaluate(() =>
+    window.__HUB_TEST__.failNext(
+      "update_content_resource_settings",
+      "content_resource_policy_failed",
+    ),
+  );
+  await section.getByRole("button", { name: "Save", exact: true }).click();
+  const conflictNotice = section.getByText(
+    "Resource policy could not be saved.",
+    { exact: true },
+  );
+  await conflictNotice.waitFor();
+  await conflictNotice.scrollIntoViewIfNeeded();
+  await page.screenshot({
+    path: path.join(artifacts, "content-contribution-conflict.png"),
+  });
+
+  await page.getByRole("link", { name: "About & diagnostics", exact: true }).click();
+  const diagnostics = page.locator(".settings-diagnostics");
+  await diagnostics.waitFor();
+  const diagnosticsText = await diagnostics.innerText();
+  assert.equal(/healthy|release ready|all systems/i.test(diagnosticsText), false);
+  await page.screenshot({
+    path: path.join(artifacts, "settings-diagnostics.png"),
+  });
   await context.close();
 }
 

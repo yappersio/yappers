@@ -1,0 +1,50 @@
+import { describe, expect, it } from "vitest";
+
+import type { ContentResourceSettings } from "../../bridge/backend";
+import { numberValue, toDraft, toInput } from "./contentPolicyModel";
+
+describe("content policy model", () => {
+  it("round trips every editable field with exact expected revision", () => {
+    const settings = fixture();
+    expect(toInput(settings.policyRevision, toDraft(settings))).toEqual({
+      expectedRevision: 17,
+      enabled: true,
+      paused: false,
+      maxDiskBytes: 2_147_483_648,
+      maxContentCount: 120,
+      maxServeConcurrency: 4,
+      maxUploadBytesPerSecond: 3_145_728,
+      networkCondition: "allow_unknown",
+      batteryCondition: "require_allowed",
+      retentionMs: 259_200_000,
+    });
+  });
+
+  it("bounds numeric draft input", () => {
+    expect(numberValue("bad", 1, 5)).toBe(1);
+    expect(numberValue("-2", 1, 5)).toBe(1);
+    expect(numberValue("8", 1, 5)).toBe(5);
+    expect(numberValue("3.5", 1, 5)).toBe(3.5);
+  });
+});
+
+function fixture(): ContentResourceSettings {
+  return {
+    revision: 20,
+    policyRevision: 17,
+    enabled: true,
+    paused: false,
+    maxDiskBytes: 2_147_483_648,
+    maxContentCount: 120,
+    maxServeConcurrency: 4,
+    maxUploadBytesPerSecond: 3_145_728,
+    networkCondition: "allow_unknown",
+    batteryCondition: "require_allowed",
+    retentionMs: 259_200_000,
+    networkSignal: "allowed",
+    batterySignal: "unknown",
+    ciphertextBytes: 512,
+    contentCount: 2,
+    decision: "allowed",
+  };
+}

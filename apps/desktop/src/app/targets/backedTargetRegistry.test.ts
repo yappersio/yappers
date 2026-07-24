@@ -18,7 +18,6 @@ describe("backed target registry", () => {
     ]);
     expect(backedUtilityTargets.map((target) => target.kind)).toEqual([
       "network-activity",
-      "content-settings",
     ]);
     expect(JSON.stringify(backedRouteTargets)).not.toMatch(
       /spaces|files|apps|messages/i,

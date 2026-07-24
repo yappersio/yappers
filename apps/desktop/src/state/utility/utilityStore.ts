@@ -3,7 +3,6 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 
 export type FocusOrigin =
   | "activity-trigger"
-  | "content-settings-trigger"
   | "profile-trigger"
   | "add-person-trigger"
   | "friend-code-qr-trigger"
@@ -18,11 +17,6 @@ export type InspectorDescriptor =
   | {
       kind: "network-activity";
       target: { scope: "recent" };
-      origin: FocusOrigin;
-    }
-  | {
-      kind: "content-settings";
-      target: { section: "overview" | "conditions" };
       origin: FocusOrigin;
     }
   | {
@@ -126,8 +120,6 @@ function sameInspector(
   switch (current.kind) {
     case "network-activity":
       return next.kind === current.kind && current.target.scope === next.target.scope;
-    case "content-settings":
-      return next.kind === current.kind && current.target.section === next.target.section;
     case "device-detail":
       return (
         next.kind === current.kind &&

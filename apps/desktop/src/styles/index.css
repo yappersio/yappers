@@ -2233,8 +2233,7 @@
   font-size: 14px;
 }
 
-.activity-sidebar,
-.settings-sidebar {
+.activity-sidebar {
   position: fixed;
   z-index: var(--hub-layer-inspector);
   top: 52px;
@@ -2887,6 +2886,28 @@
   overflow-y: auto;
 }
 
+.content-contribution-section .content-settings-form {
+  display: grid;
+  gap: var(--hub-space-6);
+  overflow: visible;
+}
+
+.content-contribution-section .content-settings-form > section {
+  display: grid;
+  gap: var(--hub-space-3);
+}
+
+.content-contribution-section .settings-toggle-section {
+  padding-block: 0;
+  border-block: 1px solid var(--hub-border-quiet);
+}
+
+.settings-usage progress {
+  width: 100%;
+  height: var(--hub-space-2);
+  accent-color: var(--hub-accent-primary);
+}
+
 .settings-section {
   display: grid;
   gap: 12px;
@@ -3221,7 +3242,6 @@
   }
 
   .activity-sidebar,
-  .settings-sidebar,
   .device-inspector {
     left: 0;
     width: 100%;

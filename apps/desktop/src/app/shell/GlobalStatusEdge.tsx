@@ -2,7 +2,6 @@ import {
   Activity,
   LoaderCircle,
   RefreshCw,
-  Settings,
   UserRound,
 } from "lucide-react";
 
@@ -16,10 +15,8 @@ interface GlobalStatusEdgeProps {
   routeTitle: string;
   routeSummary: string;
   activityOpen: boolean;
-  contentSettingsOpen: boolean;
   refreshing: boolean;
   onToggleActivity(): void;
-  onToggleContentSettings(): void;
   onRefresh(): void;
   onEditProfile(): void;
 }
@@ -28,10 +25,8 @@ export function GlobalStatusEdge({
   routeTitle,
   routeSummary,
   activityOpen,
-  contentSettingsOpen,
   refreshing,
   onToggleActivity,
-  onToggleContentSettings,
   onRefresh,
   onEditProfile,
 }: GlobalStatusEdgeProps) {
@@ -49,18 +44,6 @@ export function GlobalStatusEdge({
         <span>{routeSummary}</span>
       </div>
       <div className="topbar-actions">
-        <HubTooltip label={messages.app.contentSharing}>
-          <HubIconButton
-            type="button"
-            onClick={onToggleContentSettings}
-            label={messages.app.contentSharingSettings}
-            aria-expanded={contentSettingsOpen}
-            aria-controls="content-settings-sidebar"
-            data-focus-origin="content-settings-trigger"
-          >
-            <Settings aria-hidden="true" size={18} />
-          </HubIconButton>
-        </HubTooltip>
         <HubTooltip label={messages.app.networkActivity}>
           <HubIconButton
             type="button"

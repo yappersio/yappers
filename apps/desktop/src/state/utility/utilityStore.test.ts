@@ -23,23 +23,26 @@ describe("utility slot ownership", () => {
   it("retargets one inspector host with a new session", () => {
     const store = createUtilityStore();
     store.getState().openInspector({
-      kind: "content-settings",
-      target: { section: "overview" },
-      origin: "content-settings-trigger",
+      kind: "device-detail",
+      target: { deviceId: "device-a", deviceGeneration: 1 },
+      origin: "device-trigger",
     });
     const first = store.getState().inspector;
     expect(first.status).toBe("open");
 
     store.getState().openInspector({
-      kind: "content-settings",
-      target: { section: "conditions" },
-      origin: "content-settings-trigger",
+      kind: "device-detail",
+      target: { deviceId: "device-b", deviceGeneration: 2 },
+      origin: "device-trigger",
     });
     const second = store.getState().inspector;
     expect(second.status).toBe("open");
     if (first.status === "open" && second.status === "open") {
       expect(second.sessionId).toBeGreaterThan(first.sessionId);
-      expect(second.descriptor.target).toEqual({ section: "conditions" });
+      expect(second.descriptor.target).toEqual({
+        deviceId: "device-b",
+        deviceGeneration: 2,
+      });
     }
   });
 
@@ -47,13 +50,13 @@ describe("utility slot ownership", () => {
     const store = createUtilityStore();
     store.getState().openInspector(activity);
     store.getState().openInspector({
-      kind: "content-settings",
-      target: { section: "overview" },
-      origin: "content-settings-trigger",
+      kind: "device-detail",
+      target: { deviceId: "device-a", deviceGeneration: 1 },
+      origin: "device-trigger",
     });
     expect(store.getState().inspector).toMatchObject({
       status: "open",
-      descriptor: { kind: "content-settings" },
+      descriptor: { kind: "device-detail" },
     });
   });
 
@@ -127,9 +130,9 @@ describe("utility slot ownership", () => {
     const first = store.getState().inspector;
     if (first.status !== "open") throw new Error("inspector missing");
     store.getState().openInspector({
-      kind: "content-settings",
-      target: { section: "overview" },
-      origin: "content-settings-trigger",
+      kind: "device-detail",
+      target: { deviceId: "device-a", deviceGeneration: 1 },
+      origin: "device-trigger",
     });
 
     expect(store.getState().closeInspector(first.sessionId)).toBe(false);

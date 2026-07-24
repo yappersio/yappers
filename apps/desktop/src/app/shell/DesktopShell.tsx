@@ -63,9 +63,6 @@ function ReadyDesktopShell({
   const activityOpen =
     inspector.status === "open" &&
     inspector.descriptor.kind === "network-activity";
-  const contentSettingsOpen =
-    inspector.status === "open" &&
-    inspector.descriptor.kind === "content-settings";
   const inspectorOpen = inspector.status === "open";
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState(false);
@@ -188,20 +185,12 @@ function ReadyDesktopShell({
           routeTitle={routeTitle}
           routeSummary={routeSummary}
           activityOpen={activityOpen}
-          contentSettingsOpen={contentSettingsOpen}
           refreshing={refreshing}
           onToggleActivity={() =>
             void toggleInspector({
               kind: "network-activity",
               target: { scope: "recent" },
               origin: "activity-trigger",
-            })
-          }
-          onToggleContentSettings={() =>
-            void toggleInspector({
-              kind: "content-settings",
-              target: { section: "overview" },
-              origin: "content-settings-trigger",
             })
           }
           onRefresh={() => void refreshSnapshot()}
