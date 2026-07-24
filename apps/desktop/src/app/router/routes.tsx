@@ -2,6 +2,7 @@ import { CircleAlert } from "lucide-react";
 import { useNavigate } from "react-router";
 
 import { DevicesPanel } from "../../features/devices/DevicesPanel";
+import { HomeRoute } from "../../features/home/HomeRoute";
 import { FriendsHome } from "../../features/people/FriendsHome";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
@@ -10,6 +11,31 @@ import {
   productLocationState,
   productRoutePaths,
 } from "./routeDescriptors";
+
+export function HomeProductRoute() {
+  const state = useCanonicalStore((canonical) => canonical.loadState);
+  const refreshState = useCanonicalStore(
+    (canonical) => canonical.refreshState,
+  );
+  if (
+    state.kind !== "ready" ||
+    state.snapshot.account.state !== "ready" ||
+    state.snapshot.account.backupPending
+  ) {
+    return null;
+  }
+  const { account, backend } = state.snapshot;
+  return (
+    <HomeRoute
+      accountId={account.accountId}
+      profile={account.profile}
+      contacts={account.contacts}
+      devices={account.devices}
+      backend={backend}
+      refreshState={refreshState}
+    />
+  );
+}
 
 export function PeopleRoute() {
   const state = useCanonicalStore((canonical) => canonical.loadState);

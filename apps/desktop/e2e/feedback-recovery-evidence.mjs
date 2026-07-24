@@ -113,7 +113,7 @@ export async function captureRecoveryEvidence({
   await context.addInitScript(installTauriMock, state);
   const page = await context.newPage();
   await page.goto(url);
-  await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
   await page.getByRole("button", { name: "Network activity" }).click();
   await page.getByRole("heading", { name: "Network activity" }).waitFor();
   await page.evaluate(() => {

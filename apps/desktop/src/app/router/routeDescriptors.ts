@@ -1,11 +1,16 @@
+import {
+  backedRouteKind,
+  backedRoutePath,
+  type BackedRouteKind,
+} from "../targets/backedTargetRegistry";
+
 export const productRoutePaths = {
-  people: "/people",
-  devices: "/devices",
+  home: backedRoutePath("home"),
+  people: backedRoutePath("people"),
+  devices: backedRoutePath("devices"),
 } as const;
 
-export type BackedProductRoute =
-  | { kind: "people" }
-  | { kind: "devices" };
+export type BackedProductRoute = { kind: BackedRouteKind };
 
 export interface ProductLocationState {
   accountId: string;
@@ -13,6 +18,8 @@ export interface ProductLocationState {
 
 export function buildProductRoute(route: BackedProductRoute): string {
   switch (route.kind) {
+    case "home":
+      return productRoutePaths.home;
     case "people":
       return productRoutePaths.people;
     case "devices":
@@ -23,18 +30,8 @@ export function buildProductRoute(route: BackedProductRoute): string {
 export function parseBackedProductRoute(
   pathname: string,
 ): BackedProductRoute | null {
-  const normalized =
-    pathname.length > 1 && pathname.endsWith("/")
-      ? pathname.slice(0, -1)
-      : pathname;
-  switch (normalized) {
-    case productRoutePaths.people:
-      return { kind: "people" };
-    case productRoutePaths.devices:
-      return { kind: "devices" };
-    default:
-      return null;
-  }
+  const kind = backedRouteKind(pathname);
+  return kind === null ? null : { kind };
 }
 
 export function productLocationState(accountId: string): ProductLocationState {

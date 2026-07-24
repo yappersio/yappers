@@ -141,7 +141,7 @@ export async function captureLifecycleCleanup({
   await context.addInitScript(installTauriMock, mockState());
   const page = await context.newPage();
   await page.goto(url);
-  await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
   assert.equal(await page.evaluate(() => window.__HUB_TEST__.activeListeners()), 1);
 
   await page.evaluate(async () => {
@@ -150,7 +150,7 @@ export async function captureLifecycleCleanup({
     );
     unmountDesktopApp();
   });
-  await page.getByRole("heading", { name: "Friends", exact: true }).waitFor({
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor({
     state: "detached",
   });
   await page.waitForTimeout(50);
@@ -163,7 +163,7 @@ export async function captureLifecycleCleanup({
     );
     mountDesktopApp(document.getElementById("root"));
   });
-  await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
   await page.getByRole("button", { name: "Network activity" }).click();
   await page.getByRole("heading", { name: "Network activity" }).waitFor();
   const mounted = await resourceSnapshot(page);

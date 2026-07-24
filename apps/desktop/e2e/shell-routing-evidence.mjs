@@ -88,7 +88,7 @@ async function captureHandoffEvidence(
       ),
     readySnapshot,
   );
-  await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
 
   const handoff = page.locator("[data-onboarding-shell-handoff]");
   await handoff.waitFor();
@@ -176,8 +176,10 @@ async function exerciseSecretSafeImport(browser, url, artifacts) {
   assert.equal(await seedInput.inputValue(), twelveWords);
 
   await page.getByRole("button", { name: "Import", exact: true }).click();
-  await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
-  await page.getByText("Imported identity", { exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
+  await page
+    .getByRole("heading", { name: "Imported identity", exact: true })
+    .waitFor();
   const secretLeak = await page.evaluate(() => ({
     body: document.body.textContent?.includes("restore-") ?? false,
     localStorage: Object.values(localStorage).some((value) =>
@@ -259,7 +261,7 @@ async function exerciseSecretSafeCreate(browser, url, artifacts) {
     "confirmed backup words remained during optional profile setup",
   );
   await page.getByRole("button", { name: "Skip for now" }).click();
-  await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
 
   const secretLeak = await page.evaluate(() => ({
     body: document.body.textContent?.includes("sample-") ?? false,
@@ -390,8 +392,8 @@ async function exerciseOptionalProfile(browser, url, artifacts) {
   });
 
   await page.getByRole("button", { name: "Save profile" }).click();
-  await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
-  await page.getByText("İpek", { exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "İpek", exact: true }).waitFor();
   await page.screenshot({
     path: path.join(artifacts, "onboarding-profile-settled.png"),
   });
@@ -633,7 +635,7 @@ async function assertOnboardingRevisionRace(browser, url) {
     newerAccepted: true,
     staleAccepted: false,
   });
-  await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
   assert.equal(
     await page.getByRole("heading", { name: "Your Hub account" }).count(),
     0,

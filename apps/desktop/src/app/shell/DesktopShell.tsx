@@ -1,5 +1,6 @@
 import {
   CircleAlert,
+  House,
   Laptop,
   Pencil,
   UserRound,
@@ -124,7 +125,7 @@ function ReadyDesktopShell({
   if (locationAccountId !== account.accountId) {
     return (
       <Navigate
-        to={productRoutePaths.people}
+        to={productRoutePaths.home}
         replace
         state={productLocationState(account.accountId)}
       />
@@ -145,13 +146,17 @@ function ReadyDesktopShell({
   }
 
   const routeTitle =
-    activeRoute?.kind === "devices"
+    activeRoute?.kind === "home"
+      ? messages.home.title
+      : activeRoute?.kind === "devices"
       ? messages.app.devices
       : activeRoute?.kind === "people"
         ? messages.app.friends
         : messages.app.destinationUnavailable;
   const routeSummary =
-    activeRoute?.kind === "devices"
+    activeRoute?.kind === "home"
+      ? messages.home.introduction
+      : activeRoute?.kind === "devices"
       ? messages.app.activeCount(activeDeviceCount)
       : activeRoute?.kind === "people"
         ? messages.app.connectionCount(acceptedCount)
@@ -236,11 +241,21 @@ function ReadyDesktopShell({
               aria-label={messages.app.primarySections}
             >
               <NavLink
+                to={productRoutePaths.home}
+                state={productLocationState(account.accountId)}
+                className={({ isActive }) => (isActive ? "active" : undefined)}
+                aria-label={messages.home.title}
+                data-route-focus-fallback
+                end
+              >
+                <House aria-hidden="true" size={18} />
+                <span>{messages.home.title}</span>
+              </NavLink>
+              <NavLink
                 to={productRoutePaths.people}
                 state={productLocationState(account.accountId)}
                 className={({ isActive }) => (isActive ? "active" : undefined)}
                 aria-label={messages.app.friends}
-                data-route-focus-fallback
                 end
               >
                 <UsersRound aria-hidden="true" size={18} />

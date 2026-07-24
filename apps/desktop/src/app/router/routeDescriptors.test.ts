@@ -10,6 +10,7 @@ import {
 
 describe("product route descriptors", () => {
   it.each<BackedProductRoute>([
+    { kind: "home" },
     { kind: "people" },
     { kind: "devices" },
   ])("round trips the $kind route", (descriptor) => {
@@ -24,7 +25,6 @@ describe("product route descriptors", () => {
 
   it.each([
     "/",
-    "/home",
     "/activity",
     "/settings",
     "/messages",

@@ -1,0 +1,30 @@
+export const backedRouteTargets = [
+  { kind: "home", path: "/home", placement: "anchored" },
+  { kind: "people", path: "/people", placement: "anchored" },
+  { kind: "devices", path: "/devices", placement: "entity" },
+] as const;
+
+export const backedUtilityTargets = [
+  { kind: "network-activity", slot: "inspector" },
+  { kind: "content-settings", slot: "inspector" },
+] as const;
+
+export type BackedRouteKind = (typeof backedRouteTargets)[number]["kind"];
+
+export function backedRoutePath(kind: BackedRouteKind): string {
+  const target = backedRouteTargets.find((candidate) => candidate.kind === kind);
+  if (target === undefined) {
+    throw new Error(`Unsupported backed target: ${kind}`);
+  }
+  return target.path;
+}
+
+export function backedRouteKind(pathname: string): BackedRouteKind | null {
+  const normalized =
+    pathname.length > 1 && pathname.endsWith("/")
+      ? pathname.slice(0, -1)
+      : pathname;
+  return (
+    backedRouteTargets.find((target) => target.path === normalized)?.kind ?? null
+  );
+}

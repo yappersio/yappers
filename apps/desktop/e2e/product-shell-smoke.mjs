@@ -49,20 +49,42 @@ try {
   });
 
   await page.goto(url);
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
+  assert.deepEqual(await productRouterState(page), {
+    pathname: "/home",
+    accountId: "a".repeat(64),
+  });
+  await page.evaluate(() => document.fonts.ready);
+  await assertFoundationFonts(page);
+  await assertLayout(page, "home desktop");
+  await assertTruthfulHome(page);
+  await page.screenshot({ path: path.join(artifacts, "home-1280.png") });
+  await page.evaluate(() => {
+    window.__HUB_TEST__.shellNode = document.querySelector(".product-shell");
+  });
+  await page.getByRole("button", { name: "Open activity" }).click();
+  await page.getByRole("heading", { name: "Network activity" }).waitFor();
+  assert.equal(
+    await page.evaluate(
+      () => window.__HUB_TEST__.shellNode === document.querySelector(".product-shell"),
+    ),
+    true,
+    "Activity update remounted the product shell",
+  );
+  await page.getByRole("button", { name: "Close activity" }).click();
+  await page.getByRole("link", { name: "Friends", exact: true }).click();
   await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
   assert.equal(new URL(page.url()).pathname, "/", "memory routing changed the WebView URL");
   assert.deepEqual(await productRouterState(page), {
     pathname: "/people",
     accountId: "a".repeat(64),
   });
-  await page.evaluate(() => document.fonts.ready);
   const startupOrder = await page.evaluate(() => window.__HUB_TEST__.startupOrder());
   assert.ok(
     startupOrder.indexOf("listen") >= 0 &&
       startupOrder.indexOf("listen") < startupOrder.indexOf("get_app_snapshot"),
     `state listener must register before initial snapshot fetch: ${startupOrder.join(", ")}`,
   );
-  await assertFoundationFonts(page);
   assert.equal(await page.evaluate(() => window.__HUB_TEST__.activeListeners()), 1);
   await assertLayout(page, "desktop");
   await page.screenshot({ path: path.join(artifacts, "friends-1280.png") });
@@ -168,7 +190,7 @@ try {
     },
     { accountId: nextAccount },
   );
-  await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
   assert.equal(
     await page
       .locator(".feedback-ribbon")
@@ -188,19 +210,27 @@ try {
     async ({ accountId }) => {
       const { productRouter } = await import("/src/app/router/router.tsx");
       return (
-        productRouter.state.location.pathname === "/people" &&
+        productRouter.state.location.pathname === "/home" &&
         productRouter.state.location.state?.accountId === accountId
       );
     },
     { accountId: nextAccount },
   );
   assert.deepEqual(await productRouterState(page), {
-    pathname: "/people",
+    pathname: "/home",
     accountId: nextAccount,
   });
 
-  await page.setViewportSize({ width: 720, height: 520 });
+  await page.setViewportSize({ width: 720, height: 1200 });
   await assertLayout(page, "compact");
+  await assertTruthfulHome(page);
+  await page.screenshot({
+    path: path.join(artifacts, "home-720.png"),
+    fullPage: true,
+  });
+  await page.setViewportSize({ width: 720, height: 520 });
+  await page.getByRole("link", { name: "Friends", exact: true }).click();
+  await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
   await page.screenshot({ path: path.join(artifacts, "friends-720.png") });
   await page.screenshot({
     path: path.join(artifacts, "shell-product-people-compact.png"),
@@ -229,6 +259,12 @@ try {
 
   await page.setViewportSize({ width: 390, height: 844 });
   await assertLayout(page, "mobile");
+  await page.getByRole("link", { name: "Home", exact: true }).click();
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
+  await assertTruthfulHome(page);
+  await page.screenshot({ path: path.join(artifacts, "home-390.png"), fullPage: true });
+  await page.getByRole("link", { name: "Friends", exact: true }).click();
+  await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
   await page.screenshot({ path: path.join(artifacts, "friends-390.png"), fullPage: true });
 
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -253,7 +289,7 @@ try {
   await fallbackContext.route("**/*.woff2", (route) => route.abort());
   const fallbackPage = await fallbackContext.newPage();
   await fallbackPage.goto(url);
-  await fallbackPage.getByRole("heading", { name: "Friends", exact: true }).waitFor();
+  await fallbackPage.getByRole("heading", { name: "Home", exact: true }).waitFor();
   await assertLayout(fallbackPage, "font fallback");
   await assertNoTextClipping(fallbackPage, "font fallback");
   await fallbackContext.close();
@@ -325,6 +361,24 @@ async function assertLayout(page, label) {
   } else {
     assert.ok(result.sidebar.bottom <= result.view.top + 1, `${label}: sidebar overlaps mobile view`);
   }
+}
+
+async function assertTruthfulHome(page) {
+  const text = await page.locator(".home-surface").innerText();
+  for (const unsupported of ["Spaces", "Files", "Apps"]) {
+    assert.equal(
+      text.includes(unsupported),
+      false,
+      `Home exposed unsupported ${unsupported} surface`,
+    );
+  }
+  assert.equal(
+    /\b(?:connected|healthy|online)\b/iu.test(text),
+    false,
+    "Home inferred connected, healthy, or online state",
+  );
+  assert.match(text, /Network runtime is running/u);
+  assert.match(text, /does not prove peer availability/u);
 }
 
 async function assertFocused(page, locator, label) {
@@ -430,7 +484,7 @@ async function captureSnapshotCoordinatorEvidence({ browser, url, artifacts }) {
   await errorPage.screenshot({ path: path.join(artifacts, "shell-startup-error.png") });
   await errorPage.evaluate(() => window.__HUB_TEST__.allowStartup());
   await errorPage.getByRole("button", { name: "Retry" }).click();
-  await errorPage.getByRole("heading", { name: "Friends", exact: true }).waitFor();
+  await errorPage.getByRole("heading", { name: "Home", exact: true }).waitFor();
   assert.equal(await errorPage.evaluate(() => window.__HUB_TEST__.activeListeners()), 1);
   await errorContext.close();
 

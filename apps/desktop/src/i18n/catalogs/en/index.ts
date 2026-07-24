@@ -3,6 +3,7 @@ import { appMessages } from "./app";
 import { commonMessages } from "./common";
 import { deviceMessages } from "./devices";
 import { feedbackMessages } from "./feedback";
+import { homeMessages } from "./home";
 import { onboardingMessages } from "./onboarding";
 import { peopleMessages } from "./people";
 import { profileMessages } from "./profile";
@@ -16,6 +17,7 @@ export const enCatalog = {
   people: peopleMessages,
   devices: deviceMessages,
   feedback: feedbackMessages,
+  home: homeMessages,
   activity: activityMessages,
   settings: settingsMessages,
   profile: profileMessages,

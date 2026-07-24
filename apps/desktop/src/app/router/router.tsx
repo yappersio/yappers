@@ -8,6 +8,7 @@ import {
 } from "./routeDescriptors";
 import {
   DevicesRoute,
+  HomeProductRoute,
   PeopleRoute,
   ProductNotFoundRoute,
 } from "./routes";
@@ -21,7 +22,11 @@ export const productRouter = createMemoryRouter(
       children: [
         {
           index: true,
-          element: <Navigate to={productRoutePaths.people} replace />,
+          element: <Navigate to={productRoutePaths.home} replace />,
+        },
+        {
+          path: productRoutePaths.home.slice(1),
+          element: <HomeProductRoute />,
         },
         {
           path: productRoutePaths.people.slice(1),
@@ -38,7 +43,7 @@ export const productRouter = createMemoryRouter(
       ],
     },
   ],
-  { initialEntries: [productRoutePaths.people] },
+  { initialEntries: [productRoutePaths.home] },
 );
 
 let activeAccountId: string | null = null;
@@ -50,7 +55,7 @@ export async function activateProductAccount(accountId: string): Promise<void> {
   }
   activationGeneration += 1;
   const generation = activationGeneration;
-  await productRouter.navigate(productRoutePaths.people, {
+  await productRouter.navigate(productRoutePaths.home, {
     replace: true,
     state: productLocationState(accountId),
   });
