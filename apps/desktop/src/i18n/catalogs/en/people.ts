@@ -25,7 +25,7 @@ export const peopleMessages = {
       case "pending":
         return "Pending";
       case "accepted":
-        return "Connected";
+        return "Accepted";
       case "ignored":
         return "Ignored";
       case "blocked":

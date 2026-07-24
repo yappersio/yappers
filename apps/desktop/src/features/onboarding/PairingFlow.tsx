@@ -66,7 +66,9 @@ export function PairingFlow({
           }
           error={error}
           actionLabel={
-            pending ? messages.app.connecting : messages.onboarding.retrySync
+            pending
+              ? messages.onboarding.resumingSync
+              : messages.onboarding.retrySync
           }
           onAction={onResume}
           pending={pending}

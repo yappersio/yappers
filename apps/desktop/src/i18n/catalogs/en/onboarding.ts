@@ -33,6 +33,7 @@ export const onboardingMessages = {
   pairingCancelling: "Cancelling pairing",
   pairingCancellingDetail: "The connection is being closed securely.",
   resumeSync: "Resume sync",
+  resumingSync: "Resuming sync",
   historyUnavailable:
     "Bring one of your previous devices online to retrieve account history.",
   syncCanResume: "The interrupted sync can resume from its safe checkpoint.",

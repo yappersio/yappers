@@ -16,6 +16,10 @@ import {
   captureRecoveryEvidence,
   exerciseFeedback,
 } from "./feedback-recovery-evidence.mjs";
+import {
+  captureLifecycleCleanup,
+  exerciseAccessibilityModes,
+} from "./accessibility-modes-evidence.mjs";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, "..");
 const repoRoot = path.resolve(desktopDir, "..", "..");
@@ -150,6 +154,7 @@ try {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.getByRole("button", { name: "Return to People" }).click();
   await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
+  await exerciseAccessibilityModes({ page, artifacts });
   await exerciseUtilityLayer({ page, artifacts, assertFocused });
   await exerciseFeedback({ page, artifacts, assertFocused });
 
@@ -262,6 +267,7 @@ try {
   await captureSnapshotCoordinatorEvidence({ browser, url, artifacts });
   await captureRouteGateEvidence({ browser, url, artifacts });
   await captureRecoveryEvidence({ browser, url, artifacts });
+  await captureLifecycleCleanup({ browser, url, artifacts });
 } finally {
   await browser?.close();
   server.kill();

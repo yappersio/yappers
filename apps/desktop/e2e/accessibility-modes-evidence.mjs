@@ -1,0 +1,277 @@
+import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
+
+import { installTauriMock, mockState } from "./product-shell-mock.mjs";
+
+const keyboardTargets = [
+  "Content sharing settings",
+  "Network activity",
+  "Refresh status",
+  "Edit profile",
+  "Friends",
+  "Devices",
+];
+
+export async function exerciseAccessibilityModes({ page, artifacts }) {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.screenshot({
+    path: path.join(artifacts, "phase-01-final-desktop.png"),
+  });
+
+  const reached = await collectTabOrder(page, 30);
+  for (const target of keyboardTargets) {
+    assert.ok(
+      reached.includes(target),
+      `keyboard order did not reach ${target}: ${reached.join(" | ")}`,
+    );
+  }
+
+  await openAndDismiss(
+    page,
+    "Content sharing settings",
+    "Content sharing",
+  );
+  await openAndDismiss(page, "Network activity", "Network activity");
+  await openAndDismiss(page, "Edit profile", "Edit profile", "dialog");
+
+  await page.getByRole("link", { name: "Devices", exact: true }).focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole("heading", { name: "Devices", exact: true }).waitFor();
+  await page.getByRole("link", { name: "Friends", exact: true }).focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
+
+  await page.setViewportSize({ width: 560, height: 700 });
+  await assertNoPrimaryActionClipping(page, "compact");
+  await page.screenshot({
+    path: path.join(artifacts, "phase-01-final-compact.png"),
+    fullPage: true,
+  });
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.emulateMedia({ forcedColors: "active" });
+  await assertBoundaries(page, "forced colors");
+  await page.screenshot({
+    path: path.join(artifacts, "phase-01-final-forced-colors.png"),
+  });
+  await page.emulateMedia({ forcedColors: "none" });
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  assert.equal(
+    await page.evaluate(() =>
+      getComputedStyle(document.documentElement)
+        .getPropertyValue("--hub-motion-route")
+        .trim(),
+    ),
+    "0ms",
+    "reduced motion did not remove route motion",
+  );
+  await page.screenshot({
+    path: path.join(artifacts, "phase-01-final-reduced-motion.png"),
+  });
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+
+  await page.evaluate(() => {
+    document.documentElement.dataset.hubReducedTransparency = "true";
+  });
+  await page.getByRole("button", { name: "Edit profile" }).focus();
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Edit profile" });
+  await dialog.waitFor();
+  const reducedTransparency = await dialog.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return {
+      backdropFilter: style.backdropFilter,
+      borderStyle: style.borderStyle,
+      borderWidth: style.borderWidth,
+    };
+  });
+  assert.equal(
+    reducedTransparency.backdropFilter,
+    "none",
+    "reduced transparency retained backdrop blur",
+  );
+  assert.notEqual(
+    reducedTransparency.borderStyle,
+    "none",
+    "reduced transparency removed the dialog boundary",
+  );
+  assert.notEqual(
+    reducedTransparency.borderWidth,
+    "0px",
+    "reduced transparency removed the dialog boundary width",
+  );
+  await page.screenshot({
+    path: path.join(
+      artifacts,
+      "phase-01-final-reduced-transparency.png",
+    ),
+  });
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => {
+    delete document.documentElement.dataset.hubReducedTransparency;
+  });
+  await writeFile(
+    path.join(artifacts, "phase-01-accessibility-matrix.json"),
+    `${JSON.stringify(
+      {
+        keyboardTargets,
+        reached,
+        compactPrimaryActions: "not-clipped",
+        forcedColors: "boundaries-preserved",
+        reducedMotion: "route-motion-0ms",
+        reducedTransparency,
+      },
+      null,
+      2,
+    )}\n`,
+    "utf8",
+  );
+}
+
+export async function captureLifecycleCleanup({
+  browser,
+  url,
+  artifacts,
+}) {
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+  });
+  await context.addInitScript(installTauriMock, mockState());
+  const page = await context.newPage();
+  await page.goto(url);
+  await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.__HUB_TEST__.activeListeners()), 1);
+
+  await page.evaluate(async () => {
+    const { unmountDesktopApp } = await import(
+      "/src/app/mountDesktopApp.tsx"
+    );
+    unmountDesktopApp();
+  });
+  await page.getByRole("heading", { name: "Friends", exact: true }).waitFor({
+    state: "detached",
+  });
+  await page.waitForTimeout(50);
+  const baseline = await resourceSnapshot(page);
+  assert.equal(baseline.stateListeners, 0);
+
+  await page.evaluate(async () => {
+    const { mountDesktopApp } = await import(
+      "/src/app/mountDesktopApp.tsx"
+    );
+    mountDesktopApp(document.getElementById("root"));
+  });
+  await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Network activity" }).click();
+  await page.getByRole("heading", { name: "Network activity" }).waitFor();
+  const mounted = await resourceSnapshot(page);
+  assert.equal(mounted.stateListeners, 1);
+  assert.ok(
+    mounted.windowKeydown > baseline.windowKeydown,
+    "utility keyboard listener did not mount",
+  );
+
+  await page.evaluate(async () => {
+    const { unmountDesktopApp } = await import(
+      "/src/app/mountDesktopApp.tsx"
+    );
+    unmountDesktopApp();
+  });
+  await page.waitForTimeout(50);
+  const afterTeardown = await resourceSnapshot(page);
+  assert.deepEqual(
+    afterTeardown,
+    baseline,
+    "timers/listeners did not return to the unmounted baseline",
+  );
+
+  await writeFile(
+    path.join(artifacts, "phase-01-listener-cleanup.json"),
+    `${JSON.stringify({ baseline, mounted, afterTeardown }, null, 2)}\n`,
+    "utf8",
+  );
+  await context.close();
+}
+
+async function collectTabOrder(page, attempts) {
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+  });
+  const reached = [];
+  for (let index = 0; index < attempts; index += 1) {
+    await page.keyboard.press("Tab");
+    const label = await page.evaluate(() => {
+      const element = document.activeElement;
+      if (!(element instanceof HTMLElement)) return "";
+      return (
+        element.getAttribute("aria-label") ??
+        element.textContent?.trim() ??
+        ""
+      );
+    });
+    if (label !== "") reached.push(label.replace(/\s+/g, " "));
+  }
+  return reached;
+}
+
+async function openAndDismiss(page, buttonName, headingName, role = "heading") {
+  await page.getByRole("button", { name: buttonName }).focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole(role, { name: headingName }).waitFor();
+  await page.keyboard.press("Escape");
+  await page.getByRole(role, { name: headingName }).waitFor({
+    state: "detached",
+  });
+}
+
+async function assertNoPrimaryActionClipping(page, label) {
+  const clipped = await page.evaluate(() =>
+    [...document.querySelectorAll("button, a[href]")]
+      .filter((element) => {
+        const style = getComputedStyle(element);
+        return (
+          element.clientWidth > 0 &&
+          element.clientHeight > 0 &&
+          ((style.overflowX !== "visible" &&
+            element.scrollWidth > element.clientWidth + 1) ||
+            (style.overflowY !== "visible" &&
+              element.scrollHeight > element.clientHeight + 1))
+        );
+      })
+      .map((element) => element.getAttribute("aria-label") ?? element.textContent),
+  );
+  assert.deepEqual(clipped, [], `${label}: primary action clipped`);
+}
+
+async function assertBoundaries(page, label) {
+  const result = await page.evaluate(() => {
+    const shell = document.querySelector(".product-shell");
+    const view = document.querySelector(".product-view");
+    return [shell, view].map((element) => {
+      const style = getComputedStyle(element);
+      return {
+        borderColor: style.borderColor,
+        backgroundColor: style.backgroundColor,
+      };
+    });
+  });
+  assert.equal(result.length, 2, `${label}: shell regions missing`);
+  for (const boundary of result) {
+    assert.notEqual(
+      boundary.backgroundColor,
+      "rgba(0, 0, 0, 0)",
+      `${label}: region lost its surface`,
+    );
+  }
+}
+
+async function resourceSnapshot(page) {
+  return page.evaluate(() => ({
+    stateListeners: window.__HUB_TEST__.activeListeners(),
+    ...window.__HUB_TEST__.resources(),
+  }));
+}

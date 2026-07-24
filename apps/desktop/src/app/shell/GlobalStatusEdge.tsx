@@ -101,28 +101,78 @@ export function CoarseNetworkStatus({
   state: AppSnapshot["backend"]["network"]["state"];
 }) {
   const { messages } = useI18n();
-  if (state === "ready") {
-    return (
-      <div className="sidebar-network ready">
-        <CircleCheck aria-hidden="true" size={16} />
-        <span>
-          <strong>{messages.app.connected}</strong>
-          <small>{messages.app.irohNetworkReady}</small>
-        </span>
-      </div>
-    );
-  }
+  const descriptor = coarseNetworkState(state);
   return (
-    <div className="sidebar-network">
-      <CircleAlert aria-hidden="true" size={16} />
+    <div
+      className={`sidebar-network${descriptor.tone === "running" ? " ready" : ""}`}
+      data-network-state={state}
+    >
+      {descriptor.tone === "running" ? (
+        <CircleCheck aria-hidden="true" size={16} />
+      ) : descriptor.tone === "pending" ? (
+        <LoaderCircle className="button-spinner" aria-hidden="true" size={16} />
+      ) : (
+        <CircleAlert aria-hidden="true" size={16} />
+      )}
       <span>
-        <strong>
-          {state === "starting" || state === "waiting_for_account"
-            ? messages.app.connecting
-            : messages.app.offline}
-        </strong>
-        <small>{messages.app.outboxPreserved}</small>
+        <strong>{messages.app[descriptor.title]}</strong>
+        <small>{messages.app[descriptor.detail]}</small>
       </span>
     </div>
   );
+}
+
+export type CoarseNetworkDescriptor = {
+  tone: "running" | "pending" | "unavailable";
+  title:
+    | "networkServiceRunning"
+    | "networkServiceStarting"
+    | "networkWaitingForAccount"
+    | "networkNotConfigured"
+    | "networkServiceError"
+    | "networkServiceStopped";
+  detail: "peerPresenceNotInferred" | "durableOutboxPreserved";
+};
+
+export function coarseNetworkState(
+  state: AppSnapshot["backend"]["network"]["state"],
+): CoarseNetworkDescriptor {
+  switch (state) {
+    case "ready":
+      return {
+        tone: "running",
+        title: "networkServiceRunning",
+        detail: "peerPresenceNotInferred",
+      };
+    case "starting":
+      return {
+        tone: "pending",
+        title: "networkServiceStarting",
+        detail: "durableOutboxPreserved",
+      };
+    case "waiting_for_account":
+      return {
+        tone: "pending",
+        title: "networkWaitingForAccount",
+        detail: "durableOutboxPreserved",
+      };
+    case "unconfigured":
+      return {
+        tone: "unavailable",
+        title: "networkNotConfigured",
+        detail: "durableOutboxPreserved",
+      };
+    case "error":
+      return {
+        tone: "unavailable",
+        title: "networkServiceError",
+        detail: "durableOutboxPreserved",
+      };
+    case "stopped":
+      return {
+        tone: "unavailable",
+        title: "networkServiceStopped",
+        detail: "durableOutboxPreserved",
+      };
+  }
 }

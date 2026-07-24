@@ -1,4 +1,80 @@
 export function installTauriMock(initial) {
+  const nativeSetTimeout = window.setTimeout.bind(window);
+  const nativeClearTimeout = window.clearTimeout.bind(window);
+  const nativeSetInterval = window.setInterval.bind(window);
+  const nativeClearInterval = window.clearInterval.bind(window);
+  const activeTimeouts = new Set();
+  const activeIntervals = new Set();
+  window.setTimeout = (handler, delay, ...args) => {
+    let timerId;
+    const trackedHandler = (...handlerArgs) => {
+      activeTimeouts.delete(timerId);
+      if (typeof handler === "function") {
+        handler(...handlerArgs);
+      } else {
+        Function(handler)();
+      }
+    };
+    timerId = nativeSetTimeout(trackedHandler, delay, ...args);
+    activeTimeouts.add(timerId);
+    return timerId;
+  };
+  window.clearTimeout = (timerId) => {
+    activeTimeouts.delete(timerId);
+    nativeClearTimeout(timerId);
+  };
+  window.setInterval = (handler, delay, ...args) => {
+    const timerId = nativeSetInterval(handler, delay, ...args);
+    activeIntervals.add(timerId);
+    return timerId;
+  };
+  window.clearInterval = (timerId) => {
+    activeIntervals.delete(timerId);
+    nativeClearInterval(timerId);
+  };
+
+  const listenerRecords = [];
+  function trackListeners(target, targetName) {
+    const nativeAdd = target.addEventListener.bind(target);
+    const nativeRemove = target.removeEventListener.bind(target);
+    target.addEventListener = (type, listener, options) => {
+      const capture =
+        typeof options === "boolean" ? options : Boolean(options?.capture);
+      if (
+        !listenerRecords.some(
+          (record) =>
+            record.targetName === targetName &&
+            record.type === type &&
+            record.listener === listener &&
+            record.capture === capture,
+        )
+      ) {
+        listenerRecords.push({
+          targetName,
+          type,
+          listener,
+          capture,
+        });
+      }
+      nativeAdd(type, listener, options);
+    };
+    target.removeEventListener = (type, listener, options) => {
+      const capture =
+        typeof options === "boolean" ? options : Boolean(options?.capture);
+      const index = listenerRecords.findIndex(
+        (record) =>
+          record.targetName === targetName &&
+          record.type === type &&
+          record.listener === listener &&
+          record.capture === capture,
+      );
+      if (index >= 0) listenerRecords.splice(index, 1);
+      nativeRemove(type, listener, options);
+    };
+  }
+  trackListeners(window, "window");
+  trackListeners(document, "document");
+
   const callbacks = {};
   let nextCallback = 1;
   let nextEvent = 1;
@@ -114,6 +190,23 @@ export function installTauriMock(initial) {
     },
     snapshotFetches: () => snapshotFetches,
     activeListeners: () => listeners.size,
+    resources: () => ({
+      timeouts: activeTimeouts.size,
+      intervals: activeIntervals.size,
+      windowKeydown: listenerRecords.filter(
+        (record) =>
+          record.targetName === "window" && record.type === "keydown",
+      ).length,
+      documentKeydown: listenerRecords.filter(
+        (record) =>
+          record.targetName === "document" && record.type === "keydown",
+      ).length,
+      documentPointerdown: listenerRecords.filter(
+        (record) =>
+          record.targetName === "document" &&
+          record.type === "pointerdown",
+      ).length,
+    }),
     releaseSnapshot: () => startupRelease?.(),
     holdNextSnapshot() {
       nextSnapshotGate = new Promise((resolve) => {

@@ -1,4 +1,4 @@
-import { CircleAlert, CircleCheck } from "lucide-react";
+import { CircleAlert } from "lucide-react";
 
 import type {
   AccountBackupResponse,
@@ -12,6 +12,7 @@ import { SolidSurface } from "../shared/ui/material/Surfaces";
 import { HubButton } from "../shared/ui/primitive/HubButton";
 import { HubStatus } from "../shared/ui/primitive/HubStatus";
 import type { LoadState } from "../state/canonical/canonicalStore";
+import { coarseNetworkState } from "./shell/GlobalStatusEdge";
 
 export function AppContent({
   state,
@@ -197,28 +198,30 @@ function ConnectionStatus({
       </span>
     );
   }
-  if (!accountReady || networkState === "ready") {
+  if (!accountReady) {
     return (
-      <span className="health-ok">
-        <CircleCheck aria-hidden="true" size={16} />
-        {messages.app.ready}
-      </span>
-    );
-  }
-  if (networkState === "starting" || networkState === "waiting_for_account") {
-    return (
-      <span className="health-pending">
-        <span className="spinner" aria-hidden="true" />
-        {messages.app.connecting}
-      </span>
-    );
-  }
-  return (
-      <HubStatus
-        variant="offline"
-        icon={<CircleAlert aria-hidden="true" size={16} />}
-      >
-        {messages.app.offline}
+      <HubStatus variant="info">
+        {messages.app.accountNotConfigured}
       </HubStatus>
+    );
+  }
+  const descriptor = coarseNetworkState(networkState);
+  return (
+    <HubStatus
+      variant={
+        descriptor.tone === "running"
+          ? "success"
+          : descriptor.tone === "pending"
+            ? "pending"
+            : "offline"
+      }
+      icon={
+        descriptor.tone === "unavailable" ? (
+          <CircleAlert aria-hidden="true" size={16} />
+        ) : undefined
+      }
+    >
+      {messages.app[descriptor.title]}
+    </HubStatus>
   );
 }
