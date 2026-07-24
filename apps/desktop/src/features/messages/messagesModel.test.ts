@@ -1,7 +1,16 @@
 import { describe, expect, it } from "vitest";
 
-import type { ContactSnapshot } from "../../bridge/backend";
-import { conversationEligibility } from "./messagesModel";
+import type {
+  ContactSnapshot,
+  ConversationMessageSnapshot,
+} from "../../bridge/backend";
+import {
+  chronologicalMessages,
+  compareDecimalStrings,
+  conversationEligibility,
+  highestIncomingArchiveSequence,
+  mergeNewestFirstMessages,
+} from "./messagesModel";
 
 const contacts: ContactSnapshot[] = [
   contact("accepted", "accepted"),
@@ -45,6 +54,48 @@ describe("Classic conversation eligibility", () => {
   });
 });
 
+describe("conversation history model", () => {
+  const newest = message("delivery-3", "3", "outgoing");
+  const middle = message("delivery-2", "2", "incoming");
+  const oldest = message("delivery-1", "1", "incoming");
+
+  it("deduplicates stable delivery and archive identities", () => {
+    const duplicateArchive = {
+      ...oldest,
+      deliveryId: "another-delivery",
+      archiveSeq: middle.archiveSeq,
+    };
+    expect(
+      mergeNewestFirstMessages(
+        [newest, middle],
+        [middle, duplicateArchive, oldest],
+        "older",
+      ).map((item) => item.deliveryId),
+    ).toEqual(["delivery-3", "delivery-2", "delivery-1"]);
+  });
+
+  it("uses a pure adapter for chronological rendering", () => {
+    const source = [newest, middle, oldest];
+    expect(chronologicalMessages(source).map((item) => item.archiveSeq)).toEqual(
+      ["1", "2", "3"],
+    );
+    expect(source.map((item) => item.archiveSeq)).toEqual(["3", "2", "1"]);
+  });
+
+  it("compares and selects decimal strings without Number coercion", () => {
+    expect(compareDecimalStrings("9007199254740993", "9007199254740992")).toBe(
+      1,
+    );
+    expect(
+      highestIncomingArchiveSequence([
+        message("a", "9007199254740992", "incoming"),
+        message("b", "18446744073709551614", "incoming"),
+        message("c", "18446744073709551615", "outgoing"),
+      ]),
+    ).toBe("18446744073709551614");
+  });
+});
+
 function contact(
   accountId: string,
   state: ContactSnapshot["state"],
@@ -63,5 +114,22 @@ function contact(
     canAccept: state === "pending",
     canIgnore: state === "pending",
     canBlock: state !== "blocked",
+  };
+}
+
+function message(
+  deliveryId: string,
+  archiveSeq: string,
+  direction: ConversationMessageSnapshot["direction"],
+): ConversationMessageSnapshot {
+  return {
+    direction,
+    peerAccountId: "peer",
+    deliveryId,
+    packetId: `${deliveryId}-packet`,
+    createdAtMs: 100,
+    admittedAtMs: 101,
+    archiveSeq,
+    text: deliveryId,
   };
 }

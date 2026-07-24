@@ -10,14 +10,17 @@ import {
 import type { ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { shortId } from "../../shared/format/shortId";
+import { ConversationPanel } from "./ConversationPanel";
 import { conversationEligibility } from "./messagesModel";
 
 export function MessagesRoute({
   accountId,
   contacts,
+  canonicalRevision,
 }: {
   accountId: string;
   contacts: ContactSnapshot[];
+  canonicalRevision: number;
 }) {
   const { messages } = useI18n();
   const { peerAccountId } = useParams<{ peerAccountId?: string }>();
@@ -99,7 +102,11 @@ export function MessagesRoute({
           <p>{messages.messages.localHistoryNotice}</p>
         </div>
       </header>
-      <div className="messages-conversation-plane" aria-hidden="true" />
+      <ConversationPanel
+        accountId={accountId}
+        contact={eligibility.contact}
+        canonicalRevision={canonicalRevision}
+      />
     </section>
   );
 }

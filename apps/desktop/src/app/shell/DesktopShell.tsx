@@ -5,6 +5,7 @@ import { Navigate, Outlet, useLocation } from "react-router";
 
 import type { AccountSnapshot, AppSnapshot } from "../../bridge/backend";
 import { HubDock } from "../../features/dock/HubDock";
+import { conversationStore } from "../../features/messages/conversationStore";
 import { useI18n } from "../../i18n/I18nProvider";
 import type { PersistedEntityRef } from "../../shared/entities/EntityRef";
 import {
@@ -76,6 +77,11 @@ function ReadyDesktopShell({
   const activeDeviceCount = account.devices.items.filter(
     (device) => device.status === "active",
   ).length;
+
+  useEffect(() => {
+    conversationStore.getState().activateAccount(account.accountId);
+    return () => conversationStore.getState().reset();
+  }, [account.accountId]);
 
   useEffect(() => {
     let cancelled = false;

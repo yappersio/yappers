@@ -95,6 +95,11 @@ export function installTauriMock(initial) {
   let recentActivityCalls = 0;
   let activityPageCalls = 0;
   const activityPageCursors = [];
+  let conversationPageCalls = 0;
+  const conversationPageCursors = [];
+  const conversationReadCalls = [];
+  let nextConversationGate = null;
+  let releaseNextConversation = null;
   const deliveryActionCalls = [];
   let contentSettingsCalls = 0;
   const contentPolicyCalls = [];
@@ -107,6 +112,7 @@ export function installTauriMock(initial) {
   let activity = structuredClone(initial.activity);
   let providerActivity = structuredClone(initial.providerActivity ?? []);
   let activityPages = structuredClone(initial.activityPages ?? []);
+  let conversationPages = structuredClone(initial.conversationPages ?? []);
   let settings = structuredClone(initial.settings);
   let nextFriendOutcome = null;
   let nextRevokeOutcome = null;
@@ -178,6 +184,7 @@ export function installTauriMock(initial) {
         failCode = "mock_command_failed";
         if (command === "get_recent_activity") recentActivityCalls += 1;
         if (command === "get_activity_page") activityPageCalls += 1;
+        if (command === "get_conversation_page") conversationPageCalls += 1;
         if (command === "get_content_resource_settings") contentSettingsCalls += 1;
         if (command === "update_content_resource_settings") {
           contentPolicyCalls.push(structuredClone(args.settings));
@@ -385,6 +392,39 @@ export function installTauriMock(initial) {
             revision: snapshot.revision,
             items: structuredClone(activity),
             nextCursor: null,
+          };
+        case "get_conversation_page": {
+          conversationPageCalls += 1;
+          conversationPageCursors.push(args.beforeSeq ?? null);
+          if (nextConversationGate !== null) {
+            await nextConversationGate;
+            nextConversationGate = null;
+            releaseNextConversation = null;
+          }
+          const configured = conversationPages.find(
+            (entry) => entry.beforeSeq === (args.beforeSeq ?? null),
+          );
+          if (configured !== undefined) {
+            return {
+              ...structuredClone(configured.response),
+              revision: snapshot.revision,
+            };
+          }
+          return {
+            revision: snapshot.revision,
+            messages: [],
+            nextBeforeSeq: null,
+            readThroughSeq: null,
+          };
+        }
+        case "mark_conversation_read":
+          conversationReadCalls.push({
+            peerAccountId: args.peerAccountId,
+            archiveSeq: args.archiveSeq,
+          });
+          return {
+            revision: snapshot.revision,
+            readThroughSeq: args.archiveSeq,
           };
         case "retry_delivery":
         case "cancel_delivery": {
@@ -605,6 +645,9 @@ export function installTauriMock(initial) {
     recentActivityCalls: () => recentActivityCalls,
     activityPageCalls: () => activityPageCalls,
     activityPageCursors: () => structuredClone(activityPageCursors),
+    conversationPageCalls: () => conversationPageCalls,
+    conversationPageCursors: () => conversationPageCursors.slice(),
+    conversationReadCalls: () => structuredClone(conversationReadCalls),
     deliveryActionCalls: () => structuredClone(deliveryActionCalls),
     contentSettingsCalls: () => contentSettingsCalls,
     contentPolicyCalls: () => structuredClone(contentPolicyCalls),
@@ -654,6 +697,17 @@ export function installTauriMock(initial) {
     },
     setNextDeliveryActionOutcome(outcome) {
       nextDeliveryActionOutcome = structuredClone(outcome);
+    },
+    setConversationPages(pages) {
+      conversationPages = structuredClone(pages);
+    },
+    holdNextConversationPage() {
+      nextConversationGate = new Promise((resolve) => {
+        releaseNextConversation = resolve;
+      });
+    },
+    releaseNextConversationPage() {
+      releaseNextConversation?.();
     },
     holdNextFriendRequest() {
       nextFriendRequestGate = new Promise((resolve) => {
@@ -870,6 +924,7 @@ export function mockState() {
         backupPending: false,
       },
     },
+    conversationPages: mockConversationPages(accountB),
     activity: [
       {
         deliveryId: "delivery-1",
@@ -910,5 +965,45 @@ export function mockState() {
       contentCount: 2,
       decision: "allowed",
     },
+  };
+}
+
+function mockConversationPages(peerAccountId) {
+  return [
+    {
+      beforeSeq: null,
+      response: {
+        revision: 7,
+        messages: [12, 11, 10, 9, 8, 7, 6].map((sequence) =>
+          mockConversationMessage(peerAccountId, sequence),
+        ),
+        nextBeforeSeq: "6",
+        readThroughSeq: "7",
+      },
+    },
+    {
+      beforeSeq: "6",
+      response: {
+        revision: 7,
+        messages: [6, 5, 4, 3, 2, 1].map((sequence) =>
+          mockConversationMessage(peerAccountId, sequence),
+        ),
+        nextBeforeSeq: null,
+        readThroughSeq: "7",
+      },
+    },
+  ];
+}
+
+function mockConversationMessage(peerAccountId, sequence) {
+  return {
+    direction: sequence % 3 === 0 ? "outgoing" : "incoming",
+    peerAccountId,
+    deliveryId: `message-delivery-${sequence}`,
+    packetId: `message-packet-${sequence}`,
+    createdAtMs: 1_784_900_000_000 + sequence * 60_000,
+    admittedAtMs: 1_784_900_000_500 + sequence * 60_000,
+    archiveSeq: String(sequence),
+    text: `Private message ${sequence} from encrypted local history`,
   };
 }

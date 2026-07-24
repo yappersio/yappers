@@ -2103,6 +2103,7 @@ async function exerciseMessageRouteEligibility(browser) {
     exact: true,
   });
   await conversationHeading.waitFor();
+  await page.getByText("Private message 12 from encrypted local history").waitFor();
   await assertFocused(
     page,
     conversationHeading,
@@ -2117,6 +2118,27 @@ async function exerciseMessageRouteEligibility(browser) {
     "static",
     "Messages ignored reduced motion",
   );
+  assert.deepEqual(
+    await page.evaluate(() => window.__HUB_TEST__.conversationPageCursors()),
+    [null],
+    "newest history did not use a null cursor",
+  );
+  await page.waitForFunction(
+    () =>
+      window.__HUB_TEST__
+        .conversationReadCalls()
+        .some((call) => call.archiveSeq === "11"),
+  );
+  assert.deepEqual(
+    (await page.evaluate(() => window.__HUB_TEST__.conversationReadCalls())).at(
+      -1,
+    ),
+    {
+      peerAccountId: "b".repeat(64),
+      archiveSeq: "11",
+    },
+    "visible incoming read-through changed archive sequence identity",
+  );
   await page.screenshot({
     path: path.join(artifacts, "messages-accepted.png"),
   });
@@ -2128,9 +2150,186 @@ async function exerciseMessageRouteEligibility(browser) {
   });
 
   await page.setViewportSize({ width: 1280, height: 800 });
+  await page.evaluate(() => window.__HUB_TEST__.holdNextConversationPage());
+  await page.getByRole("button", { name: "Load older messages" }).click();
+  await page.getByText("Loading older messages", { exact: true }).waitFor();
+  assert.equal(
+    await page
+      .getByRole("button", { name: "Loading older messages" })
+      .isDisabled(),
+    true,
+    "older page stayed actionable while pending",
+  );
+  await page.evaluate(() => window.__HUB_TEST__.releaseNextConversationPage());
+  await page.getByText("Private message 1 from encrypted local history").waitFor();
+  assert.deepEqual(
+    await page.evaluate(() => window.__HUB_TEST__.conversationPageCursors()),
+    [null, "6"],
+    "older history changed the backend cursor",
+  );
+  assert.ok(
+    Number(
+      (await page.locator(".message-timeline").getAttribute("data-anchor-delta")) ??
+        "Infinity",
+    ) <= 2,
+    "older history moved the visible scroll anchor by more than 2 px",
+  );
+  assert.equal(
+    await page.locator('[data-delivery-id="message-delivery-6"]').count(),
+    1,
+    "overlapping history page rendered duplicate delivery",
+  );
+  await assertFocused(
+    page,
+    page.getByLabel("Conversation history on this device", { exact: true }),
+    "history pagination boundary",
+  );
+  await page.screenshot({
+    path: path.join(artifacts, "history-pagination.png"),
+  });
+
+  await page.locator(".message-timeline").evaluate((element) => {
+    element.scrollTop = 0;
+    element.dispatchEvent(new Event("scroll"));
+  });
+  await page.evaluate(
+    ({ pages, revision }) => {
+      window.__HUB_TEST__.setConversationPages(pages);
+      window.__HUB_TEST__.setNetworkState("stopped", revision);
+      window.__HUB_TEST__.emitStateChanged(revision);
+    },
+    {
+      pages: conversationPageFixtures("b".repeat(64), 13),
+      revision: 8,
+    },
+  );
+  await page.getByText("Private message 13 from encrypted local history").waitFor();
+  await page.getByRole("button", { name: "1 new messages · Jump" }).waitFor();
+  await page.screenshot({
+    path: path.join(artifacts, "new-message-jump.png"),
+  });
+  await page.getByRole("button", { name: "1 new messages · Jump" }).click();
+  await page
+    .getByRole("button", { name: "1 new messages · Jump" })
+    .waitFor({ state: "detached" });
+
+  await page.evaluate(
+    ({ pages, revision }) => {
+      window.__HUB_TEST__.setConversationPages(pages);
+      window.__HUB_TEST__.setNetworkState("ready", revision);
+      window.__HUB_TEST__.emitStateChanged(revision);
+    },
+    {
+      pages: conversationPageFixtures("b".repeat(64), 14),
+      revision: 9,
+    },
+  );
+  await page.getByText("Private message 14 from encrypted local history").waitFor();
+  assert.ok(
+    await page.locator(".message-timeline").evaluate(
+      (element) =>
+        element.scrollHeight - element.scrollTop - element.clientHeight <= 2,
+    ),
+    "near-bottom arrival did not auto-scroll",
+  );
+  assert.equal(
+    await page.getByText(/new messages · Jump/).count(),
+    0,
+    "near-bottom arrival showed Jump",
+  );
+
+  await page.evaluate(() => {
+    window.__HUB_TEST__.failNext(
+      "get_conversation_page",
+      "message_history_failed",
+    );
+    window.__HUB_TEST__.setNetworkState("stopped", 10);
+    window.__HUB_TEST__.emitStateChanged(10);
+  });
+  await page
+    .getByText(
+      "New history could not be refreshed. Existing messages remain available.",
+      { exact: true },
+    )
+    .waitFor();
+  await page.getByText("Private message 14 from encrypted local history").waitFor();
+  await page.screenshot({
+    path: path.join(artifacts, "history-refresh-degraded.png"),
+  });
+
   await navigateProductRouter(page, -1);
   await peopleHeading.waitFor();
   await assertFocused(page, peopleHeading, "Messages back destination");
+
+  await page.evaluate(() => {
+    window.__HUB_TEST__.setConversationPages([
+      {
+        beforeSeq: null,
+        response: {
+          revision: 10,
+          messages: [],
+          nextBeforeSeq: null,
+          readThroughSeq: null,
+        },
+      },
+    ]);
+    window.__HUB_TEST__.holdNextConversationPage();
+  });
+  await page.evaluate(async () => {
+    const { conversationStore } = await import(
+      "/src/features/messages/conversationStore.ts"
+    );
+    conversationStore.getState().reset();
+  });
+  await navigateProductRouter(page, `/messages/${"b".repeat(64)}`, {
+    state: { accountId: "a".repeat(64) },
+  });
+  await page
+    .getByLabel("Loading conversation history", { exact: true })
+    .waitFor();
+  await page.screenshot({
+    path: path.join(artifacts, "messages-history-loading.png"),
+  });
+  await page.evaluate(() => window.__HUB_TEST__.releaseNextConversationPage());
+  await page
+    .getByText("No messages in this device's history.", { exact: true })
+    .waitFor();
+  await page.screenshot({
+    path: path.join(artifacts, "messages-history-empty.png"),
+  });
+
+  await page.getByRole("link", { name: "People", exact: true }).click();
+  await peopleHeading.waitFor();
+  await page.evaluate(
+    async ({ pages }) => {
+      const { conversationStore } = await import(
+        "/src/features/messages/conversationStore.ts"
+      );
+      conversationStore.getState().reset();
+      window.__HUB_TEST__.setConversationPages(pages);
+      window.__HUB_TEST__.failNext(
+        "get_conversation_page",
+        "message_history_failed",
+      );
+    },
+    { pages: conversationPageFixtures("b".repeat(64), 14) },
+  );
+  await navigateProductRouter(page, `/messages/${"b".repeat(64)}`, {
+    state: { accountId: "a".repeat(64) },
+  });
+  await page
+    .getByText(
+      "Conversation history could not be loaded on this device.",
+      { exact: true },
+    )
+    .waitFor();
+  await page.screenshot({
+    path: path.join(artifacts, "messages-history-error.png"),
+  });
+  await page.getByRole("button", { name: "Retry history" }).click();
+  await page.getByText("Private message 14 from encrypted local history").waitFor();
+  await page.getByRole("link", { name: "People", exact: true }).click();
+  await peopleHeading.waitFor();
 
   for (const [label, peerAccountId] of [
     ["pending", "c".repeat(64)],
@@ -2156,8 +2355,8 @@ async function exerciseMessageRouteEligibility(browser) {
   });
   await conversationHeading.waitFor();
   await page.evaluate(() => {
-    window.__HUB_TEST__.setNetworkState("stopped", 8);
-    window.__HUB_TEST__.emitStateChanged(8);
+    window.__HUB_TEST__.setNetworkState("stopped", 11);
+    window.__HUB_TEST__.emitStateChanged(11);
   });
   await conversationHeading.waitFor();
   assert.equal(
@@ -2185,9 +2384,9 @@ async function exerciseMessageRouteEligibility(browser) {
           },
         },
       ],
-      9,
+      12,
     );
-    window.__HUB_TEST__.emitStateChanged(9);
+    window.__HUB_TEST__.emitStateChanged(12);
   }, "b".repeat(64));
   await peopleHeading.waitFor();
   await assertFocused(page, peopleHeading, "stale conversation safe route");
@@ -2200,6 +2399,52 @@ async function exerciseMessageRouteEligibility(browser) {
     path: path.join(artifacts, "messages-relationship-lost-safe-route.png"),
   });
   await context.close();
+}
+
+function conversationPageFixtures(peerAccountId, newestSequence) {
+  const newest = [];
+  for (
+    let sequence = newestSequence;
+    sequence >= Math.max(6, newestSequence - 7);
+    sequence -= 1
+  ) {
+    newest.push(messageHistoryFixture(peerAccountId, sequence));
+  }
+  return [
+    {
+      beforeSeq: null,
+      response: {
+        revision: 0,
+        messages: newest,
+        nextBeforeSeq: "6",
+        readThroughSeq: "11",
+      },
+    },
+    {
+      beforeSeq: "6",
+      response: {
+        revision: 0,
+        messages: [6, 5, 4, 3, 2, 1].map((sequence) =>
+          messageHistoryFixture(peerAccountId, sequence),
+        ),
+        nextBeforeSeq: null,
+        readThroughSeq: "11",
+      },
+    },
+  ];
+}
+
+function messageHistoryFixture(peerAccountId, sequence) {
+  return {
+    direction: sequence % 3 === 0 ? "outgoing" : "incoming",
+    peerAccountId,
+    deliveryId: `message-delivery-${sequence}`,
+    packetId: `message-packet-${sequence}`,
+    createdAtMs: 1_784_900_000_000 + sequence * 60_000,
+    admittedAtMs: 1_784_900_000_500 + sequence * 60_000,
+    archiveSeq: String(sequence),
+    text: `Private message ${sequence} from encrypted local history`,
+  };
 }
 
 async function assertLayout(page, label) {

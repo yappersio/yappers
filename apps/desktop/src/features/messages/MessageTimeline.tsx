@@ -1,0 +1,243 @@
+import { ArrowDown, ArrowUp, RotateCcw } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+
+import type { ConversationMessageSnapshot } from "../../bridge/backend";
+import { useI18n } from "../../i18n/I18nProvider";
+import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
+import {
+  chronologicalMessages,
+  highestIncomingArchiveSequence,
+} from "./messagesModel";
+
+interface MessageTimelineProps {
+  messages: readonly ConversationMessageSnapshot[];
+  nextBeforeSeq: string | null;
+  readThroughSeq: string | null;
+  olderStatus: "idle" | "loading" | "error";
+  onLoadOlder(): Promise<unknown>;
+  onVisibleIncoming(archiveSeq: string): void;
+}
+
+export function MessageTimeline({
+  messages: newestFirst,
+  nextBeforeSeq,
+  readThroughSeq,
+  olderStatus,
+  onLoadOlder,
+  onVisibleIncoming,
+}: MessageTimelineProps) {
+  const { localeTag, messages } = useI18n();
+  const timelineRef = useRef<HTMLDivElement>(null);
+  const boundaryRef = useRef<HTMLButtonElement>(null);
+  const prependAnchor = useRef<{ height: number; top: number } | null>(null);
+  const restoreBoundaryFocus = useRef(false);
+  const previousNewest = useRef<string | null>(null);
+  const nearBottom = useRef(true);
+  const visibilityFrame = useRef<number | null>(null);
+  const [unseen, setUnseen] = useState(0);
+  const chronological = useMemo(
+    () => chronologicalMessages(newestFirst),
+    [newestFirst],
+  );
+  const timeFormat = useMemo(
+    () => new Intl.DateTimeFormat(localeTag, {
+      hour: "2-digit",
+      minute: "2-digit",
+    }),
+    [localeTag],
+  );
+
+  const detectVisibleIncoming = useCallback(() => {
+    const timeline = timelineRef.current;
+    if (timeline === null) return;
+    const viewport = timeline.getBoundingClientRect();
+    const visible = [...timeline.querySelectorAll<HTMLElement>(
+      '[data-message-direction="incoming"]',
+    )]
+      .filter((element) => {
+        const rect = element.getBoundingClientRect();
+        return rect.bottom > viewport.top && rect.top < viewport.bottom;
+      })
+      .map((element) =>
+        newestFirst.find(
+          (message) => message.archiveSeq === element.dataset.archiveSeq,
+        ),
+      )
+      .filter(
+        (message): message is ConversationMessageSnapshot =>
+          message !== undefined,
+      );
+    const archiveSeq = highestIncomingArchiveSequence(visible);
+    if (archiveSeq !== null) onVisibleIncoming(archiveSeq);
+  }, [newestFirst, onVisibleIncoming]);
+
+  const scheduleVisibleIncoming = useCallback(() => {
+    if (visibilityFrame.current !== null) return;
+    visibilityFrame.current = window.requestAnimationFrame(() => {
+      visibilityFrame.current = null;
+      detectVisibleIncoming();
+    });
+  }, [detectVisibleIncoming]);
+
+  useLayoutEffect(() => {
+    const timeline = timelineRef.current;
+    if (timeline === null) return;
+    const anchor = prependAnchor.current;
+    if (anchor !== null) {
+      const delta = timeline.scrollHeight - anchor.height;
+      timeline.scrollTop = anchor.top + delta;
+      timeline.dataset.anchorDelta = String(
+        Math.abs(timeline.scrollTop - anchor.top - delta),
+      );
+      prependAnchor.current = null;
+      if (restoreBoundaryFocus.current) {
+        (boundaryRef.current ?? timeline).focus({ preventScroll: true });
+        restoreBoundaryFocus.current = false;
+      }
+      return;
+    }
+    const newest = chronological.at(-1)?.deliveryId ?? null;
+    if (previousNewest.current === null) {
+      timeline.scrollTop = timeline.scrollHeight;
+    } else if (newest !== previousNewest.current) {
+      if (nearBottom.current) {
+        timeline.scrollTop = timeline.scrollHeight;
+        setUnseen(0);
+      } else {
+        setUnseen((count) => Math.min(99, count + 1));
+      }
+    }
+    previousNewest.current = newest;
+  }, [chronological]);
+
+  useEffect(() => {
+    scheduleVisibleIncoming();
+    return () => {
+      if (visibilityFrame.current !== null) {
+        window.cancelAnimationFrame(visibilityFrame.current);
+        visibilityFrame.current = null;
+      }
+    };
+  }, [chronological, scheduleVisibleIncoming]);
+
+  function handleScroll() {
+    const timeline = timelineRef.current;
+    if (timeline === null) return;
+    nearBottom.current =
+      timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight <= 48;
+    scheduleVisibleIncoming();
+  }
+
+  async function loadOlder() {
+    const timeline = timelineRef.current;
+    if (timeline === null || olderStatus === "loading") return;
+    prependAnchor.current = {
+      height: timeline.scrollHeight,
+      top: timeline.scrollTop,
+    };
+    restoreBoundaryFocus.current =
+      document.activeElement === boundaryRef.current;
+    await onLoadOlder();
+  }
+
+  function jumpToNewest() {
+    const timeline = timelineRef.current;
+    if (timeline === null) return;
+    timeline.scrollTop = timeline.scrollHeight;
+    nearBottom.current = true;
+    setUnseen(0);
+  }
+
+  return (
+    <div className="message-timeline-shell">
+      <div
+        ref={timelineRef}
+        className="message-timeline"
+        onScroll={handleScroll}
+        aria-label={messages.messages.timeline}
+        tabIndex={-1}
+      >
+        {nextBeforeSeq !== null && (
+          <button
+            ref={boundaryRef}
+            className="message-history-boundary"
+            type="button"
+            onClick={() => void loadOlder()}
+            disabled={olderStatus === "loading"}
+          >
+            {olderStatus === "loading" ? (
+              <>
+                <HubSkeleton width="medium" />
+                <span className="hub-visually-hidden">
+                  {messages.messages.loadingOlder}
+                </span>
+              </>
+            ) : (
+              <>
+                {olderStatus === "error" ? (
+                  <RotateCcw aria-hidden="true" size={15} />
+                ) : (
+                  <ArrowUp aria-hidden="true" size={15} />
+                )}
+                {olderStatus === "error"
+                  ? messages.messages.retryOlder
+                  : messages.messages.loadOlder}
+              </>
+            )}
+          </button>
+        )}
+        {chronological.length === 0 ? (
+          <p className="messages-empty">{messages.messages.emptyHistory}</p>
+        ) : (
+          <ol className="message-list">
+            {chronological.map((message) => (
+              <li
+                key={`${message.deliveryId}:${message.archiveSeq}`}
+                className={`message-row ${message.direction}`}
+              >
+                <article
+                  className="message-bubble"
+                  data-message-direction={message.direction}
+                  data-archive-seq={message.archiveSeq}
+                  data-delivery-id={message.deliveryId}
+                >
+                  <p>{message.text}</p>
+                  <time
+                    dateTime={new Date(message.createdAtMs).toISOString()}
+                    aria-label={messages.messages.sentAt(
+                      timeFormat.format(message.createdAtMs),
+                    )}
+                  >
+                    {timeFormat.format(message.createdAtMs)}
+                  </time>
+                </article>
+              </li>
+            ))}
+          </ol>
+        )}
+      </div>
+      {unseen > 0 && (
+        <button
+          className="message-jump"
+          type="button"
+          onClick={jumpToNewest}
+        >
+          {messages.messages.jumpToNew(unseen)}
+          <ArrowDown aria-hidden="true" size={15} />
+        </button>
+      )}
+      {readThroughSeq !== null && (
+        <span className="hub-visually-hidden" aria-live="polite">
+          {messages.messages.readOnThisDevice(readThroughSeq)}
+        </span>
+      )}
+    </div>
+  );
+}

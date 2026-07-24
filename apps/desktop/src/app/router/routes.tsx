@@ -80,6 +80,7 @@ export function MessagesProductRoute() {
     <MessagesRoute
       accountId={state.snapshot.account.accountId}
       contacts={state.snapshot.account.contacts}
+      canonicalRevision={state.snapshot.revision}
     />
   );
 }

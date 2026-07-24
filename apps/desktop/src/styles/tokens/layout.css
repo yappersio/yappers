@@ -7,6 +7,9 @@
   --hub-layout-settings-nav: 240px;
   --hub-layout-dock-width: 64px;
   --hub-layout-inspector-width: 420px;
+  --hub-layout-message-timeline-min: 320px;
+  --hub-layout-message-timeline-fluid: 60vh;
+  --hub-layout-message-timeline-max: 640px;
   --hub-layer-ambient: 0;
   --hub-layer-route: 10;
   --hub-layer-sticky: 20;
