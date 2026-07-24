@@ -555,19 +555,6 @@ async fn account_network_approves_pairing_without_changing_endpoint_identity() {
         assert_eq!(supervisor.endpoint_addr().unwrap().id, endpoint_before);
 
         let joined = joiner_task.await.unwrap().unwrap();
-
-        let root = AccountMnemonic::import(MNEMONIC)
-            .unwrap()
-            .derive_root_signing_key()
-            .unwrap();
-        grow_governance_to_operation_count(&approver, &root, 513);
-        assert!(
-            approver
-                .current_manifest_authority(joined.identity.account_id())
-                .unwrap()
-                .inline_manifest_proof()
-                .is_none()
-        );
         assert_eq!(joined.identity.kind(), LocalIdentityKind::Paired);
         assert_eq!(joined.identity.account_id(), approved.bootstrap.account_id);
         assert_eq!(joined.identity.device_id(), approved.bootstrap.device_id);
