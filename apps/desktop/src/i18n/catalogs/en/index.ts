@@ -5,6 +5,7 @@ import { deviceMessages } from "./devices";
 import { dockMessages } from "./dock";
 import { feedbackMessages } from "./feedback";
 import { homeMessages } from "./home";
+import { messagesMessages } from "./messages";
 import { onboardingMessages } from "./onboarding";
 import { peopleMessages } from "./people";
 import { profileMessages } from "./profile";
@@ -20,6 +21,7 @@ export const enCatalog = {
   dock: dockMessages,
   feedback: feedbackMessages,
   home: homeMessages,
+  messages: messagesMessages,
   activity: activityMessages,
   settings: settingsMessages,
   profile: profileMessages,

@@ -1,4 +1,11 @@
-import { Ban, Check, EyeOff, LoaderCircle, UserRound } from "lucide-react";
+import {
+  Ban,
+  Check,
+  EyeOff,
+  LoaderCircle,
+  MessageCircle,
+  UserRound,
+} from "lucide-react";
 import type { ReactNode } from "react";
 
 import type { ContactSnapshot } from "../../bridge/backend";
@@ -20,6 +27,7 @@ export function ContactSection({
   collapsed = false,
   relationship,
   onAction,
+  onMessage,
 }: {
   state: ContactSnapshot["state"];
   title: string;
@@ -31,6 +39,7 @@ export function ContactSection({
   collapsed?: boolean;
   relationship: RelationshipMutationSession;
   onAction(contact: ContactSnapshot, action: RelationshipAction): void;
+  onMessage?(contact: ContactSnapshot): void;
 }) {
   const heading = (
     <>
@@ -49,6 +58,7 @@ export function ContactSection({
       showProfileDetails={showProfileDetails}
       relationship={relationship}
       onAction={onAction}
+      onMessage={onMessage}
     />
   );
 
@@ -80,6 +90,7 @@ function ContactList({
   showProfileDetails,
   relationship,
   onAction,
+  onMessage,
 }: {
   contacts: ContactSnapshot[];
   duplicateNameAccountIds: Set<string>;
@@ -87,6 +98,7 @@ function ContactList({
   showProfileDetails: boolean;
   relationship: RelationshipMutationSession;
   onAction(contact: ContactSnapshot, action: RelationshipAction): void;
+  onMessage?(contact: ContactSnapshot): void;
 }) {
   const { messages } = useI18n();
   if (contacts.length === 0) {
@@ -134,6 +146,18 @@ function ContactList({
                 )}
             </div>
             <div className="contact-actions">
+              {contact.state === "accepted" && onMessage !== undefined && (
+                <button
+                  className="contact-action"
+                  type="button"
+                  onClick={() => onMessage(contact)}
+                  aria-label={messages.people.messagePerson(displayName)}
+                  title={messages.people.message}
+                  disabled={busy}
+                >
+                  <MessageCircle aria-hidden="true" size={16} />
+                </button>
+              )}
               {contact.canAccept && contact.requestId !== null && (
                 <button
                   className="contact-action"

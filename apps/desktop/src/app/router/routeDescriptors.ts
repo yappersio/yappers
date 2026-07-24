@@ -7,6 +7,7 @@ import {
 export const productRoutePaths = {
   home: backedRoutePath("home"),
   people: backedRoutePath("people"),
+  messages: backedRoutePath("messages"),
   devices: backedRoutePath("devices"),
   activity: backedRoutePath("activity"),
   settings: backedRoutePath("settings"),
@@ -24,6 +25,8 @@ export function buildProductRoute(route: BackedProductRoute): string {
       return productRoutePaths.home;
     case "people":
       return productRoutePaths.people;
+    case "messages":
+      return productRoutePaths.messages;
     case "devices":
       return productRoutePaths.devices;
     case "activity":
@@ -31,6 +34,10 @@ export function buildProductRoute(route: BackedProductRoute): string {
     case "settings":
       return productRoutePaths.settings;
   }
+}
+
+export function buildConversationRoute(peerAccountId: string): string {
+  return `${productRoutePaths.messages}/${encodeURIComponent(peerAccountId)}`;
 }
 
 export function parseBackedProductRoute(

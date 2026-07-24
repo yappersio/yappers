@@ -25,6 +25,8 @@ export const peopleMessages = {
   accept: "Accept",
   ignore: "Ignore",
   block: "Block",
+  message: "Message",
+  messagePerson: (name: string) => `Message ${name}`,
   acceptPerson: (name: string) => `Accept ${name}`,
   ignorePerson: (name: string) => `Ignore ${name}`,
   blockPerson: (name: string) => `Block ${name}`,

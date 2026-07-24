@@ -6,6 +6,7 @@ import { ActivityRoute } from "../../features/activity/ActivityRoute";
 import { projectReadyDevices } from "../../features/devices/deviceModel";
 import { HomeRoute } from "../../features/home/HomeRoute";
 import { SettingsRoute } from "../../features/settings/SettingsRoute";
+import { MessagesRoute } from "../../features/messages/MessagesRoute";
 import { PeopleLibrary } from "../../features/people/PeopleLibrary";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
@@ -62,6 +63,23 @@ export function PeopleRoute() {
       friendCode={account.friendCode}
       contacts={account.contacts}
       onSnapshot={acceptSnapshot}
+    />
+  );
+}
+
+export function MessagesProductRoute() {
+  const state = useCanonicalStore((canonical) => canonical.loadState);
+  if (
+    state.kind !== "ready" ||
+    state.snapshot.account.state !== "ready" ||
+    state.snapshot.account.backupPending
+  ) {
+    return null;
+  }
+  return (
+    <MessagesRoute
+      accountId={state.snapshot.account.accountId}
+      contacts={state.snapshot.account.contacts}
     />
   );
 }

@@ -10,6 +10,7 @@ import {
 export const dockSystemTargets = [
   { kind: "home", target: { kind: "route", route: "home" } },
   { kind: "people", target: { kind: "route", route: "people" } },
+  { kind: "messages", target: { kind: "route", route: "messages" } },
   { kind: "devices", target: { kind: "route", route: "devices" } },
   { kind: "settings", target: { kind: "route", route: "settings" } },
   {

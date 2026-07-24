@@ -8,13 +8,12 @@ describe("Dock target registry", () => {
     expect(dockSystemTargets.map((target) => target.kind)).toEqual([
       "home",
       "people",
+      "messages",
       "devices",
       "settings",
       "activity",
     ]);
-    expect(JSON.stringify(dockSystemTargets)).not.toMatch(
-      /spaces|files|apps|messages/i,
-    );
+    expect(JSON.stringify(dockSystemTargets)).not.toMatch(/spaces|files|apps/i);
   });
 
   it("keys device targets by id and generation without contact destinations", () => {

@@ -9,8 +9,13 @@ import {
   Search,
   UsersRound,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router";
 
+import {
+  buildConversationRoute,
+  productLocationState,
+} from "../../app/router/routeDescriptors";
 import {
   acceptContact,
   blockContact,
@@ -50,6 +55,8 @@ export function PeopleLibrary({
   onSnapshot(snapshot: AppSnapshot): void;
 }) {
   const { messages } = useI18n();
+  const navigate = useNavigate();
+  const headingRef = useRef<HTMLHeadingElement>(null);
   const [query, setQuery] = useState("");
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [publishingCode, setPublishingCode] = useState(false);
@@ -69,6 +76,7 @@ export function PeopleLibrary({
 
   useEffect(() => {
     peopleSessionStore.getState().activate(accountId);
+    headingRef.current?.focus({ preventScroll: true });
     return () => {
       const modal = utilityStore.getState().modal;
       if (
@@ -185,7 +193,9 @@ export function PeopleLibrary({
           <div>
             <div className="friends-title-row">
               <div>
-                <h1 id="people-heading">{messages.people.title}</h1>
+                <h1 id="people-heading" ref={headingRef} tabIndex={-1}>
+                  {messages.people.title}
+                </h1>
                 <p>
                   {messages.people.librarySummary(
                     library.accepted.length,
@@ -336,6 +346,11 @@ export function PeopleLibrary({
           relationship={relationship}
           onAction={(contact, action) =>
             void runRelationshipAction(contact, action)
+          }
+          onMessage={(contact) =>
+            void navigate(buildConversationRoute(contact.accountId), {
+              state: productLocationState(accountId),
+            })
           }
         />
         {!library.queryActive && (

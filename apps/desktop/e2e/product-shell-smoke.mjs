@@ -91,6 +91,7 @@ try {
   await page.screenshot({
     path: path.join(artifacts, "shell-product-people-desktop.png"),
   });
+  await exerciseMessageRouteEligibility(browser);
   await page.evaluate(() => {
     window.__HUB_TEST__.setProfile(
       "ÇĞİÖŞÜ çğıöşü — A deliberately long English profile fixture for clipping checks",
@@ -2079,6 +2080,126 @@ async function currentLayoutDocument(page) {
     );
     return structuredClone(uiLayoutStore.getState().document);
   });
+}
+
+async function exerciseMessageRouteEligibility(browser) {
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    reducedMotion: "reduce",
+  });
+  await context.addInitScript(installTauriMock, mockState());
+  const page = await context.newPage();
+  await page.goto(url);
+  const peopleHeading = page.getByRole("heading", {
+    name: "People",
+    exact: true,
+  });
+  await page.getByRole("link", { name: "People", exact: true }).click();
+  await peopleHeading.waitFor();
+
+  await page.getByRole("button", { name: "Message Ada", exact: true }).click();
+  const conversationHeading = page.getByRole("heading", {
+    name: "Conversation with Ada",
+    exact: true,
+  });
+  await conversationHeading.waitFor();
+  await assertFocused(
+    page,
+    conversationHeading,
+    "accepted conversation heading",
+  );
+  assert.deepEqual(await productRouterState(page), {
+    pathname: `/messages/${"b".repeat(64)}`,
+    accountId: "a".repeat(64),
+  });
+  assert.equal(
+    await page.locator(".product-root").getAttribute("data-handoff-motion"),
+    "static",
+    "Messages ignored reduced motion",
+  );
+  await page.screenshot({
+    path: path.join(artifacts, "messages-accepted.png"),
+  });
+  await page.setViewportSize({ width: 390, height: 800 });
+  await assertLayout(page, "Messages compact");
+  await page.screenshot({
+    path: path.join(artifacts, "messages-accepted-compact.png"),
+    fullPage: true,
+  });
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await navigateProductRouter(page, -1);
+  await peopleHeading.waitFor();
+  await assertFocused(page, peopleHeading, "Messages back destination");
+
+  for (const [label, peerAccountId] of [
+    ["pending", "c".repeat(64)],
+    ["blocked", "9".repeat(64)],
+    ["removed", "7".repeat(64)],
+  ]) {
+    await navigateProductRouter(page, `/messages/${peerAccountId}`, {
+      state: { accountId: "a".repeat(64) },
+    });
+    await peopleHeading.waitFor();
+    assert.equal(
+      (await productRouterState(page)).pathname,
+      "/people",
+      `${label} target escaped to a conversation`,
+    );
+    await page.screenshot({
+      path: path.join(artifacts, `messages-${label}-safe-route.png`),
+    });
+  }
+
+  await navigateProductRouter(page, `/messages/${"b".repeat(64)}`, {
+    state: { accountId: "a".repeat(64) },
+  });
+  await conversationHeading.waitFor();
+  await page.evaluate(() => {
+    window.__HUB_TEST__.setNetworkState("stopped", 8);
+    window.__HUB_TEST__.emitStateChanged(8);
+  });
+  await conversationHeading.waitFor();
+  assert.equal(
+    (await productRouterState(page)).pathname,
+    `/messages/${"b".repeat(64)}`,
+    "coarse network state blocked device-local conversation eligibility",
+  );
+
+  await page.evaluate((peerAccountId) => {
+    window.__HUB_TEST__.setContacts(
+      [
+        {
+          accountId: peerAccountId,
+          state: "blocked",
+          requestId: null,
+          canAccept: false,
+          canIgnore: false,
+          canBlock: false,
+          profile: {
+            displayName: "Ada",
+            about: "Distributed systems",
+            status: "Ready",
+            hasAvatar: false,
+            revision: 3,
+          },
+        },
+      ],
+      9,
+    );
+    window.__HUB_TEST__.emitStateChanged(9);
+  }, "b".repeat(64));
+  await peopleHeading.waitFor();
+  await assertFocused(page, peopleHeading, "stale conversation safe route");
+  assert.equal(
+    (await productRouterState(page)).pathname,
+    "/people",
+    "relationship loss left stale conversation open",
+  );
+  await page.screenshot({
+    path: path.join(artifacts, "messages-relationship-lost-safe-route.png"),
+  });
+  await context.close();
 }
 
 async function assertLayout(page, label) {

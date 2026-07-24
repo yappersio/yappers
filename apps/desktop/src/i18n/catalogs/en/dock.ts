@@ -4,6 +4,7 @@ export const dockMessages = {
   navigation: "Hub Dock",
   home: "Home",
   people: "People",
+  messages: "Messages",
   devicesDestination: "Devices",
   settings: "Settings",
   activity: "Network activity",

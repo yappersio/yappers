@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  buildConversationRoute,
   buildProductRoute,
   parseBackedProductRoute,
   productLocationState,
@@ -12,6 +13,7 @@ describe("product route descriptors", () => {
   it.each<BackedProductRoute>([
     { kind: "home" },
     { kind: "people" },
+    { kind: "messages" },
     { kind: "devices" },
     { kind: "activity" },
     { kind: "settings" },
@@ -25,9 +27,15 @@ describe("product route descriptors", () => {
     expect(parseBackedProductRoute("/people/")).toEqual({ kind: "people" });
   });
 
+  it("builds an encoded conversation route without treating the parameter as authority", () => {
+    expect(buildConversationRoute("peer/id")).toBe("/messages/peer%2Fid");
+    expect(parseBackedProductRoute("/messages/unknown")).toEqual({
+      kind: "messages",
+    });
+  });
+
   it.each([
     "/",
-    "/messages",
     "/spaces/private",
     "/people/private-account",
     "/unknown",

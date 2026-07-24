@@ -10,6 +10,7 @@ import {
   ActivityProductRoute,
   DevicesRoute,
   HomeProductRoute,
+  MessagesProductRoute,
   PeopleRoute,
   ProductNotFoundRoute,
   SettingsProductRoute,
@@ -33,6 +34,10 @@ export const productRouter = createMemoryRouter(
         {
           path: productRoutePaths.people.slice(1),
           element: <PeopleRoute />,
+        },
+        {
+          path: `${productRoutePaths.messages.slice(1)}/:peerAccountId?`,
+          element: <MessagesProductRoute />,
         },
         {
           path: productRoutePaths.devices.slice(1),

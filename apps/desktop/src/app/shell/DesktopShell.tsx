@@ -145,6 +145,8 @@ function ReadyDesktopShell({
       ? messages.activity.allActivity
       : activeRoute?.kind === "devices"
       ? messages.app.devices
+      : activeRoute?.kind === "messages"
+      ? messages.messages.routeTitle
       : activeRoute?.kind === "people"
         ? messages.app.friends
         : messages.app.destinationUnavailable;
@@ -157,6 +159,8 @@ function ReadyDesktopShell({
       ? messages.activity.deliveryHistory
       : activeRoute?.kind === "devices"
       ? messages.app.activeCount(activeDeviceCount)
+      : activeRoute?.kind === "messages"
+      ? messages.messages.routeSummary
       : activeRoute?.kind === "people"
         ? messages.app.connectionCount(acceptedCount)
         : messages.app.destinationUnavailableShort;
