@@ -78,6 +78,15 @@ export const onboardingMessages = {
         return "Seed words are invalid.";
       case "seed_input_too_long":
         return "Seed input is too long.";
+      case "backup_input_invalid":
+      case "backup_verification_failed":
+        return "The requested words did not match.";
+      case "backup_not_pending":
+        return "This backup step is no longer pending.";
+      case "backup_resume_failed":
+        return "Recovery words could not be reopened.";
+      case "backup_response_invalid":
+        return "The backup challenge could not be opened safely.";
       case "account_exists":
         return "An account already exists on this device.";
       case "pairing_in_progress":

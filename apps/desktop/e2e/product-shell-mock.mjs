@@ -95,6 +95,32 @@ export function installTauriMock(initial) {
   const startupOrder = [];
   let snapshot = structuredClone(initial.snapshot);
   let settings = structuredClone(initial.settings);
+  const backupWords =
+    "sample-01 sample-02 sample-03 sample-04 sample-05 sample-06 sample-07 sample-08 sample-09 sample-10 sample-11 sample-12";
+  const verificationPositions = [1, 5, 9];
+  const createdAccount = {
+    state: "ready",
+    accountId: "a".repeat(64),
+    deviceId: "d".repeat(64),
+    deviceGeneration: 1,
+    profile: null,
+    friendCode: null,
+    contacts: [],
+    devices: {
+      manifestId: "created-manifest",
+      items: [
+        {
+          deviceId: "d".repeat(64),
+          deviceGeneration: 1,
+          status: "active",
+          isLocal: true,
+          irohEndpointId: "e".repeat(64),
+        },
+      ],
+    },
+    isAdmin: true,
+    backupPending: true,
+  };
   window.__TAURI_INTERNALS__ = {
     callbacks,
     transformCallback(callback, once = false) {
@@ -141,13 +167,46 @@ export function installTauriMock(initial) {
           }
           return structuredClone(snapshot);
         }
+        case "create_account":
+          snapshot = {
+            ...snapshot,
+            revision: snapshot.revision + 1,
+            account: structuredClone(createdAccount),
+          };
+          return {
+            snapshot: structuredClone(snapshot),
+            verificationPositions: [...verificationPositions],
+            backupWords,
+          };
         case "resume_account_backup":
           return {
             snapshot: structuredClone(snapshot),
-            verificationPositions: [2, 6, 11],
-            backupWords:
-              "anchor bamboo cabin drift ember fabric galaxy harbor island jungle kernel lunar",
+            verificationPositions: [...verificationPositions],
+            backupWords,
           };
+        case "confirm_account_backup": {
+          const expected = verificationPositions.map(
+            (position) => backupWords.split(" ")[position],
+          );
+          if (
+            !Array.isArray(args.verificationWords) ||
+            args.verificationWords.length !== expected.length ||
+            args.verificationWords.some(
+              (word, index) => word !== expected[index],
+            )
+          ) {
+            throw { code: "backup_verification_failed" };
+          }
+          snapshot = {
+            ...snapshot,
+            revision: snapshot.revision + 1,
+            account: {
+              ...snapshot.account,
+              backupPending: false,
+            },
+          };
+          return structuredClone(snapshot);
+        }
         case "get_recent_activity":
           return { revision: snapshot.revision, items: initial.activity, providerItems: [] };
         case "get_activity_page":

@@ -25,10 +25,85 @@ export async function productRouterState(page) {
 
 export async function captureRouteGateEvidence({ browser, url, artifacts }) {
   await captureOnboardingGate(browser, url, artifacts);
+  await exerciseSecretSafeCreate(browser, url, artifacts);
   await captureBackupGate(browser, url, artifacts);
   await captureRecoveryGate(browser, url, artifacts);
   await capturePairingStages(browser, url, artifacts);
   await assertOnboardingRevisionRace(browser, url);
+}
+
+async function exerciseSecretSafeCreate(browser, url, artifacts) {
+  const state = mockState();
+  state.snapshot.account = { state: "uninitialized", pairing: null };
+  state.snapshot.backend.network.state = "waiting_for_account";
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+  });
+  await context.addInitScript(installTauriMock, state);
+  const page = await context.newPage();
+  const consoleMessages = [];
+  page.on("console", (message) => consoleMessages.push(message.text()));
+  await page.goto(url);
+  await page.getByRole("button", { name: "Create new account" }).click();
+  await page
+    .getByRole("heading", { name: "Back up your seed words" })
+    .waitFor();
+  await page.getByRole("button", { name: "I backed them up" }).click();
+
+  const word2 = page.getByLabel("Word 2");
+  const word6 = page.getByLabel("Word 6");
+  const word10 = page.getByLabel("Word 10");
+  await word2.fill("wrong");
+  await word6.fill("sample-06");
+  await word10.fill("sample-10");
+  await page.getByRole("button", { name: "Verify and continue" }).click();
+  await page
+    .getByText("The requested words did not match.", { exact: true })
+    .waitFor();
+  assert.equal(await word6.inputValue(), "sample-06");
+  assert.equal(await word10.inputValue(), "sample-10");
+
+  await word2.fill("sample-02");
+  await page.evaluate(() =>
+    window.__HUB_TEST__.failNext(
+      "confirm_account_backup",
+      "backup_verification_failed",
+    ),
+  );
+  await page.getByRole("button", { name: "Verify and continue" }).click();
+  await page
+    .getByText("The requested words did not match.", { exact: true })
+    .waitFor();
+  assert.equal(await word2.inputValue(), "sample-02");
+  assert.equal(await word6.inputValue(), "sample-06");
+  assert.equal(await word10.inputValue(), "sample-10");
+
+  await page.getByRole("button", { name: "Verify and continue" }).click();
+  await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
+
+  const secretLeak = await page.evaluate(() => ({
+    body: document.body.textContent?.includes("sample-") ?? false,
+    localStorage: Object.values(localStorage).some((value) =>
+      value.includes("sample-"),
+    ),
+    sessionStorage: Object.values(sessionStorage).some((value) =>
+      value.includes("sample-"),
+    ),
+  }));
+  assert.deepEqual(secretLeak, {
+    body: false,
+    localStorage: false,
+    sessionStorage: false,
+  });
+  assert.equal(
+    consoleMessages.some((message) => message.includes("sample-")),
+    false,
+    "backup words entered the console",
+  );
+  await page.screenshot({
+    path: path.join(artifacts, "onboarding-create-secret-cleared.png"),
+  });
+  await context.close();
 }
 
 async function captureOnboardingGate(browser, url, artifacts) {

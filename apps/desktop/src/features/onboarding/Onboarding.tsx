@@ -4,12 +4,10 @@ import { ArrowLeft, Eye, EyeOff, KeyRound, Link2, Plus } from "lucide-react";
 import {
   cancelDevicePairing,
   commandErrorCode,
-  createAccount,
   importAccount,
   resumeDevicePairing,
   startDevicePairing,
   type AppSnapshot,
-  type AccountBackupResponse,
 } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import type { UninitializedOnboardingStage } from "./model/deriveStage";
@@ -17,7 +15,7 @@ import { PairingFlow } from "./PairingFlow";
 
 interface OnboardingProps {
   stage: UninitializedOnboardingStage;
-  onCreated(response: AccountBackupResponse): void;
+  onCreate(): Promise<string | null>;
   onImported(snapshot: AppSnapshot): void;
   onSelectImport(): void;
   onReturnToEntry(): void;
@@ -25,7 +23,7 @@ interface OnboardingProps {
 
 export function Onboarding({
   stage,
-  onCreated,
+  onCreate,
   onImported,
   onSelectImport,
   onReturnToEntry,
@@ -51,7 +49,10 @@ export function Onboarding({
     setPending(true);
     setError(null);
     try {
-      onCreated(await createAccount());
+      const code = await onCreate();
+      if (code !== null) {
+        setError(messages.onboarding.error(code));
+      }
       onReturnToEntry();
     } catch (cause) {
       setError(messages.onboarding.error(commandErrorCode(cause)));

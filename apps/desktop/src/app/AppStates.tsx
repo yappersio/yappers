@@ -1,15 +1,10 @@
 import { CircleAlert } from "lucide-react";
 
 import type {
-  AccountBackupResponse,
   AppSnapshot,
   JoinerPairingSnapshot,
 } from "../bridge/backend";
-import { Onboarding } from "../features/onboarding/Onboarding";
-import {
-  isUninitializedOnboardingStage,
-  type OnboardingStage,
-} from "../features/onboarding/model/deriveStage";
+import type { OnboardingStage } from "../features/onboarding/model/deriveStage";
 import { AccountRecoveryGate } from "../features/recovery/AccountRecoveryGate";
 import { useI18n } from "../i18n/I18nProvider";
 import { SolidSurface } from "../shared/ui/material/Surfaces";
@@ -23,19 +18,11 @@ export function AppContent({
   onboardingStage,
   onRetry,
   onRefresh,
-  onCreated,
-  onImported,
-  onSelectImport,
-  onReturnToEntry,
 }: {
   state: LoadState;
   onboardingStage: OnboardingStage;
   onRetry(): void;
   onRefresh(): Promise<void>;
-  onCreated(response: AccountBackupResponse): void;
-  onImported(snapshot: AppSnapshot): void;
-  onSelectImport(): void;
-  onReturnToEntry(): void;
 }) {
   if (state.kind === "loading") {
     return <LoadingState />;
@@ -48,39 +35,7 @@ export function AppContent({
       snapshot={state.snapshot}
       onboardingStage={onboardingStage}
       onRefresh={onRefresh}
-      onCreated={onCreated}
-      onImported={onImported}
-      onSelectImport={onSelectImport}
-      onReturnToEntry={onReturnToEntry}
     />
-  );
-}
-
-export function BackupResumeState({
-  loading,
-  onRetry,
-}: {
-  loading: boolean;
-  onRetry(): void;
-}) {
-  const { messages } = useI18n();
-  if (loading) {
-    return (
-      <div className="status-panel">
-        <span className="spinner" aria-hidden="true" />
-        <p>{messages.app.backupOpening}</p>
-      </div>
-    );
-  }
-  return (
-    <div className="status-panel error-state">
-      <CircleAlert aria-hidden="true" size={28} />
-      <h1>{messages.app.backupOpenFailed}</h1>
-      <p>{messages.app.backupOpenFailedDetail}</p>
-      <button className="primary-button" type="button" onClick={onRetry}>
-        {messages.common.retry}
-      </button>
-    </div>
   );
 }
 
@@ -119,18 +74,10 @@ function ReadyState({
   snapshot,
   onboardingStage,
   onRefresh,
-  onCreated,
-  onImported,
-  onSelectImport,
-  onReturnToEntry,
 }: {
   snapshot: AppSnapshot;
   onboardingStage: OnboardingStage;
   onRefresh(): Promise<void>;
-  onCreated(response: AccountBackupResponse): void;
-  onImported(snapshot: AppSnapshot): void;
-  onSelectImport(): void;
-  onReturnToEntry(): void;
 }) {
   const { messages } = useI18n();
   const { account } = snapshot;
@@ -164,16 +111,6 @@ function ReadyState({
             </span>
           )}
         </div>
-      )}
-
-      {isUninitializedOnboardingStage(onboardingStage) && (
-        <Onboarding
-          stage={onboardingStage}
-          onCreated={onCreated}
-          onImported={onImported}
-          onSelectImport={onSelectImport}
-          onReturnToEntry={onReturnToEntry}
-        />
       )}
 
       {onboardingStage.kind === "account_recovery" && (

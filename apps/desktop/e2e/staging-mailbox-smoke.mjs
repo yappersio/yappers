@@ -203,13 +203,19 @@ async function createReadyAccount(app, displayName) {
   const created = await invokeWithTimeout(app, "create_account", {}, `${displayName} creation`);
   const words = created.backupWords.trim().split(/\s+/);
   assert.ok(words.length >= 12, "account creation must return a complete mnemonic");
+  const verificationWords = created.verificationPositions.map(
+    (position) => words[position],
+  );
+  assert.equal(verificationWords.length, 3);
+  assert.ok(verificationWords.every((word) => typeof word === "string" && word.length > 0));
   const confirmed = await invokeWithTimeout(
     app,
     "confirm_account_backup",
-    { verificationWords: [words[2], words[6], words[11]] },
+    { verificationWords },
     `${displayName} backup confirmation`,
   );
   created.backupWords = "";
+  verificationWords.fill("");
   words.fill("");
   assert.equal(confirmed.account.state, "ready");
   await waitNetworkReady(app);
