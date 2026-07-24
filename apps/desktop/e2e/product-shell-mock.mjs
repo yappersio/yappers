@@ -93,6 +93,7 @@ export function installTauriMock(initial) {
   let nextSnapshotRelease = null;
   let snapshotFetches = 0;
   let friendRequestCalls = 0;
+  const relationshipCalls = [];
   let clipboardText = null;
   const startupOrder = [];
   let snapshot = structuredClone(initial.snapshot);
@@ -304,6 +305,106 @@ export function installTauriMock(initial) {
             ...outcome,
           };
         }
+        case "accept_contact": {
+          relationshipCalls.push(command);
+          const contact = snapshot.account.contacts.find(
+            (candidate) => candidate.requestId === args.requestId,
+          );
+          if (contact === undefined) {
+            throw { code: "friend_decision_failed" };
+          }
+          snapshot = {
+            ...snapshot,
+            revision: snapshot.revision + 1,
+            account: {
+              ...snapshot.account,
+              contacts: snapshot.account.contacts.map((candidate) =>
+                candidate.accountId === contact.accountId
+                  ? {
+                      ...candidate,
+                      state: "accepted",
+                      requestId: null,
+                      canAccept: false,
+                      canIgnore: false,
+                      canBlock: true,
+                    }
+                  : candidate,
+              ),
+            },
+          };
+          return {
+            snapshot: structuredClone(snapshot),
+            requestId: args.requestId,
+            deliveryId: `accept-delivery-${relationshipCalls.length}`,
+            packetId: `accept-packet-${relationshipCalls.length}`,
+            deliveryPath: "direct_receipt",
+            receiptVerified: true,
+            outboxPending: false,
+            localFriendCodePublished: true,
+            deliveryStateDegraded: false,
+            networkRefreshFailed: false,
+          };
+        }
+        case "ignore_contact": {
+          relationshipCalls.push(command);
+          const contact = snapshot.account.contacts.find(
+            (candidate) =>
+              candidate.accountId === args.peerAccountId &&
+              candidate.requestId === args.requestId,
+          );
+          if (contact === undefined) {
+            throw { code: "friend_decision_failed" };
+          }
+          snapshot = {
+            ...snapshot,
+            revision: snapshot.revision + 1,
+            account: {
+              ...snapshot.account,
+              contacts: snapshot.account.contacts.map((candidate) =>
+                candidate.accountId === contact.accountId
+                  ? {
+                      ...candidate,
+                      state: "ignored",
+                      requestId: null,
+                      canAccept: false,
+                      canIgnore: false,
+                      canBlock: true,
+                    }
+                  : candidate,
+              ),
+            },
+          };
+          return structuredClone(snapshot);
+        }
+        case "block_contact": {
+          relationshipCalls.push(command);
+          const contact = snapshot.account.contacts.find(
+            (candidate) => candidate.accountId === args.peerAccountId,
+          );
+          if (contact === undefined) {
+            throw { code: "friend_decision_failed" };
+          }
+          snapshot = {
+            ...snapshot,
+            revision: snapshot.revision + 1,
+            account: {
+              ...snapshot.account,
+              contacts: snapshot.account.contacts.map((candidate) =>
+                candidate.accountId === contact.accountId
+                  ? {
+                      ...candidate,
+                      state: "blocked",
+                      requestId: null,
+                      canAccept: false,
+                      canIgnore: false,
+                      canBlock: false,
+                    }
+                  : candidate,
+              ),
+            },
+          };
+          return structuredClone(snapshot);
+        }
         default:
           throw { code: `unexpected_mock_command:${command}` };
       }
@@ -318,6 +419,7 @@ export function installTauriMock(initial) {
     startupOrder: () => startupOrder.slice(),
     clipboardText: () => clipboardText,
     friendRequestCalls: () => friendRequestCalls,
+    relationshipCalls: () => relationshipCalls.slice(),
     allowStartup() {
       holdStartupError = false;
       startupErrorCode = null;

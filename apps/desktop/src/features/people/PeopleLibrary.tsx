@@ -12,7 +12,10 @@ import {
 import { useEffect, useMemo, useState } from "react";
 
 import {
+  acceptContact,
+  blockContact,
   commandErrorCode,
+  ignoreContact,
   publishFriendCode,
   type AppSnapshot,
   type ContactSnapshot,
@@ -30,6 +33,7 @@ import { buildPeopleLibrary } from "./peopleModel";
 import {
   peopleSessionStore,
   usePeopleSessionStore,
+  type RelationshipAction,
 } from "./peopleSessionStore";
 
 export function PeopleLibrary({
@@ -52,6 +56,7 @@ export function PeopleLibrary({
   const [copyStatus, setCopyStatus] = useState<"idle" | "copied">("idle");
   const sessionAccountId = usePeopleSessionStore((state) => state.accountId);
   const storedRequestSession = usePeopleSessionStore((state) => state.request);
+  const relationship = usePeopleSessionStore((state) => state.relationship);
   const requestSession =
     sessionAccountId === accountId
       ? storedRequestSession
@@ -80,6 +85,11 @@ export function PeopleLibrary({
   useEffect(() => {
     setCopyStatus("idle");
   }, [friendCode]);
+  useEffect(() => {
+    peopleSessionStore
+      .getState()
+      .reconcileRelationship(accountId, contacts);
+  }, [accountId, contacts]);
 
   async function publishCode() {
     if (publishingCode) return;
@@ -102,6 +112,69 @@ export function PeopleLibrary({
       setCopyStatus("copied");
     } catch {
       setErrorCode("clipboard_write_failed");
+    }
+  }
+
+  async function runRelationshipAction(
+    contact: ContactSnapshot,
+    action: RelationshipAction,
+  ) {
+    const requestId = contact.requestId;
+    if (action === "accept" && (!contact.canAccept || requestId === null)) return;
+    if (action === "ignore" && (!contact.canIgnore || requestId === null)) return;
+    if (action === "block" && !contact.canBlock) return;
+    const session = peopleSessionStore.getState();
+    const generation = session.beginRelationship(
+      accountId,
+      contact.accountId,
+      action,
+      contact.state,
+    );
+    try {
+      let response: AppSnapshot | Awaited<ReturnType<typeof acceptContact>>;
+      switch (action) {
+        case "accept":
+          if (requestId === null) return;
+          response = await acceptContact(requestId);
+          break;
+        case "ignore":
+          if (requestId === null) return;
+          response = await ignoreContact(contact.accountId, requestId);
+          break;
+        case "block":
+          response = await blockContact(contact.accountId);
+          break;
+      }
+      const current = peopleSessionStore.getState();
+      if (
+        !current.isRelationshipCurrent(
+          accountId,
+          contact.accountId,
+          generation,
+        )
+      ) {
+        return;
+      }
+      const snapshot = "snapshot" in response ? response.snapshot : response;
+      current.settleRelationship(
+        accountId,
+        contact.accountId,
+        generation,
+      );
+      onSnapshot(snapshot);
+      current.reconcileRelationship(
+        accountId,
+        snapshot.account.state === "ready"
+          ? snapshot.account.contacts
+          : [],
+      );
+    } catch (error) {
+      peopleSessionStore.getState().failRelationship(
+        accountId,
+        contact.accountId,
+        generation,
+        commandErrorCode(error),
+      );
     }
   }
 
@@ -220,6 +293,16 @@ export function PeopleLibrary({
         {errorCode !== null && (
           <p className="friends-error">{messages.people.error(errorCode)}</p>
         )}
+        {relationship.accountId === accountId &&
+          relationship.phase === "error" &&
+          relationship.errorCode !== null && (
+            <p
+              className="friends-error"
+              data-error-code={relationship.errorCode}
+            >
+              {messages.people.relationshipError(relationship.errorCode)}
+            </p>
+          )}
         <FriendRequestOutcomePanel session={requestSession} />
 
         <ContactSection
@@ -234,6 +317,10 @@ export function PeopleLibrary({
               : messages.people.noPending
           }
           showProfileDetails={false}
+          relationship={relationship}
+          onAction={(contact, action) =>
+            void runRelationshipAction(contact, action)
+          }
         />
         <ContactSection
           state="accepted"
@@ -246,6 +333,10 @@ export function PeopleLibrary({
               ? messages.people.noSearchResults
               : messages.people.noAccepted
           }
+          relationship={relationship}
+          onAction={(contact, action) =>
+            void runRelationshipAction(contact, action)
+          }
         />
         {!library.queryActive && (
           <>
@@ -257,6 +348,10 @@ export function PeopleLibrary({
               duplicateNameAccountIds={library.duplicateNameAccountIds}
               empty={messages.people.noIgnored}
               collapsed
+              relationship={relationship}
+              onAction={(contact, action) =>
+                void runRelationshipAction(contact, action)
+              }
             />
             <ContactSection
               state="blocked"
@@ -266,6 +361,10 @@ export function PeopleLibrary({
               duplicateNameAccountIds={library.duplicateNameAccountIds}
               empty={messages.people.noBlocked}
               collapsed
+              relationship={relationship}
+              onAction={(contact, action) =>
+                void runRelationshipAction(contact, action)
+              }
             />
           </>
         )}

@@ -302,6 +302,7 @@ try {
 
   await captureDockEvidence({ browser, url, artifacts });
   await capturePeopleLibraryEvidence({ browser, url, artifacts });
+  await captureRelationshipActionEvidence({ browser, url, artifacts });
   await captureFriendFlowEvidence({ browser, url, artifacts });
   await capturePrimitiveEvidence({
     browser,
@@ -457,11 +458,12 @@ async function capturePeopleLibraryEvidence({ browser, url, artifacts }) {
     false,
     "pending row exposed profile status text",
   );
-  assert.equal(
-    await page.getByRole("button", { name: /Accept|Ignore|Send message/ }).count(),
-    0,
-    "People exposed relationship actions without eligibility projection",
-  );
+  assert.equal(await page.getByRole("button", { name: "Accept Mert" }).count(), 1);
+  assert.equal(await page.getByRole("button", { name: "Ignore Mert" }).count(), 1);
+  assert.equal(await page.getByRole("button", { name: "Block Mert" }).count(), 1);
+  assert.equal(await page.getByRole("button", { name: "Accept Ada" }).count(), 0);
+  assert.equal(await page.getByRole("button", { name: "Ignore Ada" }).count(), 0);
+  assert.equal(await page.getByRole("button", { name: "Block Ada" }).count(), 1);
 
   const fetchesBeforeSearch = await page.evaluate(
     () => window.__HUB_TEST__.snapshotFetches(),
@@ -570,15 +572,15 @@ async function capturePeopleLibraryEvidence({ browser, url, artifacts }) {
           },
         },
       ],
-      8,
+      12,
     );
-    window.__HUB_TEST__.emitStateChanged(8);
+    window.__HUB_TEST__.emitStateChanged(12);
   });
   await page.waitForFunction(async () => {
     const { canonicalStore } = await import(
       "/src/state/canonical/canonicalStore.ts"
     );
-    return canonicalStore.getState().revision >= 8;
+    return canonicalStore.getState().revision >= 12;
   });
   assert.equal(
     await page.locator('[data-contact-state="accepted"] .contact-name code').count(),
@@ -587,6 +589,97 @@ async function capturePeopleLibraryEvidence({ browser, url, artifacts }) {
   );
   await page.screenshot({
     path: path.join(artifacts, "people-duplicate-names.png"),
+  });
+  await context.close();
+}
+
+async function captureRelationshipActionEvidence({ browser, url, artifacts }) {
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+  });
+  await context.addInitScript(installTauriMock, mockState());
+  const page = await context.newPage();
+  await page.goto(url);
+  await page.getByRole("link", { name: "People", exact: true }).click();
+  await page.getByRole("heading", { name: "People", exact: true }).waitFor();
+
+  await page.evaluate(() => {
+    window.__HUB_TEST__.failNext("block_contact", "friend_decision_failed");
+  });
+  await page.getByRole("button", { name: "Block Ada" }).click();
+  const exactError = page.locator(
+    '[data-error-code="friend_decision_failed"]',
+  );
+  await exactError.waitFor();
+  assert.match(await exactError.innerText(), /friend_decision_failed/);
+
+  await page.getByRole("button", { name: "Ignore Mert" }).click();
+  await page
+    .locator('[data-contact-state="ignored"]')
+    .getByText("Mert", { exact: true })
+    .waitFor({ state: "attached" });
+
+  await page.evaluate(() => {
+    window.__HUB_TEST__.setContacts(
+      [
+        {
+          accountId: "b".repeat(64),
+          state: "accepted",
+          requestId: null,
+          canAccept: false,
+          canIgnore: false,
+          canBlock: true,
+          profile: {
+            displayName: "Ada",
+            about: "Distributed systems",
+            status: "Ready",
+            hasAvatar: false,
+            revision: 3,
+          },
+        },
+        {
+          accountId: "7".repeat(64),
+          state: "pending",
+          requestId: "request-2",
+          canAccept: true,
+          canIgnore: true,
+          canBlock: true,
+          profile: {
+            displayName: "Nora",
+            about: "Pending private about",
+            status: "Pending private status",
+            hasAvatar: false,
+            revision: 1,
+          },
+        },
+      ],
+      9,
+    );
+    window.__HUB_TEST__.emitStateChanged(9);
+  });
+  await page.getByRole("button", { name: "Accept Nora" }).waitFor();
+  await page.getByRole("button", { name: "Accept Nora" }).click();
+  await page
+    .locator('[data-contact-state="accepted"]')
+    .getByText("Nora", { exact: true })
+    .waitFor();
+
+  await page.getByRole("button", { name: "Block Ada" }).click();
+  await page
+    .locator('[data-contact-state="blocked"]')
+    .getByText("Ada", { exact: true })
+    .waitFor({ state: "attached" });
+  await page.waitForFunction((blockedAccountId) => {
+    const key = `hub.ui-layout.v1.${encodeURIComponent("a".repeat(64))}`;
+    const serialized = localStorage.getItem(key);
+    return serialized !== null && !serialized.includes(blockedAccountId);
+  }, "b".repeat(64));
+  assert.deepEqual(
+    await page.evaluate(() => window.__HUB_TEST__.relationshipCalls()),
+    ["ignore_contact", "accept_contact", "block_contact"],
+  );
+  await page.screenshot({
+    path: path.join(artifacts, "people-relationship-actions.png"),
   });
   await context.close();
 }

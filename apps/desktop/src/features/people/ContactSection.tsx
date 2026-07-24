@@ -1,9 +1,13 @@
-import { UserRound } from "lucide-react";
+import { Ban, Check, EyeOff, LoaderCircle, UserRound } from "lucide-react";
 import type { ReactNode } from "react";
 
 import type { ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { shortId } from "../../shared/format/shortId";
+import type {
+  RelationshipAction,
+  RelationshipMutationSession,
+} from "./peopleSessionStore";
 
 export function ContactSection({
   state,
@@ -14,6 +18,8 @@ export function ContactSection({
   empty,
   showProfileDetails = true,
   collapsed = false,
+  relationship,
+  onAction,
 }: {
   state: ContactSnapshot["state"];
   title: string;
@@ -23,6 +29,8 @@ export function ContactSection({
   empty?: string;
   showProfileDetails?: boolean;
   collapsed?: boolean;
+  relationship: RelationshipMutationSession;
+  onAction(contact: ContactSnapshot, action: RelationshipAction): void;
 }) {
   const heading = (
     <>
@@ -39,6 +47,8 @@ export function ContactSection({
       duplicateNameAccountIds={duplicateNameAccountIds}
       empty={empty}
       showProfileDetails={showProfileDetails}
+      relationship={relationship}
+      onAction={onAction}
     />
   );
 
@@ -68,11 +78,15 @@ function ContactList({
   duplicateNameAccountIds,
   empty,
   showProfileDetails,
+  relationship,
+  onAction,
 }: {
   contacts: ContactSnapshot[];
   duplicateNameAccountIds: Set<string>;
   empty?: string;
   showProfileDetails: boolean;
+  relationship: RelationshipMutationSession;
+  onAction(contact: ContactSnapshot, action: RelationshipAction): void;
 }) {
   const { messages } = useI18n();
   if (contacts.length === 0) {
@@ -83,8 +97,12 @@ function ContactList({
       {contacts.map((contact) => {
         const displayName =
           contact.profile?.displayName ?? shortId(contact.accountId);
+        const busy =
+          relationship.contactAccountId === contact.accountId &&
+          (relationship.phase === "pending" ||
+            relationship.phase === "awaiting_canonical");
         return (
-          <li key={contact.accountId}>
+          <li key={contact.accountId} aria-busy={busy || undefined}>
             <div
               className="contact-avatar"
               data-avatar-source="neutral"
@@ -114,6 +132,68 @@ function ContactList({
                     {messages.people.profileStatus(contact.profile.status)}
                   </span>
                 )}
+            </div>
+            <div className="contact-actions">
+              {contact.canAccept && contact.requestId !== null && (
+                <button
+                  className="contact-action"
+                  type="button"
+                  onClick={() => onAction(contact, "accept")}
+                  aria-label={messages.people.acceptPerson(displayName)}
+                  title={messages.people.accept}
+                  disabled={busy}
+                >
+                  {busy && relationship.action === "accept" ? (
+                    <LoaderCircle
+                      className="button-spinner"
+                      aria-hidden="true"
+                      size={16}
+                    />
+                  ) : (
+                    <Check aria-hidden="true" size={16} />
+                  )}
+                </button>
+              )}
+              {contact.canIgnore && contact.requestId !== null && (
+                <button
+                  className="contact-action"
+                  type="button"
+                  onClick={() => onAction(contact, "ignore")}
+                  aria-label={messages.people.ignorePerson(displayName)}
+                  title={messages.people.ignore}
+                  disabled={busy}
+                >
+                  {busy && relationship.action === "ignore" ? (
+                    <LoaderCircle
+                      className="button-spinner"
+                      aria-hidden="true"
+                      size={16}
+                    />
+                  ) : (
+                    <EyeOff aria-hidden="true" size={16} />
+                  )}
+                </button>
+              )}
+              {contact.canBlock && (
+                <button
+                  className="contact-action danger"
+                  type="button"
+                  onClick={() => onAction(contact, "block")}
+                  aria-label={messages.people.blockPerson(displayName)}
+                  title={messages.people.block}
+                  disabled={busy}
+                >
+                  {busy && relationship.action === "block" ? (
+                    <LoaderCircle
+                      className="button-spinner"
+                      aria-hidden="true"
+                      size={16}
+                    />
+                  ) : (
+                    <Ban aria-hidden="true" size={16} />
+                  )}
+                </button>
+              )}
             </div>
           </li>
         );

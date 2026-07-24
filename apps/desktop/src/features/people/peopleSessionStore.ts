@@ -1,7 +1,10 @@
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 
-import type { FriendControlResponse } from "../../bridge/backend";
+import type {
+  ContactSnapshot,
+  FriendControlResponse,
+} from "../../bridge/backend";
 import {
   abandonFriendRequest,
   beginFriendRequest,
@@ -14,6 +17,7 @@ import {
 export interface PeopleSessionState {
   accountId: string | null;
   request: FriendRequestSession;
+  relationship: RelationshipMutationSession;
   activate(accountId: string): void;
   deactivate(accountId: string): void;
   begin(accountId: string): number;
@@ -25,21 +29,78 @@ export interface PeopleSessionState {
   ): boolean;
   fail(accountId: string, generation: number, errorCode: string): boolean;
   abandon(accountId: string, generation: number): boolean;
+  beginRelationship(
+    accountId: string,
+    contactAccountId: string,
+    action: RelationshipAction,
+    startingState: ContactSnapshot["state"],
+  ): number;
+  isRelationshipCurrent(
+    accountId: string,
+    contactAccountId: string,
+    generation: number,
+  ): boolean;
+  settleRelationship(
+    accountId: string,
+    contactAccountId: string,
+    generation: number,
+  ): boolean;
+  failRelationship(
+    accountId: string,
+    contactAccountId: string,
+    generation: number,
+    errorCode: string,
+  ): boolean;
+  reconcileRelationship(
+    accountId: string,
+    contacts: readonly ContactSnapshot[],
+  ): void;
 }
 
 export type PeopleSessionStore = StoreApi<PeopleSessionState>;
+
+export type RelationshipAction = "accept" | "ignore" | "block";
+
+export interface RelationshipMutationSession {
+  generation: number;
+  phase: "idle" | "pending" | "awaiting_canonical" | "error";
+  accountId: string | null;
+  contactAccountId: string | null;
+  action: RelationshipAction | null;
+  startingState: ContactSnapshot["state"] | null;
+  errorCode: string | null;
+}
+
+export const initialRelationshipMutationSession: RelationshipMutationSession = {
+  generation: 0,
+  phase: "idle",
+  accountId: null,
+  contactAccountId: null,
+  action: null,
+  startingState: null,
+  errorCode: null,
+};
 
 export function createPeopleSessionStore(): PeopleSessionStore {
   return createStore<PeopleSessionState>()((set, get) => ({
     accountId: null,
     request: initialFriendRequestSession,
+    relationship: initialRelationshipMutationSession,
     activate: (accountId) => {
       if (get().accountId === accountId) return;
-      set({ accountId, request: initialFriendRequestSession });
+      set({
+        accountId,
+        request: initialFriendRequestSession,
+        relationship: initialRelationshipMutationSession,
+      });
     },
     deactivate: (accountId) => {
       if (get().accountId !== accountId) return;
-      set({ accountId: null, request: initialFriendRequestSession });
+      set({
+        accountId: null,
+        request: initialFriendRequestSession,
+        relationship: initialRelationshipMutationSession,
+      });
     },
     begin: (accountId) => {
       const current =
@@ -83,6 +144,110 @@ export function createPeopleSessionStore(): PeopleSessionStore {
       if (!state.isCurrent(accountId, generation)) return false;
       set({ request: abandonFriendRequest(state.request) });
       return true;
+    },
+    beginRelationship: (
+      accountId,
+      contactAccountId,
+      action,
+      startingState,
+    ) => {
+      const generation = get().relationship.generation + 1;
+      set({
+        accountId,
+        relationship: {
+          generation,
+          phase: "pending",
+          accountId,
+          contactAccountId,
+          action,
+          startingState,
+          errorCode: null,
+        },
+      });
+      return generation;
+    },
+    isRelationshipCurrent: (accountId, contactAccountId, generation) => {
+      const relationship = get().relationship;
+      return (
+        get().accountId === accountId &&
+        relationship.accountId === accountId &&
+        relationship.contactAccountId === contactAccountId &&
+        relationship.generation === generation &&
+        relationship.phase === "pending"
+      );
+    },
+    settleRelationship: (accountId, contactAccountId, generation) => {
+      const state = get();
+      if (
+        !state.isRelationshipCurrent(
+          accountId,
+          contactAccountId,
+          generation,
+        )
+      ) {
+        return false;
+      }
+      set({
+        relationship: {
+          ...state.relationship,
+          phase: "awaiting_canonical",
+        },
+      });
+      return true;
+    },
+    failRelationship: (
+      accountId,
+      contactAccountId,
+      generation,
+      errorCode,
+    ) => {
+      const state = get();
+      if (
+        !state.isRelationshipCurrent(
+          accountId,
+          contactAccountId,
+          generation,
+        )
+      ) {
+        return false;
+      }
+      set({
+        relationship: {
+          ...state.relationship,
+          phase: "error",
+          errorCode,
+        },
+      });
+      return true;
+    },
+    reconcileRelationship: (accountId, contacts) => {
+      const state = get();
+      const relationship = state.relationship;
+      if (
+        state.accountId !== accountId ||
+        relationship.accountId !== accountId ||
+        relationship.contactAccountId === null ||
+        relationship.startingState === null ||
+        relationship.phase === "idle" ||
+        relationship.phase === "error"
+      ) {
+        return;
+      }
+      const contact = contacts.find(
+        (candidate) =>
+          candidate.accountId === relationship.contactAccountId,
+      );
+      if (
+        contact === undefined ||
+        contact.state !== relationship.startingState
+      ) {
+        set({
+          relationship: {
+            ...initialRelationshipMutationSession,
+            generation: relationship.generation,
+          },
+        });
+      }
     },
   }));
 }

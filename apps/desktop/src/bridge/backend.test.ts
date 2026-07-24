@@ -2,7 +2,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  acceptContact,
+  blockContact,
   createAccount,
+  ignoreContact,
   resumeAccountBackup,
   type AccountBackupResponse,
   type ContactSnapshot,
@@ -77,5 +80,23 @@ describe("desktop bridge contact contract", () => {
       "canIgnore",
       "canBlock",
     ]);
+  });
+
+  it("uses the registered relationship commands and exact identifiers", async () => {
+    vi.mocked(invoke).mockResolvedValue(response.snapshot);
+
+    await acceptContact("request-id");
+    expect(invoke).toHaveBeenLastCalledWith("accept_contact", {
+      requestId: "request-id",
+    });
+    await ignoreContact("peer-id", "request-id");
+    expect(invoke).toHaveBeenLastCalledWith("ignore_contact", {
+      peerAccountId: "peer-id",
+      requestId: "request-id",
+    });
+    await blockContact("peer-id");
+    expect(invoke).toHaveBeenLastCalledWith("block_contact", {
+      peerAccountId: "peer-id",
+    });
   });
 });
