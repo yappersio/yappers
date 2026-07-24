@@ -277,6 +277,34 @@ export interface DeliveryActionResponse {
   mailboxDelete: "not_queued" | "deleted" | "failed" | null;
 }
 
+export interface ConversationMessageSnapshot {
+  direction: "incoming" | "outgoing";
+  peerAccountId: string;
+  deliveryId: string;
+  packetId: string;
+  createdAtMs: number;
+  admittedAtMs: number;
+  archiveSeq: string;
+  text: string;
+}
+
+export interface ConversationPageResponse {
+  revision: number;
+  messages: ConversationMessageSnapshot[];
+  nextBeforeSeq: string | null;
+  readThroughSeq: string | null;
+}
+
+export interface MarkConversationReadResponse {
+  revision: number;
+  readThroughSeq: string;
+}
+
+export interface ClearConversationHistoryResponse {
+  revision: number;
+  removed: number;
+}
+
 export function getAppSnapshot(): Promise<AppSnapshot> {
   return invoke<AppSnapshot>("get_app_snapshot");
 }
@@ -399,6 +427,34 @@ export function cancelDelivery(
   return invoke<DeliveryActionResponse>("cancel_delivery", {
     peerAccountId,
     deliveryId,
+  });
+}
+
+export function getConversationPage(
+  peerAccountId: string,
+  beforeSeq: string | null,
+): Promise<ConversationPageResponse> {
+  return invoke<ConversationPageResponse>("get_conversation_page", {
+    peerAccountId,
+    beforeSeq,
+  });
+}
+
+export function markConversationRead(
+  peerAccountId: string,
+  archiveSeq: string,
+): Promise<MarkConversationReadResponse> {
+  return invoke<MarkConversationReadResponse>("mark_conversation_read", {
+    peerAccountId,
+    archiveSeq,
+  });
+}
+
+export function clearConversationHistory(
+  peerAccountId: string,
+): Promise<ClearConversationHistoryResponse> {
+  return invoke<ClearConversationHistoryResponse>("clear_conversation_history", {
+    peerAccountId,
   });
 }
 

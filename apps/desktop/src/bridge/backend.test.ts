@@ -4,11 +4,16 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   acceptContact,
   blockContact,
+  clearConversationHistory,
+  commandErrorCode,
   createAccount,
+  getConversationPage,
   ignoreContact,
+  markConversationRead,
   resumeAccountBackup,
   type AccountBackupResponse,
   type ContactSnapshot,
+  type ConversationPageResponse,
 } from "./backend";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -98,5 +103,83 @@ describe("desktop bridge contact contract", () => {
     expect(invoke).toHaveBeenLastCalledWith("block_contact", {
       peerAccountId: "peer-id",
     });
+  });
+});
+
+describe("conversation history bridge contract", () => {
+  const conversationPage = {
+    revision: 12,
+    messages: [
+      {
+        direction: "incoming",
+        peerAccountId: "peer-id",
+        deliveryId: "delivery-id",
+        packetId: "packet-id",
+        createdAtMs: 100,
+        admittedAtMs: 101,
+        archiveSeq: "18446744073709551614",
+        text: "hello",
+      },
+    ],
+    nextBeforeSeq: "9007199254740993",
+    readThroughSeq: "9007199254740992",
+  } satisfies ConversationPageResponse;
+
+  beforeEach(() => {
+    vi.mocked(invoke).mockReset();
+  });
+
+  it("passes nullable and older-page cursors using exact registered arguments", async () => {
+    vi.mocked(invoke).mockResolvedValue(conversationPage);
+
+    const newest = await getConversationPage("peer-id", null);
+    expect(invoke).toHaveBeenLastCalledWith("get_conversation_page", {
+      peerAccountId: "peer-id",
+      beforeSeq: null,
+    });
+    expect(newest.nextBeforeSeq).toBe("9007199254740993");
+    expect(newest.messages[0]?.archiveSeq).toBe("18446744073709551614");
+
+    await getConversationPage("peer-id", newest.nextBeforeSeq);
+    expect(invoke).toHaveBeenLastCalledWith("get_conversation_page", {
+      peerAccountId: "peer-id",
+      beforeSeq: "9007199254740993",
+    });
+  });
+
+  it("keeps read-through archive sequences as decimal strings", async () => {
+    vi.mocked(invoke).mockResolvedValue({
+      revision: 13,
+      readThroughSeq: "18446744073709551615",
+    });
+
+    const result = await markConversationRead(
+      "peer-id",
+      "18446744073709551614",
+    );
+
+    expect(invoke).toHaveBeenLastCalledWith("mark_conversation_read", {
+      peerAccountId: "peer-id",
+      archiveSeq: "18446744073709551614",
+    });
+    expect(result.readThroughSeq).toBe("18446744073709551615");
+  });
+
+  it("binds local clear to only the peer account id", async () => {
+    vi.mocked(invoke).mockResolvedValue({ revision: 14, removed: 2 });
+
+    expect(await clearConversationHistory("peer-id")).toEqual({
+      revision: 14,
+      removed: 2,
+    });
+    expect(invoke).toHaveBeenLastCalledWith("clear_conversation_history", {
+      peerAccountId: "peer-id",
+    });
+  });
+
+  it("preserves the stable message history error code", () => {
+    expect(commandErrorCode({ code: "message_history_failed" })).toBe(
+      "message_history_failed",
+    );
   });
 });
