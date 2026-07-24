@@ -1,0 +1,549 @@
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import {
+  access,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { chromium } from "playwright-core";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const desktopDir = path.resolve(here, "..");
+const repoRoot = path.resolve(desktopDir, "..", "..");
+const desktopExecutable =
+  process.env.HUB_DESKTOP_EXE ??
+  path.join(repoRoot, "target", "release", "hub-desktop.exe");
+const mailboxExecutable =
+  process.env.HUB_MAILBOX_EXE ??
+  path.join(repoRoot, "target", "debug", "hub-mailbox.exe");
+const vite = path.join(desktopDir, "node_modules", "vite", "bin", "vite.js");
+const artifacts = path.join(repoRoot, "target", "onboarding-runtime-smoke");
+const startupTimeoutMs = 45_000;
+const tempRoot = await mkdtemp(
+  path.join(os.tmpdir(), "hub-onboarding-runtime-"),
+);
+const mailboxDataDir = path.join(tempRoot, "mailbox-data");
+const mailboxConfig = path.join(tempRoot, "mailbox-client.json");
+const ownerDataDir = path.join(tempRoot, "owner-data");
+const joinerDataDir = path.join(tempRoot, "joiner-data");
+const running = new Set();
+const trace = [];
+let failure = null;
+
+assert.notEqual(
+  path.resolve(ownerDataDir),
+  path.resolve(joinerDataDir),
+  "pairing clients must use distinct HUB_DATA_DIR values",
+);
+await access(desktopExecutable);
+await access(mailboxExecutable);
+await mkdir(artifacts, { recursive: true });
+
+try {
+  if (isDebugDesktopExecutable()) {
+    await access(vite);
+    launchWebServer();
+    await waitFor(async () => {
+      try {
+        return (await fetch("http://127.0.0.1:1420")).ok;
+      } catch {
+        return false;
+      }
+    }, startupTimeoutMs, "debug frontend server did not start");
+  }
+  const mailbox = launchMailbox();
+  await waitFor(
+    async () => {
+      try {
+        await access(mailboxConfig);
+        return JSON.parse(await readFile(mailboxConfig, "utf8"))
+          .direct_addresses.length > 0;
+      } catch {
+        return false;
+      }
+    },
+    startupTimeoutMs,
+    "local mailbox client config was not created",
+  );
+
+  const owner = await startApp(ownerDataDir, "owner");
+  await createReadyAccount(owner.page);
+  await owner.page.getByRole("link", { name: "Devices", exact: true }).click();
+  const pairDeviceButton = owner.page.getByRole("button", {
+    name: "Pair device",
+    exact: true,
+  });
+  await waitFor(
+    async () => !(await pairDeviceButton.isDisabled()),
+    startupTimeoutMs,
+    "owner account network did not become pairing-ready",
+  );
+
+  let joiner = await startApp(joinerDataDir, "joiner");
+  await joiner.page
+    .getByRole("button", { name: "Pair this device", exact: true })
+    .click();
+  await joiner.page
+    .getByRole("heading", { name: "Pair this device", exact: true })
+    .waitFor();
+  const waitingSnapshot = await snapshot(joiner.page);
+  assert.equal(waitingSnapshot.account.state, "uninitialized");
+  assert.equal(waitingSnapshot.account.pairing?.state, "waiting");
+  assert.ok(waitingSnapshot.account.pairing.expires_at_ms > Date.now());
+  let pairingCode = waitingSnapshot.account.pairing.pairing_code;
+  assert.ok(pairingCode.length > 32, "backend pairing payload is unexpectedly short");
+  traceState(waitingSnapshot, "joiner");
+
+  await pairDeviceButton.click();
+  await owner.page.getByLabel("Pairing code").fill(pairingCode);
+  await owner.page.getByRole("button", { name: "Pair", exact: true }).click();
+  pairingCode = "";
+  await waitForApproval(owner);
+  await assertPairingPayloadAbsent(owner.page, waitingSnapshot);
+  waitingSnapshot.account.pairing.pairing_code = "";
+
+  const activeProgress = await waitForPairingState(
+    joiner.page,
+    new Set(["catching_up", "installing", "ready"]),
+    startupTimeoutMs,
+  );
+  assert.notEqual(
+    activeProgress,
+    "ready",
+    "pairing reached ready before runtime could prove active cancellation",
+  );
+  await joiner.page.getByRole("button", { name: "Cancel", exact: true }).click();
+  const recoverySnapshot = await waitForAccountPairing(
+    joiner.page,
+    "recovery",
+    startupTimeoutMs,
+  );
+  traceState(recoverySnapshot, "joiner");
+  await joiner.page
+    .getByRole("heading", { name: "Resume sync", exact: true })
+    .waitFor();
+  await joiner.page.screenshot({
+    path: path.join(artifacts, "pairing-recovery.png"),
+  });
+
+  await joiner.browser.close();
+  await forceTerminateTree(joiner.process, "joiner recovery restart");
+  running.delete(joiner.process);
+
+  joiner = await startApp(joinerDataDir, "joiner-restarted");
+  const restartedRecovery = await waitForAccountPairing(
+    joiner.page,
+    "recovery",
+    startupTimeoutMs,
+  );
+  traceState(restartedRecovery, "joiner-restarted");
+  await joiner.page
+    .getByRole("heading", { name: "Resume sync", exact: true })
+    .waitFor();
+  await joiner.page.screenshot({
+    path: path.join(artifacts, "pairing-recovery-restarted.png"),
+  });
+  await joiner.page
+    .getByRole("button", { name: "Retry sync", exact: true })
+    .click();
+
+  const readySnapshot = await waitForReadyAccount(
+    joiner.page,
+    startupTimeoutMs,
+  );
+  traceState(readySnapshot, "joiner-restarted");
+  await joiner.page
+    .getByRole("heading", { name: "Friends", exact: true })
+    .waitFor();
+  await joiner.page.screenshot({
+    path: path.join(artifacts, "pairing-ready.png"),
+  });
+
+  const ownerSnapshot = await snapshot(owner.page);
+  assert.equal(ownerSnapshot.account.state, "ready");
+  const pairedDevice = ownerSnapshot.account.devices.items.find(
+    (device) =>
+      device.deviceId === readySnapshot.account.deviceId &&
+      device.deviceGeneration === readySnapshot.account.deviceGeneration,
+  );
+  assert.ok(
+    pairedDevice,
+    "approved response snapshot and joiner identity did not reconcile",
+  );
+  assert.equal(pairedDevice.status, "active");
+  assert.equal(pairedDevice.isLocal, false);
+  assert.notEqual(
+    ownerSnapshot.account.deviceId,
+    readySnapshot.account.deviceId,
+    "pairing reused owner device identity",
+  );
+
+  await assertNoPageErrors(owner, "owner");
+  await assertNoPageErrors(joiner, "joiner");
+  await writeFile(
+    path.join(artifacts, "pairing-trace.json"),
+    `${JSON.stringify(
+      {
+        dataDirectoriesDistinct: true,
+        states: trace,
+        pairedDeviceId: readySnapshot.account.deviceId,
+        pairedDeviceGeneration: readySnapshot.account.deviceGeneration,
+      },
+      null,
+      2,
+    )}\n`,
+    "utf8",
+  );
+  process.stdout.write(
+    `onboarding runtime smoke passed; evidence: ${artifacts}\n`,
+  );
+} catch (error) {
+  failure = error;
+  throw error;
+} finally {
+  for (const child of running) {
+    if (child.exitCode === null && child.pid !== undefined) {
+      killTree(child.pid);
+    }
+  }
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  try {
+    await rm(tempRoot, {
+      recursive: true,
+      force: true,
+      maxRetries: 20,
+      retryDelay: 100,
+    });
+  } catch (error) {
+    if (failure === null) throw error;
+  }
+}
+
+async function createReadyAccount(page) {
+  await page.getByRole("heading", { name: "Your Hub account" }).waitFor();
+  await page
+    .getByRole("button", { name: "Create new account", exact: true })
+    .click();
+  await page
+    .getByRole("heading", { name: "Back up your seed words", exact: true })
+    .waitFor();
+  const seedWords = await page.locator(".seed-grid li strong").allTextContents();
+  assert.ok(seedWords.length >= 12, "backend did not return account mnemonic");
+  await page.getByRole("button", { name: "I backed them up" }).click();
+  const verificationFields = page.locator(".verify-grid label");
+  for (let index = 0; index < (await verificationFields.count()); index += 1) {
+    const field = verificationFields.nth(index);
+    const label = await field.locator("span").innerText();
+    const position = Number.parseInt(label.match(/\d+/u)?.[0] ?? "", 10);
+    assert.ok(
+      Number.isInteger(position) && position > 0 && position <= seedWords.length,
+      `invalid verification label: ${label}`,
+    );
+    await field.locator("input").fill(seedWords[position - 1]);
+  }
+  await page
+    .getByRole("button", { name: "Verify and continue", exact: true })
+    .click();
+  seedWords.fill("");
+  await page
+    .getByRole("heading", { name: "Set up your profile", exact: true })
+    .waitFor();
+  await page.getByRole("button", { name: "Skip for now", exact: true }).click();
+  await page.getByRole("heading", { name: "Friends", exact: true }).waitFor();
+}
+
+function launchMailbox() {
+  const child = spawn(
+    mailboxExecutable,
+    [
+      "--local-only",
+      "--data-dir",
+      mailboxDataDir,
+      "--health-bind",
+      "127.0.0.1:0",
+      "--write-client-config",
+      mailboxConfig,
+    ],
+    { stdio: "ignore", windowsHide: true },
+  );
+  running.add(child);
+  return child;
+}
+
+function launchWebServer() {
+  const child = spawn(
+    process.execPath,
+    [
+      vite,
+      "--host",
+      "127.0.0.1",
+      "--port",
+      "1420",
+      "--strictPort",
+    ],
+    {
+      cwd: desktopDir,
+      stdio: "ignore",
+      windowsHide: true,
+    },
+  );
+  running.add(child);
+}
+
+function isDebugDesktopExecutable() {
+  return desktopExecutable
+    .toLowerCase()
+    .includes(`${path.sep}debug${path.sep}`);
+}
+
+async function startApp(dataDir, label) {
+  const port = reservePortSync();
+  const env = { ...process.env };
+  delete env.HUB_NETWORK_DISABLED;
+  Object.assign(env, {
+    HUB_DATA_DIR: dataDir,
+    HUB_DEFAULT_MAILBOX_CONFIG: mailboxConfig,
+    HUB_NETWORK_LOCAL_ONLY: "1",
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
+    WEBVIEW2_USER_DATA_FOLDER: path.join(tempRoot, `webview-${label}`),
+  });
+  const child = spawn(desktopExecutable, [], {
+    env,
+    stdio: ["ignore", "ignore", "ignore"],
+    windowsHide: false,
+  });
+  running.add(child);
+  const endpoint = `http://127.0.0.1:${port}`;
+  await waitFor(async () => {
+    if (child.exitCode !== null) {
+      throw new Error(`${label} exited before WebView2 initialized`);
+    }
+    try {
+      return (await fetch(`${endpoint}/json/version`)).ok;
+    } catch {
+      return false;
+    }
+  }, startupTimeoutMs, `${label} WebView2 CDP endpoint did not start`);
+  const browser = await chromium.connectOverCDP(endpoint);
+  const context = browser.contexts()[0];
+  assert.ok(context, `${label} did not expose a WebView2 context`);
+  await waitFor(
+    () => context.pages().length > 0,
+    5_000,
+    `${label} did not expose a page`,
+  );
+  const page = context.pages()[0];
+  const pageErrors = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  page.on("console", (message) => {
+    if (message.type() === "error") {
+      const location = message.location();
+      if (
+        message.text().includes("404 (Not Found)") &&
+        location.url.endsWith("/favicon.ico")
+      ) {
+        return;
+      }
+      pageErrors.push(`console: ${message.text()}`);
+    }
+  });
+  await page.waitForLoadState("domcontentloaded");
+  return {
+    process: child,
+    browser,
+    page,
+    pageErrors,
+  };
+}
+
+async function waitForPairingState(page, accepted, timeoutMs) {
+  let observed = null;
+  await waitFor(async () => {
+    const current = await snapshot(page);
+    const state =
+      current.account.state === "ready"
+        ? "ready"
+        : current.account.pairing?.state;
+    if (state) traceState(current, "joiner");
+    if (state && accepted.has(state)) {
+      observed = state;
+      return true;
+    }
+    return false;
+  }, timeoutMs, `pairing did not reach ${[...accepted].join("/")}`);
+  return observed;
+}
+
+async function waitForApproval(app) {
+  const { page } = app;
+  const notice = page.locator(".devices-notice");
+  const error = page.locator("#pair-device-error");
+  await waitFor(
+    async () => (await notice.count()) > 0 || (await error.count()) > 0,
+    startupTimeoutMs,
+    "pairing approval produced neither success nor typed failure",
+  );
+  if ((await error.count()) > 0) {
+    throw new Error(`pairing approval failed: ${await error.innerText()}`);
+  }
+  assert.match(
+    await notice.innerText(),
+    /Device .+, generation \d+, authorized\. Sync started\./u,
+  );
+}
+
+async function waitForAccountPairing(page, state, timeoutMs) {
+  let result = null;
+  await waitFor(async () => {
+    const current = await snapshot(page);
+    if (
+      current.account.state === "uninitialized" &&
+      current.account.pairing?.state === state
+    ) {
+      result = current;
+      return true;
+    }
+    return false;
+  }, timeoutMs, `pairing did not reach ${state}`);
+  return result;
+}
+
+async function waitForReadyAccount(page, timeoutMs) {
+  let result = null;
+  await waitFor(async () => {
+    const current = await snapshot(page);
+    if (current.account.state === "ready") {
+      result = current;
+      return true;
+    }
+    traceState(current, "joiner-restarted");
+    return false;
+  }, timeoutMs, "paired joiner did not become ready");
+  return result;
+}
+
+function traceState(current, client) {
+  const state =
+    current.account.state === "uninitialized"
+      ? current.account.pairing?.state ?? "entry"
+      : current.account.state;
+  if (
+    trace.at(-1)?.client !== client ||
+    trace.at(-1)?.state !== state
+  ) {
+    trace.push({ client, revision: current.revision, state });
+  }
+}
+
+async function snapshot(page) {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    try {
+      const result = await page.evaluate(async () => {
+        try {
+          return {
+            ok: true,
+            value: await window.__TAURI_INTERNALS__.invoke("get_app_snapshot"),
+          };
+        } catch (error) {
+          return { ok: false, error };
+        }
+      });
+      if (!result.ok) {
+        throw new Error(
+          `snapshot invoke failed: ${JSON.stringify(result.error)}`,
+        );
+      }
+      return result.value;
+    } catch (error) {
+      const transientNavigation =
+        !page.isClosed() &&
+        /Execution context was destroyed|Cannot find context|frame was detached/iu.test(
+          String(error),
+        );
+      if (!transientNavigation || attempt === 19) throw error;
+      await page.waitForTimeout(50);
+    }
+  }
+  throw new Error("snapshot retry budget exhausted");
+}
+
+async function assertPairingPayloadAbsent(page, waitingSnapshot) {
+  const payload = waitingSnapshot.account.pairing.pairing_code;
+  const surfaces = await page.evaluate(() => [
+    document.body?.innerText ?? "",
+    ...Array.from(
+      document.querySelectorAll("input, textarea"),
+      (element) => element.value,
+    ),
+    ...Array.from(
+      { length: localStorage.length },
+      (_, index) => localStorage.getItem(localStorage.key(index)) ?? "",
+    ),
+    ...Array.from(
+      { length: sessionStorage.length },
+      (_, index) => sessionStorage.getItem(sessionStorage.key(index)) ?? "",
+    ),
+  ]);
+  assert.equal(
+    surfaces.some((surface) => surface.includes(payload)),
+    false,
+    "pairing payload remained in approver DOM or web storage",
+  );
+}
+
+async function assertNoPageErrors(app, label) {
+  await app.page.waitForTimeout(250);
+  assert.deepEqual(app.pageErrors, [], `${label} runtime emitted a page error`);
+}
+
+function reservePortSync() {
+  const script = [
+    "$listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)",
+    "$listener.Start()",
+    "$port = ([System.Net.IPEndPoint]$listener.LocalEndpoint).Port",
+    "$listener.Stop()",
+    "Write-Output $port",
+  ].join("; ");
+  const result = spawnSync(
+    "powershell.exe",
+    ["-NoProfile", "-Command", script],
+    { encoding: "utf8" },
+  );
+  assert.equal(result.status, 0, "failed to reserve a CDP port");
+  const port = Number.parseInt(result.stdout.trim(), 10);
+  assert.ok(Number.isInteger(port) && port > 0);
+  return port;
+}
+
+function killTree(pid) {
+  spawnSync("taskkill.exe", ["/PID", String(pid), "/T", "/F"], {
+    stdio: "ignore",
+  });
+}
+
+async function forceTerminateTree(child, label) {
+  if (child.exitCode !== null) return;
+  assert.ok(child.pid !== undefined, `${label} process has no pid`);
+  killTree(child.pid);
+  await waitFor(
+    () => child.exitCode !== null,
+    5_000,
+    `${label} did not exit after taskkill`,
+  );
+}
+
+async function waitFor(predicate, timeoutMs, message) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error(message);
+}

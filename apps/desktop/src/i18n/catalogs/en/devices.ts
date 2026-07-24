@@ -16,7 +16,13 @@ export const deviceMessages = {
   pairingCode: "Pairing code",
   pair: "Pair",
   adminEnabled: "Administration enabled on this device.",
-  pairingStarted: "New device authorized. Sync started.",
+  pairingStarted: (shortDeviceId: string, generation: number) =>
+    `Device ${shortDeviceId}, generation ${generation}, authorized. Sync started.`,
+  pairingStartedRefreshPending: (
+    shortDeviceId: string,
+    generation: number,
+  ) =>
+    `Device ${shortDeviceId}, generation ${generation}, authorized. Device list refresh is pending.`,
   revokeConfirmation: (name: string) =>
     `${name} will be permanently revoked. Unsynced changes from it will be rejected and cannot be recovered. Make sure your devices are synced. Continue?`,
   revoked: "Device revoked.",
@@ -44,6 +50,8 @@ export const deviceMessages = {
         return "Pairing code is too long.";
       case "pairing_unavailable":
         return "Connection is not ready for pairing.";
+      case "pairing_approval_failed":
+        return "Device could not be authorized.";
       case "device_admin_required":
         return "A device holding the seed is required.";
       case "device_admin_unavailable":

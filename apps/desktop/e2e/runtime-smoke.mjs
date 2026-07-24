@@ -74,7 +74,7 @@ try {
   for (let index = 0; index < (await verificationFields.count()); index += 1) {
     const field = verificationFields.nth(index);
     const label = await field.locator("span").innerText();
-    const position = Number.parseInt(label, 10);
+    const position = Number.parseInt(label.match(/\d+/u)?.[0] ?? "", 10);
     assert.ok(Number.isInteger(position) && position > 0 && position <= seedWords.length);
     await field.locator("input").fill(seedWords[position - 1]);
   }

@@ -390,21 +390,25 @@ async function capturePairingStages(browser, url, artifacts) {
         expires_at_ms: Date.now() + 300_000,
       },
       heading: "Pair this device",
+      action: "Cancel",
     },
     {
       name: "catching-up",
       pairing: { state: "catching_up" },
       heading: "Syncing account",
+      action: "Cancel",
     },
     {
       name: "installing",
       pairing: { state: "installing" },
       heading: "Preparing device",
+      action: "Cancel",
     },
     {
       name: "cancelling",
       pairing: { state: "cancelling" },
       heading: "Cancelling pairing",
+      action: null,
     },
     {
       name: "recovery",
@@ -414,11 +418,15 @@ async function capturePairingStages(browser, url, artifacts) {
         reason: "source_unavailable",
       },
       heading: "Resume sync",
+      action: "Retry sync",
+      diagnosticCode: "source_unavailable",
     },
     {
       name: "failed",
       pairing: { state: "failed", reason: "interrupted" },
       heading: "Pairing was interrupted",
+      action: "Retry",
+      diagnosticCode: "interrupted",
     },
   ];
 
@@ -443,6 +451,42 @@ async function capturePairingStages(browser, url, artifacts) {
       0,
       `${pairingCase.name} exposed unavailable account choices`,
     );
+    const bodyText = await page.locator("body").innerText();
+    assert.equal(
+      /\b\d+(?:\.\d+)?%/u.test(bodyText),
+      false,
+      `${pairingCase.name} exposed fabricated progress`,
+    );
+    assert.equal(
+      await page.getByRole("button", { name: "Cancel" }).count(),
+      pairingCase.action === "Cancel" ? 1 : 0,
+      `${pairingCase.name} exposed an invalid cancel action`,
+    );
+    assert.equal(
+      await page.getByRole("button", { name: "Retry sync" }).count(),
+      pairingCase.action === "Retry sync" ? 1 : 0,
+      `${pairingCase.name} exposed an invalid recovery action`,
+    );
+    assert.equal(
+      await page.getByRole("button", { name: "Retry", exact: true }).count(),
+      pairingCase.action === "Retry" ? 1 : 0,
+      `${pairingCase.name} exposed an invalid restart action`,
+    );
+    if (pairingCase.diagnosticCode) {
+      await page
+        .getByText(`Diagnostic code: ${pairingCase.diagnosticCode}`, {
+          exact: true,
+        })
+        .waitFor();
+    }
+    if (pairingCase.name === "waiting") {
+      assert.equal(
+        bodyText.includes(pairingCase.pairing.pairing_code),
+        false,
+        "waiting page rendered reusable pairing payload as text",
+      );
+      assert.match(bodyText, /\d+:\d{2} remaining/u);
+    }
     await page.screenshot({
       path: path.join(
         artifacts,

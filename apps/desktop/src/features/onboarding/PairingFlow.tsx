@@ -1,9 +1,14 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft, Check, CircleAlert, Copy, RefreshCw, X } from "lucide-react";
+import { CircleAlert, RefreshCw, X } from "lucide-react";
 import { QRCodeCanvas } from "qrcode.react";
 
 import type { JoinerPairingSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
+import {
+  formatPairingCountdown,
+  pairingFailureCode,
+  pairingSecondsLeft,
+} from "./pairing/model";
 
 export function PairingFlow({
   pairing,
@@ -12,7 +17,6 @@ export function PairingFlow({
   onCancel,
   onRetry,
   onResume,
-  onBack,
 }: {
   pairing: JoinerPairingSnapshot;
   pending: boolean;
@@ -20,7 +24,6 @@ export function PairingFlow({
   onCancel(): void;
   onRetry(): void;
   onResume(): void;
-  onBack(): void;
 }) {
   const { messages } = useI18n();
   switch (pairing.state) {
@@ -39,6 +42,8 @@ export function PairingFlow({
         <PairingProgress
           title={messages.onboarding.accountSyncing}
           detail={messages.onboarding.accountSyncingDetail}
+          pending={pending}
+          onCancel={onCancel}
         />
       );
     case "installing":
@@ -46,6 +51,8 @@ export function PairingFlow({
         <PairingProgress
           title={messages.onboarding.devicePreparing}
           detail={messages.onboarding.devicePreparingDetail}
+          pending={pending}
+          onCancel={onCancel}
         />
       );
     case "cancelling":
@@ -72,6 +79,7 @@ export function PairingFlow({
           }
           onAction={onResume}
           pending={pending}
+          diagnosticCode={pairingFailureCode(pairing.reason)}
         />
       );
     case "failed":
@@ -85,7 +93,7 @@ export function PairingFlow({
           }
           onAction={onRetry}
           pending={pending}
-          onBack={onBack}
+          diagnosticCode={pairingFailureCode(pairing.reason)}
         />
       );
   }
@@ -106,25 +114,14 @@ function WaitingPairing({
 }) {
   const { messages } = useI18n();
   const [now, setNow] = useState(Date.now());
-  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
-  const secondsLeft = Math.max(0, Math.ceil((expiresAtMs - now) / 1000));
+  const secondsLeft = pairingSecondsLeft(expiresAtMs, now);
   const expired = secondsLeft === 0;
 
   useEffect(() => {
     setNow(Date.now());
-    setCopyState("idle");
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [code, expiresAtMs]);
-
-  async function copyCode() {
-    try {
-      await navigator.clipboard.writeText(code);
-      setCopyState("copied");
-    } catch {
-      setCopyState("failed");
-    }
-  }
 
   return (
     <div className="onboarding pairing-flow">
@@ -153,24 +150,11 @@ function WaitingPairing({
       <p className="pairing-expiry" aria-live="off">
         {expired
           ? messages.onboarding.waitingForNewState
-          : messages.onboarding.timeRemaining(formatCountdown(secondsLeft))}
+          : messages.onboarding.timeRemaining(
+              formatPairingCountdown(secondsLeft),
+            )}
       </p>
       <div className="pairing-actions">
-        <button
-          className="secondary-button"
-          type="button"
-          onClick={() => void copyCode()}
-          disabled={pending || expired}
-        >
-          {copyState === "copied" ? (
-            <Check aria-hidden="true" size={18} />
-          ) : (
-            <Copy aria-hidden="true" size={18} />
-          )}
-          {copyState === "copied"
-            ? messages.onboarding.copied
-            : messages.onboarding.copyCode}
-        </button>
         <button
           className="secondary-button"
           type="button"
@@ -181,20 +165,39 @@ function WaitingPairing({
           {pending ? messages.onboarding.cancelling : messages.common.cancel}
         </button>
       </div>
-      {copyState === "failed" && (
-        <p className="form-error">{messages.onboarding.copyFailed}</p>
-      )}
       {error && <p className="form-error">{error}</p>}
     </div>
   );
 }
 
-function PairingProgress({ title, detail }: { title: string; detail: string }) {
+function PairingProgress({
+  title,
+  detail,
+  pending = false,
+  onCancel,
+}: {
+  title: string;
+  detail: string;
+  pending?: boolean;
+  onCancel?: () => void;
+}) {
+  const { messages } = useI18n();
   return (
     <div className="onboarding pairing-flow" role="status">
       <span className="spinner" aria-hidden="true" />
       <h1>{title}</h1>
       <p className="pairing-detail">{detail}</p>
+      {onCancel && (
+        <button
+          className="secondary-button"
+          type="button"
+          onClick={onCancel}
+          disabled={pending}
+        >
+          <X aria-hidden="true" size={18} />
+          {pending ? messages.onboarding.cancelling : messages.common.cancel}
+        </button>
+      )}
     </div>
   );
 }
@@ -206,7 +209,7 @@ function PairingResult({
   actionLabel,
   onAction,
   pending,
-  onBack,
+  diagnosticCode,
 }: {
   title: string;
   detail: string;
@@ -214,7 +217,7 @@ function PairingResult({
   actionLabel: string;
   onAction(): void;
   pending: boolean;
-  onBack?: () => void;
+  diagnosticCode: string;
 }) {
   const { messages } = useI18n();
   return (
@@ -222,9 +225,17 @@ function PairingResult({
       <CircleAlert aria-hidden="true" size={30} />
       <h1>{title}</h1>
       <p className="pairing-detail">{detail}</p>
+      <p className="diagnostic-code">
+        {messages.onboarding.diagnosticCode(diagnosticCode)}
+      </p>
       {error && <p className="form-error">{error}</p>}
       <div className="pairing-actions">
-        <button className="primary-button" type="button" onClick={onAction} disabled={pending}>
+        <button
+          className="primary-button"
+          type="button"
+          onClick={onAction}
+          disabled={pending}
+        >
           <RefreshCw
             aria-hidden="true"
             size={18}
@@ -232,18 +243,7 @@ function PairingResult({
           />
           {actionLabel}
         </button>
-        {onBack && (
-          <button className="secondary-button" type="button" onClick={onBack} disabled={pending}>
-            <ArrowLeft aria-hidden="true" size={18} />
-            {messages.common.back}
-          </button>
-        )}
       </div>
     </div>
   );
-}
-
-function formatCountdown(seconds: number): string {
-  const minutes = Math.floor(seconds / 60);
-  return `${minutes}:${String(seconds % 60).padStart(2, "0")}`;
 }

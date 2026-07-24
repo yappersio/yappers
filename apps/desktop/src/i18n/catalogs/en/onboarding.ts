@@ -62,10 +62,8 @@ export const onboardingMessages = {
   codeExpired: "Code expired",
   waitingForNewState: "Waiting for new status",
   timeRemaining: (countdown: string) => `${countdown} remaining`,
-  copied: "Copied",
-  copyCode: "Copy code",
   cancelling: "Cancelling",
-  copyFailed: "Code could not be copied.",
+  diagnosticCode: (code: string) => `Diagnostic code: ${code}`,
   failureTitle: (reason: PairingFailure): string => {
     switch (reason) {
       case "timed_out":

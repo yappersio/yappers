@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { KeyRound, Link2, Plus } from "lucide-react";
 
 import {
@@ -31,10 +31,20 @@ export function Onboarding({
   const { messages } = useI18n();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const mounted = useRef(true);
+  const requestToken = useRef(0);
 
   useEffect(() => {
     setError(null);
   }, [stage.kind]);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      requestToken.current += 1;
+    };
+  }, []);
 
   async function create() {
     setPending(true);
@@ -53,40 +63,67 @@ export function Onboarding({
   }
 
   async function startPairing() {
+    const token = requestToken.current + 1;
+    requestToken.current = token;
     setPending(true);
     setError(null);
     try {
-      onImported(await startDevicePairing());
-      onReturnToEntry();
+      const snapshot = await startDevicePairing();
+      if (mounted.current && token === requestToken.current) {
+        onImported(snapshot);
+        onReturnToEntry();
+      }
     } catch (cause) {
-      setError(messages.onboarding.error(commandErrorCode(cause)));
+      if (mounted.current && token === requestToken.current) {
+        setError(messages.onboarding.error(commandErrorCode(cause)));
+      }
     } finally {
-      setPending(false);
+      if (mounted.current && token === requestToken.current) {
+        setPending(false);
+      }
     }
   }
 
   async function resumePairing() {
+    const token = requestToken.current + 1;
+    requestToken.current = token;
     setPending(true);
     setError(null);
     try {
-      onImported(await resumeDevicePairing());
+      const snapshot = await resumeDevicePairing();
+      if (mounted.current && token === requestToken.current) {
+        onImported(snapshot);
+      }
     } catch (cause) {
-      setError(messages.onboarding.error(commandErrorCode(cause)));
+      if (mounted.current && token === requestToken.current) {
+        setError(messages.onboarding.error(commandErrorCode(cause)));
+      }
     } finally {
-      setPending(false);
+      if (mounted.current && token === requestToken.current) {
+        setPending(false);
+      }
     }
   }
 
   async function cancelPairing() {
+    const token = requestToken.current + 1;
+    requestToken.current = token;
     setPending(true);
     setError(null);
     try {
-      onImported(await cancelDevicePairing());
-      onReturnToEntry();
+      const snapshot = await cancelDevicePairing();
+      if (mounted.current && token === requestToken.current) {
+        onImported(snapshot);
+        onReturnToEntry();
+      }
     } catch (cause) {
-      setError(messages.onboarding.error(commandErrorCode(cause)));
+      if (mounted.current && token === requestToken.current) {
+        setError(messages.onboarding.error(commandErrorCode(cause)));
+      }
     } finally {
-      setPending(false);
+      if (mounted.current && token === requestToken.current) {
+        setPending(false);
+      }
     }
   }
 
@@ -99,7 +136,6 @@ export function Onboarding({
         onCancel={() => void cancelPairing()}
         onRetry={() => void startPairing()}
         onResume={() => void resumePairing()}
-        onBack={() => void cancelPairing()}
       />
     );
   }
