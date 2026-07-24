@@ -2,6 +2,7 @@ import { CircleAlert, CircleDashed, Info, Search, X } from "lucide-react";
 import { useRef, useState } from "react";
 
 import { GlassSurface, SolidSurface } from "../shared/ui/material/Surfaces";
+import { HubMotionReveal } from "../shared/ui/motion/HubMotionReveal";
 import { HubButton, HubIconButton } from "../shared/ui/primitive/HubButton";
 import { HubField } from "../shared/ui/primitive/HubField";
 import {
@@ -20,6 +21,7 @@ import { primitiveFixtureMessages as copy } from "./primitiveFixtureMessages";
 export function PrimitiveFixture() {
   const [selection, setSelection] = useState<string>(copy.menuFirst);
   const [modalOpen, setModalOpen] = useState(false);
+  const [motionVisible, setMotionVisible] = useState(false);
   const menuItems: HubMenuItem[] = [
     {
       id: "open",
@@ -114,6 +116,16 @@ export function PrimitiveFixture() {
             <Info aria-hidden="true" size={16} />
             {copy.modalTrigger}
           </HubButton>
+          <HubButton
+            type="button"
+            aria-expanded={motionVisible}
+            onClick={() => setMotionVisible((value) => !value)}
+          >
+            {motionVisible ? copy.hideMotion : copy.showMotion}
+          </HubButton>
+          <HubMotionReveal visible={motionVisible}>
+            <div className="primitive-motion-sample">{copy.motionSample}</div>
+          </HubMotionReveal>
         </SolidSurface>
       </div>
 

@@ -9,12 +9,28 @@ export async function capturePrimitiveEvidence({
   assertFocused,
 }) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  await context.tracing.start({ screenshots: true, snapshots: true });
   const page = await context.newPage();
   const keyboardTrace = [];
   await page.goto(new URL("/e2e/primitive-fixture.html", url).href);
   await page.getByRole("heading", { name: "Foundation primitives" }).waitFor();
   await assertLayerOrder(page);
   await page.screenshot({ path: path.join(artifacts, "primitives-desktop.png") });
+
+  const motionButton = page.getByRole("button", { name: "Show motion sample" });
+  await page.screenshot({ path: path.join(artifacts, "motion-normal-before.png") });
+  await motionButton.click();
+  const motionSample = page.locator("[data-hub-motion-reveal]");
+  await motionSample.waitFor();
+  await page.waitForTimeout(350);
+  assert.equal(
+    await motionSample.getAttribute("data-hub-spatial-motion"),
+    "on",
+    "normal motion did not retain bounded travel",
+  );
+  await page.screenshot({ path: path.join(artifacts, "motion-normal-after.png") });
+  await page.getByRole("button", { name: "Hide motion sample" }).click();
+  await motionSample.waitFor({ state: "detached" });
 
   const tooltipButton = page.getByRole("button", { name: "Inspect sample" });
   await tooltipButton.focus();
@@ -85,19 +101,9 @@ export async function capturePrimitiveEvidence({
     delete document.documentElement.dataset.hubReducedTransparency;
   });
 
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  assert.equal(
-    await page
-      .locator(".hub-skeleton")
-      .first()
-      .evaluate((element) => getComputedStyle(element, "::after").animationName),
-    "none",
-    "reduced motion did not stop skeleton animation",
-  );
-  await page.screenshot({
-    path: path.join(artifacts, "primitives-reduced-motion.png"),
+  await context.tracing.stop({
+    path: path.join(artifacts, "motion-normal-trace.zip"),
   });
-  await page.emulateMedia({ reducedMotion: "no-preference" });
 
   await page.setViewportSize({ width: 560, height: 700 });
   await assertDocumentWidth(page, "primitive compact");
@@ -121,6 +127,47 @@ export async function capturePrimitiveEvidence({
     `${JSON.stringify(keyboardTrace, null, 2)}\n`,
     "utf8",
   );
+  await context.close();
+  await captureReducedMotionEvidence({ browser, url, artifacts });
+}
+
+async function captureReducedMotionEvidence({ browser, url, artifacts }) {
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    reducedMotion: "reduce",
+  });
+  await context.tracing.start({ screenshots: true, snapshots: true });
+  const page = await context.newPage();
+  await page.goto(new URL("/e2e/primitive-fixture.html", url).href);
+  await page.getByRole("heading", { name: "Foundation primitives" }).waitFor();
+  await page.screenshot({ path: path.join(artifacts, "motion-reduced-before.png") });
+
+  await page.getByRole("button", { name: "Show motion sample" }).click();
+  const motionSample = page.locator("[data-hub-motion-reveal]");
+  await motionSample.waitFor();
+  assert.equal(
+    await motionSample.getAttribute("data-hub-spatial-motion"),
+    "off",
+    "reduced motion retained spatial travel",
+  );
+  await page.waitForTimeout(350);
+  await page.screenshot({ path: path.join(artifacts, "motion-reduced-after.png") });
+  await page.getByRole("button", { name: "Hide motion sample" }).click();
+  await motionSample.waitFor({ state: "detached" });
+  assert.equal(
+    await page
+      .locator(".hub-skeleton")
+      .first()
+      .evaluate((element) => getComputedStyle(element, "::after").animationName),
+    "none",
+    "reduced motion did not stop skeleton animation",
+  );
+  await page.screenshot({
+    path: path.join(artifacts, "primitives-reduced-motion.png"),
+  });
+  await context.tracing.stop({
+    path: path.join(artifacts, "motion-reduced-trace.zip"),
+  });
   await context.close();
 }
 
