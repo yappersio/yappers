@@ -30,6 +30,7 @@ use serde::Deserialize;
 
 pub const HUB_DEFAULT_MAILBOX_CONFIG_ENV: &str = "HUB_DEFAULT_MAILBOX_CONFIG";
 pub const HUB_NETWORK_DISABLED_ENV: &str = "HUB_NETWORK_DISABLED";
+pub const HUB_NETWORK_LOCAL_ONLY_ENV: &str = "HUB_NETWORK_LOCAL_ONLY";
 const MAX_MAILBOX_CONFIG_BYTES: u64 = 16 * 1024;
 const DEFAULT_MAILBOX_CONFIG: &str = include_str!("../resources/default-mailbox.json");
 
@@ -41,12 +42,29 @@ pub struct DesktopNetworkConfig {
 
 impl DesktopNetworkConfig {
     pub fn from_environment() -> Result<Option<Self>, DesktopNetworkConfigError> {
-        if env::var_os(HUB_NETWORK_DISABLED_ENV).is_some_and(|value| value == "1") {
+        let disabled = env::var_os(HUB_NETWORK_DISABLED_ENV).is_some_and(|value| value == "1");
+        let local_only = env::var_os(HUB_NETWORK_LOCAL_ONLY_ENV).is_some_and(|value| value == "1");
+        let mailbox_path = env::var_os(HUB_DEFAULT_MAILBOX_CONFIG_ENV);
+        Self::from_options(disabled, local_only, mailbox_path.as_deref())
+    }
+
+    fn from_options(
+        disabled: bool,
+        local_only: bool,
+        mailbox_path: Option<&std::ffi::OsStr>,
+    ) -> Result<Option<Self>, DesktopNetworkConfigError> {
+        if disabled {
             return Ok(None);
         }
-        match env::var_os(HUB_DEFAULT_MAILBOX_CONFIG_ENV) {
-            Some(path) => Self::load(Path::new(&path), EndpointMode::Public).map(Some),
-            None => Self::decode(DEFAULT_MAILBOX_CONFIG, EndpointMode::Public).map(Some),
+        let mode = if local_only {
+            EndpointMode::LocalOnly
+        } else {
+            EndpointMode::Public
+        };
+        match mailbox_path {
+            Some(path) => Self::load(Path::new(path), mode).map(Some),
+            None if local_only => Err(DesktopNetworkConfigError::LocalConfigRequired),
+            None => Self::decode(DEFAULT_MAILBOX_CONFIG, mode).map(Some),
         }
     }
 
@@ -588,6 +606,8 @@ pub enum DesktopNetworkConfigError {
     TooLarge,
     #[error("default mailbox endpoint_id must be 64 lowercase hexadecimal characters")]
     InvalidEndpointId,
+    #[error("local-only desktop networking requires HUB_DEFAULT_MAILBOX_CONFIG")]
+    LocalConfigRequired,
     #[error(transparent)]
     Io(#[from] io::Error),
     #[error(transparent)]
@@ -668,6 +688,29 @@ mod tests {
         assert_eq!(config.mode, EndpointMode::Public);
         assert_eq!(config.mailbox.destination().ip_addrs().count(), 0);
         assert_eq!(config.mailbox.destination().relay_urls().count(), 1);
+    }
+
+    #[test]
+    fn explicit_local_only_mode_requires_and_uses_explicit_mailbox_config() {
+        assert!(matches!(
+            DesktopNetworkConfig::from_options(false, true, None),
+            Err(DesktopNetworkConfigError::LocalConfigRequired)
+        ));
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("mailbox.json");
+        std::fs::write(
+            &path,
+            r#"{"endpoint_id":"0000000000000000000000000000000000000000000000000000000000000000","direct_addresses":["127.0.0.1:4433"],"relay_urls":[]}"#,
+        )
+        .unwrap();
+        let config = DesktopNetworkConfig::from_options(false, true, Some(path.as_os_str()))
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(config.mode, EndpointMode::LocalOnly);
+        assert_eq!(config.mailbox.destination().relay_urls().count(), 0);
+        assert_eq!(config.mailbox.destination().ip_addrs().count(), 1);
     }
 
     #[cfg(windows)]

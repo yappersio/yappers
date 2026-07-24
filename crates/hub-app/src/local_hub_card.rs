@@ -253,7 +253,7 @@ impl HubApp {
         }
         let transport_binding = self.refresh_local_transport_binding(identity, endpoint, device)?;
         let account_id = identity.account_id();
-        let current = current_local_card(self, account_id, now_ms)?;
+        let current = refreshable_local_card(self, account_id)?;
         let loaded = load_governance(self.store(), account_id)?;
         let governance = validate_complete_governance(account_id, &loaded.operations)?;
         if governance.reduction().governance_heads != loaded.frontier {
@@ -580,6 +580,15 @@ fn current_local_card(
         .hub_cards()
         .mailbox_poll_routes(account_id, now_ms)?
         .map(|routes| routes.current().clone()))
+}
+
+fn refreshable_local_card(
+    app: &HubApp,
+    account_id: AccountId,
+) -> Result<Option<HubCard>, HubCardStoreError> {
+    app.store()
+        .hub_cards()
+        .local_route_for_authority_refresh(account_id)
 }
 
 fn card_matches_current(

@@ -495,6 +495,24 @@ impl<'store> HubCardRepository<'store> {
         local_route::current_in_read(&read, account_id)
     }
 
+    /// Loads the installed local route as a verified historical authority.
+    ///
+    /// This is intentionally narrower than [`Self::local_route_card`]: it is
+    /// only for preparing the successor route after a governance mutation has
+    /// advanced the current manifest. Normal consumers must continue to require
+    /// the exact current authority.
+    pub fn local_route_for_authority_refresh(
+        &self,
+        account_id: AccountId,
+    ) -> Result<Option<HubCard>, HubCardStoreError> {
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        local_route::historical_current_in_read(&read, account_id)
+    }
+
     pub fn remove_account(&self, account_id: AccountId) -> Result<usize, HubCardStoreError> {
         let read = self
             .store

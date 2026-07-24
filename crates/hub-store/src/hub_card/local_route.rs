@@ -879,6 +879,22 @@ pub(super) fn current_in_read(
     Ok(route)
 }
 
+pub(super) fn historical_current_in_read(
+    read: &redb::ReadTransaction,
+    account_id: AccountId,
+) -> Result<Option<HubCard>, HubCardStoreError> {
+    let route = {
+        let table = read
+            .open_table(schema::LOCAL_MAILBOX_ROUTES)
+            .map_err(StoreError::from)?;
+        audit_routes(&table)?.get(&account_id).cloned()
+    };
+    if let Some(card) = &route {
+        historical_authority_in_read(read, card)?;
+    }
+    Ok(route)
+}
+
 pub(super) fn grace_in_read(
     read: &redb::ReadTransaction,
     current: &HubCard,

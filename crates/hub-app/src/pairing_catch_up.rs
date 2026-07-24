@@ -232,8 +232,7 @@ impl<'app> PairingCatchUpUseCases<'app> {
             .activity_retention()
             .ready(fetched.account_id())?
             .ok_or(PairingCatchUpError::ActivityRetentionUnavailable)?;
-        let gc = self.app.store().documents().gc_retired_activity(&ready)?;
-        let mut evidence_changed = !gc.detached_document_ids.is_empty();
+        self.app.store().documents().gc_retired_activity(&ready)?;
         for entry in fetched
             .entries()
             .iter()
@@ -242,19 +241,15 @@ impl<'app> PairingCatchUpUseCases<'app> {
             let sync = self
                 .sync_entry(endpoint, destination.clone(), local_device, fetched, entry)
                 .await?;
-            evidence_changed = true;
             documents.push(PairingDocumentSyncReport {
                 document_id: entry.document_id,
                 sync,
             });
         }
 
-        let prepared = if evidence_changed {
-            self.prepare_final_account_view(fetched.account_id())
-                .await?
-        } else {
-            prepared_after_core
-        };
+        let prepared = self
+            .prepare_final_account_view(fetched.account_id())
+            .await?;
         self.verify_exact_targets(fetched, &prepared)?;
         self.app
             .complete_prepared_pairing_catch_up(prepared)

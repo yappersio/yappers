@@ -981,6 +981,143 @@ async fn cli_style_publish_then_desktop_republishes_changed_hub_card() {
 
 #[cfg(windows)]
 #[tokio::test]
+async fn created_account_can_publish_local_hub_card_after_backup_confirmation() {
+    use hub_mailbox::{MailboxService, MailboxServiceConfig};
+    use hub_net::EndpointMode;
+
+    let mailbox_directory = tempfile::tempdir().unwrap();
+    let mailbox = MailboxService::start(
+        MailboxServiceConfig::load_or_create(
+            Some(mailbox_directory.path()),
+            EndpointMode::LocalOnly,
+        )
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    let route = hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
+    let account_directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open_with_network(
+        Some(account_directory.path()),
+        Some(DesktopNetworkConfig::local(route)),
+    )
+    .unwrap();
+    let created = state.create_account().await.unwrap();
+    let phrase = created
+        .backup_words
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let verification = hub_app::BACKUP_VERIFICATION_POSITIONS
+        .map(|position| phrase[position].clone())
+        .to_vec();
+    state.confirm_account_backup(verification).await.unwrap();
+    state.start_network().await.unwrap();
+
+    let published = state.publish_friend_code().await.unwrap();
+    let AccountSnapshot::Ready(account) = published.account else {
+        panic!("created account should remain ready");
+    };
+    assert!(account.friend_code.is_some());
+
+    state.shutdown_network().await.unwrap();
+    mailbox.shutdown().await.unwrap();
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn created_account_can_approve_real_local_pairing() {
+    use std::sync::Arc;
+
+    use hub_mailbox::{MailboxService, MailboxServiceConfig};
+    use hub_net::EndpointMode;
+
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        let mailbox_directory = tempfile::tempdir().unwrap();
+        let mailbox = MailboxService::start(
+            MailboxServiceConfig::load_or_create(
+                Some(mailbox_directory.path()),
+                EndpointMode::LocalOnly,
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        let route =
+            hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
+        let owner_directory = tempfile::tempdir().unwrap();
+        let owner = DesktopState::open_with_network(
+            Some(owner_directory.path()),
+            Some(DesktopNetworkConfig::local(route.clone())),
+        )
+        .unwrap();
+        let created = owner.create_account().await.unwrap();
+        let phrase = created
+            .backup_words
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let verification = hub_app::BACKUP_VERIFICATION_POSITIONS
+            .map(|position| phrase[position].clone())
+            .to_vec();
+        owner.confirm_account_backup(verification).await.unwrap();
+        owner.start_network().await.unwrap();
+
+        let joiner_directory = tempfile::tempdir().unwrap();
+        let joiner = Arc::new(
+            DesktopState::open_with_network(
+                Some(joiner_directory.path()),
+                Some(DesktopNetworkConfig::local(route)),
+            )
+            .unwrap(),
+        );
+        let started = joiner.prepare_joiner_pairing().await.unwrap();
+        let AccountSnapshot::Uninitialized {
+            pairing: Some(JoinerPairingSnapshot::Waiting { pairing_code, .. }),
+        } = &started.snapshot.account
+        else {
+            panic!("joiner should expose pairing code");
+        };
+        let pairing_code = pairing_code.to_string();
+        let attempt_id = started.attempt_id;
+        let task_joiner = Arc::clone(&joiner);
+        let progress_joiner = Arc::clone(&joiner);
+        let task = tokio::spawn(async move {
+            let result = started
+                .attempt
+                .complete(started.cancel, move |progress| {
+                    progress_joiner.update_joiner_pairing_progress(attempt_id, progress);
+                })
+                .await;
+            task_joiner.finish_joiner_pairing(attempt_id, result).await;
+        });
+        started.task_registration.send(task).unwrap();
+
+        let approved = owner.approve_pairing(pairing_code).await.unwrap();
+        let joined = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            loop {
+                let snapshot = joiner.snapshot().unwrap();
+                if let AccountSnapshot::Ready(account) = snapshot.account {
+                    break account;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(approved.paired_device_id, joined.device_id);
+        assert_eq!(approved.paired_device_generation, joined.device_generation);
+
+        joiner.shutdown_network().await;
+        owner.shutdown_network().await.unwrap();
+        mailbox.shutdown().await.unwrap();
+    })
+    .await
+    .expect("created-account pairing must not hang");
+}
+
+#[cfg(windows)]
+#[tokio::test]
 async fn desktop_pairing_reuses_account_network_and_returns_real_device() {
     use std::sync::Arc;
 
