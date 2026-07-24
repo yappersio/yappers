@@ -5,4 +5,6 @@ export const feedbackMessages = {
     "Profile saved. The local view has not refreshed yet.",
   deviceRefreshDegraded:
     "Device revoked. The durable change completed, but the local view has not refreshed.",
+  deviceRevokeCommittedDegraded:
+    "Device authority was revoked, but some local view or network refresh work needs attention.",
 } as const;

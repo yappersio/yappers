@@ -305,6 +305,7 @@ try {
   await captureRelationshipActionEvidence({ browser, url, artifacts });
   await captureFriendFlowEvidence({ browser, url, artifacts });
   await captureDevicesEvidence({ browser, url, artifacts });
+  await captureGovernanceEvidence({ browser, url, artifacts });
   await capturePrimitiveEvidence({
     browser,
     url,
@@ -768,6 +769,173 @@ async function captureDevicesEvidence({ browser, url, artifacts }) {
     path: path.join(artifacts, "devices-forced-colors-reduced-motion.png"),
   });
   await context.close();
+}
+
+async function captureGovernanceEvidence({ browser, url, artifacts }) {
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+  });
+  await context.addInitScript(installTauriMock, mockState());
+  const page = await context.newPage();
+  await page.goto(url);
+  await page.getByRole("link", { name: "Devices", exact: true }).click();
+  await page.getByRole("heading", { name: "Devices", exact: true }).waitFor();
+
+  await page.evaluate(() => {
+    window.__HUB_TEST__.setAdmin(false, 20);
+    window.__HUB_TEST__.emitStateChanged(20);
+  });
+  const enableAdmin = page.getByRole("button", {
+    name: "Enable administration",
+    exact: true,
+  });
+  await enableAdmin.waitFor();
+  await enableAdmin.focus();
+  await page.keyboard.press("Enter");
+  const seedInput = page.getByLabel("Seed words", { exact: true });
+  const rejectedSeed = "abandon abandon abandon abandon";
+  await seedInput.fill(rejectedSeed);
+  await page.evaluate(() =>
+    window.__HUB_TEST__.failNext(
+      "enable_device_admin",
+      "root_seed_mismatch",
+    ),
+  );
+  await page
+    .getByRole("button", { name: "Enable administration", exact: true })
+    .last()
+    .click();
+  await page.getByRole("alert").filter({ hasText: "root_seed_mismatch" }).waitFor();
+  assert.equal(await seedInput.inputValue(), "", "admin seed remained after settlement");
+  await assertSecretAbsent(page, rejectedSeed, "admin seed");
+  await page.screenshot({
+    path: path.join(artifacts, "devices-admin-error.png"),
+  });
+  const abandonedSeed = "legal winner thank year wave sausage";
+  await seedInput.fill(abandonedSeed);
+  await page
+    .locator(".device-governance-modal .dialog-title-row")
+    .getByRole("button", { name: "Close", exact: true })
+    .click();
+  await assertSecretAbsent(page, abandonedSeed, "abandoned admin seed");
+
+  await page.evaluate(() => {
+    window.__HUB_TEST__.setAdmin(true, 21);
+    window.__HUB_TEST__.emitStateChanged(21);
+  });
+  await page.getByRole("button", { name: "Pair device", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Pair device", exact: true }).click();
+  const pairingInput = page.getByLabel("Pairing code", { exact: true });
+  const rejectedPairingPayload = "iroh-hub-pairing-secret-payload";
+  await pairingInput.fill(rejectedPairingPayload);
+  await page.evaluate(() =>
+    window.__HUB_TEST__.failNext(
+      "approve_pairing",
+      "invalid_pairing_code",
+    ),
+  );
+  await page.getByRole("button", { name: "Pair", exact: true }).click();
+  await page.getByRole("alert").filter({ hasText: "invalid_pairing_code" }).waitFor();
+  assert.equal(
+    await pairingInput.inputValue(),
+    "",
+    "pairing payload remained after settlement",
+  );
+  await assertSecretAbsent(page, rejectedPairingPayload, "pairing payload");
+  await page.screenshot({
+    path: path.join(artifacts, "devices-pairing-approval-error.png"),
+  });
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+
+  const remote = page
+    .locator(".device-ledger-list button")
+    .filter({ hasText: "Generation 2" });
+  await remote.focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole("button", { name: "Revoke access", exact: true }).click();
+  await page
+    .getByRole("heading", { name: "Revoke device generation", exact: true })
+    .waitFor();
+  const modalText = await page.getByRole("dialog").innerText();
+  assert.ok(modalText.includes("generation 2"), "revoke modal omitted generation");
+  assert.ok(modalText.includes("Strict-freeze"), "strict-freeze consequence absent");
+  const fetchesBeforeRevoke = await page.evaluate(
+    () => window.__HUB_TEST__.snapshotFetches(),
+  );
+  await page.evaluate(() =>
+    window.__HUB_TEST__.setNextRevokeOutcome({
+      snapshotNull: true,
+      networkRefreshFailed: true,
+    }),
+  );
+  await page
+    .getByRole("button", { name: "Revoke this generation", exact: true })
+    .click();
+  await page
+    .getByRole("heading", {
+      name: "Device authority revoked",
+      exact: true,
+    })
+    .waitFor();
+  await page.getByText("Authority revoked; refresh needs attention").waitFor();
+  assert.equal(
+    await page.evaluate(() => window.__HUB_TEST__.snapshotFetches()),
+    fetchesBeforeRevoke + 1,
+    "snapshot:null did not trigger a fresh canonical snapshot",
+  );
+  assert.deepEqual(
+    (await page.evaluate(() => window.__HUB_TEST__.governanceCalls())).at(-1),
+    {
+      command: "revoke_device",
+      deviceId: "f".repeat(64),
+      deviceGeneration: 2,
+    },
+    "revoke command changed exact device tuple",
+  );
+  await page.screenshot({
+    path: path.join(
+      artifacts,
+      "devices-revoke-committed-degraded.png",
+    ),
+  });
+  await page
+    .locator(".device-revoke-result")
+    .getByRole("button", { name: "Close", exact: true })
+    .click();
+
+  const local = page
+    .locator(".device-ledger-list button")
+    .filter({ hasText: "This device" });
+  await local.click();
+  assert.equal(
+    await page.getByRole("button", { name: "Revoke access", exact: true }).count(),
+    0,
+    "local device exposed revoke action",
+  );
+  await context.close();
+}
+
+async function assertSecretAbsent(page, secret, label) {
+  const surfaces = await page.evaluate(() => [
+    document.body?.innerText ?? "",
+    ...Array.from(
+      document.querySelectorAll("input, textarea"),
+      (element) => element.value,
+    ),
+    ...Array.from(
+      { length: localStorage.length },
+      (_, index) => localStorage.getItem(localStorage.key(index)) ?? "",
+    ),
+    ...Array.from(
+      { length: sessionStorage.length },
+      (_, index) => sessionStorage.getItem(sessionStorage.key(index)) ?? "",
+    ),
+  ]);
+  assert.equal(
+    surfaces.some((surface) => surface.includes(secret)),
+    false,
+    `${label} remained in DOM or web storage`,
+  );
 }
 
 async function captureRelationshipActionEvidence({ browser, url, artifacts }) {

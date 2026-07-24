@@ -77,6 +77,7 @@ function noticeMessage(
   messages: {
     profileRefreshPending: string;
     deviceRefreshDegraded: string;
+    deviceRevokeCommittedDegraded: string;
   },
 ): string {
   switch (notice.message) {
@@ -84,5 +85,7 @@ function noticeMessage(
       return messages.profileRefreshPending;
     case "device-refresh-degraded":
       return messages.deviceRefreshDegraded;
+    case "device-revoke-committed-degraded":
+      return messages.deviceRevokeCommittedDegraded;
   }
 }

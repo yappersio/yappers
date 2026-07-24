@@ -33,7 +33,10 @@ export interface FeedbackNotice {
   owner: FeedbackOwner;
   placement: FeedbackPlacement;
   tone: FeedbackTone;
-  message: "profile-refresh-pending" | "device-refresh-degraded";
+  message:
+    | "profile-refresh-pending"
+    | "device-refresh-degraded"
+    | "device-revoke-committed-degraded";
   code: string | null;
   retry: RetryIntent | null;
 }

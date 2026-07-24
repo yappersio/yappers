@@ -24,7 +24,14 @@ const mailboxExecutable =
   process.env.HUB_MAILBOX_EXE ??
   path.join(repoRoot, "target", "debug", "hub-mailbox.exe");
 const vite = path.join(desktopDir, "node_modules", "vite", "bin", "vite.js");
-const artifacts = path.join(repoRoot, "target", "onboarding-runtime-smoke");
+const governanceMode = process.env.HUB_GOVERNANCE_RUNTIME === "1";
+const artifacts = path.join(
+  repoRoot,
+  "target",
+  governanceMode
+    ? "desktop-governance-runtime-smoke"
+    : "onboarding-runtime-smoke",
+);
 const startupTimeoutMs = 45_000;
 const tempRoot = await mkdtemp(
   path.join(os.tmpdir(), "hub-onboarding-runtime-"),
@@ -47,17 +54,15 @@ await access(mailboxExecutable);
 await mkdir(artifacts, { recursive: true });
 
 try {
-  if (isDebugDesktopExecutable()) {
-    await access(vite);
-    launchWebServer();
-    await waitFor(async () => {
-      try {
-        return (await fetch("http://127.0.0.1:1420")).ok;
-      } catch {
-        return false;
-      }
-    }, startupTimeoutMs, "debug frontend server did not start");
-  }
+  await access(vite);
+  launchWebServer();
+  await waitFor(async () => {
+    try {
+      return (await fetch("http://127.0.0.1:1420")).ok;
+    } catch {
+      return false;
+    }
+  }, startupTimeoutMs, "frontend server did not start");
   const mailbox = launchMailbox();
   await waitFor(
     async () => {
@@ -73,8 +78,8 @@ try {
     "local mailbox client config was not created",
   );
 
-  const owner = await startApp(ownerDataDir, "owner");
-  await createReadyAccount(owner.page);
+  let owner = await startApp(ownerDataDir, "owner");
+  let rootSeed = await createReadyAccount(owner.page);
   await owner.page.getByRole("link", { name: "Devices", exact: true }).click();
   const pairDeviceButton = owner.page.getByRole("button", {
     name: "Pair device",
@@ -160,7 +165,7 @@ try {
   );
   traceState(readySnapshot, "joiner-restarted");
   await joiner.page
-    .getByRole("heading", { name: "People", exact: true })
+    .getByRole("heading", { name: "Home", exact: true })
     .waitFor();
   await joiner.page.screenshot({
     path: path.join(artifacts, "pairing-ready.png"),
@@ -185,8 +190,25 @@ try {
     "pairing reused owner device identity",
   );
 
+  let governance = null;
+  if (governanceMode) {
+    const result = await proveGovernance({
+      owner,
+      joiner,
+      rootSeed,
+      pairedDeviceId: readySnapshot.account.deviceId,
+      pairedDeviceGeneration: readySnapshot.account.deviceGeneration,
+    });
+    owner = result.owner;
+    joiner = result.joiner;
+    governance = result.trace;
+  }
+  rootSeed = "";
+
   await assertNoPageErrors(owner, "owner");
-  await assertNoPageErrors(joiner, "joiner");
+  if (joiner !== null) {
+    await assertNoPageErrors(joiner, "joiner");
+  }
   await writeFile(
     path.join(artifacts, "pairing-trace.json"),
     `${JSON.stringify(
@@ -195,6 +217,7 @@ try {
         states: trace,
         pairedDeviceId: readySnapshot.account.deviceId,
         pairedDeviceGeneration: readySnapshot.account.deviceGeneration,
+        governance,
       },
       null,
       2,
@@ -202,7 +225,7 @@ try {
     "utf8",
   );
   process.stdout.write(
-    `onboarding runtime smoke passed; evidence: ${artifacts}\n`,
+    `${governanceMode ? "governance" : "onboarding"} runtime smoke passed; evidence: ${artifacts}\n`,
   );
 } catch (error) {
   failure = error;
@@ -236,6 +259,7 @@ async function createReadyAccount(page) {
     .waitFor();
   const seedWords = await page.locator(".seed-grid li strong").allTextContents();
   assert.ok(seedWords.length >= 12, "backend did not return account mnemonic");
+  const rootSeed = seedWords.join(" ");
   await page.getByRole("button", { name: "I backed them up" }).click();
   const verificationFields = page.locator(".verify-grid label");
   for (let index = 0; index < (await verificationFields.count()); index += 1) {
@@ -256,7 +280,135 @@ async function createReadyAccount(page) {
     .getByRole("heading", { name: "Set up your profile", exact: true })
     .waitFor();
   await page.getByRole("button", { name: "Skip for now", exact: true }).click();
-  await page.getByRole("heading", { name: "People", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
+  return rootSeed;
+}
+
+async function proveGovernance({
+  owner,
+  joiner,
+  rootSeed,
+  pairedDeviceId,
+  pairedDeviceGeneration,
+}) {
+  await joiner.page.getByRole("link", { name: "Devices", exact: true }).click();
+  const beforeAdmin = await snapshot(joiner.page);
+  assert.equal(beforeAdmin.account.state, "ready");
+  assert.equal(beforeAdmin.account.isAdmin, false);
+  await joiner.page
+    .getByRole("button", { name: "Enable administration", exact: true })
+    .click();
+  const seedInput = joiner.page.getByLabel("Seed words", { exact: true });
+  await seedInput.fill(rootSeed);
+  const submittedSeed = rootSeed;
+  rootSeed = "";
+  await joiner.page
+    .getByRole("button", { name: "Enable administration", exact: true })
+    .last()
+    .click();
+  await joiner.page
+    .getByRole("button", { name: "Pair device", exact: true })
+    .waitFor({ timeout: startupTimeoutMs });
+  const afterAdmin = await snapshot(joiner.page);
+  assert.equal(afterAdmin.account.state, "ready");
+  assert.equal(afterAdmin.account.isAdmin, true);
+  await assertSecretValueAbsent(joiner.page, submittedSeed, "admin seed");
+  await joiner.page.screenshot({
+    path: path.join(artifacts, "governance-admin-import.png"),
+  });
+
+  await owner.page.getByRole("link", { name: "Devices", exact: true }).click();
+  const remoteRow = owner.page
+    .locator(".device-ledger-list button")
+    .filter({
+      hasText: `Generation ${pairedDeviceGeneration}`,
+      hasNotText: "This device",
+    });
+  await remoteRow.focus();
+  await owner.page.keyboard.press("Enter");
+  await owner.page
+    .getByRole("button", { name: "Revoke access", exact: true })
+    .click();
+  const revokeDialog = owner.page.getByRole("dialog");
+  assert.ok(
+    (await revokeDialog.innerText()).includes(
+      `generation ${pairedDeviceGeneration}`,
+    ),
+    "revoke confirmation omitted exact generation",
+  );
+  await owner.page
+    .getByRole("button", { name: "Revoke this generation", exact: true })
+    .click();
+  await owner.page
+    .locator(".device-revoke-result")
+    .waitFor({ timeout: startupTimeoutMs });
+  await owner.page.screenshot({
+    path: path.join(artifacts, "governance-revoke-committed.png"),
+  });
+
+  await assertNoPageErrors(joiner, "joiner");
+  await joiner.browser.close();
+  await forceTerminateTree(joiner.process, "revoked joiner shutdown");
+  running.delete(joiner.process);
+
+  await owner.browser.close();
+  await forceTerminateTree(owner.process, "owner governance restart");
+  running.delete(owner.process);
+  const restartedOwner = await startApp(ownerDataDir, "owner-restarted");
+  const restartedSnapshot = await waitForReadyAccount(
+    restartedOwner.page,
+    startupTimeoutMs,
+  );
+  const revoked = restartedSnapshot.account.devices.items.find(
+    (device) =>
+      device.deviceId === pairedDeviceId &&
+      device.deviceGeneration === pairedDeviceGeneration,
+  );
+  assert.ok(revoked, "revoked device generation disappeared after restart");
+  assert.equal(revoked.status, "revoked");
+  await restartedOwner.page
+    .getByRole("link", { name: "Devices", exact: true })
+    .click();
+  await restartedOwner.page
+    .locator('.device-ledger .device-state-cue[data-device-state="revoked"]')
+    .waitFor();
+  await restartedOwner.page.screenshot({
+    path: path.join(artifacts, "governance-revoke-restart.png"),
+  });
+
+  return {
+    owner: restartedOwner,
+    joiner: null,
+    trace: {
+      adminImportedOnPairedDevice: true,
+      revokedDeviceId: pairedDeviceId,
+      revokedDeviceGeneration: pairedDeviceGeneration,
+      statusAfterOwnerRestart: revoked.status,
+    },
+  };
+}
+
+async function assertSecretValueAbsent(page, secret, label) {
+  const surfaces = await page.evaluate(() => [
+    document.body?.innerText ?? "",
+    ...Array.from(
+      document.querySelectorAll("input, textarea"),
+      (element) => element.value,
+    ),
+    ...Array.from(
+      { length: localStorage.length },
+      (_, index) => localStorage.getItem(localStorage.key(index)) ?? "",
+    ),
+    ...Array.from(
+      { length: sessionStorage.length },
+      (_, index) => sessionStorage.getItem(sessionStorage.key(index)) ?? "",
+    ),
+  ]);
+  assert.equal(
+    surfaces.some((surface) => surface.includes(secret)),
+    false,
+    `${label} remained in DOM or web storage`,
+  );
 }
 
 function launchMailbox() {
@@ -297,12 +449,6 @@ function launchWebServer() {
   running.add(child);
 }
 
-function isDebugDesktopExecutable() {
-  return desktopExecutable
-    .toLowerCase()
-    .includes(`${path.sep}debug${path.sep}`);
-}
-
 async function startApp(dataDir, label) {
   const port = reservePortSync();
   const env = { ...process.env };
@@ -334,12 +480,33 @@ async function startApp(dataDir, label) {
   const browser = await chromium.connectOverCDP(endpoint);
   const context = browser.contexts()[0];
   assert.ok(context, `${label} did not expose a WebView2 context`);
+  let page = null;
   await waitFor(
-    () => context.pages().length > 0,
-    5_000,
-    `${label} did not expose a page`,
+    async () => {
+      if (child.exitCode !== null) {
+        throw new Error(`${label} exited while its page initialized`);
+      }
+      for (const candidate of context.pages()) {
+        if (candidate.isClosed()) continue;
+        try {
+          if (
+            await candidate.evaluate(
+              () => typeof window.__TAURI_INTERNALS__?.invoke === "function",
+            )
+          ) {
+            page = candidate;
+            return true;
+          }
+        } catch {
+          // Candidate is still navigating or was replaced.
+        }
+      }
+      return false;
+    },
+    startupTimeoutMs,
+    `${label} did not expose a ready Tauri page`,
   );
-  const page = context.pages()[0];
+  assert.ok(page, `${label} ready page selection failed`);
   const pageErrors = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
   page.on("console", (message) => {
@@ -383,20 +550,22 @@ async function waitForPairingState(page, accepted, timeoutMs) {
 
 async function waitForApproval(app) {
   const { page } = app;
-  const notice = page.locator(".devices-notice");
+  const approved = page.getByText("Device authorization started", {
+    exact: true,
+  });
   const error = page.locator("#pair-device-error");
   await waitFor(
-    async () => (await notice.count()) > 0 || (await error.count()) > 0,
+    async () => (await approved.count()) > 0 || (await error.count()) > 0,
     startupTimeoutMs,
-    "pairing approval produced neither success nor typed failure",
+    "pairing approval produced neither result nor typed failure",
   );
   if ((await error.count()) > 0) {
     throw new Error(`pairing approval failed: ${await error.innerText()}`);
   }
-  assert.match(
-    await notice.innerText(),
-    /Device .+, generation \d+, authorized\. Sync started\./u,
-  );
+  await page
+    .locator(".device-governance-result")
+    .getByRole("button", { name: "Close", exact: true })
+    .click();
 }
 
 async function waitForAccountPairing(page, state, timeoutMs) {
@@ -456,6 +625,14 @@ async function snapshot(page) {
         }
       });
       if (!result.ok) {
+        if (
+          result.error?.name === "TypeError" &&
+          attempt < 19 &&
+          !page.isClosed()
+        ) {
+          await page.waitForTimeout(50);
+          continue;
+        }
         throw new Error(
           `snapshot invoke failed: ${JSON.stringify(result.error)}`,
         );

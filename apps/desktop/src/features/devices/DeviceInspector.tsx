@@ -9,7 +9,11 @@ import { useEffect, useRef, useState } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
 import { shortId } from "../../shared/format/shortId";
-import { HubIconButton } from "../../shared/ui/primitive/HubButton";
+import {
+  HubButton,
+  HubIconButton,
+} from "../../shared/ui/primitive/HubButton";
+import { useUtilityStore } from "../../state/utility/utilityStore";
 import { createTargetRequestCoordinator } from "../feedback/targetRequestCoordinator";
 import type {
   DevicesProjection,
@@ -17,6 +21,7 @@ import type {
 } from "./deviceModel";
 import { deviceTargetKey, findProjectedDevice } from "./deviceModel";
 import { DeviceStateCue } from "./DeviceStateCue";
+import { canRevokeDevice } from "./governanceModel";
 
 export function DeviceInspector({
   projection,
@@ -30,6 +35,7 @@ export function DeviceInspector({
   onClose(): void;
 }) {
   const { messages } = useI18n();
+  const openModal = useUtilityStore((state) => state.openModal);
   const requests = useRef(createTargetRequestCoordinator());
   const [copied, setCopied] = useState<"device" | "endpoint" | null>(null);
   const device = findProjectedDevice(projection, target);
@@ -165,6 +171,25 @@ export function DeviceInspector({
                 ? messages.devices.localRevokeUnavailable
                 : messages.devices.remoteGovernanceDescription}
             </p>
+            {canRevokeDevice(device, projection.isAdmin) && (
+                <HubButton
+                  type="button"
+                  variant="danger"
+                  data-focus-origin="device-revoke-trigger"
+                  onClick={() =>
+                    void openModal({
+                      kind: "revoke-device",
+                      target: {
+                        deviceId: device.deviceId,
+                        deviceGeneration: device.deviceGeneration,
+                      },
+                      origin: "device-revoke-trigger",
+                    })
+                  }
+                >
+                  {messages.devices.revokeAccess}
+                </HubButton>
+              )}
           </section>
         </div>
       )}

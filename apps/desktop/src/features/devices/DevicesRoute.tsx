@@ -1,7 +1,13 @@
-import { Fingerprint, KeyRound, ShieldCheck } from "lucide-react";
+import {
+  Fingerprint,
+  KeyRound,
+  Link2,
+  ShieldCheck,
+} from "lucide-react";
 
 import { useI18n } from "../../i18n/I18nProvider";
 import { shortId } from "../../shared/format/shortId";
+import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import type { DevicesProjection, DeviceTarget } from "./deviceModel";
 import { deviceStateCounts } from "./deviceModel";
@@ -15,6 +21,7 @@ export function DevicesRoute({
 }) {
   const { messages } = useI18n();
   const openInspector = useUtilityStore((state) => state.openInspector);
+  const openModal = useUtilityStore((state) => state.openModal);
   const counts = deviceStateCounts(projection.devices);
   const local = projection.devices.find(
     (device) =>
@@ -61,6 +68,41 @@ export function DevicesRoute({
                 ? messages.devices.adminAvailable
                 : messages.devices.adminUnavailable}
             </dd>
+          </div>
+          <div className="devices-governance-actions">
+            {projection.isAdmin ? (
+              <HubButton
+                type="button"
+                variant="primary"
+                data-focus-origin="device-pair-trigger"
+                onClick={() =>
+                  void openModal({
+                    kind: "pair-device",
+                    target: { accountId: projection.accountId },
+                    origin: "device-pair-trigger",
+                  })
+                }
+              >
+                <Link2 aria-hidden="true" size={16} />
+                {messages.devices.pairDevice}
+              </HubButton>
+            ) : (
+              <HubButton
+                type="button"
+                variant="primary"
+                data-focus-origin="device-admin-trigger"
+                onClick={() =>
+                  void openModal({
+                    kind: "enable-device-admin",
+                    target: { accountId: projection.accountId },
+                    origin: "device-admin-trigger",
+                  })
+                }
+              >
+                <KeyRound aria-hidden="true" size={16} />
+                {messages.devices.enableAdmin}
+              </HubButton>
+            )}
           </div>
         </dl>
       </header>

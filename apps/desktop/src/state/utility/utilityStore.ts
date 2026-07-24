@@ -8,6 +8,9 @@ export type FocusOrigin =
   | "add-person-trigger"
   | "friend-code-qr-trigger"
   | "device-trigger"
+  | "device-pair-trigger"
+  | "device-admin-trigger"
+  | "device-revoke-trigger"
   | "inspector-help-trigger"
   | "route-fallback";
 
@@ -47,6 +50,21 @@ export type ModalDescriptor =
   | {
       kind: "friend-code-qr";
       target: { accountId: string };
+      origin: FocusOrigin;
+    }
+  | {
+      kind: "pair-device";
+      target: { accountId: string };
+      origin: FocusOrigin;
+    }
+  | {
+      kind: "enable-device-admin";
+      target: { accountId: string };
+      origin: FocusOrigin;
+    }
+  | {
+      kind: "revoke-device";
+      target: { deviceId: string; deviceGeneration: number };
       origin: FocusOrigin;
     };
 

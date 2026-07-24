@@ -1365,6 +1365,15 @@
   overflow-wrap: anywhere;
 }
 
+.devices-governance-actions {
+  padding-top: var(--hub-space-2);
+  border-top: 1px solid var(--hub-border-quiet);
+}
+
+.devices-governance-actions .hub-button {
+  width: 100%;
+}
+
 .devices-state-summary {
   display: flex;
   flex-wrap: wrap;
@@ -1701,12 +1710,102 @@
   font-size: var(--hub-type-control-size);
 }
 
+.device-governance-note .hub-button {
+  width: 100%;
+  margin-top: var(--hub-space-4);
+}
+
 .device-inspector-stale {
   align-self: start;
   display: grid;
   gap: var(--hub-space-2);
   padding: var(--hub-space-6);
   color: var(--hub-state-warning);
+}
+
+.device-governance-modal {
+  width: min(100%, 520px);
+}
+
+.device-governance-form,
+.device-revoke-confirmation,
+.device-governance-result,
+.device-revoke-result {
+  display: grid;
+  gap: var(--hub-space-4);
+}
+
+.device-governance-form > p,
+.device-revoke-confirmation > p,
+.device-governance-result h3,
+.device-governance-result p,
+.device-revoke-result h3,
+.device-revoke-result p {
+  margin: 0;
+}
+
+.device-governance-form > p,
+.device-revoke-confirmation > p,
+.device-governance-result p,
+.device-revoke-result p,
+.device-revoke-confirmation li {
+  color: var(--hub-text-secondary);
+  font-size: var(--hub-type-control-size);
+  line-height: var(--hub-type-control-line);
+}
+
+.device-governance-form textarea {
+  min-height: 124px;
+  resize: vertical;
+}
+
+.device-governance-form .hub-button,
+.device-revoke-confirmation .hub-button,
+.device-governance-result .hub-button,
+.device-revoke-result .hub-button {
+  justify-self: end;
+}
+
+.device-revoke-confirmation > svg,
+.device-revoke-result.degraded > svg {
+  color: var(--hub-state-warning);
+}
+
+.device-revoke-confirmation ul {
+  display: grid;
+  gap: var(--hub-space-2);
+  margin: 0;
+  padding-left: var(--hub-space-5);
+}
+
+.device-revoke-result > svg,
+.device-governance-result > svg {
+  color: var(--hub-accent-soft);
+}
+
+.device-revoke-result dl {
+  display: grid;
+  gap: var(--hub-space-3);
+  margin: 0;
+  padding: var(--hub-space-4);
+  border: 1px solid var(--hub-border-quiet);
+  border-radius: var(--hub-radius-row);
+}
+
+.device-revoke-result dl > div {
+  display: grid;
+  gap: var(--hub-space-1);
+}
+
+.device-revoke-result dt {
+  color: var(--hub-text-muted);
+  font-size: var(--hub-type-caption-size);
+}
+
+.device-revoke-result dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .friends-header {

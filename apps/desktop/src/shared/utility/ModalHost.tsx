@@ -12,6 +12,9 @@ import {
   FriendRequestModal,
 } from "../../features/people/PeopleDialogs";
 import { ProfileDialog } from "../../features/profile/ProfileDialog";
+import { AdminEnableModal } from "../../features/devices/AdminEnableModal";
+import { PairDeviceModal } from "../../features/devices/PairingFlow";
+import { RevokeDeviceModal } from "../../features/devices/RevokeModal";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { feedbackStore } from "../../state/utility/feedbackStore";
@@ -70,6 +73,58 @@ export function ModalHost() {
       <FriendCodeQrDialog
         key={modal.sessionId}
         friendCode={friendCode}
+        onClose={() => void closeModal(modal.sessionId)}
+      />
+    );
+  }
+
+  if (
+    modal.descriptor.kind === "pair-device" ||
+    modal.descriptor.kind === "enable-device-admin"
+  ) {
+    const account = loadState.snapshot.account;
+    if (account.accountId !== modal.descriptor.target.accountId) {
+      return <CloseInvalidModal sessionId={modal.sessionId} />;
+    }
+    return modal.descriptor.kind === "pair-device" ? (
+      <PairDeviceModal
+        key={modal.sessionId}
+        accountId={account.accountId}
+        onSnapshot={acceptSnapshot}
+        onClose={() => void closeModal(modal.sessionId)}
+      />
+    ) : (
+      <AdminEnableModal
+        key={modal.sessionId}
+        accountId={account.accountId}
+        onSnapshot={acceptSnapshot}
+        onClose={() => void closeModal(modal.sessionId)}
+      />
+    );
+  }
+
+  if (modal.descriptor.kind === "revoke-device") {
+    const account = loadState.snapshot.account;
+    const target = modal.descriptor.target;
+    const device = account.devices.items.find(
+      (candidate) =>
+        candidate.deviceId === target.deviceId &&
+        candidate.deviceGeneration === target.deviceGeneration,
+    );
+    if (
+      device === undefined ||
+      device.isLocal ||
+      (device.status !== "active" && device.status !== "revoked") ||
+      !account.isAdmin
+    ) {
+      return <CloseInvalidModal sessionId={modal.sessionId} />;
+    }
+    return (
+      <RevokeDeviceModal
+        key={modal.sessionId}
+        accountId={account.accountId}
+        target={target}
+        onSnapshot={acceptSnapshot}
         onClose={() => void closeModal(modal.sessionId)}
       />
     );

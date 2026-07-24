@@ -94,11 +94,13 @@ export function installTauriMock(initial) {
   let snapshotFetches = 0;
   let friendRequestCalls = 0;
   const relationshipCalls = [];
+  const governanceCalls = [];
   let clipboardText = null;
   const startupOrder = [];
   let snapshot = structuredClone(initial.snapshot);
   let settings = structuredClone(initial.settings);
   let nextFriendOutcome = null;
+  let nextRevokeOutcome = null;
   let nextFriendRequestGate = null;
   let releaseNextFriendRequest = null;
   Object.defineProperty(navigator, "clipboard", {
@@ -243,6 +245,105 @@ export function installTauriMock(initial) {
             account: structuredClone(importedAccount),
           };
           return structuredClone(snapshot);
+        }
+        case "enable_device_admin":
+          governanceCalls.push({
+            command,
+            wordsPresent: typeof args.words === "string" && args.words.length > 0,
+          });
+          snapshot = {
+            ...snapshot,
+            revision: snapshot.revision + 1,
+            account: { ...snapshot.account, isAdmin: true },
+          };
+          return structuredClone(snapshot);
+        case "approve_pairing": {
+          governanceCalls.push({
+            command,
+            pairingCodePresent:
+              typeof args.pairingCode === "string" &&
+              args.pairingCode.length > 0,
+          });
+          const pairedDeviceId = "7".repeat(64);
+          const pairedDeviceGeneration = 7;
+          snapshot = {
+            ...snapshot,
+            revision: snapshot.revision + 1,
+            account: {
+              ...snapshot.account,
+              devices: {
+                ...snapshot.account.devices,
+                items: [
+                  ...snapshot.account.devices.items,
+                  {
+                    deviceId: pairedDeviceId,
+                    deviceGeneration: pairedDeviceGeneration,
+                    status: "active",
+                    isLocal: false,
+                    irohEndpointId: null,
+                  },
+                ],
+              },
+            },
+          };
+          return {
+            snapshot: structuredClone(snapshot),
+            pairedDeviceId,
+            pairedDeviceGeneration,
+          };
+        }
+        case "revoke_device": {
+          governanceCalls.push({
+            command,
+            deviceId: args.deviceId,
+            deviceGeneration: args.deviceGeneration,
+          });
+          const target = snapshot.account.devices.items.find(
+            (device) =>
+              device.deviceId === args.deviceId &&
+              device.deviceGeneration === args.deviceGeneration,
+          );
+          if (target === undefined || target.isLocal) {
+            throw {
+              code:
+                target?.isLocal === true
+                  ? "cannot_revoke_local_device"
+                  : "device_generation_not_active",
+            };
+          }
+          snapshot = {
+            ...snapshot,
+            revision: snapshot.revision + 1,
+            account: {
+              ...snapshot.account,
+              devices: {
+                ...snapshot.account.devices,
+                manifestId: `manifest-${snapshot.revision + 1}`,
+                items: snapshot.account.devices.items.map((device) =>
+                  device.deviceId === args.deviceId &&
+                  device.deviceGeneration === args.deviceGeneration
+                    ? { ...device, status: "revoked" }
+                    : device,
+                ),
+              },
+            },
+          };
+          const outcome = nextRevokeOutcome ?? {};
+          nextRevokeOutcome = null;
+          return {
+            revision: snapshot.revision,
+            snapshot:
+              outcome.snapshotNull === true
+                ? null
+                : structuredClone(snapshot),
+            deviceId: args.deviceId,
+            deviceGeneration: args.deviceGeneration,
+            manifestId: snapshot.account.devices.manifestId,
+            frozenSeq: 42,
+            viewRefreshDegraded: outcome.viewRefreshDegraded ?? false,
+            networkRefreshFailed: outcome.networkRefreshFailed ?? false,
+            snapshotRefreshFailed: outcome.snapshotRefreshFailed ?? false,
+          };
         }
         case "get_recent_activity":
           return { revision: snapshot.revision, items: initial.activity, providerItems: [] };
@@ -420,6 +521,7 @@ export function installTauriMock(initial) {
     clipboardText: () => clipboardText,
     friendRequestCalls: () => friendRequestCalls,
     relationshipCalls: () => relationshipCalls.slice(),
+    governanceCalls: () => governanceCalls.slice(),
     allowStartup() {
       holdStartupError = false;
       startupErrorCode = null;
@@ -466,6 +568,9 @@ export function installTauriMock(initial) {
     setNextFriendOutcome(outcome) {
       nextFriendOutcome = structuredClone(outcome);
     },
+    setNextRevokeOutcome(outcome) {
+      nextRevokeOutcome = structuredClone(outcome);
+    },
     holdNextFriendRequest() {
       nextFriendRequestGate = new Promise((resolve) => {
         releaseNextFriendRequest = resolve;
@@ -505,6 +610,16 @@ export function installTauriMock(initial) {
             manifestId,
             items: structuredClone(devices),
           },
+        },
+      };
+    },
+    setAdmin(isAdmin, revision) {
+      snapshot = {
+        ...snapshot,
+        revision,
+        account: {
+          ...snapshot.account,
+          isAdmin,
         },
       };
     },

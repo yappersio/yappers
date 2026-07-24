@@ -50,6 +50,33 @@ export const deviceMessages = {
     "The selected device generation is absent from the latest canonical snapshot.",
   detailHelp:
     "Device details come from the latest account snapshot and identify one exact device generation.",
+  pairingAuthorityExplanation:
+    "Approving this payload authorizes a new device generation. The root seed is not transferred, and the new device must finish catch-up before it becomes ready.",
+  pairingApproved: "Device authorization started",
+  pairingApprovedDetail: (shortDeviceId: string, generation: number) =>
+    `Device ${shortDeviceId}, generation ${generation}, was authorized. Readiness still depends on backend catch-up and installation.`,
+  adminSeedExplanation:
+    "The seed unlocks root-admin capability on this device. It remains only in this mounted form and is cleared before submission.",
+  revokeTitle: "Revoke device generation",
+  exactDeviceGeneration: (shortDeviceId: string, generation: number) =>
+    `Device ${shortDeviceId}, generation ${generation}`,
+  strictFreezeExplanation:
+    "Strict-freeze revocation freezes the exact last accepted chain head for this device generation.",
+  strictFreezeFutureOperations:
+    "Future operations from this generation will no longer be accepted.",
+  strictFreezeRecipientSlots:
+    "Future packet recipient slots will exclude this generation.",
+  strictFreezeKnownPlaintext:
+    "Information already possessed by this device cannot be made unknown.",
+  strictFreezeUnseenOperations:
+    "Unseen offline operations from this generation may be rejected.",
+  confirmRevoke: "Revoke this generation",
+  revokeCommittedTitle: "Device authority revoked",
+  revokeCommitted: "The root-signed governance change committed.",
+  revokeCommittedDegradedTitle: "Authority revoked; refresh needs attention",
+  revokeCommittedDegraded:
+    "The governance change committed, but some local view or network refresh work did not complete.",
+  frozenSequence: "Frozen sequence",
   activeDevices: (count: number) => `${count} active devices`,
   pairDevice: "Pair device",
   manageWithSeed: "Manage with seed",
@@ -114,6 +141,10 @@ export const deviceMessages = {
         return "This device generation is no longer active.";
       case "cannot_revoke_local_device":
         return "You cannot revoke the device you are currently using here.";
+      case "pairing_response_target_mismatch":
+      case "device_admin_response_target_mismatch":
+      case "device_response_target_mismatch":
+        return "The action completed for a different target and was not applied to this view.";
       default:
         return "Device action could not be completed.";
     }
